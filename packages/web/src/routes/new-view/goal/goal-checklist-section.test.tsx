@@ -97,7 +97,6 @@ function renderSection(props: {
   mode?: 'sidebar' | 'done'
   onShowDone?: () => void
   onMarkDone?: (open?: readonly string[]) => void
-  renderItemDetail?: (item: WhatsLeftItem) => React.ReactNode
   focusItem?: { id: string; key: string }
 }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
@@ -112,7 +111,6 @@ function renderSection(props: {
           {...(props.mode ? { mode: props.mode } : {})}
           {...(props.onShowDone ? { onShowDone: props.onShowDone } : {})}
           {...(props.onMarkDone ? { onMarkDone: props.onMarkDone } : {})}
-          {...(props.renderItemDetail ? { renderItemDetail: props.renderItemDetail } : {})}
           {...(props.focusItem ? { focusItem: props.focusItem } : {})}
         />
       </MemoryRouter>
@@ -128,6 +126,10 @@ const pending = (itemId: string, title: string, over: Partial<GoalItemRemoval> =
 })
 
 const mine = (id: string, title: string, done: boolean, over: object = {}) => ({ id, title, done, ...over })
+
+function openRowMenu(title: string) {
+  fireEvent.keyDown(screen.getByRole('button', { name: `Actions for ${title}` }), { key: 'Enter' })
+}
 
 function removalAction(title: string) {
   fireEvent.keyDown(screen.getByRole('button', { name: `Actions for ${title}` }), { key: 'Enter' })
@@ -178,8 +180,6 @@ describe('GoalChecklistSection', () => {
     renderSection({ goal, focusItem: { id: 'a', key: 'k1' } })
     const row = document.querySelector('[data-slot="whats-left-item-a"]')!
     expect(row.getAttribute('data-highlighted')).toBe('true')
-    expect(row.querySelector('[data-slot="checklist-item-expand"]')!.getAttribute('aria-expanded')).toBe('true')
-    expect(document.querySelector('[data-slot="whats-left-item-b"] [data-slot="checklist-item-expand"]')!.getAttribute('aria-expanded')).toBe('false')
     await waitFor(() => expect(scrolled).toEqual(['whats-left-item-a']))
     cleanup()
 
@@ -195,9 +195,9 @@ describe('GoalChecklistSection', () => {
       goal: baseGoal({ checklist: { mine: [mine('confirm', 'Confirm the release', false, { task: worker })] } }),
       tasks: [worker],
     })
-    // The title opens the item's task (spec 2026-12-11 §4); a chevron keeps the details.
+    // The title opens the item's task; the rest sits in the ⋯ menu (spec 2026-12-11 §4).
     expect(screen.getByRole('link', { name: 'Confirm the release', description: 'Working' }).getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/r1')
-    expect(screen.getByRole('button', { name: 'Details for Confirm the release' }).getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('button', { name: 'Details for Confirm the release' })).toBeNull()
     expect(screen.queryByRole('img', { name: 'Working' })).toBeNull()
     expect(document.querySelector('[data-slot="goal-checklist-working-indicator"]')).toBeNull()
     expect(document.querySelector('[data-slot="whats-left-item-confirm"] [data-slot="checklist-item-title"]')!.classList.contains('checklist-shimmer')).toBe(true)
@@ -233,7 +233,7 @@ describe('GoalChecklistSection', () => {
     expect(screen.getByRole('heading', { name: 'Checklist 2 left' })).toBeTruthy()
     expect(section.querySelector('[data-slot="goal-checklist-count"]')!.textContent).toBe('2 left')
     const open = section.querySelector('[data-slot="whats-left-open"]')!
-    expect([...open.querySelectorAll('[data-slot="checklist-item-expand"]')].map((el) => el.textContent)).toEqual(['Drafts card blocks the view', 'Badge overlaps'])
+    expect([...open.querySelectorAll('[data-slot="checklist-item-plain"]')].map((el) => el.textContent)).toEqual(['Drafts card blocks the view', 'Badge overlaps'])
     const toggle = section.querySelector('[data-slot="goal-checklist-done-toggle"]')!
     expect(toggle.textContent).toBe('Done (1)')
     expect(section.textContent).not.toContain('Phone rows too small')
@@ -361,7 +361,7 @@ describe('GoalChecklistSection', () => {
       const urgent = mine('urgent', 'Restore checkout', false)
       const rerender = renderSection({ goal: baseGoal({ checklist: { mine: [gate, work] } }) })
       const open = document.querySelector('[data-slot="whats-left-open"]')!
-      const titles = () => [...open.querySelectorAll('[data-slot="checklist-item-expand"]')].map((el) => el.textContent)
+      const titles = () => [...open.querySelectorAll('[data-slot="checklist-item-plain"]')].map((el) => el.textContent)
       const highlighted = () => [...open.querySelectorAll('[data-highlighted]')].map((el) => el.getAttribute('data-slot'))
       expect(titles()).toEqual([work.title, gate.title])
       expect(highlighted()).toEqual([])
@@ -377,7 +377,7 @@ describe('GoalChecklistSection', () => {
     }
   })
 
-  it('expands an item to its status and where it was raised, never to its tasks (item-416b02)', () => {
+  it('keeps an item’s project and chat links in its ⋯ menu, never its tasks (item-416b02, spec 2026-12-11 §4)', () => {
     mocks.runs = [{ id: 'child-1', projectId: 'shop', title: 'Fix the drafts card', task: 't', workflow: 'quick-task', status: 'running', createdAt: '2026-11-10T00:00:00.000Z', lastActivityAt: '2026-11-10T00:00:00.000Z' }]
     renderSection({
       goal: baseGoal({
@@ -386,20 +386,18 @@ describe('GoalChecklistSection', () => {
     })
     const row = document.querySelector('[data-slot="whats-left-item-item-a"]')!
     expect(row.querySelector('[data-slot="checklist-item-detail"]')).toBeNull()
+    expect(row.querySelector('[data-slot="checklist-item-expand"]')).toBeNull()
     expect(row.querySelector('[data-slot="goal-item-task"]')).toBeNull()
     expect(row.querySelector('[data-slot="goal-checklist-project"]')).toBeNull()
     // Its one task is not "more work" the row can open: the panel lists no tasks.
     expect(row.querySelector('[data-slot="goal-checklist-more"]')).toBeNull()
-    const expand = row.querySelector('[data-slot="checklist-item-expand"]')!
-    fireEvent.click(expand)
-    expect(expand.getAttribute('aria-expanded')).toBe('true')
-    expect(row.querySelector('[data-slot="whats-left-item-status-text"]')!.textContent).toBe('Being worked on')
-    expect(row.querySelector('[data-slot="goal-item-task"]')).toBeNull()
     expect(within(row as HTMLElement).queryByRole('link', { name: /Fix the drafts card/ })).toBeNull()
-    expect(within(row as HTMLElement).getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
-    const message = row.querySelector('[data-slot="whats-left-item-message"]')!
-    expect(message.getAttribute('href')).toMatch(/\/goals\/g1#message-msg%201$/)
-    expect(message.textContent).toBe('Raised in the chat')
+
+    openRowMenu('Drafts card blocks the view')
+    expect(screen.getByRole('menuitem', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
+    expect(screen.getByRole('menuitem', { name: 'Raised in the chat' }).getAttribute('href')).toMatch(/\/goals\/g1#message-msg%201$/)
+    expect(screen.queryByRole('menuitem', { name: /Fix the drafts card/ })).toBeNull()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
 
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
     expect(row.querySelector('[data-slot="goal-checklist-working-indicator"]')).toBeNull()
@@ -409,11 +407,9 @@ describe('GoalChecklistSection', () => {
     expect(screen.getByText('Work may already have started on it.')).toBeTruthy()
     expect(mocks.requestRemoval).not.toHaveBeenCalled()
     expect(mocks.removeItem).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(expand.getAttribute('aria-expanded')).toBe('true')
   })
 
-  it('lists no task rows anywhere in the panel checklist, with every item expanded (item-416b02)', () => {
+  it('lists no task rows anywhere in the panel checklist (item-416b02)', () => {
     const lead = task({ runId: 'lead', title: 'Lead task title', prNumber: 70, taskState: 'in_progress', status: 'running', viaItem: true })
     const child = task({ runId: 'child', title: 'Child task title', viaItem: true })
     const prTask = task({ runId: 'pr-task', title: 'PR task title', prNumber: 81 })
@@ -425,8 +421,7 @@ describe('GoalChecklistSection', () => {
       }),
       tasks: [lead, child, prTask, loose],
     })
-    for (const expand of document.querySelectorAll<HTMLElement>('[data-slot="checklist-item-expand"]')) fireEvent.click(expand)
-    expect(document.querySelectorAll('[data-slot="checklist-item-detail"]').length).toBeGreaterThan(1)
+    expect(document.querySelector('[data-slot="checklist-item-detail"]')).toBeNull()
     expect(document.querySelector('[data-slot="goal-item-task"]')).toBeNull()
     expect(document.querySelector('[data-slot="goal-checklist-more"]')).toBeNull()
     for (const title of ['Lead task title', 'Child task title']) {
@@ -465,10 +460,10 @@ describe('GoalChecklistSection', () => {
       }),
     })
     expect(screen.getByRole('link', { name: 'Open the pull request for Badge overlaps — Merged' }).getAttribute('href')).toBe(url)
-    expect(screen.getByRole('button', { name: 'Badge overlaps', description: 'Open' })).toBeTruthy()
     expect(screen.queryByRole('img', { name: 'Open' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Badge overlaps' }))
-    expect(document.querySelector('[data-slot="goal-checklist-preview-prs"]')?.querySelectorAll(`a[href="${url}"]`)).toHaveLength(1)
+    // The chip is the PR's one link: the ⋯ menu does not repeat it.
+    openRowMenu('Badge overlaps')
+    expect(screen.queryAllByRole('menuitem').filter((entry) => entry.getAttribute('href') === url)).toHaveLength(0)
   })
 
   it('shows only the latest unmerged PR plus the other PRs, never the item\u2019s tasks', () => {
@@ -487,28 +482,22 @@ describe('GoalChecklistSection', () => {
     })
     const row = document.querySelector<HTMLElement>('[data-slot="whats-left-item-a"]')!
     const titleLink = within(row).getByRole('link', { name: title })
-    const button = within(row).getByRole('button', { name: `Details for ${title}` })
     const primary = row.querySelector<HTMLElement>('[data-slot="pr-chip"]')!
     expect(titleLink.getAttribute('title')).toBe(title)
     expect(titleLink.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead/changes')
     expect(primary.getAttribute('href')).toBe(url(72))
     expect(primary.getAttribute('data-status')).toBe('draft')
-    const more = within(row).getByRole('button', { name: /2 more/ })
+    const more = row.querySelector<HTMLElement>('[data-slot="goal-checklist-more"]')!
     expect(more.textContent).toBe('+2')
     expect(within(row).queryByText('In progress')).toBeNull()
-    expect(button.closest('[data-slot="checklist-item-title-line"]')?.nextElementSibling?.contains(primary)).toBe(true)
+    expect(titleLink.closest('[data-slot="checklist-item-title-line"]')?.nextElementSibling?.contains(primary)).toBe(true)
 
-    fireEvent.click(more)
-    const details = document.getElementById(more.getAttribute('aria-controls')!)!
-    expect(button.getAttribute('aria-controls')).toBe(details.id)
-    expect(button.getAttribute('aria-expanded')).toBe('true')
-    expect([...details.querySelectorAll('[data-slot="pr-chip"]')].map((link) => link.getAttribute('href'))).toEqual([url(73), url(72), url(71)])
-    expect(within(details).getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
-    expect(within(details).queryByRole('link', { name: /Update checkout|Review checkout/ })).toBeNull()
-    expect(within(details).queryByText('#70')).toBeNull()
-    fireEvent.click(button)
-    expect(more.getAttribute('aria-expanded')).toBe('false')
-    expect(document.getElementById(details.id)).toBeNull()
+    // The other PRs, and the project, are in the row's ⋯ menu (spec 2026-12-11 §4).
+    openRowMenu(title)
+    const prLinks = screen.getAllByRole('menuitem').filter((entry) => entry.textContent?.startsWith('Open PR #'))
+    expect(prLinks.map((link) => link.getAttribute('href'))).toEqual([url(73), url(71)])
+    expect(screen.getByRole('menuitem', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
+    expect(screen.queryByRole('menuitem', { name: /Update checkout|Review checkout|#70/ })).toBeNull()
   })
 
   it('shows the latest worked-on PR when every associated PR is merged or closed', () => {
@@ -571,9 +560,9 @@ describe('GoalChecklistSection', () => {
       return
     }
     expect(primary.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead/changes')
-    fireEvent.click(screen.getByRole('button', { name: `Details for ${title}` }))
-    expect(screen.queryByRole('link', { name: /Change checkout/ })).toBeNull()
-    expect(screen.getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
+    openRowMenu(title)
+    expect(screen.queryByRole('menuitem', { name: /Change checkout/ })).toBeNull()
+    expect(screen.getByRole('menuitem', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
     expect(screen.queryByText('Re-review PR #2641 after CI')).toBeNull()
   })
 
@@ -589,9 +578,7 @@ describe('GoalChecklistSection', () => {
     const chip = screen.getByRole('link', { name: 'Open the pull request for Badge overlaps — Closed' })
     expect(chip.getAttribute('href')).toBe(url)
     expect(chip.querySelector('.lucide-circle-minus')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Badge overlaps' }))
-    expect(within(screen.getByRole('link', { name: 'Open the pull request for #42 (Badge overlaps) — Closed' })).getByText('#42')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Badge overlaps', description: 'Open' })).toBeTruthy()
+    expect(screen.getAllByRole('link', { name: /Open the pull request/ })).toHaveLength(1)
   })
 
   it('keeps forge closure in Done history with a neutral status and the exact PR', () => {
@@ -625,16 +612,6 @@ describe('GoalChecklistSection', () => {
     expect(mocks.requestRemoval).not.toHaveBeenCalled()
   })
 
-  it('renders a caller’s item detail in place of the status line', () => {
-    renderSection({
-      goal: baseGoal({ checklist: { mine: [mine('a', 'Badge overlaps', false)] } }),
-      renderItemDetail: (item) => <span data-slot="custom-detail">{`tasks of ${item.id}`}</span>,
-    })
-    fireEvent.click(document.querySelector('[data-slot="checklist-item-expand"]')!)
-    expect(document.querySelector('[data-slot="custom-detail"]')!.textContent).toBe('tasks of a')
-    expect(document.querySelector('[data-slot="whats-left-item-status-text"]')).toBeNull()
-  })
-
   it('shows derived task status and keeps dismissal and gap task actions separate', () => {
     renderSection({
       goal: baseGoal({ checklist: { gaps: [{ id: 'flag', title: 'Drop old feature flag' }] } }),
@@ -648,7 +625,6 @@ describe('GoalChecklistSection', () => {
     expect(mocks.updateGoal).not.toHaveBeenCalled()
     expect(mocks.requestRemoval).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Drop old feature flag' }))
     expect(document.querySelector('[data-slot="whats-left-start-flag"]')!.textContent).toBe('Start task')
   })
 
@@ -667,8 +643,8 @@ describe('GoalChecklistSection', () => {
     expect(item.getByText('Not started')).toBeTruthy()
     expect(item.queryByRole('button', { name: 'Start task' })).toBeNull()
     expect(item.getByRole('link', { name: 'Raised in the chat' }).getAttribute('href')).toBe('/ws/ws/goals/g1#message-m1')
-    // Without a task the title still expands.
-    expect(item.getByRole('button', { name: 'Readable model switcher' }).getAttribute('aria-expanded')).toBe('false')
+    // Without a task the title is plain text: nothing expands.
+    expect(item.queryByRole('button', { name: 'Readable model switcher' })).toBeNull()
   })
 
   it('shows the task diff size when its run index row carries one', async () => {
@@ -710,7 +686,7 @@ describe('GoalChecklistSection', () => {
     renderSection({ goal: baseGoal({
       checklistRemovals: [pending('task:shop/r1', title, { kind: 'task', tasks: [{ projectId: 'shop', runId: 'r1' }] })],
     }) })
-    expect(screen.getByRole('button', { name: title })).toBeTruthy()
+    expect(screen.getByText(title)).toBeTruthy()
     expect(screen.getByText('Removal requested').getAttribute('role')).toBe('status')
     expect(removalAction(title).getAttribute('aria-disabled')).toBe('true')
   })

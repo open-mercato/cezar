@@ -24,10 +24,10 @@ import { ChecklistPrChip, ChecklistQuickChips, itemPrKey, itemPullRequests } fro
 import { GoalChecklistOrderList } from './goal-checklist-order'
 import { useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
 import { useChecklistItemActions } from './goal-checklist-item-actions'
-import { GoalChecklistRemovalControl, useRequestChecklistRemoval } from './goal-checklist-removal'
+import { GoalChecklistRemovalControl, useRequestChecklistRemoval, type ChecklistMenuLink } from './goal-checklist-removal'
 import { ChecklistSidebarItem, routineChecklistStatusText } from './goal-checklist-sidebar-item'
 import { itemNextStep } from './goal-item-next-step'
-import { ItemRaisedInChat, itemTasks } from './goal-item-tasks'
+import { itemTasks } from './goal-item-tasks'
 import { goalPath, goalTaskPath } from '../paths'
 import { GoalDatedList, GoalListView, GoalScopeContext, GoalTaskListOriginContext, taskHref, type GoalDatedListRow, type GoalScope } from './goal-panel'
 import { goalPrKey, type GoalTasksView } from './goal-tasks'
@@ -174,59 +174,38 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
   }
 }
 
-function ItemStatusDetail({ item, scope, tasks, prs, primary, statusOfPr }: {
+/** A row's ⋯ menu links: what used to sit in its expanded detail (spec 2026-12-11 §4). */
+function itemMenuLinks({ item, scope, tasks, prs, primary, chipPr, statusOfPr, rowHref, projects }: {
   item: WhatsLeftItem
   scope: GoalScope
   tasks: readonly GoalTask[]
   prs: readonly ItemPr[]
   primary: ItemPr | undefined
+  chipPr: ItemPr | undefined
   statusOfPr: (pr: ItemPr) => ReferenceStatus | undefined
-}) {
+  rowHref: string | undefined
+  projects: ProjectsResponse['projects'] | undefined
+}): ChecklistMenuLink[] {
+  const links: ChecklistMenuLink[] = []
   const next = itemNextStep(item, primary, primary && statusOfPr(primary), scope)
-  const taskOrigin = useContext(GoalTaskListOriginContext)
-  const queryClient = useQueryClient()
+  const action = next.action
+  // The title opens the task, the row links its decision and the chip its PR.
+  if (action && ![rowHref, item.decisionHref, chipPr?.url].includes(action.href)) {
+    links.push({ slot: 'checklist-item-action', label: action.label, href: action.href, ...(action.external ? { external: true } : {}) })
+  }
+  for (const pr of prs) {
+    if (!pr.url || pr === chipPr || pr.url === action?.href) continue
+    links.push({ slot: `checklist-item-pr-${itemPrKey(pr)}`, label: `Open PR #${pr.number}`, href: pr.url, external: true })
+  }
   const projectId = item.task?.projectId ?? primary?.projectId ?? tasks[0]?.projectId
-  const projects = queryClient.getQueryData<ProjectsResponse>(workspaceQueryKeys.projects)?.projects
-  const projectName = projects?.find((project) => project.id === projectId)?.name ?? projectId
-  return (
-    <>
-      <div data-slot="whats-left-item-status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-label text-muted-foreground">
-        <span data-slot="whats-left-item-status-text">{next.text}</span>
-        {next.action ? (
-          next.action.external ? (
-            <a href={next.action.href} target="_blank" rel="noreferrer" data-slot="checklist-item-action" className="font-medium text-foreground underline underline-offset-2">
-              {next.action.label}
-            </a>
-          ) : (
-            <Link to={next.action.href} state={taskOrigin && next.action.href.startsWith(`${taskOrigin.fromGoalList.goal}/tasks/`) ? taskOrigin : undefined} data-slot="checklist-item-action" className="font-medium text-foreground underline underline-offset-2">{next.action.label}</Link>
-          )
-        ) : null}
-      </div>
-      {item.routine?.evidence ? <p className="text-label text-muted-foreground">{item.routine.evidence}</p> : null}
-      {item.routine?.owner || item.routine?.source ? (
-        <p data-slot="goal-checklist-item-origin" className="text-label wrap-anywhere text-muted-foreground">
-          {[item.routine.owner && `Owner: ${item.routine.owner}`, item.routine.source].filter(Boolean).join(' · ')}
-        </p>
-      ) : null}
-      {projectId ? (
-        <Link
-          to={scopeTo(projectId, '/tasks')}
-          aria-label={`Tasks in ${projectName}`}
-          title={`Tasks in ${projectName}`}
-          data-slot="goal-checklist-project"
-          className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground"
-        >
-          {projectName}
-        </Link>
-      ) : null}
-      {prs.length ? (
-        <div data-slot="goal-checklist-preview-prs" className="flex flex-wrap gap-1">
-          {prs.map((pr) => <ChecklistPrChip key={itemPrKey(pr)} pr={pr} status={statusOfPr(pr)} title={`#${pr.number} (${inlineReferenceText(item.title)})`} />)}
-        </div>
-      ) : null}
-      <ItemRaisedInChat item={item} scope={scope} />
-    </>
-  )
+  if (projectId) {
+    const name = projects?.find((project) => project.id === projectId)?.name ?? projectId
+    links.push({ slot: 'goal-checklist-project', label: `Tasks in ${name}`, href: scopeTo(projectId, '/tasks') })
+  }
+  if (item.fromMessageId) {
+    links.push({ slot: 'whats-left-item-message', label: 'Raised in the chat', href: `${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(item.fromMessageId)}` })
+  }
+  return links
 }
 
 function DoneChecklistToggle({ count, open, onClick }: { count: number; open: boolean; onClick: () => void }) {
@@ -289,7 +268,7 @@ function DoneChecklistList({ checklist, scope, focused }: { checklist: ReturnTyp
 }
 
 /** The sidebar lists open checklist items. Done uses the goal's shared task list. */
-export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, mode = 'sidebar', onShowDone, doneOpen = false, onClose, focusNonce = 0, focusItem, renderItemDetail, markingDone = false, onMarkDone }: {
+export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, mode = 'sidebar', onShowDone, doneOpen = false, onClose, focusNonce = 0, focusItem, markingDone = false, onMarkDone }: {
   manager: ManagerSummary
   goal: GoalSummary
   view: GoalTasksView
@@ -303,8 +282,6 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   focusNonce?: number
   /** A chat message's TODO chip: select and scroll to this item, once per navigation `key`. */
   focusItem?: { id: string; key: string } | undefined
-  /** An expanded item's detail; defaults to its status line. */
-  renderItemDetail?: (item: WhatsLeftItem) => ReactNode
   markingDone?: boolean
   /** On a phone, where the header has no room for it: mark the goal done from the list. */
   onMarkDone?: ((openChecklistItems?: readonly string[]) => void) | undefined
@@ -313,7 +290,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   const { openItems, doneItems } = checklist
   const taskOrigin = useContext(GoalTaskListOriginContext)
   const emptyRoutine = openItems.length === 0 && doneItems.length === 0 && hasRoutines(goal) && !isQuickTasksGoal(goal)
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const queryClient = useQueryClient()
   const phone = useNewViewPhone()
   const coarsePointer = useMediaQuery('(pointer: coarse)')
   // Use the compact controls in a narrow layout. The title still checks the pointer type for a hold.
@@ -377,10 +354,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
     if (focusedFor.current === once) return
     focusedFor.current = once
     if (focusDone) setDoneFocus(focusItem.id)
-    if (focusOpen) {
-      setExpanded((prev) => new Set([...prev, focusItem.id]))
-      setHighlighted({ key: checklistKey, ids: new Set([focusItem.id]) })
-    }
+    if (focusOpen) setHighlighted({ key: checklistKey, ids: new Set([focusItem.id]) })
     const frame = window.requestAnimationFrame(() => {
       const slot = `whats-left-item-${focusItem.id}`
       const target = [...root.current?.querySelectorAll<HTMLElement>('[data-slot^="whats-left-item-"]') ?? []].find((node) => node.dataset.slot === slot)
@@ -390,19 +364,10 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
     return () => window.cancelAnimationFrame(frame)
   }, [focusItem, focusOpen, focusDone, checklistKey])
 
-  const toggleExpand = (id: string) =>
-    setExpanded((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-
   const isRunning = (item: WhatsLeftItem) => item.routine?.state === 'working'
     || checklist.links.get(item.id)!.tasks.some((task) => task.status === 'running' && task.taskState === 'in_progress')
 
   const row = (item: WhatsLeftItem, orderControl: ReactNode, running: boolean) => {
-    const open = expanded.has(item.id)
     const { prs, tasks } = checklist.links.get(item.id)!
     const pr = prs.find((candidate) => {
       const status = checklist.statusOfPr(candidate)
@@ -411,27 +376,23 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
     const [task] = tasks
     const href = task ? taskHref(task, scope) : item.task ? goalTaskPath(scope.workspaceId, scope.goalId, item.task.projectId, item.task.runId) : undefined
     const raisedHref = item.fromMessageId ? `${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(item.fromMessageId)}` : undefined
-    const detail = open ? (renderItemDetail ? renderItemDetail(item) : (
-      <ItemStatusDetail item={item} scope={scope} tasks={tasks} prs={prs} primary={pr} statusOfPr={checklist.statusOfPr} />
-    )) : null
+    const menuLinks = itemMenuLinks({
+      item, scope, tasks, prs, primary: pr, chipPr: pr, statusOfPr: checklist.statusOfPr, rowHref: href,
+      projects: queryClient.getQueryData<ProjectsResponse>(workspaceQueryKeys.projects)?.projects,
+    })
     return (
       <ChecklistSidebarItem
         key={item.id}
         item={item}
         highlighted={highlighted?.key === checklistKey && highlighted.ids.has(item.id)}
-        expanded={open}
-        onExpand={() => toggleExpand(item.id)}
         onRequestRemoval={checklist.requestRemoval}
         actions={checklist.itemActions}
-        chips={(detailId) => (
+        chips={(
           <ChecklistQuickChips
             title={item.title}
             pr={pr}
             prStatus={pr && checklist.statusOfPr(pr)}
             remaining={prs.length - (pr ? 1 : 0)}
-            expanded={open}
-            detailId={detailId}
-            onShowAll={() => { if (!open) toggleExpand(item.id) }}
             diff={checklist.diffOf(task ?? item.task)}
           />
         )}
@@ -442,7 +403,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         running={running}
         reordering={compactReorder && reordering}
         onToggleReordering={toggleReordering}
-        detail={detail}
+        menuLinks={menuLinks}
         onStartGap={item.gap && item.removal?.status !== 'pending' ? () => void checklist.startGapTask(item) : undefined}
         startingGap={checklist.startingGapId === item.gapId}
       />

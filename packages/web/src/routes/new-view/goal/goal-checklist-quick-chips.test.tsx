@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { ProjectsResponse } from '@open-mercato/cezar-api-client'
 
 import { workspaceQueryKeys } from '@/api/queries'
@@ -21,7 +21,7 @@ const task = (runId: string, over: Partial<GoalTask> = {}): GoalTask => ({
 })
 
 const quickChips = (props: Partial<Parameters<typeof ChecklistQuickChips>[0]> = {}) => (
-  <ChecklistQuickChips title={item.title} pr={pr} prStatus="checks-pending" remaining={3} expanded={false} detailId="detail" onShowAll={vi.fn()} {...props} />
+  <ChecklistQuickChips title={item.title} pr={pr} prStatus="checks-pending" remaining={3} {...props} />
 )
 
 describe('itemPullRequests', () => {
@@ -45,9 +45,8 @@ describe('itemPullRequests', () => {
 })
 
 describe('ChecklistQuickChips', () => {
-  it('shows only a real PR link and a separate overflow button on one non-wrapping line', () => {
-    const onShowAll = vi.fn()
-    const { container } = render(quickChips({ onShowAll }), { wrapper: MemoryRouter })
+  it('shows only a real PR link and a separate overflow count on one non-wrapping line', () => {
+    const { container } = render(quickChips(), { wrapper: MemoryRouter })
     const line = container.querySelector('[data-slot="goal-checklist-quick-chips"]')!
     expect(line.classList.contains('flex-nowrap')).toBe(true)
     const prLink = screen.getByRole('link', { name: 'Open the pull request for Fix the widget — Checks running' })
@@ -56,11 +55,11 @@ describe('ChecklistQuickChips', () => {
     expect(prLink.getAttribute('target')).toBe('_blank')
     expect(prLink.classList.contains('text-pending-strong')).toBe(true)
     expect(screen.getAllByRole('link')).toEqual([prLink])
-    const overflow = screen.getByRole('button', { name: 'Show all work for Fix the widget, 3 more' })
+    // The other PRs are listed in the row's ⋯ menu (spec 2026-12-11 §4).
+    const overflow = container.querySelector('[data-slot="goal-checklist-more"]')!
     expect(overflow.textContent).toBe('+3')
-    expect(overflow.getAttribute('aria-expanded')).toBe('false')
-    fireEvent.click(overflow)
-    expect(onShowAll).toHaveBeenCalledOnce()
+    expect(overflow.getAttribute('aria-label')).toBe('3 more PRs for Fix the widget')
+    expect(screen.queryByRole('button')).toBeNull()
   })
 
   it('uses the registered repo for a number-only PR and preserves the shared merged color', () => {
@@ -86,7 +85,7 @@ describe('ChecklistQuickChips', () => {
 
   it('can show just a task count and omits the line entirely when empty', () => {
     const { container, rerender } = render(quickChips({ pr: undefined, remaining: 1 }), { wrapper: MemoryRouter })
-    expect(screen.getByRole('button').textContent).toBe('+1')
+    expect(container.querySelector('[data-slot="goal-checklist-more"]')?.textContent).toBe('+1')
     expect(screen.queryByRole('link')).toBeNull()
     rerender(quickChips({ pr: undefined, remaining: 0 }))
     expect(container.firstElementChild).toBeNull()

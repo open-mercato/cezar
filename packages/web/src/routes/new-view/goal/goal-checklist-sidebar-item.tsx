@@ -1,4 +1,3 @@
-import { ChevronRightIcon } from 'lucide-react'
 import { useId, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
@@ -10,7 +9,7 @@ import { ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { goalChecklistDueState, type GoalChecklistDueState, type GoalRoutineItem, type TaskState } from '@open-mercato/cezar-api-client'
 
 import type { ChecklistItemActions } from './goal-checklist-item-actions'
-import { GoalChecklistRemovalControl } from './goal-checklist-removal'
+import { GoalChecklistRemovalControl, type ChecklistMenuLink } from './goal-checklist-removal'
 import { localDay } from './goal-checklist-order'
 import { REVIEW_NOT_POSTED_TEXT } from './goal-item-next-step'
 import type { WhatsLeftItem } from './goal-whats-left'
@@ -88,28 +87,25 @@ export function ChecklistDiffSignal({ adds, dels }: { adds: number; dels: number
   )
 }
 
-export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemoval, actions, detail, onStartGap, startingGap, chips, orderControl, running, reordering, onToggleReordering, highlighted, taskHref, taskLinkState, raisedHref }: {
+export function ChecklistSidebarItem({ item, onRequestRemoval, actions, menuLinks, onStartGap, startingGap, chips, orderControl, running, reordering, onToggleReordering, highlighted, taskHref, taskLinkState, raisedHref }: {
   item: WhatsLeftItem
-  /** The item's task: the title opens it, and expand moves to the chevron (spec 2026-12-11 §4). */
+  /** The item's task: the title opens it; everything else sits in the ⋯ menu (spec 2026-12-11 §4). */
   taskHref?: string | undefined
   taskLinkState?: unknown
   /** An item with no task and no way to start one points at the chat message that raised it. */
   raisedHref?: string | undefined
-  expanded: boolean
-  onExpand: () => void
   onRequestRemoval: (item: WhatsLeftItem) => Promise<unknown>
   actions?: ChecklistItemActions | undefined
-  detail: ReactNode
+  menuLinks?: readonly ChecklistMenuLink[] | undefined
   onStartGap?: (() => void) | undefined
   startingGap: boolean
-  chips?: (detailId: string) => ReactNode
+  chips?: ReactNode
   orderControl?: ReactNode
   running?: boolean
   reordering?: boolean
   onToggleReordering?: (() => void) | undefined
   highlighted?: boolean
 }) {
-  const detailId = useId()
   const statusId = useId()
   const status = checklistStatus(item)
   const working = Boolean(running && !item.done)
@@ -125,7 +121,6 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   const routineLabel = item.routine && !((due || sourceHref) && item.routine.state === 'open') ? routineChecklistStatusText(item.routine) : undefined
   const marked = hasReferenceMarker(item.title)
   const plainTitle = inlineReferenceText(item.title)
-  const press = useLongPress({ onLongPress: () => onToggleReordering?.(), onClick: onExpand, touchOnly: true, holdOnly: true, haptic: true })
   const linkPress = useLongPress({ onLongPress: () => onToggleReordering?.(), touchOnly: true, holdOnly: true, haptic: true })
   const notStarted = !item.done && !taskHref && !item.task && !item.routine && !item.pr && (item.work?.state ?? 'none') === 'none'
   const startGap = notStarted ? onStartGap : undefined
@@ -141,13 +136,13 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
     'has-[[data-slot=goal-checklist-order-handle]:focus-visible]:[--checklist-grip-events:auto]',
     'in-[[data-checklist-dragging]]:[--checklist-grip-opacity:1] in-[[data-checklist-dragging]]:[--checklist-grip-events:auto]',
   ]
-  const titleClass = cn(expanded ? 'block wrap-anywhere' : 'block truncate', working && 'shimmer checklist-shimmer')
+  const titleClass = cn('block truncate', working && 'shimmer checklist-shimmer')
   return (
-    <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} data-highlighted={highlighted || undefined} data-checklist-working={working || undefined} className={cn(
+    <div data-slot={`whats-left-item-${item.id}`} data-highlighted={highlighted || undefined} data-checklist-working={working || undefined} className={cn(
       'group/checklist-row relative rounded-lg transition-colors duration-500 motion-reduce:transition-none',
       inlineControl ? '[--checklist-title-indent:--spacing(10.5)]' : '[--checklist-title-indent:0px]',
       orderControl && !inlineControl && [...gripVisibility, "before:absolute before:inset-y-0 before:-left-4 before:w-4 before:content-['']"],
-      highlighted ? 'bg-primary/10 ring-1 ring-primary/25' : expanded && 'bg-muted/50',
+      highlighted && 'bg-primary/10 ring-1 ring-primary/25',
     )}>
       <div className="relative flex min-w-0 flex-col gap-0.5 rounded-lg py-1.5 pr-2 pl-2 hover:bg-muted/50">
         <div className="flex min-w-0 items-center gap-1.5" data-slot="checklist-item-title-line">
@@ -176,61 +171,22 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
                 {plainTitle}
               </span>
             </Link>
-          ) : marked ? (
-            // A button can't hold the chips' own links: it stays the title's overlay, the chips sit above it.
-            <div className={cn('relative min-w-0 flex-1 text-ui leading-5 text-foreground', item.done && 'text-muted-foreground line-through')}>
-              <button
-                type="button"
-                aria-expanded={expanded}
-                aria-controls={expanded ? detailId : undefined}
-                aria-describedby={statusId}
-                aria-label={plainTitle}
-                data-slot="checklist-item-expand"
-                {...(onToggleReordering ? press : { onClick: onExpand })}
-                title={plainTitle}
-                className={cn('absolute inset-0 rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', onToggleReordering && PRESSABLE_CLASS)}
-              />
-              <span data-slot="checklist-item-title" className={titleClass}>
-                <ManagerReferenceText text={item.title} />
-              </span>
-            </div>
           ) : (
-            <button
-              type="button"
-              aria-expanded={expanded}
-              aria-controls={expanded ? detailId : undefined}
+            // No task yet: the title is plain text, and a reference chip keeps its own link.
+            <span
               aria-describedby={statusId}
-              data-slot="checklist-item-expand"
-              {...(onToggleReordering ? press : { onClick: onExpand })}
+              data-slot="checklist-item-plain"
+              {...(onToggleReordering ? linkPress : {})}
               title={plainTitle}
-              className={cn(
-                // `after:content-['']` is required: every `after:` utility sets content to
-                // var(--tw-content). Leaving it unspecified lets a leftover title string paint
-                // on top of the span, which is the overlapping pair in the screenshot.
-                'relative min-w-0 flex-1 text-left text-ui leading-5 text-foreground outline-none after:absolute after:inset-0 after:rounded-lg after:content-[\'\'] focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50',
-                onToggleReordering && PRESSABLE_CLASS,
-                item.done && 'text-muted-foreground line-through',
-              )}
+              className={cn('relative min-w-0 flex-1 text-ui leading-5 text-foreground', onToggleReordering && PRESSABLE_CLASS, item.done && 'text-muted-foreground line-through')}
             >
-              <span data-slot="checklist-item-title" className={titleClass}>{plainTitle}</span>
-            </button>
+              <span data-slot="checklist-item-title" className={titleClass}>
+                {marked ? <ManagerReferenceText text={item.title} /> : plainTitle}
+              </span>
+            </span>
           )}
           <div className="relative z-10 flex shrink-0 items-center gap-0.5">
-            {taskHref ? (
-              <button
-                type="button"
-                aria-expanded={expanded}
-                aria-controls={expanded ? detailId : undefined}
-                aria-label={`Details for ${plainTitle}`}
-                title="Details"
-                data-slot="checklist-item-expand"
-                onClick={onExpand}
-                className="grid size-6 place-items-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:size-8"
-              >
-                <ChevronRightIcon className={cn('size-3.5 transition-transform motion-reduce:transition-none', expanded && 'rotate-90')} aria-hidden="true" />
-              </button>
-            ) : null}
-            <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} actions={actions} {...(reordering ? { reordering } : {})} onToggleReordering={onToggleReordering} />
+            <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} actions={actions} links={menuLinks} onStart={onStartGap && !startGap ? onStartGap : undefined} starting={startingGap} {...(reordering ? { reordering } : {})} onToggleReordering={onToggleReordering} />
           </div>
         </div>
         {routineLabel || awaiting || due || sourceHref ? (
@@ -238,7 +194,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             {awaiting ? <span className="font-medium text-pending-strong">Awaiting you</span> : null}
             {due ? <ChecklistDueChip due={due} /> : null}
             {routineLabel && (!awaiting || routineLabel !== status.label) ? <span>{routineLabel}</span> : null}
-            {item.decisionHref && !expanded ? <Link to={item.decisionHref} className="underline underline-offset-2 hover:text-foreground">Open decision</Link> : null}
+            {item.decisionHref ? <Link to={item.decisionHref} className="underline underline-offset-2 hover:text-foreground">Open decision</Link> : null}
             {sourceHref ? (
               <Link to={sourceHref} data-slot="goal-checklist-source" title={item.routine?.source ?? 'The report that listed it'} className="underline underline-offset-2 hover:text-foreground">Source</Link>
             ) : null}
@@ -256,19 +212,8 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             ) : null}
           </div>
         ) : null}
-        {chips?.(detailId)}
+        {chips}
       </div>
-      {expanded ? (
-        <div id={detailId} data-slot="checklist-item-detail" className="mr-2 mb-1.5 ml-[calc(var(--checklist-title-indent)+--spacing(2))] flex min-w-0 flex-col gap-1.5 border-l border-border pt-0.5 pb-2 pl-2">
-          {/* The detail carries the item's one action (item-57061c); no second Open or result link here. */}
-          {detail}
-          {onStartGap && !item.done && !startGap ? (
-            <Button type="button" variant="outline" size="sm" disabled={startingGap} data-slot={`whats-left-start-${item.gapId}`} onClick={onStartGap} className="h-6 self-start px-2 text-label">
-              {startingGap ? 'Starting…' : 'Start task'}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
     </div>
   )
 }

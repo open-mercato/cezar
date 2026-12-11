@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { EllipsisIcon } from 'lucide-react'
 import { useRef, useState } from 'react'
+import { Link, type To } from 'react-router'
 
 import { cez, unwrap } from '@/api/client'
 import { goalQueryKeys } from '@/api/goals'
@@ -9,7 +10,7 @@ import {
   AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import type { GoalDetailResponse } from '@open-mercato/cezar-api-client'
 
 import type { ChecklistItemActions } from './goal-checklist-item-actions'
@@ -46,11 +47,17 @@ export function useRequestChecklistRemoval(managerId: string, goalId: string) {
   }).mutateAsync
 }
 
-/** A checklist row's ⋯ menu: Ask for status, Mark as done (or Reopen in Done), then Remove. */
-export function GoalChecklistRemovalControl({ item, onRequest, actions, reordering, onToggleReordering }: {
+/** A place a checklist row's ⋯ menu links to: its decision, PRs, project or chat message. */
+export type ChecklistMenuLink = { slot: string; label: string; href: To; external?: boolean; state?: unknown }
+
+/** A checklist row's ⋯ menu: its links and Start task, then Ask for status, Mark as done (or Reopen in Done), then Remove. */
+export function GoalChecklistRemovalControl({ item, onRequest, actions, links, onStart, starting = false, reordering, onToggleReordering }: {
   item: WhatsLeftItem
   onRequest: (item: WhatsLeftItem) => Promise<unknown>
   actions?: ChecklistItemActions | undefined
+  links?: readonly ChecklistMenuLink[] | undefined
+  onStart?: (() => void) | undefined
+  starting?: boolean
   reordering?: boolean
   onToggleReordering?: (() => void) | undefined
 }) {
@@ -104,6 +111,19 @@ export function GoalChecklistRemovalControl({ item, onRequest, actions, reorderi
         <DropdownMenuContent align="end" className="max-w-56" onCloseAutoFocus={(event) => {
           if (dialogOpen) event.preventDefault()
         }}>
+          {links?.map((link) => (
+            <DropdownMenuItem key={link.slot} asChild data-slot={link.slot}>
+              {link.external
+                ? <a href={typeof link.href === 'string' ? link.href : undefined} target="_blank" rel="noreferrer">{link.label}</a>
+                : <Link to={link.href} state={link.state}>{link.label}</Link>}
+            </DropdownMenuItem>
+          ))}
+          {onStart && !item.done ? (
+            <DropdownMenuItem data-slot={`whats-left-start-${item.gapId}`} disabled={starting} onSelect={onStart}>
+              {starting ? 'Starting…' : 'Start task'}
+            </DropdownMenuItem>
+          ) : null}
+          {links?.length || (onStart && !item.done) ? <DropdownMenuSeparator /> : null}
           {actions && !item.done ? (
             <DropdownMenuItem data-slot="checklist-item-ask-status" onSelect={() => void actions.askStatus(item)}>
               Ask for status

@@ -95,23 +95,10 @@ describe('goal checklist reorder controls', () => {
               renderRow={(row, control) => (
                 <ChecklistSidebarItem
                   item={row}
-                  expanded={false}
-                  onExpand={vi.fn()}
                   onRequestRemoval={vi.fn()}
-                  detail={null}
                   startingGap={false}
                   orderControl={control}
-                  chips={(detailId) => (
-                    <ChecklistQuickChips
-                      title={row.title}
-                      pr={pr}
-                      prStatus="open"
-                      remaining={0}
-                      expanded={false}
-                      detailId={detailId}
-                      onShowAll={vi.fn()}
-                    />
-                  )}
+                  chips={<ChecklistQuickChips title={row.title} pr={pr} prStatus="open" remaining={0} />}
                 />
               )}
             />
@@ -124,7 +111,7 @@ describe('goal checklist reorder controls', () => {
     expect(idle).toHaveLength(2)
     for (const row of idle) {
       expect(row.getAttribute('style') ?? '').not.toMatch(/translate/)
-      expect(row.querySelectorAll('[data-slot="checklist-item-expand"]')).toHaveLength(1)
+      expect(row.querySelectorAll('[data-slot="checklist-item-plain"]')).toHaveLength(1)
       expect(row.querySelectorAll('[data-slot="checklist-item-title"]')).toHaveLength(1)
     }
     expect(container.querySelector('[data-slot="checklist-item-title"]')?.textContent).toBe(first.title)
@@ -135,7 +122,7 @@ describe('goal checklist reorder controls', () => {
     rerender(paint([{ ...first, title: 'plugin debug mode' }, second]))
     const rows = [...container.querySelectorAll('[data-slot="goal-checklist-sortable-row"]')]
     expect(rows).toHaveLength(2)
-    expect(rows.flatMap((row) => [...row.querySelectorAll('[data-slot="checklist-item-expand"]')])).toHaveLength(2)
+    expect(rows.flatMap((row) => [...row.querySelectorAll('[data-slot="checklist-item-plain"]')])).toHaveLength(2)
     expect(screen.queryByText('review plugin debug mode')).toBeNull()
     expect([...container.querySelectorAll('[data-slot="checklist-item-title"]')].map((node) => node.textContent)).toEqual([
       'plugin debug mode', 'Document the risks',

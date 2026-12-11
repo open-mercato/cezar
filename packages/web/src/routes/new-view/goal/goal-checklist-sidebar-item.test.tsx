@@ -16,28 +16,15 @@ const linkedPr = { projectId: 'acme', number: 22948, url: 'https://github.com/ac
 const taskTitle = 'review plugin debug mode'
 const prTitle = 'plugin debug mode'
 
-function renderRow(row: WhatsLeftItem, expanded = false) {
+function renderRow(row: WhatsLeftItem) {
   return render(
     <StrictMode>
       <MemoryRouter>
         <ChecklistSidebarItem
           item={row}
-          expanded={expanded}
-          onExpand={vi.fn()}
           onRequestRemoval={vi.fn()}
-          detail={null}
           startingGap={false}
-          chips={(detailId) => (
-            <ChecklistQuickChips
-              title={row.title}
-              pr={linkedPr}
-              prStatus="open"
-              remaining={1}
-              expanded={expanded}
-              detailId={detailId}
-              onShowAll={vi.fn()}
-            />
-          )}
+          chips={<ChecklistQuickChips title={row.title} pr={linkedPr} prStatus="open" remaining={1} />}
         />
       </MemoryRouter>
     </StrictMode>,
@@ -45,47 +32,59 @@ function renderRow(row: WhatsLeftItem, expanded = false) {
 }
 
 function titleNodes(container: HTMLElement) {
-  return [...container.querySelectorAll('[data-slot="checklist-item-expand"]')]
+  return [...container.querySelectorAll('[data-slot="checklist-item-plain"], [data-slot="checklist-item-open"]')]
 }
 
-describe('ChecklistSidebarItem', () => {
-  it('keeps the complete title and lets chips act independently of expansion', () => {
-    const onExpand = vi.fn()
-    const onChipClick = vi.fn()
-    const props = {
-      item,
-      onExpand,
-      onRequestRemoval: vi.fn(),
-      detail: 'Release notes status',
-      startingGap: false,
-      chips: () => <button onClick={onChipClick}>Release notes task</button>,
-    }
-    const { rerender } = render(<ChecklistSidebarItem {...props} expanded={false} />, { wrapper: MemoryRouter })
+/** A row's title node, and the status its aria-describedby points at. */
+function rowTitle(container: HTMLElement) {
+  const node = titleNodes(container)[0] as HTMLElement
+  const description = node.getAttribute('aria-describedby')
+  return { node, status: description ? document.getElementById(description)?.textContent : undefined }
+}
 
-    const title = screen.getByRole('button', { name: item.title })
+const base = { onRequestRemoval: vi.fn(), startingGap: false }
+
+describe('ChecklistSidebarItem', () => {
+  it('keeps the complete title, never expands, and lets chips act on their own (spec 2026-12-11 §4)', () => {
+    const onChipClick = vi.fn()
+    const { container } = render(
+      <ChecklistSidebarItem {...base} item={item} chips={<button onClick={onChipClick}>Release notes task</button>} />,
+      { wrapper: MemoryRouter },
+    )
+    const { node: title } = rowTitle(container)
     const chip = screen.getByRole('button', { name: 'Release notes task' })
-    expect(title.getAttribute('aria-expanded')).toBe('false')
     expect(title.getAttribute('title')).toBe(item.title)
     expect(title.firstElementChild?.classList.contains('truncate')).toBe(true)
+    expect(title.hasAttribute('aria-expanded')).toBe(false)
     const titleLine = title.closest('[data-slot="checklist-item-title-line"]')!
     // An item with no task says so between its title and its chips (spec 2026-12-11 §4).
     expect(titleLine.nextElementSibling?.getAttribute('data-slot')).toBe('checklist-item-not-started')
     expect(titleLine.nextElementSibling?.nextElementSibling).toBe(chip)
-    expect(screen.queryByText(props.detail)).toBeNull()
     fireEvent.click(chip)
     expect(onChipClick).toHaveBeenCalledOnce()
-    expect(onExpand).not.toHaveBeenCalled()
-
     fireEvent.click(title)
-    expect(onExpand).toHaveBeenCalledOnce()
-    rerender(<ChecklistSidebarItem {...props} expanded />)
-    expect(title.getAttribute('aria-expanded')).toBe('true')
-    expect(title.textContent).toBe(item.title)
-    expect(title.firstElementChild?.classList.contains('truncate')).toBe(false)
-    expect(document.getElementById(title.getAttribute('aria-controls')!)?.textContent).toContain(props.detail)
-    expect(screen.getByText(props.detail)).toBeTruthy()
-    // The detail carries the item's one action (item-57061c): the row adds no Open link of its own.
-    expect(screen.queryByRole('link', { name: 'Open' })).toBeNull()
+    // No chevron, no detail: the row's extras live in its ⋯ menu.
+    expect(container.querySelector('[data-slot="checklist-item-expand"]')).toBeNull()
+    expect(container.querySelector('[data-slot="checklist-item-detail"]')).toBeNull()
+  })
+
+  it('lists the row’s links and Start task in its ⋯ menu', () => {
+    const onStartGap = vi.fn()
+    render(<ChecklistSidebarItem
+      {...base}
+      item={{ ...item, task: { projectId: 'acme', runId: 'r1' } }}
+      taskHref="/ws/ws/goals/g/tasks/acme/r1"
+      onStartGap={onStartGap}
+      menuLinks={[
+        { slot: 'checklist-item-pr-acme#7', label: 'Open PR #7', href: 'https://github.com/acme/widget/pull/7', external: true },
+        { slot: 'goal-checklist-project', label: 'Tasks in acme', href: '/p/acme/tasks' },
+      ]}
+    />, { wrapper: MemoryRouter })
+    fireEvent.keyDown(screen.getByRole('button', { name: `Actions for ${item.title}` }), { key: 'Enter' })
+    expect(screen.getByRole('menuitem', { name: 'Open PR #7' }).getAttribute('href')).toBe('https://github.com/acme/widget/pull/7')
+    expect(screen.getByRole('menuitem', { name: 'Tasks in acme' }).getAttribute('href')).toBe('/p/acme/tasks')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start task' }))
+    expect(onStartGap).toHaveBeenCalledOnce()
   })
 
   it('says on the row whether a review left unposted is closed or still needs a decision', () => {
@@ -102,16 +101,13 @@ describe('ChecklistSidebarItem', () => {
   it('overlays the reorder handle before the title, with no status circle and no reserved gutter', () => {
     render(<ChecklistSidebarItem
       item={item}
-      expanded={false}
-      onExpand={vi.fn()}
       onRequestRemoval={vi.fn()}
-      detail={null}
       startingGap={false}
       orderControl={<button type="button">Reorder {item.title}</button>}
     />, { wrapper: MemoryRouter })
 
     const handle = screen.getByRole('button', { name: `Reorder ${item.title}` })
-    const title = screen.getByRole('button', { name: item.title, description: 'Open' })
+    const title = document.querySelector<HTMLElement>('[data-slot="checklist-item-plain"]')!
     expect(handle.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.queryByRole('img', { name: 'Open' })).toBeNull()
     const slot = handle.closest('[data-slot="checklist-item-reorder"]')!
@@ -128,16 +124,16 @@ describe('ChecklistSidebarItem', () => {
 
   it('shows "Awaiting you" on a row waiting on the user, with or without running work', () => {
     const waiting = { ...item, linkedTaskState: 'waiting_on_you' as const }
-    const props = { item: waiting, expanded: false, onExpand: vi.fn(), onRequestRemoval: vi.fn(), detail: null, startingGap: false }
+    const props = { item: waiting, onRequestRemoval: vi.fn(), startingGap: false }
     const { container, rerender } = render(<ChecklistSidebarItem {...props} />, { wrapper: MemoryRouter })
     expect(container.querySelector('[data-slot="checklist-item-attention"]')!.textContent).toBe('Awaiting you')
     // Focus reads the description, browse mode the visible line: each hears the status once.
-    expect(screen.getByRole('button', { name: item.title, description: 'Awaiting you' })).toBeTruthy()
+    expect(rowTitle(container).status).toBe('Awaiting you')
 
     rerender(<ChecklistSidebarItem {...props} running />)
     expect(container.querySelector('[data-slot="checklist-item-attention"]')!.textContent).toBe('Awaiting you')
     expect(screen.getByText('Awaiting you', { selector: '[data-slot="checklist-item-attention"] span' }).hasAttribute('aria-hidden')).toBe(false)
-    expect(screen.getByRole('button', { name: item.title, description: 'Awaiting you · work is running' })).toBeTruthy()
+    expect(rowTitle(container).status).toBe('Awaiting you · work is running')
 
     rerender(<ChecklistSidebarItem {...props} item={{ ...waiting, done: true }} />)
     expect(container.querySelector('[data-slot="checklist-item-attention"]')).toBeNull()
@@ -146,22 +142,16 @@ describe('ChecklistSidebarItem', () => {
   it('shimmers the title of a working item and keeps phone reorder mode handles in their own slot', () => {
     const { container, rerender } = render(<ChecklistSidebarItem
       item={item}
-      expanded={false}
-      onExpand={vi.fn()}
       onRequestRemoval={vi.fn()}
-      detail={null}
       startingGap={false}
       running
     />, { wrapper: MemoryRouter })
     expect(container.querySelector('[data-slot="checklist-item-title"]')!.classList.contains('shimmer')).toBe(true)
-    expect(screen.getByRole('button', { name: item.title, description: 'Working' })).toBeTruthy()
+    expect(rowTitle(container).status).toBe('Working')
 
     rerender(<ChecklistSidebarItem
       item={item}
-      expanded={false}
-      onExpand={vi.fn()}
       onRequestRemoval={vi.fn()}
-      detail={null}
       startingGap={false}
       reordering
       orderControl={<button type="button">Reorder {item.title}</button>}
@@ -170,21 +160,17 @@ describe('ChecklistSidebarItem', () => {
     expect(screen.getByRole('button', { name: `Reorder ${item.title}` }).closest('[data-slot="checklist-item-reorder"]')!.className).not.toContain('absolute')
   })
 
-  it('uses a touch hold to enter reorder mode without expanding the item', () => {
+  it('uses a touch hold on the title to enter reorder mode', () => {
     vi.useFakeTimers()
     try {
-      const onExpand = vi.fn()
       const onToggleReordering = vi.fn()
       render(<ChecklistSidebarItem
         item={item}
-        expanded={false}
-        onExpand={onExpand}
         onRequestRemoval={vi.fn()}
-        detail={null}
         startingGap={false}
         onToggleReordering={onToggleReordering}
       />, { wrapper: MemoryRouter })
-      const title = screen.getByRole('button', { name: item.title })
+      const title = document.querySelector<HTMLElement>('[data-slot="checklist-item-plain"]')!
       expect(fireEvent.keyDown(title, { key: 'ArrowDown' })).toBe(true)
       expect(fireEvent.keyDown(title, { key: 'Enter', shiftKey: true })).toBe(true)
       expect(fireEvent.contextMenu(title, { button: 2 })).toBe(true)
@@ -207,7 +193,6 @@ describe('ChecklistSidebarItem', () => {
       fireEvent.pointerUp(title, { pointerType: 'touch' })
       fireEvent.click(title, { detail: 1 })
       expect(onToggleReordering).toHaveBeenCalledOnce()
-      expect(onExpand).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
     }
@@ -216,13 +201,10 @@ describe('ChecklistSidebarItem', () => {
   it('keeps confirmation and start-task actions separate', () => {
     const props = {
       item,
-      expanded: true,
-      onExpand: vi.fn(),
       onRequestRemoval: vi.fn(),
-      detail: null,
       onStartGap: vi.fn(),
     }
-    const { rerender } = render(<ChecklistSidebarItem {...props} startingGap={false} />, { wrapper: MemoryRouter })
+    const { container, rerender } = render(<ChecklistSidebarItem {...props} startingGap={false} />, { wrapper: MemoryRouter })
 
     expect(screen.queryByRole('img', { name: 'Open' })).toBeNull()
     fireEvent.keyDown(screen.getByRole('button', { name: `Actions for ${item.title}` }), { key: 'Enter' })
@@ -239,7 +221,7 @@ describe('ChecklistSidebarItem', () => {
     expect(starting.disabled).toBe(true)
 
     rerender(<ChecklistSidebarItem {...props} item={{ ...item, done: true }} startingGap={false} />)
-    expect(screen.getByRole('button', { name: item.title, description: 'Done' })).toBeTruthy()
+    expect(rowTitle(container).status).toBe('Done')
     expect(screen.queryByRole('button', { name: 'Start task' })).toBeNull()
   })
 
@@ -252,7 +234,6 @@ describe('ChecklistSidebarItem', () => {
     expect(titleNodes(container)).toHaveLength(1)
     expect(container.querySelectorAll('[data-slot="checklist-item-title"]')).toHaveLength(1)
     const expand = titleNodes(container)[0]!
-    expect(expand.className).toContain("after:content-['']")
     expect(expand.className).toContain('relative')
     expect(expand.textContent).toBe(taskTitle)
     expect(expand.getAttribute('title')).toBe(taskTitle)
@@ -263,22 +244,9 @@ describe('ChecklistSidebarItem', () => {
         <MemoryRouter>
           <ChecklistSidebarItem
             item={{ ...row, title: prTitle }}
-            expanded={false}
-            onExpand={vi.fn()}
             onRequestRemoval={vi.fn()}
-            detail={null}
             startingGap={false}
-            chips={(detailId) => (
-              <ChecklistQuickChips
-                title={prTitle}
-                pr={linkedPr}
-                prStatus="open"
-                remaining={1}
-                expanded={false}
-                detailId={detailId}
-                onShowAll={vi.fn()}
-              />
-            )}
+            chips={<ChecklistQuickChips title={prTitle} pr={linkedPr} prStatus="open" remaining={1} />}
           />
         </MemoryRouter>
       </StrictMode>,
@@ -300,10 +268,7 @@ describe('ChecklistSidebarItem', () => {
         <MemoryRouter>
           <ChecklistSidebarItem
             item={next}
-            expanded={false}
-            onExpand={vi.fn()}
             onRequestRemoval={vi.fn()}
-            detail={null}
             startingGap={false}
           />
         </MemoryRouter>
@@ -334,7 +299,7 @@ describe('ChecklistSidebarItem', () => {
 
     it('renders one title, the due or overdue chip and a source link', () => {
       const [row] = deriveWhatsLeftItems(goal([brief('a', 'Finish the API contract tests', '2000-01-01')]), [], undefined, scope)
-      render(<ChecklistSidebarItem item={row!} expanded={false} onExpand={vi.fn()} onRequestRemoval={vi.fn()} detail={null} startingGap={false} />, { wrapper: MemoryRouter })
+      render(<ChecklistSidebarItem item={row!} onRequestRemoval={vi.fn()} startingGap={false} />, { wrapper: MemoryRouter })
       expect(screen.getAllByText('Finish the API contract tests')).toHaveLength(1)
       const chip = document.querySelector('[data-slot="goal-checklist-due"]')!
       expect(chip.getAttribute('data-due')).toBe('overdue')

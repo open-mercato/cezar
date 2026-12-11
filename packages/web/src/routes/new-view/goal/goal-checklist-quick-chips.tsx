@@ -62,16 +62,14 @@ export function ChecklistPrChip({ pr, status, title, compact = false }: {
   )
 }
 
-export function ChecklistQuickChips({ title, pr, prStatus, remaining, expanded, detailId, onShowAll, diff }: {
+export function ChecklistQuickChips({ title, pr, prStatus, remaining, diff }: {
   title: string
   /** The item's task's changed lines, when known. */
   diff?: { adds: number; dels: number } | undefined
   pr: ItemPr | undefined
   prStatus: ReferenceStatus | undefined
+  /** More PRs, listed in the row's ⋯ menu. */
   remaining: number
-  expanded: boolean
-  detailId: string
-  onShowAll: () => void
 }) {
   if (!pr && remaining === 0 && !diff) return null
   return (
@@ -79,17 +77,14 @@ export function ChecklistQuickChips({ title, pr, prStatus, remaining, expanded, 
       {diff ? <ChecklistDiffSignal adds={diff.adds} dels={diff.dels} /> : null}
       {pr ? <ChecklistPrChip pr={pr} status={prStatus} title={title} compact /> : null}
       {remaining > 0 ? (
-        <button
-          type="button"
+        <span
           data-slot="goal-checklist-more"
-          aria-label={`Show all work for ${title}, ${remaining} more`}
-          aria-expanded={expanded}
-          aria-controls={expanded ? detailId : undefined}
-          onClick={onShowAll}
-          className="shrink-0 rounded-full px-1 text-meta font-medium tabular-nums text-soft-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-7 pointer-coarse:min-w-7"
+          title={`${remaining} more in the ⋯ menu`}
+          aria-label={`${remaining} more PRs for ${title}`}
+          className="shrink-0 px-1 text-meta font-medium tabular-nums text-soft-foreground"
         >
           +{remaining}
-        </button>
+        </span>
       ) : null}
     </div>
   )
