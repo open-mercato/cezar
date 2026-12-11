@@ -280,7 +280,7 @@ export function ChatFirstTask({
         // A phone has no room for a panel: its cards ride on one scrolling row above the chat.
         <WorkCards run={run} app={app} onOpenChanges={changesCard} onOpenApp={openApp} className="shrink-0 flex-row overflow-x-auto border-b border-border p-2 [&>*]:min-w-[220px]" />
       ) : null}
-      <div data-slot="chat-first-stage" className="flex min-h-0 min-w-0 flex-1">
+      <div data-slot="chat-first-stage" className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <div
           ref={chatRef}
           data-slot="chat-first-chat"
@@ -289,7 +289,11 @@ export function ChatFirstTask({
             pane ? 'w-[clamp(300px,34%,520px)] shrink-0 border-r border-border max-md:hidden' : 'flex-1',
           )}
         >
-          <ConversationColumn run={run} onMarkedUnread={onMarkedUnread} onOpenReference={openReference} />
+          {/* The scroller a workspace column gives its view (`workspace-columns.tsx`): the chat's
+              composer docks to it. */}
+          <div data-slot="main" className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
+            <ConversationColumn run={run} onMarkedUnread={onMarkedUnread} onOpenReference={openReference} />
+          </div>
         </div>
         {pane ? (
           <section data-slot="task-pane" data-pane={pane} aria-label={paneTitle(pane)} className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -311,7 +315,7 @@ export function ChatFirstTask({
                 </Button>
               </IconTooltip>
             </div>
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col">{paneView(pane)}</div>
+            <div data-slot="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">{paneView(pane)}</div>
           </section>
         ) : null}
         {phone ? null : pane ? (
