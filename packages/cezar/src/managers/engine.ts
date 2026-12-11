@@ -375,8 +375,11 @@ const firstLine = (text: string | undefined, limit: number): string | undefined 
 
 type PendingFollowup = ManagerState['followups'][number];
 
-/** An action's outcome; `final`: a merge refusal no Retry can change (disconnected, access lowered, stale head). */
-type MergeAttempt = { ok: boolean; result: string; dismissed?: boolean; mergeOutcome?: GithubMergeOutcome; final?: boolean; bypassed?: boolean };
+/**
+ * An action's outcome; `final`: a merge refusal no Retry can change (disconnected, access lowered).
+ * `movedTo`: an automatic merge refused because the head moved; the card is re-pinned there, never closed.
+ */
+type MergeAttempt = { ok: boolean; result: string; dismissed?: boolean; mergeOutcome?: GithubMergeOutcome; final?: boolean; bypassed?: boolean; movedTo?: string };
 
 /** By event identity, never text: the same task waiting again mid-turn reads the same and is still news. */
 const withoutHeard = (pending: PendingFollowup[], heard: PendingFollowup[]): PendingFollowup[] => {
@@ -6121,7 +6124,19 @@ export class ManagerEngine {
         this.settleAction(id, current, 'dismissed', MERGE_PROPOSALS_OFF_RESULT);
         continue;
       }
-      // A push after the proposal (or a lost project) never clears: close the card as an approval would.
+      // New commits since the proposal: re-pin the card at the new head and keep it waiting, so a later
+      // check (or the user's approval) merges what is there now. Nothing for the user to do.
+      if (outcome.movedTo) {
+        const repinned = { ...current, status: 'pending' as const, action: { ...action, headSha: outcome.movedTo } };
+        this.publish(id, repinned, true);
+        if (this.autoMergeBlocked.get(card.id) !== 'moved') {
+          this.autoMergeBlocked.set(card.id, 'moved');
+          this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `#${action.number} got new commits since it was proposed. Its card now points at the new head, and it merges once GitHub allows it.` }, true);
+        }
+        this.emitChange(id);
+        continue;
+      }
+      // A lost project never clears: close the card as an approval would.
       if (outcome.final) {
         this.settleAction(id, current, 'failed', outcome.result);
         this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `Couldn’t merge #${action.number} automatically: ${why}. A retry cannot change that, so the card is closed.` }, true);
@@ -6467,7 +6482,12 @@ export class ManagerEngine {
     if (body.mergeState.eligibility === 'queued') return settled('queued');
     const method = mergeMethod ?? action.method ?? body.mergeState.defaultMethod ?? body.mergeState.methods[0];
     if (!method) return { ok: false, result: 'This repository allows no merge method.' };
-    // The head the user was shown: a push after the proposal refuses instead of merging unseen code.
+    // The head the card pinned. An automatic merge refuses a push after it; one the user approved merges the
+    // current head (the card warns about the new commits), still pinned so a later push never merges unseen.
+    const freshHead = body.mergeState.headSha;
+    const moved = (code: unknown) => (code === 'stale-head' && freshHead !== action.headSha ? { movedTo: freshHead } : {});
+    // Approved, yet a push landed mid-merge (gh's head pin held): nothing for the user to review, Retry merges it.
+    const said = (code: unknown, error: string) => (userApproved && code === 'stale-head' ? 'New commits landed while it merged. Retry merges the current head.' : error);
     const input = {
       method, expectedHeadSha: action.headSha ?? body.mergeState.headSha,
       ...(action.prUrl ? { url: action.prUrl } : {}),
@@ -6482,7 +6502,7 @@ export class ManagerEngine {
           && (auto === undefined || this.mergeModeFor(owner, auto.sources) === 'auto')
           && (!admin || this.mergeWithoutReviewFor(owner, auto?.sources ?? []));
       });
-      if (!('outcome' in merged)) return { ok: false, result: merged.error, ...(merged.code === 'stale-head' ? { final: true } : {}) };
+      if (!('outcome' in merged)) return { ok: false, result: said(merged.code, merged.error), ...moved(merged.code) };
       return settled(merged.outcome, 'bypassed' in merged && merged.bypassed === true, 'bypassedRules' in merged ? merged.bypassedRules : undefined, 'mergeCommitSha' in merged ? merged.mergeCommitSha : undefined);
     }
     // Standalone engine consumers can supply the cockpit's project route as their executor.
@@ -6497,7 +6517,7 @@ export class ManagerEngine {
       return { ok: false, result: 'GitHub did not confirm the merge.' };
     }
     const refusal = (await merged.clone().json().catch(() => ({}))) as { code?: unknown };
-    return { ok: false, result: (await ManagerEngine.refusalOf(merged)).error, ...(refusal.code === 'stale-head' ? { final: true } : {}) };
+    return { ok: false, result: said(refusal.code, (await ManagerEngine.refusalOf(merged)).error), ...moved(refusal.code) };
   }
 
   /** Reached only from an approved `add-job`; the cockpit edits jobs through `update`. */

@@ -4543,6 +4543,18 @@ async function adminPermission(repoRoot: string, repoRef: GithubRepoRef | null, 
   return answer === undefined || answer === null ? 'unknown' : answer ? 'yes' : 'no';
 }
 
+const compareSchema = z.object({ ahead_by: z.number().int().nonnegative() });
+
+/** Commits on `to` that `from` lacks (a merge card's "new commits"); undefined when GitHub cannot say. */
+async function countCommitsSince(repoRoot: string, repoRef: GithubRepoRef, from: string, to: string): Promise<number | undefined> {
+  try {
+    const out = await gh(repoRoot, ['api', `repos/${repoRef.owner}/${repoRef.repo}/compare/${from}...${to}`, '--hostname', repoRef.host ?? GITHUB_COM]);
+    return compareSchema.parse(JSON.parse(out)).ahead_by;
+  } catch {
+    return undefined;
+  }
+}
+
 async function mergePullRequest(
   repoRoot: string,
   repoRef: GithubRepoRef | null,
@@ -4643,7 +4655,12 @@ async function mergePullRequest(
       if (current.state === 'merged') return alreadyMerged();
       if (current.eligibility === 'queued') return queued();
       if (current.headSha !== input.expectedHeadSha) {
-        return { merged: false, status: 409, error: 'The pull request head changed. Review the new commits before merging.', code: 'stale-head', current };
+        // The user approved this merge: new commits are a warning on the card, never a block. The head
+        // just read is pinned instead, so nothing pushed after this read merges unseen.
+        if (input.userApproved !== true) {
+          return { merged: false, status: 409, error: 'The pull request head changed. Review the new commits before merging.', code: 'stale-head', current };
+        }
+        approval.head = current.headSha;
       }
       if (!current.methods.includes(input.method)) {
         return { merged: false, status: 409, error: 'That merge method is no longer enabled.', code: 'disabled-method', current };
@@ -4695,7 +4712,7 @@ async function mergePullRequest(
       }
       let dispatchedMethod: ForgeMergeMethod | undefined;
       try {
-        const { stderr } = await runGh(repoRoot, ['pr', 'merge', target.url, `--${input.method}`, '--match-head-commit', input.expectedHeadSha, ...(bypass ? ['--admin'] : [])], 15_000, stillApproved);
+        const { stderr } = await runGh(repoRoot, ['pr', 'merge', target.url, `--${input.method}`, '--match-head-commit', approval.head, ...(bypass ? ['--admin'] : [])], 15_000, stillApproved);
         // gh can exit zero without sending the selected merge (an already merged PR or a queue race).
         if (!/was already merged|merge strategy for .* is set by the merge queue/i.test(stderr)) dispatchedMethod = input.method;
       } catch (error) {
@@ -4802,6 +4819,8 @@ export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | nu
     },
 
     prMergeState: (number, opts) => fetchPrMergeState(repoRoot, repoRef, number, opts?.refresh, mergeLiveInTrial),
+
+    commitsSince: (from, to) => (repoRef ? countCommitsSince(repoRoot, repoRef, from, to) : Promise.resolve(undefined)),
 
     mergePR: (number, input, stillApproved) => mergePullRequest(repoRoot, repoRef, number, input, stillApproved, mergeLiveInTrial),
 

@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import { actionTitle, handoffQuestion, inlineReferenceText } from '@/lib/managers'
-import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, type DecideAction } from '@/routes/manager/manager-approval'
+import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, MovedHeadWarning, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm, otherAnswerText } from '@/routes/task-thread/ask-card'
 import { AskStatusSlotContext } from '@/routes/task-thread/ask-revision'
@@ -187,6 +187,7 @@ function MergeButtons({ decision, task, onDecide }: { decision: Action & { actio
           </Button>
         ) : null}
       </div>
+      {decision.status === 'pending' ? <MovedHeadWarning action={decision.action} className="text-label" /> : null}
       {!selectedMethod ? <p data-slot="goal-merge-method-hint" className="text-meta text-muted-foreground">Choose a merge method first.</p> : null}
       {busy === 'approve' ? <p role="status" data-slot="goal-merge-running" className="text-meta text-muted-foreground">Merging on GitHub as you…</p>
         : error ? <p role="alert" data-slot="goal-merge-error" className="break-words text-label text-danger">Not merged: {error}</p>

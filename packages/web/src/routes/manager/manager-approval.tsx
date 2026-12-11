@@ -1,8 +1,8 @@
-import { CircleAlertIcon, CircleCheckIcon, ClockIcon, ExternalLinkIcon, GitMergeIcon, ForwardIcon, PlugIcon, ZapIcon, type LucideIcon } from 'lucide-react'
+import { CircleAlertIcon, CircleCheckIcon, ClockIcon, ExternalLinkIcon, GitMergeIcon, ForwardIcon, PlugIcon, TriangleAlertIcon, ZapIcon, type LucideIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { useProjects, useWorkspaceUiState, type ReferenceStatusRequest } from '@/api/queries'
+import { useMergeCardHead, useProjects, useWorkspaceUiState, type ReferenceStatusRequest } from '@/api/queries'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext } from '@/components/chat/chat-reference-scope'
 import { chipClass } from '@/components/chip'
@@ -74,7 +74,7 @@ const statusOf = (message: ActionMessage) => {
 
 /** Keyed by string: a type from a newer server must still get a sheet, never a crash. */
 const SHEET_COPY: Record<string, { title: string; confirm: string; effect: string } | undefined> = {
-  'merge-pr': { title: 'Merge this pull request?', confirm: 'Merge', effect: 'The merge is refused if the pull request changed after this proposal.' },
+  'merge-pr': { title: 'Merge this pull request?', confirm: 'Merge', effect: 'It merges the pull request as it is now; new commits since this proposal are flagged on the card.' },
   'enable-automation': { title: 'Enable this automation?', confirm: 'Enable', effect: 'It starts launching tasks on its own. It is refused if the automation was edited after this proposal.' },
   'add-job': { title: 'Add this job?', confirm: 'Add job', effect: 'It runs unattended on this interval until you remove it.' },
   'connector-call': { title: 'Make this call?', confirm: 'Make call', effect: 'cezar makes exactly this call with these arguments, and nothing else.' },
@@ -184,7 +184,7 @@ function CardFacts({ action, projectName, origin, observedMerge }: { action: Man
           {action.headSha ? (
             <>
               <code title={action.headSha} className="font-mono text-xs">{action.headSha.slice(0, SHORT_SHA)}</code>
-              <span className="text-xs text-muted-foreground"> · pinned, a new push refuses</span>
+              <span className="text-xs text-muted-foreground"> · as proposed</span>
             </>
           ) : 'Latest at merge'}
         </Fact>
@@ -244,6 +244,48 @@ function CardFacts({ action, projectName, origin, observedMerge }: { action: Man
       <Fact label="Name">{action.name ?? action.automationId}</Fact>
       {action.revision === undefined ? null : <Fact label="Revision">{action.revision}</Fact>}
     </>
+  )
+}
+
+/** The compare view between two heads, from the PR's own URL. */
+export function compareUrl(prUrl: string | undefined, from: string, to: string): string | undefined {
+  const repo = prUrl?.match(/^(https:\/\/[^/]+\/[^/]+\/[^/]+)\/pull\/\d+/)?.[1]
+  return repo ? `${repo}/compare/${from}...${to}` : undefined
+}
+
+/**
+ * New commits since the card pinned its head (#2769): a warning, never a block. Approving merges the
+ * current head; the read refreshes each time the card mounts.
+ */
+export function MovedHeadWarning({ action, className }: { action: Extract<ManagerActionRequest, { type: 'merge-pr' }>; className?: string }) {
+  const pinned = action.headSha && /^[0-9a-f]{40}$/i.test(action.headSha) ? action.headSha : undefined
+  const { data } = useMergeCardHead(action.projectId, action.number, pinned)
+  if (!pinned || data?.available !== true || data.mergeState.state !== 'open') return null
+  const live = data.mergeState.headSha
+  if (live.toLowerCase() === pinned.toLowerCase()) return null
+  const count = data.newCommits
+  const text = count === undefined
+    ? 'The branch changed since this was proposed'
+    : count === 0
+      ? 'The branch was rewritten since this was proposed'
+      : `${count} new ${count === 1 ? 'commit' : 'commits'} since this was proposed`
+  const href = compareUrl(action.prUrl ?? data.mergeState.url, pinned, live)
+  return (
+    <p data-slot="manager-merge-moved-head" className={cn('flex items-start gap-1.5 text-sm text-warning', className)}>
+      <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+      <span className="min-w-0 break-words">
+        {text}. Merging takes the pull request as it is now.
+        {href ? (
+          <>
+            {' '}
+            <a href={href} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">
+              Compare changes
+              <ExternalLinkIcon aria-hidden="true" className="ml-0.5 inline size-3 align-[-1px]" />
+            </a>
+          </>
+        ) : null}
+      </span>
+    </p>
   )
 }
 
@@ -550,6 +592,7 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
         <dl className="flex flex-col gap-1.5">
           <CardFacts action={action} projectName={projectName} origin={origin} observedMerge={message.mergeOutcome === 'queued' || message.mergeOutcome === 'already-merged'} />
         </dl>
+        {action.type === 'merge-pr' && message.status === 'pending' ? <MovedHeadWarning action={action} /> : null}
       </ReferenceStatusProvider>
       {/* What will actually run. Three lines here: a prompt can be 20,000 characters, and a nested
           scroller inside the chat traps a thumb. The sheet has it all, with any setting. */}

@@ -71,6 +71,7 @@ describe('managerSystemPrompt and the manager goal', () => {
       expect(prompt).toContain('For each conflicting one whose branch cezar can push to (no `no-push` in `cez-manager prs`), resolve the conflicts now: continue its existing fix task with `task say`, or start one with `task create`');
       expect(prompt).toContain('A conflicting one marked `no-push` is a fork its author must fix');
       expect(prompt).toContain('never bypass a review because the user is an admin');
+      expect(prompt).toContain('Never report a moved head as a reason to review, re-propose or wait.');
       expect(prompt).toContain('A pull request that only lacks a review approval goes through the command too');
       expect(prompt).toContain('Never just list pull requests that already have cards');
     }

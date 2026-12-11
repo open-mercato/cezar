@@ -235,6 +235,26 @@ describe('human GitHub merge executor', () => {
     expect(writes()).toEqual([]);
   });
 
+  describe('a head that moved after the proposal', () => {
+    it('merges the current head when the user approved, pinning it with --match-head-commit', async () => {
+      stub({ moved: true });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, userApproved: true })).resolves.toMatchObject({ outcome: 'merged', mergeCommitSha: mergeCommit });
+      expect(writes()).toEqual([['pr', 'merge', target, '--squash', '--match-head-commit', nextHead]]);
+    });
+
+    it('still refuses an automatic merge, with no write', async () => {
+      stub({ moved: true });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ status: 409, code: 'stale-head' });
+      expect(writes()).toEqual([]);
+    });
+
+    it('keeps every other safeguard for an approved merge: a conflict still refuses', async () => {
+      stub({ moved: true, mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, userApproved: true })).resolves.toMatchObject({ status: 409 });
+      expect(writes()).toEqual([]);
+    });
+  });
+
   describe('admin bypass (automatic merges)', () => {
     const adminReads = () => command.mock.calls.map(([args]) => args).filter((args) => args.some((arg: string) => arg.includes('viewerCanMergeAsAdmin')));
 
