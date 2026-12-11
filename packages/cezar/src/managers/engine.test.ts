@@ -987,7 +987,8 @@ describe('ManagerEngine', () => {
       const restarted = makeEngine();
       restarted.start();
       expect(store.message(id, 's')).toMatchObject({ streaming: false, stopped: true, text: 'half' });
-      expect(store.message(id, 'a')).toMatchObject({ status: 'failed' });
+      // A merge card stays actionable: GitHub knows whether it merged, Retry asks again.
+      expect(store.message(id, 'a')).toMatchObject({ status: 'pending', mergeError: { reason: expect.stringContaining('cezar restarted') } });
       // Nobody pressed Stop: the chat has to say what really cut the reply short.
       expect(store.messages(id).filter((message) => message.kind === 'notice').map((message) => 'text' in message && message.text))
         .toEqual(['cezar restarted during this reply.']);
@@ -1540,8 +1541,8 @@ describe('ManagerEngine', () => {
       const proposed = await engine.propose(id, { action: { type: 'merge-pr', projectId: 'alpha', number: 7 } });
       if ('error' in proposed) throw proposed;
       await engine.update(id, { access: 'read' });
-      await engine.decide(id, proposed.actionId, 'approve');
-      expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'failed' });
+      expect(await engine.decide(id, proposed.actionId, 'approve')).toMatchObject({ status: 409 });
+      expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending', mergeError: { reason: expect.any(String) } });
       expect(requests.some((request) => request.path.endsWith('/merge'))).toBe(false);
     });
 
@@ -5075,6 +5076,46 @@ describe('ManagerEngine', () => {
         expect((await engine.summary(id))?.pendingActions).toBe(0);
       });
 
+      it('never bypasses branch rules beyond the guarded review for an unattended merge', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => ({ outcome: 'merged', merged: true, number: 7, url: pr, method: 'squash' }));
+        const engine = makeEngine({ merge: executor, projects: ownProjects });
+        const id = await create(engine);
+        await engine.update(id, { mergeProposals: 'auto' });
+        await engine.propose(id, { action: merge });
+        expect(executor.mock.calls[0]?.[2]).not.toHaveProperty('userApproved');
+      });
+
+      it('a merge the user approves may bypass branch rules, and says which', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => ({ outcome: 'merged', merged: true, number: 7, url: pr, method: 'squash', bypassed: true, bypassedRules: 'review required; check failing: build', mergeCommitSha: 'abcdef0123456789' }));
+        const engine = makeEngine({ merge: executor, projects: ownProjects });
+        const id = await create(engine);
+        const proposed = await engine.propose(id, { action: merge });
+        if ('error' in proposed) throw proposed;
+        expect(await engine.decide(id, proposed.actionId, 'approve', {}, false, undefined, undefined, 'squash')).toEqual({ ok: true });
+        expect(executor.mock.calls[0]?.[2]).toMatchObject({ userApproved: true });
+        expect(executor.mock.calls[0]?.[2]).not.toHaveProperty('admin');
+        const result = 'Merged #7 (bypassed branch rules: review required; check failing: build, merge commit abcdef0)';
+        expect(actions(id)[0]).toMatchObject({ status: 'done', result });
+        expect(notices(id)).toContain(`${result}.`);
+      });
+
+      it('a refused approval stays open, and Retry merges the same card', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>()
+          .mockResolvedValueOnce({ merged: false, status: 409, error: 'Merge conflict: resolve the conflicts before merging.', code: 'blocked' })
+          .mockResolvedValueOnce({ outcome: 'merged', merged: true, number: 7, url: pr, method: 'squash' });
+        const engine = makeEngine({ merge: executor, projects: ownProjects });
+        const id = await create(engine);
+        const proposed = await engine.propose(id, { action: merge });
+        if ('error' in proposed) throw proposed;
+        expect(await engine.decide(id, proposed.actionId, 'approve', {}, false, undefined, undefined, 'squash'))
+          .toEqual({ status: 409, error: 'Merge conflict: resolve the conflicts before merging.' });
+        expect(actions(id)[0]).toMatchObject({ status: 'pending', mergeError: { reason: 'Merge conflict: resolve the conflicts before merging.' } });
+        expect(notices(id).at(-1)).toBe('Couldn’t merge #7: Merge conflict: resolve the conflicts before merging. The merge card stays open with Retry.');
+        expect(await engine.decide(id, proposed.actionId, 'approve', {}, false, undefined, undefined, 'squash')).toEqual({ ok: true });
+        expect(actions(id)[0]).toMatchObject({ status: 'done', result: 'Merged #7' });
+        expect(actions(id)[0]).not.toHaveProperty('mergeError');
+      });
+
       it('falls back to the merge card with GitHub’s reason when it cannot merge', async () => {
         const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => ({ merged: false, status: 409, error: 'Checks are still running.', code: 'blocked' }));
         const engine = makeEngine({ merge: executor, projects: ownProjects });
@@ -5330,7 +5371,7 @@ describe('ManagerEngine', () => {
       expect(actions(id)).toHaveLength(1);
     });
 
-    it('a refused merge fails the card with the forge\'s words', async () => {
+    it('a refused merge keeps the card open with the forge\'s words, says so in the chat and wakes the manager', async () => {
       const engine = makeEngine({
         request: async (path) => path.endsWith('/merge')
           ? Response.json({ error: 'Required checks are failing.' }, { status: 409 })
@@ -5339,8 +5380,11 @@ describe('ManagerEngine', () => {
       const id = await create(engine);
       const proposed = await engine.propose(id, { action: merge });
       if ('error' in proposed) throw proposed;
-      await engine.decide(id, proposed.actionId, 'approve');
-      expect(actions(id)[0]).toMatchObject({ status: 'failed', result: 'Required checks are failing.' });
+      expect(await engine.decide(id, proposed.actionId, 'approve')).toEqual({ error: 'Required checks are failing.', status: 409 });
+      expect(actions(id)[0]).toMatchObject({ status: 'pending', mergeError: { reason: 'Required checks are failing.' } });
+      expect(store.messages(id).filter((message) => message.kind === 'notice').map((message) => 'text' in message && message.text))
+        .toContain('Couldn’t merge #7: Required checks are failing. The merge card stays open with Retry.');
+      expect(store.state(id).followups.at(-1)?.line).toContain('Couldn’t merge #7');
     });
 
     it('a decision reaches the chat, past a watch and a failed turn', async () => {
@@ -5376,8 +5420,8 @@ describe('ManagerEngine', () => {
       const proposed = await engine.propose(id, { action: merge });
       if ('error' in proposed) throw proposed;
       broken = true;
-      expect(await engine.decide(id, proposed.actionId, 'approve')).toEqual({ ok: true });
-      expect(actions(id)[0]).toMatchObject({ status: 'failed', result: 'the cockpit is not ready' });
+      expect(await engine.decide(id, proposed.actionId, 'approve')).toEqual({ error: 'the cockpit is not ready', status: 409 });
+      expect(actions(id)[0]).toMatchObject({ status: 'pending', mergeError: { reason: 'the cockpit is not ready' } });
     });
 
     it('a manager deleted while its approved merge runs stays deleted', async () => {
@@ -5412,7 +5456,7 @@ describe('ManagerEngine', () => {
       await engine.update(created.id, { projects: ['beta'] });
       await engine.decide(created.id, proposed.actionId, 'approve');
       expect(requests.some((request) => request.path.endsWith('/merge'))).toBe(false);
-      expect(actions(created.id)[0]).toMatchObject({ status: 'failed' });
+      expect(actions(created.id)[0]).toMatchObject({ status: 'pending', mergeError: { reason: expect.stringContaining('no longer connected') } });
     });
 
     it('enabling an automation goes through the same gate and the automation route', async () => {

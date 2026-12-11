@@ -209,6 +209,11 @@ export interface ForgeMergeInput {
    * the one blocker and GitHub says the user may bypass it, merge with `gh pr merge --admin`.
    */
   admin?: boolean;
+  /**
+   * A merge the user approved on its card: when GitHub blocks it on branch rules alone (a review,
+   * a failing or pending check) and says the user may bypass them, merge with `--admin`.
+   */
+  userApproved?: boolean;
 }
 
 export type ForgeMergeRefusal = {
@@ -219,8 +224,8 @@ export type ForgeMergeRefusal = {
   current?: ForgePrMergeState;
 };
 
-/** `bypassed`: merged with `--admin` past a missing required review (`ForgeMergeInput.admin`). */
-export type ForgeMergeResult = (GithubMergeResponse & { bypassed?: true }) | ForgeMergeRefusal;
+/** `bypassed`: merged with `--admin` (`ForgeMergeInput.admin`/`userApproved`); `bypassedRules` says which rules, in plain words. */
+export type ForgeMergeResult = (GithubMergeResponse & { bypassed?: true; bypassedRules?: string }) | ForgeMergeRefusal;
 
 export interface ForgePrChange {
   path: string;

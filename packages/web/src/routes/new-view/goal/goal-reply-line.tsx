@@ -146,8 +146,11 @@ function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = fals
 function MergeButtons({ decision, task, onDecide }: { decision: Action & { action: Extract<Action['action'], { type: 'merge-pr' }> }; task: GoalTask | undefined; onDecide: DecideAction }) {
   const [method, setMethod] = useState<NonNullable<typeof decision.action.method>>()
   const selectedMethod = method ?? decision.action.method
-  const [busy, setBusy] = useState<'approve' | 'reject' | false>(false)
-  const [error, setError] = useState<string>()
+  const [clicked, setBusy] = useState<'approve' | 'reject' | false>(false)
+  const [refused, setError] = useState<string>()
+  // Another tab (or a reload) mid-merge still shows it running.
+  const busy = clicked || (decision.status === 'running' ? 'approve' : false)
+  const error = refused ?? decision.mergeError?.reason
   const inFlight = useRef(false)
   const decide = (verdict: 'approve' | 'reject') => {
     if (inFlight.current) return
@@ -172,7 +175,7 @@ function MergeButtons({ decision, task, onDecide }: { decision: Action & { actio
         <MergeMethodSelect method={selectedMethod} onChange={setMethod} disabled={Boolean(busy)} className="max-md:w-full" />
         <Button size="sm" disabled={Boolean(busy) || !selectedMethod} data-slot="goal-merge-approve" className="max-md:w-full" onClick={() => decide('approve')}>
           <GitMergeIcon aria-hidden="true" />
-          {busy === 'approve' ? 'Merging…' : 'Approve and merge'}
+          {busy === 'approve' ? 'Merging…' : error ? 'Retry merge' : 'Approve and merge'}
         </Button>
         <Button size="sm" variant="outline" disabled={Boolean(busy)} data-slot="goal-merge-reject" className="max-md:w-full" onClick={() => decide('reject')}>Don’t merge</Button>
         {task?.prUrl ? (
@@ -182,7 +185,8 @@ function MergeButtons({ decision, task, onDecide }: { decision: Action & { actio
         ) : null}
       </div>
       {!selectedMethod ? <p data-slot="goal-merge-method-hint" className="text-meta text-muted-foreground">Choose a merge method first.</p> : null}
-      {error ? <p role="alert" data-slot="goal-merge-error" className="break-words text-label text-danger">{error}</p> : null}
+      {busy === 'approve' ? <p role="status" data-slot="goal-merge-running" className="text-meta text-muted-foreground">Merging on GitHub as you…</p>
+        : error ? <p role="alert" data-slot="goal-merge-error" className="break-words text-label text-danger">Not merged: {error}</p> : null}
     </div>
   )
 }

@@ -957,6 +957,9 @@ export class ManagerEngine {
       if (message.kind === 'assistant' && message.streaming) {
         this.publish(id, { ...message, streaming: false, stopped: true }, true);
         this.addNotice(id, 'cezar restarted during this reply.');
+      } else if (message.kind === 'action' && message.status === 'running' && message.action.type === 'merge-pr') {
+        // A merge card stays actionable: Retry re-reads GitHub, which already knows whether it merged.
+        this.publish(id, { ...message, status: 'pending', mergeError: { reason: 'cezar restarted before GitHub answered. Check the pull request, then retry.', at: this.iso() } }, true);
       } else if (message.kind === 'action' && message.status === 'running') {
         this.publish(id, { ...message, status: 'failed', result: 'cezar restarted before this finished. Check it before trying again.' }, true);
       }
@@ -6105,7 +6108,9 @@ export class ManagerEngine {
       if (message.action.type === 'handoff') this.handoffDeclined(id, message.action);
       return { ok: true as const };
     }
-    this.publish(id, { ...message, status: 'running' }, true);
+    // A retry starts clean: the last refusal shows again only if GitHub refuses again.
+    const { mergeError: _lastRefusal, ...running } = message;
+    this.publish(id, { ...running, status: 'running' }, true);
     const projectId = actionProject(message.action);
     let outcome: { ok: boolean; result: string; dismissed?: boolean; action?: GoalProposalAction | HandoffAction; mergeOutcome?: GithubMergeOutcome };
     try {
@@ -6120,15 +6125,56 @@ export class ManagerEngine {
             : message.action.type === 'goal-proposal' ? await this.performGoalProposal(id, message.action, proposalChoice)
               : message.action.type === 'handoff' ? await this.performHandoff(id, message.action)
                 : message.action.type === 'cleanup-goals' ? this.performCleanupGoals(id, message.action)
-                : await this.perform(id, message.action, mergeMethod);
+                : await this.perform(id, message.action, mergeMethod, false, message.action.type === 'merge-pr');
     } catch (cause) {
       // `running` has no other exit but a restart.
       outcome = { ok: false, result: cause instanceof Error ? cause.message : String(cause) };
     }
+    if (message.action.type === 'merge-pr') return this.mergeDecided(id, message, outcome);
     const stamped = outcome.action;
     if (stamped) this.settleAction(id, { ...message, action: stamped }, outcome.ok ? 'done' : 'failed', outcome.result);
     else settle(outcome.dismissed ? 'dismissed' : outcome.ok ? 'done' : 'failed', outcome.result, outcome.mergeOutcome);
     return { ok: true as const };
+  }
+
+  /**
+   * The user's approved merge, always answered (#2760): merged settles the card; GitHub's refusal keeps
+   * it pending with the reason and a Retry. Either way one line in the chat wakes the manager.
+   */
+  private mergeDecided(
+    id: string,
+    message: Extract<ManagerMessage, { kind: 'action' }>,
+    outcome: { ok: boolean; result: string; dismissed?: boolean; mergeOutcome?: GithubMergeOutcome },
+  ): { ok: true } | ManagerRefusal {
+    if (message.action.type !== 'merge-pr' || !this.deps.store.get(id)) return { ok: true as const };
+    const number = message.action.number;
+    const { mergeError: _previous, ...card } = message;
+    if (outcome.ok || outcome.dismissed) {
+      this.settleAction(id, { ...card, ...(outcome.mergeOutcome ? { mergeOutcome: outcome.mergeOutcome } : {}) }, outcome.dismissed ? 'dismissed' : 'done', outcome.result);
+      this.mergeLine(id, message, `${outcome.result}.`);
+      return { ok: true as const };
+    }
+    const reason = outcome.result.replace(/\s+/g, ' ').trim().slice(0, 1000) || 'GitHub did not merge the pull request.';
+    this.publish(id, { ...card, status: 'pending', mergeError: { reason, at: this.iso() } }, true);
+    this.addNote(id, `${describeAction(message.action)}: refused: ${reason}`);
+    this.emitChange(id);
+    this.mergeLine(id, message, `Couldn’t merge #${number}: ${reason.replace(/[.\s]+$/, '')}. The merge card stays open with Retry.`);
+    return { error: reason, status: 409 };
+  }
+
+  /** One short line in the chat for a merge the user decided, and a follow-up turn so the manager can act on it. */
+  private mergeLine(id: string, message: Extract<ManagerMessage, { kind: 'action' }>, text: string): void {
+    this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text }, true);
+    const manager = this.deps.store.get(id);
+    if (!manager || manager.followUp === false || this.inactive(id)) return;
+    const sources = message.sourceTasks ?? [];
+    const goalId = sources[0] ? this.goalOfTask(id, sources[0].projectId, sources.map((source) => source.runId)) : undefined;
+    const line = `The user approved the merge card for ${message.action.type === 'merge-pr' ? `${message.action.projectId}#${message.action.number}` : 'a pull request'}: ${text}`;
+    this.deps.store.updateState(id, (current) => ({
+      ...current,
+      followups: [...current.followups, { ledger: `merge:${message.id}:${this.iso()}`, line, ...(goalId ? { goalId } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
+    }));
+    this.scheduleFollowup(id);
   }
 
   private settleAction(id: string, message: Extract<ManagerMessage, { kind: 'action' }>, status: ManagerActionStatus, result: string): void {
@@ -6224,7 +6270,7 @@ export class ManagerEngine {
     }
   }
 
-  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction | { type: 'complete-goal' | 'cleanup-goals' }>, mergeMethod?: GithubMergeMethod, admin = false): Promise<{ ok: boolean; result: string; dismissed?: boolean; mergeOutcome?: GithubMergeOutcome }> {
+  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction | { type: 'complete-goal' | 'cleanup-goals' }>, mergeMethod?: GithubMergeMethod, admin = false, userApproved = false): Promise<{ ok: boolean; result: string; dismissed?: boolean; mergeOutcome?: GithubMergeOutcome }> {
     if (action.type === 'connector-call') return this.callConnector(id, action);
     if (action.type === 'add-job') {
       // Counted from now: an approved job must not fire seconds after the click.
@@ -6262,10 +6308,12 @@ export class ManagerEngine {
     if (!body.available || !body.mergeState) {
       return { ok: false, result: ('reason' in body ? body.reason : undefined) ?? 'GitHub merge is unavailable' };
     }
-    const settled = (mergeOutcome: GithubMergeOutcome, bypassed = false) => {
+    const settled = (mergeOutcome: GithubMergeOutcome, bypassed = false, bypassedRules?: string, mergeCommitSha?: string) => {
       if (mergeOutcome === 'queued') return { ok: true, mergeOutcome, result: `#${action.number} is in GitHub’s merge queue` };
       if (mergeOutcome === 'already-merged') return { ok: true, dismissed: true, mergeOutcome, result: `#${action.number} was already merged` };
-      return { ok: true, mergeOutcome, result: bypassed ? `Merged #${action.number} as admin (required review bypassed)` : `Merged #${action.number}` };
+      if (!userApproved) return { ok: true, mergeOutcome, result: bypassed ? `Merged #${action.number} as admin (required review bypassed)` : `Merged #${action.number}` };
+      const commit = mergeCommitSha ? `, merge commit ${mergeCommitSha.slice(0, 7)}` : '';
+      return { ok: true, mergeOutcome, result: bypassed ? `Merged #${action.number} (bypassed branch rules: ${bypassedRules ?? 'GitHub reported the merge as blocked'}${commit})` : `Merged #${action.number}${commit ? ` (${commit.slice(2)})` : ''}` };
     };
     const prState = body.mergeState.state;
     if (prState === 'merged') return settled('already-merged');
@@ -6279,11 +6327,12 @@ export class ManagerEngine {
       ...(action.prUrl ? { url: action.prUrl } : {}),
     };
     if (this.deps.merge) {
-      const merged = await this.deps.merge(action.projectId, action.number, admin ? { ...input, admin: true } : input, () => {
+      const merged = await this.deps.merge(action.projectId, action.number, { ...input, ...(admin ? { admin: true } : {}), ...(userApproved ? { userApproved: true } : {}) }, () => {
         const owner = this.deps.store.get(id);
         return !!owner && (owner.projects === 'all' || owner.projects.includes(action.projectId)) && !accessRefusal(owner, action);
       });
-      return 'outcome' in merged ? settled(merged.outcome, 'bypassed' in merged && merged.bypassed === true) : { ok: false, result: merged.error };
+      if (!('outcome' in merged)) return { ok: false, result: merged.error };
+      return settled(merged.outcome, 'bypassed' in merged && merged.bypassed === true, 'bypassedRules' in merged ? merged.bypassedRules : undefined, 'mergeCommitSha' in merged ? merged.mergeCommitSha : undefined);
     }
     // Standalone engine consumers can supply the cockpit's project route as their executor.
     const merged = await this.forward(`${prefix}/github/prs/${action.number}/merge`, {

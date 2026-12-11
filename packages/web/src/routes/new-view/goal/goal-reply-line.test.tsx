@@ -822,5 +822,22 @@ describe('merge proposal card (#2616 item-168879)', () => {
     renderLine(merge, onDecide)
     fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
     expect((await screen.findByRole('alert')).textContent).toContain('Pull request is not mergeable')
+    expect(screen.getByRole('button', { name: 'Retry merge' })).toBeTruthy()
+  })
+
+  it('a stored refusal stays on the card with Retry; a running merge shows it is merging (#2760)', () => {
+    renderLine({ ...merge, mergeError: { reason: 'Merge conflict: resolve the conflicts before merging.', at: '2026-12-04T08:01:00.000Z' } } as unknown as Decision)
+    expect(screen.getByRole('alert').textContent).toBe('Not merged: Merge conflict: resolve the conflicts before merging.')
+    expect(screen.getByRole('button', { name: 'Retry merge' })).toBeTruthy()
+    cleanup()
+    renderLine({ ...merge, status: 'running' } as unknown as Decision)
+    expect((screen.getByRole('button', { name: 'Merging…' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(document.querySelector('[data-slot="goal-merge-running"]')?.textContent).toBe('Merging on GitHub as you…')
+  })
+
+  it('a running merge keeps its card in the reply line', () => {
+    const tasks = [{ projectId: 'p', runId: 'r1', prNumber: 42 }] as unknown as Parameters<typeof selectGoalDecisions>[0]
+    expect(selectGoalDecisions(tasks, [], [{ ...merge, status: 'running' } as never], 'card').map((decision) => decision.id)).toEqual(['merge-1'])
+    expect(selectGoalDecisions(tasks, [], [{ ...merge, status: 'done' } as never], 'card')).toEqual([])
   })
 })

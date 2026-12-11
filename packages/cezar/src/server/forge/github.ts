@@ -4345,6 +4345,36 @@ function mergeCliRefusal(error: unknown): ForgeMergeRefusal | undefined {
   return undefined;
 }
 
+/** Blockers a user-approved `--admin` merge may pass: branch rules, never a conflict, a draft, a closed PR or the merge queue. */
+const BRANCH_RULE_BLOCKERS = new Set(['reviews', 'checks-failing', 'pending', 'behind', 'rules-unknown', 'checks-unknown', 'unknown']);
+
+const checkNames = (checks: readonly { name: string }[]) =>
+  `${checks.slice(0, 3).map((check) => check.name).join(', ')}${checks.length > 3 ? ` and ${checks.length - 3} more` : ''}`;
+
+/** The branch rules a merge is blocked on, in plain words: "review required; check failing: build". */
+export function branchRuleReasons(state: ForgePrMergeState): string {
+  const parts: string[] = [];
+  if (state.reviewDecision === 'review-required') parts.push('review required');
+  if (state.reviewDecision === 'changes-requested') parts.push('changes requested');
+  const failing = state.checks.filter((check) => check.state === 'failing');
+  if (failing.length > 0) parts.push(`${failing.some((check) => check.required === true) ? 'required check' : 'check'} failing: ${checkNames(failing)}`);
+  const pending = state.checks.filter((check) => check.state === 'pending');
+  if (pending.length > 0) parts.push(`${pending.some((check) => check.required === true) ? 'required check' : 'check'} pending: ${checkNames(pending)}`);
+  if (state.blockers.some((blocker) => blocker.code === 'behind')) parts.push('branch is behind its base');
+  return parts.length > 0 ? parts.join('; ') : 'GitHub reports the merge as blocked';
+}
+
+/** GitHub's refusal in plain words: "Blocked: review required", "Merge conflict: …". */
+export function mergeBlockedReason(state: ForgePrMergeState): string {
+  const blocker = state.blockers[0];
+  if (blocker?.code === 'conflicts') return 'Merge conflict: resolve the conflicts before merging.';
+  if (blocker?.code === 'draft') return 'Draft: mark the pull request ready for review before merging.';
+  if (blocker && BRANCH_RULE_BLOCKERS.has(blocker.code)) return `Blocked: ${branchRuleReasons(state)}.`;
+  return blocker?.message ?? 'The pull request is not eligible to merge.';
+}
+
+const NO_BYPASS = 'Your GitHub account cannot bypass branch rules here.';
+
 /** A review-blocked merge state's ladder without the review rung (`fetchPrMergeState`), for the `--admin` bypass. */
 const withoutReview = new WeakMap<ForgePrMergeState, ForgePrMergeState>();
 
@@ -4493,7 +4523,7 @@ async function mergePullRequest(
       }
     };
 
-    const perform = async (retries = 0): Promise<ForgeMergeResult> => {
+    const perform = async (retries = 0, forceAdmin = false): Promise<ForgeMergeResult> => {
       if (!dryRun) {
         const claimed = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
           if (error.code !== 'ENOENT') throw error;
@@ -4535,16 +4565,25 @@ async function mergePullRequest(
       const reviewBlocked = !current.canMerge && input.admin === true && current.reviewDecision === 'review-required'
         && current.blockers.length === 1 && current.blockers[0]?.code === 'reviews';
       const held = reviewBlocked ? bypassHold(current) ?? await unmetBypassRules(repoRoot, repoRef, current.baseRef, input.method) : undefined;
-      const bypass = reviewBlocked && !held && await viewerCanMergeAsAdmin(repoRoot, repoRef, number);
-      if (!current.canMerge && !bypass) {
+      const autoBypass = reviewBlocked && !held && await viewerCanMergeAsAdmin(repoRoot, repoRef, number);
+      // The user approved this merge: branch rules alone never stop it, gh runs and GitHub decides (#2760).
+      const userMay = input.userApproved === true && !current.canMerge
+        && current.blockers.length > 0 && current.blockers.every(({ code }) => BRANCH_RULE_BLOCKERS.has(code));
+      const bypass = autoBypass || (forceAdmin && input.userApproved === true);
+      const bypassedRules = bypass ? (autoBypass ? 'review required' : branchRuleReasons(current)) : undefined;
+      if (!current.canMerge && !bypass && !userMay) {
         const error = reviewBlocked
           ? held ?? 'A required review is missing and your GitHub account cannot bypass it.'
-          : current.blockers[0]?.message ?? 'The pull request is not eligible to merge.';
+          : input.userApproved === true ? mergeBlockedReason(current) : current.blockers[0]?.message ?? 'The pull request is not eligible to merge.';
         return { merged: false, status: 409, error, code: current.blockers.find(({ code }) => code === 'merge-queue')?.code ?? current.eligibility, current };
       }
       if (dryRun) {
+        if (userMay && !bypass && !await viewerCanMergeAsAdmin(repoRoot, repoRef, number)) {
+          return { merged: false, status: 409, code: 'github-blocked', error: `${mergeBlockedReason(current)} ${NO_BYPASS}`, current };
+        }
         evictGithubProjectCaches(repoRoot);
-        return { outcome: 'merged', merged: true, number, url: current.url, method: input.method, mergeCommitSha: 'abcdef0123456789abcdef0123456789abcdef01' };
+        const rules = bypassedRules ?? (userMay ? branchRuleReasons(current) : undefined);
+        return { outcome: 'merged', merged: true, number, url: current.url, method: input.method, mergeCommitSha: 'abcdef0123456789abcdef0123456789abcdef01', ...(rules ? { bypassed: true as const, bypassedRules: rules } : {}) };
       }
       const temp = `${path}.${randomUUID()}.tmp`;
       try {
@@ -4576,7 +4615,13 @@ async function mergePullRequest(
           await releaseClaim();
           if (retries < 2 && (mergeConnectionFailure.test(stderr) || mergeRateLimited.test(stderr))) {
             await delay(500 * 2 ** retries);
-            return perform(retries + 1);
+            return perform(retries + 1, forceAdmin);
+          }
+          // Refused on branch rules: retry once as admin when GitHub says the user may bypass them.
+          const ruleRefusal = refusal.code === 'github-blocked' && !/conflict|cannot be cleanly created|draft/i.test(refusal.error);
+          if (input.userApproved === true && !bypass && ruleRefusal) {
+            if (await viewerCanMergeAsAdmin(repoRoot, repoRef, number)) return perform(retries, true);
+            return { ...refusal, error: `${userMay ? mergeBlockedReason(current) : `GitHub refused the merge: ${refusal.error.replace(/[.\s]+$/, '')}.`} ${NO_BYPASS}`, current };
           }
           return refusal;
         }
@@ -4590,7 +4635,7 @@ async function mergePullRequest(
         return ambiguous(ghStderr(error) && ghMergeFailure(error).error);
       }
       const result = await observed(await readback(), dispatchedMethod) ?? ambiguous();
-      return bypass && result.merged && result.outcome === 'merged' ? { ...result, bypassed: true } : result;
+      return bypass && result.merged && result.outcome === 'merged' ? { ...result, bypassed: true, ...(bypassedRules ? { bypassedRules } : {}) } : result;
     };
     return dryRun ? await perform() : await withLifecycleFileLock(`${path}.lock`, perform, { wait: false });
   } catch (error) {

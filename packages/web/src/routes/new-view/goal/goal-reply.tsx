@@ -36,7 +36,9 @@ const heldReview = (message: Assistant, settling: ReadonlySet<string>): boolean 
   if (!receipt || message.reviewPublishAdvanced === true) return false
   return receipt.status === 'posting' || receipt.status === 'failed' || settling.has(message.id)
 }
-const pendingAction = (message: ManagerMessage): message is Action => message.kind === 'action' && message.status === 'pending'
+// A merge being run keeps its card in the reply line, so the click is never silent (#2760).
+const pendingAction = (message: ManagerMessage): message is Action => message.kind === 'action'
+  && (message.status === 'pending' || (message.status === 'running' && message.action.type === 'merge-pr'))
 
 /** A later card with a preview, about the same drafting task: the re-ask the blind card asked for. */
 function reasksWithDrafts(newer: Decision, older: Assistant): boolean {
@@ -184,7 +186,7 @@ export function selectGoalMerges(tasks: readonly GoalTask[], workspaceMessages: 
 type SplitAction = Action & { action: Extract<Action['action'], { type: 'split' }> }
 export const isSplitDecision = (message: ManagerMessage): message is SplitAction => message.kind === 'action' && message.action.type === 'split'
 
-const MERGE_OUTCOME: Partial<Record<Action['status'], string>> = { done: 'Merged', rejected: 'You chose not to merge', running: 'Merging' }
+const MERGE_OUTCOME: Partial<Record<Action['status'], string>> = { rejected: 'You chose not to merge', running: 'Merging' }
 
 /**
  * A merge card's quiet line in the stream: its outcome once settled, or, with merge proposals off,
@@ -204,6 +206,7 @@ export function MergeLine({ decision, task, settingsHref }: { decision: MergeAct
       <span className={pending ? 'text-foreground' : undefined}>{text}</span>
       {pending ? <span>· merge proposals are off in <Link to={settingsHref} className="underline underline-offset-2 hover:text-foreground">settings</Link></span> : null}
       {decision.status === 'failed' && decision.result ? <span>· {decision.result}</span> : null}
+      {pending && decision.mergeError ? <span data-slot="goal-merge-error-line" className="text-danger">· {decision.mergeError.reason}</span> : null}
     </p>
   )
 }

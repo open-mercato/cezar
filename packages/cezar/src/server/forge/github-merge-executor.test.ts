@@ -37,12 +37,14 @@ function stub(options: {
   closed?: boolean; merged?: boolean; readback?: 'unavailable' | 'different-url';
   beforeWrite?: () => Promise<void>; review?: string; admin?: boolean; checks?: string;
   aggregate?: boolean; protection?: Record<string, unknown>; ruleTypes?: string[]; prRule?: Record<string, unknown>; allowMerge?: boolean;
+  /** GitHub refuses a merge without `--admin` on branch policy, as it does for a BLOCKED pull request. */
+  policyBlocks?: boolean; mergeable?: string; draft?: boolean;
 } = {}) {
   let merged = options.merged ?? false;
   let queued = options.queued ?? false;
   const headRefOid = options.moved ? nextHead : head;
   const url = options.host ? target.replace('github.com', options.host) : target;
-  const pr = { ...core, url, mergeStateStatus: options.mergeStateStatus ?? core.mergeStateStatus, reviewDecision: options.review ?? core.reviewDecision };
+  const pr = { ...core, url, mergeStateStatus: options.mergeStateStatus ?? core.mergeStateStatus, reviewDecision: options.review ?? core.reviewDecision, mergeable: options.mergeable ?? core.mergeable, ...(options.draft ? { isDraft: true } : {}) };
   const forgeState = () => merged ? 'MERGED' : options.closed ? 'CLOSED' : 'OPEN';
   command.mockImplementation(async (args: string[]) => {
     const [mode, verb, subject] = args;
@@ -78,6 +80,9 @@ function stub(options: {
       await options.beforeWrite?.();
       if (options.queuedAfterDispatch) queued = true;
       if (options.failure) throw Object.assign(new Error('Command failed: gh pr merge'), { stderr: options.failure, code: 1 });
+      if (options.policyBlocks && !args.includes('--admin')) {
+        throw Object.assign(new Error('Command failed: gh pr merge'), { code: 1, stderr: 'X Pull request fixture-owner/fixture-repo#42 is not mergeable: the base branch policy prohibits the merge.' });
+      }
       if (options.timeout) {
         merged = options.timeout === 'after-merge';
         const stderr = options.timeout === 'before-request'
@@ -202,6 +207,56 @@ describe('human GitHub merge executor', () => {
       await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ outcome: 'merged' });
       expect(writes()).toEqual([['pr', 'merge', target, '--squash', '--match-head-commit', head]]);
       expect(adminReads()).toEqual([]);
+    });
+  });
+
+  describe('a merge the user approved (#2760)', () => {
+    const approved = { ...input, userApproved: true } as const;
+    const blocked = { review: 'REVIEW_REQUIRED', mergeStateStatus: 'BLOCKED', checks: 'SUCCESS', policyBlocks: true } as const;
+
+    it('tries as the user, then bypasses branch rules with --admin when GitHub says the user may', async () => {
+      stub({ ...blocked, admin: true });
+      await expect(createGithubDriver(root, ref).mergePR!(42, approved)).resolves.toMatchObject({ outcome: 'merged', bypassed: true, bypassedRules: 'review required', mergeCommitSha: mergeCommit });
+      expect(writes()).toEqual([
+        ['pr', 'merge', target, '--squash', '--match-head-commit', head],
+        ['pr', 'merge', target, '--squash', '--match-head-commit', head, '--admin'],
+      ]);
+    });
+
+    it('names a failing check among the bypassed rules', async () => {
+      stub({ ...blocked, checks: 'FAILURE', admin: true });
+      await expect(createGithubDriver(root, ref).mergePR!(42, approved)).resolves.toMatchObject({ outcome: 'merged', bypassedRules: 'review required; check failing: build' });
+    });
+
+    it.each([
+      ['pending checks', { checks: 'IN_PROGRESS' }, 'review required; check pending: build'],
+      ['required signed commits, which the user chose to pass', { protection: { required_signatures: { enabled: true } } }, 'review required'],
+    ] as const)('bypasses %s too', async (_name, options, rules) => {
+      stub({ ...blocked, admin: true, ...(options as Parameters<typeof stub>[0]) });
+      await expect(createGithubDriver(root, ref).mergePR!(42, approved)).resolves.toMatchObject({ outcome: 'merged', bypassedRules: rules });
+    });
+
+    it('a user who cannot bypass gets the reason in plain words', async () => {
+      stub({ ...blocked, checks: 'FAILURE', admin: false });
+      await expect(createGithubDriver(root, ref).mergePR!(42, approved)).resolves.toMatchObject({
+        status: 409, error: 'Blocked: review required; check failing: build. Your GitHub account cannot bypass branch rules here.',
+      });
+      expect(writes()).toHaveLength(1);
+    });
+
+    it('a merge GitHub allows needs no bypass', async () => {
+      stub({ admin: true });
+      await expect(createGithubDriver(root, ref).mergePR!(42, approved)).resolves.not.toHaveProperty('bypassed');
+      expect(writes()).toEqual([['pr', 'merge', target, '--squash', '--match-head-commit', head]]);
+    });
+
+    it.each([
+      ['a merge conflict', { mergeable: 'CONFLICTING' }, 'Merge conflict: resolve the conflicts before merging.'],
+      ['a draft', { draft: true }, 'Draft: mark the pull request ready for review before merging.'],
+    ] as const)('never bypasses %s', async (_name, options, error) => {
+      stub({ ...blocked, admin: true, ...options });
+      await expect(createGithubDriver(root, ref).mergePR!(42, approved)).resolves.toMatchObject({ status: 409, error });
+      expect(writes()).toEqual([]);
     });
   });
 

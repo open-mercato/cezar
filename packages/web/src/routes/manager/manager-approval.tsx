@@ -67,6 +67,7 @@ const statusOf = (message: ActionMessage) => {
   const base = ACTION_STATUS[message.status]
   if (message.action.type === 'merge-pr' && message.mergeOutcome === 'queued') return { tone: 'pending' as const, label: 'Queued to merge' }
   if (message.action.type === 'merge-pr' && message.mergeOutcome === 'already-merged') return { ...base, label: 'Already merged' }
+  if (message.action.type === 'merge-pr' && message.status === 'pending' && message.mergeError) return { tone: 'danger' as const, label: 'Not merged' }
   const merge = message.action.type === 'merge-pr' ? MERGE_STATUS[message.status] : undefined
   return merge ? { ...base, label: merge } : base
 }
@@ -532,7 +533,7 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
               disabled={Boolean(deciding) || (isMerge && !selectedMethod)}
               onClick={() => (!isMerge && actionConfirms(setting, action.type) ? openSheet() : void decide('approve'))}
             >
-              {isMerge ? (deciding === 'approve' ? 'Merging…' : 'Merge') : 'Approve'}
+              {isMerge ? (deciding === 'approve' ? 'Merging…' : message.mergeError ? 'Retry merge' : 'Merge') : 'Approve'}
             </Button>
             <Button variant="outline" className="max-md:h-10 max-md:w-full max-md:justify-start" disabled={Boolean(deciding)} onClick={() => void decide('reject')}>{isMerge ? 'Don’t merge' : 'Reject'}</Button>
             {/* Neither yes nor no: the proposal is moot, e.g. its PR was merged elsewhere. */}
@@ -579,10 +580,10 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
           </p>
         )}
       </div>
-      {refusal && message.status === 'pending' ? (
+      {(refusal ?? message.mergeError?.reason) && message.status === 'pending' ? (
         <p role="alert" data-slot="manager-action-refusal" className="flex items-start gap-1.5 text-sm text-danger">
           <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-          {refusal}
+          {refusal ?? message.mergeError?.reason}
         </p>
       ) : null}
       <ActionSheet

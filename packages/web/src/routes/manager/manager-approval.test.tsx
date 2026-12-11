@@ -147,6 +147,14 @@ describe('ActionCard', () => {
     expect(await screen.findByRole('button', { name: 'Merging…' })).toBeTruthy()
   })
 
+  it('keeps a refused merge open with GitHub’s reason and a Retry (#2760)', () => {
+    renderCard(actionMessage(1, { action: merge, mergeError: { reason: 'Blocked: review required. Your GitHub account cannot bypass branch rules here.', at: '2026-12-04T08:01:00.000Z' } }))
+    const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
+    expect(card.querySelector('[data-slot="manager-card-header"]')?.textContent).toBe('Merge pull requestNot merged')
+    expect(screen.getByRole('alert').textContent).toBe('Blocked: review required. Your GitHub account cannot bypass branch rules here.')
+    expect(screen.getByRole('button', { name: 'Retry merge' })).toBeTruthy()
+  })
+
   it('requires a method when the proposal omits its suggestion', () => {
     renderCard(actionMessage(1, { action: { type: 'merge-pr', projectId: 'gone', number: 12 } }))
     expect((screen.getByRole('button', { name: /^Merge$/ }) as HTMLButtonElement).disabled).toBe(true)
