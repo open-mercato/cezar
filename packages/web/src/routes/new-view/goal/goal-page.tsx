@@ -1350,7 +1350,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   {...(isGoalCompletion(replying) ? {
                     completion: {
                       openItems: completionOpenItems,
-                      busy: completion.isPending || markDone.isPending,
+                      // Open items come from the tasks and PRs the detail carries: no answer before it lands.
+                      busy: completion.isPending || markDone.isPending || detailLoading,
                       decide: async (input: DecideGoalCompletionInput) => {
                         await completion.mutateAsync({ actionId: replying.id, input })
                         if (phone) refreshPhoneQuestions(queryClient, manager.id)

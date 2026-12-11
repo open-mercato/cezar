@@ -292,6 +292,15 @@ describe('GoalPage while its detail still loads', () => {
     expect(sessionStorage.getItem('cez-goal-panel:ws:g1')).toBeNull()
   })
 
+  it('holds the goal-completion answer until it knows which items are still open', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    mocks.decisions = [actionMessage(9, { action: { type: 'complete-goal', goalTitle: 'Ship it', evidence: 'All shipped.' } })]
+    page()
+    expect((screen.getByRole('button', { name: 'Mark done' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Keep open' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it('sketches the whole page, never a lone spinner, before the list knows the goal', () => {
     mocks.phone = false
     mocks.detailPending = true
