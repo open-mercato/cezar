@@ -104,6 +104,7 @@ import { getTeamSkillsCached, materializeSkillDir, refreshTeamSkills, waitForTea
 import { mentionsSkill, PROVISION_SKILL_DIRS, provisionSkills, skillClosure } from '../skills-provision.ts';
 import { seedAgentConfigLocalLayer } from '../agent-config/seed.ts';
 import { readAgentModelProvider, readAgentModelSettings } from '../agent-config/models.ts';
+import { codexEffortIssue } from '../core/codex-effort-check.ts';
 import { antigravityModelIds, closestAntigravityEffort, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
 import { loadConfig, type CezConfig } from '../config.ts';
 import { bypassPermissionsBlocked } from '../bypass-permissions.ts';
@@ -2007,6 +2008,22 @@ export class RunManager {
     return undefined;
   }
 
+
+  /** #980: an explicit Codex effort the chosen model's discovered list excludes fails before any spawn. */
+  private async codexCatalogEffortIssue(
+    workflow: Pick<WorkflowDef, 'steps'>,
+    taskBackend: RunnerId,
+    input: { model?: string; reasoningEffort?: string },
+  ): Promise<string | undefined> {
+    for (const step of workflow.steps) {
+      if (stepKind(step) !== 'agent' || (step.runner ?? taskBackend) !== 'codex') continue;
+      const effort = resolveStepReasoningEffort(step, taskBackend, input.reasoningEffort);
+      const model = step.model ?? ((step.runner ?? taskBackend) === taskBackend ? input.model : undefined);
+      const issue = await codexEffortIssue(model, effort);
+      if (issue) return `step "${step.id}": ${issue}`;
+    }
+    return undefined;
+  }
 
   constructor(
     private readonly store: RunStore,
@@ -8470,9 +8487,11 @@ export class RunManager {
     // the config default. Per-step `runner` can still override it below.
     const config = await loadConfig(this.repoRoot);
     const taskBackend: RunnerId = (original?.agentSwitch?.workflow ? original.runner : input.runner) ?? config.defaultRunner;
-    const effortIssue = agentModelsLocked(this.repoRoot) || original?.agentSwitch?.workflow
+    const skipEffortChecks = agentModelsLocked(this.repoRoot) || original?.agentSwitch?.workflow;
+    const effortIssue = skipEffortChecks
       ? undefined
-      : reasoningEffortIssue(workflow, taskBackend, input.reasoningEffort);
+      : reasoningEffortIssue(workflow, taskBackend, input.reasoningEffort)
+        ?? (await this.codexCatalogEffortIssue(workflow, taskBackend, input));
     if (effortIssue) {
       const finishedAt = new Date().toISOString();
       this.store.updateRun(runId, {
