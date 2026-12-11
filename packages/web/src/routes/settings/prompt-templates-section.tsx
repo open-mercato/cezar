@@ -73,6 +73,9 @@ export function PromptTemplatesSection({ embedded = false }: { embedded?: boolea
   return <PromptTemplatesForm initial={normalizePromptTemplates(uiState.data.promptTemplates)} embedded={embedded} />
 }
 
+/** A New-template draft sent with Save: the row it became, and the raw input it came from. */
+type SubmittedDraft = { template: PromptTemplate; rawLabel: string; rawText: string }
+
 function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[]; embedded: boolean }) {
   const queryClient = useQueryClient()
   const skills = useSkills()
@@ -82,19 +85,63 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
   const [newLabel, setNewLabel] = useState('')
   const [newText, setNewText] = useState('')
   const [saved, flash] = useSavedFlash()
+  // Read in onSuccess: the inputs stay editable while a save is in flight, and that input must survive.
+  const draftRef = useRef({ label: newLabel, text: newText })
+  draftRef.current = { label: newLabel, text: newText }
+  const savingRef = useRef(false)
 
   const save = useMutation({
-    mutationFn: (next: PromptTemplate[]) => putUiState({ promptTemplates: next }),
-    onSuccess: (merged) => {
+    mutationFn: ({ next }: { next: PromptTemplate[]; draft?: SubmittedDraft }) =>
+      putUiState({ promptTemplates: next }),
+    onSuccess: (merged, { next, draft }) => {
       queryClient.setQueryData(queryKeys.uiState, merged)
+      // Rebase the CURRENT list on the server's copy: a row still the very object that was sent
+      // takes the server's normalized row; a row edited, added or removed in flight stays local.
+      const server = new Map(normalizePromptTemplates(merged.promptTemplates).map((t) => [t.id, t]))
+      const sent = new Set(next)
+      setTemplates((current) => {
+        const rebased = current.map((t) => (sent.has(t) ? (server.get(t.id) ?? t) : t))
+        if (!draft || rebased.some((t) => t.id === draft.template.id)) return rebased
+        const at = Math.min(next.length - 1, rebased.length)
+        const row = server.get(draft.template.id) ?? draft.template
+        return [...rebased.slice(0, at), row, ...rebased.slice(at)]
+      })
+      if (draft) {
+        const live = draftRef.current
+        if (live.label === draft.rawLabel && live.text === draft.rawText) {
+          setNewLabel('')
+          setNewText('')
+        }
+      }
       flash()
       toast('Prompt templates saved')
     },
     onError: (error: Error) => toast(error.message, { tone: 'danger' }),
+    onSettled: () => {
+      savingRef.current = false
+    },
   })
 
-  const dirty = JSON.stringify(templates) !== JSON.stringify(initial)
-  const invalid = templates.some((t) => t.label.trim() === '' || t.text.trim() === '')
+  const trimmedNewLabel = newLabel.trim()
+  const trimmedNewText = newText.trim()
+  const hasCompleteDraft = trimmedNewLabel !== '' && trimmedNewText !== ''
+  const hasPartialDraft = (trimmedNewLabel !== '') !== (trimmedNewText !== '')
+
+  const dirty = JSON.stringify(templates) !== JSON.stringify(initial) || hasCompleteDraft
+  const hasIncompleteTemplate = templates.some((t) => t.label.trim() === '' || t.text.trim() === '')
+  const invalid = hasIncompleteTemplate || hasPartialDraft
+
+  const handleSave = () => {
+    // `save.isPending` lands a render late; two clicks in one tick would each mint a draft id.
+    if (invalid || savingRef.current) return
+    savingRef.current = true
+    if (!hasCompleteDraft) {
+      save.mutate({ next: templates })
+      return
+    }
+    const template = { id: makeTemplateId(), label: trimmedNewLabel, text: trimmedNewText }
+    save.mutate({ next: [...templates, template], draft: { template, rawLabel: newLabel, rawText: newText } })
+  }
 
   const updateTemplate = (id: string, patch: Partial<Pick<PromptTemplate, 'label' | 'text'>>) =>
     setTemplates((current) => current.map((t) => (t.id === id ? { ...t, ...patch } : t)))
@@ -263,7 +310,9 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
         <FormRow saved={saved} label="Save templates" description={invalid ? undefined : 'Writes the whole list; the composers read it at once.'}>
           {invalid ? (
             <p data-slot="prompt-templates-invalid" className="text-meta text-danger">
-              Every template needs both a label and text.
+              {hasIncompleteTemplate
+                ? 'Every template needs both a label and text.'
+                : 'Finish or clear the new template to save.'}
             </p>
           ) : null}
           <Button
@@ -272,7 +321,7 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
             size="sm"
             data-action="prompt-templates-save"
             disabled={!dirty || invalid || save.isPending}
-            onClick={() => save.mutate(templates)}
+            onClick={handleSave}
           >
             Save
           </Button>
