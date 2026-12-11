@@ -5032,7 +5032,6 @@ describe('ManagerEngine', () => {
       const pr = 'https://github.com/fixture-owner/fixture-repo/pull/7';
       const notices = (id: string) => store.messages(id).filter((message) => message.kind === 'notice').map((message) => message.kind === 'notice' ? message.text : '');
 
-      // A task that opened #7: the goal tests file it under a goal.
 
       it('switching to automatic merges the cards already waiting, and explains the one GitHub blocks', async () => {
         const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async (_project, number) => number === 7
@@ -5082,6 +5081,23 @@ describe('ManagerEngine', () => {
         expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'done', result: 'Merged #7 automatically' });
       });
 
+      it('a waiting card whose head moved closes instead of being retried on every watch check', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () =>
+          ({ merged: false, status: 409, error: 'The pull request head changed after the proposal.', code: 'stale-head' }));
+        const engine = makeEngine({ merge: executor });
+        const id = await create(engine);
+        const proposed = await engine.propose(id, { action: merge });
+        if (!('actionId' in proposed)) throw new Error('not proposed');
+        await engine.update(id, { mergeProposals: 'auto' });
+        await engine.pendingAutoMerges;
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'failed' });
+        expect(notices(id)).toContain('Couldn’t merge #7 automatically: The pull request head changed after the proposal. A retry cannot change that, so the card is closed.');
+        store.updateState(id, (current) => ({ ...current, lastCheckAt: '2026-01-01T00:00:00.000Z' }));
+        engine.tick();
+        await settled(engine);
+        expect(executor).toHaveBeenCalledTimes(1);
+      });
+
       it('a goal switched to automatic merges its waiting card, the workspace’s stay', async () => {
         const goals = new GoalsStore(() => {});
         const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async (_project, number) => ({ outcome: 'merged', merged: true, number, url: pr, method: 'squash' }));
@@ -5099,6 +5115,7 @@ describe('ManagerEngine', () => {
         expect(store.message(id, loose.actionId)).toMatchObject({ status: 'pending' });
         expect(executor).toHaveBeenCalledTimes(1);
       });
+      // A task that opened #7: the goal tests file it under a goal.
       const own = { id: 'r1', title: 'r1', status: 'done', workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0, pullRequestUrl: pr } as unknown as RunRecord;
       const ownProjects = async () => [{ ...connected, runs: () => [own] }];
 

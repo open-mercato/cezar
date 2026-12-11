@@ -6090,13 +6090,22 @@ export class ManagerEngine {
       }
       if (!this.deps.store.get(id)) return;
       if (outcome.ok || outcome.dismissed) {
+        this.autoMergeBlocked.delete(card.id);
         const result = outcome.result.replace(/^Merged #(\d+)/, 'Merged #$1 automatically');
         this.settleAction(id, { ...current, ...(outcome.mergeOutcome ? { mergeOutcome: outcome.mergeOutcome } : {}) }, outcome.ok && !outcome.dismissed ? 'done' : 'dismissed', result);
         if (outcome.ok) this.managerActed(id, { prs: [{ projectId: action.projectId, number: action.number }] }, `you merged #${action.number} automatically since`);
         continue;
       }
-      this.publish(id, { ...current, status: 'pending' }, true);
       const why = outcome.result.replace(/[.\s]+$/, '');
+      // A push after the proposal (or a lost project) never clears: close the card as an approval would.
+      if (outcome.final) {
+        this.autoMergeBlocked.delete(card.id);
+        this.settleAction(id, current, 'failed', outcome.result);
+        this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `Couldn’t merge #${action.number} automatically: ${why}. A retry cannot change that, so the card is closed.` }, true);
+        this.emitChange(id);
+        continue;
+      }
+      this.publish(id, { ...current, status: 'pending' }, true);
       // Retried on every watch check: say it once per reason, not once per check.
       if (this.autoMergeBlocked.get(card.id) !== why) {
         this.autoMergeBlocked.set(card.id, why);
