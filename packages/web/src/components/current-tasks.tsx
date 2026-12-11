@@ -17,7 +17,7 @@ import { currentTasks } from '@/lib/current-tasks'
 import { shortAge } from '@/lib/format'
 import { Link, pathnameProjectId, useActiveProjectId, useProjectMatch } from '@/lib/project-router'
 import { isReadDoneItem, isUnread } from '@/lib/read-state'
-import { isRunActive } from '@/lib/run-status'
+import { activeArchiveStatus } from '@/lib/archive-copy'
 import { useScheduledTasksGate } from '@/lib/scheduled-tasks-gate'
 import { filterRunsByOrigin } from '@/lib/task-filters'
 import { lastActivityAt, queuePositions, refPrefixMatches, runTitle, splitRefPrefix } from '@/lib/task-groups'
@@ -99,8 +99,9 @@ const CurrentTaskRow = React.memo(function CurrentTaskRow({
   onToggleArchive?: (run: RunRecord, archived: boolean) => void
 }) {
   const onNavigate = useSidebarNavigate()
-  const canArchive = Boolean(onToggleArchive) && (Boolean(run.archived) || !isRunActive(run.status))
+  const canArchive = Boolean(onToggleArchive)
   const hasActions = Boolean(onTogglePin) || canArchive
+  const activeStatus = activeArchiveStatus(run)
   const statusId = React.useId()
   const reference = taskReference(run, React.useContext(RepoBaseContext))
   const title = runTitle(run)
@@ -161,7 +162,7 @@ const CurrentTaskRow = React.memo(function CurrentTaskRow({
             <PinToggle pinned={Boolean(run.pinned)} onToggle={(pinned) => onTogglePin(run, pinned)} className={ROW_ACTION_BUTTON_CLASS} />
           ) : null}
           {canArchive && onToggleArchive ? (
-            <ArchiveToggle archived={Boolean(run.archived)} onToggle={(archived) => onToggleArchive(run, archived)} className={ROW_ACTION_BUTTON_CLASS} />
+            <ArchiveToggle archived={Boolean(run.archived)} activeStatus={activeStatus} onToggle={(archived) => onToggleArchive(run, archived)} className={ROW_ACTION_BUTTON_CLASS} />
           ) : null}
         </div>
       ) : null}

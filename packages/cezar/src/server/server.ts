@@ -6059,14 +6059,13 @@ export function createAppParts(deps: ServerDeps) {
       const retiredQuestion = store.getRun(targetId)?.awaitingAnswerSince !== undefined;
       const run = store.setArchived(targetId, true);
       if (!run) return undefined;
-      stopTaskProcesses(targetId);
+      if (!manager.isActive?.(targetId)) stopTaskProcesses(targetId);
       return { run, retiredQuestion };
     };
 
     const reclaimedIds: string[] = [];
     const retiredQuestionIds: string[] = [];
     for (const childId of descendantIds) {
-      if (manager.isActive?.(childId)) manager.cancel?.(childId);
       const outcome = archiveOne(childId);
       if (!outcome) continue;
       reclaimedIds.push(childId);
@@ -6078,7 +6077,7 @@ export function createAppParts(deps: ServerDeps) {
     reclaimedIds.unshift(id);
     if (rootOutcome.retiredQuestion) retiredQuestionIds.unshift(id);
 
-    manager.reclaimWorktreesOf(reclaimedIds);
+    manager.reclaimWorktreesOf?.(reclaimedIds);
     for (const qId of retiredQuestionIds) manager.notifyQuestionRetired?.(qId);
     return rootOutcome.run;
   };

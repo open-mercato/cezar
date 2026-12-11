@@ -602,17 +602,19 @@ describe('the ⋯ menu is the palette\'s command list', () => {
     expect(row.querySelector('[data-slot="dropdown-menu-shortcut"]')?.textContent).toBe('/')
   })
 
-  it('keeps an unavailable row, greyed out with its reason', async () => {
+  it('keeps Delete greyed with its reason while running, and offers Archive (running) without blocking', async () => {
     stubFetch()
     renderHeader(run('running'))
     const menu = await openMenu()
-    const archive = menu.getByRole('menuitem', { name: 'Archive' })
-    expect(archive.getAttribute('data-disabled')).not.toBeNull()
+    const archive = menu.getByRole('menuitem', { name: 'Archive (running)' })
+    expect(archive.getAttribute('data-disabled')).toBeNull()
+    expect(detailOf(archive)).toBe('Keeps running in the background; frees its worktree once finished')
+    const del = menu.getByRole('menuitem', { name: 'Delete…' })
+    expect(del.getAttribute('data-disabled')).not.toBeNull()
     // Shown, not a `title`: a disabled item takes no pointer, so a title never appears.
-    expect(detailOf(archive)).toBe('Stop the task first')
-    expect(archive.getAttribute('title')).toBeNull()
-    expect(document.getElementById(archive.getAttribute('aria-describedby')!)?.textContent).toBe('Stop the task first')
-    expect(menu.getByRole('menuitem', { name: 'Delete…' }).getAttribute('data-disabled')).not.toBeNull()
+    expect(detailOf(del)).toBe('Stop the task first')
+    expect(del.getAttribute('title')).toBeNull()
+    expect(document.getElementById(del.getAttribute('aria-describedby')!)?.textContent).toBe('Stop the task first')
   })
 
   it('Rename… opens the title\'s own editor', async () => {
