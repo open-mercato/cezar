@@ -198,7 +198,8 @@ export type GoalChecklistUserItem = z.infer<typeof goalChecklistUserItemSchema>;
 /** Per-goal What's left state (prototype #uc=left-prs/left-none/left-gap): uncovered gaps, user items, ticks and dismissals. */
 export const goalChecklistSchema = z.object({
   gaps: z.array(goalChecklistGapSchema).max(50).optional(),
-  mine: z.array(goalChecklistUserItemSchema).max(100).optional(),
+  /** Uncapped: a goal holds any number of items (cost is kept down at render time). */
+  mine: z.array(goalChecklistUserItemSchema).optional(),
   ticked: z.record(z.string().max(120), z.boolean()).optional(),
   /** Server-stamped ticks on derived rows. Legacy ticks can lack dates. */
   tickedAt: z.record(z.string().max(120), z.string()).optional(),
@@ -422,7 +423,7 @@ export const goalTaskEntrySchema = z.object({
   awaitingAnswerSince: z.string().optional(),
   costUsd: z.number().optional(),
   /** The checklist items (`checklist.mine`) this task works on. */
-  items: z.array(z.object({ id: z.string(), title: z.string() })).max(100).optional(),
+  items: z.array(z.object({ id: z.string(), title: z.string() })).optional(),
   /** Reached the goal only through a checklist item, never linked itself. */
   viaItem: z.literal(true).optional(),
   /** The goal's own task (in `taskRefs`) that dispatched it, nearest first, for a `viaItem` task. */
@@ -642,7 +643,7 @@ export type UndoMoveGoalResponse = z.infer<typeof undoMoveGoalResponseSchema>;
 
 export const completeGoalInputSchema = z.object({
   /** Titles of checklist items that were still open when the user chose "Mark done anyway". */
-  openChecklistItems: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+  openChecklistItems: z.array(z.string().trim().min(1).max(200)).optional(),
 });
 export type CompleteGoalInput = z.infer<typeof completeGoalInputSchema>;
 

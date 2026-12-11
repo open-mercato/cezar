@@ -193,6 +193,9 @@ export function goalChecklistPriorities(
   ];
 }
 
+/** Done items the goal-chat prompt lists in full; earlier-finished ones collapse into a count. */
+const PROMPT_DONE_ITEMS_SHOWN = 20;
+
 /** Goal-chat context stays descriptive. Priority changes do not authorize any action. */
 export function formatGoalChecklistContext(
   goal: Goal,
@@ -202,5 +205,11 @@ export function formatGoalChecklistContext(
   if (items.length === 0) return undefined;
   const heading = goal.checklistOrder ? 'Checklist (open items in priority order, highest first)' : 'Checklist';
   const describe = (item: GoalChecklistPriorityItem) => `${item.id} ${item.done ? (item.doneBy === 'landed' ? '(done, work landed)' : item.doneBy === 'goal-pr' ? '(done, in goal PR)' : '(done)') : '(open)'} ${item.title}${item.task ? ` [[task:${item.task.projectId}/${item.task.runId}]]` : ''}${item.finalRole ? ` (final: ${item.finalRole})` : ''}`;
-  return `${heading}: ${items.map(describe).join('; ')}. For work the user requested, take the highest-priority open item first and work down the list. Follow the existing authorization rules for any action.`;
+  // Goals hold any number of items: every open one is listed, and only the most recently finished done ones.
+  const finishedAt = (item: GoalChecklistPriorityItem) => goal.checklist?.tickedAt?.[item.id] ?? item.doneAt ?? '';
+  const done = items.filter((item) => item.done).sort((a, b) => finishedAt(b).localeCompare(finishedAt(a)));
+  const hidden = new Set(done.slice(PROMPT_DONE_ITEMS_SHOWN));
+  const listed = items.filter((item) => !hidden.has(item)).map(describe);
+  if (hidden.size > 0) listed.push(`${hidden.size} earlier-finished done ${hidden.size === 1 ? 'item' : 'items'} not shown (cez-manager goal item list)`);
+  return `${heading}: ${listed.join('; ')}. For work the user requested, take the highest-priority open item first and work down the list. Follow the existing authorization rules for any action.`;
 }
