@@ -2,6 +2,7 @@
 
 ## ⚠️ Breaking
 - ⚠️ Archiving now deletes, later: an archived task is deleted 90 days after archiving, with its files, worktree and branch. A branch with an open PR or with commits that are neither merged nor pushed is kept. Set `archivedTaskDeleteDays` (per repo) or `resources.archivedTaskDeleteDaysDefault` to 0 to keep archived tasks forever. (#2329) *(@patzick)*
+- ⚠️ Workflow check steps no longer see credential-shaped host variables (`*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_KEY`, …). They keep the login shell and the rest of the host environment, so `DATABASE_URL`, `AWS_PROFILE` and a profile-set `PATH` still reach them. A check that needs a credential, such as `NPM_TOKEN`, now needs `CEZ_ENV_PASSTHROUGH=NPM_TOKEN`; `CEZ_AGENT_ENV_FULL=1` keeps them all. (#1182) *(@lbajsarowicz)*
 
 ## ✨ Features
 - ✨ Task worktrees no longer fill the disk. The worktree of any task that is not running (review, waiting, done, failed or cancelled) is reclaimed after 7 idle days, and Archive reclaims it at once. The branch is kept: Continue restores the tree, and Changes, Commits and the PR route restore it on demand. A disk guard reclaims the oldest idle trees when free space runs low and otherwise warns "Disk almost full". `cez worktrees list|reclaim|prune|remove` and `cez versions prune` do it by hand, old cezar versions are pruned to the running one plus two, and Settings → Resources → Worktrees sets every limit (0 turns each off). (#2329, #2338) *(@patzick)*
@@ -61,11 +62,17 @@
 - ✨ Jira and Linear credentials can be reused across projects: untick **Visible only for this project** when saving them, then pick the shared connection under **Use a shared connection** in another project's Settings; **Share with other projects** promotes an existing project connection, and `cez tracker-connections list|remove` covers shared records. A project only uses a shared connection after you pick it. (#2311) *(@pelkamarcin)*
 - ✨ Tasks started by automations keep their own history: the newest 300 settled hand-started tasks and the newest 300 automation tasks are kept separately, so a busy automation no longer deletes the tasks you started. Settings → Behaviour → Task history sets both sizes (`CEZ_RUNS_KEEP` / `CEZ_AUTOMATION_RUNS_KEEP`). (#2479) *(@pat-lewczuk)*
 - ✨ `CEZ:ASK` option labels can be up to 120 characters instead of 60. (#2691) *(@pat-lewczuk)*
+- ✨ A preview of the new view: **Try the new view** in Classic opens workspaces of goals. Each goal has its own chat, its tasks grouped one row per PR, a checklist of what's left and its routines. A workspace opens on its manager chat, and a multi-line request there becomes one goal, not one per line. A checklist row's ⋯ menu offers **Ask for status** and **Mark as done** with Undo. A goal's side panel shows its routines with their schedule, last result, state and the one action that state needs. Classic is unchanged and stays the default; **Back to Classic** returns to it. (#2616, #2756, #2758, #2759, #2760, #2761, #2762, #2764, #2766, #2767, #2768, #2770) *(@patzick)*
+- ✨ **Merges › Merge automatically** in a workspace's or goal's settings, next to Ask first (still the default) and Don't propose. A manager then merges a ready PR right away as you. It uses `--admin` only when GitHub says you can bypass the rule and a missing review is the only thing in the way. Any other blocker falls back to the ordinary merge card, with the reason in the chat. Switching it on also handles merge cards already waiting. An approved merge card that GitHub refuses stays on the card with the reason and **Retry merge** instead of vanishing. When only branch rules block it and you can bypass them, it merges as admin and names the rules it bypassed. (#2755, #2763, #2769) *(@patzick)*
+- ✨ The Changes tab shows the task PR's GitHub inline review comments on the lines they refer to, read-only, next to your own comments. (#2486) *(@martaradziszewska)*
+- ✨ The branch list filters by location and tracking status and sorts by name or latest commit, with result counts and a reset. (#2628) *(@camilla007)*
+- ✨ `POST /api/v1/runs` takes an optional `baseBranch`, so one task can fork from a chosen branch without changing the project's config. An unknown branch is refused before the task is created (fixes #2660). (#2688) *(@pat-lewczuk)*
 
 ## ⚡ Performance
 - ⚡ Large graph workflows load and start in milliseconds instead of minutes. A ~600-node workflow took about 50 s on every workflow-catalog load and over a minute to start a run, because each edge lookup rescanned every edge and node. (#2445) *(@msuchy96)*
 - ⚡ The Changes tab stays responsive on large tasks: syntax highlighting now runs line by line in short slices. Before, a single file could block the page for up to 12 s. (#2631) *(@patzick)*
 - ⚡ The cockpit opens about 0.6–0.9 s sooner on a warm start, and the desktop start screen no longer shows the entry path. (#2635) *(@patzick)*
+- ⚡ The Changes tab of a task that runs in the checkout, and the project's Git page, compute their file list about 4× faster on a large repository (1.9 s → 0.4 s on 4,811 files) by reusing git's own index (fixes #2696). (#2697) *(@anismagdouli19)*
 
 ## 🔒 Security
 - 🔒 Codex enforces per-step read-only capabilities: a restricted step runs in an isolated profile with an empty environment, native approvals denied, and every read checked by a cezar broker, so writes, pushes, PR changes, unrestricted shell and private MCP calls stay blocked. Unknown versions or grants fail closed before a model turn. (#2330) *(@patzick)*
@@ -162,16 +169,21 @@
 - 🐛 PR and issue chips known only by number link to GitHub on the Tasks page instead of opening the task (fixes #2678). (#2690) *(@pat-lewczuk)*
 - 🐛 The automations stats strip counts time from a run's start, not its queue wait, keeps the runs of removed automations, and says "elapsed" (fixes #1957, #1988). (#2714) *(@HusnainMaroof, via @pat-lewczuk)*
 - 🐛 A reply that withdraws a question with `CEZ:ASK-CLOSE` renders once, without the protocol line. (#2648) *(@kmrosiek)*
+- 🐛 A workflow check step that hangs no longer holds its task forever. It times out after 30 minutes (or the step's `timeoutMs`), and on timeout or cancel everything it started is killed. Its output fed back to the retried agent keeps both the first error and the final verdict, without colour codes. (#1182) *(@lbajsarowicz)*
+- 🐛 A slow disk no longer freezes the cockpit: task temp folders are deleted in the background instead of blocking the server, and identical git status reads share one `git` call. (#1702) *(@lilivin)*
+- 🐛 A project whose repository has no commit yet shows its Git page instead of "Not a git repository" (fixes #2685). (#2686) *(@anismagdouli19)*
 
 ## 👥 Contributors
 
 - @anismagdouli19
+- @camilla007
 - @dominikpalatynski
 - @fuleinist
 - @glothriel
 - @HusnainMaroof
 - @kmrosiek
 - @lbajsarowicz
+- @lilivin
 - @martaradziszewska
 - @msuchy96
 - @pat-lewczuk
