@@ -160,7 +160,66 @@ describe('new goal start opening brief and workingGoalIds', () => {
     eng.goalCreatedByTurn(manager.id, created, token!);
     expect(goals.allMessages(manager.id, created.id).some((m) => m.kind === 'assistant')).toBe(true);
     expect(goals.nonEmptyReasons(manager.id, created.id)).toEqual([]);
+    expect(goals.remove(manager.id, created.id)).toBe(true);
     finish[0]?.('Created the goal.');
+  });
+
+  it('attaches a task created with --goal during a goal chat turn to the final reply as startedTasks', async () => {
+    const { engine: eng, goals, manager, turns, finish } = await setup();
+    const goal = goals.create(manager.id, { title: 'Add CSV export', kind: 'once' }, at);
+    eng.sendGoalMessage(manager.id, goal.id, 'Start the CSV export');
+    await vi.waitFor(() => expect(turns.length).toBe(1));
+    const token = turns[0]?.env?.CEZ_MANAGER_TURN_TOKEN;
+    const created = await eng.createTask(manager.id, { projectId: 'demo', task: 'Stream the invoice CSV', title: 'Stream invoice CSV route', goalId: goal.id }, undefined, true, undefined, token);
+    expect(created).toMatchObject({ goal: { id: goal.id } });
+    finish[0]?.('Started the CSV task.');
+    await vi.waitFor(() => {
+      const reply = goals.allMessages(manager.id, goal.id).find((m) => m.kind === 'assistant' && !m.streaming);
+      expect(reply?.kind === 'assistant' && reply.startedTasks).toEqual([{ projectId: 'demo', runId: 'run-new-1', title: 'Stream invoice CSV route' }]);
+    });
+  });
+
+  it('asks for the opening reply only on a goal\'s first turn, never after a seeded brief', async () => {
+    const { engine: eng, goals, manager, turns, finish } = await setup();
+    const goal = goals.create(manager.id, { title: 'Add CSV export', kind: 'once' }, at);
+    eng.sendGoalMessage(manager.id, goal.id, 'Start the CSV export');
+    await vi.waitFor(() => expect(turns.length).toBe(1));
+    expect(turns[0]?.userPrompt).toContain('opening reply for a newly started goal');
+    finish[0]?.('Understood — starting now.');
+    await vi.waitFor(() => expect(goals.allMessages(manager.id, goal.id).some((m) => m.kind === 'assistant' && !m.streaming)).toBe(true));
+    eng.sendGoalMessage(manager.id, goal.id, 'How is it going?');
+    await vi.waitFor(() => expect(turns.length).toBe(2));
+    expect(turns[1]?.userPrompt).not.toContain('opening reply for a newly started goal');
+    finish[1]?.('Still going.');
+
+    eng.send(manager.id, 'Create a goal for webhook retries');
+    await vi.waitFor(() => expect(turns.length).toBe(3));
+    const seeded = goals.create(manager.id, { title: 'Audit webhook retries', kind: 'once' }, at);
+    eng.goalCreatedByTurn(manager.id, seeded, turns[2]!.env!.CEZ_MANAGER_TURN_TOKEN!);
+    eng.sendGoalMessage(manager.id, seeded.id, 'Begin with the retry queue');
+    finish[2]?.('Created the goal.');
+    await vi.waitFor(() => expect(turns.length).toBe(4));
+    expect(turns[3]?.userPrompt).not.toContain('opening reply for a newly started goal');
+    finish[3]?.('Looking at the retry queue.');
+  });
+
+  it('says the split-out task moved here under its own title, without repeating the split notice', async () => {
+    const { engine: eng, goals, store, manager, runs } = await setup();
+    runs.push({ id: 'run-split-1', title: 'Tune the search index', task: 'Tune the search index', workflow: 'quick-task', status: 'running', createdAt: at, steps: [], tokensUsed: 0, archived: false } as unknown as RunRecord);
+    const from = goals.create(manager.id, { title: 'Keep pull requests reviewed', kind: 'once' }, at);
+    goals.linkTask(manager.id, from.id, { projectId: 'demo', runId: 'run-split-1' }, at);
+    const proposed = await eng.propose(manager.id, { action: { type: 'split', goalId: from.id, title: 'Speed up search', projectId: 'demo', runId: 'run-split-1' } });
+    if ('error' in proposed) throw new Error(proposed.error);
+    expect(store.message(manager.id, proposed.actionId)).toMatchObject({ kind: 'action', status: 'pending' });
+    await eng.decide(manager.id, proposed.actionId, 'approve', {}, false, 'own-goal');
+    const own = goals.list(manager.id).find((goal) => goal.title === 'Speed up search');
+    const brief = goals.allMessages(manager.id, own!.id).find((m) => m.kind === 'assistant');
+    expect(brief?.kind).toBe('assistant');
+    if (brief?.kind !== 'assistant') return;
+    expect(brief.startedTasks).toEqual([{ projectId: 'demo', runId: 'run-split-1', title: 'Tune the search index' }]);
+    expect(brief.text).toContain('Moved “Tune the search index” here.');
+    expect(brief.text).not.toContain('Started');
+    expect(brief.text).not.toContain('Split out of');
   });
 
   it('includes opening brief guidance in goalChatPrompt only when opening is true', () => {
