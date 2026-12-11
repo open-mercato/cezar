@@ -454,6 +454,10 @@ type QueueItem =
 interface ActiveTurn {
   sourceTasks?: ReturnType<typeof taskSources>;
   jobStartedTasks?: ReturnType<typeof taskSources>;
+  /** Tasks filed under `goalId` during this turn: attached to the assistant reply as live chips. */
+  startedGoalTasks?: Array<{ projectId: string; runId: string; title?: string }>;
+  /** Goals created during this turn, mapped to their opening brief message so tasks started in the same turn attach as chips. */
+  createdGoalBriefs?: Map<string, { messageId: string; seq: number; at: string; goalTitle: string; purpose?: string; tasks: Array<{ projectId: string; runId: string; title?: string }> }>;
   kind: ManagerTurnKind;
   publication: CredentialPublication;
   /** This turn's `CEZ_MANAGER_TURN_TOKEN`: the server tells its `cez-manager` calls from the cockpit's by it (#2616). */
@@ -1107,6 +1111,15 @@ export class ManagerEngine {
     const lastTalk = newestFirst.find((message) => message.kind !== 'action' && (message.kind !== 'assistant' || message.text));
     const lastAssistant = newestFirst.find((message) => message.kind === 'assistant');
     const working = runtime?.active?.started === true || (runtime?.queue.length ?? 0) > 0;
+    const workingGoalIds = new Set<string>();
+    if (runtime?.active?.goalId && (runtime.active.started || runtime.active.kind === 'chat')) {
+      workingGoalIds.add(runtime.active.goalId);
+    }
+    for (const item of runtime?.queue ?? []) {
+      if ((item.kind === 'chat' || item.kind === 'followup') && item.goalId) {
+        workingGoalIds.add(item.goalId);
+      }
+    }
     const preview = lastTalk && 'text' in lastTalk
       ? onePlainLine(lastTalk.text) || (lastTalk.kind === 'user' ? 'Sent attachments' : '')
       : '';
@@ -1118,6 +1131,7 @@ export class ManagerEngine {
     return {
       ...manager,
       status: working ? 'working' : lastAssistant?.kind === 'assistant' && lastAssistant.error ? 'error' : 'idle',
+      ...(workingGoalIds.size > 0 ? { workingGoalIds: [...workingGoalIds] } : {}),
       connectedProjectIds: (await this.sources(manager, projects)).map((source) => source.id),
       ...(last ? { lastActivityAt: last.at } : {}),
       ...(preview ? { preview } : {}),
@@ -2217,7 +2231,8 @@ export class ManagerEngine {
         turn.sourceTasks = removal ? removal.sourceTasks : taskSources(item.text);
         const split = item.removalRequestId ? undefined : await this.splitNudge(id, manager, goal, item.text);
         const shown = await this.goalChecklistContext(manager, goal, Boolean(item.removalRequestId));
-        await this.visibleTurn(id, manager, goalChatPrompt(shown.goal, text, item.messageIds, split, item.paths, shown.priorities), 'chat', turn, undefined, item);
+        const opening = !item.removalRequestId && !this.deps.goalsStore?.allMessages(id, item.goalId).some((message) => message.kind === 'assistant');
+        await this.visibleTurn(id, manager, goalChatPrompt(shown.goal, text, item.messageIds, split, item.paths, shown.priorities, opening), 'chat', turn, undefined, item);
         return;
       }
       // Only the session the user talks to needs them, and only a turn that landed has heard them.
@@ -2425,6 +2440,7 @@ export class ManagerEngine {
       ...judgedFields(judgement),
       streaming: false,
       commands: result.commands,
+      ...(goalId && turn.startedGoalTasks?.length ? { startedTasks: turn.startedGoalTasks.slice(0, 20) } : {}),
       ...(turn.jobStartedTasks?.length ? { jobStartedTasks: turn.jobStartedTasks } : {}),
       ...(routine?.followUps.length && !result.error && !turn.stopped ? { routineFollowUps: routine.followUps } : {}),
       ...(turn.timedOut ? { error: TURN_LIMIT_ERROR } : turn.stopped ? { stopped: true } : {}),
@@ -3095,12 +3111,59 @@ export class ManagerEngine {
     });
   }
 
+  /** Calm opening brief copy for a goal seeded from workspace chat or a split proposal. */
+  private formatOpeningBriefText(goalTitle: string, purpose: string | undefined, tasks: ReadonlyArray<{ projectId: string; runId: string; title?: string }>): string {
+    const cleanPurpose = purpose?.trim().replace(/\s+/g, ' ');
+    const understood = cleanPurpose && cleanPurpose.toLowerCase() !== goalTitle.trim().toLowerCase()
+      ? `Understood — ${cleanPurpose.replace(/[.!?]+$/, '')}.`
+      : `Understood — I’ll track “${goalTitle}” here.`;
+    const doing = tasks.length === 1
+      ? `Started “${tasks[0]!.title ?? tasks[0]!.runId.slice(0, 8)}”.`
+      : tasks.length > 1
+        ? `Started ${tasks.length} tasks to move this forward.`
+        : 'I’ll track the work here and start tasks as needed.';
+    const next = tasks.length > 0
+      ? `I’ll report back here once ${tasks.length === 1 ? 'it settles' : 'they settle'} or if a decision comes up.`
+      : 'Tell me what you’d like to kick off first, or interrupt anytime.';
+    return `${understood} ${doing}\n\n${next}`;
+  }
+
+  /** Attaches a started/linked task to the active goal reply or the opening brief of a newly created goal. */
+  private recordStartedGoalTask(id: string, goalId: string, task: { projectId: string; runId: string; title?: string }): void {
+    const active = this.runtimes.get(id)?.active;
+    if (!active) return;
+    const key = `${task.projectId}/${task.runId}`;
+    const entry = { projectId: task.projectId, runId: task.runId, ...(task.title ? { title: task.title.slice(0, 200) } : {}) };
+    if (active.goalId === goalId) {
+      const list = (active.startedGoalTasks ??= []);
+      if (!list.some((existing) => `${existing.projectId}/${existing.runId}` === key)) list.push(entry);
+      return;
+    }
+    const brief = active.createdGoalBriefs?.get(goalId);
+    if (!brief) return;
+    if (brief.tasks.some((existing) => `${existing.projectId}/${existing.runId}` === key)) return;
+    brief.tasks.push(entry);
+    this.publishGoal(id, goalId, {
+      id: brief.messageId,
+      seq: brief.seq,
+      at: brief.at,
+      kind: 'assistant',
+      turn: 'chat',
+      sourceTasks: [],
+      text: this.formatOpeningBriefText(brief.goalTitle, brief.purpose, brief.tasks),
+      streaming: false,
+      commands: [],
+      startedTasks: brief.tasks.slice(0, 20),
+    }, true);
+  }
+
   /** Files the task under `goal`; a line for the agent when it could not. */
-  private fileUnderGoal(id: string, goal: Goal | undefined, projectId: string, runId: string, job?: GoalTaskRef['job']): string | undefined {
+  private fileUnderGoal(id: string, goal: Goal | undefined, projectId: string, runId: string, job?: GoalTaskRef['job'], title?: string): string | undefined {
     if (!goal || !this.deps.goalsStore) return undefined;
     const linked = this.deps.goalsStore.linkTask(id, goal.id, { projectId, runId }, this.iso(), job);
     if (!linked) return `not filed under goal ${goal.id}: it is gone`;
     if ('error' in linked) return `not filed under goal “${goal.title}”: ${linked.error}`;
+    this.recordStartedGoalTask(id, goal.id, { projectId, runId, ...(title ? { title } : {}) });
     return undefined;
   }
 
@@ -3131,6 +3194,8 @@ export class ManagerEngine {
     const linked = goals.linkTask(id, goal.id, { projectId: input.projectId, runId: input.runId }, at);
     if (!linked) return { error: `no goal ${input.goalId} in this workspace`, status: 404 };
     if ('error' in linked) return { error: linked.error, status: linked.status };
+    const linkedRun = scope.source?.runs().find((run) => run.id === input.runId);
+    this.recordStartedGoalTask(id, goal.id, { projectId: input.projectId, runId: input.runId, ...(linkedRun?.title ? { title: linkedRun.title } : {}) });
     this.landTurnWork(id, token, goal, { task: { projectId: input.projectId, runId: input.runId } });
     return { goal: { id: goal.id, title: goal.title }, linked: true };
   }
@@ -3145,7 +3210,24 @@ export class ManagerEngine {
     if (!goals || !active || active.token !== token) return;
     const from = active.goalId ? goals.get(id, active.goalId) : undefined;
     const origin = from ? `“${from.title}”` : active.kind === 'job' ? 'a saved job' : 'the workspace chat';
-    this.publishGoal(id, goal.id, { id: randomUUID(), seq: goals.nextSeq(id, goal.id), at: this.iso(), kind: 'notice', text: `Started from ${origin}.`.slice(0, 2_000) }, true);
+    const at = this.iso();
+    this.publishGoal(id, goal.id, { id: randomUUID(), seq: goals.nextSeq(id, goal.id), at, kind: 'notice', text: `Started from ${origin}.`.slice(0, 2_000) }, true);
+    const briefId = randomUUID();
+    const briefSeq = goals.nextSeq(id, goal.id);
+    const briefAt = this.iso();
+    const brief = { messageId: briefId, seq: briefSeq, at: briefAt, goalTitle: goal.title, ...(goal.purpose ? { purpose: goal.purpose } : {}), tasks: [] };
+    (active.createdGoalBriefs ??= new Map()).set(goal.id, brief);
+    this.publishGoal(id, goal.id, {
+      id: briefId,
+      seq: briefSeq,
+      at: briefAt,
+      kind: 'assistant',
+      turn: 'chat',
+      sourceTasks: [],
+      text: this.formatOpeningBriefText(goal.title, goal.purpose, []),
+      streaming: false,
+      commands: [],
+    }, true);
     // A goal chat shows where its work went in the chat itself, linked.
     if (from) this.publishGoal(id, from.id, { id: randomUUID(), seq: goals.nextSeq(id, from.id), at: this.iso(), kind: 'notice', text: `New goal “${goal.title}”.`, goalLink: { workspaceId: id, goalId: goal.id } }, true);
     this.landTurnWork(id, token, goal, { created: true, ...(fromMessage ? { fromMessage } : {}) });
@@ -4744,9 +4826,9 @@ export class ManagerEngine {
     const goal = fileInGoal === true ? this.taskGoal(id, input) : input.goalId === undefined ? undefined : this.goalFor(id, input);
     if (goal && 'error' in goal) return goal;
     /** Files the task under the turn's goal; the response names the goal, or why it was not filed. */
-    const filed = (runId: string, notice?: string, requestedAt?: string): Pick<ManagerCreateTaskResponse, 'goal' | 'notice'> => {
+    const filed = (runId: string, notice?: string, requestedAt?: string, title?: string): Pick<ManagerCreateTaskResponse, 'goal' | 'notice'> => {
       const job = jobTurn?.jobId && jobTurn.goalId === goal?.id && requestedAt ? { id: jobTurn.jobId, requestedAt } : undefined;
-      const missed = fileInGoal ? this.fileUnderGoal(id, goal, input.projectId, runId, job) : undefined;
+      const missed = fileInGoal ? this.fileUnderGoal(id, goal, input.projectId, runId, job, title) : undefined;
       const said = [notice, missed].filter(Boolean).join('; ');
       return { ...(fileInGoal && goal && !missed ? { goal: { id: goal.id, title: goal.title } } : {}), ...(said ? { notice: said } : {}) };
     };
@@ -4964,7 +5046,7 @@ export class ManagerEngine {
             projectId: input.projectId,
             runId: existing.id,
             ...(forward ? { forwarded: forward.forwarded } : {}),
-            ...filed(existing.id, `Continued existing ${prTask.kind} task for PR #${prTask.prNumber} (${existing.id})`, requestedAt),
+            ...filed(existing.id, `Continued existing ${prTask.kind} task for PR #${prTask.prNumber} (${existing.id})`, requestedAt, existing.title ?? input.title?.trim()),
           };
         }
       }
@@ -5018,7 +5100,7 @@ export class ManagerEngine {
       projectId: input.projectId,
       runId: run.id,
       ...(forward ? { forwarded: forward.forwarded } : {}),
-      ...filed(run.id, [dispatchIgnored && `dispatch ignored: ${input.projectId} runs tasks in place`, effortNote].filter(Boolean).join('; ') || undefined, followedAt),
+      ...filed(run.id, [dispatchIgnored && `dispatch ignored: ${input.projectId} runs tasks in place`, effortNote].filter(Boolean).join('; ') || undefined, followedAt, input.title?.trim()),
       agent: {
         runner: choice.chosen.runner,
         ...(choice.chosen.agentProfile !== undefined ? { agentProfile: choice.chosen.agentProfile } : {}),
@@ -5608,6 +5690,7 @@ export class ManagerEngine {
     let to: Goal | undefined;
     if (how === 'own-goal') {
       to = goals.create(id, { title: action.title, kind: 'once', purpose: `Split out of “${from.title}”.`, ...(from.projects?.length ? { projects: from.projects } : {}) }, at);
+      this.publishGoal(id, to.id, { id: randomUUID(), seq: goals.nextSeq(id, to.id), at, kind: 'notice', text: `Split out of “${from.title}”.` }, true);
     } else {
       to = action.targetGoalId === undefined ? undefined : goals.get(id, action.targetGoalId);
       if (!to || to.status === 'done') return { ok: false, result: 'The goal to move it to is no longer active.' };
@@ -5616,6 +5699,21 @@ export class ManagerEngine {
       // One goal per task: linking it to the new goal unlinks it here.
       const linked = goals.linkTask(id, to.id, { projectId: action.projectId, runId: action.runId }, at);
       if (!linked || 'error' in linked) return { ok: false, result: linked ? linked.error : 'That goal is gone.' };
+      if (how === 'own-goal') {
+        const startedTasks = [{ projectId: action.projectId, runId: action.runId, ...(action.title ? { title: action.title.slice(0, 200) } : {}) }];
+        this.publishGoal(id, to.id, {
+          id: randomUUID(),
+          seq: goals.nextSeq(id, to.id),
+          at: this.iso(),
+          kind: 'assistant',
+          turn: 'chat',
+          sourceTasks: [],
+          text: this.formatOpeningBriefText(to.title, to.purpose, startedTasks),
+          streaming: false,
+          commands: [],
+          startedTasks,
+        }, true);
+      }
     } else if (action.text?.trim()) {
       const sent = this.sendGoalMessage(id, to.id, action.text);
       if (!('kind' in sent)) return { ok: false, result: sent.error };
@@ -5822,6 +5920,7 @@ export class ManagerEngine {
         }
       }
       const made = goals.create(id, { title: action.title, kind: 'once', purpose: said }, at);
+      note(made.id, 'Started from the workspace chat.');
       // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`).
       if (!manager.inactive) this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options, undefined, true);
       return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };

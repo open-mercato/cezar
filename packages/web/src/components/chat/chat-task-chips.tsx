@@ -71,6 +71,38 @@ export function taskUpdateChips(
   })
 }
 
+/**
+ * Tasks started when a goal opened or during a manager reply, mapped against the live goal task
+ * list so each chip's dot and state label update in place.
+ */
+export function startedTaskChips(
+  messageId: string,
+  startedTasks: ReadonlyArray<{ projectId: string; runId: string; title?: string | undefined }>,
+  scope: { workspaceId: string; goalId: string; tasks: readonly { projectId: string; runId: string; title: string; taskState: TaskState; items?: readonly { title: string }[] | undefined }[]; checklist?: GoalChecklist | undefined },
+): TaskUpdateChip[] {
+  const seen = new Set<string>()
+  const chips: TaskUpdateChip[] = []
+  for (const started of startedTasks) {
+    const key = `${started.projectId}/${started.runId}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const live = scope.tasks.find((task) => task.projectId === started.projectId && task.runId === started.runId)
+    const linked = live?.items?.[0] ?? scope.checklist?.mine?.find((entry) => entry.task?.projectId === started.projectId && entry.task.runId === started.runId)
+    const state: TaskState = live?.taskState ?? 'in_progress'
+    chips.push({
+      messageId,
+      projectId: started.projectId,
+      runId: started.runId,
+      title: live?.title ?? started.title ?? started.runId.slice(0, 8),
+      state,
+      status: TASK_STATE_META[state].label,
+      href: goalTaskPath(scope.workspaceId, scope.goalId, started.projectId, started.runId),
+      ...(linked ? { item: linked.title } : {}),
+    })
+  }
+  return chips
+}
+
 function TaskChip({ chip }: { chip: TaskUpdateChip }) {
   const label = TASK_STATE_META[chip.state].label
   return (

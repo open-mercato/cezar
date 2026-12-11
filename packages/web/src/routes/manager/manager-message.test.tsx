@@ -874,14 +874,14 @@ describe('CommandsRow', () => {
 })
 
 describe('a reply with no words yet', () => {
-  it('says it is thinking, quietly, and stops once text streams in', () => {
+  it('says it is thinking with the checklist shimmer and no dot loader, and stops once text streams in', () => {
     renderMessage(assistantMessage(1, { text: '', streaming: true }))
     const thinking = document.querySelector('[data-slot="manager-thinking"]')!
     expect(thinking.textContent).toBe('Thinking…')
     expect(thinking.closest('[role="status"],[role="log"],[aria-live]')).toBeNull()
-    const dots = thinking.querySelectorAll('[aria-hidden="true"] > span')
-    expect(dots).toHaveLength(3)
-    for (const dot of dots) expect(dot.className.split(' ')).toEqual(expect.arrayContaining(['animate-pulse', 'motion-reduce:animate-none']))
+    const shimmer = thinking.querySelector('.shimmer.checklist-shimmer')
+    expect(shimmer?.textContent).toBe('Thinking')
+    expect(thinking.querySelectorAll('.animate-pulse')).toHaveLength(0)
     cleanup()
     renderMessage(assistantMessage(1, { text: 'Here', streaming: true }))
     expect(document.querySelector('[data-slot="manager-thinking"]')).toBeNull()

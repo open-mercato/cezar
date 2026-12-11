@@ -210,7 +210,9 @@ export function memoryInstructionSources(
   return sources;
 }
 
-export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = [], split?: SplitNudge, attachments: string[] = [], priorities?: readonly GoalChecklistPriorityItem[]): string {
+const GOAL_OPENING_BRIEF_GUIDANCE = 'This is the opening reply for a newly started goal. Write a short, calm opening brief covering what you understood, any task(s) you started right now, and what comes next or when you will report back. Keep it concise — two or three short sentences.';
+
+export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = [], split?: SplitNudge, attachments: string[] = [], priorities?: readonly GoalChecklistPriorityItem[], opening = false): string {
   const details: string[] = [
     `Goal: ${goal.title} (id: ${goal.id}, kind: ${goal.kind}, status: ${goal.status})`,
   ];
@@ -232,7 +234,7 @@ export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = 
   // Before the marker: the mock reads the user's words from it, and the user did not write this.
   const check = split ? `${splitGuidance(goal, split)}\n\n` : '';
   const files = attachedFiles(text, attachments);
-  return `${GOAL_SCOPE_GUIDANCE}\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}${goal.status === 'active' && !isQuickTasksGoal(goal) ? `\n${GOAL_COMPLETION_GUIDANCE}` : ''}${messageIds.length > 0 ? `\n${GOAL_FILING_GUIDANCE}` : ''}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
+  return `${GOAL_SCOPE_GUIDANCE}\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}${goal.status === 'active' && !isQuickTasksGoal(goal) ? `\n${GOAL_COMPLETION_GUIDANCE}` : ''}${messageIds.length > 0 ? `\n${GOAL_FILING_GUIDANCE}` : ''}${opening ? `\n${GOAL_OPENING_BRIEF_GUIDANCE}` : ''}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
 }
 
 export function jobPrompt(name: string, prompt: string, questions = ''): string {
