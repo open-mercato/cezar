@@ -167,18 +167,19 @@ function clip(text: string, max: number): string {
  * Anti-hallucination cross-check: the model's `pr`/`issue` is accepted only
  * when the regex layer agrees or the number literally occurs in the task text;
  * on any disagreement the regex wins. The regex's own explicit findings always
- * carry through, so a lying model can add nothing and remove nothing.
+ * carry through, so a lying model can add nothing and remove nothing. The kind
+ * of an ambiguous number is never the model's to give: it is a guess, and the
+ * forge settles it instead (#2587).
  */
 export function crossCheckRefs(
   raw: { pr?: number; issue?: number },
   task: string,
   refs: TaskRefs,
 ): { prNumber?: number; issueNumber?: number } {
-  const inTask = (n: number | undefined): boolean =>
-    n !== undefined && new RegExp(`(^|\\D)${n}(\\D|$)`).test(task);
-  const claimedPr = refs.prNumber ?? (raw.pr !== undefined && (inTask(raw.pr) || refs.ambiguousNumber === raw.pr) ? raw.pr : undefined);
-  const claimedIssue =
-    refs.issueNumber ?? (raw.issue !== undefined && (inTask(raw.issue) || refs.ambiguousNumber === raw.issue) ? raw.issue : undefined);
+  const accepted = (n: number | undefined): n is number =>
+    n !== undefined && n !== refs.ambiguousNumber && new RegExp(`(^|\\D)${n}(\\D|$)`).test(task);
+  const claimedPr = refs.prNumber ?? (accepted(raw.pr) ? raw.pr : undefined);
+  const claimedIssue = refs.issueNumber ?? (accepted(raw.issue) ? raw.issue : undefined);
   return {
     ...(claimedPr !== undefined ? { prNumber: claimedPr } : {}),
     ...(claimedIssue !== undefined ? { issueNumber: claimedIssue } : {}),
