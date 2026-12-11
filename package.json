@@ -23,6 +23,7 @@
     "dev:server": "npm run dev -w @open-mercato/cezar --",
     "new-view:try-my-data": "node scripts/try-my-data.mjs",
     "dev:web": "npm run dev -w @open-mercato/cezar-web --",
+    "check:agents": "node scripts/check-agents.mjs",
     "docs:dev": "npm --prefix docs/site install --no-audit --no-fund && npm --prefix docs/site run dev",
     "docs:check": "npm --prefix docs/site install --no-audit --no-fund && npm --prefix docs/site run check",
     "docs:build": "npm --prefix docs/site ci --no-audit --no-fund && npm --prefix docs/site run build",
