@@ -22,6 +22,9 @@ import {
   goalItemRemovalRequestInputSchema,
   goalItemRemovalCompleteInputSchema,
   goalTryVerdictInputSchema,
+  goalItemDoneInputSchema,
+  goalItemRemovalParamSchema as goalItemDoneParamSchema,
+  type GoalItemReopenResponse,
   type GoalItemRemovalRequestResponse,
   type GoalItemRemovalCompleteResponse,
   goalChecklistOutcome,
@@ -83,6 +86,7 @@ import type { GoalRoutineReconciler } from '../managers/goal-routine-reconcile.t
 import { goalChecklistPriorities, reorderableGoalChecklistIds } from '../managers/goal-priorities.ts';
 import { cachedGoalPrContext, loadGoalPrContext, type GoalPrContext, type GoalRunsByProject } from '../managers/goal-prs.ts';
 import { readGoalItemRemovals } from '../managers/goal-item-removal.ts';
+import { GoalItemDoneNotices, markedDoneNotice, reopenedNotice, tickGoalItem } from '../managers/goal-item-done.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import {
@@ -276,6 +280,13 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     summarizeGoal(manager, goal, deps.goalsStore, runs, cachedGoalPrContext(projectRootsOf(sources)), undefined,
       workspaceDecisions(manager.id), skippedIn(manager.id));
   const sendReceipts = new MessageReceipts<GoalMessageResponse>();
+  const doneNotices = new GoalItemDoneNotices();
+  // Said as the user about the item, so the manager reads it on its turn; a paused workspace holds it.
+  const sayAboutItem = async (manager: Manager, goalId: string, text: string, aboutItem: GoalMessageAboutItem) => {
+    if (!deps.goalsStore.get(manager.id, goalId)) return;
+    const sent = await deps.sendGoalMessage?.(manager.id, goalId, text, undefined, [], false, manager.inactive !== undefined, undefined, aboutItem);
+    if (!sent || (!('kind' in sent) && 'error' in sent)) deps.goalsStore.appendUserMessage(manager.id, goalId, text, iso());
+  };
   const reorg =
     deps.reorg ??
     new WorkspaceReorg({
@@ -963,6 +974,56 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const runs = runsMapOf(sources);
         const goal = summarize(manager, deps.goalsStore.get(id, goalId) ?? updated.goal, sources, runs);
         const body: GoalChecklistItemResponse = { goal, item: goal.checklist?.mine?.find((item) => item.id === itemId) ?? updated.item };
+        return c.json(body);
+      },
+    )
+    // A checklist row's Mark as done: the user's tick now, the manager told once the Undo window passed.
+    .post(
+      '/workspace/managers/:id/goals/:goalId/items/:itemId/mark-done',
+      paramZodValidator(goalItemDoneParamSchema),
+      jsonZodValidator(goalItemDoneInputSchema),
+      async (c) => {
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) {
+          return c.json({ error: 'Only the user can mark a checklist item done.' }, 403);
+        }
+        const { id, goalId, itemId } = c.req.valid('param');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const { title } = c.req.valid('json');
+        const updated = tickGoalItem(deps.goalsStore, id, goalId, itemId, true, iso());
+        if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
+        if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
+        if (updated === 'too-long') return c.json({ error: 'this checklist row cannot be ticked' }, 400);
+        doneNotices.schedule(id, goalId, itemId, async () => {
+          const current = deps.managerStore.get(id);
+          if (current) await sayAboutItem(current, goalId, markedDoneNotice(title), { id: itemId, title });
+        });
+        const sources = await deps.projectSources(manager);
+        const body: GoalResponse = { goal: summarize(manager, deps.goalsStore.get(id, goalId) ?? updated, sources) };
+        return c.json(body);
+      },
+    )
+    // Undo and Done's Reopen: a notice still waiting is cancelled; one already sent is followed by a reopen.
+    .post(
+      '/workspace/managers/:id/goals/:goalId/items/:itemId/reopen',
+      paramZodValidator(goalItemDoneParamSchema),
+      jsonZodValidator(goalItemDoneInputSchema),
+      async (c) => {
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) {
+          return c.json({ error: 'Only the user can reopen a checklist item.' }, 403);
+        }
+        const { id, goalId, itemId } = c.req.valid('param');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const { title } = c.req.valid('json');
+        const updated = tickGoalItem(deps.goalsStore, id, goalId, itemId, false, iso());
+        if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
+        if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
+        if (updated === 'too-long') return c.json({ error: 'this checklist row cannot be ticked' }, 400);
+        const undone = doneNotices.cancel(id, goalId, itemId);
+        if (!undone) await sayAboutItem(manager, goalId, reopenedNotice(title), { id: itemId, title });
+        const sources = await deps.projectSources(manager);
+        const body: GoalItemReopenResponse = { goal: summarize(manager, deps.goalsStore.get(id, goalId) ?? updated, sources), undone };
         return c.json(body);
       },
     )

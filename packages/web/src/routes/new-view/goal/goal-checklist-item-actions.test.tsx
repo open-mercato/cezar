@@ -5,22 +5,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { goalQueryKeys } from '@/api/goals'
 import { resetToasts } from '@/components/ui/toaster'
 
-import { createChecklistItemActions, MARK_DONE_UNDO_MS, markedDoneNotice, type ChecklistItemActions } from './goal-checklist-item-actions'
+import { GOAL_ITEM_DONE_UNDO_MS } from '@open-mercato/cezar-api-client'
+
+import { createChecklistItemActions, type ChecklistItemActions } from './goal-checklist-item-actions'
 import { GoalChecklistRemovalControl } from './goal-checklist-removal'
 import type { WhatsLeftItem } from './goal-whats-left'
 
 const mocks = vi.hoisted(() => ({
   send: vi.fn(),
-  updateItem: vi.fn(),
-  updateGoal: vi.fn(),
+  markDone: vi.fn(),
+  reopen: vi.fn(),
   toast: vi.fn(),
 }))
 
 vi.mock('@/api/goals', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   sendGoalMessage: mocks.send,
-  updateGoalChecklistItem: mocks.updateItem,
-  updateGoal: mocks.updateGoal,
+  markGoalItemDone: mocks.markDone,
+  reopenGoalItem: mocks.reopen,
 }))
 vi.mock('@/components/ui/toaster', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -29,26 +31,25 @@ vi.mock('@/components/ui/toaster', async (importOriginal) => ({
 
 const item = (over: Partial<WhatsLeftItem> = {}): WhatsLeftItem => ({ id: 'item-1', title: 'Write the release notes', done: false, mine: true, ...over })
 
-function setup(goalChecklist: object = {}) {
+function setup(goalChecklist: object = {}, paused = false) {
   const client = new QueryClient()
   client.setQueryData(goalQueryKeys.detail('ws', 'g1'), { goal: { id: 'g1', checklist: goalChecklist } })
   client.setQueryData(goalQueryKeys.messages('ws', 'g1'), { messages: [], hasMore: false })
   const navigate = vi.fn()
-  const actions = createChecklistItemActions({ client, managerId: 'ws', goalId: 'g1', paused: false, navigate })
+  const actions = createChecklistItemActions({ client, managerId: 'ws', goalId: 'g1', paused, navigate })
   return { client, navigate, actions }
 }
 
-const lastToast = () => mocks.toast.mock.calls.at(-1) as [string, { action?: { onClick?: () => void }; onHold?: (held: boolean) => void }]
+const lastToast = () => mocks.toast.mock.calls.at(-1) as [string, { tone?: string; durationMs?: number; action?: { onClick?: () => void } }]
 
 beforeEach(() => {
   mocks.send.mockImplementation(async (_m: string, _g: string, input: { text: string }) => ({ message: { id: 'msg-1', seq: 1, at: '2026-12-01T00:00:00.000Z', kind: 'user', text: input.text } }))
-  mocks.updateItem.mockResolvedValue({})
-  mocks.updateGoal.mockResolvedValue({})
+  mocks.markDone.mockResolvedValue({ goal: {} })
+  mocks.reopen.mockResolvedValue({ goal: {}, undone: true })
 })
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
-  vi.useRealTimers()
   resetToasts()
 })
 
@@ -64,43 +65,36 @@ describe('createChecklistItemActions', () => {
     expect(navigate).toHaveBeenCalledWith('/ws/ws/goals/g1#message-msg-1')
   })
 
-  it('ticks a stored item as the user’s, tells the manager only after the Undo window, never touching its task', async () => {
-    vi.useFakeTimers()
+  it('holds the status question for Resume in a paused workspace', async () => {
+    const { actions } = setup({}, true)
+    await actions.askStatus(item())
+    expect(mocks.send).toHaveBeenCalledWith('ws', 'g1', expect.objectContaining({ hold: true }))
+  })
+
+  it('marks done through the server, which owns the notice, and offers Undo for the window', async () => {
     const { actions } = setup()
     await actions.markDone(item({ task: { projectId: 'shop', runId: 'r1' } }))
-    expect(mocks.updateItem).toHaveBeenCalledExactlyOnceWith('ws', 'g1', 'item-1', { done: true, by: 'user' })
-    expect(lastToast()[0]).toBe('Marked “Write the release notes” done')
+    expect(mocks.markDone).toHaveBeenCalledExactlyOnceWith('ws', 'g1', 'item-1', { title: 'Write the release notes' })
     expect(mocks.send).not.toHaveBeenCalled()
-    // Reading the toast holds the notice.
-    lastToast()[1].onHold!(true)
-    await vi.advanceTimersByTimeAsync(MARK_DONE_UNDO_MS * 2)
-    expect(mocks.send).not.toHaveBeenCalled()
-    lastToast()[1].onHold!(false)
-    await vi.advanceTimersByTimeAsync(MARK_DONE_UNDO_MS)
-    expect(mocks.send).toHaveBeenCalledExactlyOnceWith('ws', 'g1', {
-      text: markedDoneNotice('Write the release notes'),
-      aboutItem: { id: 'item-1', title: 'Write the release notes' },
-    })
+    const [message, opts] = lastToast()
+    expect(message).toBe('Marked “Write the release notes” done')
+    expect(opts.durationMs).toBe(GOAL_ITEM_DONE_UNDO_MS)
+    opts.action!.onClick!()
+    await vi.waitFor(() => expect(mocks.reopen).toHaveBeenCalledExactlyOnceWith('ws', 'g1', 'item-1', { title: 'Write the release notes' }))
   })
 
-  it('Undo reopens the item and sends no notice', async () => {
-    vi.useFakeTimers()
+  it('says so and offers no Undo when the tick fails', async () => {
+    mocks.markDone.mockRejectedValueOnce(new Error('checklist item not found'))
     const { actions } = setup()
     await actions.markDone(item())
-    lastToast()[1].action!.onClick!()
-    await vi.advanceTimersByTimeAsync(MARK_DONE_UNDO_MS * 2)
-    expect(mocks.updateItem).toHaveBeenLastCalledWith('ws', 'g1', 'item-1', { done: false })
-    expect(mocks.send).not.toHaveBeenCalled()
+    expect(lastToast()).toEqual(['Could not mark it done: checklist item not found', { tone: 'danger' }])
   })
 
-  it('ticks a derived row in the goal’s checklist and Undo restores the ticks it found', async () => {
-    vi.useFakeTimers()
-    const { actions } = setup({ ticked: { other: true }, gaps: [{ id: 'g', title: 'Gap' }] })
-    await actions.markDone(item({ id: 'gap:g', mine: false, gap: true }))
-    expect(mocks.updateGoal).toHaveBeenCalledWith('ws', 'g1', { checklist: { ticked: { other: true, 'gap:g': true }, gaps: [{ id: 'g', title: 'Gap' }] } })
-    lastToast()[1].action!.onClick!()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(mocks.updateGoal).toHaveBeenLastCalledWith('ws', 'g1', { checklist: { ticked: { other: true }, gaps: [{ id: 'g', title: 'Gap' }] } })
+  it('reopens through the server and confirms it', async () => {
+    const { actions } = setup()
+    await actions.reopen(item({ done: true, doneBy: 'user' }))
+    expect(mocks.reopen).toHaveBeenCalledExactlyOnceWith('ws', 'g1', 'item-1', { title: 'Write the release notes' })
+    expect(lastToast()[0]).toBe('Reopened “Write the release notes”')
   })
 
   it('offers Reopen only for an item the user ticked', () => {
@@ -153,9 +147,19 @@ describe('the checklist row menu', () => {
   })
 
   it('offers Reopen, not Ask or Mark, on a Done row the user ticked', () => {
-    render(<GoalChecklistRemovalControl item={item({ done: true, doneBy: 'user' })} onRequest={vi.fn()} actions={fakeActions()} />)
+    const actions = fakeActions()
+    render(<GoalChecklistRemovalControl item={item({ done: true, doneBy: 'user' })} onRequest={vi.fn()} actions={actions} />)
     open('Write the release notes')
     expect(screen.getAllByRole('menuitem').map((entry) => entry.textContent)).toEqual(['Reopen', 'Remove'])
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+    expect(actions.reopen).toHaveBeenCalledOnce()
+  })
+
+  it('hides Reopen on a Done row the user did not tick', () => {
+    const actions = { ...fakeActions(), canReopen: vi.fn(() => false) }
+    render(<GoalChecklistRemovalControl item={item({ done: true, doneBy: 'landed' })} onRequest={vi.fn()} actions={actions} />)
+    open('Write the release notes')
+    expect(screen.getAllByRole('menuitem').map((entry) => entry.textContent)).toEqual(['Remove'])
   })
 
   it('keeps Remove’s confirm dialog', () => {

@@ -536,6 +536,19 @@ export const goalTryVerdictInputSchema = z.object({
 });
 export type GoalTryVerdictInput = z.infer<typeof goalTryVerdictInputSchema>;
 
+/** How long Mark as done's Undo is offered; the manager hears of the tick only after it (plus a grace). */
+export const GOAL_ITEM_DONE_UNDO_MS = 5_000;
+
+/**
+ * `POST …/items/:itemId/mark-done` and `…/reopen` (user only): `title` is the row as the user saw it,
+ * for the goal-chat notice. Mark as done ticks now and tells the manager after the Undo window;
+ * reopen unticks, and cancels that notice when it has not gone out yet.
+ */
+export const goalItemDoneInputSchema = z.object({
+  title: z.string().trim().min(1).max(500),
+});
+export type GoalItemDoneInput = z.infer<typeof goalItemDoneInputSchema>;
+
 
 /** `POST …/goals/:goalId/items`: `fromMessageId` is a user message of this goal's chat, or `last`. */
 export const addGoalChecklistItemInputSchema = z.object({
@@ -702,6 +715,13 @@ export const goalResponseSchema = z.object({
   goal: goalSummarySchema,
 });
 export type GoalResponse = z.infer<typeof goalResponseSchema>;
+
+/** `…/reopen`: `undone` when it cancelled a Mark as done notice still waiting, so the manager never heard of it. */
+export const goalItemReopenResponseSchema = z.object({
+  goal: goalSummarySchema,
+  undone: z.boolean(),
+});
+export type GoalItemReopenResponse = z.infer<typeof goalItemReopenResponseSchema>;
 
 export const goalChecklistItemResponseSchema = z.object({
   goal: goalSummarySchema,
