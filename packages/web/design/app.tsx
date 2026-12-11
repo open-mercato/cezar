@@ -45,19 +45,25 @@ const OVERLAY_SELECTOR = [
  * Uses `Math.max(rect.bottom, rect.top + el.scrollHeight)` so overlays capped to the
  * previous iframe height still report their full unclipped height.
  */
-export function measureFrameExtent(canvasEl: HTMLElement, doc: Document = canvasEl.ownerDocument): { height: number; hasOverlay: boolean } {
+export function measureFrameExtent(
+  canvasEl: HTMLElement,
+  doc: Document = canvasEl.ownerDocument,
+): { height: number; hasOverlay: boolean; hasPortaledOverlay: boolean } {
   const scrollY = doc.defaultView?.scrollY ?? 0
   const baseRect = canvasEl.getBoundingClientRect()
   const baseBottom = Math.ceil(Math.max(baseRect.bottom + scrollY, canvasEl.scrollHeight))
 
   let overlayBottom = 0
   let hasOverlay = false
+  let hasPortaledOverlay = false
   for (const el of doc.querySelectorAll<HTMLElement>(OVERLAY_SELECTOR)) {
+    if (el.getAttribute('data-state') === 'closed' || el.closest('[data-state="closed"]') !== null) continue
     const style = doc.defaultView?.getComputedStyle(el)
     if (style && (style.display === 'none' || style.visibility === 'hidden')) continue
     const rect = el.getBoundingClientRect()
     if (rect.width === 0 && rect.height === 0 && el.scrollHeight === 0) continue
     hasOverlay = true
+    if (!canvasEl.contains(el)) hasPortaledOverlay = true
     const neededBottom = Math.ceil(Math.max(rect.bottom, rect.top + el.scrollHeight) + scrollY)
     if (neededBottom > overlayBottom) overlayBottom = neededBottom
   }
@@ -65,7 +71,7 @@ export function measureFrameExtent(canvasEl: HTMLElement, doc: Document = canvas
   const height = hasOverlay
     ? Math.max(baseBottom + FRAME_BREATHING_PX, overlayBottom + OVERLAY_BREATHING_PX)
     : baseBottom + FRAME_BREATHING_PX
-  return { height, hasOverlay }
+  return { height, hasOverlay, hasPortaledOverlay }
 }
 
 function FrameCanvas({
@@ -90,10 +96,12 @@ function FrameCanvas({
     const el = mainRef.current
     if (!el) return
     let raf = 0
+    let lastPostedHeight = 0
     const postHeight = () => {
       raf = 0
       const { height } = measureFrameExtent(el, document)
-      if (height > 0) {
+      if (height > 0 && height !== lastPostedHeight) {
+        lastPostedHeight = height
         window.parent?.postMessage({ type: 'cez-design-height', id: window.name, height }, window.location.origin)
       }
     }
@@ -112,13 +120,14 @@ function FrameCanvas({
       attributes: true,
       attributeFilter: ['data-state', 'style', 'class', 'hidden', 'open'],
     })
-    // Radix Select (item-aligned) closes itself on window `resize`. When the parent AutoIframe
-    // grows vertically to accommodate an open overlay, suppress the height-only resize event
-    // so the overlay stays open; width changes still propagate normally.
+    // Radix Select (item-aligned) closes itself on window `resize`. When embedded in an AutoIframe
+    // that grows vertically to accommodate an open portaled overlay, suppress the height-only resize
+    // event so the overlay stays open; standalone frames and width changes still propagate normally.
+    const isEmbedded = window.parent !== window
     let lastWidth = window.innerWidth
     const onResizeCapture = (event: Event) => {
       const nextWidth = window.innerWidth
-      if (nextWidth === lastWidth && measureFrameExtent(el, document).hasOverlay) {
+      if (isEmbedded && nextWidth === lastWidth && measureFrameExtent(el, document).hasPortaledOverlay) {
         event.stopImmediatePropagation()
       }
       lastWidth = nextWidth
@@ -653,6 +662,26 @@ function EmptyDesignHost() {
   )
 }
 
+function normalizeComponentName(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+export function findDesignEntry<T extends { component: string }>(
+  entries: readonly T[],
+  requested: string | null | undefined,
+): T | undefined {
+  if (!requested) return undefined
+  const lower = requested.toLowerCase()
+  const exact = entries.find((entry) => entry.component.toLowerCase() === lower)
+  if (exact) return exact
+  const needle = normalizeComponentName(requested)
+  if (needle) {
+    const partial = entries.find((entry) => normalizeComponentName(entry.component).includes(needle))
+    if (partial) return partial
+  }
+  return entries.length === 1 ? entries[0] : undefined
+}
+
 export function DesignApp({
   entries: rawEntries,
   modules: eagerModules,
@@ -677,6 +706,7 @@ export function DesignApp({
     for (const mod of eagerModules ?? []) initial.set(mod.component.toLowerCase(), mod)
     return initial
   })
+  const [loadError, setLoadError] = useState<{ component: string; message: string } | null>(null)
 
   useEffect(() => {
     const onPopState = () => setSearch(window.location.search)
@@ -699,7 +729,7 @@ export function DesignApp({
   const requested = params.get('component')
 
   const matchedEntry = requested
-    ? entries.find((entry) => entry.component.toLowerCase() === requested.toLowerCase())
+    ? findDesignEntry(entries, requested)
     : mode === 'frame'
       ? entries[0]
       : undefined
@@ -709,14 +739,22 @@ export function DesignApp({
   useEffect(() => {
     if (!matchedEntry || loadedMod) return
     let cancelled = false
-    void matchedEntry.load().then((mod) => {
-      if (cancelled) return
-      setLoadedMap((prev) => {
-        const next = new Map(prev)
-        next.set(matchedEntry.component.toLowerCase(), mod)
-        return next
-      })
-    })
+    setLoadError(null)
+    void matchedEntry.load().then(
+      (mod) => {
+        if (cancelled) return
+        setLoadedMap((prev) => {
+          const next = new Map(prev)
+          next.set(matchedEntry.component.toLowerCase(), mod)
+          return next
+        })
+      },
+      (error: unknown) => {
+        if (cancelled) return
+        const message = error instanceof Error ? error.message : String(error)
+        setLoadError({ component: matchedEntry.component, message })
+      },
+    )
     return () => {
       cancelled = true
     }
@@ -743,6 +781,13 @@ export function DesignApp({
   }
 
   if (!loadedMod) {
+    if (loadError && loadError.component.toLowerCase() === matchedEntry.component.toLowerCase()) {
+      return (
+        <div role="alert" className="min-h-dvh bg-background p-6 font-mono text-sm text-danger">
+          Failed to load {loadError.component}: {loadError.message}
+        </div>
+      )
+    }
     return (
       <div className="min-h-dvh bg-background p-6 font-mono text-xs text-muted-foreground">
         Loading {matchedEntry.component}…

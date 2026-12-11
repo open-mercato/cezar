@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DesignApp,
   enqueueIframeBoot,
+  findDesignEntry,
   FRAME_BREATHING_PX,
   isTrustedDesignMessage,
   measureFrameExtent,
@@ -125,7 +126,24 @@ describe('DesignApp', () => {
     document.body.appendChild(canvas)
 
     const base = measureFrameExtent(canvas, document)
-    expect(base).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false })
+    expect(base).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false, hasPortaledOverlay: false })
+
+    // Inline listbox inside canvas sets hasOverlay but NOT hasPortaledOverlay.
+    const inlineListbox = document.createElement('div')
+    inlineListbox.setAttribute('role', 'listbox')
+    inlineListbox.getBoundingClientRect = () => ({ top: 100, left: 16, right: 200, bottom: 200, width: 184, height: 100, x: 16, y: 100, toJSON: () => ({}) })
+    canvas.appendChild(inlineListbox)
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: true, hasPortaledOverlay: false })
+    inlineListbox.remove()
+
+    // Closed forceMount overlay (data-state="closed") must be skipped so hasOverlay clears.
+    const closedMenu = document.createElement('div')
+    closedMenu.setAttribute('role', 'listbox')
+    closedMenu.setAttribute('data-state', 'closed')
+    closedMenu.getBoundingClientRect = () => ({ top: 200, left: 16, right: 300, bottom: 420, width: 284, height: 220, x: 16, y: 200, toJSON: () => ({}) })
+    document.body.appendChild(closedMenu)
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false, hasPortaledOverlay: false })
+    closedMenu.remove()
 
     // Simulate a portalled Radix select menu clipped to 260px visually, but with scrollHeight 140px starting at top=200.
     const listbox = document.createElement('div')
@@ -135,7 +153,7 @@ describe('DesignApp', () => {
     document.body.appendChild(listbox)
 
     const withMenu = measureFrameExtent(canvas, document)
-    expect(withMenu).toEqual({ height: 340 + OVERLAY_BREATHING_PX, hasOverlay: true })
+    expect(withMenu).toEqual({ height: 340 + OVERLAY_BREATHING_PX, hasOverlay: true, hasPortaledOverlay: true })
 
     // Simulate a tooltip extending even further down.
     const tooltip = document.createElement('div')
@@ -144,12 +162,37 @@ describe('DesignApp', () => {
     document.body.appendChild(tooltip)
 
     const withTooltip = measureFrameExtent(canvas, document)
-    expect(withTooltip).toEqual({ height: 382 + OVERLAY_BREATHING_PX, hasOverlay: true })
+    expect(withTooltip).toEqual({ height: 382 + OVERLAY_BREATHING_PX, hasOverlay: true, hasPortaledOverlay: true })
 
     // Removing overlays shrinks back to base height.
     listbox.remove()
     tooltip.remove()
-    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false })
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false, hasPortaledOverlay: false })
     canvas.remove()
+  })
+
+  it('resolves non-exact component filters via normalized match or single-entry fallback', () => {
+    const entries = [
+      { component: 'GithubMergeBox', load: vi.fn() },
+      { component: 'ReviewPublishCard', load: vi.fn() },
+    ]
+    expect(findDesignEntry(entries, 'mergebox')?.component).toBe('GithubMergeBox')
+    expect(findDesignEntry(entries, 'review-publish-card')?.component).toBe('ReviewPublishCard')
+    expect(findDesignEntry([entries[0]!], 'routes/github/github-merge-box.scenarios.tsx')?.component).toBe('GithubMergeBox')
+  })
+
+  it('shows a load error instead of hanging when a scenario module fails to import', async () => {
+    window.history.replaceState({}, '', '/design/index.html?component=BrokenBox')
+    render(
+      <DesignApp
+        entries={[
+          {
+            component: 'BrokenBox',
+            load: () => Promise.reject(new Error('Module syntax error')),
+          },
+        ]}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Failed to load BrokenBox: Module syntax error'))
   })
 })

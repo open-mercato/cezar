@@ -10,6 +10,7 @@ import {
   findScenarioFiles,
   matchScenarioFiles,
   parsePort,
+  readScenarioMeta,
 } from './vite.design.config.ts'
 
 function getFreePort() {
@@ -60,6 +61,8 @@ if (matched.length === 0) {
   console.error(`No matching *.scenarios.tsx module found${component ? ` for "${component}"` : ''}.`)
   process.exit(1)
 }
+const canonicalComponent =
+  component && matched.length === 1 ? readScenarioMeta(matched[0]).component : component
 
 const t0 = performance.now()
 const requestedPort = values.port === undefined ? undefined : parsePort(values.port)
@@ -68,7 +71,7 @@ if (requestedPort === null) {
   process.exit(1)
 }
 const port = requestedPort ?? (await getFreePort())
-const cache = acquireDesignCacheDir(component)
+const cache = acquireDesignCacheDir(canonicalComponent)
 process.on('exit', () => cache.release())
 
 let server
@@ -85,7 +88,7 @@ const readyMs = Math.round(performance.now() - t0)
 
 const baseUrl = `http://127.0.0.1:${port}`
 const qs = new URLSearchParams()
-if (component) qs.set('component', component)
+if (canonicalComponent) qs.set('component', canonicalComponent)
 if (values.widths !== undefined) qs.set('widths', values.widths)
 if (values.themes !== undefined) qs.set('themes', values.themes)
 const query = qs.toString()
@@ -98,7 +101,7 @@ if (values['shot-dir'] || values.sheet) {
   try {
     const result = await captureDesignScreenshots({
       baseUrl,
-      component,
+      component: canonicalComponent,
       scenarios: resolveOptionalScenarios(values.scenarios),
       widths: resolveOptionalWidths(values.widths),
       themes: resolveOptionalThemes(values.themes),
