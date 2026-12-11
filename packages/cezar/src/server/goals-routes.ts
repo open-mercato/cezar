@@ -160,8 +160,6 @@ export interface GoalsRoutesDeps {
 const MANAGER_NOT_FOUND = { error: 'manager not found' } as const;
 const GOAL_NOT_FOUND = { error: 'goal not found' } as const;
 const ITEM_NOT_FOUND = { error: 'checklist item not found' } as const;
-/** The checklist rows derived from routines, PRs, tasks and gaps (`goal-priorities.ts`), never a stored item. */
-const DERIVED_ROW_ID = /^(routine|pr|task|gap):./;
 
 function goalProjectIds(goals: readonly Goal[], includeRoutines = false): ReadonlySet<string> {
   const ids = new Set<string>();
@@ -1058,13 +1056,28 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const stored = deps.goalsStore.get(id, goalId);
         if (!stored) return c.json(GOAL_NOT_FOUND, 404);
-        if (!stored.checklist?.mine?.some((item) => item.id === itemId) && !DERIVED_ROW_ID.test(itemId)) return c.json(ITEM_NOT_FOUND, 404);
+        // Only a row the goal shows now (or one already ticked, which the list drops): never a stray `ticked` key.
+        const routineReads = goalRoutineReads(manager, [stored], deps.goalsStore, () => deps.managerStore.messages(id));
+        const sources = await deps.projectSources(manager, new Set([...goalProjectIds([stored]), ...routineReads.projectIds]));
+        const runs = runsMapOf(sources);
+        const match = routineReads.match(sources, runs).get(goalId);
+        const prContext = await loadChecklistPrContext(stored, match, projectRootsOf(sources), runs);
+        const routine = match && projectRoutine(stored, match, runs, prContext);
+        const rows = goalChecklistPriorities(stored, runs, {
+          prContext,
+          ...(routine ? { routineItems: routine.items, tasks: resolveGoalTasks(stored, runs, prContext, routine.tasks) } : {}),
+        });
+        const known = stored.checklist?.ticked?.[itemId] === true || stored.checklist?.mine?.some((item) => item.id === itemId)
+          || rows.some((row) => row.id === itemId);
+        if (!known) return c.json(ITEM_NOT_FOUND, 404);
+        const currentRefusal = refuseGoalWrite(c, id);
+        if (currentRefusal) return currentRefusal;
         const updated = tickGoalItem(deps.goalsStore, id, goalId, itemId, true, iso(), 'manager');
         if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
         if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
         if (updated === 'too-long') return c.json({ error: 'this checklist row cannot be ticked' }, 400);
-        const sources = await deps.projectSources(manager);
-        const body: GoalResponse = { goal: summarize(manager, deps.goalsStore.get(id, goalId) ?? updated.goal, sources) };
+        const body: GoalResponse = { goal: summarizeGoal(manager, deps.goalsStore.get(id, goalId) ?? updated.goal, deps.goalsStore, runs, prContext, routine,
+          workspaceDecisions(id), skippedIn(id)) };
         return c.json(body);
       },
     )

@@ -1165,6 +1165,11 @@ export async function runManagerCommand(
                 io.log(`${row.done ? 'already ticked' : 'ticked'} ${itemId} in goal “${goal.title}”: ${row.title}`);
                 return 0;
               }
+              // A done gap, PR or task row leaves the list (`goal-priorities.ts`); its tick stays on the goal.
+              if (action === 'done' && goal.checklist?.ticked?.[itemId] === true) {
+                io.log(`already ticked ${itemId} in goal “${goal.title}”`);
+                return 0;
+              }
               const known = action === 'done' ? rows : goal.checklist?.mine ?? [];
               fail(`no checklist item ${itemId} in goal ${goal.id}. Its items: ${known.map((item) => `${item.id} (${item.title})`).join(', ') || 'none'}`);
             }

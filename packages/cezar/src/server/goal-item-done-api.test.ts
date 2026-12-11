@@ -198,41 +198,79 @@ describe('goal item mark-done', () => {
     expect(await userTexts()).toEqual([]);
   });
 
-  // Ask for status on a derived row (routine, PR, task, gap): the turn runs in the item's goal and can tick it.
-  it('an Ask for status turn lists the derived row as open and ticks it with goal item done', async () => {
-    vi.useRealTimers();
-    const gapTitle = 'Land the synthetic lint fix';
+  /** `cez-manager` as the turn runs it: the turn's own env and token, against this app. */
+  const cliIn = async (spec: AgentRunSpec, args: string[]) => {
+    const lines: string[] = [];
+    const log = (line: unknown) => lines.push(String(line));
+    const code = await runManagerCommand(args, { ...spec.env, CEZ_API_URL: 'http://127.0.0.1' }, {
+      fetch: async (url, init) => {
+        const headers = new Headers(init?.headers);
+        headers.set('host', '127.0.0.1');
+        return app.request(String(url), { ...init, headers });
+      },
+      log, error: log,
+    });
+    return { code, lines };
+  };
+  const tickIn = (spec: AgentRunSpec, row: string) =>
+    request(goalPath(`/items/${encodeURIComponent(row)}/tick`), { body: {}, token: spec.env?.CEZ_MANAGER_TURN_TOKEN });
+  const gapTitle = 'Land the synthetic lint fix';
+  const addGap = async () =>
     expect((await request(goalPath(), { method: 'PATCH', body: { checklist: { gaps: [{ id: 'g-1', title: gapTitle }] } } })).status).toBe(200);
-    const outputs: string[] = [];
-    duringTurn = async (spec) => {
-      for (const args of [['goal', 'item', 'list'], ['goal', 'item', 'done', 'gap:g-1']]) {
-        const log = (line: unknown) => outputs.push(String(line));
-        const code = await runManagerCommand(args, { ...spec.env, CEZ_API_URL: 'http://127.0.0.1' }, {
-          fetch: async (url, init) => {
-            const headers = new Headers(init?.headers);
-            headers.set('host', '127.0.0.1');
-            return app.request(String(url), { ...init, headers });
-          },
-          log, error: log,
-        });
-        outputs.push(`exit ${code}`);
-      }
-    };
+  const askStatus = async () => {
     const asked = await request(goalPath('/messages'), { body: { text: `What’s the status of “${gapTitle}”?`, aboutItem: { id: 'gap:g-1', title: gapTitle } } });
     expect(asked.status).toBe(201);
-    await vi.waitFor(() => expect(outputs.filter((line) => line.startsWith('exit '))).toHaveLength(2));
+  };
+  const tickedNow = async () => ((await (await request(goalPath())).json()) as GoalDetailResponse).goal.checklist?.ticked ?? {};
+
+  // Ask for status on a derived row (routine, PR, task, gap): the turn runs in the item's goal and can tick it.
+  it('an Ask for status turn lists the derived row as open, ticks it, and a second done says already ticked', async () => {
+    vi.useRealTimers();
+    await addGap();
+    const runs: Array<{ code: number; lines: string[] }> = [];
+    duringTurn = async (spec) => {
+      for (const args of [['goal', 'item', 'list'], ['goal', 'item', 'done', 'gap:g-1'], ['goal', 'item', 'done', 'gap:g-1']]) runs.push(await cliIn(spec, args));
+    };
+    await askStatus();
+    await vi.waitFor(() => expect(runs).toHaveLength(3));
     expect(turns[0]?.env?.CEZ_GOAL_ID).toBe(goal);
     expect(turns[0]?.userPrompt).toContain('cez manager goal item done gap:g-1');
-    expect(outputs).toContain(`gap:g-1  open  ${gapTitle}  (derived)`);
-    expect(outputs).toContain(`ticked gap:g-1 in goal “Faster search”: ${gapTitle}`);
-    expect(outputs.filter((line) => line.startsWith('exit '))).toEqual(['exit 0', 'exit 0']);
+    const [list, done, again] = runs;
+    expect(list).toMatchObject({ code: 0 });
+    expect(list?.lines).toContain(`gap:g-1  open  ${gapTitle}  (derived)`);
+    expect(done).toEqual({ code: 0, lines: [`ticked gap:g-1 in goal “Faster search”: ${gapTitle}`] });
+    expect(again).toEqual({ code: 0, lines: ['already ticked gap:g-1 in goal “Faster search”'] });
+    expect(await tickedNow()).toEqual({ 'gap:g-1': true });
     const detail = (await (await request(goalPath())).json()) as GoalDetailResponse;
-    expect(detail.goal.checklist?.ticked).toEqual({ 'gap:g-1': true });
     expect(detail.checklistPriorities?.some((row) => row.id === 'gap:g-1' && !row.done)).toBe(false);
   });
 
-  it('refuses the manager tick route without a turn and for an unknown row', async () => {
+  it('the tick route 404s a row the goal does not show, inside a live chat turn, and writes nothing', async () => {
+    vi.useRealTimers();
+    await addGap();
+    const statuses: number[] = [];
+    duringTurn = async (spec) => {
+      for (const row of ['gap:missing', 'routine:pr:synthetic', 'item-nope']) statuses.push((await tickIn(spec, row)).status);
+      statuses.push((await tickIn(spec, 'gap:g-1')).status);
+      statuses.push((await tickIn(spec, 'gap:g-1')).status);
+    };
+    await askStatus();
+    await vi.waitFor(() => expect(statuses).toHaveLength(5));
+    expect(statuses).toEqual([404, 404, 404, 200, 200]);
+    expect(await tickedNow()).toEqual({ 'gap:g-1': true });
+  });
+
+  it('refuses the tick route without a turn token and from a watch turn', async () => {
+    vi.useRealTimers();
+    await addGap();
     expect((await request(goalPath('/items/gap%3Ag-1/tick'), { body: {} })).status).toBe(403);
-    expect((await request(goalPath('/items/item-nope/tick'), { body: {}, token: 'stale-token' })).status).not.toBe(200);
+    const watched: number[] = [];
+    duringTurn = async (spec) => {
+      if (spec.env?.CEZ_MANAGER_TURN === 'watch') watched.push((await tickIn(spec, 'gap:g-1')).status);
+    };
+    expect((await request(`/workspace/managers/${workspace}/check`, { body: {} })).status).toBe(200);
+    await vi.waitFor(() => expect(watched).toHaveLength(1));
+    expect(watched).toEqual([409]);
+    expect(await tickedNow()).toEqual({});
   });
 });
