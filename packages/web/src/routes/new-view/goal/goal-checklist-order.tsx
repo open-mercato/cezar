@@ -102,7 +102,9 @@ export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, i
   const order = useGoalChecklistOrder(managerId, goalId, items, savedOrder)
   const id = useId()
   const listRef = useRef<HTMLDivElement>(null)
-  const [collision] = useState(() => checklistCollision(() => listRef.current?.getBoundingClientRect()))
+  // Measured once when a drag starts, not on every pointer move.
+  const listRect = useRef<ClientRect | null>(null)
+  const [collision] = useState(() => checklistCollision(() => listRect.current))
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -114,7 +116,10 @@ export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, i
       id={id}
       sensors={sensors}
       collisionDetection={collision}
+      onDragStart={() => { listRect.current = listRef.current?.getBoundingClientRect() ?? null }}
+      onDragCancel={() => { listRect.current = null }}
       onDragEnd={({ active, over }) => {
+        listRect.current = null
         if (over) void order.move(String(active.id), order.ids.indexOf(String(over.id)))
       }}
     >

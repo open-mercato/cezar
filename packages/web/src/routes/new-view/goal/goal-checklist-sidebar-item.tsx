@@ -121,7 +121,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
     'has-[[data-slot=goal-checklist-order-handle]:focus-visible]:[--checklist-grip-events:auto]',
     'in-[[data-checklist-dragging]]:[--checklist-grip-opacity:1] in-[[data-checklist-dragging]]:[--checklist-grip-events:auto]',
   ]
-  const titleClass = cn(expanded ? 'block wrap-anywhere' : 'block truncate', working && 'checklist-shimmer')
+  const titleClass = cn(expanded ? 'block wrap-anywhere' : 'block truncate', working && 'shimmer checklist-shimmer')
   return (
     <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} data-highlighted={highlighted || undefined} data-checklist-working={working || undefined} className={cn(
       'group/checklist-row relative rounded-lg transition-colors duration-500 motion-reduce:transition-none',
@@ -132,7 +132,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
       <div className="relative flex min-w-0 flex-col gap-0.5 rounded-lg py-1.5 pr-2 pl-2 hover:bg-muted/50">
         <div className="flex min-w-0 items-center gap-1.5" data-slot="checklist-item-title-line">
           {orderControl ? (
-            <span data-slot="checklist-item-reorder" className={inlineControl ? 'relative z-10 flex size-9 shrink-0 items-center justify-center' : 'absolute top-1 -left-3 z-10 flex size-6 items-center justify-center'}>
+            <span data-slot="checklist-item-reorder" className={inlineControl ? 'relative z-10 flex size-9 shrink-0 items-center justify-center' : 'absolute top-1 -left-3 z-10 flex size-6 items-center justify-center [&_svg]:-translate-x-0.5'}>
               {orderControl}
             </span>
           ) : null}
@@ -182,7 +182,8 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
         </div>
         {routineLabel || awaiting || due || sourceHref ? (
           <div className="relative z-10 ml-(--checklist-title-indent) flex flex-wrap items-center gap-x-2 text-label text-muted-foreground" data-slot={routineLabel || due || sourceHref ? 'goal-routine-item-state' : 'checklist-item-attention'}>
-            {awaiting ? <span className="font-medium text-pending-strong">Awaiting you</span> : null}
+            {/* The title's description already says it: announce it once. */}
+            {awaiting ? <span aria-hidden="true" className="font-medium text-pending-strong">Awaiting you</span> : null}
             {due ? <ChecklistDueChip due={due} /> : null}
             {routineLabel && (!awaiting || routineLabel !== status.label) ? <span>{routineLabel}</span> : null}
             {item.decisionHref && !expanded ? <Link to={item.decisionHref} className="underline underline-offset-2 hover:text-foreground">Open decision</Link> : null}

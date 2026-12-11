@@ -174,3 +174,26 @@ describe('checklist drop collision', () => {
     expect(at(0, null)[0]).toBe('two')
   })
 })
+
+describe('checklist drag list measurement', () => {
+  beforeEach(() => { mutateAsync.mockClear() })
+  afterEach(cleanup)
+
+  it('measures the list when a drag starts, not on every pointer move', async () => {
+    const { container } = renderOrder(false)
+    const list = container.querySelector<HTMLElement>('[data-slot="whats-left-open"]')!
+    const measure = vi.spyOn(list, 'getBoundingClientRect')
+    const [handle] = screen.getAllByRole('button', { name: /^Reorder/ })
+    fireEvent.pointerDown(handle!, { button: 0, isPrimary: true, clientX: 10, clientY: 10 })
+    fireEvent.pointerMove(document, { clientX: 10, clientY: 30 })
+    await waitFor(() => expect(handle!.getAttribute('aria-pressed')).toBe('true'))
+    const atStart = measure.mock.calls.length
+    expect(atStart).toBeGreaterThan(0)
+    // jsdom rects are empty, so every move misses every row and runs the list-bounds fallback.
+    for (let y = 40; y <= 140; y += 10) fireEvent.pointerMove(document, { clientX: 10, clientY: y })
+    expect(measure).toHaveBeenCalledTimes(atStart)
+    fireEvent.keyDown(document, { code: 'Escape', key: 'Escape' })
+    await waitFor(() => expect(handle!.getAttribute('aria-pressed')).not.toBe('true'))
+    expect(mutateAsync).not.toHaveBeenCalled()
+  })
+})

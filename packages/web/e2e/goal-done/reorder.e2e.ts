@@ -90,8 +90,8 @@ test('the checklist grip appears on hover, the working title shimmers, and rows 
     return {
       x, y, destinationY: next.y + next.height / 2,
       width: grip.width, height: grip.height,
-      // The 24px hit target may overlap the title's edge; the visible glyph stays before it.
-      beforeTitle: glyph.right <= title.left + 0.5 && title.left - glyph.right < 20 && grip.left < title.left,
+      // The 24px hit target may overlap the title's edge; the visible glyph keeps a gap before it.
+      beforeTitle: glyph.right <= title.left - 1 && title.left - glyph.right < 20 && grip.left < title.left,
       headingAligned: Math.abs(title.left - headingText) < 1,
       chipsAligned: Math.abs(chips.left - title.left) < 1,
       hittable: document.elementFromPoint(x, y) === handle,

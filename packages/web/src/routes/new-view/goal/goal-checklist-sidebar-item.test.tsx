@@ -116,6 +116,8 @@ describe('ChecklistSidebarItem', () => {
     expect(slot.className).toContain('absolute')
     // WCAG 2.5.8: a 24px hit target, overlaid so the title never moves.
     expect(slot.className).toContain('size-6')
+    // The glyph sits 2px left of center, leaving a gap before the title text.
+    expect(slot.className).toContain('[&_svg]:-translate-x-0.5')
     // The row's hover zone covers the grip gutter, so a pointer arriving from the left reveals it.
     const row = handle.closest(`[data-slot="whats-left-item-${item.id}"]`)!
     expect(row.className).toContain('before:-left-3')
@@ -131,6 +133,8 @@ describe('ChecklistSidebarItem', () => {
 
     rerender(<ChecklistSidebarItem {...props} running />)
     expect(container.querySelector('[data-slot="checklist-item-attention"]')!.textContent).toBe('Awaiting you')
+    // The title's description carries it; the visible line is not announced a second time.
+    expect(screen.getByText('Awaiting you', { selector: '[data-slot="checklist-item-attention"] span' }).getAttribute('aria-hidden')).toBe('true')
     expect(screen.getByRole('button', { name: item.title, description: 'Awaiting you · work is running' })).toBeTruthy()
 
     rerender(<ChecklistSidebarItem {...props} item={{ ...waiting, done: true }} />)
@@ -147,7 +151,7 @@ describe('ChecklistSidebarItem', () => {
       startingGap={false}
       running
     />, { wrapper: MemoryRouter })
-    expect(container.querySelector('[data-slot="checklist-item-title"]')!.classList.contains('checklist-shimmer')).toBe(true)
+    expect(container.querySelector('[data-slot="checklist-item-title"]')!.classList.contains('shimmer')).toBe(true)
     expect(screen.getByRole('button', { name: item.title, description: 'Working' })).toBeTruthy()
 
     rerender(<ChecklistSidebarItem
