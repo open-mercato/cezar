@@ -8,7 +8,7 @@ import { worktreeLifecycleProjectionSchema } from './worktree-lifecycle.ts';
 import { runnerSchema } from './health.ts';
 import { runSubjectSchema } from './artifacts.ts';
 import { runParkedSchema } from './agent-login.ts';
-import { referenceStatusSchema } from './github.ts';
+import { prChecksStatusSchema, referenceStatusSchema } from './github.ts';
 // The chain shapes belong to the workflows family; the run record embeds one, so this file
 // consumes them rather than redeclaring. One-way on purpose — see the header of `./workflows.ts`.
 import { workflowDefSchema, workflowStepDefSchema } from './workflows.ts';
@@ -760,6 +760,23 @@ export const runIndexEntrySchema = z.object({
   /** The requested model and the one the agent reported running — the row's hover line. */
   model: z.string().optional(),
   actualModel: z.string().optional(),
+  /** Agent runner/backend (`claude`, `codex`, etc.) when recorded on the run. */
+  runner: runnerSchema.optional(),
+  /** Agent account profile id (`default` or stored profile id) when recorded on the run. */
+  agentProfile: z.string().optional(),
+  /** Human-readable agent account name resolved from workspace agent profiles, when known. */
+  agentProfileName: z.string().optional(),
+  /** Goal linked to this run (or its dispatch root) via goal `taskRefs`. */
+  goal: z.object({
+    id: z.string(),
+    title: z.string(),
+    color: z.string().optional(),
+  }).optional(),
+  /** Workspace (manager) owning this run's goal, following the run, or covering its project. */
+  workspace: z.object({
+    id: z.string(),
+    name: z.string(),
+  }).optional(),
   /** The persisted high-water marks a FINISHED run leaves behind. `usage` below stops existing
    *  the moment the process tree does, so without these a finished row could say nothing at all
    *  about what it took to run. */
@@ -839,8 +856,45 @@ export const referenceStatusesByProjectSchema = z.record(
   z.object({
     prs: z.record(z.number(), referenceStatusSchema),
     issues: z.record(z.number(), referenceStatusSchema),
+    /** Cached CI check rollup per PR (`passing` / `failing` / `pending`), read alongside PR status. */
+    prChecks: z.record(z.number(), prChecksStatusSchema).optional(),
   }),
 );
+
+export const runsIndexTabSchema = z.enum(['all', 'needs', 'running', 'queued', 'failed', 'code']);
+export type RunsIndexTab = z.infer<typeof runsIndexTabSchema>;
+
+export const runsIndexQuerySchema = z.object({
+  /** Opt into uncapped cursor-paged mode with per-tab counts. Implicit when any other param is set. */
+  paged: z.enum(['1']).optional(),
+  /** Max top-level rows per page (1..200, default 40). */
+  limit: z.string().regex(/^[1-9]\d*$/).optional(),
+  /** Cursor from previous page's `nextCursor`: `<isoTimestamp>,<projectId>/<runId>`. */
+  before: z.string().max(256).optional(),
+  /** Active tab filter. */
+  state: runsIndexTabSchema.optional(),
+  /** Comma-separated goal IDs (`none` matches tasks not in any goal). */
+  goal: z.string().max(2000).optional(),
+  /** Comma-separated project IDs. */
+  project: z.string().max(2000).optional(),
+  /** Comma-separated workspace (manager) IDs. Omit for all workspaces. */
+  workspace: z.string().max(2000).optional(),
+  /** Search query across title, goal, project, branch, and `#PR`. */
+  q: z.string().max(500).optional(),
+  /** Include archived runs (`1`) or exclude them (`0`, default in paged mode). */
+  archived: z.enum(['0', '1']).optional(),
+});
+export type RunsIndexQuery = z.infer<typeof runsIndexQuerySchema>;
+
+export const runsIndexCountsSchema = z.object({
+  all: z.number().int().nonnegative(),
+  needs: z.number().int().nonnegative(),
+  running: z.number().int().nonnegative(),
+  queued: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  code: z.number().int().nonnegative(),
+});
+export type RunsIndexCounts = z.infer<typeof runsIndexCountsSchema>;
 
 export const runsIndexResponseSchema = z.object({
   /** Newest first, across every registered project. Archived runs are included — `GET /runs`
@@ -849,13 +903,19 @@ export const runsIndexResponseSchema = z.object({
   runs: z.array(runIndexEntrySchema),
   /** Additive: absent statuses mean "nothing warm", never "nothing to show". */
   referenceStatuses: referenceStatusesByProjectSchema,
-  /** The per-project cap that produced this list. */
+  /** The per-project cap that produced this list (0 when uncapped in paged mode). */
   perProjectLimit: z.number(),
   /** Ids of the projects that had more runs than the cap allowed. */
   truncated: z.array(z.string()),
   /** Workspace-wide task slots: held now and the `maxParallel` cap, so a queued row can say
    *  "(4 of 4 busy)". Absent when the server has no shared semaphore. */
   slots: z.object({ busy: z.number().int().nonnegative(), total: z.number().int().nonnegative() }).optional(),
+  /** Per-tab counts across the full matching set (before paging). Present in paged/filtered mode. */
+  counts: runsIndexCountsSchema.optional(),
+  /** Cursor to pass as `before` for the next page of older rows, or `null` when exhausted. */
+  nextCursor: z.string().nullable().optional(),
+  /** True when more rows exist after this page. */
+  hasMore: z.boolean().optional(),
 });
 export type RunsIndexResponse = z.infer<typeof runsIndexResponseSchema>;
 

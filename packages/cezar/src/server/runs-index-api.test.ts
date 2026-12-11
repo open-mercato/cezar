@@ -339,6 +339,41 @@ describe('workspace runs index API', () => {
     expect(body.runs.at(-1)?.id).toBe('r-010');
   });
 
+  it('pages past the cap with per-tab counts when asked (All tasks view)', async () => {
+    await registerProject(repoRoot);
+    await registerProject(otherRoot);
+    seedColdProject(
+      otherRoot,
+      Array.from({ length: 210 }, (_, i) => {
+        const n = String(i).padStart(3, '0');
+        const hour = String(10 + Math.floor(i / 60)).padStart(2, '0');
+        const minute = String(i % 60).padStart(2, '0');
+        return storedRun({ id: `r-${n}`, title: `Task ${n}`, createdAt: `2026-07-14T${hour}:${minute}:00Z`, ...(i === 3 ? { status: 'failed' } : {}) });
+      }),
+    );
+
+    const first = await apiRequest(makeApp(), '/api/v1/workspace/runs-index?limit=150');
+    expect(first.status).toBe(200);
+    const page1 = (await first.json()) as RunsIndexResponse;
+    expect(page1.runs).toHaveLength(150);
+    expect(page1.perProjectLimit).toBe(0);
+    expect(page1.truncated).toEqual([]);
+    expect(page1.counts).toMatchObject({ all: 210, failed: 1, needs: 1 });
+    expect(page1.hasMore).toBe(true);
+
+    const second = await apiRequest(makeApp(), `/api/v1/workspace/runs-index?limit=150&before=${encodeURIComponent(page1.nextCursor!)}`);
+    const page2 = (await second.json()) as RunsIndexResponse;
+    expect(page2.runs).toHaveLength(60);
+    expect(page2.runs.at(-1)?.id).toBe('r-000');
+    expect(page2.hasMore).toBe(false);
+
+    const failed = await apiRequest(makeApp(), '/api/v1/workspace/runs-index?state=failed');
+    expect(((await failed.json()) as RunsIndexResponse).runs.map((run) => run.id)).toEqual(['r-003']);
+
+    const bad = await apiRequest(makeApp(), '/api/v1/workspace/runs-index?state=bogus');
+    expect(bad.status).toBe(400);
+  });
+
   it('counts a Continue step as activity — a live run keeps its first startedAt and no finishedAt', async () => {
     await registerProject(repoRoot);
     await registerProject(otherRoot);

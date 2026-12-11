@@ -11,9 +11,13 @@ import { z } from 'zod';
  * `reason` it must re-check on the happy path.
  */
 
+/** Non-null CI check rollup state for a pull request. */
+export const prChecksStatusSchema = z.enum(['passing', 'failing', 'pending']);
+export type PrChecksStatus = z.infer<typeof prChecksStatusSchema>;
+
 /** The single enum a PR row's checks glyph renders. `null` = no CI configured. Module-local: the
  *  name is unprefixed, and nothing outside this family speaks it. */
-const checksGlyphSchema = z.enum(['passing', 'failing', 'pending']).nullable();
+const checksGlyphSchema = prChecksStatusSchema.nullable();
 
 /**
  * One issue or pull request, flattened for the cockpit (`ForgeItem` server-side).

@@ -190,6 +190,7 @@ import {
   type RunIndexEntry,
   type RunTag,
   type RunsIndexResponse,
+  runsIndexQuerySchema,
   type StarCountPayload,
   designProxyRequestSchema,
   pickerScriptQuerySchema,
@@ -356,6 +357,7 @@ import {
 } from '../runs/event-history.ts';
 import { readRunUserMessages } from '../runs/user-messages.ts';
 import { byLastActivityDesc, compareIsoDesc, lastActivityAt, readRunIndexDiagnostic, readRunIndexFromDisk } from '../runs/run-index.ts';
+import { buildTaskPlaceLookup, isPagedRunsIndexQuery, queryRunsIndex, type GoalPlaceSource, type TaskPlaceLookup } from '../runs/runs-index-query.ts';
 import { isV2WireEventType } from '../runs/ui-event-sink.ts';
 import { onRunDeleted, onRunEvent } from './sse-subscriptions.ts';
 import {
@@ -9782,7 +9784,9 @@ export function createAppParts(deps: ServerDeps) {
    * from the first. This feeds a CACHE READ, which costs nothing per number, so asking about one
    * the client will not paint is free and asking about one it will is the whole point.
    */
-  const mentionedReferenceNumbers = (run: RunRecord): number[] => {
+  const mentionedReferenceNumbers = (
+    run: Pick<RunIndexEntry, 'pullRequestUrl' | 'referencedPullRequestUrl' | 'referencedIssueUrl' | 'prNumber' | 'issueNumber' | 'markerRefs' | 'prRefs'>,
+  ): number[] => {
     const numbers: number[] = [];
     for (const url of [run.pullRequestUrl, run.referencedPullRequestUrl, run.referencedIssueUrl]) {
       const number = url ? refNumberFromUrl(url) : null;
@@ -9865,6 +9869,8 @@ export function createAppParts(deps: ServerDeps) {
     ...(run.costUsd !== undefined ? { costUsd: run.costUsd } : {}),
     ...(run.model !== undefined ? { model: run.model } : {}),
     ...(run.actualModel !== undefined ? { actualModel: run.actualModel } : {}),
+    ...(run.runner !== undefined ? { runner: run.runner } : {}),
+    ...(run.agentProfile !== undefined ? { agentProfile: run.agentProfile } : {}),
     ...(run.peakRssBytes !== undefined ? { peakRssBytes: run.peakRssBytes } : {}),
     ...(run.peakProcCount !== undefined ? { peakProcCount: run.peakProcCount } : {}),
     // The live sample, on the same terms as `GET /runs`: process-wide sampler, so a
@@ -9885,8 +9891,33 @@ export function createAppParts(deps: ServerDeps) {
    * which would build a context, prune worktrees and `recover()` running agents. Typing in a
    * search box must not resume work; see `runs/run-index.ts`.
    */
+  /** Goal and workspace labels for index rows, from goals' `taskRefs` (All tasks view, spec all-tasks Variant A). */
+  const runsIndexPlaces = (): TaskPlaceLookup => {
+    const managers = managerStore.list().map((manager) => {
+      const state = managerStore.state(manager.id);
+      return {
+        id: manager.id,
+        name: manager.name,
+        projects: manager.projects,
+        followedTasks: [...new Set([...Object.keys(state.created), ...Object.keys(state.follows)])],
+        closed: manager.closed,
+      };
+    });
+    const goals = new Map<string, GoalPlaceSource[]>(managers.map((manager) => [manager.id, goalsStore.list(manager.id)]));
+    return buildTaskPlaceLookup(managers, goals);
+  };
+
+  /** `<runner>:<account id>` → the account's label, for the row's agent line. Never throws. */
+  const agentAccountNames = async (): Promise<Map<string, string>> => {
+    if (!accountsEnabled()) return new Map();
+    const store = await loadAgentAccounts().catch(() => defaultAgentAccountStore());
+    return new Map(listAgentProfiles(store, PROVIDER_IDS).map((profile) => [`${profile.provider}:${profile.id}`, profile.label] as const));
+  };
+
   const runsIndexRoutes = new Hono()
-    .get('/workspace/runs-index', async (c) => {
+    .get('/workspace/runs-index', queryZodValidator(runsIndexQuerySchema), async (c) => {
+      const query = c.req.valid('query');
+      const paged = isPagedRunsIndexQuery(query);
       let projects: ProjectListEntry[] = [];
       try {
         const selector = capabilities().singleProject
@@ -9898,17 +9929,20 @@ export function createAppParts(deps: ServerDeps) {
         // active project's own run list, which it holds either way.
       }
       const bootId = await resolveBootProject(projects);
-      const runs: RunIndexEntry[] = [];
+      let places: TaskPlaceLookup | undefined;
+      try {
+        places = runsIndexPlaces();
+      } catch {
+        // Unreadable manager state: rows go out without goal labels rather than not at all.
+      }
+      const accountNames = await agentAccountNames();
+      let runs: RunIndexEntry[] = [];
       const truncated: string[] = [];
-      // Statuses the server already holds, shipped WITH the rows that carry the references. The
-      // cockpit would otherwise ask for them a beat after the table paints — one round trip per
-      // project, and a visible flash of un-coloured chips before it lands. Cache-only, so this
-      // never touches `gh` and never slows the index down; anything cold stays absent and the
-      // lazy `/github/ref-status` route fills it in.
-      const referenceStatuses: RunsIndexResponse['referenceStatuses'] = {};
+      const roots = new Map<string, string>();
       for (const project of projects) {
         // No folder, no runs to read. `not-git` still has an `.ai/cezar` worth indexing.
         if (project.status === 'missing') continue;
+        roots.set(project.id, project.root);
         const owned = project.id === bootId ? bootContext : contexts.peek(project.id);
         // Sorted by last activity, not creation: the cap must keep a weeks-old task finished
         // today, and the table shows this order as-is. Neither source's own order is trusted.
@@ -9920,30 +9954,58 @@ export function createAppParts(deps: ServerDeps) {
         const recent = (
           owned ? owned.store.listRuns() : readRunIndexFromDisk(join(project.root, '.ai/cezar'))
         ).sort(byLastActivityDesc);
-        if (recent.length > RUNS_INDEX_PER_PROJECT) truncated.push(project.id);
-        const mentioned: number[] = [];
-        for (const run of recent.slice(0, RUNS_INDEX_PER_PROJECT)) {
-          runs.push(runIndexEntry(project.id, run));
-          mentioned.push(...mentionedReferenceNumbers(run));
-        }
-        if (mentioned.length > 0) {
-          const cached = readCachedRefStatuses(project.root, mentioned);
-          // Only when something was actually warm. A project key holding two empty maps is noise
-          // that every consumer would have to look past, and it would blur the one rule this
-          // payload has: absent means nothing is known.
-          if (Object.keys(cached.prs).length > 0 || Object.keys(cached.issues).length > 0) {
-            referenceStatuses[project.id] = cached;
-          }
+        // Paged mode pages server-side, so it reads every run: no silent cap.
+        if (!paged && recent.length > RUNS_INDEX_PER_PROJECT) truncated.push(project.id);
+        for (const run of paged ? recent : recent.slice(0, RUNS_INDEX_PER_PROJECT)) {
+          const entry = runIndexEntry(project.id, run);
+          const place = places?.resolve(project.id, run.id, run.dispatch?.rootRunId);
+          const accountName = run.agentProfile ? accountNames.get(`${run.runner ?? 'claude'}:${run.agentProfile}`) : undefined;
+          runs.push({
+            ...entry,
+            ...(place?.goal ? { goal: place.goal } : {}),
+            ...(place?.workspace ? { workspace: place.workspace } : {}),
+            ...(accountName !== undefined ? { agentProfileName: accountName } : {}),
+          });
         }
       }
       // The slim rows carry no steps — sort on the value computed from them, never re-derive it.
       runs.sort((a, b) => compareIsoDesc(a.lastActivityAt, b.lastActivityAt));
+      const page = paged
+        ? queryRunsIndex(runs, query, new Map(projects.map((project) => [project.id, project.name] as const)))
+        : undefined;
+      if (page) runs = page.runs;
+      // Statuses the server already holds, shipped WITH the rows that carry the references. The
+      // cockpit would otherwise ask for them a beat after the table paints — one round trip per
+      // project, and a visible flash of un-coloured chips before it lands. Cache-only, so this
+      // never touches `gh` and never slows the index down; anything cold stays absent and the
+      // lazy `/github/ref-status` route fills it in. Read for the rows shipped, so a page asks only for its own.
+      const referenceStatuses: RunsIndexResponse['referenceStatuses'] = {};
+      const mentionedByProject = new Map<string, number[]>();
+      for (const run of runs) {
+        const numbers = mentionedReferenceNumbers(run);
+        if (numbers.length === 0) continue;
+        const list = mentionedByProject.get(run.projectId) ?? [];
+        list.push(...numbers);
+        mentionedByProject.set(run.projectId, list);
+      }
+      for (const [projectId, mentioned] of mentionedByProject) {
+        const root = roots.get(projectId);
+        if (!root) continue;
+        const cached = readCachedRefStatuses(root, mentioned);
+        // Only when something was actually warm. A project key holding two empty maps is noise
+        // that every consumer would have to look past, and it would blur the one rule this
+        // payload has: absent means nothing is known.
+        if (Object.keys(cached.prs).length > 0 || Object.keys(cached.issues).length > 0 || cached.prChecks) {
+          referenceStatuses[projectId] = cached;
+        }
+      }
       const body: RunsIndexResponse = {
         runs,
-        perProjectLimit: RUNS_INDEX_PER_PROJECT,
+        perProjectLimit: paged ? 0 : RUNS_INDEX_PER_PROJECT,
         truncated,
         referenceStatuses,
         ...(deps.semaphore ? { slots: { busy: deps.semaphore.busy(), total: deps.semaphore.maxParallel() } } : {}),
+        ...(page ? { counts: page.counts, nextCursor: page.nextCursor, hasMore: page.hasMore } : {}),
       };
       return c.json(body);
     });

@@ -2100,6 +2100,8 @@ export interface ResolvedReference {
   endedAt?: string;
   approved?: true;
   supersededBy?: string;
+  /** Cached CI check rollup (`passing` / `failing` / `pending`), when present on the PR head commit. */
+  checks?: 'passing' | 'failing' | 'pending';
 }
 
 function exactSupersession(pr: GhRefStatusPr): string | undefined {
@@ -2204,6 +2206,7 @@ export async function fetchRefStatuses(
             ...(mergeability ? { mergeable: mergeability } : {}),
             ...(mergeReady ? { mergeReady: true } : {}),
             ...((pr.mergedAt ?? pr.closedAt) ? { endedAt: (pr.mergedAt ?? pr.closedAt)! } : {}),
+            ...(checks ? { checks } : {}),
           };
         } else if (node.__typename === 'Issue') {
           const issue = ghRefStatusIssueSchema.parse(node);
@@ -2290,15 +2293,37 @@ export function forgetRefStatus(repoRoot: string, number: number): void {
 export function readCachedRefStatuses(
   repoRoot: string,
   numbers: Iterable<number>,
-): { prs: Record<number, ReferenceStatus>; issues: Record<number, ReferenceStatus> } {
-  const out = { prs: {} as Record<number, ReferenceStatus>, issues: {} as Record<number, ReferenceStatus> };
+): {
+  prs: Record<number, ReferenceStatus>;
+  issues: Record<number, ReferenceStatus>;
+  prChecks?: Record<number, 'passing' | 'failing' | 'pending'>;
+} {
+  const prs: Record<number, ReferenceStatus> = {};
+  const issues: Record<number, ReferenceStatus> = {};
+  const prChecks: Record<number, 'passing' | 'failing' | 'pending'> = {};
   const now = Date.now();
   for (const number of new Set(numbers)) {
     const hit = refStatusCache.get(refStatusKey(repoRoot, number));
-    if (!hit || !hit.resolved || now - hit.at >= refStatusTtl(hit.resolved, hit.unknownSince, now)) continue;
-    out[hit.resolved.kind === 'pr' ? 'prs' : 'issues'][number] = hit.resolved.status;
+    if (hit && hit.resolved && now - hit.at < refStatusTtl(hit.resolved, hit.unknownSince, now)) {
+      if (hit.resolved.kind === 'pr') {
+        prs[number] = hit.resolved.status;
+        if (hit.resolved.checks) prChecks[number] = hit.resolved.checks;
+      } else {
+        issues[number] = hit.resolved.status;
+      }
+    }
+    if (prChecks[number] === undefined) {
+      const checkHit = checksCache.get(`${repoRoot}\0${number}`);
+      if (checkHit && checkHit.glyph && now - checkHit.at < CACHE_MS) {
+        prChecks[number] = checkHit.glyph;
+      }
+    }
   }
-  return out;
+  return {
+    prs,
+    issues,
+    ...(Object.keys(prChecks).length > 0 ? { prChecks } : {}),
+  };
 }
 
 /** Pull requests the cache already knows have ended, with when. Like `readCachedRefStatuses`, never asks
