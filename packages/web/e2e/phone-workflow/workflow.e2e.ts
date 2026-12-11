@@ -32,7 +32,7 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
     await expect(screen.getByRole('heading', 'Paper Studio')).toBeVisible()
     await expect(screen.getByRole('textbox', 'What do you want done?')).toBeVisible()
     await expect(screen.getByRole('link', 'Chat')).toBeVisible()
-    await expect(screen.getByRole('button', 'Say something')).toHaveCount(0)
+    await expect(screen.getByRole('button', 'Do something')).toHaveCount(0)
     // For you is the sidebar's first row (item-a18b49), its count the Decide + Try it rows.
     await expect(screen.getByRole('link', /^For you, \d+ things? needs? you$/)).toBeVisible()
     await evidence(app, browser, 'workspace-desktop-1440x900')
@@ -151,13 +151,13 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await back()
   await expect(browser).toHaveURL(workspacePath)
 
-  await screen.getByRole('button', 'Say something').tap()
-  const say = screen.getByRole('dialog', 'Say something')
+  await screen.getByRole('button', 'Do something').tap()
+  const say = screen.getByRole('dialog', 'Do something')
   const input = say.getByRole('textbox', 'What do you want done?')
   const text = 'For Prepare paper samples, check the guides'
   await input.fill(text)
   await say.getByRole('button', 'Close').tap()
-  await screen.getByRole('button', 'Say something').tap()
+  await screen.getByRole('button', 'Do something').tap()
   await expect(input).toHaveValue(text)
   await say.getByRole('button', 'Send').tap()
   await say.getByRole('button', 'Undo').tap()
@@ -195,6 +195,9 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   expect(writes).toHaveLength(2)
 
   await back()
+  // A deep-linked question never becomes For you's home: one tap opens the list.
+  await tab(/^For you/).tap()
+  await expect(browser).toHaveURL('/w/for-you')
   await enterStack(2)
   await pager.getByRole('button', 'Next question').tap()
   await expect(browser).toHaveURL(workspacePath + '/chat#decision-notes')
