@@ -1,4 +1,4 @@
-import { ChevronDownIcon } from 'lucide-react'
+import { ChevronDownIcon, GaugeIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { useRunClaudeAccount } from '@/api/agent-accounts'
@@ -58,6 +58,34 @@ export function RunUsage({
         reportedModel={reportedModel}
       />
     </span>
+  )
+}
+
+/**
+ * The new view's task page: the same usage line, behind one icon button so it does not sit under
+ * the composer. A limit at 80% or more puts a warning dot on the button (spec 2026-12-11 § 2).
+ */
+export function RunUsagePopover(props: { run: ApiRun; continuationEngine?: ReactNode; reportedModel?: string }) {
+  const low = liveUsageParts(props.run.liveUsage).some((part) => part.tone === 'danger')
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          data-slot="run-usage-toggle"
+          data-low={low || undefined}
+          aria-label={low ? 'Usage and limits: a limit is almost used up' : 'Usage and limits'}
+          title="Usage and limits"
+          className="relative grid size-7 place-items-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        >
+          <GaugeIcon className="size-4" aria-hidden="true" />
+          {low ? <span aria-hidden="true" className="absolute top-1 right-1 size-1.5 rounded-full bg-danger" /> : null}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-auto max-w-[min(560px,calc(100vw-2rem))] p-3">
+        <RunUsage {...props} className="justify-start" />
+      </PopoverContent>
+    </Popover>
   )
 }
 

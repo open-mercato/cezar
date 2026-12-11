@@ -201,6 +201,18 @@ describe('the new view’s simple task header', () => {
     expect(document.querySelector<HTMLElement>('[data-slot="assistant-message"]')?.className).toContain('text-sm')
     expect(document.querySelector<HTMLElement>('[data-slot="thread-dock"]')?.style.getPropertyValue('--measure')).toBe('calc(860px - 12 * var(--spacing))')
   })
+
+  it('puts the usage line behind one button instead of under the composer', async () => {
+    historyEvents = CHAT
+    renderNewView()
+    const usage = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('[data-slot="session-usage"]')
+      if (!node) throw new Error('no usage slot yet')
+      return node
+    })
+    expect(usage.querySelector('[data-slot="run-usage-toggle"]')).not.toBeNull()
+    expect(usage.querySelector('[data-slot="run-usage"]')).toBeNull()
+  })
 })
 
 describe('Classic /tasks/:id is unchanged', () => {
@@ -229,6 +241,13 @@ describe('Classic /tasks/:id is unchanged', () => {
     expect(bubble.className).toBe('group max-w-[78%] min-w-0 self-end rounded-2xl rounded-br-md bg-muted px-[15px] py-2.5 text-ui leading-[1.55] wrap-anywhere md:max-w-[70%]')
     expect(document.querySelector('[data-route="task-thread"] .max-w-\\[var\\(--measure\\)\\]')).not.toBeNull()
     expect(document.querySelector<HTMLElement>('[data-slot="thread-dock"]')?.getAttribute('style')).toBeNull()
+  })
+
+  it('keeps the usage line under the composer', async () => {
+    historyEvents = CHAT
+    renderClassic()
+    await waitFor(() => expect(document.querySelector('[data-slot="session-usage"] [data-slot="run-usage"]')).not.toBeNull())
+    expect(document.querySelector('[data-slot="run-usage-toggle"]')).toBeNull()
   })
 
   it('keeps the stock header git button and today’s tab strip', async () => {
