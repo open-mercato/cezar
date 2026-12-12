@@ -62,6 +62,8 @@ jobs:
             files=$(printf '%s\n' "$REPLAY" | tr ' ' '\n' | sed '/^$/d')
           elif [ "$EVENT" = "pull_request" ] && [ "$FULL_LABEL" != "true" ]; then
             files=$(git diff --name-status --no-renames HEAD^1 HEAD) || files=''
+            # ci-scope.mjs reads base versions here, so a PR deleting an OS branch still runs it.
+            export CI_SCOPE_BASE=HEAD^1
           else
             files=''
           fi
@@ -305,8 +307,9 @@ jobs:
         run: npm run test:package
 
   # npm preview publishing (spec .ai/specs/2026-07-18-npm-preview-publish.md, #482).
-  # Publishes a snapshot of both packages after fully green verify, vitest and
-  # webhooks-cross-platform runs:
+  # Publishes a snapshot of both packages after fully green verify and vitest
+  # runs, and webhooks-cross-platform and packaged-cli runs that passed or were
+  # skipped:
   # same-repo PRs → dist-tag pr-<N>, develop pushes → @develop. `main` pushes do
   # NOT publish — stable `latest` releases are owner-driven and manual via
   # release.yml, so CI never moves `latest`. Without the NPM_TOKEN secret the

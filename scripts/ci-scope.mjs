@@ -3,10 +3,12 @@
 //   code=true|false        the Typecheck/build/package job runs
 //   tests=none|related|full the vitest shards: nothing, `vitest related <files>`, or everything
 //   platform=true|false    the cross-platform webhook/worktree job runs
+//   package=true|false     the packaged-CLI legs (macOS, Windows) run
 //   related<<…             the files handed to `vitest related` when tests=related
 // Any doubt falls toward running more: an unknown path, a deletion or a shared root runs it all.
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Root `*.md` is NOT here: `bc-route-inventory.test.ts` reads BACKWARD_COMPATIBILITY.md.
@@ -127,8 +129,9 @@ const NO_TESTS = [/^docs\/(?!site\/).+\.md$/, /^docs\/site\//, /^[^/]+\.md$/, /^
 const FIXTURES = [/(^|\/)(__fixtures__|fixtures|test-fixtures)\//, /\.testkit\.[^/]+$/];
 
 // The cross-platform job tests webhook ownership, worktree removal, Windows handoff pipes and test
-// home isolation: a PR runs it when one of those changes, when a module they reach branches on the
-// OS (`platformSensitiveFiles`, derived from their import graph), or when packaging changes.
+// home isolation: a PR runs it when one of those changes, when a module they import branches on the
+// OS (`platformSensitiveFiles`), or when packaging changes. The source regexes double as the areas
+// whose imports that walk follows.
 const PLATFORM = [
   /^packages\/cezar\/src\/webhooks\//,
   /^packages\/cezar\/src\/git-worktree/,
@@ -159,15 +162,25 @@ export const PLATFORM_SUITES = [
   /^packages\/cezar\/src\/handoff-cli\.test\.ts$/,
   /^packages\/cezar\/src\/workspace\/home-safety[^/]*\.test\.ts$/,
 ];
-const OS_BRANCH = /process\.platform|\bplatform\(\)|['"](win32|darwin)['"]|powershell|\\\\\.\\pipe/i;
+// Hubs a suite imports only to host the code under test: following them reaches most of the
+// server, whose OS branches these suites never exercise.
+export const PLATFORM_HUBS = new Set([
+  'packages/cezar/src/server/project-context.ts',
+  'packages/cezar/src/workflows/run.ts',
+]);
+export const OS_BRANCH = /process\.platform|\bplatform\(\)|['"](win32|darwin)['"]|powershell|\\\\\.\\pipe/i;
 const IMPORT = /(?:import|export)\s[^'"`;]*?from\s*['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|import\s+['"]([^'"]+)['"]/g;
 const PACKAGE_ENTRY = {
   '@open-mercato/cezar-contract': 'packages/contract/src/index.ts',
   '@open-mercato/cezar-api-client': 'packages/api-client/src/index.ts',
 };
 
-/** Source files the platform suites reach through static imports that branch on the OS. */
-export function platformSensitiveFiles(root) {
+/**
+ * Source files the platform suites test for OS behaviour: what the suites and the platform areas
+ * import, past no hub, that branches on the OS. A changed file counts when its base version
+ * (`readBase`) did, so a PR deleting a file's only OS branch still runs the job.
+ */
+export function platformSensitiveFiles(root, { changed = [], readBase = () => null } = {}) {
   const isFile = (path) => existsSync(join(root, path)) && statSync(join(root, path)).isFile();
   const resolveImport = (from, spec) => {
     if (PACKAGE_ENTRY[spec]) return PACKAGE_ENTRY[spec];
@@ -179,18 +192,23 @@ export function platformSensitiveFiles(root) {
     const path = join(dir, entry.name);
     return entry.isDirectory() ? walk(path) : [path];
   });
+  const isSuite = (path) => PLATFORM_SUITES.some((re) => re.test(path));
   const seen = new Set();
-  const stack = walk('packages/cezar/src').filter((path) => PLATFORM_SUITES.some((re) => re.test(path)));
+  const stack = walk('packages/cezar/src').filter(isSuite);
   while (stack.length > 0) {
     const file = stack.pop();
-    if (seen.has(file)) continue;
+    if (seen.has(file) || PLATFORM_HUBS.has(file)) continue;
     seen.add(file);
+    if (!isSuite(file) && !PLATFORM.some((re) => re.test(file))) continue;
     for (const m of readFileSync(join(root, file), 'utf8').matchAll(IMPORT)) {
       const next = resolveImport(file, m[1] ?? m[2] ?? m[3]);
       if (next && !seen.has(next)) stack.push(next);
     }
   }
-  return new Set([...seen].filter((path) => !path.includes('.test.') && OS_BRANCH.test(readFileSync(join(root, path), 'utf8'))).map((path) => relative('.', path)));
+  const touched = new Set(changed);
+  return new Set([...seen].filter((path) => !path.includes('.test.')).filter((path) =>
+    OS_BRANCH.test(readFileSync(join(root, path), 'utf8')) || (touched.has(path) && OS_BRANCH.test(readBase(path) ?? '')),
+  ));
 }
 
 // Past this many source files a related run walks as much as the full suite does.
@@ -254,6 +272,16 @@ export function formatOutput(scope) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = fileURLToPath(new URL('..', import.meta.url));
-  const platformFiles = platformSensitiveFiles(root);
-  console.log(formatOutput(decideScope(readFileSync(0, 'utf8').split('\n'), { platformFiles })));
+  const lines = readFileSync(0, 'utf8').split('\n');
+  // CI_SCOPE_BASE: the ref the diff is against (the PR merge commit's first parent).
+  const baseRef = process.env.CI_SCOPE_BASE;
+  const readBase = (path) => {
+    if (!baseRef) return null;
+    const shown = spawnSync('git', ['show', `${baseRef}:${path}`], { cwd: root, encoding: 'utf8' });
+    return shown.status === 0 ? shown.stdout : null;
+  };
+  const changed = lines.filter((line) => line.trim()).map((line) => parseLine(line)[1]);
+  const platformFiles = platformSensitiveFiles(root, { changed, readBase });
+  console.error(`ci-scope: ${platformFiles.size} OS-sensitive modules run the platform job`);
+  console.log(formatOutput(decideScope(lines, { platformFiles })));
 }

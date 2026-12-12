@@ -18,7 +18,7 @@ const { DOCS_ONLY, TREE_GUARDS, DATA_READERS, RELATED_CAP, decideScope, suitesNe
   DATA_READERS: Record<string, string[]>;
   RELATED_CAP: number;
   decideScope: (lines: string[], options?: { platformFiles?: Set<string> }) => Scope;
-  platformSensitiveFiles: (root: string) => Set<string>;
+  platformSensitiveFiles: (root: string, options?: { changed?: string[]; readBase?: (path: string) => string | null }) => Set<string>;
   suitesNeeded: (paths: string[]) => boolean;
 };
 const load = (rel: string) => parse(readFileSync(new URL(rel, root), 'utf8')) as Record<string, any>;
@@ -108,14 +108,37 @@ describe('ci scope', () => {
       expect(decideScope([path]).platform, path).toBe(true);
   });
 
-  it('derives the OS-branching modules the platform suites reach', () => {
-    const files = platformSensitiveFiles(fileURLToPath(root));
+  it('derives the OS-branching modules the platform suites test, past no hub', () => {
+    const rootPath = fileURLToPath(root);
+    const files = platformSensitiveFiles(rootPath);
     for (const path of ['packages/cezar/src/runtime/process-identity.ts', 'packages/cezar/src/core/process-launch.ts', 'packages/cezar/src/webhooks/platform.ts'])
       expect(files.has(path), path).toBe(true);
     for (const path of files) expect(existsSync(new URL(path, root)), path).toBe(true);
     expect([...files].some((path) => path.includes('.test.'))).toBe(false);
+    // Narrow on purpose: following project-context or RunManager reached ~46 modules, most PRs.
+    expect(files.size).toBeLessThan(20);
+    for (const path of [
+      'packages/cezar/src/server/goals-routes.ts',
+      'packages/cezar/src/managers/x.ts',
+      'packages/cezar/src/managers/engine.ts',
+      'packages/cezar/src/workflows/run.ts',
+      'packages/cezar/src/core/shell-env.ts',
+    ]) expect(decideScope([path], { platformFiles: files }), path).toMatchObject({ platform: false, package: false });
     const run = decideScope(['packages/cezar/src/workflows/x.ts'], { platformFiles: new Set(['packages/cezar/src/workflows/x.ts']) });
     expect(run).toMatchObject({ platform: true, package: true });
+  });
+
+  it('counts a changed module whose base version branched on the OS', () => {
+    const rootPath = fileURLToPath(root);
+    // Reached by the webhook suites, with no OS branch of its own today.
+    const path = 'packages/cezar/src/webhooks/service.ts';
+    expect(platformSensitiveFiles(rootPath).has(path)).toBe(false);
+    const readBase = (p: string) => (p === path ? "if (process.platform === 'win32') {}" : null);
+    expect(platformSensitiveFiles(rootPath, { changed: [path], readBase }).has(path)).toBe(true);
+    // Only changed files are read at base, and a module the suites never reach stays out.
+    expect(platformSensitiveFiles(rootPath, { changed: [], readBase }).has(path)).toBe(false);
+    const far = 'packages/cezar/src/core/shell-env.ts';
+    expect(platformSensitiveFiles(rootPath, { changed: [far], readBase: () => "'win32'" }).has(far)).toBe(false);
   });
 
   it('runs the packaged CLI legs for platform, boot and packaging paths only', () => {
@@ -186,6 +209,8 @@ describe('ci scope', () => {
     const { jobs } = load('.github/workflows/ci.yml');
     expect(jobs.scope.if).toContain('github.event.pull_request.draft == false');
     expect(jobs.scope.steps.some((s: any) => String(s.run).includes('node scripts/ci-scope.mjs'))).toBe(true);
+    // A PR's diff base reaches ci-scope.mjs, which reads deleted OS branches from it.
+    expect(jobs.scope.steps.some((s: any) => String(s.run).includes('export CI_SCOPE_BASE=HEAD^1'))).toBe(true);
     for (const key of ['code', 'tests', 'platform', 'related']) expect(jobs.scope.outputs[key], key).toContain(`steps.diff.outputs.${key}`);
     expect(jobs.plan.needs).toBe('scope');
     expect(jobs.plan.steps.some((s: any) => String(s.run).includes('node scripts/ci-plan-tests.mjs plan'))).toBe(true);
