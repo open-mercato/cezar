@@ -185,7 +185,9 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
       setAddressState(canonical)
       return
     }
-    const remembered = readLastScenario(mod.component)
+    // The single-file build opens on the module's first scenario (its most common state), not on a pick
+    // remembered from an earlier build of the same component.
+    const remembered = inline ? undefined : readLastScenario(mod.component)
     const scenario = (mod.scenarios.find((s) => s.id === remembered) ?? mod.scenarios[0])?.id
     if (!scenario) return
     const patch = current.scenario ? current.patch : readEdit(mod.component, scenario)
@@ -194,7 +196,7 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
     writeHistory('replace', urlFor(next))
     addressRef.current = next
     setAddressState(next)
-  }, [mod, address.scenario, urlFor])
+  }, [mod, address.scenario, urlFor, inline])
 
   useEffect(() => {
     if (mod && address.scenario && address.scenario !== ALL_SCENARIOS) writeLastScenario(mod.component, address.scenario)

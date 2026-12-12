@@ -2,6 +2,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { designHtmlFileName, dropExternalFontFaces, inlineHtml, isSideEffectFreeSource, narrowTailwindSources, singleEntryModule, toContainerQueries } from '../design/html-build'
+import { findScenarioFiles, readScenarioMeta } from '../design/vite.design.config'
 
 const srcDir = resolve(__dirname)
 
@@ -51,6 +52,16 @@ describe('design single-file HTML build', () => {
     expect(isSideEffectFreeSource(resolve(srcDir, 'styles/index.css'))).toBe(false)
     expect(isSideEffectFreeSource(resolve(srcDir, '../design/main.tsx'))).toBe(false)
     expect(isSideEffectFreeSource(resolve(srcDir, '../../../node_modules/react/index.js'))).toBe(false)
+  })
+
+  it('opens every scenario module on an everyday state, never loading, empty or error', () => {
+    const files = findScenarioFiles(srcDir)
+    expect(files.length).toBeGreaterThan(0)
+    for (const file of files) {
+      const first = readScenarioMeta(file).scenarios?.[0]
+      expect(first, file).toBeDefined()
+      expect(`${first!.id} ${first!.label}`, file).not.toMatch(/loading|skeleton|empty|error|unavailable|fail/i)
+    }
   })
 
   it('names the file after the component', () => {

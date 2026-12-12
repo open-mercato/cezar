@@ -571,6 +571,15 @@ describe('DesignApp', () => {
       expect((await screen.findByRole('status')).textContent).toContain('Doesn’t match the schema')
     })
 
+    it('opens on the first scenario, not one remembered from an earlier build', async () => {
+      window.localStorage.setItem('cez-design:last-scenario:v1', JSON.stringify({ githubmergebox: 'loading' }))
+      window.history.replaceState({}, '', '/design-GithubMergeBox.html')
+      render(<DesignApp modules={[mergeBoxScenarios]} renderMode="inline" />)
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get('scenario')).toBe('ready'))
+      expect(mergeBoxScenarios.scenarios[0]!.id).toBe('ready')
+      await waitFor(() => expect(document.querySelector('[data-slot="design-inline-frame"]')?.textContent).toContain('Ready to merge'))
+    })
+
     it('keeps the one component when Back lands on an empty query', async () => {
       window.history.replaceState({}, '', '/design-GithubMergeBox.html?scenario=ready')
       render(<DesignApp modules={[mergeBoxScenarios]} renderMode="inline" />)

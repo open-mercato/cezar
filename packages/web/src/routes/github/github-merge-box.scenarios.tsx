@@ -89,19 +89,6 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
   },
   scenarios: [
     {
-      id: 'loading',
-      label: 'Loading',
-      data: null,
-    },
-    {
-      id: 'unavailable',
-      label: 'Merge status unavailable',
-      data: {
-        available: false,
-        reason: 'GitHub CLI is not authenticated for this repository.',
-      },
-    },
-    {
       id: 'ready',
       label: 'Ready to merge',
       data: {
@@ -188,6 +175,33 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
       },
     },
     {
+      id: 'no-checks',
+      label: 'No checks configured',
+      data: {
+        available: true,
+        mergeState: {
+          ...baseMergeState,
+          checks: [],
+          checksTier: 'detailed',
+        },
+      },
+    },
+    {
+      id: 'no-methods',
+      label: 'No merge methods allowed',
+      data: {
+        available: true,
+        mergeState: {
+          ...baseMergeState,
+          methods: [],
+          defaultMethod: null,
+          eligibility: 'blocked',
+          canMerge: false,
+          blockers: [{ code: 'methods', message: 'Repository settings disallow all merge methods.' }],
+        },
+      },
+    },
+    {
       id: 'degraded-aggregate',
       label: 'Degraded checks (aggregate tier)',
       data: {
@@ -217,31 +231,17 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
       },
     },
     {
-      id: 'no-checks',
-      label: 'No checks configured',
+      id: 'unavailable',
+      label: 'Merge status unavailable',
       data: {
-        available: true,
-        mergeState: {
-          ...baseMergeState,
-          checks: [],
-          checksTier: 'detailed',
-        },
+        available: false,
+        reason: 'GitHub CLI is not authenticated for this repository.',
       },
     },
     {
-      id: 'no-methods',
-      label: 'No merge methods allowed',
-      data: {
-        available: true,
-        mergeState: {
-          ...baseMergeState,
-          methods: [],
-          defaultMethod: null,
-          eligibility: 'blocked',
-          canMerge: false,
-          blockers: [{ code: 'methods', message: 'Repository settings disallow all merge methods.' }],
-        },
-      },
+      id: 'loading',
+      label: 'Loading',
+      data: null,
     },
   ],
 })

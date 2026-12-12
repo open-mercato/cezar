@@ -43,6 +43,7 @@ export interface DesignScenarioModule<D = unknown> {
   /** Optional live controls generated from a zod schema over each scenario's `data`. */
   controls?: DesignControls<D>
   /** Scenarios to render in the matrix. */
+  /** The first one opens by default: make it the most common state, never loading, empty or error. */
   scenarios: readonly DesignScenario<D>[]
 }
 
