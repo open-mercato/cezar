@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, NotebookPenIcon, PlusIcon, SparklesIcon, XIcon } from 'lucide-react'
 import { useRef, useState } from 'react'
 
-import { putUiState } from '@/api/client'
+import { patchPromptTemplates } from '@/api/client'
 import { queryKeys, useSkills, useUiState } from '@/api/queries'
 import type { Skill } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
@@ -24,6 +24,7 @@ import { toast } from '@/components/ui/toaster'
 import { LoadingState, RowsSkeleton, SettingsSkeleton } from '@/components/loading-state'
 import {
   DEFAULT_PROMPT_TEMPLATES,
+  diffPromptTemplates,
   makeTemplateId,
   normalizePromptTemplates,
   PROMPT_TEMPLATE_TEXT_LIMIT,
@@ -79,13 +80,26 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
   // Already cached by the section gate above; read again here for the picker's #519 tiers.
   const uiState = useUiState()
   const [templates, setTemplates] = useState<PromptTemplate[]>(initial)
+  // The list this session loaded or last saved (#2749). Never the live `initial`: a refetch would
+  // turn another session's new template into a removal.
+  const [base, setBase] = useState<PromptTemplate[]>(initial)
   const [newLabel, setNewLabel] = useState('')
   const [newText, setNewText] = useState('')
   const [saved, flash] = useSavedFlash()
 
   const save = useMutation({
-    mutationFn: (next: PromptTemplate[]) => putUiState({ promptTemplates: next }),
-    onSuccess: (merged) => {
+    // #2749: send this session's edits; the server merges them into what is stored now.
+    mutationFn: (next: PromptTemplate[]) => patchPromptTemplates(diffPromptTemplates(base, next)),
+    onSuccess: (merged, sent) => {
+      // Adopt templates another session saved meanwhile; keep anything typed during the save.
+      const stored = normalizePromptTemplates(merged.promptTemplates)
+      setTemplates((current) => {
+        if (JSON.stringify(current) === JSON.stringify(sent)) return stored
+        const have = new Set(current.map((t) => t.id))
+        const removed = new Set(base.filter((t) => !sent.some((s) => s.id === t.id)).map((t) => t.id))
+        return [...current, ...stored.filter((t) => !have.has(t.id) && !removed.has(t.id))]
+      })
+      setBase(stored)
       queryClient.setQueryData(queryKeys.uiState, merged)
       flash()
       toast('Prompt templates saved')
@@ -148,7 +162,7 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
           </Button>
         }
       >
-        <FormRow stacked label="Templates" description="Edit in place, then Save — the list is written as a whole.">
+        <FormRow stacked label="Templates" description="Edit in place, then Save — only your changes are written, so templates saved from another window are kept.">
           <div data-slot="prompt-template-list" className="flex flex-col gap-3">
             {templates.length === 0 ? (
               <p data-slot="prompt-templates-empty" className="text-ui text-muted-foreground">
@@ -260,7 +274,7 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
           </div>
         </FormRow>
 
-        <FormRow saved={saved} label="Save templates" description={invalid ? undefined : 'Writes the whole list; the composers read it at once.'}>
+        <FormRow saved={saved} label="Save templates" description={invalid ? undefined : 'The composers read it at once.'}>
           {invalid ? (
             <p data-slot="prompt-templates-invalid" className="text-meta text-danger">
               Every template needs both a label and text.

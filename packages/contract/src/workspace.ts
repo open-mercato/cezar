@@ -226,6 +226,29 @@ export type UiState = z.infer<typeof uiStateSchema>;
  */
 export const PROMPT_TEMPLATE_TEXT_MAX = 20_000;
 
+/** One stored prompt template, as the write side bounds it (#413, #908). */
+export const promptTemplateInputSchema = z.object({
+  id: z.string().min(1).max(64),
+  label: z.string().trim().min(1).max(80),
+  text: z.string().trim().min(1).max(PROMPT_TEMPLATE_TEXT_MAX),
+  skills: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+});
+
+/**
+ * `PATCH /api/v1/ui-state/prompt-templates` (#2749): one session's EDITS, not its whole list.
+ * The server merges them into the list it has stored right now, so a second cockpit holding an
+ * older copy cannot overwrite what the first saved. `upsert` replaces by id (new ids append);
+ * `remove` drops by id; `seed` is the list the session started from and is used only when
+ * nothing is stored yet (an untouched repo shows the built-in defaults, which the server does
+ * not know).
+ */
+export const patchPromptTemplatesInputSchema = z.object({
+  upsert: z.array(promptTemplateInputSchema).max(50).optional(),
+  remove: z.array(z.string().min(1).max(64)).max(50).optional(),
+  seed: z.array(promptTemplateInputSchema).max(50).optional(),
+});
+export type PatchPromptTemplatesInput = z.infer<typeof patchPromptTemplatesInputSchema>;
+
 /**
  * `GET/PUT /api/v1/workspace/ui-state` — cross-project GUI prefs in `~/.cezar/ui-state.json`
  * (multi-project spec, step 2.7).
