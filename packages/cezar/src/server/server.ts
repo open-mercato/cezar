@@ -181,6 +181,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import {
   PROMPT_TEMPLATE_TEXT_MAX,
+  patchPromptTemplatesInputSchema,
   automationListPreferencesSchema,
   setWorkspaceUiStateInputSchema,
   setWorkspaceConfigInputSchema,
@@ -1514,6 +1515,14 @@ function capUiStateKeys(data: unknown, ctx: z.RefinementCtx): void {
 // that by dropping the whole PUT from the route schema rather than erroring — both ui-state PUTs
 // silently vanished from `AppType`. Concrete consts keep them visible to `hc`.
 const uiStateBody = uiStateSchema.superRefine(capUiStateKeys);
+
+// Serializes the prompt-templates read-merge-write (#2749) within this process.
+let promptTemplatesTail: Promise<unknown> = Promise.resolve();
+function withPromptTemplatesLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = promptTemplatesTail.then(fn, fn);
+  promptTemplatesTail = run.catch(() => undefined);
+  return run;
+}
 
 /**
  * Query schemas for the READ routes — deliberately permissive.
@@ -4978,6 +4987,31 @@ export function createAppParts(deps: ServerDeps) {
         return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
       }
       return c.json(merged);
+    })
+
+    // #2749: merge one session's template edits into the CURRENT stored list, so a stale cockpit
+    // cannot drop templates another session saved. Serialized: read-merge-write must not interleave.
+    .patch('/ui-state/prompt-templates', jsonZodValidator(patchPromptTemplatesInputSchema), async (c) => {
+      const { root: repoRoot, dataDir } = c.get('project');
+      const patch = c.req.valid('json');
+      return withPromptTemplatesLock(async () => {
+        const current = await readUiState(repoRoot);
+        const base = Array.isArray(current.promptTemplates) ? current.promptTemplates : (patch.seed ?? []);
+        const removed = new Set(patch.remove ?? []);
+        const upserts = new Map((patch.upsert ?? []).map((t) => [t.id, t]));
+        const next = base.filter((t) => !removed.has(t.id)).map((t) => upserts.get(t.id) ?? t);
+        const have = new Set(next.map((t) => t.id));
+        for (const t of upserts.values()) if (!have.has(t.id) && !removed.has(t.id)) next.push(t);
+        if (next.length > 50) return c.json({ error: 'too many prompt templates (max 50)' }, 400);
+        const merged = { ...current, promptTemplates: next };
+        try {
+          await mkdir(dataDir, { recursive: true });
+          await writeFile(uiStatePath(repoRoot), `${JSON.stringify(merged, null, 2)}\n`, 'utf8');
+        } catch (err) {
+          return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+        }
+        return c.json(merged, 200);
+      });
     });
 
   // ---- chained family: workflows (project-scoped) --------------------------

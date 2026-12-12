@@ -188,6 +188,7 @@ import type {
   StartTodoResponse,
   TodoItem,
   UiState,
+  PatchPromptTemplatesInput,
   WorkflowsResponse,
   WorkspaceConfigResponse,
   WorkspaceUiState,
@@ -2852,6 +2853,20 @@ export async function putUiState(patch: UiState, projectId = queryScope()): Prom
       json: patch,
     }),
     '/ui-state',
+  )
+}
+
+/** Merge one session's prompt-template edits into the stored list (#2749). */
+export async function patchPromptTemplates(
+  patch: PatchPromptTemplatesInput,
+  projectId = queryScope(),
+): Promise<UiState> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['ui-state']['prompt-templates'].$patch({
+      param: { projectId },
+      json: patch,
+    }),
+    '/ui-state/prompt-templates',
   )
 }
 
