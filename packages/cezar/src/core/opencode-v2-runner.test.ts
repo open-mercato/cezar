@@ -138,6 +138,16 @@ describe('OpenCode V1 + V2 runner compatibility', () => {
       rmSync(dirname(log.file), { recursive: true, force: true });
     });
 
+    it('waits for a slow descendant listing before the server is signalled (#2765)', async () => {
+      const log = treeLog();
+      const { session, events } = start('#quiet', false, { MOCK_TREE_LOG: log.file, MOCK_LIST_DELAY_MS: '400', MOCK_EVENT_DELAY_MS: '300' });
+      await expect.poll(() => events.some((e) => e.type === 'session')).toBe(true);
+      session.interrupt();
+      await session.result;
+      expect(log.read()).toEqual(expect.arrayContaining(['ses_v2_mock', 'ses_child_1', 'ses_grandchild']));
+      rmSync(dirname(log.file), { recursive: true, force: true });
+    });
+
     it('aborts the tree on a normal end() too, before the server is killed', async () => {
       const log = treeLog();
       const { session } = start('hello', true, { MOCK_TREE_LOG: log.file });
