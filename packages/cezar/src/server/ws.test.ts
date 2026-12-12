@@ -366,8 +366,8 @@ describe('verifyWsUpgrade', () => {
   });
 
   it('rejects a non-http(s) Origin even when its hostname is loopback', () => {
-    // `hostnameOfOrigin` alone would hand back '127.0.0.1' here and pass the loopback test;
-    // the scheme check in `authorityOfOrigin` is what keeps it out.
+    // `parseOrigin().hostname` alone would hand back '127.0.0.1' here and pass the loopback test;
+    // the scheme check in `parseOrigin().authority` is what keeps it out.
     expect(verifyWsUpgrade(req({ host: '127.0.0.1:4321', origin: 'ftp://127.0.0.1' }))).toBe(false);
   });
 
