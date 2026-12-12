@@ -54,17 +54,26 @@ const server = createServer((req, res) => {
   }
   if (req.method === 'GET' && path === '/api/event') {
     if (process.env.MOCK_NO_EVENT_BUS === '1') return json(res, {}, 404);
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    res.flushHeaders();
-    stream = res;
-    emit('server.connected', {});
+    // MOCK_EVENT_DELAY_MS: connect the bus late, so an interrupt lands before it is up (#2765).
+    const connect = () => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.flushHeaders();
+      stream = res;
+      emit('server.connected', {});
+    };
+    const lag = Number(process.env.MOCK_EVENT_DELAY_MS ?? 0);
+    if (lag > 0) setTimeout(connect, lag); else connect();
     return;
   }
   if (req.method === 'GET' && path.startsWith('/api/session?') && process.env.MOCK_NO_TREE !== '1') {
     const q = new URL(path, 'http://x').searchParams;
     const parent = q.get('parentID');
     if (parent === 'null') return json(res, { data: foreign.map((s) => ({ ...s, parentID: null })) });
-    return json(res, { data: (children[parent] ?? []).map((id) => ({ id, parentID: parent })) });
+    const reply = () => json(res, { data: (children[parent] ?? []).map((id) => ({ id, parentID: parent })) });
+    // MOCK_LIST_DELAY_MS: a slow descendant listing (#2765).
+    const delay = Number(process.env.MOCK_LIST_DELAY_MS ?? 0);
+    if (delay > 0) setTimeout(reply, delay); else reply();
+    return;
   }
   let body = '';
   req.on('data', (chunk) => { body += chunk; });
