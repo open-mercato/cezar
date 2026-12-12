@@ -35,6 +35,8 @@ export type InsightRow = {
   model?: string;
   costUsd?: number;
   automationId?: string;
+  automationName?: string;
+  automationRevision?: number;
 };
 
 const MESSAGE_MAX = 240;
@@ -54,7 +56,9 @@ export function projectInsightRow(projectId: string, run: RunRecord): InsightRow
   const ran = [...new Set(run.steps.flatMap((s) => (s.backend ? [s.backend] : [])))];
   const backend = ran.length > 1 ? 'mixed' : (ran[0] ?? run.runner ?? 'unknown');
   const costUsd = projectCostTask(projectId, run).costUsd;
-  const automationId = run.deferredBinding ? undefined : run.automation?.automationId ?? run.automationTrigger?.automationId;
+  const provenance = run.automation ?? run.automationTrigger;
+  const automationId = run.deferredBinding ? undefined : provenance?.automationId;
+  const automationName = provenance?.automationName;
   // The model the agent REPORTED running wins over the request: "auto" and aliases group under
   // what they resolved to. Older runs and silent backends fall back to the request. Normalised
   // (`baseModel`) so `anthropic/claude-opus-4-8` and `claude-opus-4-8[1m]` share one row.
@@ -94,6 +98,7 @@ export function projectInsightRow(projectId: string, run: RunRecord): InsightRow
     ...(model ? { model } : {}),
     ...(costUsd !== undefined ? { costUsd } : {}),
     ...(automationId ? { automationId } : {}),
+    ...(automationId && automationName ? { automationName, automationRevision: provenance?.automationRevision } : {}),
   };
 }
 
@@ -250,11 +255,16 @@ export function buildDashboardInsights(
   }
   const automations: DashboardAutomationStat[] = [...automationGroups.values()]
     .map((group) => {
-      const latest = [...group].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]!;
+      const chronological = [...group].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      const latest = chronological[0]!;
+      const named = chronological.find((row) => row.automationName);
+      const name = named?.automationName;
       const lastRunAt = Date.parse(latest.createdAt);
       return {
         projectId: latest.projectId,
         automationId: latest.automationId!,
+        ...(name ? { name } : {}),
+        ...(named?.automationRevision ? { nameRevision: named.automationRevision } : {}),
         tasks: group.length,
         done: group.filter((r) => r.status === 'done').length,
         failed: group.filter(
