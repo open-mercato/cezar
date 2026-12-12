@@ -374,7 +374,7 @@ function InlineCanvas({ mod, scenario, patch, storageScope }: { mod: DesignScena
   return (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <div data-cez-design-shown={`${mod.component}:${scenario.id}`} className="bg-background p-4 pb-6 text-foreground">
+        <div data-cez-design-shown={`${mod.component}:${scenario.id}`} className="rounded-[inherit] bg-background p-4 pb-6 text-foreground">
           {resolved.wrap ? resolved.wrap(content) : content}
         </div>
       </MemoryRouter>
