@@ -7,12 +7,23 @@ import { findScenarioFiles, readScenarioMeta } from '../design/vite.design.confi
 
 const srcDir = resolve(__dirname)
 // Whole words of the id only (`uploading`, `failover` pass), and a negated one (`non-empty`) is fine.
-const NON_PRIMARY_WORDS = new Set(['loading', 'skeleton', 'empty', 'error', 'unavailable', 'fail', 'failed'])
+const NON_PRIMARY_WORDS = new Set(['loading', 'skeleton', 'empty', 'error', 'errors', 'unavailable', 'fail', 'failed', 'failing', 'failure'])
+// `no-data` is empty, while `no-errors` negates a failure word and stays everyday.
+const NOTHING_WORDS = new Set(['data', 'results', 'items', 'entries', 'content'])
 function isNonPrimaryId(id: string): boolean {
   const words = id.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase().split(/[^a-z0-9]+/)
-  return words.some((w, i) => NON_PRIMARY_WORDS.has(w) && !['no', 'non', 'not'].includes(words[i - 1] ?? ''))
+  return words.some((w, i) => {
+    const previous = words[i - 1] ?? ''
+    if (NOTHING_WORDS.has(w)) return previous === 'no'
+    return NON_PRIMARY_WORDS.has(w) && !['no', 'non', 'not'].includes(previous)
+  })
 }
-const OPT_OUT = /\bprimaryStateIsEmptyOrError:\s*true\b/
+/** The module's own exported flag, so a comment or string that mentions it does not opt out. */
+async function optsOut(file: string): Promise<boolean> {
+  if (!readFileSync(file, 'utf8').includes('primaryStateIsEmptyOrError')) return false
+  const mod = (await import(/* @vite-ignore */ file)) as { default?: { primaryStateIsEmptyOrError?: unknown } }
+  return mod.default?.primaryStateIsEmptyOrError === true
+}
 
 describe('design single-file HTML build', () => {
   it('imports exactly one scenario file into the entries module', () => {
@@ -62,11 +73,11 @@ describe('design single-file HTML build', () => {
     expect(isSideEffectFreeSource(resolve(srcDir, '../../../node_modules/react/index.js'))).toBe(false)
   })
 
-  it('opens every scenario module on an everyday state, never loading, empty or error', () => {
+  it('opens every scenario module on an everyday state, never loading, empty or error', async () => {
     const files = findScenarioFiles(srcDir)
     expect(files.length).toBeGreaterThan(0)
     for (const file of files) {
-      if (OPT_OUT.test(readFileSync(file, 'utf8'))) continue
+      if (await optsOut(file)) continue
       const first = readScenarioMeta(file).scenarios?.[0]
       expect(first, file).toBeDefined()
       expect(isNonPrimaryId(first!.id), `${file}: ${first!.id}`).toBe(false)
@@ -74,9 +85,15 @@ describe('design single-file HTML build', () => {
   })
 
   it('flags only whole non-primary words in a first scenario id', () => {
-    for (const id of ['loading', 'empty', 'error', 'publish-error', 'merge-unavailable', 'skeleton', 'fail', 'checks-failed', 'emptyState']) expect(isNonPrimaryId(id), id).toBe(true)
-    expect(OPT_OUT.test("defineScenarios({ component: 'ErrorBanner', primaryStateIsEmptyOrError: true, scenarios: [] })")).toBe(true)
-    for (const id of ['ready', 'uploading', 'failover', 'non-empty-list', 'errors-hidden', 'ready-no-errors', 'unavailableish']) expect(isNonPrimaryId(id), id).toBe(false)
+    for (const id of ['loading', 'empty', 'error', 'errors', 'publish-error', 'merge-unavailable', 'skeleton', 'fail', 'failing', 'checks-failed', 'emptyState', 'no-data', 'no-results']) expect(isNonPrimaryId(id), id).toBe(true)
+    for (const id of ['ready', 'uploading', 'failover', 'non-empty-list', 'ready-no-errors', 'unavailableish', 'data-table', 'no-checks-needed']) expect(isNonPrimaryId(id), id).toBe(false)
+  })
+
+  it('opts out only through the exported module value', async () => {
+    const flagged = resolve(srcDir, '../design/fixtures/opt-out-flagged.mjs')
+    const mentioned = resolve(srcDir, '../design/fixtures/opt-out-mentioned.mjs')
+    expect(await optsOut(flagged)).toBe(true)
+    expect(await optsOut(mentioned)).toBe(false)
   })
 
   it('names the file after the component', () => {

@@ -39,6 +39,7 @@ export interface DesignApiRequest {
   /** Path after `/api/v1` and `/p/<project>`, e.g. `/github/prs/42/merge-state`. */
   path: string
   query: URLSearchParams
+  headers: Headers
   /** Parsed JSON body (the raw text when it is not JSON). */
   body: unknown
 }
@@ -46,7 +47,7 @@ export interface DesignApiRequest {
 export interface DesignApiContext {
   /** The rendered scenario's own query cache. */
   queryClient: QueryClient
-  /** Simulated latency, capped at 3 s (`DESIGN_MAX_WAIT_MS`). */
+  /** Simulated latency. The whole answer is capped at 3 s (`DESIGN_MAX_WAIT_MS`); a slower one answers 500. */
   wait(ms: number): Promise<void>
 }
 
@@ -72,6 +73,7 @@ export interface DesignScenarioModule<D = unknown> {
   /**
    * Simulated API, so every control clicks through to its next state: answers the component's
    * requests with a JSON body. `undefined` leaves a request pending (a loading scenario stays loading).
+   * A request belongs to the cell whose query or mutation function (or click handler) made it.
    */
   api?(request: DesignApiRequest, ctx: DesignApiContext): unknown
 }

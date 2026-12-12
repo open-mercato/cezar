@@ -3,23 +3,65 @@
  * only so a component that reaches for them renders and clicks like it does in the cockpit.
  */
 
-type LockCallback = (lock: { name: string; mode: 'exclusive' | 'shared' } | null) => unknown
+type LockMode = 'exclusive' | 'shared'
+type LockCallback = (lock: { name: string; mode: LockMode } | null) => unknown
+interface LockOptions { mode?: LockMode; ifAvailable?: boolean; steal?: boolean; signal?: AbortSignal }
 
 /**
- * An in-page `navigator.locks`: the sandbox throws on `request`, and design frames never share a
- * lock with another tab, so a per-name promise chain is the whole contract.
+ * An in-page `navigator.locks`: the sandbox throws on `request`, and a design page never shares a
+ * lock with another tab. Shared and exclusive modes, `ifAvailable` and `signal` behave as specified;
+ * `steal` is granted at once without aborting the holder.
  */
 export function createDesignLocks() {
-  const tails = new Map<string, Promise<unknown>>()
+  const held = new Map<string, { mode: LockMode; count: number }>()
+  const queues = new Map<string, Array<{ mode: LockMode; grant: () => void }>>()
+  const compatible = (name: string, mode: LockMode) => {
+    const lock = held.get(name)
+    return !lock || (lock.mode === 'shared' && mode === 'shared')
+  }
+  // A new request also waits behind queued ones, so an exclusive waiter is not starved.
+  const free = (name: string, mode: LockMode) => compatible(name, mode) && !queues.get(name)?.length
+  const release = (name: string) => {
+    const lock = held.get(name)!
+    if (--lock.count === 0) held.delete(name)
+    const queue = queues.get(name) ?? []
+    while (queue.length && compatible(name, queue[0]!.mode)) queue.shift()!.grant()
+    if (!queue.length) queues.delete(name)
+  }
   return {
-    request(name: string, optionsOrCallback: object | LockCallback, maybeCallback?: LockCallback): Promise<unknown> {
-      const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback as LockCallback : maybeCallback!
-      const mode = typeof optionsOrCallback === 'object' && (optionsOrCallback as { mode?: string }).mode === 'shared' ? 'shared' : 'exclusive'
-      const run = (tails.get(name) ?? Promise.resolve()).catch(() => {}).then(() => callback({ name, mode }))
-      tails.set(name, run)
-      return run
+    request(name: string, optionsOrCallback: LockOptions | LockCallback, maybeCallback?: LockCallback): Promise<unknown> {
+      const options = typeof optionsOrCallback === 'function' ? {} : optionsOrCallback
+      const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback!
+      const mode = options.mode ?? 'exclusive'
+      const { signal } = options
+      const aborted = () => signal?.reason ?? new DOMException('The lock request was aborted.', 'AbortError')
+      if (signal?.aborted) return Promise.reject(aborted())
+      return new Promise((resolve, reject) => {
+        const grant = () => {
+          const lock = held.get(name)
+          if (lock && !options.steal) lock.count++
+          else held.set(name, { mode, count: (lock?.count ?? 0) + 1 })
+          Promise.resolve().then(() => callback({ name, mode })).then(resolve, reject).finally(() => release(name))
+        }
+        if (options.steal || free(name, mode)) return grant()
+        if (options.ifAvailable) return void Promise.resolve().then(() => callback(null)).then(resolve, reject)
+        const entry = { mode, grant }
+        queues.set(name, [...(queues.get(name) ?? []), entry])
+        signal?.addEventListener('abort', () => {
+          const queue = queues.get(name)
+          if (!queue?.includes(entry)) return
+          queue.splice(queue.indexOf(entry), 1)
+          if (!queue.length) queues.delete(name)
+          reject(aborted())
+        }, { once: true })
+      })
     },
-    query: async () => ({ held: [], pending: [] }),
+    query: async () => ({
+      held: [...held].map(([name, lock]) => ({ name, mode: lock.mode })),
+      pending: [...queues].flatMap(([name, queue]) => queue.map((entry) => ({ name, mode: entry.mode }))),
+    }),
+    /** Names with a held or queued lock (tests: the maps clean up after release). */
+    size: () => held.size + queues.size,
   }
 }
 

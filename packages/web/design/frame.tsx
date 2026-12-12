@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { type QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { z } from 'zod'
@@ -7,7 +7,7 @@ import { PortalContainerContext } from '@/components/ui/portal-container'
 import { Toaster } from '@/components/ui/toaster'
 import { applyResolvedTheme, type ResolvedTheme } from '@/lib/theme'
 
-import { CELL_ATTRIBUTE, registerDesignCell } from './api'
+import { CELL_ATTRIBUTE, createCellQueryClient, registerDesignCell } from './api'
 import type { FrameTarget } from './frames'
 import type { MergePatch } from './patch'
 import { isEditable, resolveScenario } from './resolve'
@@ -129,12 +129,10 @@ export function catalogItem(mod: DesignScenarioModule): DesignCatalogItem {
   }
 }
 
-function createDesignQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, staleTime: Infinity, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false },
-      mutations: { retry: false },
-    },
+function createDesignQueryClient(cellId: string): QueryClient {
+  return createCellQueryClient(cellId, {
+    queries: { retry: false, staleTime: Infinity, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false },
+    mutations: { retry: false },
   })
 }
 
@@ -250,7 +248,7 @@ function FrameCanvas({ mod, scenario, patch, theme }: { mod: DesignScenarioModul
   const [resolved] = useState(() => resolveScenario(mod, scenario, patch))
   const [queryClient] = useState(() => {
     frameStorage?.clear()
-    const qc = createDesignQueryClient()
+    const qc = createDesignQueryClient('frame')
     resolved.seed(qc)
     return qc
   })
@@ -370,7 +368,7 @@ function InlineCanvas({ mod, scenario, patch, storageScope, cellId }: { mod: Des
   const [resolved] = useState(() => resolveScenario(mod, scenario, patch))
   const [queryClient] = useState(() => {
     resetInlineComponentStorage(storageScope)
-    const qc = createDesignQueryClient()
+    const qc = createDesignQueryClient(cellId)
     resolved.seed(qc)
     return qc
   })

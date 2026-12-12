@@ -1,11 +1,9 @@
-import type { QueryClient } from '@tanstack/react-query'
+import { QueryClient, type DefaultOptions } from '@tanstack/react-query'
 
 import type { DesignApiRequest, DesignScenarioModule } from './types'
 
-/** Longest simulated wait a scenario's `api` may ask for: a preview must settle quickly. */
+/** Longest a scenario's `api` may take for one answer: a preview must settle quickly. */
 export const DESIGN_MAX_WAIT_MS = 3000
-/** A request this soon after an interaction in a cell (or its last answer) belongs to that cell. */
-const ACTIVE_CELL_MS = 1500
 export const CELL_ATTRIBUTE = 'data-cez-design-cell'
 
 interface DesignCell {
@@ -14,7 +12,6 @@ interface DesignCell {
 }
 
 const cells = new Map<string, DesignCell>()
-let active: { id: string; at: number } | undefined
 
 /** A rendered scenario whose `api` answers requests; returns the unregister. */
 export function registerDesignCell(id: string, cell: DesignCell): () => void {
@@ -24,17 +21,71 @@ export function registerDesignCell(id: string, cell: DesignCell): () => void {
   }
 }
 
-export function markActiveCell(id: string, now = Date.now()): void {
-  active = { id, at: now }
+// Inline cells share one page and one `fetch`, so a request is attributed to the cell whose code
+// started it: a query or mutation function claims its cell for the current task (its fetch follows
+// within microtasks), and a click claims it for handlers that call the API directly. Claims clear
+// before the next task, so a timer in one cell never reads another cell's state.
+let claims: string[] = []
+let interaction: string | undefined
+let clearing = false
+
+function clearAfterTask(): void {
+  if (clearing) return
+  clearing = true
+  setTimeout(() => {
+    claims = []
+    interaction = undefined
+    clearing = false
+  }, 0)
 }
 
-/** One cell (a frame) owns every request; inline cells share the page, so the one just used does. */
-function currentCell(now: number): [string, DesignCell] | undefined {
+export function claimCell(id: string): void {
+  claims.push(id)
+  clearAfterTask()
+}
+
+export function claimInteraction(id: string): void {
+  interaction = id
+  clearAfterTask()
+}
+
+/** The cell a request starting now belongs to: the only one, else the oldest claim this task. */
+export function takeRequestCell(): [string, DesignCell] | undefined {
   if (cells.size === 1) return [...cells][0]
-  const cell = active && now - active.at <= ACTIVE_CELL_MS ? cells.get(active.id) : undefined
-  return cell && active ? [active.id, cell] : undefined
+  const id = claims.shift() ?? interaction
+  const cell = id ? cells.get(id) : undefined
+  return id && cell ? [id, cell] : undefined
 }
 
+type Fn = ((...args: never[]) => unknown) & { __cezDesignCell?: string }
+
+function inCell<T extends Fn | undefined>(id: string, fn: T): T {
+  if (typeof fn !== 'function' || fn.__cezDesignCell === id) return fn
+  const wrapped = ((...args: never[]) => {
+    claimCell(id)
+    return fn(...args)
+  }) as Fn
+  wrapped.__cezDesignCell = id
+  return wrapped as T
+}
+
+/** A scenario's query client: every query and mutation function it runs claims its cell. */
+export function createCellQueryClient(id: string, defaultOptions: DefaultOptions): QueryClient {
+  const client = new QueryClient({ defaultOptions })
+  const queries = client.defaultQueryOptions.bind(client)
+  const mutations = client.defaultMutationOptions.bind(client)
+  client.defaultQueryOptions = ((options) => {
+    const defaulted = queries(options)
+    return { ...defaulted, queryFn: inCell(id, defaulted.queryFn as Fn | undefined) as typeof defaulted.queryFn }
+  }) as typeof client.defaultQueryOptions
+  client.defaultMutationOptions = ((options) => {
+    const defaulted = mutations(options)
+    return { ...defaulted, mutationFn: inCell(id, defaulted.mutationFn as Fn | undefined) as typeof defaulted.mutationFn }
+  }) as typeof client.defaultMutationOptions
+  return client
+}
+
+/** Simulated latency for a scenario's `api`. */
 export const designWait = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, Math.min(Math.max(0, ms), DESIGN_MAX_WAIT_MS)))
 
@@ -50,6 +101,7 @@ export function parseDesignApiUrl(url: string): { path: string; query: URLSearch
 }
 
 const never = () => new Promise<Response>(() => {})
+const json = (body: unknown, status: number) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
 function abortable(signal: AbortSignal | null | undefined, work: Promise<Response>): Promise<Response> {
   if (!signal) return work
@@ -60,52 +112,82 @@ function abortable(signal: AbortSignal | null | undefined, work: Promise<Respons
   })
 }
 
-/**
- * Answer an `/api/` request from the scenario's `api`. Without one, or when it returns `undefined`,
- * the request stays pending, so a loading scenario keeps loading and nothing reaches a real server.
- */
-export function answerDesignRequest(url: string, init: RequestInit | undefined, now = Date.now()): Promise<Response> {
-  const owner = currentCell(now)
-  const handler = owner?.[1].mod.api
-  if (!owner || !handler) return never()
-  const [id, cell] = owner
-  let body: unknown = init?.body
-  if (typeof body === 'string') {
-    try {
-      body = JSON.parse(body)
-    } catch {
-      // Not JSON: the handler gets the text.
-    }
-  }
-  const request: DesignApiRequest = { method: (init?.method ?? 'GET').toUpperCase(), ...parseDesignApiUrl(url), body }
-  const work = Promise.resolve()
-    .then(() => handler.call(cell.mod, request, { queryClient: cell.queryClient, wait: designWait }))
-    .then(
-      (result) => {
-        if (result === undefined) return never()
-        markActiveCell(id)
-        return new Response(JSON.stringify(result), { status: 200, headers: { 'content-type': 'application/json' } })
-      },
-      (error: unknown) => new Response(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }), {
-        status: 500,
-        headers: { 'content-type': 'application/json' },
-      }),
-    )
-  return abortable(init?.signal, work)
+function withinCap<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const cap = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`The simulated request took longer than ${DESIGN_MAX_WAIT_MS / 1000} s.`)), DESIGN_MAX_WAIT_MS)
+  })
+  return Promise.race([work, cap]).finally(() => clearTimeout(timer))
 }
 
-/** Route `/api/` calls to the scenarios and track which inline cell the user is working in. */
+export interface DesignRequestInit {
+  method?: string
+  headers?: HeadersInit
+  body?: unknown
+  signal?: AbortSignal | null
+}
+
+/**
+ * Answer an `/api/` request from its cell's scenario `api`. Without an owning cell or a handler, or
+ * when the handler returns `undefined`, the request stays pending (a loading scenario keeps loading,
+ * and nothing reaches a real server). A handler slower than 3 s in total answers 500.
+ */
+export function answerDesignRequest(
+  owner: [string, DesignCell] | undefined,
+  url: string,
+  init: DesignRequestInit | Promise<DesignRequestInit> | undefined,
+): Promise<Response> {
+  const handler = owner?.[1].mod.api
+  if (!owner || !handler) return never()
+  const [, cell] = owner
+  const work = Promise.resolve(init).then(async (options) => {
+    let body = options?.body
+    if (typeof body === 'string') {
+      try {
+        body = JSON.parse(body)
+      } catch {
+        // Not JSON: the handler gets the text.
+      }
+    }
+    const request: DesignApiRequest = {
+      method: (options?.method ?? 'GET').toUpperCase(),
+      ...parseDesignApiUrl(url),
+      headers: new Headers(options?.headers),
+      body,
+    }
+    try {
+      const result = await withinCap(Promise.resolve(handler.call(cell.mod, request, { queryClient: cell.queryClient, wait: designWait })))
+      return result === undefined ? never() : json(result, 200)
+    } catch (error) {
+      return json({ error: error instanceof Error ? error.message : String(error) }, 500)
+    }
+  })
+  return Promise.resolve(init).then((options) => abortable(options?.signal, work))
+}
+
+/** Route `/api/` calls to the scenarios, attributing each to the cell that made it. */
 export function installDesignFetch(win: Window = window): void {
   const nativeFetch = win.fetch.bind(win)
   const track = (event: Event) => {
     const cell = event.target instanceof Element ? event.target.closest(`[${CELL_ATTRIBUTE}]`) : null
     const id = cell?.getAttribute(CELL_ATTRIBUTE)
-    if (id) markActiveCell(id)
+    if (id) claimInteraction(id)
   }
-  for (const type of ['pointerdown', 'keydown', 'click']) win.document.addEventListener(type, track, true)
+  for (const type of ['pointerdown', 'pointerup', 'click', 'keydown', 'keyup']) win.document.addEventListener(type, track, true)
   win.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     if (!isDesignApiUrl(url)) return nativeFetch(input, init)
-    return answerDesignRequest(url, init ?? (input instanceof Request ? { method: input.method, signal: input.signal } : undefined))
+    // Taken now, synchronously: the claim belongs to the task that called fetch.
+    const owner = takeRequestCell()
+    if (input instanceof Request) {
+      const request = init ? new Request(input, init) : input
+      return answerDesignRequest(owner, url, request.clone().text().then((body) => ({
+        method: request.method,
+        headers: request.headers,
+        body: body || undefined,
+        signal: request.signal,
+      })))
+    }
+    return answerDesignRequest(owner, url, init)
   }
 }
