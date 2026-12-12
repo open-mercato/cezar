@@ -2,6 +2,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { queryKeys } from '@/api/queries'
 import { createQueryClient } from '@/api/query-client'
 import { Toaster, resetToasts } from '@/components/ui/toaster'
 import { DEFAULT_PROMPT_TEMPLATES, type PromptTemplate } from '@/lib/prompt-templates'
@@ -73,9 +74,9 @@ function serve(uiState: Record<string, unknown> = {}, skills: unknown[] = SKILLS
   )
 }
 
-function renderSection() {
+function renderSection(client = createQueryClient()) {
   render(
-    <QueryClientProvider client={createQueryClient()}>
+    <QueryClientProvider client={client}>
       <PromptTemplatesSection />
       <Toaster />
     </QueryClientProvider>,
@@ -412,5 +413,35 @@ describe('assigning a template to a skill', () => {
     // The form adopts session B's template instead of showing a list that lacks it.
     await waitFor(() => expect(screen.getByDisplayValue('From session B')).toBeTruthy())
     expect(saveButton().disabled).toBe(true)
+  })
+
+  it('a ui-state refetch while the form is open does not turn another session’s template into a removal (#2749)', async () => {
+    serve({ promptTemplates: [{ id: 'a', label: 'A', text: 'Do A.' }] })
+    const client = createQueryClient()
+    renderSection(client)
+    await waitFor(() => expect(rows()).toHaveLength(1))
+
+    // Session B saves `b`; this session's ui-state query then refetches (reconnect, another view's
+    // invalidation) while its form still holds the list it loaded.
+    stored = {
+      promptTemplates: [
+        { id: 'a', label: 'A', text: 'Do A.' },
+        { id: 'b', label: 'From session B', text: 'Do B.' },
+      ],
+    }
+    await act(() => client.refetchQueries({ queryKey: queryKeys.uiState }))
+
+    fireEvent.change(screen.getByLabelText('New template label'), { target: { value: 'From session A' } })
+    fireEvent.change(screen.getByLabelText('New template text'), { target: { value: 'Do A2.' } })
+    fireEvent.click(addButton())
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(putBody()).toBeDefined())
+    expect(patchBody()?.remove).toEqual([])
+    expect(putBody()?.promptTemplates?.map((t) => (t as PromptTemplate).label)).toEqual([
+      'A',
+      'From session B',
+      'From session A',
+    ])
   })
 })

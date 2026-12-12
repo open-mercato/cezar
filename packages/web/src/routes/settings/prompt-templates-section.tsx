@@ -80,22 +80,26 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
   // Already cached by the section gate above; read again here for the picker's #519 tiers.
   const uiState = useUiState()
   const [templates, setTemplates] = useState<PromptTemplate[]>(initial)
+  // The list this session loaded or last saved (#2749). Never the live `initial`: a refetch would
+  // turn another session's new template into a removal.
+  const [base, setBase] = useState<PromptTemplate[]>(initial)
   const [newLabel, setNewLabel] = useState('')
   const [newText, setNewText] = useState('')
   const [saved, flash] = useSavedFlash()
 
   const save = useMutation({
     // #2749: send this session's edits; the server merges them into what is stored now.
-    mutationFn: (next: PromptTemplate[]) => patchPromptTemplates(diffPromptTemplates(initial, next)),
+    mutationFn: (next: PromptTemplate[]) => patchPromptTemplates(diffPromptTemplates(base, next)),
     onSuccess: (merged, sent) => {
       // Adopt templates another session saved meanwhile; keep anything typed during the save.
       const stored = normalizePromptTemplates(merged.promptTemplates)
       setTemplates((current) => {
         if (JSON.stringify(current) === JSON.stringify(sent)) return stored
         const have = new Set(current.map((t) => t.id))
-        const removed = new Set(initial.filter((t) => !sent.some((s) => s.id === t.id)).map((t) => t.id))
+        const removed = new Set(base.filter((t) => !sent.some((s) => s.id === t.id)).map((t) => t.id))
         return [...current, ...stored.filter((t) => !have.has(t.id) && !removed.has(t.id))]
       })
+      setBase(stored)
       queryClient.setQueryData(queryKeys.uiState, merged)
       flash()
       toast('Prompt templates saved')
