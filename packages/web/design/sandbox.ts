@@ -29,11 +29,18 @@ export function createDesignLocks() {
     if (!queue.length) queues.delete(name)
   }
   return {
-    request(name: string, optionsOrCallback: LockOptions | LockCallback, maybeCallback?: LockCallback): Promise<unknown> {
-      const options = typeof optionsOrCallback === 'function' ? {} : optionsOrCallback
+    request(name: string, optionsOrCallback: LockOptions | LockCallback | undefined, maybeCallback?: LockCallback): Promise<unknown> {
+      const options = (typeof optionsOrCallback === 'function' ? undefined : optionsOrCallback) ?? {}
       const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback!
       const mode = options.mode ?? 'exclusive'
       const { signal } = options
+      // The same refusals as the real API.
+      if (mode !== 'exclusive' && mode !== 'shared') return Promise.reject(new TypeError(`'${String(mode)}' is not a valid lock mode.`))
+      if (typeof callback !== 'function') return Promise.reject(new TypeError('A lock request needs a callback.'))
+      if (options.steal && (mode === 'shared' || options.ifAvailable || signal)) {
+        return Promise.reject(new DOMException('steal cannot be combined with a shared mode, ifAvailable or a signal.', 'NotSupportedError'))
+      }
+      if (options.ifAvailable && signal) return Promise.reject(new DOMException('ifAvailable cannot be combined with a signal.', 'NotSupportedError'))
       const aborted = () => signal?.reason ?? new DOMException('The lock request was aborted.', 'AbortError')
       if (signal?.aborted) return Promise.reject(aborted())
       return new Promise((resolve, reject) => {

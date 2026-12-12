@@ -15,7 +15,8 @@ function isNonPrimaryId(id: string): boolean {
   return words.some((w, i) => {
     const previous = words[i - 1] ?? ''
     if (NOTHING_WORDS.has(w)) return previous === 'no'
-    return NON_PRIMARY_WORDS.has(w) && !['no', 'non', 'not'].includes(previous)
+    // Negated before (`no-errors`, `zero-errors`) or after (`error-free`).
+    return NON_PRIMARY_WORDS.has(w) && !['no', 'non', 'not', 'zero'].includes(previous) && !['free', 'less'].includes(words[i + 1] ?? '')
   })
 }
 /** The module's own exported flag, so a comment or string that mentions it does not opt out. */
@@ -86,7 +87,7 @@ describe('design single-file HTML build', () => {
 
   it('flags only whole non-primary words in a first scenario id', () => {
     for (const id of ['loading', 'empty', 'error', 'errors', 'publish-error', 'merge-unavailable', 'skeleton', 'fail', 'failing', 'checks-failed', 'emptyState', 'no-data', 'no-results']) expect(isNonPrimaryId(id), id).toBe(true)
-    for (const id of ['ready', 'uploading', 'failover', 'non-empty-list', 'ready-no-errors', 'unavailableish', 'data-table', 'no-checks-needed']) expect(isNonPrimaryId(id), id).toBe(false)
+    for (const id of ['ready', 'uploading', 'failover', 'non-empty-list', 'ready-no-errors', 'error-free', 'zero-errors', 'unavailableish', 'data-table', 'no-checks-needed']) expect(isNonPrimaryId(id), id).toBe(false)
   })
 
   it('opts out only through the exported module value', async () => {

@@ -49,6 +49,8 @@ export interface DesignApiContext {
   queryClient: QueryClient
   /** Simulated latency. The whole answer is capped at 3 s (`DESIGN_MAX_WAIT_MS`); a slower one answers 500. */
   wait(ms: number): Promise<void>
+  /** Aborts when the 3 s cap fires; `queryClient` writes are ignored from then on. */
+  signal: AbortSignal
 }
 
 export interface DesignScenarioModule<D = unknown> {
@@ -73,7 +75,9 @@ export interface DesignScenarioModule<D = unknown> {
   /**
    * Simulated API, so every control clicks through to its next state: answers the component's
    * requests with a JSON body. `undefined` leaves a request pending (a loading scenario stays loading).
-   * A request belongs to the cell whose query or mutation function (or click handler) made it.
+   * A request belongs to the cell whose query or mutation function (or click handler) made it. With
+   * two or more inline cells, a request made outside React Query and not in the same task as a click
+   * (a debounced search, an await before the fetch) stays pending; frames and one-cell views are unaffected.
    */
   api?(request: DesignApiRequest, ctx: DesignApiContext): unknown
 }
