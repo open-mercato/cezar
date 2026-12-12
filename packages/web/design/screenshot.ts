@@ -305,6 +305,11 @@ export async function captureDesignScreenshots(opts: {
     await page.waitForFunction(() => Boolean(window.__cezDesign), { timeout: 15_000 })
     const pageLoadMs = Math.round(performance.now() - tPage)
 
+    const loadError = await page.evaluate(() => window.__cezDesign?.loadError)
+    if (loadError) {
+      throw new Error(loadError)
+    }
+
     const catalog = await page.evaluate(() => window.__cezDesign!.list())
     const target = selectCatalogTarget(catalog, opts.component)
     if (!target) {

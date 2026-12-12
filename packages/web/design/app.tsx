@@ -74,6 +74,10 @@ export function measureFrameExtent(
   return { height, hasOverlay, hasPortaledOverlay }
 }
 
+export function shouldSuppressOverlayResize(win: { parent: unknown; navigator?: { webdriver?: boolean } }): boolean {
+  return win.parent !== win || win.navigator?.webdriver === true
+}
+
 function FrameCanvas({
   scenario,
   theme,
@@ -121,13 +125,14 @@ function FrameCanvas({
       attributeFilter: ['data-state', 'style', 'class', 'hidden', 'open'],
     })
     // Radix Select (item-aligned) closes itself on window `resize`. When embedded in an AutoIframe
-    // that grows vertically to accommodate an open portaled overlay, suppress the height-only resize
-    // event so the overlay stays open; standalone frames and width changes still propagate normally.
-    const isEmbedded = window.parent !== window
+    // or driven by headless capture (navigator.webdriver) that grows vertically to accommodate an
+    // open portaled overlay, suppress the height-only resize event so the overlay stays open;
+    // interactive standalone frames and width changes still propagate normally.
+    const suppressHeightResize = shouldSuppressOverlayResize(window)
     let lastWidth = window.innerWidth
     const onResizeCapture = (event: Event) => {
       const nextWidth = window.innerWidth
-      if (isEmbedded && nextWidth === lastWidth && measureFrameExtent(el, document).hasPortaledOverlay) {
+      if (suppressHeightResize && nextWidth === lastWidth && measureFrameExtent(el, document).hasPortaledOverlay) {
         event.stopImmediatePropagation()
       }
       lastWidth = nextWidth
@@ -160,6 +165,7 @@ declare global {
       list: () => Array<{ component: string; scenarios: Array<{ id: string; label: string }>; widths: number[]; themes: ResolvedTheme[] }>
       set: (next: { component: string; scenario: string; theme: ResolvedTheme }) => void
       measureHeight: () => number
+      loadError?: string
     }
   }
 }
@@ -662,6 +668,27 @@ function EmptyDesignHost() {
   )
 }
 
+function LoadErrorHost({ component, message }: { component: string; message: string }) {
+  const text = `Failed to load ${component}: ${message}`
+  useEffect(() => {
+    window.__cezDesign = {
+      list: () => [],
+      set: () => {},
+      measureHeight: () => 0,
+      loadError: text,
+    }
+    return () => {
+      delete window.__cezDesign
+    }
+  }, [text])
+
+  return (
+    <div role="alert" className="min-h-dvh bg-background p-6 font-mono text-sm text-danger">
+      {text}
+    </div>
+  )
+}
+
 function normalizeComponentName(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, '')
 }
@@ -782,11 +809,7 @@ export function DesignApp({
 
   if (!loadedMod) {
     if (loadError && loadError.component.toLowerCase() === matchedEntry.component.toLowerCase()) {
-      return (
-        <div role="alert" className="min-h-dvh bg-background p-6 font-mono text-sm text-danger">
-          Failed to load {loadError.component}: {loadError.message}
-        </div>
-      )
+      return <LoadErrorHost component={loadError.component} message={loadError.message} />
     }
     return (
       <div className="min-h-dvh bg-background p-6 font-mono text-xs text-muted-foreground">

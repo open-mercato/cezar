@@ -10,6 +10,7 @@ import {
   measureFrameExtent,
   OVERLAY_BREATHING_PX,
   resetIframeBootQueue,
+  shouldSuppressOverlayResize,
 } from '../design/app'
 
 describe('design frame height messages', () => {
@@ -181,8 +182,21 @@ describe('DesignApp', () => {
     expect(findDesignEntry([entries[0]!], 'routes/github/github-merge-box.scenarios.tsx')?.component).toBe('GithubMergeBox')
   })
 
-  it('shows a load error instead of hanging when a scenario module fails to import', async () => {
-    window.history.replaceState({}, '', '/design/index.html?component=BrokenBox')
+  it('suppresses height-only overlay resize when embedded or under webdriver, not in standalone frames', () => {
+    const standalone = { navigator: { webdriver: false } } as { parent: unknown; navigator: { webdriver: boolean } }
+    standalone.parent = standalone
+    expect(shouldSuppressOverlayResize(standalone)).toBe(false)
+
+    const headless = { navigator: { webdriver: true } } as { parent: unknown; navigator: { webdriver: boolean } }
+    headless.parent = headless
+    expect(shouldSuppressOverlayResize(headless)).toBe(true)
+
+    const embedded = { parent: {}, navigator: { webdriver: false } }
+    expect(shouldSuppressOverlayResize(embedded)).toBe(true)
+  })
+
+  it('shows a load error and registers window.__cezDesign.loadError in frame mode when a scenario module fails to import', async () => {
+    window.history.replaceState({}, '', '/design/index.html?mode=frame&component=BrokenBox')
     render(
       <DesignApp
         entries={[
@@ -194,5 +208,6 @@ describe('DesignApp', () => {
       />,
     )
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Failed to load BrokenBox: Module syntax error'))
+    expect(window.__cezDesign?.loadError).toBe('Failed to load BrokenBox: Module syntax error')
   })
 })
