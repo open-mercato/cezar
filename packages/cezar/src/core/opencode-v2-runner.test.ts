@@ -125,7 +125,7 @@ describe('OpenCode V1 + V2 runner compatibility', () => {
       return { file, read: () => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : []) };
     }
 
-    it('aborts the root and every descendant on interrupt, and never touches a foreign session', async () => {
+    it('aborts the root and every descendant on interrupt, and never touches a user session', async () => {
       const log = treeLog();
       const { session, events } = start('#quiet', false, { MOCK_TREE_LOG: log.file });
       await expect.poll(() => events.some((e) => e.type === 'session')).toBe(true);
@@ -134,7 +134,7 @@ describe('OpenCode V1 + V2 runner compatibility', () => {
       const calls = log.read();
       expect(calls).toEqual(expect.arrayContaining(['ses_v2_mock', 'ses_child_1', 'ses_grandchild']));
       expect(calls).not.toContain('ses_user_same_dir');
-      expect(calls).not.toContain('ses_other_dir');
+      expect(calls).toContain('ses_other_dir'); // another task's orphaned root (#2468)
       rmSync(dirname(log.file), { recursive: true, force: true });
     });
 
@@ -146,16 +146,30 @@ describe('OpenCode V1 + V2 runner compatibility', () => {
       rmSync(dirname(log.file), { recursive: true, force: true });
     });
 
-    it('interrupts only this task\'s own earlier cezar roots at startup — not foreign sessions', async () => {
+    it('settles earlier cezar roots (this task\'s and orphaned ones) at startup — not user sessions', async () => {
       const log = treeLog();
       const { session, events } = start('#quiet', false, { MOCK_TREE_LOG: log.file });
       await expect.poll(() => events.some((e) => e.type === 'session')).toBe(true);
       const calls = log.read();
       expect(calls).toContain('ses_old_same_dir');
       expect(calls).not.toContain('ses_user_same_dir');
-      expect(calls).not.toContain('ses_other_dir');
+      expect(calls).toContain('ses_other_dir'); // another task's orphaned root (#2468)
       session.end();
       await session.result;
+      rmSync(dirname(log.file), { recursive: true, force: true });
+    });
+
+    it('leaves another directory\'s root alone while a live runner in this process owns it', async () => {
+      const first = start('#quiet', false);
+      await expect.poll(() => first.events.some((e) => e.type === 'session')).toBe(true);
+      const log = treeLog();
+      const second = start('#quiet', false, { MOCK_TREE_LOG: log.file, MOCK_FOREIGN_LIVE: '1' });
+      await expect.poll(() => second.events.some((e) => e.type === 'session')).toBe(true);
+      expect(log.read()).toContain('ses_other_dir');
+      expect(log.read()).not.toContain('ses_v2_mock');
+      first.session.end();
+      second.session.end();
+      await Promise.all([first.session.result, second.session.result]);
       rmSync(dirname(log.file), { recursive: true, force: true });
     });
 
