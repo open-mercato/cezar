@@ -430,7 +430,7 @@ import {
   readWorktreePath,
   repoIndexContains,
 } from './git-changes.ts';
-import { gatedSkillsRepos, loadConfig, resolveArchivedTaskDeleteDays, resolveWorktreeIdleDays, resolveWorktreeRetention, type CezConfig } from '../config.ts';
+import { gatedSkillsRepos, loadConfig, readOwnClaudePermissionMode, resolveArchivedTaskDeleteDays, resolveWorktreeIdleDays, resolveWorktreeRetention, type CezConfig } from '../config.ts';
 import { DEFAULT_RESPONSE_STYLE, DEFAULT_WORK_STYLE } from '../core/global-instructions.ts';
 import { BYPASS_PERMISSIONS_HOSTED, bypassPermissionsBlocked } from '../bypass-permissions.ts';
 import { findConfigFile } from '../agent-config/catalog.ts';
@@ -4585,6 +4585,9 @@ export function createAppParts(deps: ServerDeps) {
       ...(config.agentDefaults.models !== undefined
         ? { models: config.agentDefaults.models as NonNullable<WorkspaceConfigResponse['agentDefaults']['models']> }
         : {}),
+      ...(config.agentDefaults.claudePermissionMode !== undefined
+        ? { claudePermissionMode: config.agentDefaults.claudePermissionMode }
+        : {}),
     },
   });
   // ---- chained family: workspace settings + GUI prefs (workspace-level) ----
@@ -4725,6 +4728,8 @@ export function createAppParts(deps: ServerDeps) {
           // and leaving a stale runner behind would keep overriding repos that never chose.
           if (agentDefaults?.runner === null) delete config.agentDefaults.runner;
           else if (agentDefaults?.runner !== undefined) config.agentDefaults.runner = agentDefaults.runner;
+          if (agentDefaults?.claudePermissionMode === null) delete config.agentDefaults.claudePermissionMode;
+          else if (agentDefaults?.claudePermissionMode !== undefined) config.agentDefaults.claudePermissionMode = agentDefaults.claudePermissionMode;
           for (const runner of PROVIDER_IDS) {
             const model = agentDefaults?.models?.[runner];
             if (model === undefined) continue;
@@ -6623,7 +6628,7 @@ export function createAppParts(deps: ServerDeps) {
           if (refusal) return c.json({ error: refusal }, 400);
         }
 
-        const queued = manager.enqueueMessage(id, content);
+        const queued = manager.enqueueMessage(id, content, reply);
         if (queued) return c.json((answered = { queued: true as const, message: queued }));
         if (manager.deferMessage(id, content, { ...reply, userReply: true })) return c.json((answered = { deferred: true as const }));
         return c.json({ error: 'session closed' }, 409);
@@ -9194,6 +9199,10 @@ export function createAppParts(deps: ServerDeps) {
       teamSkills: config.skillsRepos.length > 0,
       bypassPermissions: config.bypassPermissions === true,
       bypassPermissionsBlocked: await bypassPermissionsBlocked(repoRoot, config, { hosted: !capabilities().localHandoff }),
+      // The EFFECTIVE mode (own value, else the machine default; an own `off` resolves to none) ...
+      claudePermissionMode: config.claudePermissionMode ?? null,
+      // ... and whether the repo's own file holds a value, `off` included (false = inherits the machine default).
+      claudePermissionModeOwn: (await readOwnClaudePermissionMode(repoRoot)) !== undefined,
     };
   };
   // ---- chained family: per-repo config (project-scoped) ----
@@ -9304,6 +9313,12 @@ export function createAppParts(deps: ServerDeps) {
           if (parsed.data.bypassPermissions !== undefined) {
             if (parsed.data.bypassPermissions === true) raw.bypassPermissions = true;
             else delete raw.bypassPermissions;
+          }
+          // Only a real opinion is stored: null deletes the key (back to inheriting the machine default);
+          // `off` is the opinion "no prompts here", stored verbatim.
+          if (parsed.data.claudePermissionMode !== undefined) {
+            if (parsed.data.claudePermissionMode === null) delete raw.claudePermissionMode;
+            else raw.claudePermissionMode = parsed.data.claudePermissionMode;
           }
           if (parsed.data.teamSkills === false) raw.skillsRepos = [];
           else if (parsed.data.teamSkills === true && Array.isArray(raw.skillsRepos) && raw.skillsRepos.length === 0) {

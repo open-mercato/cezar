@@ -56,6 +56,11 @@ describe('allowlists', () => {
     classify(Object.keys(configSchema.shape), PROJECT_CONFIG_KEYS, PROJECT_EXCLUDED);
   });
 
+  it('never exports claudePermissionMode: a permission posture belongs to the machine that runs the agent', () => {
+    expect(PROJECT_CONFIG_KEYS).not.toContain('claudePermissionMode');
+    expect(PROJECT_EXCLUDED.claudePermissionMode).toMatch(/machine that runs the agent/);
+  });
+
   it('keeps skills repos portable: credentials stripped, local paths dropped', () => {
     expect(portableSkillsRepo('https://bob:ghp_SECRET123@github.com/org/skills.git')).toBe('https://github.com/org/skills.git');
     expect(portableSkillsRepo('ssh://git@github.com/org/skills.git')).toBe('ssh://git@github.com/org/skills.git');
@@ -186,6 +191,73 @@ describe('configuration bundle', () => {
     expect(plan.preview.sections[0]!.changes.map((c) => c.key)).toEqual(['systemPrompt']);
     await applyConfigBundle(plan);
     expect(readJson(join(homeB, 'config.json'))).toMatchObject({ systemPrompt: 'Be brief', responseStyle: 'native' });
+  });
+
+  describe('the machine-wide Claude permission default (agentDefaults.claudePermissionMode)', () => {
+    const bundleWith = (agentDefaults: unknown) => configBundleSchema.parse({
+      format: 'cezar-config-bundle', version: 1, exportedAt: 'x', reminders: { workspaceSecretNames: [] },
+      workspace: { agentDefaults }, projects: [],
+    });
+
+    it('an invalid machine value cannot take the rest of agentDefaults out of the export', async () => {
+      process.env.CEZ_HOME = homeA;
+      const a = project();
+      writeJson(join(homeA, 'config.json'), { agentDefaults: { runner: 'codex', claudePermissionMode: 'off' } });
+      const bundle = await buildConfigBundle([a], envFor(homeA));
+      expect(bundle.workspace).toEqual({ agentDefaults: { runner: 'codex' } });
+    });
+
+    it('is stripped from the export, and a lone key leaves no agentDefaults behind', async () => {
+      process.env.CEZ_HOME = homeA;
+      const a = project();
+      writeJson(join(homeA, 'config.json'), { systemPrompt: 'Be brief', agentDefaults: { runner: 'codex', claudePermissionMode: 'manual' } });
+      const mixed = await buildConfigBundle([a], envFor(homeA));
+      expect(mixed.workspace).toEqual({ systemPrompt: 'Be brief', agentDefaults: { runner: 'codex' } });
+      expect(JSON.stringify(mixed)).not.toContain('claudePermissionMode');
+
+      writeJson(join(homeA, 'config.json'), { systemPrompt: 'Be brief', agentDefaults: { claudePermissionMode: 'acceptEdits' } });
+      const lone = await buildConfigBundle([a], envFor(homeA));
+      expect(lone.workspace).toEqual({ systemPrompt: 'Be brief' });
+      expect(JSON.stringify(lone)).not.toContain('claudePermissionMode');
+    });
+
+    it('is ignored in an incoming bundle: not in the diff, never set on a target that has none', async () => {
+      process.env.CEZ_HOME = homeB;
+      const b = project('mine');
+      writeJson(join(homeB, 'config.json'), { agentDefaults: { runner: 'codex' } });
+      const plan = await planConfigBundle(bundleWith({ runner: 'claude', claudePermissionMode: 'acceptEdits' }), { resolutions: { workspace: { keys: { agentDefaults: 'take' } } } }, [b], planEnv);
+      expect(JSON.stringify(plan.preview)).not.toContain('claudePermissionMode');
+      expect(plan.preview.sections[0]!.changes).toEqual([
+        { key: 'agentDefaults', from: { runner: 'codex' }, to: { runner: 'claude' }, action: 'take', conflict: true },
+      ]);
+      await applyConfigBundle(plan);
+      const after = readJson(join(homeB, 'config.json')).agentDefaults;
+      expect(after).toEqual({ runner: 'claude' });
+    });
+
+    it('keeps the target\'s own value when agentDefaults is taken (merged, never wiped)', async () => {
+      process.env.CEZ_HOME = homeB;
+      const b = project('mine');
+      writeJson(join(homeB, 'config.json'), { agentDefaults: { runner: 'codex', claudePermissionMode: 'manual' } });
+      const plan = await planConfigBundle(bundleWith({ runner: 'claude' }), { resolutions: { workspace: { keys: { agentDefaults: 'take' } } } }, [b], planEnv);
+      // The target's own value is no part of the diff either.
+      expect(plan.preview.sections[0]!.changes).toEqual([
+        { key: 'agentDefaults', from: { runner: 'codex' }, to: { runner: 'claude' }, action: 'take', conflict: true },
+      ]);
+      await applyConfigBundle(plan);
+      expect(readJson(join(homeB, 'config.json')).agentDefaults).toEqual({ runner: 'claude', claudePermissionMode: 'manual' });
+    });
+
+    it('a bundle that carries only the key changes nothing on the target', async () => {
+      process.env.CEZ_HOME = homeB;
+      const b = project('mine');
+      writeJson(join(homeB, 'config.json'), { agentDefaults: { claudePermissionMode: 'manual' } });
+      const plan = await planConfigBundle(bundleWith({ claudePermissionMode: 'acceptEdits' }), {}, [b], planEnv);
+      expect(plan.preview.sections.flatMap((section) => section.changes)).toEqual([]);
+      expect(plan.ops).toEqual([]);
+      await applyConfigBundle(plan);
+      expect(readJson(join(homeB, 'config.json')).agentDefaults).toEqual({ claudePermissionMode: 'manual' });
+    });
   });
 
   it('carries the work style with the global instructions and flags an unknown one', async () => {
