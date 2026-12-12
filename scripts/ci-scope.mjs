@@ -53,6 +53,8 @@ export const TREE_GUARDS = {
   'packages/cezar/src/server/managers-api.test.ts': [CEZAR],
   'packages/cezar/src/server/manager-routing-e2e.test.ts': [CEZAR],
   'packages/cezar/src/core/runner-union.test.ts': ['packages/contract/src/', 'packages/api-client/src/', CEZAR, WEB],
+  // Derives the platform list from live server source (`platformSensitiveFiles`) and pins its size.
+  'packages/cezar/src/release/ci-scope.test.ts': ['packages/contract/src/', 'packages/api-client/src/', CEZAR],
   // Scans every test file for unlisted readers of this very map.
   'packages/cezar/src/release/ci-scope-guards.test.ts': [
     'packages/contract/src/',
@@ -138,6 +140,7 @@ const PLATFORM = [
   /^packages\/cezar\/src\/handoff/,
   /^packages\/cezar\/src\/workspace\/home-safety/,
   /^packages\/cezar\/src\/paths\.ts$/,
+  /^packages\/cezar\/src\/fs-rename\.ts$/,
   /^packages\/cezar\/src\/runtime\//,
   /^packages\/cezar\/src\/core\/process-launch\.ts$/,
   /^packages\/cezar\/src\/core\/secret-redaction\.ts$/,

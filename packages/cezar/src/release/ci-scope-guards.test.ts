@@ -89,7 +89,6 @@ const NOT_SOURCE_READERS = new Set([
   'packages/cezar/src/impact/skill-files.test.ts',
   'packages/cezar/src/impact/validate.test.ts',
   'packages/cezar/src/relay/vectors.test.ts',
-  'packages/cezar/src/release/ci-scope.test.ts',
   'packages/cezar/src/release/ci-scope-plan.test.ts',
   'packages/cezar/src/release/github-client.test.ts',
   'packages/cezar/src/release/release-workflows.test.ts',

@@ -111,8 +111,14 @@ describe('ci scope', () => {
   it('derives the OS-branching modules the platform suites test, past no hub', () => {
     const rootPath = fileURLToPath(root);
     const files = platformSensitiveFiles(rootPath);
-    for (const path of ['packages/cezar/src/runtime/process-identity.ts', 'packages/cezar/src/core/process-launch.ts', 'packages/cezar/src/webhooks/platform.ts'])
-      expect(files.has(path), path).toBe(true);
+    for (const path of [
+      'packages/cezar/src/runtime/process-identity.ts',
+      'packages/cezar/src/core/process-launch.ts',
+      'packages/cezar/src/webhooks/platform.ts',
+    ]) expect(files.has(path), path).toBe(true);
+    // The win32 EPERM/EBUSY rename retry, two hops past the walk (runs/store, server-install):
+    // `PLATFORM` names it, since following those hops reaches most of the server.
+    expect(decideScope(['packages/cezar/src/fs-rename.ts'], { platformFiles: files })).toMatchObject({ platform: true, package: true });
     for (const path of files) expect(existsSync(new URL(path, root)), path).toBe(true);
     expect([...files].some((path) => path.includes('.test.'))).toBe(false);
     // Narrow on purpose: following project-context or RunManager reached ~46 modules, most PRs.
