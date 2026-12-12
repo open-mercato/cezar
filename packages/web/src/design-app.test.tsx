@@ -422,4 +422,37 @@ describe('DesignApp', () => {
     expect(window.__cezDesign?.list()).toEqual([])
     expect(window.__cezDesign?.loadError).toBe('Failed to load FailingFrameBox: synthetic syntax error')
   })
+
+  it('shows EmptyDesignHost in frame mode for an unmatched component instead of falling back to the first one', async () => {
+    delete (window as { __cezDesign?: unknown }).__cezDesign
+    const firstLoad = vi.fn(async () => ({ component: 'FirstSampleBox', scenarios: [{ id: 'one', label: 'One', render: () => <div>first sample</div> }] }))
+    const secondLoad = vi.fn(async () => ({ component: 'SecondSampleBox', scenarios: [{ id: 'one', label: 'One', render: () => <div>second sample</div> }] }))
+    window.history.replaceState({}, '', '/design/index.html?mode=frame&component=NoSuchSampleBox')
+    render(
+      <DesignApp
+        entries={[
+          { component: 'FirstSampleBox', load: firstLoad },
+          { component: 'SecondSampleBox', load: secondLoad },
+        ]}
+      />,
+    )
+    expect(await screen.findByText('No matching *.scenarios.tsx module found.')).toBeTruthy()
+    expect(window.__cezDesign?.list()).toEqual([])
+    expect(window.__cezDesign?.loadError).toBeUndefined()
+    expect(firstLoad).not.toHaveBeenCalled()
+    expect(secondLoad).not.toHaveBeenCalled()
+  })
+
+  it('still shows the first component in frame mode when no component is requested', async () => {
+    window.history.replaceState({}, '', '/design/index.html?mode=frame')
+    render(
+      <DesignApp
+        entries={[
+          { component: 'FirstDefaultBox', load: async () => ({ component: 'FirstDefaultBox', scenarios: [{ id: 'one', label: 'One', render: () => <div>first default</div> }] }) },
+          { component: 'SecondDefaultBox', load: async () => ({ component: 'SecondDefaultBox', scenarios: [{ id: 'one', label: 'One', render: () => <div>second default</div> }] }) },
+        ]}
+      />,
+    )
+    expect(await screen.findByText('first default')).toBeTruthy()
+  })
 })

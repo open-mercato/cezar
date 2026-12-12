@@ -28,7 +28,9 @@ function EmptyDesignHost({ message = 'No matching *.scenarios.tsx module found.'
 /** `mode=frame`: one scenario in one theme, switched in place by the gallery or screenshot.ts. */
 function FrameMode({ entries }: { entries: readonly DesignScenarioEntry[] }) {
   const params = new URLSearchParams(window.location.search)
-  const entry = findEntry(entries, params.get('component')) ?? entries[0]
+  // An explicit but unmatched name must fail (EmptyDesignHost), never show another component.
+  const requested = params.get('component')
+  const entry = requested ? findEntry(entries, requested) : entries[0]
   const [mod, setMod] = useState<DesignScenarioModule>()
   const [error, setError] = useState<string>()
 
