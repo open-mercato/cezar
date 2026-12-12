@@ -5,7 +5,7 @@ import { entries } from 'virtual:cezar-design-entries'
 import '@/styles/index.css'
 
 import { DesignApp } from './app'
-import { installFrameStorage } from './frame'
+import { installFrameStorage, installInlineStorage } from './frame'
 import { DESIGN_STATIC } from './static'
 
 // Intercept unseeded `/api/` calls so loading-state scenarios stay pending without hitting
@@ -20,14 +20,7 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
 }
 
 if (new URLSearchParams(window.location.search).get('mode') === 'frame') installFrameStorage()
-else if (DESIGN_STATIC) {
-  // The Assets view's sandbox has an opaque origin, where touching localStorage throws.
-  try {
-    window.localStorage.getItem('cez-design:probe')
-  } catch {
-    installFrameStorage()
-  }
-}
+else if (DESIGN_STATIC) installInlineStorage()
 
 const root = document.getElementById('root')
 if (root) {

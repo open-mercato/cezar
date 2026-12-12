@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useEffect, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -13,6 +14,9 @@ import {
   resetIframeBootQueue,
   shouldSuppressOverlayResize,
 } from '../design/app'
+import { installInlineStorage } from '../design/frame'
+import type { DesignScenarioModule } from '../design/types'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './components/ui/dialog'
 import mergeBoxScenarios from './routes/github/github-merge-box.scenarios'
 
 describe('design frame height messages', () => {
@@ -497,6 +501,85 @@ describe('DesignApp', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Switch to light theme' }))
       await waitFor(() => expect(document.documentElement.classList.contains('light')).toBe(true))
+    })
+
+    it('gives components in-memory storage apart from the Workbench keys, cleared on each scenario', async () => {
+      const real = window.localStorage
+      real.removeItem('probe-draft')
+      function DraftProbe({ label }: { label: string }) {
+        const [seen] = useState(() => window.localStorage.getItem('probe-draft'))
+        useEffect(() => window.localStorage.setItem('probe-draft', label), [label])
+        return <div>seen:{seen ?? 'none'}</div>
+      }
+      const probe: DesignScenarioModule = {
+        component: 'StorageProbe',
+        scenarios: [
+          { id: 'a', label: 'Probe A', render: () => <DraftProbe label="a" /> },
+          { id: 'b', label: 'Probe B', render: () => <DraftProbe label="b" /> },
+        ],
+      }
+      const restore = installInlineStorage()
+      try {
+        window.history.replaceState({}, '', '/design-StorageProbe.html?scenario=a')
+        render(<DesignApp modules={[probe]} renderMode="inline" />)
+        expect(await screen.findByText('seen:none')).toBeTruthy()
+        await waitFor(() => expect(window.localStorage.getItem('probe-draft')).toBe('a'))
+        expect(real.getItem('probe-draft')).toBeNull()
+
+        fireEvent.click(within(document.querySelector('[data-slot="design-scenario-list"]') as HTMLElement).getByText('Probe B'))
+        await waitFor(() => expect(window.localStorage.getItem('probe-draft')).toBe('b'))
+        // Scenario B started from empty component storage, not A's draft.
+        expect(screen.getByText('seen:none')).toBeTruthy()
+        expect(real.getItem('probe-draft')).toBeNull()
+        // The Workbench's own keys still reach the page's storage.
+        expect(real.getItem('cez-design:last-scenario:v1')).toContain('storageprobe')
+      } finally {
+        restore()
+      }
+    })
+
+    it('portals a cell\'s overlays into that cell', async () => {
+      const overlay: DesignScenarioModule = {
+        component: 'OverlayProbe',
+        scenarios: [
+          {
+            id: 'open',
+            label: 'Open',
+            render: () => (
+              <Dialog open>
+                <DialogContent>
+                  <DialogTitle>probe dialog</DialogTitle>
+                  <DialogDescription>inside the cell</DialogDescription>
+                </DialogContent>
+              </Dialog>
+            ),
+          },
+        ],
+      }
+      window.history.replaceState({}, '', '/design-OverlayProbe.html?scenario=open')
+      render(<DesignApp modules={[overlay]} renderMode="inline" />)
+      const dialog = await screen.findByRole('dialog', { name: 'probe dialog' })
+      const host = document.querySelector('[data-slot="design-inline-frame"] [data-slot="design-inline-portal"]')
+      expect(host?.contains(dialog)).toBe(true)
+    })
+
+    it('shows the schema mismatch on a phone too', async () => {
+      window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+      const patch = encodeURIComponent(JSON.stringify({ mergeState: { number: 'x' } }))
+      window.history.replaceState({}, '', `/design-GithubMergeBox.html?scenario=ready&patch=${patch}`)
+      render(<DesignApp modules={[mergeBoxScenarios]} renderMode="inline" />)
+      expect((await screen.findByRole('status')).textContent).toContain('Doesn’t match the schema')
+    })
+
+    it('keeps the one component when Back lands on an empty query', async () => {
+      window.history.replaceState({}, '', '/design-GithubMergeBox.html?scenario=ready')
+      render(<DesignApp modules={[mergeBoxScenarios]} renderMode="inline" />)
+      await waitFor(() => expect(document.querySelector('[data-slot="design-inline-frame"]')).toBeTruthy())
+      window.history.pushState({}, '', '/design-GithubMergeBox.html')
+      fireEvent(window, new PopStateEvent('popstate'))
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get('component')).toBe('GithubMergeBox'))
+      expect(screen.queryByText('Pick a component')).toBeNull()
+      expect(document.querySelector('[data-slot="design-inline-frame"]')).toBeTruthy()
     })
   })
 })

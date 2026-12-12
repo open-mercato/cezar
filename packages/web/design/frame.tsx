@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { z } from 'zod'
 
+import { PortalContainerContext } from '@/components/ui/portal-container'
 import { Toaster } from '@/components/ui/toaster'
 import { applyResolvedTheme, type ResolvedTheme } from '@/lib/theme'
 
@@ -175,6 +176,75 @@ export function installFrameStorage(): void {
   }
 }
 
+const DESIGN_KEY_PREFIX = 'cez-design:'
+
+/** The single-file build's localStorage: Workbench keys reach the page's storage, component keys stay in memory. */
+class SplitStorage implements Storage {
+  constructor(
+    private readonly design: Storage,
+    private readonly components: Storage,
+  ) {}
+  private pick(key: string): Storage {
+    return key.startsWith(DESIGN_KEY_PREFIX) ? this.design : this.components
+  }
+  get length() {
+    return this.components.length
+  }
+  key(index: number) {
+    return this.components.key(index)
+  }
+  clear() {
+    this.components.clear()
+  }
+  getItem(key: string) {
+    return this.pick(key).getItem(key)
+  }
+  removeItem(key: string) {
+    this.pick(key).removeItem(key)
+  }
+  setItem(key: string, value: string) {
+    this.pick(key).setItem(key, value)
+  }
+}
+
+let componentStorage: MemoryStorage | undefined
+let componentStorageScope: string | undefined
+
+/**
+ * Inline cells share the page, so components get an in-memory localStorage of their own (as each
+ * iframe does) while the Workbench keeps its `cez-design:*` keys; blocked storage falls back to memory.
+ * Returns a restore function (tests).
+ */
+export function installInlineStorage(): () => void {
+  const previous = Object.getOwnPropertyDescriptor(window, 'localStorage')
+  let design: Storage
+  try {
+    design = window.localStorage
+    design.getItem(`${DESIGN_KEY_PREFIX}probe`)
+  } catch {
+    design = new MemoryStorage()
+  }
+  const components = new MemoryStorage()
+  try {
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: new SplitStorage(design, components) })
+  } catch {
+    return () => {}
+  }
+  componentStorage = components
+  componentStorageScope = undefined
+  return () => {
+    componentStorage = undefined
+    if (previous) Object.defineProperty(window, 'localStorage', previous)
+  }
+}
+
+/** Clear component storage when the shown view (component, scenario, patch) changes, like an iframe remount. */
+export function resetInlineComponentStorage(scope: string): void {
+  if (scope === componentStorageScope) return
+  componentStorageScope = scope
+  componentStorage?.clear()
+}
+
 function FrameCanvas({ mod, scenario, patch, theme }: { mod: DesignScenarioModule; scenario: DesignScenario; patch?: MergePatch; theme: ResolvedTheme }) {
   const [resolved] = useState(() => resolveScenario(mod, scenario, patch))
   const [queryClient] = useState(() => {
@@ -251,28 +321,51 @@ function FrameCanvas({ mod, scenario, patch, theme }: { mod: DesignScenarioModul
 }
 
 /**
- * One scenario rendered inline (the single-file build): a fixed-width container that is also a CSS
- * size container, so the build's width media queries (rewritten to container queries) follow it.
+ * One scenario rendered inline (the single-file build). The cell is a size container, so width media
+ * queries (rewritten to container queries) follow it. Overlays portal into the cell's own host: a
+ * container of the cell's width outside the cell's `zoom`, so they size to the cell and position by
+ * viewport coordinates like in an iframe.
  */
-export function InlineFrame({ mod, target, width, zoom = 1, title }: { mod: DesignScenarioModule; target: FrameTarget; width: number; zoom?: number; title: string }) {
+export function InlineFrame({
+  mod,
+  target,
+  width,
+  zoom = 1,
+  title,
+  storageScope,
+}: {
+  mod: DesignScenarioModule
+  target: FrameTarget
+  width: number
+  zoom?: number
+  title: string
+  storageScope: string
+}) {
+  const [portal, setPortal] = useState<HTMLElement | null>(null)
   const scenario = mod.scenarios.find((s) => s.id === target.scenario) ?? mod.scenarios[0]
   if (!scenario) return null
   return (
-    <div
-      role="region"
-      aria-label={title}
-      data-slot="design-inline-frame"
-      className="overflow-hidden rounded-md border border-border bg-background [container-type:inline-size]"
-      style={{ width, zoom: zoom === 1 ? undefined : zoom }}
-    >
-      <InlineCanvas key={`${mod.component}:${scenario.id}:${JSON.stringify(target.patch ?? {})}`} mod={mod} scenario={scenario} patch={target.patch} />
+    <div role="region" aria-label={title} data-slot="design-inline-frame" className="relative">
+      <div className="rounded-md border border-border bg-background [container-type:inline-size] [overflow-x:clip]" style={{ width, zoom: zoom === 1 ? undefined : zoom }}>
+        {/* Mount once the host exists, so an overlay opened on mount already lands in the cell. */}
+        {portal ? (
+          <PortalContainerContext.Provider value={portal}>
+            <InlineCanvas key={`${mod.component}:${scenario.id}:${JSON.stringify(target.patch ?? {})}`} mod={mod} scenario={scenario} patch={target.patch} storageScope={storageScope} />
+          </PortalContainerContext.Provider>
+        ) : null}
+      </div>
+      {/* Zero-size, so the host's width never adds scroll overflow; fixed overlays are not clipped by it. */}
+      <div className="absolute top-0 left-0 size-0 overflow-hidden">
+        <div ref={setPortal} data-slot="design-inline-portal" className="[container-type:inline-size]" style={{ width }} />
+      </div>
     </div>
   )
 }
 
-function InlineCanvas({ mod, scenario, patch }: { mod: DesignScenarioModule; scenario: DesignScenario; patch?: MergePatch }) {
+function InlineCanvas({ mod, scenario, patch, storageScope }: { mod: DesignScenarioModule; scenario: DesignScenario; patch?: MergePatch; storageScope: string }) {
   const [resolved] = useState(() => resolveScenario(mod, scenario, patch))
   const [queryClient] = useState(() => {
+    resetInlineComponentStorage(storageScope)
     const qc = createDesignQueryClient()
     resolved.seed(qc)
     return qc

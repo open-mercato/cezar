@@ -98,11 +98,14 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
   const isPhone = useIsPhone()
   const [sheet, setSheet] = useState<'scenarios' | 'controls' | null>(null)
   const [phoneWidth, setPhoneWidth] = useState<number | 'fit'>('fit')
-  const [address, setAddressState] = useState<DesignAddress>(() => {
+  // A single-entry page (the single-file build) always shows its one component, Back to `?` included.
+  const readAddress = useCallback(() => {
     const parsed = parseAddress(window.location.search)
-    // The single-file build holds one component: open on it.
     const only = entries.length === 1 ? entries[0] : undefined
-    const opened = only && !parsed.component ? { ...parsed, component: only.component } : parsed
+    return only && !parsed.component ? { ...parsed, component: only.component } : parsed
+  }, [entries])
+  const [address, setAddressState] = useState<DesignAddress>(() => {
+    const opened = readAddress()
     // The Assets view passes the cockpit's theme as `#theme=`.
     const hashTheme = /(?:^#|&)theme=(dark|light)\b/.exec(window.location.hash)?.[1] as ResolvedTheme | undefined
     return renderMode === 'inline' && hashTheme && !opened.themes ? { ...opened, themes: [hashTheme] } : opened
@@ -142,10 +145,10 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
   }, [urlFor])
 
   useEffect(() => {
-    const onPop = () => setAddressState(parseAddress(window.location.search))
+    const onPop = () => setAddressState(readAddress())
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
-  }, [])
+  }, [readAddress])
 
   const ensureLoaded = useCallback((e: DesignScenarioEntry) => {
     const key = e.component.toLowerCase()
@@ -345,7 +348,9 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
     )
   }
   const renderCell = (slotKey: string, target: FrameTarget, w: number, z: number, title: string) =>
-    inline && mod ? <InlineFrame mod={mod} target={target} width={w} zoom={z} title={title} /> : <AutoIframe target={target} width={w} zoom={z} frameId={`slot:${slotKey}`} title={title} />
+    inline && mod ? (
+      <InlineFrame mod={mod} target={target} width={w} zoom={z} title={title} storageScope={`${mod.component}|${address.scenario ?? ''}|${JSON.stringify(address.patch ?? {})}`} />
+    ) : <AutoIframe target={target} width={w} zoom={z} frameId={`slot:${slotKey}`} title={title} />
 
   const shareUrl = `${window.location.origin}${addressUrl({ ...address, themes, widths })}`
   const themeChoices = inline
@@ -433,13 +438,16 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
           ) : !mod ? (
             <p className="font-mono text-xs text-muted-foreground">Loading {entry.component}…</p>
           ) : phoneScenario ? (
-            renderCell(
+            <>
+              {issue ? <SchemaIssue issue={issue} /> : null}
+              {renderCell(
               `phone:${theme}`,
               { component: mod.component, scenario: phoneScenario.id, theme, ...(scenario && address.patch ? { patch: address.patch } : {}) },
               cellWidth,
               cellZoom,
               `${mod.component} — ${phoneScenario.label} (${theme}, ${cellWidth}px)`,
-            )
+              )}
+            </>
           ) : (
             <p className="text-sm text-muted-foreground">This component has no scenarios.</p>
           )}
@@ -506,6 +514,7 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
                   <p className="px-1 text-xs text-muted-foreground">This scenario has no data to edit live.</p>
                 ) : (
                   <div data-slot="design-controls" className="px-1">
+                    {issue ? <SchemaIssue issue={issue} /> : null}
                     <ControlsForm node={form} value={data} base={baseData} onChange={setData} />
                   </div>
                 )}
@@ -711,11 +720,7 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
                   </span>
                 ) : null}
               </div>
-              {issue ? (
-                <p role="status" className="mb-3 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
-                  Doesn’t match the schema — {issue}
-                </p>
-              ) : null}
+              {issue ? <SchemaIssue issue={issue} /> : null}
               <div className="flex flex-wrap items-start gap-4">
                 {themes.flatMap((t) =>
                   widths.map((w) =>
@@ -789,6 +794,14 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
       ) : null}
       {inline ? <Toaster /> : null}
     </div>
+  )
+}
+
+function SchemaIssue({ issue }: { issue: string }) {
+  return (
+    <p role="status" className="mb-3 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
+      Doesn’t match the schema — {issue}
+    </p>
   )
 }
 
