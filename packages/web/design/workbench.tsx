@@ -1,18 +1,20 @@
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import type { ResolvedTheme } from '@/lib/theme'
+import { Toaster } from '@/components/ui/toaster'
+import { applyResolvedTheme, type ResolvedTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 
-import { ALL_SCENARIOS, addressCommand, addressUrl, type DesignAddress, isNavigation, parseAddress } from './address'
+import { ALL_SCENARIOS, addressCommand, addressQuery, addressUrl, type DesignAddress, isNavigation, parseAddress } from './address'
 import { ControlsForm } from './controls-panel'
-import { catalogItem, findEntry, loadEntry } from './frame'
+import { catalogItem, findEntry, InlineFrame, loadEntry } from './frame'
 import { AutoIframe, type FrameTarget } from './frames'
 import { cloneJson, diffDataPatch, patchPaths } from './patch'
 import { isEditable, scenarioData } from './resolve'
 import { formFromZod, schemaIssue } from './schema-form'
 import { scenarioSnippet } from './snippet'
 import { hasEdit, pushRecent, readEdit, readEdits, readLastScenario, readRecent, writeEdit, writeLastScenario } from './storage'
+import { DESIGN_STATIC, type RenderMode, writeHistory } from './static'
 import { DesignSwitcher, type SwitcherMode } from './switcher'
 import type { DesignScenario, DesignScenarioEntry, DesignScenarioModule } from './types'
 
@@ -27,7 +29,7 @@ const CHIP = 'rounded-md px-2 py-0.5 text-xs text-muted-foreground hover:text-fo
 const GROUP = 'inline-flex items-center gap-0.5 rounded-lg border border-border bg-background p-0.5'
 const BTN = 'rounded-md border border-border bg-card px-2.5 py-1 text-xs hover:border-muted-foreground disabled:opacity-50'
 
-function useCanvasWidth(ref: React.RefObject<HTMLElement | null>): number {
+function useCanvasWidth(ref: React.RefObject<HTMLElement | null>, layout: unknown): number {
   const [width, setWidth] = useState(1000)
   useEffect(() => {
     const el = ref.current
@@ -37,8 +39,24 @@ function useCanvasWidth(ref: React.RefObject<HTMLElement | null>): number {
     const observer = new ResizeObserver(update)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [ref])
+  }, [ref, layout])
   return width
+}
+
+const PHONE_QUERY = '(max-width: 639px)'
+
+/** Narrow viewports get the phone layout: one scenario, full width, picker and controls in a bottom sheet. */
+export function useIsPhone(): boolean {
+  const [phone, setPhone] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(PHONE_QUERY).matches)
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia(PHONE_QUERY)
+    const update = () => setPhone(query.matches)
+    update()
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [])
+  return phone
 }
 
 function copyText(text: string): void {
@@ -75,8 +93,20 @@ function CodeBlock({ label, code }: { label: string; code: string }) {
   )
 }
 
-export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[] }) {
-  const [address, setAddressState] = useState<DesignAddress>(() => parseAddress(window.location.search))
+export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'iframe' }: { entries: readonly DesignScenarioEntry[]; renderMode?: RenderMode }) {
+  const inline = renderMode === 'inline'
+  const isPhone = useIsPhone()
+  const [sheet, setSheet] = useState<'scenarios' | 'controls' | null>(null)
+  const [phoneWidth, setPhoneWidth] = useState<number | 'fit'>('fit')
+  const [address, setAddressState] = useState<DesignAddress>(() => {
+    const parsed = parseAddress(window.location.search)
+    // The single-file build holds one component: open on it.
+    const only = entries.length === 1 ? entries[0] : undefined
+    const opened = only && !parsed.component ? { ...parsed, component: only.component } : parsed
+    // The Assets view passes the cockpit's theme as `#theme=`.
+    const hashTheme = /(?:^#|&)theme=(dark|light)\b/.exec(window.location.hash)?.[1] as ResolvedTheme | undefined
+    return renderMode === 'inline' && hashTheme && !opened.themes ? { ...opened, themes: [hashTheme] } : opened
+  })
   const addressRef = useRef(address)
   addressRef.current = address
   const [loaded, setLoaded] = useState<ReadonlyMap<string, DesignScenarioModule>>(() => new Map())
@@ -89,19 +119,27 @@ export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[]
   const [tab, setTab] = useState<'controls' | 'json'>('controls')
   const [dialog, setDialog] = useState<'save' | 'share' | null>(null)
   const canvasRef = useRef<HTMLDivElement>(null)
-  const canvasWidth = useCanvasWidth(canvasRef)
+  const canvasWidth = useCanvasWidth(canvasRef, isPhone)
 
   const entry = findEntry(entries, address.component)
   const mod = entry ? loaded.get(entry.component.toLowerCase()) : undefined
 
   /** Write an address: component/scenario switches push history (Back returns); edits replace it. */
+  // The single-file build keeps its own path (`file://…/design-X.html`); only the query is the address.
+  const urlFor = useCallback(
+    (next: DesignAddress) => {
+      if (!inline) return addressUrl(next)
+      const query = addressQuery(next)
+      return `${window.location.pathname}${query ? `?${query}` : ''}`
+    },
+    [inline],
+  )
+
   const go = useCallback((next: DesignAddress) => {
-    const url = addressUrl(next)
-    if (isNavigation(addressRef.current, next)) window.history.pushState({}, '', url)
-    else window.history.replaceState({}, '', url)
+    writeHistory(isNavigation(addressRef.current, next) ? 'push' : 'replace', urlFor(next))
     addressRef.current = next
     setAddressState(next)
-  }, [])
+  }, [urlFor])
 
   useEffect(() => {
     const onPop = () => setAddressState(parseAddress(window.location.search))
@@ -139,7 +177,7 @@ export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[]
     if (valid) {
       if (current.component === mod.component) return
       const canonical = { ...current, component: mod.component }
-      window.history.replaceState({}, '', addressUrl(canonical))
+      writeHistory('replace', urlFor(canonical))
       addressRef.current = canonical
       setAddressState(canonical)
       return
@@ -150,10 +188,10 @@ export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[]
     const patch = current.scenario ? current.patch : readEdit(mod.component, scenario)
     const next = { ...current, component: mod.component, scenario, ...(patch ? { patch } : {}) }
     if (!patch) delete next.patch
-    window.history.replaceState({}, '', addressUrl(next))
+    writeHistory('replace', urlFor(next))
     addressRef.current = next
     setAddressState(next)
-  }, [mod, address.scenario])
+  }, [mod, address.scenario, urlFor])
 
   useEffect(() => {
     if (mod && address.scenario && address.scenario !== ALL_SCENARIOS) writeLastScenario(mod.component, address.scenario)
@@ -172,6 +210,12 @@ export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[]
     },
     [go],
   )
+
+  // The phone shows one scenario at a time, so "all" lands on the first one.
+  useEffect(() => {
+    const first = mod?.scenarios[0]
+    if (isPhone && first && addressRef.current.scenario === ALL_SCENARIOS) pickScenario(first.id)
+  }, [isPhone, mod, address.scenario, pickScenario])
 
   const pickComponent = useCallback(
     (component: string, scenario?: string) => {
@@ -227,6 +271,7 @@ export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[]
       else if (e.key === 'Escape') {
         setSwitcher(null)
         setDialog(null)
+        setSheet(null)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -235,7 +280,13 @@ export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[]
 
   const allWidths = mod?.widths?.length ? [...mod.widths] : DEFAULT_WIDTHS
   const widths = address.widths ?? [defaultGalleryWidth(allWidths)]
-  const themes: ResolvedTheme[] = address.themes ?? (mod?.themes ? [...mod.themes] : ['dark', 'light'])
+  const requestedThemes: ResolvedTheme[] = address.themes ?? (mod?.themes ? [...mod.themes] : ['dark', 'light'])
+  // Inline cells share one document, so they share one theme; the phone shows one theme too.
+  const themes: ResolvedTheme[] = inline || isPhone ? [requestedThemes[0] ?? 'dark'] : requestedThemes
+  const documentTheme = inline ? themes[0]! : undefined
+  useEffect(() => {
+    if (documentTheme) applyResolvedTheme(document.documentElement, documentTheme)
+  }, [documentTheme])
 
   const setWidths = (next: number[]) => go({ ...addressRef.current, widths: next })
   const setThemes = (next: ResolvedTheme[]) => go({ ...addressRef.current, themes: next })
@@ -289,12 +340,183 @@ export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[]
           </span>
           {z < 1 ? <span>{Math.round(z * 100)}%</span> : null}
         </div>
-        <AutoIframe target={target} width={w} zoom={z} frameId={`slot:${slotKey}`} title={title} />
+        {renderCell(slotKey, target, w, z, title)}
       </div>
     )
   }
+  const renderCell = (slotKey: string, target: FrameTarget, w: number, z: number, title: string) =>
+    inline && mod ? <InlineFrame mod={mod} target={target} width={w} zoom={z} title={title} /> : <AutoIframe target={target} width={w} zoom={z} frameId={`slot:${slotKey}`} title={title} />
 
   const shareUrl = `${window.location.origin}${addressUrl({ ...address, themes, widths })}`
+  const themeChoices = inline
+    ? ([
+        ['Dark', ['dark']],
+        ['Light', ['light']],
+      ] as const)
+    : ([
+        ['Dark + Light', ['dark', 'light']],
+        ['Dark', ['dark']],
+        ['Light', ['light']],
+      ] as const)
+
+  if (isPhone) {
+    const phoneScenario = scenario ?? scenarios[0]
+    const phoneIndex = phoneScenario ? scenarios.indexOf(phoneScenario) : -1
+    const phoneEditable = Boolean(mod && phoneScenario && isEditable(mod, phoneScenario))
+    const phoneStep = (delta: number) => {
+      if (!scenarios.length) return
+      pickScenario(scenarios[(phoneIndex + delta + scenarios.length) % scenarios.length]!.id)
+    }
+    const fitWidth = Math.max(240, canvasWidth - 24)
+    const cellWidth = phoneWidth === 'fit' ? fitWidth : phoneWidth
+    const cellZoom = phoneWidth === 'fit' ? 1 : Math.min(1, Math.max(0.3, fitWidth / (phoneWidth + 2)))
+    const theme = themes[0]!
+    return (
+      <div data-slot="design-phone" className="grid h-dvh grid-rows-[44px_minmax(0,1fr)_52px] bg-background text-foreground">
+        <header className="flex min-w-0 items-center gap-2 border-b border-border bg-card px-3">
+          <button type="button" data-slot="design-component-switcher" onClick={() => setSwitcher({ mode: 'component' })} className="min-w-0 truncate text-left text-sm font-semibold">
+            {entry?.component ?? 'Pick a component'}
+          </button>
+          <span className="flex-1" />
+          <button
+            type="button"
+            data-slot="design-theme-toggle"
+            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            onClick={() => setThemes([theme === 'dark' ? 'light' : 'dark'])}
+            className={cn(GROUP, 'px-2 py-1 text-xs text-muted-foreground')}
+          >
+            {theme === 'dark' ? 'Dark' : 'Light'}
+          </button>
+          <select
+            aria-label="Viewport width"
+            data-slot="design-width"
+            value={String(phoneWidth)}
+            onChange={(e) => setPhoneWidth(e.target.value === 'fit' ? 'fit' : Number(e.target.value))}
+            className="rounded-lg border border-border bg-background px-1.5 py-1 text-xs text-muted-foreground"
+          >
+            <option value="fit">Fit</option>
+            {allWidths.map((w) => (
+              <option key={w} value={w}>
+                {w}px
+              </option>
+            ))}
+          </select>
+        </header>
+        {switcher ? (
+          <DesignSwitcher
+            key={`${switcher.mode}:${switcher.query ?? ''}`}
+            mode={switcher.mode}
+            entries={entries}
+            loaded={loaded}
+            recent={recent}
+            component={entry?.component}
+            scenario={address.scenario}
+            edited={(c, s) => hasEdit(edits, c, s)}
+            initialQuery={switcher.query}
+            onPickComponent={pickComponent}
+            onPickScenario={(s) => pickScenario(s)}
+            onPrefetch={(e) => void ensureLoaded(e).catch(() => {})}
+            onClose={() => setSwitcher(null)}
+            onTabToScenarios={(c) => {
+              pickComponent(c)
+              setSwitcher({ mode: 'scenario' })
+            }}
+          />
+        ) : null}
+        <main ref={canvasRef} data-slot="design-canvas" className="min-h-0 overflow-auto p-3">
+          {!entry ? (
+            <p className="text-sm text-muted-foreground">Pick a component.</p>
+          ) : loadError ? (
+            <p role="alert" className="font-mono text-xs text-danger">
+              Failed to load {entry.component}: {loadError}
+            </p>
+          ) : !mod ? (
+            <p className="font-mono text-xs text-muted-foreground">Loading {entry.component}…</p>
+          ) : phoneScenario ? (
+            renderCell(
+              `phone:${theme}`,
+              { component: mod.component, scenario: phoneScenario.id, theme, ...(scenario && address.patch ? { patch: address.patch } : {}) },
+              cellWidth,
+              cellZoom,
+              `${mod.component} — ${phoneScenario.label} (${theme}, ${cellWidth}px)`,
+            )
+          ) : (
+            <p className="text-sm text-muted-foreground">This component has no scenarios.</p>
+          )}
+        </main>
+        <nav aria-label="Scenario" className="flex min-w-0 items-center gap-1 border-t border-border bg-card px-2">
+          <button type="button" aria-label="Previous scenario" disabled={!mod} onClick={() => phoneStep(-1)} className="rounded p-2 text-muted-foreground">
+            <ChevronLeftIcon className="size-4" />
+          </button>
+          <button type="button" data-slot="design-sheet-open" disabled={!mod} onClick={() => setSheet('scenarios')} className="flex min-w-0 flex-1 items-center justify-center gap-2 rounded-md px-2 py-1.5 text-sm">
+            <span className="truncate">{phoneScenario?.label ?? '…'}</span>
+            {mod && phoneScenario ? (
+              <span className="font-mono text-[11px] text-muted-foreground">
+                {phoneIndex + 1}/{scenarios.length}
+              </span>
+            ) : null}
+            {changed.length && scenario ? <span aria-label="edited" className="size-1.5 rounded-full bg-primary" /> : null}
+          </button>
+          <button type="button" aria-label="Next scenario" disabled={!mod} onClick={() => phoneStep(1)} className="rounded p-2 text-muted-foreground">
+            <ChevronRightIcon className="size-4" />
+          </button>
+        </nav>
+        {sheet ? (
+          <div role="presentation" className="fixed inset-0 z-50 bg-black/45" onMouseDown={(e) => e.target === e.currentTarget && setSheet(null)}>
+            <div role="dialog" aria-label="Scenarios and controls" data-slot="design-sheet" className="absolute inset-x-0 bottom-0 flex max-h-[75dvh] flex-col rounded-t-2xl border-t border-border bg-card pb-[env(safe-area-inset-bottom)] shadow-2xl">
+              <div className="flex items-center gap-2 px-3 pt-2.5 pb-2">
+                <div role="tablist" className={GROUP}>
+                  {(['scenarios', 'controls'] as const).map((t) => (
+                    <button key={t} type="button" role="tab" aria-selected={sheet === t} aria-pressed={sheet === t} onClick={() => setSheet(t)} className={cn(CHIP, 'px-3 py-1 text-sm')}>
+                      {t === 'scenarios' ? 'Scenarios' : 'Controls'}
+                    </button>
+                  ))}
+                </div>
+                <span className="flex-1" />
+                {sheet === 'controls' ? (
+                  <button type="button" disabled={!phoneEditable || changed.length === 0} onClick={reset} className={cn(BTN, 'border-transparent bg-transparent')}>
+                    Reset
+                  </button>
+                ) : null}
+                <button type="button" onClick={() => setSheet(null)} className={BTN}>
+                  Done
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-auto px-2 pb-3">
+                {sheet === 'scenarios' ? (
+                  <ul data-slot="design-scenario-list">
+                    {scenarios.map((s) => (
+                      <li key={s.id}>
+                        <button
+                          type="button"
+                          aria-current={s.id === phoneScenario?.id}
+                          onClick={() => {
+                            pickScenario(s.id)
+                            setSheet(null)
+                          }}
+                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-2.5 text-left text-sm text-muted-foreground aria-[current=true]:bg-muted aria-[current=true]:text-foreground"
+                        >
+                          <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', mod && hasEdit(edits, mod.component, s.id) ? 'bg-primary' : 'shadow-[inset_0_0_0_1px_var(--border)]')} />
+                          {s.label}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : !scenario || !phoneEditable || !form ? (
+                  <p className="px-1 text-xs text-muted-foreground">This scenario has no data to edit live.</p>
+                ) : (
+                  <div data-slot="design-controls" className="px-1">
+                    <ControlsForm node={form} value={data} base={baseData} onChange={setData} />
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : null}
+        {inline ? <Toaster /> : null}
+      </div>
+    )
+  }
 
   return (
     <div className="grid h-dvh grid-cols-[minmax(0,1fr)] grid-rows-[48px_minmax(0,1fr)] bg-background text-foreground">
@@ -376,13 +598,7 @@ export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[]
           {addressUrl({ ...address, themes, widths }).replace('/design/index.html', '/design/')}
         </button>
         <div role="group" aria-label="Themes" className={GROUP}>
-          {(
-            [
-              ['Dark + Light', ['dark', 'light']],
-              ['Dark', ['dark']],
-              ['Light', ['light']],
-            ] as const
-          ).map(([name, value]) => (
+          {themeChoices.map(([name, value]) => (
             <button key={name} type="button" aria-pressed={themes.join() === value.join()} onClick={() => setThemes([...value])} className={CHIP}>
               {name}
             </button>
@@ -558,7 +774,7 @@ export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[]
           <p className="text-xs text-muted-foreground">
             The address is component + scenario + themes + widths. Edits travel as a JSON merge patch (RFC 7396) over the committed scenario.
           </p>
-          <CodeBlock label="URL" code={shareUrl} />
+          {inline ? null : <CodeBlock label="URL" code={shareUrl} />}
           <CodeBlock label="Headless / agent" code={addressCommand({ ...address, themes, widths }, { sheet: 'design-sheet.png' })} />
           {entry && address.scenario ? (
             <CodeBlock
@@ -571,6 +787,7 @@ export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[]
       {dialog === 'save' && mod && scenario && entry ? (
         <SaveDialog entry={entry} scenario={scenario} data={data} address={{ ...address, themes, widths }} onClose={() => setDialog(null)} />
       ) : null}
+      {inline ? <Toaster /> : null}
     </div>
   )
 }

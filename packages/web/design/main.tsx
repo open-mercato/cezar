@@ -6,6 +6,7 @@ import '@/styles/index.css'
 
 import { DesignApp } from './app'
 import { installFrameStorage } from './frame'
+import { DESIGN_STATIC } from './static'
 
 // Intercept unseeded `/api/` calls so loading-state scenarios stay pending without hitting
 // a nonexistent backend or producing network errors in headless Chromium.
@@ -19,6 +20,14 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
 }
 
 if (new URLSearchParams(window.location.search).get('mode') === 'frame') installFrameStorage()
+else if (DESIGN_STATIC) {
+  // The Assets view's sandbox has an opaque origin, where touching localStorage throws.
+  try {
+    window.localStorage.getItem('cez-design:probe')
+  } catch {
+    installFrameStorage()
+  }
+}
 
 const root = document.getElementById('root')
 if (root) {

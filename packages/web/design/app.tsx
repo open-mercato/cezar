@@ -4,6 +4,7 @@ import type { ResolvedTheme } from '@/lib/theme'
 
 import { findEntry, FrameHost, loadEntry } from './frame'
 import { parsePatch } from './patch'
+import type { RenderMode } from './static'
 import type { DesignScenarioEntry, DesignScenarioModule } from './types'
 import { Workbench } from './workbench'
 
@@ -56,7 +57,15 @@ function FrameMode({ entries }: { entries: readonly DesignScenarioEntry[] }) {
   return <FrameHost entries={entries} initial={{ mod, scenario, theme, ...(patch ? { patch } : {}) }} />
 }
 
-export function DesignApp({ entries: rawEntries, modules }: { entries?: readonly DesignScenarioEntry[]; modules?: readonly DesignScenarioModule[] }) {
+export function DesignApp({
+  entries: rawEntries,
+  modules,
+  renderMode,
+}: {
+  entries?: readonly DesignScenarioEntry[]
+  modules?: readonly DesignScenarioModule[]
+  renderMode?: RenderMode
+}) {
   const entries = useMemo<readonly DesignScenarioEntry[]>(
     () =>
       rawEntries ??
@@ -70,5 +79,5 @@ export function DesignApp({ entries: rawEntries, modules }: { entries?: readonly
   )
   const isFrame = new URLSearchParams(window.location.search).get('mode') === 'frame'
   if (isFrame) return <FrameMode entries={entries} />
-  return <Workbench entries={entries} />
+  return <Workbench entries={entries} {...(renderMode ? { renderMode } : {})} />
 }

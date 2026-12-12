@@ -250,6 +250,45 @@ function FrameCanvas({ mod, scenario, patch, theme }: { mod: DesignScenarioModul
   )
 }
 
+/**
+ * One scenario rendered inline (the single-file build): a fixed-width container that is also a CSS
+ * size container, so the build's width media queries (rewritten to container queries) follow it.
+ */
+export function InlineFrame({ mod, target, width, zoom = 1, title }: { mod: DesignScenarioModule; target: FrameTarget; width: number; zoom?: number; title: string }) {
+  const scenario = mod.scenarios.find((s) => s.id === target.scenario) ?? mod.scenarios[0]
+  if (!scenario) return null
+  return (
+    <div
+      role="region"
+      aria-label={title}
+      data-slot="design-inline-frame"
+      className="overflow-hidden rounded-md border border-border bg-background [container-type:inline-size]"
+      style={{ width, zoom: zoom === 1 ? undefined : zoom }}
+    >
+      <InlineCanvas key={`${mod.component}:${scenario.id}:${JSON.stringify(target.patch ?? {})}`} mod={mod} scenario={scenario} patch={target.patch} />
+    </div>
+  )
+}
+
+function InlineCanvas({ mod, scenario, patch }: { mod: DesignScenarioModule; scenario: DesignScenario; patch?: MergePatch }) {
+  const [resolved] = useState(() => resolveScenario(mod, scenario, patch))
+  const [queryClient] = useState(() => {
+    const qc = createDesignQueryClient()
+    resolved.seed(qc)
+    return qc
+  })
+  const content = resolved.render()
+  return (
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <div data-cez-design-shown={`${mod.component}:${scenario.id}`} className="bg-background p-4 pb-6 text-foreground">
+          {resolved.wrap ? resolved.wrap(content) : content}
+        </div>
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+}
+
 const loadCache = new Map<string, Promise<DesignScenarioModule>>()
 
 /** Load a module once per document; hovering a switcher row calls this early. */

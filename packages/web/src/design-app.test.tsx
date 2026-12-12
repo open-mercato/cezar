@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -454,5 +454,49 @@ describe('DesignApp', () => {
       />,
     )
     expect(await screen.findByText('first default')).toBeTruthy()
+  })
+
+  describe('single-file build', () => {
+    const originalMatchMedia = window.matchMedia
+    afterEach(() => {
+      window.matchMedia = originalMatchMedia
+      document.documentElement.classList.remove('light')
+    })
+
+    it('renders the one component inline with one document theme, and edits it live', async () => {
+      window.history.replaceState({}, '', '/design-GithubMergeBox.html?scenario=ready&themes=light')
+      render(<DesignApp modules={[mergeBoxScenarios]} renderMode="inline" />)
+
+      await waitFor(() => expect(document.querySelector('[data-slot="design-inline-frame"]')?.textContent).toContain('Ready to merge'))
+      expect(document.querySelector('iframe')).toBeNull()
+      expect(document.documentElement.classList.contains('light')).toBe(true)
+      expect(screen.queryByRole('button', { name: 'Dark + Light' })).toBeNull()
+
+      fireEvent.click(screen.getByRole('switch', { name: 'mergeState.isDraft' }))
+      await waitFor(() => expect(document.querySelector('[data-slot="design-inline-frame"]')?.textContent).toContain('Draft'))
+      // The address keeps the file's own path.
+      expect(window.location.pathname).toBe('/design-GithubMergeBox.html')
+      expect(new URLSearchParams(window.location.search).get('component')).toBe('GithubMergeBox')
+    })
+
+    it('shows one scenario on a phone and picks another from the bottom sheet', async () => {
+      window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+      window.history.replaceState({}, '', '/design-GithubMergeBox.html?scenario=all')
+      render(<DesignApp modules={[mergeBoxScenarios]} renderMode="inline" />)
+
+      // "All scenarios" lands on the first one: the phone shows one at a time.
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get('scenario')).toBe(mergeBoxScenarios.scenarios[0]!.id))
+      expect(document.querySelector('[data-slot="design-phone"]')).toBeTruthy()
+      expect(document.querySelectorAll('[data-slot="design-inline-frame"]')).toHaveLength(1)
+
+      fireEvent.click(document.querySelector('[data-slot="design-sheet-open"]')!)
+      const sheet = screen.getByRole('dialog', { name: 'Scenarios and controls' })
+      fireEvent.click(within(sheet).getByText('Blocked (changes requested + failing CI)'))
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get('scenario')).toBe('blocked'))
+      expect(screen.queryByRole('dialog', { name: 'Scenarios and controls' })).toBeNull()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Switch to light theme' }))
+      await waitFor(() => expect(document.documentElement.classList.contains('light')).toBe(true))
+    })
   })
 })

@@ -40,6 +40,7 @@ const { values, positionals } = parseArgs({
     theme: { type: 'string' },
     'shot-dir': { type: 'string' },
     sheet: { type: 'string' },
+    html: { type: 'boolean', default: false },
     'no-open': { type: 'boolean', default: true },
     port: { type: 'string' },
     help: { type: 'boolean', short: 'h', default: false },
@@ -60,6 +61,8 @@ Options:
   --themes <list>    Comma-separated themes: dark,light (default: module themes or dark,light; alias --theme)
   --shot-dir <dir>   Capture per-cell PNGs headlessly and exit (resolves under $CEZ_ARTIFACTS_DIR when set)
   --sheet <png>      Capture a stitched contact sheet PNG headlessly and exit (resolves under $CEZ_ARTIFACTS_DIR when set)
+  --html             Build ONE self-contained HTML file for the named component (design-<Component>.html,
+                     overwritten each run; resolves under $CEZ_ARTIFACTS_DIR when set) and exit; no server
   --port <number>    Specific loopback port (default: OS-assigned free port)
   --no-open          Accepted for compatibility; the browser never opens
   -h, --help         Show this help`)
@@ -67,9 +70,13 @@ Options:
 }
 
 const requested = positionals[0]
-const capture = Boolean(values['shot-dir'] || values.sheet)
+const capture = Boolean(values['shot-dir'] || values.sheet || values.html)
 const files = findScenarioFiles()
 const matched = matchScenarioFiles(files, requested)
+if (values.html && !requested) {
+  console.error('--html needs a component name: npm run design -- <Component> --html')
+  process.exit(1)
+}
 if (matched.length === 0 && (capture || files.length === 0)) {
   console.error(`No matching *.scenarios.tsx module found${requested ? ` for "${requested}"` : ''}.`)
   process.exit(1)
@@ -89,6 +96,20 @@ if (patchError) {
 if (patch && !values.scenario) {
   console.error('--patch needs --scenario <id>: a patch applies to one scenario.')
   process.exit(1)
+}
+
+if (values.html) {
+  const { buildDesignHtml } = await import('./html-build.ts')
+  const tBuild = performance.now()
+  const result = await buildDesignHtml({ component, file: matched[0] })
+  const ms = Math.round(performance.now() - tBuild)
+  const kb = (n) => `${(n / 1024).toFixed(1)} KB`
+  console.log(`built ${component} in ${ms}ms -> ${result.path}`)
+  console.log(`size ${kb(result.bytes)} (gzip ${kb(result.gzipBytes)}; js ${kb(result.jsBytes)}, css ${kb(result.cssBytes)})`)
+  // Assets lists a larger HTML file as a download only (MAX_ARTIFACT_BYTES in packages/cezar).
+  if (result.bytes > 10 * 1024 * 1024) console.warn('over 10 MB: the Assets view will offer it as a download, not open it')
+  if (matched.length > 1) console.log(`"${requested}" also matches ${matched.length - 1} other module(s); built the first.`)
+  process.exit(0)
 }
 
 const t0 = performance.now()
