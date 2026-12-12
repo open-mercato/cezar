@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -5,6 +6,13 @@ import { designHtmlFileName, dropExternalFontFaces, inlineHtml, isSideEffectFree
 import { findScenarioFiles, readScenarioMeta } from '../design/vite.design.config'
 
 const srcDir = resolve(__dirname)
+// Whole words of the id only (`uploading`, `failover` pass), and a negated one (`non-empty`) is fine.
+const NON_PRIMARY_WORDS = new Set(['loading', 'skeleton', 'empty', 'error', 'unavailable', 'fail', 'failed'])
+function isNonPrimaryId(id: string): boolean {
+  const words = id.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase().split(/[^a-z0-9]+/)
+  return words.some((w, i) => NON_PRIMARY_WORDS.has(w) && !['no', 'non', 'not'].includes(words[i - 1] ?? ''))
+}
+const OPT_OUT = /\bprimaryStateIsEmptyOrError:\s*true\b/
 
 describe('design single-file HTML build', () => {
   it('imports exactly one scenario file into the entries module', () => {
@@ -58,10 +66,17 @@ describe('design single-file HTML build', () => {
     const files = findScenarioFiles(srcDir)
     expect(files.length).toBeGreaterThan(0)
     for (const file of files) {
+      if (OPT_OUT.test(readFileSync(file, 'utf8'))) continue
       const first = readScenarioMeta(file).scenarios?.[0]
       expect(first, file).toBeDefined()
-      expect(`${first!.id} ${first!.label}`, file).not.toMatch(/loading|skeleton|empty|error|unavailable|fail/i)
+      expect(isNonPrimaryId(first!.id), `${file}: ${first!.id}`).toBe(false)
     }
+  })
+
+  it('flags only whole non-primary words in a first scenario id', () => {
+    for (const id of ['loading', 'empty', 'error', 'publish-error', 'merge-unavailable', 'skeleton', 'fail', 'checks-failed', 'emptyState']) expect(isNonPrimaryId(id), id).toBe(true)
+    expect(OPT_OUT.test("defineScenarios({ component: 'ErrorBanner', primaryStateIsEmptyOrError: true, scenarios: [] })")).toBe(true)
+    for (const id of ['ready', 'uploading', 'failover', 'non-empty-list', 'errors-hidden', 'ready-no-errors', 'unavailableish']) expect(isNonPrimaryId(id), id).toBe(false)
   })
 
   it('names the file after the component', () => {

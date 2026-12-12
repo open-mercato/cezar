@@ -42,9 +42,16 @@ export interface DesignScenarioModule<D = unknown> {
   themes?: readonly ResolvedTheme[]
   /** Optional live controls generated from a zod schema over each scenario's `data`. */
   controls?: DesignControls<D>
-  /** Scenarios to render in the matrix. */
-  /** The first one opens by default: make it the most common state, never loading, empty or error. */
+  /**
+   * Scenarios to render in the matrix. The first one opens by default: make it the most common
+   * state, never loading, empty or error (unless `primaryStateIsEmptyOrError` is set).
+   */
   scenarios: readonly DesignScenario<D>[]
+  /**
+   * Set on a component whose everyday state IS an error or empty surface (an error banner, an empty
+   * state), so the first-scenario guard in `design-html-build.test.ts` lets it open on one.
+   */
+  primaryStateIsEmptyOrError?: true
 }
 
 export interface DesignScenarioEntry {
