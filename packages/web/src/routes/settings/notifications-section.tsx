@@ -95,6 +95,8 @@ export function NotificationsSection() {
     <div data-slot="notifications-section" className="flex w-full flex-col gap-5">
       {/* Inside CezarBot: what this phone hears (spec 2026-11-20-phone-notifications-inbox). */}
       {isCezarShell() ? <ThisPhoneNotificationsCard /> : null}
+      {/* First, so the pill over the menu bar has an obvious off switch (#2620). */}
+      {shellHasNotch() ? <NotchToggle /> : null}
       <SettingsCard id="notifications" title="Browser notifications">
         <FormRow
           htmlFor="notifications-enabled"
@@ -142,8 +144,6 @@ export function NotificationsSection() {
           />
         </FormRow>
       </SettingsCard>
-
-      {shellHasNotch() ? <NotchToggle /> : null}
     </div>
   )
 }
