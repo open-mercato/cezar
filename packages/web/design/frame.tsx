@@ -55,29 +55,44 @@ const OVERLAY_SELECTOR = [
  * The painted height of a frame, including portalled overlays (menus, tooltips, dialogs) outside
  * the canvas. `rect.top + scrollHeight` counts an overlay already capped to the old frame height.
  */
-export function measureFrameExtent(canvasEl: HTMLElement, doc: Document = canvasEl.ownerDocument): { height: number; hasOverlay: boolean } {
+export function measureFrameExtent(
+  canvasEl: HTMLElement,
+  doc: Document = canvasEl.ownerDocument,
+): { height: number; hasOverlay: boolean; hasPortaledOverlay: boolean } {
   const scrollY = doc.defaultView?.scrollY ?? 0
   const baseRect = canvasEl.getBoundingClientRect()
   const baseBottom = Math.ceil(Math.max(baseRect.bottom + scrollY, canvasEl.scrollHeight))
 
   let overlayBottom = 0
   let hasOverlay = false
+  let hasPortaledOverlay = false
   for (const el of doc.querySelectorAll<HTMLElement>(OVERLAY_SELECTOR)) {
+    // A force-mounted overlay that is closed takes no room.
+    if (el.closest('[data-state="closed"]') !== null) continue
     const style = doc.defaultView?.getComputedStyle(el)
     if (style && (style.display === 'none' || style.visibility === 'hidden')) continue
     const rect = el.getBoundingClientRect()
     if (rect.width === 0 && rect.height === 0 && el.scrollHeight === 0) continue
     hasOverlay = true
+    if (!canvasEl.contains(el)) hasPortaledOverlay = true
     const neededBottom = Math.ceil(Math.max(rect.bottom, rect.top + el.scrollHeight) + scrollY)
     if (neededBottom > overlayBottom) overlayBottom = neededBottom
   }
 
-  if (!hasOverlay) return { height: baseBottom + FRAME_BREATHING_PX, hasOverlay }
+  if (!hasOverlay) return { height: baseBottom + FRAME_BREATHING_PX, hasOverlay, hasPortaledOverlay }
   // An overlay that already fits keeps the current height: a bottom-anchored menu (Radix Select,
   // item-aligned) moves down with every growth, so adding breathing room again would never settle.
   const viewportBottom = (doc.defaultView?.innerHeight ?? Number.POSITIVE_INFINITY) + scrollY
   const overlayNeeded = overlayBottom <= viewportBottom ? Math.min(overlayBottom + OVERLAY_BREATHING_PX, viewportBottom) : overlayBottom + OVERLAY_BREATHING_PX
-  return { height: Math.max(baseBottom + FRAME_BREATHING_PX, overlayNeeded), hasOverlay }
+  return { height: Math.max(baseBottom + FRAME_BREATHING_PX, overlayNeeded), hasOverlay, hasPortaledOverlay }
+}
+
+/**
+ * Radix Select closes on window `resize`; when the embedding AutoIframe grows for a portalled menu,
+ * that height-only resize must not reach it. A standalone frame or a width change passes through.
+ */
+export function isHeightOnlyOverlayResize(win: Window, lastWidth: number, canvasEl: HTMLElement): boolean {
+  return win.parent !== win && win.innerWidth === lastWidth && measureFrameExtent(canvasEl, win.document).hasPortaledOverlay
 }
 
 /** Height of the scenario this document shows, or the document's own when nothing is mounted. */
@@ -195,12 +210,10 @@ function FrameCanvas({ mod, scenario, patch, theme }: { mod: DesignScenarioModul
       attributes: true,
       attributeFilter: ['data-state', 'style', 'class', 'hidden', 'open'],
     })
-    // Radix Select closes on window `resize`; growing the iframe for its menu must not close it.
     let lastWidth = window.innerWidth
     const onResizeCapture = (event: Event) => {
-      const nextWidth = window.innerWidth
-      if (nextWidth === lastWidth && measureFrameExtent(el, document).hasOverlay) event.stopImmediatePropagation()
-      lastWidth = nextWidth
+      if (isHeightOnlyOverlayResize(window, lastWidth, el)) event.stopImmediatePropagation()
+      lastWidth = window.innerWidth
     }
     window.addEventListener('resize', onResizeCapture, true)
     return () => {
@@ -243,9 +256,23 @@ export function loadEntry(entry: DesignScenarioEntry): Promise<DesignScenarioMod
   return p
 }
 
-export function findEntry(entries: readonly DesignScenarioEntry[], component: string | null | undefined): DesignScenarioEntry | undefined {
+const normalizeName = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/**
+ * Resolve a requested component: exact (case-insensitive), then a normalized partial match on the
+ * name or file (`mergebox` → GithubMergeBox), then the only entry when there is just one.
+ */
+export function findEntry<T extends { component: string; file?: string }>(entries: readonly T[], component: string | null | undefined): T | undefined {
   if (!component) return undefined
-  return entries.find((e) => e.component.toLowerCase() === component.toLowerCase())
+  const lower = component.toLowerCase()
+  const exact = entries.find((e) => e.component.toLowerCase() === lower)
+  if (exact) return exact
+  const needle = normalizeName(component)
+  if (needle) {
+    const partial = entries.find((e) => normalizeName(e.component).includes(needle) || (e.file ? normalizeName(e.file).includes(needle) : false))
+    if (partial) return partial
+  }
+  return entries.length === 1 ? entries[0] : undefined
 }
 
 interface FrameState {

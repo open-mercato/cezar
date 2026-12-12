@@ -7,17 +7,21 @@ import { parsePatch } from './patch'
 import type { DesignScenarioEntry, DesignScenarioModule } from './types'
 import { Workbench } from './workbench'
 
-export { FRAME_BREATHING_PX, measureFrameExtent, OVERLAY_BREATHING_PX } from './frame'
+export { findEntry as findDesignEntry, FRAME_BREATHING_PX, isHeightOnlyOverlayResize, measureFrameExtent, OVERLAY_BREATHING_PX } from './frame'
 export { enqueueIframeBoot, isTrustedDesignMessage, resetIframeBootQueue } from './frames'
 
-function EmptyDesignHost({ message = 'No matching *.scenarios.tsx module found.' }: { message?: string }) {
+function EmptyDesignHost({ message = 'No matching *.scenarios.tsx module found.', alert = false }: { message?: string; alert?: boolean }) {
   useEffect(() => {
     window.__cezDesign = { list: () => [], set: () => {}, measureHeight: () => 0 }
     return () => {
       delete window.__cezDesign
     }
   }, [])
-  return <div className="p-6 font-mono text-sm text-danger">{message}</div>
+  return (
+    <div role={alert ? 'alert' : undefined} className="p-6 font-mono text-sm text-danger">
+      {message}
+    </div>
+  )
 }
 
 /** `mode=frame`: one scenario in one theme, switched in place by the gallery or screenshot.ts. */
@@ -40,7 +44,7 @@ function FrameMode({ entries }: { entries: readonly DesignScenarioEntry[] }) {
   }, [entry])
 
   if (!entry) return <EmptyDesignHost />
-  if (error) return <EmptyDesignHost message={`Could not load ${entry.component}: ${error}`} />
+  if (error) return <EmptyDesignHost alert message={`Failed to load ${entry.component}: ${error}`} />
   if (!mod) return null
   const scenario = mod.scenarios.find((s) => s.id === params.get('scenario')) ?? mod.scenarios[0]
   if (!scenario) return <EmptyDesignHost />

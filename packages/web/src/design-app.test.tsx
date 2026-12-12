@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DesignApp,
   enqueueIframeBoot,
+  findDesignEntry,
   FRAME_BREATHING_PX,
+  isHeightOnlyOverlayResize,
   isTrustedDesignMessage,
   measureFrameExtent,
   OVERLAY_BREATHING_PX,
@@ -233,12 +235,12 @@ describe('DesignApp', () => {
     await screen.findByRole('heading', { level: 1, name: 'Steady one' })
 
     await pick('BrokenBox')
-    await screen.findByText(/Could not load BrokenBox: synthetic load failure/)
+    expect((await screen.findByRole('alert')).textContent).toContain('Failed to load BrokenBox: synthetic load failure')
 
     // SteadyBox is already loaded, so this is the early-return path that used to keep the error.
     await pick('SteadyBox')
     await screen.findByRole('heading', { level: 1, name: 'Steady one' })
-    expect(screen.queryByText(/Could not load/)).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
 
     await pick('LateBox')
     await screen.findByText('Loading LateBox…')
@@ -246,7 +248,7 @@ describe('DesignApp', () => {
     await screen.findByRole('heading', { level: 1, name: 'Steady one' })
     rejectLate(new Error('late synthetic failure'))
     await new Promise((r) => setTimeout(r, 50))
-    expect(screen.queryByText(/Could not load/)).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByRole('heading', { level: 1, name: 'Steady one' })).toBeTruthy()
   })
 
@@ -271,7 +273,24 @@ describe('DesignApp', () => {
     const canvas = document.createElement('main')
     canvas.getBoundingClientRect = rect(0, 260)
     document.body.appendChild(canvas)
-    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false })
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false, hasPortaledOverlay: false })
+
+    // An inline listbox inside the canvas is an overlay, but not a portalled one.
+    const inline = document.createElement('div')
+    inline.setAttribute('role', 'listbox')
+    inline.getBoundingClientRect = rect(100, 200, 16, 200)
+    canvas.appendChild(inline)
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: true, hasPortaledOverlay: false })
+    inline.remove()
+
+    // A force-mounted overlay whose state is closed takes no room.
+    const closedMenu = document.createElement('div')
+    closedMenu.setAttribute('data-state', 'closed')
+    closedMenu.innerHTML = '<div role="listbox">synthetic closed menu</div>'
+    ;(closedMenu.firstElementChild as HTMLElement).getBoundingClientRect = rect(200, 420, 16, 300)
+    document.body.appendChild(closedMenu)
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false, hasPortaledOverlay: false })
+    closedMenu.remove()
 
     // A portalled menu capped at the old frame bottom still reports its full scroll height.
     const listbox = document.createElement('div')
@@ -279,17 +298,17 @@ describe('DesignApp', () => {
     listbox.getBoundingClientRect = rect(200, 260, 16, 300)
     Object.defineProperty(listbox, 'scrollHeight', { value: 140, configurable: true })
     document.body.appendChild(listbox)
-    expect(measureFrameExtent(canvas, document)).toEqual({ height: 340 + OVERLAY_BREATHING_PX, hasOverlay: true })
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: 340 + OVERLAY_BREATHING_PX, hasOverlay: true, hasPortaledOverlay: true })
 
     const tooltip = document.createElement('div')
     tooltip.setAttribute('role', 'tooltip')
     tooltip.getBoundingClientRect = rect(350, 382, 20, 180)
     document.body.appendChild(tooltip)
-    expect(measureFrameExtent(canvas, document)).toEqual({ height: 382 + OVERLAY_BREATHING_PX, hasOverlay: true })
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: 382 + OVERLAY_BREATHING_PX, hasOverlay: true, hasPortaledOverlay: true })
 
     listbox.remove()
     tooltip.remove()
-    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false })
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false, hasPortaledOverlay: false })
 
     // A menu anchored to the frame bottom (it moves down as the frame grows) keeps the current
     // height instead of asking for breathing room again on every measurement.
@@ -297,7 +316,7 @@ describe('DesignApp', () => {
     anchored.setAttribute('role', 'listbox')
     anchored.getBoundingClientRect = () => rect(window.innerHeight - 110, window.innerHeight - 8, 16, 300)()
     document.body.appendChild(anchored)
-    expect(measureFrameExtent(canvas, document)).toEqual({ height: window.innerHeight, hasOverlay: true })
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: window.innerHeight, hasOverlay: true, hasPortaledOverlay: true })
     anchored.remove()
     canvas.remove()
   })
@@ -340,5 +359,55 @@ describe('DesignApp', () => {
     await window.__cezDesign!.set({ component: 'MenuBox', scenario: 'closed', theme: 'dark' })
     await waitFor(() => expect(posted.at(-1)).toBe(closedHeight))
     spy.mockRestore()
+  })
+
+  it('suppresses a height-only resize only when embedded with a portalled overlay open', () => {
+    const rect = (top: number, bottom: number) => () => ({ top, bottom, left: 0, right: 300, width: 300, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }) as DOMRect
+    const canvas = document.createElement('main')
+    canvas.getBoundingClientRect = rect(0, 200)
+    document.body.appendChild(canvas)
+    const menu = document.createElement('div')
+    menu.setAttribute('role', 'listbox')
+    menu.getBoundingClientRect = rect(150, 300)
+    document.body.appendChild(menu)
+    const embedded = { parent: {}, innerWidth: 768, document } as unknown as Window
+    const standalone = { innerWidth: 768, document } as unknown as Window
+    ;(standalone as { parent: Window }).parent = standalone
+
+    expect(isHeightOnlyOverlayResize(embedded, 768, canvas)).toBe(true)
+    expect(isHeightOnlyOverlayResize(standalone, 768, canvas)).toBe(false)
+    expect(isHeightOnlyOverlayResize(embedded, 375, canvas)).toBe(false)
+    // The same listbox inline in the canvas is not portalled, so a real resize passes through.
+    canvas.appendChild(menu)
+    expect(isHeightOnlyOverlayResize(embedded, 768, canvas)).toBe(false)
+    canvas.remove()
+  })
+
+  it('resolves partial component names and rewrites the Workbench address to the canonical one', async () => {
+    const entries = [
+      { component: 'GithubMergeBox', file: 'routes/github/github-merge-box.scenarios.tsx', load: vi.fn() },
+      { component: 'ReviewPublishCard', load: vi.fn() },
+    ]
+    expect(findDesignEntry(entries, 'mergebox')?.component).toBe('GithubMergeBox')
+    expect(findDesignEntry(entries, 'review-publish-card')?.component).toBe('ReviewPublishCard')
+    expect(findDesignEntry(entries, 'github/github-merge-box')?.component).toBe('GithubMergeBox')
+    expect(findDesignEntry([entries[1]!], 'something-else')?.component).toBe('ReviewPublishCard')
+    expect(findDesignEntry(entries, 'something-else')).toBeUndefined()
+
+    window.history.replaceState({}, '', '/design/index.html?component=mergebox&scenario=ready')
+    const historyLength = window.history.length
+    render(<DesignApp modules={[mergeBoxScenarios]} />)
+    await screen.findByRole('switch', { name: 'mergeState.isDraft' })
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('component')).toBe('GithubMergeBox'))
+    expect(new URLSearchParams(window.location.search).get('scenario')).toBe('ready')
+    expect(window.history.length).toBe(historyLength)
+  })
+
+  it('shows a load error alert in frame mode instead of rendering nothing when the module fails to import', async () => {
+    delete (window as { __cezDesign?: unknown }).__cezDesign
+    window.history.replaceState({}, '', '/design/index.html?mode=frame&component=FailingFrameBox')
+    render(<DesignApp entries={[{ component: 'FailingFrameBox', load: () => Promise.reject(new Error('synthetic syntax error')) }]} />)
+    expect((await screen.findByRole('alert')).textContent).toContain('Failed to load FailingFrameBox: synthetic syntax error')
+    expect(window.__cezDesign?.list()).toEqual([])
   })
 })

@@ -234,6 +234,46 @@ export async function composeContactSheet(opts: {
     .toBuffer()
 }
 
+function normalizeCatalogName(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+/** Same resolution as the frame's `findEntry`: exact, normalized partial, else the only entry. */
+export function selectCatalogTarget<T extends { component: string }>(catalog: readonly T[], requested: string | undefined): T | undefined {
+  if (!requested) return catalog[0]
+  const lower = requested.toLowerCase()
+  const exact = catalog.find((entry) => entry.component.toLowerCase() === lower)
+  if (exact) return exact
+  const needle = normalizeCatalogName(requested)
+  if (needle) {
+    const partial = catalog.find((entry) => normalizeCatalogName(entry.component).includes(needle))
+    if (partial) return partial
+  }
+  return catalog.length === 1 ? catalog[0] : undefined
+}
+
+/** Grow the viewport until the measured extent fits (or the cap), so the clip never exceeds it. */
+export async function settleViewportHeight(opts: {
+  initialViewportHeight: number
+  maxViewportHeight?: number
+  maxIterations?: number
+  measure: () => Promise<number>
+  resize: (height: number) => Promise<void>
+}): Promise<{ viewportHeight: number; clipHeight: number }> {
+  const maxViewportHeight = opts.maxViewportHeight ?? 4000
+  const maxIterations = opts.maxIterations ?? 4
+  let viewportHeight = opts.initialViewportHeight
+  let measuredHeight = await opts.measure()
+  for (let i = 0; i < maxIterations && measuredHeight > viewportHeight && viewportHeight < maxViewportHeight; i++) {
+    const nextHeight = Math.min(maxViewportHeight, measuredHeight + 40)
+    await opts.resize(nextHeight)
+    viewportHeight = nextHeight
+    measuredHeight = await opts.measure()
+  }
+  const clipHeight = Math.max(80, Math.min(viewportHeight, measuredHeight || 200))
+  return { viewportHeight, clipHeight }
+}
+
 export interface CaptureTimings {
   browserLaunchMs: number
   pageLoadMs: number
@@ -272,12 +312,11 @@ export async function captureDesignScreenshots(opts: {
     }
 
     const catalog = await page.evaluate(() => window.__cezDesign!.list())
-    const target =
-      (opts.component
-        ? catalog.find((entry) => entry.component.toLowerCase() === opts.component!.toLowerCase())
-        : undefined) ?? catalog[0]
+    const target = selectCatalogTarget(catalog, opts.component)
     if (!target) {
-      throw new Error(`No matching *.scenarios.tsx module found${opts.component ? ` for "${opts.component}"` : ''}.`)
+      // A module that failed to import renders a role="alert"; surface its message instead.
+      const alert = await page.locator('[role="alert"]').first().textContent({ timeout: 500 }).catch(() => null)
+      throw new Error(alert?.trim() || `No matching *.scenarios.tsx module found${opts.component ? ` for "${opts.component}"` : ''}.`)
     }
 
     const selectedScenarios = filterScenarios(target.scenarios, opts.scenarios)
@@ -317,14 +356,15 @@ export async function captureDesignScreenshots(opts: {
                 })
               }),
           )
-          let measuredHeight = await page.evaluate(() => window.__cezDesign?.measureHeight() ?? 0)
-          if (measuredHeight > 900) {
-            await page.setViewportSize({ width, height: Math.min(4000, measuredHeight + 40) })
-            await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
-            measuredHeight = await page.evaluate(() => window.__cezDesign?.measureHeight() ?? 0)
-          }
           // Clip to the measured extent so portalled menus and tooltips are in the shot.
-          const clipHeight = Math.max(80, Math.min(4000, measuredHeight || 200))
+          const { clipHeight } = await settleViewportHeight({
+            initialViewportHeight: 900,
+            measure: () => page.evaluate(() => window.__cezDesign?.measureHeight() ?? 0),
+            resize: async (nextHeight) => {
+              await page.setViewportSize({ width, height: nextHeight })
+              await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+            },
+          })
           const png = Buffer.from(await page.screenshot({ type: 'png', animations: 'disabled', clip: { x: 0, y: 0, width, height: clipHeight } }))
           const meta = await sharp(png).metadata()
           cells.push({

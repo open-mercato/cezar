@@ -135,7 +135,15 @@ export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[]
     if (!mod) return
     const current = addressRef.current
     const valid = current.scenario === ALL_SCENARIOS || mod.scenarios.some((s) => s.id === current.scenario)
-    if (valid) return
+    // A partial name (`?component=mergebox`) is rewritten to the canonical one, without a history entry.
+    if (valid) {
+      if (current.component === mod.component) return
+      const canonical = { ...current, component: mod.component }
+      window.history.replaceState({}, '', addressUrl(canonical))
+      addressRef.current = canonical
+      setAddressState(canonical)
+      return
+    }
     const remembered = readLastScenario(mod.component)
     const scenario = (mod.scenarios.find((s) => s.id === remembered) ?? mod.scenarios[0])?.id
     if (!scenario) return
@@ -449,7 +457,9 @@ export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[]
               )}
             </div>
           ) : loadError ? (
-            <p className="font-mono text-xs text-danger">Could not load {entry.component}: {loadError}</p>
+            <p role="alert" className="font-mono text-xs text-danger">
+              Failed to load {entry.component}: {loadError}
+            </p>
           ) : !mod ? (
             <p className="font-mono text-xs text-muted-foreground">Loading {entry.component}…</p>
           ) : showAll ? (
