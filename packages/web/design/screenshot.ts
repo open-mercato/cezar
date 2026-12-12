@@ -4,6 +4,8 @@ import sharp, { type OverlayOptions } from 'sharp'
 
 import type { ResolvedTheme } from '@/lib/theme'
 
+import type { MergePatch } from './patch'
+
 export interface CapturedCell {
   scenarioId: string
   scenarioLabel: string
@@ -236,10 +238,8 @@ function normalizeCatalogName(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
-export function selectCatalogTarget<T extends { component: string }>(
-  catalog: readonly T[],
-  requested: string | undefined,
-): T | undefined {
+/** Same resolution as the frame's `findEntry`: exact, normalized partial, else the only entry. */
+export function selectCatalogTarget<T extends { component: string }>(catalog: readonly T[], requested: string | undefined): T | undefined {
   if (!requested) return catalog[0]
   const lower = requested.toLowerCase()
   const exact = catalog.find((entry) => entry.component.toLowerCase() === lower)
@@ -252,6 +252,7 @@ export function selectCatalogTarget<T extends { component: string }>(
   return catalog.length === 1 ? catalog[0] : undefined
 }
 
+/** Grow the viewport until the measured extent fits (or the cap), so the clip never exceeds it. */
 export async function settleViewportHeight(opts: {
   initialViewportHeight: number
   maxViewportHeight?: number
@@ -263,14 +264,12 @@ export async function settleViewportHeight(opts: {
   const maxIterations = opts.maxIterations ?? 4
   let viewportHeight = opts.initialViewportHeight
   let measuredHeight = await opts.measure()
-
   for (let i = 0; i < maxIterations && measuredHeight > viewportHeight && viewportHeight < maxViewportHeight; i++) {
     const nextHeight = Math.min(maxViewportHeight, measuredHeight + 40)
     await opts.resize(nextHeight)
     viewportHeight = nextHeight
     measuredHeight = await opts.measure()
   }
-
   const clipHeight = Math.max(80, Math.min(viewportHeight, measuredHeight || 200))
   return { viewportHeight, clipHeight }
 }
@@ -289,6 +288,8 @@ export async function captureDesignScreenshots(opts: {
   scenarios?: readonly string[]
   widths?: readonly number[]
   themes?: readonly ResolvedTheme[]
+  /** Merge patch over each captured scenario's `data` (`--patch`). */
+  patch?: MergePatch
   shotDir?: string
   sheetPath?: string
 }): Promise<{ component: string; files: string[]; sheetFile?: string; count: number; timings: CaptureTimings }> {
@@ -337,11 +338,13 @@ export async function captureDesignScreenshots(opts: {
         for (const width of widths) {
           const tOne = performance.now()
           await page.setViewportSize({ width, height: 900 })
+          // set() per width remounts the canvas, so overlay scenarios reopen at this width.
           await page.evaluate(
-            ({ component, scenarioId, nextTheme }) => {
-              window.__cezDesign!.set({ component, scenario: scenarioId, theme: nextTheme })
+            // The patch crosses as a string: playwright's serializable type cannot recurse through JsonValue.
+            async ({ component, scenarioId, nextTheme, patchJson }) => {
+              await window.__cezDesign!.set({ component, scenario: scenarioId, theme: nextTheme, ...(patchJson ? { patch: JSON.parse(patchJson) } : {}) })
             },
-            { component: target.component, scenarioId: scenario.id, nextTheme: theme },
+            { component: target.component, scenarioId: scenario.id, nextTheme: theme, patchJson: opts.patch ? JSON.stringify(opts.patch) : '' },
           )
           await page.evaluate(
             () =>
@@ -351,23 +354,16 @@ export async function captureDesignScreenshots(opts: {
                 })
               }),
           )
+          // Clip to the measured extent so portalled menus and tooltips are in the shot.
           const { clipHeight } = await settleViewportHeight({
             initialViewportHeight: 900,
             measure: () => page.evaluate(() => window.__cezDesign?.measureHeight() ?? 0),
             resize: async (nextHeight) => {
               await page.setViewportSize({ width, height: nextHeight })
-              await page.evaluate(
-                () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
-              )
+              await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
             },
           })
-          const png = Buffer.from(
-            await page.screenshot({
-              type: 'png',
-              animations: 'disabled',
-              clip: { x: 0, y: 0, width, height: clipHeight },
-            }),
-          )
+          const png = Buffer.from(await page.screenshot({ type: 'png', animations: 'disabled', clip: { x: 0, y: 0, width, height: clipHeight } }))
           const meta = await sharp(png).metadata()
           cells.push({
             scenarioId: scenario.id,

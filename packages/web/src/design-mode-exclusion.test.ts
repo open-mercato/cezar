@@ -13,24 +13,29 @@ import {
   LOOPBACK_ORIGIN_RE,
   matchScenarioFiles,
   parsePort,
+  readScenarioMeta,
 } from '../design/vite.design.config'
 import prodConfig from '../vite.config'
 
 const webDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 describe('design mode config and production exclusion', () => {
-  it('pins loopback host, strictPort, open: false, optimizeDeps entry, and per-worktree cacheDir', () => {
+  it('pins loopback host, strictPort, open: false, one shared cacheDir and every scenario file as optimizeDeps entries', () => {
+    const scenarioFiles = ['/x/src/a/github-merge-box.scenarios.tsx', '/x/src/b/other.scenarios.tsx']
     const cfg = createDesignViteConfig({
       component: 'GithubMergeBox',
       port: 45123,
+      scenarioFiles,
     })
     expect(cfg.server?.host).toBe('127.0.0.1')
     expect(cfg.server?.port).toBe(45123)
     expect(cfg.server?.strictPort).toBe(true)
     expect(cfg.server?.open).toBe(false)
-    expect(cfg.cacheDir).toBe(defaultDesignCacheDir('GithubMergeBox'))
-    expect(cfg.cacheDir).toContain('node_modules/.vite-design/githubmergebox')
-    expect(cfg.optimizeDeps?.entries).toEqual([resolve(webDir, 'design/index.html')])
+    // One cache for every component, so switching never re-optimizes dependencies.
+    expect(cfg.cacheDir).toBe(defaultDesignCacheDir())
+    expect(cfg.cacheDir).toContain('node_modules/.vite-design/all')
+    expect(cfg.optimizeDeps?.entries).toEqual([resolve(webDir, 'design/index.html'), ...scenarioFiles])
+    expect(cfg.server?.warmup?.clientFiles).toEqual([resolve(webDir, 'design/main.tsx'), scenarioFiles[0]])
     expect(cfg.server?.cors).toEqual({ origin: LOOPBACK_ORIGIN_RE })
     expect(LOOPBACK_ORIGIN_RE.test('http://127.0.0.1:4321')).toBe(true)
     expect(LOOPBACK_ORIGIN_RE.test('http://localhost:5173')).toBe(true)
@@ -153,14 +158,83 @@ describe('design mode config and production exclusion', () => {
     }
   })
 
-  it('fails fast in the CLI when no scenario file matches the component filter', () => {
-    const res = spawnSync(
-      process.execPath,
-      ['--import', 'tsx', resolve(webDir, 'design/cli.mjs'), 'NoSuchComponentXYZ'],
-      { cwd: resolve(webDir, '../..'), encoding: 'utf8', timeout: 10_000 },
-    )
-    expect(res.status).toBe(1)
-    expect(res.stderr).toContain('No matching *.scenarios.tsx module found for "NoSuchComponentXYZ"')
+  it('fails fast in the CLI when a capture names no matching component, or --patch has no --scenario', () => {
+    const cli = (args: string[]) =>
+      spawnSync(process.execPath, ['--import', 'tsx', resolve(webDir, 'design/cli.mjs'), ...args], {
+        cwd: resolve(webDir, '../..'),
+        encoding: 'utf8',
+        timeout: 10_000,
+      })
+    const missing = cli(['NoSuchComponentXYZ', '--sheet', 'never.png'])
+    expect(missing.status).toBe(1)
+    expect(missing.stderr).toContain('No matching *.scenarios.tsx module found for "NoSuchComponentXYZ"')
+
+    const noScenario = cli(['GithubMergeBox', '--patch', '{"a":1}', '--sheet', 'never.png'])
+    expect(noScenario.status).toBe(1)
+    expect(noScenario.stderr).toContain('--scenario')
+
+    const badJson = cli(['GithubMergeBox', '--scenario', 'ready', '--patch', '{nope', '--sheet', 'never.png'])
+    expect(badJson.status).toBe(1)
+  })
+
+  it('reads a generic defineScenarios<T>( call and skips a decoy scenarios: [ before it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cezar-design-meta-generic-'))
+    try {
+      const file = join(dir, 'generic.scenarios.tsx')
+      writeFileSync(
+        file,
+        [
+          "const helper = { component: 'Decoy', scenarios: [{ id: 'decoy', label: 'Decoy' }] }",
+          'export default defineScenarios<Map<string, Array<{ id: string }>> | null>({',
+          "  component: 'GenericWidget',",
+          '  scenarios: [',
+          "    { id: 'first', label: 'First' },",
+          "    { id: 'second', label: 'Second' },",
+          '  ],',
+          '})',
+        ].join('\n'),
+      )
+      expect(readScenarioMeta(file)).toEqual({
+        component: 'GenericWidget',
+        scenarioCount: 2,
+        scenarios: [
+          { id: 'first', label: 'First' },
+          { id: 'second', label: 'Second' },
+        ],
+      })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reads scenario ids and labels from a scenarios file without importing it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cezar-design-meta-'))
+    try {
+      const file = join(dir, 'widget.scenarios.tsx')
+      writeFileSync(
+        file,
+        [
+          "export default defineScenarios({",
+          "  component: 'Widget',",
+          '  scenarios: [',
+          "    { id: 'ready', label: 'Ready', data: { nested: { id: 'inner', label: 'not a scenario' } } },",
+          "    // { id: 'commented', label: 'Commented out' },",
+          "    { id: 'error', label: \"Error ' quoted\", data: { list: [{ id: 'x' }] } },",
+          '  ],',
+          '})',
+        ].join('\n'),
+      )
+      expect(readScenarioMeta(file)).toEqual({
+        component: 'Widget',
+        scenarioCount: 2,
+        scenarios: [
+          { id: 'ready', label: 'Ready' },
+          { id: 'error', label: "Error ' quoted" },
+        ],
+      })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('excludes packages/web/design/ and *.scenarios.tsx from production vite build', async () => {
