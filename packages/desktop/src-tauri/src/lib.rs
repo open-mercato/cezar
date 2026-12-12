@@ -1528,15 +1528,18 @@ fn spawn_sidecar(
     }
     // cezar starts agents through this binary so macOS privacy prompts name the agent, not the
     // app (`disclaim.rs`). The cockpit server itself stays the app's own.
+    // `CEZ_DISCLAIM_AGENTS=0` keeps the app responsible instead (#2619).
     #[cfg(target_os = "macos")]
     {
-        let trampoline = (!disclaim::uses_legacy_provider_launch(entry)).then(std::env::current_exe).and_then(Result::ok);
-        if let Some(exe) = trampoline {
-            command.env("CEZ_DISCLAIM_EXEC", exe).env("CEZAR_DISCLAIM_PROVIDER_EXEC", "1");
-        } else {
-            // The #2642 sidecar already supports direct agent launch. Its selected keys
-            // stay out of the generic native launcher, which always filters them.
-            command.env_remove("CEZ_DISCLAIM_EXEC").env_remove("CEZAR_DISCLAIM_PROVIDER_EXEC");
+        if std::env::var("CEZ_DISCLAIM_AGENTS").as_deref() != Ok("0") {
+            let trampoline = (!disclaim::uses_legacy_provider_launch(entry)).then(std::env::current_exe).and_then(Result::ok);
+            if let Some(exe) = trampoline {
+                command.env("CEZ_DISCLAIM_EXEC", exe).env("CEZAR_DISCLAIM_PROVIDER_EXEC", "1");
+            } else {
+                // The #2642 sidecar already supports direct agent launch. Its selected keys
+                // stay out of the generic native launcher, which always filters them.
+                command.env_remove("CEZ_DISCLAIM_EXEC").env_remove("CEZAR_DISCLAIM_PROVIDER_EXEC");
+            }
         }
     }
     persist_sidecar_line(&format!("--- starting the cockpit: {} (port {port})", entry.display()));
