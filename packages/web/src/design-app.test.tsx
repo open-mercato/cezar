@@ -11,6 +11,7 @@ import {
   measureFrameExtent,
   OVERLAY_BREATHING_PX,
   resetIframeBootQueue,
+  shouldSuppressOverlayResize,
 } from '../design/app'
 import mergeBoxScenarios from './routes/github/github-merge-box.scenarios'
 
@@ -36,6 +37,7 @@ describe('DesignApp', () => {
     render(<DesignApp modules={[{ component: 'EmptyWidget', scenarios: [] }]} />)
     await waitFor(() => expect(window.__cezDesign).toBeDefined())
     expect(window.__cezDesign?.list()).toEqual([])
+    expect(window.__cezDesign?.loadError).toBeUndefined()
   })
 
   it('defaults gallery view to one width and switches to all widths on click', async () => {
@@ -361,7 +363,7 @@ describe('DesignApp', () => {
     spy.mockRestore()
   })
 
-  it('suppresses a height-only resize only when embedded with a portalled overlay open', () => {
+  it('suppresses a height-only resize only when embedded or headless, with a portalled overlay open', () => {
     const rect = (top: number, bottom: number) => () => ({ top, bottom, left: 0, right: 300, width: 300, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }) as DOMRect
     const canvas = document.createElement('main')
     canvas.getBoundingClientRect = rect(0, 200)
@@ -370,12 +372,21 @@ describe('DesignApp', () => {
     menu.setAttribute('role', 'listbox')
     menu.getBoundingClientRect = rect(150, 300)
     document.body.appendChild(menu)
-    const embedded = { parent: {}, innerWidth: 768, document } as unknown as Window
-    const standalone = { innerWidth: 768, document } as unknown as Window
+    const embedded = { parent: {}, innerWidth: 768, document, navigator: { webdriver: false } } as unknown as Window
+    const standalone = { innerWidth: 768, document, navigator: { webdriver: false } } as unknown as Window
     ;(standalone as { parent: Window }).parent = standalone
+    // screenshot.ts drives a standalone frame through webdriver and grows it with setViewportSize.
+    const headless = { innerWidth: 768, document, navigator: { webdriver: true } } as unknown as Window
+    ;(headless as { parent: Window }).parent = headless
+
+    expect(shouldSuppressOverlayResize(standalone)).toBe(false)
+    expect(shouldSuppressOverlayResize(headless)).toBe(true)
+    expect(shouldSuppressOverlayResize(embedded)).toBe(true)
 
     expect(isHeightOnlyOverlayResize(embedded, 768, canvas)).toBe(true)
+    expect(isHeightOnlyOverlayResize(headless, 768, canvas)).toBe(true)
     expect(isHeightOnlyOverlayResize(standalone, 768, canvas)).toBe(false)
+    expect(isHeightOnlyOverlayResize(headless, 375, canvas)).toBe(false)
     expect(isHeightOnlyOverlayResize(embedded, 375, canvas)).toBe(false)
     // The same listbox inline in the canvas is not portalled, so a real resize passes through.
     canvas.appendChild(menu)
@@ -403,11 +414,12 @@ describe('DesignApp', () => {
     expect(window.history.length).toBe(historyLength)
   })
 
-  it('shows a load error alert in frame mode instead of rendering nothing when the module fails to import', async () => {
+  it('shows a load error alert and publishes __cezDesign.loadError in frame mode when the module fails to import', async () => {
     delete (window as { __cezDesign?: unknown }).__cezDesign
     window.history.replaceState({}, '', '/design/index.html?mode=frame&component=FailingFrameBox')
     render(<DesignApp entries={[{ component: 'FailingFrameBox', load: () => Promise.reject(new Error('synthetic syntax error')) }]} />)
     expect((await screen.findByRole('alert')).textContent).toContain('Failed to load FailingFrameBox: synthetic syntax error')
     expect(window.__cezDesign?.list()).toEqual([])
+    expect(window.__cezDesign?.loadError).toBe('Failed to load FailingFrameBox: synthetic syntax error')
   })
 })

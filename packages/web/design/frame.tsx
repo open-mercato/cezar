@@ -31,6 +31,8 @@ declare global {
       set: (next: { component: string; scenario: string; theme: ResolvedTheme; patch?: MergePatch }) => Promise<void> | void
       /** Painted height of the shown scenario, portalled overlays included (screenshot clipping). */
       measureHeight: () => number
+      /** Set when the requested module failed to import, so a headless capture fails fast. */
+      loadError?: string
     }
   }
 }
@@ -87,12 +89,18 @@ export function measureFrameExtent(
   return { height: Math.max(baseBottom + FRAME_BREATHING_PX, overlayNeeded), hasOverlay, hasPortaledOverlay }
 }
 
+/** Frames embedded in the Workbench, or driven by headless capture, grow under an open overlay. */
+export function shouldSuppressOverlayResize(win: { parent: unknown; navigator?: { webdriver?: boolean } }): boolean {
+  return win.parent !== win || win.navigator?.webdriver === true
+}
+
 /**
- * Radix Select closes on window `resize`; when the embedding AutoIframe grows for a portalled menu,
- * that height-only resize must not reach it. A standalone frame or a width change passes through.
+ * Radix Select closes on window `resize`; when the frame grows for a portalled menu (the AutoIframe,
+ * or screenshot.ts's setViewportSize), that height-only resize must not reach it. An interactive
+ * standalone frame or a width change passes through.
  */
 export function isHeightOnlyOverlayResize(win: Window, lastWidth: number, canvasEl: HTMLElement): boolean {
-  return win.parent !== win && win.innerWidth === lastWidth && measureFrameExtent(canvasEl, win.document).hasPortaledOverlay
+  return shouldSuppressOverlayResize(win) && win.innerWidth === lastWidth && measureFrameExtent(canvasEl, win.document).hasPortaledOverlay
 }
 
 /** Height of the scenario this document shows, or the document's own when nothing is mounted. */

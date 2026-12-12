@@ -7,16 +7,17 @@ import { parsePatch } from './patch'
 import type { DesignScenarioEntry, DesignScenarioModule } from './types'
 import { Workbench } from './workbench'
 
-export { findEntry as findDesignEntry, FRAME_BREATHING_PX, isHeightOnlyOverlayResize, measureFrameExtent, OVERLAY_BREATHING_PX } from './frame'
+export { findEntry as findDesignEntry, FRAME_BREATHING_PX, isHeightOnlyOverlayResize, measureFrameExtent, OVERLAY_BREATHING_PX, shouldSuppressOverlayResize } from './frame'
 export { enqueueIframeBoot, isTrustedDesignMessage, resetIframeBootQueue } from './frames'
 
 function EmptyDesignHost({ message = 'No matching *.scenarios.tsx module found.', alert = false }: { message?: string; alert?: boolean }) {
   useEffect(() => {
-    window.__cezDesign = { list: () => [], set: () => {}, measureHeight: () => 0 }
+    // A load error is published so captureDesignScreenshots throws it instead of timing out.
+    window.__cezDesign = { list: () => [], set: () => {}, measureHeight: () => 0, ...(alert ? { loadError: message } : {}) }
     return () => {
       delete window.__cezDesign
     }
-  }, [])
+  }, [alert, message])
   return (
     <div role={alert ? 'alert' : undefined} className="p-6 font-mono text-sm text-danger">
       {message}

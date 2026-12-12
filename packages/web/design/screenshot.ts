@@ -314,9 +314,7 @@ export async function captureDesignScreenshots(opts: {
     const catalog = await page.evaluate(() => window.__cezDesign!.list())
     const target = selectCatalogTarget(catalog, opts.component)
     if (!target) {
-      // A module that failed to import renders a role="alert"; surface its message instead.
-      const alert = await page.locator('[role="alert"]').first().textContent({ timeout: 500 }).catch(() => null)
-      throw new Error(alert?.trim() || `No matching *.scenarios.tsx module found${opts.component ? ` for "${opts.component}"` : ''}.`)
+      throw new Error(`No matching *.scenarios.tsx module found${opts.component ? ` for "${opts.component}"` : ''}.`)
     }
 
     const selectedScenarios = filterScenarios(target.scenarios, opts.scenarios)
