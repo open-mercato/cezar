@@ -1,5 +1,11 @@
 /// <reference types="vitest/jsdom" />
 
+import { configure } from '@testing-library/react'
+
+// CI runs one vitest worker per vCPU, where a cold first render can outlast the 1 s default wait.
+// Below vitest's 5 s test timeout, so a failed wait still prints Testing Library's DOM dump.
+if (process.env.CI) configure({ asyncUtilTimeout: 3000 })
+
 // Radix popper content (tooltips, popovers) measures its anchor with ResizeObserver, which jsdom
 // lacks. A no-op stub lets a focused IconTooltip trigger open without throwing.
 if (!('ResizeObserver' in globalThis)) {
