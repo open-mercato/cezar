@@ -243,6 +243,22 @@ checkout's live task data (PR #2430). Task data the test env created itself ther
 
 `CEZ_DRY_RUN=1 npm run dev` still exercises the whole cockpit offline for manual verification.
 
+## Design mode
+
+For isolated component work in `packages/web`, colocate a `*.scenarios.tsx` file beside the component using `defineScenarios` (`packages/web/design/types.ts`):
+
+```bash
+npm run design -- --no-open
+npm run design -- GithubMergeBox --no-open
+npm run design -- GithubMergeBox --widths 375,768,1280 --themes dark,light --sheet merge-box-sheet.png
+npm run design -- GithubMergeBox --shot-dir merge-box-cells
+```
+
+- **Index or single-component mode**: `npm run design` (no component name) prints one index URL listing all `*.scenarios.tsx` components with scenario counts and lazy-loads each module only when clicked; passing `<Component>` filters Vite to that single component for the fastest startup. Both bind an OS-assigned free loopback port (`127.0.0.1`, `strictPort: true`, `server.open: false`) and lock a stable per-worktree, per-component `cacheDir` (`node_modules/.vite-design/<component>`, falling back to an ephemeral temp dir if held) with `optimizeDeps.entries` pinned to `design/index.html`.
+- **Preview tab (human live preview)**: background servers started by an agent shell are stopped when the agent turn ends. To preview design mode live in the cockpit's **Preview** tab, pick `npm run design` from Preview's command dropdown (discovered automatically from root `package.json`) and choose a component from the index list — or run `npm run design -- <Component> --no-open` in the task's **Terminal** tab. Cezar keeps task-terminal processes alive across turns and auto-detects the printed `http://127.0.0.1:<port>/design/index.html…` URL.
+- **Headless screenshots & PR descriptions**: agents should use `--sheet <png>` / `--shot-dir <dir>` (which exit cleanly) rather than leaving a dev server running from the agent shell. Both capture every `scenario × theme × width` cell on one headless `playwright-core` page, stitch contact sheets via `sharp`, and resolve relative paths under `$CEZ_ARTIFACTS_DIR` when set (visible in the cockpit's Assets view). When changing UI components, capture a contact sheet and attach or describe it in the PR body.
+- **Synthetic data only**: keep scenario fixtures synthetic and never include real workspace names, task titles, or messages. Production `vite build` excludes `packages/web/design/` and `*.scenarios.tsx` (`packages/web/src/design-mode-exclusion.test.ts`).
+
 ## Related documents
 
 - `AGENT_PROTOCOL.md` — the agent protocol: the runner seam, the v1 `AgentEvent` + v2 `UiEvent` streams, per-backend mapping, the golden-fixture testing contract, and the checklist for adding a new runner.

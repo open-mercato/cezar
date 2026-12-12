@@ -1,0 +1,343 @@
+import { randomBytes } from 'node:crypto'
+import { closeSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import tailwindcss from '@tailwindcss/vite'
+import react from '@vitejs/plugin-react'
+import { type InlineConfig, type Plugin } from 'vite'
+
+const designDir = dirname(fileURLToPath(import.meta.url))
+const appDir = resolve(designDir, '..')
+const packagesDir = resolve(appDir, '..')
+const repoRoot = resolve(packagesDir, '..')
+const srcDir = resolve(appDir, 'src')
+
+export function findScenarioFiles(dir: string = srcDir): string[] {
+  const out: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = resolve(dir, entry.name)
+    if (entry.isDirectory()) out.push(...findScenarioFiles(full))
+    else if (entry.name.endsWith('.scenarios.tsx')) out.push(full)
+  }
+  return out.sort()
+}
+
+/** A `--port` value as a TCP port, or `null` when it is not an integer in 1–65535. */
+export function parsePort(raw: string): number | null {
+  if (!/^\d+$/.test(raw.trim())) return null
+  const port = Number(raw)
+  return port >= 1 && port <= 65535 ? port : null
+}
+
+function normalizeName(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+export function defaultDesignCacheDir(component?: string): string {
+  const slug = component ? normalizeName(component) || 'all' : 'all'
+  return resolve(repoRoot, 'node_modules', '.vite-design', slug)
+}
+
+function defaultIsPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+export interface AcquiredDesignCacheDir {
+  cacheDir: string
+  ephemeral: boolean
+  release: () => void
+}
+
+interface ParsedLock {
+  pid: number
+  token: string
+}
+
+function parseLockContent(raw: string): ParsedLock | null {
+  const match = /^(\d+):([a-f0-9]+)$/.exec(raw.trim())
+  if (!match) return null
+  const pid = Number(match[1])
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  return { pid, token: match[2]! }
+}
+
+const RECLAIM_STALE_MS = 10_000
+
+/**
+ * Acquire an exclusive non-blocking lock on the warm per-worktree cache dir.
+ * Publishes `<pid>:<token>` atomically via temp file + `linkSync` so `.lock` is never empty;
+ * treats empty/unparseable locks as held; serializes stale-lock reclaim behind `.lock.reclaim`
+ * with re-verification (self-healing an orphaned `.lock.reclaim` older than 10s); falls back to
+ * an ephemeral temp dir (removed on release) whenever the warm cache cannot be safely claimed;
+ * and releases `.lock` only when it still matches our token.
+ */
+export function acquireDesignCacheDir(
+  component?: string,
+  opts?: { warmDir?: string; isPidAlive?: (pid: number) => boolean; now?: () => number },
+): AcquiredDesignCacheDir {
+  const warmDir = opts?.warmDir ?? defaultDesignCacheDir(component)
+  const isPidAlive = opts?.isPidAlive ?? defaultIsPidAlive
+  const now = opts?.now ?? Date.now
+  mkdirSync(warmDir, { recursive: true })
+  const lockPath = join(warmDir, '.lock')
+  const reclaimPath = join(warmDir, '.lock.reclaim')
+  const token = randomBytes(12).toString('hex')
+  const payload = `${process.pid}:${token}`
+
+  const tryPublishLock = (): boolean => {
+    const tmpPath = join(warmDir, `.lock.tmp-${process.pid}-${token}`)
+    writeFileSync(tmpPath, `${payload}\n`, { mode: 0o600 })
+    try {
+      linkSync(tmpPath, lockPath)
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
+      throw error
+    } finally {
+      try {
+        unlinkSync(tmpPath)
+      } catch {
+        // Best-effort cleanup of temp link source.
+      }
+    }
+  }
+
+  const readLock = (): ParsedLock | null => {
+    try {
+      return parseLockContent(readFileSync(lockPath, 'utf8'))
+    } catch {
+      return null
+    }
+  }
+
+  let locked = tryPublishLock()
+  if (!locked) {
+    const existing = readLock()
+    // Empty or unparseable lock is treated as HELD, never stale.
+    if (existing !== null && !isPidAlive(existing.pid)) {
+      const tryAcquireReclaim = (): number | null => {
+        try {
+          return openSync(reclaimPath, 'wx')
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null
+          throw error
+        }
+      }
+      let reclaimFd = tryAcquireReclaim()
+      if (reclaimFd === null) {
+        // Reclaim only wraps synchronous fs calls; an old .lock.reclaim is orphaned (e.g. SIGKILL).
+        let orphaned = false
+        try {
+          orphaned = now() - statSync(reclaimPath).mtimeMs > RECLAIM_STALE_MS
+        } catch {
+          // Disappeared concurrently; retry once below.
+          orphaned = true
+        }
+        if (orphaned) {
+          try {
+            unlinkSync(reclaimPath)
+          } catch {
+            // Another process may have already removed/replaced it.
+          }
+          reclaimFd = tryAcquireReclaim()
+        }
+      }
+      if (reclaimFd !== null) {
+        try {
+          closeSync(reclaimFd)
+          // Re-verify inside the serialized reclaim gate so two reclaimers can never delete a fresh live lock.
+          const current = readLock()
+          if (current !== null && current.pid === existing.pid && current.token === existing.token && !isPidAlive(current.pid)) {
+            try {
+              unlinkSync(lockPath)
+            } catch {
+              // Ignore ENOENT if released concurrently.
+            }
+            locked = tryPublishLock()
+          }
+        } finally {
+          try {
+            rmSync(reclaimPath, { force: true })
+          } catch {
+            // Best-effort cleanup.
+          }
+        }
+      }
+    }
+  }
+
+  if (locked) {
+    let released = false
+    return {
+      cacheDir: warmDir,
+      ephemeral: false,
+      release: () => {
+        if (released) return
+        released = true
+        try {
+          if (readFileSync(lockPath, 'utf8').trim() === payload) {
+            rmSync(lockPath, { force: true })
+          }
+        } catch {
+          // Lock already gone or unreadable.
+        }
+      },
+    }
+  }
+
+  const ephemeralDir = mkdtempSync(join(tmpdir(), 'cezar-design-vite-'))
+  let released = false
+  return {
+    cacheDir: ephemeralDir,
+    ephemeral: true,
+    release: () => {
+      if (released) return
+      released = true
+      try {
+        rmSync(ephemeralDir, { recursive: true, force: true })
+      } catch {
+        // Best-effort cleanup.
+      }
+    },
+  }
+}
+
+export function matchScenarioFiles(files: readonly string[], filter?: string, baseDir: string = srcDir): string[] {
+  const needle = filter ? normalizeName(filter) : ''
+  if (!needle) return [...files]
+  return files.filter((file) => {
+    const rel = relative(baseDir, file)
+    if (normalizeName(rel).includes(needle)) return true
+    try {
+      const src = readFileSync(file, 'utf8')
+      const match = src.match(/component:\s*['"]([^'"]+)['"]/)
+      return match ? normalizeName(match[1]!).includes(needle) : false
+    } catch {
+      return false
+    }
+  })
+}
+
+/**
+ * Extract the component name and top-level scenario count from a `*.scenarios.tsx` file
+ * without importing it, so the index page stays instant and lazy-loads modules on click.
+ */
+export function readScenarioMeta(file: string): { component: string; scenarioCount?: number } {
+  let src = ''
+  try {
+    src = readFileSync(file, 'utf8')
+  } catch {
+    return { component: file }
+  }
+  const compMatch = src.match(/component:\s*['"]([^'"]+)['"]/)
+  const component = compMatch?.[1] ?? file
+
+  const defIdx = src.indexOf('defineScenarios(')
+  const searchFrom = defIdx >= 0 ? defIdx : 0
+  const scenariosMatch = /scenarios\s*:\s*\[/.exec(src.slice(searchFrom))
+  if (!scenariosMatch) return { component }
+
+  // Count top-level `{ ... }` objects inside `scenarios: [ ... ]`.
+  let i = searchFrom + scenariosMatch.index + scenariosMatch[0].length
+  let arrayDepth = 1
+  let braceDepth = 0
+  let count = 0
+  let quote: string | null = null
+  while (i < src.length && arrayDepth > 0) {
+    const ch = src[i]!
+    const next = src[i + 1]
+    if (quote) {
+      if (ch === '\\') {
+        i += 2
+        continue
+      }
+      if (ch === quote) quote = null
+      i += 1
+      continue
+    }
+    if (ch === '/' && next === '/') {
+      const nl = src.indexOf('\n', i + 2)
+      i = nl >= 0 ? nl + 1 : src.length
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      const end = src.indexOf('*/', i + 2)
+      i = end >= 0 ? end + 2 : src.length
+      continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch
+      i += 1
+      continue
+    }
+    if (ch === '[' && braceDepth === 0) arrayDepth += 1
+    else if (ch === ']' && braceDepth === 0) arrayDepth -= 1
+    else if (ch === '{') {
+      if (arrayDepth === 1 && braceDepth === 0) count += 1
+      braceDepth += 1
+    } else if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1)
+    }
+    i += 1
+  }
+  return { component, scenarioCount: count }
+}
+
+function designEntriesPlugin(filter?: string): Plugin {
+  const virtualId = 'virtual:cezar-design-entries'
+  const resolvedId = `\0${virtualId}`
+  return {
+    name: 'cezar-design-entries',
+    resolveId(id) {
+      if (id === virtualId) return resolvedId
+      return null
+    },
+    load(id) {
+      if (id !== resolvedId) return null
+      const matched = matchScenarioFiles(findScenarioFiles(srcDir), filter, srcDir)
+      const items = matched.map((file) => {
+        const meta = readScenarioMeta(file)
+        const countPart = meta.scenarioCount !== undefined ? `, scenarioCount: ${meta.scenarioCount}` : ''
+        return `  { component: ${JSON.stringify(meta.component)}${countPart}, load: () => import(${JSON.stringify(file)}).then((m) => m.default) }`
+      })
+      return `export const entries = [\n${items.join(',\n')}\n]\n`
+    },
+  }
+}
+
+export const LOOPBACK_ORIGIN_RE = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/
+
+export function createDesignViteConfig(opts: { component?: string; port: number; cacheDir?: string }): InlineConfig {
+  return {
+    configFile: false,
+    root: appDir,
+    base: '/',
+    cacheDir: opts.cacheDir ?? defaultDesignCacheDir(opts.component),
+    // Crawl ONLY the design shell so Vite never pre-bundles unrelated cockpit routes or heavy deps.
+    optimizeDeps: {
+      entries: [resolve(designDir, 'index.html')],
+    },
+    plugins: [react(), tailwindcss(), designEntriesPlugin(opts.component)],
+    resolve: {
+      alias: {
+        '@': srcDir,
+        '@open-mercato/cezar-api-client': resolve(packagesDir, 'api-client/src/index.ts'),
+      },
+    },
+    server: {
+      host: '127.0.0.1',
+      port: opts.port,
+      strictPort: true,
+      open: false,
+      // Allow embedding & HMR from the cockpit on any loopback origin (never external origins).
+      cors: { origin: LOOPBACK_ORIGIN_RE },
+    },
+  }
+}
