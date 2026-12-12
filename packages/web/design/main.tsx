@@ -4,20 +4,16 @@ import { entries } from 'virtual:cezar-design-entries'
 
 import '@/styles/index.css'
 
+import { installDesignFetch } from './api'
 import { DesignApp } from './app'
 import { installFrameStorage, installInlineStorage } from './frame'
+import { installSandboxStubs } from './sandbox'
 import { DESIGN_STATIC } from './static'
 
-// Intercept unseeded `/api/` calls so loading-state scenarios stay pending without hitting
-// a nonexistent backend or producing network errors in headless Chromium.
-const nativeFetch = window.fetch.bind(window)
-window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
-  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-  if (url.startsWith('/api/') || url.includes('/api/v1/')) {
-    return new Promise<Response>(() => {})
-  }
-  return nativeFetch(input, init)
-}
+// `/api/` calls go to the scenario's simulated `api` (or stay pending), never to a real server; the
+// Locks API and sessionStorage the Assets sandbox denies are stubbed (design mode only).
+installSandboxStubs()
+installDesignFetch()
 
 if (new URLSearchParams(window.location.search).get('mode') === 'frame') installFrameStorage()
 else if (DESIGN_STATIC) installInlineStorage()

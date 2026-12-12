@@ -33,6 +33,23 @@ export interface DesignControls<D = unknown> {
   render(data: D, ctx: { scenarioId: string }): ReactNode
 }
 
+/** A component's `/api/v1` request as a scenario's `api` sees it (project scope removed). */
+export interface DesignApiRequest {
+  method: string
+  /** Path after `/api/v1` and `/p/<project>`, e.g. `/github/prs/42/merge-state`. */
+  path: string
+  query: URLSearchParams
+  /** Parsed JSON body (the raw text when it is not JSON). */
+  body: unknown
+}
+
+export interface DesignApiContext {
+  /** The rendered scenario's own query cache. */
+  queryClient: QueryClient
+  /** Simulated latency, capped at 3 s (`DESIGN_MAX_WAIT_MS`). */
+  wait(ms: number): Promise<void>
+}
+
 export interface DesignScenarioModule<D = unknown> {
   /** Component name matched by `npm run design -- <Component>`. */
   component: string
@@ -52,6 +69,11 @@ export interface DesignScenarioModule<D = unknown> {
    * state), so the first-scenario guard in `design-html-build.test.ts` lets it open on one.
    */
   primaryStateIsEmptyOrError?: true
+  /**
+   * Simulated API, so every control clicks through to its next state: answers the component's
+   * requests with a JSON body. `undefined` leaves a request pending (a loading scenario stays loading).
+   */
+  api?(request: DesignApiRequest, ctx: DesignApiContext): unknown
 }
 
 export interface DesignScenarioEntry {

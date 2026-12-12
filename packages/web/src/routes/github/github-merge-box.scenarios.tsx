@@ -1,6 +1,8 @@
 import {
   githubPrMergeStateResponseSchema,
   type GithubItem,
+  type GithubMergeInput,
+  type GithubMergeResponse,
   type GithubPrMergeState,
   type GithubPrMergeStateResponse,
 } from '@open-mercato/cezar-api-client'
@@ -8,7 +10,7 @@ import { type ReactNode, useEffect, useRef } from 'react'
 
 import { queryKeys } from '@/api/queries'
 
-import { defineScenarios } from '../../../design/types'
+import { defineScenarios, type DesignApiContext, type DesignApiRequest } from '../../../design/types'
 import { GithubMergeBox } from './github'
 
 const basePr: GithubItem = {
@@ -75,15 +77,51 @@ const blockedMergeState: GithubPrMergeState = {
   blockers: [{ code: 'review', message: 'Changes requested by a reviewer must be addressed.' }],
 }
 
+const mergeKey = queryKeys.githubMergeState(basePr.number)
+
+// What a refresh finds a moment later: pending checks finish, a queued pull request has merged.
+function afterRefresh(current: GithubPrMergeStateResponse): GithubPrMergeStateResponse {
+  if (!current.available) return current
+  const state = current.mergeState
+  if (state.state === 'open' && state.eligibility === 'queued') {
+    return { available: true, mergeState: { ...state, state: 'merged', eligibility: 'terminal', canMerge: false, blockers: [] } }
+  }
+  return { available: true, mergeState: { ...state, checks: state.checks.map((check) => check.state === 'pending' ? { ...check, state: 'passing' } : check) } }
+}
+
+/** Refresh settles in ~1 s and Merge in ~1.2 s, then the box shows the merged pull request. */
+async function mergeBoxApi({ method, path, query, body }: DesignApiRequest, { queryClient, wait }: DesignApiContext): Promise<unknown> {
+  const current = queryClient.getQueryData<GithubPrMergeStateResponse>(mergeKey)
+  // No seeded state: the loading scenario keeps loading.
+  if (!current) return undefined
+  if (method === 'GET' && path === `/github/prs/${basePr.number}/merge-state`) {
+    const refresh = query.get('refresh') === '1'
+    await wait(refresh ? 1000 : 300)
+    return refresh ? afterRefresh(current) : queryClient.getQueryData(mergeKey)
+  }
+  if (method === 'POST' && path === `/github/prs/${basePr.number}/merge` && current.available) {
+    await wait(1200)
+    const input = body as GithubMergeInput
+    // The refetch that follows the merge reads this.
+    queryClient.setQueryData(mergeKey, {
+      available: true,
+      mergeState: { ...current.mergeState, state: 'merged', eligibility: 'terminal', canMerge: false, blockers: [] },
+    })
+    return { number: basePr.number, url: basePr.url, outcome: 'merged', merged: true, method: input.method } satisfies GithubMergeResponse
+  }
+  return undefined
+}
+
 // `data` is the seeded merge-state response; `null` leaves the query pending (the loading state).
 export default defineScenarios<GithubPrMergeStateResponse | null>({
   component: 'GithubMergeBox',
   widths: [375, 768, 1280],
   themes: ['dark', 'light'],
+  api: mergeBoxApi,
   controls: {
     schema: githubPrMergeStateResponseSchema.nullable(),
     seed: (queryClient, data) => {
-      if (data) queryClient.setQueryData(queryKeys.githubMergeState(basePr.number), data)
+      if (data) queryClient.setQueryData(mergeKey, data)
     },
     render: () => <GithubMergeBox item={basePr} retainSelection={noop} />,
   },

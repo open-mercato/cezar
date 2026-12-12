@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { z } from 'zod'
 
@@ -7,6 +7,7 @@ import { PortalContainerContext } from '@/components/ui/portal-container'
 import { Toaster } from '@/components/ui/toaster'
 import { applyResolvedTheme, type ResolvedTheme } from '@/lib/theme'
 
+import { CELL_ATTRIBUTE, registerDesignCell } from './api'
 import type { FrameTarget } from './frames'
 import type { MergePatch } from './patch'
 import { isEditable, resolveScenario } from './resolve'
@@ -254,6 +255,7 @@ function FrameCanvas({ mod, scenario, patch, theme }: { mod: DesignScenarioModul
     return qc
   })
   const mainRef = useRef<HTMLElement>(null)
+  useEffect(() => registerDesignCell('frame', { mod, queryClient }), [mod, queryClient])
 
   useLayoutEffect(() => {
     applyResolvedTheme(document.documentElement, theme)
@@ -309,6 +311,7 @@ function FrameCanvas({ mod, scenario, patch, theme }: { mod: DesignScenarioModul
         <main
           ref={mainRef}
           data-cez-design-canvas="true"
+          {...{ [CELL_ATTRIBUTE]: 'frame' }}
           data-cez-design-shown={`${mod.component}:${scenario.id}`}
           className="bg-background p-4 pb-6 text-foreground"
         >
@@ -342,15 +345,16 @@ export function InlineFrame({
   storageScope: string
 }) {
   const [portal, setPortal] = useState<HTMLElement | null>(null)
+  const cellId = useId()
   const scenario = mod.scenarios.find((s) => s.id === target.scenario) ?? mod.scenarios[0]
   if (!scenario) return null
   return (
-    <div role="region" aria-label={title} data-slot="design-inline-frame" className="relative">
+    <div role="region" aria-label={title} data-slot="design-inline-frame" {...{ [CELL_ATTRIBUTE]: cellId }} className="relative">
       <div className="rounded-md border border-border bg-background [container-type:inline-size] [overflow-x:clip]" style={{ width, zoom: zoom === 1 ? undefined : zoom }}>
         {/* Mount once the host exists, so an overlay opened on mount already lands in the cell. */}
         {portal ? (
           <PortalContainerContext.Provider value={portal}>
-            <InlineCanvas key={`${mod.component}:${scenario.id}:${JSON.stringify(target.patch ?? {})}`} mod={mod} scenario={scenario} patch={target.patch} storageScope={storageScope} />
+            <InlineCanvas key={`${mod.component}:${scenario.id}:${JSON.stringify(target.patch ?? {})}`} mod={mod} scenario={scenario} patch={target.patch} storageScope={storageScope} cellId={cellId} />
           </PortalContainerContext.Provider>
         ) : null}
       </div>
@@ -362,7 +366,7 @@ export function InlineFrame({
   )
 }
 
-function InlineCanvas({ mod, scenario, patch, storageScope }: { mod: DesignScenarioModule; scenario: DesignScenario; patch?: MergePatch; storageScope: string }) {
+function InlineCanvas({ mod, scenario, patch, storageScope, cellId }: { mod: DesignScenarioModule; scenario: DesignScenario; patch?: MergePatch; storageScope: string; cellId: string }) {
   const [resolved] = useState(() => resolveScenario(mod, scenario, patch))
   const [queryClient] = useState(() => {
     resetInlineComponentStorage(storageScope)
@@ -370,6 +374,7 @@ function InlineCanvas({ mod, scenario, patch, storageScope }: { mod: DesignScena
     resolved.seed(qc)
     return qc
   })
+  useEffect(() => registerDesignCell(cellId, { mod, queryClient }), [cellId, mod, queryClient])
   const content = resolved.render()
   return (
     <QueryClientProvider client={queryClient}>
