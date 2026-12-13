@@ -132,6 +132,40 @@ describe('routine checklist: stale rows settle themselves (item-226b11)', () => 
       expect(open(project([], [message]).routine.items).map((item) => item.title)).toEqual(['Post the approval on 22426']);
     });
 
+    it('never lists an action that only asks to approve or answer a card', () => {
+      const message = job('j4', asked, { routineFollowUps: [
+        declare('approve-cards', 'Approve 4 pending merge cards (311 first)', 311),
+        declare('answer-q', 'Answer the question card about 312', 312),
+        declare('fix-ci', 'Fix the flaky checkout test blocking 313', 313),
+      ] });
+      expect(open(project([], [message]).routine.items).map((item) => item.title)).toEqual(['Fix the flaky checkout test blocking 313']);
+    });
+
+    it('keeps one row for the same work when later passes reword or re-key it', () => {
+      const first = job('j5', asked, { routineFollowUps: [
+        declare('sign-401', 'Get the contributor agreement signed on 401 and 402', 401),
+        declare('fix-403', 'Fix the lint failure on 403', 403),
+      ] });
+      const second = job('j6', later, { routineFollowUps: [
+        declare('agreement-401-402', 'Get agreement signed: 401, 402', 401),
+        declare('fix-403', 'Fix lint on 403 (rebased)', 403),
+      ] });
+      const rows = open(project([], [first, second]).routine.items);
+      expect(rows.map((item) => item.title).sort()).toEqual(['Fix lint on 403 (rebased)', 'Get agreement signed: 401, 402']);
+      const firstRows = open(project([], [first]).routine.items);
+      expect(rows.map((item) => item.id).sort()).toEqual(firstRows.map((item) => item.id).sort());
+    });
+
+    it('drops an action the newest pass no longer lists, even with no markers at all', () => {
+      const first = job('j7', asked, { routineFollowUps: [declare('fix-501', 'Fix the build on 501', 501), declare('fix-502', 'Fix the build on 502', 502)] });
+      const second = job('j8', later, { routineFollowUps: [declare('fix-502', 'Fix the build on 502', 502)] });
+      expect(open(project([], [first, second]).routine.items).map((item) => item.title)).toEqual(['Fix the build on 502']);
+      const quiet = job('j9', '2026-12-08T09:00:00.000Z', {});
+      expect(open(project([], [first, second, quiet]).routine.items)).toEqual([]);
+      const failed = job('j9', '2026-12-08T09:00:00.000Z', { error: 'boom' });
+      expect(open(project([], [first, second, failed]).routine.items).map((item) => item.title)).toContain('Fix the build on 502');
+    });
+
     it('reads which PRs a dismissive answer settles', () => {
       const questions = [{ header: 'Fix', question: 'Fix [[pr:acme/12]] and #13?' }];
       expect([...dismissedPrs(questions, 'Fix: Leave it')]).toEqual([12, 13]);

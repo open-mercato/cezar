@@ -64,6 +64,23 @@ function itemId(routineId: string | undefined, ...parts: string[]) {
   return `routine:follow-up:${createHash('sha256').update(JSON.stringify([routineId, ...parts])).digest('hex')}`;
 }
 
+const CARD_VERB = /^\s*(?:please\s+)?(?:review\s+and\s+)?(?:approve|answer|accept|confirm|click|tap)\b/i;
+const CARD_NOUN = /\b(?:cards?|merges?|approvals?|questions?)\b/i;
+
+/** A declared action that only asks the user to approve or answer a card: the card is already the to-do. */
+export function cardOnlyFollowUp(entry: { title: string }): boolean {
+  return CARD_VERB.test(entry.title) && CARD_NOUN.test(entry.title);
+}
+
+/** Same verb on the same PRs: one row however the routine rewords or re-keys it. */
+function workSignature(routine: string, entry: Extract<RoutineFollowUp, { state: 'action' }>): string | undefined {
+  const numbers = new Set([...entry.title.matchAll(/\d{2,}/g)].map((match) => Number(match[0])));
+  const url = prNumberOf(entry.url);
+  if (url !== undefined) numbers.add(url);
+  const verb = /^\s*([a-z]+)/i.exec(entry.title)?.[1]?.toLowerCase();
+  return numbers.size && verb ? JSON.stringify([routine, verb, [...numbers].sort((a, b) => a - b)]) : undefined;
+}
+
 function questionTitle(questions: readonly { question: string }[]) {
   const question = questions[0]?.question.trim();
   return question ? question.slice(0, 200) : 'Answer the routine’s question';
@@ -107,14 +124,26 @@ export function projectRoutineFollowUps(
   // A brief re-lists every open item: one its routine's newest snapshot leaves out drops off (item-ebb93d).
   const snapshots = new Map<string, number>();
   const listed = new Map<string, { routine: string; launch: number }>();
-  const declared = (origin: Origin, launch: string, at: string, source: string, entries: readonly RoutineFollowUp[] | undefined) => {
+  // A job pass re-lists its open work, so its newest pass replaces the older ones' actions.
+  const jobPasses = new Map<string, number>();
+  const jobListed = new Map<string, { routine: string; launch: number }>();
+  const signatures = new Map<string, string>();
+  const keyIds = new Map<string, string>();
+  const declared = (origin: Origin, launch: string, at: string, source: string, entries: readonly RoutineFollowUp[] | undefined, job = false) => {
     const routine = origin.routineId ?? '';
     const launchTime = Date.parse(launch);
     for (const entry of entries ?? []) {
-      const id = itemId(origin.routineId, 'declared', entry.key);
+      if (entry.state === 'action' && cardOnlyFollowUp(entry)) continue;
+      const keyId = itemId(origin.routineId, 'declared', entry.key);
+      const signature = entry.state === 'action' ? workSignature(routine, entry) : undefined;
+      const id = keyIds.get(keyId) ?? (signature && signatures.get(signature)) ?? keyId;
+      keyIds.set(keyId, id);
+      if (signature && !signatures.has(signature)) signatures.set(signature, id);
+      if (job && entry.state === 'action' && (jobListed.get(id)?.launch ?? -Infinity) <= launchTime) jobListed.set(id, { routine, launch: launchTime });
       const detail = { ...origin, id, evidence: entry.evidence, ...(entry.url ? { resultUrl: entry.url } : {}) };
       if (entry.state === 'action') {
-        declaredAt.set(id, { key: entry.key, ...(entry.url ? { url: entry.url } : {}), at: Date.parse(at) });
+        const keys = new Set([...declaredAt.get(id)?.keys ?? [], entry.key]);
+        declaredAt.set(id, { keys: [...keys], ...(entry.url ? { url: entry.url } : {}), at: Date.parse(at) });
         add(launch, at, source, {
           ...detail, title: entry.title, state: 'open',
           ...(entry.due ? { due: entry.due } : {}),
@@ -128,11 +157,14 @@ export function projectRoutineFollowUps(
       } else add(launch, at, source, { ...detail, title: '', state: 'done', doneAt: at }, true);
     }
   };
-  const declaredAt = new Map<string, { key: string; url?: string; at: number }>();
+  const declaredAt = new Map<string, { keys: string[]; url?: string; at: number }>();
   const dismissals: Dismissal[] = [];
   const droppedFromSnapshot = (item: GoalRoutineItem) => {
+    if (item.state === 'done') return false;
     const seen = listed.get(item.id);
-    return item.state !== 'done' && seen !== undefined && seen.launch < (snapshots.get(seen.routine) ?? -Infinity);
+    const pass = jobListed.get(item.id);
+    return (seen !== undefined && seen.launch < (snapshots.get(seen.routine) ?? -Infinity)) ||
+      (pass !== undefined && pass.launch < (jobPasses.get(pass.routine) ?? -Infinity));
   };
 
   for (const { message, routineId, name } of jobs) {
@@ -149,7 +181,10 @@ export function projectRoutineFollowUps(
       add(message.at, message.at, message.id, { ...origin, id, title, state: 'failed' });
     } else {
       add(message.at, message.reconnectedAt ?? message.at, message.id, { ...origin, id, title, state: 'done', doneAt: message.reconnectedAt ?? message.at }, true);
-      if (!message.error && message.routineFollowUps) declared(origin, message.at, message.at, message.id, message.routineFollowUps);
+      if (!message.error) {
+        jobPasses.set(routineId, Math.max(jobPasses.get(routineId) ?? -Infinity, Date.parse(message.at)));
+        declared(origin, message.at, message.at, message.id, message.routineFollowUps, true);
+      }
     }
   }
 
@@ -212,7 +247,7 @@ export function projectRoutineFollowUps(
     const declared = declaredAt.get(id);
     if (!declared || item.state === 'done') continue;
     const number = prNumberOf(declared.url);
-    const resolved = questions.resolvedKeys?.get(declared.key);
+    const resolved = declared.keys.map((key) => questions.resolvedKeys?.get(key)).filter((at): at is string => at !== undefined).sort().at(-1);
     const settledAt = declared.url && questions.urlEnded?.(declared.url) ? item.doneAt ?? new Date(declared.at).toISOString()
       : resolved && Date.parse(resolved) >= declared.at ? resolved
         : number !== undefined ? dismissals.filter((entry) => entry.at >= declared.at && entry.prs.has(number))
