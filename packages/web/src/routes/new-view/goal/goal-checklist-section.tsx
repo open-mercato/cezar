@@ -408,7 +408,8 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
     lateFocusId.current = undefined
     scrollIntoOwnContainer(target)
     target.querySelector<HTMLElement>('[data-slot="checklist-item-expand"]')?.focus({ preventScroll: true })
-  }, [expanded])
+  // `focusGroup` too: a group the user already opened leaves `expanded` unchanged.
+  }, [expanded, focusGroup])
 
   const toggleExpand = (id: string) =>
     setExpanded((prev) => {

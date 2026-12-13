@@ -757,6 +757,19 @@ describe('GoalChecklistSection', () => {
     expect(document.activeElement).toBe(button)
   })
 
+  it('scrolls to a chat TODO’s item when it joins a PR group the user already opened (item-4a914d)', async () => {
+    const scrolled: string[] = []
+    mocks.scrollInto.mockImplementation((target: HTMLElement) => { scrolled.push(target.getAttribute('data-slot')!) })
+    const shared = { projectId: 'shop', number: 85 }
+    const items = { mine: [mine('a', 'Synthetic lead fix', false), mine('b', 'Synthetic late fix', false), mine('c', 'Synthetic tail fix', false)] }
+    const work = { a: { state: 'fixed' as const, prs: [shared] }, c: { state: 'fixed' as const, prs: [shared] } }
+    const rerender = renderSection({ goal: baseGoal({ checklist: items, itemWork: work }), focusItem: { id: 'b', key: 'k1' } })
+    await waitFor(() => expect(scrolled).toEqual(['whats-left-item-b']))
+    fireEvent.click(screen.getByRole('button', { name: /Pull request #85/ }))
+    rerender(baseGoal({ checklist: items, itemWork: { ...work, b: { state: 'fixed', prs: [shared] } } }))
+    await waitFor(() => expect(scrolled).toEqual(['whats-left-item-b', 'whats-left-item-b']))
+  })
+
   it('keeps a PR only one open item carries on that item, and never groups merged PRs', () => {
     const pr = (number: number) => ({ projectId: 'shop', number })
     mocks.prStatus = { 'shop#90': 'merged', 'shop#91': 'ready' }

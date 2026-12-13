@@ -393,6 +393,8 @@ describe('deriveWhatsLeftItems: item-linked children', () => {
     })
     expect(deriveWhatsLeftItems(goal(mirror()), []).map((item) => item.id)).toEqual(['item-c'])
     expect(deriveWhatsLeftItems(goal(mirror({ state: 'awaiting-you' })), []).map((item) => item.id)).toEqual(['item-c', 'pr:shop#307'])
+    expect(deriveWhatsLeftItems(goal(mirror({ state: 'failed' })), []).map((item) => item.id)).toEqual(['item-c', 'pr:shop#307'])
+    expect(deriveWhatsLeftItems(goal(mirror({ decision: { kind: 'task-reply' } })), []).map((item) => item.id)).toEqual(['item-c', 'pr:shop#307'])
     const standalone = baseGoal({ routineItems: [mirror()] })
     expect(deriveWhatsLeftItems(standalone, []).map((item) => item.id)).toEqual(['pr:shop#307'])
   })
