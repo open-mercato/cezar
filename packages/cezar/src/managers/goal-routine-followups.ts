@@ -142,8 +142,10 @@ export function projectRoutineFollowUps(
       if (!job && entry.state === 'action') taskDeclared.add(id);
       const detail = { ...origin, id, evidence: entry.evidence, ...(entry.url ? { resultUrl: entry.url } : {}) };
       if (entry.state === 'action') {
-        const keys = new Set([...declaredAt.get(id)?.keys ?? [], entry.key]);
-        declaredAt.set(id, { keys: [...keys], ...(entry.url ? { url: entry.url } : {}), at: Date.parse(at) });
+        // Rows merged across keys keep the newest declaration time and any url, whatever the iteration order.
+        const previous = declaredAt.get(id);
+        const url = entry.url ?? previous?.url;
+        declaredAt.set(id, { keys: [...new Set([...previous?.keys ?? [], entry.key])], ...(url ? { url } : {}), at: Math.max(previous?.at ?? -Infinity, Date.parse(at)) });
         add(launch, at, source, {
           ...detail, title: entry.title, state: 'open',
           ...(entry.due ? { due: entry.due } : {}),

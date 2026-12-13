@@ -166,6 +166,13 @@ describe('routine checklist: stale rows settle themselves (item-226b11)', () => 
       expect(open(project([task], [first, second]).routine.items).map((item) => item.title)).toEqual(['Fix the build on #701']);
     });
 
+    it('keeps a re-keyed row a newer job pass re-listed after a chat turn resolved the task key', () => {
+      const task = review('t20', 701, { status: 'done', createdAt: parked, finishedAt: parked, routineFollowUps: [declare('task-701', 'Fix the build on #701', 701)] });
+      const reply = assistant('r20', answered, { text: 'CEZ:ROUTINE-FOLLOW-UP {"state":"resolved","key":"task-701","evidence":"fixed"}' });
+      const relisted = job('j20', later, { routineFollowUps: [declare('job-701', 'Fix the build on #701', 701)] });
+      expect(open(project([task], [reply, relisted]).routine.items)).toHaveLength(1);
+    });
+
     it('closes a re-keyed item when a chat turn resolves its first key', () => {
       const first = job('j12', asked, { routineFollowUps: [declare('cla-601', 'Get the agreement signed on #601', 601)] });
       const second = job('j13', later, { routineFollowUps: [declare('agreement-601', 'Get agreement signed: #601', 601)] });
