@@ -676,6 +676,68 @@ describe('GoalChecklistSection', () => {
     expect(removalAction(title).getAttribute('aria-disabled')).toBe('true')
   })
 
+  it('groups open items whose work sits in one open PR under one collapsed row, counting items (item-4a914d)', () => {
+    const shared = { projectId: 'shop', number: 81, url: 'https://github.com/acme/checkout/pull/81' }
+    mocks.prStatus['shop#81'] = 'ready'
+    mocks.prStatus['shop#82'] = 'draft'
+    const onMarkDone = vi.fn()
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [
+          mine('a', 'Fix badge spacing', false),
+          mine('b', 'Polish empty state', false),
+          mine('c', 'Tidy toolbar', false),
+          mine('d', 'Write release notes', false),
+          mine('e', 'Separate fix', false),
+        ] },
+        checklistOrder: ['d', 'b', 'a', 'c', 'e'],
+        itemWork: {
+          a: { state: 'fixed', prs: [shared] },
+          b: { state: 'fixed', prs: [shared] },
+          c: { state: 'fixed', prs: [shared] },
+          e: { state: 'fixed', prs: [{ projectId: 'shop', number: 82 }] },
+        },
+      }),
+      onMarkDone,
+    })
+    const open = document.querySelector<HTMLElement>('[data-slot="whats-left-open"]')!
+    const group = open.querySelector<HTMLElement>('[data-slot="goal-checklist-pr-group-shop#81"]')!
+    // One row stands for the three items, in place of the highest-placed of them.
+    expect([...open.children].map((child) => child.firstElementChild?.getAttribute('data-slot'))).toEqual([
+      'whats-left-item-d', 'goal-checklist-pr-group-shop#81', 'whats-left-item-e',
+    ])
+    expect(within(group).getByText('ready to merge · 3 items')).toBeTruthy()
+    expect(within(group).getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([shared.url])
+    expect(group.querySelector('[data-slot^="whats-left-item-"]')).toBeNull()
+    expect(within(open).getByText('#82')).toBeTruthy()
+    expect(screen.getByText('5 left')).toBeTruthy()
+
+    const toggle = within(group).getByRole('button', { name: 'Pull request #81, ready to merge · 3 items' })
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    const members = group.querySelector<HTMLElement>('[data-slot="goal-checklist-pr-group-items"]')!
+    expect([...members.querySelectorAll('[data-slot^="whats-left-item-"]')].map((row) => row.getAttribute('data-slot'))).toEqual([
+      'whats-left-item-b', 'whats-left-item-a', 'whats-left-item-c',
+    ])
+    // The shared PR shows once, on the group, not again on each item.
+    expect(members.querySelectorAll('[data-slot="pr-chip"]')).toHaveLength(0)
+    fireEvent.click(document.querySelector('[data-slot="whats-left-done-anyway"]')!)
+    expect(onMarkDone).toHaveBeenCalledWith(['Fix badge spacing', 'Polish empty state', 'Tidy toolbar', 'Write release notes', 'Separate fix'])
+  })
+
+  it('keeps a PR only one open item carries on that item, and never groups merged PRs', () => {
+    const pr = (number: number) => ({ projectId: 'shop', number })
+    mocks.prStatus = { 'shop#90': 'merged', 'shop#91': 'ready' }
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('a', 'First merged fix', false), mine('b', 'Second merged fix', false), mine('c', 'Lone fix', false)] },
+        itemWork: { a: { state: 'finished', prs: [pr(90)] }, b: { state: 'finished', prs: [pr(90)] }, c: { state: 'fixed', prs: [pr(91)] } },
+      }),
+    })
+    expect(document.querySelector('[data-slot^="goal-checklist-pr-group-"]')).toBeNull()
+    expect(document.querySelectorAll('[data-slot="whats-left-open"] > *')).toHaveLength(3)
+  })
+
   it('on a phone, marks the goal done from the list, anyway with its open titles', () => {
     const onMarkDone = vi.fn()
     renderSection({ goal: baseGoal({ checklist: { mine: [mine('a', 'Badge overlaps', false)] } }), onMarkDone })

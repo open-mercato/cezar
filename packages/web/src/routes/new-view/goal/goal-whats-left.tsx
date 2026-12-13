@@ -419,10 +419,18 @@ export function deriveWhatsLeftItems(
     })
   }
 
+  // A PR row that only mirrors a PR another open item already carries adds nothing (item-4a914d).
+  // Only a routine's PR row: a goal task's PR row is the merge step (#2774), and a row waiting
+  // on the user's decision is its own work.
+  const isPrMirror = (item: WhatsLeftItem) => item.routine !== undefined && !item.done && item.id.startsWith('pr:') && item.pr !== undefined
+    && !item.decisionHref && !item.routine.needsYou && item.routine.state !== 'awaiting-you'
+  const carriedPrs = new Set(items.flatMap((item) => item.done || isPrMirror(item)
+    ? []
+    : [...(item.pr ? [item.pr] : []), ...(item.work?.prs ?? [])].map(prKey)))
   const uniqueItems: WhatsLeftItem[] = []
   const seenIds = new Set<string>()
   for (const item of items) {
-    if (seenIds.has(item.id)) continue
+    if (seenIds.has(item.id) || (isPrMirror(item) && carriedPrs.has(prKey(item.pr!)))) continue
     seenIds.add(item.id)
     uniqueItems.push(item)
   }
