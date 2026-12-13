@@ -65,14 +65,16 @@ export function artifactsBaseUrl(requestUrl: string): string | undefined {
   return /^[A-Za-z0-9:/._~%@[\]-]+$/.test(base) ? base : undefined;
 }
 
-/**
- * The cockpit origins an artifact's picker may talk to: the request's authority over both
- * `http:` and `https:` (a TLS proxy in front sees one, this server the other). `undefined` for
- * a URL that is not http(s) — the page is then served unmodified.
- */
 /** The phone app's loopback proxy page (iOS and Android alike). */
 const LOOPBACK_PARENT = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/;
 
+/**
+ * The cockpit origins an artifact's picker may talk to: the request's authority over both
+ * `http:` and `https:` (a TLS proxy in front sees one, this server the other), or, for a request
+ * tunnelled through the phone relay, the loopback `parent` it names. `undefined` for a URL that
+ * is not http(s), and for a relayed request without a valid `parent` — the page is then served
+ * unmodified, without the picker.
+ */
 export function artifactPickerOrigins(requestUrl: string, parent?: string): string[] | undefined {
   let url: URL;
   try {

@@ -5,6 +5,7 @@ import type { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runArtifactsEventSchema, runArtifactsResponseSchema } from '@open-mercato/cezar-contract';
 import { MAX_ARTIFACT_BYTES } from '../runs/artifacts.ts';
+import { runInRelayScope } from '../relay/scope.ts';
 import { artifactsDir, RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { artifactCsp, artifactPickerOrigins, artifactPickerTag, artifactsBaseUrl, artifactsFrame, openArtifact, sameFileInside } from './artifacts.ts';
@@ -327,6 +328,25 @@ describe('GET /runs/:id/artifacts[/:name]', () => {
     it('400s any other picker value', async () => {
       writeFileSync(join(dir, 'report.html'), '<p>hi</p>');
       expect((await get('/report.html?picker=true')).status).toBe(400);
+    });
+
+    it.each(['/report.html', '/pages/a.html'])('400s a parent that is not a loopback origin (%s)', async (path) => {
+      writeFileSync(join(dir, 'report.html'), '<p>hi</p>');
+      mkdirSync(join(dir, 'pages'));
+      writeFileSync(join(dir, 'pages/a.html'), '<p>a</p>');
+      expect((await get(`${path}?picker=1&parent=${encodeURIComponent('https://evil.test')}`)).status).toBe(400);
+    });
+
+    it.each(['/report.html', '/pages/a.html'])('binds a relayed picker to the parent the phone names (%s)', async (path) => {
+      writeFileSync(join(dir, 'report.html'), '<p>hi</p>');
+      mkdirSync(join(dir, 'pages'));
+      writeFileSync(join(dir, 'pages/a.html'), '<p>a</p>');
+      const url = `http://relay.invalid/api/v1/runs/${runId}/artifacts${path}?picker=1&parent=${encodeURIComponent('http://127.0.0.1:51234')}`;
+      const res = await runInRelayScope({ deviceId: 'fixture-phone' }, () => app.request(url, { headers: { host: 'relay.invalid' } }));
+      expect(res.status).toBe(200);
+      const body = await res.text();
+      expect(body).toContain('"parentOrigins":["http://127.0.0.1:51234"]');
+      expect(body).not.toContain('relay.invalid');
     });
   });
 

@@ -430,11 +430,23 @@ const PICKER_SOURCE = String.raw`(function () {
   // A tap picks on pointerup: iOS WebKit fires no click on an element without its own click
   // handler, so a tap on a plain block never reached onClick. A drag ends in pointercancel instead,
   // so scrolling still scrolls. The tap's own click (and touchend, which makes it) is swallowed.
+  // In a touch-action:none element (canvas, map, slider) a drag also ends in pointerup, not
+  // pointercancel: a pointer that travelled more than TAP_SLOP px is not a tap.
   var tapAt = 0;
+  var downX = 0;
+  var downY = 0;
+  var TAP_SLOP = 10;
+
+  function onPointerDown(event) {
+    swallow(event);
+    downX = event.clientX;
+    downY = event.clientY;
+  }
 
   function onPointerUp(event) {
     swallow(event);
     if (event.pointerType === 'mouse' || event.isPrimary === false) return;
+    if (Math.abs(event.clientX - downX) > TAP_SLOP || Math.abs(event.clientY - downY) > TAP_SLOP) return;
     tapAt = Date.now();
     pick(targetOf(event));
   }
@@ -488,7 +500,7 @@ const PICKER_SOURCE = String.raw`(function () {
     placeMarks();
   }
 
-  var SWALLOWED = ['mousedown', 'mouseup', 'pointerdown', 'touchend', 'dblclick', 'contextmenu', 'submit'];
+  var SWALLOWED = ['mousedown', 'mouseup', 'touchend', 'dblclick', 'contextmenu', 'submit'];
 
   function setActive(next) {
     if (next === active) return;
@@ -497,6 +509,7 @@ const PICKER_SOURCE = String.raw`(function () {
     document[method]('mousemove', onMove, true);
     document[method]('click', onClick, true);
     document[method]('pointerup', onPointerUp, true);
+    document[method]('pointerdown', onPointerDown, true);
     document[method]('keydown', onKey, true);
     for (var i = 0; i < SWALLOWED.length; i++) document[method](SWALLOWED[i], swallow, true);
     if (active) {
