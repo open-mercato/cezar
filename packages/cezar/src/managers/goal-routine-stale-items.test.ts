@@ -173,6 +173,35 @@ describe('routine checklist: stale rows settle themselves (item-226b11)', () => 
       expect(open(project([task], [reply, relisted]).routine.items)).toHaveLength(1);
     });
 
+    it('never lets two rows sharing a signature trade ids when a later pass re-keys both', () => {
+      const first = job('j14', asked, { routineFollowUps: [
+        declare('lint-403', 'Fix lint on PR 403', 403),
+        declare('flaky-403', 'Fix flaky test on PR 403', 403),
+      ] });
+      const second = job('j15', later, { routineFollowUps: [
+        declare('flaky-403-b', 'Fix flaky test on PR 403 again', 403),
+        declare('lint-403-b', 'Fix lint on PR 403 again', 403),
+      ] });
+      const firstIds = new Set(open(project([], [first]).routine.items).map((item) => item.id));
+      const rows = open(project([], [first, second]).routine.items);
+      expect(rows).toHaveLength(2);
+      expect(rows.some((item) => firstIds.has(item.id))).toBe(false);
+      const reply = assistant('r15', '2026-12-08T09:00:00.000Z', { text: 'CEZ:ROUTINE-FOLLOW-UP {"state":"resolved","key":"lint-403","evidence":"lint is green"}' });
+      expect(open(project([], [first, second, reply]).routine.items).map((item) => item.title).sort())
+        .toEqual(['Fix flaky test on PR 403 again', 'Fix lint on PR 403 again']);
+    });
+
+    it('reads PR references, never a bare #N that may be an issue', () => {
+      const plain = (key: string, title: string) => ({ key, state: 'action' as const, title, evidence: 'noted' });
+      const id = (messages: ManagerMessage[]) => open(project([], messages).routine.items).map((item) => item.id);
+      const issue1 = job('j16', asked, { routineFollowUps: [plain('crash-77', 'Fix the crash in #77')] });
+      const issue2 = job('j17', later, { routineFollowUps: [plain('crash-77-b', 'Fix the crash in #77')] });
+      expect(id([issue1, issue2])).not.toEqual(id([issue1]));
+      const pr1 = job('j16', asked, { routineFollowUps: [plain('rebase-78', 'Rebase pull request #78')] });
+      const pr2 = job('j17', later, { routineFollowUps: [plain('rebase-78-b', 'Rebase PR 78 on main')] });
+      expect(id([pr1, pr2])).toEqual(id([pr1]));
+    });
+
     it('closes a re-keyed item when a chat turn resolves its first key', () => {
       const first = job('j12', asked, { routineFollowUps: [declare('cla-601', 'Get the agreement signed on #601', 601)] });
       const second = job('j13', later, { routineFollowUps: [declare('agreement-601', 'Get agreement signed: #601', 601)] });

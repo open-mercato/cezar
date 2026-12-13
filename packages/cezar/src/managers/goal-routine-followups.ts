@@ -64,10 +64,11 @@ function itemId(routineId: string | undefined, ...parts: string[]) {
   return `routine:follow-up:${createHash('sha256').update(JSON.stringify([routineId, ...parts])).digest('hex')}`;
 }
 
-/** Same verb on the same referenced PRs: one row however a later pass rewords or re-keys it. Briefs keep their own keys. */
+/** Same verb on the same referenced PRs: one row however a later pass rewords or re-keys it. Briefs keep their own keys.
+ * A bare `#N` may be an issue, so only `PR N` / `pull request #N`, `[[pr:…]]`, `/pull/N` and the url count. */
 function workSignature(routine: string, entry: Extract<RoutineFollowUp, { state: 'action' }>): string | undefined {
   if (entry.snapshot) return undefined;
-  const numbers = new Set([...entry.title.matchAll(/\[\[pr:[^\]/]+\/(\d+)\]\]|\/pull\/(\d+)|#(\d+)\b/g)]
+  const numbers = new Set([...entry.title.matchAll(/\[\[pr:[^\]/]+\/(\d+)\]\]|\/pull\/(\d+)|\b(?:PR|pull request)\s*#?(\d+)\b/gi)]
     .map((match) => Number(match[1] ?? match[2] ?? match[3])));
   const url = prNumberOf(entry.url);
   if (url !== undefined) numbers.add(url);
@@ -123,7 +124,7 @@ export function projectRoutineFollowUps(
   const jobListed = new Map<string, { routine: string; launch: number }>();
   // A task run's own actions are not the job's to re-list: only its resolve, PR end or a dismissal settles them.
   const taskDeclared = new Set<string>();
-  const signatures = new Map<string, string>();
+  const signatures = new Map<string, Set<string>>();
   const keyIds = new Map<string, string>();
   const declared = (origin: Origin, launch: string, at: string, source: string, entries: readonly RoutineFollowUp[] | undefined, job = false) => {
     const routine = origin.routineId ?? '';
@@ -133,11 +134,13 @@ export function projectRoutineFollowUps(
     for (const entry of entries ?? []) {
       const keyId = itemId(origin.routineId, 'declared', entry.key);
       const signature = entry.state === 'action' ? workSignature(routine, entry) : undefined;
-      const alias = signature ? signatures.get(signature) : undefined;
+      // Only an unambiguous earlier row is reused: two rows sharing a signature never trade ids.
+      const earlier = signature ? signatures.get(signature) : undefined;
+      const alias = earlier?.size === 1 ? earlier.values().next().value : undefined;
       const id = keyIds.get(keyId) ?? (alias && !claimed.has(alias) ? alias : keyId);
       keyIds.set(keyId, id);
       claimed.add(id);
-      if (signature && !signatures.has(signature)) signatures.set(signature, id);
+      if (signature) signatures.set(signature, new Set([...signatures.get(signature) ?? [], id]));
       if (job && entry.state === 'action' && (jobListed.get(id)?.launch ?? -Infinity) <= launchTime) jobListed.set(id, { routine, launch: launchTime });
       if (!job && entry.state === 'action') taskDeclared.add(id);
       const detail = { ...origin, id, evidence: entry.evidence, ...(entry.url ? { resultUrl: entry.url } : {}) };
