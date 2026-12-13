@@ -427,9 +427,26 @@ const PICKER_SOURCE = String.raw`(function () {
     if (event.stopImmediatePropagation) event.stopImmediatePropagation();
   }
 
+  // A tap picks on pointerup: iOS WebKit fires no click on an element without its own click
+  // handler, so a tap on a plain block never reached onClick. A drag ends in pointercancel instead,
+  // so scrolling still scrolls. The tap's own click (and touchend, which makes it) is swallowed.
+  var tapAt = 0;
+
+  function onPointerUp(event) {
+    swallow(event);
+    if (event.pointerType === 'mouse' || event.isPrimary === false) return;
+    tapAt = Date.now();
+    pick(targetOf(event));
+  }
+
   function onClick(event) {
     swallow(event);
-    var el = targetOf(event);
+    // The click a tap already picked from: picking again would open a second note on it.
+    if (Date.now() - tapAt < 800) return;
+    pick(targetOf(event));
+  }
+
+  function pick(el) {
     if (!el) return;
     // Clicking a framed element opens ITS note again — the draft being written about it, or the
     // note already sent. It is not picked twice, and it is not deselected: that is the note's
@@ -471,7 +488,7 @@ const PICKER_SOURCE = String.raw`(function () {
     placeMarks();
   }
 
-  var SWALLOWED = ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'dblclick', 'contextmenu', 'submit'];
+  var SWALLOWED = ['mousedown', 'mouseup', 'pointerdown', 'touchend', 'dblclick', 'contextmenu', 'submit'];
 
   function setActive(next) {
     if (next === active) return;
@@ -479,6 +496,7 @@ const PICKER_SOURCE = String.raw`(function () {
     var method = active ? 'addEventListener' : 'removeEventListener';
     document[method]('mousemove', onMove, true);
     document[method]('click', onClick, true);
+    document[method]('pointerup', onPointerUp, true);
     document[method]('keydown', onKey, true);
     for (var i = 0; i < SWALLOWED.length; i++) document[method](SWALLOWED[i], swallow, true);
     if (active) {

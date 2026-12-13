@@ -39,6 +39,13 @@ function mouse(type: string, target: Element) {
   target.dispatchEvent(new page.MouseEvent(type, { bubbles: true, cancelable: true }))
 }
 
+/** jsdom may lack `PointerEvent`; a MouseEvent carrying `pointerType` is all the picker reads. */
+function pointer(type: string, target: Element, pointerType: 'mouse' | 'touch') {
+  const event = new page.MouseEvent(type, { bubbles: true, cancelable: true })
+  Object.defineProperties(event, { pointerType: { value: pointerType }, isPrimary: { value: true } })
+  target.dispatchEvent(event)
+}
+
 const hoverBox = () => page.document.querySelector<HTMLElement>('[data-cezar-design=box]')
 const marks = () => [...page.document.querySelectorAll<HTMLElement>('[data-cezar-design=mark]')]
 const shown = (node: HTMLElement | null) => node !== null && node.style.display !== 'none'
@@ -126,6 +133,35 @@ describe('selecting an element', () => {
     await settle()
     expect(posted.filter((message) => message.type === 'picked')).toHaveLength(1)
     expect(posted.at(-1)).toMatchObject({ type: 'mark-clicked', key })
+  })
+
+  it('picks on a touch tap, without the click iOS never sends for a plain element', async () => {
+    const title = page.document.querySelector('#title')!
+    pointer('pointerup', title, 'touch')
+    expect(marks()).toHaveLength(1)
+    await settle()
+    expect(posted.filter((message) => message.type === 'picked')).toHaveLength(1)
+  })
+
+  it('swallows the tap\'s own click: the app never runs it and the element is not picked twice', async () => {
+    const button = page.document.querySelector('.buy')!
+    pointer('pointerup', button, 'touch')
+    const touchEnd = new page.Event('touchend', { bubbles: true, cancelable: true })
+    button.dispatchEvent(touchEnd)
+    expect(touchEnd.defaultPrevented).toBe(true)
+    mouse('click', button)
+    await settle()
+    expect((page as unknown as { clicked?: boolean }).clicked).toBeUndefined()
+    expect(posted.filter((message) => message.type === 'picked')).toHaveLength(1)
+    expect(posted.some((message) => message.type === 'mark-clicked')).toBe(false)
+  })
+
+  it('leaves a mouse to its click, as before', () => {
+    const button = page.document.querySelector('.buy')!
+    pointer('pointerup', button, 'mouse')
+    expect(marks()).toHaveLength(0)
+    mouse('click', button)
+    expect(marks()).toHaveLength(1)
   })
 
   it('leaves Esc to the cockpit: it is reported, and the picker keeps selecting', async () => {

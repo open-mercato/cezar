@@ -429,4 +429,16 @@ describe('the artifact picker script', () => {
     expect(artifactPickerOrigins('not a url')).toBeUndefined();
     expect(artifactPickerOrigins('file:///tmp/a.html')).toBeUndefined();
   });
+
+  it('talks to the phone page a relayed request names, and only to a loopback one', () => {
+    const relayed = 'http://relay.invalid/api/v1/runs/r/artifacts/a.html?picker=1';
+    expect(artifactPickerOrigins(relayed, 'http://127.0.0.1:51234')).toEqual(['http://127.0.0.1:51234']);
+    expect(artifactPickerOrigins(relayed)).toBeUndefined();
+    expect(artifactPickerOrigins(relayed, 'https://example.test')).toBeUndefined();
+    // Outside the relay the request's own authority wins; a named parent is ignored.
+    expect(artifactPickerOrigins('http://127.0.0.1:4321/api/v1/runs/r/artifacts/a.html', 'http://127.0.0.1:9')).toEqual([
+      'http://127.0.0.1:4321',
+      'https://127.0.0.1:4321',
+    ]);
+  });
 });
