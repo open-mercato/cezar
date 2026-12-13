@@ -386,6 +386,13 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   // `groupOf` is read once per focus request; as a dependency it would cancel the scroll on every render.
   }, [focusItem, focusOpen, focusDone, checklistKey])
 
+  // PR statuses can arrive after the focus request; open the member's group once it is known.
+  const focusGroup = focusOpen && focusItem ? groupOf.get(focusItem.id)?.key : undefined
+  useEffect(() => {
+    if (!focusGroup) return
+    setExpanded((prev) => prev.has(`group:${focusGroup}`) ? prev : new Set([...prev, `group:${focusGroup}`]))
+  }, [focusGroup, focusItem?.key])
+
   const toggleExpand = (id: string) =>
     setExpanded((prev) => {
       const next = new Set(prev)
@@ -511,6 +518,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
           goalId={goal.id}
           items={listedItems}
           savedOrder={goal.checklistOrder}
+          expand={(id) => groupOf.get(id)?.ids}
           touch={compactReorder}
           reordering={reordering}
           isRunning={isRunning}

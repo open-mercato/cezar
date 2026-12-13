@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   runs: [] as unknown[],
   prStatus: {} as Record<string, ReferenceStatus>,
   scrollInto: vi.fn(),
+  reorder: vi.fn(async ({ order }: { order: string[] }) => ({ goal: { checklistOrder: order } })),
 }))
 
 vi.mock('@/lib/scroll-within', async (importOriginal) => ({
@@ -29,6 +30,7 @@ vi.mock('@/lib/scroll-within', async (importOriginal) => ({
 vi.mock('./goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useUpdateGoal: () => ({ mutate: mocks.updateGoal, mutateAsync: vi.fn(), isPending: false }),
+  useReorderGoalChecklist: () => ({ mutateAsync: mocks.reorder, isPending: false, variables: undefined }),
 }))
 vi.mock('@/api/goals', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -723,6 +725,20 @@ describe('GoalChecklistSection', () => {
     expect(members.querySelectorAll('[data-slot="pr-chip"]')).toHaveLength(0)
     fireEvent.click(document.querySelector('[data-slot="whats-left-done-anyway"]')!)
     expect(onMarkDone).toHaveBeenCalledWith(['Fix badge spacing', 'Polish empty state', 'Tidy toolbar', 'Write release notes', 'Separate fix'])
+  })
+
+  it('moves a PR group as one, saving every member together past an item between them (item-4a914d)', async () => {
+    const shared = { projectId: 'shop', number: 83 }
+    mocks.prStatus['shop#83'] = 'ready'
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: ['a', 'x', 'b', 'y', 'z'].map((id) => mine(id, `Synthetic item ${id}`, false)) },
+        checklistOrder: ['a', 'x', 'b', 'y', 'z'],
+        itemWork: { a: { state: 'fixed', prs: [shared] }, b: { state: 'fixed', prs: [shared] } },
+      }),
+    })
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Reorder Synthetic item a' }), { key: 'ArrowDown' })
+    await waitFor(() => expect(mocks.reorder).toHaveBeenCalledWith({ order: ['x', 'a', 'b', 'y', 'z'] }))
   })
 
   it('keeps a PR only one open item carries on that item, and never groups merged PRs', () => {
