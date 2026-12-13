@@ -9,7 +9,6 @@ import { NEW_VIEW_TODOS } from './todos-model'
 
 export type PhoneTabId = 'todos' | 'tasks' | 'workspaces'
 
-/** The Tasks tab's page: Running / Queued (item-4d525d). `/w/tasks` stays the full list. */
 /** The Workspaces tab's root: every workspace, one row each (prototype B `scrWsList`). */
 export const NEW_VIEW_WORKSPACES = '/w/workspaces'
 /** Inside a goal the Tasks tab becomes that goal's "Checklist N" list (item-4d525d builds the page). */
