@@ -162,7 +162,7 @@ import { applyTaskDefaults, cleanTaskDefaults, messagesTaskDefaults, taskDefault
 import { closestAntigravityEffort, isAntigravityModel, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
 import { readAgentModelSettings } from '../agent-config/models.ts';
 import { TurnStatsCollector } from './turn-stats.ts';
-import { readRoutineFollowUps, routineFollowUpInstructions } from './routine-follow-up.ts';
+import { jobRoutineFollowUpInstructions, readRoutineFollowUps } from './routine-follow-up.ts';
 import { chatPrompt, followupPrompt, goalChatPrompt, goalContextUnchanged, goalFollowupText, goalPromptParts, goalItemRemovalInstruction, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, memoryInstructionSources, sessionPreamble, watchPrompt, type SplitNudge } from './prompts.ts';
 import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
@@ -2307,7 +2307,7 @@ export class ManagerEngine {
     // A goal's routine runs in that goal's thread: its tasks file under the goal, and their follow-ups come back there.
     const goal = this.goalOfJob(id, job.id);
     if (goal) turn.goalId = goal;
-    const outcome = await this.visibleTurn(id, manager, jobPrompt(job.name, turn.goalId ? `${job.prompt}\n\n${routineFollowUpInstructions}` : job.prompt, this.openCards(id)), 'job', turn, job.name);
+    const outcome = await this.visibleTurn(id, manager, jobPrompt(job.name, turn.goalId ? `${job.prompt}\n\n${jobRoutineFollowUpInstructions}` : job.prompt, this.openCards(id)), 'job', turn, job.name);
     // Due again, so it runs as soon as the limit lifts.
     if (outcome === 'limited') {
       store.update(id, (current) => ({
