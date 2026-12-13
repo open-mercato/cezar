@@ -320,6 +320,8 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   const root = useRef<HTMLElement | null>(null)
   const setRoot = (node: HTMLElement | null) => { root.current = node }
   const focusedFor = useRef<string | null>(null)
+  const groupKnownAtFocus = useRef(true)
+  const lateFocusId = useRef<string | undefined>(undefined)
   const [doneFocus, setDoneFocus] = useState<string>()
   useEffect(() => {
     if (!doneFocus) return
@@ -373,6 +375,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
     if (focusDone) setDoneFocus(focusItem.id)
     if (focusOpen) {
       const group = groupOf.get(focusItem.id)
+      groupKnownAtFocus.current = Boolean(group)
       setExpanded((prev) => new Set([...prev, focusItem.id, ...(group ? [`group:${group.key}`] : [])]))
       setHighlighted({ key: checklistKey, ids: new Set([focusItem.id]) })
     }
@@ -390,8 +393,22 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   const focusGroup = focusOpen && focusItem ? groupOf.get(focusItem.id)?.key : undefined
   useEffect(() => {
     if (!focusGroup) return
+    // The first scroll ran while the member was hidden in an unknown group: go to it once it renders.
+    if (!groupKnownAtFocus.current && focusItem) {
+      groupKnownAtFocus.current = true
+      lateFocusId.current = focusItem.id
+    }
     setExpanded((prev) => prev.has(`group:${focusGroup}`) ? prev : new Set([...prev, `group:${focusGroup}`]))
-  }, [focusGroup, focusItem?.key])
+  }, [focusGroup, focusItem])
+  useEffect(() => {
+    const id = lateFocusId.current
+    if (!id) return
+    const target = [...root.current?.querySelectorAll<HTMLElement>('[data-slot^="whats-left-item-"]') ?? []].find((node) => node.dataset.slot === `whats-left-item-${id}`)
+    if (!target) return
+    lateFocusId.current = undefined
+    scrollIntoOwnContainer(target)
+    target.querySelector<HTMLElement>('[data-slot="checklist-item-expand"]')?.focus({ preventScroll: true })
+  }, [expanded])
 
   const toggleExpand = (id: string) =>
     setExpanded((prev) => {

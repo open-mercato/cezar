@@ -741,6 +741,22 @@ describe('GoalChecklistSection', () => {
     await waitFor(() => expect(mocks.reorder).toHaveBeenCalledWith({ order: ['x', 'a', 'b', 'y', 'z'] }))
   })
 
+  it('scrolls to and focuses a chat TODO\u2019s item once its PR group appears late (item-4a914d)', async () => {
+    const scrolled: string[] = []
+    mocks.scrollInto.mockImplementation((target: HTMLElement) => { scrolled.push(target.getAttribute('data-slot')!) })
+    const shared = { projectId: 'shop', number: 84 }
+    const items = { mine: [mine('a', 'Synthetic lead fix', false), mine('b', 'Synthetic follow-up fix', false)] }
+    // The item's PR work arrives after the focus request, so its group forms late.
+    const rerender = renderSection({ goal: baseGoal({ checklist: items }), focusItem: { id: 'b', key: 'k1' } })
+    await waitFor(() => expect(scrolled).toEqual(['whats-left-item-b']))
+    rerender(baseGoal({ checklist: items, itemWork: { a: { state: 'fixed', prs: [shared] }, b: { state: 'fixed', prs: [shared] } } }))
+    const group = document.querySelector<HTMLElement>('[data-slot="goal-checklist-pr-group-shop#84"]')!
+    expect(within(group).getByRole('button', { name: /Pull request #84/ }).getAttribute('aria-expanded')).toBe('true')
+    const button = group.querySelector('[data-slot="whats-left-item-b"] [data-slot="checklist-item-expand"]')
+    await waitFor(() => expect(scrolled).toEqual(['whats-left-item-b', 'whats-left-item-b']))
+    expect(document.activeElement).toBe(button)
+  })
+
   it('keeps a PR only one open item carries on that item, and never groups merged PRs', () => {
     const pr = (number: number) => ({ projectId: 'shop', number })
     mocks.prStatus = { 'shop#90': 'merged', 'shop#91': 'ready' }
