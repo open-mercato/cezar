@@ -745,6 +745,15 @@ describe('a goal shipped as one PR ticks items once their work is pushed into it
     expect(ticks(stamp(goal, fixes), runs, merged)).toEqual([['child-item', true, 'goal-pr'], ['separate-item', true, 'landed']]);
   });
 
+  it('keeps the manager merge gate while a child item that lands in the goal PR is still open', () => {
+    const runs = runsOf(child('child', { status: 'running' }));
+    const goal = goalWith([
+      item('child-item', 'child', { addedBy: 'manager' }),
+      item('merge-gate', 'lead', { title: 'Merge the goal PR', finalRole: 'merge', addedBy: 'manager' }),
+    ]);
+    expect(ticks(goal, runs, contextOf()).map(([id]) => id)).toEqual(['child-item', 'merge-gate']);
+  });
+
   it('never ticks review or merge gates from the goal PR', async () => {
     git('checkout', '-q', 'cez/review');
     commitFile('review-fix.ts');
