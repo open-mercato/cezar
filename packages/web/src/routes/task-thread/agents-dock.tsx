@@ -98,7 +98,11 @@ export function AgentsDock({
         />
       </button>
       {open ? (
-        <ul data-slot="agents-list" className="flex flex-col gap-[7px] px-3.5 pb-3">
+        // Capped with its own scroll: a 20-agent fan-out otherwise pushes the toggle above it out of view.
+        <ul
+          data-slot="agents-list"
+          className="flex max-h-[min(40dvh,320px)] flex-col gap-[7px] overflow-y-auto overscroll-contain px-3.5 pb-3"
+        >
           {agents.map((agent) => (
             <AgentRow key={agent.id} agent={agent} onSelect={onSelect} />
           ))}
