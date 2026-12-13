@@ -64,17 +64,11 @@ function itemId(routineId: string | undefined, ...parts: string[]) {
   return `routine:follow-up:${createHash('sha256').update(JSON.stringify([routineId, ...parts])).digest('hex')}`;
 }
 
-const CARD_VERB = /^\s*(?:please\s+)?(?:review\s+and\s+)?(?:approve|answer|accept|confirm|click|tap)\b/i;
-const CARD_NOUN = /\b(?:cards?|merges?|approvals?|questions?)\b/i;
-
-/** A declared action that only asks the user to approve or answer a card: the card is already the to-do. */
-export function cardOnlyFollowUp(entry: { title: string }): boolean {
-  return CARD_VERB.test(entry.title) && CARD_NOUN.test(entry.title);
-}
-
-/** Same verb on the same PRs: one row however the routine rewords or re-keys it. */
+/** Same verb on the same referenced PRs: one row however a later pass rewords or re-keys it. Briefs keep their own keys. */
 function workSignature(routine: string, entry: Extract<RoutineFollowUp, { state: 'action' }>): string | undefined {
-  const numbers = new Set([...entry.title.matchAll(/\d{2,}/g)].map((match) => Number(match[0])));
+  if (entry.snapshot) return undefined;
+  const numbers = new Set([...entry.title.matchAll(/\[\[pr:[^\]/]+\/(\d+)\]\]|\/pull\/(\d+)|#(\d+)\b/g)]
+    .map((match) => Number(match[1] ?? match[2] ?? match[3])));
   const url = prNumberOf(entry.url);
   if (url !== undefined) numbers.add(url);
   const verb = /^\s*([a-z]+)/i.exec(entry.title)?.[1]?.toLowerCase();
@@ -132,12 +126,15 @@ export function projectRoutineFollowUps(
   const declared = (origin: Origin, launch: string, at: string, source: string, entries: readonly RoutineFollowUp[] | undefined, job = false) => {
     const routine = origin.routineId ?? '';
     const launchTime = Date.parse(launch);
+    // Two keys in one pass are two items: a key reuses an earlier row only when this pass has not claimed it.
+    const claimed = new Set((entries ?? []).flatMap((entry) => keyIds.get(itemId(origin.routineId, 'declared', entry.key)) ?? []));
     for (const entry of entries ?? []) {
-      if (entry.state === 'action' && cardOnlyFollowUp(entry)) continue;
       const keyId = itemId(origin.routineId, 'declared', entry.key);
       const signature = entry.state === 'action' ? workSignature(routine, entry) : undefined;
-      const id = keyIds.get(keyId) ?? (signature && signatures.get(signature)) ?? keyId;
+      const alias = signature ? signatures.get(signature) : undefined;
+      const id = keyIds.get(keyId) ?? (alias && !claimed.has(alias) ? alias : keyId);
       keyIds.set(keyId, id);
+      claimed.add(id);
       if (signature && !signatures.has(signature)) signatures.set(signature, id);
       if (job && entry.state === 'action' && (jobListed.get(id)?.launch ?? -Infinity) <= launchTime) jobListed.set(id, { routine, launch: launchTime });
       const detail = { ...origin, id, evidence: entry.evidence, ...(entry.url ? { resultUrl: entry.url } : {}) };

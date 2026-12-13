@@ -132,26 +132,51 @@ describe('routine checklist: stale rows settle themselves (item-226b11)', () => 
       expect(open(project([], [message]).routine.items).map((item) => item.title)).toEqual(['Post the approval on 22426']);
     });
 
-    it('never lists an action that only asks to approve or answer a card', () => {
+    it('keeps real work worded like a card action', () => {
       const message = job('j4', asked, { routineFollowUps: [
-        declare('approve-cards', 'Approve 4 pending merge cards (311 first)', 311),
-        declare('answer-q', 'Answer the question card about 312', 312),
-        declare('fix-ci', 'Fix the flaky checkout test blocking 313', 313),
+        declare('answer-review-401', 'Answer the reviewer\'s questions on #401', 401),
+        declare('confirm-402', 'Confirm the merge conflict fix on #402', 402),
       ] });
-      expect(open(project([], [message]).routine.items).map((item) => item.title)).toEqual(['Fix the flaky checkout test blocking 313']);
+      expect(open(project([], [message]).routine.items).map((item) => item.title).sort())
+        .toEqual(['Answer the reviewer\'s questions on #401', 'Confirm the merge conflict fix on #402']);
+    });
+
+    it('keeps different items apart when they share a verb and a date, or a verb and a PR in one pass', () => {
+      const plain = (key: string, title: string) => ({ key, state: 'action' as const, title, evidence: 'noted' });
+      const dates = job('j10', asked, { routineFollowUps: [
+        plain('invoice-acme', 'Send invoice to Acme by 2026-12-15'),
+        plain('deck-bob', 'Send deck to Bob by 2026-12-15'),
+      ] });
+      expect(open(project([], [dates]).routine.items)).toHaveLength(2);
+      const samePr = job('j11', asked, { routineFollowUps: [
+        declare('lint-403', 'Fix lint on #403', 403),
+        declare('flaky-403', 'Fix flaky test on #403', 403),
+      ] });
+      const rows = open(project([], [samePr]).routine.items);
+      expect(rows.map((item) => item.title).sort()).toEqual(['Fix flaky test on #403', 'Fix lint on #403']);
+      const reply = assistant('r11', later, { text: 'CEZ:ROUTINE-FOLLOW-UP {"state":"resolved","key":"lint-403","evidence":"lint is green"}' });
+      expect(open(project([], [samePr, reply]).routine.items).map((item) => item.title)).toEqual(['Fix flaky test on #403']);
+    });
+
+    it('closes a re-keyed item when a chat turn resolves its first key', () => {
+      const first = job('j12', asked, { routineFollowUps: [declare('cla-601', 'Get the agreement signed on #601', 601)] });
+      const second = job('j13', later, { routineFollowUps: [declare('agreement-601', 'Get agreement signed: #601', 601)] });
+      expect(open(project([], [first, second]).routine.items)).toHaveLength(1);
+      const reply = assistant('r13', '2026-12-08T09:00:00.000Z', { text: 'CEZ:ROUTINE-FOLLOW-UP {"state":"resolved","key":"cla-601","evidence":"signed"}' });
+      expect(open(project([], [first, second, reply]).routine.items)).toEqual([]);
     });
 
     it('keeps one row for the same work when later passes reword or re-key it', () => {
       const first = job('j5', asked, { routineFollowUps: [
-        declare('sign-401', 'Get the contributor agreement signed on 401 and 402', 401),
+        declare('sign-401', 'Get the contributor agreement signed on #401 and #402', 401),
         declare('fix-403', 'Fix the lint failure on 403', 403),
       ] });
       const second = job('j6', later, { routineFollowUps: [
-        declare('agreement-401-402', 'Get agreement signed: 401, 402', 401),
+        declare('agreement-401-402', 'Get agreement signed: #401, #402', 401),
         declare('fix-403', 'Fix lint on 403 (rebased)', 403),
       ] });
       const rows = open(project([], [first, second]).routine.items);
-      expect(rows.map((item) => item.title).sort()).toEqual(['Fix lint on 403 (rebased)', 'Get agreement signed: 401, 402']);
+      expect(rows.map((item) => item.title).sort()).toEqual(['Fix lint on 403 (rebased)', 'Get agreement signed: #401, #402']);
       const firstRows = open(project([], [first]).routine.items);
       expect(rows.map((item) => item.id).sort()).toEqual(firstRows.map((item) => item.id).sort());
     });
