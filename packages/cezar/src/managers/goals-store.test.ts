@@ -336,6 +336,19 @@ describe('GoalsStore', () => {
     expect(store.session('m1', again.id)).toEqual({});
   });
 
+  it('keeps a session\'s resume meta while the transcript is the same, and drops it with a new one', () => {
+    const g = store.create('m1', { title: 'Ship checkout' }, '2026-12-01T10:00:00Z');
+    store.saveSession('m1', g.id, 's1', 'claude|');
+    const meta = { startedAt: '2026-12-01T10:00:00Z', lastAt: '2026-12-01T10:05:00Z', turns: 1, contextTokens: 40_000, contextDigest: 'abc' };
+    store.saveSessionMeta('m1', g.id, 's1', meta);
+    store.saveSession('m1', g.id, 's1', 'claude|');
+    expect(store.session('m1', g.id).meta).toEqual(meta);
+    store.saveSessionMeta('m1', g.id, 'other', { ...meta, turns: 9 });
+    expect(store.session('m1', g.id).meta?.turns).toBe(1);
+    store.saveSession('m1', g.id, 's2', 'claude|');
+    expect(store.session('m1', g.id)).toEqual({ sessionId: 's2', sessionKey: 'claude|' });
+  });
+
   it('merges a goal into another (moving tasks and routines and noting both chats) and persists checklist state', () => {
     const a = store.create('m1', { title: 'Flaky checkout test' }, '2026-12-01T10:00:00Z');
     const b = store.create('m1', { title: 'Ship checkout redesign' }, '2026-12-01T10:01:00Z');

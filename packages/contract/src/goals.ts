@@ -745,6 +745,16 @@ export const goalMessageResponseSchema = z.object({
 });
 export type GoalMessageResponse = z.infer<typeof goalMessageResponseSchema>;
 
+/** `GET …/managers/:id/chat-messages/:messageId`: where a checklist item's `fromMessageId` lives. */
+export const chatMessageLocationSchema = z.object({
+  message: managerMessageSchema,
+  thread: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('workspace') }),
+    z.object({ kind: z.literal('goal'), goalId: goalIdSchema }),
+  ]),
+});
+export type ChatMessageLocation = z.infer<typeof chatMessageLocationSchema>;
+
 // ---- a task's own goal items (`cez task items`, `cez task item link`, `cez task create --goal-item`) ----
 
 /** `GET /workspace/goal-items`: the goal the run's dispatch root is filed under, and its items. */

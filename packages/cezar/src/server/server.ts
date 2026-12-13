@@ -181,6 +181,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import {
   PROMPT_TEMPLATE_TEXT_MAX,
+  patchPromptTemplatesInputSchema,
   automationListPreferencesSchema,
   setWorkspaceUiStateInputSchema,
   setWorkspaceConfigInputSchema,
@@ -648,6 +649,8 @@ export interface ServerDeps {
   relay?: RelayService;
   /** Test seam: the agent backend a manager turn talks to (spec 2026-10-31-managers). */
   managerRunnerFor?: ManagerEngineDeps['runnerFor'];
+  /** Test seam: the manager's follow-up coalesce window (`FOLLOWUP_COALESCE_MS`). */
+  managerFollowupCoalesceMs?: number;
   /** Test seam: the Questions inbox's providers (spec 2026-11-17-questions-inbox); default the real ones. */
   questionProviders?: { task?: QuestionProvider; manager?: QuestionProvider };
   reviewPublishTask?: ReturnType<typeof createReviewPublishTask>;
@@ -1514,6 +1517,14 @@ function capUiStateKeys(data: unknown, ctx: z.RefinementCtx): void {
 // that by dropping the whole PUT from the route schema rather than erroring — both ui-state PUTs
 // silently vanished from `AppType`. Concrete consts keep them visible to `hc`.
 const uiStateBody = uiStateSchema.superRefine(capUiStateKeys);
+
+// Serializes the prompt-templates read-merge-write (#2749) within this process.
+let promptTemplatesTail: Promise<unknown> = Promise.resolve();
+function withPromptTemplatesLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = promptTemplatesTail.then(fn, fn);
+  promptTemplatesTail = run.catch(() => undefined);
+  return run;
+}
 
 /**
  * Query schemas for the READ routes — deliberately permissive.
@@ -4978,6 +4989,31 @@ export function createAppParts(deps: ServerDeps) {
         return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
       }
       return c.json(merged);
+    })
+
+    // #2749: merge one session's template edits into the CURRENT stored list, so a stale cockpit
+    // cannot drop templates another session saved. Serialized: read-merge-write must not interleave.
+    .patch('/ui-state/prompt-templates', jsonZodValidator(patchPromptTemplatesInputSchema), async (c) => {
+      const { root: repoRoot, dataDir } = c.get('project');
+      const patch = c.req.valid('json');
+      return withPromptTemplatesLock(async () => {
+        const current = await readUiState(repoRoot);
+        const base = Array.isArray(current.promptTemplates) ? current.promptTemplates : (patch.seed ?? []);
+        const removed = new Set(patch.remove ?? []);
+        const upserts = new Map((patch.upsert ?? []).map((t) => [t.id, t]));
+        const next = base.filter((t) => !removed.has(t.id)).map((t) => upserts.get(t.id) ?? t);
+        const have = new Set(next.map((t) => t.id));
+        for (const t of upserts.values()) if (!have.has(t.id) && !removed.has(t.id)) next.push(t);
+        if (next.length > 50) return c.json({ error: 'too many prompt templates (max 50)' }, 400);
+        const merged = { ...current, promptTemplates: next };
+        try {
+          await mkdir(dataDir, { recursive: true });
+          await writeFile(uiStatePath(repoRoot), `${JSON.stringify(merged, null, 2)}\n`, 'utf8');
+        } catch (err) {
+          return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+        }
+        return c.json(merged, 200);
+      });
     });
 
   // ---- chained family: workflows (project-scoped) --------------------------
@@ -5995,7 +6031,7 @@ export function createAppParts(deps: ServerDeps) {
   };
 
   /** Both artifact-file routes: `name` is a listed name, flat or `<folder>/<file>`. */
-  const serveArtifact = async (c: Context<ProjectApiEnv>, id: string, name: string, v: string | undefined, picker?: '1') => {
+  const serveArtifact = async (c: Context<ProjectApiEnv>, id: string, name: string, v: string | undefined, picker?: '1', parent?: string) => {
     const { dataDir, store } = c.get('project');
     if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
     const runDir = artifactsDir(dataDir, id);
@@ -6005,7 +6041,7 @@ export function createAppParts(deps: ServerDeps) {
     const stream = artifact ? await openArtifact(dir, name) : null;
     if (!artifact || !stream) return c.json({ error: 'artifact not found' }, 404);
     // `?picker=1`: the Assets view's element picker, appended to HTML only; headers unchanged.
-    const origins = picker === '1' && artifact.kind === 'html' ? artifactPickerOrigins(c.req.url) : undefined;
+    const origins = picker === '1' && artifact.kind === 'html' ? artifactPickerOrigins(c.req.url, parent) : undefined;
     const body = origins ? appendToStream(stream, artifactPickerTag(origins)) : stream;
     return c.body(body, 200, artifactHeaders(artifact, artifactsCdnEnabled(), artifactsBaseUrl(c.req.url)));
   };
@@ -6750,6 +6786,8 @@ export function createAppParts(deps: ServerDeps) {
         if (admitted && 'error' in admitted) return c.json({ error: admitted.error }, 400);
         const images = resolveAttachments(parsed.data.images);
         if (typeof images === 'string') return c.json({ error: images }, 400);
+        // Read before the Continue: it writes the new runner onto the record.
+        const runnerBefore = run.runner ?? 'claude';
         const result = manager.continueRun(id, {
           text: parsed.data.text,
           images,
@@ -6763,6 +6801,11 @@ export function createAppParts(deps: ServerDeps) {
           reply: parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {},
         });
         if (!result.ok) return c.json({ error: result.error }, 409);
+        // The user picked the agent by hand: the queue keeps it there through a usage limit.
+        if ((parsed.data.agentProfile !== undefined || (parsed.data.runner !== undefined && parsed.data.runner !== runnerBefore))
+          && !managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER)) && store.getRun(id)) {
+          store.updateRun(id, { accountPinnedByUser: true });
+        }
         return c.json((answered = { continued: true as const }));
       } finally {
         if (receipt && 'settle' in receipt) receipt.settle(answered);
@@ -7067,15 +7110,15 @@ export function createAppParts(deps: ServerDeps) {
     // `?v=<n>` serves kept revision n (spec R4) from `.versions/<n>/`, same guard, same headers.
     .get('/runs/:id/artifacts/:name', paramZodValidator(artifactNameParamSchema), queryZodValidator(artifactFileQuerySchema), async (c) => {
       const { id, name } = c.req.valid('param');
-      const { v, picker } = c.req.valid('query');
-      return serveArtifact(c, id, name, v, picker);
+      const { v, picker, parent } = c.req.valid('query');
+      return serveArtifact(c, id, name, v, picker, parent);
     })
 
     // A file one folder down, at the URL a page's relative `<img src="shots/a.png">` resolves to.
     .get('/runs/:id/artifacts/:dir/:name', paramZodValidator(artifactNestedParamSchema), queryZodValidator(artifactFileQuerySchema), async (c) => {
       const { id, dir, name } = c.req.valid('param');
-      const { v, picker } = c.req.valid('query');
-      return serveArtifact(c, id, `${dir}/${name}`, v, picker);
+      const { v, picker, parent } = c.req.valid('query');
+      return serveArtifact(c, id, `${dir}/${name}`, v, picker, parent);
     })
 
     // Assess Impact (spec 2026-10-22-html-artifacts-and-impact § Serving): the server resolves and
@@ -10368,6 +10411,7 @@ export function createAppParts(deps: ServerDeps) {
     // An inactive manager's cards leave the Questions count (spec 2026-11-19-manager-deactivate).
     onActivityChange: () => refreshQuestions(),
     ...(deps.managerRunnerFor ? { runnerFor: deps.managerRunnerFor } : {}),
+    ...(deps.managerFollowupCoalesceMs !== undefined ? { followupCoalesceMs: deps.managerFollowupCoalesceMs } : {}),
     ...(deps.semaphore ? { restartGate: deps.semaphore.restartGate } : {}),
     onAccountHoldsChanged: () => {
       deps.semaphore?.notifyAccountHoldsChanged();
@@ -10969,7 +11013,7 @@ export function createAppParts(deps: ServerDeps) {
       return 'error' in created ? c.json({ error: created.error }, created.status) : c.json(created, 201);
     })
     .post('/workspace/managers/:id/actions', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerProposeActionInputSchema), async (c) => {
-      const proposed = await managerEngine.propose(c.req.valid('param').id, c.req.valid('json'));
+      const proposed = await managerEngine.propose(c.req.valid('param').id, c.req.valid('json'), c.req.header(MANAGER_TURN_TOKEN_HEADER));
       return 'error' in proposed ? c.json({ error: proposed.error }, proposed.status) : c.json(proposed, 201);
     })
     .post('/workspace/managers/:id/jobs/:jobId/run', paramZodValidator(managerJobParamSchema), async (c) => {

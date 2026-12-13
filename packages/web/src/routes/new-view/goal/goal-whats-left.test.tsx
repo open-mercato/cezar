@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { applyGoalChange, goalQueryKeys } from '@/api/goals'
 
+import type { GoalRoutineItem } from '@open-mercato/cezar-api-client'
 import type { GoalSummary, GoalTask } from './goal-data'
 import { caughtUpLine, deriveItemLinks, deriveWhatsLeftItems, GoalWhatsLeftControl, itemStatusText } from './goal-whats-left'
 
@@ -377,6 +378,25 @@ describe('deriveWhatsLeftItems: item-linked children', () => {
       ['pr:shop#325', true],
       ['item-fixed', true],
     ])
+  })
+
+  it('drops a pr: row that only mirrors a PR an open item carries, and keeps it when it waits on the user (item-4a914d)', () => {
+    const pr = { projectId: 'shop', number: 307, url: 'https://github.com/acme/shop/pull/307' }
+    const mirror = (over: Partial<GoalRoutineItem> = {}): GoalRoutineItem => ({
+      id: 'pr:shop#307', title: 'Synthetic PR title', state: 'open', routineId: 'auto-1',
+      task: { projectId: 'shop', runId: 'r-routine' }, subject: { kind: 'pr', number: 307, url: pr.url }, ...over,
+    } as GoalRoutineItem)
+    const goal = (routine: GoalRoutineItem) => baseGoal({
+      checklist: { mine: [{ id: 'item-c', title: 'Tighten retry copy', done: false }] },
+      itemWork: { 'item-c': { state: 'fixed', prs: [pr] } },
+      routineItems: [routine],
+    })
+    expect(deriveWhatsLeftItems(goal(mirror()), []).map((item) => item.id)).toEqual(['item-c'])
+    expect(deriveWhatsLeftItems(goal(mirror({ state: 'awaiting-you' })), []).map((item) => item.id)).toEqual(['item-c', 'pr:shop#307'])
+    expect(deriveWhatsLeftItems(goal(mirror({ state: 'failed' })), []).map((item) => item.id)).toEqual(['item-c', 'pr:shop#307'])
+    expect(deriveWhatsLeftItems(goal(mirror({ decision: { kind: 'task-reply' } })), []).map((item) => item.id)).toEqual(['item-c', 'pr:shop#307'])
+    const standalone = baseGoal({ routineItems: [mirror()] })
+    expect(deriveWhatsLeftItems(standalone, []).map((item) => item.id)).toEqual(['pr:shop#307'])
   })
 
   it('does not add a duplicate pr: item when an open item already shows that PR chip via itemWork', () => {

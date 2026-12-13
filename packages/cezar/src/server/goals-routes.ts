@@ -46,6 +46,7 @@ import {
   linkGoalTaskInputSchema,
   managerIdParamSchema,
   managerMessagesQuerySchema,
+  managerReviewReceiptParamSchema,
   mergeGoalInputSchema,
   moveGoalInputSchema,
   proposeGoalCompletionInputSchema,
@@ -63,6 +64,7 @@ import {
   type GoalDetailResponse,
   type GoalLifecycleResponse,
   type GoalListResponse,
+  type ChatMessageLocation,
   type GoalMessageResponse,
   type GoalResponse,
   type GoalReviewReceiptResponse,
@@ -208,8 +210,9 @@ async function withFixedItems(
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
   at: string,
   prContext: GoalPrContext,
+  caller: object = {},
 ): Promise<Goal> {
-  return applyDetectedFixes(goalsStore, managerId, goal, runsByProject, (projectId) => roots.get(projectId), at, prContext);
+  return applyDetectedFixes(goalsStore, managerId, goal, runsByProject, (projectId) => roots.get(projectId), at, prContext, undefined, caller);
 }
 
 export type RoutineToggleDeps = Pick<GoalsRoutesDeps, 'managerStore' | 'setAutomationEnabled' | 'onManagerJobsChanged'>;
@@ -460,8 +463,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const roots = projectRootsOf(sources);
       const prContext = cachedGoalPrContext(roots);
       const at = iso();
+      // One turn-taker for the whole list, so a goal page opened meanwhile gets every other git slot.
+      const listRead = {};
       const stored = await Promise.all(
-        goalsToSummarize.map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, roots, runsByProject, at, prContext)),
+        goalsToSummarize.map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, roots, runsByProject, at, prContext, listRead)),
       );
       const routineMatches = routineReads.match(sources, runsByProject);
       const decisions = workspaceDecisions(manager.id);
@@ -1195,6 +1200,26 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const result = deps.goalsStore.removeMemory(id, goalId, key);
       return 'error' in result ? c.json({ error: result.error }, result.status) : c.json(result);
     })
+    .get(
+      '/workspace/managers/:id/chat-messages/:messageId',
+      paramZodValidator(managerReviewReceiptParamSchema),
+      (c) => {
+        const { id, messageId } = c.req.valid('param');
+        if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
+        // A checklist item's fromMessageId is a user message. It may have moved to another goal
+        // or the workspace chat, and the paged thread route cannot answer "this id" on its own.
+        for (const goal of deps.goalsStore.list(id)) {
+          const message = deps.goalsStore.message(id, goal.id, messageId);
+          if (!message) continue;
+          const body: ChatMessageLocation = { message, thread: { kind: 'goal', goalId: goal.id } };
+          return c.json(body);
+        }
+        const workspace = deps.managerStore.message(id, messageId);
+        if (!workspace) return c.json({ error: 'message not found' }, 404);
+        const body: ChatMessageLocation = { message: workspace, thread: { kind: 'workspace' } };
+        return c.json(body);
+      },
+    )
     .get(
       '/workspace/managers/:id/goals/:goalId/messages',
       paramZodValidator(goalParamSchema),
