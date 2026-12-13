@@ -10,8 +10,10 @@ Risks: CSS-only; jsdom cannot measure layout, so the test pins the classes and b
 
 ## Progress
 
+PR: #2804
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix
 
-- [ ] 1.1 Cap the agents list height with its own scroll, plus regression test
+- [x] 1.1 Cap the agents list height with its own scroll, plus regression test — b3444097c
