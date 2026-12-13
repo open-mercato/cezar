@@ -158,6 +158,14 @@ describe('routine checklist: stale rows settle themselves (item-226b11)', () => 
       expect(open(project([], [samePr, reply]).routine.items).map((item) => item.title)).toEqual(['Fix flaky test on #403']);
     });
 
+    it('keeps an action a routine task declared when a newer job pass leaves it out', () => {
+      const first = job('j14', asked, { routineFollowUps: [declare('fix-701', 'Fix the build on #701', 701)] });
+      const task = review('t14', 701, { status: 'done', createdAt: parked, finishedAt: parked, routineFollowUps: [declare('fix-701', 'Fix the build on #701', 701)] });
+      const second = job('j15', later, { routineFollowUps: [] });
+      expect(open(project([task], []).routine.items).map((item) => item.title)).toEqual(['Fix the build on #701']);
+      expect(open(project([task], [first, second]).routine.items).map((item) => item.title)).toEqual(['Fix the build on #701']);
+    });
+
     it('closes a re-keyed item when a chat turn resolves its first key', () => {
       const first = job('j12', asked, { routineFollowUps: [declare('cla-601', 'Get the agreement signed on #601', 601)] });
       const second = job('j13', later, { routineFollowUps: [declare('agreement-601', 'Get agreement signed: #601', 601)] });

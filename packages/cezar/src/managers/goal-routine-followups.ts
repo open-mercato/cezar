@@ -121,6 +121,8 @@ export function projectRoutineFollowUps(
   // A job pass re-lists its open work, so its newest pass replaces the older ones' actions.
   const jobPasses = new Map<string, number>();
   const jobListed = new Map<string, { routine: string; launch: number }>();
+  // A task run's own actions are not the job's to re-list: only its resolve, PR end or a dismissal settles them.
+  const taskDeclared = new Set<string>();
   const signatures = new Map<string, string>();
   const keyIds = new Map<string, string>();
   const declared = (origin: Origin, launch: string, at: string, source: string, entries: readonly RoutineFollowUp[] | undefined, job = false) => {
@@ -137,6 +139,7 @@ export function projectRoutineFollowUps(
       claimed.add(id);
       if (signature && !signatures.has(signature)) signatures.set(signature, id);
       if (job && entry.state === 'action' && (jobListed.get(id)?.launch ?? -Infinity) <= launchTime) jobListed.set(id, { routine, launch: launchTime });
+      if (!job && entry.state === 'action') taskDeclared.add(id);
       const detail = { ...origin, id, evidence: entry.evidence, ...(entry.url ? { resultUrl: entry.url } : {}) };
       if (entry.state === 'action') {
         const keys = new Set([...declaredAt.get(id)?.keys ?? [], entry.key]);
@@ -159,7 +162,7 @@ export function projectRoutineFollowUps(
   const droppedFromSnapshot = (item: GoalRoutineItem) => {
     if (item.state === 'done') return false;
     const seen = listed.get(item.id);
-    const pass = jobListed.get(item.id);
+    const pass = taskDeclared.has(item.id) ? undefined : jobListed.get(item.id);
     return (seen !== undefined && seen.launch < (snapshots.get(seen.routine) ?? -Infinity)) ||
       (pass !== undefined && pass.launch < (jobPasses.get(pass.routine) ?? -Infinity));
   };
