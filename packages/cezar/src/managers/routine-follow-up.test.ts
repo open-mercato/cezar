@@ -38,5 +38,6 @@ describe('routine follow-up instructions', () => {
   it('tells manager-job routines that their newest pass replaces the earlier lists', () => {
     expect(jobRoutineFollowUpInstructions.startsWith(routineFollowUpInstructions)).toBe(true);
     expect(jobRoutineFollowUpInstructions).toContain(replaces);
+    expect(jobRoutineFollowUpInstructions).toContain('work still open is not an unchanged finding, so list it again');
   });
 });
