@@ -31,7 +31,7 @@ describe('NotchToggle', () => {
   it('shows the shell\'s answer and writes the flip back to it', async () => {
     const invoke = shell(false)
     render(<NotchToggle />)
-    const toggle = await screen.findByRole('switch', { name: 'Manager notch' })
+    const toggle = await screen.findByRole('switch', { name: /^Manager notch/ })
     expect(toggle.getAttribute('aria-checked')).toBe('false')
     fireEvent.click(toggle)
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('set_notch_enabled', { enabled: true }))

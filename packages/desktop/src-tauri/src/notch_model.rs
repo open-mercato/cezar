@@ -205,6 +205,33 @@ pub fn shape(rows: &[ManagerRow], error_since: &str) -> Option<NotchModel> {
     Some(NotchModel { primary, minis, overflow: others.len().saturating_sub(MAX_MINIS), active: entries })
 }
 
+/// `desktop-notch.json`'s answer: on unless it says `false`; a missing, corrupt or odd file is on.
+pub fn parse_enabled(raw: Option<&str>) -> bool {
+    raw.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok()).and_then(|value| value.get("enabled")?.as_bool()).unwrap_or(true)
+}
+
+/// Who is active, with what face and pending count; the preview text is left out because it moves
+/// on every turn. A dismissed notch comes back when this changes (#2620).
+pub fn signature(model: &NotchModel) -> String {
+    model.active.iter().map(|entry| format!("{}:{:?}:{}", entry.id, entry.face, entry.badge.as_deref().unwrap_or(""))).collect::<Vec<_>>().join("|")
+}
+
+/// Applies a click-to-dismiss. Returns what to show and what stays dismissed: the same state hides
+/// the notch, any change (or nothing active) forgets the dismissal.
+pub fn apply_dismissal(model: Option<NotchModel>, dismissed: Option<&str>) -> (Option<NotchModel>, Option<String>) {
+    match model {
+        Some(model) => {
+            let sig = signature(&model);
+            if dismissed == Some(sig.as_str()) {
+                (None, Some(sig))
+            } else {
+                (Some(model), None)
+            }
+        }
+        None => (None, None),
+    }
+}
+
 /// `GET /api/v1/workspace/managers`'s body. One malformed row is dropped, never the list.
 pub fn parse_list(body: &str) -> Option<Vec<ManagerRow>> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
@@ -345,6 +372,36 @@ mod tests {
         let model = shape(&[builder, unknown, row("3", "working")], SINCE).unwrap();
         assert_eq!(model.primary.mascot.as_deref(), Some("builder"));
         assert_eq!(model.minis.iter().map(|m| m.mascot.as_deref()).collect::<Vec<_>>(), [None, None]);
+    }
+
+    #[test]
+    fn the_switch_defaults_on_and_obeys_a_stored_off() {
+        assert!(parse_enabled(None));
+        assert!(parse_enabled(Some("not json")));
+        assert!(parse_enabled(Some(r#"{"enabled":"no"}"#)));
+        assert!(parse_enabled(Some(r#"{"enabled":true}"#)));
+        assert!(!parse_enabled(Some(r#"{"enabled":false}"#)));
+    }
+
+    #[test]
+    fn a_dismissed_notch_stays_away_until_the_state_changes() {
+        let working = shape(&[row("1", "working")], SINCE).unwrap();
+        let sig = signature(&working);
+        let (shown, kept) = apply_dismissal(Some(working.clone()), Some(&sig));
+        assert_eq!((shown, kept.as_deref()), (None, Some(sig.as_str())));
+        // Only the preview text moved: still hidden.
+        let mut chatty = row("1", "working");
+        chatty.preview = Some("new line".into());
+        assert_eq!(apply_dismissal(shape(&[chatty], SINCE), Some(&sig)).0, None);
+        // The manager now needs you: back, dismissal forgotten.
+        let mut waiting = row("1", "working");
+        waiting.pending_questions = 1;
+        let (shown, kept) = apply_dismissal(shape(&[waiting], SINCE), Some(&sig));
+        assert!(shown.is_some());
+        assert_eq!(kept, None);
+        // Nothing active forgets it, so the next activity shows.
+        assert_eq!(apply_dismissal(None, Some(&sig)), (None, None));
+        assert!(apply_dismissal(Some(working), None).0.is_some());
     }
 
     #[test]

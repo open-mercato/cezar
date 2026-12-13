@@ -40,11 +40,12 @@ export function NotchToggle() {
     <section data-slot="notch-setting" className="flex items-start justify-between gap-4">
       <div>
         <h2 className="text-sm font-semibold text-foreground">
-          <label htmlFor="notch-enabled">Manager notch</label>
+          <label htmlFor="notch-enabled">Manager notch (pill at the top of the screen)</label>
         </h2>
         <p className="text-ui text-muted-foreground">
           Shows the managers that are working or need you around the camera at the top of the
-          screen. It stays out of the way while none are. On by default.
+          screen. It stays out of the way while none are. Click the pill to hide it until a manager
+          changes; turn this off to remove it. On by default.
         </p>
       </div>
       <Switch

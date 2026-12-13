@@ -12,6 +12,7 @@
     "allow-notch-ready",
     "allow-notch-report-shape",
     "allow-notch-expand",
+    "allow-notch-dismiss",
     "allow-notch-open-manager"
   ]
 }
