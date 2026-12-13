@@ -17,3 +17,7 @@ PR: #2804
 ### Phase 1: Fix
 
 - [x] 1.1 Cap the agents list height with its own scroll, plus regression test — b3444097c
+
+### Phase 2: QA follow-up
+
+- [x] 2.1 Shrink the docks to the room under the run header — 194629d9e
