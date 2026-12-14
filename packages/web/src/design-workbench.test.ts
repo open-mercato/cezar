@@ -61,7 +61,7 @@ describe('design address', () => {
     expect(addressCommand(address)).toBe('npm run design -- SampleBox --group loading-errors')
   })
 
-  it('treats only component or scenario changes as navigation', () => {
+  it('treats only component, scenario or group changes as navigation', () => {
     const at = { component: 'A', scenario: 'ready' }
     expect(isNavigation(at, { ...at, widths: [375] })).toBe(false)
     expect(isNavigation(at, { ...at, patch: { x: 1 } })).toBe(false)

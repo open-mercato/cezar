@@ -86,7 +86,8 @@ export function DesignSwitcher({
   onPickGroup?: (component: string, group: string) => void
 }) {
   const [query, setQuery] = useState(initialQuery)
-  const [active, setActive] = useState(0)
+  // null = the default row: the first scenario in `/` (never an "All <group>" row), else the first row.
+  const [active, setActive] = useState<number | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const current = component?.toLowerCase()
@@ -209,7 +210,8 @@ export function DesignSwitcher({
         .filter((r): r is Row => Boolean(r))
       if (shown.length === 0) continue
       out.push({ type: 'header', label: `${g.label} · ${g.scenarios.length}` })
-      if (onPickGroup) {
+      // The group row only for no query or a query naming the group, so a scenario search stays a scenario search.
+      if (onPickGroup && (!query.trim() || keepAll)) {
         out.push({ type: 'group', component: entry.component, group: g.key, label: `All ${g.label}`, meta: `${g.scenarios.length} stacked`, current: g.key === group })
       }
       out.push(...shown)
@@ -219,7 +221,9 @@ export function DesignSwitcher({
   }, [mode, entries, loaded, recent, query, current, scenario, group, edited, onShowIndex, onPickGroup])
 
   const selectable = rows.map((r, i) => (r.type === 'header' ? -1 : i)).filter((i) => i >= 0)
-  const activeRow = selectable[Math.min(active, selectable.length - 1)] ?? -1
+  const defaultActive = mode === 'scenario' ? Math.max(0, selectable.findIndex((i) => rows[i]?.type === 'scenario')) : 0
+  const activeIndex = active ?? defaultActive
+  const activeRow = selectable[Math.min(activeIndex, selectable.length - 1)] ?? -1
 
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView?.({ block: 'nearest' })
@@ -251,15 +255,15 @@ export function DesignSwitcher({
         placeholder={mode === 'component' ? `Search ${entries.length} components, groups and scenarios…` : 'Search scenarios or a group…'}
         onChange={(e) => {
           setQuery(e.target.value)
-          setActive(0)
+          setActive(null)
         }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') {
             e.preventDefault()
-            setActive((a) => Math.min(selectable.length - 1, a + 1))
+            setActive(Math.min(selectable.length - 1, activeIndex + 1))
           } else if (e.key === 'ArrowUp') {
             e.preventDefault()
-            setActive((a) => Math.max(0, a - 1))
+            setActive(Math.max(0, activeIndex - 1))
           } else if (e.key === 'Enter') {
             e.preventDefault()
             choose(activeRow)
@@ -288,7 +292,7 @@ export function DesignSwitcher({
               data-slot="design-switcher-index"
               onMouseMove={() => {
                 const s = selectable.indexOf(i)
-                if (s >= 0 && s !== active) setActive(s)
+                if (s >= 0 && s !== activeIndex) setActive(s)
               }}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => choose(i)}
@@ -305,7 +309,7 @@ export function DesignSwitcher({
               data-active={i === activeRow ? 'true' : undefined}
               onMouseMove={() => {
                 const s = selectable.indexOf(i)
-                if (s >= 0 && s !== active) setActive(s)
+                if (s >= 0 && s !== activeIndex) setActive(s)
               }}
               onMouseEnter={() => {
                 if (row.type === 'component') onPrefetch(row.entry)

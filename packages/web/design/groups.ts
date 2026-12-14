@@ -65,3 +65,30 @@ export function groupIssues(scenarios: readonly { id: string; group?: string | u
   }
   return [...new Set(issues)]
 }
+
+/** `--per-group` outputs: `x.png` → `x-<group>.png`, `dir` → `dir/<group>`. */
+export function groupOutputPaths(
+  out: { sheet?: string; shotDir?: string },
+  key: string,
+): { sheet?: string; shotDir?: string } {
+  return {
+    ...(out.sheet ? { sheet: out.sheet.replace(/(\.png)?$/i, `-${key}.png`) } : {}),
+    ...(out.shotDir ? { shotDir: `${out.shotDir}/${key}` } : {}),
+  }
+}
+
+/** `--group` names resolved against a module's groups, or the CLI's error line. */
+export function pickGroups<S extends { group?: string }>(
+  groups: ScenarioGroup<S>[],
+  names: string[],
+  component: string,
+): { groups: ScenarioGroup<S>[] } | { error: string } {
+  if (groups.length === 0) return { error: `${component} declares no scenario groups (a \`group\` on its scenarios).` }
+  const unknown = names.filter((n) => !findGroup(groups, n))
+  if (unknown.length) {
+    return {
+      error: `Unknown group ${unknown.map((g) => `"${g}"`).join(', ')} in ${component}. Groups: ${groups.map((g) => g.key).join(', ')}.`,
+    }
+  }
+  return { groups: names.map((n) => findGroup(groups, n)!) }
+}

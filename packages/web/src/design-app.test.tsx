@@ -388,6 +388,40 @@ describe('DesignApp', () => {
     expect(new URLSearchParams(window.location.search).get('group')).toBeNull()
   })
 
+  it('opens the best-matching scenario, never a whole group, on Enter in the / switcher', async () => {
+    window.history.replaceState({}, '', '/design/index.html?component=GroupBox&scenario=all&group=done')
+    render(<DesignApp modules={[groupedModule()]} />)
+    await screen.findByRole('complementary', { name: 'Scenarios' })
+    const address = () => new URLSearchParams(window.location.search)
+    const enter = (query: string) => {
+      fireEvent.keyDown(window, { key: '/' })
+      const input = screen.getByRole('textbox', { name: 'Search scenarios' })
+      if (query) fireEvent.change(input, { target: { value: query } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+    }
+    // No query: the first scenario, not "All Ready".
+    enter('')
+    await waitFor(() => expect(address().get('scenario')).toBe('ready'))
+    expect(address().get('group')).toBeNull()
+    // A scenario query: that scenario, and no group row competing for it.
+    fireEvent.keyDown(window, { key: '/' })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search scenarios' }), { target: { value: 'conflicts' } })
+    expect(document.querySelector('[data-slot="design-switcher-group"]')).toBeNull()
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Search scenarios' }), { key: 'Enter' })
+    await waitFor(() => expect(address().get('scenario')).toBe('conflicts'))
+    expect(address().get('group')).toBeNull()
+    // A group's name: Enter still opens its first scenario; ArrowUp reaches "All Blocked".
+    enter('blocked')
+    await waitFor(() => expect(address().get('scenario')).toBe('blocked'))
+    fireEvent.keyDown(window, { key: '/' })
+    const input = screen.getByRole('textbox', { name: 'Search scenarios' })
+    fireEvent.change(input, { target: { value: 'blocked' } })
+    fireEvent.keyDown(input, { key: 'ArrowUp' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(address().get('group')).toBe('blocked'))
+    expect(address().get('scenario')).toBe('all')
+  })
+
   it('groups the phone scenario sheet and names the group above the scenario', async () => {
     const originalMatchMedia = window.matchMedia
     window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
