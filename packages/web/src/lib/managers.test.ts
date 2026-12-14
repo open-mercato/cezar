@@ -166,6 +166,18 @@ describe('parseManagerText', () => {
       expect(text('https://a.b/c#12')).toBe('https://a.b/c#12')
       expect(text('&#39; x')).toBe('&#39; x')
     })
+
+    it('keeps a markdown link whole when its text names a number (#2827)', () => {
+      expect(text('See [PR #12](https://example.com/pull/12) and #3')).toBe('See [PR #12](https://example.com/pull/12) and [#3](#cez-issue/alpha/3)')
+      expect(text('[PR #12][ref] then [x (#4)](https://a.b/(c))')).toBe('[PR #12][ref] then [x (#4)](https://a.b/(c))')
+      expect(text('[ref]: https://a.b #5')).toBe('[ref]: https://a.b #5')
+      expect(text('![shot #6](a.png)')).toBe('![shot #6](a.png)')
+      expect(text('`[x #7](y)`')).toBe('`[x #7](y)`')
+    })
+
+    it('still chips a marker followed by a parenthesis', () => {
+      expect(text('[[pr:alpha/8]](see) #9')).toBe('[#8](#cez-pr/alpha/8)(see) [#9](#cez-issue/alpha/9)')
+    })
   })
 
   it('leaves fenced code literal', () => {
