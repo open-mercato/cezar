@@ -1,12 +1,10 @@
 import { useQueries } from '@tanstack/react-query'
-import { GitBranchIcon } from 'lucide-react'
 import { useMemo } from 'react'
 import { Link } from 'react-router'
 
 import { runReferenceQuery } from '@/api/new-view-runs'
 import { ReferenceChip } from '@/components/reference-chip'
 import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
-import { TaskStateDot } from '@/components/task-state-dot'
 import { compactTokens } from '@/lib/format'
 import { TASK_STATE_META } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
@@ -14,6 +12,11 @@ import { cn } from '@/lib/utils'
 import { goalTaskPath } from '../paths'
 import type { GoalTask } from './goal-data'
 import { goalPrKey } from './goal-tasks'
+
+/** A branch's one name in the new view: its task's title, else the git branch (item-879fef). */
+export function branchTitle(task: { title?: string | undefined; branch?: string | undefined }): string {
+  return task.title?.trim() || task.branch || ''
+}
 
 /**
  * The new view's goal panel (item-879fef): one row per task branch — the status dot, the branch,
@@ -58,23 +61,16 @@ export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open }:
                 to={goalTaskPath(workspaceId, goalId, task.projectId, task.runId, 'changes')}
                 aria-current={selected ? 'page' : undefined}
                 data-slot="goal-branch-link"
-                title={`${task.title} · ${TASK_STATE_META[task.taskState].label}`}
-                className={cn('flex min-w-0 flex-col gap-1 rounded-lg px-2 py-1.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', task.prNumber && 'pr-20')}
+                title={`${branchTitle(task)} · ${TASK_STATE_META[task.taskState].label}`}
+                className={cn('flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', task.prNumber && 'pr-20')}
               >
-                <span className="flex min-w-0 items-center gap-2">
-                  <TaskStateDot state={task.taskState} />
-                  <GitBranchIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span data-slot="goal-branch-name" className="min-w-0 truncate font-mono text-label text-foreground">{task.branch}</span>
-                </span>
-                <span className="flex min-w-0 items-center gap-2 pl-[26px]">
-                  <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{task.title}</span>
+                  <span data-slot="goal-branch-name" className="min-w-0 flex-1 truncate text-label text-foreground">{branchTitle(task)}</span>
                   {changed && stat ? (
                     <span data-slot="goal-branch-diff" title={`+${stat.adds} −${stat.dels} in ${stat.files} ${stat.files === 1 ? 'file' : 'files'}`} className="shrink-0 font-mono text-meta tabular-nums">
                       <span className="text-success">+{compactTokens(stat.adds)}</span>
                       {stat.dels ? <span className="text-danger"> −{compactTokens(stat.dels)}</span> : null}
                     </span>
                   ) : null}
-                </span>
               </Link>
               {task.prNumber ? (
                 // Outside the row's link: the chip is its own link to the PR.

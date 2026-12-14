@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { ChevronRightIcon, GitBranchIcon } from 'lucide-react'
+import { ChevronRightIcon } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 
@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils'
 import { ManagerAskText } from '@/routes/manager/manager-reference'
 import { AskForm } from '@/routes/task-thread/ask-card'
 
+import { branchTitle } from './goal-branch-list'
 import type { GoalTask } from './goal-data'
 
 /** An open question a task asked itself (the Questions inbox's `r:` rows), keyed by its run. */
@@ -59,6 +60,8 @@ function TaskReportCard({ chip, text, branch, question }: { chip: TaskUpdateChip
   const [toggled, setToggled] = useState<boolean>()
   const expanded = toggled ?? question !== undefined
   const label = TASK_STATE_META[chip.state].label
+  const branched = Boolean(branch)
+  const name = branchTitle({ title: chip.title, branch })
   const bodyId = `task-report-${chip.messageId}`
   return (
     <article
@@ -68,31 +71,34 @@ function TaskReportCard({ chip, text, branch, question }: { chip: TaskUpdateChip
       data-asking={question ? '' : undefined}
       className={cn('min-w-0 rounded-xl border border-border bg-card', question && 'border-pending/40')}
     >
-      <div className="flex min-w-0 items-center gap-2 px-3 py-2">
+      {/* The whole line toggles (the chevron is its keyboard handle); a branch's one name is its link (item-879fef). */}
+      <div data-slot="task-report-head" onClick={() => setToggled(!expanded)} className="flex min-w-0 cursor-pointer items-center gap-2 px-3 py-2">
         <button
           type="button"
           aria-expanded={expanded}
           aria-controls={bodyId}
+          aria-label={`${expanded ? 'Hide' : 'Show'} the update from ${name}`}
           data-slot="task-report-toggle"
-          onClick={() => setToggled(!expanded)}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          onClick={(event) => { event.stopPropagation(); setToggled(!expanded) }}
+          className="flex shrink-0 items-center rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
-          <ChevronRightIcon aria-hidden="true" className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', expanded && 'rotate-90')} />
-          <TaskStateDot state={chip.state} decorative />
-          <span className="min-w-0 truncate text-label font-medium">{chip.title}</span>
-          <span className="shrink-0 text-meta text-muted-foreground">· {question ? 'Asks you' : label}</span>
+          <ChevronRightIcon aria-hidden="true" className={cn('size-3.5 text-muted-foreground transition-transform', expanded && 'rotate-90')} />
         </button>
-        {branch ? (
+        <TaskStateDot state={chip.state} decorative />
+        {branched ? (
           <Link
             to={chip.href}
             data-slot="task-report-branch"
-            title={`Open ${branch}`}
-            className="flex max-w-[45%] min-w-0 shrink items-center gap-1 rounded-md border border-border px-1.5 py-px font-mono text-meta text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            title={`Open ${name}`}
+            onClick={(event) => event.stopPropagation()}
+            className="min-w-0 truncate rounded-sm text-label font-medium outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50"
           >
-            <GitBranchIcon aria-hidden="true" className="size-3 shrink-0" />
-            <span className="truncate">{branch}</span>
+            {name}
           </Link>
-        ) : null}
+        ) : (
+          <span className="min-w-0 truncate text-label font-medium">{name}</span>
+        )}
+        <span className="shrink-0 text-meta text-muted-foreground">· {question ? 'Asks you' : label}</span>
       </div>
       <div id={bodyId} hidden={!expanded} className="flex min-w-0 flex-col gap-2.5 border-t border-border px-3 py-2.5 text-sm">
         {expanded && text.trim() ? <ChatMessageBody text={text} commands={[]} streaming={false} /> : null}

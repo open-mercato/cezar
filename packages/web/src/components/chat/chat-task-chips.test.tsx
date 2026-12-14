@@ -112,7 +112,9 @@ describe('goal task updates in the chats', () => {
     // Collapsed until asked: the report text shows only once a card opens.
     expect(container.textContent).not.toContain('The whole final message')
     const branch = cards()[1]!.querySelector('[data-slot="task-report-branch"]')!
-    expect(branch.textContent).toBe('cez/lexer')
+    // The branch is named once, by its task's title, and that name is the link (item-879fef).
+    expect(branch.textContent).toBe('Fix the lexer')
+    expect(cards()[1]!.textContent).not.toContain('cez/lexer')
     expect(branch.getAttribute('href')).toBe('/ws/delivery/goals/parser/tasks/alpha/lexer')
     expect(cards()[0]!.querySelector('[data-slot="task-report-branch"]')).toBeNull()
     const toggle = cards()[1]!.querySelector<HTMLElement>('[data-slot="task-report-toggle"]')!

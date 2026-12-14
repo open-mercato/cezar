@@ -11,13 +11,14 @@ import {
 } from 'lucide-react'
 import { hasWorkflowGraph } from '@/lib/has-workflow-graph'
 import { ManagerBackLink } from '../manager/manager-back-link'
-import { cloneElement, Fragment, isValidElement, memo, useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { cloneElement, Fragment, isValidElement, memo, useContext, useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { RunTagChips, RunTagsEditor } from '@/components/run-tags'
 import { Link as RouterLink, useLocation, useNavigate as useRouterNavigate } from 'react-router'
 import { Link, useActiveProjectId, useNavigate } from '@/lib/project-router'
 import { useInNewViewShell } from '@/routes/new-view/new-view-shell'
 import { isNewViewPathname, newViewTaskPath, runWorkflowChipTarget } from '@/routes/new-view/paths'
 import { storedView } from '@/routes/new-view/view-preference'
+import { BranchModeContext } from '@/routes/new-view/task/branch-mode'
 
 import {
   useConfig,
@@ -166,6 +167,8 @@ function RunHeaderView({
   const attention = headerAttention(run)
   const budget = budgetStop(run)
   const chrome = useRunHeaderChrome()
+  // A goal's open branch is named once, by its title: no git branch chip beside it (item-879fef).
+  const branchMode = useContext(BranchModeContext) !== null
   const actions = useRunActions(run, { onMarkedUnread })
   // The ⋯ menu's Rename… opens the title's own editor.
   const beginRename = useRef<() => void>(() => {})
@@ -230,7 +233,7 @@ function RunHeaderView({
               {statusLabel && !simple ? <StatusChip label={statusLabel} className="max-md:hidden" /> : null}
               {/* A closed task keeps a word too — quiet text, not a pill (calm when done). */}
               {quietWord && !simple ? <QuietStatusWord word={quietWord} title={idleClosedDetail(run)} className="max-md:hidden" /> : null}
-              {simple && run.branch && !chrome?.lead ? <span className="min-w-0 shrink text-xs text-muted-foreground"><CopyBranchChip branch={run.branch} /></span> : null}
+              {simple && run.branch && !chrome?.lead && !branchMode ? <span className="min-w-0 shrink text-xs text-muted-foreground"><CopyBranchChip branch={run.branch} /></span> : null}
               {/* No "+ Tag" in the simple header: the ⋯ menu's Tags… mounts the picker for as long as it is open. */}
               {simple && tagsOpen ? <span className="text-xs text-muted-foreground"><RunTagsEditor run={run} open onOpenChange={setTagsOpen} /></span> : null}
               {/* In the title row so a folded header still shows it (main had it here). */}
