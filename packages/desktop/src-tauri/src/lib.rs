@@ -1106,14 +1106,7 @@ fn restart_to_update(app: AppHandle, window: WebviewWindow, shell: tauri::State<
     }
     let shell = shell.inner().clone();
     std::thread::spawn(move || {
-        // macOS and Linux install in place at the end of a fetch: restarting mid-replace could
-        // start a half-swapped app, so let a newer fetch in flight finish and take what is ready
-        // then. A download is waited on up to the limit and then abandoned (it never installs);
-        // an install is always waited out. Windows only holds bytes until here.
-        if !cfg!(windows) && shell.shell_update.is_fetching() {
-            splash_reset(&window, "Finishing the update download…", "");
-            shell.shell_update.wait_for_fetch(RESTART_FETCH_WAIT, Duration::from_millis(250));
-        }
+        settle_shell_update_fetch(&shell, &window);
         let version = shell.shell_update.ready_version().unwrap_or_default();
         splash_reset(&window, "Restarting to update…", &format!("cezar desktop {version}"));
         // Taken first: the supervisor then sees a quit, not a crash, and relaunches nothing.
@@ -1131,8 +1124,18 @@ fn restart_to_update(app: AppHandle, window: WebviewWindow, shell: tauri::State<
     Ok(())
 }
 
-/// How long "Restart now" waits for a newer shell still downloading.
+/// How long a restart waits for a newer shell still downloading.
 const RESTART_FETCH_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// Before any restart: macOS and Linux install in place at the end of a fetch, and restarting
+/// mid-replace could start a half-swapped app. A download is waited on up to the limit and then
+/// abandoned (it never installs); an install is always waited out. Windows only holds bytes.
+fn settle_shell_update_fetch(shell: &Shell, window: &WebviewWindow) {
+    if !cfg!(windows) && shell.shell_update.is_fetching() {
+        splash_reset(window, "Finishing the update…", "");
+        shell.shell_update.wait_for_fetch(RESTART_FETCH_WAIT, Duration::from_millis(250));
+    }
+}
 
 /// The fetched update the platform could not install in place (Windows). Its installer exits
 /// this process; with `relaunch` it starts the new app itself. Taken once, so the `Exit` that a
@@ -1450,6 +1453,8 @@ fn restart_app(app: AppHandle, window: WebviewWindow, shell: tauri::State<'_, Ar
         if shell.shell_update.ready_version().is_none() && !shell.shell_update.is_fetching() {
             install_shell_update_now(&app, &window);
         }
+        // …and one installing in place right now must finish before the restart below.
+        settle_shell_update_fetch(&shell, &window);
         update_cezar_if_newer(&app, &shell);
         splash_reset(&window, "Restarting cezar…", "");
         if let Some(mut child) = shell.child.lock().unwrap().take() {
@@ -3056,6 +3061,17 @@ mod tests {
         assert!(before_macos_only.contains("invoke('restart_to_update')"));
         let capability = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/default.json")).unwrap();
         assert!(capability.contains("\"allow-restart-to-update\""));
+    }
+
+    #[test]
+    fn every_restart_settles_a_shell_update_installing_in_place() {
+        // Restarting while the plugin replaces the bundle starts a half-swapped app (macOS, AppImage).
+        let source = include_str!("lib.rs");
+        for command in ["fn restart_to_update(", "fn restart_app("] {
+            let body = source.split(command).nth(1).expect(command);
+            let body = &body[..body.find("app.restart()").expect("restarts")];
+            assert!(body.contains("settle_shell_update_fetch("), "{command} must wait out a fetch in flight");
+        }
     }
 
     #[test]
