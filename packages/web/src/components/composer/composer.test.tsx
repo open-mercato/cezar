@@ -15,6 +15,7 @@ import {
 } from './composer-attachments'
 import { resetStaging } from './attachment-staging'
 import { Composer, type ComposerProps } from './composer'
+import { decodeTextPreview, TEXT_PREVIEW_LIMIT } from './attachment-preview'
 
 beforeAll(() => {
   // cmdk scrolls the selected item into view; jsdom has no scrollIntoView.
@@ -291,18 +292,48 @@ describe('focus never falls to the page', () => {
     fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
     fireEvent.click(await screen.findByLabelText('Preview a.png'))
     const dialog = await screen.findByRole('dialog')
+    const root = document.querySelector<HTMLElement>('[data-slot="composer"]')!
     fireEvent.dragEnter(dialog, { dataTransfer: { files: [pngFile('b.png')], types: ['Files'] } })
+    expect(root.dataset.dragging).toBeUndefined()
     fireEvent.drop(dialog, { dataTransfer: { files: [pngFile('b.png')] } })
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(screen.queryByLabelText('Remove b.png')).toBeNull()
     expect(screen.getAllByLabelText(/^Remove /)).toHaveLength(1)
   })
 
+  it('closing the preview returns focus to the thumbnail, not the field', async () => {
+    const { textarea } = renderComposer()
+    fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
+    textarea.focus()
+    fireEvent.click(await screen.findByLabelText('Preview a.png'))
+    fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(document.activeElement).toBe(screen.getByLabelText('Preview a.png'))
+  })
+
+  it('says a binary file has no preview', async () => {
+    const { textarea } = renderComposer()
+    paste(textarea, [textFile('report.pdf', 'application/pdf', '%PDF')])
+    fireEvent.click(await screen.findByLabelText('Preview report.pdf'))
+    expect((await screen.findByRole('dialog')).textContent).toContain('No preview for this file type')
+  })
+
+  it('cuts a long text preview at 20 KB and says so', async () => {
+    const { textarea } = renderComposer()
+    paste(textarea, [textFile('build.log', 'text/plain', 'x'.repeat(TEXT_PREVIEW_LIMIT + 500))])
+    fireEvent.click(await screen.findByLabelText('Preview build.log'))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.querySelector('pre')!.textContent).toHaveLength(TEXT_PREVIEW_LIMIT)
+    expect(dialog.querySelector('[data-slot="attachment-preview-truncated"]')).toBeTruthy()
+  })
+
   it('previews a text attachment\'s contents', async () => {
     const { textarea } = renderComposer()
     paste(textarea, [textFile('notes.md', 'text/markdown', '# synthetic heading')])
     fireEvent.click(await screen.findByLabelText('Preview notes.md'))
-    expect((await screen.findByRole('dialog')).textContent).toContain('# synthetic heading')
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('# synthetic heading')
+    expect(dialog.querySelector('[data-slot="attachment-preview-truncated"]')).toBeNull()
     expect(screen.getByLabelText('Remove notes.md')).toBeTruthy()
   })
 
@@ -1162,5 +1193,25 @@ describe('host seams (R4: the /new hero)', () => {
   it('without autoFocus the composer never steals focus', () => {
     const { textarea } = renderComposer()
     expect(document.activeElement).not.toBe(textarea)
+  })
+})
+
+describe('decodeTextPreview', () => {
+  const b64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)))
+
+  it('drops a multibyte character cut at the limit instead of mangling it', () => {
+    // 'é' is two bytes; one byte short of the limit puts its second byte past the cut.
+    const preview = decodeTextPreview({ mediaType: 'text/plain', data: b64('a'.repeat(TEXT_PREVIEW_LIMIT - 1) + 'é' + 'tail') })!
+    expect(preview.truncated).toBe(true)
+    expect(preview.text).toBe('a'.repeat(TEXT_PREVIEW_LIMIT - 1))
+    expect(preview.text).not.toContain('\uFFFD')
+  })
+
+  it('keeps a short file whole', () => {
+    expect(decodeTextPreview({ mediaType: 'text/plain', data: b64('héllo') })).toEqual({ text: 'héllo', truncated: false })
+  })
+
+  it('has no text preview for a binary type', () => {
+    expect(decodeTextPreview({ mediaType: 'application/pdf', data: b64('%PDF') })).toBeNull()
   })
 })

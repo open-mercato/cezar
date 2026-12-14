@@ -1,42 +1,73 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 
 import type { PendingAttachment } from './composer-attachments'
 
 /** A text preview is capped so a large log can't stall the dialog. */
-const TEXT_PREVIEW_LIMIT = 20_000
+export const TEXT_PREVIEW_LIMIT = 20_000
 
 const TEXT_TYPES = /^(text\/|application\/(json|xml|x-yaml|yaml|x-sh|javascript|typescript))/
 
-function decodeText(attachment: PendingAttachment): string | null {
+/** Decoded bytes of a base64 string, without the padding. */
+function base64ByteLength(data: string): number {
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
+  return Math.floor((data.length * 3) / 4) - padding
+}
+
+/** The first TEXT_PREVIEW_LIMIT bytes as text; a multibyte character cut at the limit is dropped, not mangled. */
+export function decodeTextPreview(attachment: Pick<PendingAttachment, 'mediaType' | 'data'>): { text: string; truncated: boolean } | null {
   if (!TEXT_TYPES.test(attachment.mediaType)) return null
   try {
-    const bytes = Uint8Array.from(atob(attachment.data.slice(0, Math.ceil(TEXT_PREVIEW_LIMIT / 3) * 4)), (c) => c.charCodeAt(0))
-    return new TextDecoder().decode(bytes)
+    const truncated = base64ByteLength(attachment.data) > TEXT_PREVIEW_LIMIT
+    const binary = atob(attachment.data.slice(0, Math.ceil(TEXT_PREVIEW_LIMIT / 3) * 4)).slice(0, TEXT_PREVIEW_LIMIT)
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0))
+    // `stream: true` holds back an incomplete trailing sequence instead of emitting U+FFFD.
+    return { text: new TextDecoder().decode(bytes, { stream: truncated }), truncated }
   } catch {
     return null
   }
 }
 
 /** Opens a staged attachment from the composer: the image full size, or a text file's contents. */
-export function AttachmentPreviewDialog({ attachment, onOpenChange }: { attachment: PendingAttachment | null; onOpenChange: (open: boolean) => void }) {
-  const text = useMemo(() => (attachment && !attachment.isImage ? decodeText(attachment) : null), [attachment])
+export function AttachmentPreviewDialog({ attachment, onOpenChange, returnFocusTo }: {
+  attachment: PendingAttachment | null
+  onOpenChange: (open: boolean) => void
+  /** Where focus lands on close (the thumbnail). Never the field, which would raise a phone keyboard. */
+  returnFocusTo?: () => HTMLElement | null
+}) {
+  // Keep the last attachment while the dialog animates closed.
+  const [shown, setShown] = useState(attachment)
+  if (attachment && attachment !== shown) setShown(attachment)
+  const text = useMemo(() => (shown && !shown.isImage ? decodeTextPreview(shown) : null), [shown])
   return (
     <Dialog open={attachment !== null} onOpenChange={onOpenChange}>
-      {attachment ? (
-        <DialogContent data-slot="attachment-preview" className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)] sm:max-w-3xl">
+      {shown ? (
+        <DialogContent
+          data-slot="attachment-preview"
+          className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-3xl"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            const target = returnFocusTo?.()
+            if (target?.isConnected) target.focus({ preventScroll: true })
+          }}
+        >
           <div className="min-w-0 pr-6">
-            <DialogTitle className="truncate text-sm">{attachment.name}</DialogTitle>
+            <DialogTitle className="truncate text-sm">{shown.name}</DialogTitle>
             <DialogDescription className="sr-only">Attachment preview</DialogDescription>
           </div>
-          {attachment.isImage && attachment.preview ? (
-            <img src={attachment.preview} alt={attachment.name} className="max-h-[75dvh] w-full rounded-md object-contain" />
+          {shown.isImage && shown.preview ? (
+            <img src={shown.preview} alt={shown.name} className="max-h-[75dvh] w-full rounded-md object-contain" />
           ) : text !== null ? (
-            <pre className="min-h-0 overflow-auto rounded-md bg-muted/50 p-3 font-mono text-xs whitespace-pre-wrap break-words">{text}</pre>
+            <pre className="min-h-0 overflow-auto rounded-md bg-muted/50 p-3 font-mono text-xs whitespace-pre-wrap break-words">{text.text}</pre>
           ) : (
             <p className="text-sm text-muted-foreground">No preview for this file type. It is sent as an attachment.</p>
           )}
+          {text?.truncated ? (
+            <p data-slot="attachment-preview-truncated" className="text-xs text-muted-foreground">
+              Showing the first {TEXT_PREVIEW_LIMIT / 1000} KB. The whole file is sent.
+            </p>
+          ) : null}
         </DialogContent>
       ) : null}
     </Dialog>

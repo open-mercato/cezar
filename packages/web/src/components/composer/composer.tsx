@@ -296,6 +296,8 @@ export function Composer({
   // The thumbnail to focus once a removal has re-rendered the row (-1: the field).
   const pendingThumbFocus = useRef<number | null>(null)
   const [previewing, setPreviewing] = useState<PendingAttachment | null>(null)
+  // Focus goes back to the thumbnail, not the field: on a phone the field would raise the keyboard.
+  const previewTrigger = useRef<HTMLElement | null>(null)
   const pendingCaretRef = useRef<number | null>(null)
   const quoteCaretRef = useRef<number | null>(null)
   const menuItemRefs = useRef<Map<string, HTMLElement>>(new Map())
@@ -1001,10 +1003,12 @@ export function Composer({
                         ? 'block size-12 cursor-zoom-in'
                         : 'flex h-12 max-w-[200px] items-center gap-1.5 bg-muted/40 pr-6 pl-2.5 text-xs text-muted-foreground',
                     )}
-                    onClick={() => setPreviewing(attachment)}
+                    onClick={(event) => {
+                      previewTrigger.current = event.currentTarget
+                      setPreviewing(attachment)
+                    }}
                   >
-                    {/* An image previews; a file (#950) has nothing to look at, so it gets its own
-                        name instead — the one place the user's filename is used at all. */}
+                    {/* An image shows a thumbnail; a file (#950) shows its own name instead. */}
                     {attachment.isImage ? (
                       <img src={attachment.preview} alt="" className="size-full object-cover" />
                     ) : (
@@ -1014,22 +1018,30 @@ export function Composer({
                       </>
                     )}
                   </button>
-                  {/* Shown on hover or focus; always shown on a touch screen, which has no hover. */}
+                  {/* Shown, and clickable, only on hover or focus, so a click near the corner never
+                      removes an attachment unseen; always on a touch screen, which has no hover.
+                      The hit target is 24 px around a 20 px badge. */}
                   <button
                     type="button"
                     data-slot="composer-thumb"
                     aria-label={`Remove ${attachment.name}`}
                     title="Remove"
-                    className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-background text-foreground opacity-0 shadow-sm outline-none group-hover/thumb:opacity-100 group-focus-within/thumb:opacity-100 hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 no-hover:opacity-100"
+                    className="group/remove pointer-events-none absolute -top-2 -right-2 flex size-6 items-center justify-center rounded-full opacity-0 outline-none group-focus-within/thumb:pointer-events-auto group-focus-within/thumb:opacity-100 group-hover/thumb:pointer-events-auto group-hover/thumb:opacity-100 no-hover:pointer-events-auto no-hover:opacity-100"
                     onClick={(event) => removeAttachment(index, event.currentTarget)}
                   >
-                    <XIcon aria-hidden="true" className="size-3" />
+                    <span className="flex size-5 items-center justify-center rounded-full border border-border bg-background text-foreground shadow-sm group-hover/remove:bg-muted group-focus-visible/remove:ring-[3px] group-focus-visible/remove:ring-ring/50">
+                      <XIcon aria-hidden="true" className="size-3" />
+                    </span>
                   </button>
                 </div>
               ))}
             </div>
           ) : null}
-          <AttachmentPreviewDialog attachment={previewing} onOpenChange={(open) => { if (!open) setPreviewing(null) }} />
+          <AttachmentPreviewDialog
+            attachment={previewing}
+            onOpenChange={(open) => { if (!open) setPreviewing(null) }}
+            returnFocusTo={() => previewTrigger.current}
+          />
 
           {compact ? (
             <div data-slot="composer-compact-row" className="flex flex-wrap items-end gap-1.5 p-2 md:flex-nowrap md:gap-1 md:px-1.5 md:py-1">

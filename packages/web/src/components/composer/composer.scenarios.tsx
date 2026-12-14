@@ -1,6 +1,6 @@
 import type { Skill } from '@open-mercato/cezar-api-client'
 import type { QueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { queryKeys } from '@/api/queries'
 import { chatDraftKey, writeChatDraft } from '@/lib/chat-drafts'
@@ -41,6 +41,25 @@ const ATTACHMENTS: PendingAttachment[] = [
   { name: 'widget-spec.md', originalName: 'widget-spec.md', isImage: false, mediaType: 'text/markdown', data: 'IyBXaWRnZXQ=' },
   { name: 'parser-failure-log-from-the-nightly-run.txt', isImage: false, mediaType: 'text/plain', data: 'ZmFpbA==' },
 ]
+
+const utf8Base64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)))
+const SPEC_MD = ['# Widget parser', '', 'Nested groups must not overflow the stack.', '', '- Reject an unclosed group with a clear error', '- Keep the error message shared with the tokenizer', '', '```ts', "parse('(a, (b, c))')", '```'].join('\n')
+const LONG_LOG = Array.from({ length: 600 }, (_, i) => `[nightly] step ${String(i + 1).padStart(3, '0')}: widget parser suite passed in ${(i % 9) + 1}ms`).join('\n')
+const PREVIEWABLE: PendingAttachment[] = [
+  { name: 'screenshot.png', isImage: true, mediaType: 'image/png', data: 'iVBORw0KGgo=', preview: swatch(200) },
+  { name: 'widget-spec.md', originalName: 'widget-spec.md', isImage: false, mediaType: 'text/plain', data: utf8Base64(SPEC_MD) },
+  { name: 'nightly-run.log', originalName: 'nightly-run.log', isImage: false, mediaType: 'text/plain', data: utf8Base64(LONG_LOG) },
+]
+
+// Opens one attachment's preview once mounted, so the dialog shows without a click.
+function OpenPreviewOnMount({ name, children }: { name: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => ref.current?.querySelector<HTMLButtonElement>(`[aria-label="Preview ${name}"]`)?.click())
+    return () => cancelAnimationFrame(raf)
+  }, [name])
+  return <div ref={ref}>{children}</div>
+}
 
 const never = () => new Promise<never>(() => {})
 const delivered = () => new Promise<void>((resolve) => setTimeout(resolve, 600))
@@ -138,6 +157,9 @@ export default defineScenarios({
 
     { id: 'attachments', label: 'Images and files attached', group: 'Attachments', seed: seedSkills, render: () => <Harness text="Here is what the widget looks like now." images={ATTACHMENTS} /> },
     { id: 'attachments-only', label: 'Attachments, no text', group: 'Attachments', seed: seedSkills, render: () => <Harness images={ATTACHMENTS.slice(0, 2)} /> },
+    { id: 'preview-image', label: 'Image preview open', group: 'Attachments', seed: seedSkills, wrap: (children) => <OpenPreviewOnMount name="screenshot.png">{children}</OpenPreviewOnMount>, render: () => <Harness images={PREVIEWABLE} /> },
+    { id: 'preview-text', label: 'Text file preview open', group: 'Attachments', seed: seedSkills, wrap: (children) => <OpenPreviewOnMount name="widget-spec.md">{children}</OpenPreviewOnMount>, render: () => <Harness images={PREVIEWABLE} /> },
+    { id: 'preview-long-text', label: 'Long log preview, cut at 20 KB', group: 'Attachments', seed: seedSkills, wrap: (children) => <OpenPreviewOnMount name="nightly-run.log">{children}</OpenPreviewOnMount>, render: () => <Harness images={PREVIEWABLE} /> },
 
     { id: 'slash-skills', label: '/ skills menu', group: 'Autocomplete', seed: seedSkills, render: () => <Harness text="/" act="slash" /> },
     { id: 'slash-filtered', label: '/ skills, filtered', group: 'Autocomplete', seed: seedSkills, render: () => <Harness text="/re" act="slash" /> },
