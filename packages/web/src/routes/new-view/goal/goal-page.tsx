@@ -1127,11 +1127,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         aria-controls="goal-panel"
         aria-label={`${showPanel ? 'Hide' : 'Show'} this goal’s checklist and tasks`}
         data-slot="goal-panel-toggle"
-        className={cn('relative', showPanel ? 'text-foreground' : 'text-muted-foreground')}
         onClick={() => setPanel(!showPanel)}
       >
         {showPanel ? <PanelRightCloseIcon aria-hidden="true" /> : <PanelRightOpenIcon aria-hidden="true" />}
-        {goalWorking ? <span data-slot="goal-header-working-dot" className="pointer-events-none absolute top-0.5 right-0.5 inline-flex"><TaskStateDot state="in_progress" decorative /></span> : null}
       </Button>
     </IconTooltip>
   )
