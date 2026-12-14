@@ -318,16 +318,24 @@ describe('focus never falls to the page', () => {
       addEventListener() {},
       removeEventListener() {},
     }))
-    try {
-      const { textarea } = renderComposer()
-      fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
-      fireEvent.click(await screen.findByLabelText('Preview a.png'))
-      fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' })
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-      expect(document.activeElement).toBe(screen.getByLabelText('Preview a.png'))
-    } finally {
-      vi.unstubAllGlobals()
-    }
+    const { textarea } = renderComposer()
+    fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
+    fireEvent.click(await screen.findByLabelText('Preview a.png'))
+    fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(document.activeElement).toBe(screen.getByLabelText('Preview a.png'))
+  })
+
+  it('releases the previewed attachment once the close animation has run', async () => {
+    const { textarea } = renderComposer()
+    paste(textarea, [textFile('notes.md', 'text/markdown', '# synthetic release check')])
+    fireEvent.click(await screen.findByLabelText('Preview notes.md'))
+    expect((await screen.findByRole('dialog')).textContent).toContain('# synthetic release check')
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(document.querySelector('[data-slot="attachment-preview"]')).toBeNull())
+    expect(document.body.textContent).not.toContain('# synthetic release check')
+    // The attachment itself stays staged: closing the preview is not removing it.
+    expect(screen.getByLabelText('Remove notes.md')).toBeTruthy()
   })
 
   it('says a binary file has no preview', async () => {
