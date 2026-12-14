@@ -1083,7 +1083,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     </>
   )
 
-  const goalSettings = (
+  // `anchored`: the open task's header has no ⚙ (it is on the goal's sidebar row), so the popover
+  // hangs from an invisible point at the header's right edge.
+  const goalSettingsWith = (anchored: boolean) => (
     <>
       {/* Goal settings anchors open the popover or sheet. The memory editor has its own URL. */}
       <GoalSettingsPopover
@@ -1094,7 +1096,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           if (next) void navigate(goalSettingsHref(manager.id, goalId), { replace: true })
           else closeGoalSettings()
         }}
-        trigger={phone ? undefined : (
+        trigger={phone ? undefined : anchored ? <span aria-hidden="true" data-slot="goal-settings-anchor" className="block size-0" /> : (
           <Button type="button" variant="ghost" size="icon-sm" aria-label="Goal settings" title="Goal settings" data-slot="goal-settings">
             <SettingsIcon aria-hidden="true" />
           </Button>
@@ -1114,6 +1116,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       ) : null}
     </>
   )
+  const goalSettings = goalSettingsWith(false)
   const panelToggle = (
     <Button
       variant={showPanel ? 'outline' : 'ghost'}
@@ -1264,7 +1267,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 moving={moveTask.isPending}
                 {...(taskHeaderOwnsGoal ? {
                   goal: { title: goal.title, icon: <TargetIcon aria-hidden="true" className="size-3.5 shrink-0" /> },
-                  trail: <>{showPanel ? null : panelToggle}{goalSettings}</>,
+                  trail: <>{showPanel ? null : panelToggle}{goalSettingsWith(true)}</>,
                 } : {})}
               />
             ) : null}

@@ -11,7 +11,7 @@ afterEach(cleanup)
 const goal: ShellGoal = { id: 'g1', title: 'Ship the widget', kind: 'one-off', done: false, hasOpenCard: false, attentionReason: null, unread: false }
 
 describe('sidebar goal rows', () => {
-  it('shows a quiet, accessible dot for a ready PR and emphasizes only the open card', () => {
+  it('describes a ready PR without a dot and emphasizes only the open card', () => {
     const row = (hasOpenCard: boolean, attentionReason: string) => (
       <MemoryRouter><GoalRow goal={{ ...goal, hasOpenCard, attentionReason }} workspaceId="w1" to="/goal" current={false} dense={false} /></MemoryRouter>
     )
@@ -19,7 +19,7 @@ describe('sidebar goal rows', () => {
     const link = container.querySelector<HTMLAnchorElement>('[data-slot="new-view-goal"]')!
     expect(link.className).not.toContain('font-[650]')
     expect(link.getAttribute('aria-description')).toBe('PR #16 ready to merge')
-    expect(link.querySelector('[data-slot="goal-attention"]')).not.toBeNull()
+    expect(link.querySelector('[data-slot="goal-attention"]')).toBeNull()
     rerender(row(true, '1 question'))
     expect(link.className).toContain('font-[650]')
     expect(link.getAttribute('aria-description')).toBe('1 question')
@@ -32,7 +32,9 @@ describe('sidebar goal rows', () => {
     expect(link.querySelector('svg')).not.toBeNull()
     expect(link.textContent).toContain('Ship the widget')
     expect(link.className).toContain(SUB_ROW_SIZE.roomy.row)
-    expect(container.querySelectorAll('a')).toHaveLength(1)
+    // Beside it, the goal's settings, in place of the old ⋯ menu.
+    expect(container.querySelector('a[data-slot="goal-row-settings"]')?.getAttribute('href')).toBe('/ws/w1/goals/g1/settings')
+    expect(container.querySelector('[data-slot="row-menu-trigger"]')).toBeNull()
   })
 
   it('keeps Done and Routines rows one link with the icon inside, dense or not', () => {

@@ -55,12 +55,12 @@ import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useForYou } from './for-you'
 import { useWorkspaceGoals, type ShellGoal } from './goals-source'
-import { GoalAttentionDot } from './goal-attention-dot'
+import { Button } from '@/components/ui/button'
 import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { SaySomethingButton, useSayFlashClass } from './say-something-button'
-import { DESKTOP_FOR_YOU, doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_FOR_YOU, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspaceChatPath } from './paths'
-import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
+import { DESKTOP_FOR_YOU, doneGoalsPath, goalIdOf, goalPath, goalSettingsPath, NEW_VIEW_FOR_YOU, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspaceChatPath } from './paths'
+import { RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, subRowSize } from './sidebar-density'
 import { useSwitchView } from './view-preference'
 import { useWorkspaceMenu } from './workspace-merge-menu'
@@ -261,11 +261,9 @@ function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: Man
 }
 
 export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: { goal: ShellGoal; workspaceId: string; to: string; current: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
-  const menu = useRowMenu()
-  const navigate = useNavigate()
   const flash = useSayFlashClass(workspaceId, goal.id)
   return (
-    <div {...menu.press} className={cn('group/row relative', menu.press.className)}>
+    <div className="group/row relative">
       <IconTooltip label={goal.attentionReason ?? `${goal.title} · ${goal.kind === 'recurring' ? 'recurring' : 'one-off'}`} side="right">
         <Link
           to={to}
@@ -276,20 +274,17 @@ export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: {
           className={cn(SUB_ROW, subRowSize(dense).row, 'pr-8', current && 'bg-muted', flash, goal.hasOpenCard ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
         >
           <GoalIcon kind={goal.kind} color={goal.color} className="size-3" tone="text-soft-foreground" label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate">{goal.title}</span>
-            {goal.unread || (!goal.hasOpenCard && goal.attentionReason) ? <GoalAttentionDot unread={goal.unread} /> : null}
-          </span>
+          <span className="truncate">{goal.title}</span>
         </Link>
       </IconTooltip>
-      <RowMenu
-        label={`More for ${goal.title}`}
-        title={goal.title}
-        items={goalMenuItems((path) => { onNavigate?.(); void navigate(path) }, workspaceId, goal.id)}
-        open={menu.open}
-        onOpenChange={menu.setOpen}
-        className={cn(ROW_MENU, 'size-6')}
-      />
+      {/* The goal's settings live on its row, not in the task header (the ⋯ held only Open and Settings). */}
+      <IconTooltip label="Goal settings" side="right">
+        <Button asChild variant="ghost" size="icon-sm" className={cn(ROW_MENU, 'size-6 text-muted-foreground opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100', current && 'opacity-100')}>
+          <Link to={goalSettingsPath(workspaceId, goal.id)} onClick={onNavigate} aria-label={`Settings for ${goal.title}`} data-slot="goal-row-settings">
+            <SettingsIcon aria-hidden="true" />
+          </Link>
+        </Button>
+      </IconTooltip>
     </div>
   )
 }
