@@ -141,7 +141,11 @@ const inertCache = new Proxy({}, {
   get: (_, prop) => (prop === 'findAll' || prop === 'getAll' ? () => [] : () => undefined),
 })
 
-/** The cell's client as a handler sees it: writes are dropped once `signal` aborts (the cap fired, or the request was cancelled). */
+/**
+ * The cell's client as a handler sees it: writes are dropped once `signal` aborts (the cap fired, or
+ * the request was cancelled). Only calls made through this proxy are guarded: a cache the handler took
+ * with `getQueryCache()`/`getMutationCache()` before the abort is the real one and keeps writing.
+ */
 function guardedClient(client: QueryClient, signal: AbortSignal): QueryClient {
   return new Proxy(client, {
     get(target, prop, receiver) {
@@ -228,14 +232,14 @@ export function answerDesignRequest(
   return Promise.resolve(init).then((options) => abortable(options?.signal, work))
 }
 
-type TimerHost = { setTimeout: Window['setTimeout']; setInterval: Window['setInterval']; requestAnimationFrame?: Window['requestAnimationFrame'] }
+type TimerHost = { setTimeout: Window['setTimeout']; setInterval: Window['setInterval']; requestAnimationFrame?: Window['requestAnimationFrame']; requestIdleCallback?: Window['requestIdleCallback'] }
 const TASK_WRAPPED = Symbol('cezDesignTask')
 
-/** Timers and frames start a new task: wrap their callbacks so claims from an earlier task never apply. */
+/** Timers, frames and idle callbacks start a new task: wrap them so claims from an earlier task never apply. */
 function installTaskBoundaries(win: Window): () => void {
   const host = win as unknown as TimerHost & Record<PropertyKey, unknown>
   const restore: Array<() => void> = []
-  for (const name of ['setTimeout', 'setInterval', 'requestAnimationFrame'] as const) {
+  for (const name of ['setTimeout', 'setInterval', 'requestAnimationFrame', 'requestIdleCallback'] as const) {
     const original = host[name] as ((cb: unknown, ...rest: unknown[]) => number) & { [TASK_WRAPPED]?: true } | undefined
     if (typeof original !== 'function' || original[TASK_WRAPPED]) continue
     const wrapped = Object.assign(
@@ -268,6 +272,8 @@ export function installDesignFetch(win: Window = window): () => void {
   }
   const types = ['pointerdown', 'pointerup', 'click', 'keydown', 'keyup']
   for (const type of types) win.document.addEventListener(type, track, true)
+  // A window `message` (postMessage) is a task of its own too.
+  win.addEventListener('message', startDesignTask, true)
   win.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     if (!isDesignApiUrl(url)) return nativeFetch(input, init)
@@ -292,6 +298,7 @@ export function installDesignFetch(win: Window = window): () => void {
   }
   return () => {
     for (const type of types) win.document.removeEventListener(type, track, true)
+    win.removeEventListener('message', startDesignTask, true)
     win.fetch = originalFetch
     restoreTimers()
   }

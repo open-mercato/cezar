@@ -544,11 +544,18 @@ function FilterSheet({
         <div className="flex items-center px-3.5 pt-1.5 pb-2 text-sm font-semibold">
           Filter
           <span className="flex-1" />
-          {draft.category || draft.tags.length ? (
-            <button type="button" onClick={() => onDraft({ q: draft.q, tags: [] })} className="text-sm font-normal text-muted-foreground">
-              Reset
-            </button>
-          ) : null}
+          {/* Stays mounted (disabled when there is nothing to reset), and hands focus to the sheet so Escape and Tab keep working. */}
+          <button
+            type="button"
+            disabled={!draft.category && draft.tags.length === 0}
+            onClick={() => {
+              onDraft({ q: draft.q, tags: [] })
+              dialog.current?.focus()
+            }}
+            className="text-sm font-normal text-muted-foreground disabled:opacity-40"
+          >
+            Reset
+          </button>
         </div>
         <div className="flex min-h-0 flex-col gap-3 overflow-auto px-3.5 pb-3">
           <div role="group" aria-label="Category">

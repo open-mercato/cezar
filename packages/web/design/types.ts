@@ -85,6 +85,9 @@ export interface DesignScenarioModule<D = unknown> {
    * A request belongs to the cell whose query or mutation function (or click handler) made it. With
    * two or more inline cells, a request made outside React Query and not in the same task as a click
    * (a debounced search, an await before the fetch) stays pending; frames and one-cell views are unaffected.
+   * Claims reset at each timer, animation frame, idle callback, press and window `message`; tasks started by
+   * a MessageChannel port, BroadcastChannel, WebSocket, XHR/real-network or IndexedDB callback do not reset
+   * them, so a fetch there may still be answered from a cell that claimed the task before it.
    */
   api?(request: DesignApiRequest, ctx: DesignApiContext): unknown
 }

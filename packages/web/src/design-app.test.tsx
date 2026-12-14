@@ -206,6 +206,14 @@ describe('DesignApp', () => {
     fireEvent.click(within(screen.getByRole('group', { name: 'Tags' })).getByRole('button', { name: /^status/ }))
     expect(document.querySelector('[data-slot="design-index-cli-note"]')?.textContent).toBe('search not included')
 
+    // A link's unknown category and tags leave the URL once, at mount.
+    cleanup()
+    window.history.replaceState({}, '', '/design/index.html?category=nope&tags=status,widget')
+    render(<DesignApp entries={indexEntries()} />)
+    await screen.findByRole('textbox', { name: 'Search the component index' })
+    await waitFor(() => expect(window.location.search).toBe('?tags=status'))
+    expect(cardNames()).toEqual(['StatusChip'])
+
     // Leave for a component, then Back to a bare index address: its (empty) filters, not the last ones.
     window.history.pushState({}, '', '/design/index.html?category=tasks&tags=widget')
     fireEvent(window, new PopStateEvent('popstate'))
@@ -260,9 +268,25 @@ describe('DesignApp', () => {
       expect(screen.queryByRole('dialog', { name: 'Filter components' })).toBeNull()
       expect(document.activeElement).toBe(filterButton)
 
-      // ⌘K works from the phone index too.
+      // Reset keeps focus inside the sheet, so Escape still closes it.
+      fireEvent.click(filterButton)
+      const resetSheet = screen.getByRole('dialog', { name: 'Filter components' })
+      const reset = within(resetSheet).getByRole('button', { name: 'Reset' }) as HTMLButtonElement
+      expect(reset.disabled).toBe(true)
+      fireEvent.click(within(within(resetSheet).getByRole('group', { name: 'Category' })).getByRole('button', { name: /^github/ }))
+      expect(reset.disabled).toBe(false)
+      reset.focus()
+      fireEvent.click(reset)
+      expect(reset.isConnected && reset.disabled).toBe(true)
+      expect(document.activeElement).toBe(resetSheet)
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      expect(screen.queryByRole('dialog', { name: 'Filter components' })).toBeNull()
+      expect(document.activeElement).toBe(filterButton)
+
+      // ⌘K works from the phone index too, pinned to the top of the screen.
       fireEvent.keyDown(window, { key: 'k', metaKey: true })
       expect((await screen.findByRole('listbox')).textContent).toContain('MergeBox')
+      expect(document.querySelector('[data-slot="design-switcher"]')?.parentElement?.className).toContain('fixed')
       fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
       await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
 

@@ -184,6 +184,21 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
     go(indexAddress(addressRef.current, filters))
   }
 
+  // A link naming an unknown category or tag: replace the URL once so it stops carrying what was dropped.
+  useEffect(() => {
+    if (findEntry(entries, addressRef.current.component)) return
+    const raw = new URLSearchParams(window.location.search)
+    if (!raw.has('category') && !raw.has('tags')) return
+    const rawTags = raw.get('tags')?.split(',').map((t) => t.trim()).filter(Boolean) ?? []
+    const dropped = (raw.has('category') && raw.get('category') !== filters.category) || rawTags.length !== filters.tags.length
+    if (!dropped) return
+    const next = indexAddress(addressRef.current, filters)
+    writeHistory('replace', urlFor(next))
+    addressRef.current = next
+    setAddressState(next)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, at mount
+  }, [])
+
   useEffect(() => {
     const onPop = () => {
       const next = readAddress()
@@ -469,7 +484,12 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
       return (
         <>
           {index}
-          {switcherNode}
+          {/* The switcher hangs off `top-full` of its anchor: a zero-height strip pinned to the top of the screen. */}
+          {switcherNode ? (
+            <div data-slot="design-phone-switcher-anchor" className="fixed inset-x-0 top-1 z-50 h-0">
+              {switcherNode}
+            </div>
+          ) : null}
         </>
       )
     }

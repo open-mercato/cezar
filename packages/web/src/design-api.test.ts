@@ -300,6 +300,21 @@ describe('design simulated API with several inline cells', () => {
     expect(await settled(late!)).toBe('pending')
   })
 
+  it("never answers a window message's fetch from a cell that claimed the task before it", async () => {
+    install()
+    cell('ready', 'ready')
+    cell('queued', 'queued')
+    let late: Promise<Response> | undefined
+    const onMessage = () => {
+      late = window.fetch('/api/v1/p/default/state')
+    }
+    window.addEventListener('message', onMessage)
+    claimCell('ready')
+    window.dispatchEvent(new MessageEvent('message', { data: 'tick' }))
+    window.removeEventListener('message', onMessage)
+    expect(await settled(late!)).toBe('pending')
+  })
+
   it('leaves a request no cell made pending once the click that started nothing has passed', async () => {
     install()
     cell('ready', 'ready')
