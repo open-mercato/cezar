@@ -77,6 +77,9 @@ export const TREE_GUARDS = {
   'packages/cezar/src/workspace/home-safety-isolation.test.ts': [`${CEZAR}workspace/`, `${CEZAR}paths.ts`],
   // Cockpit sweeps over source text.
   'packages/web/src/design-guardian.test.ts': [WEB, 'packages/web/e2e/'],
+  // Design mode: discover every `*.scenarios.tsx` on disk, and run or read the `design/` CLI and fixtures.
+  'packages/web/src/design-mode-exclusion.test.ts': [WEB, 'packages/web/design/'],
+  'packages/web/src/design-html-build.test.ts': [WEB, 'packages/web/design/'],
   // `?raw` imports: vitest's graph does not follow them to the file on disk.
   'packages/web/src/dashboard-loading.test.ts': [`${WEB}routes.tsx`],
   'packages/web/src/components/kit-contract.test.ts': [`${WEB}components/`],
