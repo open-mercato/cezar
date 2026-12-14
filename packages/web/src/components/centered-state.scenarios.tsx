@@ -97,9 +97,15 @@ export default defineScenarios<Data>({
     },
     {
       id: 'error-long-cause',
-      label: 'Error · long cause truncates',
+      label: 'Error · long cause wraps under the title',
       group: 'Error',
       data: { ...base, icon: 'alert', tone: 'danger', title: 'The server stopped answering', subtitle: '', cause: 'fetch failed: connect ECONNREFUSED 127.0.0.1:4317 after 3 attempts while loading /api/v1/p/acme-widget/runs/list', action: 'Reconnect' },
+    },
+    {
+      id: 'error-unbroken-cause',
+      label: 'Error · unbroken cause clamps to three lines',
+      group: 'Error',
+      data: { ...base, icon: 'alert', tone: 'danger', title: 'The agent CLI exited', subtitle: 'Its last output line is below.', cause: 'Error:/tmp/acme-widget/node_modules/.cache/storefront-build/chunks/keyboard-focus-trap-provider-0123456789abcdef0123456789abcdef.js:1:48213:TypeError:Cannot-read-properties-of-undefined-reading-focusTrapStack-at-activateTrap-at-openDialog-at-onKeyDown-at-dispatchDiscreteEvent', action: 'Retry' },
     },
     {
       id: 'loading-tile',

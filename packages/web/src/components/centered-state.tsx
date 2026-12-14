@@ -42,7 +42,7 @@ export function CenteredState({
   title: string
   subtitle?: string
   /** The underlying reason in its own words (an error message, an exit code) under the subtitle:
-   *  one mono line, so raw CLI text is never the title. */
+   *  mono and quiet, so raw CLI text is never the title; wraps (up to three lines) rather than widening the state. */
   cause?: string
   /** Free-form content below the subtitle (the `/new` param echo uses this). */
   children?: ReactNode
@@ -59,7 +59,7 @@ export function CenteredState({
       data-slot="centered-state"
       data-tone={tone}
       className={cn(
-        'relative isolate flex min-h-full flex-1 flex-col items-center justify-center px-6 py-12 text-center',
+        'relative isolate flex min-h-full min-w-0 flex-1 flex-col items-center justify-center px-6 py-12 text-center',
         className
       )}
     >
@@ -77,7 +77,7 @@ export function CenteredState({
         <Heading className="text-2xl font-semibold text-balance text-foreground">{title}</Heading>
         {subtitle ? <p className="text-sm text-pretty text-muted-foreground">{subtitle}</p> : null}
         {cause ? (
-          <p data-slot="centered-state-cause" className="max-w-full truncate font-mono text-label text-muted-foreground">
+          <p data-slot="centered-state-cause" title={cause} className="line-clamp-3 max-w-full font-mono text-label wrap-anywhere text-muted-foreground">
             {cause}
           </p>
         ) : null}

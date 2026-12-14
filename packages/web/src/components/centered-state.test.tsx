@@ -63,6 +63,11 @@ describe('CenteredState', () => {
     expect(cause.className).toContain('font-mono')
     expect(cause.className).toContain('text-label')
     expect(cause.className).toContain('text-muted-foreground')
+    // A long cause wraps (clamped) instead of a nowrap line that widens the state past a phone screen.
+    expect(cause.className).not.toContain('truncate')
+    expect(cause.className).toContain('wrap-anywhere')
+    expect(cause.className).toContain('line-clamp-3')
+    expect(cause.getAttribute('title')).toContain('ENOENT')
     const actions = document.querySelector('[data-slot="centered-state-actions"]') as HTMLElement
     expect(actions.querySelectorAll('button')).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Retry' })).not.toBeNull()

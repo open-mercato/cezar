@@ -60,7 +60,7 @@ export default defineScenarios({
     },
     {
       id: 'long-title',
-      label: 'Long title truncates beside its status',
+      label: 'Long title truncates, icon keeps its size',
       group: 'Edge content',
       render: () => (
         <ManagerCard
@@ -71,6 +71,21 @@ export default defineScenarios({
           status="Waiting for you"
         >
           <p>A body with a long unbroken token: acme/widget/packages/storefront/src/components/dialogs/keyboard-focus-trap-provider.tsx</p>
+        </ManagerCard>
+      ),
+    },
+    {
+      id: 'long-title-no-status',
+      label: 'Long title, no status, narrow',
+      group: 'Edge content',
+      render: () => (
+        <ManagerCard
+          tone="danger"
+          className="max-w-xs"
+          icon={<CircleAlertIcon aria-hidden="true" className="size-4 text-danger" />}
+          title="Check failed: storefront-keyboard-navigation-end-to-end-suite-on-the-nightly-schedule"
+        >
+          <p>The icon stays 16 px wide while the title truncates.</p>
         </ManagerCard>
       ),
     },
