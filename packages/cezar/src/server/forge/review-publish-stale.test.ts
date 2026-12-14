@@ -36,13 +36,20 @@ describe('unresolvedReviewComments', () => {
       { path: 'src/kept.ts', line: 14, side: 'LEFT' },
     ], patches)).toEqual(['src/kept.ts:40', 'src/kept.ts:14']);
   });
-  it('names right-side comments on a deleted file, a file outside the diff and a file without a patch', () => {
+  it('names right-side comments on a deleted file and a file outside a complete diff', () => {
     expect(unresolvedReviewComments([
       { path: 'src/gone.ts', line: 1, side: 'RIGHT' },
       { path: 'src/gone.ts', line: 2, side: 'LEFT' },
       { path: 'src/elsewhere.ts', line: 3, side: 'RIGHT' },
-      { path: 'assets/logo.png', line: 1, side: 'RIGHT' },
-    ], patches)).toEqual(['src/gone.ts:1', 'src/elsewhere.ts:3', 'assets/logo.png:1']);
+    ], patches)).toEqual(['src/gone.ts:1', 'src/elsewhere.ts:3']);
+  });
+  it('leaves a file without a patch to GitHub', () => {
+    expect(unresolvedReviewComments([{ path: 'assets/logo.png', line: 1, side: 'RIGHT' }], patches)).toEqual([]);
+  });
+  it('leaves a file missing from a capped list to GitHub', () => {
+    expect(unresolvedReviewComments([
+      { path: 'src/elsewhere.ts', line: 3, side: 'RIGHT' }, { path: 'src/kept.ts', line: 40, side: 'RIGHT' },
+    ], patches, false)).toEqual(['src/kept.ts:40']);
   });
   it('checks both ends of a multi-line range', () => {
     expect(unresolvedReviewComments([
@@ -73,7 +80,7 @@ const approval = (items: { id: string; file: string; line: number; side?: 'LEFT'
   answer: `Publish: Post selected\nPost items: ${items.map(({ id }) => id).join(', ')} · state: comment · body: ${body}`,
 });
 
-function fixture(liveHead = head, postError?: Error) {
+function fixture(liveHead = head, postError?: Error, files: () => string = () => JSON.stringify([{ filename: 'src/kept.ts', patch }])) {
   const dataDir = join(dir, '.ai', 'cezar');
   const store = RunStore.open(dataDir);
   const run = store.createRun({ id: 'review-run', title: 'Review fixture', task: `Review ${prUrl}`, workflow: 'review-pr', steps: [] });
@@ -83,7 +90,7 @@ function fixture(liveHead = head, postError?: Error) {
   const authorized = vi.fn(async () => () => true);
   const request = vi.fn(async (_host: string, method: 'GET' | 'POST', path: string, _body?: object): Promise<string> => {
     if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', merged: false, head: { sha: liveHead }, base: { sha: 'c'.repeat(40) } });
-    if (method === 'GET' && path.startsWith(`${endpoint}/files`)) return JSON.stringify([{ filename: 'src/kept.ts', patch }]);
+    if (method === 'GET' && path.startsWith(`${endpoint}/files`)) return files();
     if (method === 'POST' && path === `${endpoint}/reviews`) {
       if (postError) throw postError;
       return JSON.stringify({ id: 88 });
@@ -137,9 +144,46 @@ describe('stale review comments', () => {
     const refusal = new ReviewForgeHttpError('HTTP 422', 422, undefined, false, 'Unprocessable Entity Line could not be resolved');
     const { task, authorized, posting, posts } = fixture(head, refusal);
     await expect(posting.run(task, approval([{ id: 'in', file: 'src/kept.ts', line: 12 }]), authorized)).resolves.toMatchObject({
-      staleComments: ['src/kept.ts:12'], retryable: true, error: expect.stringContaining('src/kept.ts:12'),
+      staleComments: ['src/kept.ts:12'], retryable: true, redoHeadSha: head, error: expect.stringContaining('src/kept.ts:12'),
     });
     expect(posts()).toHaveLength(1);
+  });
+
+  it('posts a valid comment on a file GitHub sent without a patch', async () => {
+    const { task, authorized, posting, posts } = fixture(head, undefined, () => JSON.stringify([{ filename: 'src/kept.ts' }]));
+    await expect(posting.run(task, approval([{ id: 'in', file: 'src/kept.ts', line: 12 }], 'keep'), authorized))
+      .resolves.toEqual({ reviewUrl, submittedAt: startedAt });
+    expect(posts()).toHaveLength(1);
+  });
+
+  it('posts a comment on a file beyond the 300-file cap', async () => {
+    const page = (n: number) => Array.from({ length: 100 }, (_, index) => ({ filename: `src/bulk/${n}-${index}.ts`, patch }));
+    const { task, authorized, posting, posts, request } = fixture();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation(async (host, method, path, body) => {
+      const listed = /\/files\?per_page=100&page=(\d)$/.exec(path);
+      return listed ? JSON.stringify(page(Number(listed[1]))) : fallback(host, method, path, body);
+    });
+    await expect(posting.run(task, approval([{ id: 'in', file: 'src/kept.ts', line: 12 }], 'keep'), authorized))
+      .resolves.toEqual({ reviewUrl, submittedAt: startedAt });
+    expect(posts()).toHaveLength(1);
+  });
+
+  it('posts a pinned review when the file list cannot be read, and refuses a live-head one', async () => {
+    const unreadable = () => { throw new Error('Synthetic unreadable file list'); };
+    const pinned = fixture(head, undefined, unreadable);
+    await expect(pinned.posting.run(pinned.task, approval([{ id: 'in', file: 'src/kept.ts', line: 12 }], 'keep'), pinned.authorized))
+      .resolves.toEqual({ reviewUrl, submittedAt: startedAt });
+    expect(pinned.posts()).toHaveLength(1);
+    rmSync(join(dir, '.ai'), { force: true, recursive: true });
+    const live = fixture(head, undefined, unreadable);
+    const unpinned = { ...live.task, run: { ...live.task.run, graphState: undefined, referencedPullRequestUrl: prUrl, prNumber: 42 }, projectId: 'review-project' };
+    const chosen = approval([{ id: 'in', file: 'src/kept.ts', line: 12 }], 'keep');
+    const result = await live.posting.run(unpinned, { ...chosen, receipt: { ...chosen.receipt, liveHead: true as const, report: undefined, projectId: 'review-project' } }, live.authorized);
+    // The strict read throws, so the preflight refuses before any write.
+    expect(result).toMatchObject({ error: 'GitHub could not complete the request.', failure: 'unverified' });
+    expect(result).not.toHaveProperty('reviewUrl');
+    expect(live.posts()).toEqual([]);
   });
 
   it('keeps an unrelated 422 as the plain failure', async () => {

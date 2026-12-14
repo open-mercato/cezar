@@ -17,7 +17,7 @@ import { isReviewRun } from '../../managers/existing-work.ts';
 import { parsePrUrls, prRemoteMatch } from '../../workflows/pr-checkout.ts';
 import type { ApprovedReview, ReviewBinding, ReviewPostingOutcome, ReviewTargetHint } from '../../managers/review-publish-receipts.ts';
 import { fetchGithubReviewThreads, reviewThreadTarget } from './github-review-threads.ts';
-import { fetchPrFilePages } from './github.ts';
+import { fetchPrFilePages, GH_PR_DIFF_FILE_CAP } from './github.ts';
 import { readPublishedReview } from './review-publish-result.ts';
 
 type ForgeRequest = (host: string, method: 'GET' | 'POST', endpoint: string, body?: object) => Promise<string>;
@@ -137,15 +137,20 @@ export function staleCommentsMessage(stale: readonly string[], headMoved: boolea
   return `${count} the pull request diff: ${stale.join(', ')}.${headMoved ? ' The pull request changed since this review.' : ''} Nothing was posted.`;
 }
 
-/** `file:line` of each comment the diff does not resolve on its side. A file absent from the map is out of the diff. */
+/**
+ * `file:line` of each comment the diff does not resolve on its side. A file GitHub sent without a
+ * patch (too large, binary) is unknown, and so is one missing from a capped list: GitHub's 422 decides those.
+ */
 export function unresolvedReviewComments(
   comments: readonly { path: string; line: number; side: 'LEFT' | 'RIGHT'; startLine?: number | undefined }[],
   patches: ReadonlyMap<string, string | undefined>,
+  complete = true,
 ): string[] {
   return comments.filter(({ path, line, side, startLine }) => {
+    if (!patches.has(path)) return complete;
     const patch = patches.get(path);
-    if (!patches.has(path) || !hasPatchLine(patch, line, side)) return true;
-    return startLine !== undefined && !hasPatchLine(patch, startLine, side);
+    if (patch === undefined) return false;
+    return !hasPatchLine(patch, line, side) || (startLine !== undefined && !hasPatchLine(patch, startLine, side));
   }).map(({ path, line }) => `${path}:${line}`);
 }
 
@@ -457,7 +462,7 @@ export function createReviewPublishTask(
       if (strict) throw error;
       return undefined;
     }
-    return unresolvedReviewComments(comments, new Map(files.map(({ filename, patch }) => [filename, patch])));
+    return unresolvedReviewComments(comments, new Map(files.map(({ filename, patch }) => [filename, patch])), files.length < GH_PR_DIFF_FILE_CAP);
   }
 
   async function verify(receipt: Receipt, journal: Journal) {
