@@ -551,8 +551,26 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   )
 }
 
+function NextQuestion({ onNext }: { onNext: () => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Button size="sm" variant="ghost" type="button" disabled={busy} data-slot="goal-receipt-next" className="shrink-0 whitespace-nowrap text-muted-foreground pointer-coarse:min-h-11"
+      onClick={() => {
+        setBusy(true)
+        void onNext().catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+      }}>
+      Next question →
+    </Button>
+  )
+}
+
 /** Receipts stay actionable in the transcript after Next, including failures that arrive later. */
-export function GoalReviewReceipt({ decision, showNext = false }: { decision: Assistant; showNext?: boolean }) {
+export function GoalReviewReceipt({ decision, showNext = false, onSkip }: {
+  decision: Assistant
+  showNext?: boolean
+  /** The stack's Skip; it joins the card's own action bar when the card is shown. */
+  onSkip?: ((decision: Assistant) => void | Promise<unknown>) | undefined
+}) {
   const scope = useContext(GoalScopeContext)
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState<string>()
@@ -564,9 +582,12 @@ export function GoalReviewReceipt({ decision, showNext = false }: { decision: As
   // Nothing posted, the comments went stale: the card itself warns and leads with Revise (#2818).
   if (ask && receipt.status === 'failed' && receipt.retryable && receipt.staleComments?.length) {
     const revise = async () => { await updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, { operation: 'redo', attemptId: receipt.attemptId }) }
+    // The stack's way on, as the receipt line offers it in every other state.
+    const next = showNext ? <NextQuestion onNext={() => updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, { operation: 'next' })} /> : null
     return (
       <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly}
-        staleDrafts={{ ...staleDraftsOf(receipt), onRevise: revise }} />
+        staleDrafts={{ ...staleDraftsOf(receipt), onRevise: revise }}
+        extraActions={next || onSkip ? <>{next}{onSkip ? <SkipAsk decision={decision} onSkip={onSkip} /> : null}</> : undefined} />
     )
   }
   return (
@@ -674,7 +695,7 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
     freeSend = only ? (text) => send(otherAnswerText(only, text)) : send
     // A card asked before previews existed: never a lock, only its blind picks wait (#2616).
     if (receipt && scope) {
-      buttons = <GoalReviewReceipt decision={decision} showNext />
+      buttons = <GoalReviewReceipt decision={decision} showNext onSkip={onSkipAsk} />
       input = null
       freeSend = undefined
     } else if (publishesBlind(ask)) {

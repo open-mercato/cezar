@@ -128,6 +128,7 @@ describe('stale review comments', () => {
       error: expect.stringContaining('src/kept.ts:40, src/gone.ts:3'),
     });
     expect(result).not.toHaveProperty('headMoved');
+    expect(result).not.toHaveProperty('staleUnsure');
     expect(posts()).toEqual([]);
   });
 
@@ -144,7 +145,7 @@ describe('stale review comments', () => {
     const refusal = new ReviewForgeHttpError('HTTP 422', 422, undefined, false, 'Unprocessable Entity Line could not be resolved');
     const { task, authorized, posting, posts } = fixture(head, refusal);
     await expect(posting.run(task, approval([{ id: 'in', file: 'src/kept.ts', line: 12 }]), authorized)).resolves.toMatchObject({
-      staleComments: ['src/kept.ts:12'], retryable: true, redoHeadSha: head, error: expect.stringContaining('src/kept.ts:12'),
+      staleComments: ['src/kept.ts:12'], staleUnsure: true, retryable: true, redoHeadSha: head, error: expect.stringContaining('src/kept.ts:12'),
     });
     expect(posts()).toHaveLength(1);
   });

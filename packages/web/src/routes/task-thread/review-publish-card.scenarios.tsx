@@ -5,21 +5,26 @@ import {
   questionPreviewSchema,
   type GithubPrMergeStateResponse,
   type GithubReviewThreads,
+  type ApiRun,
   type QuestionPreview,
   staleCommentsMessage,
   type ReviewPublishReceipt,
+  type TaskReviewPublication,
 } from '@open-mercato/cezar-api-client'
 import { useQuery, type QueryClient } from '@tanstack/react-query'
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { z } from 'zod'
 
+import { ProjectScopeContext } from '@/api/project-scope-context'
 import { queryKeys } from '@/api/queries'
+import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 import { GoalScopeContext } from '@/routes/new-view/goal/goal-panel'
 import type { Decision } from '@/routes/new-view/goal/goal-reply'
 import { GoalReplyLine } from '@/routes/new-view/goal/goal-reply-line'
 import { NewViewPhoneProvider } from '@/routes/new-view/new-view-shell'
 
 import { defineScenarios, type DesignApiContext, type DesignApiRequest } from '../../../design/types'
+import { AskCard } from './ask-card'
 import { writeAskSkipped, writeAskState } from './ask-selections'
 import { normalizeReviewPreview } from './draft-selection'
 import { previewFingerprint, REVIEW_BODY_DRAFT } from './publish-revise'
@@ -245,6 +250,8 @@ const reviewCardDataSchema = z.object({
   /** Open every `<details>` (earlier threads, diff hunks) on mount. */
   expandDetails: z.boolean(),
   skipAction: z.boolean(),
+  /** Where the card sits: a goal's reply box, or a task's thread. */
+  surface: z.enum(['goal', 'task']).optional(),
   /**
    * What a publish left on the card: still posting, a refusal, selected comments that no longer match
    * the diff (PR #2818), the same after GitHub's 422, or the re-review restarted on the same card.
@@ -306,6 +313,7 @@ function designReceipt(data: ReviewCardData, receipt: ReceiptData): ReviewPublis
     // The pre-post check always refuses; only GitHub's 422 on a moved head is classed 'moved'.
     ...base, status: 'failed', failure: receipt.state === 'github-422' && data.headMoved ? 'moved' : 'refused', retryable: true,
     redoHeadSha: data.headMoved ? MOVED_SHA : HEAD_SHA, staleComments: stale, ...(data.headMoved ? { headMoved: true as const } : {}),
+    ...(receipt.state === 'github-422' ? { staleUnsure: true as const } : {}),
     error: receipt.state === 'github-422'
       ? `GitHub could not resolve the line of a selected comment (one of ${stale.join(', ')}).${moved} Nothing was posted.`
       : staleCommentsMessage(stale, data.headMoved),
@@ -332,20 +340,9 @@ function seedPicks(decisionId: string, askId: string, preview: QuestionPreview, 
   }
 }
 
-/** Under 768px wide the box is the phone's (its fold handle), measured per cell like the app's `PHONE_QUERY`. */
-function PhoneByWidth({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const [phone, setPhone] = useState(false)
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const measure = () => setPhone(el.getBoundingClientRect().width < 768)
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [])
-  return <div ref={ref}><NewViewPhoneProvider value={phone}>{children}</NewViewPhoneProvider></div>
+/** The box is the phone's (its fold handle) by the app's own `PHONE_QUERY`, the signal its drafts read too. */
+function PhoneByViewport({ children }: { children: ReactNode }) {
+  return <NewViewPhoneProvider value={useMediaQuery(PHONE_QUERY)}>{children}</NewViewPhoneProvider>
 }
 
 /** The goal view's reply box, whole, as the app shows it: label and pager, the question, the drafts, the actions and the composer. */
@@ -358,10 +355,10 @@ function GoalBox({ data, receipt, id }: { data: ReviewCardData; receipt?: Review
     ...(receipt ? { reviewPublishReceipt: receipt, askAnswer: data.initialReviewAnswer ?? ANSWER } : {}),
   } as unknown as Decision
   return (
-    <PhoneByWidth><GoalScopeContext.Provider value={{ workspaceId: OWNER, goalId: 'design-goal' }}>
+    <PhoneByViewport><GoalScopeContext.Provider value={{ workspaceId: OWNER, goalId: 'design-goal' }}>
       <GoalReplyLine decision={decision} position={1} total={2} movable onPrev={() => undefined} onNext={() => undefined} tasks={[]} ownerId={OWNER}
         onDecide={noop} onAnswerSplit={noop} onAnswerAsk={noop} onSkipAsk={data.skipAction ? noop : undefined} onSend={noop} />
-    </GoalScopeContext.Provider></PhoneByWidth>
+    </GoalScopeContext.Provider></PhoneByViewport>
   )
 }
 
@@ -374,8 +371,41 @@ function ReceiptBox({ data, receipt, id }: { data: ReviewCardData; receipt: Rece
   return <GoalBox data={data} receipt={shown} id={id} />
 }
 
-/** Revise answers here: the goal's redo restarts the review. */
-async function reviewCardApi({ method, path }: DesignApiRequest, { queryClient, wait }: DesignApiContext): Promise<unknown> {
+const TASK_PROJECT = 'widgets'
+const TASK_RUN = 'run-demo-104'
+
+/** The same card in a task's thread, its publish stored on the run (#2818). */
+function TaskBox({ data, receipt, id }: { data: ReviewCardData; receipt: ReceiptData; id: string }) {
+  const requestId = `ask-${id}`
+  const answer = data.initialReviewAnswer ?? ANSWER
+  const publication: TaskReviewPublication = { answer, preview: data.preview, receipt: designReceipt(data, receipt) }
+  const run = {
+    id: TASK_RUN, title: 'Review acme/widgets#104', workflow: 'quick-task', task: 'Review acme/widgets#104', status: 'waiting',
+    createdAt: '2026-11-20T08:00:00.000Z', tokensUsed: 0, archived: false, runner: 'claude', steps: [],
+    asks: [{ requestId, askedAt: '2026-11-20T09:00:00.000Z', cardId: 'publish-review', questions: baseQuestion, preview: data.preview, reviewPublication: publication }],
+  } as unknown as ApiRun
+  return (
+    <ProjectScopeContext.Provider value={{ projectId: TASK_PROJECT, apiBase: `/api/v1/p/${TASK_PROJECT}` }}>
+      <div className="p-3">
+        <AskCard ask={{ kind: 'ask', id: requestId, questions: baseQuestion, resolved: false, preview: data.preview }} run={run} />
+      </div>
+    </ProjectScopeContext.Provider>
+  )
+}
+
+/** Revise answers here: the goal's redo restarts the review; a task's Revise continues its run, its Post starts posting. */
+async function reviewCardApi({ method, path, body }: DesignApiRequest, { queryClient, wait }: DesignApiContext): Promise<unknown> {
+  const task = new RegExp(`^/runs/${TASK_RUN}/(messages|review-receipts/[^/]+)$`).exec(path)
+  if (method === 'POST' && task) {
+    await wait(600)
+    if (task[1] === 'messages') return { ok: true }
+    const input = body as { answer: string; preview: QuestionPreview }
+    const posting: ReviewPublishReceipt = {
+      status: 'posting', action: 'comment', prNumber: PR_NUMBER, prUrl: PR_URL, commentCount: parsePreviewKept(input.answer)?.kept.length ?? 0,
+      headSha: HEAD_SHA, attemptId: ATTEMPT_ID, startedAt: '2026-11-20T10:05:00.000Z', report: REPORT_KEY,
+    }
+    return { publication: { answer: input.answer, preview: input.preview, receipt: posting } }
+  }
   const redo = /^(?:\/workspace)?\/managers\/design-manager\/goals\/design-goal\/review-receipts\/([^/]+)$/.exec(path)
   if (method !== 'POST' || !redo) return undefined
   // Only the clicked card's receipt: every other cell keeps its own state.
@@ -404,7 +434,8 @@ export default defineScenarios<ReviewCardData>({
     },
     render: (data, { scenarioId }) => {
       const id = `card-${scenarioId}`
-      const box = data.receipt ? <ReceiptBox data={data} receipt={data.receipt} id={id} /> : <GoalBox data={data} id={id} />
+      const box = data.surface === 'task' && data.receipt ? <TaskBox data={data} receipt={data.receipt} id={id} />
+        : data.receipt ? <ReceiptBox data={data} receipt={data.receipt} id={id} /> : <GoalBox data={data} id={id} />
       return data.expandDetails ? <ExpandDetailsOnMount>{box}</ExpandDetailsOnMount> : box
     },
   },
@@ -533,6 +564,12 @@ export default defineScenarios<ReviewCardData>({
       label: 'Nothing posted · 1 comment no longer matches · same head · Revise',
       group: 'Stale comments',
       data: { ...baseCard, receipt: { state: 'stale', staleCount: 1 } },
+    },
+    {
+      id: 'task-stale-comments',
+      label: 'Task thread · nothing posted · 2 comments no longer match · Revise',
+      group: 'Stale comments',
+      data: { ...baseCard, headMoved: true, surface: 'task', receipt: { state: 'stale', staleCount: 2 } },
     },
     {
       id: 'stale-comments-revising',

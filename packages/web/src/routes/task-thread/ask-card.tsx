@@ -413,15 +413,19 @@ function AskFormBody({
   const draftSelection = readAskDraftSelection(ownerId, ask, preview, draftVersionKey, transition)
   const { decisions, update: updateDecisions } = useReviewDraftDecisions(review ? preview : undefined, initialEdits, draftSelection.reset)
   const [localSkips, setLocalSkips] = useState<readonly string[]>()
-  const skipped = localSkips ?? (prior
+  // Comments the last publish found stale start unticked: posting them again would be refused (#2818).
+  const staleIds = review && staleDrafts?.items.length ? (preview?.items ?? []).flatMap((item, index) =>
+    item.file && item.line && staleDrafts.items.includes(`${item.file}:${item.line}`) && itemIds[index] ? [itemIds[index]] : []) : []
+  const skipped = localSkips ?? [...new Set([...(prior
     ? [...itemIds.filter((id) => !prior.kept.includes(id)), ...(prior.body === 'skip' ? [REVIEW_BODY_DRAFT] : [])]
-    : draftSelection.skipped)
+    : draftSelection.skipped), ...staleIds])]
   useEffect(() => {
     if (review && !initialReviewAnswer) rememberAskDraftTarget(ownerId, ask, preview, draftVersionKey, transition)
   }, [review, initialReviewAnswer, ownerId, ask, preview, draftVersionKey, transition])
   const priorThreads = initialReviewAnswer ? parseReviewThreadSelection(initialReviewAnswer) : undefined
   const earlier = useReviewThreads(review ? preview : undefined, initialReviewAnswer ? { prior: priorThreads ?? undefined } : undefined)
   const kept = new Set(itemIds.filter((id) => {
+    if (!localSkips && staleIds.includes(id)) return false
     const decision = decisions.get(id)
     return decision ? decision.status === 'accepted' : !skipped.includes(id)
   }))

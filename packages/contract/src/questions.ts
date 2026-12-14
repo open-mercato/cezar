@@ -155,6 +155,8 @@ export const reviewPublishReceiptSchema = z.discriminatedUnion('status', [
     staleComments: z.array(z.string().max(520)).max(QUESTION_PREVIEW_ITEMS_MAX).optional(),
     /** The PR head moved past the reviewed commit. */
     headMoved: z.literal(true).optional(),
+    /** GitHub refused the review (422) without naming the comment: each of `staleComments` is only a suspect. */
+    staleUnsure: z.literal(true).optional(),
     /** True only when it is safe to show the draft for a new explicit approval. */
     retryable: z.boolean(),
   }),

@@ -923,4 +923,19 @@ describe('a publish refused for stale comments (#2818)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Revise comments for the new changes' }))
     await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'redo', attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e' }))
   })
+
+  it('starts the obsolete comment unticked and keeps the rest', () => {
+    renderLine(stale)
+    const checked = (id: string) => document.querySelector<HTMLInputElement>(`[data-item="${id}"] input[type="checkbox"]`)?.checked
+    expect(checked('c2')).toBe(false)
+    expect(checked('c1')).toBe(true)
+  })
+
+  it('keeps the stack’s Next and Skip on the stale card', async () => {
+    const { onSkipAsk } = renderLine(stale)
+    fireEvent.click(screen.getByRole('button', { name: 'Next question →' }))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'next' }))
+    fireEvent.click(document.querySelector('[data-slot="goal-ask-skip"]')!)
+    await waitFor(() => expect(onSkipAsk).toHaveBeenCalledTimes(1))
+  })
 })

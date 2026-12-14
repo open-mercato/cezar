@@ -58,7 +58,7 @@ export function staleDraftsOf(receipt: Extract<ReviewPublishReceipt, { status: '
   return {
     items: receipt.staleComments ?? [],
     ...(receipt.headMoved ? { headMoved: true } : {}),
-    ...(/could not resolve the line/i.test(receipt.error) ? { unsure: true } : {}),
+    ...(receipt.staleUnsure ? { unsure: true } : {}),
   }
 }
 
