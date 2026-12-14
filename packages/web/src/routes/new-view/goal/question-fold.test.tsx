@@ -129,11 +129,43 @@ describe('folding the phone question card (item-f45f3b)', () => {
     expect(card().hasAttribute('data-folded')).toBe(false)
   })
 
-  it('desktop has no fold', () => {
+  it('desktop folds by its handle too, never by a swipe', () => {
     renderLine(ask('q1'), false)
-    expect(screen.queryByRole('button', { name: 'Fold the question' })).toBeNull()
     swipe(card(), 120)
     expect(card().hasAttribute('data-folded')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Fold the question' }))
+    expect(card().getAttribute('data-folded')).toBe('true')
+    fireEvent.click(unfoldBar())
+    expect(card().hasAttribute('data-folded')).toBe(false)
+  })
+})
+
+describe('the fold animates (item-f1ed48)', () => {
+  afterEach(() => {
+    delete (HTMLElement.prototype as Partial<HTMLElement>).animate
+    delete (HTMLElement.prototype as Partial<HTMLElement>).getAnimations
+  })
+
+  it('eases the card from the height on screen to the new one, and skips it for reduced motion', () => {
+    const animate = vi.fn(() => ({ cancel: vi.fn() }) as unknown as Animation)
+    Object.assign(HTMLElement.prototype, { animate, getAnimations: () => [] })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ height: 400 } as DOMRect))
+    renderLine(ask('q1'), false)
+    expect(animate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Fold the question' }))
+    expect(animate).not.toHaveBeenCalled() // same height on both sides: nothing to ease
+    fireEvent.click(unfoldBar())
+    animate.mockClear()
+    const measured = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    measured.mockImplementationOnce(() => ({ height: 400 } as DOMRect)).mockImplementation(() => ({ height: 72 } as DOMRect))
+    fireEvent.click(screen.getByRole('button', { name: 'Fold the question' }))
+    expect(animate).toHaveBeenCalledWith({ height: ['400px', '72px'] }, expect.objectContaining({ duration: 220 }))
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduced-motion'), addEventListener: () => {}, removeEventListener: () => {} }))
+    animate.mockClear()
+    measured.mockImplementationOnce(() => ({ height: 72 } as DOMRect)).mockImplementation(() => ({ height: 400 } as DOMRect))
+    fireEvent.click(unfoldBar())
+    expect(animate).not.toHaveBeenCalled()
+    vi.restoreAllMocks()
   })
 })
 

@@ -34,7 +34,7 @@ import type { Decision } from './goal-reply'
 import { useNewViewPhone } from '../new-view-shell'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
-import { useFoldSwipe, useQuestionFold } from './question-fold'
+import { useFoldAnimation, useFoldSwipe, useQuestionFold } from './question-fold'
 import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
 
@@ -662,9 +662,14 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
   const next = () => onNext?.()
   useQuestionKeys(box, canMove, prev, next)
   const swipe = useQuestionSwipe(canMove, prev, next)
-  // A phone folds the card to a slim bar so the chat behind it can be read first (item-f45f3b).
+  // The card folds to a slim bar so the chat behind it can be read first (item-f45f3b); a phone also swipes it.
   const phone = useNewViewPhone()
-  const [folded, setFolded] = useQuestionFold(decision.id, phone)
+  const [folded, setFoldedNow] = useQuestionFold(decision.id, true)
+  const captureFold = useFoldAnimation(box, folded)
+  const setFolded = (next: boolean) => {
+    if (next !== folded) captureFold()
+    setFoldedNow(next)
+  }
   const content = useRef<HTMLElement>(null)
   const foldSwipe = useFoldSwipe(phone, folded, setFolded, () => content.current)
   const draft = useChatDraft(draftKey)
@@ -756,26 +761,24 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
   const publish = Boolean(receipt) || (decision.kind === 'assistant' && hasPublishDrafts(decision.ask?.preview))
   const body = (
     <div ref={box} {...(phone ? touch : swipe)} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} data-folded={folded || undefined} className="flex min-h-0 w-full min-w-0 max-md:max-w-[100vw] flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card">
-      {phone ? (
-        folded ? (
-          <>
-            <FoldedBar decision={decision} label={label} onUnfold={() => setFolded(false)} />
-            {/* The reply line stays while folded: words typed here answer the card (item-42de31). */}
-            {freeSend ? (
-              <div data-slot="goal-reply-folded-input" className="px-3.5 pb-2.5">
-                <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={freeSend} locked={locked} />
-              </div>
-            ) : null}
-          </>
-        ) : (
-          <button type="button" data-slot="goal-reply-fold" aria-expanded="true" aria-label="Fold the question" title="Fold the question (or swipe down)" onClick={() => setFolded(true)} className="flex h-5 w-full shrink-0 items-end justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-6">
-            <span aria-hidden="true" className="h-1 w-9 rounded-full bg-[color-mix(in_srgb,var(--foreground)_28%,transparent)]" />
-          </button>
-        )
-      ) : null}
+      {folded ? (
+        <>
+          <FoldedBar decision={decision} label={label} onUnfold={() => setFolded(false)} />
+          {/* The reply line stays while folded: words typed here answer the card (item-42de31). */}
+          {freeSend ? (
+            <div data-slot="goal-reply-folded-input" className="px-3.5 pb-2.5">
+              <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={freeSend} locked={locked} />
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <button type="button" data-slot="goal-reply-fold" aria-expanded="true" aria-label="Fold the question" title={phone ? 'Fold the question (or swipe down)' : 'Fold the question'} onClick={() => setFolded(true)} className="flex h-5 w-full shrink-0 items-end justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-6">
+          <span aria-hidden="true" className="h-1 w-9 rounded-full bg-[color-mix(in_srgb,var(--foreground)_28%,transparent)]" />
+        </button>
+      )}
       {/* Hidden, not unmounted, while folded: picks and a half-typed answer survive the fold. */}
       {/* The pager stays put above the one scroller; a soft divider keeps scrolled drafts from bleeding under it. */}
-      <div hidden={folded} data-slot="goal-reply-head" className={cn('flex shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1 border-b border-border/60 px-4 pb-2.5', phone ? 'pt-1' : 'pt-3')}>
+      <div hidden={folded} data-slot="goal-reply-head" className="flex shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1 border-b border-border/60 px-4 pb-2.5 pt-1">
         <div className="flex min-w-0 items-center gap-1">
           <p data-slot="goal-reply-label" aria-live="polite" className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
           {canMove ? <QuestionNav onPrev={prev} onNext={next} /> : null}
