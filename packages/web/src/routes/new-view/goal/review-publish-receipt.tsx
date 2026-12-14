@@ -11,20 +11,17 @@ import { Button } from '@/components/ui/button'
 const ACTION = { approve: 'Approve', comment: 'Comment', 'request-changes': 'Request changes' }
 const POSTED = { approve: 'Approved', comment: 'Commented', 'request-changes': 'Requested changes' }
 
-export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNext, onEdit, onRevise, showNext, taskOperation }: {
+export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNext, onEdit, showNext, taskOperation }: {
   id: string
   receipt: ReviewPublishReceipt
   showNext?: boolean
   onNext?: () => void
   onEdit?: (() => void) | undefined
-  /** Re-review at the current head when the selected comments went stale. Defaults to the receipt's redo. */
-  onRevise?: ((staleComments: readonly string[]) => Promise<void>) | undefined
 } & ({ managerId: string; goalId?: string | undefined; taskOperation?: never }
   | { managerId?: never; goalId?: never; taskOperation: (input: GoalReviewReceiptInput) => Promise<void> })) {
   const client = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
-  const [revised, setRevised] = useState(false)
   const attempt = receipt.status === 'posting' ? receipt.attemptId : undefined
   useEffect(() => {
     // The manager transcript is paginated. Reconcile this receipt without re-reading its pages.
@@ -54,23 +51,8 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
     }
   }
   const stale = receipt.status === 'failed' && receipt.staleComments?.length ? receipt.staleComments : undefined
-  const canRevise = stale && receipt.status === 'failed' && receipt.retryable && !revised
-    && (onRevise !== undefined || (receipt.redoHeadSha !== undefined && !taskOperation))
-  const revise = async () => {
-    if (!stale || receipt.status !== 'failed') return
-    if (!onRevise) return operation({ operation: 'redo', attemptId: receipt.attemptId })
-    if (busy) return
-    setBusy(true)
-    setError(undefined)
-    try {
-      await onRevise(stale)
-      setRevised(true)
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure))
-    } finally {
-      setBusy(false)
-    }
-  }
+  // A task card and a goal card show stale comments in the card itself; a workspace chat's receipt keeps the redo here.
+  const canRevise = stale && receipt.status === 'failed' && receipt.retryable && receipt.redoHeadSha !== undefined && !taskOperation
   const includes = receipt.status === 'discarded' ? [] : [
     ...(receipt.includesBody ? ['summary'] : []),
     ...(receipt.commentCount ? [`${receipt.commentCount} ${receipt.commentCount === 1 ? 'comment' : 'comments'}`] : []),
@@ -96,7 +78,6 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
             {stale.length === 1 ? 'This selected comment no longer matches the diff' : 'These selected comments no longer match the diff'}
             {': '}{stale.map((item, index) => <span key={item}>{index ? ', ' : ''}<code className="font-mono text-label break-all">{item}</code></span>)}.
             {' '}Nothing was posted.
-            {revised ? ' Revision requested: the updated comments will come back on this card.' : ''}
           </span>
         ) : receipt.status === 'failed' ? <span className="basis-full break-words text-muted-foreground">{receipt.error}</span> : null}
       </div>
@@ -125,7 +106,7 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
       {receipt.status === 'failed' ? (
         <>
           {canRevise ? <Button size="sm" type="button" disabled={busy}
-            onClick={() => void revise()}>Revise comments for the new changes</Button> : null}
+            onClick={() => void operation({ operation: 'redo', attemptId: receipt.attemptId })}>Revise comments for the new changes</Button> : null}
           {receipt.redoHeadSha && !taskOperation && !stale ? <Button size="sm" type="button" disabled={busy}
             onClick={() => void operation({ operation: 'redo', attemptId: receipt.attemptId })}>Redo review on the new head</Button> : null}
           {receipt.canPostComment ? <Button size="sm" variant="outline" type="button" disabled={busy}

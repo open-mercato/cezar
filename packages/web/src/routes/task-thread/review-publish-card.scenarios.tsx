@@ -12,12 +12,14 @@ import { z } from 'zod'
 
 import { queryKeys } from '@/api/queries'
 import { Button } from '@/components/ui/button'
-import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
+import { GoalScopeContext } from '@/routes/new-view/goal/goal-panel'
+import type { Decision } from '@/routes/new-view/goal/goal-reply'
+import { GoalReplyLine } from '@/routes/new-view/goal/goal-reply-line'
 import { continueExistingPrRun } from '@/routes/new-view/pr-task-reuse'
 
 import { defineScenarios, type DesignApiContext, type DesignApiRequest } from '../../../design/types'
 import { AskForm } from './ask-card'
-import { rereviewRequest } from './publish-revise'
+import { staleDraftsOf } from './ask-preview'
 
 const PR_NUMBER = 104
 const PR_URL = `https://github.com/acme/widgets/pull/${PR_NUMBER}`
@@ -28,7 +30,7 @@ const MOVED_SHA = '9f8e7d6c5b4a39281706f5e4d3c2b1a098765432'
 const baseQuestion = [
   {
     id: 'publish-review',
-    header: 'Publish',
+    header: `#${PR_NUMBER} review`,
     question: `Post the review of acme/widgets#${PR_NUMBER} to GitHub?`,
     multiSelect: false,
     options: [
@@ -210,6 +212,12 @@ const noopRevise = {
   send: async () => undefined,
 }
 
+/** The task thread's Revise: the review task's continue, answered by the fake server. */
+const taskRevise = {
+  askId: 'review-pr-104',
+  send: (text: string) => continueExistingPrRun(DESIGN_PROJECT, DESIGN_RUN, text),
+}
+
 const skipButton = (
   <Button type="button" variant="ghost" size="sm">
     Skip
@@ -258,14 +266,14 @@ const reviewCardDataSchema = z.object({
   /** Open every `<details>` (earlier threads, diff hunks) on mount. */
   expandDetails: z.boolean(),
   skipAction: z.boolean(),
+  /** Where the card sits: the goal view's whole reply box, or the task thread's card. */
+  surface: z.enum(['goal', 'task']),
   /**
    * The publish receipt on the card (PR #2818): selected comments that no longer match the diff, the
    * same after GitHub's 422 "Line could not be resolved", or the re-review restarted on the same card.
    */
   receipt: z.object({
     state: z.enum(['stale', 'github-422', 'revising']),
-    /** Task thread (Revise continues the task) or the goal view (Revise is the receipt's redo). */
-    surface: z.enum(['task', 'goal']),
     /** How many of the selected comments no longer match (the first N drafts). */
     staleCount: z.number().int().min(1).max(3),
   }).optional(),
@@ -292,6 +300,7 @@ const baseCard: ReviewCardData = {
   delivery: { isPending: false },
   expandDetails: false,
   skipAction: false,
+  surface: 'goal',
 }
 
 const RECEIPT_KEY = ['design-review-receipt'] as const
@@ -324,28 +333,37 @@ function designReceipt(data: ReviewCardData, receipt: ReceiptData): ReviewPublis
   }
 }
 
-/** The card as the task thread or the goal view shows it once a publish left a receipt. */
+const ANSWER = 'Post selected\nPost items: p1, p2, p3 · state: comment · body: keep'
+const noop = async () => undefined
+
+/** The goal view's reply box, whole: label and pager, the question, the drafts, the actions and the composer. */
+function GoalBox({ data, receipt, id }: { data: ReviewCardData; receipt?: ReviewPublishReceipt | undefined; id: string }) {
+  const decision = {
+    id, seq: 1, at: '2026-11-20T09:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
+    ask: { id: `ask-${id}`, questions: baseQuestion, preview: data.preview },
+    ...(receipt ? { reviewPublishReceipt: receipt, askAnswer: ANSWER } : {}),
+  } as unknown as Decision
+  return (
+    <GoalScopeContext.Provider value={{ workspaceId: 'design-manager', goalId: 'design-goal' }}>
+      <GoalReplyLine decision={decision} position={1} total={2} movable onPrev={() => undefined} onNext={() => undefined} tasks={[]} ownerId="design-manager"
+        onDecide={noop} onAnswerSplit={noop} onAnswerAsk={noop} onSkipAsk={data.skipAction ? noop : undefined} onSend={noop} />
+    </GoalScopeContext.Provider>
+  )
+}
+
+/** The card once a publish left a receipt: stale comments show in the card itself (#2818). */
 function ReceiptCard({ data, receipt, scenarioId }: { data: ReviewCardData; receipt: ReceiptData; scenarioId: string }) {
   const initial = designReceipt(data, receipt)
   const id = `card-${scenarioId}`
   // The fake server's redo answer lands here, as the goal's refetch would land it.
   // Keyed by the receipt itself, so a control edit shows the edited receipt.
   const shown = useQuery({ queryKey: [...RECEIPT_KEY, id, JSON.stringify(initial)], queryFn: () => initial, initialData: initial, staleTime: Infinity }).data
-  const [editing, setEditing] = useState(false)
-  const onEdit = shown.status === 'failed' && shown.retryable ? () => setEditing(true) : undefined
-  const line = receipt.surface === 'goal'
-    ? <ReviewPublishReceiptLine id={id} managerId="design-manager" goalId="design-goal" receipt={shown} showNext onEdit={onEdit} />
-    : <ReviewPublishReceiptLine id={id} receipt={shown} taskOperation={async () => undefined} onEdit={onEdit}
-        onRevise={(staleComments) => continueExistingPrRun(DESIGN_PROJECT, DESIGN_RUN, rereviewRequest({ askId: 'review-pr-104', staleComments }))} />
+  if (data.surface === 'goal') return <GoalBox data={data} receipt={shown} id={id} />
   return (
-    <div className="flex flex-col gap-3">
-      {line}
-      {editing ? (
-        <AskForm ownerId={`design-review-${scenarioId}`} asker="The agent is asking" delivery={noopDelivery} revise={noopRevise}
-          initialReviewAnswer="Post selected\nPost items: p1, p2, p3 · state: comment · body: keep"
-          ask={{ id: `ask-${scenarioId}`, questions: baseQuestion, preview: data.preview }} />
-      ) : null}
-    </div>
+    <AskForm ownerId={`design-review-${scenarioId}`} asker="The agent is asking" delivery={noopDelivery} revise={taskRevise}
+      initialReviewAnswer={ANSWER} rereviewAskId="review-pr-104"
+      staleDrafts={shown.status === 'failed' ? staleDraftsOf(shown) : undefined}
+      ask={{ id: `ask-${scenarioId}`, questions: baseQuestion, preview: data.preview }} />
   )
 }
 
@@ -383,7 +401,7 @@ export default defineScenarios<ReviewCardData>({
     },
     render: (data, { scenarioId }) => {
       if (data.receipt) return <ReceiptCard data={data} receipt={data.receipt} scenarioId={scenarioId} />
-      const form = (
+      const form = data.surface === 'goal' ? <GoalBox data={data} id={`card-${scenarioId}`} /> : (
         <AskForm
           ownerId={`design-review-${scenarioId}`}
           {...(data.versionKey ? { versionKey: data.versionKey } : {})}
@@ -497,24 +515,29 @@ export default defineScenarios<ReviewCardData>({
       },
     },
     {
+      id: 'goal-stale-comments',
+      label: 'Goal view · nothing posted · 2 comments no longer match the diff · Revise',
+      data: { ...baseCard, headMoved: true, skipAction: true, receipt: { state: 'stale', staleCount: 2 } },
+    },
+    {
       id: 'stale-comments-revise',
-      label: 'Nothing posted · 2 comments no longer match the diff · Revise',
-      data: { ...baseCard, headMoved: true, receipt: { state: 'stale', surface: 'task', staleCount: 2 } },
+      label: 'Task thread · nothing posted · 2 comments no longer match the diff · Revise',
+      data: { ...baseCard, headMoved: true, surface: 'task', receipt: { state: 'stale', staleCount: 2 } },
     },
     {
       id: 'stale-comments-github-422',
-      label: 'Nothing posted · GitHub could not resolve a line (422) · Revise',
-      data: { ...baseCard, receipt: { state: 'github-422', surface: 'task', staleCount: 3 } },
+      label: 'Goal view · GitHub could not resolve a line (422) · Revise',
+      data: { ...baseCard, receipt: { state: 'github-422', staleCount: 3 } },
     },
     {
       id: 'stale-comments-revising',
-      label: 'Re-review in progress at the new head on the same card',
-      data: { ...baseCard, headMoved: true, receipt: { state: 'revising', surface: 'task', staleCount: 2 } },
+      label: 'Goal view · review restarted at the new head',
+      data: { ...baseCard, headMoved: true, receipt: { state: 'revising', staleCount: 2 } },
     },
     {
-      id: 'goal-receipt-stale',
-      label: 'Goal view receipt · comment no longer matches · Revise · Next question',
-      data: { ...baseCard, headMoved: true, receipt: { state: 'stale', surface: 'goal', staleCount: 1 } },
+      id: 'task-stale-one',
+      label: 'Task thread · 1 comment no longer matches · Revise',
+      data: { ...baseCard, headMoved: true, surface: 'task', receipt: { state: 'stale', staleCount: 1 } },
     },
   ],
 })

@@ -47,12 +47,9 @@ describe('a review whose selected comments went stale', () => {
     await waitFor(() => expect(updateManagerReviewReceipt).toHaveBeenCalledWith(expect.anything(), 'manager', 'card', { operation: 'redo', attemptId: stale.attemptId }))
   })
 
-  it('revises through the task’s own continue on a task card', async () => {
-    const onRevise = vi.fn(async () => undefined)
-    renderLine({ managerId: undefined, taskOperation: vi.fn(async () => undefined), onRevise })
-    fireEvent.click(screen.getByText('Revise comments for the new changes'))
-    await waitFor(() => expect(onRevise).toHaveBeenCalledWith(['src/kept.ts:40', 'src/gone.ts:3']))
-    expect(await screen.findByText(/Revision requested/)).toBeTruthy()
+  it('leaves stale comments to the card on a task receipt', () => {
+    renderLine({ managerId: undefined, taskOperation: vi.fn(async () => undefined) })
+    expect(screen.queryByText('Revise comments for the new changes')).toBeNull()
   })
 
   it('keeps the generic failure for other refusals', () => {

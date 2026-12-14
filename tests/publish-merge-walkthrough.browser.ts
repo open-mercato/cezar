@@ -882,15 +882,32 @@ const flows: Flow[] = [
       await open(walk);
       const card = await cardOf(walk, id);
       await walk.click(card.locator('[data-slot="ask-post-selected"]'), 'the post button');
-      const receipt = receiptOf(walk, id);
-      await walk.text(receipt, /Comments no longer match the pull request/, 'the stale-comments receipt');
-      await walk.text(receipt, new RegExp(`${stale.file!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:${stale.line}`), 'the stale item named on the card');
-      await walk.text(receipt, /Nothing was posted/, 'nothing posted');
-      await walk.need(receipt.getByRole('button', { name: 'Edit choices' }), 'Edit choices as the secondary action');
-      await walk.shot('stale comments');
-      expectNoReview(pr);
-      await walk.click(receipt.getByRole('button', { name: 'Revise comments for the new changes' }), 'Revise comments for the new changes');
-      await walk.text(receipt, /Review restarted at the current head/, 'the revise receipt');
+      const where = new RegExp(`${stale.file!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:${stale.line}`);
+      if (walk.surface === 'goal') {
+        // The goal's card itself says so: one warning, an obsolete note on the comment, Revise first; no receipt box.
+        const box = walk.page.locator(`[data-slot="goal-reply"][data-decision="${id}"]`);
+        const warning = await walk.need(box.locator('[data-slot="ask-preview-stale"]'), 'the stale warning in the card');
+        await walk.text(warning, /Nothing was posted/, 'nothing posted');
+        await walk.need(box.locator('[data-slot="ask-preview-item"][data-obsolete] [data-slot="ask-preview-item-obsolete"]'), 'the obsolete comment');
+        // The location is middle-truncated on screen, so its file name is what reads whole.
+        const named = new RegExp(`${stale.file!.split('/').pop()!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:${stale.line}`);
+        await walk.text(box.locator('[data-slot="ask-preview-item"][data-obsolete]'), named, 'the stale item named on the card');
+        if (await receiptOf(walk, id).count()) throw new Error('a separate receipt box is still shown');
+        await walk.shot('stale comments');
+        expectNoReview(pr);
+        await walk.click(box.locator('[data-slot="ask-revise-stale"]'), 'Revise comments for the new changes');
+        await walk.text(receiptOf(walk, id), /Review restarted at the current head/, 'the revise receipt');
+      } else {
+        const receipt = receiptOf(walk, id);
+        await walk.text(receipt, /Comments no longer match the pull request/, 'the stale-comments receipt');
+        await walk.text(receipt, where, 'the stale item named on the card');
+        await walk.text(receipt, /Nothing was posted/, 'nothing posted');
+        await walk.need(receipt.getByRole('button', { name: 'Edit choices' }), 'Edit choices as the secondary action');
+        await walk.shot('stale comments');
+        expectNoReview(pr);
+        await walk.click(receipt.getByRole('button', { name: 'Revise comments for the new changes' }), 'Revise comments for the new changes');
+        await walk.text(receipt, /Review restarted at the current head/, 'the revise receipt');
+      }
       await walk.shot('revise asked');
       const asked = continued.find((entry) => entry.runId === runIdOf(pr));
       if (!asked || !asked.text.includes('SAME card id') || !asked.text.includes(`${stale.file}:${stale.line}`) || !asked.text.includes('Do not post anything')) {
