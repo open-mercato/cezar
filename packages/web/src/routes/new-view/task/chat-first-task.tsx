@@ -21,6 +21,8 @@ import { publishTaskWorkspace, takeQueuedFileOpen, withdrawTaskWorkspace, type T
 import { compactTokens } from '@/lib/format'
 import { isEditableTarget } from '@/lib/use-command-shortcut'
 import { DiffStatLabel } from '@/components/diff-stat'
+import { BranchChip } from '@/routes/task-git/diff-controls'
+import { GitToolbarSwitchContext } from '@/routes/task-git/git-toolbar'
 import { cn } from '@/lib/utils'
 import { TOOL_BAND } from '../layout-bands'
 import { rememberViewState } from '@/lib/view-memory'
@@ -290,10 +292,11 @@ export function ChatFirstTask({
   const parentChrome = useRunHeaderChrome()
   const gitTabs = pane && isGitPane(pane) ? (
     <Tabs value={pane} onValueChange={(value) => setPane(value as TaskPane)}>
-      <TabsList className="h-7">
-        <TabsTrigger value="changes">Diff</TabsTrigger>
-        <TabsTrigger value="commits">Commits</TabsTrigger>
-        <TabsTrigger value="files">Files</TabsTrigger>
+      {/* A branch's switch sits in the branch chip's row, at its height (item-879fef). */}
+      <TabsList data-slot="git-pane-switch" className={branch ? 'h-6 p-0.5' : 'h-7'}>
+        <TabsTrigger value="changes" className={branch ? 'px-2 py-0 text-label' : undefined}>Diff</TabsTrigger>
+        <TabsTrigger value="commits" className={branch ? 'px-2 py-0 text-label' : undefined}>Commits</TabsTrigger>
+        <TabsTrigger value="files" className={branch ? 'px-2 py-0 text-label' : undefined}>Files</TabsTrigger>
       </TabsList>
     </Tabs>
   ) : null
@@ -315,9 +318,6 @@ export function ChatFirstTask({
         onOpen={setPane}
         inline
       />
-      {run.diffStat && run.diffStat.adds + run.diffStat.dels > 0 ? (
-        <span data-slot="branch-diff" className="shrink-0 pl-1"><DiffStatLabel stat={run.diffStat} /></span>
-      ) : null}
     </>
   ) : null
   const changesCard = () => setPane((current) => (isGitPane(current) ? current : 'changes'))
@@ -387,8 +387,15 @@ export function ChatFirstTask({
             {branch ? (
               <>
                 {header({ start: branchTools, end: closeButton })}
-                {/* Diff / Commits / Files: a line of their own under the strip, while Changes is open. */}
-                {gitTabs ? <div data-slot="branch-git-tabs" className="flex shrink-0 items-center border-b border-border px-3 py-1.5">{gitTabs}</div> : null}
+                {/* Diff / Commits / Files ride the branch chip's row: the Diff toolbar's own; Commits and
+                    Files, which have none, get one row of the same shape (item-879fef). */}
+                {gitTabs && pane !== 'changes' ? (
+                  <div data-slot="branch-git-tabs" className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-border px-4 py-2 md:px-6">
+                    {run.branch ? <BranchChip branch={run.branch} /> : null}
+                    {run.diffStat ? <DiffStatLabel stat={run.diffStat} /> : null}
+                    {gitTabs}
+                  </div>
+                ) : null}
               </>
             ) : (
               <div data-slot="task-pane-bar" className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
@@ -398,7 +405,9 @@ export function ChatFirstTask({
                 {closeButton}
               </div>
             )}
-            <div data-slot="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">{paneView(pane)}</div>
+            <GitToolbarSwitchContext.Provider value={branch && pane === 'changes' ? gitTabs : null}>
+              <div data-slot="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">{paneView(pane)}</div>
+            </GitToolbarSwitchContext.Provider>
           </section>
         ) : null}
       </div>

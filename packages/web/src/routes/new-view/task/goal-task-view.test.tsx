@@ -255,14 +255,29 @@ describe('a goal’s branch (item-879fef)', () => {
     expect(strip.getByRole('button', { name: 'Close the branch' })).toBeTruthy()
     // No ⋯ here: the branch list's row menu acts on the task.
     expect(strip.queryByRole('button', { name: 'More actions' })).toBeNull()
-    // Labelled tools without counts; the diff size beside them; Diff / Commits / Files on the next line.
+    // Labelled tools, no counts and no line counter in the strip.
     expect(strip.getByRole('button', { name: 'Changes' }).getAttribute('aria-pressed')).toBe('true')
     expect(strip.getByRole('button', { name: 'Assets' })).toBeTruthy()
     expect(document.querySelector('[data-slot="rail-badge"]')).toBeNull()
-    expect(document.querySelector('[data-slot="run-header"] [data-slot="branch-diff"]')!.textContent).toBe('+42 −8')
-    const tabs = document.querySelector('[data-slot="branch-git-tabs"]')!
-    expect(document.querySelector('[data-slot="run-header"]')!.contains(tabs)).toBe(false)
-    expect(within(tabs as HTMLElement).getByRole('tab', { name: 'Commits' })).toBeTruthy()
+    expect(document.querySelector('[data-slot="run-header"] [data-slot="diff-stat"]')).toBeNull()
+    // Diff / Commits / Files sit in the Diff toolbar's row, beside the branch chip and its ± stat.
+    const toolbar = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('[data-slot="git-toolbar"]')
+      if (!node) throw new Error('no toolbar yet')
+      return node
+    })
+    expect(toolbar.querySelector('[data-slot="git-pane-switch"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="branch-git-tabs"]')).toBeNull()
+    // Commits has no toolbar of its own: one row of the same shape carries the switch.
+    fireEvent.mouseDown(within(toolbar).getByRole('tab', { name: 'Commits' }), { button: 0 })
+    const row = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('[data-slot="branch-git-tabs"]')
+      if (!node) throw new Error('no row yet')
+      return node
+    })
+    expect(row.querySelector('[data-slot="branch-chip"]')?.textContent).toBe('cez/abc12345')
+    expect(row.querySelector('[data-slot="diff-stat"]')?.textContent).toBe('+42 −8')
+    expect(within(row).getByRole('tab', { name: 'Commits' }).getAttribute('aria-selected')).toBe('true')
     expect(document.querySelector('[data-slot="run-title-details"]')).toBeNull()
     expect(document.querySelector('[data-slot="run-title-row"]')).toBeNull()
     expect(document.querySelector('[data-slot="goal-task-back"]')).toBeNull()

@@ -9,7 +9,7 @@ import {
   UploadIcon,
   WrenchIcon,
 } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import type { DiffStat } from '@open-mercato/cezar-api-client'
 import { DiffStatLabel } from '@/components/diff-stat'
@@ -26,6 +26,9 @@ import {
 import type { GitAction, GitActionId } from '@/lib/git-actions'
 
 import { BranchChip, DiffViewToggles } from './diff-controls'
+
+/** Extra controls after the branch and its ± stat: the new view's Diff / Commits / Files switch (item-879fef). */
+export const GitToolbarSwitchContext = createContext<ReactNode>(null)
 
 /**
  * The Changes tab's toolbar (spec #390). Deliberately DUMB about git: it renders whatever
@@ -56,6 +59,7 @@ export function GitToolbar({
   /** Present only when the diff has a Markdown file to preview — see `DiffViewToggles`. */
   onPreviewChange?: (preview: boolean) => void
 }) {
+  const switcher = useContext(GitToolbarSwitchContext)
   return (
     <div
       data-slot="git-toolbar"
@@ -63,6 +67,7 @@ export function GitToolbar({
     >
       {branch ? <BranchChip branch={branch} /> : null}
       {stat ? <AnimatedDiffStat stat={stat} /> : null}
+      {switcher}
 
       <span className="ml-auto flex items-center gap-1">
         {/* View toggles — layout preferences, not git actions, so not the policy's business.
