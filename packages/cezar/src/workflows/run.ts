@@ -6736,9 +6736,22 @@ export class RunManager {
     const switching = (state?.switchingAgent || this.cancelledStarting.has(runId)) && this.store.getRun(runId)?.status === 'queued';
     if (!startingUp && !sessionGap && !switching && !busyOneShot) return false;
     this.setDeferred(runId, [...(this.deferredMessages.get(runId) ?? []), content]);
+    if (options.userReply || options.askRequestId) this.noteHeldForCheck(runId, content);
     // Accepted is the reply's moment; the later flush must not count it twice.
     if (!options.replyNoted && (options.userReply || options.askRequestId)) this.noteAskReply(runId, messageText(content), options.askRequestId);
     return true;
+  }
+
+  /** A check step can hold a message for many minutes: show it in the thread meanwhile (#1487). */
+  private noteHeldForCheck(runId: string, content: PastedContent[]): void {
+    const step = this.store.getRun(runId)?.steps.find((s) => s.kind === 'check' && s.status === 'running');
+    if (!step) return;
+    const text = messageText(content).replace(/\s+/g, ' ').trim();
+    const preview = text.length > 200 ? `${text.slice(0, 200)}…` : text || '(attachment)';
+    this.store.appendEvent(runId, {
+      type: 'lifecycle',
+      message: `message held while “${step.name}” runs, the agent gets it afterwards: ${preview}`,
+    });
   }
 
   /** Deliver anything `deferMessage` buffered, once the session is live. */
