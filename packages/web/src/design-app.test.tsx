@@ -319,6 +319,147 @@ describe('DesignApp', () => {
     }
   })
 
+  const groupedModule = (): DesignScenarioModule => ({
+    component: 'GroupBox',
+    widths: [375],
+    themes: ['dark'],
+    scenarios: [
+      { id: 'ready', label: 'Ready to go', group: 'Ready', render: () => <div>ready</div> },
+      { id: 'blocked', label: 'Blocked by review', group: 'Blocked', render: () => <div>blocked</div> },
+      { id: 'no-checks', label: 'No checks', group: 'Ready', render: () => <div>no checks</div> },
+      { id: 'conflicts', label: 'Has conflicts', group: 'Blocked', render: () => <div>conflicts</div> },
+      { id: 'merged', label: 'Merged', group: 'Done', render: () => <div>merged</div> },
+      { id: 'stray', label: 'Stray one', render: () => <div>stray</div> },
+    ],
+  })
+  const sidebar = () => screen.getByRole('complementary', { name: 'Scenarios' })
+  const groupHeads = () => [...sidebar().querySelectorAll('[data-slot="design-scenario-group"] > div > button[aria-expanded]')].map((b) => b.textContent)
+
+  it('groups scenarios in the sidebar, collapses a group across reloads, and stacks one group from its address', async () => {
+    window.history.replaceState({}, '', '/design/index.html?component=GroupBox')
+    render(<DesignApp modules={[groupedModule()]} />)
+    await waitFor(() => expect(window.location.search).toContain('scenario=ready'))
+    // First-use order, Other last, with counts.
+    expect(groupHeads()).toEqual(['Ready2', 'Blocked2', 'Done1', 'Other1'])
+    // [ ] follow the sidebar's grouped order: ready → no-checks, not the declared blocked.
+    fireEvent.keyDown(window, { key: ']' })
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('scenario')).toBe('no-checks'))
+    expect(screen.getByRole('button', { name: /Ready ›\s*No checks/ })).toBeTruthy()
+
+    const blocked = within(sidebar()).getByRole('button', { name: /^Blocked\s*2$/ })
+    fireEvent.click(blocked)
+    expect(blocked.getAttribute('aria-expanded')).toBe('false')
+    expect(within(sidebar()).queryByRole('button', { name: /Has conflicts/ })).toBeNull()
+    cleanup()
+    render(<DesignApp modules={[groupedModule()]} />)
+    await waitFor(() => expect(within(sidebar()).getByRole('button', { name: /^Blocked\s*2$/ }).getAttribute('aria-expanded')).toBe('false'))
+
+    fireEvent.click(within(sidebar()).getByRole('button', { name: 'Show all Done' }))
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('group')).toBe('done'))
+    expect(new URLSearchParams(window.location.search).get('scenario')).toBe('all')
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Done 1 scenarios')
+    expect(document.querySelector('[data-slot="design-scenario-switcher"]')?.textContent).toContain('All Done')
+    // All scenarios stacks every group under its heading, in order.
+    fireEvent.click(within(sidebar()).getByRole('button', { name: 'All scenarios' }))
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('group')).toBeNull())
+    expect([...document.querySelectorAll('[data-slot="design-group-heading"]')].map((h) => h.textContent)).toEqual(['Ready · 2', 'Blocked · 2', 'Done · 1', 'Other · 1'])
+  })
+
+  it('finds a group from ⌘K and shows groups in the / scenario switcher', async () => {
+    window.history.replaceState({}, '', '/design/index.html?component=GroupBox&scenario=ready')
+    render(<DesignApp modules={[groupedModule()]} />)
+    await screen.findByRole('complementary', { name: 'Scenarios' })
+    fireEvent.keyDown(window, { key: 'k', metaKey: true })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search components' }), { target: { value: 'block' } })
+    const groupRow = await waitFor(() => document.querySelector('[data-slot="design-switcher-group"]')!)
+    expect(groupRow.textContent).toContain('All Blocked')
+    expect(screen.getByRole('listbox').textContent).toContain('GroupBox › Blocked')
+    fireEvent.click(groupRow)
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('group')).toBe('blocked'))
+
+    fireEvent.keyDown(window, { key: '/' })
+    const list = await screen.findByRole('listbox')
+    expect([...list.querySelectorAll('.uppercase')].map((h) => h.textContent)).toEqual(['Ready · 2', 'Blocked · 2', 'Done · 1', 'Other · 1'])
+    // Typing a group's name keeps all of its scenarios.
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search scenarios' }), { target: { value: 'done' } })
+    expect(screen.getByRole('listbox').textContent).toContain('Merged')
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /Merged/ }))
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('scenario')).toBe('merged'))
+    expect(new URLSearchParams(window.location.search).get('group')).toBeNull()
+  })
+
+  it('opens the best-matching scenario, never a whole group, on Enter in the / switcher', async () => {
+    window.history.replaceState({}, '', '/design/index.html?component=GroupBox&scenario=all&group=done')
+    render(<DesignApp modules={[groupedModule()]} />)
+    await screen.findByRole('complementary', { name: 'Scenarios' })
+    const address = () => new URLSearchParams(window.location.search)
+    const enter = (query: string) => {
+      fireEvent.keyDown(window, { key: '/' })
+      const input = screen.getByRole('textbox', { name: 'Search scenarios' })
+      if (query) fireEvent.change(input, { target: { value: query } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+    }
+    // No query: the first scenario, not "All Ready".
+    enter('')
+    await waitFor(() => expect(address().get('scenario')).toBe('ready'))
+    expect(address().get('group')).toBeNull()
+    // A scenario query: that scenario, and no group row competing for it.
+    fireEvent.keyDown(window, { key: '/' })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search scenarios' }), { target: { value: 'conflicts' } })
+    expect(document.querySelector('[data-slot="design-switcher-group"]')).toBeNull()
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Search scenarios' }), { key: 'Enter' })
+    await waitFor(() => expect(address().get('scenario')).toBe('conflicts'))
+    expect(address().get('group')).toBeNull()
+    // A group's name: Enter still opens its first scenario; ArrowUp reaches "All Blocked".
+    enter('blocked')
+    await waitFor(() => expect(address().get('scenario')).toBe('blocked'))
+    fireEvent.keyDown(window, { key: '/' })
+    const input = screen.getByRole('textbox', { name: 'Search scenarios' })
+    fireEvent.change(input, { target: { value: 'blocked' } })
+    fireEvent.keyDown(input, { key: 'ArrowUp' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(address().get('group')).toBe('blocked'))
+    expect(address().get('scenario')).toBe('all')
+  })
+
+  it('groups the phone scenario sheet and names the group above the scenario', async () => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+    try {
+      // A group address lands on the group's first scenario: the phone shows one at a time.
+      window.history.replaceState({}, '', '/design/index.html?component=GroupBox&scenario=all&group=blocked')
+      render(<DesignApp modules={[groupedModule()]} />)
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get('scenario')).toBe('blocked'))
+      const open = document.querySelector<HTMLButtonElement>('[data-slot="design-sheet-open"]')!
+      expect(open.textContent).toContain('Blocked')
+      expect(open.textContent).toContain('Blocked by review')
+      fireEvent.click(open)
+      const sheet = screen.getByRole('dialog', { name: 'Scenarios and controls' })
+      const heads = [...sheet.querySelectorAll('[data-slot="design-scenario-group"] > button')]
+      expect(heads.map((h) => h.textContent)).toEqual(['Ready2', 'Blocked2', 'Done1', 'Other1'])
+      fireEvent.click(heads[0]!)
+      expect(within(sheet).queryByRole('button', { name: /Ready to go/ })).toBeNull()
+      fireEvent.click(within(sheet).getByRole('button', { name: /Merged/ }))
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get('scenario')).toBe('merged'))
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+
+  it('lists each component’s groups with counts in the index', async () => {
+    window.history.replaceState({}, '', '/design/index.html')
+    render(
+      <DesignApp
+        entries={[
+          { component: 'GroupBox', file: 'routes/sample/group-box.scenarios.tsx', tags: ['card', 'button'], scenarioCount: 3, scenarios: [{ id: 'a', label: 'A', group: 'Ready' }, { id: 'b', label: 'B', group: 'Blocked' }, { id: 'c', label: 'C', group: 'Ready' }], load: async () => groupedModule() },
+          { component: 'FlatBox', file: 'routes/sample/flat-box.scenarios.tsx', tags: ['card', 'button'], scenarioCount: 1, scenarios: [{ id: 'a', label: 'A' }], load: async () => groupedModule() },
+        ]}
+      />,
+    )
+    await screen.findByRole('textbox', { name: 'Search the component index' })
+    expect([...document.querySelectorAll('[data-slot="design-index-groups"]')].map((n) => n.textContent)).toEqual(['Ready 2Blocked 1'])
+  })
+
   it('edits a real scenario through its generated controls and writes the edit to the URL and storage', async () => {
     window.history.replaceState({}, '', '/design/index.html?component=GithubMergeBox&scenario=ready')
     render(<DesignApp modules={[mergeBoxScenarios]} />)

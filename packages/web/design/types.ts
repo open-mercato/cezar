@@ -12,6 +12,11 @@ export interface DesignScenario<D = unknown> {
   /** Short human label shown above the cell. */
   label: string
   /**
+   * The state this scenario belongs to ("Blocked", "Loading & errors"), a plain string literal so
+   * discovery reads it from the text. Groups keep their first-use order; ungrouped ones go to Other.
+   */
+  group?: string
+  /**
    * Editable state for a module with `controls`: the panel edits it, `--patch` / `?patch=` merge
    * into it, and `controls.seed` / `controls.render` turn it into the rendered component.
    */
@@ -102,7 +107,7 @@ export interface DesignScenarioEntry {
   /** Tags read statically from the module (`tags: [...]`). */
   tags?: string[]
   /** Scenario ids and labels read statically, so the switcher can search them unloaded. */
-  scenarios?: Array<{ id: string; label: string }>
+  scenarios?: Array<{ id: string; label: string; group?: string }>
   /** Lazy loader for the scenario module; nothing is compiled until it is called. */
   load: () => Promise<DesignScenarioModule>
 }

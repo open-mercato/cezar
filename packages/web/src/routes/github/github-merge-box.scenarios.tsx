@@ -130,6 +130,7 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
     {
       id: 'ready',
       label: 'Ready to merge',
+      group: 'Ready',
       data: {
         available: true,
         mergeState: baseMergeState,
@@ -138,17 +139,20 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
     {
       id: 'blocked',
       label: 'Blocked (changes requested + failing CI)',
+      group: 'Blocked',
       data: { available: true, mergeState: blockedMergeState },
     },
     {
       id: 'blocked-method-menu-open',
       label: 'Blocked · merge method menu open',
+      group: 'Blocked',
       data: { available: true, mergeState: blockedMergeState },
       wrap: (children) => <OpenMethodMenuOnMount>{children}</OpenMethodMenuOnMount>,
     },
     {
       id: 'conflicts',
       label: 'Conflicts must be resolved',
+      group: 'Blocked',
       data: {
         available: true,
         mergeState: {
@@ -163,6 +167,7 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
     {
       id: 'draft',
       label: 'Draft pull request',
+      group: 'Blocked',
       data: {
         available: true,
         mergeState: {
@@ -178,6 +183,7 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
     {
       id: 'queued',
       label: 'Queued to merge',
+      group: 'Finished',
       data: {
         available: true,
         mergeState: {
@@ -190,6 +196,7 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
     {
       id: 'merged',
       label: 'Merged',
+      group: 'Finished',
       data: {
         available: true,
         mergeState: {
@@ -203,6 +210,7 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
     {
       id: 'closed',
       label: 'Closed',
+      group: 'Finished',
       data: {
         available: true,
         mergeState: {
@@ -216,6 +224,7 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
     {
       id: 'no-checks',
       label: 'No checks configured',
+      group: 'Ready',
       data: {
         available: true,
         mergeState: {
@@ -228,6 +237,7 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
     {
       id: 'no-methods',
       label: 'No merge methods allowed',
+      group: 'Blocked',
       data: {
         available: true,
         mergeState: {
@@ -243,6 +253,7 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
     {
       id: 'degraded-aggregate',
       label: 'Degraded checks (aggregate tier)',
+      group: 'Checks degraded',
       data: {
         available: true,
         mergeState: {
@@ -256,6 +267,7 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
     {
       id: 'degraded-none',
       label: 'Degraded checks (no access)',
+      group: 'Checks degraded',
       data: {
         available: true,
         mergeState: {
@@ -272,6 +284,7 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
     {
       id: 'unavailable',
       label: 'Merge status unavailable',
+      group: 'Loading & errors',
       data: {
         available: false,
         reason: 'GitHub CLI is not authenticated for this repository.',
@@ -280,6 +293,7 @@ export default defineScenarios<GithubPrMergeStateResponse | null>({
     {
       id: 'loading',
       label: 'Loading',
+      group: 'Loading & errors',
       data: null,
     },
   ],

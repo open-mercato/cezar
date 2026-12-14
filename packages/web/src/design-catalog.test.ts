@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 
 import { addressCommand, addressQuery, indexCommand, parseAddress } from '../design/address'
 import { categoryOf, DESIGN_TAGS, describeDesignTags, findComponents, tagIssues, topTags } from '../design/catalog'
+import { findGroup, groupIssues, groupScenarios, groupSlug } from '../design/groups'
 import { readIndexFilters } from '../design/storage'
 import { findScenarioFiles, readScenarioMeta } from '../design/vite.design.config'
 
@@ -56,6 +57,61 @@ describe('design component tags', () => {
     const noList = join(dir, 'no-list.scenarios.tsx')
     writeFileSync(noList, `export default defineScenarios({ component: 'SampleCard' })\nexport const other = { tags: ['menu'] }\n`)
     expect(readScenarioMeta(noList).tags).toBeUndefined()
+  })
+})
+
+describe('design scenario groups', () => {
+  const sc = (id: string, group?: string) => ({ id, label: id, ...(group ? { group } : {}) })
+
+  it('every grouped module opens its first group on its first scenario, and discovery reads the same groups the module declares', async () => {
+    for (const file of findScenarioFiles(srcDir)) {
+      const rel = relative(srcDir, file)
+      const fromText = readScenarioMeta(file).scenarios ?? []
+      expect(groupIssues(fromText), rel).toEqual([])
+      const mod = ((await import(/* @vite-ignore */ file)) as { default: { scenarios: { id: string; group?: string }[] } }).default
+      // A computed `group` would be invisible to the switcher and the CLI: keep it a string literal.
+      expect(fromText.map((s) => `${s.id}:${s.group ?? ''}`), rel).toEqual(mod.scenarios.map((s) => `${s.id}:${s.group ?? ''}`))
+    }
+  })
+
+  it('keeps first-use order, puts ungrouped scenarios under Other last, and leaves an ungrouped module flat', () => {
+    const groups = groupScenarios([sc('a', 'Ready'), sc('b', 'Blocked'), sc('c'), sc('d', 'Ready'), sc('e', 'Loading & errors')])
+    expect(groups.map((g) => [g.key, g.label, g.scenarios.map((s) => s.id).join()])).toEqual([
+      ['ready', 'Ready', 'a,d'],
+      ['blocked', 'Blocked', 'b'],
+      ['loading-errors', 'Loading & errors', 'e'],
+      ['other', 'Other', 'c'],
+    ])
+    expect(groupScenarios([sc('a'), sc('b')])).toEqual([])
+    expect(findGroup(groups, 'Loading & Errors')?.key).toBe('loading-errors')
+    expect(findGroup(groups, 'BLOCKED')?.label).toBe('Blocked')
+    expect(findGroup(groups, 'nope')).toBeUndefined()
+    expect(groupSlug('  Checks — degraded!  ')).toBe('checks-degraded')
+  })
+
+  it('flags an ungrouped first scenario, a group with no slug and two labels sharing a slug', () => {
+    expect(groupIssues([sc('a'), sc('b', 'Blocked')])).toEqual(['first scenario "a" must be in the first group (it is ungrouped)'])
+    expect(groupIssues([sc('a', '!!')])).toEqual(['group "!!" of "a" has no letters or digits'])
+    expect(groupIssues([sc('a', 'In review'), sc('b', 'in-review')])).toEqual(['groups "In review" and "in-review" share the slug "in-review"'])
+    expect(groupIssues([sc('a'), sc('b')])).toEqual([])
+  })
+
+  it('reads a scenario’s own group, not a `group` key inside its data', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-design-groups-'))
+    try {
+      const file = join(dir, 'grouped.scenarios.tsx')
+      writeFileSync(
+        file,
+        `export default defineScenarios({\n  component: 'SampleCard',\n  scenarios: [\n    { id: 'ready', label: 'Ready', data: { group: 'not-this' }, group: 'Everyday' },\n    { id: 'nested', label: 'Nested only', data: { group: 'not-this', inner: { group: "nor-this" } } },\n    {\n      id: 'error',\n      label: 'Error, with a comma',\n      // group: 'commented out'\n      group: "Loading & errors",\n    },\n  ],\n})\n`,
+      )
+      expect(readScenarioMeta(file).scenarios).toEqual([
+        { id: 'ready', label: 'Ready', group: 'Everyday' },
+        { id: 'nested', label: 'Nested only' },
+        { id: 'error', label: 'Error, with a comma', group: 'Loading & errors' },
+      ])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

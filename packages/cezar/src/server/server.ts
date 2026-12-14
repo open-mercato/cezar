@@ -9971,7 +9971,7 @@ export function createAppParts(deps: ServerDeps) {
   /** Runs recorded under the legacy `claude-cli` id share Claude's accounts. */
   const accountRunner = (runner: string | undefined) => (runner === undefined || runner === 'claude-cli' ? 'claude' : runner);
 
-  // `view=counts` with no filter (the sidebar row, every few seconds) reads each project's share
+  // `view=counts` with no filter (tab counts only, no rows) reads each project's share
   // from here while its runs are unchanged: a live store's run events bump its version, a cold
   // project's runs.json stat is its key, and the TTL lets time-based states move on their own.
   const RUNS_INDEX_COUNTS_TTL_MS = 5 * 60_000;
@@ -10398,8 +10398,8 @@ export function createAppParts(deps: ServerDeps) {
     },
     costVisible: () => capabilities().costMetrics,
     autoResume: () => deps.semaphore?.autoResumeOnUsageLimit() ?? true,
-    notifySystem: (title, body) => {
-      if (capabilities().managerSystemNotifications) sendSystemNotification(title, body);
+    notifySystem: (title, body, target) => {
+      if (capabilities().managerSystemNotifications) sendSystemNotification(title, body, target);
     },
     telemetry: {
       track: (event, label, opts) => track(event, { label }, opts),
@@ -11278,8 +11278,8 @@ export function createAppParts(deps: ServerDeps) {
     sources: goalProjectSources,
     emit: (managerId) => workspaceEvents.emit('goal-change', { managerId }),
     enabled: () => capabilities().managers === true,
-    notify: (title, body) => {
-      if (capabilities().managerSystemNotifications) sendSystemNotification(title, body);
+    notify: (title, body, target) => {
+      if (capabilities().managerSystemNotifications) sendSystemNotification(title, body, target);
     },
     skipped: (managerId) => skippedCard(managerId, attentionSkips.snapshot()),
   });

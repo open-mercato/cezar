@@ -82,6 +82,7 @@ import { loadConfig } from '../config.ts';
 import { loadWorkspaceConfig } from '../workspace/config.ts';
 import { agentModelsLocked } from '../core/agent-model-policy.ts';
 import { shownAskIds, withStackedAsks, withStackedAsksAll } from './stacked-asks.ts';
+import { managerNotifyTarget, type NotifyTarget } from './system-notify.ts';
 import { askVisibleText, describeAskIssues, parseAskCloseMarkers, splitAskMarkers, stripAskCloseMarkers, type AskCloseMarker } from '../core/ask.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { isIdleParked } from '../runs/store.ts';
@@ -249,7 +250,7 @@ export interface ManagerEngineDeps {
   /** Settings → Resources' auto-resume switch; off keeps a usage limit a plain failure. Absent = on. */
   autoResume?: () => boolean;
   /** Raises the OS notification; absent where there is nobody at the machine. */
-  notifySystem?: (title: string, body: string) => void;
+  notifySystem?: (title: string, body: string, target?: NotifyTarget) => void;
   /** Wakes a sleeping phone (spec relay R5). The manager's id and the kind, which each phone's
    *  settings filter on (spec 2026-11-20-phone-notifications-inbox); no text reaches a push. */
   pushSignal?: (managerId: string, kind: AttentionKind) => void;
@@ -3538,7 +3539,7 @@ export class ManagerEngine {
       const manager = store.get(id);
       if (!manager || manager.notify === false || manager.inactive || !unseen(store.state(id), message)) return;
       // The OS shows this verbatim: no control line, ever (item-c466d0).
-      notifySystem?.(manager.name, controlFreePreview(body) || 'New message');
+      notifySystem?.(manager.name, controlFreePreview(body) || 'New message', managerNotifyTarget(id));
       pushSignal?.(id, kind);
     }, SYSTEM_NOTIFY_DELAY_MS));
     timer.unref?.();

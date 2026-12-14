@@ -885,7 +885,7 @@ export const runsIndexQuerySchema = z.object({
   q: z.string().max(500).optional(),
   /** Include archived runs (`1`) or exclude them (`0`, default in paged mode). */
   archived: z.enum(['0', '1']).optional(),
-  /** `counts`: tab counts only, no rows and no per-row labels (the sidebar's All tasks row). */
+  /** `counts`: tab counts only, no rows and no per-row labels. */
   view: z.enum(['counts']).optional(),
   /** One All tasks refresh's id: every page asked with it is cut from one scan (short-lived). */
   snapshot: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),

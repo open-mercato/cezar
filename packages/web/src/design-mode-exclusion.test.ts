@@ -16,6 +16,7 @@ import {
   parsePort,
   readScenarioMeta,
 } from '../design/vite.design.config'
+import { groupOutputPaths, groupScenarios, pickGroups } from '../design/groups'
 import prodConfig from '../vite.config'
 
 const webDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -176,6 +177,54 @@ describe('design mode config and production exclusion', () => {
 
     const badJson = cli(['GithubMergeBox', '--scenario', 'ready', '--patch', '{nope', '--sheet', 'never.png'])
     expect(badJson.status).toBe(1)
+  })
+
+  it('lists a component\'s groups and refuses bad --group / --per-group / --list combinations', () => {
+    const cli = (args: string[]) =>
+      spawnSync(process.execPath, ['--import', 'tsx', resolve(webDir, 'design/cli.mjs'), ...args], {
+        cwd: resolve(webDir, '../..'),
+        encoding: 'utf8',
+        timeout: 10_000,
+      })
+    const list = cli(['GithubMergeBox', '--list'])
+    expect(list.status).toBe(0)
+    expect(list.stdout).toMatch(/^GithubMergeBox · \d+ scenarios in \d+ groups/)
+    expect(list.stdout).toContain('Blocked (--group blocked)')
+    expect(list.stdout).toMatch(/\n {2}conflicts +/)
+
+    const refusals: Array<[string[], string]> = [
+      [['--category', 'github', '--group', 'blocked'], '--group and --per-group name one component'],
+      [['--tag', 'card', '--per-group', '--sheet', 'never.png'], '--group and --per-group name one component'],
+      [['GithubMergeBox', '--group', 'blocked', '--scenario', 'ready'], 'drop --scenario / --scenarios'],
+      [['GithubMergeBox', '--group', 'nosuchgroup'], 'Unknown group "nosuchgroup" in GithubMergeBox. Groups: ready, blocked'],
+      [['GithubMergeBox', '--per-group'], '--per-group needs --sheet <png> or --shot-dir <dir>'],
+      [['GithubMergeBox', '--group', 'blocked', '--html'], '--html builds every scenario'],
+      [['GithubMergeBox', '--per-group', '--html'], '--html builds every scenario'],
+      [['GithubMergeBox', '--group', 'ready', '--group', 'blocked'], 'The gallery stacks one group'],
+      [['--category', 'nosuchcategory', '--list'], 'No component matches --category nosuchcategory'],
+      [['NoSuchComponentXYZ', '--list'], 'No matching *.scenarios.tsx module found for "NoSuchComponentXYZ"'],
+    ]
+    for (const [args, message] of refusals) {
+      const run = cli(args)
+      expect({ args, status: run.status }).toEqual({ args, status: 1 })
+      expect(run.stderr).toContain(message)
+    }
+  }, 60_000)
+
+  it('resolves --group names and names --per-group outputs', () => {
+    const groups = groupScenarios([
+      { id: 'a', label: 'A', group: 'Ready' },
+      { id: 'b', label: 'B', group: 'Checks degraded' },
+    ])
+    expect(pickGroups(groups, ['checks-degraded', 'READY'], 'Box')).toEqual({ groups: [groups[1], groups[0]] })
+    expect(pickGroups(groups, ['nope'], 'Box')).toEqual({ error: 'Unknown group "nope" in Box. Groups: ready, checks-degraded.' })
+    const flat = groupScenarios<{ id: string; label: string; group?: string }>([{ id: 'a', label: 'A' }])
+    expect(pickGroups(flat, [], 'Flat')).toEqual({
+      error: 'Flat declares no scenario groups (a `group` on its scenarios).',
+    })
+    expect(groupOutputPaths({ sheet: 'shots/box.png' }, 'blocked')).toEqual({ sheet: 'shots/box-blocked.png' })
+    expect(groupOutputPaths({ sheet: 'box' }, 'ready')).toEqual({ sheet: 'box-ready.png' })
+    expect(groupOutputPaths({ shotDir: 'cells' }, 'ready')).toEqual({ shotDir: 'cells/ready' })
   })
 
   it('reads a generic defineScenarios<T>( call and skips a decoy scenarios: [ before it', () => {
