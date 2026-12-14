@@ -34,6 +34,8 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
     await expect(browser).toHaveURL(chat)
     await expect(screen.getByRole('heading', 'Paper Studio')).toBeVisible()
     await expect(screen.getByRole('textbox', 'What do you want done?')).toHaveCount(0)
+    // The sidebar has no All tasks row: it opens from a goal's task list.
+    await expect(screen.getByRole('link', /^All tasks/)).toHaveCount(0)
     await evidence(app, browser, 'workspace-desktop-1440x900')
     await app.open(checkout)
     await expect(screen.getByRole('heading', 'Simplify checkout')).toBeVisible()
@@ -168,7 +170,9 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await screen.getByRole('link', 'More').tap()
   await expect(browser).toHaveURL('/w/more')
   await expect(screen.getByRole('button', /^Switch to Classic view/)).toBeVisible()
-  await screen.getByRole('link', 'All tasks').tap()
+  // All tasks opens from a goal's task list and the Tasks tab, never from More.
+  await expect(screen.getByRole('link', 'All tasks')).toHaveCount(0)
+  await app.open('/w/tasks')
   await expect(browser).toHaveURL('/w/tasks')
   await tab(/^Paper Studio/).tap()
   await expect(browser).toHaveURL(goalsList)

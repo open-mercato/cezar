@@ -989,12 +989,9 @@ describe('useGlobalEvents — run events', () => {
       (call) => (call[0] as { queryKey: unknown[] }).queryKey?.[1] === 'runs-index',
     )
     expect(indexRefreshes).toHaveLength(1)
-    // All tasks refreshes its counts once too, and never refetches every loaded page.
+    // All tasks refreshes once too: its pages, which carry the tab counts.
     const allTasks = invalidate.mock.calls.filter((call) => (call[0] as { queryKey: unknown[] }).queryKey?.[1] === 'all-tasks')
-    expect(allTasks.map((call) => call[0])).toEqual([
-      { queryKey: [...workspaceQueryKeys.allTasks, 'counts'] },
-      { queryKey: [...workspaceQueryKeys.allTasks, 'pages'] },
-    ])
+    expect(allTasks.map((call) => call[0])).toEqual([{ queryKey: [...workspaceQueryKeys.allTasks, 'pages'] }])
   })
 
   it('invalidates dashboard summaries across scopes but never on usage frames', async () => {

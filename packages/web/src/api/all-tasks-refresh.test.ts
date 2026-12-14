@@ -1,4 +1,4 @@
-import { InfiniteQueryObserver, QueryClient, QueryObserver } from '@tanstack/react-query'
+import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query'
 import type { RunsIndexResponse } from '@open-mercato/cezar-api-client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -58,16 +58,14 @@ describe('refreshAllTasks', () => {
     stop()
   })
 
-  it('never touches the ⌘K index key, and marks the counts stale', async () => {
+  it('never touches the ⌘K index key, and marks unshown pages stale', async () => {
     const client = new QueryClient()
+    const pages = [...workspaceQueryKeys.allTasks, 'pages', { state: 'all' }]
     client.setQueryData(workspaceQueryKeys.runsIndex, page('palette'))
-    client.setQueryData([...workspaceQueryKeys.allTasks, 'counts'], page('counts'))
-    const counts = new QueryObserver(client, { queryKey: [...workspaceQueryKeys.allTasks, 'counts'], queryFn: () => page('counts'), staleTime: Infinity, enabled: false })
-    const stop = counts.subscribe(() => {})
+    client.setQueryData(pages, { pages: [page('a')], pageParams: [undefined] })
     await refreshAllTasks(client)
     expect(client.getQueryState(workspaceQueryKeys.runsIndex)!.isInvalidated).toBe(false)
-    expect(client.getQueryState([...workspaceQueryKeys.allTasks, 'counts'])!.isInvalidated).toBe(true)
-    stop()
+    expect(client.getQueryState(pages)!.isInvalidated).toBe(true)
   })
 })
 
@@ -78,17 +76,17 @@ describe('createAllTasksRefresher', () => {
     const client = new QueryClient()
     const spy = vi.spyOn(client, 'invalidateQueries')
     const refresher = createAllTasksRefresher(client, 10_000, () => now)
-    const countsCalls = () => spy.mock.calls.filter(([filters]) => JSON.stringify(filters?.queryKey).includes('counts')).length
+    const refreshes = () => spy.mock.calls.filter(([filters]) => JSON.stringify(filters?.queryKey).includes('all-tasks')).length
 
     refresher.poke()
-    expect(countsCalls()).toBe(1)
+    expect(refreshes()).toBe(1)
     now = 1_000
     refresher.poke()
     refresher.poke()
-    expect(countsCalls()).toBe(1)
+    expect(refreshes()).toBe(1)
     now = 10_000
     await vi.advanceTimersByTimeAsync(9_000)
-    expect(countsCalls()).toBe(2)
+    expect(refreshes()).toBe(2)
     refresher.cancel()
   })
 })
