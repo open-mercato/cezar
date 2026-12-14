@@ -35,10 +35,12 @@ pub fn manager_id(path: &str) -> Option<&str> {
 }
 
 /// The request identifier carries the page, so a click after a shell restart still knows it.
-fn request_id(seq: u64, path: Option<&str>) -> String {
+/// `launch` keeps ids unique across restarts: macOS replaces a delivered notification that
+/// shares an id, which would drop an unread one from the previous session.
+fn request_id(launch: u64, seq: u64, path: Option<&str>) -> String {
     match path {
-        Some(path) => format!("cezar-{seq} {path}"),
-        None => format!("cezar-{seq}"),
+        Some(path) => format!("cezar-{launch}-{seq} {path}"),
+        None => format!("cezar-{launch}-{seq}"),
     }
 }
 
@@ -46,10 +48,22 @@ fn path_of(identifier: &str) -> Option<&str> {
     identifier.split_once(' ').map(|(_, path)| path).filter(|path| manager_id(path).is_some())
 }
 
-/// Whether this shell can post as Cezar: `UNUserNotificationCenter` needs an app bundle, and a
-/// bare `cargo run` binary has none (it raises instead).
-pub fn available() -> bool {
+/// `UNUserNotificationCenter` needs an app bundle; a bare `cargo run` binary has none (it raises).
+fn bundled() -> bool {
     cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))
+}
+
+/// Whether the sidecar should hand its notifications here (`CEZ_DESKTOP_NOTIFY=1`). Not when the
+/// user denied Cezar notifications: cezar then keeps its own notifier rather than lose them.
+pub fn available() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        bundled() && !native::denied()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        bundled()
+    }
 }
 
 /// True when the sidecar line was a notification: it is posted here and kept out of the log.
@@ -65,12 +79,13 @@ pub fn consume(line: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub use native::start;
+pub use native::{cockpit_loaded, start};
 
 #[cfg(target_os = "macos")]
 mod native {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, OnceLock};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, OnceLock};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
@@ -78,16 +93,44 @@ mod native {
     use objc2::{define_class, msg_send, AllocAnyThread};
     use objc2_foundation::{NSError, NSString};
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions, UNNotificationRequest,
-        UNNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+        UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions,
+        UNNotificationRequest, UNNotificationResponse, UNNotificationSettings, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
-    use tauri::{AppHandle, Manager};
+    use tauri::{AppHandle, Manager, WebviewWindow};
 
     use super::{path_of, request_id, Request};
     use crate::Shell;
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    static LAUNCH: OnceLock<u64> = OnceLock::new();
+    static DENIED: AtomicBool = AtomicBool::new(false);
+    /// Set once the first settings answer arrived, so a sidecar spawn can wait for it briefly.
+    static SETTLED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+    /// A clicked chat waiting for the cockpit: a click that launched the app lands on the splash.
+    static PENDING: Mutex<Option<String>> = Mutex::new(None);
+    const SETTINGS_WAIT: Duration = Duration::from_secs(1);
+
+    fn log(text: &str) {
+        crate::persist_sidecar_line(&format!("--- notifications: {text}"));
+    }
+
+    fn settle(denied: bool) {
+        DENIED.store(denied, Ordering::SeqCst);
+        let (lock, wake) = &SETTLED;
+        *lock.lock().unwrap() = true;
+        wake.notify_all();
+    }
+
+    /// Never called on the main thread (the supervisor spawns the sidecar), so it may wait.
+    pub fn denied() -> bool {
+        if APP.get().is_some() {
+            let (lock, wake) = &SETTLED;
+            let guard = lock.lock().unwrap();
+            let _ = wake.wait_timeout_while(guard, SETTINGS_WAIT, |settled| !*settled);
+        }
+        DENIED.load(Ordering::SeqCst)
+    }
 
     define_class!(
         #[unsafe(super(NSObject))]
@@ -118,13 +161,22 @@ mod native {
 
     /// Installs the click handler. Called once, from setup; asks no permission until a post.
     pub fn start(app: &AppHandle) {
-        if !super::available() || APP.set(app.clone()).is_err() {
+        if !super::bundled() || APP.set(app.clone()).is_err() {
             return;
         }
+        let _ = LAUNCH.set(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64));
         let delegate: Retained<Delegate> = unsafe { msg_send![super(Delegate::alloc().set_ivars(())), init] };
         UNUserNotificationCenter::currentNotificationCenter().setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         // The center holds its delegate weakly; this one lives as long as the app.
         std::mem::forget(delegate);
+        let answered = RcBlock::new(|settings: std::ptr::NonNull<UNNotificationSettings>| {
+            let denied = unsafe { settings.as_ref() }.authorizationStatus() == UNAuthorizationStatus::Denied;
+            if denied {
+                log("Cezar may not post notifications (System Settings → Notifications); cezar keeps its own notifier");
+            }
+            settle(denied);
+        });
+        UNUserNotificationCenter::currentNotificationCenter().getNotificationSettingsWithCompletionHandler(&answered);
     }
 
     pub fn post(request: Request) {
@@ -133,13 +185,25 @@ mod native {
             let content = UNMutableNotificationContent::new();
             content.setTitle(&NSString::from_str(&request.title));
             content.setBody(&NSString::from_str(&request.body));
-            let identifier = request_id(SEQ.fetch_add(1, Ordering::SeqCst), request.path.as_deref());
+            let identifier = request_id(LAUNCH.get().copied().unwrap_or(0), SEQ.fetch_add(1, Ordering::SeqCst), request.path.as_deref());
             let pending = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(&identifier), &content, None);
             // macOS asks the user once, on the first notification; later calls answer at once.
-            let granted = RcBlock::new(move |granted: Bool, _error: *mut NSError| {
-                if granted.as_bool() {
-                    UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&pending, None);
+            let granted = RcBlock::new(move |granted: Bool, error: *mut NSError| {
+                if let Some(error) = unsafe { error.as_ref() } {
+                    log(&format!("permission request failed: {}", error.localizedDescription()));
                 }
+                if !granted.as_bool() {
+                    // This one is lost; the next sidecar start falls back to cezar's own notifier.
+                    DENIED.store(true, Ordering::SeqCst);
+                    log("permission denied; dropped one notification, cezar's own notifier takes over after a restart");
+                    return;
+                }
+                let added = RcBlock::new(|error: *mut NSError| {
+                    if let Some(error) = unsafe { error.as_ref() } {
+                        log(&format!("could not post: {}", error.localizedDescription()));
+                    }
+                });
+                UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&pending, Some(&added));
             });
             UNUserNotificationCenter::currentNotificationCenter()
                 .requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound, &granted);
@@ -151,10 +215,27 @@ mod native {
         let _ = main.unminimize();
         let _ = main.show();
         let _ = main.set_focus();
-        let Some(script) = path.and_then(super::manager_id).and_then(crate::notch::open_manager_script) else { return };
+        let Some(path) = path else { return };
         let port = app.state::<Arc<Shell>>().port.load(Ordering::SeqCst);
         if main.url().is_ok_and(|url| url.scheme() == "http" && crate::is_own_origin(&url, port)) {
-            let _ = main.eval(script);
+            navigate(&main, path);
+        } else {
+            // The splash, or a sidecar still booting: `cockpit_loaded` finishes the click.
+            *PENDING.lock().unwrap() = Some(path.to_owned());
+        }
+    }
+
+    /// The main window finished loading the cockpit: open a chat a click asked for meanwhile.
+    pub fn cockpit_loaded(window: &WebviewWindow) {
+        let pending = PENDING.lock().unwrap().take();
+        if let Some(path) = pending {
+            navigate(window, &path);
+        }
+    }
+
+    fn navigate(window: &WebviewWindow, path: &str) {
+        if let Some(script) = super::manager_id(path).and_then(crate::notch::open_manager_script) {
+            let _ = window.eval(script);
         }
     }
 }
@@ -190,8 +271,9 @@ mod tests {
 
     #[test]
     fn the_request_id_carries_the_page() {
-        assert_eq!(path_of(&request_id(3, Some("/manager/abc-1"))), Some("/manager/abc-1"));
-        assert_eq!(path_of(&request_id(4, None)), None);
+        assert_eq!(path_of(&request_id(1_765_000_000_000, 3, Some("/manager/abc-1"))), Some("/manager/abc-1"));
+        assert_eq!(path_of(&request_id(1_765_000_000_000, 4, None)), None);
+        assert_ne!(request_id(1, 0, Some("/manager/a")), request_id(2, 0, Some("/manager/a")), "a restart must not reuse ids");
         assert_eq!(path_of("cezar-5 /settings"), None);
     }
 
@@ -199,5 +281,26 @@ mod tests {
     fn consumes_marker_lines_and_nothing_else() {
         assert!(consume(&format!("{MARKER}garbage")));
         assert!(!consume("an ordinary log line"));
+    }
+
+    /// The same file cezar's `system-notify.test.ts` reads: drift on either side fails a suite.
+    #[test]
+    fn agrees_with_cezar_on_the_contract() {
+        let contract: serde_json::Value = serde_json::from_str(include_str!("../fixtures/notify-contract.json")).unwrap();
+        for entry in contract["lines"].as_array().unwrap() {
+            let expected = Request {
+                title: entry["title"].as_str().unwrap().into(),
+                body: entry["body"].as_str().unwrap().into(),
+                path: entry["path"].as_str().map(Into::into),
+            };
+            assert_eq!(parse_line(entry["line"].as_str().unwrap()), Some(expected));
+        }
+        for id in contract["managerIds"]["valid"].as_array().unwrap() {
+            let id = id.as_str().unwrap();
+            assert_eq!(manager_id(&format!("/manager/{id}")), Some(id));
+        }
+        for id in contract["managerIds"]["invalid"].as_array().unwrap() {
+            assert_eq!(manager_id(&format!("/manager/{}", id.as_str().unwrap())), None, "{id}");
+        }
     }
 }

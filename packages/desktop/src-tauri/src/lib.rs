@@ -352,6 +352,8 @@ fn build_main_window(app: &AppHandle, shell: &Arc<Shell>) -> tauri::Result<Webvi
             if is_own_origin(url, shell_for_page_load.port.load(Ordering::SeqCst)) {
                 if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                     *shell_for_page_load.cockpit_url.lock().unwrap() = Some(url.clone());
+                    #[cfg(target_os = "macos")]
+                    notify::cockpit_loaded(&window);
                 }
                 return;
             }
