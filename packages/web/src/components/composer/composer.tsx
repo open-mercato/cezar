@@ -296,7 +296,6 @@ export function Composer({
   // The thumbnail to focus once a removal has re-rendered the row (-1: the field).
   const pendingThumbFocus = useRef<number | null>(null)
   const [previewing, setPreviewing] = useState<PendingAttachment | null>(null)
-  // Focus goes back to the thumbnail, not the field: on a phone the field would raise the keyboard.
   const previewTrigger = useRef<HTMLElement | null>(null)
   const pendingCaretRef = useRef<number | null>(null)
   const quoteCaretRef = useRef<number | null>(null)
@@ -1040,7 +1039,9 @@ export function Composer({
           <AttachmentPreviewDialog
             attachment={previewing}
             onOpenChange={(open) => { if (!open) setPreviewing(null) }}
-            returnFocusTo={() => previewTrigger.current}
+            // Back to the field where Esc-and-keep-typing is the norm; to the thumbnail on a touch
+            // screen, where focusing the field would raise the keyboard.
+            returnFocusTo={() => (newlineOnEnter ? previewTrigger.current : textareaRef.current)}
           />
 
           {compact ? (

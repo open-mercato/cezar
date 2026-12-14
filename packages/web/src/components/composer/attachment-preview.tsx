@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { cn } from '@/lib/utils'
 
 import type { PendingAttachment } from './composer-attachments'
 
@@ -30,28 +31,42 @@ export function decodeTextPreview(attachment: Pick<PendingAttachment, 'mediaType
 }
 
 /** Opens a staged attachment from the composer: the image full size, or a text file's contents. */
-export function AttachmentPreviewDialog({ attachment, onOpenChange, returnFocusTo }: {
+export function AttachmentPreviewDialog({ attachment, onOpenChange, returnFocusTo, modal = true, still = false }: {
   attachment: PendingAttachment | null
   onOpenChange: (open: boolean) => void
-  /** Where focus lands on close (the thumbnail). Never the field, which would raise a phone keyboard. */
+  /** Where focus lands on close. */
   returnFocusTo?: () => HTMLElement | null
+  /** Non-modal: no overlay, no focus trap, no focus steal on open (design scenarios stack several). */
+  modal?: boolean
+  /** No open animation, so a capture shows the settled dialog. */
+  still?: boolean
 }) {
-  // Keep the last attachment while the dialog animates closed.
+  // Keep the last attachment while the dialog animates closed, then let it (and its bytes) go.
   const [shown, setShown] = useState(attachment)
   if (attachment && attachment !== shown) setShown(attachment)
+  const open = attachment !== null
+  const openRef = useRef(open)
+  openRef.current = open
+  const release = () => {
+    if (!openRef.current) setShown(null)
+  }
   const text = useMemo(() => (shown && !shown.isImage ? decodeTextPreview(shown) : null), [shown])
   return (
-    <Dialog open={attachment !== null} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange} modal={modal}>
       {shown ? (
         <DialogContent
           data-slot="attachment-preview"
-          className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-3xl"
+          className={cn('max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-3xl', still && 'data-[state=open]:animate-none')}
+          onOpenAutoFocus={(event) => {
+            if (!modal) event.preventDefault()
+          }}
           onCloseAutoFocus={(event) => {
             event.preventDefault()
             const target = returnFocusTo?.()
             if (target?.isConnected) target.focus({ preventScroll: true })
           }}
         >
+          <ReleaseOnUnmount release={release} />
           <div className="min-w-0 pr-6">
             <DialogTitle className="truncate text-sm">{shown.name}</DialogTitle>
             <DialogDescription className="sr-only">Attachment preview</DialogDescription>
@@ -72,4 +87,12 @@ export function AttachmentPreviewDialog({ attachment, onOpenChange, returnFocusT
       ) : null}
     </Dialog>
   )
+}
+
+/** Unmounts when the dialog's exit animation has finished (Radix Presence), which is when the kept attachment can go. */
+function ReleaseOnUnmount({ release }: { release: () => void }) {
+  const ref = useRef(release)
+  ref.current = release
+  useEffect(() => () => ref.current(), [])
+  return null
 }

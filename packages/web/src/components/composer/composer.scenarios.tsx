@@ -1,6 +1,6 @@
 import type { Skill } from '@open-mercato/cezar-api-client'
 import type { QueryClient } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { queryKeys } from '@/api/queries'
 import { chatDraftKey, writeChatDraft } from '@/lib/chat-drafts'
@@ -8,6 +8,7 @@ import { MANAGER_COMMANDS } from '@/lib/managers'
 import { QuoteChips } from '@/routes/task-thread/diff-comment-chips'
 
 import { defineScenarios } from '../../../design/types'
+import { AttachmentPreviewDialog } from './attachment-preview'
 import { Composer, type ComposerProps } from './composer'
 import type { PendingAttachment } from './composer-attachments'
 import { BackToDraft, HeldQuestionsHint, useChatComposer } from './held-draft'
@@ -47,18 +48,20 @@ const SPEC_MD = ['# Widget parser', '', 'Nested groups must not overflow the sta
 const LONG_LOG = Array.from({ length: 600 }, (_, i) => `[nightly] step ${String(i + 1).padStart(3, '0')}: widget parser suite passed in ${(i % 9) + 1}ms`).join('\n')
 const PREVIEWABLE: PendingAttachment[] = [
   { name: 'screenshot.png', isImage: true, mediaType: 'image/png', data: 'iVBORw0KGgo=', preview: swatch(200) },
-  { name: 'widget-spec.md', originalName: 'widget-spec.md', isImage: false, mediaType: 'text/plain', data: utf8Base64(SPEC_MD) },
+  { name: 'widget-spec.md', originalName: 'widget-spec.md', isImage: false, mediaType: 'text/markdown', data: utf8Base64(SPEC_MD) },
   { name: 'nightly-run.log', originalName: 'nightly-run.log', isImage: false, mediaType: 'text/plain', data: utf8Base64(LONG_LOG) },
 ]
 
-// Opens one attachment's preview once mounted, so the dialog shows without a click.
-function OpenPreviewOnMount({ name, children }: { name: string; children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const raf = requestAnimationFrame(() => ref.current?.querySelector<HTMLButtonElement>(`[aria-label="Preview ${name}"]`)?.click())
-    return () => cancelAnimationFrame(raf)
-  }, [name])
-  return <div ref={ref}>{children}</div>
+// The real preview dialog, open on one attachment beside the composer that staged it: non-modal (so
+// stacked cells stay usable) and without the open animation (so captures show it settled).
+function PreviewOpen({ name }: { name: string }) {
+  const attachment = PREVIEWABLE.find((candidate) => candidate.name === name) ?? null
+  return (
+    <>
+      <Harness images={PREVIEWABLE} />
+      <AttachmentPreviewDialog attachment={attachment} onOpenChange={() => {}} modal={false} still />
+    </>
+  )
 }
 
 const never = () => new Promise<never>(() => {})
@@ -157,9 +160,9 @@ export default defineScenarios({
 
     { id: 'attachments', label: 'Images and files attached', group: 'Attachments', seed: seedSkills, render: () => <Harness text="Here is what the widget looks like now." images={ATTACHMENTS} /> },
     { id: 'attachments-only', label: 'Attachments, no text', group: 'Attachments', seed: seedSkills, render: () => <Harness images={ATTACHMENTS.slice(0, 2)} /> },
-    { id: 'preview-image', label: 'Image preview open', group: 'Attachments', seed: seedSkills, wrap: (children) => <OpenPreviewOnMount name="screenshot.png">{children}</OpenPreviewOnMount>, render: () => <Harness images={PREVIEWABLE} /> },
-    { id: 'preview-text', label: 'Text file preview open', group: 'Attachments', seed: seedSkills, wrap: (children) => <OpenPreviewOnMount name="widget-spec.md">{children}</OpenPreviewOnMount>, render: () => <Harness images={PREVIEWABLE} /> },
-    { id: 'preview-long-text', label: 'Long log preview, cut at 20 KB', group: 'Attachments', seed: seedSkills, wrap: (children) => <OpenPreviewOnMount name="nightly-run.log">{children}</OpenPreviewOnMount>, render: () => <Harness images={PREVIEWABLE} /> },
+    { id: 'preview-image', label: 'Image preview open', group: 'Attachments', seed: seedSkills, render: () => <PreviewOpen name="screenshot.png" /> },
+    { id: 'preview-text', label: 'Text file preview open', group: 'Attachments', seed: seedSkills, render: () => <PreviewOpen name="widget-spec.md" /> },
+    { id: 'preview-long-text', label: 'Long log preview, cut at 20 KB', group: 'Attachments', seed: seedSkills, render: () => <PreviewOpen name="nightly-run.log" /> },
 
     { id: 'slash-skills', label: '/ skills menu', group: 'Autocomplete', seed: seedSkills, render: () => <Harness text="/" act="slash" /> },
     { id: 'slash-filtered', label: '/ skills, filtered', group: 'Autocomplete', seed: seedSkills, render: () => <Harness text="/re" act="slash" /> },

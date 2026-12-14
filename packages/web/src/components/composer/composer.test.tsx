@@ -301,14 +301,33 @@ describe('focus never falls to the page', () => {
     expect(screen.getAllByLabelText(/^Remove /)).toHaveLength(1)
   })
 
-  it('closing the preview returns focus to the thumbnail, not the field', async () => {
+  it('closing the preview returns focus to the field, so Esc-and-keep-typing works', async () => {
     const { textarea } = renderComposer()
     fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
     textarea.focus()
     fireEvent.click(await screen.findByLabelText('Preview a.png'))
     fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(document.activeElement).toBe(screen.getByLabelText('Preview a.png'))
+    expect(document.activeElement).toBe(textarea)
+  })
+
+  it('on a touch screen, closing the preview returns focus to the thumbnail, not the keyboard-raising field', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      media: query,
+      matches: query === '(pointer: coarse) and (hover: none)',
+      addEventListener() {},
+      removeEventListener() {},
+    }))
+    try {
+      const { textarea } = renderComposer()
+      fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
+      fireEvent.click(await screen.findByLabelText('Preview a.png'))
+      fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(document.activeElement).toBe(screen.getByLabelText('Preview a.png'))
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('says a binary file has no preview', async () => {
