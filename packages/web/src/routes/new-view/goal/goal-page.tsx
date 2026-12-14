@@ -41,7 +41,7 @@ import { isQuickTasksGoal, messageSkipCard, reviewCardMatchesGoal, type Attachme
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
-import { backLabel, goalMemoryPath, goalPath, goalTaskPath, workspaceMemoryPath, workspaceGoalsPath, type TaskFrom } from '../paths'
+import { allGoalsHref, backLabel, goalMemoryPath, goalPath, goalTaskPath, workspaceMemoryPath, workspaceGoalsPath, type TaskFrom } from '../paths'
 import { questionStackWorkspace } from '../phone-navigation'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { GoalTaskView } from './goal-task-view'
@@ -82,6 +82,7 @@ import { GoalPrStatusesContext, useGoalTasks } from './goal-tasks'
 import { deriveWhatsLeftItems, GoalWhatsLeftControl, isRoutineGoal } from './goal-whats-left'
 import { GoalCompletionHistory, isGoalCompletion } from './goal-completion'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
+import { TaskHandOffButton } from '../task-hand-off'
 import { GoalMemoryDialog } from '@/routes/manager/manager-memory'
 
 const safeDecode = (value: string) => {
@@ -660,7 +661,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     // Whether it has tasks is unknown until the detail lands: keep the choice for this visit only.
     if (!detailLoading) writeGoalPanelChoice(manager.id, goalId, open && tasks.length === 0)
   }
-  const [list, setList] = useState<GoalList | null>(null)
+  // Back from All tasks' This goal switch: its list opens again (design all-tasks Variant A).
+  const [list, setList] = useState<GoalList | null>(() => arrivedState?.phoneGoalList?.kind === 'tasks' ? arrivedState.phoneGoalList : null)
   const retainedList = doneList ?? (phoneList?.kind === 'rail' ? null : phone ? phoneList : openTask ? null : list)
   const activeList = openTask ? null : retainedList
   const keepPanel = phone ? phoneList?.kind === 'rail' && !showingDone : panel
@@ -1278,7 +1280,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             {retainedList ? (
               <div hidden={Boolean(openTask)} className="flex min-h-0 flex-1 flex-col">
                 {retainedList.kind === 'tasks' ? (
-                  <AllTasksView tasks={tasks} initialFilter={retainedList.filter} mergeLinks={mergeLinks} onClose={closeList} />
+                  <AllTasksView tasks={tasks} initialFilter={retainedList.filter} mergeLinks={mergeLinks} onClose={closeList} allGoalsTo={allGoalsHref(manager.id, goalId)} />
                 ) : (
                   <GoalTaskListOriginContext.Provider value={doneTaskLinkState}>
                     {detailLoading ? <GoalChecklistSkeleton /> : <GoalChecklistSection {...checklistProps} mode="done" onClose={closeDone} {...(phone ? { onShowDone: closeDone } : {})} {...(focusItem ? { focusItem } : {})} />}
@@ -1299,6 +1301,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 otherGoals={otherActiveGoals}
                 onMoveToGoal={doMoveTask}
                 moving={moveTask.isPending}
+                headerActions={<TaskHandOffButton projectId={openTask.projectId} runId={taskRun!} />}
               />
             ) : null}
             {/* The chat keeps a readable strip under any card: a sliver would show half a line of the card above. */}

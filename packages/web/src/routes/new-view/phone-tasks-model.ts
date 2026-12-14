@@ -7,20 +7,12 @@ import { sortGoalChecklistItems, type GoalSummary, type GoalTaskEntry, type Mana
 import { taskState, type TaskState } from '@/lib/task-state'
 
 import { dueFirst } from './goal/goal-checklist-order'
-import { goalPath } from './paths'
+import { goalPath, NEW_VIEW_TASKS } from './paths'
 import { checklistTasksOf, goalTodoItems, todoHref, todoNeedsYou, type TodoRow } from './todos-model'
 import { placeOf, placeTasks, type TaskPlace, type WorkspaceIndex } from './workspace-index'
 
-/** The Tasks tab's URL. `/w/tasks` stays the full list the page links to ("All tasks"). */
-export const NEW_VIEW_PHONE_TASKS = '/w/running'
-/** `?show=queued` keeps the Queued switch across a reload and a back. */
-export const PHONE_TASKS_SHOW_PARAM = 'show'
-export type PhoneTasksShow = 'running' | 'queued'
-
 /** A goal's Checklist page, the middle tab while that goal is the bar's context. */
 export const goalTodoPath = (workspaceId: string, goalId: string) => `${goalPath(workspaceId, goalId)}/todo`
-export const phoneTasksPath = (show: PhoneTasksShow = 'running') =>
-  show === 'queued' ? `${NEW_VIEW_PHONE_TASKS}?${PHONE_TASKS_SHOW_PARAM}=queued` : NEW_VIEW_PHONE_TASKS
 
 export interface LiveTaskRow {
   run: RunIndexEntry
@@ -119,5 +111,5 @@ export function phoneTasksTab(
   const workspace = goal ? index.workspaces.find((candidate) => candidate.id === goal.workspaceId) : undefined
   const summary = workspace && goal ? index.goals.get(workspace.id)?.find((candidate) => candidate.id === goal.goalId) : undefined
   if (workspace && summary) return { label: 'Checklist', count: goalOpenCount(workspace, summary, checklistTasksOf(index, workspace.id, summary.id)), to: goalTodoPath(workspace.id, summary.id) }
-  return { label: 'Tasks', count: liveTasks(runs, index).running.length, to: NEW_VIEW_PHONE_TASKS }
+  return { label: 'Tasks', count: liveTasks(runs, index).running.length, to: NEW_VIEW_TASKS }
 }

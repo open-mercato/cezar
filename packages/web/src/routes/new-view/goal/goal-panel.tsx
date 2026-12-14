@@ -484,11 +484,14 @@ export function AllTasksView({
   onClose,
   initialFilter = 'all',
   mergeLinks,
+  allGoalsTo,
 }: {
   tasks: readonly GoalTask[]
   onClose: () => void
   initialFilter?: AllTasksFilter
   mergeLinks?: ReadonlyMap<string, string>
+  /** The All tasks view, one step out (design all-tasks Variant A's This goal / All goals switch). */
+  allGoalsTo?: string
 }) {
   const [filter, setFilter] = useState<AllTasksFilter>(initialFilter)
   useEffect(() => { setFilter(initialFilter) }, [initialFilter])
@@ -550,6 +553,12 @@ export function AllTasksView({
         <>
           <p className="flex items-center gap-1 text-ui">
             <b className="font-semibold">{all.length} tasks</b>
+            {allGoalsTo ? (
+              <span role="group" aria-label="Scope" data-slot="goal-all-tasks-scope" className="ml-1 inline-flex rounded-full bg-muted p-0.5 text-label">
+                <span aria-current="true" className="rounded-full bg-foreground px-2.5 py-0.5 text-background">This goal</span>
+                <Link to={allGoalsTo} data-slot="goal-all-tasks-all-goals" className="rounded-full px-2.5 py-0.5 text-muted-foreground hover:text-foreground">All goals</Link>
+              </span>
+            ) : null}
             <TaskStateLegendButton />
             <span className="text-muted-foreground">· everything this goal ran, for the record</span>
           </p>
