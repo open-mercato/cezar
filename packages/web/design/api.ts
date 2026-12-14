@@ -272,7 +272,8 @@ export function installDesignFetch(win: Window = window): () => void {
   }
   const types = ['pointerdown', 'pointerup', 'click', 'keydown', 'keyup']
   for (const type of types) win.document.addEventListener(type, track, true)
-  // A window `message` (postMessage) is a task of its own too.
+  // A window `message` (postMessage) is a task of its own too. Every message resets, ours or not, on
+  // purpose: a reset only drops claims, so the fallback gets stricter (pending), never wrong.
   win.addEventListener('message', startDesignTask, true)
   win.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url

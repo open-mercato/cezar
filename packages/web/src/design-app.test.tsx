@@ -268,6 +268,14 @@ describe('DesignApp', () => {
       expect(screen.queryByRole('dialog', { name: 'Filter components' })).toBeNull()
       expect(document.activeElement).toBe(filterButton)
 
+      // ⌘K inside the sheet stays there: no switcher opens over it, and focus does not leave.
+      fireEvent.click(filterButton)
+      const kSheet = screen.getByRole('dialog', { name: 'Filter components' })
+      fireEvent.keyDown(kSheet, { key: 'k', metaKey: true })
+      expect(screen.queryByRole('listbox')).toBeNull()
+      expect(document.activeElement).toBe(kSheet)
+      fireEvent.keyDown(kSheet, { key: 'Escape' })
+
       // Reset keeps focus inside the sheet, so Escape still closes it.
       fireEvent.click(filterButton)
       const resetSheet = screen.getByRole('dialog', { name: 'Filter components' })

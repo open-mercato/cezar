@@ -501,9 +501,14 @@ function FilterSheet({
     return () => opener?.focus()
   }, [returnFocus])
   const onKeyDown = (e: ReactKeyboardEvent) => {
+    // Modal: no key reaches the Workbench's shortcuts (⌘K would open the switcher over the sheet).
+    e.stopPropagation()
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault()
+      return
+    }
     if (e.key === 'Escape') {
       e.preventDefault()
-      e.stopPropagation()
       onCancel()
       return
     }
