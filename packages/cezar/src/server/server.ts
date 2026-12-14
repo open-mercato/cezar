@@ -6474,8 +6474,8 @@ export function createAppParts(deps: ServerDeps) {
       const id = c.req.param('id');
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       const parsed = { data: c.req.valid('json') };
-      // First, so a refused PATCH writes nothing.
-      if (parsed.data.autonomous !== undefined && !manager.setAutonomous(id, parsed.data.autonomous)) {
+      // Refused before any write; applied after the prompt edit, which can refuse too.
+      if (parsed.data.autonomous !== undefined && store.getRun(id)?.dispatch?.parentRunId) {
         return c.json({ error: 'a dispatched subtask always runs autonomously' }, 409);
       }
       // The prompt is editable only while the run is still queued (#472). Checked
@@ -6495,6 +6495,7 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: 'run already started' }, 409);
         }
       }
+      if (parsed.data.autonomous !== undefined) manager.setAutonomous(id, parsed.data.autonomous);
       if (parsed.data.title !== undefined) {
         // titleOrigin 'user' permanently stops the namer's live updates for this run
         // (spec 2026-07-17-task-auto-naming).
