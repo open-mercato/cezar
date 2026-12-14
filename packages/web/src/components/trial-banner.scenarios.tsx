@@ -18,7 +18,7 @@ function health(trial: boolean): HealthResponse {
     projects: [],
     bootProject: 'acme-widget',
     capabilities: { localHandoff: true, terminal: false, designMode: false, followups: true, phonePairing: false, singleProject: true, automations: false, webhooks: false, dispatch: false, trial },
-  } as HealthResponse
+  } as unknown as HealthResponse
 }
 
 export default defineScenarios({

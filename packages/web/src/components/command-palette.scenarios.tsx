@@ -3,9 +3,8 @@ import { useContext, useEffect, useState } from 'react'
 import { z } from 'zod'
 
 import { queryKeys, runsForProjectQueryOptions, workspaceQueryKeys } from '@/api/queries'
-import { ThemeProvider } from '@/components/theme-provider'
+import { ThemeProvider, useTheme } from '@/components/theme-provider'
 import { PortalContainerContext } from '@/components/ui/portal-container'
-import { writeStoredTheme } from '@/lib/theme'
 
 import { defineScenarios } from '../../design/types'
 import { CommandPalette, openCommandPalette } from './command-palette'
@@ -63,11 +62,6 @@ const base: Data = { search: '', tasks: true, skills: true }
 /** Opens the palette on mount and types the scenario's search, as a user would. */
 function Opened({ search }: { search: string }) {
   const portal = useContext(PortalContainerContext)
-  // The palette reads the theme provider; keep the provider on the canvas's own theme.
-  const [ready] = useState(() => {
-    writeStoredTheme(document.documentElement.classList.contains('light') ? 'light' : 'dark')
-    return true
-  })
   useEffect(() => {
     openCommandPalette()
     if (!search) return
@@ -79,12 +73,28 @@ function Opened({ search }: { search: string }) {
     }, 50)
     return () => window.clearTimeout(timer)
   }, [portal, search])
-  return ready ? (
+  return (
     <ThemeProvider>
+      <CanvasTheme />
       <div className="min-h-[560px]" />
       <CommandPalette />
     </ThemeProvider>
-  ) : null
+  )
+}
+
+const documentTheme = (): 'light' | 'dark' => (document.documentElement.classList.contains('light') ? 'light' : 'dark')
+
+/** Keeps the theme provider on the canvas's own theme. An inline cell (it has a portal host) reads
+ *  the page's theme before the provider first paints; a frame applies its theme after this mounts. */
+function CanvasTheme() {
+  const { theme, setTheme } = useTheme()
+  const inline = useContext(PortalContainerContext) !== null
+  const [atMount] = useState(documentTheme)
+  useEffect(() => {
+    const canvas = inline ? atMount : documentTheme()
+    if (theme !== canvas) setTheme(canvas)
+  }, [theme, setTheme, inline, atMount])
+  return null
 }
 
 export default defineScenarios<Data>({

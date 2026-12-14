@@ -55,8 +55,8 @@ export default defineScenarios<Data>({
   themes: ['dark', 'light'],
   controls: { schema: dataSchema, render: (data) => <Banner data={data} /> },
   scenarios: [
-    { id: 'auth-failed-one', label: 'A task hit a sign-out · Reconnect', group: 'Sign-in failed', data: { rows: [out('claude', 'fail-1'), ok('codex')], pending: false, error: false } },
-    { id: 'auth-failed-two', label: 'Two providers signed out', group: 'Sign-in failed', data: { rows: [out('claude', 'fail-1'), out('codex', 'fail-2')], pending: false, error: false } },
+    { id: 'signed-out-one', label: 'A task hit a sign-out · Reconnect', group: 'Sign-in failed', data: { rows: [out('claude', 'fail-1'), ok('codex')], pending: false, error: false } },
+    { id: 'signed-out-two', label: 'Two providers signed out', group: 'Sign-in failed', data: { rows: [out('claude', 'fail-1'), out('codex', 'fail-2')], pending: false, error: false } },
     { id: 'none-enabled', label: 'Signed in, none enabled', group: 'No usable provider', data: { rows: [ok('claude', false), ok('codex', false)], pending: false, error: false } },
     { id: 'none-verified', label: 'Could not verify', group: 'No usable provider', data: { rows: [{ provider: 'claude', status: 'unknown', enabled: true, authFailureId: '' }], pending: false, error: false } },
     { id: 'no-credentials', label: 'No credentials found', group: 'No usable provider', data: { rows: [out('claude'), out('codex')], pending: false, error: false } },
