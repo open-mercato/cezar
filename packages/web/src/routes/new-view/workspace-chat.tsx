@@ -154,7 +154,7 @@ function ProposalReplyLine({ card, position, total, onPrev, onNext, onPick, chil
 }
 
 /** The task composer itself (paste, drop, picker, camera; same previews, limits and removal), with the chat's hint. */
-function Composer({ placeholder, label, onSend, compact = false, hint, chat, held, composerRef }: {
+export function Composer({ placeholder, label, onSend, compact = false, hint, chat, held, composerRef }: {
   placeholder: string
   label: string
   onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
