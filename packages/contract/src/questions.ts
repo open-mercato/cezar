@@ -161,6 +161,12 @@ export const reviewPublishReceiptSchema = z.discriminatedUnion('status', [
 ]);
 export type ReviewPublishReceipt = z.infer<typeof reviewPublishReceiptSchema>;
 
+/** The failed receipt's text when selected comments no longer match the PR diff (PR #2818). */
+export function staleCommentsMessage(stale: readonly string[], headMoved: boolean): string {
+  const count = stale.length === 1 ? 'A selected comment no longer matches' : `${stale.length} selected comments no longer match`;
+  return `${count} the pull request diff: ${stale.join(', ')}.${headMoved ? ' The pull request changed since this review.' : ''} Nothing was posted.`;
+}
+
 export const REVIEW_DISCARD_ANSWER = 'Don’t post. Publish nothing; keep the drafts local.';
 export const REVIEW_DRAFT_EDITS_PREFIX = 'Review draft edits: ';
 const reviewDraftEditsSchema = z.array(z.strictObject({

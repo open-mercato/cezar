@@ -3,6 +3,7 @@ import {
   type GithubPrMergeStateResponse,
   type GithubReviewThreads,
   type QuestionPreview,
+  staleCommentsMessage,
   type ReviewPublishReceipt,
 } from '@open-mercato/cezar-api-client'
 import { useQuery, type QueryClient } from '@tanstack/react-query'
@@ -314,25 +315,27 @@ function designReceipt(data: ReviewCardData, receipt: ReceiptData): ReviewPublis
   const stale = receipt.state === 'github-422' ? staleLabels(data.preview, items.length) : staleLabels(data.preview, receipt.staleCount)
   const moved = data.headMoved ? ' The pull request changed since this review.' : ''
   return {
-    ...base, status: 'failed', failure: data.headMoved ? 'moved' : 'refused', retryable: true,
+    // The pre-post check always refuses; only GitHub's 422 on a moved head is classed 'moved'.
+    ...base, status: 'failed', failure: receipt.state === 'github-422' && data.headMoved ? 'moved' : 'refused', retryable: true,
     redoHeadSha: data.headMoved ? MOVED_SHA : HEAD_SHA, staleComments: stale, ...(data.headMoved ? { headMoved: true as const } : {}),
     error: receipt.state === 'github-422'
       ? `GitHub could not resolve the line of a selected comment (one of ${stale.join(', ')}).${moved} Nothing was posted.`
-      : `Selected comments no longer match the pull request diff: ${stale.join(', ')}.${moved} Nothing was posted.`,
+      : staleCommentsMessage(stale, data.headMoved),
   }
 }
 
 /** The card as the task thread or the goal view shows it once a publish left a receipt. */
 function ReceiptCard({ data, receipt, scenarioId }: { data: ReviewCardData; receipt: ReceiptData; scenarioId: string }) {
   const initial = designReceipt(data, receipt)
+  const id = `card-${scenarioId}`
   // The fake server's redo answer lands here, as the goal's refetch would land it.
   // Keyed by the receipt itself, so a control edit shows the edited receipt.
-  const shown = useQuery({ queryKey: [...RECEIPT_KEY, JSON.stringify(initial)], queryFn: () => initial, initialData: initial, staleTime: Infinity }).data
+  const shown = useQuery({ queryKey: [...RECEIPT_KEY, id, JSON.stringify(initial)], queryFn: () => initial, initialData: initial, staleTime: Infinity }).data
   const [editing, setEditing] = useState(false)
   const onEdit = shown.status === 'failed' && shown.retryable ? () => setEditing(true) : undefined
   const line = receipt.surface === 'goal'
-    ? <ReviewPublishReceiptLine id={`card-${scenarioId}`} managerId="design-manager" goalId="design-goal" receipt={shown} showNext onEdit={onEdit} />
-    : <ReviewPublishReceiptLine id={`card-${scenarioId}`} receipt={shown} taskOperation={async () => undefined} onEdit={onEdit}
+    ? <ReviewPublishReceiptLine id={id} managerId="design-manager" goalId="design-goal" receipt={shown} showNext onEdit={onEdit} />
+    : <ReviewPublishReceiptLine id={id} receipt={shown} taskOperation={async () => undefined} onEdit={onEdit}
         onRevise={(staleComments) => continueExistingPrRun(DESIGN_PROJECT, DESIGN_RUN, rereviewRequest({ askId: 'review-pr-104', staleComments }))} />
   return (
     <div className="flex flex-col gap-3">
@@ -353,19 +356,17 @@ async function reviewCardApi({ method, path }: DesignApiRequest, { queryClient, 
     return { delivered: true }
   }
   const redo = /^(?:\/workspace)?\/managers\/design-manager\/goals\/design-goal\/review-receipts\/([^/]+)$/.exec(path)
-  const shown = queryClient.getQueriesData<ReviewPublishReceipt>({ queryKey: RECEIPT_KEY })
-    .flatMap(([key, receipt]) => receipt?.status === 'failed' ? [{ key, receipt }] : [])
-  if (method === 'POST' && redo && shown.length) {
-    await wait(600)
-    let redone: ReviewPublishReceipt | undefined
-    for (const { key, receipt } of shown) {
-      const { error: _e, retryable: _r, failure: _f, redoHeadSha, staleComments: _s, headMoved: _h, ...base } = receipt
-      redone = { ...base, status: 'redone', newHeadSha: redoHeadSha ?? HEAD_SHA }
-      queryClient.setQueryData(key, redone)
-    }
-    return { message: { id: decodeURIComponent(redo[1]!), kind: 'assistant', reviewPublishReceipt: redone } }
-  }
-  return undefined
+  if (method !== 'POST' || !redo) return undefined
+  // Only the clicked card's receipt: every other cell keeps its own state.
+  const messageId = decodeURIComponent(redo[1]!)
+  const clicked = queryClient.getQueriesData<ReviewPublishReceipt>({ queryKey: [...RECEIPT_KEY, messageId] })
+    .find(([, receipt]) => receipt?.status === 'failed')
+  if (!clicked || clicked[1]?.status !== 'failed') return undefined
+  await wait(600)
+  const { error: _e, retryable: _r, failure: _f, redoHeadSha, staleComments: _s, headMoved: _h, ...base } = clicked[1]
+  const redone: ReviewPublishReceipt = { ...base, status: 'redone', newHeadSha: redoHeadSha ?? HEAD_SHA }
+  queryClient.setQueryData(clicked[0], redone)
+  return { message: { id: messageId, kind: 'assistant', reviewPublishReceipt: redone } }
 }
 
 export default defineScenarios<ReviewCardData>({

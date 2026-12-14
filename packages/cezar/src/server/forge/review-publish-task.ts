@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import {
-  githubReviewPrRef, hasReviewDraftBody, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, reviewPublishChoice, reviewPublishThreadsSchema, reviewRunPrPin,
+  githubReviewPrRef, hasReviewDraftBody, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, reviewPublishChoice, staleCommentsMessage, reviewPublishThreadsSchema, reviewRunPrPin,
   type GithubReviewThreads, type ReviewPublishFailure, type RunRecord,
 } from '@open-mercato/cezar-contract';
 import { ghEnv } from '../../core/gh-env.ts';
@@ -132,10 +132,7 @@ class StaleCommentsRefusal extends ReviewPreflightRefusal {
   }
 }
 
-export function staleCommentsMessage(stale: readonly string[], headMoved: boolean) {
-  const count = stale.length === 1 ? 'A selected comment no longer matches' : `${stale.length} selected comments no longer match`;
-  return `${count} the pull request diff: ${stale.join(', ')}.${headMoved ? ' The pull request changed since this review.' : ''} Nothing was posted.`;
-}
+export { staleCommentsMessage };
 
 /**
  * `file:line` of each comment the diff does not resolve on its side. A file GitHub sent without a
