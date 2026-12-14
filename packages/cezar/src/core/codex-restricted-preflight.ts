@@ -52,7 +52,10 @@ export function parseCodexFeaturePage(value: unknown): { data: CodexFeature[]; n
 // A `removed` flag is kept only so old configs parse; it controls nothing and cannot be toggled.
 // `unified_exec` only picks the exec backend and stays on whatever we set (0.170.0); with
 // `shell_tool` off and `environments: []` on every turn it has no shell and nowhere to run.
-const TOLERATED = new Set(['unified_exec']);
+// `daemon_updates` / `daemon_auto_start` (Codex 0.174+) only manage the background Codex daemon and its
+// self-update; they add no model-facing tool, and Codex keeps them on even under
+// `--disable` / `features.<name>=false`, so a Codex manager could never start (0.174.0-alpha.17, 0.175.0).
+const TOLERATED = new Set(['unified_exec', 'daemon_updates', 'daemon_auto_start']);
 const controllable = (feature: CodexFeature) => feature.stage !== 'removed' && !TOLERATED.has(feature.name);
 
 /** Every native feature that is on gets turned off: an unknown one may be a tool this isolation never heard of. */
