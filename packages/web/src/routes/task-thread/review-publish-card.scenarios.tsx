@@ -340,7 +340,11 @@ function seedPicks(decisionId: string, askId: string, preview: QuestionPreview, 
   }
 }
 
-/** The box is the phone's (its fold handle) by the app's own `PHONE_QUERY`, the signal its drafts read too. */
+/**
+ * The box is the phone's (its fold handle) by the app's own `PHONE_QUERY`, the signal its drafts read too.
+ * So in the `--html` export on a desktop-width page a 375px cell keeps desktop behaviour (no fold handle),
+ * while its container queries still lay it out at phone width.
+ */
 function PhoneByViewport({ children }: { children: ReactNode }) {
   return <NewViewPhoneProvider value={useMediaQuery(PHONE_QUERY)}>{children}</NewViewPhoneProvider>
 }

@@ -8,7 +8,7 @@ import { AskCard } from './ask-card'
 import { resetAskSelections } from './ask-selections'
 import { resetPublishRevise } from './publish-revise'
 import type { ThreadAsk } from './thread-state'
-import type { ApiRun } from '@open-mercato/cezar-api-client'
+import { parsePreviewKept, type ApiRun } from '@open-mercato/cezar-api-client'
 
 const continueExisting = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 const receipts = vi.hoisted(() => vi.fn())
@@ -91,7 +91,7 @@ describe('a task card whose publish found stale comments (#2818)', () => {
     const [runId, requestId, input] = receipts.mock.calls[0]!
     expect([runId, requestId]).toEqual(['r1', 'ask_r'])
     expect(input).toMatchObject({ operation: 'submit', replaceAttemptId: ATTEMPT })
-    expect(input.answer).toContain('Post items: c1 ')
-    expect(input.answer).not.toContain('c2,')
+    // The answer line names skipped items too, so check what it keeps, not its text.
+    expect(parsePreviewKept(input.answer)?.kept).toEqual(['c1'])
   })
 })
