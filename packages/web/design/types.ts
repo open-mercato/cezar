@@ -4,6 +4,8 @@ import type { ZodType } from 'zod'
 
 import type { ResolvedTheme } from '@/lib/theme'
 
+import type { DesignTag } from './catalog'
+
 export interface DesignScenario<D = unknown> {
   /** Stable id used in URLs and screenshot filenames (kebab-case). */
   id: string
@@ -56,6 +58,11 @@ export interface DesignApiContext {
 export interface DesignScenarioModule<D = unknown> {
   /** Component name matched by `npm run design -- <Component>`. */
   component: string
+  /**
+   * What the component is or contains, 2–4 from the fixed set in `catalog.ts` (the index's tag
+   * filters and search). Keep it a plain array literal: discovery reads it from the file text.
+   */
+  tags?: readonly DesignTag[]
   /** Optional default viewport widths (defaults to [375, 768, 1280]). */
   widths?: readonly number[]
   /** Optional default themes (defaults to ['dark', 'light']). */
@@ -89,6 +96,8 @@ export interface DesignScenarioEntry {
   file?: string
   /** Number of scenarios when statically known (shown before the module is loaded). */
   scenarioCount?: number
+  /** Tags read statically from the module (`tags: [...]`). */
+  tags?: string[]
   /** Scenario ids and labels read statically, so the switcher can search them unloaded. */
   scenarios?: Array<{ id: string; label: string }>
   /** Lazy loader for the scenario module; nothing is compiled until it is called. */

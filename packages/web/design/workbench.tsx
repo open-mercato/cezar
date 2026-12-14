@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
+import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, LayoutGridIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { Toaster } from '@/components/ui/toaster'
@@ -6,6 +6,7 @@ import { applyResolvedTheme, type ResolvedTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 
 import { ALL_SCENARIOS, addressCommand, addressQuery, addressUrl, type DesignAddress, isNavigation, parseAddress } from './address'
+import { ComponentIndex, type IndexFilters } from './component-index'
 import { ControlsForm } from './controls-panel'
 import { catalogItem, findEntry, InlineFrame, loadEntry } from './frame'
 import { AutoIframe, type FrameTarget } from './frames'
@@ -13,7 +14,7 @@ import { cloneJson, diffDataPatch, patchPaths } from './patch'
 import { isEditable, scenarioData } from './resolve'
 import { formFromZod, schemaIssue } from './schema-form'
 import { scenarioSnippet } from './snippet'
-import { hasEdit, pushRecent, readEdit, readEdits, readLastScenario, readRecent, writeEdit, writeLastScenario } from './storage'
+import { hasEdit, pushRecent, readEdit, readEdits, readIndexFilters, readLastScenario, readRecent, writeEdit, writeIndexFilters, writeLastScenario } from './storage'
 import { DESIGN_STATIC, type RenderMode, writeHistory } from './static'
 import { DesignSwitcher, type SwitcherMode } from './switcher'
 import type { DesignScenario, DesignScenarioEntry, DesignScenarioModule } from './types'
@@ -116,9 +117,15 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
   const [loadError, setLoadError] = useState<string>()
   const [recent, setRecent] = useState(readRecent)
   const [edits, setEdits] = useState(readEdits)
-  const [switcher, setSwitcher] = useState<{ mode: SwitcherMode; query?: string } | null>(() =>
-    address.component && findEntry(entries, address.component) ? null : { mode: 'component', query: address.q ?? address.component },
-  )
+  const [switcher, setSwitcher] = useState<{ mode: SwitcherMode; query?: string } | null>(null)
+  // The index's search and filters: the URL's when it names any (a link, `--category`), else the last ones used.
+  const [filters, setFiltersState] = useState<IndexFilters>(() => {
+    const unmatched = address.component && !findEntry(entries, address.component) ? address.component : undefined
+    if (address.q || address.category || address.tags?.length || unmatched) {
+      return { q: address.q ?? unmatched ?? '', ...(address.category ? { category: address.category } : {}), tags: address.tags ?? [] }
+    }
+    return readIndexFilters()
+  })
   const [tab, setTab] = useState<'controls' | 'json'>('controls')
   const [dialog, setDialog] = useState<'save' | 'share' | null>(null)
   const canvasRef = useRef<HTMLDivElement>(null)
@@ -143,6 +150,31 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
     addressRef.current = next
     setAddressState(next)
   }, [urlFor])
+
+  /** The index's part of an address (only the index view carries it). */
+  const indexAddress = (base: DesignAddress, f: IndexFilters): DesignAddress => {
+    const next: DesignAddress = { ...base }
+    delete next.component
+    delete next.scenario
+    delete next.patch
+    delete next.q
+    delete next.category
+    delete next.tags
+    if (f.q) next.q = f.q
+    if (f.category) next.category = f.category
+    if (f.tags.length) next.tags = [...f.tags]
+    return next
+  }
+  const setFilters = (next: IndexFilters) => {
+    setFiltersState(next)
+    writeIndexFilters(next)
+    if (!findEntry(entries, addressRef.current.component)) go(indexAddress(addressRef.current, next))
+  }
+  const goHome = () => {
+    setSwitcher(null)
+    setSheet(null)
+    go(indexAddress(addressRef.current, filters))
+  }
 
   useEffect(() => {
     const onPop = () => setAddressState(readAddress())
@@ -175,6 +207,8 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
   useEffect(() => {
     if (!mod) return
     const current = addressRef.current
+    // A load that lands after the user left (All, Back) must not put its component back.
+    if (findEntry(entries, current.component)?.component !== mod.component) return
     const valid = current.scenario === ALL_SCENARIOS || mod.scenarios.some((s) => s.id === current.scenario)
     // A partial name (`?component=mergebox`) is rewritten to the canonical one, without a history entry.
     if (valid) {
@@ -196,7 +230,7 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
     writeHistory('replace', urlFor(next))
     addressRef.current = next
     setAddressState(next)
-  }, [mod, address.scenario, urlFor, inline])
+  }, [mod, address.scenario, urlFor, inline, entries])
 
   useEffect(() => {
     if (mod && address.scenario && address.scenario !== ALL_SCENARIOS) writeLastScenario(mod.component, address.scenario)
@@ -208,6 +242,8 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
       const patch = scenario === ALL_SCENARIOS ? undefined : readEdit(component, scenario)
       const next: DesignAddress = { ...addressRef.current, component, scenario }
       delete next.q
+      delete next.category
+      delete next.tags
       if (patch) next.patch = patch
       else delete next.patch
       go(next)
@@ -232,6 +268,8 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
       const target = scenario ?? readLastScenario(e.component) ?? known?.scenarios[0]?.id
       const next: DesignAddress = { ...addressRef.current, component: e.component }
       delete next.q
+      delete next.category
+      delete next.tags
       delete next.patch
       if (target) {
         next.scenario = target
@@ -366,6 +404,79 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
         ['Light', ['light']],
       ] as const)
 
+  const switcherNode = switcher ? (
+    <DesignSwitcher
+      key={`${switcher.mode}:${switcher.query ?? ''}`}
+      mode={switcher.mode}
+      entries={entries}
+      loaded={loaded}
+      recent={recent}
+      component={entry?.component}
+      scenario={address.scenario}
+      edited={(c, s) => hasEdit(edits, c, s)}
+      initialQuery={switcher.query}
+      onPickComponent={pickComponent}
+      onPickScenario={(s) => pickScenario(s)}
+      onPrefetch={(e) => void ensureLoaded(e).catch(() => {})}
+      onClose={() => setSwitcher(null)}
+      onTabToScenarios={(c) => {
+        pickComponent(c)
+        setSwitcher({ mode: 'scenario' })
+      }}
+      onShowIndex={(q) => {
+        const next = { ...filters, q }
+        setFiltersState(next)
+        writeIndexFilters(next)
+        setSwitcher(null)
+        go(indexAddress(addressRef.current, next))
+      }}
+    />
+  ) : null
+  const homeButton = (
+    <button
+      type="button"
+      data-slot="design-home"
+      title="All components"
+      onClick={goHome}
+      className="flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+    >
+      <LayoutGridIcon aria-hidden="true" className="size-3.5" />
+      All
+    </button>
+  )
+
+  // No component picked: the component index is home.
+  if (!entry && entries.length > 0) {
+    const index = <ComponentIndex entries={entries} filters={filters} onFilters={setFilters} onPick={(c) => pickComponent(c)} phone={isPhone} onCopy={copyText} />
+    if (isPhone) return index
+    return (
+      <div className="grid h-dvh grid-rows-[48px_minmax(0,1fr)] bg-background text-foreground">
+        <header className="relative flex min-w-0 items-center gap-3 border-b border-border bg-card px-3">
+          <h1 className="flex items-baseline gap-2 px-2 text-sm font-semibold">
+            All components <span className="font-mono text-[11px] font-normal text-muted-foreground">{entries.length}</span>
+          </h1>
+          {switcherNode}
+          <span className="flex-1" />
+          <button
+            type="button"
+            data-slot="design-component-switcher"
+            aria-haspopup="dialog"
+            aria-expanded={switcher?.mode === 'component'}
+            onClick={() => setSwitcher((s) => (s ? null : { mode: 'component' }))}
+            className="flex min-w-[240px] items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1 text-sm text-muted-foreground hover:text-foreground"
+          >
+            Find a component
+            <kbd className="ml-auto rounded border border-border px-1 font-mono text-[10px]">⌘K</kbd>
+          </button>
+        </header>
+        <main ref={canvasRef} data-slot="design-canvas" className="min-h-0 overflow-auto p-5">
+          {index}
+        </main>
+        {inline ? <Toaster /> : null}
+      </div>
+    )
+  }
+
   if (isPhone) {
     const phoneScenario = scenario ?? scenarios[0]
     const phoneIndex = phoneScenario ? scenarios.indexOf(phoneScenario) : -1
@@ -381,6 +492,7 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
     return (
       <div data-slot="design-phone" className="grid h-dvh grid-rows-[44px_minmax(0,1fr)_52px] bg-background text-foreground">
         <header className="flex min-w-0 items-center gap-2 border-b border-border bg-card px-3">
+          {entries.length > 1 ? homeButton : null}
           <button type="button" data-slot="design-component-switcher" onClick={() => setSwitcher({ mode: 'component' })} className="min-w-0 truncate text-left text-sm font-semibold">
             {entry?.component ?? 'Pick a component'}
           </button>
@@ -409,27 +521,7 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
             ))}
           </select>
         </header>
-        {switcher ? (
-          <DesignSwitcher
-            key={`${switcher.mode}:${switcher.query ?? ''}`}
-            mode={switcher.mode}
-            entries={entries}
-            loaded={loaded}
-            recent={recent}
-            component={entry?.component}
-            scenario={address.scenario}
-            edited={(c, s) => hasEdit(edits, c, s)}
-            initialQuery={switcher.query}
-            onPickComponent={pickComponent}
-            onPickScenario={(s) => pickScenario(s)}
-            onPrefetch={(e) => void ensureLoaded(e).catch(() => {})}
-            onClose={() => setSwitcher(null)}
-            onTabToScenarios={(c) => {
-              pickComponent(c)
-              setSwitcher({ mode: 'scenario' })
-            }}
-          />
-        ) : null}
+        {switcherNode}
         <main ref={canvasRef} data-slot="design-canvas" className="min-h-0 overflow-auto p-3">
           {!entry ? (
             <p className="text-sm text-muted-foreground">Pick a component.</p>
@@ -533,6 +625,7 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
     <div className="grid h-dvh grid-cols-[minmax(0,1fr)] grid-rows-[48px_minmax(0,1fr)] bg-background text-foreground">
       <header className="relative flex min-w-0 items-center gap-3 border-b border-border bg-card px-3">
         <nav aria-label="Component and scenario" className="flex min-w-0 items-center gap-0.5">
+          {entries.length > 1 ? homeButton : null}
           <button
             type="button"
             data-slot="design-component-switcher"
@@ -576,27 +669,7 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
             </>
           ) : null}
         </nav>
-        {switcher ? (
-          <DesignSwitcher
-            key={`${switcher.mode}:${switcher.query ?? ''}`}
-            mode={switcher.mode}
-            entries={entries}
-            loaded={loaded}
-            recent={recent}
-            component={entry?.component}
-            scenario={address.scenario}
-            edited={(c, s) => hasEdit(edits, c, s)}
-            initialQuery={switcher.query}
-            onPickComponent={pickComponent}
-            onPickScenario={(s) => pickScenario(s)}
-            onPrefetch={(e) => void ensureLoaded(e).catch(() => {})}
-            onClose={() => setSwitcher(null)}
-            onTabToScenarios={(c) => {
-              pickComponent(c)
-              setSwitcher({ mode: 'scenario' })
-            }}
-          />
-        ) : null}
+        {switcherNode}
         <span className="flex-1" />
         <button
           type="button"

@@ -205,6 +205,7 @@ function MergeCardPreview() {
 
 export default defineScenarios<Data>({
   component: 'ManagerMergeCard',
+  tags: ['card', 'chat', 'button', 'select'],
   widths: [375, 768, 1280],
   themes: ['dark', 'light'],
   api: mergeCardApi,

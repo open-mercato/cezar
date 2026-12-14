@@ -34,6 +34,7 @@ export function singleEntryModule(file: string, srcRoot: string = srcDir): strin
     `file: ${JSON.stringify(relative(srcRoot, file).split(sep).join('/'))}`,
     ...(meta.scenarioCount !== undefined ? [`scenarioCount: ${meta.scenarioCount}`] : []),
     ...(meta.scenarios ? [`scenarios: ${JSON.stringify(meta.scenarios)}`] : []),
+    ...(meta.tags ? [`tags: ${JSON.stringify(meta.tags)}`] : []),
     'load: () => Promise.resolve(mod)',
   ]
   return `import mod from ${JSON.stringify(file)}\nexport const entries = [{ ${parts.join(', ')} }]\n`

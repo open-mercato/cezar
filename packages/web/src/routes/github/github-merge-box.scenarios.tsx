@@ -115,6 +115,7 @@ async function mergeBoxApi({ method, path, query, body }: DesignApiRequest, { qu
 // `data` is the seeded merge-state response; `null` leaves the query pending (the loading state).
 export default defineScenarios<GithubPrMergeStateResponse | null>({
   component: 'GithubMergeBox',
+  tags: ['card', 'button', 'status'],
   widths: [375, 768, 1280],
   themes: ['dark', 'light'],
   api: mergeBoxApi,

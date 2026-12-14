@@ -279,6 +279,7 @@ const baseCard: ReviewCardData = {
 
 export default defineScenarios<ReviewCardData>({
   component: 'ReviewPublishCard',
+  tags: ['card', 'diff', 'button'],
   widths: [375, 768, 1280],
   themes: ['dark', 'light'],
   controls: {

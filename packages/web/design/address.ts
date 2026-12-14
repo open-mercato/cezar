@@ -12,8 +12,11 @@ export interface DesignAddress {
   themes?: ResolvedTheme[]
   widths?: number[]
   patch?: MergePatch
-  /** Switcher pre-filter, used when `npm run design -- <name>` matched nothing. */
+  /** Component index search (also where an unmatched `npm run design -- <name>` lands). */
   q?: string
+  /** Component index filters: a category (folder) and tags, ANDed. */
+  category?: string
+  tags?: string[]
 }
 
 export function parseThemesParam(raw: string | null | undefined): ResolvedTheme[] | undefined {
@@ -43,6 +46,10 @@ export function parseAddress(search: string): DesignAddress {
   if (patch && Object.keys(patch).length > 0) out.patch = patch
   const q = params.get('q')
   if (q) out.q = q
+  const category = params.get('category')
+  if (category) out.category = category
+  const tags = params.get('tags')?.split(',').map((t) => t.trim()).filter(Boolean)
+  if (tags?.length) out.tags = [...new Set(tags)]
   return out
 }
 
@@ -54,6 +61,8 @@ export function addressQuery(address: DesignAddress): string {
   if (address.widths?.length) qs.set('widths', address.widths.join(','))
   if (address.patch && Object.keys(address.patch).length > 0) qs.set('patch', JSON.stringify(address.patch))
   if (address.q) qs.set('q', address.q)
+  if (address.category) qs.set('category', address.category)
+  if (address.tags?.length) qs.set('tags', address.tags.join(','))
   return qs.toString()
 }
 
@@ -76,10 +85,25 @@ export function shellQuote(value: string): string {
 export function addressCommand(address: DesignAddress, opts: { sheet?: string } = {}): string {
   const parts = ['npm run design --']
   if (address.component) parts.push(shellQuote(address.component))
+  else {
+    if (address.category) parts.push('--category', shellQuote(address.category))
+    for (const tag of address.tags ?? []) parts.push('--tag', shellQuote(tag))
+  }
   if (address.scenario && address.scenario !== ALL_SCENARIOS) parts.push('--scenario', shellQuote(address.scenario))
   if (address.patch && Object.keys(address.patch).length > 0) parts.push('--patch', shellQuote(JSON.stringify(address.patch)))
   if (address.themes?.length) parts.push('--themes', shellQuote(address.themes.join(',')))
   if (address.widths?.length) parts.push('--widths', shellQuote(address.widths.join(',')))
   if (opts.sheet) parts.push('--sheet', shellQuote(opts.sheet))
+  return parts.join(' ')
+}
+
+/** The CLI line for the component index's filters: list them, or capture a sheet per matching component. */
+export function indexCommand(filters: { category?: string; tags?: readonly string[] }): string {
+  const parts = ['npm run design --']
+  if (filters.category) parts.push('--category', shellQuote(filters.category))
+  for (const tag of filters.tags ?? []) parts.push('--tag', shellQuote(tag))
+  if (parts.length === 1) return 'npm run design -- --list'
+  const name = [filters.category, ...(filters.tags ?? [])].filter(Boolean).join('-').replace(/[^A-Za-z0-9-]/g, '')
+  parts.push('--sheet', shellQuote(`${name}.png`), '--no-open')
   return parts.join(' ')
 }

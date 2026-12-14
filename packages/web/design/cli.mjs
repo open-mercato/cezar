@@ -3,7 +3,10 @@ import { createServer as createNetServer } from 'node:net'
 import { parseArgs } from 'node:util'
 import { createServer as createViteServer } from 'vite'
 
+import { relative, sep } from 'node:path'
+
 import { addressQuery } from './address.ts'
+import { categoryOf, describeDesignTags, findComponents, isDesignTag } from './catalog.ts'
 import { parsePatch } from './patch.ts'
 import { captureDesignScreenshots, resolveOptionalScenarios, resolveOptionalThemes, resolveOptionalWidths } from './screenshot.ts'
 import {
@@ -41,6 +44,9 @@ const { values, positionals } = parseArgs({
     'shot-dir': { type: 'string' },
     sheet: { type: 'string' },
     html: { type: 'boolean', default: false },
+    category: { type: 'string' },
+    tag: { type: 'string', multiple: true },
+    list: { type: 'boolean', default: false },
     'no-open': { type: 'boolean', default: true },
     port: { type: 'string' },
     help: { type: 'boolean', short: 'h', default: false },
@@ -50,7 +56,7 @@ const { values, positionals } = parseArgs({
 if (values.help) {
   console.log(`Usage: npm run design -- [Component] [options]
 
-Without a name the gallery opens on the component switcher (⌘K); a name only picks the starting
+Without a name the gallery opens on the component index; a name only picks the starting
 component — every *.scenarios.tsx is discoverable and compiled on first pick.
 
 Options:
@@ -63,29 +69,74 @@ Options:
   --sheet <png>      Capture a stitched contact sheet PNG headlessly and exit (resolves under $CEZ_ARTIFACTS_DIR when set)
   --html             Build ONE self-contained HTML file for the named component (design-<Component>.html,
                      overwritten each run; resolves under $CEZ_ARTIFACTS_DIR when set) and exit; no server
+  --category <name>  Components in this folder (e.g. github); opens the index filtered, or with
+                     --sheet / --shot-dir captures each match (first scenario unless --scenarios)
+  --tag <tag>        Components carrying this tag; repeat to require several (see Tags below)
+  --list             Print the components matching --category / --tag (or all) and exit
   --port <number>    Specific loopback port (default: OS-assigned free port)
   --no-open          Accepted for compatibility; the browser never opens
-  -h, --help         Show this help`)
+  -h, --help         Show this help
+
+Tags:
+${describeDesignTags().replace(/^/gm, '  ')}`)
   process.exit(0)
 }
 
 const requested = positionals[0]
 const capture = Boolean(values['shot-dir'] || values.sheet || values.html)
 const files = findScenarioFiles()
+
+// --category / --tag / --list select components through the index's own search (catalog.ts).
+const tagFilters = values.tag ?? []
+const unknownTags = tagFilters.filter((t) => !isDesignTag(t))
+if (unknownTags.length) {
+  console.error(`Unknown tag ${unknownTags.map((t) => `"${t}"`).join(', ')}. Tags:\n${describeDesignTags()}`)
+  process.exit(1)
+}
+const filtering = Boolean(values.category || tagFilters.length)
+let selected = []
+if (filtering || values.list) {
+  if (requested) {
+    console.error('--category, --tag and --list select components themselves; drop the component name.')
+    process.exit(1)
+  }
+  if (values.html) {
+    console.error('--html builds one named component: npm run design -- <Component> --html')
+    process.exit(1)
+  }
+  const catalog = files.map((full) => ({ ...readScenarioMeta(full), file: relative(srcRootOf(full), full).split(sep).join('/') }))
+  selected = findComponents(catalog, { ...(values.category ? { category: values.category } : {}), tags: tagFilters }).map((h) => h.entry)
+  if (selected.length === 0) {
+    const categories = [...new Set(catalog.map((c) => categoryOf(c.file)))].join(', ')
+    console.error(`No component matches${values.category ? ` --category ${values.category}` : ''}${tagFilters.map((t) => ` --tag ${t}`).join('')}. Categories: ${categories}.`)
+    process.exit(1)
+  }
+  if (values.list) {
+    const width = Math.max(...selected.map((c) => c.component.length))
+    for (const c of selected) console.log(`${c.component.padEnd(width)}  ${categoryOf(c.file).padEnd(12)}  ${(c.tags ?? []).join(', ') || '(no tags)'}`)
+    console.log(`${selected.length} component${selected.length === 1 ? '' : 's'}`)
+    process.exit(0)
+  }
+}
 const matched = matchScenarioFiles(files, requested)
 if (values.html && !requested) {
   console.error('--html needs a component name: npm run design -- <Component> --html')
   process.exit(1)
 }
-if (matched.length === 0 && (capture || files.length === 0)) {
+function srcRootOf(full) {
+  const i = full.lastIndexOf(`${sep}src${sep}`)
+  return i >= 0 ? full.slice(0, i + 4) : full
+}
+
+if (!filtering && matched.length === 0 && (capture || files.length === 0)) {
   console.error(`No matching *.scenarios.tsx module found${requested ? ` for "${requested}"` : ''}.`)
   process.exit(1)
 }
-if (matched.length === 0) {
+if (!filtering && matched.length === 0) {
   console.warn(`No *.scenarios.tsx module matches "${requested}"; opening the switcher filtered by it.`)
 }
 // A name only picks the starting component; the switcher reaches every other one.
-const component = requested && matched[0] ? readScenarioMeta(matched[0]).component : undefined
+const component = !filtering && requested && matched[0] ? readScenarioMeta(matched[0]).component : undefined
 const widthsRaw = values.widths ?? values.width
 const themesRaw = values.themes ?? values.theme
 const { patch, error: patchError } = parsePatch(values.patch)
@@ -142,10 +193,41 @@ const query = addressQuery({
   ...(resolveOptionalWidths(widthsRaw) ? { widths: resolveOptionalWidths(widthsRaw) } : {}),
   ...(patch ? { patch } : {}),
   ...(requested && !component ? { q: requested } : {}),
+  ...(values.category ? { category: values.category } : {}),
+  ...(tagFilters.length ? { tags: tagFilters } : {}),
 })
 const url = `${baseUrl}/design/index.html${query ? `?${query}` : ''}`
 
 console.log(`design ready in ${readyMs}ms -> ${url}`)
+if (filtering) console.log(`${selected.length} matching: ${selected.map((c) => c.component).join(', ')}`)
+
+if (filtering && (values['shot-dir'] || values.sheet)) {
+  // One sheet (or one folder of cells) per matching component, each on its first scenario unless --scenarios says otherwise.
+  const requestedScenarios = resolveOptionalScenarios(values.scenarios ?? values.scenario)
+  const everyScenario = requestedScenarios?.length === 1 && requestedScenarios[0] === 'all'
+  try {
+    for (const item of selected) {
+      const first = item.scenarios?.[0]?.id
+      const scenarios = everyScenario ? undefined : (requestedScenarios ?? (first ? [first] : undefined))
+      const slug = item.component.replace(/[^A-Za-z0-9-]/g, '')
+      const result = await captureDesignScreenshots({
+        baseUrl,
+        component: item.component,
+        scenarios,
+        widths: resolveOptionalWidths(widthsRaw),
+        themes: resolveOptionalThemes(themesRaw),
+        shotDir: values['shot-dir'] ? `${values['shot-dir']}/${slug}` : undefined,
+        sheetPath: values.sheet ? values.sheet.replace(/(\.png)?$/i, `-${slug}.png`) : undefined,
+      })
+      if (result.sheetFile) console.log(`${item.component}: contact sheet (${result.count} cells) -> ${result.sheetFile}`)
+      if (result.files.length > 0) console.log(`${item.component}: ${result.files.length} cell PNGs -> ${values['shot-dir']}/${slug}`)
+    }
+  } finally {
+    await server.close().catch(() => {})
+    cache.release()
+  }
+  process.exit(0)
+}
 
 if (values['shot-dir'] || values.sheet) {
   const tShot = performance.now()

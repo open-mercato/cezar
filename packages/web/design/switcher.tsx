@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { cn } from '@/lib/utils'
 
+import { categoryOf, findComponents, fuzzyMatch } from './catalog'
 import type { DesignScenarioEntry, DesignScenarioModule } from './types'
 
 export type SwitcherMode = 'component' | 'scenario'
@@ -11,23 +12,7 @@ export interface ScenarioRef {
   label: string
 }
 
-/** Subsequence match, preferring contiguous hits; returns a score (lower is better) and hit indexes. */
-export function fuzzyMatch(query: string, text: string): { score: number; hits: number[] } | null {
-  const q = query.trim().toLowerCase()
-  if (!q) return { score: 0, hits: [] }
-  const t = text.toLowerCase()
-  const at = t.indexOf(q)
-  if (at >= 0) return { score: at, hits: Array.from({ length: q.length }, (_, i) => at + i) }
-  const hits: number[] = []
-  let j = 0
-  for (let i = 0; i < t.length && j < q.length; i++) {
-    if (t[i] === q[j]) {
-      hits.push(i)
-      j++
-    }
-  }
-  return j === q.length ? { score: 100 + (hits[hits.length - 1]! - hits[0]!), hits } : null
-}
+export { fuzzyMatch }
 
 function Highlight({ text, hits }: { text: string; hits: number[] }) {
   if (hits.length === 0) return <>{text}</>
@@ -47,12 +32,6 @@ function Highlight({ text, hits }: { text: string; hits: number[] }) {
   )
 }
 
-export function entryGroup(entry: DesignScenarioEntry): string {
-  const file = entry.file ?? ''
-  const i = file.lastIndexOf('/')
-  return i > 0 ? file.slice(0, i) : 'other'
-}
-
 export function scenariosOf(entry: DesignScenarioEntry, loaded: ReadonlyMap<string, DesignScenarioModule>): ScenarioRef[] {
   const mod = loaded.get(entry.component.toLowerCase())
   if (mod) return mod.scenarios.map((s) => ({ id: s.id, label: s.label }))
@@ -62,6 +41,7 @@ export function scenariosOf(entry: DesignScenarioEntry, loaded: ReadonlyMap<stri
 type Row =
   | { type: 'header'; label: string }
   | { type: 'component'; entry: DesignScenarioEntry; label: ReactNode; meta: string; current: boolean }
+  | { type: 'index'; count: number }
   | { type: 'scenario'; component: string; scenario: ScenarioRef; label: ReactNode; meta: string; current: boolean; edited?: boolean }
 
 export function DesignSwitcher({
@@ -78,6 +58,7 @@ export function DesignSwitcher({
   onPrefetch,
   onClose,
   onTabToScenarios,
+  onShowIndex,
 }: {
   mode: SwitcherMode
   entries: readonly DesignScenarioEntry[]
@@ -92,6 +73,8 @@ export function DesignSwitcher({
   onPrefetch: (entry: DesignScenarioEntry) => void
   onClose: () => void
   onTabToScenarios: (component: string) => void
+  /** Open the component index searched for the query. */
+  onShowIndex?: (query: string) => void
 }) {
   const [query, setQuery] = useState(initialQuery)
   const [active, setActive] = useState(0)
@@ -108,11 +91,11 @@ export function DesignSwitcher({
         const n = scenariosOf(e, loaded).length || e.scenarioCount
         return n !== undefined ? `${n}` : ''
       }
-      const compRow = (e: DesignScenarioEntry, label: ReactNode): Row => ({
+      const compRow = (e: DesignScenarioEntry, label: ReactNode, why: readonly string[] = []): Row => ({
         type: 'component',
         entry: e,
         label,
-        meta: meta(e),
+        meta: [why.length ? why.join(', ') : categoryOf(e.file), meta(e)].filter(Boolean).join(' · '),
         current: e.component.toLowerCase() === current,
       })
       if (!query.trim()) {
@@ -123,19 +106,18 @@ export function DesignSwitcher({
         }
         const rest = entries.filter((e) => !recentEntries.includes(e))
         const groups = new Map<string, DesignScenarioEntry[]>()
-        for (const e of rest) groups.set(entryGroup(e), [...(groups.get(entryGroup(e)) ?? []), e])
+        for (const e of rest) groups.set(categoryOf(e.file), [...(groups.get(categoryOf(e.file)) ?? []), e])
         for (const g of [...groups.keys()].sort()) {
           out.push({ type: 'header', label: g })
           for (const e of groups.get(g)!) out.push(compRow(e, e.component))
         }
         return out
       }
-      const hits = entries
-        .map((e) => ({ e, name: fuzzyMatch(query, e.component), file: fuzzyMatch(query, e.file ?? '') }))
-        .filter((x) => x.name || x.file)
-        .sort((a, b) => (a.name?.score ?? 500) - (b.name?.score ?? 500))
+      // The index's own search: name first, then category and tag prefixes.
+      const hits = findComponents(entries, { q: query })
       out.push({ type: 'header', label: hits.length ? `${hits.length} component${hits.length === 1 ? '' : 's'}` : 'No component matches' })
-      for (const { e, name } of hits) out.push(compRow(e, name ? <Highlight text={e.component} hits={name.hits} /> : e.component))
+      for (const h of hits) out.push(compRow(h.entry, <Highlight text={h.entry.component} hits={h.hits} />, h.why))
+      if (hits.length > 1 && onShowIndex) out.push({ type: 'index', count: hits.length })
       // Cross-component scenario search ("conflicts" → GithubMergeBox / conflicts).
       const scenarioHits = entries
         .flatMap((e) =>
@@ -179,7 +161,7 @@ export function DesignSwitcher({
     }
     if (out.length === 0) out.push({ type: 'header', label: 'No scenario matches' })
     return out
-  }, [mode, entries, loaded, recent, query, current, scenario, edited])
+  }, [mode, entries, loaded, recent, query, current, scenario, edited, onShowIndex])
 
   const selectable = rows.map((r, i) => (r.type === 'header' ? -1 : i)).filter((i) => i >= 0)
   const activeRow = selectable[Math.min(active, selectable.length - 1)] ?? -1
@@ -191,7 +173,8 @@ export function DesignSwitcher({
   const choose = (index: number, viaTab = false) => {
     const row = rows[index]
     if (!row || row.type === 'header') return
-    if (row.type === 'component') {
+    if (row.type === 'index') onShowIndex?.(query)
+    else if (row.type === 'component') {
       if (viaTab) onTabToScenarios(row.entry.component)
       else onPickComponent(row.entry.component)
     } else if (mode === 'scenario') onPickScenario(row.scenario.id)
@@ -239,6 +222,23 @@ export function DesignSwitcher({
           row.type === 'header' ? (
             <div key={`h${i}`} className="px-2 pt-2 pb-1 text-micro font-medium tracking-wide text-muted-foreground uppercase">
               {row.label}
+            </div>
+          ) : row.type === 'index' ? (
+            <div
+              key={`index:${i}`}
+              role="option"
+              aria-selected={i === activeRow}
+              data-active={i === activeRow ? 'true' : undefined}
+              data-slot="design-switcher-index"
+              onMouseMove={() => {
+                const s = selectable.indexOf(i)
+                if (s >= 0 && s !== active) setActive(s)
+              }}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => choose(i)}
+              className={cn('flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-primary', i === activeRow && 'bg-muted')}
+            >
+              See all {row.count} in the index
             </div>
           ) : (
             <div

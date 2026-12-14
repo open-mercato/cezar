@@ -92,7 +92,7 @@ describe('DesignApp', () => {
     resetIframeBootQueue()
   })
 
-  it('opens the switcher with nothing compiled, then lazy-loads the picked component and pushes the address', async () => {
+  it('opens the component index with nothing compiled, then lazy-loads a ⌘K pick and pushes the address', async () => {
     window.history.replaceState({}, '', '/design/index.html?widths=375,768&themes=dark')
     const loadAlpha = vi.fn(async () => ({
       component: 'AlphaBox',
@@ -116,7 +116,11 @@ describe('DesignApp', () => {
       />,
     )
 
-    // No component in the URL: the switcher opens on its own and lists every component unloaded.
+    // No component in the URL: the index lists every component unloaded, and ⌘K searches them.
+    const index = await screen.findByRole('textbox', { name: 'Search the component index' })
+    expect(index).toBeTruthy()
+    expect(document.querySelectorAll('[data-slot="design-index-card"]')).toHaveLength(2)
+    fireEvent.keyDown(window, { key: 'k', metaKey: true })
     const listbox = await screen.findByRole('listbox')
     expect(listbox.textContent).toContain('AlphaBox')
     expect(listbox.textContent).toContain('BetaCard')
@@ -143,6 +147,93 @@ describe('DesignApp', () => {
     // `[` steps to the previous scenario.
     fireEvent.keyDown(window, { key: '[' })
     await waitFor(() => expect(new URLSearchParams(window.location.search).get('scenario')).toBe('ready'))
+  })
+
+  const indexEntries = () => [
+    { component: 'MergeBox', file: 'routes/github/merge-box.scenarios.tsx', tags: ['card', 'button'], scenarioCount: 1, load: async () => ({ component: 'MergeBox', scenarios: [{ id: 'ready', label: 'Ready', render: () => <div>merge</div> }] }) },
+    { component: 'StatusChip', file: 'routes/github/status-chip.scenarios.tsx', tags: ['badge', 'status'], scenarioCount: 1, load: async () => ({ component: 'StatusChip', scenarios: [{ id: 'open', label: 'Open', render: () => <div>chip</div> }] }) },
+    { component: 'NewTaskDialog', file: 'routes/tasks/new-task-dialog.scenarios.tsx', tags: ['dialog', 'form'], scenarioCount: 1, load: async () => ({ component: 'NewTaskDialog', scenarios: [{ id: 'empty', label: 'Empty form', render: () => <div>dialog</div> }] }) },
+  ]
+  const cardNames = () => [...document.querySelectorAll('[data-slot="design-index-card"] .truncate')].map((n) => n.textContent)
+
+  it('filters the index by category, tag and search, and comes back to the same filters from a component', async () => {
+    window.history.replaceState({}, '', '/design/index.html')
+    render(<DesignApp entries={indexEntries()} />)
+    await screen.findByRole('textbox', { name: 'Search the component index' })
+    expect(cardNames()).toEqual(['MergeBox', 'StatusChip', 'NewTaskDialog'])
+    expect(screen.getByRole('region', { name: 'github' })).toBeTruthy()
+
+    fireEvent.click(within(screen.getByRole('group', { name: 'Tags' })).getByRole('button', { name: /^status/ }))
+    expect(cardNames()).toEqual(['StatusChip'])
+    expect(new URLSearchParams(window.location.search).get('tags')).toBe('status')
+    expect(document.querySelector('[data-slot="design-index-cli"]')?.textContent).toBe('npm run design -- --tag status --sheet status.png --no-open')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+
+    fireEvent.click(within(screen.getByRole('group', { name: 'Category' })).getByRole('button', { name: /^tasks/ }))
+    expect(cardNames()).toEqual(['NewTaskDialog'])
+    fireEvent.click(within(screen.getByRole('group', { name: 'Category' })).getByRole('button', { name: /^all/ }))
+    // A tag outside the top row is one click away, and a search word matches a tag's start.
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search the component index' }), { target: { value: 'dia' } })
+    expect(cardNames()).toEqual(['NewTaskDialog'])
+    fireEvent.click(screen.getByRole('button', { name: 'All 25 tags' }))
+    expect(document.querySelector('[data-slot="design-index-all-tags"]')?.textContent).toContain('markdown')
+
+    fireEvent.click(document.querySelector('[data-slot="design-index-card"]')!)
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('component')).toBe('NewTaskDialog'))
+    expect(new URLSearchParams(window.location.search).get('q')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'All' }))
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('q')).toBe('dia'))
+    expect(new URLSearchParams(window.location.search).get('component')).toBeNull()
+    expect(cardNames()).toEqual(['NewTaskDialog'])
+
+    // A reload without filters in the URL restores the last ones.
+    cleanup()
+    window.history.replaceState({}, '', '/design/index.html')
+    render(<DesignApp entries={indexEntries()} />)
+    expect(((await screen.findByRole('textbox', { name: 'Search the component index' })) as HTMLInputElement).value).toBe('dia')
+  })
+
+  it('filters the phone index through a sheet applied on tap, with removable pills', async () => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+    try {
+      window.history.replaceState({}, '', '/design/index.html')
+      render(<DesignApp entries={indexEntries()} />)
+      await screen.findByRole('textbox', { name: 'Search the component index' })
+      const rows = () => document.querySelectorAll('[data-slot="design-index-row"]').length
+      expect(rows()).toBe(3)
+
+      fireEvent.click(document.querySelector('[data-slot="design-index-filter"]')!)
+      const sheet = screen.getByRole('dialog', { name: 'Filter components' })
+      fireEvent.click(within(within(sheet).getByRole('group', { name: 'Category' })).getByRole('button', { name: /^github/ }))
+      expect(within(sheet).getByRole('button', { name: 'Show 2 components' })).toBeTruthy()
+      fireEvent.click(within(within(sheet).getByRole('group', { name: 'Display' })).getByRole('button', { name: /^badge/ }))
+      // Nothing applies until the button: the list behind the sheet is unchanged.
+      expect(rows()).toBe(3)
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Show 1 component' }))
+      expect(screen.queryByRole('dialog', { name: 'Filter components' })).toBeNull()
+      expect(rows()).toBe(1)
+      expect(document.querySelector('[data-slot="design-index-filter"]')?.textContent).toContain('2')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Remove in github' }))
+      expect(rows()).toBe(1)
+      fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+      expect(rows()).toBe(3)
+
+      // Cancel keeps the filters as they were.
+      fireEvent.click(document.querySelector('[data-slot="design-index-filter"]')!)
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Filter components' })).getByRole('button', { name: /^tasks/ }))
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(rows()).toBe(3)
+
+      fireEvent.click(document.querySelector('[data-slot="design-index-row"]')!)
+      await waitFor(() => expect(document.querySelector('[data-slot="design-phone"]')).toBeTruthy())
+      fireEvent.click(screen.getByRole('button', { name: 'All' }))
+      await waitFor(() => expect(document.querySelector('[data-slot="design-index-phone"]')).toBeTruthy())
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
   })
 
   it('edits a real scenario through its generated controls and writes the edit to the URL and storage', async () => {

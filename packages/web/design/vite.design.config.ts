@@ -230,6 +230,15 @@ export interface ScenarioFileMeta {
   scenarioCount?: number
   /** Top-level scenario ids and labels, read without importing so the switcher can search them. */
   scenarios?: Array<{ id: string; label: string }>
+  /** The module's `tags: [...]` literal. */
+  tags?: string[]
+}
+
+/** The first `tags: ['a', 'b']` literal in a slice of module text. */
+function readTagsLiteral(text: string): string[] | undefined {
+  const m = /\btags\s*:\s*\[([^\]]*)\]/.exec(text)
+  if (!m) return undefined
+  return [...m[1]!.matchAll(/(['"])([^'"]+)\1/g)].map((t) => t[2]!)
 }
 
 /**
@@ -251,7 +260,10 @@ export function readScenarioMeta(file: string): ScenarioFileMeta {
   const component = compMatch?.[1] ?? file
 
   const scenariosMatch = /scenarios\s*:\s*\[/.exec(src.slice(searchFrom))
-  if (!scenariosMatch) return { component }
+  if (!scenariosMatch) {
+    const tags = readTagsLiteral(src.slice(searchFrom))
+    return { component, ...(tags ? { tags } : {}) }
+  }
 
   // Walk top-level `{ ... }` objects inside `scenarios: [ ... ]`, skipping strings and comments.
   let i = searchFrom + scenariosMatch.index + scenariosMatch[0].length
@@ -309,7 +321,9 @@ export function readScenarioMeta(file: string): ScenarioFileMeta {
     }
     i += 1
   }
-  return { component, scenarioCount: count, ...(scenarios.length === count ? { scenarios } : {}) }
+  // The module's own `tags` sits beside `scenarios`, never inside it (a scenario's data may hold a `tags` key).
+  const tags = readTagsLiteral(src.slice(searchFrom, searchFrom + scenariosMatch.index)) ?? readTagsLiteral(src.slice(i))
+  return { component, scenarioCount: count, ...(scenarios.length === count ? { scenarios } : {}), ...(tags ? { tags } : {}) }
 }
 
 /**
@@ -334,6 +348,7 @@ function designEntriesPlugin(): Plugin {
           `file: ${JSON.stringify(relative(srcDir, file).split(sep).join('/'))}`,
           ...(meta.scenarioCount !== undefined ? [`scenarioCount: ${meta.scenarioCount}`] : []),
           ...(meta.scenarios ? [`scenarios: ${JSON.stringify(meta.scenarios)}`] : []),
+          ...(meta.tags ? [`tags: ${JSON.stringify(meta.tags)}`] : []),
           `load: () => import(${JSON.stringify(file)}).then((m) => m.default)`,
         ]
         return `  { ${parts.join(', ')} }`

@@ -4,6 +4,7 @@ import type { MergePatch } from './patch'
 const RECENT_KEY = 'cez-design:recent:v1'
 const LAST_KEY = 'cez-design:last-scenario:v1'
 const EDITS_KEY = 'cez-design:edits:v1'
+const INDEX_KEY = 'cez-design:index-filters:v1'
 const RECENT_MAX = 5
 
 function read<T>(key: string, fallback: T): T {
@@ -63,4 +64,25 @@ export function writeEdit(component: string, scenario: string, patch: MergePatch
 
 export function hasEdit(edits: Record<string, MergePatch>, component: string, scenario: string): boolean {
   return Boolean(edits[editKey(component, scenario)])
+}
+
+export interface StoredIndexFilters {
+  q: string
+  category?: string
+  tags: string[]
+}
+
+/** The component index's search and filters, restored on reload when the URL names none. */
+export function readIndexFilters(): StoredIndexFilters {
+  const value = read<Record<string, unknown>>(INDEX_KEY, {})
+  const tags = Array.isArray(value.tags) ? value.tags.filter((t): t is string => typeof t === 'string') : []
+  return {
+    q: typeof value.q === 'string' ? value.q : '',
+    ...(typeof value.category === 'string' && value.category ? { category: value.category } : {}),
+    tags,
+  }
+}
+
+export function writeIndexFilters(filters: StoredIndexFilters): void {
+  write(INDEX_KEY, filters)
 }
