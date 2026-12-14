@@ -95,19 +95,35 @@ export function dropExternalFontFaces(css: string): string {
   return css.replace(/@font-face\s*\{[^}]*\}/g, (block) => (/url\(\s*['"]?data:/.test(block) ? block : ''))
 }
 
-/** The built HTML with its script and stylesheet inlined; external `src`/`href` assets are removed. */
-export function inlineHtml(html: string, js: string, css: string): string {
+const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }
+
+/**
+ * The single-file page: `design/index.html`'s shell with the script and stylesheet inlined. Built
+ * from the shell rather than by stripping tags out of Vite's HTML, so no markup is sanitized here.
+ */
+export function inlineHtml(js: string, css: string, title = 'cezar design'): string {
   // One pass over every HTML-significant opener; no replacement can re-form one (see test).
   const safeJs = js.replace(/<(\/?)(s)(cript)|<!--/gi, (_match, slash?: string, s?: string, rest?: string) =>
     s ? `<${slash}\\u00${s.charCodeAt(0).toString(16)}${rest}` : '<\\!--',
   )
   const safeCss = css.replace(/<\/style/gi, '<\\/style')
-  const stripped = html
-    .replace(/<script\b[^>]*\bsrc=[^>]*>\s*<\/script>/gi, '')
-    .replace(/<link\b[^>]*\brel=["']?(?:stylesheet|modulepreload)["']?[^>]*>/gi, '')
-  return stripped
-    .replace('</head>', () => `<style>${safeCss}</style>\n</head>`)
-    .replace('</body>', () => `<script type="module">${safeJs}</script>\n</body>`)
+  const safeTitle = title.replace(/[&<>"]/g, (c) => HTML_ESCAPES[c]!)
+  return [
+    '<!DOCTYPE html>',
+    '<html lang="en">',
+    '  <head>',
+    '    <meta charset="utf-8" />',
+    '    <meta name="viewport" content="width=device-width, initial-scale=1" />',
+    `    <title>${safeTitle}</title>`,
+    `<style>${safeCss}</style>`,
+    '  </head>',
+    '  <body>',
+    '    <div id="root"></div>',
+    `<script type="module">${safeJs}</script>`,
+    '  </body>',
+    '</html>',
+    '',
+  ].join('\n')
 }
 
 export interface SizeShare {
@@ -232,10 +248,10 @@ export async function buildDesignHtml(opts: { component: string; file: string; o
   const kept = Object.entries(first.chunk.modules)
     .filter(([id, info]) => info.renderedLength > 0 && !id.startsWith('\0') && /\.[cm]?[jt]sx?$/.test(id))
     .map(([id]) => id)
-  const { html, chunk, css: rawCss } = await buildPass(opts.file, kept)
+  const { chunk, css: rawCss } = await buildPass(opts.file, kept)
   const js = chunk.code
   const css = toContainerQueries(dropExternalFontFaces(rawCss)) + 'body{container-type:inline-size}'
-  const page = inlineHtml(html, js, css).replace('<title>cezar design</title>', `<title>${opts.component} — cezar design</title>`)
+  const page = inlineHtml(js, css, `${opts.component} — cezar design`)
   const leftover = /(?:src|href)=["']\.?\/?assets\/|url\(\s*['"]?\.?\/?assets\//.exec(page)
   if (leftover) throw new Error(`the single file still references an external asset near "${page.slice(leftover.index, leftover.index + 80)}"`)
 

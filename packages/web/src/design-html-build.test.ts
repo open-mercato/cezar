@@ -49,18 +49,19 @@ describe('design single-file HTML build', () => {
     expect(dropExternalFontFaces(css)).toBe('@font-face{font-family:A;src:url(data:font/woff2;base64,AAAA)}.x{y:1}')
   })
 
-  it('inlines the script and stylesheet and drops their external tags', () => {
-    const html = '<html><head><script type="module" crossorigin src="./assets/index.js"></script><link rel="stylesheet" crossorigin href="./assets/index.css"></head><body><div id="root"></div></body></html>'
-    const out = inlineHtml(html, 'const s="</script>";a<!--b', '.a{content:"</style>"}')
+  it('builds the page from the shell with the script and stylesheet inlined', () => {
+    const out = inlineHtml('const s="</script>";a<!--b', '.a{content:"</style>"}', 'Widget <x> & "y" — cezar design')
     expect(out).not.toContain('./assets/')
+    expect(out).toContain('<div id="root"></div>')
+    expect(out).toContain('<title>Widget &lt;x&gt; &amp; &quot;y&quot; — cezar design</title>')
     expect(out).toContain('<style>.a{content:"<\\/style>"}</style>')
     expect(out).toContain('<script type="module">const s="</\\u0073cript>";a<\\!--b</script>')
     expect(out.indexOf('<style>')).toBeLessThan(out.indexOf('</head>'))
-    const opener = inlineHtml(html, 'const t="<script>",u="<SCRIPT";', '')
+    const opener = inlineHtml('const t="<script>",u="<SCRIPT";', '')
     expect(opener).toContain('const t="<\\u0073cript>",u="<\\u0053CRIPT";')
     expect(opener.match(/<script/gi)).toHaveLength(1)
     // Overlapping and nested openers cannot reassemble after the single pass.
-    const nested = inlineHtml(html, 'x("<scr<script>ipt>","<</script>/script>","<!<!---->")', '')
+    const nested = inlineHtml('x("<scr<script>ipt>","<</script>/script>","<!<!---->")', '')
     const body = nested.slice(nested.indexOf('<script type="module">') + 22, nested.lastIndexOf('</script>'))
     expect(body).not.toMatch(/<\/?script|<!--/i)
   })
