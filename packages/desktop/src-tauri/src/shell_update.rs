@@ -24,7 +24,9 @@ pub struct Ready<T> {
 
 enum Stage<T> {
     Idle,
-    Fetching(String),
+    /// A newer version is downloading; the one ready before it (if any) stays usable meanwhile
+    /// and comes back if this fetch fails.
+    Fetching { version: String, previous: Option<Ready<T>> },
     Ready(Ready<T>),
 }
 
@@ -39,6 +41,22 @@ impl<T> Default for Pending<T> {
     }
 }
 
+impl<T> Stage<T> {
+    fn ready(&self) -> Option<&Ready<T>> {
+        match self {
+            Stage::Ready(ready) | Stage::Fetching { previous: Some(ready), .. } => Some(ready),
+            _ => None,
+        }
+    }
+
+    fn ready_mut(&mut self) -> Option<&mut Ready<T>> {
+        match self {
+            Stage::Ready(ready) | Stage::Fetching { previous: Some(ready), .. } => Some(ready),
+            _ => None,
+        }
+    }
+}
+
 impl<T> Pending<T> {
     /// Claim the fetch of `found`. False while another fetch runs, or when the ready one is
     /// already that version or newer — a check every few hours must not download it again.
@@ -46,52 +64,74 @@ impl<T> Pending<T> {
         let mut stage = self.stage.lock().unwrap();
         let claim = match &*stage {
             Stage::Idle => true,
-            Stage::Fetching(_) => false,
+            Stage::Fetching { .. } => false,
             Stage::Ready(ready) => version_newer(found, &ready.version),
         };
         if claim {
-            *stage = Stage::Fetching(found.to_owned());
+            let previous = match std::mem::replace(&mut *stage, Stage::Idle) {
+                Stage::Ready(ready) => Some(ready),
+                _ => None,
+            };
+            *stage = Stage::Fetching { version: found.to_owned(), previous };
         }
         claim
     }
 
-    /// End the fetch `begin` claimed. A failed one (`deferred` unused, `ok` false) goes back to
-    /// idle, so the next check tries again; nothing ready before it is lost, because `begin`
-    /// only claims over a ready update for a newer version, which then replaces it.
+    /// End the fetch `begin` claimed. A failed one puts back what was ready before it (or idle),
+    /// so the next check tries again and nothing already fetched is lost.
     pub fn finish(&self, ok: bool, deferred: Option<T>) -> Option<String> {
         let mut stage = self.stage.lock().unwrap();
-        let Stage::Fetching(version) = &*stage else { return None };
-        let version = version.clone();
-        *stage = if ok { Stage::Ready(Ready { version: version.clone(), deferred }) } else { Stage::Idle };
-        ok.then_some(version)
+        if !matches!(&*stage, Stage::Fetching { .. }) {
+            return None;
+        }
+        let Stage::Fetching { version, previous } = std::mem::replace(&mut *stage, Stage::Idle) else {
+            unreachable!("checked above")
+        };
+        if ok {
+            *stage = Stage::Ready(Ready { version: version.clone(), deferred });
+            Some(version)
+        } else {
+            *stage = previous.map_or(Stage::Idle, Stage::Ready);
+            None
+        }
     }
 
     /// The version a restart would start, once it is in place.
     pub fn ready_version(&self) -> Option<String> {
-        match &*self.stage.lock().unwrap() {
-            Stage::Ready(ready) => Some(ready.version.clone()),
-            _ => None,
-        }
+        self.stage.lock().unwrap().ready().map(|ready| ready.version.clone())
+    }
+
+    /// Whether a background fetch is under way — a second install must not run beside it.
+    pub fn is_fetching(&self) -> bool {
+        matches!(&*self.stage.lock().unwrap(), Stage::Fetching { .. })
     }
 
     /// What is still to be installed (Windows), taken once — by the restart or by the quit.
     pub fn take_deferred(&self) -> Option<Ready<T>> {
         let mut stage = self.stage.lock().unwrap();
-        match &mut *stage {
-            Stage::Ready(ready) if ready.deferred.is_some() => {
-                Some(Ready { version: ready.version.clone(), deferred: ready.deferred.take() })
-            }
-            _ => None,
-        }
+        let ready = stage.ready_mut()?;
+        let deferred = ready.deferred.take()?;
+        Some(Ready { version: ready.version.clone(), deferred: Some(deferred) })
     }
 }
 
+/// One managed install as the rule below needs it.
+pub struct Install {
+    pub version: String,
+    pub active: bool,
+    /// From the registry — not a linked checkout or a PR build.
+    pub registry: bool,
+}
+
 /// Whether "Restart now" also brings the managed cezar to the channel's newer version, so one
-/// restart picks up both. Only when the user runs the newest install they have: a version they
-/// switched back to on purpose (the Versions menu) is never replaced behind their back.
-pub fn cli_rides_along(running: Option<&str>, available: Option<&str>, installed: &[String]) -> bool {
+/// restart picks up both. Only when the active install came from the registry (a linked checkout
+/// stays linked) and is the newest the user has: a version they switched back to on purpose
+/// (the Versions menu) is never replaced behind their back.
+pub fn cli_rides_along(running: Option<&str>, available: Option<&str>, installed: &[Install]) -> bool {
     let (Some(running), Some(available)) = (running, available) else { return false };
-    version_newer(available, running) && !installed.iter().any(|version| version_newer(version, running))
+    installed.iter().any(|install| install.active && install.registry)
+        && version_newer(available, running)
+        && !installed.iter().any(|install| version_newer(&install.version, running))
 }
 
 #[cfg(test)]
@@ -134,6 +174,10 @@ mod tests {
         let pending: Pending<()> = Pending::default();
         assert_eq!(pending.finish(true, None), None);
         assert_eq!(pending.ready_version(), None);
+        pending.begin("0.1.19");
+        pending.finish(true, None);
+        assert_eq!(pending.finish(false, None), None);
+        assert_eq!(pending.ready_version(), Some("0.1.19".into()), "a stray finish keeps the ready update");
     }
 
     #[test]
@@ -157,15 +201,63 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_newer_fetch_keeps_the_ready_update() {
+        let pending: Pending<Vec<u8>> = Pending::default();
+        pending.begin("0.1.19");
+        pending.finish(true, Some(vec![1]));
+        assert!(pending.begin("0.1.20"));
+        // Still usable while the newer one downloads.
+        assert_eq!(pending.ready_version(), Some("0.1.19".into()));
+        assert!(pending.is_fetching());
+        assert_eq!(pending.finish(false, None), None);
+        assert_eq!(pending.ready_version(), Some("0.1.19".into()));
+        assert!(!pending.is_fetching());
+        assert_eq!(pending.take_deferred().and_then(|ready| ready.deferred), Some(vec![1]));
+    }
+
+    #[test]
+    fn held_bytes_are_installable_while_a_newer_fetch_runs() {
+        let pending: Pending<Vec<u8>> = Pending::default();
+        pending.begin("0.1.19");
+        pending.finish(true, Some(vec![1]));
+        pending.begin("0.1.20");
+        let taken = pending.take_deferred().expect("the held installer");
+        assert_eq!(taken.version, "0.1.19");
+        assert!(pending.take_deferred().is_none());
+    }
+
+    #[test]
+    fn a_fetch_in_flight_is_visible() {
+        let pending: Pending<()> = Pending::default();
+        assert!(!pending.is_fetching());
+        pending.begin("0.1.19");
+        assert!(pending.is_fetching(), "the failure page's restart must not start a second install");
+        pending.finish(true, None);
+        assert!(!pending.is_fetching());
+    }
+
+    fn install(version: &str, active: bool, registry: bool) -> Install {
+        Install { version: version.into(), active, registry }
+    }
+
+    #[test]
     fn the_cli_update_rides_along_only_on_the_newest_install() {
-        let installed = vec!["0.20.0".to_string(), "0.19.2".to_string()];
+        let installed = vec![install("0.20.0", true, true), install("0.19.2", false, true)];
         assert!(cli_rides_along(Some("0.20.0"), Some("0.21.0"), &installed));
-        // Switched back to an older version on purpose: left alone.
-        assert!(!cli_rides_along(Some("0.19.2"), Some("0.21.0"), &installed));
         assert!(!cli_rides_along(Some("0.21.0"), Some("0.21.0"), &installed));
         assert!(!cli_rides_along(Some("0.20.0"), None, &installed));
         assert!(!cli_rides_along(None, Some("0.21.0"), &installed));
-        // A checkout's `-dev` reads as its release, so a linked build is not "older".
-        assert!(!cli_rides_along(Some("0.21.0-dev"), Some("0.21.0"), &installed));
+        // Switched back to an older version on purpose: left alone.
+        let pinned = vec![install("0.20.0", false, true), install("0.19.2", true, true)];
+        assert!(!cli_rides_along(Some("0.19.2"), Some("0.21.0"), &pinned));
+    }
+
+    #[test]
+    fn a_linked_checkout_is_never_replaced() {
+        // A linked checkout's `-dev` reads as an OLDER version than the channel's, so only the
+        // registry check keeps it linked.
+        let linked = vec![install("0.20.0-dev", true, false), install("0.19.2", false, true)];
+        assert!(!cli_rides_along(Some("0.20.0-dev"), Some("0.21.0"), &linked));
+        assert!(!cli_rides_along(Some("0.20.0"), Some("0.21.0"), &[]), "no active install, nothing to replace");
     }
 }

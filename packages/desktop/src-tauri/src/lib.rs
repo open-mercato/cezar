@@ -178,7 +178,13 @@ const INIT_SCRIPT: &str = r#"
         restart.onclick = function () {
           restart.disabled = true;
           restart.style.opacity = '.6';
-          if (window.__TAURI_INTERNALS__) window.__TAURI_INTERNALS__.invoke('restart_to_update');
+          function failed() {
+            restart.disabled = false;
+            restart.style.opacity = '';
+            detail.textContent = 'Could not restart into the update. Try again, or quit and reopen cezar.';
+          }
+          if (!window.__TAURI_INTERNALS__) { failed(); return; }
+          window.__TAURI_INTERNALS__.invoke('restart_to_update').catch(failed);
         };
         card.appendChild(title);
         card.appendChild(detail);
@@ -1082,12 +1088,16 @@ fn offer_shell_update(window: &WebviewWindow, version: &str) {
 /// The card's "Restart now": one restart that starts the new shell AND, when the channel has a
 /// newer cezar for the install the user runs, that one too — never two restarts for one release.
 #[tauri::command]
-fn restart_to_update(app: AppHandle, window: WebviewWindow, shell: tauri::State<'_, Arc<Shell>>) {
-    if !caller_is_trusted(&window, &shell) || shell.shell_update.ready_version().is_none() {
-        return;
+fn restart_to_update(app: AppHandle, window: WebviewWindow, shell: tauri::State<'_, Arc<Shell>>) -> Result<(), String> {
+    if !caller_is_trusted(&window, &shell) {
+        return Err("not allowed".into());
+    }
+    // Rejected, so the card re-enables its button instead of waiting on nothing.
+    if shell.shell_update.ready_version().is_none() {
+        return Err("no update is ready".into());
     }
     if shell.restarting.swap(true, Ordering::SeqCst) {
-        return;
+        return Ok(());
     }
     let shell = shell.inner().clone();
     std::thread::spawn(move || {
@@ -1105,6 +1115,7 @@ fn restart_to_update(app: AppHandle, window: WebviewWindow, shell: tauri::State<
         install_deferred_shell_update(&shell, true);
         app.restart();
     });
+    Ok(())
 }
 
 /// The fetched update the platform could not install in place (Windows). Its installer exits
@@ -1119,14 +1130,13 @@ fn install_deferred_shell_update(shell: &Shell, relaunch: bool) {
 /// `shell_update::cli_rides_along` over what this machine has: the newer cezar the half-hourly
 /// check found, and only over a registry install (a linked checkout stays linked).
 fn cli_update_rides_along(shell: &Shell) -> bool {
-    let installed = installed_versions();
-    if !installed.iter().any(|row| row.active && row.registry) {
-        return false;
-    }
-    let versions: Vec<String> = installed.into_iter().map(|row| row.version).collect();
+    let installed: Vec<shell_update::Install> = installed_versions()
+        .into_iter()
+        .map(|row| shell_update::Install { version: row.version, active: row.active, registry: row.registry })
+        .collect();
     let running = shell.running_version.lock().unwrap().clone();
     let available = shell.update_available.lock().unwrap().clone();
-    shell_update::cli_rides_along(running.as_deref(), available.as_deref(), &versions)
+    shell_update::cli_rides_along(running.as_deref(), available.as_deref(), &installed)
 }
 
 /// Spawn → wait for health → show cockpit → wait for exit → relaunch on 75 (or on a requested
@@ -1419,8 +1429,9 @@ fn restart_app(app: AppHandle, window: WebviewWindow, shell: tauri::State<'_, Ar
     let shell = shell.inner().clone();
     std::thread::spawn(move || {
         splash_reset(&window, "Checking for updates…", "A newer version may already fix this.");
-        // One fetched in the background is already in place (or held, on Windows).
-        if shell.shell_update.ready_version().is_none() {
+        // One fetched in the background is already in place (or held, on Windows); one still
+        // downloading must not get a second install beside it — the restart takes what is ready.
+        if shell.shell_update.ready_version().is_none() && !shell.shell_update.is_fetching() {
             install_shell_update_now(&app, &window);
         }
         update_cezar_if_newer(&app, &shell);
