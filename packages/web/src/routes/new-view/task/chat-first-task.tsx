@@ -312,17 +312,18 @@ export function ChatFirstTask({
         >
           {/* The scroller a workspace column gives its view (`workspace-columns.tsx`): the chat's
               composer docks to it. */}
-          <div className="flex min-h-0 min-w-0 flex-1">
-            <div data-slot="main" className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
+          <div className="relative flex min-h-0 min-w-0 flex-1">
+            {/* pr-16 keeps the chat clear of the views card; the scrollbar stays at the right edge. */}
+            <div data-slot="main" className={cn('min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain', !phone && 'pr-16')}>
               {/* The goal and workspace chats' column, bubbles and composer width. */}
               <ThreadChatStyleContext.Provider value={true}>
                 <ConversationColumn run={run} onMarkedUnread={onMarkedUnread} onOpenReference={openReference} />
               </ThreadChatStyleContext.Provider>
             </div>
             {phone ? null : (
-              // The views' floating card sits in its own gutter at the chat's top-right: it never
-              // covers the chat or an open pane (proposal 2, task-view-compact).
-              <div data-slot="task-rail-gutter" className="shrink-0 pt-3 pr-3 pl-1">
+              // The views' card floats at the chat's top-right, left of the scrollbar, in the space the
+              // scroller's padding keeps free: never over the chat or an open pane (task-view-compact).
+              <div data-slot="task-rail-gutter" className="absolute top-3 right-4 z-20">
                 <IconRail
                   run={run}
                   pane={pane}
