@@ -517,7 +517,7 @@ describe('GoalPage on a phone', () => {
     expect(screen.queryByText('The task view')).toBeNull()
     expect(Boolean(document.querySelector('[data-slot="goal-panel"]'))).toBe(!phone)
     if (phone) expect(document.querySelector('[data-slot="goal-panel-toggle"]')).toBeNull()
-    else expect(screen.getByRole('button', { name: /^Tasks/ }).getAttribute('aria-pressed')).toBe('true')
+    else expect(screen.getByRole('button', { name: /^Hide this goal’s checklist/ }).getAttribute('aria-pressed')).toBe('true')
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to the chat' }))
     expect(screen.queryByRole('heading', { name: 'Done checklist items' })).toBeNull()

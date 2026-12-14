@@ -426,12 +426,13 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
 
   return (
     <section ref={setRoot} id="goal-checklist" aria-labelledby="goal-checklist-heading" data-slot="goal-checklist" className="flex flex-col gap-0.5">
-      <div className="flex items-center justify-between gap-1">
+      {/* Desktop: no visible "Checklist" title; the header's panel toggle names it. Readers keep it. */}
+      <div className={cn('flex items-center justify-between gap-1', !phone && !(toggleReordering && !coarsePointer) && 'h-0')}>
         <h3
           ref={heading}
           id="goal-checklist-heading"
           tabIndex={-1}
-          className="flex scroll-mt-3 items-center gap-1.5 rounded px-2 pt-1 pb-0.5 text-meta font-semibold text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className={cn(!phone && 'sr-only', 'flex scroll-mt-3 items-center gap-1.5 rounded px-2 pt-1 pb-0.5 text-meta font-semibold text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50')}
         >
           Checklist{' '}
           <span data-slot="goal-checklist-count" className={cn('font-normal tabular-nums', openItems.length === 0 && doneItems.length > 0 && 'text-success-strong')}>

@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { BrainIcon, CheckIcon, ChevronDownIcon, GitMergeIcon, ListIcon, MoreHorizontalIcon, PaletteIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
+import { BrainIcon, CheckIcon, ChevronDownIcon, GitMergeIcon, MoreHorizontalIcon, PaletteIcon, PanelRightCloseIcon, PanelRightOpenIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 
@@ -20,6 +20,7 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { LinesSkeleton, LoadingState, ScreenLoading } from '@/components/loading-state'
 import { OpeningQuestion } from '@/components/open-feedback'
 import { Button } from '@/components/ui/button'
+import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
@@ -1118,18 +1119,21 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   )
   const goalSettings = goalSettingsWith(false)
   const panelToggle = (
-    <Button
-      variant={showPanel ? 'outline' : 'ghost'}
-      size="sm"
-      aria-pressed={showPanel}
-      aria-controls="goal-panel"
-      data-slot="goal-panel-toggle"
-      title={`${showPanel ? 'Hide' : 'Show'} this goal’s checklist and tasks`}
-      onClick={() => setPanel(!showPanel)}
-    >
-      {goalWorking ? <span data-slot="goal-header-working-dot" className="inline-flex"><TaskStateDot state="in_progress" decorative /></span> : <ListIcon aria-hidden="true" />}
-      Tasks{tasks.length ? <span className="tabular-nums text-muted-foreground">{tasks.length}</span> : null}
-    </Button>
+    <IconTooltip label={`${showPanel ? 'Hide' : 'Show'} the checklist and tasks`}>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-pressed={showPanel}
+        aria-controls="goal-panel"
+        aria-label={`${showPanel ? 'Hide' : 'Show'} this goal’s checklist and tasks`}
+        data-slot="goal-panel-toggle"
+        className={cn('relative', showPanel ? 'text-foreground' : 'text-muted-foreground')}
+        onClick={() => setPanel(!showPanel)}
+      >
+        {showPanel ? <PanelRightCloseIcon aria-hidden="true" /> : <PanelRightOpenIcon aria-hidden="true" />}
+        {goalWorking ? <span data-slot="goal-header-working-dot" className="pointer-events-none absolute top-0.5 right-0.5 inline-flex"><TaskStateDot state="in_progress" decorative /></span> : null}
+      </Button>
+    </IconTooltip>
   )
   // Desktop, a task open: its header carries the goal as a breadcrumb, so the goal's own bar goes
   // (one row: goal › task). The checklist header already counts what is left.
@@ -1159,8 +1163,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           routineStatus={goalRoutines.loading ? null : goalRoutineStatus(goalRoutines.routines, goalRoutines.proposals, Boolean(manager.inactive))}
         />
       )}
-      {panelToggle}
       {goalMenu(false)}
+      {panelToggle}
       {goalSettings}
     </>
   )
@@ -1169,7 +1173,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       tasks={tasks}
       allOpen={activeList?.kind === 'tasks'}
       onToggleAll={toggleAllTasks}
-      onHide={phone ? undefined : () => setPanel(false)}
       routines={<GoalRoutines manager={manager} goalId={goalId} />}
       checklist={
         <GoalChecklistSection
@@ -1286,7 +1289,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 moving={moveTask.isPending}
                 {...(taskHeaderOwnsGoal ? {
                   goal: { title: goal.title, icon: <TargetIcon aria-hidden="true" className="size-3.5 shrink-0" /> },
-                  trail: <>{showPanel ? null : panelToggle}{goalSettingsWith(true)}</>,
+                  trail: <>{panelToggle}{goalSettingsWith(true)}</>,
                 } : {})}
               />
             ) : null}
