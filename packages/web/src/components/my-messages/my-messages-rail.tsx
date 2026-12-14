@@ -11,7 +11,7 @@ import type { MyMessagesNav } from './use-my-messages-nav'
 export function MyMessagesRail({ nav, className }: { nav: MyMessagesNav; className?: string }) {
   const lit = new Set(nav.targets.onScreen)
   return (
-    <nav data-slot="my-messages-rail" aria-label="Your messages" className={cn('flex max-h-[60vh] flex-col items-center gap-1 overflow-y-auto [scrollbar-width:none]', className)}>
+    <nav data-slot="my-messages-rail" aria-label="Your messages" className={cn('flex max-h-[40vh] flex-col items-center gap-px overflow-y-auto [scrollbar-width:none]', className)}>
       {nav.items.map((item) => {
         const preview = myMessagePreview(item.text) || (item.images + item.files > 0 ? 'Attachment' : 'Message')
         const on = lit.has(item.id)
@@ -24,9 +24,9 @@ export function MyMessagesRail({ nav, className }: { nav: MyMessagesNav; classNa
               aria-label={`Jump to: ${preview.slice(0, 80)}`}
               aria-current={on || undefined}
               onClick={() => void nav.jumpTo(item.id)}
-              className="group grid h-2.5 w-6 place-items-center rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              className="group grid h-1.5 w-5 place-items-center rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
             >
-              <span className={cn('h-0.5 w-4 rounded-full transition-colors', on ? 'bg-muted-foreground' : 'bg-border group-hover:bg-soft-foreground')} />
+              <span className={cn('h-0.5 w-3 rounded-full transition-colors', on ? 'bg-muted-foreground' : 'bg-border group-hover:bg-soft-foreground')} />
             </button>
           </IconTooltip>
         )

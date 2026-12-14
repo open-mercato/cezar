@@ -107,6 +107,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
     goal: (workspaceId, goalId) => index.goals.get(workspaceId)?.find((goal) => goal.id === goalId)?.title,
   }), [index])
   const [sayOpen, setSayOpen] = useState(false)
+  const sidebarShown = !phone && mode === 'full'
   useEffect(() => {
     if (workspaceId !== null) rememberWorkspace(workspaceId)
   }, [workspaceId])
@@ -126,13 +127,15 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
         style={phoneChrome ? ({ '--phone-bar': '3.5rem' } as CSSProperties) : undefined}
         className="flex h-dvh overflow-clip bg-background text-foreground pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
       >
-        {desktop === 'macos' ? <div data-tauri-drag-region="" className="fixed inset-x-0 top-0 z-[60] h-[28px] select-none" /> : null}
-        {phone || mode !== 'full' ? null : (
-          <SidebarFrame slot="new-view-sidebar-frame" width={width} onWidthChange={setWidth} titlebarInset={desktop === 'macos'} className="border-r-0 bg-background">
+        {/* The title-bar strip covers the sidebar (the traffic lights' column) only, so the page
+            beside it reaches the window's top; its headers are drag regions themselves. */}
+        {desktop === 'macos' ? <div data-tauri-drag-region="" className="fixed top-0 left-0 z-[60] h-[28px] select-none" style={sidebarShown ? { width } : { right: 0 }} /> : null}
+        {!sidebarShown ? null : (
+          <SidebarFrame slot="new-view-sidebar-frame" width={width} onWidthChange={setWidth} titlebarInset={desktop === 'macos'} className="bg-background">
             <NewViewSidebar />
           </SidebarFrame>
         )}
-        <div className={cn('relative grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto] overflow-clip', desktop === 'macos' ? 'pt-[28px]' : 'pt-[env(safe-area-inset-top)]')}>
+        <div className={cn('relative grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto] overflow-clip', desktop === 'macos' && !sidebarShown ? 'pt-[28px]' : 'pt-[env(safe-area-inset-top)]')}>
           <div data-slot="banner-slot" className="row-start-1">
             {banner}
             {bare && !phone ? <BareTop /> : null}
@@ -254,6 +257,7 @@ export function NewViewPage({
     <div data-slot={slot ?? 'new-view-page'} data-fill-page={fill || undefined} className={cn('flex min-w-0 flex-col', fill ? 'h-full' : 'min-h-full')}>
       {hideHeader ? null : <header
         data-slot="new-view-header"
+        data-tauri-drag-region=""
         className={cn('sticky top-0 z-20 flex items-center border-b border-border bg-background', phone ? 'min-h-[58px] gap-2 px-3 pt-3 pb-2.5' : 'min-h-[62px] gap-3 px-[22px] py-3')}
       >
         {showBack ? (
