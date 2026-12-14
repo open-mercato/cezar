@@ -453,7 +453,13 @@ function IconRail({
     </span>
   )
   return (
-    <nav data-slot="task-rail" aria-label="Task views" className="flex w-12 shrink-0 flex-col items-center gap-2 border-l border-border py-3">
+    // Floats over the stage's top-right corner (a popover's surface), below an open pane's bar.
+    <nav
+      data-slot="task-rail"
+      data-floating=""
+      aria-label="Task views"
+      className={cn('absolute right-3 z-20 flex flex-col items-center gap-1.5 rounded-lg border border-border bg-popover p-1 shadow-md', pane ? 'top-12' : 'top-3')}
+    >
       {item(
         'changes',
         'Changes',
