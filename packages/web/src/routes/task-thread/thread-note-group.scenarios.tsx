@@ -11,7 +11,7 @@ const closing = [
   'goal achieved — session closed',
   'run finished',
   'worktree kept: it has commits that are not pushed or merged — push or land them and it is removed automatically',
-  'worktree slimmed: removed 24 regenerable directories (.turbo, dist) — a rebuild restores it',
+  'worktree slimmed: removed 24 regenerable directories (.turbo, dist) — a rebuild restores them',
 ]
 
 export default defineScenarios({

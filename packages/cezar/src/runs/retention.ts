@@ -911,8 +911,8 @@ function slimmable(run: RunRecord, isLive: (runId: string) => boolean): boolean 
 /** Count and distinct names only: a monorepo has hundreds of these paths, and this is a thread line. */
 function slimNote(removed: string[]): string {
   const names = [...new Set(removed.map((path) => path.slice(path.lastIndexOf('/') + 1)))].sort();
-  const noun = removed.length === 1 ? 'directory' : 'directories';
-  return `worktree slimmed: removed ${removed.length} regenerable ${noun} (${names.join(', ')}) — a rebuild restores it`;
+  const [noun, them] = removed.length === 1 ? ['directory', 'it'] : ['directories', 'them'];
+  return `worktree slimmed: removed ${removed.length} regenerable ${noun} (${names.join(', ')}) — a rebuild restores ${them}`;
 }
 
 async function slimSettledWorktrees(store: RetentionStore, opts: BacklogSweepOptions): Promise<{ runId: string; removed: string[] }[]> {
