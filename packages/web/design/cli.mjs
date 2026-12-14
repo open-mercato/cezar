@@ -198,12 +198,12 @@ if (groupNames.length || values['per-group']) {
   }
   pickedGroups = picked.groups
 }
-if (values['per-group'] && !values.sheet && !values['shot-dir']) {
-  console.error('--per-group needs --sheet <png> or --shot-dir <dir>.')
-  process.exit(1)
-}
 if (values.html && (groupNames.length || values['per-group'])) {
   console.error('--html builds every scenario of the component; drop --group / --per-group.')
+  process.exit(1)
+}
+if (values['per-group'] && !values.sheet && !values['shot-dir']) {
+  console.error('--per-group needs --sheet <png> or --shot-dir <dir>.')
   process.exit(1)
 }
 if (pickedGroups.length > 1 && !values.sheet && !values['shot-dir']) {

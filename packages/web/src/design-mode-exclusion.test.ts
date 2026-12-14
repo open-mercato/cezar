@@ -199,6 +199,7 @@ describe('design mode config and production exclusion', () => {
       [['GithubMergeBox', '--group', 'nosuchgroup'], 'Unknown group "nosuchgroup" in GithubMergeBox. Groups: ready, blocked'],
       [['GithubMergeBox', '--per-group'], '--per-group needs --sheet <png> or --shot-dir <dir>'],
       [['GithubMergeBox', '--group', 'blocked', '--html'], '--html builds every scenario'],
+      [['GithubMergeBox', '--per-group', '--html'], '--html builds every scenario'],
       [['GithubMergeBox', '--group', 'ready', '--group', 'blocked'], 'The gallery stacks one group'],
       [['--category', 'nosuchcategory', '--list'], 'No component matches --category nosuchcategory'],
       [['NoSuchComponentXYZ', '--list'], 'No matching *.scenarios.tsx module found for "NoSuchComponentXYZ"'],
