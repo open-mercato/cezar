@@ -137,3 +137,44 @@ describe('chat directive filtering', () => {
     ])
   })
 })
+
+describe('markdown links next to PR references', () => {
+  const projects = [{ id: 'shop', repoUrl: 'https://github.com/example-org/example-repo' }]
+  const parseIn = (text: string) => parseChatMessage(text, [], projects)
+  const url = 'https://github.com/example-org/example-repo/pull/123'
+
+  it('keeps a link whose text names a PR as one link, never a chip between brackets', () => {
+    const text = `See [PR #123](${url}) for details.`
+    expect(parse(text)).toEqual([markdown(text)])
+    expect(parseIn(text)).toEqual([markdown(text)])
+  })
+
+  it('keeps a link whose whole text is the number', () => {
+    const text = `Merged [#123](${url}).`
+    expect(parseIn(text)).toEqual([markdown(text)])
+  })
+
+  it('keeps a link with a title and a repo-qualified number in its text', () => {
+    const text = `Opened [shop#123 (draft)](${url} "the PR") today.`
+    expect(parseIn(text)).toEqual([markdown(text)])
+  })
+
+  it('still turns a bare number and a bare GitHub URL into chips', () => {
+    expect(parseIn('Fixed in PR #123.')).toEqual([markdown('Fixed in PR [#123](#cez-pr/shop/123).')])
+    expect(parseIn(`Opened ${url} today.`)).toEqual([markdown('Opened [#123](#cez-pr/shop/123) today.')])
+  })
+
+  it('chips a bare number beside a link on the same line', () => {
+    expect(parseIn(`See [PR #123](${url}), and #124.`)).toEqual([markdown(`See [PR #123](${url}), and [#124](#cez-issue/shop/124).`)])
+  })
+
+  it('keeps links in list items', () => {
+    const text = `Done:\n- [PR #123](${url})\n- See [#124](${url.replace('123', '124')}) and PR #125`
+    expect(parseIn(text)).toEqual([markdown(`Done:\n- [PR #123](${url})\n- See [#124](${url.replace('123', '124')}) and PR [#125](#cez-pr/shop/125)`)])
+  })
+
+  it('keeps inline code literal, links and numbers inside it included', () => {
+    const text = `Write \`[PR #123](${url})\` or \`#123\` to link it.`
+    expect(parseIn(text)).toEqual([markdown(text)])
+  })
+})

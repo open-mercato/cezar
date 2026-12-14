@@ -33,6 +33,10 @@ const BARE_NUMBER = /(?<![\w/#&[])#(\d{1,7})\b/g
 const PR_WORD_BEFORE = /\b(?:PRs?|pull requests?|merge(?:s|d)? of)\s*$/i
 const GITHUB_URL = /(?<![("<[])(https:\/\/github\.com\/[^\s/]+\/[^\s/]+)\/(pull|issues)\/(\d+)(?![\w/])/g
 const INLINE_CODE = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g
+/** A markdown link or image, `[PR #12](url)`: its text and target stay one link, never split by a chip. */
+const MARKDOWN_LINK = /!?\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]\((?:[^()\s]|\([^()\s]*\))*(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g
+/** Spans kept literal: code spans first, so a link written inside backticks stays code. */
+const LITERAL_SPAN = new RegExp(`${INLINE_CODE.source}|${MARKDOWN_LINK.source}`, 'g')
 /** `frontends/2902` or `frontends#2902`: it names its project, so it is safe to resolve when that
  *  project is connected. Not a path, a URL, a marker's inside or a markdown link's text or target. */
 const PROJECT_NUMBER = /(?<![\w./:#@[-])(?<!\]\()([A-Za-z0-9][\w.-]*)[/#](\d{1,7})(?![\w/\]])/g
@@ -223,7 +227,7 @@ function markerText(kind: string, id: string): string {
   return `${kind === 'pr' ? 'PR' : 'issue'} ${id}`
 }
 
-/** Use the same tokens in prose and card fields. Code spans are kept as literal text. */
+/** Use the same tokens in prose and card fields. Code spans and markdown links are kept as literal text. */
 function lexReferences(
   text: string,
   project: string,
@@ -269,10 +273,10 @@ function lexReferences(
     pushText(part.slice(at))
   }
   let at = 0
-  for (const code of text.matchAll(INLINE_CODE)) {
-    words(text.slice(at, code.index))
-    pushText(code[0])
-    at = code.index + code[0].length
+  for (const span of text.matchAll(LITERAL_SPAN)) {
+    words(text.slice(at, span.index))
+    pushText(span[0])
+    at = span.index + span[0].length
   }
   words(text.slice(at))
   return out
