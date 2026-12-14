@@ -277,6 +277,23 @@ describe('focus never falls to the page', () => {
     expect(document.activeElement).toBe(textarea)
   })
 
+  it('clicking a thumbnail opens its preview and keeps the attachment', async () => {
+    const { textarea } = renderComposer()
+    fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
+    fireEvent.click(await screen.findByLabelText('Preview a.png'))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.querySelector('img[alt="a.png"]')).toBeTruthy()
+    expect(screen.getByLabelText('Remove a.png')).toBeTruthy()
+  })
+
+  it('previews a text attachment\'s contents', async () => {
+    const { textarea } = renderComposer()
+    paste(textarea, [textFile('notes.md', 'text/markdown', '# synthetic heading')])
+    fireEvent.click(await screen.findByLabelText('Preview notes.md'))
+    expect((await screen.findByRole('dialog')).textContent).toContain('# synthetic heading')
+    expect(screen.getByLabelText('Remove notes.md')).toBeTruthy()
+  })
+
   it('removing a thumbnail while typing keeps focus in the field', async () => {
     const { textarea } = renderComposer()
     fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png'), pngFile('b.png')] } })
@@ -524,7 +541,8 @@ describe('attachments — attach, paste, thumbnails, caps (legacy parity)', () =
   it('a pasted markdown file becomes a named chip and rides the submit', async () => {
     const { onSubmit, textarea } = renderComposer()
     paste(textarea, [textFile('brief.md', 'text/markdown', '# hi')])
-    const chip = await screen.findByLabelText('Remove brief.md')
+    await screen.findByLabelText('Remove brief.md')
+    const chip = screen.getByLabelText('Preview brief.md')
     // A chip, not a thumbnail: there is nothing to look at.
     expect(chip.querySelector('img')).toBeNull()
     expect(chip.textContent).toContain('brief.md')

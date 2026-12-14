@@ -45,6 +45,7 @@ import {
   type AttachmentsChangeReason,
   type PendingAttachment,
 } from './composer-attachments'
+import { AttachmentPreviewDialog } from './attachment-preview'
 import { releaseStaged, sendWithStaged, stageAttachment } from './attachment-staging'
 import { ComposerOptions, type ComposerOptionRow, type ComposerOptionSummary } from './composer-options'
 import { applyCompletion, detectTrigger, insertMarkdownQuote, type TriggerState } from './composer-text'
@@ -294,6 +295,7 @@ export function Composer({
   const dragDepth = useRef(0)
   // The thumbnail to focus once a removal has re-rendered the row (-1: the field).
   const pendingThumbFocus = useRef<number | null>(null)
+  const [previewing, setPreviewing] = useState<PendingAttachment | null>(null)
   const pendingCaretRef = useRef<number | null>(null)
   const quoteCaretRef = useRef<number | null>(null)
   const menuItemRefs = useRef<Map<string, HTMLElement>>(new Map())
@@ -981,44 +983,48 @@ export function Composer({
             <div data-slot="composer-thumbs" className="flex flex-wrap items-center gap-2 px-4 pt-3">
               {draftItems}
               {images.map((attachment, index) => (
-                <button
-                  key={`${attachment.name}-${index}`}
-                  type="button"
-                  data-slot="composer-thumb"
-                  aria-label={`Remove ${attachment.name}`}
-                  title="Remove"
-                  className={cn(
-                    'group relative overflow-hidden rounded-md border border-border',
-                    attachment.isImage
-                      ? 'size-12'
-                      : 'flex h-12 max-w-[200px] items-center gap-1.5 bg-muted/40 px-2.5 text-xs text-muted-foreground no-hover:pr-6',
-                  )}
-                  onClick={(event) => removeAttachment(index, event.currentTarget)}
-                >
-                  {/* An image previews; a file (#950) has nothing to look at, so it gets its own
-                      name instead — the one place the user's filename is used at all. */}
-                  {attachment.isImage ? (
-                    <img src={attachment.preview} alt="" className="size-full object-cover" />
-                  ) : (
-                    <>
-                      <PaperclipIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                      <span className="truncate">{attachment.name}</span>
-                    </>
-                  )}
-                  <span className="absolute inset-0 hidden items-center justify-center bg-background/70 group-hover:flex group-focus-visible:flex no-hover:group-hover:hidden">
-                    <XIcon aria-hidden="true" className="size-4" />
-                  </span>
-                  {/* No hover to reveal the ✕ on a touch screen: a corner badge says a tap removes it. */}
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-0.5 right-0.5 hidden size-4 items-center justify-center rounded-full bg-foreground/75 text-background no-hover:flex"
+                <div key={`${attachment.name}-${index}`} className="group/thumb relative">
+                  {/* A click opens the attachment; removing it is the corner ✕ alone. */}
+                  <button
+                    type="button"
+                    data-slot="composer-thumb-open"
+                    aria-label={`Preview ${attachment.name}`}
+                    title={attachment.name}
+                    className={cn(
+                      'overflow-hidden rounded-md border border-border outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
+                      attachment.isImage
+                        ? 'block size-12 cursor-zoom-in'
+                        : 'flex h-12 max-w-[200px] items-center gap-1.5 bg-muted/40 pr-6 pl-2.5 text-xs text-muted-foreground',
+                    )}
+                    onClick={() => setPreviewing(attachment)}
                   >
-                    <XIcon className="size-3" />
-                  </span>
-                </button>
+                    {/* An image previews; a file (#950) has nothing to look at, so it gets its own
+                        name instead — the one place the user's filename is used at all. */}
+                    {attachment.isImage ? (
+                      <img src={attachment.preview} alt="" className="size-full object-cover" />
+                    ) : (
+                      <>
+                        <PaperclipIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                        <span className="truncate">{attachment.name}</span>
+                      </>
+                    )}
+                  </button>
+                  {/* Shown on hover or focus; always shown on a touch screen, which has no hover. */}
+                  <button
+                    type="button"
+                    data-slot="composer-thumb"
+                    aria-label={`Remove ${attachment.name}`}
+                    title="Remove"
+                    className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-background text-foreground opacity-0 shadow-sm outline-none group-hover/thumb:opacity-100 group-focus-within/thumb:opacity-100 hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 no-hover:opacity-100"
+                    onClick={(event) => removeAttachment(index, event.currentTarget)}
+                  >
+                    <XIcon aria-hidden="true" className="size-3" />
+                  </button>
+                </div>
               ))}
             </div>
           ) : null}
+          <AttachmentPreviewDialog attachment={previewing} onOpenChange={(open) => { if (!open) setPreviewing(null) }} />
 
           {compact ? (
             <div data-slot="composer-compact-row" className="flex flex-wrap items-end gap-1.5 p-2 md:flex-nowrap md:gap-1 md:px-1.5 md:py-1">
