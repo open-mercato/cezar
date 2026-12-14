@@ -5,8 +5,6 @@ import {
   CopyIcon,
   EllipsisIcon,
   ExternalLinkIcon,
-  FolderIcon,
-  GitBranchIcon,
   PencilIcon,
   SquareTerminalIcon,
   TextCursorInputIcon,
@@ -85,7 +83,8 @@ import { GitActions } from '../task-git/git-toolbar'
 import { useRunGitStep } from '../task-git/run-git-step'
 import { useHeaderGitSlot } from '../task-git/header-git-slot'
 import { useRunHeaderChrome } from './run-header-chrome'
-import { RunUsage, RunUsageList } from './run-usage'
+import { RunUsage } from './run-usage'
+import { TaskDetailsCard } from './task-details-card'
 import { ImpactChip } from '../task-assets/impact-chip'
 import { RunConfirmDialog } from './run-confirm-dialog'
 import { TaskWorktreeRemovalDialog } from './task-worktree-removal'
@@ -825,7 +824,7 @@ function EditableTitle({ run, beginRename, details = false }: { run: ApiRun; beg
   }
 
   // New-view goal task: the title opens the task's details (branch, project, rename, usage).
-  if (details) return <TitleDetails run={run} title={title} onRename={editor.begin} />
+  if (details) return <TaskDetailsCard run={run} title={title} onRename={editor.begin} />
 
   return (
     <span className="group flex min-w-0 items-center gap-1">
@@ -841,62 +840,6 @@ function EditableTitle({ run, beginRename, details = false }: { run: ApiRun; beg
         <PencilIcon className="size-3.5" aria-hidden="true" />
       </button>
     </span>
-  )
-}
-
-/**
- * The new view's title menu: the task's branch, project and rename, then what it spent. Built
- * like the ⋯ menu (same width, group labels and item rows) so the header's two menus match.
- */
-function TitleDetails({ run, title, onRename }: { run: ApiRun; title: string; onRename: () => void }) {
-  const projectId = useActiveProjectId()
-  const project = useProjects().data?.projects.find((p) => p.id === projectId)
-  const branch = run.branch
-  const copyBranch = () => {
-    if (!branch) return
-    void writeClipboard(branch)
-      .then(() => toast('Branch name copied'))
-      .catch(() => toast('Could not copy the branch name', { tone: 'danger' }))
-  }
-  return (
-    <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
-        <button type="button" data-slot="run-title-details" title={run.task} className="flex min-w-0 items-center gap-1 rounded-md text-left outline-none hover:text-foreground/80 focus-visible:ring-[3px] focus-visible:ring-ring/50">
-          <h1 className="min-w-0 truncate text-lead font-semibold">{title}</h1>
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" data-slot="run-title-details-content" className="w-72 max-w-[calc(100vw-2rem)]">
-        <DropdownMenuLabel className="flex min-w-0 items-center gap-2 text-meta font-normal text-muted-foreground">
-          <span className="flex-1">Task</span>
-          {project ? (
-            <span data-slot="run-title-project" title="Project" className="flex min-w-0 items-center gap-1">
-              <FolderIcon aria-hidden="true" className="size-3 shrink-0" />
-              <span className="truncate">{project.name}</span>
-            </span>
-          ) : null}
-        </DropdownMenuLabel>
-        {branch ? (
-          <DropdownMenuItem
-            data-command="copy-branch"
-            aria-label={`Copy branch name ${branch}`}
-            detail={<span className="block truncate font-mono" title={branch}>{branch}</span>}
-            onSelect={copyBranch}
-          >
-            <GitBranchIcon aria-hidden="true" />
-            <span className="min-w-0 flex-1 truncate">Copy branch</span>
-          </DropdownMenuItem>
-        ) : null}
-        <DropdownMenuItem data-command="rename-task" onSelect={onRename}>
-          <PencilIcon aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate">Rename task</span>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">Usage</DropdownMenuLabel>
-        <div className="px-2 pt-0.5 pb-1.5">
-          <RunUsageList run={run} />
-        </div>
-      </DropdownMenuContent>
-    </DropdownMenu>
   )
 }
 

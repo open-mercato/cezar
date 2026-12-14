@@ -212,16 +212,16 @@ describe('the new view’s simple task header', () => {
       return node
     })
     expect(document.querySelector('[data-slot="session-usage"]')).toBeNull()
-    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+    fireEvent.click(trigger)
     const panel = await waitFor(() => {
       const node = document.querySelector<HTMLElement>('[data-slot="run-title-details-content"]')
       if (!node) throw new Error('no details yet')
       return node
     })
-    expect(within(panel).getByRole('menuitem', { name: 'Copy branch name cez/abc12345' })).toBeTruthy()
-    expect(within(panel).getByRole('menuitem', { name: /Rename task/ })).toBeTruthy()
-    expect(panel.querySelector('[data-slot="run-usage-list"]')?.textContent).toMatch(/Model/)
-    // A menu of rows, like the ⋯ menu: no usage chips nested inside it.
+    expect(within(panel).getByRole('button', { name: 'Copy branch name cez/abc12345' })).toBeTruthy()
+    expect(within(panel).getByRole('button', { name: 'Rename task' })).toBeTruthy()
+    expect(panel.querySelector('[data-slot="task-details"]')?.textContent).toMatch(/Model/)
+    // A details card of rows: no usage chips nested inside it.
     expect(panel.querySelector('[data-slot="agent-badge"]')).toBeNull()
   })
 })
