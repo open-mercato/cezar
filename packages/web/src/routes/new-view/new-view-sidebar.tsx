@@ -200,7 +200,7 @@ function ForYouNavRow({ current, onNavigate }: { current: boolean; onNavigate?: 
 // The hover ⋯ sits over the row's right edge, like Classic's manager rows (design § 02).
 const ROW_MENU = 'absolute top-1/2 right-1 -translate-y-1/2 bg-muted'
 
-function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavigate }: { workspace: ManagerSummary; workspaces: readonly ManagerSummary[]; current: boolean; pathname: string; dense: boolean; onNavigate?: (() => void) | undefined }) {
+export function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavigate }: { workspace: ManagerSummary; workspaces: readonly ManagerSummary[]; current: boolean; pathname: string; dense: boolean; onNavigate?: (() => void) | undefined }) {
   const menu = useRowMenu()
   const { items, dialog } = useWorkspaceMenu(workspace, workspaces)
   const attention = workspace.closed ? null : managerAttention(workspace)
