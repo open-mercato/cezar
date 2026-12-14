@@ -518,6 +518,11 @@ export function Composer({
   const onDrop = (event: DragEvent) => {
     dragDepth.current = 0
     setDragging(false)
+    // The preview dialog is portalled but still bubbles here through React: a drop on it attaches nothing.
+    if (previewing) {
+      event.preventDefault()
+      return
+    }
     const files = [...(event.dataTransfer?.files ?? [])]
     if (files.length === 0) return
     event.preventDefault()
@@ -946,7 +951,7 @@ export function Composer({
           onDrop={onDrop}
           onDragOver={(event) => event.preventDefault()}
           onDragEnter={(event) => {
-            if (!acceptsDrop || !carriesFiles(event)) return
+            if (!acceptsDrop || previewing || !carriesFiles(event)) return
             dragDepth.current += 1
             setDragging(true)
           }}

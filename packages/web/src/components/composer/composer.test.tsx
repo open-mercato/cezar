@@ -286,6 +286,18 @@ describe('focus never falls to the page', () => {
     expect(screen.getByLabelText('Remove a.png')).toBeTruthy()
   })
 
+  it('ignores a file dropped onto an open preview', async () => {
+    const { textarea } = renderComposer()
+    fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
+    fireEvent.click(await screen.findByLabelText('Preview a.png'))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.dragEnter(dialog, { dataTransfer: { files: [pngFile('b.png')], types: ['Files'] } })
+    fireEvent.drop(dialog, { dataTransfer: { files: [pngFile('b.png')] } })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByLabelText('Remove b.png')).toBeNull()
+    expect(screen.getAllByLabelText(/^Remove /)).toHaveLength(1)
+  })
+
   it('previews a text attachment\'s contents', async () => {
     const { textarea } = renderComposer()
     paste(textarea, [textFile('notes.md', 'text/markdown', '# synthetic heading')])
