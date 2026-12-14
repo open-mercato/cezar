@@ -1364,7 +1364,7 @@ describe('GoalPage — new goal start Variant A', () => {
     )
   }
 
-  it('shows shimmering planning state, quiet working footer, and header pulsing dot when workingGoalIds includes the goal', () => {
+  it('shows shimmering planning state, and a quiet working footer, with no dot on the panel toggle, when workingGoalIds includes the goal', () => {
     renderGoalPage({ status: 'working', workingGoalIds: ['g1'] })
     const planning = document.querySelector('[data-slot="goal-planning"]')!
     expect(planning).toBeTruthy()
@@ -1378,7 +1378,7 @@ describe('GoalPage — new goal start Variant A', () => {
     expect(footer.querySelector('[data-slot="goal-working-view-task"]')).toBeNull()
 
     const tasksToggle = document.querySelector('[data-slot="goal-panel-toggle"]')!
-    expect(tasksToggle.querySelector('[data-slot="task-state-dot"]')).toBeTruthy()
+    expect(tasksToggle.querySelector('[data-slot="task-state-dot"]')).toBeNull()
   })
 
   it('shows phone Working indicator in subtitle when working on 390px phone', () => {
