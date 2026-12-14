@@ -36,6 +36,7 @@ mod child_process;
 mod cli_command;
 mod disclaim;
 mod node_runtime;
+mod notify;
 mod review_approval;
 #[cfg(target_os = "macos")]
 mod notch;
@@ -808,6 +809,8 @@ pub fn run() {
             register_global_shortcuts(&handle, &shell_for_setup);
             #[cfg(target_os = "macos")]
             notch::start(&handle, shell_for_setup.clone());
+            #[cfg(target_os = "macos")]
+            notify::start(&handle);
             let shell = shell_for_setup.clone();
             let supervisor_handle = handle.clone();
             std::thread::spawn(move || supervise(supervisor_handle, shell));
@@ -1519,6 +1522,12 @@ fn spawn_sidecar(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     apply_restart_env(&mut command, predecessor);
+    // Only an app bundle posts as Cezar (`notify.rs`); elsewhere cezar keeps its own notifier.
+    if notify::available() {
+        command.env("CEZ_DESKTOP_NOTIFY", "1");
+    } else {
+        command.env_remove("CEZ_DESKTOP_NOTIFY");
+    }
     // Its own process group: a group signal from anything the cockpit starts (a task's test
     // suite run as a check step SIGKILLed the shell's group twice on 2026-11-25) reaches the
     // cockpit's tree, never this shell, which then shows what happened.
@@ -1556,6 +1565,9 @@ fn spawn_sidecar(
         let log = log.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                if notify::consume(&line) {
+                    continue;
+                }
                 persist_sidecar_line(&line);
                 let mut log = log.lock().unwrap();
                 if log.len() >= LOG_TAIL {
