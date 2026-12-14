@@ -226,7 +226,9 @@ export function answerDesignRequest(
       )
       return result === undefined ? never() : json(result, 200)
     } catch (error) {
-      return json({ error: error instanceof Error ? error.message : 'design API handler failed' }, 500)
+      // The details stay in the console; the response carries no message or stack (CodeQL js/stack-trace-exposure).
+      console.error('[design] API handler failed', error)
+      return json({ error: 'design API handler failed' }, 500)
     }
   })
   return Promise.resolve(init).then((options) => abortable(options?.signal, work))

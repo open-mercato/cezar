@@ -117,7 +117,15 @@ describe('design simulated API', () => {
       throw new Error('boom')
     } }
     unregister = registerDesignCell('frame', { mod, queryClient: new QueryClient() })
-    expect((await answerDesignRequest(takeRequestCell(), '/api/v1/x', undefined)).status).toBe(500)
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const answer = await answerDesignRequest(takeRequestCell(), '/api/v1/x', undefined)
+    expect(answer.status).toBe(500)
+    // The client sees a generic message; the error itself only reaches the console.
+    const text = await answer.text()
+    expect(JSON.parse(text)).toEqual({ error: 'design API handler failed' })
+    expect(text).not.toContain('boom')
+    expect(logged).toHaveBeenCalledWith('[design] API handler failed', expect.any(Error))
+    logged.mockRestore()
     expect(vi.getTimerCount()).toBe(0)
   })
 

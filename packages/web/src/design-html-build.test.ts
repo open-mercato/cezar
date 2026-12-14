@@ -54,11 +54,15 @@ describe('design single-file HTML build', () => {
     const out = inlineHtml(html, 'const s="</script>";a<!--b', '.a{content:"</style>"}')
     expect(out).not.toContain('./assets/')
     expect(out).toContain('<style>.a{content:"<\\/style>"}</style>')
-    expect(out).toContain('<script type="module">const s="<\\/script>";a<\\!--b</script>')
+    expect(out).toContain('<script type="module">const s="</\\u0073cript>";a<\\!--b</script>')
     expect(out.indexOf('<style>')).toBeLessThan(out.indexOf('</head>'))
     const opener = inlineHtml(html, 'const t="<script>",u="<SCRIPT";', '')
     expect(opener).toContain('const t="<\\u0073cript>",u="<\\u0053CRIPT";')
     expect(opener.match(/<script/gi)).toHaveLength(1)
+    // Overlapping and nested openers cannot reassemble after the single pass.
+    const nested = inlineHtml(html, 'x("<scr<script>ipt>","<</script>/script>","<!<!---->")', '')
+    const body = nested.slice(nested.indexOf('<script type="module">') + 22, nested.lastIndexOf('</script>'))
+    expect(body).not.toMatch(/<\/?script|<!--/i)
   })
 
   it('points Tailwind at the kept files only', () => {

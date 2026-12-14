@@ -10,6 +10,7 @@ import {
   acquireDesignCacheDir,
   createDesignViteConfig,
   defaultDesignCacheDir,
+  jsLiteral,
   LOOPBACK_ORIGIN_RE,
   matchScenarioFiles,
   parsePort,
@@ -269,4 +270,13 @@ describe('design mode config and production exclusion', () => {
       rmSync(outDir, { recursive: true, force: true })
     }
   }, 60_000)
+})
+
+describe('jsLiteral', () => {
+  it('escapes every character that could break out of generated module code, and round-trips', () => {
+    const value = { component: 'Widget</script><!--', file: 'a/b\u2028c\u2029.tsx', tags: ['x>y'] }
+    const literal = jsLiteral(value)
+    expect(literal).not.toMatch(/[<>/\u2028\u2029]/)
+    expect(new Function(`return ${literal}`)()).toEqual(value)
+  })
 })

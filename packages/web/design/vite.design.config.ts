@@ -355,9 +355,9 @@ export function readScenarioMeta(file: string): ScenarioFileMeta {
   return { component, scenarioCount: count, ...(scenarios.length === count ? { scenarios } : {}), ...(tags ? { tags } : {}) }
 }
 
-/** JSON as a JS literal that is safe to splice into generated module code (no `<`, `>`, U+2028/9). */
-function jsLiteral(value: unknown): string {
-  return JSON.stringify(value).replace(/[<>\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+/** JSON as a JS literal that is safe to splice into generated module code (no `<`, `>`, `/`, U+2028/9). */
+export function jsLiteral(value: unknown): string {
+  return JSON.stringify(value).replace(/[<>/\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
 }
 
 /**
