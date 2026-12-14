@@ -229,7 +229,7 @@ export interface ScenarioFileMeta {
   component: string
   scenarioCount?: number
   /** Top-level scenario ids and labels, read without importing so the switcher can search them. */
-  scenarios?: Array<{ id: string; label: string }>
+  scenarios?: Array<{ id: string; label: string; group?: string }>
   /** The module's `tags: [...]` literal. */
   tags?: string[]
 }
@@ -239,6 +239,39 @@ function readTagsLiteral(text: string): string[] | undefined {
   const m = /\btags\s*:\s*\[([^\]]*)\]/.exec(text)
   if (!m) return undefined
   return [...m[1]!.matchAll(/(['"])([^'"]+)\1/g)].map((t) => t[2]!)
+}
+
+/** An object literal's text at its own depth only: nested objects, arrays and calls are blanked out. */
+function topLevelText(body: string): string {
+  let depth = 0
+  let quote: string | null = null
+  let out = ''
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!
+    if (quote) {
+      if (depth <= 1) out += ch
+      if (ch === '\\') {
+        if (depth <= 1) out += body[i + 1] ?? ''
+        i += 1
+      } else if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '/' && body[i + 1] === '/') {
+      const nl = body.indexOf('\n', i + 2)
+      i = nl >= 0 ? nl : body.length
+      continue
+    }
+    if (ch === '/' && body[i + 1] === '*') {
+      const end = body.indexOf('*/', i + 2)
+      i = end >= 0 ? end + 1 : body.length
+      continue
+    }
+    if (ch === '{' || ch === '[' || ch === '(') depth += 1
+    else if (ch === '}' || ch === ']' || ch === ')') depth -= 1
+    else if (ch === "'" || ch === '"' || ch === '`') quote = ch
+    if (depth <= 1) out += ch
+  }
+  return out
 }
 
 /** Index of the `)` closing a call whose arguments start at `from`, skipping strings and comments. */
@@ -300,7 +333,7 @@ export function readScenarioMeta(file: string): ScenarioFileMeta {
   let braceDepth = 0
   let count = 0
   let objectStart = -1
-  const scenarios: Array<{ id: string; label: string }> = []
+  const scenarios: Array<{ id: string; label: string; group?: string }> = []
   let quote: string | null = null
   while (i < src.length && arrayDepth > 0) {
     const ch = src[i]!
@@ -344,7 +377,9 @@ export function readScenarioMeta(file: string): ScenarioFileMeta {
         const body = src.slice(objectStart, i)
         const id = /\bid:\s*(['"])([^'"]+)\1/.exec(body)?.[2]
         const label = /\blabel:\s*(['"`])((?:(?!\1).)+)\1/.exec(body)?.[2]
-        if (id) scenarios.push({ id, label: label ?? id })
+        // Only the scenario's own key: a `group` inside its data is not its group.
+        const group = /(?:^|[,{\s])group:\s*(['"])((?:(?!\1).)+)\1/.exec(topLevelText(body))?.[2]
+        if (id) scenarios.push({ id, label: label ?? id, ...(group ? { group } : {}) })
         objectStart = -1
       }
     }

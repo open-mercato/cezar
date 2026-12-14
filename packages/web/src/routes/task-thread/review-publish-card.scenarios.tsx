@@ -309,6 +309,7 @@ export default defineScenarios<ReviewCardData>({
     {
       id: 'single-version-comment',
       label: 'Single version · 1 nit · Comment',
+      group: 'Picking items',
       data: {
         ...baseCard,
         skipAction: true,
@@ -322,6 +323,7 @@ export default defineScenarios<ReviewCardData>({
     {
       id: 'multi-version-mixed',
       label: 'Multi-version (v1–v3) · mixed severities · collapsed threads',
+      group: 'Picking items',
       seed: () =>
         seedVersions('design-review:multi-v3', [
           { ...multiVersionPreview, body: 'Initial draft review body (v1).', items: mixedItems.slice(0, 1) },
@@ -333,21 +335,25 @@ export default defineScenarios<ReviewCardData>({
     {
       id: 'earlier-threads-expanded',
       label: 'Earlier review threads expanded',
+      group: 'Picking items',
       data: { ...baseCard, threads: 'sample', expandDetails: true },
     },
     {
       id: 'partial-selection-state-override',
       label: 'Partial selection (1 of 3) · user picked Approve over Comment',
+      group: 'Picking items',
       data: { ...baseCard, initialReviewAnswer: 'Post selected\nPost items: p1 · skip: p2, p3 · state: approve · body: keep' },
     },
     {
       id: 'none-selected-approve',
       label: 'None selected · body skipped · bodyless Approve',
+      group: 'Picking items',
       data: { ...baseCard, initialReviewAnswer: 'Post selected\nPost items: none · skip: p1, p2, p3 · state: approve · body: skip' },
     },
     {
       id: 'zero-items-approve',
       label: '0 inline items · Approve recommendation',
+      group: 'Edge content',
       data: {
         ...baseCard,
         preview: {
@@ -366,6 +372,7 @@ export default defineScenarios<ReviewCardData>({
     {
       id: 'empty-body-request-changes-long-paths',
       label: 'Empty body · Request changes · long truncating paths',
+      group: 'Edge content',
       data: {
         ...baseCard,
         preview: {
@@ -386,16 +393,19 @@ export default defineScenarios<ReviewCardData>({
     {
       id: 'head-moved-stale',
       label: 'Head commit moved (stale review warning)',
+      group: 'Warnings & errors',
       data: { ...baseCard, headMoved: true },
     },
     {
       id: 'posting-pending',
       label: 'Posting / pending state',
+      group: 'Posting',
       data: { ...baseCard, preview: singlePreview, delivery: { isPending: true } },
     },
     {
       id: 'publish-error',
       label: 'Publish error / refusal',
+      group: 'Warnings & errors',
       data: {
         ...baseCard,
         preview: singlePreview,

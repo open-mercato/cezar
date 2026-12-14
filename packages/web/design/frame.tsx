@@ -16,7 +16,7 @@ import type { DesignScenario, DesignScenarioEntry, DesignScenarioModule } from '
 
 export interface DesignCatalogItem {
   component: string
-  scenarios: Array<{ id: string; label: string; editable: boolean }>
+  scenarios: Array<{ id: string; label: string; editable: boolean; group?: string }>
   widths: number[]
   themes: ResolvedTheme[]
   /** JSON Schema of a scenario's `data` when the module has controls. */
@@ -131,7 +131,7 @@ export function catalogItem(mod: DesignScenarioModule, entry?: DesignScenarioEnt
   }
   return {
     component: mod.component,
-    scenarios: mod.scenarios.map((s) => ({ id: s.id, label: s.label, editable: isEditable(mod, s) })),
+    scenarios: mod.scenarios.map((s) => ({ id: s.id, label: s.label, editable: isEditable(mod, s), ...(s.group ? { group: s.group } : {}) })),
     widths: [...(mod.widths ?? [375, 768, 1280])],
     themes: [...(mod.themes ?? ['dark', 'light'])],
     ...(schema ? { schema } : {}),

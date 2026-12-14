@@ -18,6 +18,8 @@ export interface DesignAddress {
   /** Component index filters: a category (folder) and tags, ANDed. */
   category?: string
   tags?: string[]
+  /** With `scenario=all`: stack only this group (its slug). */
+  group?: string
 }
 
 export function parseThemesParam(raw: string | null | undefined): ResolvedTheme[] | undefined {
@@ -52,6 +54,8 @@ export function parseAddress(search: string): DesignAddress {
   // An unknown tag (a stale link, a typo) is dropped rather than filtering everything out.
   const tags = params.get('tags')?.split(',').map((t) => t.trim()).filter(isDesignTag)
   if (tags?.length) out.tags = [...new Set(tags)]
+  const group = params.get('group')
+  if (group) out.group = group
   return out
 }
 
@@ -59,6 +63,7 @@ export function addressQuery(address: DesignAddress): string {
   const qs = new URLSearchParams()
   if (address.component) qs.set('component', address.component)
   if (address.scenario) qs.set('scenario', address.scenario)
+  if (address.group) qs.set('group', address.group)
   if (address.themes?.length) qs.set('themes', address.themes.join(','))
   if (address.widths?.length) qs.set('widths', address.widths.join(','))
   if (address.patch && Object.keys(address.patch).length > 0) qs.set('patch', JSON.stringify(address.patch))
@@ -75,7 +80,7 @@ export function addressUrl(address: DesignAddress): string {
 
 /** A switch of component or scenario is navigation (Back returns); everything else is an edit of the same page. */
 export function isNavigation(from: DesignAddress, to: DesignAddress): boolean {
-  return (from.component ?? '').toLowerCase() !== (to.component ?? '').toLowerCase() || (from.scenario ?? '') !== (to.scenario ?? '')
+  return (from.component ?? '').toLowerCase() !== (to.component ?? '').toLowerCase() || (from.scenario ?? '') !== (to.scenario ?? '') || (from.group ?? '') !== (to.group ?? '')
 }
 
 /** POSIX-shell quote: safe words stay bare, anything else is single-quoted. */
@@ -91,7 +96,8 @@ export function addressCommand(address: DesignAddress, opts: { sheet?: string } 
     if (address.category) parts.push('--category', shellQuote(address.category))
     for (const tag of address.tags ?? []) parts.push('--tag', shellQuote(tag))
   }
-  if (address.scenario && address.scenario !== ALL_SCENARIOS) parts.push('--scenario', shellQuote(address.scenario))
+  if (address.scenario === ALL_SCENARIOS && address.group) parts.push('--group', shellQuote(address.group))
+  else if (address.scenario && address.scenario !== ALL_SCENARIOS) parts.push('--scenario', shellQuote(address.scenario))
   if (address.patch && Object.keys(address.patch).length > 0) parts.push('--patch', shellQuote(JSON.stringify(address.patch)))
   if (address.themes?.length) parts.push('--themes', shellQuote(address.themes.join(',')))
   if (address.widths?.length) parts.push('--widths', shellQuote(address.widths.join(',')))

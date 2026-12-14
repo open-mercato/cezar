@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 
 import { indexCommand } from './address'
 import { categoriesOf, categoryOf, DESIGN_TAG_GROUPS, DESIGN_TAGS, findComponents, topTags, type ComponentHit } from './catalog'
+import { groupScenarios } from './groups'
 import type { StoredIndexFilters } from './storage'
 import type { DesignScenarioEntry } from './types'
 
@@ -254,6 +255,7 @@ function DesktopIndex({
           </span>
           <span className="ml-auto font-mono text-[11px] text-muted-foreground">{scenarioCount(h.entry) ?? ''}</span>
         </div>
+        <GroupSummary entry={h.entry} />
         <div className="flex flex-wrap gap-1">
           {(h.entry.tags ?? []).map((t) => (
             <span key={t} className={cn(TAG, filters.tags.includes(t) && 'border-primary/50 text-foreground')}>
@@ -359,6 +361,22 @@ function DesktopIndex({
   )
 }
 
+/** A component's scenario groups with counts ("Ready 2 · Blocked 5"), nothing when it groups none. */
+function GroupSummary({ entry, compact = false }: { entry: DesignScenarioEntry; compact?: boolean }) {
+  const groups = groupScenarios(entry.scenarios ?? [])
+  if (groups.length === 0) return null
+  return (
+    <span data-slot="design-index-groups" className={cn('text-[11.5px] text-muted-foreground', compact ? 'block truncate' : 'flex flex-wrap gap-x-2.5 gap-y-0.5')}>
+      {groups.map((g, i) => (
+        <span key={g.key}>
+          {compact && i > 0 ? ' · ' : ''}
+          {g.label} <span className="font-mono text-[10.5px]">{g.scenarios.length}</span>
+        </span>
+      ))}
+    </span>
+  )
+}
+
 function PhoneIndex({
   entries,
   filters,
@@ -391,6 +409,7 @@ function PhoneIndex({
             {categoryOf(h.entry.file)}
             {h.entry.tags?.length ? ` · ${h.entry.tags.join(', ')}` : ''}
           </span>
+          <GroupSummary entry={h.entry} compact />
         </span>
         <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
       </button>
