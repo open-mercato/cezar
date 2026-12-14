@@ -90,7 +90,10 @@ export function useThreadMyMessages({
   rowKeys,
   history,
   scroll,
+  always = false,
 }: {
+  /** The new view's rail reads the list and the on-screen marks all the time, not only off the tail. */
+  always?: boolean
   runId: string
   sections: readonly TranscriptSection[]
   rowKeys: readonly string[]
@@ -101,7 +104,7 @@ export function useThreadMyMessages({
     queryKey: ['run-user-messages', queryScope(), runId],
     queryFn: ({ signal }) => getRunUserMessages(runId, { signal }),
     // Only once the reader is away from the tail: at the tail there is no control to feed.
-    enabled: scroll.pillVisible,
+    enabled: always || scroll.pillVisible,
     staleTime: 15_000,
   })
   const items = useMemo(
@@ -186,5 +189,5 @@ export function useThreadMyMessages({
     () => ({ items, scroller, viewport, place, reveal }),
     [items, scroller, viewport, place, reveal],
   )
-  return useMyMessagesNav(adapter, scroll.pillVisible)
+  return useMyMessagesNav(adapter, always || scroll.pillVisible)
 }

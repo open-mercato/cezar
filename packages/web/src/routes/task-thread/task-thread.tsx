@@ -57,6 +57,7 @@ import { AcceptCelebration, ReviewPanel } from './review-panel'
 import { queuePosition, runActionFlags } from './run-actions'
 import { RunHeader } from './run-header'
 import { RunUsage } from './run-usage'
+import { MyMessagesRail } from '@/components/my-messages/my-messages-rail'
 import { AskCard } from './ask-card'
 import { CHAT_DOCK_STYLE, CHAT_COLUMN, useThreadChatStyle } from './chat-style'
 import { FooterLabel, OutcomeCard } from './outcome-card'
@@ -382,7 +383,7 @@ export function ThreadView({
     rowKeys: rows.map(({ key }) => key),
   })
   // "Your messages" (spec 2026-11-17-my-message-navigation): the jump pill grows into ▲ · 💬 · ▼.
-  const myMessages = useThreadMyMessages({ runId: run.id, sections, rowKeys: rows.map(({ key }) => key), history, scroll })
+  const myMessages = useThreadMyMessages({ runId: run.id, sections, rowKeys: rows.map(({ key }) => key), history, scroll, always: chatStyle })
   // The iOS keyboard lifts the dock via `--kb`; once it settles, a pinned reader re-pins
   // (research §7: re-run scrollToEnd after the viewport settles).
   useKeyboardInsetVar(scroll.restickIfStuck)
@@ -420,6 +421,12 @@ export function ThreadView({
         canComment={diffComments.ready}
       />
       {embedded ? null : <RunHeader run={run} planTally={planTally} onMarkedUnread={markedUnread} />}
+      {/* New view: a tick per message of yours along the left edge, held mid-scroller (sticky). */}
+      {chatStyle && myMessages.items.length > 1 ? (
+        <div className="pointer-events-none sticky top-[45%] z-10 h-0 max-md:hidden">
+          <MyMessagesRail nav={myMessages} className="pointer-events-auto absolute left-3 -translate-y-1/2" />
+        </div>
+      ) : null}
 
       {/* Row spacing lives on each thread row (pb-2.5, both render modes measure alike);
           this gap only separates the sections — rows, empty state, footer, review panel. */}
