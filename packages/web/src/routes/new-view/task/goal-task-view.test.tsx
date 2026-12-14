@@ -268,7 +268,7 @@ describe('the chat-first task page (spec 2026-12-11-chat-first-task-view § 2)',
 
   const rail = () => within(document.querySelector<HTMLElement>('[data-slot="task-rail"]')!)
 
-  it('has no tab row and no cards: the chat, one icon rail on the right, the terminal as a strip', async () => {
+  it('has no tab row, no cards and no terminal strip: the chat and one icon rail on the right', async () => {
     renderNewView()
     await waitFor(() => expect(stage()).not.toBeNull())
     expect(document.querySelector('[data-slot="layout-cards"]')).toBeNull()
@@ -280,7 +280,8 @@ describe('the chat-first task page (spec 2026-12-11-chat-first-task-view § 2)',
     expect(rail().getByRole('button', { name: 'Changes' }).textContent).toMatch(/\+42/)
     expect(rail().getByRole('button', { name: 'Assets' })).toBeTruthy()
     expect(rail().queryByRole('button', { name: 'Notes' })).toBeNull()
-    expect(document.querySelector('[data-slot="terminal-strip"]')).not.toBeNull()
+    // Desktop: no terminal strip under the chat; the rail opens the terminal.
+    expect(document.querySelector('[data-slot="terminal-strip"]')).toBeNull()
     expect(pane()).toBeNull()
   })
 

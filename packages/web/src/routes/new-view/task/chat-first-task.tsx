@@ -368,7 +368,8 @@ export function ChatFirstTask({
               }}
             />
           </Suspense>
-        ) : (
+        ) : phone ? (
+          // Desktop opens the terminal from the rail; a phone has no rail, so it keeps the strip.
           <button
             type="button"
             data-slot="terminal-strip"
@@ -385,7 +386,7 @@ export function ChatFirstTask({
               </span>
             ) : null}
           </button>
-        )
+        ) : null
       ) : null}
     </div>
   )
