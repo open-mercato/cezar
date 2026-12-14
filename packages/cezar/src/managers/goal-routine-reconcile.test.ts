@@ -47,6 +47,7 @@ describe('routine PR reconciliation', () => {
   const cache = new Map<string, Observation>();
   const key = (cwd: string, url: string) => `${cwd}/${url.toLowerCase()}`;
   const emit = vi.fn();
+  const notify = vi.fn();
   const read = (cwd: string, pr: GithubRepoRef & { number: number }) =>
     cache.get(key(cwd, `https://${pr.host}/${pr.owner}/${pr.repo}/pull/${pr.number}`));
   const resolve = vi.fn(async (_cwd: string) => ({ host: 'github.com', owner: 'example', repo: 'Rome' }));
@@ -64,7 +65,7 @@ describe('routine PR reconciliation', () => {
       : { available: false as const, reason: 'fixture unavailable', recheckAfterMs: 300_000 };
   });
   const makeReconciler = () => createGoalRoutineReconciler({
-    store, managers: () => [manager], messages: () => [], enabled: () => true, emit,
+    store, managers: () => [manager], messages: () => [], enabled: () => true, emit, notify,
     sources: async (_manager, ids) => [...roots()].filter(([id]) => ids.has(id)).map(([projectId, cwd]) => ({
       projectId, dataDir: join(cwd, '.ai', 'cezar'), runs: [...(runs.get(projectId)?.values() ?? [])],
     })),
@@ -219,6 +220,21 @@ describe('routine PR reconciliation', () => {
     } finally {
       watch.dispose();
     }
+  });
+
+  it('points a step that waits on the user at its manager chat', async () => {
+    // An existing baseline: the first pass otherwise only records what is open.
+    mkdirSync(store.goalDir(manager.id, goal.id), { recursive: true });
+    writeFileSync(join(store.goalDir(manager.id, goal.id), 'notified-steps.json'), JSON.stringify({ seen: [] }));
+    link('rome', routineRun('needs-you', undefined, { prEnded: { number: 16, state: 'merged', at: endedAt }, asks: [{
+      requestId: 'approval', askedAt: createdAt, questions: [{ header: 'Publish', question: 'Publish these drafts?', options: [] }],
+      preview: { kind: 'review' },
+    }] }));
+    reconciler.schedule();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(detail()[0]?.state).toBe('awaiting-you');
+    expect(notify).toHaveBeenCalled();
+    for (const call of notify.mock.calls) expect(call).toEqual([goal.title, expect.any(String), `/manager/${manager.id}`]);
   });
 
   it('migrates an existing derived tick without duplicating its history', async () => {
