@@ -8,13 +8,13 @@ import { findScenarioFiles, readScenarioMeta } from '../design/vite.design.confi
 const srcDir = resolve(__dirname)
 // Whole words of the id only (`uploading`, `failover` pass), and a negated one (`non-empty`) is fine.
 const NON_PRIMARY_WORDS = new Set(['loading', 'skeleton', 'empty', 'error', 'errors', 'unavailable', 'fail', 'failed', 'failing', 'failure'])
-// `no-data` is empty, while `no-errors` negates a failure word and stays everyday.
+// `no-data` and `zero-results` are empty, while `no-errors` negates a failure word and stays everyday.
 const NOTHING_WORDS = new Set(['data', 'results', 'items', 'entries', 'content'])
 function isNonPrimaryId(id: string): boolean {
   const words = id.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase().split(/[^a-z0-9]+/)
   return words.some((w, i) => {
     const previous = words[i - 1] ?? ''
-    if (NOTHING_WORDS.has(w)) return previous === 'no'
+    if (NOTHING_WORDS.has(w)) return previous === 'no' || previous === 'zero'
     // Negated before (`no-errors`, `zero-errors`) or after (`error-free`).
     return NON_PRIMARY_WORDS.has(w) && !['no', 'non', 'not', 'zero'].includes(previous) && !['free', 'less'].includes(words[i + 1] ?? '')
   })
@@ -86,7 +86,7 @@ describe('design single-file HTML build', () => {
   })
 
   it('flags only whole non-primary words in a first scenario id', () => {
-    for (const id of ['loading', 'empty', 'error', 'errors', 'publish-error', 'merge-unavailable', 'skeleton', 'fail', 'failing', 'checks-failed', 'emptyState', 'no-data', 'no-results']) expect(isNonPrimaryId(id), id).toBe(true)
+    for (const id of ['loading', 'empty', 'error', 'errors', 'publish-error', 'merge-unavailable', 'skeleton', 'fail', 'failing', 'checks-failed', 'emptyState', 'no-data', 'no-results', 'zero-data', 'zero-results']) expect(isNonPrimaryId(id), id).toBe(true)
     for (const id of ['ready', 'uploading', 'failover', 'non-empty-list', 'ready-no-errors', 'error-free', 'zero-errors', 'unavailableish', 'data-table', 'no-checks-needed']) expect(isNonPrimaryId(id), id).toBe(false)
   })
 

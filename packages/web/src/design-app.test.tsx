@@ -194,6 +194,28 @@ describe('DesignApp', () => {
     expect(((await screen.findByRole('textbox', { name: 'Search the component index' })) as HTMLInputElement).value).toBe('dia')
   })
 
+  it('restores the filters of the index address Back returns to, and keeps search out of the CLI line', async () => {
+    window.history.replaceState({}, '', '/design/index.html')
+    render(<DesignApp entries={indexEntries()} />)
+    const search = await screen.findByRole('textbox', { name: 'Search the component index' })
+    expect(window.__cezDesign?.entries?.()[0]).toMatchObject({ component: 'MergeBox', category: 'github', tags: ['card', 'button'] })
+
+    // The CLI has no search: no line while only a search narrows, a note beside filters.
+    fireEvent.change(search, { target: { value: 'chip' } })
+    expect(document.querySelector('[data-slot="design-index-cli"]')).toBeNull()
+    fireEvent.click(within(screen.getByRole('group', { name: 'Tags' })).getByRole('button', { name: /^status/ }))
+    expect(document.querySelector('[data-slot="design-index-cli-note"]')?.textContent).toBe('search not included')
+
+    // Leave for a component, then Back to a bare index address: its (empty) filters, not the last ones.
+    window.history.pushState({}, '', '/design/index.html?category=tasks&tags=widget')
+    fireEvent(window, new PopStateEvent('popstate'))
+    await waitFor(() => expect(cardNames()).toEqual(['NewTaskDialog']))
+    expect((screen.getByRole('textbox', { name: 'Search the component index' }) as HTMLInputElement).value).toBe('')
+    window.history.pushState({}, '', '/design/index.html')
+    fireEvent(window, new PopStateEvent('popstate'))
+    await waitFor(() => expect(cardNames()).toEqual(['MergeBox', 'StatusChip', 'NewTaskDialog']))
+  })
+
   it('filters the phone index through a sheet applied on tap, with removable pills', async () => {
     const originalMatchMedia = window.matchMedia
     window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
@@ -219,6 +241,35 @@ describe('DesignApp', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Remove in github' }))
       expect(rows()).toBe(1)
       fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+      expect(rows()).toBe(3)
+
+      // The sheet is modal: focus moves in, Tab wraps inside it, Escape closes it and returns focus.
+      const filterButton = document.querySelector<HTMLButtonElement>('[data-slot="design-index-filter"]')!
+      fireEvent.click(filterButton)
+      const modal = screen.getByRole('dialog', { name: 'Filter components' })
+      expect(modal.getAttribute('aria-modal')).toBe('true')
+      expect(document.activeElement).toBe(modal)
+      const apply = within(modal).getByRole('button', { name: /^Show/ })
+      apply.focus()
+      fireEvent.keyDown(apply, { key: 'Tab' })
+      expect(modal.contains(document.activeElement)).toBe(true)
+      expect(document.activeElement).not.toBe(apply)
+      fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true })
+      expect(document.activeElement).toBe(apply)
+      fireEvent.keyDown(apply, { key: 'Escape' })
+      expect(screen.queryByRole('dialog', { name: 'Filter components' })).toBeNull()
+      expect(document.activeElement).toBe(filterButton)
+
+      // ⌘K works from the phone index too.
+      fireEvent.keyDown(window, { key: 'k', metaKey: true })
+      expect((await screen.findByRole('listbox')).textContent).toContain('MergeBox')
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+
+      // No match: one tap clears the search and filters.
+      fireEvent.change(screen.getByRole('textbox', { name: 'Search the component index' }), { target: { value: 'zzzz' } })
+      expect(rows()).toBe(0)
+      fireEvent.click(screen.getByRole('button', { name: 'Clear search and filters' }))
       expect(rows()).toBe(3)
 
       // Cancel keeps the filters as they were.

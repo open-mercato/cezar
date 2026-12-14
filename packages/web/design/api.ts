@@ -25,10 +25,16 @@ export function registerDesignCell(id: string, cell: DesignCell): () => void {
 // started it. While a cell's query or mutation function runs synchronously, its fetch belongs to
 // that cell exactly. A fetch after an await falls back to the cells that started work in this task
 // (those functions, or a click): only when they are all the same cell, else it stays pending.
-// Claims clear before the next task, so a timer in one cell never reads another cell's state.
+// Claims belong to one task: every timer, frame and interaction starts a fresh set (installed by
+// `installDesignFetch`), and a fallback timer clears what another task source left behind.
 let current: string | undefined
 let claimed = new Set<string>()
 let clearing = false
+
+/** A new task began: claims made by an earlier one no longer apply. */
+export function startDesignTask(): void {
+  claimed = new Set()
+}
 
 function clearAfterTask(): void {
   if (clearing) return
@@ -39,13 +45,11 @@ function clearAfterTask(): void {
   }, 0)
 }
 
+/** `id`'s code (a query or mutation function, a click or key press) ran in this task. */
 export function claimCell(id: string): void {
   claimed.add(id)
   clearAfterTask()
 }
-
-/** A click or key press in a cell, for handlers that call the API without React Query. */
-export const claimInteraction = claimCell
 
 /** Run `fn` as `id`'s code: a fetch it makes synchronously belongs to `id`, later ones fall back to the claim. */
 export function runInCell<T>(id: string, fn: () => T): T {
@@ -124,24 +128,43 @@ function abortable(signal: AbortSignal | null | undefined, work: Promise<Respons
   })
 }
 
-const QUERY_CLIENT_WRITES = new Set(['setQueryData', 'setQueriesData', 'invalidateQueries', 'refetchQueries', 'resetQueries', 'removeQueries', 'cancelQueries', 'clear'])
+// Every QueryClient method that can change the cache, directly or by running a query.
+const QUERY_CLIENT_WRITES = new Set([
+  'setQueryData', 'setQueriesData', 'invalidateQueries', 'refetchQueries', 'resetQueries', 'removeQueries', 'cancelQueries', 'clear',
+  'fetchQuery', 'prefetchQuery', 'ensureQueryData', 'fetchInfiniteQuery', 'prefetchInfiniteQuery', 'ensureInfiniteQueryData',
+  'setQueryDefaults', 'setMutationDefaults', 'setDefaultOptions', 'resumePausedMutations',
+])
+const QUERY_CLIENT_ASYNC = new Set(['invalidateQueries', 'refetchQueries', 'resetQueries', 'cancelQueries', 'fetchQuery', 'prefetchQuery', 'ensureQueryData', 'fetchInfiniteQuery', 'prefetchInfiniteQuery', 'ensureInfiniteQueryData', 'resumePausedMutations'])
 
-/** The cell's client as a handler sees it: writes are dropped once `signal` aborts (the cap fired). */
+/** A cache that finds nothing and changes nothing: what a handler past the cap gets from `getQueryCache()`. */
+const inertCache = new Proxy({}, {
+  get: (_, prop) => (prop === 'findAll' || prop === 'getAll' ? () => [] : () => undefined),
+})
+
+/** The cell's client as a handler sees it: writes are dropped once `signal` aborts (the cap fired, or the request was cancelled). */
 function guardedClient(client: QueryClient, signal: AbortSignal): QueryClient {
   return new Proxy(client, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver)
       if (typeof value !== 'function') return value
-      if (signal.aborted && QUERY_CLIENT_WRITES.has(String(prop))) return () => undefined
+      if (signal.aborted) {
+        const name = String(prop)
+        if (QUERY_CLIENT_WRITES.has(name)) return QUERY_CLIENT_ASYNC.has(name) ? () => Promise.resolve(undefined) : () => undefined
+        if (name === 'getQueryCache' || name === 'getMutationCache') return () => inertCache
+      }
       // QueryClient keeps private fields, so methods must run on the real instance.
       return value.bind(target)
     },
   })
 }
 
-function withinCap<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+function withinCap<T>(run: (signal: AbortSignal) => T | Promise<T>, outer?: AbortSignal | null): Promise<T> {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
+  // The request's own abort (a cancelled query) stops the handler too.
+  const onOuterAbort = () => controller.abort(outer?.reason ?? new DOMException('Aborted', 'AbortError'))
+  if (outer?.aborted) onOuterAbort()
+  else outer?.addEventListener('abort', onOuterAbort, { once: true })
   const cap = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       const error = new Error(`The simulated request took longer than ${DESIGN_MAX_WAIT_MS / 1000} s.`)
@@ -149,7 +172,12 @@ function withinCap<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
       reject(error)
     }, DESIGN_MAX_WAIT_MS)
   })
-  return Promise.race([run(controller.signal), cap]).finally(() => clearTimeout(timer))
+  // A handler that throws synchronously becomes a rejection, so the cap timer is always cleared.
+  const work = new Promise<T>((resolve) => resolve(run(controller.signal)))
+  return Promise.race([work, cap]).finally(() => {
+    clearTimeout(timer)
+    outer?.removeEventListener('abort', onOuterAbort)
+  })
 }
 
 export interface DesignRequestInit {
@@ -188,8 +216,10 @@ export function answerDesignRequest(
       body,
     }
     try {
-      const result = await withinCap((signal) =>
-        Promise.resolve(handler.call(cell.mod, request, { queryClient: guardedClient(cell.queryClient, signal), wait: designWait, signal })))
+      const result = await withinCap(
+        (signal) => handler.call(cell.mod, request, { queryClient: guardedClient(cell.queryClient, signal), wait: designWait, signal }),
+        options?.signal,
+      )
       return result === undefined ? never() : json(result, 200)
     } catch (error) {
       return json({ error: error instanceof Error ? error.message : String(error) }, 500)
@@ -198,15 +228,46 @@ export function answerDesignRequest(
   return Promise.resolve(init).then((options) => abortable(options?.signal, work))
 }
 
-/** Route `/api/` calls to the scenarios, attributing each to the cell that made it. */
-export function installDesignFetch(win: Window = window): void {
+type TimerHost = { setTimeout: Window['setTimeout']; setInterval: Window['setInterval']; requestAnimationFrame?: Window['requestAnimationFrame'] }
+const TASK_WRAPPED = Symbol('cezDesignTask')
+
+/** Timers and frames start a new task: wrap their callbacks so claims from an earlier task never apply. */
+function installTaskBoundaries(win: Window): () => void {
+  const host = win as unknown as TimerHost & Record<PropertyKey, unknown>
+  const restore: Array<() => void> = []
+  for (const name of ['setTimeout', 'setInterval', 'requestAnimationFrame'] as const) {
+    const original = host[name] as ((cb: unknown, ...rest: unknown[]) => number) & { [TASK_WRAPPED]?: true } | undefined
+    if (typeof original !== 'function' || original[TASK_WRAPPED]) continue
+    const wrapped = Object.assign(
+      (cb: unknown, ...rest: unknown[]) =>
+        original.call(win, typeof cb === 'function' ? (...args: unknown[]) => {
+          startDesignTask()
+          return (cb as (...a: unknown[]) => unknown)(...args)
+        } : cb, ...rest),
+      { [TASK_WRAPPED]: true as const },
+    )
+    host[name] = wrapped
+    restore.push(() => {
+      host[name] = original
+    })
+  }
+  return () => restore.forEach((fn) => fn())
+}
+
+/** Route `/api/` calls to the scenarios, attributing each to the cell that made it; returns the uninstall. */
+export function installDesignFetch(win: Window = window): () => void {
   const nativeFetch = win.fetch.bind(win)
+  const originalFetch = win.fetch
+  const restoreTimers = installTaskBoundaries(win)
   const track = (event: Event) => {
+    // A press starts a task of its own; the release and click that follow it belong to the same one.
+    if (event.type === 'pointerdown' || event.type === 'keydown') startDesignTask()
     const cell = event.target instanceof Element ? event.target.closest(`[${CELL_ATTRIBUTE}]`) : null
     const id = cell?.getAttribute(CELL_ATTRIBUTE)
-    if (id) claimInteraction(id)
+    if (id) claimCell(id)
   }
-  for (const type of ['pointerdown', 'pointerup', 'click', 'keydown', 'keyup']) win.document.addEventListener(type, track, true)
+  const types = ['pointerdown', 'pointerup', 'click', 'keydown', 'keyup']
+  for (const type of types) win.document.addEventListener(type, track, true)
   win.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     if (!isDesignApiUrl(url)) return nativeFetch(input, init)
@@ -228,5 +289,10 @@ export function installDesignFetch(win: Window = window): void {
       })))
     }
     return answerDesignRequest(owner, url, init)
+  }
+  return () => {
+    for (const type of types) win.document.removeEventListener(type, track, true)
+    win.fetch = originalFetch
+    restoreTimers()
   }
 }

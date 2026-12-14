@@ -6,9 +6,10 @@ import { applyResolvedTheme, type ResolvedTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 
 import { ALL_SCENARIOS, addressCommand, addressQuery, addressUrl, type DesignAddress, isNavigation, parseAddress } from './address'
+import { categoriesOf, isDesignTag } from './catalog'
 import { ComponentIndex, type IndexFilters } from './component-index'
 import { ControlsForm } from './controls-panel'
-import { catalogItem, findEntry, InlineFrame, loadEntry } from './frame'
+import { catalogItem, entrySummary, findEntry, InlineFrame, loadEntry } from './frame'
 import { AutoIframe, type FrameTarget } from './frames'
 import { cloneJson, diffDataPatch, patchPaths } from './patch'
 import { isEditable, scenarioData } from './resolve'
@@ -94,6 +95,19 @@ function CodeBlock({ label, code }: { label: string; code: string }) {
   )
 }
 
+/** Filters with unknown tags or categories dropped (a stale link or a renamed folder). */
+function knownFilters(f: IndexFilters, entries: readonly DesignScenarioEntry[]): IndexFilters {
+  const category = f.category && categoriesOf(entries).includes(f.category) ? f.category : undefined
+  return { q: f.q ?? '', ...(category ? { category } : {}), tags: (f.tags ?? []).filter(isDesignTag) }
+}
+
+/** The index filters an address names, or none when it names none. */
+function filtersFromAddress(address: DesignAddress, entries: readonly DesignScenarioEntry[]): IndexFilters | undefined {
+  const unmatched = address.component && !findEntry(entries, address.component) ? address.component : undefined
+  if (!address.q && !address.category && !address.tags?.length && !unmatched) return undefined
+  return knownFilters({ q: address.q ?? unmatched ?? '', category: address.category, tags: address.tags ?? [] }, entries)
+}
+
 export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'iframe' }: { entries: readonly DesignScenarioEntry[]; renderMode?: RenderMode }) {
   const inline = renderMode === 'inline'
   const isPhone = useIsPhone()
@@ -119,13 +133,7 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
   const [edits, setEdits] = useState(readEdits)
   const [switcher, setSwitcher] = useState<{ mode: SwitcherMode; query?: string } | null>(null)
   // The index's search and filters: the URL's when it names any (a link, `--category`), else the last ones used.
-  const [filters, setFiltersState] = useState<IndexFilters>(() => {
-    const unmatched = address.component && !findEntry(entries, address.component) ? address.component : undefined
-    if (address.q || address.category || address.tags?.length || unmatched) {
-      return { q: address.q ?? unmatched ?? '', ...(address.category ? { category: address.category } : {}), tags: address.tags ?? [] }
-    }
-    return readIndexFilters()
-  })
+  const [filters, setFiltersState] = useState<IndexFilters>(() => filtersFromAddress(address, entries) ?? knownFilters(readIndexFilters(), entries))
   const [tab, setTab] = useState<'controls' | 'json'>('controls')
   const [dialog, setDialog] = useState<'save' | 'share' | null>(null)
   const canvasRef = useRef<HTMLDivElement>(null)
@@ -177,10 +185,19 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
   }
 
   useEffect(() => {
-    const onPop = () => setAddressState(readAddress())
+    const onPop = () => {
+      const next = readAddress()
+      setAddressState(next)
+      // Back to an index address restores that address's filters (none named: an unfiltered index).
+      if (!findEntry(entries, next.component)) {
+        const restored = filtersFromAddress(next, entries) ?? { q: '', tags: [] }
+        setFiltersState(restored)
+        writeIndexFilters(restored)
+      }
+    }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
-  }, [readAddress])
+  }, [readAddress, entries])
 
   const ensureLoaded = useCallback((e: DesignScenarioEntry) => {
     const key = e.component.toLowerCase()
@@ -337,8 +354,8 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
   // Gallery-level agent hook: same `set` as a frame, but it moves the whole gallery.
   useEffect(() => {
     window.__cezDesign = {
-      list: () => [...loaded.values()].map(catalogItem),
-      entries: () => entries.map(({ component, file, scenarioCount }) => ({ component, file, scenarioCount })),
+      list: () => [...loaded.values()].map((m) => catalogItem(m, findEntry(entries, m.component))),
+      entries: () => entries.map(entrySummary),
       set: async ({ component, scenario: id, theme, patch }) => {
         const e = findEntry(entries, component)
         if (!e) return
@@ -448,7 +465,14 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
   // No component picked: the component index is home.
   if (!entry && entries.length > 0) {
     const index = <ComponentIndex entries={entries} filters={filters} onFilters={setFilters} onPick={(c) => pickComponent(c)} phone={isPhone} onCopy={copyText} />
-    if (isPhone) return index
+    if (isPhone) {
+      return (
+        <>
+          {index}
+          {switcherNode}
+        </>
+      )
+    }
     return (
       <div className="grid h-dvh grid-rows-[48px_minmax(0,1fr)] bg-background text-foreground">
         <header className="relative flex min-w-0 items-center gap-3 border-b border-border bg-card px-3">

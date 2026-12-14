@@ -2,7 +2,7 @@ import type { GithubPrMergeStateResponse } from '@open-mercato/cezar-api-client'
 import { MutationObserver, QueryClient } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { answerDesignRequest, claimInteraction, createCellQueryClient, DESIGN_MAX_WAIT_MS, designWait, installDesignFetch, isDesignApiUrl, parseDesignApiUrl, registerDesignCell, takeRequestCell } from '../design/api'
+import { answerDesignRequest, claimCell, createCellQueryClient, DESIGN_MAX_WAIT_MS, designWait, installDesignFetch, isDesignApiUrl, parseDesignApiUrl, registerDesignCell, takeRequestCell } from '../design/api'
 import { createDesignLocks, installSandboxStubs } from '../design/sandbox'
 import type { DesignScenarioModule } from '../design/types'
 import { queryKeys } from './api/queries'
@@ -52,6 +52,7 @@ describe('design sandbox stubs', () => {
     const locks = createDesignLocks()
     await expect(locks.request('k', undefined, async () => 'ok')).resolves.toBe('ok')
     await expect(locks.request('k', { mode: 'shared', steal: true }, async () => 1)).rejects.toMatchObject({ name: 'NotSupportedError' })
+    await expect(locks.request('-reserved', async () => 1)).rejects.toMatchObject({ name: 'NotSupportedError' })
     await expect(locks.request('k', { ifAvailable: true, steal: true }, async () => 1)).rejects.toMatchObject({ name: 'NotSupportedError' })
     await expect(locks.request('k', { mode: 'weird' as 'shared' }, async () => 1)).rejects.toBeInstanceOf(TypeError)
     expect(locks.size()).toBe(0)
@@ -81,14 +82,13 @@ describe('design simulated API', () => {
   })
 
   it('rejects like native fetch when a Request init is invalid', async () => {
-    const originalFetch = window.fetch
-    installDesignFetch(window)
+    const uninstall = installDesignFetch(window)
     try {
       let call: Promise<Response> | undefined
       expect(() => (call = window.fetch(new Request('http://127.0.0.1/api/v1/thing'), { method: 'GET', body: 'x' }))).not.toThrow()
       await expect(call).rejects.toBeInstanceOf(TypeError)
     } finally {
-      window.fetch = originalFetch
+      uninstall()
     }
   })
 
@@ -109,6 +109,60 @@ describe('design simulated API', () => {
     expect(seen?.aborted).toBe(true)
     await vi.advanceTimersByTimeAsync(5000)
     expect(queryClient.getQueryData(['late'])).toBeUndefined()
+  })
+
+  it('turns a handler that throws synchronously into a 500 and clears the cap timer', async () => {
+    vi.useFakeTimers()
+    const mod: DesignScenarioModule = { component: 'X', scenarios: [], api: () => {
+      throw new Error('boom')
+    } }
+    unregister = registerDesignCell('frame', { mod, queryClient: new QueryClient() })
+    expect((await answerDesignRequest(takeRequestCell(), '/api/v1/x', undefined)).status).toBe(500)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('aborts the handler when the request itself is cancelled, and drops its writes', async () => {
+    vi.useFakeTimers()
+    const queryClient = new QueryClient()
+    let seen: AbortSignal | undefined
+    const mod: DesignScenarioModule = { component: 'X', scenarios: [], api: async (_, ctx) => {
+      seen = ctx.signal
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      ctx.queryClient.setQueryData(['late'], 'written')
+      return {}
+    } }
+    unregister = registerDesignCell('frame', { mod, queryClient })
+    const controller = new AbortController()
+    const answer = answerDesignRequest(takeRequestCell(), '/api/v1/slow', { signal: controller.signal })
+    answer.catch(() => {})
+    await vi.advanceTimersByTimeAsync(10)
+    controller.abort()
+    expect(seen?.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(queryClient.getQueryData(['late'])).toBeUndefined()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('blocks fetchQuery, defaults and direct cache writes past the cap', async () => {
+    vi.useFakeTimers()
+    const queryClient = new QueryClient()
+    const mod: DesignScenarioModule = { component: 'X', scenarios: [], api: async (_, { queryClient: client }) => {
+      await new Promise((resolve) => setTimeout(resolve, 5000))
+      await client.fetchQuery({ queryKey: ['fetched'], queryFn: () => 'written' })
+      await client.prefetchQuery({ queryKey: ['prefetched'], queryFn: () => 'written' })
+      await client.ensureQueryData({ queryKey: ['ensured'], queryFn: () => 'written' })
+      client.setQueryDefaults(['fetched'], { staleTime: 1 })
+      client.getQueryCache().build(client, { queryKey: ['built'] })
+      expect(client.getQueryCache().findAll()).toEqual([])
+      return {}
+    } }
+    unregister = registerDesignCell('frame', { mod, queryClient })
+    const answer = answerDesignRequest(takeRequestCell(), '/api/v1/slow', undefined)
+    await vi.advanceTimersByTimeAsync(DESIGN_MAX_WAIT_MS)
+    expect((await answer).status).toBe(500)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(queryClient.getQueryCache().getAll()).toEqual([])
+    expect(queryClient.getQueryDefaults(['fetched']).staleTime).toBeUndefined()
   })
 
   it('strips the API prefix and the project scope', () => {
@@ -132,15 +186,14 @@ describe('design simulated API', () => {
   })
 
   it('forwards the body and headers of a Request object', async () => {
-    const originalFetch = window.fetch
-    installDesignFetch(window)
+    const uninstall = installDesignFetch(window)
     const mod: DesignScenarioModule = { component: 'X', scenarios: [], api: ({ method, body, headers }) => ({ method, body, tag: headers.get('x-tag') }) }
     unregister = registerDesignCell('frame', { mod, queryClient: new QueryClient() })
     try {
       const response = await window.fetch(new Request('http://127.0.0.1/api/v1/thing', { method: 'POST', body: '{"a":1}', headers: { 'x-tag': 'one' } }))
       expect(await response.json()).toEqual({ method: 'POST', body: { a: 1 }, tag: 'one' })
     } finally {
-      window.fetch = originalFetch
+      uninstall()
     }
   })
 
@@ -167,12 +220,11 @@ describe('design simulated API', () => {
 })
 
 describe('design simulated API with several inline cells', () => {
-  const originalFetch = window.fetch
   const unregister: Array<() => void> = []
   afterEach(() => {
     unregister.splice(0).forEach((fn) => fn())
-    window.fetch = originalFetch
   })
+  const install = () => unregister.push(installDesignFetch(window))
   const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0))
   const cell = (id: string, state: string) => {
     const queryClient = createCellQueryClient(id, { queries: { retry: false }, mutations: { retry: false } })
@@ -185,14 +237,14 @@ describe('design simulated API with several inline cells', () => {
     queryClient.fetchQuery({ queryKey: ['poll'], queryFn: () => window.fetch('/api/v1/p/default/state').then((r) => r.json()) })
 
   it('answers each request from the cell that made it, not the one last touched', async () => {
-    installDesignFetch(window)
+    install()
     const ready = cell('ready', 'ready')
     const queued = cell('queued', 'queued')
     // A click in `ready`, then `queued`'s timer poll in the same task and in a later one.
-    claimInteraction('ready')
+    claimCell('ready')
     await expect(poll(queued)).resolves.toEqual({ state: 'queued' })
     await nextTask()
-    claimInteraction('ready')
+    claimCell('ready')
     await nextTask()
     await expect(poll(queued)).resolves.toEqual({ state: 'queued' })
     const merge = new MutationObserver(ready, { mutationFn: () => window.fetch('/api/v1/merge', { method: 'POST' }).then((r) => r.json()) })
@@ -200,16 +252,16 @@ describe('design simulated API with several inline cells', () => {
   })
 
   it('gives a synchronous fetch its own cell even when another cell claimed this task', async () => {
-    installDesignFetch(window)
+    install()
     cell('ready', 'ready')
     const queued = cell('queued', 'queued')
-    claimInteraction('ready')
-    claimInteraction('queued')
+    claimCell('ready')
+    claimCell('queued')
     await expect(poll(queued)).resolves.toEqual({ state: 'queued' })
   })
 
   it('leaves a fetch after an await pending when this task holds mismatched claims', async () => {
-    installDesignFetch(window)
+    install()
     const ready = cell('ready', 'ready')
     const queued = cell('queued', 'queued')
     // `ready` claims but returns without a fetch; `queued` fetches only after an await.
@@ -222,7 +274,7 @@ describe('design simulated API with several inline cells', () => {
   })
 
   it('answers every fetch of one cell in a task, after awaits too', async () => {
-    installDesignFetch(window)
+    install()
     cell('ready', 'ready')
     const queued = cell('queued', 'queued')
     const both = queued.fetchQuery({ queryKey: ['two'], queryFn: async () => {
@@ -234,11 +286,25 @@ describe('design simulated API with several inline cells', () => {
     await expect(both).resolves.toEqual([{ state: 'queued' }, { state: 'queued' }])
   })
 
-  it('leaves a request no cell made pending once the click that started nothing has passed', async () => {
-    installDesignFetch(window)
+  it("never answers a timer's fetch from a cell that claimed an earlier task", async () => {
+    install()
     cell('ready', 'ready')
     cell('queued', 'queued')
-    claimInteraction('ready')
+    // The timer was queued first, so it runs before the claim's own clear would.
+    let late: Promise<Response> | undefined
+    setTimeout(() => {
+      late = window.fetch('/api/v1/p/default/state')
+    }, 0)
+    claimCell('ready')
+    await nextTask()
+    expect(await settled(late!)).toBe('pending')
+  })
+
+  it('leaves a request no cell made pending once the click that started nothing has passed', async () => {
+    install()
+    cell('ready', 'ready')
+    cell('queued', 'queued')
+    claimCell('ready')
     await nextTask()
     expect(await settled(window.fetch('/api/v1/p/default/state'))).toBe('pending')
   })

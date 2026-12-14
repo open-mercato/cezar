@@ -104,6 +104,12 @@ if (filtering || values.list) {
     console.error('--html builds one named component: npm run design -- <Component> --html')
     process.exit(1)
   }
+  // Scenario ids and patches belong to one component; only `--scenarios all` fits every match.
+  const picked = values.scenarios ?? values.scenario
+  if (values.patch || values.scenario || (picked && picked.trim() !== 'all')) {
+    console.error('--scenario, --scenarios <ids> and --patch name one component\'s scenarios; with --category/--tag, use --scenarios all or name the component instead.')
+    process.exit(1)
+  }
   const catalog = files.map((full) => ({ ...readScenarioMeta(full), file: relative(srcRootOf(full), full).split(sep).join('/') }))
   selected = findComponents(catalog, { ...(values.category ? { category: values.category } : {}), tags: tagFilters }).map((h) => h.entry)
   if (selected.length === 0) {
@@ -202,13 +208,12 @@ console.log(`design ready in ${readyMs}ms -> ${url}`)
 if (filtering) console.log(`${selected.length} matching: ${selected.map((c) => c.component).join(', ')}`)
 
 if (filtering && (values['shot-dir'] || values.sheet)) {
-  // One sheet (or one folder of cells) per matching component, each on its first scenario unless --scenarios says otherwise.
-  const requestedScenarios = resolveOptionalScenarios(values.scenarios ?? values.scenario)
-  const everyScenario = requestedScenarios?.length === 1 && requestedScenarios[0] === 'all'
+  // One sheet (or one folder of cells) per matching component, each on its first scenario unless --scenarios all.
+  const everyScenario = values.scenarios?.trim() === 'all'
   try {
     for (const item of selected) {
       const first = item.scenarios?.[0]?.id
-      const scenarios = everyScenario ? undefined : (requestedScenarios ?? (first ? [first] : undefined))
+      const scenarios = everyScenario || !first ? undefined : [first]
       const slug = item.component.replace(/[^A-Za-z0-9-]/g, '')
       const result = await captureDesignScreenshots({
         baseUrl,

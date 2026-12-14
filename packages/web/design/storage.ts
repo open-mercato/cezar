@@ -1,3 +1,4 @@
+import { isDesignTag } from './catalog'
 import type { MergePatch } from './patch'
 
 // Local, per-browser conveniences only. The URL stays the address; nothing here is required.
@@ -75,7 +76,7 @@ export interface StoredIndexFilters {
 /** The component index's search and filters, restored on reload when the URL names none. */
 export function readIndexFilters(): StoredIndexFilters {
   const value = read<Record<string, unknown>>(INDEX_KEY, {})
-  const tags = Array.isArray(value.tags) ? value.tags.filter((t): t is string => typeof t === 'string') : []
+  const tags = Array.isArray(value.tags) ? [...new Set(value.tags.filter(isDesignTag))] : []
   return {
     q: typeof value.q === 'string' ? value.q : '',
     ...(typeof value.category === 'string' && value.category ? { category: value.category } : {}),

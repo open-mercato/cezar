@@ -1,5 +1,6 @@
 import type { ResolvedTheme } from '@/lib/theme'
 
+import { isDesignTag } from './catalog'
 import { type MergePatch, parsePatch } from './patch'
 
 /** `scenario=all` shows every scenario stacked; no scenario means the component's first one. */
@@ -48,7 +49,8 @@ export function parseAddress(search: string): DesignAddress {
   if (q) out.q = q
   const category = params.get('category')
   if (category) out.category = category
-  const tags = params.get('tags')?.split(',').map((t) => t.trim()).filter(Boolean)
+  // An unknown tag (a stale link, a typo) is dropped rather than filtering everything out.
+  const tags = params.get('tags')?.split(',').map((t) => t.trim()).filter(isDesignTag)
   if (tags?.length) out.tags = [...new Set(tags)]
   return out
 }
@@ -97,13 +99,13 @@ export function addressCommand(address: DesignAddress, opts: { sheet?: string } 
   return parts.join(' ')
 }
 
-/** The CLI line for the component index's filters: list them, or capture a sheet per matching component. */
+/** The CLI line for the component index's filters: list them, or capture a sheet per matching component. The CLI has no search, so `q` is never part of it. */
 export function indexCommand(filters: { category?: string; tags?: readonly string[] }): string {
   const parts = ['npm run design --']
   if (filters.category) parts.push('--category', shellQuote(filters.category))
   for (const tag of filters.tags ?? []) parts.push('--tag', shellQuote(tag))
   if (parts.length === 1) return 'npm run design -- --list'
-  const name = [filters.category, ...(filters.tags ?? [])].filter(Boolean).join('-').replace(/[^A-Za-z0-9-]/g, '')
-  parts.push('--sheet', shellQuote(`${name}.png`), '--no-open')
+  const name = [filters.category, ...(filters.tags ?? [])].filter(Boolean).join('-').replace(/[^A-Za-z0-9-]/g, '').replace(/^-+|-+$/g, '')
+  parts.push('--sheet', shellQuote(`${name || 'components'}.png`), '--no-open')
   return parts.join(' ')
 }

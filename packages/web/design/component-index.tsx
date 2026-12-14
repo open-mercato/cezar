@@ -1,5 +1,5 @@
 import { ChevronRightIcon, SearchIcon, SlidersHorizontalIcon, XIcon } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 
 import { cn } from '@/lib/utils'
 
@@ -224,6 +224,7 @@ function DesktopIndex({
   const model = useIndexModel(entries, filters)
   const shownTags = [...new Set([...filters.tags, ...model.top])]
   const active = Boolean(filters.category) || filters.tags.length > 0
+  const searching = filters.q.trim().length > 0
   const command = indexCommand(filters)
   const setCategory = (c: string | undefined) => {
     const next: IndexFilters = { q: filters.q, tags: filters.tags }
@@ -318,15 +319,21 @@ function DesktopIndex({
             ))}
           </div>
         ) : null}
-        <div className="flex items-center gap-2 overflow-x-auto rounded-lg border border-border bg-background px-2.5 py-1.5">
-          <span className="text-[11px] text-muted-foreground">CLI</span>
-          <code data-slot="design-index-cli" className="font-mono text-xs whitespace-nowrap">
-            {command}
-          </code>
-          <button type="button" onClick={() => onCopy?.(command)} className="ml-auto shrink-0 rounded-md border border-border px-2 text-[11px] text-muted-foreground hover:text-foreground">
-            Copy
-          </button>
-        </div>
+        {/* The CLI has no search: hide the line while only a search narrows the index, and say so beside filters. */}
+        {searching && !active ? null : (
+          <div className="flex items-center gap-2 overflow-x-auto rounded-lg border border-border bg-background px-2.5 py-1.5">
+            <span className="text-[11px] text-muted-foreground">CLI</span>
+            <code data-slot="design-index-cli" className="font-mono text-xs whitespace-nowrap">
+              {command}
+            </code>
+            {searching ? <span data-slot="design-index-cli-note" className="shrink-0 text-[11px] text-muted-foreground">search not included</span> : null}
+            {onCopy ? (
+              <button type="button" onClick={() => onCopy(command)} className="ml-auto shrink-0 rounded-md border border-border px-2 text-[11px] text-muted-foreground hover:text-foreground">
+                Copy
+              </button>
+            ) : null}
+          </div>
+        )}
       </div>
       {model.results.length === 0 ? (
         <p className="py-10 text-center text-sm text-muted-foreground">
@@ -364,6 +371,7 @@ function PhoneIndex({
   onPick: (component: string) => void
 }) {
   const [draft, setDraft] = useState<IndexFilters | null>(null)
+  const filterButton = useRef<HTMLButtonElement>(null)
   const model = useIndexModel(entries, filters)
   const active = (filters.category ? 1 : 0) + filters.tags.length
   const filtered = active > 0 || filters.q.trim().length > 0
@@ -416,8 +424,10 @@ function PhoneIndex({
           </label>
           <button
             type="button"
+            ref={filterButton}
             data-slot="design-index-filter"
             aria-haspopup="dialog"
+            aria-expanded={draft !== null}
             onClick={() => setDraft({ ...filters, tags: [...filters.tags] })}
             className={cn('flex shrink-0 items-center gap-1.5 rounded-lg border border-border px-3 text-sm text-muted-foreground', active > 0 && 'border-primary/50 bg-primary/15 text-foreground')}
           >
@@ -438,7 +448,12 @@ function PhoneIndex({
       </header>
       <ul className="min-h-0 overflow-auto pb-4">
         {model.results.length === 0 ? (
-          <li className="px-4 py-10 text-center text-sm text-muted-foreground">No component matches.</li>
+          <li className="px-4 py-10 text-center text-sm text-muted-foreground">
+            No component matches.{' '}
+            <button type="button" className="underline" onClick={() => onFilters({ q: '', tags: [] })}>
+              Clear search and filters
+            </button>
+          </li>
         ) : filtered ? (
           <>
             <li className="px-3.5 pt-2 text-xs text-muted-foreground">
@@ -457,7 +472,7 @@ function PhoneIndex({
           ))
         )}
       </ul>
-      {draft ? <FilterSheet entries={entries} draft={draft} onDraft={setDraft} onCancel={() => setDraft(null)} onApply={() => { onFilters(draft); setDraft(null) }} /> : null}
+      {draft ? <FilterSheet entries={entries} draft={draft} returnFocus={filterButton} onDraft={setDraft} onCancel={() => setDraft(null)} onApply={() => { onFilters(draft); setDraft(null) }} /> : null}
     </div>
   )
 }
@@ -468,14 +483,44 @@ function FilterSheet({
   onDraft,
   onCancel,
   onApply,
+  returnFocus,
 }: {
   entries: readonly DesignScenarioEntry[]
   draft: IndexFilters
   onDraft: (next: IndexFilters) => void
   onCancel: () => void
   onApply: () => void
+  returnFocus: RefObject<HTMLElement | null>
 }) {
   const model = useIndexModel(entries, draft)
+  const dialog = useRef<HTMLDivElement>(null)
+  // Modal: focus moves in, Tab stays inside, and closing returns it to the Filter button.
+  useEffect(() => {
+    const opener = returnFocus.current
+    dialog.current?.focus()
+    return () => opener?.focus()
+  }, [returnFocus])
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      onCancel()
+      return
+    }
+    if (e.key !== 'Tab' || !dialog.current) return
+    const focusable = [...dialog.current.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+    const first = focusable[0]
+    const last = focusable[focusable.length - 1]
+    if (!first || !last) return
+    const at = document.activeElement
+    if (e.shiftKey && (at === first || at === dialog.current)) {
+      e.preventDefault()
+      last.focus()
+    } else if (!e.shiftKey && at === last) {
+      e.preventDefault()
+      first.focus()
+    }
+  }
   const n = model.results.length
   const setCategory = (c: string | undefined) => {
     const next: IndexFilters = { q: draft.q, tags: draft.tags }
@@ -485,7 +530,16 @@ function FilterSheet({
   const big = 'leading-7 px-3 text-[13px]'
   return (
     <div role="presentation" className="fixed inset-0 z-50 flex items-end bg-black/50" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
-      <div role="dialog" aria-label="Filter components" data-slot="design-index-sheet" className="flex max-h-[84dvh] w-full flex-col rounded-t-2xl border-t border-border bg-card pb-[env(safe-area-inset-bottom)] shadow-2xl">
+      <div
+        ref={dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Filter components"
+        data-slot="design-index-sheet"
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+        className="flex max-h-[84dvh] w-full flex-col rounded-t-2xl border-t border-border bg-card pb-[env(safe-area-inset-bottom)] shadow-2xl outline-none"
+      >
         <div aria-hidden="true" className="mx-auto mt-2 mb-0.5 h-1 w-9 rounded-full bg-muted-foreground/40" />
         <div className="flex items-center px-3.5 pt-1.5 pb-2 text-sm font-semibold">
           Filter

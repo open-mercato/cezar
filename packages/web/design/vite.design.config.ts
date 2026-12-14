@@ -241,6 +241,33 @@ function readTagsLiteral(text: string): string[] | undefined {
   return [...m[1]!.matchAll(/(['"])([^'"]+)\1/g)].map((t) => t[2]!)
 }
 
+/** Index of the `)` closing a call whose arguments start at `from`, skipping strings and comments. */
+function callEnd(src: string, from: number): number {
+  let depth = 1
+  let quote: string | null = null
+  for (let i = from; i < src.length; i++) {
+    const ch = src[i]!
+    if (quote) {
+      if (ch === '\\') i += 1
+      else if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '/' && src[i + 1] === '/') {
+      const nl = src.indexOf('\n', i + 2)
+      i = nl >= 0 ? nl : src.length
+    } else if (ch === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2)
+      i = end >= 0 ? end + 1 : src.length
+    } else if (ch === "'" || ch === '"' || ch === '`') quote = ch
+    else if (ch === '(' || ch === '[' || ch === '{') depth += 1
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return src.length
+}
+
 /**
  * Extract the component name, scenario count and scenario ids/labels from a `*.scenarios.tsx`
  * file without importing it, so discovery stays instant and modules compile only when picked.
@@ -256,12 +283,14 @@ export function readScenarioMeta(file: string): ScenarioFileMeta {
   // the file (a helper's `scenarios: [`) is not mistaken for the module's list.
   const defMatch = /\bdefineScenarios\s*(?:<[\s\S]*?>)?\s*\(/.exec(src)
   const searchFrom = defMatch ? defMatch.index + defMatch[0].length : 0
+  // Tags are read only inside the call, so a helper or another export after it is never the module's.
+  const callStop = defMatch ? callEnd(src, searchFrom) : src.length
   const compMatch = /component:\s*['"]([^'"]+)['"]/.exec(src.slice(searchFrom)) ?? /component:\s*['"]([^'"]+)['"]/.exec(src)
   const component = compMatch?.[1] ?? file
 
   const scenariosMatch = /scenarios\s*:\s*\[/.exec(src.slice(searchFrom))
   if (!scenariosMatch) {
-    const tags = readTagsLiteral(src.slice(searchFrom))
+    const tags = readTagsLiteral(src.slice(searchFrom, callStop))
     return { component, ...(tags ? { tags } : {}) }
   }
 
@@ -322,7 +351,7 @@ export function readScenarioMeta(file: string): ScenarioFileMeta {
     i += 1
   }
   // The module's own `tags` sits beside `scenarios`, never inside it (a scenario's data may hold a `tags` key).
-  const tags = readTagsLiteral(src.slice(searchFrom, searchFrom + scenariosMatch.index)) ?? readTagsLiteral(src.slice(i))
+  const tags = readTagsLiteral(src.slice(searchFrom, searchFrom + scenariosMatch.index)) ?? readTagsLiteral(src.slice(i, Math.max(i, callStop)))
   return { component, scenarioCount: count, ...(scenarios.length === count ? { scenarios } : {}), ...(tags ? { tags } : {}) }
 }
 

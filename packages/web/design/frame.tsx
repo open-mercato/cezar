@@ -11,6 +11,7 @@ import { CELL_ATTRIBUTE, createCellQueryClient, registerDesignCell } from './api
 import type { FrameTarget } from './frames'
 import type { MergePatch } from './patch'
 import { isEditable, resolveScenario } from './resolve'
+import { categoryOf } from './catalog'
 import type { DesignScenario, DesignScenarioEntry, DesignScenarioModule } from './types'
 
 export interface DesignCatalogItem {
@@ -20,6 +21,14 @@ export interface DesignCatalogItem {
   themes: ResolvedTheme[]
   /** JSON Schema of a scenario's `data` when the module has controls. */
   schema?: unknown
+  /** The index's tags and category (the scenario file's folder). */
+  tags: string[]
+  category?: string
+}
+
+/** One discovered component as the agent hook reports it, loaded or not. */
+export function entrySummary({ component, file, scenarioCount, tags }: DesignScenarioEntry) {
+  return { component, file, scenarioCount, category: categoryOf(file), tags: [...(tags ?? [])] }
 }
 
 declare global {
@@ -28,7 +37,7 @@ declare global {
       /** Loaded modules with their scenarios (frame mode loads only the one it shows). */
       list: () => DesignCatalogItem[]
       /** Every discovered component, loaded or not. */
-      entries?: () => Array<{ component: string; file?: string; scenarioCount?: number }>
+      entries?: () => Array<{ component: string; file?: string; scenarioCount?: number; category?: string; tags?: string[] }>
       /** Show a component/scenario/theme (+ patch); resolves once it has rendered. */
       set: (next: { component: string; scenario: string; theme: ResolvedTheme; patch?: MergePatch }) => Promise<void> | void
       /** Painted height of the shown scenario, portalled overlays included (screenshot clipping). */
@@ -111,7 +120,7 @@ export function measureShownHeight(doc: Document = document): number {
   return canvas ? measureFrameExtent(canvas, doc).height : doc.documentElement.scrollHeight
 }
 
-export function catalogItem(mod: DesignScenarioModule): DesignCatalogItem {
+export function catalogItem(mod: DesignScenarioModule, entry?: DesignScenarioEntry): DesignCatalogItem {
   let schema: unknown
   if (mod.controls) {
     try {
@@ -126,6 +135,8 @@ export function catalogItem(mod: DesignScenarioModule): DesignCatalogItem {
     widths: [...(mod.widths ?? [375, 768, 1280])],
     themes: [...(mod.themes ?? ['dark', 'light'])],
     ...(schema ? { schema } : {}),
+    tags: [...(mod.tags ?? entry?.tags ?? [])],
+    ...(entry ? { category: categoryOf(entry.file) } : {}),
   }
 }
 
@@ -443,8 +454,8 @@ export function FrameHost({ entries, initial }: { entries: readonly DesignScenar
 
   useEffect(() => {
     window.__cezDesign = {
-      list: () => [...loaded.current.values()].map(catalogItem),
-      entries: () => entries.map(({ component, file, scenarioCount }) => ({ component, file, scenarioCount })),
+      list: () => [...loaded.current.values()].map((m) => catalogItem(m, findEntry(entries, m.component))),
+      entries: () => entries.map(entrySummary),
       set: async ({ component, scenario: scenarioId, theme, patch }: FrameTarget) => {
         const request = ++seq.current
         let mod = loaded.current.get(component.toLowerCase())

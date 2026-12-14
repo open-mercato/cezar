@@ -37,6 +37,7 @@ export function createDesignLocks() {
       // The same refusals as the real API.
       if (mode !== 'exclusive' && mode !== 'shared') return Promise.reject(new TypeError(`'${String(mode)}' is not a valid lock mode.`))
       if (typeof callback !== 'function') return Promise.reject(new TypeError('A lock request needs a callback.'))
+      if (String(name).startsWith('-')) return Promise.reject(new DOMException('Lock names starting with "-" are reserved.', 'NotSupportedError'))
       if (options.steal && (mode === 'shared' || options.ifAvailable || signal)) {
         return Promise.reject(new DOMException('steal cannot be combined with a shared mode, ifAvailable or a signal.', 'NotSupportedError'))
       }

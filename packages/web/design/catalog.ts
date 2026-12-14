@@ -126,10 +126,15 @@ export function topTags(entries: readonly CatalogItem[], n = 8): DesignTag[] {
   return [...DESIGN_TAGS].filter((t) => count(t) > 0).sort((a, b) => count(b) - count(a)).slice(0, n)
 }
 
+export const MIN_TAGS = 2
+export const MAX_TAGS = 4
+
 /** Problems with a module's declared tags, empty when it is fine. */
 export function tagIssues(tags: readonly string[] | undefined): string[] {
   if (!tags || tags.length === 0) return ['no tags: declare 2–4 from the fixed set']
   const issues = tags.filter((t) => !isDesignTag(t)).map((t) => `unknown tag "${t}"`)
   if (new Set(tags).size !== tags.length) issues.push('duplicate tags')
+  const distinct = new Set(tags).size
+  if (distinct < MIN_TAGS || distinct > MAX_TAGS) issues.push(`${distinct} tags: declare ${MIN_TAGS}–${MAX_TAGS}`)
   return issues
 }

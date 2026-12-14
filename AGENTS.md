@@ -248,7 +248,7 @@ checkout's live task data (PR #2430). Task data the test env created itself ther
 For isolated component work in `packages/web`, colocate a `*.scenarios.tsx` file beside the component using `defineScenarios` (`packages/web/design/types.ts`):
 
 ```bash
-npm run design -- --no-open                                   # Workbench, ⌘K switcher open
+npm run design -- --no-open                                   # Workbench on the component index (⌘K switches)
 npm run design -- GithubMergeBox --no-open                    # starts on that component
 npm run design -- GithubMergeBox --widths 375,768,1280 --themes dark,light --sheet merge-box-sheet.png
 npm run design -- GithubMergeBox --shot-dir merge-box-cells
