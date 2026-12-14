@@ -132,8 +132,13 @@ export function isMacOsQuarantined(
   return quarantined;
 }
 
-/** Safe, path-free user hint (safe for CORS-open `/api/v1/health` as well as provider status). */
+/**
+ * Safe, path-free user hint (safe for CORS-open `/api/v1/health` as well as provider status).
+ * It names `xattr`, not "approve it in Terminal": some terminals run a quarantined CLI without a
+ * prompt and never set the approval bit (#2801).
+ */
 export function macOsQuarantineHint(executable: string): string {
   const name = basename(executable.replaceAll('\\', '/')) || executable;
-  return `macOS Gatekeeper has quarantined \`${name}\` — run it once in Terminal and approve it, or remove its \`com.apple.quarantine\` attribute with \`xattr\`.`;
+  const target = name === executable ? `"$(command -v ${name})"` : `<path to ${name}>`;
+  return `macOS Gatekeeper has quarantined \`${name}\`. To allow it, run in Terminal: \`xattr -d com.apple.quarantine ${target}\``;
 }

@@ -139,6 +139,11 @@ describe('macos-quarantine', () => {
     expect(hint).not.toContain('/Users/');
   });
 
+  it('gives a command that can be pasted when the CLI is found by name', () => {
+    expect(macOsQuarantineHint('codex')).toContain('`xattr -d com.apple.quarantine "$(command -v codex)"`');
+    expect(macOsQuarantineHint('/opt/tools/codex')).toContain('`xattr -d com.apple.quarantine <path to codex>`');
+  });
+
   it.runIf(process.platform === 'darwin')(
     'reads real macOS com.apple.quarantine xattrs and invalidates on xattr updates',
     () => {
