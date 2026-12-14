@@ -277,20 +277,45 @@ export function isOauthRefreshContention(message: string): boolean {
   return OAUTH_REFRESH_RACE_PATTERN.test(message);
 }
 
-/** A refresh Claude Code never sent or could not store (`OAuthRefreshStoreRefusedError`,
- *  `OAuthRefreshDiskFullError`): the stored login is untouched, and signing in again fixes neither. */
+/** `OAuthRefreshStoreRefusedError`: the refreshed login could not be written to the Keychain. */
+const OAUTH_REFRESH_KEYCHAIN_PATTERN = /\bcould not be refreshed: can'?t save to the macos keychain\b/i;
+/** `OAuthRefreshDiskFullError`: the disk holding the config dir is full. */
+const OAUTH_REFRESH_DISK_FULL_PATTERN = /\bcould not be refreshed: the disk\b[^\n|]{0,120}\bis full\b/i;
+
+/** Claude Code could not store its refreshed login in the macOS Keychain (locked, or sandboxed). */
+export function isOauthRefreshKeychainFailure(message: string): boolean {
+  return OAUTH_REFRESH_KEYCHAIN_PATTERN.test(message);
+}
+
+/** Claude Code could not store its refreshed login because the disk is full. */
+export function isOauthRefreshDiskFull(message: string): boolean {
+  return OAUTH_REFRESH_DISK_FULL_PATTERN.test(message);
+}
+
+/** A refresh Claude Code lost, never sent or could not store: the stored login is untouched, and
+ *  signing in again fixes none of them. */
 const LOCAL_REFRESH_FAILURE_PATTERNS = [
   OAUTH_REFRESH_RACE_PATTERN,
-  /\bcould not be refreshed: can'?t save to the macos keychain\b/i,
-  /\bcould not be refreshed: the disk\b[^\n]{0,120}\bis full\b/i,
+  OAUTH_REFRESH_KEYCHAIN_PATTERN,
+  OAUTH_REFRESH_DISK_FULL_PATTERN,
 ] as const;
 
-export function isRuntimeProviderAuthFailure(message: string): boolean {
-  // Claude Code wraps these in "Failed to authenticate: …", which would otherwise latch a live login.
-  if (!isDefinitiveProviderAuthFailure(message)
-    && LOCAL_REFRESH_FAILURE_PATTERNS.some((pattern) => pattern.test(message))) return false;
+/** One error can carry several CLI lines: `claudeExitMessage` joins the stderr tail with " | ". */
+const MESSAGE_SEGMENT_SEPARATOR = /\r?\n|\s\|\s/;
+
+function matchesRuntimeAuthPattern(text: string): boolean {
   return [...RUNTIME_AUTH_FAILURE_PATTERNS, ...RUNTIME_API_KEY_FAILURE_PATTERNS]
-    .some((pattern) => pattern.test(message));
+    .some((pattern) => pattern.test(text));
+}
+
+export function isRuntimeProviderAuthFailure(message: string): boolean {
+  if (isDefinitiveProviderAuthFailure(message)) return true;
+  // Claude Code wraps local refresh failures in "Failed to authenticate: …", which would otherwise
+  // latch a live login. Only those lines are exempt: a real rejection beside one still latches.
+  const segments = message.split(MESSAGE_SEGMENT_SEPARATOR);
+  const exempt = (segment: string): boolean => LOCAL_REFRESH_FAILURE_PATTERNS.some((pattern) => pattern.test(segment));
+  if (!segments.some(exempt)) return matchesRuntimeAuthPattern(message);
+  return matchesRuntimeAuthPattern(segments.filter((segment) => !exempt(segment)).join('\n'));
 }
 
 export function isDefinitiveProviderAuthFailure(message: string): boolean {

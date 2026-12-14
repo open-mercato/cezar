@@ -258,6 +258,22 @@ describe('runtime provider authentication failures', () => {
     expect(isOauthRefreshContention(message)).toBe(!/keychain|disk/i.test(message));
   });
 
+  // `claudeExitMessage` joins the stderr tail with " | ": an exempt line must not hide a real rejection.
+  it.each([
+    'claude CLI exited with code 1 — Failed to refresh OAuth token: another Claude Code process is refreshing it | Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.',
+    'Failed to authenticate: OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock\nFailed to authenticate: OAuth token revoked. Please log in again or contact your administrator.',
+    "claude CLI exited with code 1 — Failed to authenticate: OAuth access token could not be refreshed: can't save to the macOS Keychain. Unlock it, retry, or sign in again | Not logged in · Please run /login",
+    'claude CLI exited with code 1 — Failed to authenticate: OAuth access token could not be refreshed: the disk that holds the Claude Code config directory is full; try again | Not logged in · Please run /login',
+  ])('latches a real rejection beside a local refresh failure: %s', (message) => {
+    expect(isRuntimeProviderAuthFailure(message)).toBe(true);
+  });
+
+  it('does not latch when every line is a local refresh failure', () => {
+    expect(isRuntimeProviderAuthFailure(
+      "claude CLI exited with code 1 — Failed to authenticate: OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock | Failed to authenticate: OAuth access token could not be refreshed: can't save to the macOS Keychain. Unlock it",
+    )).toBe(false);
+  });
+
   it('still latches a dead login that mentions the refresh race', () => {
     const message = 'Failed to authenticate: OAuth session expired and could not be refreshed (another Claude Code process is refreshing it)';
     expect(isRuntimeProviderAuthFailure(message)).toBe(true);
