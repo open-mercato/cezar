@@ -323,7 +323,7 @@ export function ChatFirstTask({
             {phone ? null : (
               // The views' card floats at the chat's top-right, left of the scrollbar, in the space the
               // scroller's padding keeps free: never over the chat or an open pane (task-view-compact).
-              <div data-slot="task-rail-gutter" className="absolute top-3 right-4 z-20">
+              <div data-slot="task-rail-gutter" className="absolute top-3 right-[19px] z-20">
                 <IconRail
                   run={run}
                   pane={pane}

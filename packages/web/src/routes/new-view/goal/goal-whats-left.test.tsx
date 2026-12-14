@@ -406,7 +406,8 @@ describe('GoalWhatsLeftControl', () => {
   it('shows the checklist on recurring goals, with Mark done left to the ⋯ menu (item-e188be)', () => {
     renderControl({ goal: baseGoal({ kind: 'ongoing' }), tasks: [task({ taskState: 'in_progress' })] })
     expect(document.querySelector('[data-slot="goal-mark-done"]')).toBeNull()
-    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toContain('1 left')
+    // The count lives in the checklist itself; the desktop header stays quiet while items are open.
+    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')).toBeNull()
   })
 
   it('says when a routine goal with an empty checklist runs next, without "All caught up" or a primary Mark done (item-e188be)', () => {
@@ -456,16 +457,10 @@ describe('GoalWhatsLeftControl', () => {
     expect(onMarkDone).toHaveBeenCalledWith(undefined)
   })
 
-  it('counts open items, marks done with their titles, and the count is a shortcut to the sidebar checklist', () => {
+  it('shows no open count in the desktop header and marks done with the open titles', () => {
     const goal = baseGoal({ checklist: { gaps: [{ id: 'flag', title: 'Drop old feature flag' }] } })
-    const { onMarkDone, onShowChecklist } = renderControl({ goal, tasks: [task({ taskState: 'failed', title: 'Fix checkout crash' })] })
-    const trigger = document.querySelector('[data-slot="goal-whats-left-trigger"]') as HTMLButtonElement
-    expect(trigger.textContent).toBe('2 left')
-    expect(trigger.getAttribute('aria-controls')).toBe('goal-checklist')
-    fireEvent.click(trigger)
-    expect(onShowChecklist).toHaveBeenCalledTimes(1)
-    // No popover any more: the checklist lives in the sidebar.
-    expect(document.querySelector('[data-slot="goal-whats-left-popover"]')).toBeNull()
+    const { onMarkDone } = renderControl({ goal, tasks: [task({ taskState: 'failed', title: 'Fix checkout crash' })] })
+    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')).toBeNull()
     fireEvent.click(document.querySelector('[data-slot="goal-mark-done"]')!)
     expect(onMarkDone).toHaveBeenCalledWith(['Fix checkout crash', 'Drop old feature flag'])
   })
@@ -529,7 +524,8 @@ describe('GoalWhatsLeftControl', () => {
       </QueryClientProvider>,
     )
     const trigger = () => document.querySelector('[data-slot="goal-whats-left-trigger"]')
-    await waitFor(() => expect(trigger()?.textContent).toContain('1 left'))
+    await waitFor(() => expect(document.querySelector('[data-slot="goal-mark-done"]')).not.toBeNull())
+    expect(trigger()).toBeNull()
     applyGoalChange(client, JSON.stringify({ managerId: 'ws' }))
     await waitFor(() => expect(trigger()?.textContent).toContain('Nothing left'))
     expect(read).toHaveBeenCalledTimes(2)

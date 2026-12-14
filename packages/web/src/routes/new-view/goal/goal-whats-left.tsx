@@ -586,7 +586,8 @@ export function GoalWhatsLeftControl({
           <span className="max-lg:sr-only">Mark goal as done</span>
         </Button>
       )}
-      <Button
+      {/* "N left" is the checklist's own job; the header speaks only when nothing is left. */}
+      {openCount > 0 ? null : <Button
         type="button"
         variant="ghost"
         size="sm"
@@ -597,8 +598,8 @@ export function GoalWhatsLeftControl({
         onClick={onShowChecklist}
       >
         {/* A caught-up routine goal says when it runs next instead (item-e188be). */}
-        <span className="tabular-nums">{openCount > 0 ? `${openCount} left` : routineLine?.text ?? 'Nothing left'}</span>
-      </Button>
+        <span className="tabular-nums">{routineLine?.text ?? 'Nothing left'}</span>
+      </Button>}
     </div>
   )
 }
