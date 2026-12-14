@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { addressCommand, addressQuery, indexCommand, parseAddress } from '../design/address'
 import { categoryOf, DESIGN_TAGS, describeDesignTags, findComponents, tagIssues, topTags } from '../design/catalog'
@@ -63,15 +63,23 @@ describe('design component tags', () => {
 describe('design scenario groups', () => {
   const sc = (id: string, group?: string) => ({ id, label: id, ...(group ? { group } : {}) })
 
-  it('every grouped module opens its first group on its first scenario, and discovery reads the same groups the module declares', async () => {
-    for (const file of findScenarioFiles(srcDir)) {
-      const rel = relative(srcDir, file)
-      const fromText = readScenarioMeta(file).scenarios ?? []
-      expect(groupIssues(fromText), rel).toEqual([])
-      const mod = ((await import(/* @vite-ignore */ file)) as { default: { scenarios: { id: string; group?: string }[] } }).default
-      // A computed `group` would be invisible to the switcher and the CLI: keep it a string literal.
-      expect(fromText.map((s) => `${s.id}:${s.group ?? ''}`), rel).toEqual(mod.scenarios.map((s) => `${s.id}:${s.group ?? ''}`))
-    }
+  type ScenarioModule = { default: { scenarios: { id: string; group?: string }[] } }
+  const scenarioFiles = findScenarioFiles(srcDir)
+  const modules = new Map<string, ScenarioModule['default']>()
+  // The first import cold-loads the cockpit's module graph (~2 s here, over 5 s on a slow CI runner),
+  // whatever the module; loading them together, in a hook with its own budget, keeps each check cheap.
+  beforeAll(async () => {
+    await Promise.all(scenarioFiles.map(async (file) => {
+      modules.set(file, ((await import(/* @vite-ignore */ file)) as ScenarioModule).default)
+    }))
+  }, 60_000)
+
+  it.each(scenarioFiles.map((file) => [relative(srcDir, file), file]))('%s opens its first group on its first scenario, and discovery reads the groups it declares', (rel, file) => {
+    const fromText = readScenarioMeta(file).scenarios ?? []
+    expect(groupIssues(fromText), rel).toEqual([])
+    const mod = modules.get(file)!
+    // A computed `group` would be invisible to the switcher and the CLI: keep it a string literal.
+    expect(fromText.map((s) => `${s.id}:${s.group ?? ''}`), rel).toEqual(mod.scenarios.map((s) => `${s.id}:${s.group ?? ''}`))
   })
 
   it('keeps first-use order, puts ungrouped scenarios under Other last, and leaves an ungrouped module flat', () => {
