@@ -48,6 +48,27 @@ describe('quoteTargetRowKey', () => {
   })
 })
 
+describe('quoteTargetRowKey with a top-level and a nested reply', () => {
+  const tool: TranscriptRowModel = {
+    key: 'turn-seq-3:t',
+    scope: 'turn-seq-3',
+    content: {
+      kind: 'block',
+      block: { kind: 'tool-card', children: [{ kind: 'message', role: 'assistant', text: 'The **nested** sub-agent finding.' }] },
+    } as unknown as TranscriptRowModel['content'],
+  }
+  const rows = [user(3), assistant('turn-seq-3', 'a', 'Dispatching a sub-agent.'), tool]
+
+  it("lands on the tool row whose nested reply holds the quote, not the turn's first reply (#2558)", () => {
+    expect(quoteTargetRowKey(rows, 3, 'The nested sub-agent finding.')).toBe('turn-seq-3:t')
+  })
+
+  it('keeps the top-level reply when it holds the quote, or when nothing does', () => {
+    expect(quoteTargetRowKey(rows, 3, 'Dispatching a sub-agent.')).toBe('turn-seq-3:a')
+    expect(quoteTargetRowKey(rows, 3, 'reworded since')).toBe('turn-seq-3:a')
+  })
+})
+
 describe('quoteTurnLoaded', () => {
   it("is true once the turn's own user row, the task, or an older turn is in", () => {
     // A page that starts mid-turn holds only its tail: not enough.

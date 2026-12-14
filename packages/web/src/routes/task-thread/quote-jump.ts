@@ -26,10 +26,16 @@ function assistantText(row: TranscriptRowModel): string | undefined {
   return entry.kind === 'message' && entry.role === 'assistant' ? entry.text : undefined
 }
 
+/** A sub-agent's replies, held inside its parent's tool card (one level, `groupThreadItems`). */
+function nestedTexts(row: TranscriptRowModel): string[] {
+  if (row.content.kind !== 'block' || row.content.block.kind !== 'tool-card') return []
+  return row.content.block.children.flatMap((entry) => (entry.kind === 'message' && entry.role === 'assistant' ? [entry.text] : []))
+}
+
 /**
  * The row a quote of turn `ref` lands on: the turn's assistant message holding the excerpt's
- * first line (rendered text, so Markdown marks are ignored), else the turn's first reply, else its
- * first row (a reply nested in a tool card). A turn whose id moved once its opening page loaded
+ * first line (rendered text, so Markdown marks are ignored), else the tool card whose nested reply
+ * holds it, else the turn's first reply, else its first row. A turn whose id moved once its opening page loaded
  * (`turn-seq-<turn.started>` → `turn-seq-<user-message>`) is the nearest turn at or before `ref`.
  */
 export function quoteTargetRowKey(rows: readonly TranscriptRowModel[], ref: number, excerpt: string): string | undefined {
@@ -42,7 +48,8 @@ export function quoteTargetRowKey(rows: readonly TranscriptRowModel[], ref: numb
   const turn = rows.filter((row) => row.scope === `turn-seq-${seq}`)
   const replies = turn.filter((row) => assistantText(row) !== undefined)
   const firstLine = plainText(excerpt.split('\n').find((line) => line.trim() !== '') ?? '')
-  const exact = firstLine === '' ? undefined : replies.find((row) => plainText(assistantText(row)!).includes(firstLine))
+  const holds = (text: string) => firstLine !== '' && plainText(text).includes(firstLine)
+  const exact = replies.find((row) => holds(assistantText(row)!)) ?? turn.find((row) => nestedTexts(row).some(holds))
   return (exact ?? replies[0] ?? turn.find((row) => row.content.kind === 'block') ?? turn[0])?.key
 }
 
