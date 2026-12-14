@@ -23,12 +23,14 @@ Mode control in the run header, with scenarios and screenshots.
 
 ## Progress
 
+PR: #2833
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: service
 
-- [ ] 1.1 API and run manager toggle with tests
+- [x] 1.1 API and run manager toggle with tests — a4c145a4f
 
 ### Phase 2: cockpit
 
-- [ ] 2.1 Run header mode control with tests and scenarios
+- [x] 2.1 Run header mode control with tests and scenarios — 4235112b2
