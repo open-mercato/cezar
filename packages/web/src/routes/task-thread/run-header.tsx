@@ -11,14 +11,14 @@ import {
 } from 'lucide-react'
 import { hasWorkflowGraph } from '@/lib/has-workflow-graph'
 import { ManagerBackLink } from '../manager/manager-back-link'
-import { cloneElement, Fragment, isValidElement, memo, useContext, useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { cloneElement, Fragment, isValidElement, memo, useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { RunTagChips, RunTagsEditor } from '@/components/run-tags'
 import { Link as RouterLink, useLocation, useNavigate as useRouterNavigate } from 'react-router'
 import { Link, useActiveProjectId, useNavigate } from '@/lib/project-router'
 import { useInNewViewShell } from '@/routes/new-view/new-view-shell'
 import { isNewViewPathname, newViewTaskPath, runWorkflowChipTarget } from '@/routes/new-view/paths'
 import { storedView } from '@/routes/new-view/view-preference'
-import { BranchModeContext } from '@/routes/new-view/task/branch-mode'
+import { TOOL_BAND } from '@/routes/new-view/layout-bands'
 
 import {
   useConfig,
@@ -134,6 +134,9 @@ interface RunHeaderProps {
   /** The new view's chat-first task page (spec 2026-12-11-chat-first-task-view): the title row
    *  alone, with the branch — no status word, meta line, tags, Subtasks or tab row. */
   simple?: boolean
+  /** The goal view's open branch (item-879fef): one compact row under the goal's header — `start`
+   *  (its tools), then its actions (Create PR, Open in…, ⋯) and `end` (close). No title, crumb or status lines. */
+  strip?: { start?: ReactNode; end?: ReactNode }
 }
 
 // Every prop must participate: adding one without a comparator is a compile error.
@@ -145,6 +148,7 @@ const headerPropComparators = {
   headerActions: (before, after) => before.headerActions === after.headerActions,
   wide: (before, after) => before.wide === after.wide,
   simple: (before, after) => before.simple === after.simple,
+  strip: (before, after) => before.strip === after.strip,
   planTally: (before, after) => before.planTally?.done === after.planTally?.done &&
     before.planTally?.total === after.planTally?.total,
 } satisfies Record<keyof RunHeaderProps, (before: RunHeaderProps, after: RunHeaderProps) => boolean>
@@ -163,12 +167,11 @@ function RunHeaderView({
   headerActions,
   wide = false,
   simple = false,
+  strip,
 }: RunHeaderProps) {
   const attention = headerAttention(run)
   const budget = budgetStop(run)
   const chrome = useRunHeaderChrome()
-  // A goal's open branch is named once, by its title: no git branch chip beside it (item-879fef).
-  const branchMode = useContext(BranchModeContext) !== null
   const actions = useRunActions(run, { onMarkedUnread })
   // The ⋯ menu's Rename… opens the title's own editor.
   const beginRename = useRef<() => void>(() => {})
@@ -207,11 +210,26 @@ function RunHeaderView({
       <header
         data-slot="run-header"
         data-tauri-drag-region={simple ? '' : undefined}
-        className={simple
+        data-strip={strip ? '' : undefined}
+        className={strip
+          ? cn('relative z-20 flex shrink-0 items-center gap-2 border-b border-border bg-background px-3', TOOL_BAND)
+          : simple
           ? 'relative z-20 border-b border-border bg-background/95 px-3 py-3 backdrop-blur md:sticky md:top-0 md:px-6 md:py-4'
           : 'relative z-20 border-b border-border bg-background/95 px-3 pt-2 backdrop-blur md:sticky md:top-0 md:px-6 md:pt-3'}
       >
-        <div className={cn('mx-auto w-full', !wide && 'max-w-[var(--measure)]')}>
+        {strip ? (
+          <>
+            {strip.start}
+            {/* No title: the branch list's highlighted row names the open branch (item-879fef). The
+                ⋯ menu's Rename… still opens an editor here, for as long as it is editing. */}
+            <span className="flex min-w-0 flex-1 items-center"><StripRename run={run} beginRename={beginRename} /></span>
+            <span className="flex shrink-0 items-center gap-1">
+              <HeaderActions run={run} actions={actions} newView={newView} changesShowing={tab === 'changes'} onRename={() => beginRename.current()} onTags={() => setTagsOpen(true)} />
+              {strip.end}
+            </span>
+            {tagsOpen ? <span className="text-xs text-muted-foreground"><RunTagsEditor run={run} open onOpenChange={setTagsOpen} /></span> : null}
+          </>
+        ) : <div className={cn('mx-auto w-full', !wide && 'max-w-[var(--measure)]')}>
           <ManagerBackLink runId={run.id} />
           {/* `min-h-[30px]` is a `size="sm"` button's height: the row keeps it whether or not an
               action is on offer, so the header — and the work under it — never jumps. */}
@@ -233,7 +251,7 @@ function RunHeaderView({
               {statusLabel && !simple ? <StatusChip label={statusLabel} className="max-md:hidden" /> : null}
               {/* A closed task keeps a word too — quiet text, not a pill (calm when done). */}
               {quietWord && !simple ? <QuietStatusWord word={quietWord} title={idleClosedDetail(run)} className="max-md:hidden" /> : null}
-              {simple && run.branch && !chrome?.lead && !branchMode ? <span className="min-w-0 shrink text-xs text-muted-foreground"><CopyBranchChip branch={run.branch} /></span> : null}
+              {simple && run.branch && !chrome?.lead ? <span className="min-w-0 shrink text-xs text-muted-foreground"><CopyBranchChip branch={run.branch} /></span> : null}
               {/* No "+ Tag" in the simple header: the ⋯ menu's Tags… mounts the picker for as long as it is open. */}
               {simple && tagsOpen ? <span className="text-xs text-muted-foreground"><RunTagsEditor run={run} open onOpenChange={setTagsOpen} /></span> : null}
               {/* In the title row so a folded header still shows it (main had it here). */}
@@ -319,7 +337,7 @@ function RunHeaderView({
               <WorkflowSteps runId={run.id} steps={run.steps} closedAs={runClosure(run)} />
             </div>
           ) : null}
-        </div>
+        </div>}
 
         <RunConfirmDialog
           run={run}
@@ -790,6 +808,16 @@ function FallbackTabs({ run, tab, notesTab, terminalAvailable }: { run: ApiRun; 
  * (the server stores it as both `title` and `titleSummary`), Escape abandons the draft.
  * The rename machine itself is shared with the Tasks table (`components/editable-title.tsx`).
  */
+/** The branch strip's rename: no title on show, only the editor while the ⋯ menu's Rename… runs. */
+function StripRename({ run, beginRename }: { run: ApiRun; beginRename: RefObject<() => void> }) {
+  const patch = usePatchRun(run.id)
+  const editor = useTitleEditor(runTitle(run), (next) =>
+    patch.mutate({ title: next }, { onError: (error) => toast(error.message, { tone: 'danger' }) }),
+  )
+  beginRename.current = editor.begin
+  return editor.editing ? <TitleEditInput editor={editor} className="flex-1 text-label font-semibold" /> : null
+}
+
 function EditableTitle({ run, beginRename, details = false }: { run: ApiRun; beginRename: RefObject<() => void>; details?: boolean }) {
   const patch = usePatchRun(run.id)
   const title = runTitle(run)

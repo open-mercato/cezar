@@ -81,7 +81,8 @@ export function GoalTaskView({
   const crumbClass = 'flex min-w-0 items-center gap-1 rounded-md px-1 py-px text-xs text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
   const crumbBody = <>{goal?.icon ?? <ArrowLeftIcon aria-hidden="true" className="size-3.5 shrink-0" />}<span className="truncate">{goal?.title ?? backText}</span></>
   const chrome: RunHeaderChrome | null = ownBar ? null : {
-    lead: (
+    // An open branch is a sub-view of the goal under its one header: no way "back" to show (item-879fef).
+    lead: branch ? undefined : (
       <span data-slot="goal-task-crumb" className="-ml-1 flex min-w-0 max-w-full items-center gap-0.5">
         {goBack ? (
           <button type="button" data-slot="goal-task-back" title={backText} aria-label={backText} className={crumbClass} onClick={goBack}>{crumbBody}</button>

@@ -21,6 +21,7 @@ import { publishTaskWorkspace, takeQueuedFileOpen, withdrawTaskWorkspace, type T
 import { compactTokens } from '@/lib/format'
 import { isEditableTarget } from '@/lib/use-command-shortcut'
 import { cn } from '@/lib/utils'
+import { TOOL_BAND } from '../layout-bands'
 import { rememberViewState } from '@/lib/view-memory'
 import { ChangesView } from '@/routes/task-git/task-changes'
 import { CommitsView } from '@/routes/task-git/task-commits'
@@ -286,11 +287,39 @@ export function ChatFirstTask({
   }
 
   const parentChrome = useRunHeaderChrome()
+  const gitTabs = pane && isGitPane(pane) ? (
+    <Tabs value={pane} onValueChange={(value) => setPane(value as TaskPane)}>
+      <TabsList className="h-7">
+        <TabsTrigger value="changes">Diff</TabsTrigger>
+        <TabsTrigger value="commits">Commits</TabsTrigger>
+        <TabsTrigger value="files">Files</TabsTrigger>
+      </TabsList>
+    </Tabs>
+  ) : null
+  const closeButton = (
+    <IconTooltip label={branch ? 'Close the branch (Esc)' : 'Close (Esc)'}>
+      <Button type="button" variant="ghost" size="icon-sm" aria-label={branch ? 'Close the branch' : 'Close'} data-action="close-pane" onClick={closePane}>
+        <XIcon aria-hidden="true" />
+      </Button>
+    </IconTooltip>
+  )
+  // The goal view's open branch (item-879fef): its tools lead the one strip under the goal's header.
+  const branchTools = pane ? (
+    <>
+      <IconRail
+        run={run}
+        pane={pane}
+        appRunning={app.running}
+        terminal={terminalAllowed ? { open: drawer.open, toggle: toggleTerminal } : null}
+        onOpen={setPane}
+        inline
+      />
+      {gitTabs}
+    </>
+  ) : null
   const changesCard = () => setPane((current) => (isGitPane(current) ? current : 'changes'))
-
-  return (
-    <div data-route="task-workspace" data-arrangement="chat-first" data-run-id={run.id} className="flex h-full min-h-0 min-w-0 flex-col">
-      {/* Handoff notes are for picking a task back up, not for working in it: the ⋯ menu, not the rail. */}
+  // Handoff notes are for picking a task back up, not for working in it: the ⋯ menu, not the rail.
+  const header = (strip?: { start?: ReactNode; end?: ReactNode }) => (
       <RunHeaderChromeContext.Provider
         value={{
           ...parentChrome,
@@ -305,8 +334,13 @@ export function ChatFirstTask({
           ),
         }}
       >
-        <RunHeader run={run} tab={isGitPane(pane) ? 'changes' : 'session'} onMarkedUnread={markedUnread} tabs={EMPTY_TABS} wide simple />
+        <RunHeader run={run} tab={isGitPane(pane) ? 'changes' : 'session'} onMarkedUnread={markedUnread} tabs={EMPTY_TABS} wide simple {...(strip ? { strip } : {})} />
       </RunHeaderChromeContext.Provider>
+  )
+
+  return (
+    <div data-route="task-workspace" data-arrangement="chat-first" data-run-id={run.id} className="flex h-full min-h-0 min-w-0 flex-col">
+      {branch ? null : header()}
       {phone && !pane ? (
         // A phone has no room for a panel: its cards ride on one scrolling row above the chat.
         <WorkCards run={run} app={app} onOpenChanges={changesCard} onOpenApp={openApp} className="shrink-0 flex-row overflow-x-auto border-b border-border p-2 [&>*]:min-w-[220px]" />
@@ -347,34 +381,14 @@ export function ChatFirstTask({
         </div>}
         {pane ? (
           <section data-slot="task-pane" data-pane={pane} aria-label={paneTitle(pane)} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
-              {branch ? (
-                <IconRail
-                  run={run}
-                  pane={pane}
-                  appRunning={app.running}
-                  terminal={terminalAllowed ? { open: drawer.open, toggle: toggleTerminal } : null}
-                  onOpen={setPane}
-                  inline
-                />
-              ) : null}
-              <span className="text-label font-semibold">{isGitPane(pane) ? 'Changes' : paneTitle(pane)}</span>
-              {isGitPane(pane) ? (
-                <Tabs value={pane} onValueChange={(value) => setPane(value as TaskPane)}>
-                  <TabsList className="h-7">
-                    <TabsTrigger value="changes">Diff</TabsTrigger>
-                    <TabsTrigger value="commits">Commits</TabsTrigger>
-                    <TabsTrigger value="files">Files</TabsTrigger>
-                  </TabsList>
-                </Tabs>
-              ) : null}
-              <span className="flex-1" />
-              <IconTooltip label={branch ? 'Close the branch (Esc)' : 'Close (Esc)'}>
-                <Button type="button" variant="ghost" size="icon-sm" aria-label={branch ? 'Close the branch' : 'Close'} data-action="close-pane" onClick={closePane}>
-                  <XIcon aria-hidden="true" />
-                </Button>
-              </IconTooltip>
-            </div>
+            {branch ? header({ start: branchTools, end: closeButton }) : (
+              <div data-slot="task-pane-bar" className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
+                <span className="text-label font-semibold">{isGitPane(pane) ? 'Changes' : paneTitle(pane)}</span>
+                {gitTabs}
+                <span className="flex-1" />
+                {closeButton}
+              </div>
+            )}
             <div data-slot="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">{paneView(pane)}</div>
           </section>
         ) : null}

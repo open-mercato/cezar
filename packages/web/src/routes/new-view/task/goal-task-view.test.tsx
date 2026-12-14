@@ -248,8 +248,15 @@ describe('a goal’s branch (item-879fef)', () => {
     expect(document.querySelector('[data-slot="user-bubble"]')).toBeNull()
     expect(document.querySelector('[data-slot="thread-dock"]')).toBeNull()
     expect(document.querySelector('[data-slot="task-rail-gutter"]')).toBeNull()
-    // Named once, by its title: no git branch chip in the branch's header.
-    await header()
+    // One strip under the goal's header: the tools, then the branch's own actions; no title, no way back.
+    const strip = await header()
+    expect(document.querySelector('[data-slot="run-header"]')!.hasAttribute('data-strip')).toBe(true)
+    expect(pane.contains(document.querySelector('[data-slot="run-header"]'))).toBe(true)
+    await waitFor(() => expect(strip.getByRole('button', { name: 'More actions' })).toBeTruthy())
+    expect(strip.getByRole('button', { name: 'Close the branch' })).toBeTruthy()
+    expect(document.querySelector('[data-slot="run-title-details"]')).toBeNull()
+    expect(document.querySelector('[data-slot="run-title-row"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-task-back"]')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Copy branch name cez/abc12345' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Close the branch' }))
     expect(onClose).toHaveBeenCalledTimes(1)

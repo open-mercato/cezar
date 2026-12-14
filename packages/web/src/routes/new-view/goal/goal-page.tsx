@@ -1103,9 +1103,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     </>
   )
 
-  // `anchored`: the open task's header has no ⚙ (it is on the goal's sidebar row), so the popover
-  // hangs from an invisible point at the header's right edge.
-  const goalSettingsWith = (anchored: boolean) => (
+  const goalSettings = (
     <>
       {/* Goal settings anchors open the popover or sheet. The memory editor has its own URL. */}
       <GoalSettingsPopover
@@ -1116,7 +1114,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           if (next) void navigate(goalSettingsHref(manager.id, goalId), { replace: true })
           else closeGoalSettings()
         }}
-        trigger={phone ? undefined : anchored ? <span aria-hidden="true" data-slot="goal-settings-anchor" className="absolute right-6 bottom-2 block size-0" /> : (
+        trigger={phone ? undefined : (
           <Button type="button" variant="ghost" size="icon-sm" aria-label="Goal settings" title="Goal settings" data-slot="goal-settings">
             <SettingsIcon aria-hidden="true" />
           </Button>
@@ -1136,7 +1134,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       ) : null}
     </>
   )
-  const goalSettings = goalSettingsWith(false)
   const chatToggle = (
     <IconTooltip label={chatCollapsed ? 'Show the goal chat' : 'Hide the goal chat'}>
       <Button
@@ -1166,9 +1163,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       </Button>
     </IconTooltip>
   )
-  // Desktop, a task open: its header carries the goal as a breadcrumb, so the goal's own bar goes
-  // (one row: goal › task). The checklist header already counts what is left.
-  const taskHeaderOwnsGoal = Boolean(openTask && !phone)
   // The phone's Checklist is a bottom-bar tab while a goal is open (item-0f5839), not a header button.
   const actions = phone ? undefined : (
     <>
@@ -1194,6 +1188,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           routineStatus={goalRoutines.loading ? null : goalRoutineStatus(goalRoutines.routines, goalRoutines.proposals, Boolean(manager.inactive))}
         />
       )}
+      {/* One header for the goal view: an open branch is a sub-view under it (item-879fef). */}
+      {openTask ? chatToggle : null}
       {goalMenu(false)}
       {goalSettings}
       {panelToggle}
@@ -1291,6 +1287,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       {/* The rail's PR chips read conflicts and the status card from here, as the tasks list's do. */}
       <ReferenceStatusProvider requests={taskView.tasks.flatMap((task) => (task.prNumber !== undefined ? [{ projectId: task.projectId, kind: 'PR' as const, number: task.prNumber }] : []))}>
       <div ref={goalLayout} data-slot="goal-page" className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-clip" onClickCapture={rememberListScroll} onScrollCapture={rememberListScroll}>
+        {/* The goal's one header spans the chat and an open branch; the panel keeps the full height. */}
+        <div data-slot="goal-main" className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {desktopHeader}
+        <div data-slot="goal-columns" className="flex min-h-0 min-w-0 flex-1">
         <div
           data-slot="goal-chat-side"
           className={cn(
@@ -1298,7 +1298,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             !openTask ? 'flex flex-1' : phone || chatCollapsed ? 'hidden' : 'flex w-[clamp(320px,36%,560px)] shrink-0 border-r border-border',
           )}
         >
-            {desktopHeader}
             {retainedList ? (
               <div hidden={Boolean(openTask)} className="flex min-h-0 flex-1 flex-col">
                 {retainedList.kind === 'tasks' ? (
@@ -1401,14 +1400,11 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 onMoveToGoal={doMoveTask}
                 moving={moveTask.isPending}
                 branch={{ onClose: () => void navigate(goalHref) }}
-                {...(taskHeaderOwnsGoal ? {
-                  // With the chat folded away, the branch header carries the goal (its crumb, ⚙ and panel).
-                  ...(chatCollapsed ? { goal: { title: goal.title, icon: <TargetIcon aria-hidden="true" className="size-3.5 shrink-0" /> } } : {}),
-                  trail: <>{chatToggle}{chatCollapsed ? <>{goalSettingsWith(true)}{panelToggle}</> : null}</>,
-                } : {})}
               />
               </div>
             ) : null}
+        </div>
+        </div>
         {keepPanel && !phone ? panelContents : null}
         {phone ? (
           <Sheet open={showPanel} onOpenChange={(open) => { if (!open) setPanel(false) }}>
