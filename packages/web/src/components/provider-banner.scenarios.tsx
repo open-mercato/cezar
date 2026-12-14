@@ -1,4 +1,4 @@
-import type { ProviderStatusResponse } from '@open-mercato/cezar-api-client'
+import { providerIdSchema, type ProviderId, type ProviderStatusResponse } from '@open-mercato/cezar-api-client'
 import { useState } from 'react'
 import { z } from 'zod'
 
@@ -7,9 +7,8 @@ import type { ProviderAuthDismissals } from '@/lib/provider-auth-alert'
 import { defineScenarios } from '../../design/types'
 import { ProviderBanner } from './provider-banner'
 
-const providers = ['claude', 'codex', 'opencode'] as const
 const rowSchema = z.object({
-  provider: z.enum(providers),
+  provider: providerIdSchema,
   status: z.enum(['connected', 'disconnected', 'unknown']),
   enabled: z.boolean(),
   /** Set on a disconnected row: a task hit a sign-out (the red banner). */
@@ -18,8 +17,8 @@ const rowSchema = z.object({
 const dataSchema = z.object({ rows: z.array(rowSchema), pending: z.boolean(), error: z.boolean() })
 type Data = z.infer<typeof dataSchema>
 
-const ok = (provider: (typeof providers)[number], enabled = true) => ({ provider, status: 'connected' as const, enabled, authFailureId: '' })
-const out = (provider: (typeof providers)[number], authFailureId = '') => ({ provider, status: 'disconnected' as const, enabled: true, authFailureId })
+const ok = (provider: ProviderId, enabled = true) => ({ provider, status: 'connected' as const, enabled, authFailureId: '' })
+const out = (provider: ProviderId, authFailureId = '') => ({ provider, status: 'disconnected' as const, enabled: true, authFailureId })
 
 function statusOf(data: Data): ProviderStatusResponse {
   return {

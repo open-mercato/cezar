@@ -13,7 +13,7 @@ import { defineScenarios, type DesignApiRequest } from '../../../design/types'
 import { ReferenceText } from './reference-text'
 
 /** PR numbers some task of the workspace opened: a bare `#N` becomes a chip only for these. */
-const OPENED = [101, 103, 105, 109]
+const OPENED = [20101, 20103, 20105, 20109]
 
 const dataSchema = z.object({ text: z.string(), about: z.string() })
 type Data = z.infer<typeof dataSchema>
@@ -65,16 +65,16 @@ export default defineScenarios<Data>({
     ),
   },
   scenarios: [
-    { id: 'headline', label: 'Headline with PR and issue', group: 'Inline chips', data: { text: 'Ship #101 and close issue #12 before Friday', about: ABOUT } },
-    { id: 'pr-words', label: 'PR and pull request spellings', group: 'Inline chips', data: { text: 'PR #105 merged; pull request 103 still failing checks', about: ABOUT } },
-    { id: 'conflict', label: 'Conflicting PR in a sentence', group: 'Inline chips', data: { text: 'Rebase #109 onto main, it conflicts with the tokenizer change', about: ABOUT } },
-    { id: 'unresolved', label: 'Bare number no task opened stays text', group: 'Plain text', data: { text: 'Compare #4242 with the old exporter — no chip, only words', about: ABOUT } },
+    { id: 'headline', label: 'Headline with PR and issue', group: 'Inline chips', data: { text: 'Ship #20101 and close issue #12 before Friday', about: ABOUT } },
+    { id: 'pr-words', label: 'PR and pull request spellings', group: 'Inline chips', data: { text: 'PR #20105 merged; pull request 20103 still failing checks', about: ABOUT } },
+    { id: 'conflict', label: 'Conflicting PR in a sentence', group: 'Inline chips', data: { text: 'Rebase #20109 onto main, it conflicts with the tokenizer change', about: ABOUT } },
+    { id: 'unresolved', label: 'Bare number no task opened stays text', group: 'Plain text', data: { text: 'Compare #24242 with the old exporter — no chip, only words', about: ABOUT } },
     {
       id: 'long',
       label: 'Long headline wrapping at 375',
       group: 'Long text',
       data: {
-        text: 'Refactor the recursive-descent widget expression parser (#101, #103 and #105) so nested groups stop overflowing the call stack, then close issue #13 and issue #14 once the renderer split lands',
+        text: 'Refactor the recursive-descent widget expression parser (#20101, #20103 and #20105) so nested groups stop overflowing the call stack, then close issue #13 and issue #14 once the renderer split lands',
         about: ABOUT,
       },
     },

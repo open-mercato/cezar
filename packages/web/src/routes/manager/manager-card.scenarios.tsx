@@ -67,7 +67,7 @@ export default defineScenarios({
           tone="info"
           className="max-w-2xl"
           icon={<CircleAlertIcon aria-hidden="true" className="size-4 text-info" />}
-          title="Merge #4821: make every dialog in the storefront and the admin panel reachable from the keyboard"
+          title="Merge #24821: make every dialog in the storefront and the admin panel reachable from the keyboard"
           status="Waiting for you"
         >
           <p>A body with a long unbroken token: acme/widget/packages/storefront/src/components/dialogs/keyboard-focus-trap-provider.tsx</p>

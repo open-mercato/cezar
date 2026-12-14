@@ -47,7 +47,7 @@ export default defineScenarios<Data>({
       group: 'States',
       data: {
         chips: [
-          { title: 'Speed up the widget parser', state: 'done', status: 'Done — parser 3× faster, PR #101 open.' },
+          { title: 'Speed up the widget parser', state: 'done', status: 'Done — parser 3× faster, PR #20101 open.' },
           { title: 'Add tokenizer benchmarks', state: 'in_progress', status: 'Running' },
         ],
       },

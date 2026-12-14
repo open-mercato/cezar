@@ -33,21 +33,21 @@ const item = (id: string, title: string, done = false, over: object = {}) => ({ 
 
 const RUNNING = task('run-cart', 'Persist the cart between sessions', { status: 'running', taskState: 'in_progress' })
 const WAITING = task('run-tax', 'Tax line for EU addresses', { status: 'waiting', taskState: 'waiting_on_you' })
-const REVIEW = task('run-badge', 'Badge spacing on the summary', { prNumber: 4821, prUrl: prUrl(4821) })
+const REVIEW = task('run-badge', 'Badge spacing on the summary', { prNumber: 24821, prUrl: prUrl(24821) })
 
 const EVERYDAY = goal({
   checklist: { mine: [
     item('cart', 'Persist the cart between sessions', false, { task: { projectId: PROJECT, runId: RUNNING.runId } }),
     item('tax', 'Show the tax line for EU addresses', false, { task: { projectId: PROJECT, runId: WAITING.runId } }),
     item('badge', 'Fix badge spacing on the order summary', false),
-    item('copy', `Follow up on [[pr:${PROJECT}/4790]] after the copy review`, false),
+    item('copy', `Follow up on [[pr:${PROJECT}/24790]] after the copy review`, false),
     item('promo', 'Promo code field accepts lowercase codes', false),
     item('address', 'Address autocomplete', true, { doneAt: '2026-11-08T10:00:00.000Z' }),
     item('totals', 'Totals rounding', true, { doneAt: '2026-11-09T10:00:00.000Z' }),
   ] },
   itemWork: {
     tax: { state: 'waiting' },
-    badge: { state: 'fixed', prs: [{ projectId: PROJECT, number: 4821, url: prUrl(4821) }] },
+    badge: { state: 'fixed', prs: [{ projectId: PROJECT, number: 24821, url: prUrl(24821) }] },
   },
 } as Partial<GoalSummary>)
 
@@ -63,10 +63,10 @@ const GROUPED = goal({
   ] },
   checklistOrder: ['d', 'b', 'a', 'c', 'e'],
   itemWork: {
-    a: { state: 'fixed', prs: [{ projectId: PROJECT, number: 4830, url: prUrl(4830) }] },
-    b: { state: 'fixed', prs: [{ projectId: PROJECT, number: 4830, url: prUrl(4830) }] },
-    c: { state: 'fixed', prs: [{ projectId: PROJECT, number: 4830, url: prUrl(4830) }] },
-    e: { state: 'fixed', prs: [{ projectId: PROJECT, number: 4831, url: prUrl(4831) }] },
+    a: { state: 'fixed', prs: [{ projectId: PROJECT, number: 24830, url: prUrl(24830) }] },
+    b: { state: 'fixed', prs: [{ projectId: PROJECT, number: 24830, url: prUrl(24830) }] },
+    c: { state: 'fixed', prs: [{ projectId: PROJECT, number: 24830, url: prUrl(24830) }] },
+    e: { state: 'fixed', prs: [{ projectId: PROJECT, number: 24831, url: prUrl(24831) }] },
   },
 } as Partial<GoalSummary>)
 
@@ -93,7 +93,7 @@ const LONG = goal({
 } as Partial<GoalSummary>)
 
 const STATUSES = new Map<string, ReferenceStatus>([
-  [`${PROJECT}#4821`, 'ready'], [`${PROJECT}#4790`, 'review-required'], [`${PROJECT}#4830`, 'ready'], [`${PROJECT}#4831`, 'draft'],
+  [`${PROJECT}#24821`, 'ready'], [`${PROJECT}#24790`, 'review-required'], [`${PROJECT}#24830`, 'ready'], [`${PROJECT}#24831`, 'draft'],
 ])
 
 function seed(queryClient: QueryClient) {

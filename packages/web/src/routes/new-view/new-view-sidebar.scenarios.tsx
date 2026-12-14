@@ -70,7 +70,7 @@ function GoalRows({ dense }: { dense: boolean }) {
     { goal: shell('current', 'Faster product search'), current: true },
     { goal: shell('card', 'Pick a payment provider', { hasOpenCard: true, attentionReason: '1 question' }) },
     { goal: shell('unread', 'Image CDN rollout', { unread: true }) },
-    { goal: shell('ready', 'Fix flaky cart tests', { attentionReason: 'PR #4821 ready to merge' }) },
+    { goal: shell('ready', 'Fix flaky cart tests', { attentionReason: 'PR #24821 ready to merge' }) },
     { goal: shell('recurring', 'Nightly dependency check', { kind: 'recurring', color: 'violet' }) },
     { goal: shell('long', 'Keyboard access for every dialog in the storefront and the admin panel, including the legacy ones', { unread: true }) },
   ]

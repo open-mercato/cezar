@@ -12,7 +12,7 @@ import type { ThreadAsk } from './thread-state'
 // Synthetic project, run and questions only.
 const PROJECT = 'widget'
 const RUN_ID = 'run-design-ask'
-const PR_URL = 'https://github.com/acme/widget/pull/512'
+const PR_URL = 'https://github.com/acme/widget/pull/20512'
 
 const retry: UiAskQuestion = {
   header: 'Retry policy',
@@ -49,7 +49,7 @@ const platforms: UiAskQuestion = {
 
 const withRefs: UiAskQuestion = {
   header: 'Follow-up',
-  question: `[[pr:${PROJECT}/512]] conflicts with [[task:${PROJECT}/run-design-other]]. Which one should land first?`,
+  question: `[[pr:${PROJECT}/20512]] conflicts with [[task:${PROJECT}/run-design-other]]. Which one should land first?`,
   multiSelect: false,
   options: [
     { label: 'Land the PR first', description: 'Rebase the other task on top of it afterwards.' },
@@ -74,8 +74,8 @@ const reviewPreview: QuestionPreview = {
 }
 
 const publishQuestion: UiAskQuestion = {
-  header: '#512 review',
-  question: 'Post the review of acme/widget#512 to GitHub?',
+  header: '#20512 review',
+  question: 'Post the review of acme/widget#20512 to GitHub?',
   multiSelect: false,
   options: [
     { label: 'Post selected', description: 'Submit the chosen review state and checked comments.' },

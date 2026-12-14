@@ -18,9 +18,9 @@ import { ManagerProjectsContext } from './chat-reference-scope'
 const PROJECTS = [{ id: DESIGN_PROJECT, name: 'widget', repoUrl: DESIGN_REPO }]
 
 const RUNS = [
-  { id: 'run-design-01', title: 'Speed up the widget parser', status: 'running', prNumber: 101 },
-  { id: 'run-design-02', title: 'Split the widget tokenizer into streaming stages', status: 'review', prNumber: 109 },
-  { id: 'run-design-03', title: 'Upgrade the widget renderer', status: 'failed', prNumber: 103 },
+  { id: 'run-design-01', title: 'Speed up the widget parser', status: 'running', prNumber: 20101 },
+  { id: 'run-design-02', title: 'Split the widget tokenizer into streaming stages', status: 'review', prNumber: 20109 },
+  { id: 'run-design-03', title: 'Upgrade the widget renderer', status: 'failed', prNumber: 20103 },
 ].map((run) => ({
   projectId: DESIGN_PROJECT,
   archived: false,
@@ -68,12 +68,12 @@ function api(request: DesignApiRequest): unknown {
   return referenceStatusApi(request)
 }
 
-const REPLY = `Both PRs are up: [[pr:${DESIGN_PROJECT}/101]] is ready to merge and [[pr:${DESIGN_PROJECT}/103]] still has failing checks. Issue #12 stays open until the renderer split lands.
+const REPLY = `Both PRs are up: [[pr:${DESIGN_PROJECT}/20101]] is ready to merge and [[pr:${DESIGN_PROJECT}/20103]] still has failing checks. Issue #12 stays open until the renderer split lands.
 
 | PR | State |
 | --- | --- |
-| [[pr:${DESIGN_PROJECT}/105]] | merged |
-| [[pr:${DESIGN_PROJECT}/102]] | checks running |`
+| [[pr:${DESIGN_PROJECT}/20105]] | merged |
+| [[pr:${DESIGN_PROJECT}/20102]] | checks running |`
 
 export default defineScenarios<Data>({
   component: 'ChatMessageBody',
@@ -100,13 +100,13 @@ export default defineScenarios<Data>({
       id: 'bare-and-urls',
       label: 'Bare numbers and GitHub URLs',
       group: 'References',
-      data: { text: `Merged #105, reverted ${DESIGN_REPO}/pull/107 and closed ${DESIGN_REPO}/issues/14 as not planned. Draft #106 waits on review.` },
+      data: { text: `Merged #20105, reverted ${DESIGN_REPO}/pull/20107 and closed ${DESIGN_REPO}/issues/14 as not planned. Draft #20106 waits on review.` },
     },
     {
       id: 'conflict',
       label: 'Conflicting PR in a sentence',
       group: 'References',
-      data: { text: `[[pr:${DESIGN_PROJECT}/109]] conflicts with main after the tokenizer change; want me to rebase it?` },
+      data: { text: `[[pr:${DESIGN_PROJECT}/20109]] conflicts with main after the tokenizer change; want me to rebase it?` },
     },
     {
       id: 'task-in-sentence',
@@ -125,9 +125,9 @@ export default defineScenarios<Data>({
       label: 'Long text and long link',
       group: 'Long text',
       data: {
-        text: `The refactor of the recursive-descent widget expression parser so nested groups stop overflowing the call stack is in [[pr:${DESIGN_PROJECT}/101]]; the failing job is https://github.com/acme/widget/actions/runs/1234567890/job/9876543210?pr=101#step:7:142`,
+        text: `The refactor of the recursive-descent widget expression parser so nested groups stop overflowing the call stack is in [[pr:${DESIGN_PROJECT}/20101]]; the failing job is https://github.com/acme/widget/actions/runs/1234567890/job/9876543210?pr=20101#step:7:142`,
       },
     },
-    { id: 'user', label: 'User message with a reference', group: 'User', data: { text: 'Can you rebase #109?\nIt conflicts after #105 merged.', user: true } },
+    { id: 'user', label: 'User message with a reference', group: 'User', data: { text: 'Can you rebase #20109?\nIt conflicts after #20105 merged.', user: true } },
   ],
 })

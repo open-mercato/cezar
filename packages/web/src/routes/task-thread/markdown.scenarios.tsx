@@ -43,8 +43,8 @@ const TABLE = `| Benchmark | Before | After | Change |
 | tokenize streaming-adapter-with-a-very-long-fixture-name.json | 1.9 s | 1.1 s | −42% |
 | render gadget tree | 18 ms | 18 ms | — |`
 
-const LINKS = `Opened [PR #101](https://github.com/acme/widget/pull/101). The failing job is here:
-https://github.com/acme/widget/actions/runs/1234567890/job/9876543210?pr=101&check_suite_focus=true#step:7:142
+const LINKS = `Opened [PR #20101](https://github.com/acme/widget/pull/20101). The failing job is here:
+https://github.com/acme/widget/actions/runs/1234567890/job/9876543210?pr=20101&check_suite_focus=true#step:7:142
 
 Spec: [widget expression grammar](https://example.com/docs/widgets/expressions/recursive-descent/grammar-and-error-recovery-strategy-for-nested-groups).`
 
@@ -97,7 +97,7 @@ export default defineScenarios<Data>({
   scenarios: [
     { id: 'reply', label: 'Agent reply with a list and inline code', group: 'Chat', data: md(REPLY) },
     { id: 'user-breaks', label: 'User message (hard line breaks)', group: 'Chat', data: md('Can you look at the parser?\nIt overflows on nested groups.\nThanks!', { breaks: true }) },
-    { id: 'inline', label: 'Inline (one line in a card)', group: 'Chat', data: md('Merge **PR #101** after `npm test` is green — see [the run](https://example.com/run/1).', { inline: true }) },
+    { id: 'inline', label: 'Inline (one line in a card)', group: 'Chat', data: md('Merge **PR #20101** after `npm test` is green — see [the run](https://example.com/run/1).', { inline: true }) },
     { id: 'code-blocks', label: 'Code blocks and a long command', group: 'Rich content', data: md(CODE) },
     { id: 'table', label: 'Wide table', group: 'Rich content', data: md(TABLE) },
     { id: 'lists', label: 'Nested and task lists, quote', group: 'Rich content', data: md(LISTS) },
