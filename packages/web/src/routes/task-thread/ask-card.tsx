@@ -958,15 +958,18 @@ function AskQuestionBlock({
 
   return (
     <div role="group" aria-labelledby={questionId}>
-      <div className="mb-0.5 flex items-center gap-2">
+      {fixed !== undefined && !multiSelect ? null : <div className="mb-0.5 flex items-center gap-2">
         {/* A quiet chip in sentence case: the question leads, not its label (item-86672d). */}
-        <span data-slot="ask-header" className="min-w-0 truncate rounded-full bg-muted px-2 py-0.5 text-micro font-medium text-muted-foreground">
-          {text.render(question.header, 'option')}
-        </span>
+        {/* A publishing card's header only repeats its question (#2818). */}
+        {fixed !== undefined ? null : (
+          <span data-slot="ask-header" className="min-w-0 truncate rounded-full bg-muted px-2 py-0.5 text-micro font-medium text-muted-foreground">
+            {text.render(question.header, 'option')}
+          </span>
+        )}
         {multiSelect ? (
           <span aria-hidden="true" className="ml-auto text-micro text-soft-foreground">select all that apply</span>
         ) : null}
-      </div>
+      </div>}
       {/* A workflow writes its gate text with line breaks, and they carry meaning (#2477). */}
       <p id={questionId} data-slot="ask-question" className="mb-2.5 min-w-0 max-w-full overflow-x-hidden wrap-anywhere break-words whitespace-pre-wrap text-body font-semibold text-foreground">
         {text.render(body.main)}

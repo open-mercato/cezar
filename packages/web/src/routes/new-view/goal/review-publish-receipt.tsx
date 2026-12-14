@@ -125,7 +125,9 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
           {receipt.retryable && onEdit ? <Button size="sm" variant="outline" type="button" disabled={busy} onClick={onEdit}>Edit choices</Button> : null}
         </>
       ) : null}
-      {showNext ? <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={() => void operation({ operation: 'next' })}>Next question →</Button> : null}
+      {/* The way on once the review settled; a failure's own fix leads instead. */}
+      {showNext ? <Button size="sm" variant={receipt.status === 'failed' ? 'ghost' : 'primary'} type="button" disabled={busy} data-slot="receipt-next"
+        onClick={() => void operation({ operation: 'next' })}>Next question →</Button> : null}
       {receipt.status === 'failed' && !receipt.retryable ? (
         <Button size="sm" variant="ghost" type="button" disabled={busy}
           onClick={() => void operation({ operation: 'check', attemptId: receipt.attemptId })}>Check status</Button>

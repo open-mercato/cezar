@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, PencilIcon, RotateCcwIcon, TriangleAlertIcon } from 'lucide-react'
-import { type ReactNode, useId, useMemo, useState } from 'react'
+import { type ReactNode, useId, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 
 import { hasReviewDraftBody, previewItemIds, type QuestionPreview, type ReviewPublishReceipt } from '@open-mercato/cezar-api-client'
@@ -10,6 +10,7 @@ import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
 import { taskPath } from '@/routes/manager/manager-session-card'
 import { goalIdOf, goalTaskPath, isNewViewPathname, newViewTaskPath, workspaceIdOf } from '@/routes/new-view/paths'
+import { useHeightTransition } from '@/lib/use-height-transition'
 
 import { reviewDraftVersion } from './draft-selection'
 import { REVISE_ALL, REVIEW_BODY_DRAFT, hasReviseNotes } from './publish-revise'
@@ -120,14 +121,21 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
   const count = items.length > 0
     ? keptCount === items.length ? `${items.length} ${items.length === 1 ? 'comment' : 'comments'}` : `${keptCount} of ${items.length} comments kept`
     : undefined
+  // Folding eases the section's height; the drafts it opens fade in (#2818).
+  const section = useRef<HTMLElement>(null)
+  const captureFold = useHeightTransition(section, fold?.open, (el, open) => (open ? el.querySelector<HTMLElement>(':scope > [data-slot="ask-preview-open"]') : null))
+  const toggleFold = () => {
+    captureFold()
+    fold?.onToggle()
+  }
   if (fold && !fold.open) {
     return (
-      <section data-slot="ask-preview" data-collapsed="true" aria-label="What would be posted" className="rounded-lg border border-border/70 bg-card text-label">
+      <section ref={section} data-slot="ask-preview" data-collapsed="true" aria-label="What would be posted" className="rounded-lg border border-border/70 bg-card text-label">
         <button
           type="button"
           data-slot="ask-preview-fold"
           aria-expanded={false}
-          onClick={fold.onToggle}
+          onClick={toggleFold}
           className="flex w-full items-center gap-2 px-3 py-2 text-left outline-none hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
         >
           <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
@@ -168,14 +176,14 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
     </>
   )
   return (
-    <section data-slot="ask-preview" data-collapsed={fold ? 'false' : undefined} aria-label="What would be posted" className={cn('flex min-w-0 flex-col gap-3 text-label', !fold && 'mb-3 rounded-lg border border-border/70 bg-card p-3 sm:p-4')}>
+    <section ref={section} data-slot="ask-preview" data-collapsed={fold ? 'false' : undefined} aria-label="What would be posted" className={cn('flex min-w-0 flex-col gap-3 text-label', !fold && 'mb-3 rounded-lg border border-border/70 bg-card p-3 sm:p-4')}>
       <header className="flex min-w-0 flex-col gap-2">
         {fold ? (
           <button
             type="button"
             data-slot="ask-preview-fold"
             aria-expanded={true}
-            onClick={fold.onToggle}
+            onClick={toggleFold}
             className="-mx-1.5 flex items-center gap-2 rounded px-1.5 py-0.5 text-left outline-none hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
           >
             <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
@@ -191,6 +199,8 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
         )}
         {header}
       </header>
+      {/* What a fold opens: one body, so it fades in as one. */}
+      <div data-slot="ask-preview-open" className="flex min-w-0 flex-col gap-3">
       {stale ? <StaleWarning stale={stale} /> : null}
       {preview.summary ? (
         preview.kind === 'review'
@@ -234,6 +244,7 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
       ) : drafts}
       {revise && (items.length > 0 || reviewBody) ? <RevisionActions revise={revise} inline={items.length > 0} /> : null}
       {earlierThreads}
+      </div>
     </section>
   )
 }

@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type TouchEvent } from 'react'
 
+import { HEIGHT_EASE, useHeightTransition } from '@/lib/use-height-transition'
+
 // One key per card, so a card that never folded leaves nothing behind (item-f45f3b).
 const FOLD_KEY = (decisionId: string) => `cez-goal-question-folded:${decisionId}`
 const UNFOLD_EVENT = 'cez:goal-question-unfold'
@@ -45,40 +47,12 @@ export function useQuestionFold(decisionId: string, enabled: boolean) {
   return [enabled && folded, setFolded] as const
 }
 
-const FOLD_MS = 220
-const FOLD_EASE = 'cubic-bezier(0.2, 0, 0, 1)'
+const FOLD_EASE = HEIGHT_EASE
 
-/**
- * Folding eases the card's height instead of snapping: one measurement per toggle and one
- * Web Animation the browser runs on its own; the revealed content fades in on opacity/transform only.
- * A toggle mid-animation starts from the height on screen. Reduced motion snaps.
- */
+/** The card's fold eases its height (`useHeightTransition`); the part it reveals fades in. */
 export function useFoldAnimation(box: RefObject<HTMLElement | null>, folded: boolean) {
-  const from = useRef<number | null>(null)
-  const first = useRef(true)
-  // Read before React swaps the content, so the animation starts from what is on screen.
-  const capture = () => {
-    const el = box.current
-    if (el) from.current = el.getBoundingClientRect().height
-  }
-  useLayoutEffect(() => {
-    const el = box.current
-    const start = from.current
-    from.current = null
-    if (first.current) {
-      first.current = false
-      return
-    }
-    if (!el || start === null || typeof el.animate !== 'function') return
-    if (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
-    for (const running of el.getAnimations?.() ?? []) running.cancel()
-    const end = el.getBoundingClientRect().height
-    if (Math.abs(end - start) < 1) return
-    el.animate({ height: [`${start}px`, `${end}px`] }, { duration: FOLD_MS, easing: FOLD_EASE })
-    const shown = el.querySelector<HTMLElement>(folded ? '[data-slot="goal-reply-unfold"]' : '[data-slot="goal-reply-content"]')
-    shown?.animate({ opacity: [0, 1], transform: [`translateY(${folded ? -6 : 8}px)`, 'none'] }, { duration: FOLD_MS, easing: FOLD_EASE })
-  }, [box, folded])
-  return capture
+  return useHeightTransition(box, folded, (el, isFolded) =>
+    el.querySelector<HTMLElement>(isFolded ? '[data-slot="goal-reply-unfold"]' : '[data-slot="goal-reply-content"]'))
 }
 
 // A pager step (‹ ›, a swipe, Next) arms a slide on the card it leaves, only while the step is under way.

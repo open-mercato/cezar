@@ -162,7 +162,7 @@ describe('the fold animates (item-f1ed48)', () => {
     const measured = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
     measured.mockImplementationOnce(() => ({ height: 400 } as DOMRect)).mockImplementation(() => ({ height: 72 } as DOMRect))
     fireEvent.click(screen.getByRole('button', { name: 'Fold the question' }))
-    expect(animate).toHaveBeenCalledWith({ height: ['400px', '72px'] }, expect.objectContaining({ duration: 220 }))
+    expect(animate).toHaveBeenCalledWith(expect.objectContaining({ height: ['400px', '72px'] }), expect.objectContaining({ duration: 220 }))
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduced-motion'), addEventListener: () => {}, removeEventListener: () => {} }))
     animate.mockClear()
     measured.mockImplementationOnce(() => ({ height: 72 } as DOMRect)).mockImplementation(() => ({ height: 400 } as DOMRect))
