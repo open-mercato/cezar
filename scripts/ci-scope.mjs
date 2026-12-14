@@ -69,6 +69,8 @@ export const TREE_GUARDS = {
   'packages/cezar/src/git-worktree-skill-links.test.ts': [`${CEZAR}git-worktree.ts`],
   'packages/cezar/src/core/process-signals.test.ts': [`${CEZAR}core/process-signals.ts`],
   'packages/cezar/src/core/usage-windows.test.ts': ['packages/contract/src/usage-windows.ts'],
+  // The shell ↔ cezar notification contract, shared with src-tauri's own tests (#2820).
+  'packages/cezar/src/managers/system-notify.test.ts': ['packages/desktop/src-tauri/fixtures/notify-contract.json'],
   'packages/cezar/src/webhooks/transport-diagnostics.test.ts': [`${CEZAR}webhooks/`, `${CEZAR}core/secret-redaction.ts`],
   'packages/cezar/src/webhooks/transport-loopback.test.ts': [`${CEZAR}webhooks/`, `${CEZAR}core/secret-redaction.ts`],
   'packages/cezar/src/workflows/node-outputs-parity.test.ts': [`${WEB}lib/workflow-node-outputs.ts`],

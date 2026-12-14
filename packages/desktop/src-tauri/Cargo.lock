@@ -300,8 +300,9 @@ checksum = "6d43a04d8753f35258c91f8ec639f792891f748a1edbd759cf1dcea3382ad83c"
 
 [[package]]
 name = "cezar-desktop"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
+ "block2",
  "ctrlc",
  "flate2",
  "junction",
@@ -309,6 +310,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "objc2-user-notifications",
  "proc-macro2",
  "reqwest",
  "ring",
@@ -2300,6 +2302,8 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
 dependencies = [
+ "bitflags 2.13.2",
+ "block2",
  "objc2",
  "objc2-foundation",
 ]
