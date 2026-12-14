@@ -44,7 +44,7 @@ type Data = z.infer<typeof dataSchema>
 
 const base: Data = {
   state: 'pending',
-  number: 128,
+  number: 12841,
   titleLength: 'short',
   method: 'squash',
   head: 'as-proposed',
@@ -219,7 +219,7 @@ export default defineScenarios<Data>({
     {
       id: 'merged',
       label: 'Merged as proposed',
-      data: { ...base, state: 'done', mergeOutcome: 'merged', prStatus: 'merged', result: 'Merged #128 (merge commit 9c1d2e3)' },
+      data: { ...base, state: 'done', mergeOutcome: 'merged', prStatus: 'merged', result: 'Merged #12841 (merge commit 9c1d2e3)' },
     },
     {
       id: 'merged-bypassed-rules',
@@ -230,7 +230,7 @@ export default defineScenarios<Data>({
         mergeOutcome: 'merged',
         prStatus: 'merged',
         reason: 'You allowed merging without a review for this goal; the flaky check is tracked separately.',
-        result: 'Merged #128 (bypassed branch rules: review required; required check “unit-tests” failing, merge commit 9c1d2e3)',
+        result: 'Merged #12841 (bypassed branch rules: review required; required check “unit-tests” failing, merge commit 9c1d2e3)',
       },
     },
     {
@@ -245,8 +245,8 @@ export default defineScenarios<Data>({
     },
     { id: 'head-moved', label: 'New commits since proposal', data: { ...base, head: 'new-commits', newCommits: 3 } },
     { id: 'head-rewritten', label: 'Branch rewritten since proposal', data: { ...base, head: 'rewritten' } },
-    { id: 'declined', label: 'Declined', data: { ...base, state: 'rejected', result: 'Not merged: you declined #128' } },
-    { id: 'dismissed', label: 'Dismissed (merged elsewhere)', data: { ...base, state: 'dismissed', prStatus: 'merged', result: '#128 was already merged' } },
+    { id: 'declined', label: 'Declined', data: { ...base, state: 'rejected', result: 'Not merged: you declined #12841' } },
+    { id: 'dismissed', label: 'Dismissed (merged elsewhere)', data: { ...base, state: 'dismissed', prStatus: 'merged', result: '#12841 was already merged' } },
     {
       id: 'merge-refused',
       label: 'Merge refused by GitHub',
@@ -261,9 +261,9 @@ export default defineScenarios<Data>({
     {
       id: 'merged-automatically',
       label: 'Merged automatically',
-      data: { ...base, state: 'done', mergeOutcome: 'merged', prStatus: 'merged', reason: 'Merges are automatic for this goal.', result: 'Merged #128 automatically' },
+      data: { ...base, state: 'done', mergeOutcome: 'merged', prStatus: 'merged', reason: 'Merges are automatic for this goal.', result: 'Merged #12841 automatically' },
     },
-    { id: 'queued', label: 'Queued to merge', data: { ...base, state: 'done', mergeOutcome: 'queued', result: '#128 is in GitHub’s merge queue' } },
+    { id: 'queued', label: 'Queued to merge', data: { ...base, state: 'done', mergeOutcome: 'queued', result: '#12841 is in GitHub’s merge queue' } },
     { id: 'conflicts', label: 'Conflicts with main', data: { ...base, conflicts: true, reason: 'Ready once the conflict in the command list is resolved.' } },
     { id: 'draft', label: 'Draft pull request', data: { ...base, prStatus: 'draft', reason: 'Proposed early so you can merge as soon as it leaves draft.' } },
     { id: 'long-title', label: 'Long title, no method, no task', data: { ...base, titleLength: 'long', method: 'repository-default', withTask: false, head: 'latest-at-merge' } },
