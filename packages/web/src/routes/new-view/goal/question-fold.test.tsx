@@ -14,7 +14,7 @@ import { NewViewPhoneProvider } from '../new-view-shell'
 import type { Decision } from './goal-reply'
 import { GoalScopeContext } from './goal-panel'
 import { GoalReplyLine } from './goal-reply-line'
-import { unfoldQuestion } from './question-fold'
+import { __resetQuestionMoveForTests, unfoldQuestion } from './question-fold'
 
 const ask = (id: string) => ({
   id,
@@ -255,6 +255,8 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
     vi.useRealTimers()
     delete (HTMLElement.prototype as Partial<HTMLElement>).animate
     goalReceipt.mockReset()
+    // The 500 ms drop timer dies with the fake timers; the step it would drop must not leak.
+    __resetQuestionMoveForTests()
   })
 
   /** The goal's reply line; `byCursor` keys it the way the page keys a stack cursor, so a revision stays in place. */

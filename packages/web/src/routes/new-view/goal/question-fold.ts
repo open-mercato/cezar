@@ -104,6 +104,12 @@ export function settleQuestionMove(from: string, ok: boolean) {
   else dropQuestionMove(from)
 }
 
+/** Tests only: a step left armed by one test never reaches the next. */
+export function __resetQuestionMoveForTests() {
+  armed = undefined
+  handoff = undefined
+}
+
 /** A local step (the pager's ‹ ›, a key, a swipe): its render lands within this task or never. */
 export function noteQuestionStep(from: string, step: 1 | -1) {
   noteQuestionMove(from, step)
