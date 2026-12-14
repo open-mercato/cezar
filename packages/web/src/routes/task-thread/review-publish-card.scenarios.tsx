@@ -527,27 +527,32 @@ export default defineScenarios<ReviewCardData>({
     {
       id: 'goal-stale-comments',
       label: 'Goal view · nothing posted · 2 comments no longer match the diff · Revise',
+      group: 'Stale comments',
       data: { ...baseCard, headMoved: true, skipAction: true, receipt: { state: 'stale', staleCount: 2 } },
     },
     {
       id: 'stale-comments-revise',
       label: 'Task thread · nothing posted · 2 comments no longer match the diff · Revise',
+      group: 'Stale comments',
       data: { ...baseCard, headMoved: true, surface: 'task', receipt: { state: 'stale', staleCount: 2 } },
     },
     {
       id: 'stale-comments-github-422',
       label: 'Goal view · GitHub could not resolve a line (422) · Revise',
+      group: 'Stale comments',
       data: { ...baseCard, receipt: { state: 'github-422', staleCount: 3 } },
-    },
-    {
-      id: 'stale-comments-revising',
-      label: 'Goal view · review restarted at the new head',
-      data: { ...baseCard, headMoved: true, receipt: { state: 'revising', staleCount: 2 } },
     },
     {
       id: 'task-stale-one',
       label: 'Task thread · 1 comment no longer matches · Revise',
+      group: 'Stale comments',
       data: { ...baseCard, headMoved: true, surface: 'task', receipt: { state: 'stale', staleCount: 1 } },
+    },
+    {
+      id: 'stale-comments-revising',
+      label: 'Goal view · review restarted at the new head',
+      group: 'Stale comments',
+      data: { ...baseCard, headMoved: true, receipt: { state: 'revising', staleCount: 2 } },
     },
   ],
 })
