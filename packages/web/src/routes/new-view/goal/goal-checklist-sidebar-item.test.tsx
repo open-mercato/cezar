@@ -87,6 +87,24 @@ describe('ChecklistSidebarItem', () => {
     expect(onStartGap).toHaveBeenCalledOnce()
   })
 
+  it('marks the row of the open task as selected, and its title has no underline', () => {
+    const href = '/ws/ws/goals/g/tasks/acme/r1'
+    const row = (path: string) => render(
+      <MemoryRouter initialEntries={[path]}>
+        <ChecklistSidebarItem {...base} item={{ ...item, task: { projectId: 'acme', runId: 'r1' } }} taskHref={href} />
+      </MemoryRouter>,
+    )
+    const open = row(href)
+    const link = open.container.querySelector('[data-slot="checklist-item-open"]')!
+    expect(open.container.querySelector('[data-selected]')).not.toBeNull()
+    expect(link.getAttribute('aria-current')).toBe('page')
+    expect(link.className).not.toMatch(/underline/)
+    open.unmount()
+    const other = row('/ws/ws/goals/g')
+    expect(other.container.querySelector('[data-selected]')).toBeNull()
+    expect(other.container.querySelector('[data-slot="checklist-item-open"]')!.hasAttribute('aria-current')).toBe(false)
+  })
+
   it('says on the row whether a review left unposted is closed or still needs a decision', () => {
     const routine = (reviewNotPosted: 'nothing-to-post' | 'needs-decision', state: 'done' | 'open', prOutcome?: 'review-pending') => ({
       id: 'routine:pr:1', title: 'Review PR 42', done: state === 'done', task: { projectId: 'acme', runId: 'r' },

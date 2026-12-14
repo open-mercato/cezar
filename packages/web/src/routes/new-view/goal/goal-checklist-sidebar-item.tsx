@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from 'react'
-import { Link } from 'react-router'
+import { Link, useLocation } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { hasReferenceMarker, inlineReferenceText } from '@/lib/managers'
@@ -137,14 +137,17 @@ export function ChecklistSidebarItem({ item, onRequestRemoval, actions, menuLink
     'in-[[data-checklist-dragging]]:[--checklist-grip-opacity:1] in-[[data-checklist-dragging]]:[--checklist-grip-events:auto]',
   ]
   const titleClass = cn('block truncate', working && 'shimmer checklist-shimmer')
+  // The row of the task open beside the chat reads as selected.
+  const { pathname } = useLocation()
+  const selected = Boolean(taskHref && pathname === taskHref.split(/[?#]/)[0])
   return (
-    <div data-slot={`whats-left-item-${item.id}`} data-highlighted={highlighted || undefined} data-checklist-working={working || undefined} className={cn(
+    <div data-slot={`whats-left-item-${item.id}`} data-highlighted={highlighted || undefined} data-selected={selected || undefined} data-checklist-working={working || undefined} className={cn(
       'group/checklist-row relative rounded-lg transition-colors duration-500 motion-reduce:transition-none',
       inlineControl ? '[--checklist-title-indent:--spacing(10.5)]' : '[--checklist-title-indent:0px]',
       orderControl && !inlineControl && [...gripVisibility, "before:absolute before:inset-y-0 before:-left-4 before:w-4 before:content-['']"],
       highlighted && 'bg-primary/10 ring-1 ring-primary/25',
     )}>
-      <div className="relative flex min-w-0 flex-col gap-0.5 rounded-lg py-1.5 pr-2 pl-2 hover:bg-muted/50">
+      <div className={cn('relative flex min-w-0 flex-col gap-0.5 rounded-lg py-1.5 pr-2 pl-2 hover:bg-muted/50', selected && 'bg-muted ring-1 ring-border hover:bg-muted')}>
         <div className="flex min-w-0 items-center gap-1.5" data-slot="checklist-item-title-line">
           {orderControl ? (
             <span data-slot="checklist-item-reorder" className={inlineControl ? 'relative z-10 flex size-9 shrink-0 items-center justify-center' : 'absolute top-1 -left-4 z-10 flex size-6 items-center justify-center'}>
@@ -158,10 +161,11 @@ export function ChecklistSidebarItem({ item, onRequestRemoval, actions, menuLink
               state={taskLinkState}
               aria-describedby={statusId}
               data-slot="checklist-item-open"
+              aria-current={selected ? 'page' : undefined}
               {...(onToggleReordering ? linkPress : {})}
               title={plainTitle}
               className={cn(
-                'relative min-w-0 flex-1 rounded-lg text-left text-ui leading-5 text-foreground outline-none hover:underline hover:underline-offset-2 focus-visible:ring-[3px] focus-visible:ring-ring/50',
+                'relative min-w-0 flex-1 rounded-lg text-left text-ui leading-5 text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
                 onToggleReordering && PRESSABLE_CLASS,
                 item.done && 'text-muted-foreground line-through',
               )}
