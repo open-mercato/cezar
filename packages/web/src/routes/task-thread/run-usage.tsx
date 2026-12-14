@@ -4,7 +4,9 @@ import type { ReactNode } from 'react'
 import { useRunClaudeAccount } from '@/api/agent-accounts'
 import { useHealth } from '@/api/queries'
 import type { ApiRun, ModelUsage } from '@open-mercato/cezar-api-client'
-import { accountPart, LiveUsage, liveUsageParts } from '@/components/live-usage'
+import { accountPart, LIVE_USAGE_STALE_MS, LIVE_USAGE_TONE_CLASS, LiveUsage, liveUsageParts, liveUsageTone, timeLeft } from '@/components/live-usage'
+import { usePlanUsageConsumers } from '@/api/plan-usage'
+import { approxPp, PLAN_LIMIT_RUNNERS, taskWindows } from '@/lib/plan-usage'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { compactTokens, formatDuration } from '@/lib/format'
@@ -218,4 +220,63 @@ function modelShare(entry: ModelUsage, showTokens: boolean, showCost: boolean): 
   }
   const tokens = (entry.inputTokens ?? 0) + (entry.outputTokens ?? 0)
   return showTokens && tokens > 0 ? `${entry.model} (${compactTokens(tokens)} tokens)` : entry.model
+}
+
+const LIMIT_LABELS: Record<string, string> = { five_hour: '5-hour limit', seven_day: 'Weekly limit' }
+
+/**
+ * The same figures as the usage line, as label/value rows (the agent badge's `dl` pattern) for the
+ * new view's title menu: one fact per row, no chips inside a menu.
+ */
+export function RunUsageList({ run }: { run: ApiRun }) {
+  const visibility = usageMetricVisibility(useHealth().data)
+  const { runner, modelLabel } = useRunEngine(run)
+  const account = accountPart(useRunClaudeAccount(run, liveUsageParts(run.liveUsage).length > 0))
+  const startedAt = run.startedAt ? Date.parse(run.startedAt) : Number.NaN
+  const live = isRunActive(run.status) && !run.finishedAt
+  const now = useNow(live ? 1000 : 30_000)
+  const duration = Number.isFinite(startedAt) ? formatDuration((run.finishedAt ? Date.parse(run.finishedAt) : now) - startedAt) : ''
+  const tokens = visibility.tokens && (run.inputTokens !== undefined || run.outputTokens !== undefined)
+  const cost = visibility.cost && run.costUsd ? formatCost(run.costUsd) : ''
+  const consumers = usePlanUsageConsumers(Boolean(run.startedAt) && PLAN_LIMIT_RUNNERS.has(runner))
+  const share = taskWindows(consumers.data?.entries, run.id, 'five-hour')[0]?.consumer.estimatePp
+  const usage = run.liveUsage
+  const stale = usage ? now - Date.parse(usage.at) > LIVE_USAGE_STALE_MS : false
+  const limits = (usage?.limits ?? []).filter((limit) => Date.parse(limit.resetsAt) > now)
+  const fill = usage?.contextTokens !== undefined && usage.contextWindow ? usage.contextTokens / usage.contextWindow : undefined
+  const gauge = 'tabular-nums ' + (stale ? 'opacity-50' : '')
+  return (
+    <dl data-slot="run-usage-list" className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-label">
+      {duration ? <Row label="Time">{duration}</Row> : null}
+      {tokens ? <Row label="Tokens">{compactTokens(run.inputTokens ?? 0)} in · {compactTokens(run.outputTokens ?? 0)} out</Row> : null}
+      {cost ? <Row label="Cost">{cost}</Row> : null}
+      <Row label="Model"><span className="truncate" title={modelLabel}>{modelLabel}</span></Row>
+      {account ? <Row label="Account"><span className="truncate" title={account.title}>{account.text}</span></Row> : null}
+      {limits.map((limit) => (
+        <Row key={limit.window} label={LIMIT_LABELS[limit.window] ?? limit.window.replace(/_/g, ' ')}>
+          <span data-tone={liveUsageTone(limit.utilization)} className={cn(gauge, LIVE_USAGE_TONE_CLASS[liveUsageTone(limit.utilization)])}>
+            {Math.round((1 - limit.utilization) * 100)}% left
+          </span>
+          <span className="text-muted-foreground"> · resets in {timeLeft(Date.parse(limit.resetsAt) - now)}</span>
+        </Row>
+      ))}
+      {usage?.contextTokens !== undefined ? (
+        <Row label="Context">
+          <span className={cn(gauge, LIVE_USAGE_TONE_CLASS[liveUsageTone(fill ?? 0)])}>
+            {compactTokens(usage.contextTokens)}{fill === undefined ? '' : ` · ${Math.round(fill * 100)}%`}
+          </span>
+        </Row>
+      ) : null}
+      {share !== undefined && share > 0 ? <Row label="This task">{approxPp(share)} of the 5-hour limit</Row> : null}
+    </dl>
+  )
+}
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <>
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="flex min-w-0 justify-end text-right tabular-nums">{children}</dd>
+    </>
+  )
 }
