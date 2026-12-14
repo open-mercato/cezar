@@ -43,9 +43,10 @@ export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open, o
     <section aria-labelledby="goal-branches-heading" data-slot="goal-branches" className="flex min-w-0 flex-col gap-0.5">
       <h3 id="goal-branches-heading" className="sr-only">Branches</h3>
       {branches.length === 0 ? (
-        <p data-slot="goal-branches-empty" className="px-2 py-1 text-meta text-muted-foreground">No branches yet. Tasks this goal starts show up here.</p>
+        <p data-slot="goal-branches-empty" className="px-3 py-1 text-meta text-muted-foreground">No branches yet. Tasks this goal starts show up here.</p>
       ) : null}
-      <ul className="flex min-w-0 flex-col gap-0.5">
+      {/* Every row, card or not, has the same insets; the gap keeps each card apart (item-4b5707). */}
+      <ul className="flex min-w-0 flex-col gap-1.5">
         {branches.map((task) => {
           const key = `${task.projectId}/${task.runId}`
           const selected = open === key
@@ -57,13 +58,13 @@ export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open, o
                 aria-current={selected ? 'page' : undefined}
                 data-slot="goal-branch-link"
                 title={`${branchTitle(task)} · ${TASK_STATE_META[task.taskState].label}`}
-                className={cn('flex min-w-0 items-center rounded-lg py-1.5 pr-9 pl-2 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', task.prNumber && 'pb-0.5')}
+                className={cn('flex min-h-11 min-w-0 items-center rounded-lg py-2.5 pr-11 pl-3 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', task.prNumber && 'min-h-0 pb-0')}
               >
                 <span data-slot="goal-branch-name" className="min-w-0 flex-1 truncate text-label text-foreground">{branchTitle(task)}</span>
               </Link>
               {task.prNumber ? (
                 // Its own line under the title, outside the row's link: the chip is a link to the PR.
-                <div data-slot="goal-branch-pr" className="flex min-w-0 px-2 pb-1.5">
+                <div data-slot="goal-branch-pr" className="flex min-w-0 px-3 pt-2 pb-3">
                   <ReferenceChip
                     reference={{ kind: 'PR', number: task.prNumber, ...(task.prUrl ? { url: task.prUrl } : {}) }}
                     projectId={task.projectId}
@@ -75,7 +76,7 @@ export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open, o
                 </div>
               ) : null}
               {/* Beside the link, never inside it: opening the menu does not open the branch. */}
-              <span className="absolute top-1 right-1.5 z-10 flex">
+              <span className="absolute top-2.5 right-2.5 z-10 flex">
                 <GoalBranchMenu
                   task={task}
                   workspaceId={workspaceId}
