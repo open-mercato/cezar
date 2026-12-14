@@ -5,7 +5,7 @@ import { HeldQuestionsHint, useChatComposer } from '@/components/composer/held-d
 import { chatDraftKey, writeChatDraft } from '@/lib/chat-drafts'
 
 import { defineScenarios } from '../../../design/types'
-import { Composer, WORKSPACE_CHAT_HINT } from './workspace-chat'
+import { WorkspaceComposer, WORKSPACE_CHAT_HINT } from './workspace-chat'
 
 // Synthetic fixtures only: a made-up workspace.
 const keyOf = (id: string) => chatDraftKey.workspace(`design-${id}`)
@@ -19,9 +19,9 @@ function Preview({ id, questions = 0, proposal = false }: { id: string; question
   return (
     <div className="max-w-[860px] p-4">
       {proposal ? (
-        <Composer composerRef={ref} placeholder="Or say something else…" label="Say something else" chat={chat.composer} onSend={send} compact />
+        <WorkspaceComposer composerRef={ref} placeholder="Or say something else…" label="Say something else" chat={chat.composer} onSend={send} compact />
       ) : (
-        <Composer
+        <WorkspaceComposer
           composerRef={ref}
           label="Tell the workspace what you need"
           placeholder={PLACEHOLDER}
@@ -38,7 +38,7 @@ function Preview({ id, questions = 0, proposal = false }: { id: string; question
 const draft = (id: string, text: string) => () => writeChatDraft(keyOf(id), text)
 
 export default defineScenarios({
-  component: 'WorkspaceChatComposer',
+  component: 'WorkspaceComposer',
   tags: ['editor', 'chat', 'input'],
   widths: [375, 1280],
   themes: ['dark', 'light'],

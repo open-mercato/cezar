@@ -5,7 +5,7 @@ import { workspaceQueryKeys } from '@/api/queries'
 import { defineScenarios } from '../../../design/types'
 import { SessionCard } from './manager-session-card'
 
-// Synthetic project and tasks only. Ages count from now, so the "· 5m" stays stable.
+// Synthetic project and tasks only. Ages count from now, so each card's relative age ("3m", "3h") stays stable.
 const PROJECT = 'widget'
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
 
@@ -47,7 +47,7 @@ export default defineScenarios({
     { id: 'done', label: 'Done', group: 'Settled', seed, render: () => card('run-done') },
     { id: 'failed', label: 'Failed', group: 'Settled', seed, render: () => card('run-failed') },
     { id: 'cancelled', label: 'Cancelled', group: 'Settled', seed, render: () => card('run-cancelled') },
-    { id: 'every-state', label: 'A stack of cards, one per state', group: 'Settled', seed, render: () => <div>{RUNS.map((run) => <div key={run.id}>{card(run.id)}</div>)}</div> },
+    { id: 'every-state', label: 'A stack of cards, one per state', group: 'Overview', seed, render: () => <div>{RUNS.map((run) => <div key={run.id}>{card(run.id)}</div>)}</div> },
     { id: 'unknown', label: 'Task not in the index', group: 'Loading & missing', seed, render: () => card('de81d115abcdef') },
     { id: 'loading', label: 'Index still loading', group: 'Loading & missing', render: () => card('run-running') },
   ],

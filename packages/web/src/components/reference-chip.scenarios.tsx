@@ -12,8 +12,8 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { defineScenarios, type DesignApiRequest } from '../../design/types'
 import { ReferenceChip } from './reference-chip'
 
-export const DESIGN_PROJECT = 'widgets'
-export const DESIGN_REPO = 'https://github.com/acme/widgets'
+export const DESIGN_PROJECT = 'widget'
+export const DESIGN_REPO = 'https://github.com/acme/widget'
 
 /** Synthetic forge answers, by number, for the `/github/ref-status` batch every provider asks. */
 export const DESIGN_STATUSES: Record<number, ReferenceStatus> = {

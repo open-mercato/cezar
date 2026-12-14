@@ -19,9 +19,9 @@ const LONG_TITLE =
 
 const toChip = (chip: ChipInput, index: number): TaskUpdateChip => ({
   messageId: `msg-${index}`,
-  projectId: 'widgets',
+  projectId: 'widget',
   runId: `run-${index}`,
-  href: `/w/acme/goals/goal-1/tasks/widgets/run-${index}`,
+  href: `/w/acme/goals/goal-1/tasks/widget/run-${index}`,
   ...chip,
 })
 

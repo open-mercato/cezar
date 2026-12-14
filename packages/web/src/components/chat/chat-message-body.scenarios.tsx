@@ -15,7 +15,7 @@ import { ChatMessageBody } from './chat-message-body'
 import { managerReferences, parseChatMessage, REFERENCE_TOKEN } from './chat-message-parser'
 import { ManagerProjectsContext } from './chat-reference-scope'
 
-const PROJECTS = [{ id: DESIGN_PROJECT, name: 'widgets', repoUrl: DESIGN_REPO }]
+const PROJECTS = [{ id: DESIGN_PROJECT, name: 'widget', repoUrl: DESIGN_REPO }]
 
 const RUNS = [
   { id: 'run-design-01', title: 'Speed up the widget parser', status: 'running', prNumber: 101 },
@@ -125,7 +125,7 @@ export default defineScenarios<Data>({
       label: 'Long text and long link',
       group: 'Long text',
       data: {
-        text: `The refactor of the recursive-descent widget expression parser so nested groups stop overflowing the call stack is in [[pr:${DESIGN_PROJECT}/101]]; the failing job is https://github.com/acme/widgets/actions/runs/1234567890/job/9876543210?pr=101#step:7:142`,
+        text: `The refactor of the recursive-descent widget expression parser so nested groups stop overflowing the call stack is in [[pr:${DESIGN_PROJECT}/101]]; the failing job is https://github.com/acme/widget/actions/runs/1234567890/job/9876543210?pr=101#step:7:142`,
       },
     },
     { id: 'user', label: 'User message with a reference', group: 'User', data: { text: 'Can you rebase #109?\nIt conflicts after #105 merged.', user: true } },

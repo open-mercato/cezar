@@ -105,7 +105,7 @@ export default defineScenarios({
     { id: 'waiting-blank', label: 'Waiting, nothing typed', group: 'Session open', render: () => <Preview run={runOf('waiting')} /> },
     { id: 'running', label: 'Agent running (Stop)', group: 'Agent running', render: () => <Preview run={runOf('running')} /> },
     { id: 'running-draft', label: 'Running, follow-up typed', group: 'Agent running', render: () => <Preview run={runOf('running')} text={DRAFT} /> },
-    { id: 'queued-run', label: 'Run queued: add to the prompt', group: 'Queued', render: () => <Preview run={runOf('queued')} text="Start with the tokenizer." /> },
+    { id: 'queued-run', label: 'Run queued: add to the prompt', group: 'Agent running', render: () => <Preview run={runOf('queued')} text="Start with the tokenizer." /> },
     { id: 'attachments', label: 'Images and files attached', group: 'Attachments', render: () => <Preview run={runOf('waiting')} text="The list renders like this now." images={IMAGES} /> },
     { id: 'diff-comments', label: 'Diff comments ride the next message', group: 'Attachments', render: () => <Preview run={runOf('waiting')} comments={COMMENTS} /> },
     { id: 'continue', label: 'Closed session: Continue', group: 'Closed', render: () => <Preview run={runOf('review', { steps: [{ id: 's1', name: 'agent', status: 'done', backend: 'claude', sessionId: 'session-design-1' }] as ApiRun['steps'] })} /> },

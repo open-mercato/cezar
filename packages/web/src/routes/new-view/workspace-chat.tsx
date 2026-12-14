@@ -154,7 +154,7 @@ function ProposalReplyLine({ card, position, total, onPrev, onNext, onPick, chil
 }
 
 /** The task composer itself (paste, drop, picker, camera; same previews, limits and removal), with the chat's hint. */
-export function Composer({ placeholder, label, onSend, compact = false, hint, chat, held, composerRef }: {
+export function WorkspaceComposer({ placeholder, label, onSend, compact = false, hint, chat, held, composerRef }: {
   placeholder: string
   label: string
   onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
@@ -362,7 +362,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
         {open && !held ? (
           <>
             <ProposalReplyLine key={open.id} card={open} position={inQuestionStack ? 1 : cursor.index + 1} total={inQuestionStack ? 1 : proposals.length} onPrev={cursor.prev} onNext={cursor.next} onPick={pick(open)}>
-              <Composer
+              <WorkspaceComposer
                 key={chat.key}
                 composerRef={composer}
                 placeholder="Or say something else…"
@@ -375,7 +375,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
             {hold.peeking ? <BackToDraft onBack={hold.back} /> : null}
           </>
         ) : (
-          <Composer
+          <WorkspaceComposer
             key={chat.key}
             composerRef={composer}
             label="Tell the workspace what you need"
