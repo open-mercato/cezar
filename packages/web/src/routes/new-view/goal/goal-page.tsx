@@ -1186,12 +1186,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     />
   )
 
-  return (
-    <NewViewPage
-      // Phone (prototype phone goal header): "‹ Goals" back to the workspace list, the title on up to two
-      // lines, its kind underneath instead of a leading icon.
-      // The title is the way back to the goal's chat from a task, the full list or the phone panel.
-      title={(
+  const titleLink = (
         <Link
           to={goalHref}
           data-slot="goal-title-link"
@@ -1206,7 +1201,30 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         >
           {goal.title}
         </Link>
-      )}
+  )
+  // Desktop: the goal's header sits in the chat column, built like the task header (crumb line over
+  // the title), so the checklist runs the page's full height in both views.
+  const desktopHeader = phone || openTask ? null : (
+    <header data-slot="goal-header" data-tauri-drag-region="" className="relative z-20 shrink-0 border-b border-border bg-background px-6 py-4">
+      <div className="flex min-h-[30px] min-w-0 items-center gap-2.5">
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span data-slot="goal-header-crumb" className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+            <GoalColorPicker managerId={manager.id} goalId={goalId} kind={goal.kind} color={goal.color} className="size-3.5" tone="text-muted-foreground" routine={routineJump} {...(routineJump ? { open: colorOpen, onOpenChange: setColorOpen } : {})} />
+            <span className="truncate">{manager.name}</span>
+          </span>
+          <h1 className="min-w-0 truncate text-lead font-semibold">{titleLink}</h1>
+        </span>
+        <div data-slot="new-view-header-actions" className="flex shrink-0 items-center gap-1">{actions}</div>
+      </div>
+    </header>
+  )
+
+  return (
+    <NewViewPage
+      // Phone (prototype phone goal header): "‹ Goals" back to the workspace list, the title on up to two
+      // lines, its kind underneath instead of a leading icon.
+      // The title is the way back to the goal's chat from a task, the full list or the phone panel.
+      title={titleLink}
       subtitle={phone ? (
         <span className="inline-flex min-w-0 items-center gap-1.5">
           <span className="inline-flex items-center gap-1">
@@ -1228,7 +1246,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       back={back}
       slot="new-view-goal-page"
       fill
-      hideHeader={Boolean(phone && openTask) || taskHeaderOwnsGoal}
+      hideHeader={Boolean(phone && openTask) || !phone}
     >
       <ChatOriginContext.Provider value={origin}>
       <ManagerProjectsContext.Provider value={connected}>
@@ -1241,6 +1259,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       <ReferenceStatusProvider requests={taskView.tasks.flatMap((task) => (task.prNumber !== undefined ? [{ projectId: task.projectId, kind: 'PR' as const, number: task.prNumber }] : []))}>
       <div ref={goalLayout} data-slot="goal-page" className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-clip" onClickCapture={rememberListScroll} onScrollCapture={rememberListScroll}>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {desktopHeader}
             {retainedList ? (
               <div hidden={Boolean(openTask)} className="flex min-h-0 flex-1 flex-col">
                 {retainedList.kind === 'tasks' ? (
