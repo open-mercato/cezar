@@ -106,6 +106,20 @@ impl<T> Pending<T> {
         matches!(&*self.stage.lock().unwrap(), Stage::Fetching { .. })
     }
 
+    /// Wait, up to `limit`, for a background fetch to end, so a restart never lands while the
+    /// plugin is replacing the app in place. True when nothing is in flight any more; on false the
+    /// fetch is still downloading, which never touches the installed app.
+    pub fn wait_for_fetch(&self, limit: Duration, poll: Duration) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        while self.is_fetching() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(poll);
+        }
+        true
+    }
+
     /// What is still to be installed (Windows), taken once — by the restart or by the quit.
     pub fn take_deferred(&self) -> Option<Ready<T>> {
         let mut stage = self.stage.lock().unwrap();
@@ -234,6 +248,30 @@ mod tests {
         assert!(pending.is_fetching(), "the failure page's restart must not start a second install");
         pending.finish(true, None);
         assert!(!pending.is_fetching());
+    }
+
+    #[test]
+    fn a_restart_waits_for_the_fetch_in_flight() {
+        let pending: std::sync::Arc<Pending<()>> = std::sync::Arc::new(Pending::default());
+        pending.begin("0.1.19");
+        pending.finish(true, None);
+        pending.begin("0.1.20");
+        let fetcher = pending.clone();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            fetcher.finish(true, None);
+        });
+        assert!(pending.wait_for_fetch(Duration::from_secs(5), Duration::from_millis(5)));
+        assert_eq!(pending.ready_version(), Some("0.1.20".into()), "the restart starts the newest ready one");
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn waiting_for_a_fetch_is_bounded() {
+        let pending: Pending<()> = Pending::default();
+        assert!(pending.wait_for_fetch(Duration::ZERO, Duration::from_millis(1)), "nothing in flight");
+        pending.begin("0.1.19");
+        assert!(!pending.wait_for_fetch(Duration::from_millis(20), Duration::from_millis(5)));
     }
 
     fn install(version: &str, active: bool, registry: bool) -> Install {
