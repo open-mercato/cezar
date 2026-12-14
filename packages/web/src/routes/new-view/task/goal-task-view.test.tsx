@@ -169,14 +169,14 @@ const ASKED: ApiRun = { ...RUN, status: 'waiting', diffStat: { adds: 42, dels: 8
 ] }
 
 describe('the new view’s simple task header', () => {
-  it('keeps the title, the dot, the branch, Open in… and ⋯; drops Stop (the composer has it), workflow, step count, ±, + Tag, the state pill and the tab row', async () => {
+  it('keeps the title, Open in… and ⋯; drops the dot, Stop (the composer has it), workflow, step count, ±, + Tag, the state pill and the tab row', async () => {
     run = ASKED
     renderNewView()
     const bar = await header()
     await waitFor(() => expect(bar.getByRole('button', { name: 'More actions' })).toBeTruthy())
     expect(bar.getByText('Unified send button')).toBeTruthy()
-    expect(document.querySelector('[data-slot="run-status-dot"]')).not.toBeNull()
-    expect(bar.getByRole('button', { name: 'Copy branch name cez/abc12345' })).toBeTruthy()
+    expect(document.querySelector('[data-slot="run-status-dot"]')).toBeNull()
+    expect(bar.queryByRole('button', { name: 'Copy branch name cez/abc12345' })).toBeNull()
     expect(bar.queryByRole('button', { name: /^Stop/ })).toBeNull()
     const root = document.querySelector<HTMLElement>('[data-slot="run-header"]')!
     expect(root.querySelector('[data-slot="run-meta"]')).toBeNull()
@@ -202,16 +202,25 @@ describe('the new view’s simple task header', () => {
     expect(document.querySelector<HTMLElement>('[data-slot="thread-dock"]')?.style.getPropertyValue('--measure')).toBe('calc(860px - 12 * var(--spacing))')
   })
 
-  it('puts the usage line behind one button instead of under the composer', async () => {
+  it('opens the branch, rename and usage from the title, with nothing under the composer', async () => {
     historyEvents = CHAT
+    run = ASKED
     renderNewView()
-    const usage = await waitFor(() => {
-      const node = document.querySelector<HTMLElement>('[data-slot="session-usage"]')
-      if (!node) throw new Error('no usage slot yet')
+    const trigger = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('[data-slot="run-title-details"]')
+      if (!node) throw new Error('no title yet')
       return node
     })
-    expect(usage.querySelector('[data-slot="run-usage-toggle"]')).not.toBeNull()
-    expect(usage.querySelector('[data-slot="run-usage"]')).toBeNull()
+    expect(document.querySelector('[data-slot="session-usage"]')).toBeNull()
+    fireEvent.click(trigger)
+    const panel = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('[data-slot="run-title-details-content"]')
+      if (!node) throw new Error('no details yet')
+      return node
+    })
+    expect(within(panel).getByRole('button', { name: 'Copy branch name cez/abc12345' })).toBeTruthy()
+    expect(within(panel).getByRole('button', { name: /Rename task/ })).toBeTruthy()
+    expect(panel.querySelector('[data-slot="run-usage"]')).not.toBeNull()
   })
 })
 
@@ -247,7 +256,7 @@ describe('Classic /tasks/:id is unchanged', () => {
     historyEvents = CHAT
     renderClassic()
     await waitFor(() => expect(document.querySelector('[data-slot="session-usage"] [data-slot="run-usage"]')).not.toBeNull())
-    expect(document.querySelector('[data-slot="run-usage-toggle"]')).toBeNull()
+    expect(document.querySelector('[data-slot="run-title-details"]')).toBeNull()
   })
 
   it('keeps the stock header git button and today’s tab strip', async () => {

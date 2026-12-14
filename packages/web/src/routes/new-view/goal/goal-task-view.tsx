@@ -1,4 +1,4 @@
-import { ArrowLeftIcon, ChevronRightIcon, FolderInputIcon } from 'lucide-react'
+import { ArrowLeftIcon, FolderInputIcon } from 'lucide-react'
 import { lazy, Suspense, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
@@ -85,7 +85,6 @@ export function GoalTaskView({
           <Link to={backTo} data-slot="goal-task-back" title={backText} aria-label={backText} className={crumbClass}>{crumbBody}</Link>
         )}
         {goal?.menu}
-        <ChevronRightIcon aria-hidden="true" className="size-3 shrink-0 text-soft-foreground" />
       </span>
     ),
     trail,

@@ -25,6 +25,7 @@ import {
   useWorkspaceUiState,
   usePatchRun,
   useProjectRepoBase,
+  useProjects,
   useReferenceProjectId,
   useRuns,
 } from '@/api/queries'
@@ -82,6 +83,8 @@ import { GitActions } from '../task-git/git-toolbar'
 import { useRunGitStep } from '../task-git/run-git-step'
 import { useHeaderGitSlot } from '../task-git/header-git-slot'
 import { useRunHeaderChrome } from './run-header-chrome'
+import { RunUsage } from './run-usage'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ImpactChip } from '../task-assets/impact-chip'
 import { RunConfirmDialog } from './run-confirm-dialog'
 import { TaskWorktreeRemovalDialog } from './task-worktree-removal'
@@ -209,23 +212,24 @@ function RunHeaderView({
           {/* `min-h-[30px]` is a `size="sm"` button's height: the row keeps it whether or not an
               action is on offer, so the header — and the work under it — never jumps. */}
           <div data-slot="run-title-row" className="flex min-h-[30px] min-w-0 items-center gap-2.5">
-            <StatusDot
+            {/* The new-view goal task drops the dot: the goal crumb leads the header instead. */}
+            {simple && chrome?.lead ? null : <StatusDot
               tone={attention.tone}
               pulse={attention.pulse}
               role="img"
               aria-label={attention.label}
               data-slot="run-status-dot"
-            />
+            />}
             {/* New-view goal task: the goal crumb sits on a small line above the title (one column). */}
             <span data-slot="run-identity-column" className="flex min-w-0 flex-1 flex-col">
             {simple && chrome?.lead ? chrome.lead : null}
             <span data-slot="run-identity" className="flex min-w-0 items-center gap-2.5">
-              <EditableTitle run={run} beginRename={beginRename} />
+              <EditableTitle run={run} beginRename={beginRename} details={simple} />
               {/* The status word, open states only (Proposal 7). On phones it leads line 2. */}
               {statusLabel && !simple ? <StatusChip label={statusLabel} className="max-md:hidden" /> : null}
               {/* A closed task keeps a word too — quiet text, not a pill (calm when done). */}
               {quietWord && !simple ? <QuietStatusWord word={quietWord} title={idleClosedDetail(run)} className="max-md:hidden" /> : null}
-              {simple && run.branch ? <span className="min-w-0 shrink text-xs text-muted-foreground"><CopyBranchChip branch={run.branch} /></span> : null}
+              {simple && run.branch && !chrome?.lead ? <span className="min-w-0 shrink text-xs text-muted-foreground"><CopyBranchChip branch={run.branch} /></span> : null}
               {/* No "+ Tag" in the simple header: the ⋯ menu's Tags… mounts the picker for as long as it is open. */}
               {simple && tagsOpen ? <span className="text-xs text-muted-foreground"><RunTagsEditor run={run} open onOpenChange={setTagsOpen} /></span> : null}
               {/* In the title row so a folded header still shows it (main had it here). */}
@@ -782,7 +786,7 @@ function FallbackTabs({ run, tab, notesTab, terminalAvailable }: { run: ApiRun; 
  * (the server stores it as both `title` and `titleSummary`), Escape abandons the draft.
  * The rename machine itself is shared with the Tasks table (`components/editable-title.tsx`).
  */
-function EditableTitle({ run, beginRename }: { run: ApiRun; beginRename: RefObject<() => void> }) {
+function EditableTitle({ run, beginRename, details = false }: { run: ApiRun; beginRename: RefObject<() => void>; details?: boolean }) {
   const patch = usePatchRun(run.id)
   const title = runTitle(run)
   const draft = useDraft(run.id, 'title')
@@ -818,6 +822,9 @@ function EditableTitle({ run, beginRename }: { run: ApiRun; beginRename: RefObje
     return <TitleEditInput editor={drafted} className="flex-1 text-lead font-semibold" />
   }
 
+  // New-view goal task: the title opens the task's details (branch, project, rename, usage).
+  if (details) return <TitleDetails run={run} title={title} onRename={editor.begin} />
+
   return (
     <span className="group flex min-w-0 items-center gap-1">
       <h1 className="min-w-0 truncate text-lead font-semibold" title={run.task}>
@@ -832,6 +839,41 @@ function EditableTitle({ run, beginRename }: { run: ApiRun; beginRename: RefObje
         <PencilIcon className="size-3.5" aria-hidden="true" />
       </button>
     </span>
+  )
+}
+
+/** The new view's title dropdown: the task's branch, project, rename and what it spent. */
+function TitleDetails({ run, title, onRename }: { run: ApiRun; title: string; onRename: () => void }) {
+  const [open, setOpen] = useState(false)
+  const projectId = useActiveProjectId()
+  const project = useProjects().data?.projects.find((p) => p.id === projectId)
+  const row = 'flex min-w-0 items-center justify-between gap-3 text-meta'
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" data-slot="run-title-details" title={run.task} className="flex min-w-0 items-center gap-1 rounded-md text-left outline-none hover:text-foreground/80 focus-visible:ring-[3px] focus-visible:ring-ring/50">
+          <h1 className="min-w-0 truncate text-lead font-semibold">{title}</h1>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" data-slot="run-title-details-content" className="flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2.5 p-3">
+        {run.branch ? (
+          <div className={row}><span className="text-muted-foreground">Branch</span><span className="min-w-0 text-muted-foreground"><CopyBranchChip branch={run.branch} /></span></div>
+        ) : null}
+        {project ? (
+          <div className={row}><span className="text-muted-foreground">Project</span><span className="min-w-0 truncate text-foreground">{project.name}</span></div>
+        ) : null}
+        <div className="flex flex-col gap-1.5 border-t border-border pt-2.5">
+          <span className="text-meta text-muted-foreground">Usage</span>
+          <RunUsage run={run} className="justify-start" />
+        </div>
+        <div className="border-t border-border pt-1.5">
+          <Button type="button" variant="ghost" size="sm" data-command="rename-task" className="-mx-1 w-[calc(100%+0.5rem)] justify-start gap-2" onClick={() => { setOpen(false); onRename() }}>
+            <PencilIcon aria-hidden="true" />
+            Rename task
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
   )
 }
 

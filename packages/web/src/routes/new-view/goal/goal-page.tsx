@@ -1263,7 +1263,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 onMoveToGoal={doMoveTask}
                 moving={moveTask.isPending}
                 {...(taskHeaderOwnsGoal ? {
-                  goal: { title: goal.title, icon: <TargetIcon aria-hidden="true" className="size-3.5 shrink-0" />, menu: goalMenu(true) },
+                  goal: { title: goal.title, icon: <TargetIcon aria-hidden="true" className="size-3.5 shrink-0" /> },
                   trail: <>{showPanel ? null : panelToggle}{goalSettings}</>,
                 } : {})}
               />

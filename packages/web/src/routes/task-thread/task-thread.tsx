@@ -56,7 +56,7 @@ import { SubagentSheet } from './subagent-sheet'
 import { AcceptCelebration, ReviewPanel } from './review-panel'
 import { queuePosition, runActionFlags } from './run-actions'
 import { RunHeader } from './run-header'
-import { RunUsage, RunUsagePopover } from './run-usage'
+import { RunUsage } from './run-usage'
 import { AskCard } from './ask-card'
 import { CHAT_DOCK_STYLE, CHAT_COLUMN, useThreadChatStyle } from './chat-style'
 import { FooterLabel, OutcomeCard } from './outcome-card'
@@ -647,22 +647,14 @@ export function ThreadView({
             the header so a folded header does not take them along. The chip's popover edits the
             SAME continuation choice as the composer's pills — one hook owns both renderings, so a
             pick here is exactly what the next submission sends. */}
-        {!lifecycleGate ? (
+        {/* New view: the usage lives in the title's dropdown, nothing under the composer. */}
+        {!lifecycleGate && !chatStyle ? (
           <div data-slot="session-usage" className="flex justify-end px-1">
-            {chatStyle ? (
-              // New view: the usage line sits behind one quiet button (spec 2026-12-11 § 2).
-              <RunUsagePopover
-                run={run}
-                continuationEngine={continuable ? continueAction.pills : undefined}
-                reportedModel={currentThread.sessionModel ?? thread.sessionModel}
-              />
-            ) : (
-              <RunUsage
-                run={run}
-                continuationEngine={continuable ? continueAction.pills : undefined}
-                reportedModel={currentThread.sessionModel ?? thread.sessionModel}
-              />
-            )}
+            <RunUsage
+              run={run}
+              continuationEngine={continuable ? continueAction.pills : undefined}
+              reportedModel={currentThread.sessionModel ?? thread.sessionModel}
+            />
           </div>
         ) : null}
       </TaskDock>
