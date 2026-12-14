@@ -539,7 +539,7 @@ describe('GoalPage on a phone', () => {
     )
     expect(screen.getByText('The task view')).toBeTruthy()
     // Desktop keeps the goal chat beside the open branch (item-879fef); a phone gives the branch the screen.
-    expect(Boolean(screen.queryByRole('link', { name: 'Ship it' }))).toBe(!phone)
+    expect(Boolean(document.querySelector('[data-slot="goal-header"]'))).toBe(!phone)
     expect(Boolean(document.querySelector('[data-slot="goal-chat-side"]:not(.hidden) [data-slot="goal-transcript"]'))).toBe(!phone)
     const title = screen.getByRole('link', { name: 'Back to the goal’s chat' })
     expect(document.querySelector('[data-slot="new-view-header"]')).toBeNull()
@@ -577,7 +577,7 @@ describe('GoalPage on a phone', () => {
     expect(side().className).not.toContain('hidden')
   })
 
-  it('the header title leaves the full task list for the chat', () => {
+  it('the header title is plain text, not a link (item-879fef)', () => {
     mocks.phone = false
     const manager = managerFixture({ id: 'ws' })
     const page = <GoalPage manager={manager} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
@@ -590,10 +590,11 @@ describe('GoalPage on a phone', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    fireEvent.click(document.querySelector('[data-slot="goal-panel-all"]')!)
-    expect(document.querySelector('[data-slot="goal-all-tasks"]')).toBeTruthy()
-    fireEvent.click(document.querySelector('[data-slot="goal-title-link"]')!)
-    expect(document.querySelector('[data-slot="goal-all-tasks"]')).toBeNull()
+    const title = document.querySelector('[data-slot="goal-header"] h1')!
+    expect(title.textContent).toBe('Ship it')
+    expect(title.querySelector('a')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-title-link"]')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Ship it' })).toBeNull()
   })
 
   describe('Ask for status lands on the chat once (item-fd376e)', () => {

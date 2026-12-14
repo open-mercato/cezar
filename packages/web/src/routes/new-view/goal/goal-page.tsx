@@ -1168,21 +1168,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     />
   )
 
+  // Plain text: the title is not a way anywhere (item-879fef). A list or a branch has its own close.
   const titleLink = (
-        <Link
-          to={goalHref}
-          data-slot="goal-title-link"
-          title="Open this goal’s chat"
-          className={cn('rounded-sm decoration-muted-foreground/50 underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring', phone ? 'line-clamp-2 whitespace-normal' : 'block truncate')}
-          onClick={(event) => {
-            if (showingDone && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-              event.preventDefault()
-              closeDone()
-            } else if (!phone) closeList()
-          }}
-        >
-          {goal.title}
-        </Link>
+    <span data-slot="goal-title" className={phone ? 'line-clamp-2 whitespace-normal' : 'block truncate'}>{goal.title}</span>
   )
   // Desktop: the goal's header sits in the chat column, built like the task header (crumb line over
   // the title), so the checklist runs the page's full height in both views.
@@ -1205,7 +1193,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     <NewViewPage
       // Phone (prototype phone goal header): "‹ Goals" back to the workspace list, the title on up to two
       // lines, its kind underneath instead of a leading icon.
-      // The title is the way back to the goal's chat from a task, the full list or the phone panel.
       title={titleLink}
       subtitle={phone ? (
         <span className="inline-flex min-w-0 items-center gap-1.5">
