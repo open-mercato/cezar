@@ -2878,6 +2878,17 @@ describe('ManagerEngine', () => {
       expect(raised).toEqual([[store.get(id)!.name, 'Task blocked on you']]);
     });
 
+    it('points the notification at the chat that raised it', async () => {
+      const targets: unknown[] = [];
+      const engine = makeEngine({ notifySystem: (_title: string, _body: string, target?: string) => targets.push(target) });
+      const id = await create(engine, 0);
+      backend.scripts.push(say('MANAGER:IMPORTANT Synthetic headline\nSynthetic body.'));
+      engine.send(id, 'hi');
+      await settled(engine);
+      vi.advanceTimersByTime(3_000);
+      expect(targets).toEqual([`/manager/${id}`]);
+    });
+
     it('a turn started from a relay request reads the unscoped value, and its alert still fires', async () => {
       let scoped: boolean | undefined;
       let turnScoped: boolean | undefined;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { systemNotificationsAvailable, systemNotifyCommand } from './system-notify.ts';
+import { DESKTOP_NOTIFY_MARKER, desktopNotifyLine, managerNotifyTarget, systemNotificationsAvailable, systemNotifyCommand } from './system-notify.ts';
 
 const hostile = `"; rm -rf ~ #' $(touch x)`;
 
@@ -35,5 +35,39 @@ describe('systemNotificationsAvailable', () => {
     expect(systemNotificationsAvailable('darwin', {})).toBe(true);
     expect(systemNotificationsAvailable('win32', {})).toBe(true);
     expect(systemNotificationsAvailable('linux', { PATH: '/nowhere-at-all' })).toBe(false);
+  });
+});
+
+describe('desktopNotifyLine', () => {
+  const desktop = { CEZ_DESKTOP_NOTIFY: '1' };
+
+  it('hands the notification to the desktop shell as one JSON line, never osascript', () => {
+    const line = desktopNotifyLine('Synthetic manager', `two\nlines ${hostile}`, '/manager/abc-123', desktop)!;
+    expect(line.startsWith(DESKTOP_NOTIFY_MARKER)).toBe(true);
+    expect(line.endsWith('\n')).toBe(true);
+    expect(line.slice(0, -1)).not.toContain('\n');
+    expect(JSON.parse(line.slice(DESKTOP_NOTIFY_MARKER.length))).toEqual({
+      title: 'Synthetic manager',
+      body: `two\nlines ${hostile}`,
+      path: '/manager/abc-123',
+    });
+  });
+
+  it('omits the path when there is no page to open', () => {
+    const line = desktopNotifyLine('t', 'b', undefined, desktop)!;
+    expect(JSON.parse(line.slice(DESKTOP_NOTIFY_MARKER.length))).toEqual({ title: 't', body: 'b' });
+  });
+
+  it('keeps the OS notifier without a shell that asked for it', () => {
+    expect(desktopNotifyLine('t', 'b', undefined, {})).toBeUndefined();
+    expect(desktopNotifyLine('t', 'b', undefined, { CEZ_DESKTOP: '1' })).toBeUndefined();
+  });
+});
+
+describe('managerNotifyTarget', () => {
+  it('points at the manager chat, and at nothing for an id that is not one', () => {
+    expect(managerNotifyTarget('3bf8c8db-fc01-4422-9c92-be0b3778ff6a')).toBe('/manager/3bf8c8db-fc01-4422-9c92-be0b3778ff6a');
+    expect(managerNotifyTarget('../settings')).toBeUndefined();
+    expect(managerNotifyTarget('')).toBeUndefined();
   });
 });
