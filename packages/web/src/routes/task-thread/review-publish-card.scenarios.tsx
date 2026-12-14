@@ -404,7 +404,7 @@ function ReceiptBox({ data, receipt, id }: { data: ReviewCardData; receipt: Rece
 const POST_MS = 3000
 
 /** The goal's receipt route: Post answers at once with "posting" and lands "posted" 3s later; Next and redo as the server does. */
-async function goalReceiptApi(messageId: string, body: unknown, { queryClient, wait }: DesignApiContext): Promise<unknown> {
+async function goalReceiptApi(messageId: string, body: unknown, { queryClient, wait, signal }: DesignApiContext): Promise<unknown> {
   const cards = queryClient.getQueriesData<CardState>({ queryKey: [...RECEIPT_KEY, messageId] })
   const [key, state] = cards[0] ?? []
   if (!key || !state) return undefined
@@ -422,11 +422,13 @@ async function goalReceiptApi(messageId: string, body: unknown, { queryClient, w
     const next = { receipt: posting, answer: input.answer }
     await wait(300)
     set(next)
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       const current = queryClient.getQueryData<CardState>(key)
       if (current?.receipt?.status !== 'posting') return
       set({ ...current, receipt: { ...posting, status: 'posted', reviewUrl: `${PR_URL}#pullrequestreview-1`, submittedAt: '2026-11-20T10:00:03.000Z' } })
     }, POST_MS)
+    // A cell switched away aborts its requests: its posted timer goes with them.
+    signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
     return message(next)
   }
   if (input.operation === 'next') {
@@ -436,7 +438,8 @@ async function goalReceiptApi(messageId: string, body: unknown, { queryClient, w
   }
   if (input.operation === 'redo' && state.receipt?.status === 'failed') {
     await wait(600)
-    const { error: _e, retryable: _r, failure: _f, redoHeadSha, staleComments: _s, headMoved: _h, ...base } = state.receipt
+    // Strips what the server's `attemptBase` strips.
+    const { error: _e, retryable: _r, failure: _f, redoHeadSha, staleComments: _s, headMoved: _h, staleUnsure: _u, ...base } = state.receipt
     const next = { ...state, receipt: { ...base, status: 'redone', newHeadSha: redoHeadSha ?? HEAD_SHA } as ReviewPublishReceipt }
     set(next)
     return message(next)

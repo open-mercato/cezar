@@ -144,6 +144,7 @@ describe('the fold animates (item-f1ed48)', () => {
   afterEach(() => {
     delete (HTMLElement.prototype as Partial<HTMLElement>).animate
     delete (HTMLElement.prototype as Partial<HTMLElement>).getAnimations
+    vi.restoreAllMocks()
   })
 
   it('eases the card from the height on screen to the new one, and skips it for reduced motion', () => {
@@ -165,26 +166,30 @@ describe('the fold animates (item-f1ed48)', () => {
     measured.mockImplementationOnce(() => ({ height: 72 } as DOMRect)).mockImplementation(() => ({ height: 400 } as DOMRect))
     fireEvent.click(unfoldBar())
     expect(animate).not.toHaveBeenCalled()
-    vi.restoreAllMocks()
   })
 })
 
 describe('switching questions slides the next card in (item-f1ed48)', () => {
+  let animate: ReturnType<typeof vi.fn>
+  beforeEach(() => {
+    animate = vi.fn(() => ({ cancel: vi.fn() }) as unknown as Animation)
+    Object.assign(HTMLElement.prototype, { animate })
+  })
   afterEach(() => {
     delete (HTMLElement.prototype as Partial<HTMLElement>).animate
   })
 
-  it('a pager step slides the card it brings from that side; a plain mount does not', () => {
-    const animate = vi.fn(() => ({ cancel: vi.fn() }) as unknown as Animation)
-    Object.assign(HTMLElement.prototype, { animate })
+  /** Two cards; `step` is what the pager's › does (swap or not). */
+  function renderStack(step: (show: (next: Decision) => void) => void) {
     const client = createQueryClient()
     let shown = ask('q1')
+    const show = (next: Decision) => { shown = next }
     const element = () => (
       <QueryClientProvider client={client}>
         <MemoryRouter>
           <NewViewPhoneProvider value={false}>
             <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
-              <GoalReplyLine key={shown.id} decision={shown} position={1} total={2} movable onPrev={() => undefined} onNext={() => { shown = ask('q2') }} tasks={[]} ownerId="ws"
+              <GoalReplyLine key={shown.id} decision={shown} position={1} total={2} movable onPrev={() => undefined} onNext={() => step(show)} tasks={[]} ownerId="ws"
                 onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn(() => Promise.resolve())} onSend={vi.fn(() => Promise.resolve())} />
             </GoalScopeContext.Provider>
           </NewViewPhoneProvider>
@@ -192,10 +197,33 @@ describe('switching questions slides the next card in (item-f1ed48)', () => {
       </QueryClientProvider>
     )
     const view = render(element())
+    return { show, rerender: () => view.rerender(element()) }
+  }
+
+  it('a pager step slides the card it brings from that side; a plain mount does not', () => {
+    const stack = renderStack((show) => show(ask('q2')))
     expect(animate).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: /next/i }))
-    view.rerender(element())
+    stack.rerender()
     expect(animate).toHaveBeenCalledWith({ opacity: [0, 1], transform: ['translateX(24px)', 'none'] }, expect.objectContaining({ duration: 200 }))
+  })
+
+  it('reduced motion swaps the card without the slide', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduced-motion'), addEventListener: () => {}, removeEventListener: () => {} }))
+    const stack = renderStack((show) => show(ask('q2')))
+    fireEvent.click(screen.getByRole('button', { name: /next/i }))
+    stack.rerender()
+    expect(screen.getByRole('button', { name: /next/i })).not.toBeNull()
+    expect(animate).not.toHaveBeenCalled()
+  })
+
+  it('a step that brought nothing never slides a card arriving later', async () => {
+    const stack = renderStack(() => undefined)
+    fireEvent.click(screen.getByRole('button', { name: /next/i }))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)) })
+    stack.show(ask('q3'))
+    stack.rerender()
+    expect(animate).not.toHaveBeenCalled()
   })
 })
 

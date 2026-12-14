@@ -81,24 +81,53 @@ export function useFoldAnimation(box: RefObject<HTMLElement | null>, folded: boo
   return capture
 }
 
-// The last pager step (‹ ›, a swipe, Next): the card it brings in slides from that side.
-let questionMove: { step: number; at: number } | undefined
-const MOVE_WINDOW_MS = 3000
+// A pager step (‹ ›, a swipe, Next) arms a slide on the card it leaves, only while the step is under way.
+// Only that card unmounting hands it on, and only to the card mounted in the same commit: a failed step
+// or a card arriving later never slides (#2818).
+let armed: { from: string; step: number } | undefined
+let handoff: { step: number } | undefined
 
-export function noteQuestionMove(step: 1 | -1) {
-  questionMove = { step, at: performance.now() }
+const SETTLE_MS = 500
+
+/** Arm a step that waits on a request; `settleQuestionMove` ends it. */
+export function noteQuestionMove(from: string, step: 1 | -1) {
+  armed = { from, step }
 }
 
-/** The card that a pager step brought in slides and fades in, on transform/opacity only. */
-export function useQuestionEnter(box: RefObject<HTMLElement | null>) {
+function dropQuestionMove(from: string) {
+  if (armed?.from === from) armed = undefined
+}
+
+/** A refused step slides nothing; a done one waits briefly for the render that swaps the card. */
+export function settleQuestionMove(from: string, ok: boolean) {
+  if (ok) setTimeout(() => dropQuestionMove(from), SETTLE_MS)
+  else dropQuestionMove(from)
+}
+
+/** A local step (the pager's ‹ ›, a key, a swipe): its render lands within this task or never. */
+export function noteQuestionStep(from: string, step: 1 | -1) {
+  noteQuestionMove(from, step)
+  setTimeout(() => dropQuestionMove(from), 0)
+}
+
+/** The card a pager step brought in slides and fades in, on transform/opacity only. */
+export function useQuestionEnter(box: RefObject<HTMLElement | null>, id: string) {
   useLayoutEffect(() => {
-    const move = questionMove
-    questionMove = undefined
+    const move = handoff
+    handoff = undefined
     const el = box.current
-    if (!move || !el || performance.now() - move.at > MOVE_WINDOW_MS || typeof el.animate !== 'function') return
-    if (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
-    el.animate({ opacity: [0, 1], transform: [`translateX(${move.step * 24}px)`, 'none'] }, { duration: 200, easing: FOLD_EASE })
-  }, [box])
+    if (move && el && typeof el.animate === 'function' && !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      el.animate({ opacity: [0, 1], transform: [`translateX(${move.step * 24}px)`, 'none'] }, { duration: 200, easing: FOLD_EASE })
+    }
+    return () => {
+      const step = armed?.from === id ? armed.step : undefined
+      if (step === undefined) return
+      armed = undefined
+      // Unmount cleanups and the next card's layout effects run in one commit; past it the hand-off is spent.
+      handoff = { step }
+      queueMicrotask(() => { handoff = undefined })
+    }
+  }, [box, id])
 }
 
 const FOLD_SWIPE_PX = 48

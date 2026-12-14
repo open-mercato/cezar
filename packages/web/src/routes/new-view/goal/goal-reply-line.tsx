@@ -34,7 +34,7 @@ import type { Decision } from './goal-reply'
 import { useNewViewPhone } from '../new-view-shell'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
-import { noteQuestionMove, useFoldAnimation, useFoldSwipe, useQuestionEnter, useQuestionFold } from './question-fold'
+import { noteQuestionMove, noteQuestionStep, settleQuestionMove, useFoldAnimation, useFoldSwipe, useQuestionEnter, useQuestionFold } from './question-fold'
 import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
 
@@ -583,7 +583,11 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip }: {
   if (ask && receipt.status === 'failed' && receipt.retryable && receipt.staleComments?.length) {
     const revise = async () => { await updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, { operation: 'redo', attemptId: receipt.attemptId }) }
     // The stack's way on, as the receipt line offers it in every other state.
-    const next = showNext ? <NextQuestion onNext={() => { noteQuestionMove(1); return updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, { operation: 'next' }) }} /> : null
+    const next = showNext ? <NextQuestion onNext={() => {
+      noteQuestionMove(decision.id, 1)
+      return updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, { operation: 'next' })
+        .then((result) => { settleQuestionMove(decision.id, true); return result }, (error: unknown) => { settleQuestionMove(decision.id, false); throw error })
+    }} /> : null
     return (
       <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly}
         staleDrafts={{ ...staleDraftsOf(receipt), onRevise: revise }}
@@ -658,9 +662,9 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
   const label = `${replyLabel(decision)}${waiting !== undefined ? (waiting > 0 ? ` · ${waiting} more waiting` : '') : total > 1 ? ` · ${position} of ${total}` : ''}`
   const box = useRef<HTMLDivElement>(null)
   const canMove = Boolean(onPrev && onNext) && (movable ?? total > 1)
-  const prev = () => { noteQuestionMove(-1); onPrev?.() }
-  const next = () => { noteQuestionMove(1); onNext?.() }
-  useQuestionEnter(box)
+  const prev = () => { if (!canMove) return; noteQuestionStep(decision.id, -1); onPrev?.() }
+  const next = () => { if (!canMove) return; noteQuestionStep(decision.id, 1); onNext?.() }
+  useQuestionEnter(box, decision.id)
   useQuestionKeys(box, canMove, prev, next)
   const swipe = useQuestionSwipe(canMove, prev, next)
   // The card folds to a slim bar so the chat behind it can be read first (item-f45f3b); a phone also swipes it.
