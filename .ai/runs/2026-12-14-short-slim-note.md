@@ -26,6 +26,8 @@ A truncated "Set up: …" row hides its tail on a phone until expanded. Warning 
 
 ## Progress
 
+PR: #2832
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Short notes
