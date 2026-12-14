@@ -424,9 +424,6 @@ comment leaving the old active candidate in place.
 
 ### Pull requests
 
-
-### Pull requests
-
 #### get-pr
 `{prNumber}`, field list → PR data. Request only the fields the calling skill names; the full field set skills use:
 ```bash
