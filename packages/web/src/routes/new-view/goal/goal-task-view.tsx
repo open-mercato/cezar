@@ -1,15 +1,17 @@
-import { ArrowLeftIcon } from 'lucide-react'
-import { lazy, Suspense } from 'react'
+import { ArrowLeftIcon, ChevronRightIcon, FolderInputIcon } from 'lucide-react'
+import { lazy, Suspense, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { ProjectScopeProvider } from '@/api/project-scope-context'
 import { useProjects } from '@/api/queries'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from '@/components/ui/dropdown-menu'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { LinkScope } from '@/lib/project-router'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import { HeaderGitSlotContext } from '@/routes/task-git/header-git-slot'
+import { RunHeaderChromeContext, type RunHeaderChrome } from '@/routes/task-thread/run-header-chrome'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from '../new-view-shell'
@@ -42,6 +44,8 @@ export function GoalTaskView({
   onMoveToGoal,
   moving = false,
   workspace,
+  goal,
+  trail,
 }: {
   projectId: string
   view: TaskView | 'notes' | undefined
@@ -53,6 +57,11 @@ export function GoalTaskView({
   moving?: boolean
   /** The task's workspace: its avatar leads the phone header, as on every other phone page (item-61b560). */
   workspace?: Pick<ManagerSummary, 'avatar' | 'mascot'> | undefined
+  /** The goal the task belongs to: on desktop the task header leads with it as a breadcrumb
+   *  (its title goes back, `menu` is the goal's own ▾), in place of the Back bar. */
+  goal?: { title: string; icon?: ReactNode; menu?: ReactNode }
+  /** Goal controls for the end of the task header (desktop). */
+  trail?: ReactNode
 }) {
   const projects = useProjects()
   const phone = useNewViewPhone()
@@ -61,9 +70,44 @@ export function GoalTaskView({
   const scopeId = projects.data?.bootProject === projectId ? null : projectId
   const backContents = <><ArrowLeftIcon aria-hidden="true" className="size-3.5" />{phone && !onBack ? phoneBack.label : backText}</>
   const goBack = onBack ?? (phone ? phoneBack.action : undefined)
+  // Desktop folds the Back bar into the task header (one row: goal › task); a phone, and the
+  // Notes page (no run header), keep the bar.
+  const ownBar = phone || view === 'notes'
+  const canMove = Boolean(otherGoals && otherGoals.length > 0 && onMoveToGoal)
+  const crumbClass = 'flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-ui text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
+  const crumbBody = <>{goal?.icon ?? <ArrowLeftIcon aria-hidden="true" className="size-3.5 shrink-0" />}<span className="truncate">{goal?.title ?? backText}</span></>
+  const chrome: RunHeaderChrome | null = ownBar ? null : {
+    lead: (
+      <span data-slot="goal-task-crumb" className="-ml-1.5 flex min-w-0 max-w-[38%] shrink items-center gap-0.5">
+        {goBack ? (
+          <button type="button" data-slot="goal-task-back" title={backText} aria-label={backText} className={crumbClass} onClick={goBack}>{crumbBody}</button>
+        ) : (
+          <Link to={backTo} data-slot="goal-task-back" title={backText} aria-label={backText} className={crumbClass}>{crumbBody}</Link>
+        )}
+        {goal?.menu}
+        <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-soft-foreground" />
+      </span>
+    ),
+    trail,
+    menu: canMove ? (
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger data-slot="goal-task-move" disabled={moving}>
+          <FolderInputIcon aria-hidden="true" />
+          Move to another goal
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent aria-label="Move to another goal" className="max-w-[260px]">
+          {otherGoals!.map((other) => (
+            <DropdownMenuItem key={other.id} data-slot={`goal-task-move-${other.id}`} onSelect={() => onMoveToGoal!(other.id)}>
+              <span className="truncate">{other.title}</span>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+    ) : null,
+  }
   return (
     <div data-slot="goal-task-view" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
-      <div className="flex min-w-0 items-center gap-2 border-b border-border px-4 py-1.5 md:px-6">
+      {ownBar ? <div className="flex min-w-0 items-center gap-2 border-b border-border px-4 py-1.5 md:px-6">
         {phone && workspace ? <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-6" sizes="24px" /> : null}
         {/* No Back on a phone: the bar's place tab names and opens the goal (item-a85792). */}
         {phone && !onBack ? null : goBack ? (
@@ -82,14 +126,14 @@ export function GoalTaskView({
               <SelectValue placeholder="Move to…" />
             </SelectTrigger>
             <SelectContent>
-              {otherGoals.map((goal) => (
-                <SelectItem key={goal.id} value={goal.id}>{goal.title}</SelectItem>
+              {otherGoals.map((other) => (
+                <SelectItem key={other.id} value={other.id}>{other.title}</SelectItem>
               ))}
             </SelectContent>
           </Select>
         ) : null}
         {phone ? <PhoneWorkspaceMenu /> : null}
-      </div>
+      </div> : null}
       {!projects.data && !projects.isError ? <LoadingState label="Loading task…" /> : (
         // overflow-clip, not overflow-y-auto: pairing would make this a page-wide horizontal
         // scroller. The workspace columns own vertical scroll.
@@ -99,9 +143,11 @@ export function GoalTaskView({
               {/* The new view's header git button (spec 2026-12-11-chat-first-task-view § 1); Classic
                   never sets the slot, so its header is unchanged. */}
               <HeaderGitSlotContext.Provider value={HeaderGitButton}>
-                <Suspense fallback={<LoadingState label="Loading task…" />}>
-                  {view === 'notes' ? <TaskNotes /> : <TaskWorkspace {...(view ? { view } : {})} />}
-                </Suspense>
+                <RunHeaderChromeContext.Provider value={chrome}>
+                  <Suspense fallback={<LoadingState label="Loading task…" />}>
+                    {view === 'notes' ? <TaskNotes /> : <TaskWorkspace {...(view ? { view } : {})} />}
+                  </Suspense>
+                </RunHeaderChromeContext.Provider>
               </HeaderGitSlotContext.Provider>
             </LinkScope>
           </ProjectScopeProvider>

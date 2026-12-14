@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { BrainIcon, CheckIcon, GitMergeIcon, ListIcon, MoreHorizontalIcon, PaletteIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
+import { BrainIcon, CheckIcon, ChevronDownIcon, GitMergeIcon, ListIcon, MoreHorizontalIcon, PaletteIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 
@@ -983,15 +983,16 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     if (phone && locationState?.settingsFromChecklist) void navigate(-1)
     else void navigate(goalHref, { replace: true })
   }
-  const goalActions = (
+  // In the task header's breadcrumb the goal's menu is a ▾ beside its name, not a second ⋯.
+  const goalMenu = (crumb: boolean) => (
     <>
       <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
         <DropdownMenuTrigger asChild>
-          <Button ref={moreButton} type="button" variant="ghost" size="icon-sm" aria-label="More for this goal" title="More for this goal" data-slot="goal-more-menu">
-            <MoreHorizontalIcon aria-hidden="true" />
+          <Button ref={moreButton} type="button" variant="ghost" size="icon-sm" aria-label="More for this goal" title="More for this goal" data-slot="goal-more-menu" className={crumb ? 'size-6 text-muted-foreground' : undefined}>
+            {crumb ? <ChevronDownIcon aria-hidden="true" /> : <MoreHorizontalIcon aria-hidden="true" />}
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-56" data-slot="goal-more-content"
+        <DropdownMenuContent align={crumb ? 'start' : 'end'} className="w-56" data-slot="goal-more-content"
           onCloseAutoFocus={(event) => {
             // Goal color opens once the menu has handed focus back, or that hand-back closes it.
             if (!colorAfterMenu.current) return
@@ -1113,6 +1114,23 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       ) : null}
     </>
   )
+  const panelToggle = (
+    <Button
+      variant={showPanel ? 'outline' : 'ghost'}
+      size="sm"
+      aria-pressed={showPanel}
+      aria-controls="goal-panel"
+      data-slot="goal-panel-toggle"
+      title={`${showPanel ? 'Hide' : 'Show'} this goal’s checklist and tasks`}
+      onClick={() => setPanel(!showPanel)}
+    >
+      {goalWorking ? <span data-slot="goal-header-working-dot" className="inline-flex"><TaskStateDot state="in_progress" decorative /></span> : <ListIcon aria-hidden="true" />}
+      Tasks{tasks.length ? <span className="tabular-nums text-muted-foreground">{tasks.length}</span> : null}
+    </Button>
+  )
+  // Desktop, a task open: its header carries the goal as a breadcrumb, so the goal's own bar goes
+  // (one row: goal › task). The checklist header already counts what is left.
+  const taskHeaderOwnsGoal = Boolean(openTask && !phone)
   // The phone's Checklist is a bottom-bar tab while a goal is open (item-0f5839), not a header button.
   const actions = phone ? undefined : (
     <>
@@ -1138,19 +1156,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           routineStatus={goalRoutines.loading ? null : goalRoutineStatus(goalRoutines.routines, goalRoutines.proposals, Boolean(manager.inactive))}
         />
       )}
-      <Button
-        variant={showPanel ? 'outline' : 'ghost'}
-        size="sm"
-        aria-pressed={showPanel}
-        aria-controls="goal-panel"
-        data-slot="goal-panel-toggle"
-        title={`${showPanel ? 'Hide' : 'Show'} this goal’s checklist and tasks`}
-        onClick={() => setPanel(!showPanel)}
-      >
-        {goalWorking ? <span data-slot="goal-header-working-dot" className="inline-flex"><TaskStateDot state="in_progress" decorative /></span> : <ListIcon aria-hidden="true" />}
-        Tasks{tasks.length ? <span className="tabular-nums text-muted-foreground">{tasks.length}</span> : null}
-      </Button>
-      {goalActions}
+      {panelToggle}
+      {goalMenu(false)}
       {goalSettings}
     </>
   )
@@ -1218,7 +1225,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       back={back}
       slot="new-view-goal-page"
       fill
-      hideHeader={Boolean(phone && openTask)}
+      hideHeader={Boolean(phone && openTask) || taskHeaderOwnsGoal}
     >
       <ChatOriginContext.Provider value={origin}>
       <ManagerProjectsContext.Provider value={connected}>
@@ -1255,6 +1262,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 otherGoals={otherActiveGoals}
                 onMoveToGoal={doMoveTask}
                 moving={moveTask.isPending}
+                {...(taskHeaderOwnsGoal ? {
+                  goal: { title: goal.title, icon: <TargetIcon aria-hidden="true" className="size-3.5 shrink-0" />, menu: goalMenu(true) },
+                  trail: <>{showPanel ? null : panelToggle}{goalSettings}</>,
+                } : {})}
               />
             ) : null}
             {/* The chat keeps a readable strip under any card: a sliver would show half a line of the card above. */}
@@ -1350,7 +1361,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               <SheetHeader>
                 <SheetTitle>Checklist</SheetTitle>
                 <div className="flex flex-wrap items-center gap-1">
-                  {goalActions}
+                  {goalMenu(false)}
                   <Button type="button" size="icon-sm" variant="ghost" aria-label="Goal settings" onClick={() => openGoalSettings()}>
                     <SettingsIcon aria-hidden="true" />
                   </Button>

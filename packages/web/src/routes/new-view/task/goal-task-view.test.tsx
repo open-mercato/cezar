@@ -266,31 +266,31 @@ describe('the chat-first task page (spec 2026-12-11-chat-first-task-view § 2)',
   const card = (name: string) => document.querySelector<HTMLElement>(`[data-slot="work-card"][data-card="${name}"]`)
   const pane = () => document.querySelector<HTMLElement>('[data-slot="task-pane"]')
 
-  it('has no tab row: the chat in the middle, the work cards on the right, the terminal as a strip', async () => {
+  const rail = () => within(document.querySelector<HTMLElement>('[data-slot="task-rail"]')!)
+
+  it('has no tab row and no cards: the chat, one icon rail on the right, the terminal as a strip', async () => {
     renderNewView()
     await waitFor(() => expect(stage()).not.toBeNull())
     expect(document.querySelector('[data-slot="layout-cards"]')).toBeNull()
-    expect(document.querySelector('[data-slot="layout-card"]')).toBeNull()
     expect(document.querySelector('[data-slot="chat-first-chat"]')).not.toBeNull()
-    await waitFor(() => expect(card('status')).not.toBeNull())
-    expect(card('changes')?.textContent).toMatch(/\+42/)
-    expect(card('app')?.textContent).toMatch(/stopped/)
+    await waitFor(() => expect(document.querySelector('[data-slot="task-rail"]')).not.toBeNull())
+    // No Status card, no card panel; the rail carries the diff size; Notes is not a view.
+    expect(document.querySelector('[data-slot="work-cards"]')).toBeNull()
+    expect(card('status')).toBeNull()
+    expect(rail().getByRole('button', { name: 'Changes' }).textContent).toMatch(/\+42/)
+    expect(rail().getByRole('button', { name: 'Assets' })).toBeTruthy()
+    expect(rail().queryByRole('button', { name: 'Notes' })).toBeNull()
     expect(document.querySelector('[data-slot="terminal-strip"]')).not.toBeNull()
     expect(pane()).toBeNull()
   })
 
-  it('a card opens its view beside the chat; the cards fold into a rail; ✕ and Esc close it', async () => {
+  it('a rail item opens its view beside the chat; clicking it again, ✕ and Esc close it', async () => {
     renderNewView()
-    await waitFor(() => expect(card('changes')).not.toBeNull())
-    fireEvent.click(card('changes')!)
+    await waitFor(() => expect(document.querySelector('[data-slot="task-rail"]')).not.toBeNull())
+    fireEvent.click(rail().getByRole('button', { name: 'Changes' }))
     await waitFor(() => expect(pane()?.getAttribute('data-pane')).toBe('changes'))
-    // The chat stays, narrowed; the cards became the rail.
     expect(document.querySelector('[data-slot="chat-first-chat"]')).not.toBeNull()
-    expect(document.querySelector('[data-slot="work-cards"]')).toBeNull()
-    const rail = within(document.querySelector<HTMLElement>('[data-slot="task-rail"]')!)
-    expect(rail.getByRole('button', { name: 'Changes' }).getAttribute('aria-pressed')).toBe('true')
-    expect(rail.getByRole('button', { name: 'Assets' })).toBeTruthy()
-    expect(rail.getByRole('button', { name: 'Notes' })).toBeTruthy()
+    expect(rail().getByRole('button', { name: 'Changes' }).getAttribute('aria-pressed')).toBe('true')
 
     // Changes, Commits and Files share the pane behind one switch.
     const commits = within(pane()!).getByRole('tab', { name: 'Commits' })
@@ -300,12 +300,38 @@ describe('the chat-first task page (spec 2026-12-11-chat-first-task-view § 2)',
 
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => expect(pane()).toBeNull())
-    expect(document.querySelector('[data-slot="work-cards"]')).not.toBeNull()
 
-    fireEvent.click(card('changes')!)
+    fireEvent.click(rail().getByRole('button', { name: 'Changes' }))
     await waitFor(() => expect(pane()).not.toBeNull())
     fireEvent.click(within(pane()!).getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(pane()).toBeNull())
+  })
+
+  it('leads the header with the goal as a breadcrumb back, with no Back bar; Handoff notes sit in ⋯', async () => {
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={['/w/tasks/demo/r1']}>
+          <Routes>
+            <Route path="/w/tasks/:projectId/:id/*" element={<GoalTaskView projectId="demo" view={undefined} backTo="/w/goal" goal={{ title: 'Ship the new view' }} trail={<span data-testid="goal-trail" />} otherGoals={[{ id: 'g2', title: 'Other goal' }]} onMoveToGoal={() => {}} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const bar = await header()
+    const back = await bar.findByRole('link', { name: 'Back to the goal’s chat' })
+    expect(back.textContent).toContain('Ship the new view')
+    expect(back.getAttribute('href')).toBe('/w/goal')
+    expect(bar.getByTestId('goal-trail')).toBeTruthy()
+    // One row: the Move to… select left with the Back bar.
+    expect(document.querySelectorAll('[data-slot="goal-task-back"]')).toHaveLength(1)
+    expect(document.querySelector('[data-slot="goal-task-move"]')).toBeNull()
+
+    const trigger = bar.getByRole('button', { name: 'More actions' })
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+    const menu = await within(document.body).findByRole('menu')
+    expect(within(menu).getByText('Move to another goal')).toBeTruthy()
+    fireEvent.click(within(menu).getByText('Handoff notes'))
+    await waitFor(() => expect(pane()?.getAttribute('data-pane')).toBe('notes'))
   })
 
   it('a deep link opens its pane: /preview is the App', async () => {

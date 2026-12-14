@@ -81,6 +81,7 @@ import {
 import { GitActions } from '../task-git/git-toolbar'
 import { useRunGitStep } from '../task-git/run-git-step'
 import { useHeaderGitSlot } from '../task-git/header-git-slot'
+import { useRunHeaderChrome } from './run-header-chrome'
 import { ImpactChip } from '../task-assets/impact-chip'
 import { RunConfirmDialog } from './run-confirm-dialog'
 import { TaskWorktreeRemovalDialog } from './task-worktree-removal'
@@ -161,6 +162,7 @@ function RunHeaderView({
 }: RunHeaderProps) {
   const attention = headerAttention(run)
   const budget = budgetStop(run)
+  const chrome = useRunHeaderChrome()
   const actions = useRunActions(run, { onMarkedUnread })
   // The ⋯ menu's Rename… opens the title's own editor.
   const beginRename = useRef<() => void>(() => {})
@@ -207,6 +209,7 @@ function RunHeaderView({
           {/* `min-h-[30px]` is a `size="sm"` button's height: the row keeps it whether or not an
               action is on offer, so the header — and the work under it — never jumps. */}
           <div data-slot="run-title-row" className="flex min-h-[30px] min-w-0 items-center gap-2.5">
+            {simple && chrome?.lead ? chrome.lead : null}
             <StatusDot
               tone={attention.tone}
               pulse={attention.pulse}
@@ -251,6 +254,7 @@ function RunHeaderView({
                 </IconTooltip>
               ) : null}
               {!newView ? headerActions : null}
+              {simple && chrome?.trail ? chrome.trail : null}
               {/* On a Classic phone the chevron reveals the rest of the metadata (#765). */}
               {!newView ? (
                 <Button
@@ -430,6 +434,7 @@ function HeaderActions({
   onTags: () => void
 }) {
   const git = useRunGitStep(run)
+  const chromeMenu = useRunHeaderChrome()?.menu
   const canTerminal = useCanOpenTerminal(run)
   const { choices, canResumeHere, open: openIn } = useRunOpenChoices(run, canTerminal)
   const terminalAvailable = useHealth().data?.capabilities?.terminal === true
@@ -625,6 +630,12 @@ function HeaderActions({
               ))}
             </Fragment>
           ))}
+          {chromeMenu ? (
+            <>
+              <DropdownMenuSeparator />
+              {chromeMenu}
+            </>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
       {git.dialogs}

@@ -6,10 +6,8 @@ import { getRunTerminalUrls } from '@/api/client'
 import { queryKeys, useHealth, useRunChanges, useRunCommits, useRunGitStatus } from '@/api/queries'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
 import { DiffStatLabel } from '@/components/diff-stat'
-import { TaskStateDot } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { closedStatusWord, statusChipLabel } from '@/routes/task-thread/run-header'
 
 /** The app's address, and whether something is listening there (`running` is a TCP connect). */
 export interface AppState {
@@ -33,8 +31,8 @@ export function useTaskApp(run: ApiRun): AppState {
 }
 
 /**
- * The task page's right panel (spec 2026-12-11-chat-first-task-view § 2): live cards for the
- * task's state, its changes and its app. A card opens its view beside the chat.
+ * The phone task page's card row (spec 2026-12-11-chat-first-task-view § 2): live cards for the
+ * task's changes and its app. A card opens its view beside the chat.
  */
 export function WorkCards({
   run,
@@ -53,7 +51,6 @@ export function WorkCards({
 }) {
   return (
     <aside data-slot="work-cards" aria-label="Work" className={cn('flex flex-col gap-2.5 overflow-y-auto p-3', className)}>
-      <StatusCard run={run} />
       {run.worktreePath || run.diffStat ? <ChangesCard run={run} onOpen={onOpenChanges} /> : null}
       {run.worktreePath ? <AppCard app={app} onOpen={onOpenApp} /> : null}
       {children}
@@ -62,22 +59,6 @@ export function WorkCards({
 }
 
 const CARD = 'rounded-lg border border-border bg-card p-3 text-label'
-
-function StatusCard({ run }: { run: ApiRun }) {
-  const word = statusChipLabel(run) ?? closedStatusWord(run)
-  const done = run.steps.filter((step) => step.status === 'done').length
-  return (
-    <section data-slot="work-card" data-card="status" className={CARD}>
-      <div className="flex items-center gap-2">
-        <TaskStateDot run={run} decorative />
-        <span className="min-w-0 flex-1 truncate font-semibold text-foreground">{word ?? 'Idle'}</span>
-        {run.steps.length > 1 ? (
-          <span className="shrink-0 text-meta text-muted-foreground">step {Math.min(done + 1, run.steps.length)} of {run.steps.length}</span>
-        ) : null}
-      </div>
-    </section>
-  )
-}
 
 function ChangesCard({ run, onOpen }: { run: ApiRun; onOpen: () => void }) {
   const changes = useRunChanges(run.id)

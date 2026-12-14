@@ -604,8 +604,10 @@ describe('GoalPage on a phone', () => {
       </QueryClientProvider>,
     )
     expect(screen.getByText('The task view')).toBeTruthy()
-    const title = phone ? screen.getByRole('link', { name: 'Back to the goal’s chat' }) : screen.getByRole('link', { name: 'Ship it' })
-    expect(Boolean(title.closest('h1'))).toBe(!phone)
+    // Desktop folds the goal's bar into the task header: the way back is the task's goal breadcrumb.
+    const title = screen.getByRole('link', { name: 'Back to the goal’s chat' })
+    expect(screen.queryByRole('link', { name: 'Ship it' })).toBeNull()
+    expect(document.querySelector('[data-slot="new-view-header"]')).toBeNull()
     expect(title.getAttribute('href')).toBe(phone ? '/ws/ws/chat' : '/ws/ws/goals/g1')
     fireEvent.click(title)
     expect(screen.queryByText('The task view')).toBeNull()

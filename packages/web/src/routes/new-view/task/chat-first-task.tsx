@@ -9,14 +9,16 @@ import {
 } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
-import { useHealth } from '@/api/queries'
+import { useHealth, useRunArtifacts } from '@/api/queries'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
 import { Button } from '@/components/ui/button'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useActiveProjectId } from '@/lib/project-router'
 import { publishTaskWorkspace, takeQueuedFileOpen, withdrawTaskWorkspace, type TaskWorkspaceBridge } from '@/lib/task-workspace-bridge'
+import { compactTokens } from '@/lib/format'
 import { isEditableTarget } from '@/lib/use-command-shortcut'
 import { cn } from '@/lib/utils'
 import { rememberViewState } from '@/lib/view-memory'
@@ -30,6 +32,7 @@ import { RunAppPanel } from '@/routes/task-preview/run-app'
 import { latestOpenAskCard, revealAskCard } from '@/routes/task-thread/ask-card'
 import { ThreadChatStyleContext } from '@/routes/task-thread/chat-style'
 import { RunHeader } from '@/routes/task-thread/run-header'
+import { RunHeaderChromeContext, useRunHeaderChrome } from '@/routes/task-thread/run-header-chrome'
 import { NotesBody } from '@/routes/task-thread/task-notes'
 import { readDrawerState, writeDrawerState, type DrawerState } from '@/routes/task-workspace/drawer-state'
 import { emptyBrowserState, type BrowserState, type ViewId } from '@/routes/task-workspace/layout-state'
@@ -272,11 +275,28 @@ export function ChatFirstTask({
     }
   }
 
+  const parentChrome = useRunHeaderChrome()
   const changesCard = () => setPane((current) => (isGitPane(current) ? current : 'changes'))
 
   return (
     <div data-route="task-workspace" data-arrangement="chat-first" data-run-id={run.id} className="flex h-full min-h-0 min-w-0 flex-col">
-      <RunHeader run={run} tab={isGitPane(pane) ? 'changes' : 'session'} onMarkedUnread={markedUnread} tabs={EMPTY_TABS} wide simple />
+      {/* Handoff notes are for picking a task back up, not for working in it: the ⋯ menu, not the rail. */}
+      <RunHeaderChromeContext.Provider
+        value={{
+          ...parentChrome,
+          menu: (
+            <>
+              {parentChrome?.menu}
+              <DropdownMenuItem data-command="handoff-notes" onSelect={() => setPane('notes')}>
+                <NotebookPenIcon aria-hidden="true" />
+                Handoff notes
+              </DropdownMenuItem>
+            </>
+          ),
+        }}
+      >
+        <RunHeader run={run} tab={isGitPane(pane) ? 'changes' : 'session'} onMarkedUnread={markedUnread} tabs={EMPTY_TABS} wide simple />
+      </RunHeaderChromeContext.Provider>
       {phone && !pane ? (
         // A phone has no room for a panel: its cards ride on one scrolling row above the chat.
         <WorkCards run={run} app={app} onOpenChanges={changesCard} onOpenApp={openApp} className="shrink-0 flex-row overflow-x-auto border-b border-border p-2 [&>*]:min-w-[220px]" />
@@ -322,32 +342,16 @@ export function ChatFirstTask({
             <div data-slot="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">{paneView(pane)}</div>
           </section>
         ) : null}
-        {phone ? null : pane ? (
+        {phone ? null : (
+          // The views live in one narrow rail, open or not: the chat keeps the width (proposal 2,
+          // task-view-compact). Badges carry the signal the cards used to.
           <IconRail
+            run={run}
             pane={pane}
+            appRunning={app.running}
             terminal={terminalAllowed ? { open: drawer.open, toggle: toggleTerminal } : null}
             onOpen={(next) => setPane((current) => (current === next || (next === 'changes' && isGitPane(current)) ? null : next))}
           />
-        ) : (
-          <WorkCards
-            run={run}
-            app={app}
-            onOpenChanges={changesCard}
-            onOpenApp={openApp}
-            className="w-[300px] shrink-0 border-l border-border"
-          >
-            {/* Assets and Notes stay one click away, as on the rail. */}
-            <div data-slot="work-cards-more" className="flex gap-1">
-              <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" data-action="open-assets" onClick={() => setPane('assets')}>
-                <ImagesIcon aria-hidden="true" />
-                Assets
-              </Button>
-              <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" data-action="open-notes" onClick={() => setPane('notes')}>
-                <NotebookPenIcon aria-hidden="true" />
-                Notes
-              </Button>
-            </div>
-          </WorkCards>
         )}
       </div>
       {terminalAllowed ? (
@@ -404,20 +408,28 @@ function paneTitle(pane: TaskPane): string {
   }
 }
 
-/** The work cards, folded while a pane is open: one icon per view, the open one marked. */
+/** The task's views as one icon rail beside the chat; the open one is marked, badges say what
+ *  is there (diff size, a running app, how many assets). */
 function IconRail({
+  run,
   pane,
+  appRunning,
   terminal,
   onOpen,
 }: {
-  pane: TaskPane
+  run: ApiRun
+  pane: TaskPane | null
+  appRunning: boolean
   terminal: { open: boolean; toggle: () => void } | null
   onOpen: (pane: TaskPane) => void
 }) {
-  const item = (target: TaskPane, label: string, icon: ReactNode) => {
+  const assets = useRunArtifacts(run.id).data?.artifacts.length ?? 0
+  const stat = run.diffStat
+  const changed = stat ? stat.adds + stat.dels > 0 : false
+  const item = (target: TaskPane, label: string, icon: ReactNode, badge?: ReactNode, tip?: string) => {
     const active = target === 'changes' ? isGitPane(pane) : pane === target
     return (
-      <IconTooltip key={target} label={label} side="left">
+      <IconTooltip key={target} label={tip ?? label} side="left">
         <Button
           type="button"
           variant="ghost"
@@ -426,17 +438,38 @@ function IconRail({
           aria-pressed={active}
           data-rail={target}
           onClick={() => onOpen(target)}
-          className={cn('text-muted-foreground', active && 'bg-muted text-foreground')}
+          className={cn('relative text-muted-foreground', active && 'bg-muted text-foreground')}
         >
           {icon}
+          {badge}
         </Button>
       </IconTooltip>
     )
   }
+  const count = (text: string, tone?: string) => (
+    <span data-slot="rail-badge" className={cn('pointer-events-none absolute -top-1.5 -right-2 rounded-full border border-border bg-card px-1 text-[9px] leading-[14px] tabular-nums', tone ?? 'text-muted-foreground')}>
+      {text}
+    </span>
+  )
   return (
-    <nav data-slot="task-rail" aria-label="Task views" className="flex w-11 shrink-0 flex-col items-center gap-1 border-l border-border py-2">
-      {item('changes', 'Changes', <GitCompareArrowsIcon aria-hidden="true" />)}
-      {item('app', 'App', <GlobeIcon aria-hidden="true" />)}
+    <nav data-slot="task-rail" aria-label="Task views" className="flex w-12 shrink-0 flex-col items-center gap-2 border-l border-border py-3">
+      {item(
+        'changes',
+        'Changes',
+        <GitCompareArrowsIcon aria-hidden="true" />,
+        changed && stat ? count(`+${compactTokens(stat.adds)}`, 'text-success') : undefined,
+        stat ? `Changes · +${stat.adds} −${stat.dels} in ${stat.files} ${stat.files === 1 ? 'file' : 'files'}` : 'Changes',
+      )}
+      {run.worktreePath
+        ? item(
+            'app',
+            'App',
+            <GlobeIcon aria-hidden="true" />,
+            appRunning ? <span data-slot="rail-live" aria-hidden="true" className="pointer-events-none absolute top-1 right-1 size-1.5 rounded-full bg-success" /> : undefined,
+            appRunning ? 'App · running — preview and Design mode' : 'App · run it, then preview and Design mode',
+          )
+        : null}
+      {item('assets', 'Assets', <ImagesIcon aria-hidden="true" />, assets > 0 ? count(String(assets)) : undefined)}
       {terminal ? (
         <IconTooltip label="Terminal" side="left">
           <Button
@@ -453,9 +486,6 @@ function IconRail({
           </Button>
         </IconTooltip>
       ) : null}
-      <span aria-hidden="true" className="my-1 h-px w-5 bg-border" />
-      {item('assets', 'Assets', <ImagesIcon aria-hidden="true" />)}
-      {item('notes', 'Notes', <NotebookPenIcon aria-hidden="true" />)}
     </nav>
   )
 }
