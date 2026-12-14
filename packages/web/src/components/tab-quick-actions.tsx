@@ -9,6 +9,7 @@ import { useManagers } from '@/api/managers'
 import { useHealth, useProjects, useRunsForProject, workspaceQueryKeys } from '@/api/queries'
 import { useQuestions } from '@/api/questions'
 import { StatusDot } from '@/components/status-dot'
+import { usePortalContainer } from '@/components/ui/portal-container'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -126,6 +127,7 @@ export function QuickActionsHint() {
 
 /** The blur behind an open menu: phones only, a narrow desktop window keeps the page sharp. */
 export function QuickActionsBackdrop({ open }: { open: boolean }) {
+  const portalContainer = usePortalContainer()
   if (!open || typeof document === 'undefined') return null
   return createPortal(
     <div
@@ -133,7 +135,7 @@ export function QuickActionsBackdrop({ open }: { open: boolean }) {
       data-slot="quick-actions-backdrop"
       className="pointer-events-none fixed inset-0 z-40 hidden bg-background/40 backdrop-blur-md animate-in fade-in-0 pointer-coarse:block motion-reduce:animate-none"
     />,
-    document.body,
+    portalContainer ?? document.body,
   )
 }
 

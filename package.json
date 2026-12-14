@@ -18,6 +18,7 @@
     "build:server": "npm run build -w @open-mercato/cezar",
     "build:web": "npm run build -w @open-mercato/cezar-web",
     "check:pack": "npm run check:pack -w @open-mercato/cezar",
+    "design": "node --import tsx packages/web/design/cli.mjs",
     "dev": "node scripts/dev.mjs",
     "dev:fixtures": "node scripts/dev-fixtures.mjs",
     "dev:server": "npm run dev -w @open-mercato/cezar --",
