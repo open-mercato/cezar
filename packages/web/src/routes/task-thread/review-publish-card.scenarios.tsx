@@ -11,7 +11,7 @@ import {
   type ReviewPublishReceipt,
   type TaskReviewPublication,
 } from '@open-mercato/cezar-api-client'
-import { useQuery, type QueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { z } from 'zod'
 
@@ -349,8 +349,16 @@ function PhoneByViewport({ children }: { children: ReactNode }) {
   return <NewViewPhoneProvider value={useMediaQuery(PHONE_QUERY)}>{children}</NewViewPhoneProvider>
 }
 
+const POST_MS = 3000
+
 /** What the goal's refetch would land on a card: its receipt, the answer that made it, and whether Next moved past it. */
-type CardState = { receipt?: ReviewPublishReceipt | undefined; answer?: string | undefined; advanced?: boolean }
+type CardState = {
+  receipt?: ReviewPublishReceipt | undefined
+  answer?: string | undefined
+  advanced?: boolean
+  /** The fake server's own posting: it lands "posted" after `POST_MS` (a posting scenario stays posting). */
+  settles?: true
+}
 
 /** The second card in the stack, so the pager and Next have somewhere to go. */
 const followUp = (id: string) => ({
@@ -376,7 +384,25 @@ function GoalBox({ data, receipt, id }: { data: ReviewCardData; receipt?: Review
   useState(() => seedPicks(id, askId, data.preview, receipt ? undefined : data.initialReviewAnswer))
   const initial: CardState = receipt ? { receipt, answer: data.initialReviewAnswer ?? ANSWER } : {}
   // The fake server's answers land here, as the goal's refetch would land them; keyed by the scenario's own state.
-  const state = useQuery({ queryKey: [...RECEIPT_KEY, id, JSON.stringify(initial)], queryFn: () => initial, initialData: initial, staleTime: Infinity }).data
+  const queryKey = [...RECEIPT_KEY, id, JSON.stringify(initial)]
+  const state = useQuery({ queryKey, queryFn: () => initial, initialData: initial, staleTime: Infinity }).data
+  const queryClient = useQueryClient()
+  // Posted 3s after Post, as GitHub would answer; the timer dies with the cell or scenario.
+  const settling = state.settles && state.receipt?.status === 'posting' ? state.receipt : undefined
+  const stateKey = JSON.stringify(queryKey)
+  useEffect(() => {
+    if (!settling) return
+    const timer = setTimeout(() => {
+      const key = JSON.parse(stateKey) as unknown[]
+      const current = queryClient.getQueryData<CardState>(key)
+      if (!current?.settles || current.receipt?.status !== 'posting') return
+      queryClient.setQueryData<CardState>(key, {
+        ...current, settles: undefined,
+        receipt: { ...current.receipt, status: 'posted', reviewUrl: `${PR_URL}#pullrequestreview-1`, submittedAt: '2026-11-20T10:00:03.000Z' },
+      })
+    }, POST_MS)
+    return () => clearTimeout(timer)
+  }, [settling, stateKey, queryClient])
   const [index, setIndex] = useState(0)
   useEffect(() => { if (state.advanced) setIndex(1) }, [state.advanced])
   const card = {
@@ -401,10 +427,9 @@ function ReceiptBox({ data, receipt, id }: { data: ReviewCardData; receipt: Rece
   return <GoalBox data={data} receipt={designReceipt(data, receipt)} id={id} />
 }
 
-const POST_MS = 3000
 
-/** The goal's receipt route: Post answers at once with "posting" and lands "posted" 3s later; Next and redo as the server does. */
-async function goalReceiptApi(messageId: string, body: unknown, { queryClient, wait, signal }: DesignApiContext): Promise<unknown> {
+/** The goal's receipt route: Post answers at once with "posting" (the card lands "posted"); Next and redo as the server does. */
+async function goalReceiptApi(messageId: string, body: unknown, { queryClient, wait }: DesignApiContext): Promise<unknown> {
   const cards = queryClient.getQueriesData<CardState>({ queryKey: [...RECEIPT_KEY, messageId] })
   const [key, state] = cards[0] ?? []
   if (!key || !state) return undefined
@@ -419,16 +444,9 @@ async function goalReceiptApi(messageId: string, body: unknown, { queryClient, w
       commentCount: picks?.kept.filter((item) => item !== REVIEW_BODY_DRAFT).length ?? 0, includesBody: picks?.body !== 'skip' && Boolean(preview?.body),
       headSha: HEAD_SHA, attemptId: ATTEMPT_ID, startedAt: '2026-11-20T10:00:00.000Z', report: REPORT_KEY,
     }
-    const next = { receipt: posting, answer: input.answer }
+    const next: CardState = { receipt: posting, answer: input.answer, settles: true }
     await wait(300)
     set(next)
-    const timer = setTimeout(() => {
-      const current = queryClient.getQueryData<CardState>(key)
-      if (current?.receipt?.status !== 'posting') return
-      set({ ...current, receipt: { ...posting, status: 'posted', reviewUrl: `${PR_URL}#pullrequestreview-1`, submittedAt: '2026-11-20T10:00:03.000Z' } })
-    }, POST_MS)
-    // A cell switched away aborts its requests: its posted timer goes with them.
-    signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
     return message(next)
   }
   if (input.operation === 'next') {

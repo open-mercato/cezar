@@ -7,6 +7,8 @@ import { createQueryClient } from '@/api/query-client'
 import { resetAskSelections } from '@/routes/task-thread/ask-selections'
 
 vi.mock('@/components/ui/toaster', () => ({ toast: vi.fn() }))
+const goalReceipt = vi.hoisted(() => vi.fn())
+vi.mock('@/api/goals', async (load) => ({ ...await load<typeof import('@/api/goals')>(), updateGoalReviewReceipt: goalReceipt }))
 
 import { NewViewPhoneProvider } from '../new-view-shell'
 import type { Decision } from './goal-reply'
@@ -224,6 +226,93 @@ describe('switching questions slides the next card in (item-f1ed48)', () => {
     stack.show(ask('q3'))
     stack.rerender()
     expect(animate).not.toHaveBeenCalled()
+  })
+})
+
+/** A review card that posted: its receipt line offers Next question →. */
+const posted = (id: string) => ({
+  ...ask(id),
+  askAnswer: 'Post selected\nPost items: none · state: approve · body: skip',
+  ask: {
+    questions: [{ header: 'Review', question: 'Post the review of PR 7?', options: [{ label: 'Post selected' }, { label: "Don't post" }] }],
+    preview: { kind: 'review', body: 'Synthetic summary.', prUrl: 'https://github.com/fixture-owner/review-fixture/pull/7', items: [] },
+  },
+  reviewPublishReceipt: {
+    status: 'posted', action: 'approve', prNumber: 7, prUrl: 'https://github.com/fixture-owner/review-fixture/pull/7', commentCount: 0,
+    attemptId: '2f6c8a4e-1b3d-4e5f-9a7b-0c1d2e3f4a5b', startedAt: '2026-12-04T08:00:00.000Z',
+    reviewUrl: 'https://github.com/fixture-owner/review-fixture/pull/7#pullrequestreview-1',
+  },
+}) as unknown as Decision
+
+describe('Next on a posted review slides only the card it brings (item-f1ed48)', () => {
+  let animate: ReturnType<typeof vi.fn>
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    animate = vi.fn(() => ({ cancel: vi.fn() }) as unknown as Animation)
+    Object.assign(HTMLElement.prototype, { animate })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    delete (HTMLElement.prototype as Partial<HTMLElement>).animate
+    goalReceipt.mockReset()
+  })
+
+  /** The goal's reply line; `byCursor` keys it the way the page keys a stack cursor, so a revision stays in place. */
+  function renderReply(first: Decision, byCursor = false) {
+    const client = createQueryClient()
+    let shown = first
+    const element = () => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <NewViewPhoneProvider value={false}>
+            <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+              <GoalReplyLine key={byCursor ? 'cursor' : shown.id} decision={shown} position={1} total={1} tasks={[]} ownerId="ws"
+                onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn(() => Promise.resolve())} onSend={vi.fn(() => Promise.resolve())} />
+            </GoalScopeContext.Provider>
+          </NewViewPhoneProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    const view = render(element())
+    return { arrive: (next: Decision) => { shown = next; view.rerender(element()) } }
+  }
+  const next = async () => {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Next question →' })) })
+  }
+  const slid = () => animate.mock.calls.some(([frames]) => JSON.stringify(frames).includes('translateX'))
+
+  it('a refused Next never slides the card that arrives next', async () => {
+    goalReceipt.mockRejectedValue(new Error('Synthetic refusal.'))
+    const reply = renderReply(posted('r1'))
+    await next()
+    reply.arrive(ask('q2'))
+    expect(slid()).toBe(false)
+  })
+
+  it('a Next that went through slides the card its refetch brings within 500 ms', async () => {
+    goalReceipt.mockResolvedValue({ message: {} })
+    const reply = renderReply(posted('r1'))
+    await next()
+    await act(async () => { vi.advanceTimersByTime(300) })
+    reply.arrive(ask('q2'))
+    expect(slid()).toBe(true)
+  })
+
+  it('a card arriving after 500 ms does not slide', async () => {
+    goalReceipt.mockResolvedValue({ message: {} })
+    const reply = renderReply(posted('r1'))
+    await next()
+    await act(async () => { vi.advanceTimersByTime(600) })
+    reply.arrive(ask('q2'))
+    expect(slid()).toBe(false)
+  })
+
+  it('a revision landing in the same box does not slide it in place', async () => {
+    goalReceipt.mockResolvedValue({ message: {} })
+    const reply = renderReply(posted('r1'), true)
+    await next()
+    reply.arrive(posted('r1-v2'))
+    expect(slid()).toBe(false)
   })
 })
 

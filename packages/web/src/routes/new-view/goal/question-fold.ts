@@ -112,6 +112,9 @@ export function noteQuestionStep(from: string, step: 1 | -1) {
 
 /** The card a pager step brought in slides and fades in, on transform/opacity only. */
 export function useQuestionEnter(box: RefObject<HTMLElement | null>, id: string) {
+  // The id it shows now: a revision in the same box changes it without leaving (`key={cursor.key}`).
+  const shown = useRef(id)
+  useLayoutEffect(() => { shown.current = id }, [id])
   useLayoutEffect(() => {
     const move = handoff
     handoff = undefined
@@ -119,15 +122,16 @@ export function useQuestionEnter(box: RefObject<HTMLElement | null>, id: string)
     if (move && el && typeof el.animate === 'function' && !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       el.animate({ opacity: [0, 1], transform: [`translateX(${move.step * 24}px)`, 'none'] }, { duration: 200, easing: FOLD_EASE })
     }
+    // Only a real unmount hands the slide on.
     return () => {
-      const step = armed?.from === id ? armed.step : undefined
+      const step = armed?.from === shown.current ? armed.step : undefined
       if (step === undefined) return
       armed = undefined
       // Unmount cleanups and the next card's layout effects run in one commit; past it the hand-off is spent.
       handoff = { step }
       queueMicrotask(() => { handoff = undefined })
     }
-  }, [box, id])
+  }, [box])
 }
 
 const FOLD_SWIPE_PX = 48
