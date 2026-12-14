@@ -81,6 +81,26 @@ export function useFoldAnimation(box: RefObject<HTMLElement | null>, folded: boo
   return capture
 }
 
+// The last pager step (‹ ›, a swipe, Next): the card it brings in slides from that side.
+let questionMove: { step: number; at: number } | undefined
+const MOVE_WINDOW_MS = 3000
+
+export function noteQuestionMove(step: 1 | -1) {
+  questionMove = { step, at: performance.now() }
+}
+
+/** The card that a pager step brought in slides and fades in, on transform/opacity only. */
+export function useQuestionEnter(box: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    const move = questionMove
+    questionMove = undefined
+    const el = box.current
+    if (!move || !el || performance.now() - move.at > MOVE_WINDOW_MS || typeof el.animate !== 'function') return
+    if (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+    el.animate({ opacity: [0, 1], transform: [`translateX(${move.step * 24}px)`, 'none'] }, { duration: 200, easing: FOLD_EASE })
+  }, [box])
+}
+
 const FOLD_SWIPE_PX = 48
 
 /**

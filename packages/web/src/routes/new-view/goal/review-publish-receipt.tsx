@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
 import { updateGoalReviewReceipt } from '@/api/goals'
 import { updateManagerReviewReceipt } from '@/api/managers'
 import { Button } from '@/components/ui/button'
+import { noteQuestionMove } from './question-fold'
 
 const ACTION = { approve: 'Approve', comment: 'Comment', 'request-changes': 'Request changes' }
 const POSTED = { approve: 'Approved', comment: 'Commented', 'request-changes': 'Requested changes' }
@@ -118,7 +119,7 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
           {receipt.retryable && onEdit ? <Button size="sm" variant="outline" type="button" disabled={busy} onClick={onEdit}>Edit choices</Button> : null}
         </>
       ) : null}
-      {showNext ? <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={() => void operation({ operation: 'next' })}>Next question →</Button> : null}
+      {showNext ? <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={() => { noteQuestionMove(1); void operation({ operation: 'next' }) }}>Next question →</Button> : null}
       {receipt.status === 'failed' && !receipt.retryable ? (
         <Button size="sm" variant="ghost" type="button" disabled={busy}
           onClick={() => void operation({ operation: 'check', attemptId: receipt.attemptId })}>Check status</Button>

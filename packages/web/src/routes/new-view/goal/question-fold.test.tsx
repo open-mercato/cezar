@@ -169,6 +169,36 @@ describe('the fold animates (item-f1ed48)', () => {
   })
 })
 
+describe('switching questions slides the next card in (item-f1ed48)', () => {
+  afterEach(() => {
+    delete (HTMLElement.prototype as Partial<HTMLElement>).animate
+  })
+
+  it('a pager step slides the card it brings from that side; a plain mount does not', () => {
+    const animate = vi.fn(() => ({ cancel: vi.fn() }) as unknown as Animation)
+    Object.assign(HTMLElement.prototype, { animate })
+    const client = createQueryClient()
+    let shown = ask('q1')
+    const element = () => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <NewViewPhoneProvider value={false}>
+            <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+              <GoalReplyLine key={shown.id} decision={shown} position={1} total={2} movable onPrev={() => undefined} onNext={() => { shown = ask('q2') }} tasks={[]} ownerId="ws"
+                onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn(() => Promise.resolve())} onSend={vi.fn(() => Promise.resolve())} />
+            </GoalScopeContext.Provider>
+          </NewViewPhoneProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    const view = render(element())
+    expect(animate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /next/i }))
+    view.rerender(element())
+    expect(animate).toHaveBeenCalledWith({ opacity: [0, 1], transform: ['translateX(24px)', 'none'] }, expect.objectContaining({ duration: 200 }))
+  })
+})
+
 const single = (id: string) => ({
   ...ask(id),
   ask: { questions: [{ header: 'Variant', question: 'Which variant?', options: [{ label: 'Centered modal' }, { label: 'Command palette' }] }] },

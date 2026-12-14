@@ -349,18 +349,48 @@ function PhoneByViewport({ children }: { children: ReactNode }) {
   return <NewViewPhoneProvider value={useMediaQuery(PHONE_QUERY)}>{children}</NewViewPhoneProvider>
 }
 
-/** The goal view's reply box, whole, as the app shows it: label and pager, the question, the drafts, the actions and the composer. */
+/** What the goal's refetch would land on a card: its receipt, the answer that made it, and whether Next moved past it. */
+type CardState = { receipt?: ReviewPublishReceipt | undefined; answer?: string | undefined; advanced?: boolean }
+
+/** The second card in the stack, so the pager and Next have somewhere to go. */
+const followUp = (id: string) => ({
+  id: `${id}-next`, seq: 2, at: '2026-11-20T09:05:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
+  ask: {
+    id: `ask-${id}-next`,
+    questions: [{
+      header: 'Retry policy', question: 'Which retry policy should widget sync use?', multiSelect: false,
+      options: [
+        { label: 'Exponential backoff', description: 'Up to 5 tries, doubling the wait each time.' },
+        { label: 'Fixed interval', description: 'Every 30 seconds until it succeeds.' },
+      ],
+    }],
+  },
+}) as unknown as Decision
+
+/**
+ * The goal view's reply box, whole, as the app shows it: label and pager, the question, the drafts, the
+ * actions and the composer. A stack of two cards, keyed per card as the goal page keys them.
+ */
 function GoalBox({ data, receipt, id }: { data: ReviewCardData; receipt?: ReviewPublishReceipt | undefined; id: string }) {
   const askId = data.versionKey ?? `ask-${id}`
   useState(() => seedPicks(id, askId, data.preview, receipt ? undefined : data.initialReviewAnswer))
-  const decision = {
+  const initial: CardState = receipt ? { receipt, answer: data.initialReviewAnswer ?? ANSWER } : {}
+  // The fake server's answers land here, as the goal's refetch would land them; keyed by the scenario's own state.
+  const state = useQuery({ queryKey: [...RECEIPT_KEY, id, JSON.stringify(initial)], queryFn: () => initial, initialData: initial, staleTime: Infinity }).data
+  const [index, setIndex] = useState(0)
+  useEffect(() => { if (state.advanced) setIndex(1) }, [state.advanced])
+  const card = {
     id, seq: 1, at: '2026-11-20T09:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
     ask: { id: askId, questions: baseQuestion, preview: data.preview },
-    ...(receipt ? { reviewPublishReceipt: receipt, askAnswer: data.initialReviewAnswer ?? ANSWER } : {}),
+    ...(state.receipt ? { reviewPublishReceipt: state.receipt, askAnswer: state.answer ?? ANSWER } : {}),
+    ...(state.advanced ? { reviewPublishAdvanced: true } : {}),
   } as unknown as Decision
+  const stack = [card, followUp(id)]
+  const decision = stack[index]!
+  const move = (step: number) => setIndex((at) => (at + step + stack.length) % stack.length)
   return (
     <PhoneByViewport><GoalScopeContext.Provider value={{ workspaceId: OWNER, goalId: 'design-goal' }}>
-      <GoalReplyLine decision={decision} position={1} total={2} movable onPrev={() => undefined} onNext={() => undefined} tasks={[]} ownerId={OWNER}
+      <GoalReplyLine key={decision.id} decision={decision} position={index + 1} total={stack.length} movable onPrev={() => move(-1)} onNext={() => move(1)} tasks={[]} ownerId={OWNER}
         onDecide={noop} onAnswerSplit={noop} onAnswerAsk={noop} onSkipAsk={data.skipAction ? noop : undefined} onSend={noop} />
     </GoalScopeContext.Provider></PhoneByViewport>
   )
@@ -368,12 +398,54 @@ function GoalBox({ data, receipt, id }: { data: ReviewCardData; receipt?: Review
 
 /** The box once a publish left a receipt; stale comments show in the card itself (#2818). */
 function ReceiptBox({ data, receipt, id }: { data: ReviewCardData; receipt: ReceiptData; id: string }) {
-  const initial = designReceipt(data, receipt)
-  // The fake server's redo answer lands here, as the goal's refetch would land it.
-  // Keyed by the receipt itself, so a control edit shows the edited receipt.
-  const shown = useQuery({ queryKey: [...RECEIPT_KEY, id, JSON.stringify(initial)], queryFn: () => initial, initialData: initial, staleTime: Infinity }).data
-  return <GoalBox data={data} receipt={shown} id={id} />
+  return <GoalBox data={data} receipt={designReceipt(data, receipt)} id={id} />
 }
+
+const POST_MS = 3000
+
+/** The goal's receipt route: Post answers at once with "posting" and lands "posted" 3s later; Next and redo as the server does. */
+async function goalReceiptApi(messageId: string, body: unknown, { queryClient, wait }: DesignApiContext): Promise<unknown> {
+  const cards = queryClient.getQueriesData<CardState>({ queryKey: [...RECEIPT_KEY, messageId] })
+  const [key, state] = cards[0] ?? []
+  if (!key || !state) return undefined
+  const set = (next: CardState) => queryClient.setQueryData<CardState>(key, next)
+  const message = (next: CardState) => ({ message: { id: messageId, kind: 'assistant', ...(next.receipt ? { reviewPublishReceipt: next.receipt } : {}) } })
+  const input = body as { operation?: string; answer?: string; preview?: QuestionPreview }
+  if (input.operation === 'submit' && input.answer) {
+    const picks = parsePreviewKept(input.answer)
+    const preview = input.preview
+    const posting: ReviewPublishReceipt = {
+      status: 'posting', action: picks?.state ?? preview?.recommendation?.state ?? 'comment', prNumber: PR_NUMBER, prUrl: PR_URL,
+      commentCount: picks?.kept.filter((item) => item !== REVIEW_BODY_DRAFT).length ?? 0, includesBody: picks?.body !== 'skip' && Boolean(preview?.body),
+      headSha: HEAD_SHA, attemptId: ATTEMPT_ID, startedAt: '2026-11-20T10:00:00.000Z', report: REPORT_KEY,
+    }
+    const next = { receipt: posting, answer: input.answer }
+    await wait(300)
+    set(next)
+    setTimeout(() => {
+      const current = queryClient.getQueryData<CardState>(key)
+      if (current?.receipt?.status !== 'posting') return
+      set({ ...current, receipt: { ...posting, status: 'posted', reviewUrl: `${PR_URL}#pullrequestreview-1`, submittedAt: '2026-11-20T10:00:03.000Z' } })
+    }, POST_MS)
+    return message(next)
+  }
+  if (input.operation === 'next') {
+    const next = { ...state, advanced: true }
+    set(next)
+    return message(next)
+  }
+  if (input.operation === 'redo' && state.receipt?.status === 'failed') {
+    await wait(600)
+    const { error: _e, retryable: _r, failure: _f, redoHeadSha, staleComments: _s, headMoved: _h, ...base } = state.receipt
+    const next = { ...state, receipt: { ...base, status: 'redone', newHeadSha: redoHeadSha ?? HEAD_SHA } as ReviewPublishReceipt }
+    set(next)
+    return message(next)
+  }
+  return undefined
+}
+
+/** The task card's last Post, for its status poll. */
+let taskPost: (TaskReviewPublication & { receipt: Extract<ReviewPublishReceipt, { status: 'posting' }> }) | undefined
 
 const TASK_PROJECT = 'widgets'
 const TASK_RUN = 'run-demo-104'
@@ -398,30 +470,30 @@ function TaskBox({ data, receipt, id }: { data: ReviewCardData; receipt: Receipt
 }
 
 /** Revise answers here: the goal's redo restarts the review; a task's Revise continues its run, its Post starts posting. */
-async function reviewCardApi({ method, path, body }: DesignApiRequest, { queryClient, wait }: DesignApiContext): Promise<unknown> {
+async function reviewCardApi({ method, path, body }: DesignApiRequest, context: DesignApiContext): Promise<unknown> {
+  const { wait } = context
   const task = new RegExp(`^/runs/${TASK_RUN}/(messages|review-receipts/[^/]+)$`).exec(path)
   if (method === 'POST' && task) {
-    await wait(600)
+    await wait(300)
     if (task[1] === 'messages') return { ok: true }
-    const input = body as { answer: string; preview: QuestionPreview }
-    const posting: ReviewPublishReceipt = {
-      status: 'posting', action: 'comment', prNumber: PR_NUMBER, prUrl: PR_URL, commentCount: parsePreviewKept(input.answer)?.kept.length ?? 0,
+    const input = body as { operation: string; answer?: string; preview?: QuestionPreview }
+    // The card polls `check` every 3s while posting: the first poll finds it posted.
+    if (input.operation === 'check' && taskPost) {
+      const posted: ReviewPublishReceipt = { ...taskPost.receipt, status: 'posted', reviewUrl: `${PR_URL}#pullrequestreview-2`, submittedAt: '2026-11-20T10:05:03.000Z' }
+      return { publication: { ...taskPost, receipt: posted } }
+    }
+    if (input.operation !== 'submit' || !input.answer) return undefined
+    const posting: Extract<ReviewPublishReceipt, { status: 'posting' }> = {
+      status: 'posting', action: parsePreviewKept(input.answer)?.state ?? 'comment', prNumber: PR_NUMBER, prUrl: PR_URL,
+      commentCount: parsePreviewKept(input.answer)?.kept.filter((item) => item !== REVIEW_BODY_DRAFT).length ?? 0,
       headSha: HEAD_SHA, attemptId: ATTEMPT_ID, startedAt: '2026-11-20T10:05:00.000Z', report: REPORT_KEY,
     }
-    return { publication: { answer: input.answer, preview: input.preview, receipt: posting } }
+    taskPost = { answer: input.answer, ...(input.preview ? { preview: input.preview } : {}), receipt: posting }
+    return { publication: taskPost }
   }
-  const redo = /^(?:\/workspace)?\/managers\/design-manager\/goals\/design-goal\/review-receipts\/([^/]+)$/.exec(path)
-  if (method !== 'POST' || !redo) return undefined
-  // Only the clicked card's receipt: every other cell keeps its own state.
-  const messageId = decodeURIComponent(redo[1]!)
-  const clicked = queryClient.getQueriesData<ReviewPublishReceipt>({ queryKey: [...RECEIPT_KEY, messageId] })
-    .find(([, receipt]) => receipt?.status === 'failed')
-  if (!clicked || clicked[1]?.status !== 'failed') return undefined
-  await wait(600)
-  const { error: _e, retryable: _r, failure: _f, redoHeadSha, staleComments: _s, headMoved: _h, ...base } = clicked[1]
-  const redone: ReviewPublishReceipt = { ...base, status: 'redone', newHeadSha: redoHeadSha ?? HEAD_SHA }
-  queryClient.setQueryData(clicked[0], redone)
-  return { message: { id: messageId, kind: 'assistant', reviewPublishReceipt: redone } }
+  const goal = /^(?:\/workspace)?\/managers\/design-manager\/goals\/design-goal\/review-receipts\/([^/]+)$/.exec(path)
+  if (method === 'POST' && goal) return goalReceiptApi(decodeURIComponent(goal[1]!), body, context)
+  return undefined
 }
 
 export default defineScenarios<ReviewCardData>({
