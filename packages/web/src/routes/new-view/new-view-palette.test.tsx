@@ -1,5 +1,5 @@
 import { cleanup, render } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./workspace-index', () => ({
   useWorkspaceIndex: () => ({
@@ -19,7 +19,9 @@ import { Command, CommandList } from '@/components/ui/command'
 import { NewViewPaletteGroups } from './new-view-palette'
 
 // cmdk scrolls the selected item into view; jsdom has no layout.
-Element.prototype.scrollIntoView = () => {}
+const scrollIntoView = Element.prototype.scrollIntoView
+beforeAll(() => { Element.prototype.scrollIntoView = () => {} })
+afterAll(() => { Element.prototype.scrollIntoView = scrollIntoView })
 
 afterEach(cleanup)
 
@@ -35,7 +37,6 @@ describe('NewViewPaletteGroups', () => {
     for (const searching of [false, true]) {
       const { items } = draw(searching)
       expect(items).toContain('Now')
-      expect(items).not.toContain('Tasks')
       expect(items.some((item) => /^(All )?tasks$/i.test(item ?? ''))).toBe(false)
       cleanup()
     }

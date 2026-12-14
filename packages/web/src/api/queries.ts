@@ -1419,9 +1419,10 @@ let refreshCount = 0
  * Refresh what All tasks shows now: every loaded page of each open list (tab counts ride on the
  * first page). An infinite query refetches its pages in order, each from the fresh previous
  * page's cursor, so a task that arrived at the top pushes rows down instead of dropping them off
- * a page boundary, and no row shows twice. The run stream calls this through `createAllTasksRefresher` (at most every
- * 10 s); lists nobody shows are only marked stale. Every page of one refresh, across the list and
- * the Needs you strip, carries one `snapshot` id, so the server scans the workspace once for it.
+ * a page boundary, and no row shows twice. The run stream calls this through
+ * `createAllTasksRefresher` (at most every 10 s); lists nobody shows are only marked stale. Every
+ * page of one refresh, across the list and the Needs you strip, carries one `snapshot` id, so the
+ * server scans the workspace once for it.
  */
 export async function refreshAllTasks(queryClient: QueryClient): Promise<void> {
   refreshCount += 1
