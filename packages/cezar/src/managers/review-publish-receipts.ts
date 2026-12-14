@@ -48,6 +48,8 @@ export type ReviewPostingOutcome = { reviewUrl: string; submittedAt?: string; th
   forgeCommentId?: number;
   redoHeadSha?: string;
   canPostComment?: true;
+  staleComments?: string[];
+  headMoved?: true;
 };
 export type ApprovedReview = { receipt: Attempt; answer: string; preview: QuestionPreview; requireCurrentHead?: true };
 /** Approves just this saved draft and answer. A string is a refusal shown on the receipt. */
@@ -636,6 +638,6 @@ export function unconfirmedReviewReceiptIds(messages: readonly ManagerMessage[])
 function attemptBase(attempt: Exclude<Attempt, { status: 'posted' }>) {
   if (attempt.status === 'posting') return attempt;
   const { error: _error, retryable: _retryable, forgeReviewId: _review, forgeCommentId: _comment, failure: _failure,
-    redoHeadSha: _head, canPostComment: _commentAllowed, ...base } = attempt;
+    redoHeadSha: _head, canPostComment: _commentAllowed, staleComments: _stale, headMoved: _moved, ...base } = attempt;
   return base;
 }

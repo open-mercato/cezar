@@ -125,6 +125,44 @@ export class ReviewForgeNetworkError extends Error {}
 class ReviewPreflightRefusal extends Error {
   constructor(message: string, readonly failure: ReviewPublishFailure = 'unverified') { super(message); }
 }
+/** Selected comments that no longer resolve: the whole review stays unposted (task f3f1cd0b). */
+class StaleCommentsRefusal extends ReviewPreflightRefusal {
+  constructor(readonly stale: string[], readonly headMoved: boolean) {
+    super(staleCommentsMessage(stale, headMoved), 'refused');
+  }
+}
+
+export function staleCommentsMessage(stale: readonly string[], headMoved: boolean) {
+  const count = stale.length === 1 ? 'A selected comment no longer matches' : `${stale.length} selected comments no longer match`;
+  return `${count} the pull request diff: ${stale.join(', ')}.${headMoved ? ' The pull request changed since this review.' : ''} Nothing was posted.`;
+}
+
+/** `file:line` of each comment the diff does not resolve on its side. A file absent from the map is out of the diff. */
+export function unresolvedReviewComments(
+  comments: readonly { path: string; line: number; side: 'LEFT' | 'RIGHT'; startLine?: number | undefined }[],
+  patches: ReadonlyMap<string, string | undefined>,
+): string[] {
+  return comments.filter(({ path, line, side, startLine }) => {
+    const patch = patches.get(path);
+    if (!patches.has(path) || !hasPatchLine(patch, line, side)) return true;
+    return startLine !== undefined && !hasPatchLine(patch, startLine, side);
+  }).map(({ path, line }) => `${path}:${line}`);
+}
+
+/** The review task's continue text for stale comments: the cockpit's Re-review, naming what no longer matches. */
+export function reviseStaleCommentsRequest({ prUrl, headSha, staleComments, cardId }: {
+  prUrl: string; headSha: string; staleComments: readonly string[]; cardId?: string | undefined;
+}) {
+  return [
+    `Re-review this PR at the current head (${prUrl} at ${headSha}).`,
+    `These selected comments no longer match the pull request diff, so nothing was posted: ${staleComments.join(', ')}.`,
+    'Use the refreshed pull request checkout. Recheck each finding against the new changes: revise a comment that still applies onto a line in the current diff, and drop one the changes made obsolete.',
+    `Ask again with CEZ:ASK on the SAME card id${cardId ? ` "${cardId}"` : ''} with a new "preview". Keep draft ids only if they still apply to the current head.`,
+    'Keep the review read-only. Do not post anything to GitHub.',
+  ].join('\n');
+}
+
+const LINE_UNRESOLVED = /could not be resolved|pull_request_review_thread\.(?:line|start_line|path|position)|\bposition\b.*\binvalid\b/i;
 
 function rateLimit(error: unknown): error is ReviewForgeHttpError {
   return error instanceof ReviewForgeHttpError
@@ -409,14 +447,17 @@ export function createReviewPublishTask(
   }
 
   const reviewFile = z.object({ filename: z.string(), patch: z.string().optional() });
-  async function checkLocations(target: Target, comments: Draft['comments']) {
-    const files = z.array(reviewFile).parse(await fetchPrFilePages((page) => retry(() => request(target.host, 'GET',
-      `${pullEndpoint(target)}/files?per_page=100&page=${page}`), true)));
-    const patches = new Map(files.map(({ filename, patch }) => [filename, patch]));
-    const missing = comments.find(({ path, line, side }) => !hasPatchLine(patches.get(path), line, side));
-    if (missing) throw new ReviewPreflightRefusal(
-      `GitHub could not verify the selected comment at ${missing.path}:${missing.line} (${missing.side}) in the current diff. Deselect it or refresh the drafts.`, 'refused',
-    );
+  /** Selected comments the current PR diff does not resolve. An unreadable diff leaves GitHub's own 422 to decide. */
+  async function staleLocations(target: Target, comments: Draft['comments'], strict: boolean) {
+    let files: z.infer<typeof reviewFile>[];
+    try {
+      files = z.array(reviewFile).parse(await fetchPrFilePages((page) => retry(() => request(target.host, 'GET',
+        `${pullEndpoint(target)}/files?per_page=100&page=${page}`), true)));
+    } catch (error) {
+      if (strict) throw error;
+      return undefined;
+    }
+    return unresolvedReviewComments(comments, new Map(files.map(({ filename, patch }) => [filename, patch])));
   }
 
   async function verify(receipt: Receipt, journal: Journal) {
@@ -558,7 +599,7 @@ export function createReviewPublishTask(
     reconcile,
     async redo(
       task: ReviewTask, receipt: Failed, prepareWrite: PrepareReviewWrite,
-      continueTask: (head: { prUrl: string; headSha: string }) => { error: string } | undefined,
+      continueTask: (head: { prUrl: string; headSha: string; staleComments?: string[] }) => { error: string } | undefined,
     ): Promise<{ headSha: string } | { error: string }> {
       if (process.env.CEZ_DRY_RUN === '1') return { error: 'Review continuation is unavailable in dry-run mode.' };
       if (!receipt.redoHeadSha || !receipt.retryable) return { error: 'The new review commit could not be verified. Open the pull request.' };
@@ -571,6 +612,8 @@ export function createReviewPublishTask(
       const journal: Journal = { attemptId: receipt.attemptId, kind: 'redo' };
       let claimed = false;
       let continuing = false;
+      // A revise at the same head must not keep this commit's claim, or the revised drafts could never post.
+      let sameHead = false;
       try {
         const stillApproved = await prepareWrite();
         if (!stillApproved) return { error: 'This review approval expired. Open the latest card.' };
@@ -579,12 +622,15 @@ export function createReviewPublishTask(
         await writeJournal(path, journal, true);
         claimed = true;
         const live = await livePullRequest(target);
-        if (prState(live) !== 'open' || live.head.sha.toLowerCase() === headSha.toLowerCase()) {
+        // Comments that no longer resolve are revised at the current head, moved or not.
+        const revise = (receipt.staleComments?.length ?? 0) > 0;
+        if (prState(live) !== 'open' || (!revise && live.head.sha.toLowerCase() === headSha.toLowerCase())) {
           return { error: 'GitHub did not verify an open pull request with a new head.' };
         }
         if (!stillApproved()) return { error: 'This review approval expired. Open the latest card.' };
+        sameHead = live.head.sha.toLowerCase() === headSha.toLowerCase();
         continuing = true;
-        const result = continueTask({ prUrl: target.url, headSha: live.head.sha });
+        const result = continueTask({ prUrl: target.url, headSha: live.head.sha, ...(revise ? { staleComments: receipt.staleComments! } : {}) });
         if (result) {
           continuing = false;
           return result;
@@ -595,7 +641,7 @@ export function createReviewPublishTask(
           ? 'A review is already recorded for this commit. Check the receipt or GitHub.'
           : forgeReason(error) };
       } finally {
-        if (claimed && !continuing) await rm(path, { force: true }).catch(() => undefined);
+        if (claimed && (!continuing || sameHead)) await rm(path, { force: true }).catch(() => undefined);
       }
     },
     async run(project: ReviewPublishProject, approved: ApprovedReview, prepareWrite: PrepareReviewWrite): Promise<ReviewPostingOutcome> {
@@ -711,9 +757,10 @@ export function createReviewPublishTask(
               else delete journal.content;
               await save();
             }
-            const checkLegacyLocations = receipt.liveHead && payload.comments.length > 0;
-            if (checkLegacyLocations) await checkLocations(target, payload.comments);
-            if (moved(pr) || selection || checkLegacyLocations) {
+            const stale = payload.comments.length ? await staleLocations(target, payload.comments, receipt.liveHead === true) : undefined;
+            if (stale?.length) throw new StaleCommentsRefusal(stale, moved(pr));
+            const checkLocations = stale !== undefined;
+            if (moved(pr) || selection || checkLocations) {
               live = await livePullRequest(target);
               const state = prState(live);
               if (state === 'closed') throw new ReviewPreflightRefusal('The pull request is closed.', 'closed');
@@ -757,6 +804,22 @@ export function createReviewPublishTask(
               else if (!asComment && live.state === 'closed' && live.merged === false) failure = 'closed';
               else if (live.state === 'open' && moved(live)) failure = 'moved';
             }
+          }
+          // GitHub names no comment in its 422, so every selected location is a suspect.
+          const unresolved = error instanceof StaleCommentsRefusal ? error.stale
+            : error instanceof ReviewForgeHttpError && error.status === 422 && !asComment && payload.comments.length
+              && LINE_UNRESOLVED.test(`${error.forgeReason ?? ''} ${error.message}`)
+              ? payload.comments.map(({ path, line }) => `${path}:${line}`) : undefined;
+          if (unresolved && failure !== 'closed' && failure !== 'merged') {
+            const headMoved = live ? moved(live) : false;
+            const message = error instanceof StaleCommentsRefusal ? detail
+              : `GitHub could not resolve the line of a selected comment (one of ${unresolved.join(', ')}).${headMoved ? ' The pull request changed since this review.' : ''} Nothing was posted.`;
+            return {
+              ...fail(message, failure),
+              staleComments: unresolved,
+              ...(headMoved ? { headMoved: true as const } : {}),
+              ...(run && live?.state === 'open' ? { redoHeadSha: live.head.sha } : {}),
+            };
           }
           return {
             ...fail(failure === 'closed' ? 'The pull request is closed.' : failure === 'merged' ? 'The pull request was merged.' : detail, failure, failure !== 'merged'),

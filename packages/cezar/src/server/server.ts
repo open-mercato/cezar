@@ -103,7 +103,7 @@ import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListene
 import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ApprovedReview, type ReviewReceiptScope } from '../managers/review-publish-receipts.ts';
 import {
   createReviewPublishTask, hasReviewPublishRemote, matchingReviewers, matchesReviewPublishState,
-  resolveReviewPublishTarget, reviewRemoteTargets, type PrepareReviewWrite,
+  resolveReviewPublishTarget, reviewRemoteTargets, reviseStaleCommentsRequest, type PrepareReviewWrite,
 } from './forge/review-publish-task.ts';
 import { createTaskReviewReceipts } from './forge/task-review-receipts.ts';
 import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
@@ -11238,9 +11238,10 @@ export function createAppParts(deps: ServerDeps) {
         profileFor: (runner) => recordedProfileFor(live, runner),
       });
       if (blocked) return { error: 'The review agent is unavailable. Check its account in Settings.' };
-      return reviewPostingTask.redo(task, receipt, guard.prepareWrite, ({ prUrl, headSha }) => {
+      return reviewPostingTask.redo(task, receipt, guard.prepareWrite, ({ prUrl, headSha, staleComments }) => {
+        const cardId = live.asks?.find((row) => row.requestId === guard.requestId)?.cardId ?? guard.requestId;
         const result = project.manager.continueRun(task.run.id, {
-          text: [
+          text: staleComments ? reviseStaleCommentsRequest({ prUrl, headSha, staleComments, cardId }) : [
             `Redo the review of ${prUrl} for the current PR head ${headSha}.`,
             'Use the refreshed pull request checkout. Recheck the original findings and put the new findings in a fresh review preview.',
             'Keep the review read-only and ask before publishing.',

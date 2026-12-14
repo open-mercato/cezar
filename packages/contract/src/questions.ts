@@ -151,6 +151,10 @@ export const reviewPublishReceiptSchema = z.discriminatedUnion('status', [
     failure: reviewPublishFailureSchema.optional(),
     redoHeadSha: z.string().regex(/^[a-f0-9]{40}$/i).optional(),
     canPostComment: z.literal(true).optional(),
+    /** Selected inline comments (`file:line`) the PR diff no longer resolves. Nothing was posted. */
+    staleComments: z.array(z.string().max(520)).max(QUESTION_PREVIEW_ITEMS_MAX).optional(),
+    /** The PR head moved past the reviewed commit. */
+    headMoved: z.literal(true).optional(),
     /** True only when it is safe to show the draft for a new explicit approval. */
     retryable: z.boolean(),
   }),

@@ -241,7 +241,10 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
         <StaleNote detail={stale.detail} disabled={delivery.isPending} onDismiss={() => scheduleDismiss(queryClient, key, ask.questions[0]?.header ?? 'Question')} />
       ) : null}
       {receipt ? <ReviewPublishReceiptLine id={ask.id} receipt={receipt} taskOperation={operate}
-        onEdit={canEdit ? () => setEditing(receipt.attemptId) : undefined} /> : null}
+        onEdit={canEdit ? () => setEditing(receipt.attemptId) : undefined}
+        onRevise={projectId && !ask.fromWorkflow && !ask.closed
+          ? (staleComments) => continueExistingPrRun(projectId, run.id, rereviewRequest({ askId: cardId, staleComments })).then(() => undefined)
+          : undefined} /> : null}
       {!receipt || (canEdit && editing === receipt.attemptId) ? <AskForm
         ask={draft ? { ...ask, preview: draft } : ask}
         ownerId={run.id}
