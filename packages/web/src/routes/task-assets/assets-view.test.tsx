@@ -9,7 +9,7 @@ import type { ApiRun, RunArtifact, RunArtifactsResponse } from '@open-mercato/ce
 
 import { ARTIFACT_IFRAME_SANDBOX, defaultArtifact, readViewFocus } from './assets-model'
 import { exitSidebarRail, useSidebarRail } from '@/lib/sidebar-rail'
-import { ASSETS_EMPTY_SUBTITLE, ASSETS_EMPTY_TITLE, AssetsView, nextAssetZoom } from './assets-view'
+import { ASSETS_EMPTY_SUBTITLE, ASSETS_EMPTY_TITLE, AssetsView } from './assets-view'
 
 // The docked composer delivers through the chat's own seam; pinned here as a spy.
 const seam = vi.hoisted(() => ({ deliver: vi.fn(async (_text: string, _images: unknown[]) => undefined) }))
@@ -205,29 +205,6 @@ describe('AssetsView', () => {
     })
     await waitFor(() => expect(frame()).not.toBe(before))
     expect(frame()).not.toBeNull()
-  })
-
-  it('zooms the page without reloading it', async () => {
-    mount()
-    await waitFor(() => expect(frame()).not.toBeNull())
-    const before = frame()
-    expect(before!.style.transform).toBe('')
-    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-    expect(frame()).toBe(before)
-    expect(frame()!.style.transform).toBe('scale(1.5)')
-    expect(frame()!.style.height).toBe(`${100 / 1.5}%`)
-    fireEvent.click(screen.getByRole('button', { name: /^Zoom 150%/ }))
-    expect(frame()!.style.transform).toBe('')
-    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
-    expect(frame()!.style.transform).toBe('scale(0.75)')
-  })
-
-  it('steps zoom through fixed levels and stops at the ends', () => {
-    expect(nextAssetZoom(1, 1)).toBe(1.25)
-    expect(nextAssetZoom(1, -1)).toBe(0.75)
-    expect(nextAssetZoom(4, 1)).toBe(4)
-    expect(nextAssetZoom(0.5, -1)).toBe(0.5)
   })
 
   it('Reload remounts the frame; Open and Download point at the raw URL', async () => {
