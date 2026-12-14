@@ -54,18 +54,49 @@ function sideEffectFreeSourcePlugin(): Plugin {
 }
 
 const LAZY_STUB = '\0cez-design-lazy-stub'
+const LAZY_ERROR = 'Not included in the single-file design build (lazy-loaded code).'
+
+/** Every `import(…)` expression's [start, end) in a module, innermost last. */
+export function dynamicImportRanges(ast: unknown): [number, number][] {
+  const ranges: [number, number][] = []
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(visit)
+    if (!node || typeof node !== 'object') return
+    const { type, start, end } = node as { type?: unknown; start?: unknown; end?: unknown }
+    if (type === 'ImportExpression' && typeof start === 'number' && typeof end === 'number') {
+      ranges.push([start, end])
+      return
+    }
+    for (const value of Object.values(node)) if (value && typeof value === 'object') visit(value)
+  }
+  visit(ast)
+  return ranges
+}
 
 /**
  * The cockpit's lazy routes, panes and syntax grammars are dynamic imports; a single file would inline
- * all of them (12 MB for one component). They are left out: every `import()` rejects, so a lazy part
- * shows its fallback.
+ * all of them (12 MB for one component). They are left out: every `import()` becomes a rejection of
+ * its own, so a lazy part shows its fallback on every mount. A shared stub module would not do: the
+ * bundle evaluates it once, so a remount's retry got an empty module and rendered `undefined`.
  */
-function lazyStubPlugin(): Plugin {
+export function lazyStubPlugin(): Plugin {
   return {
     name: 'cezar-design-lazy-stub',
+    enforce: 'post',
+    transform(code) {
+      if (!code.includes('import(')) return null
+      const ranges = dynamicImportRanges(this.parse(code))
+      if (ranges.length === 0) return null
+      let out = code
+      for (const [start, end] of ranges.sort((x, y) => y[0] - x[0])) {
+        out = `${out.slice(0, start)}Promise.reject(new Error(${JSON.stringify(LAZY_ERROR)}))${out.slice(end)}`
+      }
+      return { code: out, map: null }
+    },
+    // A dynamic import the transform could not see still resolves to a stub that throws.
     resolveDynamicImport: (_specifier, importer) => (importer && importer !== LAZY_STUB ? LAZY_STUB : null),
     resolveId: (id) => (id === LAZY_STUB ? LAZY_STUB : null),
-    load: (id) => (id === LAZY_STUB ? "throw new Error('Not included in the single-file design build (lazy-loaded code).')\n" : null),
+    load: (id) => (id === LAZY_STUB ? `throw new Error(${JSON.stringify(LAZY_ERROR)})\n` : null),
   }
 }
 
