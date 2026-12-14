@@ -9971,7 +9971,7 @@ export function createAppParts(deps: ServerDeps) {
   /** Runs recorded under the legacy `claude-cli` id share Claude's accounts. */
   const accountRunner = (runner: string | undefined) => (runner === undefined || runner === 'claude-cli' ? 'claude' : runner);
 
-  // `view=counts` with no filter (the sidebar row, every few seconds) reads each project's share
+  // `view=counts` with no filter (tab counts only, no rows) reads each project's share
   // from here while its runs are unchanged: a live store's run events bump its version, a cold
   // project's runs.json stat is its key, and the TTL lets time-based states move on their own.
   const RUNS_INDEX_COUNTS_TTL_MS = 5 * 60_000;

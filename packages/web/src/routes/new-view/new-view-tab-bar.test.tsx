@@ -271,7 +271,7 @@ describe('NewViewTabBar', () => {
     // The ⋯ does not link More to itself.
     expect(within(document.querySelector('[data-slot="new-view-header"]')!).queryByRole('link', { name: 'More' })).toBeNull()
     const rows = [...document.querySelectorAll('[data-slot="new-view-body"] a, [data-slot="new-view-body"] button')].map((row) => row.textContent)
-    const full = ['Switch to Classic viewYou can come back any time', 'All tasks', 'Agents and accounts', 'Search everything', 'Settings for cezar', 'Add a repo to cezar', 'Global settings', 'New workspace']
+    const full = ['Switch to Classic viewYou can come back any time', 'Agents and accounts', 'Search everything', 'Settings for cezar', 'Add a repo to cezar', 'Global settings', 'New workspace']
     expect(rows).toEqual(inWorkspace ? ['Workspace chat', 'Done goals', 'Routines', ...full] : full)
     expect(document.querySelector('[data-slot="more-screen-actions"]')?.textContent?.startsWith('This workspace · cezar') ?? false).toBe(inWorkspace)
     tap(document.querySelector('[data-slot="new-view-back"]')!)
@@ -292,7 +292,8 @@ describe('NewViewTabBar', () => {
     expect(href('Workspace chat')).toBe('/ws/m1/chat')
     expect(href('Done goals')).toBe('/ws/m1/done')
     expect(href('Routines')).toBe('/ws/m1/routines')
-    expect(href('All tasks')).toBe('/w/tasks')
+    // All tasks opens from a goal's task list and the Tasks tab, never from More.
+    expect(href('All tasks')).toBeUndefined()
     expect(href('Agents and accounts')).toBe('/settings/global/agents')
     expect(href('Settings for cezar')).toBe('/ws/m1/settings')
     expect(href('Global settings')).toBe('/settings/global')
