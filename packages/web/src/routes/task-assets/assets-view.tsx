@@ -12,6 +12,8 @@ import {
   RotateCwIcon,
   ShieldCheckIcon,
   TriangleAlertIcon,
+  ZoomInIcon,
+  ZoomOutIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { useParams } from 'react-router'
@@ -84,6 +86,8 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
 
   const [focus, setFocus] = useFocus()
   const [reloads, setReloads] = useState(0)
+  // Zoom belongs to the asset it was set on: switching asset returns to 100%.
+  const [zoomed, setZoomed] = useState<{ name: string; zoom: number } | undefined>(undefined)
 
   // An older kept revision of the open file (R4), or undefined for the current one. Belongs to the
   // file it was picked on: switching asset returns to current.
@@ -111,6 +115,12 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
   )
   const countsByAsset = new Map<string, number>()
   for (const comment of comments.assetComments) countsByAsset.set(comment.asset, (countsByAsset.get(comment.asset) ?? 0) + 1)
+  const zoomable = current?.kind === 'html' || current?.kind === 'image'
+  // Comment pins are placed in the frame's own coordinates, so commenting views at 100%.
+  const zoom = zoomable && !commentMode && zoomed && zoomed.name === current?.name ? zoomed.zoom : 1
+  const zoomTo = (next: number) => {
+    if (current) setZoomed({ name: current.name, zoom: next })
+  }
   const frameKey = current ? `${current.name}@${current.updatedAt}#${reloads}v${viewing ?? ''}` : ''
 
   if (listing.isPending) {
@@ -189,6 +199,7 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
         {/* One height for the whole row (h-[30px] `sm`); the secondary actions carry their
             names from `sm` up — only Focus, a maximize-like toggle, stays icon-only. */}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          {zoomable ? <ZoomControls zoom={zoom} disabled={commentMode} onZoom={zoomTo} /> : null}
           {commentable && current ? (
             <IconTooltip label={commentMode ? 'Stop commenting (Esc)' : 'Comment — click an element of the page to leave a comment for the agent'}>
               <Button
@@ -266,7 +277,7 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
       {current && commentable ? (
         // The popup is placed over the frame, in the frame's own coordinates.
         <div data-slot="assets-comment-area" className="relative flex min-h-0 flex-1 flex-col">
-          <AssetBody key={frameKey} runId={runId} artifact={current} version={viewing} frameRef={frameRef} picker />
+          <AssetBody key={frameKey} runId={runId} artifact={current} version={viewing} frameRef={frameRef} zoom={zoom} onZoom={zoomTo} picker />
           <AssetCommentsLayer
             frameRef={frameRef}
             frameKey={frameKey}
@@ -285,7 +296,7 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
           ) : null}
         </div>
       ) : current ? (
-        <AssetBody key={frameKey} runId={runId} artifact={current} version={viewing} frameRef={frameRef} />
+        <AssetBody key={frameKey} runId={runId} artifact={current} version={viewing} frameRef={frameRef} zoom={zoom} onZoom={zoomTo} />
       ) : (
         <CenteredState
           icon={<LayersIcon />}
@@ -431,6 +442,8 @@ function AssetBody({
   artifact,
   version,
   frameRef,
+  zoom = 1,
+  onZoom,
   picker = false,
 }: {
   runId: string
@@ -440,6 +453,9 @@ function AssetBody({
   frameRef?: RefObject<HTMLIFrameElement | null>
   /** Serve the page with the element picker, for comment mode. */
   picker?: boolean
+  /** 1 = as laid out; the html page keeps its layout width and is magnified, so it pans sideways. */
+  zoom?: number
+  onZoom?: (zoom: number) => void
 }) {
   const theme = useResolvedTheme()
   const raw = runArtifactRawUrl(runId, artifact.name, version)
@@ -447,23 +463,24 @@ function AssetBody({
     case 'html':
       // Never `srcdoc`, never `allow-same-origin`: the served page carries its own CSP sandbox too
       // (spec Q3), and `#theme=` lets the page match the cockpit without reaching into it.
+      // The sandboxed page cannot be zoomed from here, so the frame itself is scaled: its height
+      // shrinks by the same factor so it still fills the pane, and its own scrollbar pans down.
       return (
-        <iframe
-          ref={frameRef}
-          data-slot="assets-frame"
-          title={artifactLabel(artifact)}
-          src={`${picker ? withPicker(raw) : raw}#theme=${theme}`}
-          sandbox={ARTIFACT_IFRAME_SANDBOX}
-          referrerPolicy="no-referrer"
-          className="min-h-0 w-full flex-1 border-0 bg-background"
-        />
-      )
-    case 'image':
-      return (
-        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
-          <img data-slot="assets-image" src={raw} alt={artifactLabel(artifact)} className="max-w-full rounded-sm" />
+        <div data-slot="assets-frame-viewport" className="relative min-h-0 flex-1 overflow-x-auto overflow-y-hidden">
+          <iframe
+            ref={frameRef}
+            data-slot="assets-frame"
+            title={artifactLabel(artifact)}
+            src={`${picker ? withPicker(raw) : raw}#theme=${theme}`}
+            sandbox={ARTIFACT_IFRAME_SANDBOX}
+            referrerPolicy="no-referrer"
+            className="absolute top-0 left-0 h-full w-full border-0 bg-background"
+            style={zoom === 1 ? undefined : { height: `${100 / zoom}%`, transform: `scale(${zoom})`, transformOrigin: '0 0' }}
+          />
         </div>
       )
+    case 'image':
+      return <ZoomableImage src={raw} alt={artifactLabel(artifact)} zoom={zoom} onZoom={onZoom} />
     case 'markdown':
     case 'json':
       return <TextAsset runId={runId} artifact={artifact} />
@@ -513,6 +530,107 @@ function TextAsset({ runId, artifact }: { runId: string; artifact: RunArtifact }
       ) : (
         <CodeLines path={artifact.name} text={text.data} />
       )}
+    </div>
+  )
+}
+
+export const ASSET_ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const
+
+/** The next step from `zoom` in `direction` (+1 in, -1 out), clamped to the ends. */
+export function nextAssetZoom(zoom: number, direction: 1 | -1): number {
+  const steps: readonly number[] = ASSET_ZOOM_STEPS
+  if (direction > 0) return steps.find((step) => step > zoom + 1e-6) ?? steps[steps.length - 1]!
+  return [...steps].reverse().find((step) => step < zoom - 1e-6) ?? steps[0]!
+}
+
+function ZoomControls({ zoom, disabled, onZoom }: { zoom: number; disabled: boolean; onZoom: (zoom: number) => void }) {
+  const steps: readonly number[] = ASSET_ZOOM_STEPS
+  return (
+    <div data-slot="assets-zoom" role="group" aria-label="Zoom" className="mr-1 flex items-center">
+      <IconTooltip label="Zoom out">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          data-action="assets-zoom-out"
+          aria-label="Zoom out"
+          disabled={disabled || zoom <= steps[0]!}
+          className="text-muted-foreground"
+          onClick={() => onZoom(nextAssetZoom(zoom, -1))}
+        >
+          <ZoomOutIcon aria-hidden="true" />
+        </Button>
+      </IconTooltip>
+      <IconTooltip label="Reset to 100%">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-action="assets-zoom-reset"
+          aria-label={`Zoom ${Math.round(zoom * 100)}%, reset to 100%`}
+          disabled={disabled || zoom === 1}
+          className="min-w-12 px-1 text-muted-foreground tabular-nums disabled:opacity-100"
+          onClick={() => onZoom(1)}
+        >
+          {Math.round(zoom * 100)}%
+        </Button>
+      </IconTooltip>
+      <IconTooltip label="Zoom in">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          data-action="assets-zoom-in"
+          aria-label="Zoom in"
+          disabled={disabled || zoom >= steps[steps.length - 1]!}
+          className="text-muted-foreground"
+          onClick={() => onZoom(nextAssetZoom(zoom, 1))}
+        >
+          <ZoomInIcon aria-hidden="true" />
+        </Button>
+      </IconTooltip>
+    </div>
+  )
+}
+
+/** An image fitted to the pane at 100%; zoom scales that fitted size and the pane scrolls.
+ *  Pinch (ctrl + wheel) zooms too. */
+function ZoomableImage({ src, alt, zoom, onZoom }: { src: string; alt: string; zoom: number; onZoom?: (zoom: number) => void }) {
+  const [fitted, setFitted] = useState<number | undefined>(undefined)
+  const paneRef = useRef<HTMLDivElement | null>(null)
+  const zoomRef = useRef(zoom)
+  zoomRef.current = zoom
+  const onZoomRef = useRef(onZoom)
+  onZoomRef.current = onZoom
+  useEffect(() => {
+    const pane = paneRef.current
+    if (!pane) return
+    // A trackpad pinch arrives as many small ctrl+wheel deltas: one step per ~50px of them.
+    let pending = 0
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey || !onZoomRef.current) return
+      event.preventDefault()
+      pending += event.deltaY
+      if (Math.abs(pending) < 50) return
+      onZoomRef.current(nextAssetZoom(zoomRef.current, pending < 0 ? 1 : -1))
+      pending = 0
+    }
+    pane.addEventListener('wheel', onWheel, { passive: false })
+    return () => pane.removeEventListener('wheel', onWheel)
+  }, [])
+  return (
+    // `m-auto` (not justify-center) centres the image without clipping its left edge once it overflows.
+    <div ref={paneRef} data-slot="assets-image-pane" className="flex min-h-0 flex-1 overflow-auto p-4">
+      <img
+        data-slot="assets-image"
+        src={src}
+        alt={alt}
+        onLoad={(event) => {
+          if (zoomRef.current === 1) setFitted(event.currentTarget.getBoundingClientRect().width)
+        }}
+        className={cn('m-auto shrink-0 rounded-sm', zoom === 1 || fitted === undefined ? 'max-w-full' : 'max-w-none')}
+        style={zoom !== 1 && fitted ? { width: fitted * zoom } : undefined}
+      />
     </div>
   )
 }
