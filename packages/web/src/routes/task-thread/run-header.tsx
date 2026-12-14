@@ -209,7 +209,6 @@ function RunHeaderView({
           {/* `min-h-[30px]` is a `size="sm"` button's height: the row keeps it whether or not an
               action is on offer, so the header — and the work under it — never jumps. */}
           <div data-slot="run-title-row" className="flex min-h-[30px] min-w-0 items-center gap-2.5">
-            {simple && chrome?.lead ? chrome.lead : null}
             <StatusDot
               tone={attention.tone}
               pulse={attention.pulse}
@@ -217,7 +216,10 @@ function RunHeaderView({
               aria-label={attention.label}
               data-slot="run-status-dot"
             />
-            <span data-slot="run-identity" className="flex min-w-0 flex-1 items-center gap-2.5">
+            {/* New-view goal task: the goal crumb sits on a small line above the title (one column). */}
+            <span data-slot="run-identity-column" className="flex min-w-0 flex-1 flex-col">
+            {simple && chrome?.lead ? chrome.lead : null}
+            <span data-slot="run-identity" className="flex min-w-0 items-center gap-2.5">
               <EditableTitle run={run} beginRename={beginRename} />
               {/* The status word, open states only (Proposal 7). On phones it leads line 2. */}
               {statusLabel && !simple ? <StatusChip label={statusLabel} className="max-md:hidden" /> : null}
@@ -230,6 +232,7 @@ function RunHeaderView({
               <ImpactChip run={run} />
               {/* A folded desktop header hides the meta line that holds the tag editor: keep the tags in sight. */}
               {collapsed ? <RunTagChips tags={run.tags} max={3} className="max-md:hidden shrink-0" /> : null}
+            </span>
             </span>
             <span className="ml-auto flex shrink-0 items-center gap-2">
               <HeaderActions run={run} actions={actions} newView={newView} changesShowing={tab === 'changes'} onRename={() => beginRename.current()} onTags={() => {

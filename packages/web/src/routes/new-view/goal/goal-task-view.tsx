@@ -74,18 +74,18 @@ export function GoalTaskView({
   // Notes page (no run header), keep the bar.
   const ownBar = phone || view === 'notes'
   const canMove = Boolean(otherGoals && otherGoals.length > 0 && onMoveToGoal)
-  const crumbClass = 'flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-ui text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
+  const crumbClass = 'flex min-w-0 items-center gap-1 rounded-md px-1 py-px text-xs text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
   const crumbBody = <>{goal?.icon ?? <ArrowLeftIcon aria-hidden="true" className="size-3.5 shrink-0" />}<span className="truncate">{goal?.title ?? backText}</span></>
   const chrome: RunHeaderChrome | null = ownBar ? null : {
     lead: (
-      <span data-slot="goal-task-crumb" className="-ml-1.5 flex min-w-0 max-w-[38%] shrink items-center gap-0.5">
+      <span data-slot="goal-task-crumb" className="-ml-1 flex min-w-0 max-w-full items-center gap-0.5">
         {goBack ? (
           <button type="button" data-slot="goal-task-back" title={backText} aria-label={backText} className={crumbClass} onClick={goBack}>{crumbBody}</button>
         ) : (
           <Link to={backTo} data-slot="goal-task-back" title={backText} aria-label={backText} className={crumbClass}>{crumbBody}</Link>
         )}
         {goal?.menu}
-        <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-soft-foreground" />
+        <ChevronRightIcon aria-hidden="true" className="size-3 shrink-0 text-soft-foreground" />
       </span>
     ),
     trail,

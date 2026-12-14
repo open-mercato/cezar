@@ -988,7 +988,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     <>
       <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
         <DropdownMenuTrigger asChild>
-          <Button ref={moreButton} type="button" variant="ghost" size="icon-sm" aria-label="More for this goal" title="More for this goal" data-slot="goal-more-menu" className={crumb ? 'size-6 text-muted-foreground' : undefined}>
+          <Button ref={moreButton} type="button" variant="ghost" size="icon-sm" aria-label="More for this goal" title="More for this goal" data-slot="goal-more-menu" className={crumb ? 'size-5 text-muted-foreground [&_svg]:size-3' : undefined}>
             {crumb ? <ChevronDownIcon aria-hidden="true" /> : <MoreHorizontalIcon aria-hidden="true" />}
           </Button>
         </DropdownMenuTrigger>
