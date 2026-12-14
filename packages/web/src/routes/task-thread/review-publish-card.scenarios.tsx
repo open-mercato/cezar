@@ -31,7 +31,7 @@ import { previewFingerprint, REVIEW_BODY_DRAFT } from './publish-revise'
 
 const PR_NUMBER = 104
 const PR_URL = `https://github.com/acme/widget/pull/${PR_NUMBER}`
-const REPORT_KEY = 'widgets/run-demo-104'
+const REPORT_KEY = 'widget/run-demo-104'
 const HEAD_SHA = '0a1b2c3d4e5f60718293a4b5c6d7e8f901234567'
 const MOVED_SHA = '9f8e7d6c5b4a39281706f5e4d3c2b1a098765432'
 
