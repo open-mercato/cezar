@@ -1,15 +1,13 @@
-import { useQueries } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { Link } from 'react-router'
 
-import { runReferenceQuery } from '@/api/new-view-runs'
 import { ReferenceChip } from '@/components/reference-chip'
 import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
-import { compactTokens } from '@/lib/format'
 import { TASK_STATE_META } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 
 import { goalTaskPath } from '../paths'
+import { GoalBranchMenu } from './goal-branch-menu'
 import type { GoalTask } from './goal-data'
 import { goalPrKey } from './goal-tasks'
 
@@ -19,28 +17,27 @@ export function branchTitle(task: { title?: string | undefined; branch?: string 
 }
 
 /**
- * The new view's goal panel (item-879fef): one row per task branch — the status dot, the branch,
- * the diff size and the PR. A task with no branch (a read-only review) is not a branch, so it is
- * not listed. A row opens the branch's tools beside the goal chat.
+ * The new view's goal panel (item-879fef): one row per task branch — its name, and its PR on a
+ * line under it. A task with no branch (a read-only review) is not a branch, and an archived one
+ * is put away, so neither is listed. A row opens the branch beside the goal chat; its ⋯ acts on
+ * the task without opening it.
  */
-export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open }: {
+export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open, otherGoals = [], onMove, onClosed }: {
   tasks: readonly GoalTask[]
   workspaceId: string
   goalId: string
   prStatuses: ReadonlyMap<string, ReferenceStatus>
   /** The branch shown beside the chat, `projectId/runId`. */
   open?: string | undefined
+  otherGoals?: ReadonlyArray<{ id: string; title: string }>
+  onMove?: (task: GoalTask, targetGoalId: string) => void
+  /** The open branch was archived or deleted from its menu. */
+  onClosed?: () => void
 }) {
   const branches = useMemo(
-    () => [...tasks].filter((task) => task.branch).sort((a, b) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt)),
+    () => [...tasks].filter((task) => task.branch && !task.archived).sort((a, b) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt)),
     [tasks],
   )
-  // The index row carries `diffStat` (as the checklist rows read it).
-  const rows = useQueries({
-    queries: branches.map((task) => ({ ...runReferenceQuery(task.projectId, { runId: task.runId }), staleTime: 60_000 })),
-    combine: (queries) => queries.flatMap((query) => query.data?.runs ?? []),
-  })
-  const diffOf = (task: GoalTask) => rows.find((run) => run.projectId === task.projectId && run.id === task.runId)?.diffStat
 
   return (
     <section aria-labelledby="goal-branches-heading" data-slot="goal-branches" className="flex min-w-0 flex-col gap-0.5">
@@ -52,8 +49,6 @@ export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open }:
         {branches.map((task) => {
           const key = `${task.projectId}/${task.runId}`
           const selected = open === key
-          const stat = diffOf(task)
-          const changed = stat && (stat.adds || stat.dels)
           const status = task.prNumber ? prStatuses.get(goalPrKey(task)) : undefined
           return (
             <li key={key} data-slot="goal-branch-row" data-selected={selected || undefined} className={cn('group/row relative rounded-lg hover:bg-muted/50', selected && 'bg-muted ring-1 ring-border hover:bg-muted')}>
@@ -62,19 +57,13 @@ export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open }:
                 aria-current={selected ? 'page' : undefined}
                 data-slot="goal-branch-link"
                 title={`${branchTitle(task)} · ${TASK_STATE_META[task.taskState].label}`}
-                className={cn('flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', task.prNumber && 'pr-20')}
+                className={cn('flex min-w-0 items-center rounded-lg py-1.5 pr-9 pl-2 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', task.prNumber && 'pb-0.5')}
               >
-                  <span data-slot="goal-branch-name" className="min-w-0 flex-1 truncate text-label text-foreground">{branchTitle(task)}</span>
-                  {changed && stat ? (
-                    <span data-slot="goal-branch-diff" title={`+${stat.adds} −${stat.dels} in ${stat.files} ${stat.files === 1 ? 'file' : 'files'}`} className="shrink-0 font-mono text-meta tabular-nums">
-                      <span className="text-success">+{compactTokens(stat.adds)}</span>
-                      {stat.dels ? <span className="text-danger"> −{compactTokens(stat.dels)}</span> : null}
-                    </span>
-                  ) : null}
+                <span data-slot="goal-branch-name" className="min-w-0 flex-1 truncate text-label text-foreground">{branchTitle(task)}</span>
               </Link>
               {task.prNumber ? (
-                // Outside the row's link: the chip is its own link to the PR.
-                <span className="absolute top-1.5 right-2 z-10 flex">
+                // Its own line under the title, outside the row's link: the chip is a link to the PR.
+                <div data-slot="goal-branch-pr" className="flex min-w-0 px-2 pb-1.5">
                   <ReferenceChip
                     reference={{ kind: 'PR', number: task.prNumber, ...(task.prUrl ? { url: task.prUrl } : {}) }}
                     projectId={task.projectId}
@@ -83,8 +72,20 @@ export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open }:
                     compact
                     className="bg-background text-label"
                   />
-                </span>
+                </div>
               ) : null}
+              {/* Beside the link, never inside it: opening the menu does not open the branch. */}
+              <span className="absolute top-1 right-1.5 z-10 flex">
+                <GoalBranchMenu
+                  task={task}
+                  workspaceId={workspaceId}
+                  goalId={goalId}
+                  open={selected}
+                  onClosed={() => onClosed?.()}
+                  otherGoals={otherGoals}
+                  onMove={(moved, target) => onMove?.(moved, target)}
+                />
+              </span>
             </li>
           )
         })}

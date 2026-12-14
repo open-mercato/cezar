@@ -350,6 +350,19 @@ describe('routine read model & goal projections', () => {
     expect(resolved[0]?.taskState).toBe('closed_after_inactivity');
   });
 
+  it('marks an archived run, so the new view’s branch list can put it away (item-879fef)', () => {
+    const goal = makeGoal({
+      taskRefs: [
+        { projectId: 'p1', runId: 'kept', linkedAt: '2026-12-01T09:00:00.000Z' },
+        { projectId: 'p1', runId: 'shelved', linkedAt: '2026-12-01T09:00:00.000Z' },
+      ],
+    });
+    const runs = new Map([['p1', new Map([['kept', makeRun({ id: 'kept' })], ['shelved', makeRun({ id: 'shelved', archived: true })]])]]);
+    const resolved = resolveGoalTasks(goal, runs);
+    expect(resolved.find((task) => task.runId === 'kept')).not.toHaveProperty('archived');
+    expect(resolved.find((task) => task.runId === 'shelved')?.archived).toBe(true);
+  });
+
   it('a goal routine with no saved report reads as summary; a saved choice stands (#uc=goal-routines)', () => {
     const def = (report?: AutomationDefinition['report']) => ({ id: 'a', name: 'A', ...(report ? { report } : {}) }) as AutomationDefinition;
     expect(automationReportMode(def(), true)).toBe('every');

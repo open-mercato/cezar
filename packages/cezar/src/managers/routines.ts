@@ -788,6 +788,7 @@ export function resolveGoalTasks(
       status: run.status,
       taskState: goalRunTaskState(run, pr),
       workflow: run.workflow,
+      ...(run.archived ? { archived: true as const } : {}),
       ...(routineKeys.has(`${ref.projectId}/${ref.runId}`) || 'job' in ref || run.automation || run.automationTracker || run.automationTrigger
         ? { viaRoutine: true as const } : {}),
       ...(landedAt ? { landed: true as const, landedAt } : {}),

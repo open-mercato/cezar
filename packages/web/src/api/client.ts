@@ -759,10 +759,11 @@ export async function getRunsIndex(opts?: ReadOptions): Promise<RunsIndexRespons
   return unwrap(await cez.api.v1.workspace['runs-index'].$get({}, init(opts)), '/workspace/runs-index')
 }
 
-export async function getRun(id: string, opts?: ReadOptions): Promise<ApiRun> {
+/** `projectScope`: a caller outside the run's project (the goal view's branch list) names it. */
+export async function getRun(id: string, opts?: ReadOptions, projectScope = queryScope()): Promise<ApiRun> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].$get(
-      { param: { projectId: queryScope(), id: encodeURIComponent(id) } },
+      { param: { projectId: projectScope, id: encodeURIComponent(id) } },
       init(opts),
     ),
     runPath(id),
@@ -942,9 +943,9 @@ export async function getRepo(opts?: ReadOptions): Promise<RepoResponse> {
 }
 
 /** The Settings → Agents knobs in one read (`GET /api/config`, additive R6 route). */
-export async function getConfig(opts?: ReadOptions): Promise<ConfigResponse> {
+export async function getConfig(opts?: ReadOptions, projectScope = queryScope()): Promise<ConfigResponse> {
   return unwrap(
-    await cez.api.v1.p[':projectId'].config.$get({ param: { projectId: queryScope() } }, init(opts)),
+    await cez.api.v1.p[':projectId'].config.$get({ param: { projectId: projectScope } }, init(opts)),
     '/config',
   )
 }
@@ -2125,10 +2126,10 @@ export async function patchRun(id: string, patch: PatchRunInput): Promise<RunRec
 }
 
 /** Deletes the run, its transcript, its worktree and its branch. 409 while it is still active. */
-export async function deleteRun(id: string): Promise<DeleteRunResponse> {
+export async function deleteRun(id: string, projectScope = queryScope()): Promise<DeleteRunResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].$delete({
-      param: { projectId: queryScope(), id: encodeURIComponent(id) },
+      param: { projectId: projectScope, id: encodeURIComponent(id) },
     }),
     runPath(id),
   )

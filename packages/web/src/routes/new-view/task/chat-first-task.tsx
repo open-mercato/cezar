@@ -20,6 +20,7 @@ import { useActiveProjectId } from '@/lib/project-router'
 import { publishTaskWorkspace, takeQueuedFileOpen, withdrawTaskWorkspace, type TaskWorkspaceBridge } from '@/lib/task-workspace-bridge'
 import { compactTokens } from '@/lib/format'
 import { isEditableTarget } from '@/lib/use-command-shortcut'
+import { DiffStatLabel } from '@/components/diff-stat'
 import { cn } from '@/lib/utils'
 import { TOOL_BAND } from '../layout-bands'
 import { rememberViewState } from '@/lib/view-memory'
@@ -314,7 +315,9 @@ export function ChatFirstTask({
         onOpen={setPane}
         inline
       />
-      {gitTabs}
+      {run.diffStat && run.diffStat.adds + run.diffStat.dels > 0 ? (
+        <span data-slot="branch-diff" className="shrink-0 pl-1"><DiffStatLabel stat={run.diffStat} /></span>
+      ) : null}
     </>
   ) : null
   const changesCard = () => setPane((current) => (isGitPane(current) ? current : 'changes'))
@@ -381,7 +384,13 @@ export function ChatFirstTask({
         </div>}
         {pane ? (
           <section data-slot="task-pane" data-pane={pane} aria-label={paneTitle(pane)} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {branch ? header({ start: branchTools, end: closeButton }) : (
+            {branch ? (
+              <>
+                {header({ start: branchTools, end: closeButton })}
+                {/* Diff / Commits / Files: a line of their own under the strip, while Changes is open. */}
+                {gitTabs ? <div data-slot="branch-git-tabs" className="flex shrink-0 items-center border-b border-border px-3 py-1.5">{gitTabs}</div> : null}
+              </>
+            ) : (
               <div data-slot="task-pane-bar" className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
                 <span className="text-label font-semibold">{isGitPane(pane) ? 'Changes' : paneTitle(pane)}</span>
                 {gitTabs}
@@ -471,6 +480,26 @@ function IconRail({
   const changed = stat ? stat.adds + stat.dels > 0 : false
   const item = (target: TaskPane, label: string, icon: ReactNode, badge?: ReactNode, tip?: string) => {
     const active = target === 'changes' ? isGitPane(pane) : pane === target
+    // A branch's strip names each tool and drops the counts; its diff size sits beside them (item-879fef).
+    if (inline) {
+      return (
+        <Button
+          key={target}
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-pressed={active}
+          data-rail={target}
+          title={tip ?? label}
+          onClick={() => onOpen(target)}
+          className={cn('relative h-8 gap-1.5 px-2 text-label text-muted-foreground', active && 'bg-muted text-foreground')}
+        >
+          {icon}
+          {label}
+          {target === 'app' ? badge : null}
+        </Button>
+      )
+    }
     return (
       <IconTooltip key={target} label={tip ?? label} side={inline ? 'bottom' : 'left'}>
         <Button
@@ -518,7 +547,20 @@ function IconRail({
           )
         : null}
       {item('assets', 'Assets', <ImagesIcon aria-hidden="true" />, assets > 0 ? count(String(assets)) : undefined)}
-      {terminal ? (
+      {terminal && inline ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-pressed={terminal.open}
+          data-rail="terminal"
+          onClick={terminal.toggle}
+          className={cn('h-8 gap-1.5 px-2 text-label text-muted-foreground', terminal.open && 'bg-muted text-foreground')}
+        >
+          <TerminalIcon aria-hidden="true" />
+          Terminal
+        </Button>
+      ) : terminal ? (
         <IconTooltip label="Terminal" side={inline ? 'bottom' : 'left'}>
           <Button
             type="button"

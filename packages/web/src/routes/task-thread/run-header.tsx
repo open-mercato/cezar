@@ -220,11 +220,10 @@ function RunHeaderView({
         {strip ? (
           <>
             {strip.start}
-            {/* No title: the branch list's highlighted row names the open branch (item-879fef). The
-                ⋯ menu's Rename… still opens an editor here, for as long as it is editing. */}
-            <span className="flex min-w-0 flex-1 items-center"><StripRename run={run} beginRename={beginRename} /></span>
+            {/* No title: the branch list's highlighted row names the open branch (item-879fef). */}
+            <span className="flex-1" />
             <span className="flex shrink-0 items-center gap-1">
-              <HeaderActions run={run} actions={actions} newView={newView} changesShowing={tab === 'changes'} onRename={() => beginRename.current()} onTags={() => setTagsOpen(true)} />
+              <HeaderActions run={run} actions={actions} newView={newView} changesShowing={tab === 'changes'} menu={false} onRename={() => beginRename.current()} onTags={() => setTagsOpen(true)} />
               {strip.end}
             </span>
             {tagsOpen ? <span className="text-xs text-muted-foreground"><RunTagsEditor run={run} open onOpenChange={setTagsOpen} /></span> : null}
@@ -453,11 +452,14 @@ function HeaderActions({
   changesShowing,
   onRename,
   onTags,
+  menu = true,
 }: {
   run: ApiRun
   actions: RunActions
   newView: boolean
   changesShowing: boolean
+  /** The ⋯ menu; off in the goal view's branch strip. */
+  menu?: boolean
   onRename: () => void
   /** Opens the header's tag picker (spec 2026-11-23-task-tags § 7.3). */
   onTags: () => void
@@ -627,7 +629,8 @@ function HeaderActions({
         ) : null}
         <OpenInMenuForRun run={run} choices={choices} canResume={canResumeHere} onPick={openIn} onResume={() => actions.terminal.mutate()} />
       </span>
-      <DropdownMenu>
+      {/* The goal view's branch strip has no ⋯: the branch list's row menu acts on the task (item-879fef). */}
+      {menu ? <DropdownMenu>
         <IconTooltip label="More actions">
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon-sm" aria-label="More actions" data-slot="run-menu-trigger">
@@ -666,7 +669,7 @@ function HeaderActions({
             </>
           ) : null}
         </DropdownMenuContent>
-      </DropdownMenu>
+      </DropdownMenu> : null}
       {git.dialogs}
     </>
   )
@@ -808,16 +811,6 @@ function FallbackTabs({ run, tab, notesTab, terminalAvailable }: { run: ApiRun; 
  * (the server stores it as both `title` and `titleSummary`), Escape abandons the draft.
  * The rename machine itself is shared with the Tasks table (`components/editable-title.tsx`).
  */
-/** The branch strip's rename: no title on show, only the editor while the ⋯ menu's Rename… runs. */
-function StripRename({ run, beginRename }: { run: ApiRun; beginRename: RefObject<() => void> }) {
-  const patch = usePatchRun(run.id)
-  const editor = useTitleEditor(runTitle(run), (next) =>
-    patch.mutate({ title: next }, { onError: (error) => toast(error.message, { tone: 'danger' }) }),
-  )
-  beginRename.current = editor.begin
-  return editor.editing ? <TitleEditInput editor={editor} className="flex-1 text-label font-semibold" /> : null
-}
-
 function EditableTitle({ run, beginRename, details = false }: { run: ApiRun; beginRename: RefObject<() => void>; details?: boolean }) {
   const patch = usePatchRun(run.id)
   const title = runTitle(run)

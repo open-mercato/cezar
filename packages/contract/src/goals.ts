@@ -401,6 +401,8 @@ export const goalTaskEntrySchema = z.object({
   status: runStatusSchema,
   taskState: taskStateSchema,
   workflow: z.string(),
+  /** The run is archived: the new view's branch list leaves it out (item-879fef). */
+  archived: z.literal(true).optional(),
   viaRoutine: z.literal(true).optional(),
   landed: z.literal(true).optional(),
   landedAt: z.string().optional(),

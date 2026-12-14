@@ -1,50 +1,133 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { GoalTask } from './goal-data'
 import { GoalBranchList } from './goal-branch-list'
+
+const mocks = vi.hoisted(() => ({
+  archive: vi.fn(),
+  getRun: vi.fn(),
+  getConfig: vi.fn(),
+  deleteTaskRun: vi.fn(),
+  send: vi.fn(),
+}))
+vi.mock('@/api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/client')>()),
+  archiveProjectRun: mocks.archive,
+  getRun: mocks.getRun,
+  getConfig: mocks.getConfig,
+}))
+vi.mock('@/routes/task-thread/use-run-actions', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/routes/task-thread/use-run-actions')>()),
+  deleteTaskRun: mocks.deleteTaskRun,
+}))
+vi.mock('@/routes/task-thread/ask-answer', () => ({
+  useAskAnswer: () => ({ mode: 'live', providerPending: false, blockedBy: undefined, reason: undefined, isPending: false, error: undefined, send: mocks.send }),
+}))
 
 const at = (minute: number) => `2026-12-04T09:${String(minute).padStart(2, '0')}:00.000Z`
 const task = (runId: string, extra: Partial<GoalTask>): GoalTask => ({
   projectId: 'alpha', runId, linkedAt: at(0), title: `Task ${runId}`, status: 'running', taskState: 'in_progress', workflow: 'quick-task', lastActivityAt: at(0), createdAt: at(0), ...extra,
 }) as GoalTask
 
+beforeEach(() => {
+  mocks.archive.mockReset().mockResolvedValue({})
+  mocks.getRun.mockReset().mockImplementation(async (id: string) => ({ id, title: `Task ${id}`, task: `Task ${id}`, status: 'done', worktreePath: '/wt', baseBranch: 'main', steps: [] }))
+  mocks.getConfig.mockReset().mockResolvedValue({})
+  mocks.deleteTaskRun.mockReset().mockResolvedValue({ kind: 'deleted' })
+  mocks.send.mockReset().mockResolvedValue(undefined)
+})
 afterEach(cleanup)
 
-describe('GoalBranchList (item-879fef)', () => {
-  const renderList = (tasks: GoalTask[], open?: string) => render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
-      <MemoryRouter>
-        <GoalBranchList tasks={tasks} workspaceId="ws" goalId="g1" prStatuses={new Map()} open={open} />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  )
+const renderList = (tasks: GoalTask[], open?: string, extra: { onMove?: (task: GoalTask, target: string) => void; onClosed?: () => void } = {}) => render(
+  <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <MemoryRouter>
+      <GoalBranchList tasks={tasks} workspaceId="ws" goalId="g1" prStatuses={new Map()} open={open} otherGoals={[{ id: 'g2', title: 'Checkout polish' }]} {...extra} />
+    </MemoryRouter>
+  </QueryClientProvider>,
+)
+const openMenu = (row: HTMLElement) => {
+  fireEvent.pointerDown(row.querySelector('[data-slot="goal-branch-menu"]')!, { button: 0, ctrlKey: false })
+  return screen.findByRole('menu')
+}
 
-  it('lists one row per task branch, newest first, and leaves branchless tasks out', () => {
+describe('GoalBranchList (item-879fef)', () => {
+  it('lists one row per task branch, newest first; the PR on its own line; no line counts', () => {
     renderList([
       task('old', { branch: 'cez/old', lastActivityAt: at(1) }),
       task('review', {}),
+      task('shelved', { branch: 'cez/shelved', archived: true, lastActivityAt: at(9) }),
       task('untitled', { branch: 'cez/untitled', title: '', lastActivityAt: at(3) }),
       task('new', { branch: 'cez/new', lastActivityAt: at(5), prNumber: 12, prUrl: 'https://github.com/o/r/pull/12' }),
     ], 'alpha/new')
     const rows = [...document.querySelectorAll<HTMLElement>('[data-slot="goal-branch-row"]')]
-    // One name per branch: the task's title, the git branch only when there is no title; no dot, no icon.
+    // One name per branch: the task's title, the git branch only when there is no title. Archived ones are put away.
     expect(rows.map((row) => row.querySelector('[data-slot="goal-branch-name"]')!.textContent)).toEqual(['Task new', 'cez/untitled', 'Task old'])
-    expect(rows.map((row) => row.textContent)).not.toContainEqual(expect.stringContaining('cez/new'))
     expect(document.querySelector('[data-slot="goal-branches"] [data-slot="task-state-dot"], [data-slot="goal-branches"] svg.lucide-git-branch')).toBeNull()
     expect(rows[0]!.querySelector('a')!.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/alpha/new/changes')
     expect(rows[0]!.hasAttribute('data-selected')).toBe(true)
-    expect(rows[2]!.hasAttribute('data-selected')).toBe(false)
-    // A PR chip sits over the row's corner: the link leaves it room.
-    expect(rows[0]!.querySelector('a')!.className).toContain('pr-20')
-    expect(rows[0]!.textContent).toContain('#12')
+    // The PR pill sits under the title, outside the row's link; a row without a PR has no second line.
+    const pr = rows[0]!.querySelector('[data-slot="goal-branch-pr"]')!
+    expect(pr.textContent).toContain('#12')
+    expect(rows[0]!.querySelector('[data-slot="goal-branch-link"]')!.contains(pr)).toBe(false)
+    expect(rows[1]!.querySelector('[data-slot="goal-branch-pr"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-branch-diff"]')).toBeNull()
+    expect(rows.map((row) => row.textContent)).not.toContainEqual(expect.stringMatching(/\+\d/))
+    // The ⋯ sits beside the link, never inside it.
+    expect(rows[0]!.querySelector('[data-slot="goal-branch-link"] [data-slot="goal-branch-menu"]')).toBeNull()
+    expect(rows[0]!.querySelector('[data-slot="goal-branch-menu"]')!.className).toContain('opacity-100')
   })
 
   it('says so when the goal has no branch yet', () => {
     renderList([task('review', {})])
     expect(document.querySelector('[data-slot="goal-branches-empty"]')).toBeTruthy()
     expect(document.querySelector('[data-slot="goal-branch-row"]')).toBeNull()
+  })
+
+  it('a running task’s ⋯: git steps go to its agent; Archive and Delete wait for it to stop', async () => {
+    renderList([task('live', { branch: 'cez/live' })])
+    const menu = await openMenu(document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!)
+    const archive = within(menu).getByRole('menuitem', { name: /Archive/ })
+    expect(archive.getAttribute('aria-disabled')).toBe('true')
+    expect(archive.textContent).toContain('Stop the task first')
+    expect(within(menu).getByRole('menuitem', { name: /Delete/ }).getAttribute('aria-disabled')).toBe('true')
+    const update = await within(menu).findByRole('menuitem', { name: /Update branch/ })
+    await waitFor(() => expect(update.getAttribute('aria-disabled')).toBeNull())
+    fireEvent.click(update)
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1))
+    expect(mocks.send.mock.calls[0]![0]).toMatch(/main/)
+    // The run is read by the row's own project.
+    expect(mocks.getRun).toHaveBeenCalledWith('live', expect.anything(), 'alpha')
+  })
+
+  it('a finished task archives by its own project and leaves the open branch', async () => {
+    const onClosed = vi.fn()
+    renderList([task('done', { branch: 'cez/done', status: 'done', taskState: 'done' })], 'alpha/done', { onClosed })
+    const menu = await openMenu(document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!)
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /Archive/ }))
+    await waitFor(() => expect(mocks.archive).toHaveBeenCalledWith('alpha', 'done', true, 'sidebar'))
+    await waitFor(() => expect(onClosed).toHaveBeenCalledTimes(1))
+  })
+
+  it('Delete asks first, with the task page’s own confirmation', async () => {
+    renderList([task('done', { branch: 'cez/done', status: 'done', taskState: 'done' })])
+    const menu = await openMenu(document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!)
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /Delete/ }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete this task?' })
+    expect(mocks.deleteTaskRun).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: /Delete/ }))
+    await waitFor(() => expect(mocks.deleteTaskRun).toHaveBeenCalledWith(expect.objectContaining({ id: 'done' }), 'alpha'))
+  })
+
+  it('Move to another goal hands the row’s task over', async () => {
+    const onMove = vi.fn()
+    renderList([task('done', { branch: 'cez/done', status: 'done', taskState: 'done' })], undefined, { onMove })
+    const menu = await openMenu(document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!)
+    const trigger = within(menu).getByRole('menuitem', { name: /Move to another goal/ })
+    fireEvent.keyDown(trigger, { key: 'ArrowRight' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Checkout polish' }))
+    expect(onMove).toHaveBeenCalledWith(expect.objectContaining({ runId: 'done' }), 'g2')
   })
 })

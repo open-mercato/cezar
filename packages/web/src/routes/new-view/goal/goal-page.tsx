@@ -879,6 +879,21 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       },
     )
   }
+  // A branch row's ⋯ moves any task; only the open one takes the page along (item-879fef).
+  const moveBranch = (task: GoalTask, targetGoalId: string) => {
+    if (openTask && task.projectId === openTask.projectId && task.runId === taskRun) {
+      doMoveTask(targetGoalId)
+      return
+    }
+    const targetTitle = otherActiveGoals.find((g) => g.id === targetGoalId)?.title ?? 'another goal'
+    moveTask.mutate(
+      { targetGoalId, projectId: task.projectId, runId: task.runId },
+      {
+        onSuccess: () => toast(`Moved to “${targetTitle}”.`),
+        onError: (error) => toast(errorText(error), { tone: 'danger' }),
+      },
+    )
+  }
   const toggleDone = () => {
     if (showingDone) {
       closeDone()
@@ -1162,6 +1177,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           goalId={goalId}
           prStatuses={taskView.prStatuses}
           open={openTask ? `${openTask.projectId}/${taskRun}` : undefined}
+          otherGoals={otherActiveGoals}
+          onMove={moveBranch}
+          onClosed={() => void navigate(goalHref)}
         />
       }
       className={phone ? 'min-h-0 min-w-0 flex-1' : 'w-80 shrink-0 border-l border-border'}

@@ -252,8 +252,17 @@ describe('a goal’s branch (item-879fef)', () => {
     const strip = await header()
     expect(document.querySelector('[data-slot="run-header"]')!.hasAttribute('data-strip')).toBe(true)
     expect(pane.contains(document.querySelector('[data-slot="run-header"]'))).toBe(true)
-    await waitFor(() => expect(strip.getByRole('button', { name: 'More actions' })).toBeTruthy())
     expect(strip.getByRole('button', { name: 'Close the branch' })).toBeTruthy()
+    // No ⋯ here: the branch list's row menu acts on the task.
+    expect(strip.queryByRole('button', { name: 'More actions' })).toBeNull()
+    // Labelled tools without counts; the diff size beside them; Diff / Commits / Files on the next line.
+    expect(strip.getByRole('button', { name: 'Changes' }).getAttribute('aria-pressed')).toBe('true')
+    expect(strip.getByRole('button', { name: 'Assets' })).toBeTruthy()
+    expect(document.querySelector('[data-slot="rail-badge"]')).toBeNull()
+    expect(document.querySelector('[data-slot="run-header"] [data-slot="branch-diff"]')!.textContent).toBe('+42 −8')
+    const tabs = document.querySelector('[data-slot="branch-git-tabs"]')!
+    expect(document.querySelector('[data-slot="run-header"]')!.contains(tabs)).toBe(false)
+    expect(within(tabs as HTMLElement).getByRole('tab', { name: 'Commits' })).toBeTruthy()
     expect(document.querySelector('[data-slot="run-title-details"]')).toBeNull()
     expect(document.querySelector('[data-slot="run-title-row"]')).toBeNull()
     expect(document.querySelector('[data-slot="goal-task-back"]')).toBeNull()
