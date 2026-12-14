@@ -94,7 +94,7 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
           <span data-slot="review-stale-comments" className="basis-full break-words text-muted-foreground">
             {receipt.headMoved ? 'The pull request changed since this review. ' : ''}
             {stale.length === 1 ? 'This selected comment no longer matches the diff' : 'These selected comments no longer match the diff'}
-            {': '}{stale.map((item, index) => <span key={item}>{index ? ', ' : ''}<code className="font-mono text-label">{item}</code></span>)}.
+            {': '}{stale.map((item, index) => <span key={item}>{index ? ', ' : ''}<code className="font-mono text-label break-all">{item}</code></span>)}.
             {' '}Nothing was posted.
             {revised ? ' Revision requested: the updated comments will come back on this card.' : ''}
           </span>
