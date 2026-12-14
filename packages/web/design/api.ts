@@ -226,7 +226,7 @@ export function answerDesignRequest(
       )
       return result === undefined ? never() : json(result, 200)
     } catch (error) {
-      return json({ error: error instanceof Error ? error.message : String(error) }, 500)
+      return json({ error: error instanceof Error ? error.message : 'design API handler failed' }, 500)
     }
   })
   return Promise.resolve(init).then((options) => abortable(options?.signal, work))

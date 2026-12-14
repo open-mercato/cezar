@@ -97,7 +97,11 @@ export function dropExternalFontFaces(css: string): string {
 
 /** The built HTML with its script and stylesheet inlined; external `src`/`href` assets are removed. */
 export function inlineHtml(html: string, js: string, css: string): string {
-  const safeJs = js.replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--')
+  // `<\u0073cript` stays the same string, regex or identifier in JS but never opens a tag in HTML.
+  const safeJs = js
+    .replace(/<\/script/gi, '<\\/script')
+    .replace(/<script/gi, (m) => `<\\u00${m.charCodeAt(1).toString(16)}${m.slice(2)}`)
+    .replace(/<!--/g, '<\\!--')
   const safeCss = css.replace(/<\/style/gi, '<\\/style')
   const stripped = html
     .replace(/<script\b[^>]*\bsrc=[^>]*>\s*<\/script>/gi, '')

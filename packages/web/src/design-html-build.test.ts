@@ -56,6 +56,9 @@ describe('design single-file HTML build', () => {
     expect(out).toContain('<style>.a{content:"<\\/style>"}</style>')
     expect(out).toContain('<script type="module">const s="<\\/script>";a<\\!--b</script>')
     expect(out.indexOf('<style>')).toBeLessThan(out.indexOf('</head>'))
+    const opener = inlineHtml(html, 'const t="<script>",u="<SCRIPT";', '')
+    expect(opener).toContain('const t="<\\u0073cript>",u="<\\u0053CRIPT";')
+    expect(opener.match(/<script/gi)).toHaveLength(1)
   })
 
   it('points Tailwind at the kept files only', () => {

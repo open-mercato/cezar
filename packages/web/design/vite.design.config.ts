@@ -355,6 +355,11 @@ export function readScenarioMeta(file: string): ScenarioFileMeta {
   return { component, scenarioCount: count, ...(scenarios.length === count ? { scenarios } : {}), ...(tags ? { tags } : {}) }
 }
 
+/** JSON as a JS literal that is safe to splice into generated module code (no `<`, `>`, U+2028/9). */
+function jsLiteral(value: unknown): string {
+  return JSON.stringify(value).replace(/[<>\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+}
+
 /**
  * Every `*.scenarios.tsx` under `src/` as a lazy entry: discovery reads files as text, and
  * Vite compiles a module only when the switcher (or a frame) imports it.
@@ -373,12 +378,12 @@ function designEntriesPlugin(): Plugin {
       const items = findScenarioFiles(srcDir).map((file) => {
         const meta = readScenarioMeta(file)
         const parts = [
-          `component: ${JSON.stringify(meta.component)}`,
-          `file: ${JSON.stringify(relative(srcDir, file).split(sep).join('/'))}`,
-          ...(meta.scenarioCount !== undefined ? [`scenarioCount: ${meta.scenarioCount}`] : []),
-          ...(meta.scenarios ? [`scenarios: ${JSON.stringify(meta.scenarios)}`] : []),
-          ...(meta.tags ? [`tags: ${JSON.stringify(meta.tags)}`] : []),
-          `load: () => import(${JSON.stringify(file)}).then((m) => m.default)`,
+          `component: ${jsLiteral(meta.component)}`,
+          `file: ${jsLiteral(relative(srcDir, file).split(sep).join('/'))}`,
+          ...(meta.scenarioCount !== undefined ? [`scenarioCount: ${jsLiteral(meta.scenarioCount)}`] : []),
+          ...(meta.scenarios ? [`scenarios: ${jsLiteral(meta.scenarios)}`] : []),
+          ...(meta.tags ? [`tags: ${jsLiteral(meta.tags)}`] : []),
+          `load: () => import(${jsLiteral(file)}).then((m) => m.default)`,
         ]
         return `  { ${parts.join(', ')} }`
       })
