@@ -150,7 +150,7 @@ export function ChecklistSidebarItem({ item, onRequestRemoval, actions, menuLink
       <div className={cn('relative flex min-w-0 flex-col gap-0.5 rounded-lg py-1.5 pr-2 pl-2 hover:bg-muted/50', selected && 'bg-muted ring-1 ring-border hover:bg-muted')}>
         <div className="flex min-w-0 items-center gap-1.5" data-slot="checklist-item-title-line">
           {orderControl ? (
-            <span data-slot="checklist-item-reorder" className={inlineControl ? 'relative z-10 flex size-9 shrink-0 items-center justify-center' : 'absolute top-1 -left-4 z-10 flex size-6 items-center justify-center'}>
+            <span data-slot="checklist-item-reorder" className={inlineControl ? 'relative z-10 flex size-9 shrink-0 items-center justify-center' : 'absolute top-1 -left-4 z-10 flex size-6 items-center justify-center [&_[data-slot=goal-checklist-order-handle]]:rounded-sm [&_[data-slot=goal-checklist-order-handle]]:bg-transparent [&_[data-slot=goal-checklist-order-handle]]:text-soft-foreground [&_[data-slot=goal-checklist-order-handle]:hover]:text-foreground [&_svg]:size-3.5'}>
               {orderControl}
             </span>
           ) : null}
