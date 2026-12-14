@@ -7,7 +7,7 @@ const allOff = CODEX_DISABLED_FEATURES.map(name => feature(name, false));
 
 describe('Codex features allowed to stay on', () => {
   it('passes the check when daemon_updates stays on after the disable request', () => {
-    expect(CODEX_ALLOWED_TO_STAY_ON.has('daemon_updates')).toBe(true);
+    expect([...CODEX_ALLOWED_TO_STAY_ON]).toEqual(['daemon_updates']);
     expect(() => verifyRestrictedCodexFeatures([...allOff, feature('daemon_updates', true)])).not.toThrow();
   });
 
