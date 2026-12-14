@@ -312,11 +312,26 @@ export function ChatFirstTask({
         >
           {/* The scroller a workspace column gives its view (`workspace-columns.tsx`): the chat's
               composer docks to it. */}
-          <div data-slot="main" className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
-            {/* The goal and workspace chats' column, bubbles and composer width. */}
-            <ThreadChatStyleContext.Provider value={true}>
-              <ConversationColumn run={run} onMarkedUnread={onMarkedUnread} onOpenReference={openReference} />
-            </ThreadChatStyleContext.Provider>
+          <div className="flex min-h-0 min-w-0 flex-1">
+            <div data-slot="main" className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
+              {/* The goal and workspace chats' column, bubbles and composer width. */}
+              <ThreadChatStyleContext.Provider value={true}>
+                <ConversationColumn run={run} onMarkedUnread={onMarkedUnread} onOpenReference={openReference} />
+              </ThreadChatStyleContext.Provider>
+            </div>
+            {phone ? null : (
+              // The views' floating card sits in its own gutter at the chat's top-right: it never
+              // covers the chat or an open pane (proposal 2, task-view-compact).
+              <div data-slot="task-rail-gutter" className="shrink-0 pt-3 pr-3 pl-1">
+                <IconRail
+                  run={run}
+                  pane={pane}
+                  appRunning={app.running}
+                  terminal={terminalAllowed ? { open: drawer.open, toggle: toggleTerminal } : null}
+                  onOpen={(next) => setPane((current) => (current === next || (next === 'changes' && isGitPane(current)) ? null : next))}
+                />
+              </div>
+            )}
           </div>
         </div>
         {pane ? (
@@ -342,17 +357,6 @@ export function ChatFirstTask({
             <div data-slot="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">{paneView(pane)}</div>
           </section>
         ) : null}
-        {phone ? null : (
-          // The views live in one narrow rail, open or not: the chat keeps the width (proposal 2,
-          // task-view-compact). Badges carry the signal the cards used to.
-          <IconRail
-            run={run}
-            pane={pane}
-            appRunning={app.running}
-            terminal={terminalAllowed ? { open: drawer.open, toggle: toggleTerminal } : null}
-            onOpen={(next) => setPane((current) => (current === next || (next === 'changes' && isGitPane(current)) ? null : next))}
-          />
-        )}
       </div>
       {terminalAllowed ? (
         drawer.open ? (
@@ -453,12 +457,11 @@ function IconRail({
     </span>
   )
   return (
-    // Floats over the stage's top-right corner (a popover's surface), below an open pane's bar.
     <nav
       data-slot="task-rail"
       data-floating=""
       aria-label="Task views"
-      className={cn('absolute right-3 z-20 flex flex-col items-center gap-1.5 rounded-lg border border-border bg-popover p-1 shadow-md', pane ? 'top-12' : 'top-3')}
+      className="flex flex-col items-center gap-1.5 rounded-lg border border-border bg-popover p-1 shadow-md"
     >
       {item(
         'changes',
