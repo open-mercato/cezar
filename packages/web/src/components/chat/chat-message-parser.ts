@@ -33,9 +33,16 @@ const BARE_NUMBER = /(?<![\w/#&[])#(\d{1,7})\b/g
 const PR_WORD_BEFORE = /\b(?:PRs?|pull requests?|merge(?:s|d)? of)\s*$/i
 const GITHUB_URL = /(?<![("<[])(https:\/\/github\.com\/[^\s/]+\/[^\s/]+)\/(pull|issues)\/(\d+)(?![\w/])/g
 const INLINE_CODE = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g
-/** A markdown link or image, `[PR #12](url)`: its text and target stay one link, never split by a chip. */
-const MARKDOWN_LINK = /!?\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]\((?:[^()\s]|\([^()\s]*\))*(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g
-/** Spans kept literal: code spans first, so a link written inside backticks stays code. */
+/** A link's text, one nested bracket level deep; never a `[[pr:…]]` marker, which stays a chip. */
+const LINK_TEXT = String.raw`\[(?!\[(?:task|pr|issue):)(?:[^[\]\n]|\[[^[\]\n]*\])*\]`
+/** A markdown link or image, `[PR #12](url)` or `[PR #12][ref]`, or a whole `[ref]: url`
+ *  definition: its text and target stay one link, never split by a chip. */
+const MARKDOWN_LINK = new RegExp([
+  String.raw`!?${LINK_TEXT}\((?:[^()\s]|\([^()\s]*\))*(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)`,
+  String.raw`!?${LINK_TEXT}\[[^[\]\n]*\]`,
+  String.raw`^ {0,3}${LINK_TEXT}:[ \t][^\n]*`,
+].join('|'), 'g')
+/** Spans kept literal in markdown: code spans first, so a link written inside backticks stays code. */
 const LITERAL_SPAN = new RegExp(`${INLINE_CODE.source}|${MARKDOWN_LINK.source}`, 'g')
 /** `frontends/2902` or `frontends#2902`: it names its project, so it is safe to resolve when that
  *  project is connected. Not a path, a URL, a marker's inside or a markdown link's text or target. */
@@ -171,7 +178,7 @@ export function parseChatMessage(
       continue
     }
     const prose = !user && at === lines.length - 1 ? line.replace(TRAILING_PARTIAL, '') : line
-    const pieces = lexReferences(prose, project, projects)
+    const pieces = lexReferences(prose, project, projects, true, undefined, true)
     if (taskCards && onlyTaskReferences(pieces)) {
       flush()
       for (const ref of pieces) {
@@ -227,13 +234,15 @@ function markerText(kind: string, id: string): string {
   return `${kind === 'pr' ? 'PR' : 'issue'} ${id}`
 }
 
-/** Use the same tokens in prose and card fields. Code spans and markdown links are kept as literal text. */
+/** Use the same tokens in prose and card fields. Code spans are kept as literal text, and so are
+ *  markdown links in prose; a card field is plain text, so `[PR #12](url)` there still chips. */
 function lexReferences(
   text: string,
   project: string,
   projects: readonly ManagerReferenceProject[],
   bare = true,
   registered?: readonly Pick<ManagerReferenceProject, 'id'>[],
+  markdown = false,
 ): InlineReference[] {
   const out: InlineReference[] = []
   const pushText = (value: string) => {
@@ -273,7 +282,7 @@ function lexReferences(
     pushText(part.slice(at))
   }
   let at = 0
-  for (const span of text.matchAll(LITERAL_SPAN)) {
+  for (const span of text.matchAll(markdown ? LITERAL_SPAN : INLINE_CODE)) {
     words(text.slice(at, span.index))
     pushText(span[0])
     at = span.index + span[0].length

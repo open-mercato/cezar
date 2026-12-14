@@ -177,4 +177,26 @@ describe('markdown links next to PR references', () => {
     const text = `Write \`[PR #123](${url})\` or \`#123\` to link it.`
     expect(parseIn(text)).toEqual([markdown(text)])
   })
+
+  it('still chips a marker followed by parentheses', () => {
+    expect(parseIn('Shipped [[pr:shop/12]](merged).')).toEqual([markdown('Shipped [#12](#cez-pr/shop/12)(merged).')])
+  })
+
+  it('keeps nested brackets, parentheses in the URL and images whole', () => {
+    for (const text of [
+      'Read [see [docs] #12](https://example.com/docs) first.',
+      'Read [PR #12](https://example.com/wiki/Foo_(bar)) first.',
+      'Look: ![alt #12](https://example.com/shot.png)',
+    ]) expect(parseIn(text)).toEqual([markdown(text)])
+  })
+
+  it('leaves an autolink to a GitHub PR as the link it is', () => {
+    const text = `Opened <${url}> today.`
+    expect(parseIn(text)).toEqual([markdown(text)])
+  })
+
+  it('keeps reference-style links and their definitions whole', () => {
+    const text = `See [PR #123][pr] and [#124][].\n\n[pr]: ${url}\n[PR #125]: ${url.replace('123', '125')} "PR #125"`
+    expect(parseIn(text)).toEqual([markdown(text)])
+  })
 })
