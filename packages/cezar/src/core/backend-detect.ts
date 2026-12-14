@@ -12,6 +12,7 @@ import { GEMINI_AUTH_HINT } from './gemini-ui-mapper.ts';
 import { resolveKimiExecutable } from './kimi-runner.ts';
 import { ghEnv } from './gh-env.ts';
 import { spawnableCommand } from './windows-shim.ts';
+import { probePiSessionIdFlag } from './pi-runner.ts';
 
 const execAsync = promisify(execFile);
 /** Every probe goes through `spawnableCommand`, so a Windows `.cmd` override is detected too. */
@@ -200,6 +201,8 @@ async function probePi(): Promise<BackendCheck> {
   const bin = process.env.CEZ_PI_BIN ?? 'pi';
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
+    // Warms the runner's flag cache so the first session does not start cold (#2556); not awaited.
+    void probePiSessionIdFlag(bin, process.env);
     return {
       name: 'pi',
       available: true,
