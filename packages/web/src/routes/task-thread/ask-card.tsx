@@ -11,6 +11,7 @@ import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { ReferenceChip } from '@/components/reference-chip'
 import { deriveAttention } from '@/lib/attention'
 import { composerEnterSends, useEnterInsertsNewline } from '@/lib/enter-key'
 import { useLocation } from 'react-router'
@@ -261,6 +262,14 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
       /> : null}
     </>
   )
+}
+
+/** The pull request a publishing card posts to, as the cockpit's PR chip. */
+function publishPrChip(preview: QuestionPreview | undefined, title: string): ReactNode {
+  const url = preview?.prUrl
+  const number = url ? /\/pull\/(\d+)/.exec(url)?.[1] : undefined
+  if (!url || !number) return null
+  return <ReferenceChip reference={{ kind: 'PR', number: Number(number), url }} taskTitle={title} lookupStatus={false} className="h-5" />
 }
 
 /** Every answered question only asked for more information: nothing is decided, so nothing is kept. */
@@ -770,7 +779,7 @@ function AskFormBody({
             question={question}
             disabled={delivery.isPending || blocked}
             oneTap={oneTap}
-            {...(publish ? { fixed: null, extrasBelow: true } : {})}
+            {...(publish ? { fixed: null, extrasBelow: true, prChip: publishPrChip(preview, question.question) } : {})}
             answer={answerOf(index)}
             onChange={(answer) => {
               if (!blocked) setQuestion(index, answer)
@@ -877,7 +886,8 @@ function AskFormBody({
         </div>
       ) : null}
       {extraActions && !fixed ? <div data-slot="ask-extra-actions" className="mt-3 flex flex-wrap items-center gap-2">{extraActions}</div> : null}
-      {publish && questions[0] ? (
+      {/* A review card's reply field and Revise already answer in words and ask for more (#2818). */}
+      {publish && !review && questions[0] ? (
         <div className="mt-1 flex flex-col gap-2">
           <QuestionExtras
             question={questions[0]}
@@ -921,6 +931,7 @@ function AskQuestionBlock({
   oneTap,
   fixed,
   extrasBelow = false,
+  prChip,
   answer,
   onChange,
   onSubmit,
@@ -933,6 +944,8 @@ function AskQuestionBlock({
   fixed?: ReactNode
   /** Other… and Need more info sit at the card's end, by the reply input, not above the drafts. */
   extrasBelow?: boolean
+  /** A publishing card's link to its pull request, in place of the header chip. */
+  prChip?: ReactNode
   answer: AskQuestionAnswer
   onChange: (answer: AskQuestionAnswer) => void
   onSubmit: (answer: AskQuestionAnswer) => void
@@ -958,10 +971,10 @@ function AskQuestionBlock({
 
   return (
     <div role="group" aria-labelledby={questionId}>
-      {fixed !== undefined && !multiSelect ? null : <div className="mb-0.5 flex items-center gap-2">
+      {fixed !== undefined && !multiSelect && !prChip ? null : <div className="mb-0.5 flex items-center gap-2">
         {/* A quiet chip in sentence case: the question leads, not its label (item-86672d). */}
-        {/* A publishing card's header only repeats its question (#2818). */}
-        {fixed !== undefined ? null : (
+        {/* A publishing card's header only repeats its question; its pull request is what to reach (#2818). */}
+        {fixed !== undefined ? prChip : (
           <span data-slot="ask-header" className="min-w-0 truncate rounded-full bg-muted px-2 py-0.5 text-micro font-medium text-muted-foreground">
             {text.render(question.header, 'option')}
           </span>
