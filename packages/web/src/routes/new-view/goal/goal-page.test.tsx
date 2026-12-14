@@ -1326,7 +1326,7 @@ describe('GoalPage — new goal start Variant A', () => {
     expect(document.querySelector('[data-slot="goal-working-footer"]')).toBeTruthy()
   })
 
-  it('renders opening brief startedTasks as live clickable chips and shows View task in quiet working footer', () => {
+  it('renders opening brief startedTasks as live clickable chips, and a working line with no View task (item-879fef)', () => {
     mocks.tasks = [
       { projectId: 'proj-a', runId: 'r-start-1', linkedAt: 't', title: 'Build CSV export route', status: 'running', taskState: 'in_progress', workflow: 'quick-task', lastActivityAt: '2026-10-31T10:01:00Z', createdAt: '2026-10-31T10:01:00Z' },
     ]
@@ -1352,9 +1352,10 @@ describe('GoalPage — new goal start Variant A', () => {
     expect(chip.querySelector('[data-slot="task-state-dot"]')).toBeTruthy()
 
     const footer = document.querySelector('[data-slot="goal-working-footer"]')!
-    expect(footer.textContent).toContain('Working · Build CSV export route')
-    const viewLink = footer.querySelector<HTMLAnchorElement>('[data-slot="goal-working-view-task"]')!
-    expect(viewLink.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/proj-a/r-start-1')
+    expect(footer.querySelector('[data-slot="goal-working-line"]')!.textContent).toBe('Working…Build CSV export route')
+    expect(footer.querySelector('[data-slot="goal-working-spinner"]')).toBeTruthy()
+    expect(footer.querySelector('[data-slot="goal-working-view-task"]')).toBeNull()
+    expect(footer.textContent).not.toContain('View task')
   })
 
   it('hides the working footer once tasks settle or when an open decision sits in the reply line', () => {

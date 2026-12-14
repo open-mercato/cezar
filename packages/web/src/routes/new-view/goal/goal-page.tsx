@@ -48,6 +48,7 @@ import { questionStackWorkspace } from '../phone-navigation'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { GoalTaskView, type TaskView } from './goal-task-view'
 import { GoalAttentionBar } from './goal-attention-bar'
+import { GoalWorkingLine } from './goal-working-line'
 import { GoalSettingsPopover } from '../goal-settings-page'
 import { GoalColorPicker } from '../goal-icon'
 import {
@@ -184,54 +185,6 @@ function goalStarterPrompts(goal: GoalSummary): string[] {
 }
 
 /** Quiet ephemeral working footer above the composer (Variant A): vanishes once work settles or a decision opens. */
-function GoalWorkingFooter({
-  managerWorking,
-  hasAssistantReply,
-  activeTasks,
-  queuedTasks,
-  workspaceId,
-  goalId,
-}: {
-  managerWorking: boolean
-  hasAssistantReply: boolean
-  activeTasks: readonly GoalTask[]
-  queuedTasks: readonly GoalTask[]
-  workspaceId: string
-  goalId: string
-}) {
-  const firstRunning = activeTasks[0] ?? queuedTasks[0]
-  const dotState = managerWorking || activeTasks.length > 0 ? 'in_progress' : 'queued'
-  let label: string
-  if (managerWorking) {
-    label = hasAssistantReply ? 'Manager is working' : 'Planning the first step'
-  } else if (activeTasks.length === 1 && queuedTasks.length === 0) {
-    label = `Working · ${activeTasks[0]!.title}`
-  } else if (activeTasks.length > 0 && queuedTasks.length > 0) {
-    label = `Working · ${activeTasks.length} running, ${queuedTasks.length} queued`
-  } else if (activeTasks.length > 1) {
-    label = `Working · ${activeTasks.length} tasks running`
-  } else {
-    label = `Queued · ${queuedTasks.length} ${queuedTasks.length === 1 ? 'task' : 'tasks'} waiting to start`
-  }
-  return (
-    <div data-slot="goal-working-footer" role="status" className="flex min-w-0 items-center justify-between gap-2.5 px-1 pt-1.5 pb-2 text-xs text-muted-foreground">
-      <div className="flex min-w-0 items-center gap-2">
-        <TaskStateDot state={dotState} decorative />
-        <span className={cn('min-w-0 truncate', managerWorking && 'shimmer checklist-shimmer')}>{label}</span>
-      </div>
-      {firstRunning ? (
-        <Link
-          to={goalTaskPath(workspaceId, goalId, firstRunning.projectId, firstRunning.runId)}
-          data-slot="goal-working-view-task"
-          className="shrink-0 text-xs text-muted-foreground underline decoration-muted-foreground/45 underline-offset-3 hover:text-foreground"
-        >
-          View task
-        </Link>
-      ) : null}
-    </div>
-  )
-}
-
 /**
  * The goal's conversation, oldest first. An open question or approval is answered in the reply line
  * (prototype `responseArea`, F1 #2600); where it was asked the stream keeps a quiet "Asked you"
@@ -1325,7 +1278,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               <GoalHandoffs goal={goal} />
               {!done && !held ? <SkippedCardsLink rows={skippedRows(manager.id, skipView.skipped)} onReopen={reopenSkipped} className="mb-1 self-start" /> : null}
               {chatVisible && goalWorking && !replyLineOccupied ? (
-                <GoalWorkingFooter
+                <GoalWorkingLine
                   managerWorking={managerWorkingOnGoal}
                   hasAssistantReply={hasAssistantReply}
                   activeTasks={activeTasks}

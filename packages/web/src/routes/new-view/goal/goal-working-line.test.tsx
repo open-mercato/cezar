@@ -1,0 +1,125 @@
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { GoalTask } from './goal-data'
+import { foldActivity, GoalWorkingLine, QUIET_AFTER_MS } from './goal-working-line'
+
+const T0 = Date.parse('2026-12-14T10:00:00.000Z')
+const iso = (ms: number) => new Date(ms).toISOString()
+const tool = (title: string, at: number, type = 'item.started') => ({ type, ts: iso(at), item: { kind: 'tool', id: title, name: 'Bash', toolKind: 'execute', title } })
+const task = (runId: string, title: string, extra: Partial<GoalTask> = {}): GoalTask => ({
+  projectId: 'alpha', runId, linkedAt: iso(T0), title, status: 'running', taskState: 'in_progress', workflow: 'quick-task', lastActivityAt: iso(T0), createdAt: iso(T0), ...extra,
+}) as GoalTask
+
+class FakeSource {
+  static all: FakeSource[] = []
+  listeners: Record<string, ((message: { data: string }) => void)[]> = {}
+  closed = false
+  constructor(readonly url: string) { FakeSource.all.push(this) }
+  addEventListener(name: string, listener: (message: { data: string }) => void) { (this.listeners[name] ??= []).push(listener) }
+  close() { this.closed = true }
+  emit(name: string, payload: unknown) { for (const listener of this.listeners[name] ?? []) listener({ data: JSON.stringify(payload) }) }
+}
+
+let history: Record<string, unknown[]>
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+  vi.setSystemTime(T0)
+  FakeSource.all = []
+  history = {}
+  vi.stubGlobal('EventSource', FakeSource)
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const runId = /runs\/([^/]+)\/history/.exec(url)?.[1] ?? ''
+    return new Response(JSON.stringify({ events: history[runId] ?? [], asOfSeq: 7 }), { headers: { 'content-type': 'application/json' } })
+  }))
+})
+
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+const flush = () => act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve() })
+
+function renderLine(active: GoalTask[], queued: GoalTask[] = []) {
+  return render(
+    <MemoryRouter>
+      <GoalWorkingLine managerWorking={false} hasAssistantReply activeTasks={active} queuedTasks={queued} workspaceId="ws" goalId="g1" />
+    </MemoryRouter>,
+  )
+}
+
+describe('foldActivity (item-879fef)', () => {
+  it('keeps the newest few steps, counts a start and its end once, and hears every frame', () => {
+    const feed = foldActivity({ recent: [] }, [
+      tool('Read a.ts', T0), tool('Read a.ts', T0 + 1, 'item.completed'), { type: 'item.delta', ts: iso(T0 + 5) },
+      tool('Ran npm test', T0 + 2), tool('Edited b.ts', T0 + 3), tool('Read c.ts', T0 + 4), tool('Ran tsc', T0 + 4),
+      { type: 'item.started', ts: iso(T0 + 4), item: { kind: 'tool', toolKind: 'plan', title: 'Plan' } },
+    ])
+    expect(feed.recent.map((activity) => activity.text)).toEqual(['Ran npm test', 'Edited b.ts', 'Read c.ts', 'Ran tsc'])
+    expect(feed.heardAt).toBe(T0 + 5)
+  })
+})
+
+describe('GoalWorkingLine (item-879fef)', () => {
+  it('moves: a spinner, Working…, the task and its current step from the live stream, with no View task', async () => {
+    history.r1 = [tool('Read goal-page.tsx', T0 - 1_000)]
+    const { container } = renderLine([task('r1', 'Fix the parser', { branch: 'cez/r1' })])
+    await flush()
+    const line = container.querySelector('[data-slot="goal-working-line"]')!
+    expect(line.querySelector('[data-slot="goal-working-spinner"]')!.getAttribute('class')).toContain('animate-spin')
+    expect(line.textContent).toBe('Working…Fix the parser· Read goal-page.tsx')
+    expect(container.textContent).not.toContain('View task')
+    // The name opens the branch beside the chat.
+    expect(line.querySelector('[data-slot="goal-working-task"]')!.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/alpha/r1/changes')
+    // The live stream starts after the history page: no replay.
+    expect(FakeSource.all[0]!.url).toContain('/api/v1/p/alpha/runs/r1/events?afterSeq=7')
+
+    act(() => FakeSource.all[0]!.emit('ui-event', tool('Ran npm test', T0)))
+    expect(line.textContent).toBe('Working…Fix the parser· Ran npm test')
+  })
+
+  it('says how long a task has been quiet, so a slow step reads apart from a hang', async () => {
+    history.r1 = [tool('Ran npm test', T0)]
+    const { container } = renderLine([task('r1', 'Fix the parser')])
+    await flush()
+    expect(container.querySelector('[data-slot="goal-working-quiet"]')).toBeNull()
+    act(() => vi.advanceTimersByTime(QUIET_AFTER_MS + 61_000))
+    expect(container.querySelector('[data-slot="goal-working-quiet"]')!.textContent).toBe('· last activity 2m ago')
+    act(() => FakeSource.all[0]!.emit('ui-event', { type: 'item.delta', ts: iso(Date.now()) }))
+    expect(container.querySelector('[data-slot="goal-working-quiet"]')).toBeNull()
+  })
+
+  it('two running jobs: "2 working" rotates between them; the chevron lists every job with its last steps', async () => {
+    history.r1 = [tool('Read a.ts', T0), tool('Edited a.ts', T0)]
+    history.r2 = [tool('Ran npm test', T0)]
+    const { container } = renderLine([task('r1', 'Fix the parser'), task('r2', 'Write the docs')], [task('r3', 'Ship it', { taskState: 'queued' })])
+    await flush()
+    const line = () => container.querySelector('[data-slot="goal-working-line"]')!.textContent
+    expect(line()).toBe('2 working…Fix the parser· Edited a.ts')
+    act(() => vi.advanceTimersByTime(4_000))
+    expect(line()).toBe('2 working…Write the docs· Ran npm test')
+
+    const jobs = container.querySelector<HTMLElement>('[data-slot="goal-working-jobs"]')!
+    expect(jobs.hidden).toBe(true)
+    fireEvent.click(container.querySelector('[data-slot="goal-working-expand"]')!)
+    expect(jobs.hidden).toBe(false)
+    expect([...jobs.querySelectorAll('[data-slot="goal-working-job"]')].map((job) => job.textContent)).toEqual([
+      'Fix the parserRead a.tsEdited a.ts',
+      'Write the docsRan npm test',
+      'Ship it· queued',
+    ])
+    fireEvent.click(container.querySelector('[data-slot="goal-working-expand"]')!)
+    expect(jobs.hidden).toBe(true)
+  })
+
+  it('closes every stream when the jobs settle', async () => {
+    const view = renderLine([task('r1', 'Fix the parser')])
+    await flush()
+    view.rerender(<MemoryRouter><GoalWorkingLine managerWorking={false} hasAssistantReply activeTasks={[]} queuedTasks={[]} workspaceId="ws" goalId="g1" /></MemoryRouter>)
+    expect(FakeSource.all[0]!.closed).toBe(true)
+  })
+})
