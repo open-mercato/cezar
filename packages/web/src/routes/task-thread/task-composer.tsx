@@ -58,7 +58,7 @@ export function TaskComposer({
   /** Passed to the chips — see `DiffCommentChips.onOpen`. */
   onOpenComment?: (comment: DiffComment) => void
   composerRef?: Ref<ComposerHandle> | undefined
-  /** The new view: no ↵ keycap, no dictation, and Effort beside the model pill instead of behind Options. */
+  /** The new view: no ↵ keycap, the mic beside Send, and Effort beside the model pill instead of behind Options. */
   newView?: boolean | undefined
 }) {
   // The legacy session-open rule (web/app.js `updateDetail`): the composer can deliver while the
@@ -177,7 +177,7 @@ export function TaskComposer({
         allowEmptySubmit={continuable || hasDiffComments}
         sendAriaLabel={continuable ? 'Continue' : 'Send'}
         sendShortcut="↵"
-        {...(newView ? { sendHint: false, dictation: false } : {})}
+        {...(newView ? { sendHint: false, roomy: true } : {})}
         stop={stoppable ? { label: 'Stop the run', onStop: stopRun.request, pending: stopRun.pending } : undefined}
         placeholder={
           queued ? 'Add to the prompt — sent when the run starts…'

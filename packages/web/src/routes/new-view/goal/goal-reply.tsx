@@ -272,6 +272,7 @@ export function GoalReplyBox({ goal, decisions, composer, composerRef, held, onS
         ariaLabel={`Write about ${goal.title}`}
         sendShortcut="↵"
         sendHint={false}
+        roomy
       />
       {held}
     </div>
