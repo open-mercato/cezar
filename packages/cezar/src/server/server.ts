@@ -336,6 +336,7 @@ import {
   artifactHeaders,
   artifactPickerOrigins,
   artifactPickerTag,
+  ARTIFACT_ZOOM_TAG,
   artifactsBaseUrl,
   artifactsFrame,
   openArtifact,
@@ -5997,7 +5998,7 @@ export function createAppParts(deps: ServerDeps) {
   };
 
   /** Both artifact-file routes: `name` is a listed name, flat or `<folder>/<file>`. */
-  const serveArtifact = async (c: Context<ProjectApiEnv>, id: string, name: string, v: string | undefined, picker?: '1') => {
+  const serveArtifact = async (c: Context<ProjectApiEnv>, id: string, name: string, v: string | undefined, picker?: '1', zoom?: '1') => {
     const { dataDir, store } = c.get('project');
     if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
     const runDir = artifactsDir(dataDir, id);
@@ -6008,7 +6009,9 @@ export function createAppParts(deps: ServerDeps) {
     if (!artifact || !stream) return c.json({ error: 'artifact not found' }, 404);
     // `?picker=1`: the Assets view's element picker, appended to HTML only; headers unchanged.
     const origins = picker === '1' && artifact.kind === 'html' ? artifactPickerOrigins(c.req.url) : undefined;
-    const body = origins ? appendToStream(stream, artifactPickerTag(origins)) : stream;
+    // `?zoom=1`: the pinch relay, HTML only.
+    const tail = `${origins ? artifactPickerTag(origins) : ''}${zoom === '1' && artifact.kind === 'html' ? ARTIFACT_ZOOM_TAG : ''}`;
+    const body = tail ? appendToStream(stream, tail) : stream;
     return c.body(body, 200, artifactHeaders(artifact, artifactsCdnEnabled(), artifactsBaseUrl(c.req.url)));
   };
 
@@ -7076,15 +7079,15 @@ export function createAppParts(deps: ServerDeps) {
     // `?v=<n>` serves kept revision n (spec R4) from `.versions/<n>/`, same guard, same headers.
     .get('/runs/:id/artifacts/:name', paramZodValidator(artifactNameParamSchema), queryZodValidator(artifactFileQuerySchema), async (c) => {
       const { id, name } = c.req.valid('param');
-      const { v, picker } = c.req.valid('query');
-      return serveArtifact(c, id, name, v, picker);
+      const { v, picker, zoom } = c.req.valid('query');
+      return serveArtifact(c, id, name, v, picker, zoom);
     })
 
     // A file one folder down, at the URL a page's relative `<img src="shots/a.png">` resolves to.
     .get('/runs/:id/artifacts/:dir/:name', paramZodValidator(artifactNestedParamSchema), queryZodValidator(artifactFileQuerySchema), async (c) => {
       const { id, dir, name } = c.req.valid('param');
-      const { v, picker } = c.req.valid('query');
-      return serveArtifact(c, id, `${dir}/${name}`, v, picker);
+      const { v, picker, zoom } = c.req.valid('query');
+      return serveArtifact(c, id, `${dir}/${name}`, v, picker, zoom);
     })
 
     // Assess Impact (spec 2026-10-22-html-artifacts-and-impact § Serving): the server resolves and

@@ -112,7 +112,7 @@ describe('AssetsView', () => {
     expect(iframe.hasAttribute('srcdoc')).toBe(false)
     expect(iframe.getAttribute('referrerpolicy')).toBe('no-referrer')
     expect(iframe.getAttribute('title')).toBe('Dry-run demo')
-    expect(iframe.getAttribute('src')).toMatch(/^\/api\/v1\/runs\/r1\/artifacts\/demo\.html#theme=(dark|light)$/)
+    expect(iframe.getAttribute('src')).toMatch(/^\/api\/v1\/runs\/r1\/artifacts\/demo\.html\?zoom=1#theme=(dark|light)$/)
     expect(screen.getByText('sandboxed')).toBeTruthy()
   })
 
@@ -140,7 +140,7 @@ describe('AssetsView', () => {
     mount('/tasks/r1/assets/report%2Findex.html')
     await waitFor(() => expect(frame()?.getAttribute('title')).toBe('Nested report'))
     // Path segments, not `report%2Findex.html`: the page's relative <img src> must resolve in report/.
-    expect(frame()!.getAttribute('src')).toMatch(/^\/api\/v1\/runs\/r1\/artifacts\/report\/index\.html#theme=(dark|light)$/)
+    expect(frame()!.getAttribute('src')).toMatch(/^\/api\/v1\/runs\/r1\/artifacts\/report\/index\.html\?zoom=1#theme=(dark|light)$/)
   })
 
   it('says how many files a truncated listing holds, not a fixed cap', async () => {
@@ -223,6 +223,21 @@ describe('AssetsView', () => {
     expect(frame()!.style.transform).toBe('scale(0.75)')
   })
 
+  it('zooms on a pinch relayed from its own frame only', async () => {
+    mount()
+    await waitFor(() => expect(frame()).not.toBeNull())
+    const own = frame()!.contentWindow
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'cezar.artifact.zoom', direction: 1 }, source: own }))
+    })
+    expect(frame()!.style.transform).toBe('scale(1.25)')
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'cezar.artifact.zoom', direction: 1 }, source: window }))
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'cezar.artifact.zoom', direction: 5 }, source: own }))
+    })
+    expect(frame()!.style.transform).toBe('scale(1.25)')
+  })
+
   it('steps zoom through fixed levels and stops at the ends', () => {
     expect(nextAssetZoom(1, 1)).toBe(1.25)
     expect(nextAssetZoom(1, -1)).toBe(0.75)
@@ -278,7 +293,7 @@ describe('AssetsView — versions (R4)', () => {
   it('lists versions newest first; an older one loads ?v= in the frame, and back to current returns', async () => {
     listing = { artifacts: [IMPACT, DEMO], truncated: false, versions: [v(1), v(2), v(3)] }
     mount('/tasks/r1/assets/impact.html')
-    await waitFor(() => expect(frame()?.getAttribute('src')).toMatch(/\/artifacts\/impact\.html#theme=/))
+    await waitFor(() => expect(frame()?.getAttribute('src')).toMatch(/\/artifacts\/impact\.html\?zoom=1#theme=/))
     const trigger = screen.getByRole('button', { name: /Version v3/ })
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
     const items = await waitFor(() => {
@@ -290,12 +305,12 @@ describe('AssetsView — versions (R4)', () => {
     expect(items[0]?.textContent).toContain('current')
     fireEvent.click(items[1]!)
 
-    await waitFor(() => expect(frame()?.getAttribute('src')).toMatch(/\/artifacts\/impact\.html\?v=2#theme=/))
+    await waitFor(() => expect(frame()?.getAttribute('src')).toMatch(/\/artifacts\/impact\.html\?v=2&zoom=1#theme=/))
     expect(screen.getByText(/Viewing v2/)).toBeTruthy()
     expect(document.querySelector('[data-action="assets-open"]')?.getAttribute('href')).toBe('/api/v1/runs/r1/artifacts/impact.html?v=2')
 
     fireEvent.click(screen.getByRole('button', { name: 'back to current' }))
-    await waitFor(() => expect(frame()?.getAttribute('src')).toMatch(/\/artifacts\/impact\.html#theme=/))
+    await waitFor(() => expect(frame()?.getAttribute('src')).toMatch(/\/artifacts\/impact\.html\?zoom=1#theme=/))
     expect(document.querySelector('[data-slot="assets-viewing-version"]')).toBeNull()
   })
 
@@ -415,7 +430,7 @@ describe('AssetsView — comments on HTML elements', () => {
   it('loads an HTML asset with the picker and offers Comment with the asset count', async () => {
     mount('/tasks/r1/assets/demo.html', true, RUN)
     await waitFor(() => expect(frame()).not.toBeNull())
-    expect(frame()!.getAttribute('src')).toMatch(/^\/api\/v1\/runs\/r1\/artifacts\/demo\.html\?picker=1#theme=/)
+    expect(frame()!.getAttribute('src')).toMatch(/^\/api\/v1\/runs\/r1\/artifacts\/demo\.html\?picker=1&zoom=1#theme=/)
     const toggle = await waitFor(() => {
       const button = document.querySelector<HTMLButtonElement>('[data-action="assets-comment"]')
       if (!button || button.disabled) throw new Error('not ready')

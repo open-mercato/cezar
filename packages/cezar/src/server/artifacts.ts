@@ -86,6 +86,36 @@ export function artifactPickerTag(origins: string[]): string {
 }
 
 /**
+ * The inline `<script>` that relays a trackpad pinch out of a framed HTML artifact as
+ * `{type: 'cezar.artifact.zoom', direction}`: the sandboxed frame keeps the gesture, so the
+ * cockpit could not zoom on it otherwise. It carries a direction only, so any target origin is safe.
+ * Chromium sends a pinch as ctrl+wheel, WebKit (the desktop app) as gesture events.
+ */
+export const ARTIFACT_ZOOM_TAG = `
+<script>(function () {
+  if (window.parent === window || window.__cezarZoom) return;
+  window.__cezarZoom = true;
+  function send(direction) { window.parent.postMessage({ type: 'cezar.artifact.zoom', direction: direction }, '*'); }
+  var pending = 0;
+  window.addEventListener('wheel', function (event) {
+    if (!event.ctrlKey) return;
+    event.preventDefault();
+    pending += event.deltaY;
+    if (Math.abs(pending) < 50) return;
+    send(pending < 0 ? 1 : -1);
+    pending = 0;
+  }, { passive: false });
+  var last = 1;
+  window.addEventListener('gesturestart', function (event) { event.preventDefault(); last = 1; });
+  window.addEventListener('gesturechange', function (event) {
+    event.preventDefault();
+    if (event.scale / last > 1.15) { send(1); last = event.scale; }
+    else if (last / event.scale > 1.15) { send(-1); last = event.scale; }
+  });
+})();</script>
+`;
+
+/**
  * The file's bytes, then `tail` — streamed, never buffered. Appended, not prepended: a script
  * before the doctype would drop the page into quirks mode.
  */
