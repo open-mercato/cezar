@@ -118,7 +118,7 @@ describe('NewViewTabBar', () => {
     expect([...nav.querySelectorAll('a')].map((link) => link.textContent)).toEqual(['For you8', 'Tasks3', 'Workspaces'])
     expect(within(nav).getByRole('button', { name: 'Do something' })).not.toBeNull()
     expect(tab('todos').getAttribute('href')).toBe('/w/for-you')
-    expect(tab('tasks').getAttribute('href')).toBe('/w/running')
+    expect(tab('tasks').getAttribute('href')).toBe('/w/tasks')
     expect(tab('workspaces').getAttribute('href')).toBe('/w/workspaces')
     expect(tab('todos').getAttribute('aria-current')).toBe('page')
     expect(tab('todos').getAttribute('aria-label')).toBe('For you, 8 things need you')
@@ -151,15 +151,20 @@ describe('NewViewTabBar', () => {
     expect(tab('workspaces').textContent).toBe('Workspaces')
     cleanup()
     sessionStorage.clear()
-    renderShell('/ws/m1/chat')
+    renderShell('/ws/m1/goals')
     expect(tab('workspaces').textContent).toBe('Workspaces')
     expect(tab('workspaces').getAttribute('href')).toBe('/w/workspaces')
+    cleanup()
+    sessionStorage.clear()
+    renderShell('/ws/m1/chat')
+    expect(tab('workspaces').textContent).toBe('cezar')
+    expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1/goals')
     expect(tab('tasks').textContent).toBe('Tasks3')
     cleanup()
     sessionStorage.clear()
     renderShell('/ws/m1/goals/g1')
     expect(tab('workspaces').textContent).toBe('cezar')
-    expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1/chat')
+    expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1/goals')
     expect(tab('tasks').textContent).toBe('Checklist4')
     expect(tab('tasks').getAttribute('href')).toBe('/ws/m1/goals/g1')
     cleanup()
@@ -204,7 +209,7 @@ describe('NewViewTabBar', () => {
   it('goes up one level when the Workspaces tab is tapped again', () => {
     renderShell('/ws/m1/goals/g1')
     tap(tab('workspaces'))
-    expect(at()).toBe('/ws/m1/chat')
+    expect(at()).toBe('/ws/m1/goals')
     tap(tab('workspaces'))
     expect(at()).toBe('/w/workspaces')
     expect(tab('workspaces').textContent).toBe('Workspaces')
@@ -253,7 +258,7 @@ describe('NewViewTabBar', () => {
 
   it.each([
     ['For you', '/w/for-you', false],
-    ['Tasks', '/w/running', false],
+    ['Tasks', '/w/tasks', false],
     ['a goal', '/ws/m1/goals/g1', true],
     ['a task', '/w/tasks/p1/r1', false],
     ['a goal’s task', '/ws/m1/goals/g1/tasks/p1/r1', true],

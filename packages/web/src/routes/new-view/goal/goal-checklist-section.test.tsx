@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   runs: [] as unknown[],
   prStatus: {} as Record<string, ReferenceStatus>,
   scrollInto: vi.fn(),
+  reorder: vi.fn(async ({ order }: { order: string[] }) => ({ goal: { checklistOrder: order } })),
 }))
 
 vi.mock('@/lib/scroll-within', async (importOriginal) => ({
@@ -29,6 +30,7 @@ vi.mock('@/lib/scroll-within', async (importOriginal) => ({
 vi.mock('./goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useUpdateGoal: () => ({ mutate: mocks.updateGoal, mutateAsync: vi.fn(), isPending: false }),
+  useReorderGoalChecklist: () => ({ mutateAsync: mocks.reorder, isPending: false, variables: undefined }),
 }))
 vi.mock('@/api/goals', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -674,6 +676,111 @@ describe('GoalChecklistSection', () => {
     expect(screen.getByRole('button', { name: title })).toBeTruthy()
     expect(screen.getByText('Removal requested').getAttribute('role')).toBe('status')
     expect(removalAction(title).getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('groups open items whose work sits in one open PR under one collapsed row, counting items (item-4a914d)', () => {
+    const shared = { projectId: 'shop', number: 81, url: 'https://github.com/acme/checkout/pull/81' }
+    mocks.prStatus['shop#81'] = 'ready'
+    mocks.prStatus['shop#82'] = 'draft'
+    const onMarkDone = vi.fn()
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [
+          mine('a', 'Fix badge spacing', false),
+          mine('b', 'Polish empty state', false),
+          mine('c', 'Tidy toolbar', false),
+          mine('d', 'Write release notes', false),
+          mine('e', 'Separate fix', false),
+        ] },
+        checklistOrder: ['d', 'b', 'a', 'c', 'e'],
+        itemWork: {
+          a: { state: 'fixed', prs: [shared] },
+          b: { state: 'fixed', prs: [shared] },
+          c: { state: 'fixed', prs: [shared] },
+          e: { state: 'fixed', prs: [{ projectId: 'shop', number: 82 }] },
+        },
+      }),
+      onMarkDone,
+    })
+    const open = document.querySelector<HTMLElement>('[data-slot="whats-left-open"]')!
+    const group = open.querySelector<HTMLElement>('[data-slot="goal-checklist-pr-group-shop#81"]')!
+    // One row stands for the three items, in place of the highest-placed of them.
+    expect([...open.children].map((child) => child.firstElementChild?.getAttribute('data-slot'))).toEqual([
+      'whats-left-item-d', 'goal-checklist-pr-group-shop#81', 'whats-left-item-e',
+    ])
+    expect(within(group).getByText('ready to merge · 3 items')).toBeTruthy()
+    expect(within(group).getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([shared.url])
+    expect(group.querySelector('[data-slot^="whats-left-item-"]')).toBeNull()
+    expect(within(open).getByText('#82')).toBeTruthy()
+    expect(screen.getByText('5 left')).toBeTruthy()
+
+    const toggle = within(group).getByRole('button', { name: 'Pull request #81, ready to merge · 3 items' })
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    const members = group.querySelector<HTMLElement>('[data-slot="goal-checklist-pr-group-items"]')!
+    expect([...members.querySelectorAll('[data-slot^="whats-left-item-"]')].map((row) => row.getAttribute('data-slot'))).toEqual([
+      'whats-left-item-b', 'whats-left-item-a', 'whats-left-item-c',
+    ])
+    // The shared PR shows once, on the group, not again on each item.
+    expect(members.querySelectorAll('[data-slot="pr-chip"]')).toHaveLength(0)
+    fireEvent.click(document.querySelector('[data-slot="whats-left-done-anyway"]')!)
+    expect(onMarkDone).toHaveBeenCalledWith(['Fix badge spacing', 'Polish empty state', 'Tidy toolbar', 'Write release notes', 'Separate fix'])
+  })
+
+  it('moves a PR group as one, saving every member together past an item between them (item-4a914d)', async () => {
+    const shared = { projectId: 'shop', number: 83 }
+    mocks.prStatus['shop#83'] = 'ready'
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: ['a', 'x', 'b', 'y', 'z'].map((id) => mine(id, `Synthetic item ${id}`, false)) },
+        checklistOrder: ['a', 'x', 'b', 'y', 'z'],
+        itemWork: { a: { state: 'fixed', prs: [shared] }, b: { state: 'fixed', prs: [shared] } },
+      }),
+    })
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Reorder Synthetic item a' }), { key: 'ArrowDown' })
+    await waitFor(() => expect(mocks.reorder).toHaveBeenCalledWith({ order: ['x', 'a', 'b', 'y', 'z'] }))
+  })
+
+  it('scrolls to and focuses a chat TODO\u2019s item once its PR group appears late (item-4a914d)', async () => {
+    const scrolled: string[] = []
+    mocks.scrollInto.mockImplementation((target: HTMLElement) => { scrolled.push(target.getAttribute('data-slot')!) })
+    const shared = { projectId: 'shop', number: 84 }
+    const items = { mine: [mine('a', 'Synthetic lead fix', false), mine('b', 'Synthetic follow-up fix', false)] }
+    // The item's PR work arrives after the focus request, so its group forms late.
+    const rerender = renderSection({ goal: baseGoal({ checklist: items }), focusItem: { id: 'b', key: 'k1' } })
+    await waitFor(() => expect(scrolled).toEqual(['whats-left-item-b']))
+    rerender(baseGoal({ checklist: items, itemWork: { a: { state: 'fixed', prs: [shared] }, b: { state: 'fixed', prs: [shared] } } }))
+    const group = document.querySelector<HTMLElement>('[data-slot="goal-checklist-pr-group-shop#84"]')!
+    expect(within(group).getByRole('button', { name: /Pull request #84/ }).getAttribute('aria-expanded')).toBe('true')
+    const button = group.querySelector('[data-slot="whats-left-item-b"] [data-slot="checklist-item-expand"]')
+    await waitFor(() => expect(scrolled).toEqual(['whats-left-item-b', 'whats-left-item-b']))
+    expect(document.activeElement).toBe(button)
+  })
+
+  it('scrolls to a chat TODO’s item when it joins a PR group the user already opened (item-4a914d)', async () => {
+    const scrolled: string[] = []
+    mocks.scrollInto.mockImplementation((target: HTMLElement) => { scrolled.push(target.getAttribute('data-slot')!) })
+    const shared = { projectId: 'shop', number: 85 }
+    const items = { mine: [mine('a', 'Synthetic lead fix', false), mine('b', 'Synthetic late fix', false), mine('c', 'Synthetic tail fix', false)] }
+    const work = { a: { state: 'fixed' as const, prs: [shared] }, c: { state: 'fixed' as const, prs: [shared] } }
+    const rerender = renderSection({ goal: baseGoal({ checklist: items, itemWork: work }), focusItem: { id: 'b', key: 'k1' } })
+    await waitFor(() => expect(scrolled).toEqual(['whats-left-item-b']))
+    fireEvent.click(screen.getByRole('button', { name: /Pull request #85/ }))
+    rerender(baseGoal({ checklist: items, itemWork: { ...work, b: { state: 'fixed', prs: [shared] } } }))
+    await waitFor(() => expect(scrolled).toEqual(['whats-left-item-b', 'whats-left-item-b']))
+  })
+
+  it('keeps a PR only one open item carries on that item, and never groups merged PRs', () => {
+    const pr = (number: number) => ({ projectId: 'shop', number })
+    mocks.prStatus = { 'shop#90': 'merged', 'shop#91': 'ready' }
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('a', 'First merged fix', false), mine('b', 'Second merged fix', false), mine('c', 'Lone fix', false)] },
+        itemWork: { a: { state: 'finished', prs: [pr(90)] }, b: { state: 'finished', prs: [pr(90)] }, c: { state: 'fixed', prs: [pr(91)] } },
+      }),
+    })
+    expect(document.querySelector('[data-slot^="goal-checklist-pr-group-"]')).toBeNull()
+    expect(document.querySelectorAll('[data-slot="whats-left-open"] > *')).toHaveLength(3)
   })
 
   it('on a phone, marks the goal done from the list, anyway with its open titles', () => {

@@ -12,7 +12,8 @@ import { cn } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { GoalFirstMessageRecovery, useGoalFirstMessage } from './goal-first-message'
-import { goalPath, workspaceChatPath, type NewGoalDraftState } from './paths'
+import { useNewViewPhone } from './new-view-shell'
+import { goalPath, workspaceHomePath, type NewGoalDraftState } from './paths'
 import { INTERVALS, routineName } from './say-route'
 
 interface JobDraft {
@@ -34,6 +35,7 @@ function NewGoalForm({ workspace }: { workspace: ManagerSummary }) {
   const [params] = useSearchParams()
   const draft = (state as Partial<NewGoalDraftState> | null)?.goalDraft
   const navigate = useNavigate()
+  const phone = useNewViewPhone()
   const updateManager = useUpdateManager(workspace.id)
   const firstMessage = useGoalFirstMessage(workspace.id, 'new-goal')
   const { data: projectList } = useProjects()
@@ -210,7 +212,7 @@ function NewGoalForm({ workspace }: { workspace: ManagerSummary }) {
 
       <div className="mt-6 flex items-center gap-2">
         <Button onClick={() => void create()} disabled={firstMessage.busy} data-slot="ng-create">Create goal</Button>
-        <Button variant="ghost" onClick={() => navigate(workspaceChatPath(workspace.id))}>Cancel</Button>
+        <Button variant="ghost" onClick={() => navigate(workspaceHomePath(workspace.id, phone))}>Cancel</Button>
       </div>
     </div>
   )

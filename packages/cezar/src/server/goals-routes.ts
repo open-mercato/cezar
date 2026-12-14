@@ -210,8 +210,9 @@ async function withFixedItems(
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
   at: string,
   prContext: GoalPrContext,
+  caller: object = {},
 ): Promise<Goal> {
-  return applyDetectedFixes(goalsStore, managerId, goal, runsByProject, (projectId) => roots.get(projectId), at, prContext);
+  return applyDetectedFixes(goalsStore, managerId, goal, runsByProject, (projectId) => roots.get(projectId), at, prContext, undefined, caller);
 }
 
 export type RoutineToggleDeps = Pick<GoalsRoutesDeps, 'managerStore' | 'setAutomationEnabled' | 'onManagerJobsChanged'>;
@@ -462,8 +463,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const roots = projectRootsOf(sources);
       const prContext = cachedGoalPrContext(roots);
       const at = iso();
+      // One turn-taker for the whole list, so a goal page opened meanwhile gets every other git slot.
+      const listRead = {};
       const stored = await Promise.all(
-        goalsToSummarize.map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, roots, runsByProject, at, prContext)),
+        goalsToSummarize.map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, roots, runsByProject, at, prContext, listRead)),
       );
       const routineMatches = routineReads.match(sources, runsByProject);
       const decisions = workspaceDecisions(manager.id);

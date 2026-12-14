@@ -21,6 +21,7 @@ import { useManagers } from '@/api/managers'
 import {
   useHealth,
   useProviderStatus,
+  useRunsIndexCounts,
   useStarCount,
   useWorkspaceConfig,
   useWorkspaceUiState,
@@ -59,7 +60,7 @@ import { GoalAttentionDot } from './goal-attention-dot'
 import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { SaySomethingButton, useSayFlashClass } from './say-something-button'
-import { DESKTOP_FOR_YOU, doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_FOR_YOU, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspaceChatPath } from './paths'
+import { DESKTOP_FOR_YOU, doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_FOR_YOU, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspaceChatPath } from './paths'
 import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, subRowSize } from './sidebar-density'
 import { useSwitchView } from './view-preference'
@@ -138,6 +139,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
         </button>
       </div>
       {DESKTOP_FOR_YOU ? <ForYouNavRow current={pathname === NEW_VIEW_FOR_YOU} onNavigate={onNavigate} /> : null}
+      <AllTasksNavRow current={pathname === NEW_VIEW_TASKS} onNavigate={onNavigate} />
       <nav aria-label="Workspaces" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2.5">
         <div className="flex items-center pt-2.5 pr-0.5 pb-1.5 pl-2">
           <h2 className="flex-1 text-label font-normal text-soft-foreground">Workspaces</h2>
@@ -192,6 +194,34 @@ function ForYouNavRow({ current, onNavigate }: { current: boolean; onNavigate?: 
         <CircleDotIcon className="size-3.5 text-soft-foreground" aria-hidden="true" />
         <span className="flex-1">For you</span>
         {count ? <span data-slot="new-view-for-you-count" className="rounded-full bg-pending/20 px-1.5 text-label leading-[18px] text-pending-strong tabular-nums">{count}</span> : null}
+      </Link>
+    </div>
+  )
+}
+
+/** All tasks (design all-tasks Variant A): every workspace's tasks, with running and waiting counts. */
+export function AllTasksNavRow({ current, onNavigate }: { current: boolean; onNavigate?: (() => void) | undefined }) {
+  const counts = useRunsIndexCounts().data
+  const running = counts?.running ?? 0
+  const waiting = counts?.needs ?? 0
+  const label = ['All tasks', running ? `${running} running` : '', waiting ? `${waiting} need${waiting === 1 ? 's' : ''} you` : ''].filter(Boolean).join(', ')
+  return (
+    <div className="px-2.5 pb-1.5">
+      <Link
+        to={NEW_VIEW_TASKS}
+        onClick={onNavigate}
+        aria-current={current ? 'page' : undefined}
+        aria-label={label}
+        data-slot="new-view-all-tasks-nav"
+        className={cn(ROW, 'h-[34px] gap-2 rounded-[9px] px-2.5 text-ui font-semibold', current ? 'bg-muted text-foreground' : 'text-foreground')}
+      >
+        <ListChecksIcon className="size-3.5 text-soft-foreground" aria-hidden="true" />
+        <span className="flex-1">All tasks</span>
+        <span data-slot="new-view-all-tasks-count" className="flex items-center gap-1 text-label font-normal tabular-nums">
+          {running ? <span className="text-success"><span aria-hidden="true">●</span> {running}</span> : null}
+          {running && waiting ? <span className="text-soft-foreground">·</span> : null}
+          {waiting ? <span className="text-pending-strong">{waiting}</span> : null}
+        </span>
       </Link>
     </div>
   )

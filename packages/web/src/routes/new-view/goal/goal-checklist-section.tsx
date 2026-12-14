@@ -1,6 +1,6 @@
 import { useQueries, useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, ChevronRightIcon } from 'lucide-react'
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { goalQueryKeys, linkTaskToGoal } from '@/api/goals'
@@ -16,12 +16,13 @@ import { taskState } from '@/lib/task-state'
 import { runTitle } from '@/lib/task-groups'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { cn, isHttpUrl } from '@/lib/utils'
-import { isQuickTasksGoal, type ManagerSummary, type ProjectsResponse, type ReferenceStatus } from '@open-mercato/cezar-api-client'
+import { isQuickTasksGoal, sortGoalChecklistItems, type ManagerSummary, type ProjectsResponse, type ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
 import { useNewViewPhone } from '../new-view-shell'
 import { ChecklistPrChip, ChecklistQuickChips, itemPrKey, itemPullRequests } from './goal-checklist-quick-chips'
-import { GoalChecklistOrderList } from './goal-checklist-order'
+import { dueFirst, GoalChecklistOrderList } from './goal-checklist-order'
+import { groupOpenItemsByPr, prGroupStatusText, type ChecklistPrGroup } from './goal-checklist-pr-groups'
 import { useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
 import { useChecklistItemActions } from './goal-checklist-item-actions'
 import { GoalChecklistRemovalControl, useRequestChecklistRemoval } from './goal-checklist-removal'
@@ -290,6 +291,21 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
 }) {
   const checklist = useGoalChecklist({ manager, goal, view, mergeLinks, scope })
   const { openItems, doneItems } = checklist
+  const primaryPr = (id: string) => {
+    const prs = checklist.links.get(id)?.prs ?? []
+    return prs.find((candidate) => {
+      const status = checklist.statusOfPr(candidate)
+      return status !== undefined && status !== 'merged' && status !== 'closed'
+    }) ?? prs[0]
+  }
+  const openById = new Map(openItems.map((item) => [item.id, item]))
+  // Items whose work sits in one open PR share one row; it takes the place of the first of them.
+  const { groupOf } = groupOpenItemsByPr(dueFirst(sortGoalChecklistItems(openItems, goal.checklistOrder), goal.checklistOrder), (id) => {
+    const pr = primaryPr(id)
+    const status = pr && checklist.statusOfPr(pr)
+    return pr && status !== 'merged' && status !== 'closed' ? pr : undefined
+  })
+  const listedItems = openItems.filter((item) => (groupOf.get(item.id)?.ids[0] ?? item.id) === item.id)
   const emptyRoutine = openItems.length === 0 && doneItems.length === 0 && hasRoutines(goal) && !isQuickTasksGoal(goal)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const phone = useNewViewPhone()
@@ -304,6 +320,8 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   const root = useRef<HTMLElement | null>(null)
   const setRoot = (node: HTMLElement | null) => { root.current = node }
   const focusedFor = useRef<string | null>(null)
+  const groupKnownAtFocus = useRef(true)
+  const lateFocusId = useRef<string | undefined>(undefined)
   const [doneFocus, setDoneFocus] = useState<string>()
   useEffect(() => {
     if (!doneFocus) return
@@ -356,7 +374,9 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
     focusedFor.current = once
     if (focusDone) setDoneFocus(focusItem.id)
     if (focusOpen) {
-      setExpanded((prev) => new Set([...prev, focusItem.id]))
+      const group = groupOf.get(focusItem.id)
+      groupKnownAtFocus.current = Boolean(group)
+      setExpanded((prev) => new Set([...prev, focusItem.id, ...(group ? [`group:${group.key}`] : [])]))
       setHighlighted({ key: checklistKey, ids: new Set([focusItem.id]) })
     }
     const frame = window.requestAnimationFrame(() => {
@@ -366,7 +386,30 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
       scrollIntoOwnContainer(target)
     })
     return () => window.cancelAnimationFrame(frame)
+  // `groupOf` is read once per focus request; as a dependency it would cancel the scroll on every render.
   }, [focusItem, focusOpen, focusDone, checklistKey])
+
+  // PR statuses can arrive after the focus request; open the member's group once it is known.
+  const focusGroup = focusOpen && focusItem ? groupOf.get(focusItem.id)?.key : undefined
+  useEffect(() => {
+    if (!focusGroup) return
+    // The first scroll ran while the member was hidden in an unknown group: go to it once it renders.
+    if (!groupKnownAtFocus.current && focusItem) {
+      groupKnownAtFocus.current = true
+      lateFocusId.current = focusItem.id
+    }
+    setExpanded((prev) => prev.has(`group:${focusGroup}`) ? prev : new Set([...prev, `group:${focusGroup}`]))
+  }, [focusGroup, focusItem])
+  useEffect(() => {
+    const id = lateFocusId.current
+    if (!id) return
+    const target = [...root.current?.querySelectorAll<HTMLElement>('[data-slot^="whats-left-item-"]') ?? []].find((node) => node.dataset.slot === `whats-left-item-${id}`)
+    if (!target) return
+    lateFocusId.current = undefined
+    scrollIntoOwnContainer(target)
+    target.querySelector<HTMLElement>('[data-slot="checklist-item-expand"]')?.focus({ preventScroll: true })
+  // `focusGroup` too: a group the user already opened leaves `expanded` unchanged.
+  }, [expanded, focusGroup])
 
   const toggleExpand = (id: string) =>
     setExpanded((prev) => {
@@ -379,13 +422,36 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   const isRunning = (item: WhatsLeftItem) => item.routine?.state === 'working'
     || checklist.links.get(item.id)!.tasks.some((task) => task.status === 'running' && task.taskState === 'in_progress')
 
-  const row = (item: WhatsLeftItem, orderControl: ReactNode, running: boolean) => {
+  const groupExpandKey = (group: ChecklistPrGroup) => `group:${group.key}`
+  const renderGroup = (group: ChecklistPrGroup, orderControl: ReactNode) => {
+    const members = group.ids.flatMap((id) => {
+      const member = openById.get(id)
+      return member ? [member] : []
+    })
+    const open = expanded.has(groupExpandKey(group))
+    return (
+      <ChecklistPrGroupRow
+        key={groupExpandKey(group)}
+        group={group}
+        status={checklist.statusOfPr(group.pr)}
+        title={members[0]?.title ?? ''}
+        expanded={open}
+        onExpand={() => toggleExpand(groupExpandKey(group))}
+        orderControl={orderControl}
+        running={members.some(isRunning)}
+        highlighted={highlighted?.key === checklistKey && members.some((member) => highlighted.ids.has(member.id))}
+      >
+        {open ? members.map((member) => row(member, undefined, isRunning(member), group)) : null}
+      </ChecklistPrGroupRow>
+    )
+  }
+
+  const row = (item: WhatsLeftItem, orderControl: ReactNode, running: boolean, group?: ChecklistPrGroup) => {
     const open = expanded.has(item.id)
     const { prs, tasks } = checklist.links.get(item.id)!
-    const pr = prs.find((candidate) => {
-      const status = checklist.statusOfPr(candidate)
-      return status !== undefined && status !== 'merged' && status !== 'closed'
-    }) ?? prs[0]
+    const pr = primaryPr(item.id)
+    // Inside a group the shared PR is the group's header; the row keeps only its other PRs.
+    const chipPr = group && pr && itemPrKey(pr) === group.key ? undefined : pr
     const detail = open ? (renderItemDetail ? renderItemDetail(item) : (
       <ItemStatusDetail item={item} scope={scope} tasks={tasks} prs={prs} primary={pr} statusOfPr={checklist.statusOfPr} />
     )) : null
@@ -401,8 +467,8 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         chips={open ? undefined : (detailId) => (
           <ChecklistQuickChips
             title={item.title}
-            pr={pr}
-            prStatus={pr && checklist.statusOfPr(pr)}
+            pr={chipPr}
+            prStatus={chipPr && checklist.statusOfPr(chipPr)}
             remaining={prs.length - (pr ? 1 : 0)}
             expanded={open}
             detailId={detailId}
@@ -468,13 +534,17 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         <GoalChecklistOrderList
           managerId={manager.id}
           goalId={goal.id}
-          items={openItems}
+          items={listedItems}
           savedOrder={goal.checklistOrder}
+          expand={(id) => groupOf.get(id)?.ids}
           touch={compactReorder}
           reordering={reordering}
           isRunning={isRunning}
           className="flex flex-col gap-1"
-          renderRow={row}
+          renderRow={(item, control, running) => {
+            const group = groupOf.get(item.id)
+            return group ? renderGroup(group, control) : row(item, control, running)
+          }}
         />
       ) : null}
       {(doneItems.length > 0 || doneOpen) && onShowDone
@@ -499,5 +569,57 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         )
       ) : null}
     </section>
+  )
+}
+
+/** One row for the open items whose work sits in the same PR (item-4a914d), expandable to its items. */
+function ChecklistPrGroupRow({ group, status, title, expanded, onExpand, orderControl, running, highlighted, children }: {
+  group: ChecklistPrGroup
+  status: ReferenceStatus | undefined
+  title: string
+  expanded: boolean
+  onExpand: () => void
+  orderControl: ReactNode
+  running: boolean
+  highlighted: boolean
+  children: ReactNode
+}) {
+  const listId = useId()
+  const label = `${prGroupStatusText(status)} · ${group.ids.length} items`
+  return (
+    <div
+      data-slot={`goal-checklist-pr-group-${group.key}`}
+      data-expanded={expanded || undefined}
+      data-checklist-working={running || undefined}
+      className={cn(
+        'group/checklist-row relative rounded-lg transition-colors duration-500 motion-reduce:transition-none',
+        orderControl && "[--checklist-grip-opacity:0] [--checklist-grip-events:none] md:pointer-fine:hover:[--checklist-grip-opacity:1] md:pointer-fine:hover:[--checklist-grip-events:auto] md:pointer-fine:focus-within:[--checklist-grip-opacity:1] md:pointer-fine:focus-within:[--checklist-grip-events:auto] before:absolute before:inset-y-0 before:-left-4 before:w-4 before:content-['']",
+        highlighted ? 'bg-primary/10 ring-1 ring-primary/25' : expanded && 'bg-muted/50',
+      )}
+    >
+      <div className="relative flex min-w-0 items-center gap-1.5 rounded-lg py-1.5 pr-2 pl-2 hover:bg-muted/50">
+        {orderControl ? (
+          <span data-slot="checklist-item-reorder" className="absolute top-1 -left-4 z-10 flex size-6 items-center justify-center">{orderControl}</span>
+        ) : null}
+        <span className="relative z-10 shrink-0"><ChecklistPrChip pr={group.pr} status={status} title={title} compact /></span>
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={expanded ? listId : undefined}
+          aria-label={`Pull request #${group.pr.number}, ${label}`}
+          data-slot="goal-checklist-pr-group-toggle"
+          onClick={onExpand}
+          className="flex min-w-0 flex-1 items-center gap-1 text-left text-ui leading-5 text-foreground outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50"
+        >
+          <span data-slot="goal-checklist-pr-group-label" className={cn('min-w-0 flex-1 truncate', running && 'shimmer checklist-shimmer')}>{label}</span>
+          <ChevronRightIcon aria-hidden="true" className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', expanded && 'rotate-90')} />
+        </button>
+      </div>
+      {expanded ? (
+        <div id={listId} data-slot="goal-checklist-pr-group-items" className="mb-1 ml-3 flex flex-col gap-0.5 border-l border-border pl-1">
+          {children}
+        </div>
+      ) : null}
+    </div>
   )
 }
