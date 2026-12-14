@@ -1,5 +1,8 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { compile } from '@tailwindcss/node'
+import { Scanner } from '@tailwindcss/oxide'
 import { describe, expect, it } from 'vitest'
 
 import { designHtmlFileName, dropExternalFontFaces, inlineHtml, isSideEffectFreeSource, narrowTailwindSources, singleEntryModule, toContainerQueries } from '../design/html-build'
@@ -73,6 +76,26 @@ describe('design single-file HTML build', () => {
     expect(out).not.toContain('node_modules/x')
     expect(out).toContain('@source "/w/src/a.tsx";')
     expect(out).toContain('@source "/w/src/b.ts";')
+  })
+
+  it('lists shallow sources first, so Tailwind scans every kept file', async () => {
+    // Tailwind's scanner skips a listed file when a file from its parent folder is listed after it.
+    const dir = mkdtempSync(join(tmpdir(), 'design-sources-'))
+    try {
+      mkdirSync(join(dir, 'routes', 'card'), { recursive: true })
+      const deep = join(dir, 'routes', 'card', 'deep.tsx')
+      const top = join(dir, 'routes', 'top.tsx')
+      writeFileSync(deep, 'export const deep = "h-[18px]"')
+      writeFileSync(top, 'export const top = "w-[22px]"')
+      const css = narrowTailwindSources('@import "tailwindcss";', [deep, top])
+      // `base` only resolves the tailwindcss import; the sources are absolute.
+      const compiler = await compile(css, { base: srcDir, onDependency: () => undefined })
+      const candidates = new Scanner({ sources: compiler.sources }).scan()
+      expect(candidates).toContain('h-[18px]')
+      expect(candidates).toContain('w-[22px]')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('treats only cockpit script modules as side-effect free', () => {

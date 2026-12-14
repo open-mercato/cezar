@@ -24,7 +24,7 @@ import { DismissingNote, QuestionDetails, QuietClosedAsk, StaleNote } from '@/ro
 import { useAskAnswer, type AskAnswerDelivery } from './ask-answer'
 import { ManagerAskText } from '@/routes/manager/manager-reference'
 
-import { AskPreview } from './ask-preview'
+import { AskPreview, staleDraftsOf, type StaleDrafts } from './ask-preview'
 import { PlacedStatus, RevisionStatus, revisingIds, revisionChanges } from './ask-revision'
 import { formatDraftSelection, hasPublishDrafts, normalizeReviewPreview, reviewSelectionTarget, withTaskReport } from './draft-selection'
 import { useReviewDraftDecisions, useReviewDraftReset, type ReviewDraftDecision, type ReviewDraftReset } from './review-draft-decisions'
@@ -223,7 +223,7 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
   const reviewSubmit = async (answer: string, preview: QuestionPreview) => {
     try {
       await operate({ operation: 'submit', answer, preview,
-        ...(editing ? { replaceAttemptId: editing } : {}) })
+        ...(editing ?? staleReceipt?.attemptId ? { replaceAttemptId: editing ?? staleReceipt!.attemptId } : {}) })
       setEditing(undefined)
       return undefined
     } catch (error) {
@@ -235,14 +235,16 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
   if (key && dismissing) return <DismissingNote label={dismissing.label} onUndo={() => undoDismiss(key)} />
   const draft = saved?.preview ?? (preview && withTaskReport(preview, projectId, run))
   const canEdit = receipt?.status === 'failed' && receipt.retryable && !ask.closed
+  // Nothing posted, the comments went stale: the card itself says so and offers Revise (#2818).
+  const staleReceipt = canEdit && receipt.staleComments?.length ? receipt : undefined
   return (
     <>
       {stale && key ? (
         <StaleNote detail={stale.detail} disabled={delivery.isPending} onDismiss={() => scheduleDismiss(queryClient, key, ask.questions[0]?.header ?? 'Question')} />
       ) : null}
-      {receipt ? <ReviewPublishReceiptLine id={ask.id} receipt={receipt} taskOperation={operate}
+      {receipt && !staleReceipt ? <ReviewPublishReceiptLine id={ask.id} receipt={receipt} taskOperation={operate}
         onEdit={canEdit ? () => setEditing(receipt.attemptId) : undefined} /> : null}
-      {!receipt || (canEdit && editing === receipt.attemptId) ? <AskForm
+      {!receipt || staleReceipt || (canEdit && editing === receipt.attemptId) ? <AskForm
         ask={draft ? { ...ask, preview: draft } : ask}
         ownerId={run.id}
         delivery={delivery}
@@ -255,6 +257,7 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
         inboxKeys={key ? [key, ...(listed?.linked?.key ? [listed.linked.key] : [])] : undefined}
         taskStatus={run.status}
         rereviewAskId={cardId}
+        staleDrafts={staleReceipt ? staleDraftsOf(staleReceipt) : undefined}
       /> : null}
     </>
   )
@@ -293,6 +296,11 @@ type AskFormProps = {
   newerCardHref?: string | undefined
   /** Quiet actions beside the card's own (a stack's Skip): in the publish action bar, else their own row. */
   extraActions?: ReactNode
+  /**
+   * The last publish posted nothing because these comments no longer match the diff (#2818): the card
+   * warns, marks each one obsolete and makes Revise its main action. `onRevise` replaces the Re-review continue.
+   */
+  staleDrafts?: (StaleDrafts & { onRevise?: (() => Promise<void>) | undefined }) | undefined
 }
 
 /** The next step a publish refusal names (Redo review, Open newer card, Retry): never a bare dead end. */
@@ -359,6 +367,7 @@ function AskFormBody({
   rereviewAskId,
   newerCardHref,
   extraActions,
+  staleDrafts,
   transition,
   draftsUpdatedState,
   onDraftsChanged,
@@ -485,13 +494,15 @@ function AskFormBody({
   const current = Math.max(0, versions.findIndex((entry) => previewFingerprint(entry) === fingerprint))
   const [viewing, setViewing] = useState<number | undefined>(undefined)
   const older = viewing !== undefined && viewing !== current ? versions[viewing] : undefined
-  const sendRereview = () => {
+  const sendRereview = (staleComments?: readonly string[]) => {
     if (older || rereviewSending) return
     const askId = rereviewAskId ?? revise?.askId ?? ask.id
-    const send = revise?.send ?? ((text: string) => continueFromReviewReport(preview, text))
+    const send = staleDrafts?.onRevise
+      ? () => staleDrafts.onRevise!()
+      : revise?.send ?? ((text: string) => continueFromReviewReport(preview, text))
     setRereviewSending(true)
     setRereviewError(undefined)
-    void send(rereviewRequest({ askId }))
+    void send(rereviewRequest({ askId, ...(staleComments ? { staleComments } : {}) }))
       .then(() => {
         const keys = [...new Set([inboxQuestionKey, ...(inboxKeys ?? [])].filter((value): value is string => Boolean(value)))]
         writeRereviewMark(key, {
@@ -606,6 +617,7 @@ function AskFormBody({
             </section>
           ) : undefined}
           revise={publish && revise ? { notes, onNote: (id, text) => setNotes((prev) => ({ ...prev, [id]: text })), onSend: sendRevise, sending: reviseSending } : undefined}
+          stale={review && staleDrafts?.items.length ? staleDrafts : undefined}
         />
       )
       : null
@@ -662,7 +674,8 @@ function AskFormBody({
       posting={posting}
       onPost={() => submitPublication(postText)}
       onDecline={() => submitPublication(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}
-      onRereview={review ? sendRereview : undefined}
+      onRereview={review ? () => sendRereview() : undefined}
+      onReviseStale={review && staleDrafts?.items.length ? () => sendRereview(staleDrafts.items) : undefined}
       rereviewBusy={rereviewSending || rereviewMark?.state === 'inflight'}
       rereviewDisabled={rereviewSending || rereviewMark?.state === 'inflight' || Boolean(older)}
       extra={extraActions}
@@ -1072,7 +1085,7 @@ const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }
   { value: 'request-changes', label: 'Request changes' },
 ]
 
-function PublishActions({ review, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, onPost, onDecline, onRereview, rereviewBusy, rereviewDisabled, extra }: {
+function PublishActions({ review, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, onPost, onDecline, onRereview, onReviseStale, rereviewBusy, rereviewDisabled, extra }: {
   review: boolean
   reviewState: boolean
   state: QuestionReviewState
@@ -1087,6 +1100,8 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
   onPost: () => void
   onDecline: () => void
   onRereview?: (() => void) | undefined
+  /** Stale comments: "Revise comments for the new changes" leads, posting drops to a secondary action. */
+  onReviseStale?: (() => void) | undefined
   rereviewBusy?: boolean
   rereviewDisabled?: boolean
   extra?: ReactNode
@@ -1111,6 +1126,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       disabled={disabled || !postable}
       aria-busy={posting || undefined}
       aria-describedby={review && !postable ? hintId : undefined}
+      variant={onReviseStale ? 'outline' : undefined}
       className={cn(
         // Never squeezed: its own full row on a phone, its natural width beside the quiet actions on desktop.
         'pointer-coarse:min-h-11 min-w-0 max-w-full shrink-0 max-md:w-full max-md:justify-center disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]',
@@ -1135,7 +1151,20 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       {review ? 'Discard' : 'Don’t post'}
     </Button>
   )
-  const rereview = review ? (
+  const reviseStale = onReviseStale ? (
+    <Button
+      type="button"
+      size="sm"
+      data-slot="ask-revise-stale"
+      disabled={rereviewDisabled}
+      aria-busy={rereviewBusy || undefined}
+      className="pointer-coarse:min-h-11 h-auto min-h-8 min-w-0 max-w-full shrink-0 px-3.5 py-1.5 max-md:w-full max-md:justify-center max-md:whitespace-normal"
+      onClick={onReviseStale}
+    >
+      {rereviewBusy ? 'Revising the comments…' : 'Revise comments for the new changes'}
+    </Button>
+  ) : null
+  const rereview = review && !onReviseStale ? (
     <Button
       type="button"
       size="sm"
@@ -1194,6 +1223,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
         <>
           {/* One action bar: the primary first, the quiet ones together after it (Skip never alone on a line). */}
           <div data-slot="ask-publish-buttons" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
+            {reviseStale}
             {primary}
             <div data-slot="ask-publish-secondary" className="flex min-w-0 flex-wrap items-center gap-1 max-md:w-full max-md:justify-center">
               {decline}
@@ -1201,7 +1231,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
               {extra}
             </div>
           </div>
-          {postable ? null : <p id={hintId} className="text-meta text-muted-foreground">Select the review summary or a comment to submit this review.</p>}
+          {postable || onReviseStale ? null : <p id={hintId} className="text-meta text-muted-foreground">Select the review summary or a comment to submit this review.</p>}
         </>
       ) : (
         <div data-slot="ask-publish-buttons" className="flex flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">

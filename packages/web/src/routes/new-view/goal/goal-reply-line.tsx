@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { reviewReceiptError } from '@/api/review-receipts'
 import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-react'
-import { useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type TouchEvent } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject, type ReactNode, type TouchEvent } from 'react'
 import { Link } from 'react-router'
 
 import { updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
@@ -18,6 +18,7 @@ import { actionTitle, handoffQuestion, inlineReferenceText } from '@/lib/manager
 import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, MovedHeadWarning, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm, otherAnswerText } from '@/routes/task-thread/ask-card'
+import { staleDraftsOf } from '@/routes/task-thread/ask-preview'
 import { AskStatusSlotContext } from '@/routes/task-thread/ask-revision'
 import { forgetAskPicks } from '@/routes/task-thread/ask-selections'
 import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
@@ -398,7 +399,7 @@ type ShownCard = {
  * (the manager when none is named); its re-asked card with the new drafts
  * takes this one's place: answered there, it posts, and the decision closes with that answer.
  */
-function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, reviseAskId, onAnswerAsk, onAskManager, extraActions }: {
+function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, reviseAskId, onAnswerAsk, onAskManager, extraActions, staleDrafts }: {
   decision: Assistant
   ownerId: string
   /** What is shown until a revision lands: the decision's ask, a borrowed preview or the task's card. */
@@ -413,6 +414,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   onAskManager: (text: string) => Promise<unknown>
   /** The stack's Skip, in the card's own action bar. */
   extraActions?: ReactNode
+  staleDrafts?: ComponentProps<typeof AskForm>['staleDrafts']
 }) {
   const queryClient = useQueryClient()
   const scope = useContext(GoalScopeContext)
@@ -543,6 +545,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
         rereviewAskId={askId}
         newerCardHref={newerCardHref}
         extraActions={extraActions}
+        staleDrafts={staleDrafts}
       />
     </ManagerAskText>
   )
@@ -551,12 +554,21 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
 /** Receipts stay actionable in the transcript after Next, including failures that arrive later. */
 export function GoalReviewReceipt({ decision, showNext = false }: { decision: Assistant; showNext?: boolean }) {
   const scope = useContext(GoalScopeContext)
+  const queryClient = useQueryClient()
   const [editing, setEditing] = useState<string>()
   const receipt = decision.reviewPublishReceipt
   const ask = decision.ask
   if (!scope || !receipt) return null
   const editActive = receipt.status === 'failed' && receipt.retryable && editing === receipt.attemptId
   const reviewOnly = async () => { throw new Error(REVIEW_CHAT_REQUIRED) }
+  // Nothing posted, the comments went stale: the card itself warns and leads with Revise (#2818).
+  if (ask && receipt.status === 'failed' && receipt.retryable && receipt.staleComments?.length) {
+    const revise = async () => { await updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, { operation: 'redo', attemptId: receipt.attemptId }) }
+    return (
+      <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly}
+        staleDrafts={{ ...staleDraftsOf(receipt), onRevise: revise }} />
+    )
+  }
   return (
     <div className="flex flex-col gap-2">
       <ReviewPublishReceiptLine id={decision.id} managerId={scope.workspaceId} goalId={scope.goalId} receipt={receipt} showNext={showNext}

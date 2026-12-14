@@ -166,10 +166,15 @@ export function designHtmlFileName(component: string): string {
 
 /**
  * Tailwind scans only the files the bundle kept, instead of the whole cockpit: auto-detection would
- * ship every class the app uses (~220 KB of CSS for one component).
+ * ship every class the app uses (~220 KB of CSS for one component). Shallow paths go first: Tailwind's
+ * scanner (4.3.x) skips a listed file when a file from one of its parent folders is listed after it,
+ * which left the export without the classes only those files use.
  */
 export function narrowTailwindSources(css: string, files: readonly string[]): string {
-  const sources = files.map((f) => `@source ${JSON.stringify(f)};`).join('\n')
+  const depth = (file: string) => file.split(/[\\/]/).length
+  const sources = [...files]
+    .sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : a > b ? 1 : 0))
+    .map((f) => `@source ${JSON.stringify(f)};`).join('\n')
   return css
     .replace(/@import\s+["']tailwindcss["']\s*;/, '@import "tailwindcss" source(none);')
     .replace(/@source\s+[^;]+;/g, '')
