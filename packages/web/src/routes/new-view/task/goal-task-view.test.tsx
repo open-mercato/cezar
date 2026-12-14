@@ -178,6 +178,9 @@ describe('the new view’s simple task header', () => {
     expect(document.querySelector('[data-slot="run-status-dot"]')).toBeNull()
     expect(bar.queryByRole('button', { name: 'Copy branch name cez/abc12345' })).toBeNull()
     expect(bar.queryByRole('button', { name: /^Stop/ })).toBeNull()
+    // The question is answered in the chat: no Answer button in the header (item-21aa1d).
+    expect(bar.queryByRole('button', { name: 'Answer' })).toBeNull()
+    expect(document.querySelector('[data-action="primary:answer"]')).toBeNull()
     const root = document.querySelector<HTMLElement>('[data-slot="run-header"]')!
     expect(root.querySelector('[data-slot="run-meta"]')).toBeNull()
     expect(root.querySelector('[data-slot="step-tally"]')).toBeNull()

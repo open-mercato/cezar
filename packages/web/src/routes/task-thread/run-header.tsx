@@ -595,12 +595,13 @@ function HeaderActions({
   return (
     <>
       {/* Desktop only: a phone's line 1 is the title and the ⋯, which carries all of this. */}
-      {/* The new view stops from the chat composer's Stop, so the header has none. */}
+      {/* The new view stops from the chat composer's Stop, so the header has none; and it answers a
+          question in the chat, so no Answer either (item-21aa1d). */}
       <span data-slot="run-primary-actions" className="hidden items-center gap-2 md:flex">
         {GitSlot ? <GitSlot run={run} git={git} /> : null}
         {primary?.kind === 'git' ? (
           <GitActions action={primary.action} pending={git.pending} variant="primary" onAction={git.onAction} />
-        ) : primary && (!newView || (primary.kind !== 'open-pr' && primary.kind !== 'stop')) ? (
+        ) : primary && (!newView || (primary.kind !== 'open-pr' && primary.kind !== 'stop' && primary.kind !== 'answer')) ? (
           <Button
             size="sm"
             variant={primary.kind === 'stop' ? 'outline' : 'primary'}
