@@ -7,6 +7,7 @@ import { relative, sep } from 'node:path'
 
 import { addressQuery } from './address.ts'
 import { categoryOf, describeDesignTags, findComponents, isDesignTag } from './catalog.ts'
+import { findGroup, groupScenarios } from './groups.ts'
 import { parsePatch } from './patch.ts'
 import { captureDesignScreenshots, resolveOptionalScenarios, resolveOptionalThemes, resolveOptionalWidths } from './screenshot.ts'
 import {
@@ -47,6 +48,8 @@ const { values, positionals } = parseArgs({
     category: { type: 'string' },
     tag: { type: 'string', multiple: true },
     list: { type: 'boolean', default: false },
+    group: { type: 'string', multiple: true },
+    'per-group': { type: 'boolean', default: false },
     'no-open': { type: 'boolean', default: true },
     port: { type: 'string' },
     help: { type: 'boolean', short: 'h', default: false },
@@ -72,7 +75,11 @@ Options:
   --category <name>  Components in this folder (e.g. github); opens the index filtered, or with
                      --sheet / --shot-dir captures each match (first scenario unless --scenarios)
   --tag <tag>        Components carrying this tag; repeat to require several (see Tags below)
-  --list             Print the components matching --category / --tag (or all) and exit
+  --list             Print the components matching --category / --tag (or all) and exit; with a
+                     component name, print its scenario groups and scenarios
+  --group <name>     Only this scenario group (its label or slug, e.g. blocked); repeat for several.
+                     Opens the gallery on the group stacked, or narrows --sheet / --shot-dir
+  --per-group        With --sheet / --shot-dir: one sheet (x-<group>.png) or folder per group
   --port <number>    Specific loopback port (default: OS-assigned free port)
   --no-open          Accepted for compatibility; the browser never opens
   -h, --help         Show this help
@@ -94,7 +101,28 @@ if (unknownTags.length) {
   process.exit(1)
 }
 const filtering = Boolean(values.category || tagFilters.length)
+const groupNames = values.group ?? []
+if (filtering && (groupNames.length || values['per-group'])) {
+  console.error('--group and --per-group name one component\'s scenario groups; name the component instead of --category/--tag.')
+  process.exit(1)
+}
 let selected = []
+if (values.list && requested && !filtering) {
+  // `npm run design -- GithubMergeBox --list`: its groups and scenarios.
+  const file = matchScenarioFiles(files, requested)[0]
+  if (!file) {
+    console.error(`No matching *.scenarios.tsx module found for "${requested}".`)
+    process.exit(1)
+  }
+  const meta = readScenarioMeta(file)
+  const groups = groupScenarios(meta.scenarios ?? [])
+  console.log(`${meta.component} · ${meta.scenarioCount ?? meta.scenarios?.length ?? 0} scenarios${groups.length ? ` in ${groups.length} groups` : ''}`)
+  for (const g of groups.length ? groups : [{ key: '', label: '', scenarios: meta.scenarios ?? [] }]) {
+    if (g.label) console.log(`\n${g.label} (--group ${g.key}) · ${g.scenarios.length}`)
+    for (const sc of g.scenarios) console.log(`  ${sc.id.padEnd(28)} ${sc.label}`)
+  }
+  process.exit(0)
+}
 if (filtering || values.list) {
   if (requested) {
     console.error('--category, --tag and --list select components themselves; drop the component name.')
@@ -155,6 +183,28 @@ if (patch && !values.scenario) {
   process.exit(1)
 }
 
+// --group / --per-group: resolved from the module's text, like the switcher does unloaded.
+const metaGroups = component ? groupScenarios(readScenarioMeta(matched[0]).scenarios ?? []) : []
+if ((groupNames.length || values['per-group']) && (values.scenario || values.scenarios)) {
+  console.error('--group / --per-group pick the scenarios themselves; drop --scenario / --scenarios.')
+  process.exit(1)
+}
+if ((groupNames.length || values['per-group']) && metaGroups.length === 0) {
+  console.error(`${component ?? requested ?? 'This module'} declares no scenario groups (a \`group\` on its scenarios).`)
+  process.exit(1)
+}
+const pickedGroups = groupNames.map((name) => findGroup(metaGroups, name) ?? name)
+const unknownGroups = pickedGroups.filter((g) => typeof g === 'string')
+if (unknownGroups.length) {
+  console.error(`Unknown group ${unknownGroups.map((g) => `"${g}"`).join(', ')} in ${component}. Groups: ${metaGroups.map((g) => g.key).join(', ')}.`)
+  process.exit(1)
+}
+if (values['per-group'] && !values.sheet && !values['shot-dir']) {
+  console.error('--per-group needs --sheet <png> or --shot-dir <dir>.')
+  process.exit(1)
+}
+const groupIds = pickedGroups.length ? pickedGroups.flatMap((g) => g.scenarios.map((sc) => sc.id)) : undefined
+
 if (values.html) {
   const { buildDesignHtml } = await import('./html-build.ts')
   const tBuild = performance.now()
@@ -195,6 +245,7 @@ const baseUrl = `http://127.0.0.1:${port}`
 const query = addressQuery({
   ...(component ? { component } : {}),
   ...(component && values.scenario ? { scenario: values.scenario } : {}),
+  ...(component && pickedGroups.length ? { scenario: 'all', group: pickedGroups[0].key } : {}),
   ...(resolveOptionalThemes(themesRaw) ? { themes: resolveOptionalThemes(themesRaw) } : {}),
   ...(resolveOptionalWidths(widthsRaw) ? { widths: resolveOptionalWidths(widthsRaw) } : {}),
   ...(patch ? { patch } : {}),
@@ -234,13 +285,36 @@ if (filtering && (values['shot-dir'] || values.sheet)) {
   process.exit(0)
 }
 
+if (values['per-group']) {
+  // One sheet or cell folder per group: x.png → x-ready.png, x-blocked.png, …
+  try {
+    for (const g of pickedGroups.length ? pickedGroups : metaGroups) {
+      const result = await captureDesignScreenshots({
+        baseUrl,
+        component,
+        scenarios: g.scenarios.map((sc) => sc.id),
+        widths: resolveOptionalWidths(widthsRaw),
+        themes: resolveOptionalThemes(themesRaw),
+        shotDir: values['shot-dir'] ? `${values['shot-dir']}/${g.key}` : undefined,
+        sheetPath: values.sheet ? values.sheet.replace(/(\.png)?$/i, `-${g.key}.png`) : undefined,
+      })
+      if (result.sheetFile) console.log(`${g.label}: contact sheet (${result.count} cells) -> ${result.sheetFile}`)
+      if (result.files.length > 0) console.log(`${g.label}: ${result.files.length} cell PNGs -> ${values['shot-dir']}/${g.key}`)
+    }
+  } finally {
+    await server.close().catch(() => {})
+    cache.release()
+  }
+  process.exit(0)
+}
+
 if (values['shot-dir'] || values.sheet) {
   const tShot = performance.now()
   try {
     const result = await captureDesignScreenshots({
       baseUrl,
       component,
-      scenarios: resolveOptionalScenarios(values.scenarios ?? values.scenario),
+      scenarios: groupIds ?? resolveOptionalScenarios(values.scenarios ?? values.scenario),
       widths: resolveOptionalWidths(widthsRaw),
       themes: resolveOptionalThemes(themesRaw),
       patch,

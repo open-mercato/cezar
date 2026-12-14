@@ -215,15 +215,25 @@ export default defineScenarios<Data>({
     render: () => <MergeCardPreview />,
   },
   scenarios: [
-    { id: 'pending', label: 'Waiting for approval', data: base },
+    { id: 'pending', label: 'Waiting for approval', group: 'Waiting', data: base },
+    { id: 'long-title', label: 'Long title, no method, no task', group: 'Waiting', data: { ...base, titleLength: 'long', method: 'repository-default', withTask: false, head: 'latest-at-merge' } },
+
+    { id: 'head-moved', label: 'New commits since proposal', group: 'Needs a look', data: { ...base, head: 'new-commits', newCommits: 3 } },
+    { id: 'head-rewritten', label: 'Branch rewritten since proposal', group: 'Needs a look', data: { ...base, head: 'rewritten' } },
+    { id: 'conflicts', label: 'Conflicts with main', group: 'Needs a look', data: { ...base, conflicts: true, reason: 'Ready once the conflict in the command list is resolved.' } },
+    { id: 'draft', label: 'Draft pull request', group: 'Needs a look', data: { ...base, prStatus: 'draft', reason: 'Proposed early so you can merge as soon as it leaves draft.' } },
+    { id: 'merging', label: 'Merging…', group: 'Merging', data: { ...base, state: 'running' } },
+    { id: 'queued', label: 'Queued to merge', group: 'Merging', data: { ...base, state: 'done', mergeOutcome: 'queued', result: '#12841 is in GitHub’s merge queue' } },
     {
       id: 'merged',
       label: 'Merged as proposed',
+      group: 'Merged',
       data: { ...base, state: 'done', mergeOutcome: 'merged', prStatus: 'merged', result: 'Merged #12841 (merge commit 9c1d2e3)' },
     },
     {
       id: 'merged-bypassed-rules',
       label: 'Merged past branch rules',
+      group: 'Merged',
       data: {
         ...base,
         state: 'done',
@@ -234,8 +244,15 @@ export default defineScenarios<Data>({
       },
     },
     {
+      id: 'merged-automatically',
+      label: 'Merged automatically',
+      group: 'Merged',
+      data: { ...base, state: 'done', mergeOutcome: 'merged', prStatus: 'merged', reason: 'Merges are automatic for this goal.', result: 'Merged #12841 automatically' },
+    },
+    {
       id: 'auto-merge-fell-back',
       label: 'Couldn’t merge automatically',
+      group: 'Failed',
       data: {
         ...base,
         prStatus: 'checks-failing',
@@ -243,29 +260,19 @@ export default defineScenarios<Data>({
         approveOutcome: 'refused',
       },
     },
-    { id: 'head-moved', label: 'New commits since proposal', data: { ...base, head: 'new-commits', newCommits: 3 } },
-    { id: 'head-rewritten', label: 'Branch rewritten since proposal', data: { ...base, head: 'rewritten' } },
-    { id: 'declined', label: 'Declined', data: { ...base, state: 'rejected', result: 'Not merged: you declined #12841' } },
-    { id: 'dismissed', label: 'Dismissed (merged elsewhere)', data: { ...base, state: 'dismissed', prStatus: 'merged', result: '#12841 was already merged' } },
     {
       id: 'merge-refused',
       label: 'Merge refused by GitHub',
+      group: 'Failed',
       data: { ...base, prStatus: 'checks-failing', mergeError: 'Required status check “unit-tests” is failing.', approveOutcome: 'refused' },
     },
     {
       id: 'merge-failed',
       label: 'Merge failed',
+      group: 'Failed',
       data: { ...base, state: 'failed', result: 'GitHub did not confirm the merge.' },
     },
-    { id: 'merging', label: 'Merging…', data: { ...base, state: 'running' } },
-    {
-      id: 'merged-automatically',
-      label: 'Merged automatically',
-      data: { ...base, state: 'done', mergeOutcome: 'merged', prStatus: 'merged', reason: 'Merges are automatic for this goal.', result: 'Merged #12841 automatically' },
-    },
-    { id: 'queued', label: 'Queued to merge', data: { ...base, state: 'done', mergeOutcome: 'queued', result: '#12841 is in GitHub’s merge queue' } },
-    { id: 'conflicts', label: 'Conflicts with main', data: { ...base, conflicts: true, reason: 'Ready once the conflict in the command list is resolved.' } },
-    { id: 'draft', label: 'Draft pull request', data: { ...base, prStatus: 'draft', reason: 'Proposed early so you can merge as soon as it leaves draft.' } },
-    { id: 'long-title', label: 'Long title, no method, no task', data: { ...base, titleLength: 'long', method: 'repository-default', withTask: false, head: 'latest-at-merge' } },
+    { id: 'declined', label: 'Declined', group: 'Closed', data: { ...base, state: 'rejected', result: 'Not merged: you declined #12841' } },
+    { id: 'dismissed', label: 'Dismissed (merged elsewhere)', group: 'Closed', data: { ...base, state: 'dismissed', prStatus: 'merged', result: '#12841 was already merged' } },
   ],
 })

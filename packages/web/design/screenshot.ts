@@ -4,6 +4,7 @@ import sharp, { type OverlayOptions } from 'sharp'
 
 import type { ResolvedTheme } from '@/lib/theme'
 
+import { groupScenarios } from './groups'
 import type { MergePatch } from './patch'
 
 export interface CapturedCell {
@@ -74,13 +75,16 @@ export function resolveOptionalScenarios(raw: string | undefined): string[] | un
   return parsed.length > 0 ? parsed : undefined
 }
 
-export function filterScenarios<T extends { id: string }>(
+export function filterScenarios<T extends { id: string; group?: string | undefined }>(
   all: readonly T[],
   requested: readonly string[] | undefined,
 ): T[] {
-  if (!requested || requested.length === 0) return [...all]
+  // Grouped modules capture in the sidebar's order, so a sheet's group headings come out once each.
+  const groups = groupScenarios(all)
+  const ordered = groups.length ? groups.flatMap((g) => g.scenarios) : [...all]
+  if (!requested || requested.length === 0) return ordered
   const wanted = new Set(requested.map((id) => id.toLowerCase()))
-  return all.filter((s) => wanted.has(s.id.toLowerCase()))
+  return ordered.filter((s) => wanted.has(s.id.toLowerCase()))
 }
 
 function escapeXml(text: string): string {
@@ -113,7 +117,7 @@ function borderSvg(width: number, height: number, stroke: string): Buffer {
 
 export async function composeContactSheet(opts: {
   component: string
-  scenarios: ReadonlyArray<{ id: string; label: string }>
+  scenarios: ReadonlyArray<{ id: string; label: string; group?: string | undefined }>
   themes: readonly ResolvedTheme[]
   widths: readonly number[]
   cells: readonly CapturedCell[]
@@ -164,7 +168,20 @@ export async function composeContactSheet(opts: {
   })
   y += headerHeight + 12
 
+  const grouped = opts.scenarios.some((s) => s.group)
+  let previousGroup: string | undefined
   for (const scenario of opts.scenarios) {
+    // A heading wherever the group changes (ungrouped scenarios of a grouped module sit under Other).
+    const group = grouped ? (scenario.group?.trim() || 'Other') : undefined
+    if (group && group !== previousGroup) {
+      composites.push({
+        input: textSvg({ width: sheetWidth - pad * 2, height: 22, text: group.toUpperCase(), fontSize: 13, fill: '#a3a3a3', weight: 600 }),
+        left: pad,
+        top: y,
+      })
+      y += 22 + 6
+      previousGroup = group
+    }
     composites.push({
       input: textSvg({
         width: sheetWidth - pad * 2,

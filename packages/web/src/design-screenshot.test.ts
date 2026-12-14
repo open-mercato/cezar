@@ -40,6 +40,10 @@ describe('design mode headless screenshot helpers', () => {
       filterScenarios([{ id: 'loading' }, { id: 'ready' }, { id: 'blocked' }], ['ready', 'blocked']).map((s) => s.id),
     ).toEqual(['ready', 'blocked'])
     expect(filterScenarios([{ id: 'ready' }], undefined).map((s) => s.id)).toEqual(['ready'])
+    // A grouped module captures in the sidebar's grouped order.
+    const grouped = [{ id: 'ready', group: 'Ready' }, { id: 'merged', group: 'Done' }, { id: 'no-checks', group: 'Ready' }, { id: 'odd' }]
+    expect(filterScenarios(grouped, undefined).map((s) => s.id)).toEqual(['ready', 'no-checks', 'merged', 'odd'])
+    expect(filterScenarios(grouped, ['odd', 'merged']).map((s) => s.id)).toEqual(['merged', 'odd'])
   })
 
   it('composes a labeled contact sheet PNG via sharp even when captured width exceeds viewport width', async () => {
@@ -68,6 +72,15 @@ describe('design mode headless screenshot helpers', () => {
     expect(meta.format).toBe('png')
     expect(meta.width).toBeGreaterThanOrEqual(392 + 768 + 20 + 56)
     expect(meta.height).toBeGreaterThan(240)
+
+    // A grouped sheet adds one heading where the group changes, so it is taller by exactly two headings here.
+    const two = [{ id: 'ready', label: 'Ready' }, { id: 'merged', label: 'Merged' }]
+    const cells = two.map((s) => ({ scenarioId: s.id, scenarioLabel: s.label, theme: 'dark' as const, viewportWidth: 375, pixelWidth: 375, height: 100, png: overflowCell }))
+    const flat = await sharp(await composeContactSheet({ component: 'SampleCard', scenarios: two, themes: ['dark'], widths: [375], cells })).metadata()
+    const groupedSheet = await sharp(
+      await composeContactSheet({ component: 'SampleCard', scenarios: [{ ...two[0]!, group: 'Ready' }, { ...two[1]!, group: 'Done' }], themes: ['dark'], widths: [375], cells }),
+    ).metadata()
+    expect(groupedSheet.height! - flat.height!).toBe(2 * 28)
   })
 
   it('selects catalog targets with non-exact or normalized component names', () => {

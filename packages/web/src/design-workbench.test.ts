@@ -53,6 +53,14 @@ describe('design address', () => {
     expect(parseAddress('?themes=sepia&widths=-1,abc&patch=nope')).toEqual({})
   })
 
+  it('carries a stacked group in the URL, as navigation, and as --group in the command', () => {
+    const address = parseAddress('?component=SampleBox&scenario=all&group=loading-errors')
+    expect(address).toEqual({ component: 'SampleBox', scenario: 'all', group: 'loading-errors' })
+    expect(parseAddress(`?${addressQuery(address)}`)).toEqual(address)
+    expect(isNavigation({ component: 'SampleBox', scenario: 'all' }, address)).toBe(true)
+    expect(addressCommand(address)).toBe('npm run design -- SampleBox --group loading-errors')
+  })
+
   it('treats only component or scenario changes as navigation', () => {
     const at = { component: 'A', scenario: 'ready' }
     expect(isNavigation(at, { ...at, widths: [375] })).toBe(false)

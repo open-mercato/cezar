@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
 import { categoryOf, findComponents, fuzzyMatch } from './catalog'
+import { groupScenarios } from './groups'
 import type { DesignScenarioEntry, DesignScenarioModule } from './types'
 
 export type SwitcherMode = 'component' | 'scenario'
@@ -10,6 +11,7 @@ export type SwitcherMode = 'component' | 'scenario'
 export interface ScenarioRef {
   id: string
   label: string
+  group?: string
 }
 
 export { fuzzyMatch }
@@ -34,7 +36,7 @@ function Highlight({ text, hits }: { text: string; hits: number[] }) {
 
 export function scenariosOf(entry: DesignScenarioEntry, loaded: ReadonlyMap<string, DesignScenarioModule>): ScenarioRef[] {
   const mod = loaded.get(entry.component.toLowerCase())
-  if (mod) return mod.scenarios.map((s) => ({ id: s.id, label: s.label }))
+  if (mod) return mod.scenarios.map((s) => ({ id: s.id, label: s.label, ...(s.group ? { group: s.group } : {}) }))
   return entry.scenarios ?? []
 }
 
@@ -42,7 +44,8 @@ type Row =
   | { type: 'header'; label: string }
   | { type: 'component'; entry: DesignScenarioEntry; label: ReactNode; meta: string; current: boolean }
   | { type: 'index'; count: number }
-  | { type: 'scenario'; component: string; scenario: ScenarioRef; label: ReactNode; meta: string; current: boolean; edited?: boolean }
+  | { type: 'scenario'; component: string; scenario: ScenarioRef; label: ReactNode; meta: string; current: boolean; edited?: boolean; indent?: boolean }
+  | { type: 'group'; component: string; group: string; label: ReactNode; meta: string; current: boolean }
 
 export function DesignSwitcher({
   mode,
@@ -51,6 +54,7 @@ export function DesignSwitcher({
   recent,
   component,
   scenario,
+  group,
   edited,
   initialQuery = '',
   onPickComponent,
@@ -59,6 +63,7 @@ export function DesignSwitcher({
   onClose,
   onTabToScenarios,
   onShowIndex,
+  onPickGroup,
 }: {
   mode: SwitcherMode
   entries: readonly DesignScenarioEntry[]
@@ -66,6 +71,8 @@ export function DesignSwitcher({
   recent: readonly string[]
   component?: string
   scenario?: string
+  /** The group stacked now (`?group=`), if any. */
+  group?: string
   edited: (component: string, scenario: string) => boolean
   initialQuery?: string
   onPickComponent: (component: string, scenario?: string) => void
@@ -75,6 +82,8 @@ export function DesignSwitcher({
   onTabToScenarios: (component: string) => void
   /** Open the component index searched for the query. */
   onShowIndex?: (query: string) => void
+  /** Stack one group of a component (`scenario=all&group=`). */
+  onPickGroup?: (component: string, group: string) => void
 }) {
   const [query, setQuery] = useState(initialQuery)
   const [active, setActive] = useState(0)
@@ -115,9 +124,32 @@ export function DesignSwitcher({
       }
       // The index's own search: name first, then category and tag prefixes.
       const hits = findComponents(entries, { q: query })
-      out.push({ type: 'header', label: hits.length ? `${hits.length} component${hits.length === 1 ? '' : 's'}` : 'No component matches' })
+      if (hits.length) out.push({ type: 'header', label: `${hits.length} component${hits.length === 1 ? '' : 's'}` })
       for (const h of hits) out.push(compRow(h.entry, <Highlight text={h.entry.component} hits={h.hits} />, h.why))
       if (hits.length > 1 && onShowIndex) out.push({ type: 'index', count: hits.length })
+      // Groups by name ("blocked" → All Blocked in GithubMergeBox).
+      const groupHits = entries
+        .flatMap((e) => groupScenarios(scenariosOf(e, loaded)).map((g) => ({ e, g, m: fuzzyMatch(query, g.label) })))
+        .filter((x) => x.m && x.m.score < 100)
+        .sort((a, b) => a.m!.score - b.m!.score)
+        .slice(0, 5)
+      if (groupHits.length && onPickGroup) {
+        out.push({ type: 'header', label: 'Groups' })
+        for (const { e, g, m } of groupHits) {
+          out.push({
+            type: 'group',
+            component: e.component,
+            group: g.key,
+            label: (
+              <>
+                All <Highlight text={g.label} hits={m!.hits} />
+              </>
+            ),
+            meta: `${e.component} · ${g.scenarios.length}`,
+            current: e.component.toLowerCase() === current && g.key === group,
+          })
+        }
+      }
       // Cross-component scenario search ("conflicts" → GithubMergeBox / conflicts).
       const scenarioHits = entries
         .flatMap((e) =>
@@ -135,33 +167,56 @@ export function DesignSwitcher({
             component: e.component,
             scenario: s,
             label: m ? <Highlight text={s.label} hits={m.hits} /> : s.label,
-            meta: e.component,
+            meta: s.group ? `${e.component} › ${s.group}` : e.component,
             current: e.component.toLowerCase() === current && s.id === scenario,
           })
         }
       }
+      if (out.length === 0) out.push({ type: 'header', label: 'No component matches' })
       return out
     }
     const entry = entries.find((e) => e.component.toLowerCase() === current)
     if (!entry) return out
     const list = scenariosOf(entry, loaded)
-    for (const s of list) {
+    const scenarioRow = (s: ScenarioRef, indent: boolean, always = false): Row | undefined => {
       const byLabel = fuzzyMatch(query, s.label)
       const byId = fuzzyMatch(query, s.id)
-      if (!byLabel && !byId) continue
-      out.push({
+      if (!byLabel && !byId && !always) return undefined
+      return {
         type: 'scenario',
         component: entry.component,
         scenario: s,
         label: byLabel ? <Highlight text={s.label} hits={byLabel.hits} /> : s.label,
         meta: s.id,
-        current: s.id === scenario,
+        current: s.id === scenario && !group,
         edited: edited(entry.component, s.id),
-      })
+        indent,
+      }
+    }
+    const groups = groupScenarios(list)
+    if (groups.length === 0) {
+      for (const s of list) {
+        const row = scenarioRow(s, false)
+        if (row) out.push(row)
+      }
+    }
+    for (const g of groups) {
+      // A query naming the group keeps all of it; otherwise only its matching scenarios.
+      const byGroup = query.trim() ? fuzzyMatch(query, g.label) : null
+      const keepAll = Boolean(byGroup && byGroup.score < 100)
+      const shown = g.scenarios
+        .map((s) => scenarioRow(s, true) ?? (keepAll ? scenarioRow(s, true, true) : undefined))
+        .filter((r): r is Row => Boolean(r))
+      if (shown.length === 0) continue
+      out.push({ type: 'header', label: `${g.label} · ${g.scenarios.length}` })
+      if (onPickGroup) {
+        out.push({ type: 'group', component: entry.component, group: g.key, label: `All ${g.label}`, meta: `${g.scenarios.length} stacked`, current: g.key === group })
+      }
+      out.push(...shown)
     }
     if (out.length === 0) out.push({ type: 'header', label: 'No scenario matches' })
     return out
-  }, [mode, entries, loaded, recent, query, current, scenario, edited, onShowIndex])
+  }, [mode, entries, loaded, recent, query, current, scenario, group, edited, onShowIndex, onPickGroup])
 
   const selectable = rows.map((r, i) => (r.type === 'header' ? -1 : i)).filter((i) => i >= 0)
   const activeRow = selectable[Math.min(active, selectable.length - 1)] ?? -1
@@ -174,6 +229,7 @@ export function DesignSwitcher({
     const row = rows[index]
     if (!row || row.type === 'header') return
     if (row.type === 'index') onShowIndex?.(query)
+    else if (row.type === 'group') onPickGroup?.(row.component, row.group)
     else if (row.type === 'component') {
       if (viaTab) onTabToScenarios(row.entry.component)
       else onPickComponent(row.entry.component)
@@ -192,7 +248,7 @@ export function DesignSwitcher({
         ref={inputRef}
         value={query}
         aria-label={mode === 'component' ? 'Search components' : 'Search scenarios'}
-        placeholder={mode === 'component' ? `Search ${entries.length} components and their scenarios…` : 'Search scenarios…'}
+        placeholder={mode === 'component' ? `Search ${entries.length} components, groups and scenarios…` : 'Search scenarios or a group…'}
         onChange={(e) => {
           setQuery(e.target.value)
           setActive(0)
@@ -242,7 +298,8 @@ export function DesignSwitcher({
             </div>
           ) : (
             <div
-              key={`${row.type}:${row.type === 'component' ? row.entry.component : `${row.component}/${row.scenario.id}`}:${i}`}
+              key={`${row.type}:${row.type === 'component' ? row.entry.component : row.type === 'group' ? `${row.component}/${row.group}` : `${row.component}/${row.scenario.id}`}:${i}`}
+              data-slot={row.type === 'group' ? 'design-switcher-group' : undefined}
               role="option"
               aria-selected={i === activeRow}
               data-active={i === activeRow ? 'true' : undefined}
@@ -257,6 +314,7 @@ export function DesignSwitcher({
               onClick={() => choose(i)}
               className={cn(
                 'flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground',
+                row.type === 'scenario' && row.indent && 'pl-4',
                 i === activeRow && 'bg-muted text-foreground',
               )}
             >

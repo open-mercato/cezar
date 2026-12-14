@@ -9,13 +9,28 @@ import { ALL_SCENARIOS, addressCommand, addressQuery, addressUrl, type DesignAdd
 import { categoriesOf, isDesignTag } from './catalog'
 import { ComponentIndex, type IndexFilters } from './component-index'
 import { ControlsForm } from './controls-panel'
+import { findGroup, groupScenarios } from './groups'
 import { catalogItem, entrySummary, findEntry, InlineFrame, loadEntry } from './frame'
 import { AutoIframe, type FrameTarget } from './frames'
 import { cloneJson, diffDataPatch, patchPaths } from './patch'
 import { isEditable, scenarioData } from './resolve'
 import { formFromZod, schemaIssue } from './schema-form'
 import { scenarioSnippet } from './snippet'
-import { hasEdit, pushRecent, readEdit, readEdits, readIndexFilters, readLastScenario, readRecent, writeEdit, writeIndexFilters, writeLastScenario } from './storage'
+import {
+  hasEdit,
+  isGroupCollapsed,
+  pushRecent,
+  readCollapsedGroups,
+  readEdit,
+  readEdits,
+  readIndexFilters,
+  readLastScenario,
+  readRecent,
+  toggleCollapsedGroup,
+  writeEdit,
+  writeIndexFilters,
+  writeLastScenario,
+} from './storage'
 import { DESIGN_STATIC, type RenderMode, writeHistory } from './static'
 import { DesignSwitcher, type SwitcherMode } from './switcher'
 import type { DesignScenario, DesignScenarioEntry, DesignScenarioModule } from './types'
@@ -101,6 +116,12 @@ function knownFilters(f: IndexFilters, entries: readonly DesignScenarioEntry[]):
   return { q: f.q ?? '', ...(category ? { category } : {}), tags: (f.tags ?? []).filter(isDesignTag) }
 }
 
+/** Scenario ids in the sidebar's order (grouped when the module groups them). */
+function orderedIds(scenarios: readonly DesignScenario[]): string[] {
+  const groups = groupScenarios(scenarios)
+  return (groups.length ? groups.flatMap((g) => g.scenarios) : scenarios).map((s) => s.id)
+}
+
 /** The index filters an address names, or none when it names none. */
 function filtersFromAddress(address: DesignAddress, entries: readonly DesignScenarioEntry[]): IndexFilters | undefined {
   const unmatched = address.component && !findEntry(entries, address.component) ? address.component : undefined
@@ -131,6 +152,7 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
   const [loadError, setLoadError] = useState<string>()
   const [recent, setRecent] = useState(readRecent)
   const [edits, setEdits] = useState(readEdits)
+  const [collapsed, setCollapsed] = useState(readCollapsedGroups)
   const [switcher, setSwitcher] = useState<{ mode: SwitcherMode; query?: string } | null>(null)
   // The index's search and filters: the URL's when it names any (a link, `--category`), else the last ones used.
   const [filters, setFiltersState] = useState<IndexFilters>(() => filtersFromAddress(address, entries) ?? knownFilters(readIndexFilters(), entries))
@@ -276,6 +298,7 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
       delete next.q
       delete next.category
       delete next.tags
+      delete next.group
       if (patch) next.patch = patch
       else delete next.patch
       go(next)
@@ -284,10 +307,26 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
     [go],
   )
 
-  // The phone shows one scenario at a time, so "all" lands on the first one.
+  /** Stack one group: `scenario=all&group=<slug>`. */
+  const pickGroup = useCallback(
+    (group: string, component = addressRef.current.component) => {
+      if (!component) return
+      const next: DesignAddress = { ...addressRef.current, component, scenario: ALL_SCENARIOS, group }
+      delete next.q
+      delete next.category
+      delete next.tags
+      delete next.patch
+      go(next)
+      setSwitcher(null)
+    },
+    [go],
+  )
+
+  // The phone shows one scenario at a time, so "all" (or a group) lands on its first one.
   useEffect(() => {
-    const first = mod?.scenarios[0]
-    if (isPhone && first && addressRef.current.scenario === ALL_SCENARIOS) pickScenario(first.id)
+    if (!mod || !isPhone || addressRef.current.scenario !== ALL_SCENARIOS) return
+    const first = (findGroup(groupScenarios(mod.scenarios), addressRef.current.group)?.scenarios ?? mod.scenarios)[0]
+    if (first) pickScenario(first.id)
   }, [isPhone, mod, address.scenario, pickScenario])
 
   const pickComponent = useCallback(
@@ -303,6 +342,7 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
       delete next.category
       delete next.tags
       delete next.patch
+      delete next.group
       if (target) {
         next.scenario = target
         const patch = readEdit(e.component, target)
@@ -316,12 +356,18 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
   const scenarios: readonly DesignScenario[] = mod?.scenarios ?? []
   const showAll = address.scenario === ALL_SCENARIOS
   const scenario = showAll ? undefined : scenarios.find((s) => s.id === address.scenario)
-  const scenarioIndex = scenario ? scenarios.indexOf(scenario) : -1
+  const groups = useMemo(() => groupScenarios(scenarios), [scenarios])
+  // The sidebar's order: grouped, so stepping and "n/N" follow what the user sees.
+  const ordered = useMemo(() => (groups.length ? groups.flatMap((g) => g.scenarios) : scenarios), [groups, scenarios])
+  const scenarioIndex = scenario ? ordered.indexOf(scenario) : -1
+  const activeGroup = showAll ? findGroup(groups, address.group) : undefined
+  const groupOf = (id: string | undefined) => groups.find((g) => g.scenarios.some((s) => s.id === id))
+  const toggleGroup = (key: string) => mod && setCollapsed(toggleCollapsedGroup(mod.component, key))
 
   const step = useCallback(
     (delta: number) => {
       if (!mod || mod.scenarios.length === 0) return
-      const ids = [ALL_SCENARIOS, ...mod.scenarios.map((s) => s.id)]
+      const ids = [ALL_SCENARIOS, ...orderedIds(mod.scenarios)]
       const i = Math.max(0, ids.indexOf(addressRef.current.scenario ?? ''))
       pickScenario(ids[(i + delta + ids.length) % ids.length]!)
     },
@@ -436,6 +482,26 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
         ['Light', ['light']],
       ] as const)
 
+  const sidebarItem = (s: DesignScenario, indent = false) => (
+    <li key={s.id}>
+      <button
+        type="button"
+        aria-current={s.id === address.scenario && !showAll}
+        onClick={() => pickScenario(s.id)}
+        className={cn(
+          'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-muted-foreground hover:bg-muted hover:text-foreground aria-[current=true]:bg-muted aria-[current=true]:text-foreground aria-[current=true]:shadow-[inset_2px_0_0_var(--primary)]',
+          indent && 'pl-4',
+        )}
+      >
+        <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', mod && hasEdit(edits, mod.component, s.id) ? 'bg-primary' : 'shadow-[inset_0_0_0_1px_var(--border)]')} />
+        <span className="flex min-w-0 flex-col">
+          <span className="text-sm leading-snug">{s.label}</span>
+          <span className="truncate font-mono text-[10.5px] text-muted-foreground">{s.id}</span>
+        </span>
+      </button>
+    </li>
+  )
+
   const switcherNode = switcher ? (
     <DesignSwitcher
       key={`${switcher.mode}:${switcher.query ?? ''}`}
@@ -445,7 +511,14 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
       recent={recent}
       component={entry?.component}
       scenario={address.scenario}
+      {...(activeGroup ? { group: activeGroup.key } : {})}
       edited={(c, s) => hasEdit(edits, c, s)}
+      onPickGroup={(c, g) => {
+        const e = findEntry(entries, c)
+        if (!e) return
+        if (e.component !== entry?.component) setRecent(pushRecent(e.component))
+        pickGroup(g, e.component)
+      }}
       initialQuery={switcher.query}
       onPickComponent={pickComponent}
       onPickScenario={(s) => pickScenario(s)}
@@ -522,13 +595,30 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
   }
 
   if (isPhone) {
-    const phoneScenario = scenario ?? scenarios[0]
-    const phoneIndex = phoneScenario ? scenarios.indexOf(phoneScenario) : -1
+    const phoneScenario = scenario ?? ordered[0]
+    const phoneIndex = phoneScenario ? ordered.indexOf(phoneScenario) : -1
     const phoneEditable = Boolean(mod && phoneScenario && isEditable(mod, phoneScenario))
     const phoneStep = (delta: number) => {
-      if (!scenarios.length) return
-      pickScenario(scenarios[(phoneIndex + delta + scenarios.length) % scenarios.length]!.id)
+      if (!ordered.length) return
+      pickScenario(ordered[(phoneIndex + delta + ordered.length) % ordered.length]!.id)
     }
+    const phoneItem = (s: DesignScenario, indent = false) => (
+      <li key={s.id}>
+        <button
+          type="button"
+          aria-current={s.id === phoneScenario?.id}
+          onClick={() => {
+            pickScenario(s.id)
+            setSheet(null)
+          }}
+          className={cn('flex w-full items-center gap-2 rounded-md px-2.5 py-2.5 text-left text-sm text-muted-foreground aria-[current=true]:bg-muted aria-[current=true]:text-foreground', indent && 'pl-5')}
+        >
+          <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', mod && hasEdit(edits, mod.component, s.id) ? 'bg-primary' : 'shadow-[inset_0_0_0_1px_var(--border)]')} />
+          {s.label}
+        </button>
+      </li>
+    )
+    const phoneGroup = phoneScenario ? groupOf(phoneScenario.id) : undefined
     const fitWidth = Math.max(240, canvasWidth - 24)
     const cellWidth = phoneWidth === 'fit' ? fitWidth : phoneWidth
     const cellZoom = phoneWidth === 'fit' ? 1 : Math.min(1, Math.max(0.3, fitWidth / (phoneWidth + 2)))
@@ -595,10 +685,13 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
             <ChevronLeftIcon className="size-4" />
           </button>
           <button type="button" data-slot="design-sheet-open" disabled={!mod} onClick={() => setSheet('scenarios')} className="flex min-w-0 flex-1 items-center justify-center gap-2 rounded-md px-2 py-1.5 text-sm">
-            <span className="truncate">{phoneScenario?.label ?? '…'}</span>
+            <span className="flex min-w-0 flex-col items-center leading-tight">
+              {phoneGroup ? <span className="truncate text-[10.5px] text-muted-foreground">{phoneGroup.label}</span> : null}
+              <span className="max-w-full truncate">{phoneScenario?.label ?? '…'}</span>
+            </span>
             {mod && phoneScenario ? (
               <span className="font-mono text-[11px] text-muted-foreground">
-                {phoneIndex + 1}/{scenarios.length}
+                {phoneIndex + 1}/{ordered.length}
               </span>
             ) : null}
             {changed.length && scenario ? <span aria-label="edited" className="size-1.5 rounded-full bg-primary" /> : null}
@@ -631,22 +724,22 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
               <div className="min-h-0 flex-1 overflow-auto px-2 pb-3">
                 {sheet === 'scenarios' ? (
                   <ul data-slot="design-scenario-list">
-                    {scenarios.map((s) => (
-                      <li key={s.id}>
-                        <button
-                          type="button"
-                          aria-current={s.id === phoneScenario?.id}
-                          onClick={() => {
-                            pickScenario(s.id)
-                            setSheet(null)
-                          }}
-                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-2.5 text-left text-sm text-muted-foreground aria-[current=true]:bg-muted aria-[current=true]:text-foreground"
-                        >
-                          <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', mod && hasEdit(edits, mod.component, s.id) ? 'bg-primary' : 'shadow-[inset_0_0_0_1px_var(--border)]')} />
-                          {s.label}
-                        </button>
-                      </li>
-                    ))}
+                    {groups.length === 0
+                      ? scenarios.map((s) => phoneItem(s))
+                      : groups.map((g) => {
+                          const closed = mod ? isGroupCollapsed(collapsed, mod.component, g.key) : false
+                          return (
+                            <li key={g.key} data-slot="design-scenario-group">
+                              <button type="button" aria-expanded={!closed} onClick={() => toggleGroup(g.key)} className="flex w-full items-center gap-1.5 px-2.5 pt-3 pb-1.5 text-left text-xs font-semibold">
+                                <ChevronDownIcon aria-hidden="true" className={cn('size-3 shrink-0 text-muted-foreground transition-transform', closed && '-rotate-90')} />
+                                {g.label}
+                                <span className="font-mono text-[11px] font-normal text-muted-foreground">{g.scenarios.length}</span>
+                                {closed && g.scenarios.some((x) => x.id === phoneScenario?.id) ? <span aria-label="current scenario inside" className="size-1.5 rounded-full bg-primary" /> : null}
+                              </button>
+                              {closed ? null : <ul>{g.scenarios.map((s) => phoneItem(s, true))}</ul>}
+                            </li>
+                          )
+                        })}
                   </ul>
                 ) : !scenario || !phoneEditable || !form ? (
                   <p className="px-1 text-xs text-muted-foreground">This scenario has no data to edit live.</p>
@@ -694,11 +787,12 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
                 aria-expanded={switcher?.mode === 'scenario'}
                 disabled={!mod}
                 onClick={() => setSwitcher((s) => (s?.mode === 'scenario' ? null : { mode: 'scenario' }))}
-                className="flex max-w-[320px] items-center gap-1.5 rounded-md px-2 py-1 text-sm hover:bg-muted aria-expanded:bg-muted"
+                className="flex max-w-[420px] min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-sm hover:bg-muted aria-expanded:bg-muted"
               >
-                <span className="truncate">{showAll ? 'All scenarios' : (scenario?.label ?? '…')}</span>
+                {scenario && groupOf(scenario.id) ? <span className="shrink-0 text-muted-foreground">{groupOf(scenario.id)!.label} ›</span> : null}
+                <span className="min-w-0 truncate">{activeGroup ? `All ${activeGroup.label}` : showAll ? 'All scenarios' : (scenario?.label ?? '…')}</span>
                 {mod && scenario ? (
-                  <span className="font-mono text-[11px] text-muted-foreground">
+                  <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
                     {scenarioIndex + 1}/{scenarios.length}
                   </span>
                 ) : null}
@@ -765,27 +859,44 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
           <ul data-slot="design-scenario-list" className="min-h-0 overflow-auto px-1.5 pb-3">
             {mod ? (
               <li>
-                <button type="button" aria-current={showAll} onClick={() => pickScenario(ALL_SCENARIOS)} className="flex w-full rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-muted hover:text-foreground aria-[current=true]:bg-muted aria-[current=true]:text-foreground">
+                <button type="button" aria-current={showAll && !activeGroup} onClick={() => pickScenario(ALL_SCENARIOS)} className="flex w-full rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-muted hover:text-foreground aria-[current=true]:bg-muted aria-[current=true]:text-foreground">
                   All scenarios
                 </button>
               </li>
             ) : null}
-            {scenarios.map((s) => (
-              <li key={s.id}>
-                <button
-                  type="button"
-                  aria-current={s.id === address.scenario}
-                  onClick={() => pickScenario(s.id)}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-muted-foreground hover:bg-muted hover:text-foreground aria-[current=true]:bg-muted aria-[current=true]:text-foreground aria-[current=true]:shadow-[inset_2px_0_0_var(--primary)]"
-                >
-                  <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', mod && hasEdit(edits, mod.component, s.id) ? 'bg-primary' : 'shadow-[inset_0_0_0_1px_var(--border)]')} />
-                  <span className="flex min-w-0 flex-col">
-                    <span className="text-sm leading-snug">{s.label}</span>
-                    <span className="truncate font-mono text-[10.5px] text-muted-foreground">{s.id}</span>
-                  </span>
-                </button>
-              </li>
-            ))}
+            {groups.length === 0
+              ? scenarios.map((s) => sidebarItem(s))
+              : groups.map((g) => {
+                  const closed = mod ? isGroupCollapsed(collapsed, mod.component, g.key) : false
+                  return (
+                    <li key={g.key} data-slot="design-scenario-group">
+                      <div className="group/head mt-1.5 flex items-center rounded-md hover:bg-muted/60">
+                        <button
+                          type="button"
+                          aria-expanded={!closed}
+                          onClick={() => toggleGroup(g.key)}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1 text-left text-xs font-semibold text-foreground/90"
+                        >
+                          <ChevronDownIcon aria-hidden="true" className={cn('size-3 shrink-0 text-muted-foreground transition-transform', closed && '-rotate-90')} />
+                          <span className="truncate">{g.label}</span>
+                          <span className="font-mono text-[11px] font-normal text-muted-foreground">{g.scenarios.length}</span>
+                          {closed && g.scenarios.some((x) => x.id === address.scenario) && !showAll ? <span aria-label="current scenario inside" className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
+                        </button>
+                        <button
+                          type="button"
+                          data-slot="design-group-all"
+                          aria-current={activeGroup?.key === g.key}
+                          aria-label={`Show all ${g.label}`}
+                          onClick={() => pickGroup(g.key)}
+                          className="mr-1 shrink-0 rounded px-1.5 text-[11px] text-muted-foreground opacity-0 group-hover/head:opacity-100 hover:text-foreground focus-visible:opacity-100 aria-[current=true]:text-primary aria-[current=true]:opacity-100"
+                        >
+                          all
+                        </button>
+                      </div>
+                      {closed ? null : <ul>{g.scenarios.map((s) => sidebarItem(s, true))}</ul>}
+                    </li>
+                  )
+                })}
           </ul>
         </aside>
 
@@ -808,8 +919,18 @@ export function Workbench({ entries, renderMode = DESIGN_STATIC ? 'inline' : 'if
             <p className="font-mono text-xs text-muted-foreground">Loading {entry.component}…</p>
           ) : showAll ? (
             <div className="space-y-8">
-              {scenarios.map((s) => (
+              {activeGroup ? (
+                <h1 className="flex items-baseline gap-2 text-sm font-semibold">
+                  {activeGroup.label} <span className="font-mono text-xs font-normal text-muted-foreground">{activeGroup.scenarios.length} scenarios</span>
+                </h1>
+              ) : null}
+              {(activeGroup ? activeGroup.scenarios : ordered).map((s, i, list) => (
                 <section key={s.id} className="space-y-2">
+                  {!activeGroup && groups.length && groupOf(s.id) !== groupOf(list[i - 1]?.id) ? (
+                    <h2 data-slot="design-group-heading" className="pt-2 text-micro font-medium tracking-wide text-muted-foreground uppercase">
+                      {groupOf(s.id)!.label} · {groupOf(s.id)!.scenarios.length}
+                    </h2>
+                  ) : null}
                   <button type="button" onClick={() => pickScenario(s.id)} className="text-left text-sm font-medium hover:underline">
                     {s.label} <span className="font-mono text-xs text-muted-foreground">({s.id})</span>
                   </button>

@@ -87,3 +87,25 @@ export function readIndexFilters(): StoredIndexFilters {
 export function writeIndexFilters(filters: StoredIndexFilters): void {
   write(INDEX_KEY, filters)
 }
+
+const COLLAPSED_KEY = 'cez-design:collapsed-groups:v1'
+const collapsedKey = (component: string, group: string) => `${component.toLowerCase()}|${group}`
+
+/** Scenario groups the user collapsed, per component (`component|group` keys). */
+export function readCollapsedGroups(): ReadonlySet<string> {
+  const value = read<unknown>(COLLAPSED_KEY, [])
+  return new Set(Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [])
+}
+
+export function isGroupCollapsed(collapsed: ReadonlySet<string>, component: string, group: string): boolean {
+  return collapsed.has(collapsedKey(component, group))
+}
+
+export function toggleCollapsedGroup(component: string, group: string): ReadonlySet<string> {
+  const next = new Set(readCollapsedGroups())
+  const key = collapsedKey(component, group)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  write(COLLAPSED_KEY, [...next])
+  return next
+}
