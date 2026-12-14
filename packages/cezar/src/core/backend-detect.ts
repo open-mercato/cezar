@@ -18,6 +18,25 @@ const execAsync = promisify(execFile);
 const exec = (bin: string, args: readonly string[], opts: { timeout: number; env?: NodeJS.ProcessEnv }) =>
   execAsync(...spawnableCommand(bin, args), opts);
 
+/** How long an agent CLI's successful `--version` answer is reused. Health re-reads every 5 s, and
+ *  each probe is a fresh process (a `node.exe` start per npm CLI on Windows), so ~11 spawns per tick
+ *  for answers that only change on an install or update. */
+export const AGENT_VERSION_TTL_MS = 5 * 60_000;
+const agentVersions = new Map<string, { at: number; out: Promise<{ stdout: string }> }>();
+
+/** `<bin> --version`, shared by concurrent callers and reused for {@link AGENT_VERSION_TTL_MS}. A
+ *  failure is never kept, so a CLI installed from a terminal shows up on the next health tick. */
+function agentVersion(bin: string): Promise<{ stdout: string }> {
+  const hit = agentVersions.get(bin);
+  if (hit && Date.now() - hit.at <= AGENT_VERSION_TTL_MS) return hit.out;
+  const entry = { at: Date.now(), out: exec(bin, ['--version'], { timeout: 10_000 }).then(({ stdout }) => ({ stdout })) };
+  agentVersions.set(bin, entry);
+  entry.out.catch(() => {
+    if (agentVersions.get(bin) === entry) agentVersions.delete(bin);
+  });
+  return entry.out;
+}
+
 export interface BackendCheck {
   name: RunnerId | 'gh' | 'git';
   available: boolean;
@@ -37,9 +56,10 @@ export function detectEnvironment(): Promise<BackendCheck[]> {
 }
 
 /** After an agent install or update: the next caller starts a fresh round instead of joining one
- *  that began before the CLI changed. */
+ *  that began before the CLI changed, and re-runs every `--version` instead of reusing it. */
 export function invalidateEnvironment(): void {
   environmentRound.invalidate();
+  agentVersions.clear();
 }
 
 /** Concurrent callers share one in-flight `probe` (at boot the banner and health's pre-warm ask
@@ -92,7 +112,7 @@ async function probeClaude(): Promise<BackendCheck> {
   // composer and the installer's dependency step even though runs would have worked fine.
   const bin = resolveClaudeBin();
   try {
-    const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
+    const { stdout } = await agentVersion(bin);
     const version = stdout.trim();
     // A generic `claude` binary (a shell wrapper, an unrelated tool) can shadow
     // the real CLI on $PATH — reject anything that doesn't match the banner.
@@ -124,7 +144,7 @@ async function probeCodex(): Promise<BackendCheck> {
   }
   const bin = process.env.CEZ_CODEX_BIN ?? 'codex';
   try {
-    const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
+    const { stdout } = await agentVersion(bin);
     return {
       name: 'codex',
       available: true,
@@ -146,7 +166,7 @@ async function probeOpencode(): Promise<BackendCheck> {
   }
   const bin = process.env.CEZ_OPENCODE_BIN ?? 'opencode';
   try {
-    const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
+    const { stdout } = await agentVersion(bin);
     return {
       name: 'opencode',
       available: true,
@@ -168,7 +188,7 @@ async function probeCursor(): Promise<BackendCheck> {
   }
   const bin = resolveCursorAgentBin();
   try {
-    const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
+    const { stdout } = await agentVersion(bin);
     // Cursor absent, another `agent` on PATH (telemetry 8d304c50) — don't offer a runner that can't run.
     if (isForeignCursorAgent(bin, cliVersionFrom(stdout))) {
       return {
@@ -199,7 +219,7 @@ async function probePi(): Promise<BackendCheck> {
   }
   const bin = process.env.CEZ_PI_BIN ?? 'pi';
   try {
-    const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
+    const { stdout } = await agentVersion(bin);
     return {
       name: 'pi',
       available: true,
@@ -224,7 +244,7 @@ async function probeJunie(): Promise<BackendCheck> {
   }
   const bin = process.env.CEZ_JUNIE_BIN ?? 'junie';
   try {
-    const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
+    const { stdout } = await agentVersion(bin);
     const version = stdout.trim();
     if (!/junie version[:\s]/i.test(version)) {
       return {
@@ -256,7 +276,7 @@ async function probeAntigravity(): Promise<BackendCheck> {
   const bin = resolveAntigravityBin();
   try {
     // `--version` needs no login and no network — the auth state is provider-auth.ts's job.
-    const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
+    const { stdout } = await agentVersion(bin);
     const version = stdout.trim();
     // agy prints a bare semver ("1.4.0"); anything else is another program that happens to be
     // called `agy` on PATH.
@@ -291,7 +311,7 @@ async function probeCopilot(): Promise<BackendCheck> {
   try {
     // `--version` needs no login and no network — the auth state is the provider descriptor's
     // job (`provider-auth.ts`), never detection's (AGENT_PROTOCOL.md §9 step 3).
-    const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
+    const { stdout } = await agentVersion(bin);
     return {
       name: 'copilot',
       available: true,
@@ -317,7 +337,7 @@ async function probeOmp(): Promise<BackendCheck> {
   try {
     // `omp --version` answers `omp/18.4.2` (an oclif banner), so accept any
     // non-empty banner — same tolerance pi gets.
-    const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
+    const { stdout } = await agentVersion(bin);
     return {
       name: 'omp',
       available: true,
@@ -342,7 +362,7 @@ async function probeGemini(): Promise<BackendCheck> {
   }
   const bin = process.env.CEZ_GEMINI_BIN ?? 'gemini';
   try {
-    const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
+    const { stdout } = await agentVersion(bin);
     return {
       name: 'gemini',
       available: true,
@@ -365,7 +385,7 @@ async function probeKimi(): Promise<BackendCheck> {
   }
   const bin = resolveKimiExecutable();
   try {
-    const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
+    const { stdout } = await agentVersion(bin);
     return {
       name: 'kimi',
       available: true,
