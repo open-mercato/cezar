@@ -1,5 +1,5 @@
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
-import { ChevronLeftIcon, CircleDotIcon, ChevronRightIcon, ClockIcon, EllipsisIcon, LayoutGridIcon, ListChecksIcon, PlusIcon } from 'lucide-react'
+import { ChevronLeftIcon, CircleDotIcon, ChevronRightIcon, ClockIcon, EllipsisIcon, GitBranchIcon, LayoutGridIcon, PlusIcon } from 'lucide-react'
 import { createContext, useContext, useEffect, useRef } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
@@ -17,7 +17,7 @@ import { emptyPhoneTabs, phoneGoalContext, type PhoneMoreState, phonePlaceTab, p
 import { usePhoneQuestions, type PhoneQuestion } from './phone-questions'
 import { SAY_SOMETHING_LABEL } from './say-something'
 import { useForYou } from './for-you'
-import { checklistTasksOf, goalTodoItems } from './todos-model'
+import { checklistTasksOf } from './todos-model'
 import { placeTasks, type WorkspaceIndex } from './workspace-index'
 
 export const PhoneWorkspacesContext = createContext<{
@@ -118,7 +118,8 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
   const workspaceId = goalAt?.workspaceId ?? phoneWorkspaceContext(tabs)
   const workspace = workspaceId ? index.workspaces.find((candidate) => candidate.id === workspaceId) : undefined
   const goal = goalAt ? index.goals.get(goalAt.workspaceId)?.find((candidate) => candidate.id === goalAt.goalId) : undefined
-  const goalOpen = goal && workspace ? goalTodoItems(workspace, goal, checklistTasksOf(index, workspace.id, goal.id)).filter((item) => !item.done && !item.closedPrHistory).length : 0
+  // The goal's branches (item-879fef): the checklist is the manager's, not a phone tab.
+  const goalOpen = goal && workspace ? checklistTasksOf(index, workspace.id, goal.id).filter((task) => task.branch).length : 0
   const running = runs?.filter((run) => taskState(run) === 'in_progress').length ?? 0
   const place = phonePlaceTab(tabs, url, {
     workspace: (id) => index.workspaces.find((candidate) => candidate.id === id)?.name,
@@ -157,8 +158,8 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
       {goalAt
         // In a goal the Tasks slot is that goal's Checklist (it replaced the header's Checklist button, item-0f5839).
         // It opens the goal's checklist sheet (with its ⋯ menu and See all tasks), as the header button did.
-        ? item('tasks', 'Checklist', ListChecksIcon, goalOpen, {
-            context: true, unit: 'open in this goal', current: checklistOpen,
+        ? item('tasks', 'Branches', GitBranchIcon, goalOpen, {
+            context: true, unit: goalOpen === 1 ? 'branch in this goal' : 'branches in this goal', current: checklistOpen,
             to: goalPath(goalAt.workspaceId, goalAt.goalId),
             state: { phoneGoalList: { kind: 'rail' } satisfies PhoneGoalList, phoneChecklistFrom: true },
           })

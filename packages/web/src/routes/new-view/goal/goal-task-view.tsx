@@ -18,6 +18,7 @@ import { useNewViewPhone } from '../new-view-shell'
 import { usePhoneBack } from '../phone-back'
 import { PhoneWorkspaceMenu } from '../phone-workspace-chrome'
 import { HeaderGitButton } from '../task/header-git-button'
+import { BranchModeContext, type BranchMode } from '../task/branch-mode'
 
 /** The task workspace's views (`layout-state.ts` `ViewId`). */
 export type TaskView = 'session' | 'changes' | 'commits' | 'files' | 'browser' | 'graph' | 'assets' | 'terminal'
@@ -46,6 +47,7 @@ export function GoalTaskView({
   workspace,
   goal,
   trail,
+  branch,
 }: {
   projectId: string
   view: TaskView | 'notes' | undefined
@@ -62,6 +64,8 @@ export function GoalTaskView({
   goal?: { title: string; icon?: ReactNode; menu?: ReactNode }
   /** Goal controls for the end of the task header (desktop). */
   trail?: ReactNode
+  /** Show the task as its branch beside the goal chat: no task chat (item-879fef). */
+  branch?: BranchMode | undefined
 }) {
   const projects = useProjects()
   const phone = useNewViewPhone()
@@ -143,9 +147,11 @@ export function GoalTaskView({
                   never sets the slot, so its header is unchanged. */}
               <HeaderGitSlotContext.Provider value={HeaderGitButton}>
                 <RunHeaderChromeContext.Provider value={chrome}>
-                  <Suspense fallback={<LoadingState label="Loading task…" />}>
-                    {view === 'notes' ? <TaskNotes /> : <TaskWorkspace {...(view ? { view } : {})} />}
-                  </Suspense>
+                  <BranchModeContext.Provider value={branch ?? null}>
+                    <Suspense fallback={<LoadingState label="Loading task…" />}>
+                      {view === 'notes' ? <TaskNotes /> : <TaskWorkspace {...(view ? { view } : {})} />}
+                    </Suspense>
+                  </BranchModeContext.Provider>
                 </RunHeaderChromeContext.Provider>
               </HeaderGitSlotContext.Provider>
             </LinkScope>

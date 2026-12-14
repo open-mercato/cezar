@@ -146,7 +146,7 @@ describe('NewViewTabBar', () => {
     expect(tab(id).getAttribute('aria-current')).toBe('page')
   })
 
-  it('names the place a tap opens, one level up, never the current page; Tasks becomes Checklist N in a goal (item-4beeca)', () => {
+  it('names the place a tap opens, one level up, never the current page; Tasks becomes Branches in a goal (item-4beeca)', () => {
     renderShell('/w/workspaces')
     expect(tab('workspaces').textContent).toBe('Workspaces')
     cleanup()
@@ -160,7 +160,8 @@ describe('NewViewTabBar', () => {
     renderShell('/ws/m1/goals/g1')
     expect(tab('workspaces').textContent).toBe('cezar')
     expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1/chat')
-    expect(tab('tasks').textContent).toBe('Checklist4')
+    // A goal's tab counts its branches (item-879fef); the fixture's tasks have none.
+    expect(tab('tasks').textContent).toBe('Branches')
     expect(tab('tasks').getAttribute('href')).toBe('/ws/m1/goals/g1')
     cleanup()
     sessionStorage.clear()
@@ -169,10 +170,10 @@ describe('NewViewTabBar', () => {
     expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1/goals/g1')
   })
 
-  it('in a goal the Checklist tab opens its checklist sheet; no two tabs share a name (item-0f5839)', () => {
+  it('in a goal the Branches tab opens its branches sheet; no two tabs share a name (item-0f5839)', () => {
     renderShell('/ws/m1/goals/g1')
     const names = ['todos', 'tasks', 'workspaces'].map((id) => tab(id).querySelector('.truncate')!.textContent)
-    expect(names).toEqual(['For you', 'Checklist', 'cezar'])
+    expect(names).toEqual(['For you', 'Branches', 'cezar'])
     expect(new Set(names).size).toBe(3)
     tap(tab('tasks'))
     expect(at()).toBe('/ws/m1/goals/g1')

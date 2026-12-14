@@ -65,7 +65,8 @@ describe('long sent messages (item-975a90)', () => {
   // jsdom has no layout: pin the containment that keeps a wide brief inside the column.
   it('sent bubbles wrap long tokens, and the new-view shell main can shrink below its content', () => {
     const read = (relative: string) => readFileSync(resolve(__dirname, relative), 'utf8')
-    expect(read('../../routes/task-thread/thread-items.tsx')).toMatch(/data-slot="user-bubble"\s+className="[^"]*wrap-anywhere/)
+    expect(read('../../routes/task-thread/thread-items.tsx')).toMatch(/data-slot="user-bubble"\s+className=\{chatStyle \? cn\('group', CHAT_USER_BUBBLE\) : '[^']*wrap-anywhere/)
+    expect(read('../../routes/task-thread/chat-style.ts')).toMatch(/CHAT_USER_BUBBLE = '[^']*wrap-anywhere/)
     expect(read('../../routes/manager/manager-message.tsx')).toMatch(/data-slot="manager-user-bubble" className="[^"]*wrap-anywhere/)
     expect(read('../../routes/manager/manager-message.tsx')).toMatch(/<CollapsibleMessage text=\{message\.text\}>/)
     const shell = read('../../routes/new-view/new-view-shell.tsx')

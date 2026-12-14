@@ -7,7 +7,7 @@ import {
   TerminalIcon,
   XIcon,
 } from 'lucide-react'
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { useHealth, useRunArtifacts } from '@/api/queries'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
@@ -40,6 +40,7 @@ import { ConversationColumn, TaskWorkspaceRoute } from '@/routes/task-workspace/
 import { taskTerminalScope } from '@/routes/task-workspace/terminal-scope'
 
 import { useNewViewPhone } from '../new-view-shell'
+import { BranchModeContext } from './branch-mode'
 import { useTaskApp, WorkCards } from './work-cards'
 
 const TerminalDrawer = lazy(() =>
@@ -106,15 +107,24 @@ export function ChatFirstTask({
   const terminalAllowed = useHealth().data?.capabilities?.terminal === true
   const app = useTaskApp(run)
 
-  const [pane, setPane] = useState<TaskPane | null>(() => paneOfView(deepLinkView))
+  const branch = useContext(BranchModeContext)
+  // A branch always shows a pane: Changes unless the link named another.
+  const initialPane = (view: ViewId | undefined) => paneOfView(view) ?? (branch ? 'changes' : null)
+  const [pane, setPaneState] = useState<TaskPane | null>(() => initialPane(deepLinkView))
+  const setPane = useCallback((next: TaskPane | null | ((current: TaskPane | null) => TaskPane | null)) => {
+    setPaneState((current) => {
+      const value = typeof next === 'function' ? next(current) : next
+      return value === null && branch ? current : value
+    })
+  }, [branch])
   // A deep link that changes under the mounted page (the URL moved to /changes) opens its pane.
   const linked = useRef(deepLinkView)
   if (linked.current !== deepLinkView) {
     linked.current = deepLinkView
-    const next = paneOfView(deepLinkView)
-    if (next !== pane) setPane(next)
+    const next = initialPane(deepLinkView)
+    if (next !== pane) setPaneState(next)
   }
-  const closePane = useCallback(() => setPane(null), [])
+  const closePane = useCallback(() => (branch ? branch.onClose() : setPane(null)), [branch, setPane])
 
   const [browser, setBrowser] = useState<BrowserState>(() => emptyBrowserState())
   const openApp = useCallback((url?: string) => {
@@ -166,11 +176,11 @@ export function ChatFirstTask({
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || isEditableTarget(event.target)) return
       if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
-      setPane(null)
+      closePane()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [pane])
+  }, [pane, closePane])
 
   // The ⌘P palette's and the header's handle on this page (as the workspace publishes its own).
   const chatRef = useRef<HTMLDivElement>(null)
@@ -302,7 +312,7 @@ export function ChatFirstTask({
         <WorkCards run={run} app={app} onOpenChanges={changesCard} onOpenApp={openApp} className="shrink-0 flex-row overflow-x-auto border-b border-border p-2 [&>*]:min-w-[220px]" />
       ) : null}
       <div data-slot="chat-first-stage" className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <div
+        {branch ? null : <div
           ref={chatRef}
           data-slot="chat-first-chat"
           className={cn(
@@ -334,10 +344,20 @@ export function ChatFirstTask({
               </div>
             )}
           </div>
-        </div>
+        </div>}
         {pane ? (
           <section data-slot="task-pane" data-pane={pane} aria-label={paneTitle(pane)} className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
+              {branch ? (
+                <IconRail
+                  run={run}
+                  pane={pane}
+                  appRunning={app.running}
+                  terminal={terminalAllowed ? { open: drawer.open, toggle: toggleTerminal } : null}
+                  onOpen={setPane}
+                  inline
+                />
+              ) : null}
               <span className="text-label font-semibold">{isGitPane(pane) ? 'Changes' : paneTitle(pane)}</span>
               {isGitPane(pane) ? (
                 <Tabs value={pane} onValueChange={(value) => setPane(value as TaskPane)}>
@@ -349,8 +369,8 @@ export function ChatFirstTask({
                 </Tabs>
               ) : null}
               <span className="flex-1" />
-              <IconTooltip label="Close (Esc)">
-                <Button type="button" variant="ghost" size="icon-sm" aria-label="Close" data-action="close-pane" onClick={closePane}>
+              <IconTooltip label={branch ? 'Close the branch (Esc)' : 'Close (Esc)'}>
+                <Button type="button" variant="ghost" size="icon-sm" aria-label={branch ? 'Close the branch' : 'Close'} data-action="close-pane" onClick={closePane}>
                   <XIcon aria-hidden="true" />
                 </Button>
               </IconTooltip>
@@ -422,12 +442,15 @@ function IconRail({
   appRunning,
   terminal,
   onOpen,
+  inline = false,
 }: {
   run: ApiRun
   pane: TaskPane | null
   appRunning: boolean
   terminal: { open: boolean; toggle: () => void } | null
   onOpen: (pane: TaskPane) => void
+  /** A branch's pane bar: the tools in a row, no floating card. */
+  inline?: boolean
 }) {
   const assets = useRunArtifacts(run.id).data?.artifacts.length ?? 0
   const stat = run.diffStat
@@ -435,7 +458,7 @@ function IconRail({
   const item = (target: TaskPane, label: string, icon: ReactNode, badge?: ReactNode, tip?: string) => {
     const active = target === 'changes' ? isGitPane(pane) : pane === target
     return (
-      <IconTooltip key={target} label={tip ?? label} side="left">
+      <IconTooltip key={target} label={tip ?? label} side={inline ? 'bottom' : 'left'}>
         <Button
           type="button"
           variant="ghost"
@@ -460,9 +483,9 @@ function IconRail({
   return (
     <nav
       data-slot="task-rail"
-      data-floating=""
+      data-floating={inline ? undefined : ''}
       aria-label="Task views"
-      className="flex flex-col items-center gap-1.5 rounded-lg border border-border bg-popover p-1 shadow-md"
+      className={inline ? 'flex items-center gap-1 border-r border-border pr-2' : 'flex flex-col items-center gap-1.5 rounded-lg border border-border bg-popover p-1 shadow-md'}
     >
       {item(
         'changes',
@@ -482,7 +505,7 @@ function IconRail({
         : null}
       {item('assets', 'Assets', <ImagesIcon aria-hidden="true" />, assets > 0 ? count(String(assets)) : undefined)}
       {terminal ? (
-        <IconTooltip label="Terminal" side="left">
+        <IconTooltip label="Terminal" side={inline ? 'bottom' : 'left'}>
           <Button
             type="button"
             variant="ghost"

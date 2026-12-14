@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -223,6 +223,33 @@ describe('the new view’s simple task header', () => {
     expect(panel.querySelector('[data-slot="task-details"]')?.textContent).toMatch(/Model/)
     // A details card of rows: no usage chips nested inside it.
     expect(panel.querySelector('[data-slot="agent-badge"]')).toBeNull()
+  })
+})
+
+describe('a goal’s branch (item-879fef)', () => {
+  it('opens on Changes with no task chat or composer, and Close hands back to the goal', async () => {
+    historyEvents = CHAT
+    const onClose = vi.fn()
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={['/w/tasks/demo/r1']}>
+          <Routes>
+            <Route path="/w/tasks/:projectId/:id/*" element={<GoalTaskView projectId="demo" view={undefined} backTo="/w/tasks" branch={{ onClose }} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const pane = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('[data-slot="task-pane"]')
+      if (!node) throw new Error('no pane yet')
+      return node
+    })
+    expect(pane.getAttribute('data-pane')).toBe('changes')
+    expect(document.querySelector('[data-slot="user-bubble"]')).toBeNull()
+    expect(document.querySelector('[data-slot="thread-dock"]')).toBeNull()
+    expect(document.querySelector('[data-slot="task-rail-gutter"]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Close the branch' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { BrainIcon, CheckIcon, ChevronDownIcon, GitMergeIcon, MoreHorizontalIcon, PaletteIcon, PanelRightCloseIcon, PanelRightOpenIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
+import { BrainIcon, CheckIcon, ChevronDownIcon, GitMergeIcon, MoreHorizontalIcon, PaletteIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PanelRightCloseIcon, PanelRightOpenIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 
@@ -8,7 +8,9 @@ import { goalQueryKeys } from '@/api/goals'
 import { managerKeys, sendManagerMessage } from '@/api/managers'
 import { useProjects } from '@/api/queries'
 import { ChatOriginContext, ManagerProjectsContext, useChatProjects } from '@/components/chat/chat-reference-scope'
-import { isTaskReport, startedTaskChips, TaskUpdateChips, taskUpdateChips, type TaskReportMessage } from '@/components/chat/chat-task-chips'
+import { isTaskReport, startedTaskChips, TaskUpdateChips, type TaskReportMessage } from '@/components/chat/chat-task-chips'
+import { TaskReportCards } from './task-report-cards'
+import { GoalBranchList } from './goal-branch-list'
 import { TodoBacklinksContext, todoBacklinkIndex } from '@/components/chat/chat-todo-backlinks'
 import { TaskStateDot } from '@/components/task-state-dot'
 import { CenteredState } from '@/components/centered-state'
@@ -41,10 +43,10 @@ import { isQuickTasksGoal, messageSkipCard, reviewCardMatchesGoal, type Attachme
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
-import { backLabel, goalMemoryPath, goalPath, goalTaskPath, workspaceMemoryPath, workspaceChatPath, type TaskFrom } from '../paths'
+import { backLabel, goalMemoryPath, goalPath, goalTaskPath, workspaceMemoryPath, workspaceChatPath, type GoalBranchPage, type TaskFrom } from '../paths'
 import { questionStackWorkspace } from '../phone-navigation'
 import { refreshPhoneQuestions } from '../phone-questions'
-import { GoalTaskView } from './goal-task-view'
+import { GoalTaskView, type TaskView } from './goal-task-view'
 import { GoalAttentionBar } from './goal-attention-bar'
 import { GoalSettingsPopover } from '../goal-settings-page'
 import { GoalColorPicker } from '../goal-icon'
@@ -89,6 +91,21 @@ const safeDecode = (value: string) => {
   }
 }
 const NO_SKIPPED: ReadonlySet<string> = new Set()
+/** A branch's sub-page in the goal URL → the tool it opens (item-879fef). */
+function branchView(param: string | undefined): TaskView | undefined {
+  switch (param) {
+    case 'changes':
+    case 'commits':
+    case 'files':
+    case 'assets':
+    case 'terminal':
+      return param
+    case 'preview':
+      return 'browser'
+    default:
+      return undefined
+  }
+}
 const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1)
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -368,7 +385,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
         ) : null}
         {rows.map((message) => {
           if ('reports' in message) {
-            return <TaskUpdateChips key={message.id} chips={taskUpdateChips(message.reports, { workspaceId: manager.id, goalId: goal.id, tasks, checklist: goal.checklist })} />
+            return <TaskReportCards key={message.id} reports={message.reports} workspaceId={manager.id} goalId={goal.id} tasks={tasks} checklist={goal.checklist} />
           }
           if (message.kind === 'user' && message.reviewReceiptAnswer) return null
           if (message.kind === 'assistant' && message.reviewPublishReceipt) {
@@ -546,7 +563,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const chatAnchor = decisionId !== undefined || location.hash.startsWith('#message-')
   // Ask for status: back to the chat at its end, once per navigation (item-fd376e).
   const toChatEnd = arrivedState?.toChatEnd === true && !taskRun
-  const openTask = taskProject && taskRun ? { projectId: taskProject, view: taskViewParam === 'changes' ? 'changes' as const : undefined } : null
+  const openTask = taskProject && taskRun ? { projectId: taskProject, view: branchView(taskViewParam) } : null
+  // The goal chat beside an open branch can fold away to give the branch the room (item-879fef).
+  const [chatCollapsed, setChatCollapsed] = useState(false)
   const doneHref = `${goalHref}?checklist=done`
   const showingDone = !openTask && !chatAnchor && !settingsOpen && new URLSearchParams(location.search).get('checklist') === 'done'
   const originList = locationState?.fromGoalList
@@ -630,7 +649,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const activeList = openTask ? null : retainedList
   const keepPanel = phone ? phoneList?.kind === 'rail' && !showingDone : panel
   const showPanel = keepPanel && !(phone && openTask)
-  const chatVisible = !openTask && !activeList
+  const chatVisible = !activeList && !(openTask && (phone || chatCollapsed))
   const closeDone = useCallback(() => {
     if (locationState?.doneFromChat === goalHref) void navigate(-1)
     else void navigate(goalHref, { replace: true, state: locationState })
@@ -709,7 +728,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   }, [listForScroll, taskOrigin, location.key, location.pathname, doneList, showingDone, phone, showPanel, chatVisible, ready, restoreTaskRow])
 
   // With a task or the full list open, a merge waits in the chat (prototype compact mode, `mergeNote`).
-  const compact = Boolean(openTask || activeList)
+  const compact = Boolean(activeList || (openTask && !chatVisible))
   // Skipped cards (item-cfec0d) wait under "Skipped (N)", out of the stack, until reopened.
   const skipView = useSkippedDecisions(manager.id, decisions)
   const skippedIds = useMemo(() => new Set(skipView.skipped.map((decision) => decision.id)), [skipView.skipped])
@@ -901,7 +920,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       {
         onSuccess: () => {
           toast(`Moved to “${targetTitle}”.`)
-          void navigate(goalTaskPath(manager.id, targetGoalId, openTask.projectId, taskRun, openTask.view), { replace: true })
+          void navigate(goalTaskPath(manager.id, targetGoalId, openTask.projectId, taskRun, branchView(taskViewParam) ? taskViewParam as GoalBranchPage : undefined), { replace: true })
         },
         onError: (error) => toast(errorText(error), { tone: 'danger' }),
       },
@@ -1118,14 +1137,28 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     </>
   )
   const goalSettings = goalSettingsWith(false)
+  const chatToggle = (
+    <IconTooltip label={chatCollapsed ? 'Show the goal chat' : 'Hide the goal chat'}>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-pressed={!chatCollapsed}
+        aria-label={chatCollapsed ? 'Show the goal chat' : 'Hide the goal chat'}
+        data-slot="goal-chat-toggle"
+        onClick={() => setChatCollapsed(!chatCollapsed)}
+      >
+        {chatCollapsed ? <PanelLeftOpenIcon aria-hidden="true" /> : <PanelLeftCloseIcon aria-hidden="true" />}
+      </Button>
+    </IconTooltip>
+  )
   const panelToggle = (
-    <IconTooltip label={`${showPanel ? 'Hide' : 'Show'} the checklist and tasks`}>
+    <IconTooltip label={`${showPanel ? 'Hide' : 'Show'} the branches`}>
       <Button
         variant="ghost"
         size="icon-sm"
         aria-pressed={showPanel}
         aria-controls="goal-panel"
-        aria-label={`${showPanel ? 'Hide' : 'Show'} this goal’s checklist and tasks`}
+        aria-label={`${showPanel ? 'Hide' : 'Show'} this goal’s branches`}
         data-slot="goal-panel-toggle"
         onClick={() => setPanel(!showPanel)}
       >
@@ -1172,15 +1205,14 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       allOpen={activeList?.kind === 'tasks'}
       onToggleAll={toggleAllTasks}
       routines={<GoalRoutines manager={manager} goalId={goalId} />}
+      // The new view lists the goal's branches; the checklist stays the manager's (item-879fef).
       checklist={
-        <GoalChecklistSection
-          {...checklistProps}
-          onShowDone={toggleDone}
-          doneOpen={showingDone}
-          focusNonce={checklistFocus}
-          {...(focusItem && !showingDone ? { focusItem } : {})}
-          markingDone={markDone.isPending}
-          {...(phone && !done && !routineGoal ? { onMarkDone: doMarkDone } : {})}
+        <GoalBranchList
+          tasks={tasks}
+          workspaceId={manager.id}
+          goalId={goalId}
+          prStatuses={taskView.prStatuses}
+          open={openTask ? `${openTask.projectId}/${taskRun}` : undefined}
         />
       }
       className={phone ? 'min-h-0 min-w-0 flex-1' : 'w-80 shrink-0 border-l border-border'}
@@ -1205,7 +1237,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   )
   // Desktop: the goal's header sits in the chat column, built like the task header (crumb line over
   // the title), so the checklist runs the page's full height in both views.
-  const desktopHeader = phone || openTask ? null : (
+  const desktopHeader = phone ? null : (
     <header data-slot="goal-header" data-tauri-drag-region="" className="relative z-20 shrink-0 border-b border-border bg-background px-6 py-4">
       <div className="flex min-h-[30px] min-w-0 items-center gap-2.5">
         <span className="flex min-w-0 flex-1 flex-col">
@@ -1259,7 +1291,13 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       {/* The rail's PR chips read conflicts and the status card from here, as the tasks list's do. */}
       <ReferenceStatusProvider requests={taskView.tasks.flatMap((task) => (task.prNumber !== undefined ? [{ projectId: task.projectId, kind: 'PR' as const, number: task.prNumber }] : []))}>
       <div ref={goalLayout} data-slot="goal-page" className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-clip" onClickCapture={rememberListScroll} onScrollCapture={rememberListScroll}>
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div
+          data-slot="goal-chat-side"
+          className={cn(
+            'min-h-0 min-w-0 flex-col',
+            !openTask ? 'flex flex-1' : phone || chatCollapsed ? 'hidden' : 'flex w-[clamp(320px,36%,560px)] shrink-0 border-r border-border',
+          )}
+        >
             {desktopHeader}
             {retainedList ? (
               <div hidden={Boolean(openTask)} className="flex min-h-0 flex-1 flex-col">
@@ -1271,25 +1309,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   </GoalTaskListOriginContext.Provider>
                 )}
               </div>
-            ) : null}
-            {openTask ? (
-              <GoalTaskView
-                key={`${openTask.projectId}/${taskRun}`}
-                projectId={openTask.projectId}
-                view={openTask.view}
-                workspace={manager}
-                backTo={phone ? workspaceChatPath(manager.id) : taskFrom ?? goalHref}
-                {...(taskOrigin
-                  ? { backText: taskOrigin.list.kind === 'rail' ? 'Back to Tasks' : taskOrigin.list.kind === 'tasks' ? 'Back to all tasks' : 'Back to done items', onBack: () => void navigate(-1) }
-                  : taskFrom ? { backText: backLabel(taskFrom) } : {})}
-                otherGoals={otherActiveGoals}
-                onMoveToGoal={doMoveTask}
-                moving={moveTask.isPending}
-                {...(taskHeaderOwnsGoal ? {
-                  goal: { title: goal.title, icon: <TargetIcon aria-hidden="true" className="size-3.5 shrink-0" /> },
-                  trail: <>{goalSettingsWith(true)}{panelToggle}</>,
-                } : {})}
-              />
             ) : null}
             {/* The chat keeps a readable strip under any card: a sliver would show half a line of the card above. */}
             <div hidden={!chatVisible} data-slot="goal-chat-column" className="flex min-h-28 min-w-0 flex-1 flex-col">
@@ -1303,7 +1322,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               </div>
             ) : null}
             {/* An open task has its own composer. A card takes what the chat leaves and scrolls inside (item-937413). */}
-            <div data-slot="goal-composer" className={cn('mx-auto flex min-h-0 min-w-0 w-full max-w-[860px] flex-col px-3 pb-3 md:px-6', openTask && 'hidden')}>
+            <div data-slot="goal-composer" className="mx-auto flex min-h-0 min-w-0 w-full max-w-[860px] flex-col px-3 pb-3 md:px-6">
               <GoalHandoffs goal={goal} />
               {!done && !held ? <SkippedCardsLink rows={skippedRows(manager.id, skipView.skipped)} onReopen={reopenSkipped} className="mb-1 self-start" /> : null}
               {chatVisible && goalWorking && !replyLineOccupied ? (
@@ -1367,6 +1386,29 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               }} /> : null}
             </div>
         </div>
+        {openTask ? (
+              <div data-slot="goal-branch-side" className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <GoalTaskView
+                key={`${openTask.projectId}/${taskRun}`}
+                projectId={openTask.projectId}
+                view={openTask.view}
+                workspace={manager}
+                backTo={phone ? workspaceChatPath(manager.id) : taskFrom ?? goalHref}
+                {...(taskOrigin
+                  ? { backText: taskOrigin.list.kind === 'rail' ? 'Back to Tasks' : taskOrigin.list.kind === 'tasks' ? 'Back to all tasks' : 'Back to done items', onBack: () => void navigate(-1) }
+                  : taskFrom ? { backText: backLabel(taskFrom) } : {})}
+                otherGoals={otherActiveGoals}
+                onMoveToGoal={doMoveTask}
+                moving={moveTask.isPending}
+                branch={{ onClose: () => void navigate(goalHref) }}
+                {...(taskHeaderOwnsGoal ? {
+                  // With the chat folded away, the branch header carries the goal (its crumb, ⚙ and panel).
+                  ...(chatCollapsed ? { goal: { title: goal.title, icon: <TargetIcon aria-hidden="true" className="size-3.5 shrink-0" /> } } : {}),
+                  trail: <>{chatToggle}{chatCollapsed ? <>{goalSettingsWith(true)}{panelToggle}</> : null}</>,
+                } : {})}
+              />
+              </div>
+            ) : null}
         {keepPanel && !phone ? panelContents : null}
         {phone ? (
           <Sheet open={showPanel} onOpenChange={(open) => { if (!open) setPanel(false) }}>
@@ -1382,7 +1424,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 checklistButton.current.focus({ preventScroll: true })
               }}>
               <SheetHeader>
-                <SheetTitle>Checklist</SheetTitle>
+                <SheetTitle>Branches</SheetTitle>
                 <div className="flex flex-wrap items-center gap-1">
                   {goalMenu(false)}
                   <Button type="button" size="icon-sm" variant="ghost" aria-label="Goal settings" onClick={() => openGoalSettings()}>
