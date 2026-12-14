@@ -595,3 +595,37 @@ describe('the review banner tone (redesign 2026-11)', () => {
     expect(banner.querySelector<HTMLElement>('[data-slot="status-dot"]')!.dataset.tone).toBe(expected.tone)
   })
 })
+
+describe('ReviewPanel local merge (#2807)', () => {
+  const taskRun = run('review', { branch: 'cez/r1', baseBranch: 'main', worktreePath: '/tmp/wt' })
+  const renderPanel = (record: ApiRun) =>
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter>
+          <ReviewPanel run={record} />
+          <Toaster />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+  it('merges only after the confirmation, and shows a refusal', async () => {
+    const sent = stubFetch({
+      'POST /api/v1/runs/r1/merge-local': () => jsonResponse({ error: 'check out main first' }, 409),
+    })
+    renderPanel(taskRun)
+    const posts = () => sent.filter((request) => request.path.endsWith('/merge-local'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Merge into main' }))
+    expect(posts()).toHaveLength(0)
+    fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
+
+    await waitFor(() => expect(posts()).toHaveLength(1))
+    expect(await screen.findByText('check out main first')).toBeTruthy()
+  })
+
+  it('offers no merge without a branch of its own', () => {
+    stubFetch()
+    renderPanel(run('review'))
+    expect(screen.queryByRole('button', { name: /Merge into/ })).toBeNull()
+  })
+})

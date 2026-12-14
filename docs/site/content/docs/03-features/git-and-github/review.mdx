@@ -28,4 +28,16 @@ Settings → project → Tasks → Review changes before finishing
 2. Start a non-autonomous task that changes files.
 3. Review the diff, send feedback, or accept the result.
 
+## Merge into the local base branch
+
+For a task with its own worktree, the review panel also offers **Merge into (base branch)**. After you confirm, it merges the task branch into your local base branch. It works without a remote and never pushes.
+
+The merge is refused, and your checkout is left as it was, when:
+
+- the project folder is not on the base branch or has uncommitted changes to tracked files
+- the task's worktree has uncommitted changes or is on another branch
+- the branches conflict
+- another task is working in the project folder
+- the project configures required checks, which a local merge does not run yet
+
 > **Good to know**: The review gate is off by default, and Autonomous mode skips it. In trunk mode, auto-land can commit changes and push them to the remote repository. The technical reference explains when this happens.
