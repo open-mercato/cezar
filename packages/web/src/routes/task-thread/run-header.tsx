@@ -206,7 +206,7 @@ function RunHeaderView({
         data-slot="run-header"
         data-tauri-drag-region={simple ? '' : undefined}
         className={simple
-          ? 'relative z-20 border-b border-border bg-background/95 px-3 py-2 backdrop-blur md:sticky md:top-0 md:px-6 md:py-2.5'
+          ? 'relative z-20 border-b border-border bg-background/95 px-3 py-3 backdrop-blur md:sticky md:top-0 md:px-6 md:py-4'
           : 'relative z-20 border-b border-border bg-background/95 px-3 pt-2 backdrop-blur md:sticky md:top-0 md:px-6 md:pt-3'}
       >
         <div className={cn('mx-auto w-full', !wide && 'max-w-[var(--measure)]')}>
