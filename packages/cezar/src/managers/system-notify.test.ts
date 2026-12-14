@@ -114,9 +114,17 @@ describe('sendSystemNotification', () => {
 
   it('without it runs the OS notifier and prints nothing', () => {
     vi.stubEnv('CEZ_DESKTOP_NOTIFY', '');
-    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    sendSystemNotification('t', 'b');
-    expect(write).not.toHaveBeenCalled();
-    if (systemNotifyCommand('t', 'b')) expect(execFile).toHaveBeenCalledTimes(1);
+    // Pinned to macOS, so the notifier branch runs on every CI machine.
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+    try {
+      const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      sendSystemNotification('Synthetic manager', 'Synthetic body');
+      expect(write).not.toHaveBeenCalled();
+      expect(execFile).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(execFile).mock.calls[0]!.slice(0, 2)).toEqual(['osascript', systemNotifyCommand('Synthetic manager', 'Synthetic body', 'darwin')!.args]);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
 });

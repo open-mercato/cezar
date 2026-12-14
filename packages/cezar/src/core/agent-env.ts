@@ -527,7 +527,7 @@ export function buildCheckEnv(
     if (value === undefined) continue;
     const key = name.toUpperCase();
     if (options.untrusted && GH_CREDENTIAL_NAMES.has(key)) continue;
-    if (key === 'CEZ_DESKTOP_NOTIFY') continue;
+    if (parentOnlyEnv(key)) continue;
     if (full || passthrough.has(key) || !isCheckCredential(key)) out[name] = value;
   }
   return out;
