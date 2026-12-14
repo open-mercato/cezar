@@ -23,6 +23,10 @@ describe('classifyAgentFailure — the agent CLIs\' own words (telemetry fingerp
     // Refreshes Claude Code could not store: the login is fine, so neither `auth` nor a retry.
     ["Failed to authenticate: OAuth access token could not be refreshed: can't save to the macOS Keychain. Unlock it, run claude outside any sandbox, retry, or sign in again", 'credential_store'],
     ['Failed to authenticate: OAuth access token could not be refreshed: the disk that holds the Claude Code config directory, or the disk quota on it, is full; delete files you no longer need on that disk and try again', 'disk_full'],
+    // A real rejection folded beside one of them (`claudeExitMessage`'s " | "): `auth`, as the latch says.
+    ["claude CLI exited with code 1 — Failed to authenticate: OAuth access token could not be refreshed: can't save to the macOS Keychain. Unlock it | Not logged in · Please run /login", 'auth'],
+    ['claude CLI exited with code 1 — Failed to refresh OAuth token: another Claude Code process is refreshing it | Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.', 'auth'],
+    ['claude CLI exited with code 1 — Failed to authenticate: OAuth access token could not be refreshed: the disk that holds the Claude Code config directory is full; try again | Not logged in · Please run /login', 'auth'],
     ['opencode: Provider is overloaded — retry at 2026-10-26T07:00:00.000Z', 'transient'],
     ['stream disconnected before completion: error sending request', 'transient'], // codex
     ['{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', 'transient'],

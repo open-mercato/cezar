@@ -11,7 +11,6 @@
 import { isDiskFullError } from '../disk-space.ts';
 import { isCopilotAuthFailure } from './copilot-ui-mapper.ts';
 import {
-  isDefinitiveProviderAuthFailure,
   isOauthRefreshContention,
   isOauthRefreshDiskFull,
   isOauthRefreshKeychainFailure,
@@ -67,11 +66,13 @@ export function classifyAgentFailure(error: string | undefined): AgentFailureCla
   const message = (error ?? '').replace(RUN_ERROR_PREFIX_RE, '');
   if (message === '') return 'other';
   // The host, not the provider: a full disk (9cdcedc3) — retrying would only fail again.
-  if (isDiskFullError(message) || isOauthRefreshDiskFull(message)) return 'disk_full';
-  // Before auth: "Failed to refresh OAuth token" reads like a dead login and is not one — unless the
-  // line is also a definitive dead login, which a retry would only meet again (it reaches `auth`).
-  if (OAUTH_REFRESH_RACE_RE.test(message) && !isDefinitiveProviderAuthFailure(message)) return 'transient';
-  if (isOauthRefreshKeychainFailure(message)) return 'credential_store';
+  if (isDiskFullError(message)) return 'disk_full';
+  // Claude Code's local refresh failures read like a dead login and are not one — unless the runtime
+  // latch sees a real rejection beside them (or a definitive one), which then reaches `auth` below.
+  const latches = isRuntimeProviderAuthFailure(message);
+  if (!latches && isOauthRefreshDiskFull(message)) return 'disk_full';
+  if (!latches && OAUTH_REFRESH_RACE_RE.test(message)) return 'transient';
+  if (!latches && isOauthRefreshKeychainFailure(message)) return 'credential_store';
   if (CONTENT_FLAGGED_RE.test(message)) return 'content_flagged';
   // Before usage_limit: "out of credits" is in its phrase set, but a top-up is not a reset window.
   if (BILLING_RES.some((re) => re.test(message))) return 'billing';
