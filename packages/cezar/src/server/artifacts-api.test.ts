@@ -7,7 +7,7 @@ import { runArtifactsEventSchema, runArtifactsResponseSchema } from '@open-merca
 import { MAX_ARTIFACT_BYTES } from '../runs/artifacts.ts';
 import { artifactsDir, RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
-import { artifactCsp, artifactPickerOrigins, artifactPickerTag, ARTIFACT_ZOOM_TAG, artifactsBaseUrl, artifactsFrame, openArtifact, sameFileInside } from './artifacts.ts';
+import { artifactCsp, artifactPickerOrigins, artifactPickerTag, artifactsBaseUrl, artifactsFrame, openArtifact, sameFileInside } from './artifacts.ts';
 import { artifactPickerScript } from './preview/picker-script.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
@@ -281,25 +281,6 @@ describe('GET /runs/:id/artifacts[/:name]', () => {
     expect(res.status).toBe(404);
     expect(await res.text()).not.toContain('secret</p>');
     expect(runArtifactsResponseSchema.parse(await (await get('')).json()).versions).toBeUndefined();
-  });
-
-  // `?zoom=1`: the pinch relay, appended to HTML only.
-  describe('?zoom=1', () => {
-    it('appends the relay to HTML, after the picker when both are asked, and to nothing else', async () => {
-      writeFileSync(join(dir, 'report.html'), '<p>hi</p>');
-      writeFileSync(join(dir, 'notes.md'), '# n\n');
-      expect(await (await get('/report.html?zoom=1')).text()).toBe(`<p>hi</p>${ARTIFACT_ZOOM_TAG}`);
-      const both = await (await get('/report.html?picker=1&zoom=1')).text();
-      expect(both).toBe(`<p>hi</p>${artifactPickerTag(['http://localhost', 'https://localhost'])}${ARTIFACT_ZOOM_TAG}`);
-      expect(await (await get('/notes.md?zoom=1')).text()).toBe('# n\n');
-      expect((await get('/report.html?zoom=yes')).status).toBe(400);
-    });
-
-    it('carries no </ before its own closing tag', () => {
-      const inner = ARTIFACT_ZOOM_TAG.slice(ARTIFACT_ZOOM_TAG.indexOf('<script>') + 8, ARTIFACT_ZOOM_TAG.lastIndexOf('</script>'));
-      expect(inner).not.toContain('</');
-      expect(inner).not.toContain('`');
-    });
   });
 
   // `?picker=1`: the Assets view's element picker, appended to HTML only, headers untouched.

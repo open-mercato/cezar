@@ -1,6 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react'
 
-import { artifactRefMessageSchema, artifactZoomMessageSchema } from '@open-mercato/cezar-api-client'
+import { artifactRefMessageSchema } from '@open-mercato/cezar-api-client'
 
 /**
  * The Assets frame's ONE inbound message (spec 2026-10-22-html-artifacts-and-impact, R4 "Ask and
@@ -44,30 +44,6 @@ export function useArtifactRefBridge(
       if (!frame || event.source !== frame) return
       const reference = parseArtifactRef(event.data)
       if (reference) latest.current(reference)
-    }
-    window.addEventListener('message', onMessage)
-    return () => window.removeEventListener('message', onMessage)
-  }, [frameRef])
-}
-
-/** `?zoom=1`: the server appends the pinch relay, which posts one zoom step per pinch. */
-export function withZoomRelay(url: string): string {
-  return `${url}${url.includes('?') ? '&' : '?'}zoom=1`
-}
-
-/** A pinch inside THIS frame (same source check as references) as a zoom step, +1 in or -1 out. */
-export function useArtifactZoomBridge(
-  frameRef: RefObject<HTMLIFrameElement | null>,
-  onStep: (direction: 1 | -1) => void,
-): void {
-  const latest = useRef(onStep)
-  latest.current = onStep
-  useEffect(() => {
-    const onMessage = (event: MessageEvent) => {
-      const frame = frameRef.current?.contentWindow
-      if (!frame || event.source !== frame) return
-      const parsed = artifactZoomMessageSchema.safeParse(event.data)
-      if (parsed.success) latest.current(parsed.data.direction)
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)

@@ -68,12 +68,10 @@ export type ArtifactNestedParam = z.infer<typeof artifactNestedParamSchema>;
 /**
  * `GET /runs/:id/artifacts/:name?v=<n>` — serve kept revision `n` (spec R4), same headers.
  * `picker=1` appends the Design Mode picker to an HTML artifact (other kinds are unchanged).
- * `zoom=1` appends the pinch relay (`artifactZoomMessageSchema`) to an HTML artifact.
  */
 export const artifactFileQuerySchema = z.object({
   v: z.string().regex(/^[1-9][0-9]{0,5}$/).optional(),
   picker: z.literal('1').optional(),
-  zoom: z.literal('1').optional(),
 });
 export type ArtifactFileQuery = z.infer<typeof artifactFileQuerySchema>;
 
@@ -108,10 +106,3 @@ export const artifactRefMessageSchema = z.object({
   label: z.string(),
 });
 export type ArtifactRefMessage = z.infer<typeof artifactRefMessageSchema>;
-
-/** The Assets frame's pinch relay: a trackpad pinch inside the sandboxed page, as one zoom step. */
-export const artifactZoomMessageSchema = z.object({
-  type: z.literal('cezar.artifact.zoom'),
-  direction: z.union([z.literal(1), z.literal(-1)]),
-});
-export type ArtifactZoomMessage = z.infer<typeof artifactZoomMessageSchema>;

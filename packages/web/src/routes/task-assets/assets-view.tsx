@@ -51,7 +51,7 @@ import {
   readViewFocus,
   writeViewFocus,
 } from './assets-model'
-import { useArtifactRefBridge, useArtifactZoomBridge, withZoomRelay, type ArtifactReference } from './artifact-bridge'
+import { useArtifactRefBridge, type ArtifactReference } from './artifact-bridge'
 import { AssetsAskComposer } from './ask-composer'
 import { AssetCommentsLayer, withPicker } from './asset-comments'
 
@@ -121,10 +121,6 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
   const zoomTo = (next: number) => {
     if (current) setZoomed({ name: current.name, zoom: next })
   }
-  // A pinch inside the page arrives through the relay; commenting stays at 100%.
-  useArtifactZoomBridge(frameRef, (direction) => {
-    if (current?.kind === 'html' && !commentMode) zoomTo(nextAssetZoom(zoom, direction))
-  })
   const frameKey = current ? `${current.name}@${current.updatedAt}#${reloads}v${viewing ?? ''}` : ''
 
   if (listing.isPending) {
@@ -475,7 +471,7 @@ function AssetBody({
             ref={frameRef}
             data-slot="assets-frame"
             title={artifactLabel(artifact)}
-            src={`${withZoomRelay(picker ? withPicker(raw) : raw)}#theme=${theme}`}
+            src={`${picker ? withPicker(raw) : raw}#theme=${theme}`}
             sandbox={ARTIFACT_IFRAME_SANDBOX}
             referrerPolicy="no-referrer"
             className="absolute top-0 left-0 h-full w-full border-0 bg-background"
@@ -619,29 +615,8 @@ function ZoomableImage({ src, alt, zoom, onZoom }: { src: string; alt: string; z
       onZoomRef.current(nextAssetZoom(zoomRef.current, pending < 0 ? 1 : -1))
       pending = 0
     }
-    // WebKit (the desktop app) sends a pinch as gesture events instead.
-    let last = 1
-    const onGestureStart = (event: Event) => {
-      event.preventDefault()
-      last = 1
-    }
-    const onGestureChange = (event: Event) => {
-      event.preventDefault()
-      const scale = (event as Event & { scale?: number }).scale ?? 1
-      if (!onZoomRef.current) return
-      if (scale / last > 1.15) onZoomRef.current(nextAssetZoom(zoomRef.current, 1))
-      else if (last / scale > 1.15) onZoomRef.current(nextAssetZoom(zoomRef.current, -1))
-      else return
-      last = scale
-    }
     pane.addEventListener('wheel', onWheel, { passive: false })
-    pane.addEventListener('gesturestart', onGestureStart)
-    pane.addEventListener('gesturechange', onGestureChange)
-    return () => {
-      pane.removeEventListener('wheel', onWheel)
-      pane.removeEventListener('gesturestart', onGestureStart)
-      pane.removeEventListener('gesturechange', onGestureChange)
-    }
+    return () => pane.removeEventListener('wheel', onWheel)
   }, [])
   return (
     // `m-auto` (not justify-center) centres the image without clipping its left edge once it overflows.
