@@ -1069,7 +1069,12 @@ async fn fetch_shell_update(app: &AppHandle, shell: &Shell) {
             Err(_) => shell.shell_update.finish(false, None),
         }
     } else {
-        let ok = update.download_and_install(|_, _| {}, || {}).await.is_ok();
+        // Download and install as two steps, so "Restart now" can tell which one runs: only the
+        // install replaces the app, and a restart that gave up on the download stops it here.
+        let ok = match update.download(|_, _| {}, || {}).await {
+            Ok(bytes) => shell.shell_update.start_install() && update.install(bytes).is_ok(),
+            Err(_) => false,
+        };
         shell.shell_update.finish(ok, None)
     };
     if let (Some(version), Some(window)) = (ready, app.get_webview_window("main")) {
@@ -1103,8 +1108,8 @@ fn restart_to_update(app: AppHandle, window: WebviewWindow, shell: tauri::State<
     std::thread::spawn(move || {
         // macOS and Linux install in place at the end of a fetch: restarting mid-replace could
         // start a half-swapped app, so let a newer fetch in flight finish and take what is ready
-        // then. Windows only holds bytes until here. Past the limit it is still downloading,
-        // which leaves the installed app alone.
+        // then. A download is waited on up to the limit and then abandoned (it never installs);
+        // an install is always waited out. Windows only holds bytes until here.
         if !cfg!(windows) && shell.shell_update.is_fetching() {
             splash_reset(&window, "Finishing the update download…", "");
             shell.shell_update.wait_for_fetch(RESTART_FETCH_WAIT, Duration::from_millis(250));

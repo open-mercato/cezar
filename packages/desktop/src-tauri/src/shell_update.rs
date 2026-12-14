@@ -26,8 +26,17 @@ enum Stage<T> {
     Idle,
     /// A newer version is downloading; the one ready before it (if any) stays usable meanwhile
     /// and comes back if this fetch fails.
-    Fetching { version: String, previous: Option<Ready<T>> },
+    Fetching { version: String, previous: Option<Ready<T>>, phase: Phase },
     Ready(Ready<T>),
+}
+
+/// Where a fetch is. Only `Installing` touches the installed app (macOS and Linux replace it in
+/// place); a restart gave up waiting on a download marks it `Abandoned`, so it never installs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    Downloading,
+    Installing,
+    Abandoned,
 }
 
 /// The one update the shell is fetching or holding.
@@ -72,7 +81,7 @@ impl<T> Pending<T> {
                 Stage::Ready(ready) => Some(ready),
                 _ => None,
             };
-            *stage = Stage::Fetching { version: found.to_owned(), previous };
+            *stage = Stage::Fetching { version: found.to_owned(), previous, phase: Phase::Downloading };
         }
         claim
     }
@@ -84,7 +93,7 @@ impl<T> Pending<T> {
         if !matches!(&*stage, Stage::Fetching { .. }) {
             return None;
         }
-        let Stage::Fetching { version, previous } = std::mem::replace(&mut *stage, Stage::Idle) else {
+        let Stage::Fetching { version, previous, .. } = std::mem::replace(&mut *stage, Stage::Idle) else {
             unreachable!("checked above")
         };
         if ok {
@@ -101,23 +110,56 @@ impl<T> Pending<T> {
         self.stage.lock().unwrap().ready().map(|ready| ready.version.clone())
     }
 
-    /// Whether a background fetch is under way — a second install must not run beside it.
+    /// Whether a background fetch is under way, downloading or installing — a second install
+    /// must not run beside it.
     pub fn is_fetching(&self) -> bool {
         matches!(&*self.stage.lock().unwrap(), Stage::Fetching { .. })
     }
 
-    /// Wait, up to `limit`, for a background fetch to end, so a restart never lands while the
-    /// plugin is replacing the app in place. True when nothing is in flight any more; on false the
-    /// fetch is still downloading, which never touches the installed app.
+    #[cfg(test)]
+    fn phase(&self) -> Option<Phase> {
+        match &*self.stage.lock().unwrap() {
+            Stage::Fetching { phase, .. } => Some(*phase),
+            _ => None,
+        }
+    }
+
+    /// The download is verified; the fetch may now replace the app. False when a restart gave up
+    /// on it meanwhile (`wait_for_fetch`) — the fetch must then not install.
+    pub fn start_install(&self) -> bool {
+        let mut stage = self.stage.lock().unwrap();
+        match &mut *stage {
+            Stage::Fetching { phase, .. } if *phase == Phase::Downloading => {
+                *phase = Phase::Installing;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Wait for a background fetch to end, so a restart never lands while the plugin is
+    /// replacing the app in place. A download is waited on for up to `limit`, then abandoned (it
+    /// never installs afterwards); an install is short and always waited out. True when the
+    /// fetch ended; false when it was abandoned mid-download.
     pub fn wait_for_fetch(&self, limit: Duration, poll: Duration) -> bool {
         let deadline = std::time::Instant::now() + limit;
-        while self.is_fetching() {
-            if std::time::Instant::now() >= deadline {
-                return false;
+        loop {
+            {
+                let mut stage = self.stage.lock().unwrap();
+                match &mut *stage {
+                    Stage::Fetching { phase, .. } if *phase == Phase::Downloading => {
+                        if std::time::Instant::now() >= deadline {
+                            *phase = Phase::Abandoned;
+                            return false;
+                        }
+                    }
+                    Stage::Fetching { phase: Phase::Abandoned, .. } => return false,
+                    Stage::Fetching { .. } => {}
+                    _ => return true,
+                }
             }
             std::thread::sleep(poll);
         }
-        true
     }
 
     /// What is still to be installed (Windows), taken once — by the restart or by the quit.
@@ -267,11 +309,42 @@ mod tests {
     }
 
     #[test]
-    fn waiting_for_a_fetch_is_bounded() {
+    fn waiting_on_a_download_is_bounded_and_abandons_it() {
         let pending: Pending<()> = Pending::default();
         assert!(pending.wait_for_fetch(Duration::ZERO, Duration::from_millis(1)), "nothing in flight");
         pending.begin("0.1.19");
         assert!(!pending.wait_for_fetch(Duration::from_millis(20), Duration::from_millis(5)));
+        assert_eq!(pending.phase(), Some(Phase::Abandoned));
+        assert!(!pending.start_install(), "a download the restart gave up on never installs");
+        assert!(pending.is_fetching(), "restart_app keeps its guard until the fetch ends");
+        assert_eq!(pending.finish(false, None), None);
+        assert!(!pending.is_fetching());
+    }
+
+    #[test]
+    fn a_restart_past_the_cap_still_waits_for_an_install() {
+        let pending: std::sync::Arc<Pending<()>> = std::sync::Arc::new(Pending::default());
+        pending.begin("0.1.19");
+        assert!(pending.start_install());
+        assert!(pending.is_fetching());
+        let fetcher = pending.clone();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            fetcher.finish(true, None);
+        });
+        // The cap is already spent: an install is waited out regardless.
+        assert!(pending.wait_for_fetch(Duration::ZERO, Duration::from_millis(5)));
+        assert_eq!(pending.ready_version(), Some("0.1.19".into()));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn an_install_starts_only_from_a_download() {
+        let pending: Pending<()> = Pending::default();
+        assert!(!pending.start_install());
+        pending.begin("0.1.19");
+        assert!(pending.start_install());
+        assert!(!pending.start_install());
     }
 
     fn install(version: &str, active: bool, registry: bool) -> Install {
