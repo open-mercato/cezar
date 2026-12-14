@@ -17,6 +17,7 @@ describe('classifyAgentFailure — the agent CLIs\' own words (telemetry fingerp
     ["You've hit your 5-hour limit · resets 3:10pm (UTC)", 'usage_limit'], // d1523f7c
     ['Error running remote compact task: workspace routing discovery failed', 'transient'], // 5919c71a codex
     ['Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh. This is usually transient; retry in a minute, and if it persists close other Claude Code processes or sign in again', 'transient'], // 204c5e03
+    ['Failed to authenticate: OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock', 'transient'], // Claude Code 2.1.3xx wording
     ['opencode: Provider is overloaded — retry at 2026-10-26T07:00:00.000Z', 'transient'],
     ['stream disconnected before completion: error sending request', 'transient'], // codex
     ['{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', 'transient'],

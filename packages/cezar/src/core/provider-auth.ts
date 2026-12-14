@@ -267,7 +267,28 @@ const RUNTIME_API_KEY_FAILURE_PATTERNS = [
   /(?:^|\r?\n)\s*(?:error\s*[:=-]\s*)?(?:(?:http\s+)?401\b[\s:=-]*)?(?:(?:revoked|expired|invalid)\s+(?:api[-\s]?key|x-api-key)|(?:api[-\s]?key|x-api-key)\s+(?:(?:is|was|has been)\s+)?(?:revoked|expired|invalid))\s*(?:[.!]|$)/im,
 ] as const;
 
+/** Claude Code losing the OAuth refresh race to another of its processes on the same login
+ *  (204c5e03): "…another Claude Code process is refreshing it…" and, since 2.1.3xx,
+ *  `OAuthRefreshLockTimeoutError`'s "…another Claude Code process is holding the refresh lock". */
+const OAUTH_REFRESH_RACE_PATTERN = /\banother claude code process is (?:refreshing|holding the refresh lock)\b/i;
+
+/** Whether Claude Code lost the OAuth refresh race: transient, the stored login is untouched. */
+export function isOauthRefreshContention(message: string): boolean {
+  return OAUTH_REFRESH_RACE_PATTERN.test(message);
+}
+
+/** A refresh Claude Code never sent or could not store (`OAuthRefreshStoreRefusedError`,
+ *  `OAuthRefreshDiskFullError`): the stored login is untouched, and signing in again fixes neither. */
+const LOCAL_REFRESH_FAILURE_PATTERNS = [
+  OAUTH_REFRESH_RACE_PATTERN,
+  /\bcould not be refreshed: can'?t save to the macos keychain\b/i,
+  /\bcould not be refreshed: the disk\b[^\n]{0,120}\bis full\b/i,
+] as const;
+
 export function isRuntimeProviderAuthFailure(message: string): boolean {
+  // Claude Code wraps these in "Failed to authenticate: …", which would otherwise latch a live login.
+  if (!isDefinitiveProviderAuthFailure(message)
+    && LOCAL_REFRESH_FAILURE_PATTERNS.some((pattern) => pattern.test(message))) return false;
   return [...RUNTIME_AUTH_FAILURE_PATTERNS, ...RUNTIME_API_KEY_FAILURE_PATTERNS]
     .some((pattern) => pattern.test(message));
 }

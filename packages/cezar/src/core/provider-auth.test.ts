@@ -41,6 +41,7 @@ import {
   copilotAcpAnswered,
   defaultRunProviderCommand,
   isDefinitiveProviderAuthFailure,
+  isOauthRefreshContention,
   isRuntimeProviderAuthFailure,
   probeCwdFallback,
   providerAuthChecksDisabled,
@@ -242,6 +243,25 @@ describe('runtime provider authentication failures', () => {
   ])('latches the vendor auth failure from %s', (_group, message, definitive) => {
     expect(isRuntimeProviderAuthFailure(message)).toBe(true);
     expect(isDefinitiveProviderAuthFailure(message)).toBe(definitive);
+  });
+
+  // Claude Code wraps local refresh failures in "Failed to authenticate: …"; the stored login is
+  // fine, so latching them made several parallel tasks on one account demand a Reconnect.
+  it.each([
+    'Failed to authenticate: Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh. This is usually transient; retry in a minute, and if it persists close other Claude Code processes or sign in again',
+    'Failed to authenticate: OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock',
+    'claude CLI exited with code 1 — Failed to authenticate: Could not refresh your login because another Claude Code process is refreshing it (or exited mid-refresh) . Try again in a minute; if it keeps happening, close other Claude Code windows or sign in again with /login',
+    "Failed to authenticate: OAuth access token could not be refreshed: can't save to the macOS Keychain. Unlock it, run claude outside any sandbox, retry, or sign in again",
+    'Failed to authenticate: OAuth access token could not be refreshed: the disk that holds the Claude Code config directory, or the disk quota on it, is full; delete files you no longer need on that disk and try again',
+  ])('does not latch a refresh that failed locally: %s', (message) => {
+    expect(isRuntimeProviderAuthFailure(message)).toBe(false);
+    expect(isOauthRefreshContention(message)).toBe(!/keychain|disk/i.test(message));
+  });
+
+  it('still latches a dead login that mentions the refresh race', () => {
+    const message = 'Failed to authenticate: OAuth session expired and could not be refreshed (another Claude Code process is refreshing it)';
+    expect(isRuntimeProviderAuthFailure(message)).toBe(true);
+    expect(isDefinitiveProviderAuthFailure(message)).toBe(true);
   });
 
   it.each([

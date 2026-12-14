@@ -10,7 +10,7 @@
 
 import { isDiskFullError } from '../disk-space.ts';
 import { isCopilotAuthFailure } from './copilot-ui-mapper.ts';
-import { isRuntimeProviderAuthFailure } from './provider-auth.ts';
+import { isOauthRefreshContention, isRuntimeProviderAuthFailure } from './provider-auth.ts';
 import { isUsageLimitMessage } from './usage-limit.ts';
 
 export type AgentFailureClass = 'transient' | 'auth' | 'billing' | 'usage_limit' | 'context_too_large' | 'disk_full' | 'content_flagged' | 'other';
@@ -18,9 +18,9 @@ export type AgentFailureClass = 'transient' | 'auth' | 'billing' | 'usage_limit'
 /** The prefixes `run.ts` puts in front of the agent's own error. */
 const RUN_ERROR_PREFIX_RE = /^(?:continue failed: |step "[^"]*" failed: )/;
 
-/** Claude Code losing the OAuth refresh race to another of its processes on the same login (204c5e03)
- *  — cezar's own parallelism causes it, and the CLI itself says to retry in a minute. */
-const OAUTH_REFRESH_RACE_RE = /\banother claude code process is refreshing\b/i;
+/** Claude Code losing the OAuth refresh race (204c5e03) — cezar's own parallelism causes it, and the
+ *  CLI itself says to retry in a minute. One matcher with the runtime auth latch, so neither drifts. */
+const OAUTH_REFRESH_RACE_RE = { test: (message: string): boolean => isOauthRefreshContention(message) };
 
 const BILLING_RES = [
   /\bcredit balance is too low\b/i, // claude (7d0a1d6d)
