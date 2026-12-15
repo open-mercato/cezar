@@ -56,7 +56,7 @@ function Note({ tone, children, slot }: { tone: 'conflict' | 'success' | 'danger
   return (
     <p data-slot={slot} className={cn('flex items-start gap-2 text-ui', tone === 'danger' ? 'text-danger' : tone === 'muted' ? 'text-muted-foreground' : 'text-foreground')}>
       <span aria-hidden="true" className={cn(
-        'mt-0.5 inline-grid size-4 shrink-0 place-items-center rounded-full border text-[10px] font-bold',
+        'mt-0.5 inline-grid size-4 shrink-0 place-items-center rounded-full border text-micro font-bold',
         tone === 'success' ? 'border-success/40 bg-success/10 text-success'
           : tone === 'danger' ? 'border-danger/40 bg-danger/10 text-danger'
             : tone === 'conflict' ? 'border-conflict/40 bg-conflict/10 text-conflict' : 'border-border text-soft-foreground',
@@ -118,7 +118,8 @@ export function ConflictMergeActions({ decision, phase, base, method, managerId,
     }
   }
   const start = () => call(
-    { ...(autoMerge ? { mergeWhenResolved: true } : {}), ...(autoMerge && method ? { method } : {}) },
+    // Always explicit: the server keeps the card's earlier choice when the field is absent.
+    { mergeWhenResolved: autoMerge, ...(autoMerge && method ? { method } : {}) },
     (result) => (result.resolveConflicts.continued ? 'Sent to the PR’s task — resolving conflicts' : 'Started a task to resolve the conflicts'),
   )
   const toggle = (on: boolean) => {
@@ -188,6 +189,7 @@ export function ConflictMergeActions({ decision, phase, base, method, managerId,
             ) : null}
             {reject}{extra}
           </>)}
+          {box}
         </>
       ) : phase === 'fork' ? (
         <>

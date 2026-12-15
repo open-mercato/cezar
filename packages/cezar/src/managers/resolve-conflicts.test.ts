@@ -320,6 +320,16 @@ describe('resolve conflicts on a merge card', () => {
     expect(card().status).toBe('done');
   });
 
+  it('starts one resolve when two starts race', async () => {
+    runs = [run({ id: 'owner', pullRequestUrl: 'https://github.com/example-org/demo/pull/7' })];
+    const { engine, id, actionId } = await setup();
+
+    const [first, second] = await Promise.all([engine.resolveConflicts(id, actionId, {}), engine.resolveConflicts(id, actionId, {})]);
+
+    expect([first, second].filter((result) => 'error' in result)).toEqual([expect.objectContaining({ status: 409 })]);
+    expect(requests.filter((request) => request.path.endsWith('/runs/owner/messages'))).toHaveLength(1);
+  });
+
   it('fails once the task ended after the resolve began with the PR still conflicting', async () => {
     runs = [run({ id: 'owner', status: 'running', pullRequestUrl: PR })];
     const { engine, id, actionId, card } = await setup();

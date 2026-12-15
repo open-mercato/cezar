@@ -861,6 +861,8 @@ export class ManagerEngine {
   private readonly resolveChecking = new Set<string>();
   private readonly resolveCheckedAt = new Map<string, number>();
   private readonly resolveEndedAgain = new Set<string>();
+  /** Merge cards whose Resolve conflicts is starting now: a second start is refused, never sent twice. */
+  private readonly resolveStarting = new Set<string>();
   private started = false;
   private disposed = false;
 
@@ -6617,6 +6619,25 @@ export class ManagerEngine {
       return { resolveConflicts };
     }
     if (current && !current.failed && !current.resolvedAt) return { error: 'Conflicts are already being resolved.', status: 409 };
+    // Two tabs (or the phone) starting at once would both pass the check above across the awaits below.
+    if (this.resolveStarting.has(actionId)) return { error: 'Conflicts are already being resolved.', status: 409 };
+    this.resolveStarting.add(actionId);
+    try {
+      return await this.startResolve(id, actionId, manager, { ...card, action }, options);
+    } finally {
+      this.resolveStarting.delete(actionId);
+    }
+  }
+
+  private async startResolve(
+    id: string,
+    actionId: string,
+    manager: Manager,
+    card: Extract<ManagerMessage, { kind: 'action' }> & { action: Extract<Extract<ManagerMessage, { kind: 'action' }>['action'], { type: 'merge-pr' }> },
+    options: (base: ManagerResolveConflicts) => ManagerResolveConflicts,
+  ): Promise<ManagerResolveConflictsResponse | ManagerRefusal> {
+    const action = card.action;
+    const current = card.resolveConflicts;
     const source = (await this.sources(manager)).find((candidate) => candidate.id === action.projectId && candidate.available);
     if (!source) return { error: `This manager is no longer connected to ${action.projectId}.`, status: 409 };
     if (accessRefusal(manager, action)) return { error: accessRefusal(manager, action)!, status: 403 };
@@ -6708,7 +6729,10 @@ export class ManagerEngine {
     this.resolveCheckedAt.set(actionId, this.now());
     try {
       const card = this.deps.store.message(id, actionId);
-      if (card?.kind !== 'action' || card.action.type !== 'merge-pr' || card.status !== 'pending' || !card.resolveConflicts || card.resolveConflicts.failed) return;
+      if (card?.kind !== 'action' || card.action.type !== 'merge-pr' || card.status !== 'pending' || !card.resolveConflicts || card.resolveConflicts.failed) {
+        this.resolveCheckedAt.delete(actionId);
+        return;
+      }
       const action = card.action;
       // The task just ended: its head now is what it pushed. A later end (the same task continued) replaces it.
       if (ended) await this.capturePushedHead(id, actionId);

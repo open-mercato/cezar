@@ -110,7 +110,7 @@ describe('merge card with conflicts (design variant A)', () => {
     // Skip sits in the same row as Resolve conflicts.
     expect(screen.getByRole('button', { name: 'Resolve conflicts' }).parentElement?.textContent).toContain('Skip')
     fireEvent.click(screen.getByRole('button', { name: 'Resolve conflicts' }))
-    await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', {}))
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', { mergeWhenResolved: false }))
   })
 
   it('sends Merge when resolved with the card’s method when ticked first', async () => {
@@ -193,7 +193,18 @@ describe('merge card with conflicts (design variant A)', () => {
     expect(document.querySelector('[data-slot="goal-merge-resolve-failed"]')?.textContent).toContain('Couldn’t resolve: the task failed.')
     expect(screen.getByRole('link', { name: 'Open the task' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
-    await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', {}))
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', { mergeWhenResolved: false }))
+  })
+
+  it('turns Merge when resolved off on Try again when the user unticks it', async () => {
+    api.live = { mergeable: 'conflicting' }
+    renderCard(resolving({ mergeWhenResolved: true, method: 'squash', failed: { reason: 'the task failed', at: '2026-12-04T08:30:00.000Z' } }))
+    const box = screen.getByRole('checkbox', { name: /Merge when resolved/ }) as HTMLInputElement
+    expect(box.checked).toBe(true)
+    fireEvent.click(box)
+    expect(api.resolve).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', { mergeWhenResolved: false }))
   })
 
   it('offers no button for a fork it cannot push to', () => {
