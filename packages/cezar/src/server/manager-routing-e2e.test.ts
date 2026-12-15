@@ -151,9 +151,9 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     expect(made).toBeDefined();
     expect(made!.taskRefs.map((ref) => ref.runId)).toEqual(['run-1']);
     expect((await userMessage(id, text)).landed).toEqual({ kind: 'new-goal', goalId: made!.id, goalTitle: 'Make search faster', task: { projectId: made!.taskRefs[0]!.projectId, runId: 'run-1' } });
-    // The new goal says where it came from.
+    // The new goal opens with the user's request, where they said it.
     const thread = await messages(id, made!.id);
-    expect(thread.some((message) => message.kind === 'notice' && message.text === 'Started from the workspace chat.')).toBe(true);
+    expect(thread[0]).toMatchObject({ kind: 'user', text, via: 'the workspace chat' });
   }, 120_000);
 
   it('files one small request in Quick tasks, even when the manager names no goal', async () => {

@@ -4750,7 +4750,7 @@ describe('ManagerEngine', () => {
       });
 
       it('approving a new-goal proposal enqueues its kickoff as seeded so direct workspace chat runs ahead of it', async () => {
-        const { engine, id } = await setup();
+        const { engine, id, goals } = await setup();
         backend.scripts.push({ hold: true }, say('Direct workspace reply'), say('Seeded goal reply'));
         engine.send(id, 'First active turn');
         await vi.waitFor(() => expect(backend.open).toHaveLength(1));
@@ -4767,6 +4767,9 @@ describe('ManagerEngine', () => {
         };
         store.persistMessage(id, proposalCard);
         await engine.decide(id, proposalCard.id, 'approve', {}, false, undefined, 'new-goal');
+        // Goal opening variant B: the thread opens with the request, labelled with where it was said.
+        const made = goals.list(id).find((goal) => goal.title === 'Example seeded goal')!;
+        expect(goals.allMessages(id, made.id)).toEqual([expect.objectContaining({ kind: 'user', text: 'Seeded goal kickoff text', via: 'the workspace chat' })]);
 
         // User sends a direct message in workspace chat after the proposal was approved.
         engine.send(id, 'Direct workspace follow-up');
