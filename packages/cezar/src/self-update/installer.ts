@@ -12,14 +12,9 @@
  * exists, so a killed install never leaves a half version `listInstalled` could offer.
  */
 
-<<<<<<< HEAD
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
-=======
-import { spawn, spawnWindowsNpm } from '../core/process-launch.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
->>>>>>> ee4783c (perf: delete large trees off the server's event loop (#2852))
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -89,7 +84,7 @@ export async function installFromLocal(packageRoot: string, opts: InstallOptions
     if (!tarball) throw new Error('npm pack produced no tarball');
     // A local reinstall replaces the previous local build of the same version — it is the
     // point of the exercise when iterating on a checkout.
-    rmSync(versionDir(id, env), { recursive: true, force: true });
+    await removeTree(versionDir(id, env));
     await installSpec(id, join(packDir, tarball), { version, source: 'local' }, opts, []);
   } finally {
     await removeTree(packDir).catch(() => {});
@@ -155,27 +150,11 @@ async function installSpec(
     }
     const entry = join(staging, 'node_modules', ...PACKAGE_NAME.split('/'), 'dist', 'index.js');
     if (!existsSync(entry)) throw new Error('install finished but the entry file is missing');
-<<<<<<< HEAD
     // A stale complete install of the same id (registry re-install after a manual delete of
     // the manifest, say) is replaced wholesale.
-    rmSync(versionDir(id, env), { recursive: true, force: true });
+    await removeTree(versionDir(id, env));
     renameSync(staging, versionDir(id, env));
     writeManifest(id, { ...manifest, installedAt: new Date().toISOString() }, env);
-=======
-    // The commit runs under the prune's lock, so a prune never trashes the id mid-swap. A lock
-    // still held after the wait is not worth failing an update over.
-    const release = await acquireVersionsLock({ env, waitMs: 30_000 });
-    if (!release) opts.onLog?.('versions/.lock is still held — installing anyway');
-    try {
-      // A stale complete install of the same id (registry re-install after a manual delete of
-      // the manifest, say) is replaced wholesale.
-      await removeTree(versionDir(id, env));
-      renameSync(staging, versionDir(id, env));
-      writeManifest(id, { ...manifest, installedAt: new Date().toISOString() }, env);
-    } finally {
-      release?.();
-    }
->>>>>>> ee4783c (perf: delete large trees off the server's event loop (#2852))
     opts.onLog?.(`installed ${id}`);
   } catch (error) {
     await removeTree(staging).catch(() => {});

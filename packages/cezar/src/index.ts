@@ -441,7 +441,6 @@ async function serveCommand(
   const checks = await detectEnvironment();
   const repo = await getRepoInfo(repoRoot);
 
-<<<<<<< HEAD
   // Startup reconcile (spec 006): sweep worktrees whose run no longer exists.
   if (repo) {
     const orphans = await pruneOrphans(repoRoot, new Set(store.listRuns().map((r) => r.id)), id => manager.lifecycle.allowOrphanPrune(id)).catch(
@@ -459,15 +458,6 @@ async function serveCommand(
       console.log(`  reclaimed ${reclaimed.length} old worktree(s), branch kept: ${reclaimed.map((id) => id.slice(0, 8)).join(', ')}`);
     }
   }
-=======
-  // Task files whose task is gone (spec 2026-11-19-worktree-disk-usage); never blocks boot.
-  setImmediate(() => {
-    store.sweepOrphanTaskFiles().then((swept) => {
-      const count = swept.artifacts.length + swept.dispatch.length;
-      if (count > 0) console.log(`  removed ${count} leftover task file set(s) of deleted tasks`);
-    }).catch(() => { /* best effort */ });
-  });
->>>>>>> ee4783c (perf: delete large trees off the server's event loop (#2852))
 
   let webhookPort = preferredPort;
   const webhooks = webhooksEnabled() ? new WebhookCoordinator({

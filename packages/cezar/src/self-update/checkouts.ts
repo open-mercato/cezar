@@ -7,14 +7,9 @@
  * switch itself is `linkCheckout` in layout.ts.
  */
 
-<<<<<<< HEAD
 import { execFile } from 'node:child_process';
-import { cpSync, existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
-=======
-import { execFile } from '../core/process-launch.ts';
 import { cpSync, existsSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
->>>>>>> ee4783c (perf: delete large trees off the server's event loop (#2852))
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 

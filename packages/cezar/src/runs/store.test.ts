@@ -2394,17 +2394,12 @@ describe('RunStore — per-record salvage of records this version cannot read (P
     expect(saved.find((r) => r.id === 'future-1')).toEqual(unreadable); // byte-for-byte the element that came in
   });
 
-  it('deleteRun removes a salvaged record and its companions, and it stays gone after the next save', async () => {
+  it('deleteRun removes a salvaged record and its companions, and it stays gone after the next save', () => {
     write([unreadable, readable]);
     const store = RunStore.open(dataDir); // creates <dataDir>/runs
     writeFileSync(join(dataDir, 'runs', 'future-1.ndjson'), '{"type":"note"}\n', 'utf8');
     expect(store.deleteRun('future-1')).toBe(true);
     expect(existsSync(join(dataDir, 'runs', 'future-1.ndjson'))).toBe(false);
-<<<<<<< HEAD
-=======
-    // A review's exported PR goes with the task, off the event loop.
-    await vi.waitFor(() => expect(existsSync(prCheckoutDir(dataDir, 'future-1'))).toBe(false));
->>>>>>> ee4783c (perf: delete large trees off the server's event loop (#2852))
     store.flush();
     expect(onDisk().map((r) => r.id)).toEqual(['good-1']);
     expect(store.deleteRun('future-1')).toBe(false);

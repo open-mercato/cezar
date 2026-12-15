@@ -2385,54 +2385,13 @@ export class RunStore extends EventEmitter {
     }
   }
 
-<<<<<<< HEAD
-=======
-  /** Launched by an automation, itself or through its dispatch root — the cockpit's
-   *  Regular/Automations split (`web/src/lib/task-origin.ts`). Salvaged records count as regular. */
-  private isAutomationRun(id: string): boolean {
-    const own = (run: RunRecord | undefined) =>
-      !!run && !run.deferredBinding && !!(run.automation ?? run.automationTrigger ?? run.automationTracker);
-    const run = this.runs.get(id);
-    if (own(run)) return true;
-    const root = run?.dispatch?.rootRunId;
-    return root !== undefined && root !== id && own(this.runs.get(root));
-  }
-
-  /** Startup sweep: artifacts and dispatch trees whose task is gone (spec
-   *  2026-11-19-worktree-disk-usage). Never throws. */
-  async sweepOrphanTaskFiles(): ReturnType<typeof sweepOrphanTaskFiles> {
-    // Behind an index that did not load in full (or is empty), every task looks gone: sweep nothing,
-    // the same guard as the layout prune.
-    const health = this.getIndexReadHealth();
-    if (health.state !== 'complete' || health.omittedRuns > 0 || this.runs.size === 0) return { artifacts: [], dispatch: [] };
-    const known = new Set([...this.runs.keys(), ...this.salvaged.keys()]);
-    const roots = new Set<string>();
-    for (const run of this.runs.values()) if (run.dispatch?.rootRunId) roots.add(run.dispatch.rootRunId);
-    return sweepOrphanTaskFiles(this.dataDir, known, roots);
-  }
-
->>>>>>> ee4783c (perf: delete large trees off the server's event loop (#2852))
   /** Per-run files die on EVERY path a task leaves the store by: deletion and retention. */
   private deleteRunFiles(id: string): void {
     try {
-<<<<<<< HEAD
       rmSync(this.eventsPath(id), { force: true });
       rmSync(this.handoffPath(id), { force: true }); // spec 007: the journal goes with the task
       rmSync(this.imagesDir(id), { recursive: true, force: true }); // agent screenshots
       rmSync(artifactsDir(this.dataDir, id), { recursive: true, force: true });
-=======
-      // A dispatch tree outlives its root while a member remains (they share CEZ_TREE_DIR).
-      const tree = root ?? id;
-      if (![...this.runs.values()].some((run) => run.id === tree || run.dispatch?.rootRunId === tree)) {
-        this.removeTreeInBackground(join(this.dataDir, 'dispatch', tree));
-      }
-      rmSync(this.eventsPath(id), { force: true });
-      this.removeTreeInBackground(reviewPublishDir(this.dataDir, id));
-      rmSync(this.handoffPath(id), { force: true }); // spec 007: the journal goes with the task
-      this.removeTreeInBackground(this.imagesDir(id)); // agent screenshots
-      this.removeTreeInBackground(artifactsDir(this.dataDir, id));
-      this.removeTreeInBackground(prCheckoutDir(this.dataDir, id)); // a full repository copy
->>>>>>> ee4783c (perf: delete large trees off the server's event loop (#2852))
       // Unsent drafts go with the task (#939): a draft for a run that no longer exists is
       // unreachable by definition, and it may be holding megabytes of pasted screenshots.
       deleteRunDrafts(this.dataDir, id);
