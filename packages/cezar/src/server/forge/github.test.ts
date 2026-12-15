@@ -1610,8 +1610,8 @@ describe('fetchPrChecks (#664)', () => {
       expect(await glyphFor('SUCCESS', [{ status: 'COMPLETED', conclusion: 'ACTION_REQUIRED' }])).toBe('pending');
     });
 
-    it('treats a user-cancelled latest suite as neutral, not failing', async () => {
-      expect(await glyphFor('SUCCESS', [{ status: 'COMPLETED', conclusion: 'CANCELLED' }])).toBe('passing');
+    it('reads a cancelled latest suite as pending: not failing, but never green without its check runs', async () => {
+      expect(await glyphFor('SUCCESS', [{ status: 'COMPLETED', conclusion: 'CANCELLED' }])).toBe('pending');
     });
 
     it('ignores a third-party app suite stuck QUEUED with zero runs', async () => {

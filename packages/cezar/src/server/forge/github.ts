@@ -371,7 +371,7 @@ const ghCheckSuitesSchema = z
   })
   .nullish();
 
-// CANCELLED is deliberately absent: a user-cancelled latest suite is neutral, not a failure (#2064 review).
+// CANCELLED is not here (a user cancel is not a failure) but is not a pass either: see `headChecksGlyph`.
 const SUITE_FAILURES = ['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE'];
 
 /**
@@ -405,7 +405,8 @@ export function headChecksGlyph(
     if (status !== 'COMPLETED') pending = true;
     else if (SUITE_FAILURES.includes(conclusion)) return 'failing';
     // A fork PR's run waiting for a maintainer's approval: not run yet, so not a pass.
-    else if (conclusion === 'ACTION_REQUIRED') pending = true;
+    // A cancelled latest suite under a green rollup never reported its check runs: unverified, so not green.
+    else if (conclusion === 'ACTION_REQUIRED' || conclusion === 'CANCELLED') pending = true;
   }
   return pending ? 'pending' : rollup;
 }
