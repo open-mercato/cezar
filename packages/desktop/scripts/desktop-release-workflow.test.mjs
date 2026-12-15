@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -301,7 +301,7 @@ esac
       const dir = mkdtempSync(path.join(tmpdir(), 'desktop-publish-'))
       try {
         const bin = path.join(dir, 'bin')
-        execFileSync('mkdir', [bin])
+        mkdirSync(bin)
         writeFileSync(path.join(bin, 'gh'), GH_STUB, { mode: 0o755 })
         if (node) writeFileSync(path.join(bin, 'node'), node, { mode: 0o755 })
         writeFileSync(path.join(dir, 'assets'), `${ASSETS.join('\n')}\n`)
@@ -335,7 +335,7 @@ esac
     it('stops without publishing when the asset listing fails', () => {
       const run = publishStep({ failView: true })
       expect(run.status).not.toBe(0)
-      expect(run.calls).not.toContain('delete-asset desktop-v9.9.9 Cezar')
+      expect(run.left).toEqual(ASSETS)
       expect(run.published).toBe(false)
     })
 
@@ -349,7 +349,7 @@ esac
     it('stops without publishing when grep fails on the pattern instead of reading it as no match', () => {
       const run = publishStep({ node: "#!/usr/bin/env bash\necho '('\n" })
       expect(run.status).not.toBe(0)
-      expect(run.calls).not.toContain('delete-asset desktop-v9.9.9 Cezar')
+      expect(run.left).toEqual(ASSETS)
       expect(run.published).toBe(false)
     })
   })
