@@ -152,7 +152,7 @@ vi.mock('@/api/attention-skips', async (importOriginal) => {
 // A routine filed under g1 when mocks.goalRoutine is set; nothing otherwise.
 vi.mock('../routines-source', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useWorkspaceRoutines: () => ({ loading: false, routines: mocks.goalRoutine ? [{
+  useWorkspaceRoutines: () => ({ loading: false, automationsOff: false, projects: [], routines: mocks.goalRoutine ? [{
     id: 'job:j1', title: 'Nightly sweep', source: { kind: 'job', managerId: 'ws', job: { id: 'j1', name: 'Nightly sweep', prompt: 'p', everyMinutes: 60, enabled: true } },
     goalId: 'g1', on: true, pausedWithGoal: false, pending: false, when: mocks.goalRoutineWhen, what: { kind: 'ask', prompt: 'p' }, report: 'every',
     whenValue: { k: 'every', minutes: 60 }, raw: 'every 60m', triggerKind: 'schedule', runs7d: 0, runs: [], canRunNow: true,
