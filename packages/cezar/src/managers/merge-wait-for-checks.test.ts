@@ -1,0 +1,172 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ManagerMessage } from '@open-mercato/cezar-contract';
+import { ManagerEngine } from './engine.ts';
+import { GoalsStore } from './goals-store.ts';
+import { ManagerStore } from './store.ts';
+
+type CheckState = 'passing' | 'failing' | 'pending';
+
+describe('Merges › Wait for checks to finish', () => {
+  let home: string;
+  let engine: ManagerEngine | undefined;
+  let clock: number;
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'cez-merge-checks-'));
+    vi.stubEnv('CEZ_HOME', home);
+    clock = Date.parse('2026-12-01T10:00:00.000Z');
+  });
+
+  afterEach(async () => {
+    await engine?.shutdown();
+    engine = undefined;
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  async function setup(settings: { mergeProposals?: 'card' | 'auto'; mergeWaitForChecks?: boolean } = {}) {
+    const store = new ManagerStore(() => {});
+    const goalsStore = new GoalsStore(() => {});
+    const pr = { checks: [] as CheckState[], head: 'a'.repeat(40), state: 'open' };
+    const mergeCalls: number[] = [];
+    engine = new ManagerEngine({
+      store,
+      goalsStore,
+      emit: () => {},
+      projects: async () => [{ id: 'demo', name: 'Demo', root: home, available: true, runs: () => [], automationFailures: () => [] }],
+      github: {
+        list: async () => ({ prs: [], issues: [], available: true }),
+        refStatus: async () => ({ available: true, prs: {}, issues: {}, recheckAfterMs: null }),
+      },
+      defaultRunner: async () => 'claude',
+      accountError: async () => null,
+      request: async (path) => {
+        if (path.includes('/github/prs/42/merge-state')) {
+          return Response.json({
+            available: true,
+            mergeState: {
+              number: 42,
+              title: 'Synthetic PR title',
+              url: 'https://github.com/example-org/demo/pull/42',
+              headSha: pr.head,
+              state: pr.state,
+              isDraft: false,
+              mergeable: 'mergeable',
+              checks: pr.checks.map((state, index) => ({ name: `check-${index}`, state, required: null })),
+            },
+          });
+        }
+        return Response.json({ ok: true });
+      },
+      merge: async (_projectId, number, input) => {
+        if (pr.checks.some((state) => state !== 'passing')) throw new Error('required checks are not passing');
+        mergeCalls.push(number);
+        return { number, url: `https://github.com/example-org/demo/pull/${number}`, method: input.method, merged: true, outcome: 'merged', mergeCommitSha: 'b'.repeat(40) };
+      },
+      costVisible: () => false,
+      now: () => clock,
+    });
+    const created = await engine.create({ name: 'Workspace', instructions: 'Watch the demo workspace', projects: ['demo'], cronMinutes: 0, ...settings });
+    if ('error' in created) throw new Error(created.error);
+    const goal = goalsStore.create(created.id, { title: 'Synthetic goal', projects: ['demo'] }, new Date(clock).toISOString());
+    return { engine, store, goalsStore, pr, mergeCalls, id: created.id, goal };
+  }
+
+  const mergeCards = (store: ManagerStore, id: string) =>
+    store.messages(id).filter((message): message is Extract<ManagerMessage, { kind: 'action' }> => message.kind === 'action' && message.action.type === 'merge-pr');
+  const merge42 = { type: 'merge-pr' as const, projectId: 'demo', number: 42, method: 'squash' as const };
+
+  it('holds the card while checks run and proposes it once they finish', async () => {
+    const { engine, store, pr, id } = await setup({ mergeWaitForChecks: true });
+    pr.checks = ['passing', 'pending'];
+    const proposed = await engine.propose(id, { action: merge42, reason: 'Ready' });
+    expect(proposed).toMatchObject({ status: 'pending', waitingOnChecks: true });
+    expect(mergeCards(store, id)).toHaveLength(0);
+
+    await engine.checksTick();
+    expect(mergeCards(store, id)).toHaveLength(0);
+
+    pr.checks = ['passing', 'passing'];
+    await engine.checksTick();
+    const cards = mergeCards(store, id);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ status: 'pending', reason: 'Ready' });
+  });
+
+  it('proposes as today when the option is off, and when the PR has no checks', async () => {
+    const off = await setup();
+    off.pr.checks = ['pending'];
+    expect(await off.engine.propose(off.id, { action: merge42 })).not.toHaveProperty('waitingOnChecks');
+    expect(mergeCards(off.store, off.id)).toHaveLength(1);
+    await off.engine.shutdown();
+
+    const none = await setup({ mergeWaitForChecks: true });
+    expect(await none.engine.propose(none.id, { action: merge42 })).not.toHaveProperty('waitingOnChecks');
+    expect(mergeCards(none.store, none.id)).toHaveLength(1);
+  });
+
+  it('shows the ordinary card when checks fail', async () => {
+    const { engine, store, pr, id } = await setup({ mergeWaitForChecks: true });
+    pr.checks = ['pending'];
+    await engine.propose(id, { action: merge42 });
+    pr.checks = ['failing'];
+    await engine.checksTick();
+    expect(mergeCards(store, id).map((card) => card.status)).toEqual(['pending']);
+  });
+
+  it('under Merge automatically, merges once checks pass', async () => {
+    const { engine, store, pr, mergeCalls, id } = await setup({ mergeProposals: 'auto', mergeWaitForChecks: true });
+    pr.checks = ['pending'];
+    expect(await engine.propose(id, { action: merge42 })).toMatchObject({ waitingOnChecks: true });
+    expect(mergeCalls).toEqual([]);
+    expect(store.messages(id).some((message) => message.kind === 'notice' && message.text.includes('Couldn’t merge'))).toBe(false);
+    pr.checks = ['passing'];
+    await engine.checksTick();
+    expect(mergeCalls).toEqual([42]);
+  });
+
+  it('a shown card steps back when checks restart, and new commits come back as a card, not a merge', async () => {
+    const { engine, store, pr, mergeCalls, id } = await setup({ mergeProposals: 'auto', mergeWaitForChecks: true });
+    pr.checks = ['failing'];
+    const first = await engine.propose(id, { action: merge42 });
+    if ('error' in first) throw new Error(first.error);
+    expect(store.message(id, first.actionId)).toMatchObject({ status: 'pending' });
+
+    pr.head = 'c'.repeat(40);
+    pr.checks = ['pending'];
+    await engine.checksTick();
+    expect(store.message(id, first.actionId)).toMatchObject({ status: 'dismissed' });
+    expect(mergeCards(store, id).filter((card) => card.status === 'pending')).toHaveLength(0);
+
+    pr.checks = ['passing'];
+    await engine.checksTick();
+    const back = mergeCards(store, id).filter((card) => card.status === 'pending');
+    expect(back).toHaveLength(1);
+    expect(back[0]).toMatchObject({ autoMergeHeld: true, action: { headSha: 'c'.repeat(40) } });
+    expect(mergeCalls).toEqual([]);
+  });
+
+  it('a goal override turns the wait on or off over the workspace', async () => {
+    const { engine, store, goalsStore, pr, id, goal } = await setup({ mergeWaitForChecks: true });
+    pr.checks = ['pending'];
+    goalsStore.update(id, goal.id, { settings: { mergeWaitForChecks: 'off' } }, new Date(clock).toISOString());
+    expect(await engine.propose(id, { action: { ...merge42, goalId: goal.id } })).not.toHaveProperty('waitingOnChecks');
+    expect(mergeCards(store, id)).toHaveLength(1);
+  });
+
+  it('stops waiting after 6 hours with one notice', async () => {
+    const { engine, store, pr, id } = await setup({ mergeWaitForChecks: true });
+    pr.checks = ['pending'];
+    await engine.propose(id, { action: merge42 });
+    clock += 6 * 60 * 60_000 + 1;
+    await engine.checksTick();
+    expect(mergeCards(store, id)).toHaveLength(0);
+    expect(store.messages(id).filter((message) => message.kind === 'notice' && message.text.includes('Stopped waiting for checks on #42'))).toHaveLength(1);
+    pr.checks = ['passing'];
+    await engine.checksTick();
+    expect(mergeCards(store, id)).toHaveLength(0);
+  });
+});

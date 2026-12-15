@@ -341,6 +341,8 @@ export const managerSchema = z.object({
   mergeProposals: mergeProposalsModeSchema.optional(),
   /** true: an automatic merge may go past a missing review approval (gh --admin, when GitHub allows it). Absent = false. */
   mergeWithoutReview: z.boolean().optional(),
+  /** true: no merge is proposed or made while a pull request's checks are running. Absent = false. */
+  mergeWaitForChecks: z.boolean().optional(),
   /** How much this workspace does alone (`ask`, `routine`, `all`). Absent = `routine`. */
   autonomy: workspaceAutonomySchema.optional(),
   /** Granular notification mode (`decisions`, `everything`, `off`). Absent = `decisions`. */
@@ -439,6 +441,7 @@ export const createManagerInputSchema = z.object({
   connectors: managerConnectorsSchema.optional(),
   mergeProposals: mergeProposalsModeSchema.optional(),
   mergeWithoutReview: z.boolean().optional(),
+  mergeWaitForChecks: z.boolean().optional(),
   autonomy: workspaceAutonomySchema.optional(),
   notifyMode: workspaceNotifyModeSchema.optional(),
   projectBranches: managerProjectBranchesSchema.optional(),
@@ -474,6 +477,7 @@ export const updateManagerInputSchema = z.object({
   followUp: z.boolean().optional(),
   mergeProposals: mergeProposalsModeSchema.optional(),
   mergeWithoutReview: z.boolean().optional(),
+  mergeWaitForChecks: z.boolean().optional(),
   autonomy: workspaceAutonomySchema.optional(),
   notifyMode: workspaceNotifyModeSchema.optional(),
   /** Replaces the whole map. */
@@ -1383,6 +1387,8 @@ export const managerProposeActionResponseSchema = z.object({
   updated: z.literal(true).optional(),
   /** A repeat merge proposal re-homed or re-surfaced an existing pending card into the requesting thread. */
   surfaced: z.literal(true).optional(),
+  /** Merges wait for checks here and the PR's checks are running: no card yet, it comes once they finish. */
+  waitingOnChecks: z.literal(true).optional(),
   /** Merges set to `auto`: what the automatic merge did. `fallback` means it left the card above for the user. */
   autoMerge: z.object({
     outcome: z.enum(['merged', 'queued', 'already-merged', 'fallback']),
