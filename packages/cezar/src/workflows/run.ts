@@ -11075,12 +11075,12 @@ export class RunManager {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       sink.sessionEnded('error', message); // alongside v1's fatal `error`
-      this.clearDeadNativeAsk(runId, state);
       return message;
     } finally {
       planUsage?.close();
       this.recordUsagePeaks(runId, state);
       this.clearIdleTimer(state);
+      this.clearDeadNativeAsk(runId, state);
       if (this.active.get(runId) === state) {
         this.leaveMonitoring(runId);
         this.waiting.delete(runId);
@@ -11108,8 +11108,8 @@ export class RunManager {
     });
   }
 
-  /** A session that died on an unanswered native ask (#2296): the node is about to retry or fail
-   *  on its own, so drop the stale `waiting` + card — nobody can answer a session that is gone. */
+  /** A session that ended with its native ask unanswered (#2296): the workflow moves on by
+   *  itself, so drop the stale `waiting` + card — nobody can answer a session that is gone. */
   private clearDeadNativeAsk(runId: string, state: ActiveRun): void {
     if (this.active.get(runId) !== state || state.cancelled) return;
     const run = this.store.getRun(runId);
