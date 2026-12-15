@@ -5,7 +5,7 @@ const CREDIT_THRESHOLD = 120_000;
 /** Read no further ahead of the tunnel than this, so a stalled phone stalls the producer. */
 const OUTGOING_LIMIT = 131_072;
 /** Never a real host, so nothing can mistake it for this machine. */
-const RELAY_ORIGIN = 'http://relay.invalid';
+export const RELAY_ORIGIN = 'http://relay.invalid';
 const BODYLESS = new Set(['GET', 'HEAD']);
 
 export interface StreamHost {

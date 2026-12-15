@@ -28,6 +28,23 @@ export interface DiffComment extends DiffLineComment {
   excerpt: string
   /** A removed line of a renamed file: the path its line number belongs to. */
   oldPath?: string
+  /** Set when the comment is a GitHub review thread the user added to the chat: it rides the
+   *  review like any other comment, but the diff draws the GitHub thread itself, not this. */
+  github?: GithubCommentSource
+}
+
+/** Where an added GitHub review thread came from. */
+export interface GithubCommentSource {
+  author: string
+  url: string
+}
+
+/** A line comment to add, optionally marked as a GitHub thread the user added to the chat. */
+export type NewDiffComment = DiffNewLineComment & { github?: GithubCommentSource }
+
+/** The comments the diff draws as the user's own — GitHub threads added to the chat are not. */
+export function isOwnLineComment(comment: DiffComment): boolean {
+  return comment.github === undefined
 }
 
 /**
@@ -192,9 +209,16 @@ export function parseDiffComments(text: string): ReviewComment[] {
       excerpt: typeof c.excerpt === 'string' ? c.excerpt : '',
       ...(typeof c.oldPath === 'string' && c.oldPath !== '' ? { oldPath: c.oldPath } : {}),
       ...(isLineEnd(c.start) ? { start: { side: c.start.side, line: c.start.line } } : {}),
+      ...(isGithubSource(c.github) ? { github: { author: c.github.author, url: c.github.url } } : {}),
     })
   }
   return out
+}
+
+function isGithubSource(value: unknown): value is GithubCommentSource {
+  if (value === null || typeof value !== 'object') return false
+  const source = value as Record<string, unknown>
+  return typeof source.author === 'string' && typeof source.url === 'string'
 }
 
 function isLineEnd(value: unknown): value is DiffLineEnd {
@@ -561,7 +585,7 @@ export interface DiffComments {
   /** Every kind, as stored — what the composer shows as chips and a send carries. */
   all: ReviewComment[]
   /** `false` when the comment could not be kept (the list would outgrow the draft cap). */
-  add: (comment: DiffNewLineComment) => boolean
+  add: (comment: NewDiffComment) => boolean
   /** The new comment's id, or `undefined` when it could not be kept. */
   addAsset: (comment: NewAssetComment) => string | undefined
   /** A passage of the agent's reply, with a note (Reply) or without (Add to chat); `false` when it could not be kept. */
@@ -771,7 +795,7 @@ export function useDiffComments(runId: string): DiffComments {
   )
 
   const add = useCallback(
-    (comment: DiffNewLineComment) =>
+    (comment: NewDiffComment) =>
       write([
         ...current(),
         {

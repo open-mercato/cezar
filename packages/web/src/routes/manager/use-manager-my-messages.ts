@@ -2,9 +2,9 @@ import type { ManagerMessage } from '@open-mercato/cezar-api-client'
 import { useCallback, useMemo, useRef, type RefObject } from 'react'
 
 import { useManagerUserMessages } from '@/api/managers'
-import { JUMP_OFFSET_PX, mergeMyMessages, type MyMessage, type MyMessagePlace } from '@/components/my-messages/my-messages'
-import { untilFrame, useMyMessagesNav, type MyMessagesAdapter, type MyMessagesNav } from '@/components/my-messages/use-my-messages-nav'
-import { toast } from '@/components/ui/toaster'
+import { mergeMyMessages, type MyMessage } from '@/components/my-messages/my-messages'
+import { useChatMyMessages } from '@/components/my-messages/use-chat-my-messages'
+import type { MyMessagesNav } from '@/components/my-messages/use-my-messages-nav'
 
 export function managerMyMessages(messages: readonly ManagerMessage[]): MyMessage[] {
   const out: MyMessage[] = []
@@ -48,56 +48,17 @@ export function useManagerMyMessages({
     () => mergeMyMessages(managerMyMessages(index.data ?? []), managerMyMessages(messages)),
     [index.data, messages],
   )
-  const state = useRef({ messages, onCard, hasNextPage, fetchNextPage })
-  state.current = { messages, onCard, hasNextPage, fetchNextPage }
+  const state = useRef({ messages, onCard })
+  state.current = { messages, onCard }
 
-  const rowOf = useCallback((messageId: string): HTMLElement | undefined => {
-    const box = scrollRef.current
-    if (!box) return undefined
+  const rowOf = useCallback((box: HTMLElement, messageId: string): HTMLElement | undefined => {
     const { messages: loaded, onCard: shownOnCard } = state.current
     if (!shownOnCard.has(messageId)) return byMessageId(box, messageId)
     const at = loaded.findIndex((message) => message.id === messageId)
     const card = at > 0 ? loaded[at - 1] : undefined
     return card ? byMessageId(box, card.id) : undefined
-  }, [scrollRef])
+  }, [])
+  const isLoaded = useCallback((messageId: string) => state.current.messages.some((message) => message.id === messageId), [])
 
-  const scroller = useCallback(() => scrollRef.current, [scrollRef])
-  const viewport = useCallback(() => {
-    const rect = scrollRef.current?.getBoundingClientRect()
-    return rect ? { top: rect.top, bottom: rect.bottom } : { top: 0, bottom: 0 }
-  }, [scrollRef])
-  const place = useCallback((item: MyMessage): MyMessagePlace => {
-    const row = rowOf(item.id)
-    if (!row) return 'above' // every loaded message has a row; the rest are older
-    const rect = row.getBoundingClientRect()
-    return { top: rect.top, bottom: rect.bottom }
-  }, [rowOf])
-
-  const reveal = useCallback(async (item: MyMessage): Promise<HTMLElement | undefined> => {
-    const loaded = () => state.current.messages.some((message) => message.id === item.id)
-    // The #2218 walk: page back until the message is in the chat.
-    while (!loaded() && state.current.hasNextPage) {
-      const before = state.current.messages
-      try {
-        await state.current.fetchNextPage()
-      } catch (error) {
-        toast(error instanceof Error ? error.message : String(error), { tone: 'danger' })
-        return undefined
-      }
-      await untilFrame(() => state.current.messages !== before)
-    }
-    if (!(await untilFrame(() => rowOf(item.id) !== undefined))) {
-      toast('Could not load that message', { tone: 'danger' })
-      return undefined
-    }
-    const row = rowOf(item.id)!
-    revealAt(row, JUMP_OFFSET_PX)
-    return row.querySelector<HTMLElement>('[data-slot="manager-user-bubble"]') ?? row
-  }, [revealAt, rowOf])
-
-  const adapter = useMemo<MyMessagesAdapter>(
-    () => ({ items, scroller, viewport, place, reveal }),
-    [items, scroller, viewport, place, reveal],
-  )
-  return useMyMessagesNav(adapter, away)
+  return useChatMyMessages({ items, scrollRef, away, revealAt, rowOf, isLoaded, hasNextPage, fetchNextPage })
 }

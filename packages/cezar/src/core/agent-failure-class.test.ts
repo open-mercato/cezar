@@ -17,6 +17,16 @@ describe('classifyAgentFailure — the agent CLIs\' own words (telemetry fingerp
     ["You've hit your 5-hour limit · resets 3:10pm (UTC)", 'usage_limit'], // d1523f7c
     ['Error running remote compact task: workspace routing discovery failed', 'transient'], // 5919c71a codex
     ['Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh. This is usually transient; retry in a minute, and if it persists close other Claude Code processes or sign in again', 'transient'], // 204c5e03
+    ['Failed to authenticate: OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock', 'transient'], // Claude Code 2.1.3xx wording
+    // A dead login that mentions the race is still dead: no retry, as the runtime latch agrees.
+    ['Failed to authenticate: OAuth session expired and could not be refreshed (another Claude Code process is refreshing it)', 'auth'],
+    // Refreshes Claude Code could not store: the login is fine, so neither `auth` nor a retry.
+    ["Failed to authenticate: OAuth access token could not be refreshed: can't save to the macOS Keychain. Unlock it, run claude outside any sandbox, retry, or sign in again", 'credential_store'],
+    ['Failed to authenticate: OAuth access token could not be refreshed: the disk that holds the Claude Code config directory, or the disk quota on it, is full; delete files you no longer need on that disk and try again', 'disk_full'],
+    // A real rejection folded beside one of them (`claudeExitMessage`'s " | "): `auth`, as the latch says.
+    ["claude CLI exited with code 1 — Failed to authenticate: OAuth access token could not be refreshed: can't save to the macOS Keychain. Unlock it | Not logged in · Please run /login", 'auth'],
+    ['claude CLI exited with code 1 — Failed to refresh OAuth token: another Claude Code process is refreshing it | Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.', 'auth'],
+    ['claude CLI exited with code 1 — Failed to authenticate: OAuth access token could not be refreshed: the disk that holds the Claude Code config directory is full; try again | Not logged in · Please run /login', 'auth'],
     ['opencode: Provider is overloaded — retry at 2026-10-26T07:00:00.000Z', 'transient'],
     ['stream disconnected before completion: error sending request', 'transient'], // codex
     ['{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', 'transient'],
@@ -96,6 +106,7 @@ describe('accountStateHint', () => {
     expect(accountStateHint('billing', 'claude')).toMatch(/run out of credit/);
     expect(accountStateHint('usage_limit', 'cursor')).toMatch(/^the Cursor account reached its usage limit and did not say when it resets/);
     expect(accountStateHint('context_too_large', 'claude')).toMatch(/start a new task from this one's handoff/);
+    expect(accountStateHint('credential_store', 'claude')).toMatch(/^Claude Code could not save its refreshed login to the macOS Keychain — unlock .*no need to sign in again$/);
   });
 
   it('says nothing where cezar already acts or has nothing to add', () => {

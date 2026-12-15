@@ -52,6 +52,8 @@ export interface SidebarStatusLineProps {
   whatsNew?: ReactNode
   /** What's new has items the user has not opened — the ⋯ button's only dot. */
   whatsNewUnseen?: boolean
+  /** Classic's "Try new view" menu item, placed at the top of the settings/more popover. */
+  tryNewView?: ReactNode
   /** Why health needs attention (`toolsTooltip`), as the status's one-line tooltip. */
   healthReason?: string | null
 }
@@ -88,6 +90,7 @@ export function SidebarStatusLine({
   phonesLink,
   whatsNew,
   whatsNewUnseen = false,
+  tryNewView,
   healthReason = null,
 }: SidebarStatusLineProps) {
   const [updater, setUpdater] = React.useState(false)
@@ -144,6 +147,7 @@ export function SidebarStatusLine({
             toolsMenu={toolsMenu}
             whatsNew={whatsNew}
             whatsNewUnseen={whatsNewUnseen}
+            tryNewView={tryNewView}
             theme={theme}
             setTheme={setTheme}
           />
@@ -205,6 +209,7 @@ function MoreMenu({
   toolsMenu,
   whatsNew,
   whatsNewUnseen,
+  tryNewView,
   theme,
   setTheme,
 }: {
@@ -214,6 +219,7 @@ function MoreMenu({
   toolsMenu?: ReactNode
   whatsNew?: ReactNode
   whatsNewUnseen: boolean
+  tryNewView?: ReactNode
   theme: Theme
   setTheme: (theme: Theme) => void
 }) {
@@ -234,6 +240,12 @@ function MoreMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="end" data-slot="sidebar-more-content" className="w-64 max-w-[calc(100vw-2rem)]">
+        {tryNewView ? (
+          <>
+            {tryNewView}
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         {hostWidget ? (
           <>
             <DropdownMenuLabel className="eyebrow px-2 pt-1.5 pb-1 text-meta font-semibold text-soft-foreground">

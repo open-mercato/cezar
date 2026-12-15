@@ -8,9 +8,9 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { branchOf, cezarPackageRoot, discoverCheckouts } from './checkouts.ts';
-import { activate, activeId, findInstalled, linkCheckout, listInstalled, listLinks, removeInstalled } from './layout.ts';
+import { activate, activeId, findInstalled, listInstalled, listLinks, removeInstalled } from './layout.ts';
 import { ensurePathHook, isOnPath, writeLaunchers } from './launcher.ts';
-import { installFromRegistry } from './installer.ts';
+import { installCheckout, installFromRegistry } from './installer.ts';
 import { distTagFor, RegistryCache } from './registry.ts';
 import { compareVersions } from './semver.ts';
 import type { SelfUpdateService } from './service.ts';
@@ -254,8 +254,8 @@ async function linkCommand(dir: string | undefined, use: boolean): Promise<numbe
   }
   try {
     const branch = await branchOf(target);
-    const result = linkCheckout(packageRoot, branch);
-    console.log(`\n  ✓ linked ${result.id}  → ${packageRoot}`);
+    const result = await installCheckout(packageRoot, branch, { onLog: (line) => console.log(`  · ${line}`) });
+    console.log(`\n  ✓ installed ${result.id}  from ${packageRoot}`);
     if (use) {
       activate(result.id);
       console.log(`  ✓ now using ${result.id}`);
@@ -263,7 +263,7 @@ async function linkCommand(dir: string | undefined, use: boolean): Promise<numbe
     } else {
       console.log(`    switch with: cezar use ${result.id}  ·  desktop: Cezar ▸ Versions  ·  cockpit: the version chip`);
     }
-    console.log('    rebuild the checkout (npm run build) and restart to run new code — the link needs no refresh\n');
+    console.log('    a copy, not a link: after a rebuild (npm run build), run `cezar link` again to install the new code\n');
     return 0;
   } catch (error) {
     console.error(`  ✗ ${error instanceof Error ? error.message : String(error)}`);

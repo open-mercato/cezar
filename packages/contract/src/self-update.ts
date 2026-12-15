@@ -154,6 +154,8 @@ export const cezarCheckoutSchema = z.object({
   builtAt: z.string().nullable(),
   /** Built, but the last commit is newer than the build. */
   stale: z.boolean(),
+  /** Linked, but rebuilt since its copy was installed — switching to it installs the new build. */
+  outdated: z.boolean(),
   /** The task that owns this worktree, when it is one of cezar's own. */
   task: checkoutTaskSchema.nullable(),
   /** The open pull request whose head is this branch, when one is known. */
