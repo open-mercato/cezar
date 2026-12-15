@@ -41,7 +41,17 @@ const SCRIPTED: AutomationLogResponse = {
   runs: { 'run-s': { title: 'Bump two advisories', status: 'done', children: [] } },
 }
 
-const LOGS: Record<string, AutomationLogResponse> = { [ID]: OVERLAP, 'auto-single': SINGLE, 'auto-scripted': SCRIPTED }
+/** The overlapped run is still going: its link reads "Open running task". */
+const RUNNING: AutomationLogResponse = {
+  records: [
+    row(3, '2026-09-16T13:00:01.000Z', 'skipped', { reason: 'Skipped the 13:00 run: the 11:00 run was still running.', overlapRunId: 'run-c' }),
+    row(2, '2026-09-16T12:00:01.000Z', 'skipped', { reason: 'Skipped the 12:00 run: the 11:00 run was still running.', overlapRunId: 'run-c' }),
+    row(1, '2026-09-16T11:00:02.000Z', 'launched', { reason: 'Scheduled run at Wed 11:00.', runId: 'run-c' }),
+  ],
+  runs: { 'run-c': { title: 'Sync widgets', status: 'running', children: [] } },
+}
+
+const LOGS: Record<string, AutomationLogResponse> = { [ID]: OVERLAP, 'auto-single': SINGLE, 'auto-running': RUNNING, 'auto-scripted': SCRIPTED }
 
 function api(request: DesignApiRequest): unknown {
   if (request.path === '/automation-log') return LOGS[request.query.get('automationId') ?? ''] ?? { records: [], runs: {} }
@@ -61,6 +71,13 @@ export default defineScenarios({
       group: 'Overlap',
       seed: (queryClient: QueryClient) => queryClient.setQueryData([queryScope(), 'automation-log', ID], OVERLAP),
       render: () => <AutomationLog automationId={ID} automation={AUTOMATION} timeZone="UTC" onBack={() => undefined} />,
+    },
+    {
+      id: 'still-running',
+      label: 'Skipped behind a run still going',
+      group: 'Overlap',
+      seed: (queryClient: QueryClient) => queryClient.setQueryData([queryScope(), 'automation-log', 'auto-running'], RUNNING),
+      render: () => <AutomationLog automationId="auto-running" automation={AUTOMATION} timeZone="UTC" onBack={() => undefined} />,
     },
     {
       id: 'single-skip',

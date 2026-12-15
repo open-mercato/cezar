@@ -146,6 +146,9 @@ describe('automations on a project registered out of process (#2041)', () => {
       expect(outcome).toMatchObject({ result: 'skipped' });
       expect(launchSchedule).not.toHaveBeenCalled();
       expect(automations.logs({ automationId })[0]).toMatchObject({ result: 'skipped', overlapRunId: busy.id });
+      // The log names the overlapped run's state, so the cockpit can label its link.
+      const log = await (await fetch(`http://127.0.0.1:${port}/api/v1/automation-log?automationId=${automationId}`)).json() as { runs: Record<string, { status: string }> };
+      expect(log.runs[busy.id]).toMatchObject({ status: 'running' });
     } finally {
       server.close();
     }
