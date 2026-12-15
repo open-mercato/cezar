@@ -2,6 +2,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  cachedChildSizes,
   cachedDirSize,
   DISK_SOFT_BYTES,
   diskFloorBytes,
@@ -128,5 +129,42 @@ describe('dirSizeForBackground', () => {
     cachedDirSize(dir, failedPanel);
     await vi.waitFor(() => expect(isDirSizePending(dir)).toBe(false));
     expect(await dirSizeForBackground(dir, guard)).toBe(4096);
+  });
+});
+
+describe('cachedChildSizes rescan rule', () => {
+  afterEach(() => resetDirSizeCacheForTests());
+  const folder = '/fixture/wts';
+  const a = `${folder}/run-a`;
+  const b = `${folder}/run-b`;
+
+  it('rescans for a new worktree 60s after a successful scan, never on every request', async () => {
+    const sizer = vi.fn(async (dir: string, onChild?: (child: string, bytes: number) => void) => {
+      onChild?.(`${dir}/run-a`, 1024);
+      return 1024;
+    });
+    const t0 = Date.now();
+    cachedChildSizes(folder, [a], sizer, t0);
+    await vi.waitFor(() => expect(isDirSizePending(folder)).toBe(false));
+    expect(cachedChildSizes(folder, [a], sizer, t0).sizes).toEqual([1024]);
+
+    cachedChildSizes(folder, [a, b], sizer, t0 + 1_000);
+    cachedChildSizes(folder, [a, b], sizer, t0 + 30_000);
+    expect(sizer).toHaveBeenCalledTimes(1);
+    cachedChildSizes(folder, [a, b], sizer, t0 + 61_000);
+    expect(sizer).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits the full TTL after a failed scan', async () => {
+    const sizer = vi.fn(async () => null);
+    const t0 = Date.now();
+    cachedChildSizes(folder, [a], sizer, t0);
+    await vi.waitFor(() => expect(isDirSizePending(folder)).toBe(false));
+
+    cachedChildSizes(folder, [a], sizer, t0 + 61_000);
+    cachedChildSizes(folder, [a], sizer, t0 + 9 * 60_000);
+    expect(sizer).toHaveBeenCalledTimes(1);
+    cachedChildSizes(folder, [a], sizer, t0 + 10 * 60_000 + 1_000);
+    expect(sizer).toHaveBeenCalledTimes(2);
   });
 });

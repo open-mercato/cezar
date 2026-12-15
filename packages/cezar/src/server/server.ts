@@ -401,10 +401,10 @@ import {
 import { checkoutGitStatus } from '../workflows/landing.ts';
 import { deleteUpload, readUpload, writeUpload } from '../uploads.ts';
 import { diskHealth } from './disk-health.ts';
-import { cachedDirSize, isDirSizePending } from '../disk-space.ts';
+import { cachedChildSizes } from '../disk-space.ts';
 import { DiskGuard, type DiskGuardStatus } from '../runs/disk-guard.ts';
 import { workspaceDiskGuardDeps } from '../runs/disk-guard-workspace.ts';
-import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, pruneOrphans, removeWorktree, resolveBaseRef, worktreeDiff, worktreeDiffStat, worktreeSizeBytes } from '../git-worktree.ts';
+import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, folderSizeBytes, pruneOrphans, removeWorktree, resolveBaseRef, worktreeDiff, worktreeDiffStat, WORKTREES_DIR } from '../git-worktree.ts';
 import { enforceWorktreeRetention, isIdleReclaimable, previewConfiguredReclaim, previewReclaim, reclaimSelectedWorktrees, selectManualReclaim, storeActivity, worktreesInUse } from '../runs/retention.ts';
 import { inUseRefusal, worktreeInUse, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { worktreeLifecycleRoutes, lifecycleError } from './worktree-lifecycle.ts';
@@ -7849,13 +7849,14 @@ export function createAppParts(deps: ServerDeps) {
       const activity = storeActivity(store);
       const runs = store.listRuns().filter((r) => r.worktreePath && existsSync(r.worktreePath));
       const inUse = await worktreesInUse(runs);
-      const worktrees = runs.map((r) => ({
+      // One background `du` of the worktrees folder sizes every worktree: null until it answers.
+      const sized = cachedChildSizes(join(repoRoot, WORKTREES_DIR), runs.map((r) => r.worktreePath as string), folderSizeBytes);
+      const worktrees = runs.map((r, i) => ({
         runId: r.id,
         title: r.title ?? r.id,
         status: r.status,
         branch: r.branch ?? null,
-        // Cached `du`, refreshed in the background: null until first measured (or on Windows / error).
-        sizeBytes: cachedDirSize(r.worktreePath as string, worktreeSizeBytes) ?? null,
+        sizeBytes: sized.sizes[i] ?? null,
         finishedAt: r.finishedAt ?? null,
         lastActivityAt: activity(r),
         reclaimable: isIdleReclaimable(r) && !manager.isActive(r.id) && !inUse.has(r.id),
@@ -7866,8 +7867,7 @@ export function createAppParts(deps: ServerDeps) {
       const totalBytes = worktrees.some((w) => w.sizeBytes === null)
         ? null
         : worktrees.reduce((sum, w) => sum + (w.sizeBytes ?? 0), 0);
-      const sizesPending = runs.some((r, i) => worktrees[i]!.sizeBytes === null && isDirSizePending(r.worktreePath as string));
-      return c.json({ worktrees, totalBytes, keep, idleDays, ...(sizesPending ? { sizesPending: true as const } : {}) });
+      return c.json({ worktrees, totalBytes, keep, idleDays, ...(sized.pending ? { sizesPending: true as const } : {}) });
     })
 
     .post('/worktrees/reclaim', jsonZodValidator(reclaimWorktreesInputSchema, { absent: ({}), message: 'invalid body' }), async (c) => {
