@@ -1,4 +1,4 @@
-import { constants, closeSync, fstatSync, linkSync, openSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
+import { constants, closeSync, fstatSync, linkSync, openSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { open, readdir, rm } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -16,13 +16,14 @@ const identitySchema = z.strictObject({
 // character to six bytes. A 2 KiB cap used to make a long-path identity writable but
 // permanently unreadable; keep a cap above the schema worst case, far below memory risk.
 const MAX_OWNER_BYTES = 32 * 1024;
-type Identity = z.infer<typeof identitySchema>;
+export type OwnershipIdentity = z.infer<typeof identitySchema>;
 async function ownIdentity(directory: string): Promise<Identity> {
   const own = await ownProcessIdentity();
   const namespace = own.pidNamespace === undefined ? {} : { pidNamespace: own.pidNamespace };
   const fields = { token: randomUUID(), directory, pid: own.pid, start: own.start, boot: own.boot, host: hostname() };
   return identitySchema.parse({ ...fields, ...namespace });
 }
+type Identity = OwnershipIdentity;
 function readIdentity(directory: string, name: string, unpublished = false): Identity | undefined {
   let fd: number | undefined;
   try {
@@ -45,12 +46,20 @@ function readIdentity(directory: string, name: string, unpublished = false): Ide
     throw new Error('Invalid webhook owner metadata');
   } finally { if (fd !== undefined) closeSync(fd); }
 }
+
+/** Read the authoritative published owner for consumers that bind ready state to its token. */
+export function readOwnershipIdentity(directory: string): OwnershipIdentity | undefined {
+  return readIdentity(directory, 'owner.lock');
+}
 /** An owner whose pid this process cannot see; it is never declared dead, only left alone. */
 class ForeignOwnerError extends Error {
   constructor() { super('Cannot verify foreign owner identity'); }
 }
 async function alive(identity: Identity, own: Identity): Promise<boolean> {
-  if (identity.host !== own.host) throw new ForeignOwnerError();
+  // A renamed host (DHCP/VPN toggle, #2398) keeps its random boot ID: equal stable IDs prove the same
+  // kernel, so the pid namespace and pid+start checks below decide. A different boot ID on another
+  // host stays unverifiable, never a reboot — it may be a second machine sharing this directory.
+  if (identity.host !== own.host && !(identity.boot === own.boot && bootIsStableId(own.boot))) throw new ForeignOwnerError();
   // Only two random boot IDs prove a reboot. The Windows token is a boot INSTANT that moves when the
   // clock is set, so there a mismatch falls through to pid + start: its start ticks are absolute
   // creation times, valid across boots. A Linux start token counts jiffies since boot, so it must not
@@ -69,7 +78,27 @@ async function alive(identity: Identity, own: Identity): Promise<boolean> {
   // A probe failure throws (fail closed): an unverifiable owner is never declared dead.
   return (await processStarts([identity.pid])).get(identity.pid) === identity.start;
 }
-export interface WebhookOwnership { valid(): boolean; release(): Promise<void>; recovered: boolean }
+/**
+ * A recorded directory is a copy only when it is a different PHYSICAL directory: another spelling of
+ * this one (case-insensitive filesystem, symlinked or bind-mounted path) must get the liveness check.
+ */
+function copiedFrom(recorded: string | undefined, directory: string): boolean {
+  if (recorded === directory) return false;
+  if (recorded === undefined) return true;
+  try {
+    const a = statSync(recorded), b = statSync(directory);
+    return a.dev !== b.dev || a.ino !== b.ino;
+  } catch {
+    // Gone or unreachable — EACCES included — counts as a copy, so the lock is taken over.
+    return true;
+  }
+}
+export interface WebhookOwnership {
+  valid(): boolean;
+  release(): Promise<void>;
+  recovered: boolean;
+  readonly identity: OwnershipIdentity;
+}
 /** Transfers failed acquisition cleanup into the caller's already-bounded reservation. */
 export class OwnershipCleanupError extends Error {
   constructor(readonly ownership: WebhookOwnership, cause: unknown) {
@@ -89,6 +118,7 @@ export async function acquireOwnership(directory: string, copiedRoot = false): P
   const file = await open(candidate, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   let acquired = false, recovered = false, handedOff = false;
   const owner: WebhookOwnership = {
+    identity: own,
     get recovered() { return recovered; },
     valid() {
       // Token check only: our own start token cannot change while this process lives, so a
@@ -142,7 +172,7 @@ export async function acquireOwnership(directory: string, copiedRoot = false): P
         // can fail to terminate. Fail closed there instead of capping the depth: a fixed bound would
         // let a long chain of crashed recoveries wedge the fence permanently.
         if (ancestors.has(previous.token)) throw new Error('Webhook owner recovery chain cycles');
-        if (!(copiedRoot && previous.directory !== directory) && await alive(previous, own)) return undefined;
+        if (!(copiedRoot && copiedFrom(previous.directory, directory)) && await alive(previous, own)) return undefined;
         ancestors.add(previous.token);
         const successorName = `owner-next-${previous.token}.json`;
         try {

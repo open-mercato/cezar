@@ -2,12 +2,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  cachedChildSizes,
   cachedDirSize,
   DISK_SOFT_BYTES,
   diskFloorBytes,
   diskFloorRefusal,
   diskFullAgentErrorText,
   diskLevel,
+  dirSizeForBackground,
+  isDirSizePending,
   isDiskFullError,
   lowDiskSpaceMessage,
   probeDiskSpace,
@@ -85,5 +88,122 @@ describe('cachedDirSize', () => {
     await vi.waitFor(() => expect(sizer).toHaveBeenCalled());
     await Promise.resolve();
     expect(cachedDirSize('/x', sizer)).toBeUndefined();
+  });
+});
+
+describe('dirSizeForBackground', () => {
+  afterEach(() => resetDirSizeCacheForTests());
+
+  it('answers 0 for a worktrees directory that does not exist yet, without running du', async () => {
+    const sizer = vi.fn(async () => null);
+    expect(await dirSizeForBackground(join(tmpdir(), 'cez-no-such-worktrees-dir'), sizer)).toBe(0);
+    expect(sizer).not.toHaveBeenCalled();
+  });
+
+  it('measures a never-measured dir now, but does not restart a failed du before its TTL', async () => {
+    const dir = tmpdir();
+    const sizer = vi.fn<(path: string) => Promise<number | null>>().mockResolvedValue(null);
+    expect(await dirSizeForBackground(dir, sizer)).toBeUndefined();
+    expect(await dirSizeForBackground(dir, sizer)).toBeUndefined();
+    expect(sizer).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts exactly one guard du while the panel\'s run is in flight and nothing is cached', async () => {
+    const dir = tmpdir();
+    cachedDirSize(dir, () => new Promise<number | null>(() => {}));
+    const guard = vi.fn(async () => 4096);
+    expect(await dirSizeForBackground(dir, guard)).toBe(4096);
+    expect(guard).toHaveBeenCalledTimes(1);
+  });
+
+  it('never waits behind another sizer\'s queued du, nor trusts its failure', async () => {
+    const dir = tmpdir();
+    const panel = vi.fn<(path: string) => Promise<number | null>>(() => new Promise(() => {}));
+    const guard = vi.fn(async () => 4096);
+    cachedDirSize(dir, panel);
+    expect(isDirSizePending(dir)).toBe(true);
+    expect(await dirSizeForBackground(dir, guard)).toBe(4096);
+
+    resetDirSizeCacheForTests();
+    const failedPanel = vi.fn(async () => null);
+    cachedDirSize(dir, failedPanel);
+    await vi.waitFor(() => expect(isDirSizePending(dir)).toBe(false));
+    expect(await dirSizeForBackground(dir, guard)).toBe(4096);
+  });
+});
+
+describe('cachedChildSizes rescan rule', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetDirSizeCacheForTests();
+  });
+  const folder = '/fixture/wts';
+  const a = `${folder}/run-a`;
+  const b = `${folder}/run-b`;
+
+  it('rescans for a new worktree 60s after a successful scan, never on every request', async () => {
+    const sizer = vi.fn(async (dir: string, onChild?: (child: string, bytes: number) => void) => {
+      onChild?.(`${dir}/run-a`, 1024);
+      return 1024;
+    });
+    const t0 = Date.now();
+    cachedChildSizes(folder, [a], sizer, t0);
+    await vi.waitFor(() => expect(isDirSizePending(folder)).toBe(false));
+    expect(cachedChildSizes(folder, [a], sizer, t0).sizes).toEqual([1024]);
+
+    cachedChildSizes(folder, [a, b], sizer, t0 + 1_000);
+    cachedChildSizes(folder, [a, b], sizer, t0 + 30_000);
+    expect(sizer).toHaveBeenCalledTimes(1);
+    cachedChildSizes(folder, [a, b], sizer, t0 + 61_000);
+    expect(sizer).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits the full TTL after a failed scan', async () => {
+    const sizer = vi.fn(async () => null);
+    const t0 = Date.now();
+    cachedChildSizes(folder, [a], sizer, t0);
+    await vi.waitFor(() => expect(isDirSizePending(folder)).toBe(false));
+
+    cachedChildSizes(folder, [a], sizer, t0 + 61_000);
+    cachedChildSizes(folder, [a], sizer, t0 + 9 * 60_000);
+    expect(sizer).toHaveBeenCalledTimes(1);
+    cachedChildSizes(folder, [a], sizer, t0 + 10 * 60_000 + 1_000);
+    expect(sizer).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses a slow scan for ten times its duration, even for a new worktree', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const sizer = vi.fn(async (dir: string, onChild?: (child: string, bytes: number) => void) => {
+      clock += 5 * 60_000; // a five-minute du
+      onChild?.(`${dir}/run-a`, 1024);
+      return 1024;
+    });
+    cachedChildSizes(folder, [a], sizer, clock);
+    await vi.waitFor(() => expect(isDirSizePending(folder)).toBe(false));
+    const done = clock;
+
+    cachedChildSizes(folder, [a, b], sizer, done + 2 * 60_000);
+    cachedChildSizes(folder, [a], sizer, done + 49 * 60_000);
+    expect(sizer).toHaveBeenCalledTimes(1);
+    cachedChildSizes(folder, [a], sizer, done + 51 * 60_000);
+    expect(sizer).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a slow scan that failed after the plain TTL, not ten times its duration', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const sizer = vi.fn(async () => {
+      clock += 15 * 60_000; // a du that ran into its timeout
+      return null;
+    });
+    cachedChildSizes(folder, [a], sizer, clock);
+    await vi.waitFor(() => expect(isDirSizePending(folder)).toBe(false));
+    const done = clock;
+
+    cachedChildSizes(folder, [a], sizer, done + 9 * 60_000);
+    expect(sizer).toHaveBeenCalledTimes(1);
+    cachedChildSizes(folder, [a], sizer, done + 10 * 60_000 + 1_000);
+    expect(sizer).toHaveBeenCalledTimes(2);
   });
 });

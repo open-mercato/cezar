@@ -19,6 +19,9 @@ vi.mock('@/api/client', async (original) => ({
   cancelScheduledSelfUpdate,
 }))
 
+/** `n` tasks a restart would interrupt. */
+const working = (n: number) => [`${n} task${n === 1 ? '' : 's'}`]
+
 const status: SelfUpdateStatus = {
   version: '0.12.0',
   installKind: 'managed',
@@ -41,6 +44,7 @@ const status: SelfUpdateStatus = {
   job: null,
   scheduled: null,
   activeRuns: 0,
+  restartBlockers: [],
 }
 
 const development: SelfUpdateDevelopment = {
@@ -55,6 +59,7 @@ const development: SelfUpdateDevelopment = {
       commit: { sha: 'a1b2c3d', subject: 'fix(self-update): label worktrees', at: '2026-09-29T08:00:00.000Z' },
       builtAt: '2026-09-29T08:05:00.000Z',
       stale: false,
+      outdated: false,
       task: { id: 'abc', title: 'Switch the desktop app to a worktree', status: 'review' },
       pr: 1170,
     },
@@ -68,6 +73,7 @@ const development: SelfUpdateDevelopment = {
       commit: { sha: 'd4e5f6a', subject: 'feat: landing check', at: '2026-09-29T07:00:00.000Z' },
       builtAt: '2026-09-29T06:00:00.000Z',
       stale: true,
+      outdated: false,
       task: { id: 'def', title: 'Landing check core', status: 'done' },
       pr: null,
     },
@@ -81,6 +87,7 @@ const development: SelfUpdateDevelopment = {
       commit: null,
       builtAt: null,
       stale: false,
+      outdated: false,
       task: null,
       pr: null,
     },
@@ -178,9 +185,9 @@ describe('SelfUpdateDialog', () => {
 
     it('waits for the button when tasks are running, with the warning on screen', async () => {
       applySelfUpdate.mockClear()
-      renderDialog({ activeRuns: 2 }, { autoApply: '0.12.1' })
+      renderDialog({ activeRuns: 2, restartBlockers: working(2) }, { autoApply: '0.12.1' })
       const dialog = await screen.findByRole('dialog')
-      expect(dialog.textContent).toContain('2 tasks are running')
+      expect(dialog.textContent).toContain('Still working: 2 tasks.')
       await new Promise((resolve) => setTimeout(resolve, 20))
       expect(applySelfUpdate).not.toHaveBeenCalled()
     })
@@ -199,10 +206,10 @@ describe('SelfUpdateDialog', () => {
     it('explains itself in a tooltip', async () => {
       // Radix's tooltip arrow measures itself with a ResizeObserver; jsdom has no layout observer.
       vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-      renderDialog({ ...release, updateAvailable: '0.12.1', activeRuns: 3 })
+      renderDialog({ ...release, updateAvailable: '0.12.1', activeRuns: 3, restartBlockers: working(3) })
       fireEvent.focus(await screen.findByRole('button', { name: 'Update when idle' }))
       const tooltip = await screen.findByRole('tooltip')
-      expect(tooltip.textContent).toContain('Waits until no task is running or queued, then installs v0.12.1 and restarts')
+      expect(tooltip.textContent).toContain('Waits until no task or manager is working, then installs v0.12.1 and restarts')
     })
 
     it('schedules the update instead of restarting now', async () => {
@@ -211,10 +218,10 @@ describe('SelfUpdateDialog', () => {
         ...status,
         ...release,
         updateAvailable: '0.12.1',
-        activeRuns: 3,
+        activeRuns: 3, restartBlockers: working(3),
         scheduled: { target: '0.12.1', requestedAt: '2026-10-18T20:00:00.000Z' },
       })
-      renderDialog({ ...release, updateAvailable: '0.12.1', activeRuns: 3 })
+      renderDialog({ ...release, updateAvailable: '0.12.1', activeRuns: 3, restartBlockers: working(3) })
       fireEvent.click(await screen.findByRole('button', { name: 'Update when idle' }))
       await waitFor(() => expect(scheduleSelfUpdate).toHaveBeenCalledWith('0.12.1'))
       const notice = await waitFor(() => {
@@ -222,7 +229,7 @@ describe('SelfUpdateDialog', () => {
         expect(node).toBeTruthy()
         return node!
       })
-      expect(notice.textContent).toContain('cezar switches to v0.12.1 as soon as no task is running')
+      expect(notice.textContent).toContain('cezar switches to v0.12.1 as soon as nothing is working. Waiting for 3 tasks')
       expect(screen.queryByRole('button', { name: 'Update when idle' })).toBeNull()
       expect(applySelfUpdate).not.toHaveBeenCalled()
     })
@@ -231,7 +238,7 @@ describe('SelfUpdateDialog', () => {
       renderDialog({
         ...release,
         updateAvailable: '0.12.1',
-        activeRuns: 3,
+        activeRuns: 3, restartBlockers: working(3),
         job: { status: 'failed', target: '0.12.1', startedAt: '2026-10-18T19:00:00.000Z', finishedAt: '2026-10-18T19:00:05.000Z', log: ['failed: offline'], error: 'offline' },
         scheduled: { target: '0.12.1', requestedAt: '2026-10-18T20:00:00.000Z' },
       })
@@ -243,7 +250,7 @@ describe('SelfUpdateDialog', () => {
     it('is offered next to the version picker', async () => {
       scheduleSelfUpdate.mockClear()
       scheduleSelfUpdate.mockReturnValue(new Promise(() => {}))
-      renderDialog({ ...release, activeRuns: 2 })
+      renderDialog({ ...release, activeRuns: 2, restartBlockers: working(2) })
       await screen.findByRole('dialog')
       fireEvent.click(screen.getByRole('combobox', { name: 'Version' }))
       fireEvent.click(await screen.findByRole('option', { name: /v0\.11\.1/ }))
@@ -255,8 +262,8 @@ describe('SelfUpdateDialog', () => {
       scheduleSelfUpdate.mockClear()
       scheduleSelfUpdate.mockReturnValue(new Promise(() => {}))
       // Settles at once with nothing scheduled, so the button stays usable for the second pick.
-      scheduleSelfUpdate.mockResolvedValue({ ...status, channel: 'development', activeRuns: 2 })
-      renderDialog({ channel: 'development', activeRuns: 2 })
+      scheduleSelfUpdate.mockResolvedValue({ ...status, channel: 'development', activeRuns: 2, restartBlockers: working(2) })
+      renderDialog({ channel: 'development', activeRuns: 2, restartBlockers: working(2) })
       const rows = within(await screen.findByRole('listbox', { name: 'Worktrees' })).getAllByRole('option')
       fireEvent.click(rows[2]!)
       fireEvent.click(screen.getByRole('button', { name: 'When idle' }))
@@ -276,11 +283,11 @@ describe('SelfUpdateDialog', () => {
     })
 
     it('cancels a scheduled update', async () => {
-      cancelScheduledSelfUpdate.mockResolvedValue({ ...status, ...release, updateAvailable: '0.12.1', activeRuns: 3 })
+      cancelScheduledSelfUpdate.mockResolvedValue({ ...status, ...release, updateAvailable: '0.12.1', activeRuns: 3, restartBlockers: working(3) })
       renderDialog({
         ...release,
         updateAvailable: '0.12.1',
-        activeRuns: 3,
+        activeRuns: 3, restartBlockers: working(3),
         scheduled: { target: '0.12.1', requestedAt: '2026-10-18T20:00:00.000Z' },
       })
       fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
@@ -339,6 +346,28 @@ describe('SelfUpdateDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Build & switch' }))
     await waitFor(() => expect(applySelfUpdate).toHaveBeenCalledTimes(1))
     expect(applySelfUpdate.mock.calls[0]?.[0]).toBe('0.13.0+cez-ghi')
+  })
+
+  // A link is an installed copy (#2851): rebuilding the running worktree must stay installable.
+  it('reinstalls the running linked worktree once it was rebuilt since install', async () => {
+    applySelfUpdate.mockClear()
+    applySelfUpdate.mockReturnValue(new Promise(() => {}))
+    const [abc, ...rest] = development.checkouts
+    renderDialog(
+      {
+        channel: 'development',
+        installed: [
+          { id: '0.13.0+cez-abc', version: '0.13.0', source: 'link', branch: 'cez/abc', installedAt: '2026-09-29T08:00:00.000Z', active: true },
+        ],
+      },
+      { development: { ...development, checkouts: [{ ...abc!, outdated: true }, ...rest] } },
+    )
+    const rows = within(await screen.findByRole('listbox', { name: 'Worktrees' })).getAllByRole('option')
+    expect(rows[0]!.textContent).toContain('rebuilt since install')
+    fireEvent.click(rows[0]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Reinstall & restart' }))
+    await waitFor(() => expect(applySelfUpdate).toHaveBeenCalledTimes(1))
+    expect(applySelfUpdate.mock.calls[0]?.[0]).toBe('0.13.0+cez-abc')
   })
 
   it('filters worktrees by task title and switches to the picked one', async () => {

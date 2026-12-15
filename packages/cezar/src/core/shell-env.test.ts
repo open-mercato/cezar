@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { MANAGED_ANTHROPIC_MARKER } from './agent-env.ts';
+import { ENDPOINT_KEY } from './api-key-endpoint.ts';
 import { renderEnvPrefix, shellQuote, withEnvPrefix } from './shell-env.ts';
 
 /**
@@ -10,6 +12,18 @@ import { renderEnvPrefix, shellQuote, withEnvPrefix } from './shell-env.ts';
  * is the failure this whole path exists to prevent.
  */
 describe('renderEnvPrefix', () => {
+  it('refuses to serialize a managed credential into a terminal command', () => {
+    for (const platform of ['darwin', 'linux', 'win32'] as const) {
+      expect(renderEnvPrefix({ [ENDPOINT_KEY]: 'fixture-key' }, platform)).toBeNull();
+    }
+    vi.stubEnv(MANAGED_ANTHROPIC_MARKER, '1');
+    try {
+      expect(renderEnvPrefix({ ANTHROPIC_AUTH_TOKEN: 'fixture-key' }, 'darwin')).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('adds nothing for an empty env — the zero-config command is untouched', () => {
     expect(renderEnvPrefix({}, 'linux')).toBe('');
     expect(withEnvPrefix('claude --resume abc', {}, 'linux')).toBe('claude --resume abc');

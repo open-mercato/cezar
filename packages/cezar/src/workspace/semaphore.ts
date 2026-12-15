@@ -1,6 +1,8 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { DEFAULT_IDLE_TIMEOUT_MINUTES, DEFAULT_MONITORING_WAKE_MINUTES, loadWorkspaceConfig } from './config.ts';
+import { setConfiguredRunRetention } from '../runs/history-pools.ts';
+import { DEFAULT_IDLE_TIMEOUT_MINUTES, DEFAULT_MAX_ACTIVE_WORKTREES, DEFAULT_MAX_HEAVY_RUNS, DEFAULT_MONITORING_WAKE_MINUTES, DEFAULT_STALL_TIMEOUT_MINUTES, loadWorkspaceConfig } from './config.ts';
+import { RestartGate } from './restart-gate.ts';
 
 /**
  * Workspace-wide resource governance (spec 2026-07-20-multi-project-workspace,
@@ -38,8 +40,15 @@ export interface WorkspaceResourceLimits {
   maxParallel: number;
   /** Durable monitoring sessions that do not consume active-task capacity. */
   maxMonitoringSessions?: number;
+  /** Machine-wide cap on task worktrees with a live session (spec 2026-12-04-machine-resource-caps).
+   *  Optional so older `load` stubs keep working; absent reads as the shipped default. */
+  maxActiveWorktrees?: number;
+  /** Machine-wide cap on concurrent check steps (`heavy-slots.ts`). Absent reads as the default. */
+  maxHeavyRuns?: number;
   /** Plain waiting/ASK session idle timeout in minutes; null/0 disables it. */
   idleTimeoutMinutes?: number | null;
+  /** Stall watchdog window in minutes; null/0 disables it. Absent reads as the default. */
+  stallTimeoutMinutes?: number | null;
   /** Automatic monitoring re-check cadence in minutes. Default ON at
    *  `DEFAULT_MONITORING_WAKE_MINUTES`; explicit `null` means stay parked; absent means
    *  "this loader predates the key" and reads as the default. */
@@ -92,6 +101,9 @@ export interface SemaphoreParticipant {
   /** Slots this manager currently holds. The #347 exemption lives in the
    *  participant's own accounting: `waiting` runs are already subtracted. */
   busySlots(): number;
+  /** Task worktrees this manager holds open with a live session — the second gate
+   *  (spec 2026-12-04-machine-resource-caps). Optional for stubs; absent holds none. */
+  activeWorktrees?(): number;
   /** Kick the manager's queue — capacity may have appeared. Awaited by
    *  `release()` so the manager taking a freed slot has registered it before
    *  the next participant evaluates capacity. */
@@ -102,6 +114,14 @@ export interface SemaphoreParticipant {
    *  have registered first. */
   oldestQueuedAt(): number | null;
   /**
+   * Epoch ms of this manager's newest "Run First" promotion still waiting in its queue, or null
+   * when none is (brief 2026-09-23-queued-task-run-next). `release()` hands a freed slot to a
+   * promoted queue before any FIFO one, so a promoted task in project B is preferred over an
+   * older unpromoted task in project A. Optional so a stub participant — and any caller that
+   * predates promotion — keeps the plain longest-waiting order.
+   */
+  newestPromotionAt?(): number | null;
+  /**
    * Agent accounts this participant is holding, by KIND (spec
    * 2026-08-03-auto-resume-after-usage-limit, `RunManager.accountHolds`).
    *
@@ -110,15 +130,25 @@ export interface SemaphoreParticipant {
    * and any caller that predates the hold — keeps working; absent simply holds nothing.
    */
   accountHolds?(): AccountHolds;
+  /** Running tasks per agent account (`runAccountKey`), for a manager's busy rule (spec
+   *  2026-11-25-manager-task-routing). Optional: absent counts none. */
+  accountLoad?(): ReadonlyMap<string, number>;
   /** Runs a restart would interrupt (queued, waiting or running) — the self-update dialog's
    *  warning. Optional for stubs; absent counts none. */
   activeRuns?(): number;
+  /** Titles of the runs a restart would cut off mid-work — running, monitoring, starting, or
+   *  queued and not held by a pending restart. Waiting-on-the-user runs are not among them.
+   *  Optional for stubs; absent blocks nothing. */
+  restartBlockers?(): string[];
 }
 
 const DEFAULT_LIMITS: WorkspaceResourceLimits = {
   maxParallel: 2,
   maxMonitoringSessions: 2,
+  maxActiveWorktrees: DEFAULT_MAX_ACTIVE_WORKTREES,
+  maxHeavyRuns: DEFAULT_MAX_HEAVY_RUNS,
   idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
+  stallTimeoutMinutes: DEFAULT_STALL_TIMEOUT_MINUTES,
   monitoringWakeIntervalMinutes: DEFAULT_MONITORING_WAKE_MINUTES,
   autoResumeOnUsageLimit: true,
   memoryLimitMb: null,
@@ -132,6 +162,8 @@ const DEFAULT_LIMITS: WorkspaceResourceLimits = {
  *  the keys match `normalizeRootSync`'s output at lookup time. */
 async function loadResourceLimits(): Promise<WorkspaceResourceLimits> {
   const { resources, projects } = await loadWorkspaceConfig();
+  // The one workspace-resources cache refresh: boot and every Settings write land here.
+  setConfiguredRunRetention({ regular: resources.runsKept, automation: resources.automationRunsKept });
   const projectLimits = new Map<string, number>();
   for (const project of projects) {
     if (typeof project.maxParallel === 'number') projectLimits.set(project.root, project.maxParallel);
@@ -139,7 +171,10 @@ async function loadResourceLimits(): Promise<WorkspaceResourceLimits> {
   return {
     maxParallel: resources.maxParallel,
     maxMonitoringSessions: resources.maxMonitoringSessions,
+    maxActiveWorktrees: resources.maxActiveWorktrees,
+    maxHeavyRuns: resources.maxHeavyRuns,
     idleTimeoutMinutes: resources.idleTimeoutMinutes,
+    stallTimeoutMinutes: resources.stallTimeoutMinutes,
     monitoringWakeIntervalMinutes: resources.monitoringWakeIntervalMinutes,
     autoResumeOnUsageLimit: resources.autoResumeOnUsageLimit,
     memoryLimitMb: resources.memoryLimitMb,
@@ -166,10 +201,19 @@ export class WorkspaceSemaphore {
   /** A slot freed DURING a sweep. The in-flight sweep may already have pumped
    *  the manager that should get it, so re-run rather than drop the wakeup. */
   private pendingRelease = false;
+  /** "Restart when idle": what it waits for, and the hold on new task starts meanwhile. Tasks are
+   *  one source; the manager engine and setup terminals register their own. */
+  readonly restartGate = new RestartGate();
 
   constructor(options: WorkspaceSemaphoreOptions = {}) {
     this.load = options.load ?? loadResourceLimits;
     this.limits = { ...DEFAULT_LIMITS, ...options.initial };
+    this.restartGate.addSource(() => [{
+      kind: 'task',
+      names: [...this.participants].flatMap((participant) => participant.restartBlockers?.() ?? []),
+    }]);
+    // A cancelled restart: the queues it held may start now.
+    this.restartGate.onRelease(() => void this.release());
   }
 
   /** Join the shared counter. Returns the unregister handle — the manager's
@@ -189,11 +233,27 @@ export class WorkspaceSemaphore {
     finally { this.notifyingHolds = false; }
   }
 
+  /** Running tasks per account across the whole workspace; asked live, like `accountHolds`. */
+  accountLoad(): Map<string, number> {
+    const load = new Map<string, number>();
+    for (const participant of this.participants) {
+      for (const [key, count] of participant.accountLoad?.() ?? []) load.set(key, (load.get(key) ?? 0) + count);
+    }
+    return load;
+  }
+
   /** Slots held across EVERY registered manager (waiting runs excluded by
    *  each participant — the #347 rule). */
   busy(): number {
     let total = 0;
     for (const participant of this.participants) total += participant.busySlots();
+    return total;
+  }
+
+  /** Live task worktrees across EVERY registered manager — the worktree gate's count. */
+  activeWorktrees(): number {
+    let total = 0;
+    for (const participant of this.participants) total += participant.activeWorktrees?.() ?? 0;
     return total;
   }
 
@@ -204,8 +264,8 @@ export class WorkspaceSemaphore {
     return total;
   }
 
-  /** No slot held and nothing queued anywhere in the workspace — when "update when idle" may
-   *  restart. Waiting runs do not count (#347): they are parked on the user, and boot resumes them. */
+  /** No slot held and nothing queued anywhere in the workspace. NOT the "restart when idle" test:
+   *  monitoring runs and manager turns hold no slot — that is `restartGate.idle()`. */
   idle(): boolean {
     for (const participant of this.participants) {
       if (participant.busySlots() > 0 || participant.oldestQueuedAt() !== null) return false;
@@ -222,10 +282,25 @@ export class WorkspaceSemaphore {
     return this.limits.maxMonitoringSessions ?? 2;
   }
 
+  /** Cached machine-wide cap on live task worktrees. */
+  maxActiveWorktrees(): number {
+    return this.limits.maxActiveWorktrees ?? DEFAULT_MAX_ACTIVE_WORKTREES;
+  }
+
+  /** Cached machine-wide cap on concurrent heavy runs (check steps). */
+  maxHeavyRuns(): number {
+    return this.limits.maxHeavyRuns ?? DEFAULT_MAX_HEAVY_RUNS;
+  }
+
   idleTimeoutMinutes(): number | null {
     return this.limits.idleTimeoutMinutes === undefined
       ? DEFAULT_IDLE_TIMEOUT_MINUTES
       : this.limits.idleTimeoutMinutes;
+  }
+
+  stallTimeoutMinutes(): number | null {
+    const configured = this.limits.stallTimeoutMinutes;
+    return configured === undefined ? DEFAULT_STALL_TIMEOUT_MINUTES : configured;
   }
 
   /** Cadence for automatic monitoring re-checks, or null when the operator chose "park
@@ -274,7 +349,8 @@ export class WorkspaceSemaphore {
 
   /**
    * A slot came free somewhere in the workspace: pump EVERY manager,
-   * longest-waiting-queue first.
+   * longest-waiting-queue first — except that a queue holding a "Run First"
+   * promotion goes ahead of every queue that does not (newest promotion first).
    *
    * This is the counterpart to `busy()` being workspace-wide. A `RunManager`
    * only ever pumps itself, so before this existed a freed slot reached
@@ -303,10 +379,19 @@ export class WorkspaceSemaphore {
         const ordered = [...this.participants]
           .map((participant) => ({
             participant,
+            // A promoted queue ("Run First") goes before every FIFO one, newest promotion first.
+            promoted: participant.newestPromotionAt?.() ?? null,
             // Empty queues sort last — they have nothing to claim the slot with.
             since: participant.oldestQueuedAt() ?? Number.MAX_SAFE_INTEGER,
           }))
-          .sort((a, b) => a.since - b.since);
+          .sort((a, b) => {
+            if (a.promoted !== null || b.promoted !== null) {
+              if (a.promoted === null) return 1;
+              if (b.promoted === null) return -1;
+              if (a.promoted !== b.promoted) return b.promoted - a.promoted;
+            }
+            return a.since - b.since;
+          });
         for (const { participant } of ordered) await participant.pump();
       } while (this.pendingRelease);
     } finally {

@@ -1,8 +1,9 @@
-import { spawn } from 'node:child_process';
+import { spawn } from '../core/process-launch.ts';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 
+import { stripInheritedEndpointEnv } from '../core/agent-env.ts';
 import { shellQuote, withEnvPrefix } from '../core/shell-env.ts';
 import { isWsl, wslDistroName } from './wsl.ts';
 
@@ -10,7 +11,7 @@ import { isWsl, wslDistroName } from './wsl.ts';
  * Open a real terminal window at `cwd` running `command` — the "take over the
  * agent session locally" handoff. Cross-platform strategy ported from
  * github-janitor's `openInTerminal.ts`: macOS via osascript, Windows via
- * cmd/start, Linux by probing common emulators with a temp launch script
+ * Windows Terminal or Console Host, Linux by probing common emulators with a temp launch script
  * (which sidesteps per-emulator quoting rules). WSL (#361) reuses the Linux
  * script but hands it to a Windows-side terminal through interop, re-entering
  * the distro with `wsl.exe` — there is no Linux desktop of its own to open
@@ -32,31 +33,41 @@ export async function openInTerminal(
 ): Promise<boolean> {
   const prefixed = withEnvPrefix(command, env, process.platform);
   if (prefixed === null) return false;
+  const launcherEnv = terminalLauncherEnv(process.platform);
 
   if (process.platform === 'darwin') {
     const script = `cd ${shellQuote(cwd)} && ${prefixed}`;
-    return runDetached('osascript', [
+    return runDetached('/usr/bin/osascript', [
       '-e',
       'tell application "Terminal" to activate',
       '-e',
       `tell application "Terminal" to do script ${appleScriptQuote(script)}`,
-    ]);
+    ], launcherEnv);
   }
 
   if (process.platform === 'win32') {
-    // Both launchers below go through `cmd /c start`, and libuv quotes a spawn argument only when
-    // it holds a space, tab or quote — so a space-free worktree path such as `C:\dev\a&calc`
-    // reached cmd bare and its `&` ran `calc` (BatBadBut, CVE-2024-27980; CodeQL
-    // js/shell-command-injection-from-environment, alert #18). `%` and `!` expand variables before
-    // cmd tokenizes. Refuse rather than escape — cmd's quoting has no reliable escape — and the
-    // caller falls back to the copy-the-command dialog, the same as for an unembeddable env.
+    // Keep the path guard from #18 for the copy-command fallback. Launch the terminal directly so
+    // a second cmd parser never sees the worktree directory or the inner shell's command (#128).
     if (WIN32_CMD_METACHARS_RE.test(cwd)) return false;
-    const inner = `cd /d "${cwd}" && ${prefixed}`;
-    // Windows Terminal first, classic cmd window as fallback.
-    if (await runDetached('cmd', ['/c', 'start', '', 'wt', '-d', cwd, 'cmd', '/K', prefixed])) {
+    const root = windowsRoot();
+    const systemDir = win32.join(root, 'System32');
+    const cmd = win32.join(systemDir, 'cmd.exe');
+    launcherEnv.SystemRoot = root;
+    launcherEnv.WINDIR = root;
+    launcherEnv.ComSpec = cmd;
+    launcherEnv.PATHEXT = '.COM;.EXE;.BAT;.CMD';
+    launcherEnv.NoDefaultCurrentDirectoryInExePath = '1';
+    launcherEnv.PATH = launcherEnv.PATH ? `${systemDir};${launcherEnv.PATH}` : systemDir;
+    // Both launchers rebuild the child command line using Windows argv quoting, which would
+    // escape the shell command's embedded quotes. Pass a fixed expansion to cmd so only cmd
+    // interprets the already-rendered command. Clear the variable before running it.
+    launcherEnv.CEZAR_TERMINAL_HANDOFF_COMMAND = `set "CEZAR_TERMINAL_HANDOFF_COMMAND=" & ${prefixed}`;
+    const shellArgs = [cmd, '/d', '/v:off', '/K', '%CEZAR_TERMINAL_HANDOFF_COMMAND%'];
+    // Windows Terminal reserves semicolons in argv. Console Host handles these paths via cwd.
+    if (!cwd.includes(';') && await runDetached('wt.exe', ['-d', cwd, ...shellArgs], launcherEnv, systemDir)) {
       return true;
     }
-    return runDetached('cmd', ['/c', 'start', '', 'cmd', '/K', inner]);
+    return runDetached(win32.join(systemDir, 'conhost.exe'), shellArgs, launcherEnv, cwd);
   }
 
   // Linux/other: a temp script avoids each emulator's own quoting rules. It reaps
@@ -68,7 +79,7 @@ export async function openInTerminal(
     // distro (`wsl.exe -d <distro>`) to run the script we just wrote. `scriptPath`/`cwd` stay
     // POSIX: `wsl.exe` interprets its command line inside the distro, not on the Windows side.
     for (const [bin, args] of wslTerminalLaunchers(scriptPath, wslDistroName())) {
-      if (await runDetached(bin, args)) return true;
+      if (await runDetached(bin, args, launcherEnv)) return true;
     }
     return false;
   }
@@ -83,7 +94,7 @@ export async function openInTerminal(
     ['xterm', ['-e', scriptPath]],
   ];
   for (const [bin, args] of candidates) {
-    if (await runDetached(bin, args)) return true;
+    if (await runDetached(bin, args, launcherEnv)) return true;
   }
   return false;
 }
@@ -92,6 +103,39 @@ export async function openInTerminal(
  *  that can end its quoting (`"`, control characters). Parentheses are left out: they only matter
  *  inside a block, and `Program Files (x86)` is too common a path to refuse. */
 const WIN32_CMD_METACHARS_RE = /[&|<>^%!"\u0000-\u001f]/;
+
+function windowsRoot(): string {
+  const root = process.env.SystemRoot ?? process.env.WINDIR;
+  if (root && /^[a-z]:[\\/]/i.test(root) && !WIN32_CMD_METACHARS_RE.test(root) && !root.includes(';')) return root;
+  return 'C:\\Windows';
+}
+
+/** Environment variables that can change how the launcher executes the command. */
+const TERMINAL_STARTUP_ENV = new Set([
+  'BASH_ENV', 'ENV', 'NODE_OPTIONS', 'LD_PRELOAD', 'LD_AUDIT', 'DYLD_INSERT_LIBRARIES',
+  'WSLENV', 'CEZAR_TERMINAL_HANDOFF_COMMAND', 'PATH',
+]);
+const WINDOWS_LAUNCHER_ENV = new Set(['SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'NODEFAULTCURRENTDIRECTORYINEXEPATH']);
+
+function terminalLauncherEnv(platform: NodeJS.Platform): Record<string, string> {
+  const source = stripInheritedEndpointEnv();
+  const windows = platform === 'win32';
+  const env = Object.fromEntries(Object.entries(source).filter(([name]) => {
+    const upper = name.toUpperCase();
+    return !TERMINAL_STARTUP_ENV.has(upper) && !(windows && WINDOWS_LAUNCHER_ENV.has(upper));
+  }));
+  // Keep the host's absolute install directories in order, including WSL's Windows mount
+  // entries. Empty/relative entries would let the cockpit's checkout select an executable.
+  const path = windows
+    ? source.PATH ?? Object.entries(source).find(([name]) => name.toUpperCase() === 'PATH')?.[1]
+    : source.PATH;
+  const delimiter = windows ? ';' : ':';
+  const dirs = (path ?? '').split(delimiter).filter((dir) =>
+    windows ? /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(dir) : posix.isAbsolute(dir),
+  );
+  env.PATH = dirs.join(delimiter) || (windows ? '' : '/usr/bin:/bin');
+  return env;
+}
 
 /** The Windows-side (bin, args) candidates for launching `scriptPath` inside `distro` through
  *  WSL interop, in try-order — Windows Terminal first, a classic console window as fallback. Pure
@@ -160,7 +204,7 @@ export function createLaunchScript(
  * (`openTerminal` / `openFile` / `openApp` on `ServerDeps`) instead of reaching the real one.
  *
  * `CEZ_ALLOW_TEST_SPAWN=1` is the deliberate exception, for a file that has replaced
- * `node:child_process` with a mock: nothing reaches a real process there, and asserting the argv a
+ * Node's subprocess API with a mock: nothing reaches a real process there, and asserting the argv a
  * launcher WOULD pass is exactly how the Windows launcher-safety cases (#469, BatBadBut) are
  * pinned. Set it around those tests, never process-wide.
  *
@@ -176,12 +220,12 @@ export function refuseSpawnUnderTest(bin: string, args: readonly string[]): void
 }
 
 /** Spawn detached; success = no error within a short settle window. */
-function runDetached(bin: string, args: string[]): Promise<boolean> {
+function runDetached(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string): Promise<boolean> {
   return new Promise((resolve) => {
     refuseSpawnUnderTest(bin, args);
     let child;
     try {
-      child = spawn(bin, args, { stdio: 'ignore', detached: true });
+      child = spawn(bin, args, { stdio: 'ignore', detached: true, env, cwd });
     } catch {
       resolve(false);
       return;

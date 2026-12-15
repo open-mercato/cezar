@@ -1,4 +1,5 @@
 import type { RunRecord } from '../../runs/store.ts';
+import type { GithubItem, GithubMergeResponse, GithubPrMergeState } from '@open-mercato/cezar-contract';
 
 /**
  * Forge-driver seam (cockpit-ui redesign spec §"Forge-driver seam"): every
@@ -21,23 +22,7 @@ export interface ForgeAvailability {
 
 /** One issue or pull request, flattened for the cockpit. `/api/github` serves
  *  exactly this shape (BACKWARD_COMPATIBILITY.md §2 — do not reshape). */
-export interface ForgeItem {
-  kind: 'issue' | 'pr';
-  number: number;
-  title: string;
-  author: string;
-  createdAt: string;
-  labels: string[];
-  /** Deprecated in the list tier; hydrated through the detail endpoint when omitted. */
-  body?: string;
-  url: string;
-  comments: number;
-  /** PRs only. */
-  isDraft?: boolean;
-  additions?: number;
-  deletions?: number;
-  checks?: 'passing' | 'failing' | 'pending' | null;
-}
+export type ForgeItem = GithubItem;
 
 /** One comment (or PR review summary) in an issue/PR conversation thread (#499). Served by the
  *  new `GET /api/github/comments/:kind/:number` endpoint; additive, no impact on `ForgeItem`. */
@@ -186,7 +171,7 @@ export interface ForgePrMergeState {
   baseRef: string;
   headSha: string;
   mergeable: 'mergeable' | 'conflicting' | 'unknown';
-  reviewDecision: 'approved' | 'changes-requested' | 'review-required' | 'unknown';
+  reviewDecision: 'approved' | 'changes-requested' | 'review-required' | 'not-required' | 'unknown';
   checks: ForgePrCheck[];
   /**
    * How much of the check tier the token could actually read (#969):
@@ -205,10 +190,12 @@ export interface ForgePrMergeState {
   checksReason?: string;
   methods: ForgeMergeMethod[];
   defaultMethod: ForgeMergeMethod | null;
-  eligibility: 'ready' | 'blocked' | 'pending' | 'unauthorized' | 'terminal' | 'unknown';
+  eligibility: GithubPrMergeState['eligibility'];
   blockers: Array<{ code: string; message: string }>;
   canMerge: boolean;
   canOverride: boolean;
+  /** The user's gh can push to the head branch (its own repo, or a fork maintainers may edit). Absent: unknown. */
+  pushable?: boolean;
 }
 
 export type ForgePrMergeStateResult =
@@ -218,24 +205,29 @@ export type ForgePrMergeStateResult =
 export interface ForgeMergeInput {
   method: ForgeMergeMethod;
   expectedHeadSha: string;
-  overrideRules?: boolean;
+  url?: string | undefined;
+  /**
+   * The manager's automatic merge only, never the HTTP route: when a missing required review is
+   * the one blocker and GitHub says the user may bypass it, merge with `gh pr merge --admin`.
+   */
+  admin?: boolean;
+  /**
+   * A merge the user approved on its card: when GitHub blocks it on branch rules alone (a review,
+   * a failing or pending check) and says the user may bypass them, merge with `--admin`.
+   */
+  userApproved?: boolean;
 }
 
-export type ForgeMergeResult =
-  | {
-      merged: true;
-      number: number;
-      url: string;
-      method: ForgeMergeMethod;
-      mergeCommitSha?: string;
-    }
-  | {
-      merged: false;
-      status: 403 | 404 | 409 | 502;
-      error: string;
-      code?: string;
-      current?: ForgePrMergeState;
-    };
+export type ForgeMergeRefusal = {
+  merged: false;
+  status: 403 | 404 | 409 | 502;
+  error: string;
+  code?: string;
+  current?: ForgePrMergeState;
+};
+
+/** `bypassed`: merged with `--admin` (`ForgeMergeInput.admin`/`userApproved`); `bypassedRules` says which rules, in plain words. */
+export type ForgeMergeResult = (GithubMergeResponse & { bypassed?: true; bypassedRules?: string }) | ForgeMergeRefusal;
 
 export interface ForgePrChange {
   path: string;
@@ -263,7 +255,7 @@ export type ForgePrDiffResult =
 export type ForgeRefKind = 'repo' | 'issue' | 'pr' | 'branch' | 'commit';
 
 export type DraftPrOutcome =
-  | { ok: true; url: string; dryRun: boolean }
+  | { ok: true; url: string; dryRun: boolean; /** the branch already had an open PR; the push updated it */ updated?: boolean }
   | { ok: false; error: string };
 
 export interface DraftPrInput {
@@ -273,6 +265,8 @@ export interface DraftPrInput {
   handoffText: string;
   /** Open it as a draft. Absent = draft — what every caller got before this flag existed. */
   draft?: boolean;
+  /** Push the task branch to its existing PR without trying to create a second PR. */
+  updateExisting?: boolean;
 }
 
 /** Purpose-specific creation feed; independent of open lists and relevance search. */
@@ -310,7 +304,9 @@ export interface ForgeDriver {
   /** The branch's open/merged PR, or null when none (or the forge is down). */
   prStatus(branch: string): Promise<ForgePrStatus | null>;
   prMergeState?(number: number, opts?: { refresh?: boolean }): Promise<ForgePrMergeStateResult>;
-  mergePR?(number: number, input: ForgeMergeInput): Promise<ForgeMergeResult>;
+  mergePR?(number: number, input: ForgeMergeInput, stillApproved?: () => boolean): Promise<ForgeMergeResult>;
+  /** How `to` relates to `from`: new commits on top, or a rewritten branch. Undefined when the forge cannot say. */
+  commitsSince?(from: string, to: string): Promise<{ newCommits: number } | { rewritten: true } | undefined>;
   /** Bounded, read-only file changes for a pull request. */
   prDiff?(number: number, opts?: { refresh?: boolean }): Promise<ForgePrDiffResult>;
   /** Web URL for a ref on the forge, or null when the remote isn't parseable. */

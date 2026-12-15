@@ -41,6 +41,7 @@ export function readRunIndexFromDisk(dataDir: string): RunRecord[] {
 }
 
 type ActivityInput = Pick<RunRecord, 'createdAt' | 'startedAt' | 'finishedAt'> & {
+  lastTurnAt?: string;
   steps?: ReadonlyArray<{ startedAt?: string; finishedAt?: string }>;
 };
 
@@ -62,6 +63,8 @@ export function lastActivityAt(run: ActivityInput): string {
     const at = step.finishedAt ?? step.startedAt;
     if (at !== undefined && compareIsoDesc(at, latest) < 0) latest = at;
   }
+  // Turns inside one long Continue step move nothing above (live run 78b662fd read idle for 30m).
+  if (run.lastTurnAt !== undefined && compareIsoDesc(run.lastTurnAt, latest) < 0) latest = run.lastTurnAt;
   return latest;
 }
 

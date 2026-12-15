@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -14,7 +14,7 @@ import {
   uniqueBranchName,
   worktreeChangedPaths,
   worktreeShortstat,
-  worktreeSizeBytes,
+  folderSizeBytes,
 } from './git-worktree.ts';
 
 const run = promisify(execFile);
@@ -91,16 +91,18 @@ describe('parseShortstat', () => {
   });
 });
 
-describe('worktreeSizeBytes (#483)', () => {
-  it('returns a positive byte count for a real directory', async () => {
+describe('folderSizeBytes (#483)', () => {
+  it('returns a positive byte count for a real directory and reports each direct child', async () => {
     const repo = await fixtureRepo('cez-du-');
-    const size = await worktreeSizeBytes(repo);
+    const children = new Map<string, number>();
+    const size = await folderSizeBytes(repo, (child, bytes) => children.set(child, bytes));
     expect(size).not.toBeNull();
     expect(size!).toBeGreaterThan(0);
+    expect(children.get(join(repo, '.git'))).toBeGreaterThan(0);
   });
 
   it('degrades to null for a path that does not exist (du errors)', async () => {
-    expect(await worktreeSizeBytes(join(tmpdir(), 'cez-du-nope-does-not-exist-12345'))).toBeNull();
+    expect(await folderSizeBytes(join(tmpdir(), 'cez-du-nope-does-not-exist-12345'))).toBeNull();
   });
 });
 
@@ -236,11 +238,26 @@ describe('pruneOrphans (spec 2026-10-11-branch-naming-instructions, real git)', 
     const repo = await fixtureRepo('cez-prune-named-');
     const runId = '88888888-8888-4888-8888-888888888888';
     await createWorktree(repo, runId, 'main', { branch: 'feature/orphaned' });
-    const removed = await pruneOrphans(repo, new Set());
+    const removed = await pruneOrphans(repo, new Set(), undefined, { graceMs: 0 });
     expect(removed).toEqual([runId]);
     await expect(run('git', ['show-ref', '--verify', '--quiet', 'refs/heads/feature/orphaned'], { cwd: repo })).rejects.toMatchObject({
       code: 1,
     });
+  });
+
+  it('never reports a dot-prefixed entry as a removed task, and quietly drops a crashed deps stage', async () => {
+    const repo = await fixtureRepo('cez-prune-dot-');
+    const dir = join(repo, '.ai/cezar/worktrees');
+    // A dead owner (pid 2^22 + 1 is above every default pid_max) and a live one (this process).
+    const stale = join(dir, `.cez-deps-${'9'.repeat(8)}-4194305-0badc0de`);
+    const live = join(dir, `.cez-deps-${'9'.repeat(8)}-${process.pid}-0badc0de`);
+    mkdirSync(join(stale, 'pkg'), { recursive: true });
+    mkdirSync(join(live, 'pkg'), { recursive: true });
+    mkdirSync(join(dir, '.other'), { recursive: true });
+    expect(await pruneOrphans(repo, new Set())).toEqual([]);
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(live)).toBe(true);
+    expect(existsSync(join(dir, '.other'))).toBe(true);
   });
 });
 

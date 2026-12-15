@@ -2,6 +2,7 @@ import { readdir, realpath } from 'node:fs/promises';
 import { profileEnv, looksLikeProfileDir } from '../core/agent-profiles.ts';
 import type { ProviderId } from '../core/provider-auth.ts';
 import { agentHomePaths, expandTilde } from '../paths.ts';
+import { applyEndpointAuth } from './agent-api-keys.ts';
 import {
   DEFAULT_AGENT_ACCOUNT_ID,
   loadAgentAccounts,
@@ -30,6 +31,14 @@ export interface ResolvedAgentProfile {
   path: string;
   /** True for the discovered account, which is never stored and cannot be edited or deleted. */
   isDefault: boolean;
+  /** Creation timestamp for a registry account. The same ID can be reused after removal. */
+  addedAt?: string;
+  /** cezar made the folder (spec 2026-11-24-add-account-in-cockpit). */
+  managed?: boolean;
+  /** No sign-in confirmed yet. */
+  pending?: boolean;
+  apiKeyAccount?: true;
+  apiKeyIncarnation?: string;
 }
 
 /**
@@ -52,6 +61,10 @@ const PROVIDER_HOME: Record<ProviderId, (home: ReturnType<typeof agentHomePaths>
   pi: (home) => home.pi,
   junie: (home) => home.junie,
   copilot: (home) => home.copilot,
+  omp: (home) => home.omp,
+  antigravity: (home) => home.antigravity,
+  gemini: (home) => home.gemini,
+  kimi: (home) => home.kimi,
 };
 
 /**
@@ -85,6 +98,11 @@ export function resolveStoredProfile(account: AgentAccount): ResolvedAgentProfil
     configDir: account.configDir,
     path: expandTilde(account.configDir),
     isDefault: false,
+    addedAt: account.addedAt,
+    ...(account.managed ? { managed: true } : {}),
+    ...(account.pending ? { pending: true } : {}),
+    ...(account.apiKeyAccount ? { apiKeyAccount: true } : {}),
+    ...(account.apiKeyIncarnation ? { apiKeyIncarnation: account.apiKeyIncarnation } : {}),
   };
 }
 
@@ -135,6 +153,17 @@ export function selectProfile(
 }
 
 /**
+ * The id of the account a run on `provider` ends up on — `selectProfile`'s answer, as the key the
+ * usage-limit hold uses (#1722). One resolver so the hold and the spawn cannot drift apart.
+ */
+export function resolveAccountId(
+  store: AgentAccountStore,
+  options: { provider: ProviderId; repoRoot?: string; profileId?: string },
+): string {
+  return selectProfile(store, options).id;
+}
+
+/**
  * The env a spawned `provider` process needs for the account selected by `repoRoot`/`profileId`.
  *
  * `{}` for the default account, which is the whole point: the zero-config path adds nothing to the
@@ -157,7 +186,9 @@ export async function resolveProfileEnvForRoot(
   const profile = selectProfile(store, { provider, repoRoot, profileId, env });
   // The default account contributes nothing: `agentHomePaths()` already reflects whatever the host
   // env says, so re-exporting it would be a no-op at best and a surprise at worst.
-  return { profile, env: profile.isDefault ? {} : profileEnv(provider, profile.path) };
+  const launchEnv = profile.isDefault ? {} : profileEnv(provider, profile.path);
+  if (profile.apiKeyAccount) await applyEndpointAuth(profile, launchEnv);
+  return { profile, env: launchEnv };
 }
 
 /** Whether an account's directory exists and looks like the agent wrote it. Never throws. */

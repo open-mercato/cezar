@@ -260,24 +260,24 @@ describe('task quick-list', () => {
     expect(pair?.addsColor).not.toBe(pair?.delsColor)
   })
 
-  it('paints one dot per row, in the tone deriveAttention picked', () => {
+  it('paints one dot per row, in the canonical task state', () => {
     const tones = browser.evaluate(`(() => {
       const of = (id) => {
-        const dot = document.querySelector('[data-run-id="' + id + '"] [data-slot="status-dot"]')
-        return dot && { tone: dot.dataset.tone, pulses: getComputedStyle(dot).animationName !== 'none' }
+        const dot = document.querySelector('[data-run-id="' + id + '"] [data-slot="task-state-dot"]')
+        return dot && { state: dot.dataset.taskState, pulses: getComputedStyle(dot).animationName !== 'none' }
       }
       return { review: of('fix-review-pr'), done: of('fix-done'), failed: of('fix-failed') }
-    })()`) as Record<string, { tone: string; pulses: boolean }>
+    })()`) as Record<string, { state: string; pulses: boolean }>
 
-    expect(tones.review).toEqual({ tone: 'violet', pulses: true })
-    // Terminal rows are still — the pulse means "transitioning", and these are not.
-    expect(tones.done).toEqual({ tone: 'success', pulses: false })
-    expect(tones.failed).toEqual({ tone: 'danger', pulses: false })
+    // Only in-progress pulses: review waits on the user, terminal rows are still.
+    expect(tones.review).toEqual({ state: 'waiting_on_you', pulses: false })
+    expect(tones.done).toEqual({ state: 'done', pulses: false })
+    expect(tones.failed).toEqual({ state: 'failed', pulses: false })
 
     // The design system's size rule, resolved by the real CSS rather than asserted from a class.
     expect(
       browser.evaluate(
-        `getComputedStyle(document.querySelector('[data-run-id="fix-done"] [data-slot="status-dot"]')).width`
+        `getComputedStyle(document.querySelector('[data-run-id="fix-done"] [data-slot="task-state-dot"]')).width`
       )
     ).toBe('7px')
   })
@@ -364,7 +364,7 @@ describe('tasks table overview', () => {
 
   beforeAll(() => {
     browser.setViewport(1440, 900)
-    browser.goto(`${baseUrl}${scoped('/')}`)
+    browser.goto(`${baseUrl}${scoped('/tasks')}`)
     browser.waitForFunction(`document.querySelectorAll('${TABLE_ROW}').length > 0`)
   })
 
@@ -455,7 +455,7 @@ describe('tasks table overview', () => {
     browser.click(`${TABLE_ROW}[data-run-id="fix-done"]`)
     browser.waitForFunction(`location.pathname === '${scoped('/tasks/fix-done')}'`)
     expect(browser.url()).toContain(scoped('/tasks/fix-done'))
-    browser.goto(`${baseUrl}${scoped('/')}`)
+    browser.goto(`${baseUrl}${scoped('/tasks')}`)
     browser.waitForFunction(`document.querySelectorAll('${TABLE_ROW}').length > 0`)
   })
 
@@ -493,7 +493,7 @@ describe('tasks table overview', () => {
 
   it('reflows to cards plus a New-task FAB at phone width, with no horizontal overflow', () => {
     browser.setViewport(390, 844)
-    browser.goto(`${baseUrl}${scoped('/')}`)
+    browser.goto(`${baseUrl}${scoped('/tasks')}`)
     browser.waitForFunction(`document.querySelectorAll('[data-slot="task-card"]').length > 0`)
 
     expect(browser.count('[data-slot="task-card"]')).toBe(5)
@@ -662,7 +662,7 @@ describe('a row under width contention, in a column the user can widen', () => {
         title: row.querySelector('[data-slot="task-row-title"]').textContent,
         chip: chip.textContent,
         chipHref: chip.href,
-        tooltip: row.querySelector('a[href$="/tasks/wide-load"]').getAttribute('title'),
+        tooltip: row.querySelector('[data-slot="task-row-link"]').getAttribute('title'),
       }
     })()`) as { title: string; chip: string; chipHref: string; tooltip: string }
 

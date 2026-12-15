@@ -1,13 +1,16 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 
 import type { AgentEvent } from './agent-runner.js';
 import { buildChildEnv } from './agent-env.js';
 import { detectEnvironment } from './backend-detect.js';
 import { createRunner } from './runner-factory.js';
-import { buildPiArgs, PiRunner } from './pi-runner.js';
+import { buildPiArgs, piSupportsSessionId, PiRunner } from './pi-runner.js';
 
 /**
  * The `pi` runner (#387): a new AgentBackend slotted into the runner seam as
@@ -45,7 +48,9 @@ describe('backend-detect handles an absent pi CLI', () => {
     expect(pi).toBeDefined();
     expect(pi!.available).toBe(false);
     expect(pi!.hint).toContain('pi');
-  });
+    // The probe also runs `--version` on every agent CLI the host really has, which can take
+    // longer than the default timeout — and this PR adds omp to that set.
+  }, 30_000);
 });
 
 describe('a dry-run pi session emits normalized AgentEvents', () => {
@@ -97,7 +102,7 @@ describe('pi RPC argv', () => {
     ).toEqual([
       '--mode',
       'rpc',
-      '--session',
+      '--session-id',
       'session-1',
       '--append-system-prompt',
       'Keep changes focused.',
@@ -115,6 +120,36 @@ describe('pi RPC argv', () => {
       '--session-id',
       'session-1',
     ]);
+  });
+
+  it('old pi (no --session-id): fresh run passes no session flag, resume uses --session', () => {
+    const old = { sessionIdFlag: false };
+    expect(buildPiArgs({ cwd: '/repo', userPrompt: 'task', sessionId: 's1' }, old)).toEqual(['--mode', 'rpc']);
+    expect(buildPiArgs({ cwd: '/repo', userPrompt: 'task', sessionId: 's1', resume: true }, old)).toEqual([
+      '--mode',
+      'rpc',
+      '--session',
+      's1',
+    ]);
+  });
+
+  it('detects --session-id support from `--help`, cached per binary, defaulting to supported', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pi-help-'));
+    const mk = (name: string, help: string): string => {
+      const f = join(dir, name);
+      writeFileSync(f, `#!/bin/sh\necho '${help}'\n`, { mode: 0o755 });
+      return f;
+    };
+    const dry = process.env.CEZ_DRY_RUN;
+    delete process.env.CEZ_DRY_RUN;
+    try {
+      expect(piSupportsSessionId(mk('old', '--session <path|id>  Use specific session'), process.env)).toBe(false);
+      expect(piSupportsSessionId(mk('new', '--session-id <id>  x\n--session <id>'), process.env)).toBe(true);
+      expect(piSupportsSessionId(join(dir, 'missing'), process.env)).toBe(true);
+    } finally {
+      if (dry !== undefined) process.env.CEZ_DRY_RUN = dry;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('fails closed by disabling bash when a command-prefix allowlist cannot be represented', () => {
@@ -185,5 +220,96 @@ describe('pi spawns under pi credentials, not another runner', () => {
 
   it('keeps the seam identity pi-specific', () => {
     expect(new PiRunner().backend).toBe('pi');
+  });
+});
+
+const spawnHook = vi.hoisted(() => ({ override: null as null | (() => unknown) }));
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...actual,
+    spawn: (...args: Parameters<typeof actual.spawn>) =>
+      spawnHook.override ? spawnHook.override() : actual.spawn(...args),
+  };
+});
+
+describe('pi session input after child exit', () => {
+  it.each([false, true])(
+    'stops accepting messages after spontaneous child exit (stdout held open: %s)',
+    async (holdStdoutOpen) => {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+        exitCode: null as number | null, signalCode: null, pid: 4244,
+        kill: vi.fn(() => true),
+      }) as unknown as ChildProcessWithoutNullStreams;
+      const stdout = child.stdout as PassThrough;
+      spawnHook.override = () => child;
+      const session = new PiRunner({ bin: 'pi', timeoutMs: 0 }).startSession({
+        userPrompt: 'do it', cwd: process.cwd(),
+      });
+      let resultSettled = false;
+      void session.result.then(() => { resultSettled = true; }, () => { resultSettled = true; });
+      try {
+        expect(session.open).toBe(true);
+        expect(child.stdin.writable).toBe(true);
+        Object.assign(child, { exitCode: 0 });
+        child.emit('exit', 0, null);
+        if (!holdStdoutOpen) stdout.end();
+
+        expect(session.open).toBe(false);
+        expect(session.sendMessage([{ type: 'text', text: 'x' }])).toBe(false);
+        if (holdStdoutOpen) {
+          // A grandchild can inherit stdout and keep the result loop waiting after exit.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(stdout.readableEnded).toBe(false);
+          expect(resultSettled).toBe(false);
+          expect(session.open).toBe(false);
+          expect(session.sendMessage([{ type: 'text', text: 'x' }])).toBe(false);
+        }
+      } finally {
+        stdout.end();
+        await session.result;
+        child.stdin.destroy();
+        child.stderr.destroy();
+        spawnHook.override = null;
+      }
+    },
+  );
+});
+
+describe('a stop cezar sent is not a pi failure', () => {
+  const dirs: string[] = [];
+  afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+  it('settles an interrupt that comes back as exit 143 without an error', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-pi-term-'));
+    dirs.push(dir);
+    const bin = join(dir, 'pi.mjs');
+    writeFileSync(
+      bin,
+      `#!/usr/bin/env node\nif (process.argv.includes('--help')) { console.log('--session-id'); process.exit(0); }\nprocess.on('SIGTERM', () => process.exit(143));\nconsole.log(JSON.stringify({type:'response',command:'get_state',success:true,data:{sessionId:'s1'}}));\nsetInterval(() => {}, 1000);\n`,
+      { mode: 0o755 },
+    );
+    const events: AgentEvent[] = [];
+    let ready!: () => void;
+    const started = new Promise<void>((resolve) => { ready = resolve; });
+    const session = new PiRunner({ bin, timeoutMs: 0 }).startSession({ cwd: dir, userPrompt: 'hi' }, (e) => {
+      events.push(e);
+      if (e.type === 'session') ready();
+    });
+    await started;
+    session.interrupt();
+    await expect(session.result).resolves.toMatchObject({ sessionId: 's1' });
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(events.at(-1)).toEqual({ type: 'done' });
+  });
+
+  it('still reports a real exit 143 nobody asked for', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-pi-term-'));
+    dirs.push(dir);
+    const bin = join(dir, 'pi.mjs');
+    writeFileSync(bin, `#!/usr/bin/env node\nif (process.argv.includes('--help')) { console.log('--session-id'); process.exit(0); }\nprocess.exit(143);\n`, { mode: 0o755 });
+    await expect(new PiRunner({ bin, timeoutMs: 0 }).run({ cwd: dir, userPrompt: 'hi' })).rejects.toThrow('exited with code 143');
   });
 });

@@ -97,6 +97,12 @@ if ! "$AGENT_BROWSER_BIN" doctor --json >/dev/null 2>&1 && [ "$(uname -s 2>/dev/
     fi
   fi
 fi
+# Throwaway profile, never the login keychain: without these, macOS asks for the keychain
+# password ("Chrome for Testing wants to use Chromium Safe Storage").
+case ",${AGENT_BROWSER_ARGS:-}," in
+  *,--use-mock-keychain,*) ;;
+  *) AGENT_BROWSER_ARGS="${AGENT_BROWSER_ARGS:+$AGENT_BROWSER_ARGS,}--use-mock-keychain,--password-store=basic"; export AGENT_BROWSER_ARGS ;;
+esac
 browser_probe() {
   BROWSER_PROBE_SESSION="cez-provider-probe-$$"
   if "$AGENT_BROWSER_BIN" --session "$BROWSER_PROBE_SESSION" open about:blank --json >/dev/null 2>&1; then

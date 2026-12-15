@@ -6,9 +6,6 @@ import {
   FileCogIcon,
   FolderGit2Icon,
   FoldersIcon,
-  GaugeIcon,
-  IdCardIcon,
-  PackageCheckIcon,
   KeyboardIcon,
   ListChecksIcon,
   MessageSquareTextIcon,
@@ -17,59 +14,49 @@ import {
   BlocksIcon,
   TicketIcon,
   ShieldCheckIcon,
+  SlidersHorizontalIcon,
+  SmartphoneIcon,
+  SparklesIcon,
+  TagIcon,
 } from 'lucide-react'
 import type { ComponentType, SVGProps } from 'react'
 
 import type { Capabilities } from '@open-mercato/cezar-api-client'
-import { AccountsSection } from './accounts-section'
-import { AgentConfigSection } from './agent-config-section'
-import { AgentsSection } from './agents-section'
-import { AppearanceSection } from './appearance'
-import { GlobalInstructionsSection } from './global-instructions-section'
-import { InstructionsSection } from './instructions-section'
-import { KeyboardSection } from './keyboard-section'
-import { BookmarkletsSection } from './bookmarklets-section'
-import { NotificationsSection } from './notifications-section'
-import { PrivacySection } from './privacy-section'
-import { ProjectsSection } from './projects-section'
-import { ResourcesSection } from './resources-section'
-import { SkillsSection } from './skills-section'
-import { TasksSection } from './tasks-section'
-import { WorktreesSection } from './worktrees-section'
-import { TrackerSection } from './tracker-section'
-import { ProjectSecretsSection, WorkspaceSecretsSection } from './secrets-section'
-import { WebhooksSection } from './webhooks-section'
-import { IntegrationsSection } from './integrations-section'
+
+import { preloadableRoute } from '@/lib/telemetry'
 
 /**
  * The Settings section registry (R6 Step 1.3, spec §"Settings"): the ONE place a section is
- * declared. The shell renders the section nav and the routes from this list, so adding a
- * section later is one entry here — no layout work, no route wiring.
+ * declared. The shell renders the nav and the routes from this list, so adding a section is one
+ * entry here — no layout work, no route wiring. The route table reads the metadata at startup;
+ * each section loads its content when opened.
  *
- * Since the multi-project split (step 3.5, spec §"Settings split") every entry also declares
- * its `scope`, and that single field decides everything downstream — which URL the section
- * lives at (`/p/<id>/settings/<id>` vs `/settings/global/<id>`), which nav lists it, and which
- * store it writes. The rule of thumb: does the setting describe THIS REPO (agents, instructions,
- * tasks, worktrees, bookmarklets) or the person/machine (appearance, notifications, host
- * resources, the project registry)?
+ * `scope` decides the URL (`/p/<id>/settings/<id>` vs `/settings/global/<id>`), which nav group
+ * lists it and which store it writes. The global area is three groups (design doc, Proposal 8):
+ * "You" (the person at the keyboard), "Workspace" (the machine), and the project in view.
  *
- * `hidden` sections are declared but not routed and not listed: MCP now lives inside Agent
- * config as a per-agent subsection.
+ * Pages merged by what the user decides about, not where the value is stored; the ids they
+ * replaced stay routed as `redirect` entries so every old link and bookmark still lands.
  */
 
 export type SettingsSectionId =
+  | 'view'
   | 'bookmarklets'
   | 'appearance'
   | 'accounts'
   | 'agents'
   | 'agent-config'
+  | 'behaviour'
+  | 'data-privacy'
   | 'instructions'
   | 'global-instructions'
   | 'tasks'
   | 'resources'
   | 'worktrees'
   | 'projects'
+  | 'task-tags'
   | 'notifications'
+  | 'manager'
   | 'keyboard'
   | 'skills'
   | 'tracker'
@@ -77,32 +64,70 @@ export type SettingsSectionId =
   | 'integrations'
   | 'webhooks'
   | 'workspace-secrets'
+  | 'transfer'
+  | 'phones'
   | 'privacy'
 
 /** Which settings area a section belongs to — and therefore which store it writes. */
 export type SettingsScope = 'project' | 'global'
 
+/** The global nav's groups, in rail order. */
+export type SettingsGroup = 'you' | 'workspace'
+
+export interface SettingsRedirect {
+  to: SettingsSectionId
+  /** The card the old page became — appended as `#anchor` unless the link carries its own. */
+  hash?: string
+}
+
 export interface SettingsSection {
   id: SettingsSectionId
   title: string
-  /** The one-liner under the title — the shell's desktop header and the index cards share it. */
+  /** The one-liner under the title — the page heading and the index cards share it. */
   description: string
   icon: ComponentType<SVGProps<SVGSVGElement>>
   component: ComponentType
   /** `project` → `/p/<projectId>/settings/<id>`, `global` → `/settings/global/<id>`. */
   scope: SettingsScope
+  /** Global sections only: the rail group. */
+  group?: SettingsGroup
   /** Declared but not yet implemented: no nav entry, no route (the URL is honestly a 404). */
   hidden?: boolean
+  /** A page that merged into another: routed (so its URL keeps working), never listed. */
+  redirect?: SettingsRedirect
 }
+
+/** A merged page's stand-in — `SettingsSectionRoute` navigates before this could render. */
+function Redirected() {
+  return null
+}
+
+const redirected = (id: SettingsSectionId, title: string, redirect: SettingsRedirect): SettingsSection => ({
+  id,
+  title,
+  description: '',
+  icon: BotIcon,
+  component: Redirected,
+  scope: 'global',
+  redirect,
+})
 
 export const SETTINGS_SECTIONS: SettingsSection[] = [
   // ---- project scope (`/p/<projectId>/settings/…`) — settings that describe THIS repo -------
+  {
+    id: 'instructions',
+    title: 'Instructions',
+    description: 'What you write for the models: system prompt, branch naming, prompt templates.',
+    icon: MessageSquareTextIcon,
+    component: preloadableRoute('settings/instructions-section', () => import('./instructions-section').then((module) => module.InstructionsSection)).Route,
+    scope: 'project',
+  },
   {
     id: 'tracker',
     title: 'Issue tracker',
     description: 'Connect this project to Jira or Linear.',
     icon: TicketIcon,
-    component: TrackerSection,
+    component: preloadableRoute('settings/tracker-section', () => import('./tracker-section').then((module) => module.TrackerSection)).Route,
     scope: 'project',
   },
   {
@@ -110,7 +135,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Secrets',
     description: 'Encrypted values for this project’s check steps and cezar — never for agents.',
     icon: KeyRoundIcon,
-    component: ProjectSecretsSection,
+    component: preloadableRoute('settings/secrets-section', () => import('./secrets-section').then((module) => module.ProjectSecretsSection)).Route,
     scope: 'project',
   },
   {
@@ -118,15 +143,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Webhooks',
     description: 'Send task updates to Slack, Discord or your own endpoint.',
     icon: WebhookIcon,
-    component: WebhooksSection,
-    scope: 'project',
-  },
-  {
-    id: 'integrations',
-    title: 'External integrations',
-    description: 'Third-party tools cezar installs and wires into this project — test frameworks first.',
-    icon: BlocksIcon,
-    component: IntegrationsSection,
+    component: preloadableRoute('settings/webhooks-section', () => import('./webhooks-section').then((module) => module.WebhooksSection)).Route,
     scope: 'project',
   },
   {
@@ -134,15 +151,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Agents',
     description: 'Providers, default runner and models.',
     icon: BotIcon,
-    component: AgentsSection,
-    scope: 'project',
-  },
-  {
-    id: 'instructions',
-    title: 'Instructions',
-    description: 'What you write for the models: system prompt, branch naming, prompt templates.',
-    icon: MessageSquareTextIcon,
-    component: InstructionsSection,
+    component: preloadableRoute('settings/agents-section', () => import('./agents-section').then((module) => module.AgentsSection)).Route,
     scope: 'project',
   },
   {
@@ -150,7 +159,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Tasks',
     description: 'Development model, landing, required checks, base branch, review, live titles.',
     icon: ListChecksIcon,
-    component: TasksSection,
+    component: preloadableRoute('settings/tasks-section', () => import('./tasks-section').then((module) => module.TasksSection)).Route,
     scope: 'project',
   },
   {
@@ -158,7 +167,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Agent config',
     description: 'Edit the coding agents’ own config files, per scope.',
     icon: FileCogIcon,
-    component: AgentConfigSection,
+    component: preloadableRoute('settings/agent-config-section', () => import('./agent-config-section').then((module) => module.AgentConfigSection)).Route,
     scope: 'project',
   },
   {
@@ -166,7 +175,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Worktrees',
     description: 'How many finished task worktrees this project keeps on disk.',
     icon: FolderGit2Icon,
-    component: WorktreesSection,
+    component: preloadableRoute('settings/worktrees-section', () => import('./worktrees-section').then((module) => module.WorktreesSection)).Route,
     scope: 'project',
   },
   {
@@ -174,116 +183,165 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Bookmarklets',
     description: 'Launch skills from a GitHub PR or issue.',
     icon: BookmarkIcon,
-    component: BookmarkletsSection,
+    component: preloadableRoute('settings/bookmarklets-section', () => import('./bookmarklets-section').then((module) => module.BookmarkletsSection)).Route,
     scope: 'project',
   },
-  // ---- global scope (`/settings/global/…`) — the user and the machine, in mockup order -----
+  {
+    id: 'integrations',
+    title: 'External integrations',
+    description: 'Third-party tools cezar installs and wires into this project — test frameworks first.',
+    icon: BlocksIcon,
+    component: preloadableRoute('settings/integrations-section', () => import('./integrations-section').then((module) => module.IntegrationsSection)).Route,
+    scope: 'project',
+  },
+  // ---- global scope (`/settings/global/…`), "You": the person at the keyboard --------------
   {
     id: 'appearance',
     title: 'Appearance',
-    description: 'Theme, accent and density.',
+    description: 'Instance name and logo, theme, density and reading width.',
     icon: PaletteIcon,
-    component: AppearanceSection,
+    component: preloadableRoute('settings/appearance', () => import('./appearance').then((module) => module.AppearanceSection)).Route,
     scope: 'global',
+    group: 'you',
+  },
+  {
+    id: 'view',
+    title: 'View',
+    description: 'Switch between Classic and the new workspace view.',
+    icon: SparklesIcon,
+    component: preloadableRoute('settings/view-section', () => import('./view-section').then((module) => module.ViewSection)).Route,
+    scope: 'global',
+    group: 'you',
+  },
+  {
+    id: 'keyboard',
+    title: 'Keyboard',
+    description: 'Shortcuts for task commands, with their current bindings.',
+    icon: KeyboardIcon,
+    component: preloadableRoute('settings/keyboard-section', () => import('./keyboard-section').then((module) => module.KeyboardSection)).Route,
+    scope: 'global',
+    group: 'you',
   },
   {
     id: 'notifications',
     title: 'Notifications',
     description: 'Browser notifications when an agent needs you.',
     icon: BellIcon,
-    component: NotificationsSection,
+    component: preloadableRoute('settings/notifications-section', () => import('./notifications-section').then((module) => module.NotificationsSection)).Route,
     scope: 'global',
+    group: 'you',
+  },
+  // ---- "Workspace": the machine and everything shared by its projects ----------------------
+  {
+    id: 'agents',
+    title: 'Agents',
+    description:
+      'Global instructions for every task and manager, and which coding agents run your tasks, with which logins, models and skills. A project can override any of this in its own Agents page.',
+    icon: BotIcon,
+    component: preloadableRoute('settings/agents-global-section', () => import('./agents-global-section').then((module) => module.AgentsGlobalSection)).Route,
+    scope: 'global',
+    group: 'workspace',
   },
   {
-    id: 'keyboard',
-    title: 'Keyboard',
-    description: 'Shortcuts for task commands.',
-    icon: KeyboardIcon,
-    component: KeyboardSection,
+    id: 'behaviour',
+    title: 'Behaviour',
+    description: 'How hard this machine works, how monitoring wakes up, and which approvals ask you first.',
+    icon: SlidersHorizontalIcon,
+    component: preloadableRoute('settings/behaviour-section', () => import('./behaviour-section').then((module) => module.BehaviourSection)).Route,
     scope: 'global',
+    group: 'workspace',
   },
   {
-    id: 'resources',
-    title: 'Resources',
-    description: 'Parallel tasks and per-task memory limit, across every project.',
-    icon: GaugeIcon,
-    component: ResourcesSection,
+    id: 'data-privacy',
+    title: 'Data & privacy',
+    description: 'Secrets shared by every project, configuration transfer, and what cezar shares with its maintainers.',
+    icon: ShieldCheckIcon,
+    component: preloadableRoute('settings/data-privacy-section', () => import('./data-privacy-section').then((module) => module.DataPrivacySection)).Route,
     scope: 'global',
+    group: 'workspace',
   },
   {
-    id: 'skills',
-    title: 'Skills',
-    description: 'Updates for skills installed on this machine.',
-    icon: PackageCheckIcon,
-    component: SkillsSection,
+    id: 'phones',
+    title: 'Connect a phone',
+    description: 'Pair the CezarBot app with this computer through the relay.',
+    icon: SmartphoneIcon,
+    component: preloadableRoute('settings/phones-section', () => import('./phones-section').then((module) => module.PhonesSection)).Route,
     scope: 'global',
-  },
-  {
-    id: 'global-instructions',
-    title: 'Instructions',
-    description: 'A system prompt for every task in every project; a project’s own wins where they conflict.',
-    icon: MessageSquareTextIcon,
-    component: GlobalInstructionsSection,
-    scope: 'global',
-  },
-  {
-    id: 'workspace-secrets',
-    title: 'Secrets',
-    description: 'Encrypted values shared by every project on this machine — never for agents.',
-    icon: KeyRoundIcon,
-    component: WorkspaceSecretsSection,
-    scope: 'global',
-  },
-  {
-    id: 'accounts',
-    title: 'Agent accounts',
-    description: 'Second logins, and the agent and models a project uses when it has chosen none.',
-    icon: IdCardIcon,
-    component: AccountsSection,
-    scope: 'global',
+    group: 'workspace',
   },
   {
     id: 'projects',
     title: 'Projects',
     description: 'The workspace registry and where GitHub checkouts land.',
     icon: FoldersIcon,
-    component: ProjectsSection,
+    component: preloadableRoute('settings/projects-section', () => import('./projects-section').then((module) => module.ProjectsSection)).Route,
     scope: 'global',
+    group: 'workspace',
   },
   {
-    id: 'privacy',
-    title: 'Privacy',
-    description: 'Whether cezar shares usage data with its maintainers. Off unless you turn it on.',
-    icon: ShieldCheckIcon,
-    component: PrivacySection,
+    id: 'task-tags',
+    title: 'Task tags',
+    description: 'Rename, recolor, describe or delete the tags you put on tasks.',
+    icon: TagIcon,
+    component: preloadableRoute('settings/task-tags-section', () => import('./task-tags-section').then((module) => module.TaskTagsSection)).Route,
     scope: 'global',
+    group: 'workspace',
   },
+  // ---- merged pages: routed so old links land on the card they became ----------------------
+  redirected('manager', 'Manager', { to: 'behaviour', hash: 'manager' }),
+  redirected('resources', 'Resources', { to: 'behaviour', hash: 'resources' }),
+  redirected('accounts', 'Agent accounts', { to: 'agents', hash: 'accounts' }),
+  redirected('skills', 'Skills', { to: 'agents', hash: 'skills' }),
+  redirected('global-instructions', 'Instructions', { to: 'agents', hash: 'global-instructions' }),
+  redirected('workspace-secrets', 'Secrets', { to: 'data-privacy', hash: 'workspace-secrets' }),
+  redirected('transfer', 'Transfer', { to: 'data-privacy', hash: 'transfer' }),
+  redirected('privacy', 'Privacy', { to: 'data-privacy', hash: 'privacy' }),
 ]
 
+/** The old id → new page map, for tests and for anything that links by id. */
+export const SETTINGS_REDIRECTS: ReadonlyMap<SettingsSectionId, SettingsRedirect> = new Map(
+  SETTINGS_SECTIONS.flatMap((section) => (section.redirect ? [[section.id, section.redirect] as const] : [])),
+)
+
+type GateCapabilities = Partial<Pick<Capabilities, 'singleProject' | 'managers' | 'phonePairing'>>
+
 /**
- * What one settings area's nav and route table actually show — hidden sections drop out
- * entirely, and so does everything belonging to the OTHER scope. The two areas are rendered by
- * the same shell, so this filter is the only thing keeping them apart.
+ * What one settings area's ROUTE TABLE shows: hidden sections drop out, and so does everything
+ * belonging to the other scope. Redirect entries stay in — a merged page's URL must keep
+ * answering — and the nav filters them out again (`settingsSectionsByScope`).
  */
-export function visibleSettingsSections(
-  scope: SettingsScope,
-  capabilities?: Partial<Pick<Capabilities, 'singleProject'>>,
-): SettingsSection[] {
+export function visibleSettingsSections(scope: SettingsScope, capabilities?: GateCapabilities): SettingsSection[] {
   return SETTINGS_SECTIONS.filter(
     (section) =>
       !section.hidden &&
       section.scope === scope &&
-      !(capabilities?.singleProject === true && section.id === 'projects'),
+      !(capabilities?.singleProject === true && section.id === 'projects') &&
+      !(capabilities?.phonePairing !== true && section.id === 'phones'),
   )
 }
 
-/** Both areas at once — what the unified nav (spec 2026-10-13-unified-settings) renders: the
- *  global sections as flat rows, the project sections under every project in the tree. */
-export function settingsSectionsByScope(
-  capabilities?: Partial<Pick<Capabilities, 'singleProject'>>,
-): Record<SettingsScope, SettingsSection[]> {
+/** Both areas at once — what the nav renders: the global sections in their groups, the project
+ *  sections under the project in view. Never a redirect entry. */
+export function settingsSectionsByScope(capabilities?: GateCapabilities): Record<SettingsScope, SettingsSection[]> {
   return {
-    global: visibleSettingsSections('global', capabilities),
-    project: visibleSettingsSections('project', capabilities),
+    global: visibleSettingsSections('global', capabilities).filter((section) => !section.redirect),
+    project: visibleSettingsSections('project', capabilities).filter((section) => !section.redirect),
   }
+}
+
+/** The global sections of one rail group, in registry order. */
+export function settingsSectionsInGroup(group: SettingsGroup, capabilities?: GateCapabilities): SettingsSection[] {
+  return settingsSectionsByScope(capabilities).global.filter((section) => section.group === group)
+}
+
+/** The rail's one-line hint under the project pages — only when some page IS gated away. */
+export function projectRailHint(visible: readonly SettingsSection[]): string | null {
+  const gated = SETTINGS_SECTIONS.filter(
+    (section) =>
+      section.scope === 'project' && !section.hidden && !section.redirect && !visible.some((v) => v.id === section.id),
+  )
+  if (gated.length === 0) return null
+  const names = gated.map((section) => section.title)
+  const list = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+  return `${list} ${names.length === 1 ? 'appears' : 'appear'} when the project unlocks ${names.length === 1 ? 'it' : 'them'}`
 }

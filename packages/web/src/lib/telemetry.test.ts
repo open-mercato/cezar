@@ -7,7 +7,11 @@ import {
   clientSurface,
   errorToastReport,
   isBenignError,
+  isExtensionError,
   isForeignError,
+  isForeignRejection,
+  isSupersededQueryAbort,
+  isUnreachableToast,
   isCanonicalRoute,
   routeShape,
   scrubToastMessage,
@@ -61,6 +65,33 @@ describe('isBenignError', () => {
   })
 })
 
+describe('isForeignError, WebKit and inline-script signatures', () => {
+  const plain = document.createElement('html')
+  const withStack = (name: string, message: string, stack: string) =>
+    Object.assign(new Error(message), { name, stack })
+
+  it('drops WebKit losing a DOM node, by its native top frame (598e7390, 44b19e24)', () => {
+    const error = withStack('NotFoundError', 'The object can not be found here.',
+      'insertBefore@[native code]\nnl@/assets/react-runtime-X.js:8:93995')
+    expect(isForeignError({ message: error.message, error }, plain)).toBe(true)
+  })
+
+  it('keeps the same message when it did not come from a native DOM call', () => {
+    const error = withStack('NotFoundError', 'The object can not be found here.',
+      'doThing@/assets/index-X.js:1:2')
+    expect(isForeignError({ message: error.message, error }, plain)).toBe(false)
+  })
+
+  it('drops a stack that lives entirely in the HTML document, keeps one touching the bundle (604fe9c6, c5d4be31)', () => {
+    const inline = withStack('RangeError', 'Maximum call stack size exceeded.',
+      'Ck@/p/x/:235:401\nAk@/p/x/:235:70\nCk@/p/x/:235:427')
+    expect(isForeignError({ message: inline.message, error: inline }, plain)).toBe(true)
+    const own = withStack('RangeError', 'Maximum call stack size exceeded.',
+      'Ck@/assets/git-tab-loading-X.js:1:401\nAk@/p/x/:235:70')
+    expect(isForeignError({ message: own.message, error: own }, plain)).toBe(false)
+  })
+})
+
 describe('isForeignError', () => {
   const plain = document.createElement('html')
   const translated = document.createElement('html')
@@ -87,7 +118,78 @@ describe('isForeignError', () => {
     expect(isForeignError({ message: `Uncaught NotFoundError: ${removeChild.message}`, error: removeChild }, plain)).toBe(false)
     expect(isForeignError({ message: 'Uncaught TypeError: x is undefined', error: new TypeError('x is undefined') }, translated)).toBe(false)
   })
+
+  it('drops an error thrown entirely by a browser extension, never one with a cezar frame (e2eba2e1)', () => {
+    const extension = withStack(new TypeError("Cannot read properties of undefined (reading 'M_ID')"), [
+      '    at Y (chrome-extension://eppiocemhmnlbhjplcgkofciiegomcon/executors/200.js:1:761)',
+      '    at E (chrome-extension://eppiocemhmnlbhjplcgkofciiegomcon/executors/200.js:1:1442)',
+    ])
+    expect(isForeignError({ message: `Uncaught ${extension.message}`, error: extension }, plain)).toBe(true)
+    expect(isExtensionError(extension)).toBe(true)
+    expect(isExtensionError(withStack(new TypeError('x'), ['Y@moz-extension://1b2c/content.js:1:5']))).toBe(true)
+    expect(isExtensionError(withStack(new TypeError('x'), ['Y@safari-web-extension://1b2c/content.js:1:5']))).toBe(true)
+    const mixed = withStack(new TypeError('x'), [
+      '    at Y (chrome-extension://eppiocemhmnlbhjplcgkofciiegomcon/executors/200.js:1:761)',
+      '    at onClick (/assets/index-DUhrduZ3.js:2:9461)',
+    ])
+    expect(isExtensionError(mixed)).toBe(false)
+    expect(isForeignRejection(mixed, () => false)).toBe(false)
+    // No frames at all (a stackless or non-Error reason) is not evidence either way.
+    expect(isExtensionError(withStack(new TypeError('x'), []))).toBe(false)
+    expect(isExtensionError('chrome-extension://abc/x.js')).toBe(false)
+  })
 })
+
+describe('isForeignRejection', () => {
+  // The DOMException `abort()` creates, with the stack of its caller (45c6cc99, a4d1471e).
+  const aborted = (): DOMException => {
+    const controller = new AbortController()
+    controller.abort()
+    return controller.signal.reason as DOMException
+  }
+
+  it('drops an unhandled AbortError only while a foreign wrapper owns window.fetch', () => {
+    expect(isForeignRejection(aborted(), () => true)).toBe(true)
+    // With the browser's own fetch every cezar caller handles its abort, so one escaping is a bug.
+    expect(isForeignRejection(aborted(), () => false)).toBe(false)
+    expect(isForeignRejection(new TypeError('Failed to fetch'), () => true)).toBe(false)
+    expect(isForeignRejection(undefined, () => true)).toBe(false)
+  })
+
+  it('tells the native fetch from a wrapper', () => {
+    const native = window.fetch
+    try {
+      Object.defineProperty(window, 'fetch', { configurable: true, writable: true, value: Object.assign(() => undefined, { toString: () => 'function fetch() { [native code] }' }) })
+      // `Function.prototype.toString` is read, not the wrapper's own `toString`.
+      expect(isForeignRejection(aborted())).toBe(true)
+    } finally {
+      Object.defineProperty(window, 'fetch', { configurable: true, writable: true, value: native })
+    }
+  })
+})
+
+describe('superseded query aborts and unreachable toasts', () => {
+  const frames = ['    at Object.onCancel (/assets/queries-x.js:1:1)', '    at zu.refetchQueries (/assets/index-x.js:2:3)']
+  it('drops an AbortError raised by a TanStack cancel, even on the native fetch', () => {
+    const abort = withStack(new DOMException('signal is aborted without reason', 'AbortError') as unknown as Error, frames)
+    expect(isSupersededQueryAbort(abort)).toBe(true)
+    expect(isForeignRejection(abort, () => false)).toBe(true)
+  })
+  it('still reports an AbortError nothing in the query layer raised', () => {
+    const abort = withStack(new Error('signal is aborted without reason'), ['    at app.js:1:1'])
+    abort.name = 'AbortError'
+    expect(isForeignRejection(abort, () => false)).toBe(false)
+  })
+  it('treats the unreachable-server toast as non-reportable', () => {
+    expect(isUnreachableToast('cannot reach the cezar server (/api/v1/p/x/runs/y/cancel)')).toBe(true)
+    expect(isUnreachableToast('session closed')).toBe(false)
+  })
+})
+
+function withStack<E extends Error>(error: E, frames: string[]): E {
+  error.stack = [`${error.name}: ${error.message}`, ...frames].join('\n')
+  return error
+}
 
 describe('clientSurface', () => {
   it('reads the desktop shell stamp', () => {

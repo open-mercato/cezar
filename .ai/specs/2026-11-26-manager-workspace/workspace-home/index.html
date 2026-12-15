@@ -1,0 +1,629 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Workspace home · round 2 · delegate · design (2026-12-04)</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/inter@5.1.0/index.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/chakra-petch@5.1.0/600.css">
+<style>
+:root{color-scheme:dark;--background:#0d0d0d;--foreground:#fff;--card:#171717;--card-2:#1c1c1c;--sidebar:var(--card);--muted:#262626;--muted-foreground:#a3a3a3;--soft-foreground:#8a8a8a;--border:#2a2a2a;--input:#262626;--contrast:#ebebeb;--contrast-foreground:#171717;--primary:#6457e8;--primary-foreground:#fff;--violet:#8f86e8;--ring:var(--violet);--danger:#ef4444;--success:#10b981;--pending:#fbbf24;--info:#93c5fd;--conflict:#fb923c;--pending-strong:#fbbf24;--success-strong:#34d399;--danger-strong:#f87171;--merged:#a371f7;--goal-red:#f87171;--goal-orange:#fb923c;--goal-amber:#fbbf24;--goal-green:#4ade80;--goal-teal:#2dd4bf;--goal-blue:#60a5fa;--goal-violet:#a78bfa;--goal-pink:#f472b6;--sans:'Inter Variable','Inter',system-ui,-apple-system,'Segoe UI',sans-serif;--mono:'JetBrains Mono',ui-monospace,'SF Mono',Menlo,monospace;--brand:'Chakra Petch',var(--sans);--shadow-md:0 16px 32px -12px rgba(14,18,27,.1);--shadow-modal:0 16px 48px 0 rgba(0,0,0,.45);--r-sm:8px;--r:10px;--r-lg:12px;--r-xl:16px}
+.light{color-scheme:light;--background:#fff;--foreground:#171717;--card:#fff;--card-2:#fbfbfb;--sidebar:#fafafa;--muted:#f7f7f7;--muted-foreground:#5c5c5c;--soft-foreground:#767676;--border:#ebebeb;--input:#ebebeb;--contrast:#262626;--contrast-foreground:#fff;--primary:#5b52c7;--violet:#5b52c7;--ring:#5b52c7;--info:#1d4ed8;--pending-strong:#b45309;--success-strong:#047857;--danger-strong:#b91c1c;--merged:#8250df;--goal-red:#dc2626;--goal-orange:#ea580c;--goal-amber:#a16207;--goal-green:#15803d;--goal-teal:#0f766e;--goal-blue:#2563eb;--goal-violet:#7c3aed;--goal-pink:#db2777;--shadow-modal:0 16px 48px 0 rgba(0,0,0,.14)}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--background);color:var(--foreground);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit}
+svg{flex:none}
+.s12{width:12px;height:12px}.s14{width:14px;height:14px}.s16{width:16px;height:16px}.s18{width:18px;height:18px}.s20{width:20px;height:20px}
+.grow{flex:1;min-width:0}.soft{color:var(--soft-foreground)}.mut{color:var(--muted-foreground)}
+.eyebrow{font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--soft-foreground)}
+:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+
+/* review bar (outside the app) */
+.rbar{position:sticky;top:0;z-index:80;display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:8px 14px;border-bottom:1px solid var(--border);background:color-mix(in srgb,var(--background) 92%,transparent);backdrop-filter:blur(8px)}
+.rbar .ttl{font-weight:600;font-size:13px}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:999px;padding:2px;gap:2px}
+.seg button{border:0;background:transparent;border-radius:999px;padding:4px 11px;font-size:12.5px;color:var(--muted-foreground);cursor:pointer;white-space:nowrap}
+.seg button:hover{color:var(--foreground)}
+.seg button[aria-pressed="true"]{background:var(--muted);color:var(--foreground)}
+.uc{display:inline-flex;flex-wrap:wrap;gap:5px}
+.uc button{border:1px dashed var(--border);background:transparent;border-radius:999px;padding:3px 10px;font-size:12px;color:var(--muted-foreground);cursor:pointer}
+.uc button:hover{color:var(--foreground)}
+.uc button[aria-pressed="true"]{border-style:solid;border-color:var(--violet);color:var(--foreground)}
+.lnk{border:0;background:transparent;color:var(--soft-foreground);font-size:12px;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.stage{padding:18px;display:flex;justify-content:center}
+body.shot *{animation:none!important;transition:none!important}
+body.shot .rbar{display:none}body.shot .stage{padding:0}
+body.shot .frame{border:0;border-radius:0;box-shadow:none}
+body.shot .stage.phone{justify-content:flex-start}body.shot .stage.phone .frame{width:390px;max-width:390px}body.shot .stage.phone .app{height:844px}
+
+/* app shell (matches the new view: 268px sidebar, borderless) */
+.frame{width:100%;max-width:1440px;border:1px solid var(--border);border-radius:14px;overflow:hidden;background:var(--background);box-shadow:var(--shadow-modal);position:relative}
+.app{display:grid;grid-template-columns:268px minmax(0,1fr);height:calc(100vh - 90px);min-height:620px}
+body.shot .app{height:100vh;min-height:0}
+.side{background:var(--background);display:flex;flex-direction:column;min-height:0}
+.side-top{display:flex;align-items:center;gap:8px;padding:16px 14px 12px}
+.lockup{display:inline-flex;align-items:center;gap:7px;font-family:var(--brand);font-weight:600;font-size:17px;letter-spacing:.02em}
+.lockup i{width:18px;height:18px;border-radius:5px;background:linear-gradient(135deg,#b4f372 12%,#eefb63 58%,#bc9aff 100%);display:inline-block}
+.vpill{margin-left:auto;border:1px solid color-mix(in srgb,var(--violet) 45%,var(--border));background:transparent;color:var(--violet);border-radius:999px;font-size:11px;padding:2px 8px;white-space:nowrap}
+.search{display:flex;align-items:center;gap:8px;margin:0 10px 10px;height:32px;padding:0 10px;border:0;border-radius:9px;background:color-mix(in srgb,var(--foreground) 5%,transparent);color:var(--soft-foreground);font-size:12.5px;width:calc(100% - 20px)}
+.kbd{font:500 11px var(--mono);color:var(--soft-foreground);border:1px solid var(--border);border-radius:5px;padding:0 4px}
+.side-scroll{flex:1;overflow:auto;padding:0 8px 10px}
+.lab{font-size:11.5px;color:var(--soft-foreground);padding:10px 8px 6px}
+.mrow{display:flex;align-items:center;gap:10px;width:100%;border:0;background:transparent;text-align:left;padding:7px 8px;border-radius:9px}
+.mrow[aria-current="true"]{background:var(--muted)}
+.mrow .nm{display:block;font-size:13.5px;font-weight:500;line-height:1.25}
+.mrow .ln{display:block;font-size:12px;color:var(--soft-foreground)}
+.av{width:26px;height:26px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#fff;flex:none}
+.gnav{display:flex;flex-direction:column;gap:1px;margin:2px 0 8px 22px;padding-left:10px;border-left:1px solid var(--border)}
+.grow-btn{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;text-align:left;padding:5px 8px;border-radius:8px;cursor:pointer;color:var(--muted-foreground);font-size:13px;transition:background .2s}
+.grow-btn:hover{background:var(--muted);color:var(--foreground)}
+.grow-btn.unread{color:var(--foreground);font-weight:600}
+.grow-btn.fresh{animation:fresh 2.4s ease-out}
+@keyframes fresh{0%,30%{background:color-mix(in srgb,var(--violet) 22%,transparent);color:var(--foreground)}}
+.grow-btn .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gi{width:14px;height:14px;border-radius:4px;flex:none;display:inline-block}
+.pip{width:7px;height:7px;border-radius:99px;background:var(--pending);flex:none}
+.side-foot{padding:8px 14px 12px;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--soft-foreground)}
+.okdot{width:7px;height:7px;border-radius:99px;background:var(--success-strong)}
+.main{min-width:0;display:flex;flex-direction:column;min-height:0;position:relative;border-left:1px solid var(--border)}
+.mhead{display:flex;align-items:center;gap:10px;padding:10px 18px 10px 22px;min-height:54px;flex:none}
+.mhead b{font-size:15px;font-weight:600}
+.ghost{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--muted-foreground);font-size:12.5px;cursor:pointer;white-space:nowrap}
+.ghost:hover{background:var(--muted);color:var(--foreground)}
+.mscroll{flex:1;overflow:auto;min-height:0}
+.menu{position:absolute;right:18px;top:48px;z-index:30;background:var(--card);border:1px solid var(--border);border-radius:var(--r-lg);padding:6px;min-width:200px;box-shadow:var(--shadow-modal);animation:pop .16s ease-out}
+.menu button{display:flex;align-items:center;gap:10px;width:100%;border:0;background:transparent;text-align:left;padding:7px 10px;border-radius:8px;font-size:13px;cursor:pointer}
+.menu button:hover{background:var(--muted)}
+@keyframes pop{from{opacity:0;transform:translateY(-4px) scale(.98)}}
+
+/* controls */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 14px;border-radius:var(--r);border:1px solid transparent;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;transition:filter .15s,background .15s,transform .1s}
+.btn:active{transform:scale(.98)}
+.btn-p{background:var(--primary);color:var(--primary-foreground)}.btn-p:hover{filter:brightness(1.1)}
+.btn-q{background:transparent;border-color:var(--border)}.btn-q:hover{background:var(--muted)}
+.btn-g{background:transparent;color:var(--muted-foreground)}.btn-g:hover{background:var(--muted);color:var(--foreground)}
+.btn-danger{background:transparent;border-color:var(--border);color:var(--danger-strong)}
+.golink{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 14px;border-radius:var(--r);background:var(--contrast);color:var(--contrast-foreground);font-size:13px;font-weight:500;border:0;cursor:pointer}
+.golink:hover{filter:brightness(.95)}
+.gi.lg{width:16px;height:16px;border-radius:5px}
+
+/* ===== the home (shared) ===== */
+.home{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:6vh 28px 10vh}
+.col{width:100%;max-width:640px;display:flex;flex-direction:column}
+.h1{margin:0 0 20px;font-size:32px;line-height:1.15;font-weight:600;letter-spacing:-.025em;text-align:center}
+.box{border:1px solid var(--border);background:var(--card);border-radius:18px;box-shadow:0 1px 0 0 color-mix(in srgb,var(--foreground) 4%,transparent) inset,0 24px 48px -28px rgba(0,0,0,.55);transition:border-color .2s,box-shadow .2s}
+.box:focus-within{border-color:color-mix(in srgb,var(--primary) 60%,var(--border));box-shadow:0 0 0 4px color-mix(in srgb,var(--primary) 14%,transparent),0 24px 48px -28px rgba(0,0,0,.55)}
+.box textarea{display:block;width:100%;border:0;background:transparent;color:var(--foreground);resize:none;outline:0;font:16px/1.5 var(--sans);padding:16px 18px 6px;min-height:84px}
+.box textarea::placeholder{color:var(--soft-foreground)}
+.boxfoot{display:flex;align-items:center;gap:8px;padding:8px 10px 10px 18px}
+.send{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 12px 0 14px;border:0;border-radius:var(--r);background:var(--primary);color:#fff;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .15s,filter .15s}
+.send:hover{filter:brightness(1.1)}
+.send:disabled{opacity:.35;cursor:default;filter:none}
+.send .k{font:500 11px var(--mono);opacity:.75}
+.hint{font-size:12px;color:var(--soft-foreground)}
+
+/* response (shared parts) */
+.echo{display:flex;gap:10px;align-items:baseline;font-size:13px;color:var(--soft-foreground)}
+.echo q{color:var(--muted-foreground);quotes:"“" "”"}
+.think{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--muted-foreground)}
+.shimmer{background:linear-gradient(90deg,var(--muted-foreground) 20%,var(--foreground) 50%,var(--muted-foreground) 80%);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shim 1.2s linear infinite}
+@keyframes shim{to{background-position:-200% 0}}
+.spin{width:14px;height:14px;border-radius:99px;border:2px solid var(--muted);border-top-color:var(--violet);animation:rot .8s linear infinite}
+@keyframes rot{to{transform:rotate(360deg)}}
+.rtitle{margin:0;font-size:19px;font-weight:600;letter-spacing:-.01em;line-height:1.35;display:flex;align-items:center;gap:10px}
+.rbody{margin:0;font-size:14px;color:var(--muted-foreground);line-height:1.55}
+.ok{width:22px;height:22px;border-radius:99px;display:inline-flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--success-strong) 16%,transparent);color:var(--success-strong);flex:none}
+.ask{width:22px;height:22px;border-radius:99px;display:inline-flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--pending) 18%,transparent);color:var(--pending-strong);flex:none}
+.racts{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.choices{display:flex;flex-direction:column;gap:6px}
+.choice{display:flex;align-items:center;gap:10px;text-align:left;border:1px solid var(--border);background:transparent;border-radius:var(--r);padding:9px 12px;cursor:pointer;font-size:14px;transition:border-color .15s,background .15s}
+.choice:hover{border-color:var(--violet);background:color-mix(in srgb,var(--violet) 6%,transparent)}
+.choice .r{margin-left:auto;font-size:12px;color:var(--soft-foreground)}
+.facts{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12.5px;color:var(--soft-foreground)}
+.facts span{display:inline-flex;align-items:center;gap:6px}
+.diffbar{display:inline-flex;height:6px;border-radius:99px;overflow:hidden;background:var(--muted);width:64px}
+.diffbar i{background:var(--success-strong)}.diffbar b{background:var(--danger-strong)}
+.dot{width:7px;height:7px;border-radius:99px;display:inline-block;flex:none}
+.d-run{background:var(--violet);animation:pulse 1.6s ease-in-out infinite}.d-done{background:var(--success-strong)}
+@keyframes pulse{50%{opacity:.35}}
+.reslist{display:flex;flex-direction:column;border-top:1px solid var(--border)}
+.reslist button{display:flex;align-items:center;gap:10px;border:0;border-bottom:1px solid var(--border);background:transparent;text-align:left;padding:9px 2px;font-size:13.5px;cursor:pointer}
+.reslist button:hover .t{text-decoration:underline;text-underline-offset:3px}
+.reslist .r{margin-left:auto;font-size:12px;color:var(--soft-foreground)}
+.undo{border:0;background:transparent;color:var(--soft-foreground);font-size:12.5px;cursor:pointer;padding:0 6px;text-decoration:underline;text-underline-offset:2px}
+.undo:hover{color:var(--foreground)}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}}
+@keyframes fadein{from{opacity:0}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* ===== V1 · Stacked: input on top, response card and suggestion rows below ===== */
+.v1-sugg{margin-top:22px;display:flex;flex-direction:column;gap:2px}
+.v1-sugg .eyebrow{padding:0 12px 6px}
+.srow{display:flex;align-items:center;gap:12px;width:100%;border:0;background:transparent;text-align:left;padding:10px 12px;border-radius:12px;cursor:pointer;transition:background .15s;animation:rise .35s cubic-bezier(.2,.8,.2,1) both}
+.srow:nth-of-type(2){animation-delay:.04s}.srow:nth-of-type(3){animation-delay:.08s}
+.srow:hover{background:color-mix(in srgb,var(--foreground) 5%,transparent)}
+.srow .ic{width:30px;height:30px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;flex:none;background:var(--muted);color:var(--muted-foreground)}
+.srow .ic.dec{background:color-mix(in srgb,var(--pending) 16%,transparent);color:var(--pending-strong)}
+.srow .tt{display:block;font-size:14px;line-height:1.35}
+.srow .tt b{font-weight:600}
+.srow .sb{display:block;font-size:12.5px;color:var(--soft-foreground);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.srow .go{margin-left:auto;display:inline-flex;align-items:center;gap:4px;font-size:12.5px;font-weight:500;color:var(--muted-foreground);border:1px solid var(--border);border-radius:999px;padding:3px 10px;white-space:nowrap;transition:all .15s}
+.srow:hover .go{color:var(--foreground);border-color:color-mix(in srgb,var(--violet) 60%,var(--border))}
+.srow .go.dec{color:var(--pending-strong)}
+.v1-resp{margin-top:16px;border:1px solid var(--border);background:var(--card);border-radius:16px;padding:18px 20px;display:flex;flex-direction:column;gap:12px;animation:rise .4s cubic-bezier(.2,.8,.2,1)}
+.v1-resp.think-only{padding:14px 18px}
+.v1-done{align-self:flex-start;margin-top:6px}
+
+/* ===== V2 · One box: the box itself turns into the response; suggestions live inside it ===== */
+.v2{position:relative}
+.v2 .box{overflow:hidden;transition:height .35s cubic-bezier(.2,.8,.2,1),border-color .2s,box-shadow .2s}
+.v2-in{animation:fadein .3s ease-out}
+.v2-chips{display:flex;flex-direction:column;gap:0;border-top:1px solid var(--border);margin-top:4px}
+.chip2{display:flex;align-items:center;gap:10px;border:0;background:transparent;text-align:left;padding:10px 18px;cursor:pointer;font-size:13.5px;color:var(--muted-foreground);transition:background .15s,color .15s;animation:fadein .3s both}
+.chip2+.chip2{border-top:1px solid color-mix(in srgb,var(--border) 60%,transparent)}
+.chip2:hover{background:color-mix(in srgb,var(--foreground) 4%,transparent);color:var(--foreground)}
+.chip2 .vb{font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;min-width:64px;color:var(--soft-foreground)}
+.chip2 .vb.dec{color:var(--pending-strong)}
+.chip2 .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip2 .what{font-size:12px;color:var(--soft-foreground);opacity:0;transform:translateX(-4px);transition:all .15s;white-space:nowrap}
+.chip2:hover .what,.chip2:focus-visible .what{opacity:1;transform:none}
+.v2-resp{padding:16px 18px 16px;display:flex;flex-direction:column;gap:12px;animation:rise .35s cubic-bezier(.2,.8,.2,1)}
+.v2-top{display:flex;align-items:center;gap:8px}
+.back{display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;color:var(--muted-foreground);font-size:12.5px;cursor:pointer;padding:4px 8px 4px 4px;border-radius:8px}
+.back:hover{background:var(--muted);color:var(--foreground)}
+
+/* drawer: the machinery, one step away */
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.35);z-index:50;animation:fadein .2s}
+.drawer{position:absolute;top:0;right:0;bottom:0;width:min(520px,100%);background:var(--card);border-left:1px solid var(--border);z-index:51;display:flex;flex-direction:column;box-shadow:var(--shadow-modal);animation:slide .3s cubic-bezier(.2,.8,.2,1)}
+@keyframes slide{from{transform:translateX(30px);opacity:0}}
+.drawer header{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--border)}
+.drawer .body{padding:20px;overflow:auto;flex:1;display:flex;flex-direction:column;gap:14px}
+.drawer h3{margin:0;font-size:20px;font-weight:600;letter-spacing:-.015em}
+.trow{display:flex;align-items:center;gap:10px;padding:9px 12px;font-size:13.5px;border-top:1px solid var(--border)}
+.tlist{border:1px solid var(--border);border-radius:var(--r-lg);overflow:hidden}.tlist .trow:first-child{border-top:0}
+.trow.fresh{animation:fresh 2.4s ease-out}
+.note{font-size:12px;color:var(--soft-foreground);border:1px dashed var(--border);border-radius:var(--r);padding:8px 10px}
+
+/* phone */
+.phone .app{grid-template-columns:minmax(0,1fr);height:100vh;min-height:0}
+.phone .side{display:none}.phone .main{border-left:0}
+.phone .frame{max-width:none;border:0;border-radius:0;box-shadow:none}
+body.phonesim .frame{width:390px;height:844px;border:1px solid var(--border);border-radius:36px;box-shadow:var(--shadow-modal)}
+body.phonesim .app{height:844px}
+.phone .home{justify-content:flex-start;padding:4vh 16px 24px}
+.phone .h1{font-size:24px;text-align:left;margin-bottom:14px}
+.phone .box textarea{font-size:16px;min-height:72px}
+.phone .srow .go{display:none}
+.phone .chip2 .what{display:none}
+.phone .drawer{width:100%}
+.pbar{display:flex;border-top:1px solid var(--border);background:var(--background);flex:none}
+.pbar button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;padding:7px 0 8px;border:0;background:transparent;color:var(--soft-foreground);font-size:10.5px;position:relative}
+.pbar button[aria-current="page"]{color:var(--foreground)}
+.pbar .cnt{position:absolute;top:3px;left:calc(50% + 6px);height:16px;min-width:16px;border-radius:99px;background:var(--danger);color:#fff;font-size:10px;font-weight:600;display:flex;align-items:center;justify-content:center;padding:0 4px}
+.phead{display:flex;align-items:center;gap:8px;padding:10px 12px 4px}
+
+/* overview (comparison + recommendation) */
+.doc{max-width:1180px;margin:0 auto;padding:30px 28px 80px;font-size:15px;line-height:1.6}
+.doc h1{font-size:28px;letter-spacing:-.02em;margin:0 0 6px}
+.doc h2{font-size:18px;margin:34px 0 10px}
+.cmp{display:grid;grid-template-columns:120px repeat(3,1fr);gap:12px;align-items:start}
+.cmp.two{grid-template-columns:120px repeat(2,1fr) 1fr}
+.cmp .rl{font-size:12px;font-weight:600;color:var(--soft-foreground);padding-top:6px}
+.tile{border:1px solid var(--border);border-radius:var(--r-lg);overflow:hidden;background:var(--card);display:flex;flex-direction:column}
+.tile img{width:100%;display:block;aspect-ratio:16/10;object-fit:cover;object-position:top;border-bottom:1px solid var(--border)}
+.tile .cap{padding:10px 12px;font-size:13px}
+.tile .cap b{display:block;font-size:13.5px}
+.tile.rej{opacity:.72}
+.tile.rec{border-color:color-mix(in srgb,var(--violet) 60%,var(--border));box-shadow:0 0 0 3px color-mix(in srgb,var(--violet) 14%,transparent)}
+.tag{display:inline-block;font-size:11px;font-weight:600;border-radius:999px;padding:1px 8px;margin-left:6px;vertical-align:1px}
+.tag.no{background:color-mix(in srgb,var(--danger) 14%,transparent);color:var(--danger-strong)}
+.tag.yes{background:color-mix(in srgb,var(--violet) 18%,transparent);color:var(--violet)}
+.quote{border-left:2px solid var(--violet);padding:4px 0 4px 14px;color:var(--muted-foreground);margin:10px 0}
+.pick{border:1px solid color-mix(in srgb,var(--violet) 50%,var(--border));border-radius:var(--r-lg);padding:14px 18px;background:color-mix(in srgb,var(--violet) 6%,transparent)}
+.doc table{width:100%;border-collapse:collapse;font-size:13.5px}
+.doc th,.doc td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+.doc th{font-size:12px;color:var(--muted-foreground);font-weight:600}
+.doc code{font:12.5px var(--mono);background:var(--muted);padding:1px 5px;border-radius:5px}
+.open{border:0;background:transparent;color:var(--violet);cursor:pointer;padding:0;font-size:13px;font-weight:500}
+@media (max-width:900px){.cmp,.cmp.two{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+'use strict';
+/* Workspace home, round 2: one delegation-first home in two variants.
+   Synthetic data. State in localStorage (cez-wshome-r2). Hash: #d=ov|v1|v2 &s=<scenario> &p=1 &shot=1 &reset=1 &r=<preset response> */
+const KEY = 'cez-wshome-r2';
+const NOWM = 10 * 60 + 42;
+const hm = (m) => `${String(Math.floor(((m % 1440) + 1440) % 1440 / 60)).padStart(2, '0')}:${String(((m % 60) + 60) % 60).padStart(2, '0')}`;
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ICONS = {
+  check: '<path d="M20 6 9 17l-5-5"/>', merge: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
+  alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>', help: '<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>', repeat: '<path d="m17 2 4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
+  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>', back: '<path d="m15 18-6-6 6-6"/>', search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>', plus: '<path d="M12 5v14M5 12h14"/>', play: '<path d="m6 3 14 9-14 9Z"/>', sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8"/>',
+  msg: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>', target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  dots: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>', list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  bot: '<rect x="3" y="11" width="18" height="10" rx="2"/><path d="M12 7v4M8 16h.01M16 16h.01"/><circle cx="12" cy="5" r="2"/>', circledot: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>', moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  undo: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-15-6.7L3 13"/>', send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+};
+const I = (n, c = 's14') => `<svg class="${c}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ''}</svg>`;
+
+/* ---------- workspace data ---------- */
+const BASE_GOALS = {
+  checkout: { title: 'Checkout redesign', color: 'var(--goal-violet)', words: ['checkout', 'payment', 'cart', 'address', 'order'] },
+  perf: { title: 'Storefront under 1s', color: 'var(--goal-teal)', words: ['slow', 'fast', 'speed', 'performance', 'lcp', 'image', 'images', 'lighthouse', 'cache', 'load'] },
+  deps: { title: 'Keep dependencies fresh', color: 'var(--goal-blue)', words: ['bump', 'upgrade', 'dependency', 'dependencies', 'react', 'vite', 'stripe', 'sdk', 'npm'] },
+  i18n: { title: 'Polish & German locales', color: 'var(--goal-amber)', words: ['german', 'polish', 'locale', 'locales', 'translation', 'translations', 'translate', 'currency'] },
+  ci: { title: 'Green CI', color: 'var(--goal-green)', words: ['ci', 'flaky', 'test', 'tests', 'e2e', 'pipeline', 'build'] },
+  quick: { title: 'Quick tasks', color: 'var(--goal-pink)', words: [] },
+};
+const TASKS0 = {
+  checkout: ['Split the payment step into its own route', 'Order summary shows delivery date'],
+  perf: ['Lazy-load product images below the fold', 'Cache product queries at the edge'],
+  deps: ['Bump vite 6.2 → 6.3'], i18n: ['Add Polish translations for checkout'], ci: ['Fix flaky auth.spec on Safari'], quick: ['Remove unused lodash imports'],
+};
+const NEEDS = {
+  q1: { kind: 'question', goal: 'i18n', title: 'German price format', ask: 'How should German prices look?', why: 'The locale task needs one format before it updates 41 price strings.', options: [['1.234,56 €', 'German convention'], ['€1,234.56', 'Same as English'], ['Follow the browser', 'Per visitor']] },
+  m1: { kind: 'merge', goal: 'checkout', title: 'Split the payment step into its own route', why: 'Checks are green and Codex reviewed it. Merging lands it on main.', facts: ['PR #2631', '+214 −38 · 6 files', 'checks green'], add: 214, del: 38 },
+  m2: { kind: 'merge', goal: 'deps', title: 'Bump vite 6.2 → 6.3', why: 'Opened by the weekly dependency routine. Build and tests pass.', facts: ['PR #2629', '+18 −18 · 2 files', 'checks green'], add: 18, del: 18 },
+  r1: { kind: 'review', goal: 'perf', title: 'Lazy-load product images below the fold', why: 'Done. Product page LCP went from 1.8s to 1.1s. It waits for your OK before it lands.', facts: ['+92 −30 · 4 files', 'LCP 1.8s → 1.1s'], add: 92, del: 30 },
+  f1: { kind: 'failed', goal: 'ci', title: 'Fix flaky auth.spec on Safari', why: 'Failed twice on the same step: the login redirect times out after 30s.', facts: ['2 attempts', 'failed at e2e'] },
+  a1: { kind: 'approval', goal: 'ci', title: 'Routine: retry a red main once an hour', why: 'The manager proposes it after main went red twice this week. It opens a task if the retry fails too.', facts: ['hourly', 'goal: Green CI'] },
+};
+const VERB = { question: 'Answer', merge: 'Merge', review: 'Review', failed: 'Fix', approval: 'Approve' };
+const SUBV = { question: 'Opens the question here', merge: 'Opens the merge here', review: 'Opens the result here', failed: 'Shows why and lets you retry', approval: 'Opens the proposal here' };
+const PRIO = { failed: 0, question: 1, review: 2, merge: 3, approval: 4 };
+const SCEN = {
+  morning: { label: 'Morning: 2 waiting', needs: ['q1', 'm1'], landed: 3, running: 2 },
+  busy: { label: 'Busy: 6 waiting', needs: ['m1', 'q1', 'r1', 'f1', 'm2', 'a1'], landed: 5, running: 4 },
+  quiet: { label: 'Quiet: nothing waiting', needs: [], landed: 2, running: 1 },
+  first: { label: 'First run', needs: [], landed: 0, running: 0, first: true },
+};
+const LANDED = [['Order summary shows delivery date', 'checkout', 61], ['Remove unused lodash imports', 'quick', 125], ['German strings for the cart', 'i18n', 240], ['Edge cache for category pages', 'perf', 300], ['Snapshot test for receipts', 'ci', 330]];
+
+/* ---------- state ---------- */
+const fresh = () => ({ dir: 'ov', scen: 'morning', theme: 'dark', phone: false, sc: {} });
+let S; try { S = Object.assign(fresh(), JSON.parse(localStorage.getItem(KEY) || '{}')); } catch { S = fresh(); }
+const H = new URLSearchParams(location.hash.slice(1));
+if (H.get('reset')) S = fresh();
+if (H.get('d')) S.dir = H.get('d');
+if (H.get('s')) S.scen = H.get('s');
+if (H.get('p')) S.phone = H.get('p') === '1';
+if (H.get('t')) S.theme = H.get('t');
+const SHOT = H.get('shot') === '1';
+let UI = { drawer: null, menu: false, fresh: null };
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
+const sc = () => (S.sc[S.scen] ??= { done: {}, later: {}, goals: {}, tasks: {}, resp: null, log: [] });
+const isPhone = () => S.phone || innerWidth < 700;
+
+function goals() {
+  const st = sc(), base = SCEN[S.scen];
+  const all = base.first ? {} : { ...BASE_GOALS };
+  for (const [id, g] of Object.entries(st.goals)) all[id] = g;
+  if (base.first && Object.values(st.tasks).some((t) => t.goal === 'quick')) all.quick = BASE_GOALS.quick;
+  return all;
+}
+function tasksOf(gid) {
+  const base = SCEN[S.scen].first ? [] : (TASKS0[gid] || []).map((t) => ({ title: t, state: 'done' }));
+  const mine = Object.values(sc().tasks).filter((t) => t.goal === gid).map((t) => ({ ...t, state: 'running' }));
+  return [...mine, ...base];
+}
+function waiting() {
+  const st = sc();
+  return SCEN[S.scen].needs.filter((id) => !st.done[id] && !st.later[id]).map((id) => ({ id, ...NEEDS[id] })).sort((a, b) => PRIO[a.kind] - PRIO[b.kind]);
+}
+/* at most three, decisions first, then proposals from the workspace's state */
+function suggestions() {
+  const w = waiting(), base = SCEN[S.scen], st = sc();
+  const out = w.slice(0, 3).map((n) => ({ type: 'decide', id: n.id, verb: VERB[n.kind], title: n.title, sub: SUBV[n.kind], icon: { question: 'help', merge: 'merge', review: 'eye', failed: 'alert', approval: 'repeat' }[n.kind] }));
+  const props = base.first ? [
+    { text: 'Make checkout work in Polish and German', verb: 'Start', sub: 'Becomes a new goal with its first task' },
+    { text: 'Fix the typo in the cart footer', verb: 'Start', sub: 'Runs one quick task' },
+    { text: 'Every Monday, summarise what landed', verb: 'Start', sub: 'Asks you to confirm a weekly routine' },
+  ] : [
+    base.landed && { text: 'What landed since 09:12?', verb: 'Ask', sub: `Answers here · ${base.landed} changes landed` },
+    { text: 'Rewrite the address form with the new field component', verb: 'Start', sub: 'Files it under Checkout redesign, its next step' },
+    { text: 'Every Monday, summarise what landed', verb: 'Start', sub: 'Asks you to confirm a weekly routine' },
+  ].filter(Boolean);
+  for (const p of props) { if (out.length >= 3) break; if (!st.log.includes(p.text)) out.push({ type: 'send', ...p, title: p.text, icon: p.verb === 'Ask' ? 'msg' : 'play' }); }
+  return out.slice(0, 3);
+}
+
+/* ---------- routing a request (input → response) ---------- */
+function titleFrom(text) {
+  let t = text.trim().replace(/[.?!]+$/, '').replace(/^(please|can you|could you)\s+/i, '');
+  t = t.charAt(0).toUpperCase() + t.slice(1);
+  return t.length > 48 ? t.slice(0, 46).replace(/\s+\S*$/, '') + '…' : t;
+}
+function matchGoals(text) {
+  const words = new Set(text.toLowerCase().split(/[^a-z0-9]+/));
+  return Object.entries(goals()).filter(([, g]) => (g.words || []).some((w) => words.has(w))).map(([id]) => id);
+}
+function route(text) {
+  const t = text.trim(), lower = t.toLowerCase();
+  if (/\b(every|each|daily|weekly|nightly|hourly)\b/.test(lower)) {
+    const when = /monday/.test(lower) ? 'Mondays at 09:00' : /night/.test(lower) ? 'Every night at 03:00' : /hour/.test(lower) ? 'Every hour' : 'Every day at 09:00';
+    return { kind: 'confirm-routine', text: t, name: titleFrom(t.replace(/^(every|each)\s+\w+,?\s*/i, '')), when };
+  }
+  if (/\b(deploy|release|publish|delete|drop)\b/.test(lower)) return { kind: 'confirm-risky', text: t };
+  if (/\?$/.test(t) || /^(what|why|how|which|when|who|is|are|did|does)\b/i.test(t)) {
+    if (/landed|merged|shipped|done/.test(lower)) return { kind: 'answer-landed', text: t };
+    return { kind: 'answer-chat', text: t };
+  }
+  if (/\b(typo|wording|label|copy)\b/.test(lower) && t.split(/\s+/).length <= 9) return { kind: 'quick', text: t, goal: 'quick', task: titleFrom(t) };
+  const m = matchGoals(t).filter((g) => g !== 'quick');
+  if (m.length > 1) return { kind: 'which-goal', text: t, options: m };
+  if (m.length === 1) return { kind: 'routed', text: t, goal: m[0], task: titleFrom(t) };
+  if (t.split(/\s+/).length <= 7 && /^(fix|rename|remove|update|add|change|typo|bump)\b/i.test(t)) return { kind: 'quick', text: t, goal: 'quick', task: titleFrom(t) };
+  return { kind: 'new-goal', text: t };
+}
+function apply(r) {
+  const st = sc();
+  if (r.kind === 'new-goal') {
+    const id = 'g' + Date.now().toString(36);
+    const title = titleFrom(r.text);
+    st.goals[id] = { title, color: 'var(--goal-violet)', words: r.text.toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 4), mine: true };
+    st.tasks['t' + id] = { title: 'Plan the work and start the first step', goal: id };
+    return { ...r, kind: 'made-goal', goal: id, title, undo: { goal: id } };
+  }
+  if (r.kind === 'routed' || r.kind === 'quick') {
+    const tid = 't' + Date.now().toString(36);
+    st.tasks[tid] = { title: r.task, goal: r.goal };
+    return { ...r, kind: r.kind === 'quick' ? 'made-quick' : 'made-routed', undo: { task: tid } };
+  }
+  return r;
+}
+function send(text) {
+  text = text.trim(); if (!text) return;
+  const st = sc();
+  st.log.push(text);
+  st.resp = { kind: 'thinking', text, step: 0 };
+  save(); render();
+  const finish = () => { st.resp = apply(route(text)); UI.fresh = st.resp.goal || null; save(); render(); };
+  if (SHOT) finish(); else { setTimeout(() => { if (st.resp?.kind === 'thinking') { st.resp.step = 1; render(); } }, 450); setTimeout(finish, 950); }
+}
+function undo() {
+  const st = sc(), u = st.resp?.undo; if (!u) return;
+  if (u.goal) { delete st.goals[u.goal]; for (const [k, t] of Object.entries(st.tasks)) if (t.goal === u.goal) delete st.tasks[k]; }
+  if (u.task) delete st.tasks[u.task];
+  if (u.done) delete st.done[u.done];
+  if (u.later) delete st.later[u.later];
+  st.resp = { kind: 'undone', text: st.resp.text };
+  save(); render();
+}
+
+/* ---------- rendering the response (same content, each variant frames it) ---------- */
+const gname = (id) => goals()[id]?.title || 'a goal';
+const gicon = (id, c = 'gi') => `<i class="${c}" style="background:${goals()[id]?.color || 'var(--soft-foreground)'}"></i>`;
+const openGoal = (id, label) => `<button class="golink" data-act="goal" data-v="${id}">${gicon(id)}Open goal: ${esc(label || gname(id))}${I('arrow')}</button>`;
+function respHtml(r) {
+  const echo = r.text ? `<div class="echo">${I('send', 's12')}<q>${esc(r.text)}</q></div>` : '';
+  const undoBtn = r.undo ? `<button class="undo" data-act="undo">Undo</button>` : '';
+  switch (r.kind) {
+    case 'thinking': return `${echo}<div class="think"><span class="spin"></span><span class="shimmer">${r.step ? 'Finding the right goal…' : 'Reading your request…'}</span></div>`;
+    case 'made-goal': return `${echo}<p class="rtitle"><span class="ok">${I('check', 's12')}</span>New goal: ${esc(r.title)}</p><p class="rbody">Nothing in this workspace covered it, so I made it a goal. Its first task is planning the work; it is running now.</p><div class="racts">${openGoal(r.goal, r.title)}${undoBtn}</div>`;
+    case 'made-routed': return `${echo}<p class="rtitle"><span class="ok">${I('check', 's12')}</span>Added to ${gicon(r.goal, 'gi lg')}${esc(gname(r.goal))}</p><p class="rbody">It fits a goal you already have, so I filed it there and started a task: “${esc(r.task)}”.</p><div class="racts">${openGoal(r.goal)}${undoBtn}</div>`;
+    case 'made-quick': return `${echo}<p class="rtitle"><span class="ok">${I('check', 's12')}</span>Started a quick task</p><p class="rbody">It is small, so it runs on its own in ${esc(gname('quick'))} and lands when it is done.</p><div class="racts">${openGoal('quick')}${undoBtn}</div>`;
+    case 'which-goal': return `${echo}<p class="rtitle"><span class="ask">${I('help', 's12')}</span>Which goal is this part of?</p><p class="rbody">It touches more than one goal. Pick where it belongs; I start the task there.</p><div class="choices">${r.options.map((g) => `<button class="choice" data-act="pick-goal" data-v="${g}">${gicon(g)}${esc(gname(g))}<span class="r">File it here →</span></button>`).join('')}<button class="choice" data-act="pick-goal" data-v="__new">${I('plus')}A new goal<span class="r">Create it →</span></button></div>`;
+    case 'confirm-routine': return `${echo}<p class="rtitle"><span class="ask">${I('repeat', 's12')}</span>Make this a routine?</p><p class="rbody">“${esc(r.name)}” · ${esc(r.when)}. Each run reports into a goal of its own.</p><div class="racts"><button class="btn btn-p" data-act="routine-yes">${I('repeat')}Create routine</button><button class="btn btn-q" data-act="routine-once">Run once now instead</button><button class="btn btn-g" data-act="clear">Cancel</button></div>`;
+    case 'confirm-risky': return `${echo}<p class="rtitle"><span class="ask">${I('alert', 's12')}</span>This changes production. Go ahead?</p><p class="rbody">It merges the 2 approved pull requests and deploys main. You can roll back from the goal.</p><div class="racts"><button class="btn btn-p" data-act="risky-yes">Yes, deploy</button><button class="btn btn-g" data-act="clear">Cancel</button></div>`;
+    case 'answer-landed': return `${echo}<p class="rtitle">${SCEN[S.scen].landed || 'No'} changes landed since 09:12</p><div class="reslist">${LANDED.slice(0, SCEN[S.scen].landed).map(([t, g, a]) => `<button data-act="goal" data-v="${g}">${gicon(g)}<span class="t">${esc(t)}</span><span class="r">${hm(NOWM - a)} · open goal →</span></button>`).join('')}</div>`;
+    case 'answer-chat': return `${echo}<p class="rtitle"><span class="ok">${I('msg', 's12')}</span>Asked in workspace chat</p><p class="rbody">The manager is looking into it. The answer lands in chat; I won’t start any work for a question.</p><div class="racts"><button class="golink" data-act="menu-open" data-v="chat">${I('msg')}Open chat${I('arrow')}</button></div>`;
+    case 'decide': return decideHtml(r.id);
+    case 'decided': return `<p class="rtitle"><span class="ok">${I('check', 's12')}</span>${esc(r.title)}</p><p class="rbody">${esc(r.body)}</p><div class="racts">${openGoal(r.goal)}${undoBtn}</div>`;
+    case 'made-routine': return `${echo}<p class="rtitle"><span class="ok">${I('check', 's12')}</span>Routine on: ${esc(r.name)}</p><p class="rbody">Runs ${esc(r.when.replace(/^Every/, 'every'))}. Results collect in the goal below.</p><div class="racts">${openGoal(r.goal)}${undoBtn}</div>`;
+    case 'undone': return `${echo}<p class="rtitle mut" style="font-size:15px">Undone. Nothing was started.</p>`;
+  }
+  return '';
+}
+function decideHtml(id) {
+  const n = NEEDS[id];
+  const diff = n.add ? `<span class="diffbar"><i style="width:${n.add / (n.add + n.del) * 100}%"></i><b style="width:${n.del / (n.add + n.del) * 100}%"></b></span>` : '';
+  const head = `<div class="echo">${gicon(n.goal)}<span>${esc(gname(n.goal))} · waiting on you</span></div><p class="rtitle">${esc(n.kind === 'question' ? n.ask : n.title)}</p><p class="rbody">${esc(n.why)}</p>${n.facts ? `<div class="facts">${n.facts.map((f) => `<span>${esc(f)}</span>`).join('')}${diff}</div>` : ''}`;
+  const later = `<button class="btn btn-g" data-act="later" data-v="${id}">Ask me later</button>`;
+  const A = {
+    question: `<div class="choices">${(n.options || []).map(([o, d]) => `<button class="choice" data-act="decide" data-v="${id}" data-o="${esc(o)}"><b style="font-weight:600">${esc(o)}</b><span class="soft">${esc(d)}</span><span class="r">Answer →</span></button>`).join('')}</div><div class="racts">${later}</div>`,
+    merge: `<div class="racts"><button class="btn btn-p" data-act="decide" data-v="${id}" data-o="merge">${I('merge')}Merge ${esc(n.facts?.[0] ?? "")}</button><button class="btn btn-q" data-act="goal" data-v="${n.goal}">See the changes first</button>${later}</div>`,
+    review: `<div class="racts"><button class="btn btn-p" data-act="decide" data-v="${id}" data-o="land">${I('check')}Approve and land</button><button class="btn btn-q" data-act="decide" data-v="${id}" data-o="changes">Ask for changes</button>${later}</div>`,
+    failed: `<div class="racts"><button class="btn btn-p" data-act="decide" data-v="${id}" data-o="retry">${I('undo')}Retry from the failed step</button><button class="btn btn-q" data-act="goal" data-v="${n.goal}">Read the log</button><button class="btn btn-g" data-act="decide" data-v="${id}" data-o="drop">Drop it</button></div>`,
+    approval: `<div class="racts"><button class="btn btn-p" data-act="decide" data-v="${id}" data-o="enable">${I('repeat')}Turn the routine on</button><button class="btn btn-g" data-act="decide" data-v="${id}" data-o="no">No thanks</button></div>`,
+  };
+  return head + A[n.kind];
+}
+const DECIDED = {
+  merge: (n) => ['Merged. It lands on main.', `${n.facts[0]} is merging; the goal shows when it is on main.`],
+  land: () => ['Approved. It is landing.', 'The task merges its change and closes itself.'],
+  changes: () => ['Sent back with “ask for changes”.', 'The task is working again; it comes back here when it is ready.'],
+  retry: () => ['Retrying from the failed step.', 'Same task, a fresh attempt at the e2e step.'],
+  drop: () => ['Dropped.', 'The task is closed; nothing was merged.'],
+  enable: () => ['Routine on: retry red main hourly.', 'It runs next at 11:00 and reports into Green CI.'],
+  no: () => ['Proposal declined.', 'The manager will not suggest it again this month.'],
+};
+
+/* ---------- the two variants ---------- */
+function heading() {
+  const first = SCEN[S.scen].first && !Object.keys(sc().goals).length;
+  return first ? 'What should this workspace get done?' : 'What should Storefront do next?';
+}
+function inputBox(inner = '') {
+  return `<form class="box" data-form="say"><textarea id="say" rows="2" placeholder="Describe the work, ask a question, or say “every Monday…”" aria-label="Request"></textarea><div class="boxfoot"><span class="hint grow">Becomes a goal, joins one, or asks you to decide</span><button class="send" type="submit" disabled>Send <span class="k">↵</span></button></div>${inner}</form>`;
+}
+function v1() {
+  const st = sc(), r = st.resp;
+  const sug = suggestions();
+  const below = r
+    ? `<section class="v1-resp ${r.kind === 'thinking' ? 'think-only' : ''}" aria-live="polite">${respHtml(r)}</section>${r.kind !== 'thinking' ? `<button class="btn btn-g v1-done" data-act="clear">${I('back')}Back to suggestions</button>` : ''}`
+    : sug.length ? `<div class="v1-sugg"><span class="eyebrow">Suggested from your workspace</span>${sug.map((s, i) => `<button class="srow" data-act="${s.type === 'decide' ? 'open-dec' : 'sug-send'}" data-v="${esc(s.type === 'decide' ? s.id : s.text)}"><span class="ic ${s.type === 'decide' ? 'dec' : ''}">${I(s.icon, 's16')}</span><span class="grow"><span class="tt"><b>${s.verb}:</b> ${esc(s.title)}</span><span class="sb">${esc(s.sub)}</span></span><span class="go ${s.type === 'decide' ? 'dec' : ''}">${s.type === 'decide' ? 'Decide' : 'Send'} ${I('arrow', 's12')}</span></button>`).join('')}</div>` : '';
+  return `<div class="home"><div class="col"><h1 class="h1">${heading()}</h1>${inputBox()}${below}</div></div>`;
+}
+function v2() {
+  const st = sc(), r = st.resp;
+  const sug = suggestions();
+  if (r) {
+    return `<div class="home"><div class="col v2"><h1 class="h1">${heading()}</h1><div class="box"><div class="v2-resp" aria-live="polite">${r.kind !== 'thinking' ? `<div class="v2-top"><button class="back" data-act="clear">${I('back')}New request</button></div>` : ''}${respHtml(r)}</div></div></div></div>`;
+  }
+  const chips = sug.length ? `<div class="v2-chips">${sug.map((s, i) => `<button type="button" class="chip2" style="animation-delay:${i * 40}ms" data-act="${s.type === 'decide' ? 'open-dec' : 'sug-send'}" data-v="${esc(s.type === 'decide' ? s.id : s.text)}"><span class="vb ${s.type === 'decide' ? 'dec' : ''}">${s.verb}</span><span class="t">${esc(s.title)}</span><span class="what">${esc(s.sub)} →</span></button>`).join('')}</div>` : '';
+  return `<div class="home"><div class="col v2"><h1 class="h1">${heading()}</h1><div class="v2-in">${inputBox(chips)}</div></div></div>`;
+}
+
+/* ---------- shell ---------- */
+function sidebar() {
+  const g = goals(), w = waiting(), attn = new Set(w.map((n) => n.goal));
+  return `<aside class="side"><div class="side-top"><span class="lockup"><i></i>cezar</span><span class="vpill">New view · preview</span></div>
+  <div class="search">${I('search')}<span class="grow">Search everything</span><span class="kbd">⌘K</span></div>
+  <div class="side-scroll"><div class="lab">Workspaces</div>
+  <div class="mrow" aria-current="true"><span class="av" style="background:#6457e8">S</span><span class="grow"><span class="nm">Storefront</span><span class="ln">${w.length ? `${w.length} waiting on you` : 'Nothing waiting'}</span></span></div>
+  ${Object.keys(g).length ? `<div class="gnav">${Object.entries(g).map(([id, x]) => `<button class="grow-btn ${attn.has(id) ? 'unread' : ''} ${UI.fresh === id ? 'fresh' : ''}" data-act="goal" data-v="${id}">${gicon(id)}<span class="t">${esc(x.title)}</span>${attn.has(id) ? '<span class="pip"></span>' : ''}</button>`).join('')}</div>` : ''}
+  <div class="mrow"><span class="av" style="background:#2fb862">M</span><span class="grow"><span class="nm">Mobile app</span><span class="ln">Nothing waiting</span></span></div>
+  <div class="mrow"><span class="av" style="background:#e0912a">D</span><span class="grow"><span class="nm">Docs site</span><span class="ln">Nothing waiting</span></span></div>
+  </div><div class="side-foot"><span class="okdot"></span><span class="grow">Claude · Codex ready</span>${I('settings')}</div></aside>`;
+}
+function head() {
+  const menu = UI.menu ? `<div class="menu" role="menu">${[['goals', 'target', 'Goals'], ['tasks', 'list', 'Tasks'], ['routines', 'repeat', 'Routines'], ['chat', 'msg', 'Workspace chat'], ['settings', 'settings', 'Workspace settings']].map(([k, ic, l]) => `<button role="menuitem" data-act="menu-open" data-v="${k}">${I(ic)}${l}</button>`).join('')}</div>` : '';
+  if (isPhone()) return `<div class="phead"><span class="av" style="background:#6457e8">S</span><b class="grow" style="font-size:16px">Storefront</b><button class="ghost" data-act="menu" aria-label="Workspace pages">${I('dots', 's16')}</button>${menu}</div>`;
+  return `<div class="mhead"><b>Storefront</b><span class="grow"></span><button class="ghost" data-act="menu" aria-expanded="${UI.menu}">Goals, tasks, routines${I('dots')}</button>${menu}</div>`;
+}
+function drawer() {
+  const d = UI.drawer; if (!d) return '';
+  let title, body;
+  if (d.kind === 'goal') {
+    const g = goals()[d.id]; if (!g) return '';
+    const ts = tasksOf(d.id);
+    title = 'Goal';
+    body = `<div style="display:flex;align-items:center;gap:10px">${gicon(d.id, 'gi lg')}<h3>${esc(g.title)}</h3></div><p class="mut" style="margin:0">${g.mine ? 'Created just now from your request.' : 'Ongoing goal · 3 projects'}</p><div class="eyebrow">Tasks</div><div class="tlist">${ts.map((t, i) => `<div class="trow ${t.state === 'running' && i === 0 ? 'fresh' : ''}"><span class="dot ${t.state === 'running' ? 'd-run' : 'd-done'}"></span><span class="grow">${esc(t.title)}</span><span class="soft" style="font-size:12px">${t.state === 'running' ? 'running' : 'landed'}</span></div>`).join('') || '<div class="trow soft">No tasks yet.</div>'}</div><p class="note">Prototype stand-in for the existing goal page (thread, tasks, routines). It is unchanged by this redesign.</p>`;
+  } else {
+    title = { goals: 'Goals', tasks: 'Tasks', routines: 'Routines', chat: 'Workspace chat', settings: 'Workspace settings' }[d.kind];
+    body = `<h3>${title}</h3><p class="note">Prototype stand-in: this opens the existing ${title.toLowerCase()} page. The home only links to it.</p>`;
+  }
+  return `<div class="scrim" data-act="close"></div><aside class="drawer" role="dialog" aria-label="${esc(title)}"><header><b class="grow" style="font-size:13px">${esc(title)}</b><button class="ghost" data-act="close">${I('x', 's16')}Close</button></header><div class="body">${body}</div></aside>`;
+}
+const phoneBar = () => `<nav class="pbar"><button>${I('circledot', 's20')}Now${waiting().length ? `<span class="cnt">${waiting().length}</span>` : ''}</button><button>${I('list', 's20')}Tasks</button><button aria-current="page">${I('bot', 's20')}Manager</button><button>${I('dots', 's20')}More</button></nav>`;
+
+/* ---------- overview: comparison + recommendation ---------- */
+function overview() {
+  const t = (img, name, line, cls = '', go = '') => `<div class="tile ${cls}"><img src="${img}" alt="${esc(name)}" loading="lazy"><div class="cap"><b>${name}</b><span class="mut">${line}</span>${go ? `<br><button class="open" data-act="dir" data-v="${go}">Open it →</button>` : ''}</div></div>`;
+  return `<div class="doc">
+  <span class="eyebrow">Workspace home · round 2 · 2026-12-04</span>
+  <h1>One home for handing off work</h1>
+  <p class="mut" style="margin:0 0 6px">Your direction: <i>“make it simple, mostly to delegate tasks, so input → response, maybe decision or directly link to goal… some smart propositions about current state of workspace.”</i> Why round 1 missed:</p>
+  <div class="quote">Too much on screen. Unclear interaction.</div>
+  <h2>Round 1 vs round 2</h2>
+  <div class="cmp"><span class="rl">Round 1<br><span class="tag no">rejected</span></span>
+    ${t('round-1/shots/a-desktop-busy.png', 'A · Next', 'Decision queue, one card at a time.', 'rej')}
+    ${t('round-1/shots/b-desktop-busy.png', 'B · Briefing', 'Written brief with sections and inline actions.', 'rej')}
+    ${t('round-1/shots/c-desktop-busy.png', 'C · Now line', 'Timeline of future, now and past.', 'rej')}</div>
+  <div class="cmp two" style="margin-top:12px"><span class="rl">Round 2<br><span class="tag yes">new</span></span>
+    ${t('shots/v1-desktop-morning.png', 'V1 · Stacked <span class="tag yes">recommended</span>', 'Answer under the box, suggestions as labelled rows.', 'rec', 'v1')}
+    ${t('shots/v2-desktop-morning.png', 'V2 · One box', 'The box itself turns into the answer; suggestions sit inside it.', '', 'v2')}
+    <div class="mut" style="font-size:13.5px;padding:4px 2px"><b style="color:var(--foreground)">What changed</b><br>One input is the only action. At most three suggestions, decisions first. No lists, counts, feeds or timelines on the page: the goal is one click away from every answer. Every button says what it does (“Merge PR #2631”, “Open goal: …”, “Decide →”, “Send →”).</div></div>
+  <h2>Round trips (same in both variants)</h2>
+  <div class="cmp two"><span class="rl">V1</span>${t('shots/v1-desktop-new-goal.png', 'New request → new goal', '“Launch a loyalty points programme” creates a goal; “Open goal” is the main button.')}${t('shots/v1-desktop-routed.png', 'About an existing goal → routed', '“Lazy-load images on category pages” joins Storefront under 1s.')}${t('shots/v1-desktop-decision.png', 'Decision answered inline', 'The waiting question opens in place; one click answers it.')}</div>
+  <div class="cmp two" style="margin-top:12px"><span class="rl">V2</span>${t('shots/v2-desktop-new-goal.png', 'New request → new goal', 'Same answer, inside the box.')}${t('shots/v2-desktop-routed.png', 'Routed', 'Same answer, inside the box.')}${t('shots/v2-desktop-decision.png', 'Decision inline', 'Same answer, inside the box.')}</div>
+  <h2>Recommendation</h2>
+  <div class="pick"><b>V1 · Stacked.</b> The answer appears under your request and the box stays where it was, so you always know where to type next. Each suggestion is a full row that says what it is (“Answer: German price format”) and what clicking does (“Opens the question here · Decide →”). V2 is calmer to look at, but its suggestions only show what they do on hover, which brings back the “unclear interaction” problem. On a phone there is no hover at all.</div>
+  <h2>What the home does</h2>
+  <table><tr><th>You type or click</th><th>Answer</th><th>Main button</th></tr>
+  <tr><td>Something new (“Launch a loyalty points programme”)</td><td>New goal, first task running</td><td>Open goal: …</td></tr>
+  <tr><td>Something about an existing goal (“Lazy-load images on category pages”)</td><td>Added to that goal, task running</td><td>Open goal: …</td></tr>
+  <tr><td>A small fix (“Fix the typo in the cart footer”)</td><td>Quick task started</td><td>Open goal: Quick tasks</td></tr>
+  <tr><td>Something that fits two goals (“Speed up the checkout page”)</td><td>Decision: which goal?</td><td>File it here →</td></tr>
+  <tr><td>Something recurring (“Every Monday, summarise what landed”)</td><td>Decision: create routine?</td><td>Create routine</td></tr>
+  <tr><td>Something risky (“Deploy to production”)</td><td>Decision: go ahead?</td><td>Yes, deploy</td></tr>
+  <tr><td>A question (“What landed since 09:12?”)</td><td>Answer right there, each line opens its goal</td><td>—</td></tr>
+  <tr><td>A waiting decision suggestion (question, merge, review, failure, proposal)</td><td>The decision, with its options</td><td>Answer → / Merge PR #… / Retry…</td></tr></table>
+  <p class="mut" style="font-size:13.5px">Everything else (goals, tasks, routines, chat, settings) is one click away: in the sidebar or the “Goals, tasks, routines” menu in the header. Every answer has Undo. In the app this builds on what exists: <code>say-route.ts</code> already sorts requests into task, goal and routine, the routing reply carries <code>routedGoal</code>, and <code>AskForm</code> renders decisions.</p>
+  <h2>Open questions</h2>
+  <ul class="mut" style="font-size:14px"><li>When a request fits a goal only loosely, should the home ask which goal (one more click) or file it and offer “Move”? <i>Prototype: it asks only when two goals match.</i></li>
+  <li>Should the busy count (“3 more waiting”) appear under the three suggestions? <i>Prototype: no. The sidebar and the phone’s Now tab already show it.</i></li></ul>
+  <p class="soft" style="font-size:13px">Round 1 is kept at <code>round-1/index.html</code>.</p></div>`;
+}
+
+/* ---------- render + events ---------- */
+const DIRS = { ov: 'Overview & recommendation', v1: 'V1 · Stacked', v2: 'V2 · One box' };
+function render() {
+  document.documentElement.className = S.theme === 'light' ? 'light' : '';
+  document.body.classList.toggle('shot', SHOT);
+  document.body.classList.toggle('phonesim', S.phone && innerWidth >= 700 && !SHOT);
+  const draft = document.getElementById('say')?.value || '';
+  const hadFocus = document.activeElement?.id === 'say';
+  const bar = `<div class="rbar"><span class="ttl">Workspace home · round 2</span><div class="seg">${Object.entries(DIRS).map(([k, l]) => `<button aria-pressed="${S.dir === k}" data-act="dir" data-v="${k}">${l}</button>`).join('')}</div>
+    ${S.dir === 'ov' ? '' : `<div class="uc">${Object.entries(SCEN).map(([k, s]) => `<button aria-pressed="${S.scen === k}" data-act="scen" data-v="${k}">${s.label}</button>`).join('')}</div>`}<span class="grow"></span>
+    ${S.dir === 'ov' ? '' : `<div class="seg"><button aria-pressed="${!S.phone}" data-act="phone" data-v="0">Desktop</button><button aria-pressed="${S.phone}" data-act="phone" data-v="1">Phone</button></div>`}
+    <button class="ghost" data-act="theme" aria-label="Switch theme">${I(S.theme === 'light' ? 'moon' : 'sun')}</button><button class="lnk" data-act="reset">Reset this scenario</button></div>`;
+  if (S.dir === 'ov') { document.getElementById('root').innerHTML = bar + overview(); return; }
+  const ph = isPhone();
+  document.getElementById('root').innerHTML = `${bar}<div class="stage ${ph ? 'phone' : ''}"><div class="frame"><div class="app">${sidebar()}<main class="main">${head()}<div class="mscroll">${S.dir === 'v2' ? v2() : v1()}</div>${ph ? phoneBar() : ''}${drawer()}</main></div></div></div>`;
+  const ta = document.getElementById('say');
+  if (ta) { ta.value = draft; syncSend(ta); if (hadFocus) { ta.focus(); ta.setSelectionRange(draft.length, draft.length); } }
+}
+const syncSend = (ta) => { const b = ta.form?.querySelector('.send'); if (b) b.disabled = !ta.value.trim(); };
+document.addEventListener('input', (e) => { if (e.target.id === 'say') syncSend(e.target); });
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-act]');
+  if (!t) { if (UI.menu) { UI.menu = false; render(); } return; }
+  const a = t.dataset.act, v = t.dataset.v, st = sc();
+  switch (a) {
+    case 'dir': S.dir = v; UI.drawer = null; break;
+    case 'scen': S.scen = v; UI.drawer = null; break;
+    case 'phone': S.phone = v === '1'; break;
+    case 'theme': S.theme = S.theme === 'light' ? 'dark' : 'light'; break;
+    case 'reset': delete S.sc[S.scen]; UI = { drawer: null, menu: false, fresh: null }; break;
+    case 'menu': UI.menu = !UI.menu; break;
+    case 'menu-open': UI.menu = false; UI.drawer = { kind: v }; break;
+    case 'goal': UI.drawer = { kind: 'goal', id: v }; break;
+    case 'close': UI.drawer = null; break;
+    case 'clear': st.resp = null; break;
+    case 'undo': undo(); return;
+    case 'sug-send': send(v); return;
+    case 'open-dec': st.resp = { kind: 'decide', id: v }; break;
+    case 'decide': {
+      const n = NEEDS[v], o = t.dataset.o;
+      st.done[v] = o;
+      const [title, body] = n.kind === 'question' ? [`Answered: ${o}`, 'The locale task continues with your choice and updates the 41 price strings.'] : DECIDED[o](n);
+      st.resp = { kind: 'decided', title, body, goal: n.goal, undo: { done: v } };
+      break;
+    }
+    case 'later': st.later[v] = true; st.resp = { kind: 'decided', title: 'OK, I’ll ask again at 13:00.', body: 'It leaves your suggestions until then.', goal: NEEDS[v].goal, undo: { later: v } }; break;
+    case 'pick-goal': {
+      const r = st.resp;
+      st.resp = v === '__new' ? apply({ kind: 'new-goal', text: r.text }) : apply({ kind: 'routed', text: r.text, goal: v, task: titleFrom(r.text) });
+      UI.fresh = st.resp.goal; break;
+    }
+    case 'routine-yes': case 'routine-once': {
+      const r = st.resp;
+      if (a === 'routine-once') { st.resp = apply({ kind: 'quick', text: r.text, goal: 'quick', task: r.name }); break; }
+      const id = 'g' + Date.now().toString(36);
+      st.goals[id] = { title: r.name, color: 'var(--goal-blue)', words: [], mine: true };
+      st.resp = { ...r, kind: 'made-routine', goal: id, undo: { goal: id } }; UI.fresh = id; break;
+    }
+    case 'risky-yes': st.resp = { kind: 'decided', title: 'Deploying main.', body: 'Two pull requests merge first; the deploy task reports into Checkout redesign.', goal: 'checkout' }; break;
+  }
+  save(); render();
+});
+document.addEventListener('submit', (e) => {
+  if (e.target.dataset.form !== 'say') return;
+  e.preventDefault(); const ta = e.target.querySelector('textarea'); const v = ta.value; ta.value = ''; send(v);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.target.id === 'say' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.target.form.requestSubmit(); return; }
+  if (e.key === 'Escape') { if (UI.drawer || UI.menu) { UI.drawer = null; UI.menu = false; render(); } else if (sc().resp && S.dir !== 'ov') { sc().resp = null; save(); render(); } }
+});
+addEventListener('resize', render);
+addEventListener('hashchange', () => location.reload());
+// presets for screenshots: r=new-goal|routed|decision|which|routine|landed
+const P = H.get('r');
+if (P) {
+  const st = sc();
+  if (P === 'decision') st.resp = { kind: 'decide', id: waiting()[0]?.id || 'q1' };
+  else { const txt = { 'new-goal': 'Launch a loyalty points programme', routed: 'Also lazy-load images on category pages', which: 'Speed up the checkout page', routine: 'Every Monday, summarise what landed', landed: 'What landed since 09:12?', quick: 'Fix the typo in the cart footer' }[P]; if (txt) { st.resp = apply(route(txt)); UI.fresh = st.resp.goal || null; } }
+}
+save(); render();
+</script>
+</body>
+</html>

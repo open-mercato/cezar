@@ -31,7 +31,9 @@ describe('POST /api/v1/runs/:id/continue override', () => {
     images?: Array<{ type: string; source: { media_type: string; data: string } }>;
     runner?: string;
     model?: string;
+    reasoningEffort?: string;
     agentProfile?: string;
+    freshContext?: boolean;
   };
   let captured: { id: string; opts: ContinueOpts } | undefined;
   let calls: number;
@@ -106,6 +108,42 @@ describe('POST /api/v1/runs/:id/continue override', () => {
     expect(captured?.opts.model).toBe('gpt-5.1-codex');
   });
 
+  it('pins the account when the user picks only a runner, though the Continue already wrote it', async () => {
+    store.updateRun(runId, { runner: 'claude' });
+    const manager = {
+      continueRun: (id: string, opts: ContinueOpts = {}) => {
+        // As `startContinuation` does: the new runner lands on the record before the route answers.
+        if (opts.runner) store.updateRun(id, { runner: opts.runner as 'codex' });
+        return { ok: true };
+      },
+    } as unknown as RunManager;
+    app = createApp({ repoRoot, store, manager, version: '0.0.0-test' });
+    expect((await post({ text: 'carry on' })).status).toBe(200);
+    expect(store.getRun(runId)?.accountPinnedByUser).toBeUndefined();
+    expect((await post({ runner: 'codex' })).status).toBe(200);
+    expect(store.getRun(runId)?.accountPinnedByUser).toBe(true);
+  });
+
+  it('plumbs a reasoning effort override, including the explicit native-default reset', async () => {
+    expect((await post({ runner: 'codex', reasoningEffort: 'high' })).status).toBe(200);
+    expect(captured?.opts.reasoningEffort).toBe('high');
+
+    expect((await post({ reasoningEffort: '' })).status).toBe(200);
+    expect(captured?.opts.reasoningEffort).toBe('');
+  });
+
+  it('forwards freshContext only when it is set, and refuses a non-boolean', async () => {
+    expect((await post({ text: 'Re-review PR 7', freshContext: true })).status).toBe(200);
+    expect(captured?.opts).toMatchObject({ text: 'Re-review PR 7', freshContext: true });
+
+    expect((await post({ text: 'again', freshContext: false })).status).toBe(200);
+    expect(captured?.opts).not.toHaveProperty('freshContext');
+
+    const before = calls;
+    expect((await post({ freshContext: 'yes' })).status).toBe(400);
+    expect(calls).toBe(before);
+  });
+
   it('an empty POST omits both — the run keeps its current backend (backward compat)', async () => {
     const res = await post({});
     expect(res.status).toBe(200);
@@ -128,6 +166,9 @@ describe('POST /api/v1/runs/:id/continue override', () => {
     );
 
     expect((await post({ runner: 'codex', model: 'gpt-5.6-codex' })).status).toBe(409);
+    expect(captured).toBeUndefined();
+
+    expect((await post({ runner: 'codex', reasoningEffort: 'high' })).status).toBe(409);
     expect(captured).toBeUndefined();
 
     expect((await post({ runner: 'codex' })).status).toBe(200);
@@ -215,6 +256,14 @@ describe('POST /api/v1/runs/:id/continue override', () => {
     expect(captured).toBeUndefined();
   });
 
+  /** #1735: an over-limit body used to answer a bare "Payload Too Large" the cockpit could not explain. */
+  it('answers an over-limit body with a JSON 413 naming the limit', async () => {
+    const res = await post({ text: 'x', pad: 'A'.repeat(33 * 1024 * 1024) });
+    expect(res.status).toBe(413);
+    expect(res.headers.get('content-type')).toContain('application/json');
+    expect(((await res.json()) as { error: string }).error).toContain('32 MiB');
+  });
+
   it('refuses a reference to an upload that is gone, with the wording the composer matches', async () => {
     const res = await post({ images: [{ uploadId: 'a'.repeat(24) }] });
     expect(res.status).toBe(400);
@@ -242,7 +291,7 @@ describe('POST /api/v1/runs/:id/continue override', () => {
   });
 
   it('rejects an unknown runner with a 400 and never reaches the manager', async () => {
-    const res = await post({ runner: 'gemini' });
+    const res = await post({ runner: 'no-such-runner' });
     expect(res.status).toBe(400);
     expect(captured).toBeUndefined();
   });

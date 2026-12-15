@@ -27,10 +27,20 @@ export const workflowStepSchema = z
   .object({
     id: z.string().min(1),
     name: z.string().optional(),
+    /** Time limit in ms, on either kind of step; the per-kind bounds are refined below.
+     *  - agent step (#880): a window without any output; `0` disables it, at most 24 h. Wins over
+     *    the repo's `agentTimeoutMs`, which wins over the runner's built-in 30 minutes. The final
+     *    interactive step has no time limit at all (the idle timer rules), so it ignores this.
+     *  - check step (#1182): kill the check's whole process tree and fail the step after this long
+     *    (default 30 min). Capped at the largest delay `setTimeout` honours; above it Node fires
+     *    after 1 ms. */
+    timeoutMs: z.number().int().min(0).max(2_147_483_647).optional(),
     // agent step
     prompt: z.string().optional(),
     skill: z.string().optional(),
     model: z.string().optional(),
+    /** Per-step Codex reasoning level; values are discovered from the selected model. */
+    reasoningEffort: z.string().trim().min(1).max(64).optional(),
     /** Per-step agent backend override (falls back to the task / config default).
      *
      *  Deliberately NOT widened to the legacy `claude-cli` the way the run store's
@@ -43,10 +53,6 @@ export const workflowStepSchema = z
     runner: z.enum(RUNNER_IDS).optional(),
     allowedTools: z.array(z.string()).optional(),
     bashAllowlist: z.array(z.string()).optional(),
-    /** Per-step agent time limit in ms (#880); `0` disables it. Wins over the repo's
-     *  `agentTimeoutMs`, which wins over the runner's built-in 30 minutes. The final
-     *  interactive step has no time limit at all (the idle timer rules), so it ignores this. */
-    timeoutMs: z.number().int().min(0).max(AGENT_TIMEOUT_MAX_MS).optional(),
     // check step
     command: z.string().optional(),
     onFail: z
@@ -71,8 +77,11 @@ export const workflowStepSchema = z
   .refine((s) => Boolean(s.command) !== Boolean(s.prompt ?? s.skill), {
     message: 'a step is either an agent step (prompt/skill) or a check step (command), not both',
   })
-  .refine((s) => !(s.command && s.timeoutMs !== undefined), {
-    message: 'timeoutMs applies to agent steps only (a check step has no time limit)',
+  .refine((s) => !s.command || s.timeoutMs !== 0, {
+    message: 'timeoutMs on a check step must be positive (0, no limit, is for agent steps only)',
+  })
+  .refine((s) => Boolean(s.command) || (s.timeoutMs ?? 0) <= AGENT_TIMEOUT_MAX_MS, {
+    message: 'timeoutMs on an agent step is at most 24 h (86400000)',
   })
   .refine((s) => !s.secrets || Boolean(s.command), {
     message: 'secrets: is for check steps only — an agent step never receives a secret',
@@ -154,7 +163,7 @@ export function skillStackOf(steps: WorkflowStepDef[]): string[] | null {
     if (stepKind(s) !== 'agent' || !s.skill) return null;
     if (s.prompt !== undefined && s.prompt !== '{{task}}') return null;
     if (s.name !== undefined && s.name !== s.skill) return null;
-    if (s.model || s.runner || s.allowedTools || s.bashAllowlist || s.timeoutMs !== undefined || s.onFail) return null;
+    if (s.model || s.reasoningEffort || s.runner || s.allowedTools || s.bashAllowlist || s.timeoutMs !== undefined || s.onFail) return null;
     skills.push(s.skill);
   }
   return skills.length ? skills : null;
@@ -259,7 +268,7 @@ export function agentStepTimeoutMs(
 }
 
 /** Tools an agent step gets when the workflow doesn't say otherwise. */
-export const DEFAULT_ALLOWED_TOOLS = ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash'];
+export { DEFAULT_ALLOWED_TOOLS } from '../core/agent-runner.ts';
 
 /** The zero-config workflow: one agent step that just does the task. */
 export const QUICK_TASK_WORKFLOW: WorkflowDef = {

@@ -86,6 +86,7 @@ describe('detectOpenTargets', () => {
     afterEach(() => {
       if (originalPath !== undefined) process.env.PATH = originalPath;
       if (stubDir) rmSync(stubDir, { recursive: true, force: true });
+      vi.unstubAllEnvs();
     });
 
     it('detects every JetBrains product once its CLI launcher is on PATH', () => {
@@ -130,6 +131,25 @@ describe('detectOpenTargets', () => {
       for (const call of spawnMock.mock.calls) {
         expect(call[2]).toMatchObject({ stdio: 'ignore', detached: true });
       }
+    });
+
+    it.each([true, false])('isolates the editor environment (managed Anthropic: %s)', async (managed) => {
+      withStubsOnPath();
+      spawnMock.mockClear();
+      vi.stubEnv('Cezar_Endpoint_Api_Key', 'fixture-key');
+      vi.stubEnv('CEZAR_ENDPOINT_URL', 'https://endpoint.example.invalid/v1');
+      vi.stubEnv('Cezar_Managed_Anthropic_Key', managed ? '1' : undefined);
+      vi.stubEnv('Anthropic_Auth_Token', 'fixture-token');
+      vi.stubEnv('CEZ_TEST_EDITOR_VAR', 'fixture-editor');
+
+      expect(await openInApp('clion', '/tmp/some-worktree')).toBe(true);
+      const env: NodeJS.ProcessEnv = spawnMock.mock.calls[0]![2].env ?? process.env;
+      expect(env.CEZ_TEST_EDITOR_VAR).toBe('fixture-editor');
+      expect(env.PATH).toBe(process.env.PATH);
+      const keys = Object.keys(env).map((name) => name.toUpperCase());
+      expect(keys.some((name) => name.startsWith('CEZAR_ENDPOINT_'))).toBe(false);
+      expect(keys).not.toContain('CEZAR_MANAGED_ANTHROPIC_KEY');
+      expect(keys.includes('ANTHROPIC_AUTH_TOKEN')).toBe(!managed);
     });
   });
 });

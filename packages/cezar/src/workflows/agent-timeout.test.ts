@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, AgentRunResult, AgentRunSpec } from '../core/agent-runner.ts';
 import { RunStore } from '../runs/store.ts';
-import { graphNodeSchema } from './graph.ts';
+import { graphIssues, graphNodeSchema, graphToSteps, type WorkflowGraph } from './graph.ts';
 import { RunManager } from './run.ts';
 import {
   agentStepTimeoutMs,
@@ -63,10 +63,15 @@ describe('workflow step timeoutMs (#880)', () => {
     expect(workflowStepSchema.safeParse({ id: 'a', prompt: 'x', timeoutMs }).success).toBe(false);
   });
 
-  it('rejects it on a check step, which has no time limit to set', () => {
-    const parsed = workflowStepSchema.safeParse({ id: 'v', command: 'npm test', timeoutMs: 60_000 });
-    expect(parsed.success).toBe(false);
-    expect(parsed.error?.issues.map((issue) => issue.message).join('; ')).toContain('agent steps only');
+  it('shares the field with check steps, which keep their own bounds (#1182)', () => {
+    const check = (timeoutMs: number) => workflowStepSchema.safeParse({ id: 'v', command: 'npm test', timeoutMs });
+    expect(check(60_000).success).toBe(true);
+    // Above the agent cap, still within what `setTimeout` honours.
+    expect(check(86_400_001).success).toBe(true);
+    expect(check(2_147_483_648).success).toBe(false);
+    const zero = check(0);
+    expect(zero.success).toBe(false);
+    expect(zero.error?.issues.map((issue) => issue.message).join('; ')).toContain('must be positive');
   });
 
   it('parses from a workflow file', () => {
@@ -180,6 +185,33 @@ describe('the resolved limit reaches AgentRunSpec.timeoutMs (#880)', () => {
 
     // `undefined` is what lets each runner fall back to its own `DEFAULT_RUN_TIMEOUT_MS`.
     expect(captured.specs.map((spec) => spec.timeoutMs)).toEqual([7_200_000, undefined]);
+  });
+
+  it('a turn that applies gate instructions keeps the limit of the agent it continues', async () => {
+    writeConfig({ agentTimeoutMs: 5_400_000 });
+    const graph: WorkflowGraph = {
+      nodes: [
+        { id: 'start', type: 'start' },
+        { id: 'work', type: 'agent', prompt: '{{task}}', timeoutMs: 7_200_000 },
+        { id: 'gate', type: 'gate.human', message: 'Ship it?' },
+        { id: 'verify', type: 'check', command: 'true' },
+      ],
+      edges: [
+        { from: 'start', to: 'work' },
+        { from: 'work.done', to: 'gate' },
+        { from: 'gate.approve', to: 'verify' },
+      ],
+    };
+    expect(graphIssues(graph)).toEqual([]);
+    const gated: WorkflowDef = { name: 'gated', source: 'file', steps: graphToSteps(graph), graph };
+    const record = manager!.startRun(gated, { task: 'do the thing', worktree: false, runner: 'claude' });
+    await expect.poll(() => store.getRun(record.id)?.status, { timeout: 15_000 }).toBe('waiting');
+    expect(manager!.sendMessage(record.id, [{ type: 'text', text: 'Rename the helper first.' }])).toBe(true);
+    await expect.poll(() => captured.specs.length, { timeout: 15_000 }).toBe(2);
+
+    expect(captured.specs.map((spec) => spec.timeoutMs)).toEqual([7_200_000, 7_200_000]);
+    manager!.cancel(record.id);
+    await settled(record.id);
   });
 
   it('the final interactive step keeps no time limit whatever is configured', async () => {

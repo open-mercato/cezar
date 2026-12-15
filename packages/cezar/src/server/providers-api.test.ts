@@ -1,5 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -9,7 +9,10 @@ import {
   type ProviderId,
   type RunProviderCommand,
 } from '../core/provider-auth.ts';
+import type { InstallEnv, InstalledCli } from '../core/agent-install.ts';
+import { RUNNER_IDS } from '../core/agent-runner.ts';
 import { RunStore } from '../runs/store.ts';
+import { runInRelayScope } from '../relay/scope.ts';
 import { defaultWorkspaceConfig, type WorkspaceConfig } from '../workspace/config.ts';
 import { RunManager } from '../workflows/run.ts';
 import { ProjectContexts } from './project-context.ts';
@@ -59,6 +62,12 @@ const CONNECTED_OUTPUT: Record<ProviderId, string> = {
   // Copilot's probe drives its ACP server, so its "connected" evidence is the `session/new`
   // answer (`.ai/runs/2026-09-27-copilot-cli-runner/copilot-acp-notes.md`).
   copilot: '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"3f1b6f2e-0000-4000-8000-1f2e3d4c5b6a"}}',
+  omp: '18.4.2',
+  // `agy models` lists the signed-in account's models (live agy 1.4.0 output).
+  antigravity: 'Fetching available models...\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)',
+  // `gemini --version`; connected-ness comes from the credentials it can see (gemini-credentials.ts).
+  gemini: '0.60.0',
+  kimi: 'kimi-code  type=oauth  models=3  source=default',
 };
 
 const DISCONNECTED_OUTPUT: Record<ProviderId, string> = {
@@ -75,13 +84,24 @@ const DISCONNECTED_OUTPUT: Record<ProviderId, string> = {
   pi: 'No models available. Use /login to authenticate.',
   junie: 'Junie version: 26.9.22 (3419.7)',
   copilot: '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}',
+  // omp has no disconnected answer: `--version` is the only probe and it says nothing about a
+  // login. Its credential evidence is read off the injected env / agent dir (pinned in
+  // `beforeEach` below), so the state map's `disconnected` for omp exercises the exit-1 path only
+  // (→ `unknown`); the unknown/connected branches live in `core/provider-auth.test.ts`.
+  omp: '18.4.2',
+  antigravity: 'Please sign in',
+  gemini: '0.60.0',
+  kimi: 'No providers configured.',
 };
 
 const providerForExecutable = (executable: string): ProviderId => {
-  if (executable === 'claude' || executable === 'codex' || executable === 'opencode' || executable === 'pi' || executable === 'junie' || executable === 'copilot') return executable;
+  const name = basename(executable);
+  if (name === 'claude' || name === 'codex' || name === 'opencode' || name === 'pi' || name === 'junie' || name === 'copilot' || name === 'omp' || name === 'kimi') return name as ProviderId;
+  if (name === 'agy') return 'antigravity';
+  if (name === 'gemini') return 'gemini';
   // `resolveCursorAgentBin` prefers `cursor-agent` (on PATH or `~/.local/bin`) when the host has
   // Cursor installed (#1503), so match it too or the suite fails only on such machines.
-  if (executable === 'agent' || basename(executable) === 'cursor-agent') return 'cursor';
+  if (name === 'agent' || name === 'cursor-agent') return 'cursor';
   throw new Error(`unexpected executable: ${executable}`);
 };
 
@@ -105,6 +125,9 @@ describe('workspace provider API', () => {
   const savedModelsLocked = process.env.CEZ_AGENT_MODELS_LOCKED;
   const savedDryRun = process.env.CEZ_DRY_RUN;
   const savedRemote = process.env.CEZ_REMOTE;
+  const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+  let ompAgentDir: string;
+  const savedGeminiKey = process.env.GEMINI_API_KEY;
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'cez-providers-api-'));
@@ -112,6 +135,13 @@ describe('workspace provider API', () => {
     delete process.env.CEZ_AGENT_MODELS_LOCKED;
     delete process.env.CEZ_DRY_RUN;
     delete process.env.CEZ_REMOTE;
+    // omp reads its login evidence off the host: pin an agent.db so the suite is hermetic.
+    ompAgentDir = mkdtempSync(join(tmpdir(), 'cez-omp-agent-'));
+    writeFileSync(join(ompAgentDir, 'agent.db'), '');
+    process.env.PI_CODING_AGENT_DIR = ompAgentDir;
+    // Gemini's connected-ness is an environment read, not a probe output: give it a key so the
+    // stubbed "every provider connected" host really is one.
+    process.env.GEMINI_API_KEY = 'AIza-test-key';
   });
 
   afterEach(() => {
@@ -121,17 +151,27 @@ describe('workspace provider API', () => {
     else process.env.CEZ_AGENT_MODELS_LOCKED = savedModelsLocked;
     if (savedDryRun === undefined) delete process.env.CEZ_DRY_RUN;
     else process.env.CEZ_DRY_RUN = savedDryRun;
+    rmSync(ompAgentDir, { recursive: true, force: true });
+    if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
     if (savedRemote === undefined) delete process.env.CEZ_REMOTE;
     else process.env.CEZ_REMOTE = savedRemote;
+    if (savedGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = savedGeminiKey;
   });
 
+  /** No install found: an update test names its install method itself, never this machine's. */
+  const nowhere = (executable: string): InstalledCli => ({ executable, path: null, method: null });
   const service = (
     states: Partial<Record<ProviderId, ProviderConnectionState>> = {},
     onRun?: RunProviderCommand,
     createAuthFailureId?: () => string,
+    locateCli: (executable: string) => InstalledCli = nowhere,
+    platform: NodeJS.Platform = 'linux',
   ) => new ProviderAuthService({
-    platform: 'linux',
+    platform,
     createAuthFailureId,
+    locateCli,
     runCommand: onRun ?? (async (executable) => {
       const provider = providerForExecutable(executable);
       const state = states[provider] ?? 'connected';
@@ -157,6 +197,7 @@ describe('workspace provider API', () => {
     workspaceConfig?: ReturnType<typeof memoryWorkspaceConfig>;
     contexts?: ProjectContexts;
     loginWatchOffsetsMs?: readonly number[];
+    installEnv?: InstallEnv;
   } = {}) => createApp({
     repoRoot: root,
     store,
@@ -169,6 +210,8 @@ describe('workspace provider API', () => {
     workspaceConfig: options.workspaceConfig,
     contexts: options.contexts,
     loginWatchOffsetsMs: options.loginWatchOffsetsMs ?? [],
+    // A fixed machine: the developer's own npm prefix must not change an update's command.
+    agentSetupProbeEnv: async () => options.installEnv ?? { platform: 'linux', npm: true, npmGlobalWritable: true, curl: true, sudo: false, brew: true },
   });
 
   const connect = (server: ReturnType<typeof app>, provider: unknown) => apiRequest(
@@ -206,13 +249,17 @@ describe('workspace provider API', () => {
         {
           provider: 'opencode',
           status: 'not-installed',
-          hint: 'Install OpenCode, then run `opencode auth login`.',
+          hint: 'Install OpenCode (npm install -g opencode-ai@1), then run `opencode auth login`.',
           enabled: true,
         },
         { provider: 'cursor', status: 'connected', enabled: true },
         { provider: 'pi', status: 'connected', enabled: true },
         { provider: 'junie', status: 'connected', enabled: true },
         { provider: 'copilot', status: 'connected', enabled: true },
+        { provider: 'omp', status: 'connected', enabled: true },
+        { provider: 'antigravity', status: 'connected', enabled: true },
+        { provider: 'gemini', status: 'connected', enabled: true },
+        { provider: 'kimi', status: 'connected', enabled: true },
       ],
     });
   });
@@ -220,7 +267,7 @@ describe('workspace provider API', () => {
   it('GET /api/v1/providers/status skips probes and provider preferences under the explicit model lock', async () => {
     process.env.CEZ_AGENT_MODELS_LOCKED = '1';
     const runCommand = vi.fn<RunProviderCommand>();
-    const workspaceConfig = memoryWorkspaceConfig(['claude', 'codex', 'opencode', 'cursor', 'pi', 'copilot']);
+    const workspaceConfig = memoryWorkspaceConfig(['claude', 'codex', 'opencode', 'cursor', 'pi', 'copilot', 'kimi']);
     const response = await apiRequest(app({
       providerAuth: service({}, runCommand),
       workspaceConfig,
@@ -236,6 +283,10 @@ describe('workspace provider API', () => {
         { provider: 'pi', status: 'connected', enabled: true },
         { provider: 'junie', status: 'connected', enabled: true },
         { provider: 'copilot', status: 'connected', enabled: true },
+        { provider: 'omp', status: 'connected', enabled: true },
+        { provider: 'antigravity', status: 'connected', enabled: true },
+        { provider: 'gemini', status: 'connected', enabled: true },
+        { provider: 'kimi', status: 'connected', enabled: true },
       ],
     });
     expect(runCommand).not.toHaveBeenCalled();
@@ -643,7 +694,7 @@ describe('workspace provider API', () => {
 
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({
-      error: 'Install OpenCode, then run `opencode auth login`.',
+      error: 'Install OpenCode (npm install -g opencode-ai@1), then run `opencode auth login`.',
       command: "'opencode' auth login",
     });
     expect(openTerminal).not.toHaveBeenCalled();
@@ -747,17 +798,82 @@ describe('workspace provider API', () => {
 
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ opened: true, command: "'opencode' upgrade" });
-      expect(openTerminal).toHaveBeenCalledWith(root, "'opencode' upgrade");
+      expect(openTerminal).toHaveBeenCalledWith(homedir(), "'opencode' upgrade");
     });
 
     it('answers 409 without a command for a CLI that cannot update itself', async () => {
       const openTerminal = vi.fn(async () => true);
-      const response = await update(app({ openTerminal }), 'codex');
+      // With no install found, Kimi has neither a method's update nor one of its own.
+      const response = await update(app({ openTerminal }), 'kimi');
 
       expect(response.status).toBe(409);
       expect(await response.json()).toEqual({
         error: 'This agent has no update command of its own. Update it the way you installed it.',
       });
+      expect(openTerminal).not.toHaveBeenCalled();
+    });
+
+    it('shows, and does not run, an update cezar has not verified (spec 2026-11-25)', async () => {
+      const openTerminal = vi.fn(async () => true);
+      // An npm install of Gemini CLI: its upgrade is not verified yet, so it is copy-only.
+      const npm = (executable: string): InstalledCli => ({ executable, path: '/usr/lib/node_modules/@google/gemini-cli/dist/index.js', method: 'npm' });
+      const response = await update(app({ openTerminal, providerAuth: service({}, undefined, undefined, npm) }), 'gemini');
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        error: 'cezar does not run this update itself. Run it in a terminal.',
+        command: 'npm install -g @google/gemini-cli@latest',
+      });
+      expect(openTerminal).not.toHaveBeenCalled();
+    });
+
+    it('updates a Homebrew cask Codex with brew on a Mac', async () => {
+      const openTerminal = vi.fn(async () => true);
+      const brew = (executable: string): InstalledCli => ({ executable, path: '/opt/homebrew/bin/codex', method: 'brew', brewKind: 'cask' });
+      const response = await update(app({ openTerminal, providerAuth: service({}, undefined, undefined, brew, 'darwin') }), 'codex');
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ opened: true, command: 'brew upgrade --cask codex' });
+      expect(openTerminal).toHaveBeenCalledWith(homedir(), 'brew upgrade --cask codex');
+    });
+
+    it('shows a Linuxbrew formula Codex its upgrade to copy, never the macOS-only cask', async () => {
+      const openTerminal = vi.fn(async () => true);
+      const formula = (executable: string): InstalledCli => ({ executable, path: '/home/linuxbrew/.linuxbrew/bin/codex', method: 'brew', brewKind: 'formula' });
+      const response = await update(app({ openTerminal, providerAuth: service({}, undefined, undefined, formula) }), 'codex');
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ command: 'brew upgrade codex' });
+      expect(openTerminal).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['native', 'linux', "'claude' update"],
+      ['npm', 'linux', 'npm install -g @anthropic-ai/claude-code@latest'],
+      ['brew', 'darwin', 'brew upgrade claude-code'],
+      // No cask on Linux: a Linuxbrew Claude Code updates itself.
+      ['brew', 'linux', "'claude' update"],
+    ] as const)('updates a %s Claude Code install on %s the way it was installed', async (method, platform, command) => {
+      const openTerminal = vi.fn(async () => true);
+      const found = (executable: string): InstalledCli => ({ executable, path: '/x/claude', method, ...(method === 'brew' ? { brewKind: platform === 'darwin' ? 'cask' as const : 'formula' as const } : {}) });
+      const response = await update(app({ openTerminal, providerAuth: service({}, undefined, undefined, found, platform) }), 'claude');
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ opened: true, command });
+      expect(openTerminal).toHaveBeenCalledWith(homedir(), command);
+    });
+
+    it('never runs sudo npm for Claude Code, even when npm needs root', async () => {
+      const openTerminal = vi.fn(async () => true);
+      const npm = (executable: string): InstalledCli => ({ executable, path: '/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js', method: 'npm' });
+      const response = await update(app({
+        openTerminal,
+        providerAuth: service({}, undefined, undefined, npm),
+        installEnv: { platform: 'linux', npm: true, npmGlobalWritable: false, curl: true, sudo: true, brew: false },
+      }), 'claude');
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ command: 'npm install -g @anthropic-ai/claude-code@latest' });
       expect(openTerminal).not.toHaveBeenCalled();
     });
 
@@ -771,6 +887,48 @@ describe('workspace provider API', () => {
         command: "'opencode' upgrade",
       });
       expect(openTerminal).not.toHaveBeenCalled();
+    });
+
+    it('strips host binary paths from the 409 command for hosted clients as well as paired phones', async () => {
+      const prev = process.env.CEZ_CLAUDE_BIN;
+      process.env.CEZ_CLAUDE_BIN = '/Users/someone/.local/bin/claude';
+      try {
+        const openTerminal = vi.fn(async () => true);
+        const found = (executable: string): InstalledCli => ({ executable, path: executable, method: 'native' });
+        const hosted = app({ openTerminal, bindHost: '0.0.0.0', providerAuth: service({}, undefined, undefined, found) });
+        const response = await update(hosted, 'claude');
+
+        expect(response.status).toBe(409);
+        expect(await response.json()).toEqual({
+          error: 'Run this command on the machine hosting cezar.',
+          command: "'claude' update",
+        });
+        expect(openTerminal).not.toHaveBeenCalled();
+      } finally {
+        if (prev === undefined) delete process.env.CEZ_CLAUDE_BIN;
+        else process.env.CEZ_CLAUDE_BIN = prev;
+      }
+    });
+
+    it('strips host binary paths from the 409 command for a paired phone', async () => {
+      const prev = process.env.CEZ_CLAUDE_BIN;
+      process.env.CEZ_CLAUDE_BIN = '/Users/someone/.local/bin/claude';
+      try {
+        const openTerminal = vi.fn(async () => true);
+        const found = (executable: string): InstalledCli => ({ executable, path: executable, method: 'native' });
+        const instance = app({ openTerminal, providerAuth: service({}, undefined, undefined, found) });
+        const response = await runInRelayScope({ deviceId: 'phone-1' }, () => update(instance, 'claude'));
+
+        expect(response.status).toBe(409);
+        expect(await response.json()).toEqual({
+          error: 'Run this command on the machine hosting cezar.',
+          command: "'claude' update",
+        });
+        expect(openTerminal).not.toHaveBeenCalled();
+      } finally {
+        if (prev === undefined) delete process.env.CEZ_CLAUDE_BIN;
+        else process.env.CEZ_CLAUDE_BIN = prev;
+      }
     });
 
     it('answers 409 plus command when no terminal opens', async () => {
@@ -828,7 +986,7 @@ describe('workspace provider API', () => {
     });
 
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: 'provider must be claude, codex, opencode, cursor, pi, or copilot' });
+    expect(await response.json()).toEqual({ error: `provider must be one of ${RUNNER_IDS.join(', ')}` });
   });
 
   it('never places request-controlled text in the opened command', async () => {

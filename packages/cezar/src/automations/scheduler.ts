@@ -1,4 +1,4 @@
-import { runEventPollCycle, launchEventCandidate } from './event-poll-cycle.ts';
+import { appendDuplicateOnce, runEventPollCycle, launchEventCandidate } from './event-poll-cycle.ts';
 import type { AutomationCoordinator } from './coordinator.ts';
 import { POLL_RECORD_CEILING } from './github-poller.ts';
 import type { GithubCandidate, GithubPoller, GithubPollResult } from './github-poller.ts';
@@ -39,7 +39,14 @@ export interface ProjectAutomationHandle {
   store: AutomationStore;
   /** The zone every schedule is evaluated in — the server's own. */
   timeZone: string;
-  github?: { owner: string; repo: string; poller: GithubPoller };
+  /** `onPullRequestClosed` hears every merged or closed PR a poll saw, so managers close its merge cards. */
+  github?: {
+    owner: string;
+    repo: string;
+    poller: GithubPoller;
+    onPullRequestClosed?: (number: number, state: 'merged' | 'closed') => void;
+    onPullRequestObserved?: (candidate: GithubCandidate) => void;
+  };
   /** `getDriver` re-resolves the project's tracker connection on every poll (it can be added,
    *  removed or reconnected between ticks) rather than being captured once at handle build time. */
   tracker?: { getDriver: () => Promise<TrackerDriver | TrackerFailure>; poller: TrackerPoller };
@@ -113,6 +120,11 @@ export class ProjectAutomationScheduler {
           }
           exhausted = pinned(result);
         }
+        for (const candidate of result.candidates) {
+          if (candidate.event.startsWith('pull_request.')) github.onPullRequestObserved?.(candidate);
+          if (candidate.event === 'pull_request.merged') github.onPullRequestClosed?.(candidate.number, 'merged');
+          else if (candidate.event === 'pull_request.closed') github.onPullRequestClosed?.(candidate.number, 'closed');
+        }
         return result;
       },
       eligible: (candidate, state) => !state.cursor || Date.parse(candidate.timestamp) >= Date.parse(state.cursor.timestamp) - CURSOR_OVERLAP_MS,
@@ -151,7 +163,7 @@ export class ProjectAutomationScheduler {
 
   private async launch(definition: GithubAutomationDefinition, candidate: GithubCandidate): Promise<void> {
     if (this.hasRecentReviewRequestReceipt(definition, candidate)) {
-      this.handle.store.appendLog({ automationId: definition.id, revision: definition.revision, event: candidate.event, result: 'duplicate', reason: 'A durable receipt already exists for this automation and pull request review-request burst.', githubNumber: candidate.number, githubTitle: candidate.title, githubUrl: candidate.url });
+      appendDuplicateOnce(this.handle.store, { automationId: definition.id, revision: definition.revision, event: candidate.event, reason: 'Already handled: a review was already requested on this pull request.', githubNumber: candidate.number, githubTitle: candidate.title, githubUrl: candidate.url });
       return;
     }
     await launchEventCandidate({ store: this.handle.store, definition,
@@ -187,6 +199,15 @@ export class ProjectTrackerAutomationScheduler {
     const tracker = this.handle.tracker;
     if (!tracker || !definition.trackerTrigger) {
       throw new Error('Choose an event to finish configuring this automation');
+    }
+    if (!definition.trackerTrigger.access) {
+      // Visible once in the log, never a silent stop; the checkpoint is kept so polling resumes after review.
+      const reason = `Tracker access needs review: agents no longer receive tracker tokens. Open this automation, confirm its access and save; polling resumes from where it stopped, or from now when it last polled more than its ${definition.filters?.lookbackDays ?? 7}-day lookback ago.`;
+      if (mode === 'execute' && this.handle.store.logs({ automationId: definition.id, limit: 1 })[0]?.reason !== reason) {
+        this.handle.store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'error', reason });
+        this.handle.onChange?.(definition.id, definition.revision);
+      }
+      throw new Error(reason);
     }
     const association = definition.trackerTrigger.association;
     const isCurrent = async () => {
@@ -306,6 +327,10 @@ const MAX_TIMER_WAIT_MS = 2_147_483_647;
 export interface WorkspaceAutomationSchedulerOptions {
   coordinator: AutomationCoordinator;
   handle: (projectId: string, store: AutomationStore) => ProjectAutomationHandle | undefined;
+  /** Builds the handle for a project the server never heard being added — e.g. registered by
+   *  `cez projects add` from another process (#2041). `reschedule()` awaits it on a miss. */
+  resolveHandle?: (projectId: string) => Promise<void>;
+  warn?: (message: string) => void;
   now?: () => number;
 }
 
@@ -316,6 +341,8 @@ export class WorkspaceAutomationScheduler {
   private scheduleGeneration = 0;
   /** `projectId:automationId` → the instant a just-failed item may be tried again. */
   private readonly retryAfter = new Map<string, number>();
+  /** Projects already warned about as unschedulable, so each miss is logged once, not per arm. */
+  private readonly unarmed = new Set<string>();
   constructor(private readonly options: WorkspaceAutomationSchedulerOptions) {}
 
   async start(): Promise<void> {
@@ -330,7 +357,23 @@ export class WorkspaceAutomationScheduler {
     this.timer = undefined;
     await this.options.coordinator.refresh();
     if (this.stopped || generation !== this.scheduleGeneration) return;
+    await this.resolveMissingHandles();
+    if (this.stopped || generation !== this.scheduleGeneration) return;
     this.schedule();
+  }
+
+  private async resolveMissingHandles(): Promise<void> {
+    const { coordinator, handle, resolveHandle } = this.options;
+    if (!resolveHandle) return;
+    await Promise.all(coordinator.enabledProjectIds().map(async (projectId) => {
+      const store = coordinator.store(projectId);
+      if (!store || handle(projectId, store)) return;
+      try {
+        await resolveHandle(projectId);
+      } catch (error) {
+        this.options.warn?.(`Automations for project ${projectId}: resolving its handle failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }));
   }
 
   stop(): void {
@@ -357,7 +400,13 @@ export class WorkspaceAutomationScheduler {
       const store = this.options.coordinator.store(projectId);
       if (!store) continue;
       const handle = this.options.handle(projectId, store);
-      if (!handle) continue;
+      if (!handle) {
+        // Never a silent skip (#2041): the cockpit still shows these automations as scheduled.
+        if (!this.unarmed.has(projectId)) this.options.warn?.(`Automations for project ${projectId} are enabled but cannot be scheduled: no automation handle for the project.`);
+        this.unarmed.add(projectId);
+        continue;
+      }
+      this.unarmed.delete(projectId);
       for (const definition of store.list().filter((item) => item.enabled)) {
         const key = `${projectId}:${definition.id}`;
         live.add(key);
