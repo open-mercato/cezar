@@ -9,6 +9,7 @@ import {
   diskFullAgentErrorText,
   diskLevel,
   dirSizeForBackground,
+  isDirSizePending,
   isDiskFullError,
   lowDiskSpaceMessage,
   probeDiskSpace,
@@ -98,10 +99,34 @@ describe('dirSizeForBackground', () => {
     expect(sizer).not.toHaveBeenCalled();
   });
 
-  it('measures again after a failed du instead of reporting unknown until the TTL runs out', async () => {
+  it('measures a never-measured dir now, but does not restart a failed du before its TTL', async () => {
     const dir = tmpdir();
-    const sizer = vi.fn<(path: string) => Promise<number | null>>().mockResolvedValueOnce(null).mockResolvedValueOnce(4096);
+    const sizer = vi.fn<(path: string) => Promise<number | null>>().mockResolvedValue(null);
     expect(await dirSizeForBackground(dir, sizer)).toBeUndefined();
-    expect(await dirSizeForBackground(dir, sizer)).toBe(4096);
+    expect(await dirSizeForBackground(dir, sizer)).toBeUndefined();
+    expect(sizer).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts exactly one guard du while the panel\'s run is in flight and nothing is cached', async () => {
+    const dir = tmpdir();
+    cachedDirSize(dir, () => new Promise<number | null>(() => {}));
+    const guard = vi.fn(async () => 4096);
+    expect(await dirSizeForBackground(dir, guard)).toBe(4096);
+    expect(guard).toHaveBeenCalledTimes(1);
+  });
+
+  it('never waits behind another sizer\'s queued du, nor trusts its failure', async () => {
+    const dir = tmpdir();
+    const panel = vi.fn<(path: string) => Promise<number | null>>(() => new Promise(() => {}));
+    const guard = vi.fn(async () => 4096);
+    cachedDirSize(dir, panel);
+    expect(isDirSizePending(dir)).toBe(true);
+    expect(await dirSizeForBackground(dir, guard)).toBe(4096);
+
+    resetDirSizeCacheForTests();
+    const failedPanel = vi.fn(async () => null);
+    cachedDirSize(dir, failedPanel);
+    await vi.waitFor(() => expect(isDirSizePending(dir)).toBe(false));
+    expect(await dirSizeForBackground(dir, guard)).toBe(4096);
   });
 });

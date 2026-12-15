@@ -893,6 +893,8 @@ const flows: Flow[] = [
         const named = new RegExp(`${stale.file!.split('/').pop()!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:${stale.line}`);
         await walk.text(box.locator('[data-slot="ask-preview-item"][data-obsolete]'), named, 'the stale item named on the card');
         if (await receiptOf(walk, id).count()) throw new Error('a separate receipt box is still shown');
+        if (await box.locator('[data-slot="ask-preview-item"][data-obsolete] input[type="checkbox"]').isChecked()) throw new Error('the obsolete comment is still ticked');
+        await walk.need(box.locator('[data-slot="goal-receipt-next"]'), 'Next question on the stale card');
         await walk.shot('stale comments');
         expectNoReview(pr);
         await walk.click(box.locator('[data-slot="ask-revise-stale"]'), 'Revise comments for the new changes');

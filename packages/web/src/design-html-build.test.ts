@@ -5,7 +5,10 @@ import { compile } from '@tailwindcss/node'
 import { Scanner } from '@tailwindcss/oxide'
 import { describe, expect, it } from 'vitest'
 
-import { designHtmlFileName, dropExternalFontFaces, inlineHtml, isSideEffectFreeSource, narrowTailwindSources, singleEntryModule, toContainerQueries } from '../design/html-build'
+import { execFileSync } from 'node:child_process'
+import { build, type Rolldown } from 'vite'
+
+import { designHtmlFileName, dropExternalFontFaces, inlineHtml, isSideEffectFreeSource, lazyStubPlugin, narrowTailwindSources, singleEntryModule, toContainerQueries } from '../design/html-build'
 import { findScenarioFiles, readScenarioMeta } from '../design/vite.design.config'
 
 const srcDir = resolve(__dirname)
@@ -93,6 +96,27 @@ describe('design single-file HTML build', () => {
       const candidates = new Scanner({ sources: compiler.sources }).scan()
       expect(candidates).toContain('h-[18px]')
       expect(candidates).toContain('w-[22px]')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects a left-out lazy import on every call, so a remount after a scenario switch keeps its fallback', async () => {
+    // A second mount retries the import: resolving it to an empty module rendered `undefined` and blanked the page.
+    const dir = mkdtempSync(join(tmpdir(), 'design-lazy-'))
+    try {
+      writeFileSync(join(dir, 'engine.js'), 'export const View = () => null\n')
+      writeFileSync(join(dir, 'entry.js'), "export const load = () => import('./engine.js').then((module) => module.View)\n")
+      const output = await build({
+        configFile: false, root: dir, logLevel: 'silent', plugins: [lazyStubPlugin()],
+        build: { write: false, minify: false, modulePreload: false, rolldownOptions: { input: join(dir, 'entry.js'), preserveEntrySignatures: 'strict', output: { format: 'es', codeSplitting: false } } },
+      }) as Rolldown.RolldownOutput | Rolldown.RolldownOutput[]
+      const chunk = (Array.isArray(output) ? output : [output]).flatMap((o) => o.output).find((item) => item.type === 'chunk')!
+      writeFileSync(join(dir, 'bundle.mjs'), chunk.code)
+      // Run in Node itself, past vitest's module runner: the bundle is what the page runs.
+      const mounts = "globalThis.window = new EventTarget(); const { load } = await import('./bundle.mjs'); for (let i = 0; i < 3; i++) console.log(await load().then(() => 'resolved', (error) => error.message))"
+      const out = execFileSync(process.execPath, ['--input-type=module', '-e', mounts], { cwd: dir, encoding: 'utf8' }).trim().split('\n')
+      expect(out).toEqual(Array(3).fill('Not included in the single-file design build (lazy-loaded code).'))
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

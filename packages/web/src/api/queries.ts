@@ -2001,11 +2001,27 @@ export function useConfig() {
 /** The worktree management panel (#483). Invalidated by the global event stream when a run
  *  finishes or is reclaimed, so the on-disk list and total stay live while the panel is open. */
 export function useWorktrees() {
+  // Start of the current "sizes still measuring" episode; per mount, cleared when it ends.
+  const pendingSince = useRef<number | null>(null)
   return useQuery({
     queryKey: queryKeys.worktrees,
     queryFn: ({ signal }) => getWorktrees({ signal }),
+    // Focus refetch stays off (query-client defaults). Sizes come from the server's cached
+    // background `du`: poll only while it says one is still measuring, within a budget.
+    refetchInterval: (query) => {
+      if (!query.state.data?.sizesPending) {
+        pendingSince.current = null
+        return false
+      }
+      const now = Date.now()
+      pendingSince.current ??= now
+      return now - pendingSince.current < WORKTREE_SIZE_POLL_BUDGET_MS ? WORKTREE_SIZE_POLL_MS : false
+    },
   })
 }
+
+export const WORKTREE_SIZE_POLL_MS = 5_000
+const WORKTREE_SIZE_POLL_BUDGET_MS = 15 * 60_000
 
 export function useUiState() {
   return useQuery({

@@ -451,16 +451,10 @@ async function materializeWorktree(
   return {...worktreeInfo(absolutePath, branch, base), materialized: true};
 }
 
-/**
- * Best-effort on-disk size of a worktree directory in bytes, via POSIX
- * `du -sk` (kibibytes → bytes). Returns `null` when `du` is unavailable —
- * including all of Windows, where `du` is not a command — or on any error.
- * Never throws and never blocks: worktree retention is count-based, so a null
- * size only blanks the panel's size column, it does not affect reclamation.
- */
-export function worktreeSizeBytes(path: string): Promise<number | null> {
+/** `du -sk` in bytes; `null` when `du` is missing (all of Windows), fails or times out. Never throws. */
+function duBytes(path: string, timeout: number): Promise<number | null> {
   return new Promise((resolve) => {
-    execFile('du', ['-sk', path], { encoding: 'utf8', env: stripInheritedEndpointEnv() }, (err, stdout) => {
+    execFile('du', ['-sk', path], { encoding: 'utf8', env: stripInheritedEndpointEnv(), timeout }, (err, stdout) => {
       if (err) {
         resolve(null);
         return;
@@ -469,6 +463,42 @@ export function worktreeSizeBytes(path: string): Promise<number | null> {
       resolve(Number.isFinite(kib) ? kib * 1024 : null);
     });
   });
+}
+
+/**
+ * One worktree's size for the worktrees panel and `cez worktrees`: at most `DU_MAX_CONCURRENT`
+ * at once, each killed after `DU_TIMEOUT_MS` (a panel over 170 worktrees once spawned 170
+ * parallel `du`s). A null only blanks the panel's size column.
+ */
+export function worktreeSizeBytes(path: string): Promise<number | null> {
+  return withDuSlot(() => duBytes(path, DU_TIMEOUT_MS));
+}
+
+/**
+ * The disk guard's and health's size of a whole folder or a reclaim candidate: outside the
+ * panel's queue, so the guard never waits behind it, and with a long timeout a large tree fits in.
+ */
+export function folderSizeBytes(path: string): Promise<number | null> {
+  return duBytes(path, FOLDER_DU_TIMEOUT_MS);
+}
+
+export const DU_MAX_CONCURRENT = 3;
+export const DU_TIMEOUT_MS = 30_000;
+export const FOLDER_DU_TIMEOUT_MS = 15 * 60_000;
+let duRunning = 0;
+const duWaiting: Array<() => void> = [];
+
+async function withDuSlot<T>(job: () => Promise<T>): Promise<T> {
+  if (duRunning >= DU_MAX_CONCURRENT) await new Promise<void>((resolve) => duWaiting.push(resolve));
+  else duRunning++;
+  try {
+    return await job();
+  } finally {
+    // Hand the slot straight to the next waiter; otherwise free it.
+    const next = duWaiting.shift();
+    if (next) next();
+    else duRunning--;
+  }
 }
 
 /** Unlink a junction without visiting its target. Report whether this path is an ordinary directory. */

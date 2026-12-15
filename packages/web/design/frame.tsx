@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { PortalContainerContext } from '@/components/ui/portal-container'
 import { Toaster } from '@/components/ui/toaster'
 import { applyResolvedTheme, type ResolvedTheme } from '@/lib/theme'
+import { MediaWidthContext } from '@/lib/use-media-query'
 
 import { CELL_ATTRIBUTE, createCellQueryClient, registerDesignCell } from './api'
 import type { FrameTarget } from './frames'
@@ -363,7 +364,10 @@ export function InlineFrame({
         {/* Mount once the host exists, so an overlay opened on mount already lands in the cell. */}
         {portal ? (
           <PortalContainerContext.Provider value={portal}>
-            <InlineCanvas key={`${mod.component}:${scenario.id}:${JSON.stringify(target.patch ?? {})}`} mod={mod} scenario={scenario} patch={target.patch} storageScope={storageScope} cellId={cellId} />
+            {/* Width queries in code follow the cell too, as CSS ones do: a 375px cell is a phone on any page. */}
+            <MediaWidthContext.Provider value={width}>
+              <InlineCanvas key={`${mod.component}:${scenario.id}:${JSON.stringify(target.patch ?? {})}`} mod={mod} scenario={scenario} patch={target.patch} storageScope={storageScope} cellId={cellId} />
+            </MediaWidthContext.Provider>
           </PortalContainerContext.Provider>
         ) : null}
       </div>

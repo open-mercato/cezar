@@ -820,6 +820,7 @@ export function createReviewPublishTask(
               ...fail(message, failure),
               staleComments: unresolved,
               ...(headMoved ? { headMoved: true as const } : {}),
+              ...(error instanceof StaleCommentsRefusal ? {} : { staleUnsure: true as const }),
               ...(run && live?.state === 'open' ? { redoHeadSha: live.head.sha } : {}),
             };
           }
