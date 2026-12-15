@@ -28,6 +28,7 @@ describe('resolve conflicts on a merge card', () => {
   let clock: number;
   let mergeable: 'MERGEABLE' | 'CONFLICTING' = 'CONFLICTING';
   let canMerge = true;
+  let refuseMerge = false;
   let runs: RunRecord[] = [];
   const requests: Array<{ path: string; method: string; body?: unknown }> = [];
   const merges: Array<{ number: number; method: string; expectedHeadSha: string }> = [];
@@ -38,6 +39,7 @@ describe('resolve conflicts on a merge card', () => {
     clock = Date.parse('2026-12-01T10:00:00.000Z');
     mergeable = 'CONFLICTING';
     canMerge = true;
+    refuseMerge = false;
     runs = [];
     requests.length = 0;
     merges.length = 0;
@@ -85,6 +87,7 @@ describe('resolve conflicts on a merge card', () => {
       },
       merge: async (_projectId, number, input) => {
         merges.push({ number, method: input.method, expectedHeadSha: input.expectedHeadSha });
+        if (refuseMerge) return { merged: false, status: 409, error: 'Repository rule violations found' };
         return { number, url: `https://github.com/example-org/demo/pull/${number}`, method: input.method, merged: true, outcome: 'merged' };
       },
       costVisible: () => false,
@@ -171,6 +174,34 @@ describe('resolve conflicts on a merge card', () => {
     await engine.checkResolve(id, actionId, true);
     expect(merges).toHaveLength(1);
     expect(card().status).toBe('done');
+  });
+
+  it('stops merging on its own once GitHub refuses the automatic merge', async () => {
+    runs = [run({ id: 'owner', pullRequestUrl: 'https://github.com/example-org/demo/pull/7' })];
+    const { engine, id, actionId, card } = await setup();
+    await engine.resolveConflicts(id, actionId, { mergeWhenResolved: true });
+
+    mergeable = 'MERGEABLE';
+    refuseMerge = true;
+    await engine.checkResolve(id, actionId, true);
+    expect(merges).toHaveLength(1);
+    expect(card()).toMatchObject({ status: 'pending', mergeError: { reason: expect.stringContaining('Repository rule') } });
+    expect(card().resolveConflicts?.resolvedAt).toBeDefined();
+    expect(card().resolveConflicts?.mergeWhenResolved).toBeUndefined();
+
+    clock += 5 * 60_000;
+    await engine.checkResolve(id, actionId, false);
+    expect(merges).toHaveLength(1);
+  });
+
+  it('starts one resolve when two starts race', async () => {
+    runs = [run({ id: 'owner', pullRequestUrl: 'https://github.com/example-org/demo/pull/7' })];
+    const { engine, id, actionId } = await setup();
+
+    const [first, second] = await Promise.all([engine.resolveConflicts(id, actionId, {}), engine.resolveConflicts(id, actionId, {})]);
+
+    expect([first, second].filter((result) => 'error' in result)).toEqual([expect.objectContaining({ status: 409 })]);
+    expect(requests.filter((request) => request.path.endsWith('/runs/owner/messages'))).toHaveLength(1);
   });
 
   it('fails once the task ended after the resolve began with the PR still conflicting', async () => {
