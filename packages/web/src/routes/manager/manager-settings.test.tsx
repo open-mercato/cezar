@@ -1,3 +1,4 @@
+import { scheduleTimingIssue } from '@open-mercato/cezar-api-client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +8,11 @@ import { TOUCH_PRIMARY_QUERY } from '@/lib/enter-key'
 import { fallbackEveryMinutes } from '@/lib/schedule-builder'
 import { managerFixture } from './manager-fixtures'
 import { jobIsValid, JobsDialog, ManagerSettings, PersonaDialog } from './manager-settings'
+
+vi.mock('@open-mercato/cezar-api-client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@open-mercato/cezar-api-client')>()
+  return { ...actual, scheduleTimingIssue: vi.fn(actual.scheduleTimingIssue) }
+})
 
 afterEach(cleanup)
 
@@ -90,6 +96,20 @@ describe('JobsDialog', () => {
     expect(document.querySelector('[data-slot="manager-job-when"]')?.textContent).toContain('On the last day of every month at 09:00 (Asia/Tokyo)')
     fireEvent.click(screen.getByRole('button', { name: 'Save jobs' }))
     expect(onSave).toHaveBeenCalledWith([{ id: 'j1', name: 'Nightly', prompt: 'Summarize', everyMinutes: 1440, schedules: [{ type: 'cron', expr: '0 9 L * *' }], timeZone: 'Asia/Tokyo', enabled: true }])
+  })
+
+  it('reuses schedule validation when typing job names and prompts', () => {
+    const validate = vi.mocked(scheduleTimingIssue)
+    validate.mockClear()
+    const scheduled = { ...existing, schedules: [{ type: 'daily' as const, hour: 9 }], timeZone: 'UTC' }
+    render(<JobsDialog manager={managerFixture({ jobs: [scheduled, { ...scheduled, id: 'j2' }] })} open onOpenChange={vi.fn()} onSave={vi.fn()} />)
+    expect(validate).toHaveBeenCalledTimes(2)
+    fireEvent.change(screen.getAllByLabelText('Job name')[0]!, { target: { value: 'Morning check' } })
+    fireEvent.change(screen.getAllByLabelText('Job prompt')[1]!, { target: { value: 'Check the queue' } })
+    expect(validate).toHaveBeenCalledTimes(2)
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Use an interval instead' })[0]!)
+    expect(validate).toHaveBeenCalledTimes(3)
   })
 
   it('removes a job', () => {

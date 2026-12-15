@@ -1,5 +1,5 @@
 import { BellIcon, BotIcon, BrainIcon, ClockIcon, MessageSquareTextIcon, OctagonXIcon, PlugIcon, PlusIcon, RefreshCwIcon, ReplyIcon, SettingsIcon, TerminalIcon, Trash2Icon, UserRoundIcon } from 'lucide-react'
-import { useCallback, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useCallback, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 
 import { checkManager, useDeleteManager, useUpdateManager } from '@/api/managers'
 import {
@@ -50,12 +50,16 @@ const SCROLLING_DIALOG = 'grid max-h-[85dvh] grid-rows-[auto_minmax(0,1fr)_auto]
 /** A new job starts on the Builder's opening schedule: weekdays at 09:00 (spec 2026-12-15-cron-schedules). */
 const newJob = (): JobDraft => ({ name: '', prompt: '', everyMinutes: 1440, schedules: [{ type: 'weekdays', hour: 9, minute: 0 }], enabled: true })
 
+function jobScheduleIsValid(schedules: JobDraft['schedules'], timeZone: string): boolean {
+  if (!schedules?.length) return true
+  return !schedules.some((schedule) => schedule.type === 'once') && scheduleTimingIssue({ schedules }, timeZone) === null
+}
+
 /** A saved prompt must name itself and say something; `everyMinutes` is the contract's range; a schedule must be runnable. */
-export function jobIsValid(job: JobDraft): boolean {
+export function jobIsValid(job: JobDraft, scheduleValid?: boolean): boolean {
   if (job.name.trim() === '' || job.prompt.trim() === '') return false
   if (!Number.isInteger(job.everyMinutes) || job.everyMinutes < 5 || job.everyMinutes > 10_080) return false
-  if (!job.schedules?.length) return true
-  return !job.schedules.some((schedule) => schedule.type === 'once') && scheduleTimingIssue({ schedules: job.schedules }, job.timeZone ?? machineZone()) === null
+  return scheduleValid ?? jobScheduleIsValid(job.schedules, job.timeZone ?? machineZone())
 }
 
 const machineZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
@@ -121,6 +125,12 @@ export function JobsDialog({
   const [jobs, setJobs] = useState<JobDraft[]>(() =>
     manager.jobs.map(({ id, name, prompt, everyMinutes, schedules, timeZone, enabled }) => ({ id, name, prompt, everyMinutes, ...(schedules?.length ? { schedules } : {}), ...(timeZone ? { timeZone } : {}), enabled })))
   const [saving, setSaving] = useState(false)
+  const fallbackZone = machineZone()
+  const timingKey = JSON.stringify(jobs.map(({ schedules, timeZone }) => [schedules, timeZone]))
+  const validSchedules = useMemo(
+    () => jobs.map(({ schedules, timeZone }) => jobScheduleIsValid(schedules, timeZone ?? fallbackZone)),
+    [timingKey, fallbackZone], // eslint-disable-line react-hooks/exhaustive-deps
+  )
   const patch = (index: number, next: Partial<JobDraft>) =>
     setJobs((current) => current.map((job, at) => (at === index ? { ...job, ...next } : job)))
   const save = () => {
@@ -189,7 +199,7 @@ export function JobsDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button disabled={saving || !jobs.every(jobIsValid)} onClick={save}>Save jobs</Button>
+          <Button disabled={saving || !jobs.every((job, index) => jobIsValid(job, validSchedules[index]))} onClick={save}>Save jobs</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

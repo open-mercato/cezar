@@ -146,8 +146,8 @@ export function scheduleFromCron(expression: string): { schedule: AutomationSche
 
 /** The shortest gap two runs may have (spec 2026-12-15-cron-schedules): each run is a whole task. */
 export const MIN_SCHEDULE_SPACING_MINUTES = 5;
-/** A fixed UTC reference so the input check answers the same today and next year. */
-const CHECK_FROM = Date.UTC(2027, 0, 4);
+/** Start at the year cron support shipped so identical inputs validate independent of today's date. */
+const CHECK_FROM = Date.UTC(2026, 0, 1);
 const TOO_OFTEN = `runs more often than every ${MIN_SCHEDULE_SPACING_MINUTES} minutes; each run starts a whole task, so space it out`;
 
 /** Whether a shape fires at all on a calendar day; its wall times never depend on the day. */
@@ -214,7 +214,9 @@ function wallSpacingIssue(schedules: readonly NormalizedSchedule[]): boolean {
 function transitionSpacingIssue(schedules: readonly NormalizedSchedule[], timeZone: string, fromMs: number): boolean {
   const minutes = schedules.map(wallMinutes);
   const spacing = MIN_SCHEDULE_SPACING_MINUTES * 60_000;
-  for (const { at, before, after } of forwardClockChanges(timeZone, new Date(fromMs).getUTCFullYear())) {
+  // The starting year selects the whole tzdata walk, including the next year and its future cycle.
+  const changes = forwardClockChanges(timeZone, new Date(fromMs).getUTCFullYear());
+  for (const { at, before, after } of changes) {
     // Missing wall times can move by the offset change in either direction. Only those times
     // and their immediate neighbours can produce a new spacing violation.
     const margin = after - before + spacing;
@@ -246,7 +248,7 @@ function transitionSpacingIssue(schedules: readonly NormalizedSchedule[], timeZo
  * in `timeZone`, across its clock changes. Never applied when reading storage, so an older
  * definition is never dropped by it.
  */
-export function scheduleTimingIssue(selection: ScheduleSelection, timeZone = 'UTC', fromMs = Date.now()): string | null {
+export function scheduleTimingIssue(selection: ScheduleSelection, timeZone = 'UTC', fromMs = CHECK_FROM): string | null {
   const schedules = schedulesOf(selection).filter((schedule) => schedule.type !== 'once');
   if (!schedules.length) return null;
   for (const schedule of schedules) {

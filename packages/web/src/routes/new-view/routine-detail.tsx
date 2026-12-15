@@ -714,8 +714,14 @@ function RoutineWhen({ value, ask, disabled, onSave, onChange }: { value: When; 
   const edit = (next: When) => (onSave ? setDraft(next) : onChange?.(next))
   const current = onSave ? draft : value
   const changed = JSON.stringify(current) !== stored
-  const schedule = schedulesOf(current)
-  const valid = current.k === 'every' || (!(ask && schedule.schedules.some((s) => s.type === 'once')) && (schedule.schedules[0]?.type === 'once' || scheduleTimingIssue({ schedules: schedule.schedules }, schedule.timeZone ?? machineZone()) === null))
+  const schedule = useMemo(() => schedulesOf(current), [current])
+  const machineTimeZone = machineZone()
+  const timeZone = schedule.timeZone ?? machineTimeZone
+  const valid = useMemo(() => {
+    if (current.k === 'every') return true
+    if (ask && schedule.schedules.some((s) => s.type === 'once')) return false
+    return schedule.schedules[0]?.type === 'once' || scheduleTimingIssue(schedule, timeZone) === null
+  }, [ask, current.k, schedule, timeZone])
   return (
     <div data-slot="routine-when" className="flex flex-col gap-3">
       {ask && current.k === 'every' ? (
@@ -730,7 +736,7 @@ function RoutineWhen({ value, ask, disabled, onSave, onChange }: { value: When; 
         <>
           <ScheduleEditor
             allowOnce={!ask}
-            machineTimeZone={machineZone()}
+            machineTimeZone={machineTimeZone}
             value={schedule}
             onChange={(next) => edit({ k: 'schedule', schedules: next.schedules, ...(next.timeZone ? { timeZone: next.timeZone } : {}) })}
           />

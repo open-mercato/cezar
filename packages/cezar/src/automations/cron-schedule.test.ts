@@ -260,6 +260,15 @@ describe('input timing rules', () => {
     expect(scheduleTimingIssue(close, 'UTC')).toBeNull();
     expect(scheduleTimingIssue(close, 'Europe/Warsaw', Date.UTC(2027, 0, 1))).toContain('every 5 minutes');
   });
+  it('checks the following spring for a schedule saved in December', () => {
+    const december = Date.UTC(2026, 11, 15);
+    // On 28 March 2027 in Warsaw, 01:58 and 03:00 are two minutes apart.
+    const acrossGap = { schedules: [cron('58 1 28 3 *'), cron('0 3 28 3 *')] };
+    expect(scheduleTimingIssue(acrossGap, 'UTC', december)).toBeNull();
+    expect(scheduleTimingIssue(acrossGap, 'Europe/Warsaw', december)).toContain('every 5 minutes');
+    const closeOnTheClock = { schedules: [cron('58 2 28 3 *'), cron('0 3 28 3 *')] };
+    expect(scheduleTimingIssue(closeOnTheClock, 'Europe/Warsaw', december)).toContain('every 5 minutes');
+  });
   it('refuses a schedule that never runs, keeps leap days', () => {
     expect(scheduleTimingIssue({ schedules: [cron('0 0 30 2 *')] })).toContain('never runs');
     expect(scheduleTimingIssue({ schedules: [cron('0 12 29 2 *')] })).toBeNull();
