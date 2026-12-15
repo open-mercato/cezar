@@ -2584,6 +2584,10 @@ describe('fetchRefStatuses', () => {
     expect(runGraphql).toHaveBeenCalledTimes(1);
     expect(sent).toContain('issueOrPullRequest');
     expect(sent).toContain('... on PullRequest { title url state');
+    // #2855's idle back-off fields are gone with it (#2859): nothing reads them.
+    expect(sent).not.toMatch(/updatedAt|latestReview/);
+    // `createdAt` stays only where the review-request date needs it.
+    expect(sent.match(/createdAt/g)?.length).toBe(sent.match(/createdAt requestedReviewer/g)?.length);
     expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'mergeable', checks: 'passing', title: 'Retry checkout after a timeout', url: 'https://github.com/o/n/pull/7' });
     expect(out[12]).toEqual({ kind: 'pr', status: 'merged', checks: 'passing' });
     expect(out[3]).toEqual({ kind: 'issue', status: 'not-planned' });

@@ -47,7 +47,8 @@ async function matchesRemote(root: string, pr: Pr): Promise<boolean> {
 
 /** A cached close is re-read before it withdraws a card, since a closed PR can be reopened. */
 const CLOSED_CONFIRM_MS = 30_000;
-/** An open PR under review is re-read at least once a minute, whatever the status cache holds. */
+/** Review cards re-read an open PR once a minute: a cached answer up to this old is accepted even
+ *  after the chips' 15 s TTL, so frequent listings do not re-query GitHub per open review. */
 const OPEN_CONFIRM_MS = 60_000;
 
 /**
@@ -67,7 +68,7 @@ function checkedAfterOf(root: string, pr: Pr, askedAt: string, now: number): num
 async function confirmedEnd(root: string, pr: Pr, askedAt: string): Promise<Ended | undefined> {
   const checkedAfter = checkedAfterOf(root, pr, askedAt, Date.now());
   if (checkedAfter === undefined) return undefined;
-  const result = await fetchGithubRefStatus(root, { prs: [pr.number] }, pr, checkedAfter);
+  const result = await fetchGithubRefStatus(root, { prs: [pr.number] }, pr, checkedAfter, OPEN_CONFIRM_MS);
   const observed = readExactPrStatus(root, pr);
   if (!result.available || !observed || observed.checkedAt < checkedAfter
       || result.prs[pr.number] !== observed.status || prKey(githubReviewPrRef(observed.url)) !== prKey(pr)
@@ -96,7 +97,7 @@ async function prefetchStatuses(targets: ReadonlyArray<{ root: string; pr: Pr; a
   await Promise.allSettled([...groups.values()].map(async (group) => {
     const numbers = [...group.numbers];
     for (let start = 0; start < numbers.length; start += GH_REF_STATUS_MAX) {
-      await fetchGithubRefStatus(group.root, { prs: numbers.slice(start, start + GH_REF_STATUS_MAX) }, group.pr, group.checkedAfter)
+      await fetchGithubRefStatus(group.root, { prs: numbers.slice(start, start + GH_REF_STATUS_MAX) }, group.pr, group.checkedAfter, OPEN_CONFIRM_MS)
         .catch(() => undefined);
     }
   }));

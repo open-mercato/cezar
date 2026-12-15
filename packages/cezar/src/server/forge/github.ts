@@ -1871,7 +1871,7 @@ function standingReviewRequestedAt(
   return newest;
 }
 
-const ghRefStatusIssueSchema = z.object({ state: z.string(), stateReason: z.string().nullish(), updatedAt: z.string().nullish() }).nullish();
+const ghRefStatusIssueSchema = z.object({ state: z.string(), stateReason: z.string().nullish() }).nullish();
 
 // The aliases hold two DIFFERENT shapes, so the record stays unvalidated here and each alias is
 // parsed by its own schema below. A union at this level would be wrong, not merely loose: zod
@@ -2208,7 +2208,7 @@ export async function fetchRefStatuses(
               reviewRequestedAt: standingReviewRequestedAt(pr.reviewRequests, pr.timelineItems),
             }),
             // The tri-state, not a boolean: `unknown` has to survive as far as the cache, which
-            // is what decides to ask again in seconds rather than in a minute.
+            // is what decides to ask again within the 5 s mergeability window.
             ...(mergeability ? { mergeable: mergeability } : {}),
             ...(mergeReady ? { mergeReady: true } : {}),
             ...((pr.mergedAt ?? pr.closedAt) ? { endedAt: (pr.mergedAt ?? pr.closedAt)! } : {}),
@@ -2266,7 +2266,7 @@ export function __seedRefStatusCacheForTests(
  * Called where cezar itself CHANGES a pull request — it merges one, it opens one — because those
  * are the only forge changes this process can know about without asking. Everything else has to
  * be polled (GitHub cannot push to a cockpit with no public endpoint), but waiting out a TTL to
- * notice our own merge is a self-inflicted staleness: for up to a minute every chip would keep
+ * notice our own merge is a self-inflicted staleness: until the TTL ran out every chip would keep
  * showing the pre-merge status of a pull request the user watched this server merge.
  *
  * Deleting rather than overwriting with a guessed `merged`: the forge is the authority on what a
@@ -2407,10 +2407,10 @@ const REF_STATUS_MERGED_TTL = 24 * 60 * 60_000;
  */
 function refStatusTtl(entry: ResolvedReference | null, unknownSince?: number, now = Date.now()): number {
   if (!entry) return CACHE_MS;
-  // Mergeability GitHub has not finished computing is not an answer to cache for a minute. It is
+  // Mergeability GitHub has not finished computing is not an answer to cache for the usual 15 s. It is
   // the normal reply for the first seconds after a push, and holding it that long is what let a
   // conflicting pull request read "Ready to merge" until the page was reloaded. Ask again in
-  // seconds instead — and only while it is still plausibly being computed, so a repository that
+  // 5 s instead — and only while it is still plausibly being computed, so a repository that
   // answers `UNKNOWN` indefinitely settles back to the ordinary cadence rather than spawning `gh`
   // every few seconds forever.
   if (
@@ -2707,6 +2707,9 @@ export async function fetchGithubRefStatus(
   input: { prs?: number[]; issues?: number[] },
   exactRepo?: GithubRepoRef,
   checkedAfter?: number,
+  /** Serve a cached answer up to this old even past its TTL (still bounded by `checkedAfter`): the
+   *  review-card path re-reads once a minute; only chips need the 15 s cadence. */
+  acceptAgeMs = 0,
 ): Promise<GithubRefStatusData> {
   const asPrs = sanitizeRefNumbers(input.prs);
   const asIssues = sanitizeRefNumbers(input.issues);
@@ -2718,7 +2721,7 @@ export async function fetchGithubRefStatus(
   const resolved = { prs: {} as Record<number, ReferenceStatus>, issues: {} as Record<number, ReferenceStatus> };
   // How soon each reference in the answer could differ — what the batch's cadence is the minimum
   // of. Per reference rather than per batch because mergeability still being computed is worth
-  // coming back for in seconds while everything else holds for a minute.
+  // coming back for in 5 s while other open references hold for 15 s and settled ones far longer.
   const rechecks: (number | null)[] = [];
   // The second axis, and a list rather than a map because it is nearly always empty: only the
   // pull requests the forge actively called CONFLICTING are named (see `mergeabilityOf`).
@@ -2736,7 +2739,7 @@ export async function fetchGithubRefStatus(
   const now = Date.now();
   for (const n of wanted) {
     const hit = refStatusCache.get(key(n));
-    if (!hit || (checkedAfter !== undefined && hit.at < checkedAfter) || now - hit.at >= refStatusTtl(hit.resolved, hit.unknownSince, now)) misses.push(n);
+    if (!hit || (checkedAfter !== undefined && hit.at < checkedAfter) || now - hit.at >= Math.max(refStatusTtl(hit.resolved, hit.unknownSince, now), acceptAgeMs)) misses.push(n);
     else file(n, hit.resolved, hit.unknownSince);
   }
   if (misses.length === 0) {
