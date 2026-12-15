@@ -574,7 +574,7 @@ describe('WorkspaceAutomationScheduler — a shortened interval is not held back
 describe('WorkspaceAutomationScheduler — both kinds (spec 2026-09-14)', () => {
   const T0 = Date.parse('2026-09-14T03:59:00Z');
 
-  async function workspace(withGithub: boolean) {
+  async function workspace(withGithub: boolean, inFlightRun?: ProjectAutomationHandle['inFlightRun']) {
     const dir = await mkdtemp(join(tmpdir(), 'cezar-scheduler-kinds-')); dirs.push(dir);
     const store = AutomationStore.open(dir);
     store.create({ name: 'Nightly', enabled: true, kind: 'schedule', schedule: { type: 'daily', hour: 4, minute: 0 }, task: { prompt: 'Bump' } }, 'nightly');
@@ -586,7 +586,7 @@ describe('WorkspaceAutomationScheduler — both kinds (spec 2026-09-14)', () => 
     const scheduler = new WorkspaceAutomationScheduler({
       coordinator: { refresh: async () => undefined, enabledProjectIds: () => ['p'], store: () => store } as never,
       handle: () => ({
-        projectId: 'p', timeZone: 'UTC', store, launchSchedule,
+        projectId: 'p', timeZone: 'UTC', store, launchSchedule, ...(inFlightRun ? { inFlightRun } : {}),
         ...(withGithub ? { github: { owner: 'acme', repo: 'demo', poller: { poll } as never } } : {}),
       }),
       now: () => now,
@@ -610,6 +610,61 @@ describe('WorkspaceAutomationScheduler — both kinds (spec 2026-09-14)', () => 
       // Re-armed for tomorrow, not for right now.
       expect(store.state('nightly')?.nextRunAt).toBe('2026-09-15T04:00:00.000Z');
       expect(scheduler.hasTimer()).toBe(true);
+      scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips a due round while the previous run is still running, then fires the next one', async () => {
+    vi.useFakeTimers();
+    try {
+      let inFlight: { runId: string; status: 'running'; occurrenceAt: string; trigger: 'schedule' } | undefined =
+        { runId: 'sched-run', status: 'running', occurrenceAt: '2026-09-13T04:00:00.000Z', trigger: 'schedule' };
+      const { store, scheduler, launchSchedule, tick } = await workspace(false, async () => inFlight);
+      vi.setSystemTime(T0);
+      await scheduler.start();
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(launchSchedule).not.toHaveBeenCalled();
+      expect(store.logs({ automationId: 'nightly' })[0]).toMatchObject({ result: 'skipped', overlapRunId: 'sched-run', reason: 'Skipped the 04:00 run: the 04:00 run was still running.' });
+      expect(store.state('nightly')?.nextRunAt).toBe('2026-09-15T04:00:00.000Z');
+      inFlight = undefined;
+      tick(Date.parse('2026-09-15T04:00:30Z'));
+      await vi.advanceTimersByTimeAsync(86_400_000 + 61_000);
+      expect(launchSchedule).toHaveBeenCalledTimes(1);
+      expect(store.state('nightly')?.nextRunAt).toBe('2026-09-16T04:00:00.000Z');
+      scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('holds a one-time run behind a running task on the retry floor, then launches it', async () => {
+    vi.useFakeTimers();
+    try {
+      let inFlight: { runId: string; status: 'running' } | undefined = { runId: 'busy', status: 'running' };
+      let checks = 0;
+      const { store, scheduler, launchSchedule, tick } = await workspace(false, async () => { checks += 1; return inFlight; });
+      store.update('nightly', 1, { name: 'Nightly', enabled: true, kind: 'schedule', schedule: { type: 'once', date: '2026-09-14', hour: 4, minute: 0 }, task: { prompt: 'Bump' } });
+      vi.setSystemTime(T0);
+      await scheduler.start();
+      tick(Date.parse('2026-09-14T04:00:10Z'));
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(launchSchedule).not.toHaveBeenCalled();
+      const holds = () => store.logs({ automationId: 'nightly' }).filter((row) => row.overlapRunId === 'busy').length;
+      expect(holds()).toBe(1);
+      // Re-armed on the 60 s floor, not at its past instant: a few minutes later it has fired only a few times.
+      const before = checks;
+      tick(Date.parse('2026-09-14T04:03:10Z'));
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(holds()).toBe(1);
+      expect(checks - before).toBeLessThanOrEqual(4);
+      expect(store.get('nightly')?.enabled).toBe(true);
+      inFlight = undefined;
+      tick(Date.parse('2026-09-14T04:04:30Z'));
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(launchSchedule).toHaveBeenCalledTimes(1);
+      expect(store.get('nightly')?.enabled).toBe(false);
       scheduler.stop();
     } finally {
       vi.useRealTimers();

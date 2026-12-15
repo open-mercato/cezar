@@ -376,6 +376,25 @@ describe('automation API — kinds, run, templates (spec 2026-09-14)', () => {
     expect(error).toMatch(/^the launch failed: .*no-such-workflow/);
   });
 
+  it('refuses Run now and Retry with 409 "Already running" while the automation\'s run is in flight', async () => {
+    const server = app();
+    const created = ((await (await apiRequest(server, '/api/v1/automations', json({ ...schedule, task: { ...schedule.task, workflow: 'no-such-workflow' } }))).json()) as any).automation;
+    // A failed by-hand launch leaves a retryable launch-error receipt.
+    expect((await apiRequest(server, `/api/v1/automations/${created.id}/run`, { method: 'POST' })).status).toBe(409);
+    const failed = ((await (await apiRequest(server, `/api/v1/automation-log?automationId=${created.id}`)).json()) as any).records[0];
+    expect(failed).toMatchObject({ result: 'failed', receiptId: expect.any(String) });
+    // An earlier scheduled run of this automation is still queued.
+    const busy = store.createRun({ title: 'automation', workflow: 'quick-task', task: 't', steps: [{ id: 'task', name: 'Task', kind: 'agent' }] });
+    store.updateRun(busy.id, { automationTrigger: { automationId: created.id, automationRevision: 1, receiptId: 'r-busy', trigger: 'schedule', occurrenceAt: '2026-09-14T04:00:00.000Z' } });
+    const ran = await apiRequest(server, `/api/v1/automations/${created.id}/run`, { method: 'POST' });
+    expect(ran.status).toBe(409);
+    expect(((await ran.json()) as { error: string }).error).toMatch(/^Already running: the \d\d:\d\d run is still queued/);
+    const retried = await apiRequest(server, `/api/v1/automation-log/${failed.receiptId}/retry`, { method: 'POST' });
+    expect(retried.status).toBe(409);
+    expect(((await retried.json()) as { error: string }).error).toMatch(/^Already running/);
+    expect(store.listRuns().filter((run) => run.automationTrigger?.automationId === created.id)).toHaveLength(1);
+  });
+
   it('lists the other registered projects\' automations as templates', async () => {
     const server = app();
     await apiRequest(server, '/api/v1/automations', json(schedule));

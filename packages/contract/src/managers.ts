@@ -789,6 +789,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     taskDefaults: sayTaskDefaultsSchema.optional(),
     /** Where the manager's turn filed this message's work (item-a7bf0f): its outcome line links there. */
     landed: managerMessageLandingSchema.optional(),
+    /** A new goal's opening request, said elsewhere first ("the workspace chat", a goal's title). */
+    via: z.string().trim().min(1).max(200).optional(),
   }),
   z.object({
     ...managerMessageBase,

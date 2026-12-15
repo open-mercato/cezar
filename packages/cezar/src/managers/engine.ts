@@ -77,6 +77,7 @@ import {
   controlFreePreview,
   isQuickTasksGoal,
   type ManagerMessageLanding,
+  type GoalOpening,
 } from '@open-mercato/cezar-contract';
 import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, GoalChecklistPriorityItem, GoalMessageResponse, GoalTaskRef, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice, SayDecide } from '@open-mercato/cezar-contract';
 import { DEFAULT_AGENT_ACCOUNT_ID } from '../workspace/agent-accounts.ts';
@@ -477,7 +478,7 @@ interface ActiveTurn {
   /** Tasks filed under `goalId` during this turn: attached to the assistant reply as live chips. */
   startedGoalTasks?: Array<{ projectId: string; runId: string; title?: string }>;
   /** Goals created during this turn, mapped to their opening brief message so tasks started in the same turn attach as chips. */
-  createdGoalBriefs?: Map<string, { messageId: string; seq: number; at: string; goalTitle: string; purpose?: string; tasks: Array<{ projectId: string; runId: string; title?: string }> }>;
+  createdGoalBriefs?: Map<string, { messageId: string; seq: number; at: string; goalTitle: string; purpose?: string; opening?: GoalOpening; tasks: Array<{ projectId: string; runId: string; title?: string }> }>;
   kind: ManagerTurnKind;
   publication: CredentialPublication;
   /** This turn's `CEZ_MANAGER_TURN_TOKEN`: the server tells its `cez-manager` calls from the cockpit's by it (#2616). */
@@ -1763,7 +1764,7 @@ export class ManagerEngine {
    * goal as context. Neither the user message nor the manager's reply is written to the Classic
    * manager chat; live `manager-message` / `manager-delta` events carry `goalId`.
    */
-  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false, taskDefaults?: SayTaskDefaults, aboutItem?: GoalMessageAboutItem, seeded = false): ManagerMessage | ManagerRefusal {
+  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false, taskDefaults?: SayTaskDefaults, aboutItem?: GoalMessageAboutItem, seeded = false, via?: string): ManagerMessage | ManagerRefusal {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
     const goalsStore = this.deps.goalsStore;
@@ -1794,6 +1795,7 @@ export class ManagerEngine {
         ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
         ...(taskDefaults ? { taskDefaults } : {}),
         ...(aboutItem ? { aboutItem } : {}),
+        ...(via ? { via: via.slice(0, 200) } : {}),
       },
       true,
     );
@@ -3149,28 +3151,37 @@ export class ManagerEngine {
     });
   }
 
-  /** Calm opening brief copy for a goal seeded from workspace chat or a split proposal. */
+  /**
+   * A new goal's opening message, always one shape (goal opening variant B): the goal in a line, its plan,
+   * what the user will be asked, what done means, then what started and when it reports back. Empty parts drop out.
+   */
   private formatOpeningBriefText(
     goalTitle: string,
     purpose: string | undefined,
     tasks: ReadonlyArray<{ projectId: string; runId: string; title?: string }>,
-    options: { moved?: boolean; skipPurpose?: boolean } = {},
+    options: { moved?: boolean; skipPurpose?: boolean; opening?: GoalOpening } = {},
   ): string {
     const cleanPurpose = options.skipPurpose ? undefined : purpose?.trim().replace(/\s+/g, ' ');
-    const understood = cleanPurpose && cleanPurpose.toLowerCase() !== goalTitle.trim().toLowerCase()
-      ? `Understood — ${cleanPurpose.replace(/[.!?]+$/, '')}.`
-      : `Understood — I’ll track “${goalTitle}” here.`;
+    const line = (text: string) => text.trim().replace(/\s+/g, ' ');
+    const parts: string[] = [];
+    if (cleanPurpose && cleanPurpose.toLowerCase() !== goalTitle.trim().toLowerCase()) parts.push(`**Goal:** ${cleanPurpose}`);
+    const { steps = [], asks = [], done = [] } = options.opening ?? {};
+    if (steps.length > 0) parts.push(`**Plan**\n${steps.map((step, index) => `${index + 1}. ${line(step)}`).join('\n')}`);
+    if (asks.length > 0) parts.push(`**I’ll ask you to**\n${asks.map((ask) => `- ${line(ask)}`).join('\n')}`);
+    if (done.length > 0) parts.push(`**Done when**\n${done.map((item) => `- ${line(item)}`).join('\n')}`);
+    const name = (task: { runId: string; title?: string }) => `“${task.title ?? task.runId.slice(0, 8)}”`;
     const doing = tasks.length === 1
-      ? options.moved
-        ? `Moved “${tasks[0]!.title ?? tasks[0]!.runId.slice(0, 8)}” here.`
-        : `Started “${tasks[0]!.title ?? tasks[0]!.runId.slice(0, 8)}”.`
+      ? `${options.moved ? 'Moved' : 'Started'} ${name(tasks[0]!)}${options.moved ? ' here' : ''}.`
       : tasks.length > 1
-        ? options.moved ? `Moved ${tasks.length} tasks here.` : `Started ${tasks.length} tasks to move this forward.`
-        : 'I’ll track the work here and start tasks as needed.';
+        ? options.moved ? `Moved ${tasks.length} tasks here.` : `Started ${tasks.length} tasks.`
+        : '';
     const next = tasks.length > 0
-      ? `I’ll report back here once ${tasks.length === 1 ? 'it settles' : 'they settle'} or if a decision comes up.`
-      : 'Tell me what you’d like to kick off first, or interrupt anytime.';
-    return `${understood} ${doing}\n\n${next}`;
+      ? `I’ll report back here when ${tasks.length === 1 ? 'it settles' : 'they settle'}, or sooner if a decision comes up.`
+      : steps.length > 0
+        ? 'I’ll start on step 1 and report back here.'
+        : 'Tell me what you’d like to kick off first, or interrupt anytime.';
+    parts.push(doing ? `${doing} ${next}` : next);
+    return parts.join('\n\n');
   }
 
   /** Attaches a started/linked task to the active goal reply or the opening brief of a newly created goal. */
@@ -3195,7 +3206,7 @@ export class ManagerEngine {
       kind: 'assistant',
       turn: 'chat',
       sourceTasks: [],
-      text: this.formatOpeningBriefText(brief.goalTitle, brief.purpose, brief.tasks),
+      text: this.formatOpeningBriefText(brief.goalTitle, brief.purpose, brief.tasks, brief.opening ? { opening: brief.opening } : {}),
       streaming: false,
       commands: [],
       startedTasks: brief.tasks.slice(0, 20),
@@ -3249,18 +3260,33 @@ export class ManagerEngine {
    * `cez-manager goal create` from a turn (item-a7bf0f): the new goal says where it came from, and the
    * user's message in this chat links to it. Only the running chat or job turn's own token counts.
    */
-  goalCreatedByTurn(id: string, goal: Goal, token: string, fromMessage?: string): void {
+  goalCreatedByTurn(id: string, goal: Goal, token: string, fromMessage?: string, opening?: GoalOpening): void {
     const goals = this.deps.goalsStore;
     const active = this.runtimes.get(id)?.active;
     if (!goals || !active || active.token !== token) return;
     const from = active.goalId ? goals.get(id, active.goalId) : undefined;
     const origin = from ? `“${from.title}”` : active.kind === 'job' ? 'a saved job' : 'the workspace chat';
     const at = this.iso();
-    this.publishGoal(id, goal.id, { id: randomUUID(), seq: goals.nextSeq(id, goal.id), at, kind: 'notice', text: `Started from ${origin}.`.slice(0, 2_000) }, true);
+    // The thread opens with what the user asked, in their words, where they said it (variant B).
+    const request = this.openingRequest(id, active, fromMessage);
+    if (request) {
+      this.publishGoal(id, goal.id, {
+        id: randomUUID(),
+        seq: goals.nextSeq(id, goal.id),
+        at,
+        kind: 'user',
+        sourceTasks: taskSources(request.text),
+        text: request.text,
+        ...(request.attachments ? { attachments: request.attachments } : {}),
+        via: (from ? from.title : 'the workspace chat').slice(0, 200),
+      }, true);
+    } else {
+      this.publishGoal(id, goal.id, { id: randomUUID(), seq: goals.nextSeq(id, goal.id), at, kind: 'notice', text: `Started from ${origin}.`.slice(0, 2_000) }, true);
+    }
     const briefId = openingBriefId();
     const briefSeq = goals.nextSeq(id, goal.id);
     const briefAt = this.iso();
-    const brief = { messageId: briefId, seq: briefSeq, at: briefAt, goalTitle: goal.title, ...(goal.purpose ? { purpose: goal.purpose } : {}), tasks: [] };
+    const brief = { messageId: briefId, seq: briefSeq, at: briefAt, goalTitle: goal.title, ...(goal.purpose ? { purpose: goal.purpose } : {}), ...(opening ? { opening } : {}), tasks: [] };
     (active.createdGoalBriefs ??= new Map()).set(goal.id, brief);
     this.publishGoal(id, goal.id, {
       id: briefId,
@@ -3269,13 +3295,26 @@ export class ManagerEngine {
       kind: 'assistant',
       turn: 'chat',
       sourceTasks: [],
-      text: this.formatOpeningBriefText(goal.title, goal.purpose, []),
+      text: this.formatOpeningBriefText(goal.title, goal.purpose, [], opening ? { opening } : {}),
       streaming: false,
       commands: [],
     }, true);
     // A goal chat shows where its work went in the chat itself, linked.
     if (from) this.publishGoal(id, from.id, { id: randomUUID(), seq: goals.nextSeq(id, from.id), at: this.iso(), kind: 'notice', text: `New goal “${goal.title}”.`, goalLink: { workspaceId: id, goalId: goal.id } }, true);
     this.landTurnWork(id, token, goal, { created: true, ...(fromMessage ? { fromMessage } : {}) });
+  }
+
+  /** The user's message a chat turn created a goal for: `--from-message`, else the turn's last one. */
+  private openingRequest(
+    id: string,
+    active: { kind: string; goalId?: string; messageIds?: string[] },
+    fromMessage?: string,
+  ): { text: string; attachments?: Extract<ManagerMessage, { kind: 'user' }>['attachments'] } | undefined {
+    if (active.kind !== 'chat' || !active.messageIds?.length) return undefined;
+    const wanted = fromMessage && fromMessage !== 'last' ? fromMessage : active.messageIds.at(-1)!;
+    const message = active.goalId ? this.deps.goalsStore?.message(id, active.goalId, wanted) : this.deps.store.message(id, wanted);
+    if (message?.kind !== 'user' || (!message.text.trim() && !message.attachments?.length)) return undefined;
+    return { text: message.text, ...(message.attachments?.length ? { attachments: message.attachments } : {}) };
   }
 
   /**
@@ -6055,9 +6094,9 @@ export class ManagerEngine {
         }
       }
       const made = goals.create(id, { title: action.title, kind: 'once', purpose: said }, at);
-      note(made.id, 'Started from the workspace chat.');
-      // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`).
-      if (!manager.inactive) this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options, undefined, true);
+      // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`); the request opens the thread.
+      if (manager.inactive) note(made.id, 'Started from the workspace chat.');
+      else this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options, undefined, true, 'the workspace chat');
       return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };
     }
     if (pick === 'pass-to-workspace') {
