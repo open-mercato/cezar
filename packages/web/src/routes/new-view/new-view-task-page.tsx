@@ -3,6 +3,7 @@ import { Navigate, useLocation, useParams } from 'react-router'
 
 import { getGoals, goalQueryKeys } from '@/api/goals'
 import { LoadingState } from '@/components/loading-state'
+import { useOpenFeedback } from '@/components/open-feedback'
 
 import { useNewViewPhone } from './new-view-shell'
 import { GoalTaskView, type TaskView } from './goal/goal-task-view'
@@ -51,7 +52,10 @@ export function NewViewTaskRoute() {
   const phone = useNewViewPhone()
   // A link that named no origin (a chat chip, a deep link) returns to the last new-view page shown.
   const from = phone ? undefined : (location.state as TaskFrom | null)?.from ?? lastNewViewPage() ?? undefined
-  const goal = useTaskGoal(projectId, id)
+  const lookup = useTaskGoal(projectId, id)
+  // Goal lists that never settle must not hide the task: past the wait it opens here without one.
+  const { slow } = useOpenFeedback(lookup === undefined)
+  const goal = lookup === undefined && slow ? null : lookup
   const { workspaces } = useWorkspaces()
   if (goal === undefined) return <LoadingState label="Loading task…" />
   const page = sub ?? (location.pathname.includes('/commits/') ? 'commits' : location.pathname.includes('/assets/') ? 'assets' : undefined)

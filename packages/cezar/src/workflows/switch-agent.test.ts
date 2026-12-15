@@ -779,6 +779,30 @@ describe('switching a task agent', { timeout: 20_000 }, () => {
     await expectFinished(id, ['work', 'continue-1']);
   });
 
+  it.each(['restoreWorktreeDeps', 'refreshedExtraPrompt'] as const)(
+    'starts only the replacement when a switch lands while a Continue awaits %s', async (phase) => {
+      const id = finishedRun();
+      // Only a worktree task restores its dependencies.
+      if (phase === 'restoreWorktreeDeps') store.updateRun(id, { worktree: undefined });
+      const hold = deferred<void>();
+      const target = manager as unknown as Record<typeof phase, (...args: unknown[]) => Promise<unknown>>;
+      const original = target[phase].bind(manager);
+      const awaiting = vi.spyOn(target, phase).mockImplementationOnce(async (...args) => {
+        await hold.promise;
+        return original(...args);
+      });
+      expect(manager.continueRun(id, { text: 'Check the test results' })).toEqual({ ok: true });
+      await vi.waitFor(() => expect(awaiting).toHaveBeenCalledOnce(), wait);
+      expect(manager.switchAgent(id, selection)).toHaveProperty('summary');
+      expect(store.getRun(id)).toMatchObject({ status: 'queued', runner: 'codex' });
+      hold.resolve();
+      await vi.waitFor(() => expect(sessions).toHaveLength(1), wait);
+      // The interrupted agent never opens a session under a record that already names its successor.
+      expect(sessions.map((session) => session.backend)).toEqual(['codex']);
+      await vi.waitFor(() => expect(store.getRun(id)).toMatchObject({ status: 'running', runner: 'codex' }), wait);
+      expect(sessions[0]!.spec.userPrompt).toContain('Check the test results');
+    });
+
   it('does not requeue the replacement when a switch is cancelled during Continue startup', async () => {
     const id = finishedRun();
     store.updateRun(id, { worktreePath: root });
