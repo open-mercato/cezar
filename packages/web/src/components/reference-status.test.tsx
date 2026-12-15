@@ -7,11 +7,11 @@ import { REFERENCE_STATUS_MAX } from '@open-mercato/cezar-api-client'
 
 import {
   __clearRememberedStatusesForTests,
-  restoreRememberedKinds,
-  restoreRememberedStatuses,
+  __flushRememberedStatusesForTests,
   type ReferenceStatusRequest,
 } from '@/api/queries'
 import { createQueryClient } from '@/api/query-client'
+import { parseReferenceSnapshot, REFERENCE_MEMORY_STORAGE_KEY } from '@/api/reference-memory'
 import { ReferenceChip } from './reference-chip'
 import { ReferenceStatusProvider, ReferenceStatusRegistry } from './reference-status'
 
@@ -370,34 +370,14 @@ describe('the app-root registry', () => {
 })
 
 describe('statuses survive a reload', () => {
-  it('repaints from sessionStorage instead of flashing neutral', async () => {
-    // The flicker one level up from the re-keyed batch: a refresh had every chip go neutral and
-    // then colour in a beat later, for statuses already sitting on this machine.
+  const stored = () => parseReferenceSnapshot(window.localStorage.getItem(REFERENCE_MEMORY_STORAGE_KEY))
+
+  it('persists a learned status to localStorage so the next tab or app start repaints it', async () => {
     answers = [{ available: true, prs: { 774: 'merged' }, issues: {} }]
     renderChip()
     await waitFor(() => expect(chip().getAttribute('data-status')).toBe('merged'))
-    // The save is coalesced behind a timer; let it land.
-    await waitFor(() => expect(window.sessionStorage.getItem('cez.reference-statuses.v1')).toContain('merged'))
-
-    const persisted = window.sessionStorage.getItem('cez.reference-statuses.v1')!
-    expect(JSON.parse(persisted)).toContainEqual(['api\u0000PR#774', 'merged'])
-  })
-
-  it('reads them back at load, and shrugs off a payload it cannot use', () => {
-    // `restoreRememberedStatuses` runs once at module load — not a moment a test can observe, so
-    // it is exercised directly. Everything here is best-effort: a corrupt or future-version
-    // payload must degrade to "nothing remembered", never break the cockpit.
-    window.sessionStorage.setItem('cez.reference-statuses.v1', JSON.stringify([['api\u0000PR#774', 'merged']]))
-    expect(restoreRememberedStatuses()).toEqual([['api\u0000PR#774', 'merged']])
-
-    window.sessionStorage.setItem('cez.reference-statuses.v1', 'not json at all')
-    expect(restoreRememberedStatuses()).toEqual([])
-
-    window.sessionStorage.setItem('cez.reference-statuses.v1', JSON.stringify({ shape: 'from a later version' }))
-    expect(restoreRememberedStatuses()).toEqual([])
-
-    window.sessionStorage.setItem('cez.reference-statuses.v1', JSON.stringify([['ok', 'merged'], ['bad'], 42]))
-    expect(restoreRememberedStatuses()).toEqual([['ok', 'merged']])
+    __flushRememberedStatusesForTests()
+    expect(stored()).toEqual([['api\u0000PR#774', expect.objectContaining({ status: 'merged' })]])
   })
 
   it('keeps a real-kind override beside the status it explains', async () => {
@@ -405,28 +385,10 @@ describe('statuses survive a reload', () => {
     // wrong chip after a reload.
     answers = [{ available: true, prs: {}, issues: { 774: 'completed' } }]
     renderChip()
-    await waitFor(() => expect(window.sessionStorage.getItem('cez.reference-kinds.v1')).toContain('Issue'))
-    expect(JSON.parse(window.sessionStorage.getItem('cez.reference-kinds.v1')!)).toEqual([['api\u0000PR#774', 'Issue']])
-
-    window.sessionStorage.setItem('cez.reference-kinds.v1', JSON.stringify([['ok', 'PR'], ['bad', 'Epic'], 42]))
-    expect(restoreRememberedKinds()).toEqual([['ok', 'PR']])
-    window.sessionStorage.setItem('cez.reference-kinds.v1', 'not json at all')
-    expect(restoreRememberedKinds()).toEqual([])
-  })
-
-  it('drops a status this bundle has never heard of', () => {
-    // `sessionStorage` outlives a reload in the same tab, so a newer cockpit's payload can be
-    // read back by an older one after a rollback. The vocabulary is additive by contract, and
-    // "additive" has to mean the unknown value is forgotten here rather than painted with a
-    // presentation that does not exist.
-    window.sessionStorage.setItem(
-      'cez.reference-statuses.v1',
-      JSON.stringify([
-        ['api PR#774', 'merged'],
-        ['api PR#775', 'queued-for-merge'],
-      ]),
-    )
-    expect(restoreRememberedStatuses()).toEqual([['api PR#774', 'merged']])
+    await waitFor(() => {
+      __flushRememberedStatusesForTests()
+      expect(stored()).toEqual([['api\u0000PR#774', expect.objectContaining({ status: 'completed', kind: 'Issue' })]])
+    })
   })
 
   it('paints a status from a LATER server as the neutral chip, not a crash', async () => {
