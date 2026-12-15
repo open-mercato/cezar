@@ -101,7 +101,7 @@ it('releases the account-resume hold once the resumed run observes the window op
     provider: 'claude' as const, source: 'claude-stream' as const, observedAt: Date.now(),
     windows: [{ id: 'five_hour', kind: 'five-hour' as const, applicability: 'all' as const, models: [], resetsAt: null, durationMinutes: 300, usedPercent: null, status, observedAt: Date.now() }],
   });
-  const mark = (id: string, o: ReturnType<typeof obs>) => (manager as unknown as { markResumeWindowOpen(id: string, o: unknown): void }).markResumeWindowOpen(id, o);
+  const mark = (id: string, o: ReturnType<typeof obs>) => (manager as unknown as { markResumeWindowOpen(id: string, o: unknown, account: string): void }).markResumeWindowOpen(id, o, 'claude:default');
   try {
     const queued = store.createRun({ title: 'Waiting', steps: [], task: 'Waiting', workflow: 'quick-task', runner: 'claude' });
     const holder = store.createRun({ title: 'Resumed', steps: [], task: 'Resumed', workflow: 'quick-task', runner: 'claude' });

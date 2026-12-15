@@ -167,7 +167,8 @@ import { access, constants as fsConstants, lstat, mkdir, readFile, realpath, sta
 import { homedir } from 'node:os';
 import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Hono, type Context } from 'hono';
+import { Hono, type Context, type TypedResponse } from 'hono';
+import type { UpdatedRunResponse } from '@open-mercato/cezar-contract';
 import type { HonoBase } from 'hono/hono-base';
 import type { BlankEnv, MergeSchemaPath, Next, Schema } from 'hono/types';
 import { serve, type ServerType } from '@hono/node-server';
@@ -388,13 +389,33 @@ import {
   setRunDraftInputSchema,
   repoFileQuerySchema,
   type DeleteDraftResponse,
+  harnessProfileSchema,
+  harnessPresetInputSchema,
 } from '@open-mercato/cezar-contract';
-import { setFallbackProviderCheck, toPastedContent, type PastedContent, type RunManager } from '../workflows/run.ts';
+import { setFallbackProviderCheck, toPastedContent, type PastedContent, type RunManager, type StartRunInput } from '../workflows/run.ts';
+import {
+  createLedger,
+  readLedger,
+  saveLedger,
+} from '../harness/ledger.ts';
+import { checkHarnessPublication, createHarnessRoutes, MULTI_MODEL_DISABLED_ERROR } from './harness-routes.ts';
+import { loadAgenticConfig } from '../harness/runtime.ts';
+import { probeKey, type ModelProber } from '../harness/probe.ts';
+import { createProjectProber } from '../harness/probe-transports.ts';
+import { commitHarnessHandoff } from '../harness/handoff.ts';
+import { providerFamilyOf } from '@open-mercato/cezar-contract';
+import { canonicalizeAdvisorRefs } from '../harness/advisor-identity.ts';
+import { opencodeSeatingError } from '../harness/reviewer-binding.ts';
+import { releaseLedgerIssueClaim } from '../harness/issue-claim.ts';
+import { harnessProfileFor } from '../harness/types.ts';
+import { HARNESS_FIX_ISSUE, HARNESS_MODELS_LOCKED_ERROR, HARNESS_TEXT_ONLY_ERROR, isHarnessWorkflow, isHarnessWorkflowName } from '../harness/workflows.ts';
+import { extractTaskRefs } from '../runs/task-refs.ts';
 import {
   foldedLength,
   imageChars,
   MAX_FOLDED_TASK_CHARS,
   MAX_QUEUED_ATTACHMENTS,
+  MAX_QUEUED_MESSAGES,
   QUEUED_IMAGES_TOO_LARGE,
   queuedImageChars,
   queuedStackRefusal,
@@ -405,10 +426,10 @@ import { diskHealth } from './disk-health.ts';
 import { cachedChildSizes } from '../disk-space.ts';
 import { DiskGuard, type DiskGuardStatus } from '../runs/disk-guard.ts';
 import { workspaceDiskGuardDeps } from '../runs/disk-guard-workspace.ts';
-import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, folderSizeBytes, pruneOrphans, removeWorktree, resolveBaseRef, worktreeDiff, worktreeDiffStat, WORKTREES_DIR } from '../git-worktree.ts';
+import { remoteDefaultBranch, staleBaseNote, branchDiff, branchesCheckedOutElsewhere, localBranchExists, folderSizeBytes, pruneOrphans, removeWorktree, resolveBaseRef, worktreeDiff, worktreeDiffStat, WORKTREES_DIR } from '../git-worktree.ts';
 import { enforceWorktreeRetention, isIdleReclaimable, previewConfiguredReclaim, previewReclaim, reclaimSelectedWorktrees, selectManualReclaim, storeActivity, worktreesInUse } from '../runs/retention.ts';
 import { inUseRefusal, worktreeInUse, worktreeInUseAfterStop } from '../worktree-in-use.ts';
-import { worktreeLifecycleRoutes, lifecycleError } from './worktree-lifecycle.ts';
+import { worktreeLifecycleRoutes, lifecycleError, withWorktreeMutation } from './worktree-lifecycle.ts';
 import { runTagsRoutes, taskTagError, taskTagsWorkspaceRoutes } from './task-tags.ts';
 import { resolveTagRefs, TaskTagError } from '../workspace/task-tags.ts';
 import { readLifecycleConfigOrDefault, readLifecycleConfigRaw, lifecycleConfigFromRaw, withLifecycleConfigLock, applyLifecycleConfigUpdate, isLifecycleConfigTracked, LifecycleConfigError, TRACKED_CONFIG_ERROR } from '../worktree-lifecycle/config.ts';
@@ -571,6 +592,7 @@ import type { MessageResponse } from '@open-mercato/cezar-contract';
 import {
   providerForActiveRun,
   providerForExistingRun,
+  providersRequiredByHarness,
   providersRequiredByWorkflow,
   recordedProfileFor,
   unavailableProviderMessage,
@@ -675,6 +697,8 @@ export interface ServerDeps {
   projectCommandRunner?: CommandRunner;
   /** Host-wide model discovery service. Tests inject a deterministic adapter. */
   modelCatalog?: RunnerModelCatalog;
+  /** Harness binding preflight. Tests inject deterministic readiness verdicts. */
+  harnessProber?: ModelProber;
   /** Host-wide provider authentication discovery. Tests inject deterministic probes. */
   providerAuth?: ProviderAuthService;
   /** Global provider enablement preferences. Tests may inject an in-memory store. */
@@ -762,10 +786,6 @@ async function legacyLifecycleGate(project: ProjectContext, runId: string): Prom
   return config.afterCreate.length > 0 || config.beforeRemove.length > 0;
 }
 const LIFECYCLE_ENDPOINT_REQUIRED = 'Worktree scripts require a lifecycle operation; use /worktree-lifecycle/operations';
-
-async function withWorktreeMutation<T>(project: ProjectContext, runId: string, mutate: () => Promise<T>): Promise<T> {
-  return project.manager.lifecycle ? project.manager.lifecycle.withWorktreeMutation(runId, mutate) : mutate();
-}
 
 async function legacyWorktreeMutation<T>(project: ProjectContext, runId: string, mutate: () => Promise<T>): Promise<T> {
   if (await legacyLifecycleGate(project, runId)) throw new Error(LIFECYCLE_ENDPOINT_REQUIRED);
@@ -1201,6 +1221,9 @@ const uiStateSchema = z
     // Runs area presentation (#348): the sidebar-list + detail pane, or the
     // full-width table ("task manager") view.
     runsView: z.enum(['list', 'table']).optional(),
+    // Saved Multi-model role lineups. The composer normalizes older entries on
+    // read; new writes stay bounded and fully shaped at the API boundary.
+    harnessPresets: z.array(harnessPresetInputSchema).max(20).optional(),
     // The GitHub tab's last-selected sub-tab (#417): issues or PRs. ADDITIVE — an old
     // ui-state.json without the key behaves as the default (issues).
     githubView: z.enum(['issues', 'prs']).optional(),
@@ -1287,6 +1310,13 @@ const queuedMessagePatchSchema = z
   .refine((m) => m.text !== undefined || m.images !== undefined, {
     message: 'message edit needs text or attachments',
   });
+
+function foldedTask(task: string, stack: Array<{ text: string }>): string {
+  return [task, ...stack.map((m) => m.text)]
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .join('\n\n');
+}
 
 /** A message's attachments as engine content, staged uploads read back from the store
  *  (telemetry 7054e5f2). A string is the refusal: `ATTACHMENT_UPLOAD_MISSING` when a referenced
@@ -1649,6 +1679,12 @@ async function probeWritableDir(dir: string, create: boolean): Promise<string | 
     await unlink(probe).catch(() => {}); // best-effort if the round-trip half-succeeded
     return err instanceof Error ? err.message : String(err);
   }
+}
+
+function updatedRunResponse(c: Context, run: RunRecord | undefined) {
+  if (!run) return c.json({ error: 'not found' }, 404);
+  const response: Response & TypedResponse<UpdatedRunResponse, 200, 'json'> = c.json(publicRunRecord(run), 200);
+  return response;
 }
 
 // Built separately from `createApp` so TypeScript serializes `v1` once instead of twice
@@ -6056,6 +6092,7 @@ export function createAppParts(deps: ServerDeps) {
     const retiresQuestion = store.getRun(id)?.awaitingAnswerSince !== undefined;
     const run = store.setArchived(id, true);
     if (!run) return undefined;
+    if (run.harness && !manager.isActive(id)) releaseLedgerIssueClaim(project.dataDir, id);
     stopTaskProcesses(id);
     manager.reclaimWorktreesOf([id]);
     if (retiresQuestion) manager.notifyQuestionRetired?.(id);
@@ -6078,6 +6115,7 @@ export function createAppParts(deps: ServerDeps) {
       await removeTaskWorktree(repoRoot, run);
       // Layouts go with the task, and only with it — archiving keeps them (spec §5.3).
       deleteRunLayouts(dataDir, id);
+      if (run.harness) releaseLedgerIssueClaim(dataDir, id);
       const deleted = store.deleteRun(id);
       // The run's `refs/cezar/pr/<n>` goes with the last run that needed it (Phase 3).
       if (deleted && run.prHead) await manager.sweepPrHeadRefs();
@@ -6129,14 +6167,17 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     .post('/runs/archive-finished', (c) => {
-      const { store, manager } = c.get('project');
+      const { dataDir, store, manager } = c.get('project');
       const open = store.listRuns().filter((run) => !run.archived).map((run) => run.id);
       const archived = store.archiveFinished();
       // The sweep is an archive like any other: each task it took loses its terminals (spec §6)
       // and its worktree (branch kept, Continue restores it).
       if (archived > 0) {
         const taken = open.filter((id) => store.getRun(id)?.archived);
-        for (const id of taken) stopTaskProcesses(id);
+        for (const id of taken) {
+          stopTaskProcesses(id);
+          if (store.getRun(id)?.harness) releaseLedgerIssueClaim(dataDir, id);
+        }
         manager.reclaimWorktreesOf(taken);
       }
       // One event for the sweep, `value` = how many it archived (summed on the dashboard).
@@ -6189,7 +6230,7 @@ export function createAppParts(deps: ServerDeps) {
       const run = parsed.data.archived !== false ? archiveRun(c.get('project'), id) : store.setArchived(id, false);
       // Labelled with the button that did it.
       if (run) track(parsed.data.archived !== false ? 'task_archived' : 'task_unarchived', { label: parsed.data.surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return updatedRunResponse(c, run);
     })
 
     // Pin one task to the top of this project's list, or unpin it (#935). The archive route's
@@ -6202,7 +6243,7 @@ export function createAppParts(deps: ServerDeps) {
       const pinned = pin !== false;
       const run = store.setPinned(c.req.param('id'), pinned);
       if (run) track(pinned ? 'task_pinned' : 'task_unpinned', { label: surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return updatedRunResponse(c, run);
     })
 
     // The per-task off switch for that resume (the workspace setting is Settings → Resources).
@@ -6220,7 +6261,7 @@ export function createAppParts(deps: ServerDeps) {
       // No body: opening a thread marks it read, full stop. Stamps `seenAt = now` and
       // returns the updated record (which also rides the `run` SSE via `touch`).
       const run = c.get('project').store.setRead(c.req.param('id'));
-      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return updatedRunResponse(c, run);
     })
 
     .post('/runs/:id/unread', (c) => {
@@ -6228,7 +6269,7 @@ export function createAppParts(deps: ServerDeps) {
       // receipt is the whole action, so there is nothing to say about it. Sits under
       // `/runs/:id/`, so the `read-all` registration-order caveat above does not apply.
       const run = c.get('project').store.setUnread(c.req.param('id'));
-      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return updatedRunResponse(c, run);
     })
 
     .post('/runs', jsonZodValidator(createRunInputSchema), async (c) => {
@@ -6257,10 +6298,113 @@ export function createAppParts(deps: ServerDeps) {
         const { workflows } = await loadWorkflows(repoRoot);
         workflowCatalog = workflows;
         workflow = workflows.find((w) => w.name === parsed.data.workflow);
+        // Feature flag (off by default): the catalog omits the harness workflows, but a direct
+        // start deserves the real reason rather than "unknown workflow".
+        if (!workflow && parsed.data.workflow !== undefined && isHarnessWorkflowName(parsed.data.workflow)) {
+          return c.json({ error: MULTI_MODEL_DISABLED_ERROR }, 409);
+        }
         if (!workflow) return c.json({ error: `unknown workflow: ${parsed.data.workflow}` }, 404);
       }
-      const fallback = parsed.data.runner ?? (await loadConfig(repoRoot)).defaultRunner;
-      const requiredProviders = providersRequiredByWorkflow(workflow, fallback);
+      if (parsed.data.harness && !isHarnessWorkflow(workflow)) {
+        return c.json(
+          { error: `"harness" is only valid with the harness workflows, not "${workflow.name}"` },
+          400,
+        );
+      }
+      if (isHarnessWorkflow(workflow) && agentModelsLocked(repoRoot)) {
+        return c.json({ error: HARNESS_MODELS_LOCKED_ERROR }, 409);
+      }
+      if (isHarnessWorkflow(workflow) && (parsed.data.variants ?? 1) > 1) {
+        return c.json(
+          { error: 'parallel variants are not available for harness runs — one staged handoff per task' },
+          400,
+        );
+      }
+
+      const derivedProfile = harnessProfileFor(parsed.data.harness?.roles);
+      if (parsed.data.harness?.profile !== undefined && parsed.data.harness.profile !== derivedProfile) {
+        return c.json(
+          { error: `harness profile "${parsed.data.harness.profile}" needs a matching role lineup — named agentHarness profiles are no longer resolved` },
+          400,
+        );
+      }
+      let harnessInput = isHarnessWorkflow(workflow)
+        ? {
+            ...(parsed.data.harness ?? {}),
+            skillProfile: parsed.data.harness?.skillProfile ?? ('generic' as const),
+            profile: derivedProfile,
+          }
+        : undefined;
+      if (harnessInput && parsed.data.readOnly) {
+        return c.json({ error: 'harness workflows cannot run as read-only tasks' }, 400);
+      }
+      if (harnessInput && parsed.data.worktree === false) {
+        return c.json({ error: 'harness workflows require an isolated git worktree' }, 400);
+      }
+      if (harnessInput && parsed.data.images?.length) {
+        return c.json({ error: HARNESS_TEXT_ONLY_ERROR }, 400);
+      }
+      if (harnessInput && !(await getRepoInfo(repoRoot))) {
+        return c.json({ error: 'Choose a Git repository with at least one commit for this multi-model run. Cezar creates an isolated worktree automatically.' }, 409);
+      }
+      if (harnessInput && workflow.name === HARNESS_FIX_ISSUE && !harnessInput.issueId) {
+        const issueNumber = extractTaskRefs(parsed.data.task).issueNumber;
+        if (issueNumber === undefined) {
+          return c.json({ error: 'harness fix workflow requires a concrete issue id' }, 400);
+        }
+        harnessInput = { ...harnessInput, issueId: String(issueNumber) };
+      }
+
+      const cezarConfig = await loadConfig(repoRoot);
+      if (harnessInput && cezarConfig.baseBranch) {
+        const [remoteDefault, resolvedBase] = await Promise.all([
+          remoteDefaultBranch(repoRoot).catch(() => null),
+          resolveBaseRef(repoRoot, cezarConfig.baseBranch),
+        ]);
+        if (!resolvedBase) {
+          return c.json(
+            {
+              error:
+                `harness start blocked: configured base branch "${cezarConfig.baseBranch}" ` +
+                'does not resolve locally or on origin',
+            },
+            409,
+          );
+        }
+        const stale = staleBaseNote(cezarConfig.baseBranch, remoteDefault);
+        if (stale && remoteDefault) {
+          const acceptance = harnessInput.baseAcknowledgement;
+          if (
+            !acceptance ||
+            acceptance.configuredBase !== cezarConfig.baseBranch ||
+            acceptance.remoteDefault !== remoteDefault.branch
+          ) {
+            return c.json(
+              {
+                error:
+                  `harness start blocked before worktree creation: ${stale}. ` +
+                  'Update the base branch or explicitly acknowledge this exact base/default pair with a reason.',
+                configuredBase: cezarConfig.baseBranch,
+                remoteDefault: remoteDefault.branch,
+              },
+              409,
+            );
+          }
+        }
+      }
+
+      const fallback = harnessInput && parsed.data.agentProfile === undefined
+        ? harnessInput.roles?.orchestrator.runner ?? 'claude'
+        : parsed.data.runner ?? cezarConfig.defaultRunner;
+      // A composer override names an account the user just picked, so a stale id (deleted since
+      // the page loaded) is answered honestly instead of quietly running on the default — the
+      // opposite of how RESOLUTION treats a dangling reference, and deliberately so: a run
+      // replaying a stored id has no better answer than the default, a user does.
+      if (parsed.data.agentProfile !== undefined) {
+        const account = await resolveWorkspaceProfile(fallback, parsed.data.agentProfile);
+        if ('error' in account) return c.json({ error: account.error }, 400);
+      }
+      const requiredProviders = harnessInput ? providersRequiredByHarness(harnessInput) : providersRequiredByWorkflow(workflow, fallback);
       if (!parsed.data.enforceReadOnly) {
         const checked = workflow.graph?.nodes.some((n) => n.type === 'workflow')
           ? [...new Set([...requiredProviders, fallback])]
@@ -6269,6 +6413,31 @@ export function createAppParts(deps: ServerDeps) {
           const refusal = readOnlyWorkflowRefusal(workflow, provider, workflowCatalog);
           if (refusal) return c.json({ error: refusal }, 400);
         }
+      }
+      const agentic = harnessInput ? await loadAgenticConfig(repoRoot) : undefined;
+      if (harnessInput?.roles && agentic) {
+        const canonical = canonicalizeAdvisorRefs(
+          harnessInput.roles.reviewers,
+          (agentic.agentHarness?.models ?? {}) as Record<string, unknown>,
+        );
+        if (!canonical.ok) {
+          return c.json({ error: `harness start blocked: ${canonical.error}` }, 409);
+        }
+        const roles = { ...harnessInput.roles, reviewers: canonical.refs };
+        const seating = opencodeSeatingError(roles);
+        if (seating) {
+          return c.json({ error: `harness start blocked: ${seating}` }, 409);
+        }
+        if (new Set(roles.reviewers.map(providerFamilyOf)).size < 2) {
+          return c.json(
+            {
+              error:
+                'reviewers must span at least two trusted model families (e.g. Anthropic + OpenAI)',
+            },
+            400,
+          );
+        }
+        harnessInput = { ...harnessInput, roles };
       }
       const admitted = await taskAdmissionProfile(repoRoot, fallback, parsed.data.agentProfile);
       const initialProfile = 'profile' in admitted ? admitted.profile : undefined;
@@ -6281,7 +6450,7 @@ export function createAppParts(deps: ServerDeps) {
       let replacement: AgentFallbackCandidate | undefined;
       let replacementPolicy: Awaited<ReturnType<typeof getAgentFallbackPolicy>> | undefined;
       let startupFallback: { from: string; to: string } | undefined;
-      if (blocked && parsed.data.agentProfile === undefined && !parsed.data.startedByManager && requiredProviders.includes(fallback)) {
+      if (blocked && !harnessInput && parsed.data.agentProfile === undefined && !parsed.data.startedByManager && requiredProviders.includes(fallback)) {
         const policy = await getAgentFallbackPolicy(repoRoot);
         const accounts = policy.enabled ? await loadFallbackAccounts() : null;
         const primary = initialProfile;
@@ -6319,6 +6488,43 @@ export function createAppParts(deps: ServerDeps) {
       }
       if (blocked && !replacement) return c.json({ error: blocked }, 409);
       if ('error' in admitted) return c.json({ error: admitted.error }, 400);
+      if (harnessInput && agentic) {
+        const plan = harnessInput.roles ?? {
+          orchestrator: { runner: 'claude' as const, model: '' },
+          implementer: { runner: 'claude' as const, model: '' },
+          reviewers: [],
+        };
+        const refs = [plan.orchestrator, plan.implementer, ...plan.reviewers];
+        const prober =
+          deps.harnessProber ??
+          (await createProjectProber({
+            repoRoot, advisors: agentic.agentHarness?.models ?? {},
+            ...(selectedProfile ? { account: { runner: fallback, profileId: selectedProfile.id } } : {}),
+          }));
+        const verdicts = await prober.probeAll(refs);
+        const unavailable = refs
+          .filter(
+            (ref, index) =>
+              refs.findIndex((candidate) => probeKey(candidate) === probeKey(ref)) === index,
+          )
+          .map((ref) => ({ ref, verdict: verdicts.get(probeKey(ref)) }))
+          .filter(({ verdict }) => verdict?.status !== 'ready');
+        if (unavailable.length > 0) {
+          return c.json(
+            {
+              error:
+                'harness start blocked before worktree creation: ' +
+                unavailable
+                  .map(
+                    ({ ref, verdict }) =>
+                      `${probeKey(ref)} — ${verdict?.detail ?? 'binding was not verified'}`,
+                  )
+                  .join('; '),
+            },
+            409,
+          );
+        }
+      }
       const variants = parsed.data.variants ?? 1;
       if (variants > 1) {
         // Variants require git worktrees to isolate their changes.
@@ -6355,13 +6561,13 @@ export function createAppParts(deps: ServerDeps) {
           return taskTagError(c, error);
         }
       }
-      const input = {
+      const input: StartRunInput = {
         ...(tags.length > 0 ? { tags } : {}),
         ...(forkBase ? { forkBase } : {}),
         task: parsed.data.task,
         model: replacement ? replacement.model : parsed.data.model,
         reasoningEffort: replacement ? undefined : parsed.data.reasoningEffort,
-        runner: replacement?.provider ?? (selectedProfile ? fallback : parsed.data.runner),
+        runner: replacement?.provider ?? (harnessInput || selectedProfile ? fallback : parsed.data.runner),
         agentProfile: selectedProfile?.id,
         ...runAccountBinding(selectedProfile),
         ...(startupFallback ? { startupFallback } : {}),
@@ -6375,6 +6581,7 @@ export function createAppParts(deps: ServerDeps) {
         ...(parsed.data.readOnly ? { readOnly: true } : {}),
         ...(parsed.data.readOnly && parsed.data.enforceReadOnly ? { enforceReadOnly: true } : {}),
         autonomous: parsed.data.autonomous,
+        harness: harnessInput as StartRunInput['harness'],
         // Opt-in inbox (#471): the capability is the ceiling, so a client asking
         // for follow-ups on a server that has them off gets a plain `false`
         // rather than an error — the run is still perfectly valid without them.
@@ -6489,7 +6696,11 @@ export function createAppParts(deps: ServerDeps) {
             400,
           );
         }
-        if (!manager.editTask(id, parsed.data.task)) {
+        const edited = manager.editTask(id, parsed.data.task);
+        if (edited === 'missing-issue') {
+          return c.json({ error: 'harness fix workflow requires a concrete issue id' }, 400);
+        }
+        if (!edited) {
           return c.json({ error: 'run already started' }, 409);
         }
       }
@@ -6537,7 +6748,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       if (!manager.promote(id)) return c.json({ error: 'run is not queued' }, 409);
       const run = store.getRun(id);
-      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return updatedRunResponse(c, run);
     })
 
     // "Start now": jump a queued run past the `maxParallel` cap.
@@ -6616,21 +6827,109 @@ export function createAppParts(deps: ServerDeps) {
         // Sent from an ask card it answers that card; typed, it flags open cards (Questions inbox spec).
         const reply = parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {};
         if (manager.sendMessage(id, content, reply)) return c.json((answered = { delivered: true as const }));
+        // Only a live model session can take an image; a stacked or boundary message reaches no phase.
+        if (run.harness && parsed.data.images.length > 0) {
+          return c.json({ error: HARNESS_TEXT_ONLY_ERROR }, 409);
+        }
 
+        // A harness run with a ledger resumes from it, never from its folded prompt: a message stacked
+        // onto a resumed run waiting in the queue was acknowledged and never applied.
+        const harnessResumes = Boolean(run.harness) && readLedger(dataDir, id).status !== 'missing';
         const currentRun = store.getRun(id);
         // Bounds apply only to a message that is actually about to be stacked. Without this
         // gate an over-long message posted to a *finished* run would answer `400 prompt too
         // long` when the truthful answer is `409 session closed`. The status read is safe
         // here because it only decides whether to reject EARLY — `enqueueMessage` still
         // re-checks against the engine's own queue before writing anything.
-        if (currentRun?.status === 'queued') {
+        if (currentRun?.status === 'queued' && !harnessResumes) {
           const refusal = queuedStackRefusal(dataDir, currentRun, content, parsed.data.text);
           if (refusal) return c.json({ error: refusal }, 400);
         }
 
-        const queued = manager.enqueueMessage(id, content);
+        const queued = harnessResumes ? null : manager.enqueueMessage(id, content);
         if (queued) return c.json((answered = { queued: true as const, message: queued }));
-        if (manager.deferMessage(id, content, { ...reply, userReply: true })) return c.json((answered = { deferred: true as const }));
+        if (!run.harness && manager.deferMessage(id, content, { ...reply, userReply: true })) return c.json((answered = { deferred: true as const }));
+        if (
+          run.harness &&
+          ['queued', 'running', 'waiting'].includes(store.getRun(id)?.status ?? '')
+        ) {
+          const harnessDataDir = c.get('project').dataDir;
+          let read = readLedger(harnessDataDir, id);
+          if (read.status === 'missing') {
+            const profile = harnessProfileSchema.safeParse(run.harness.profile);
+            if (!profile.success) {
+              return c.json(
+                { error: `harness recovery profile is invalid: ${run.harness.profile}` },
+                409,
+              );
+            }
+            const ledger = createLedger({
+              workflow: run.harness.workflow,
+              requestedProfile: profile.data,
+              skillProfile: run.harness.skillProfile,
+              subject: run.harness.issueId
+                ? {
+                    kind: 'issue',
+                    id: run.harness.issueId,
+                    text: foldedTask(run.task, run.queuedMessages ?? []),
+                  }
+                : {
+                    kind: 'brief',
+                    text: foldedTask(run.task, run.queuedMessages ?? []),
+                  },
+            });
+            saveLedger(harnessDataDir, id, ledger);
+            read = { status: 'valid', path: '', ledger };
+          }
+          if (read.status !== 'valid') {
+            return c.json(
+              {
+                error:
+                  read.status === 'corrupt'
+                    ? `harness ledger is corrupt: ${read.error}`
+                    : `harness ledger version ${String(read.version)} is not supported`,
+              },
+              409,
+            );
+          }
+          const pending = read.ledger.pendingMessages.filter((message) => !message.consumedAt);
+          if (pending.length >= MAX_QUEUED_MESSAGES) {
+            return c.json(
+              { error: `too many phase-boundary messages — ${MAX_QUEUED_MESSAGES} message limit` },
+              400,
+            );
+          }
+          const totalChars =
+            pending.reduce((sum, message) => sum + message.text.length, 0) +
+            parsed.data.text.length;
+          if (totalChars > MAX_FOLDED_TASK_CHARS) {
+            return c.json(
+              {
+                error: `phase-boundary messages exceed the ${MAX_FOLDED_TASK_CHARS} character limit`,
+              },
+              400,
+            );
+          }
+          const message = {
+            id: randomUUID(),
+            text: parsed.data.text,
+            createdAt: new Date().toISOString(),
+          };
+          read.ledger.pendingMessages.push(message);
+          saveLedger(harnessDataDir, id, read.ledger);
+          store.appendEvent(id, {
+            type: 'user-message',
+            queued: true,
+            text: message.text,
+            imageCount: 0,
+            images: [],
+          });
+          store.appendEvent(id, {
+            type: 'harness.message.queued',
+            message: { id: message.id, createdAt: message.createdAt },
+          });
+          return c.json((answered = { queuedForPhase: true as const }));
+        }
         return c.json({ error: 'session closed' }, 409);
       } finally {
         if (receipt && 'settle' in receipt) receipt.settle(answered);
@@ -6672,6 +6971,7 @@ export function createAppParts(deps: ServerDeps) {
       }
 
       if (run.status !== 'queued') return c.json({ error: 'run already started' }, 409);
+      if (run.harness && parsed.data.images?.length) return c.json({ error: HARNESS_TEXT_ONLY_ERROR }, 409);
       const images = resolveAttachments(parsed.data.images);
       if (typeof images === 'string') return c.json({ error: images }, 400);
       if (images !== undefined) {
@@ -6702,15 +7002,24 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     // "Finish": gracefully close a waiting session — the run completes as done.
-    .post('/runs/:id/finish', (c) => {
-      const { store, manager } = c.get('project');
+    .post('/runs/:id/finish', async (c) => {
+      const project = c.get('project');
+      const { dataDir, store, manager } = project;
       const id = c.req.param('id');
       const before = store.getRun(id);
       if (!before) return c.json({ error: 'not found' }, 404);
-      const finished = manager.finish(id);
-      if (!finished) return c.json({ error: 'no open session' }, 409);
-      if (before.status === 'review') track('review_decided', { label: 'accepted' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return c.json({ finished: true });
+      const finish = () => {
+        const current = store.getRun(id);
+        if (!current) return c.json({ error: 'not found' }, 404);
+        if (before.harness && (before.status === 'review' || current.status === 'review')) checkHarnessPublication(project, id);
+        if (!manager.finish(id)) return c.json({ error: 'no open session' }, 409);
+        if (current.harness && !manager.isActive(id)) releaseLedgerIssueClaim(dataDir, id);
+        if (current.status === 'review') track('review_decided', { label: 'accepted' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
+        return c.json({ finished: true });
+      };
+      if (!before.harness || before.status !== 'review') return finish();
+      try { return await withWorktreeMutation(project, id, async () => finish(), true); }
+      catch (error) { return lifecycleError(c, error); }
     })
 
     .post('/runs/:id/switch-agent', paramZodValidator(runIdParamSchema), jsonZodValidator(switchRunAgentInputSchema), async (c) => {
@@ -6791,7 +7100,7 @@ export function createAppParts(deps: ServerDeps) {
         if (typeof images === 'string') return c.json({ error: images }, 400);
         // Read before the Continue: it writes the new runner onto the record.
         const runnerBefore = run.runner ?? 'claude';
-        const result = manager.continueRun(id, {
+        const continueRun = () => manager.continueRun(id, {
           text: parsed.data.text,
           images,
           runner: parsed.data.runner,
@@ -6803,6 +7112,7 @@ export function createAppParts(deps: ServerDeps) {
           // The user's own Continue: answers its card, or flags open cards as replied in chat.
           reply: parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {},
         });
+        const result = run.harness ? await withWorktreeMutation(c.get('project'), id, async () => continueRun(), true) : continueRun();
         if (!result.ok) return c.json({ error: result.error }, 409);
         // The user picked the agent by hand: the queue keeps it there through a usage limit.
         if ((parsed.data.agentProfile !== undefined || (parsed.data.runner !== undefined && parsed.data.runner !== runnerBefore))
@@ -6810,6 +7120,9 @@ export function createAppParts(deps: ServerDeps) {
           store.updateRun(id, { accountPinnedByUser: true });
         }
         return c.json((answered = { continued: true as const }));
+      } catch (error) {
+        if (!run.harness) throw error;
+        return lifecycleError(c, error);
       } finally {
         if (receipt && 'settle' in receipt) receipt.settle(answered);
       }
@@ -7300,27 +7613,45 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     .post('/runs/:id/git/commit', jsonZodValidator(gitCommitSchema), async (c) => {
-      const { store } = c.get('project');
+      const project = c.get('project');
+      const { store } = project;
       const run = store.getRun(c.req.param('id'));
       if (!run) return c.json({ error: 'not found' }, 404);
-      const worktree = worktreeOf(run);
-      if (!worktree) return c.json({ error: NO_WORKTREE }, 409);
       const parsed = { data: c.req.valid('json') };
       let result;
-      try { result = await withWorktreeMutation(c.get('project'), run.id, () => commitAll(worktree, parsed.data.message)); }
+      try {
+        result = await withWorktreeMutation(project, run.id, async () => {
+          const reviewed = checkHarnessPublication(project, run.id);
+          if (reviewed) {
+            return { ok: true as const, sha: commitHarnessHandoff(reviewed.worktree, reviewed.pin, reviewed, parsed.data.message) };
+          }
+          const worktree = worktreeOf(run);
+          return worktree ? commitAll(worktree, parsed.data.message) : { ok: false as const, error: NO_WORKTREE };
+        }, Boolean(run.harness));
+      }
       catch (error) { return lifecycleError(c, error); }
       if (!result.ok) return c.json({ error: result.error }, 409);
       return c.json({ committed: true, sha: result.sha });
     })
 
     .post('/runs/:id/git/push', async (c) => {
-      const { root: repoRoot, store } = c.get('project');
+      const project = c.get('project');
+      const { root: repoRoot, store } = project;
       const run = store.getRun(c.req.param('id'));
       if (!run) return c.json({ error: 'not found' }, 404);
-      const worktree = worktreeOf(run);
-      if (!worktree) return c.json({ error: NO_WORKTREE }, 409);
       let result;
-      try { result = await withWorktreeMutation(c.get('project'), run.id, () => pushCurrentBranch(worktree, { leaseRewrites: true, baseBranch: run.baseBranch })); }
+      try {
+        result = await withWorktreeMutation(project, run.id, async () => {
+          const reviewed = checkHarnessPublication(project, run.id);
+          if (reviewed?.state === 'staged') throw new Error('Commit the reviewed handoff before pushing.');
+          const worktree = reviewed?.worktree ?? worktreeOf(run);
+          return worktree ? pushCurrentBranch(worktree, {
+            leaseRewrites: true,
+            baseBranch: run.baseBranch,
+            ...(reviewed ? { reviewed: { branch: reviewed.pin.branch, sha: reviewed.head } } : {}),
+          }) : { ok: false as const, error: NO_WORKTREE };
+        }, Boolean(run.harness));
+      }
       catch (error) { return lifecycleError(c, error); }
       if (!result.ok) return c.json({ error: result.error }, 409);
       // A push is the event that changes what the chips say about this task's pull requests —
@@ -7368,7 +7699,8 @@ export function createAppParts(deps: ServerDeps) {
     // badge. Failures come back as 409 with a `manual` merge command the GUI
     // shows next to the toast. CEZ_DRY_RUN=1 fakes the URL (no push, no gh).
     .post('/runs/:id/pr', jsonZodValidator(createPrSchema, { absent: ({}) }), async (c) => {
-      const { root: repoRoot, dataDir, store, manager } = c.get('project');
+      const project = c.get('project');
+      const { root: repoRoot, dataDir, store, manager } = project;
       const draft = c.req.valid('json').draft ?? true;
       const id = c.req.param('id');
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
@@ -7402,10 +7734,18 @@ export function createAppParts(deps: ServerDeps) {
       let publish = prPublishes.get(key);
       if (!publish) {
         const branch = run.branch;
-        publish = (async () => {
-          const outcome = await withWorktreeMutation(c.get('project'), id, () =>
-            createDraftPr({ repoRoot, run: { ...run, task: store.redactRunText(id, run.task) }, handoffText: store.readPublishedHandoff(id), draft }),
+        const create = async () => {
+          const reviewed = checkHarnessPublication(project, id);
+          const reviewedSha = reviewed && commitHarnessHandoff(
+            reviewed.worktree, reviewed.pin, reviewed, reviewed.stage.suggestedCommit ?? `cezar: ${run.title}`,
           );
+          const outcome = await createDraftPr({
+            repoRoot,
+            run: { ...run, task: store.redactRunText(id, run.task) },
+            handoffText: reviewed?.stage.prBody ? store.redactRunText(id, reviewed.stage.prBody) : store.readPublishedHandoff(id),
+            draft,
+            ...(reviewedSha ? { reviewedSha } : {}),
+          });
           if (!outcome.ok) return outcome;
           // A number the cockpit asked about BEFORE the pull request existed is cached as "this
           // repository has no such number" — which is exactly what a `CEZ:PR=901` marker declared
@@ -7423,8 +7763,11 @@ export function createAppParts(deps: ServerDeps) {
             type: 'note',
             message: `${outcome.updated ? 'PR updated' : draft ? 'draft PR created' : 'PR created'}: ${outcome.url}${outcome.dryRun ? ' (dry run — no real PR)' : ''}`,
           });
+          if (run.harness) releaseLedgerIssueClaim(dataDir, id);
           return outcome;
-        })()
+        };
+        // The harness must retain its verified branch until publishing and its status update finish.
+        publish = withWorktreeMutation(project, id, create, Boolean(run.harness))
           .then((outcome) => ({ outcome, branch }))
           .finally(() => prPublishes.delete(key));
         prPublishes.set(key, publish);
@@ -7464,7 +7807,7 @@ export function createAppParts(deps: ServerDeps) {
     // Archived tasks keep their worktree for inspection; this is the explicit
     // "🧹 Remove worktree" cleanup (spec 006).
     .post('/runs/:id/remove-worktree', async (c) => {
-      const { root: repoRoot, store, manager } = c.get('project');
+      const { root: repoRoot, dataDir, store, manager } = c.get('project');
       const id = c.req.param('id');
       const run = store.getRun(id);
       if (!run) return c.json({ error: 'not found' }, 404);
@@ -7477,6 +7820,7 @@ export function createAppParts(deps: ServerDeps) {
           stopTaskProcesses(id);
           await removeTaskWorktree(repoRoot, run);
           store.updateRun(id, { worktreePath: undefined, branch: undefined });
+          if (run.harness) releaseLedgerIssueClaim(dataDir, id);
           if (run.prHead) await manager.sweepPrHeadRefs();
           return c.json({ removed: true });
         });
@@ -9185,6 +9529,9 @@ export function createAppParts(deps: ServerDeps) {
       // Optional review gate (#489): tri-state — null means "no config key, the
       // CEZ_REVIEW_GATE env default (OFF) decides".
       reviewGate: config.reviewGate ?? null,
+      // Multi-model harness feature flag: off by default; gates the harness
+      // workflows, the composer's Multi-model tab and the Settings section.
+      multiModel: config.multiModel,
       profile: config.profile ?? null,
       taskWorkspace: config.taskWorkspace ?? null,
       landing: config.landing ?? null,
@@ -9789,6 +10136,7 @@ export function createAppParts(deps: ServerDeps) {
     .route('/', automationsRoutes)
     .route('/', webhookRoutes)
     .route('/', dispatchRoutes)
+    .route('/', createHarnessRoutes(providerActionError, deps.harnessProber))
     .route('/', runsRoutes)
     .route('/', runTagsRoutes())
     .route('/', draftRoutes)

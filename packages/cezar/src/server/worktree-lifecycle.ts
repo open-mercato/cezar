@@ -11,6 +11,10 @@ import { jsonZodValidator, paramZodValidator, queryZodValidator } from './valida
 
 type ProjectApiEnv = { Variables: { project: ProjectContext } };
 
+export async function withWorktreeMutation<T>(project: ProjectContext, runId: string, mutate: () => Promise<T>, forceLock = false): Promise<T> {
+  return project.manager.lifecycle ? project.manager.lifecycle.withWorktreeMutation(runId, mutate, forceLock) : mutate();
+}
+
 export function lifecycleError(c: Context, error: unknown) {
   const status = error instanceof LifecycleNotFound ? 404 : error instanceof LifecycleTemplateError ? 400 : 409;
   return c.json({ error: error instanceof Error ? error.message : 'Worktree lifecycle operation could not be completed' }, status);

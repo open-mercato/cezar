@@ -179,6 +179,7 @@ export function TaskComposer({
           : isClosedAfterInactivity(run) && (sessionOpen || continuable) ? `${taskStateText('closed_after_inactivity', run)}…`
           : continuable ? 'Continue — add a prompt, or send to just reopen the session…'
           : run.status === 'waiting' ? 'Reply — / for skills, @ for files…'
+          : run.harness && run.status === 'running' ? 'Message the harness — queued safely between phases…'
           : 'Message the agent — / for skills, @ for files…'
         }
         autocompleteSkills

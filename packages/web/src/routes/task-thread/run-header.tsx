@@ -28,7 +28,7 @@ import {
   useReferenceProjectId,
   useRuns,
 } from '@/api/queries'
-import { supersedingPrEnd, type ApiRun } from '@open-mercato/cezar-api-client'
+import { supersedingPrEnd, type ApiRun, type StepState } from '@open-mercato/cezar-api-client'
 import { DiffStatLabel } from '@/components/diff-stat'
 import { TitleEditInput, useTitleEditor, type TitleEditor } from '@/components/editable-title'
 import { TOGGLE_ON_ICON_CLASS } from '@/components/pin-toggle'
@@ -75,15 +75,17 @@ import { stripGroups, stripTabs } from '../task-workspace/strip'
 
 import {
   PRIMARY_ACTION_LABELS,
+  harnessReviewPending,
   primaryRunAction,
   secondaryRunAction,
 } from './run-actions'
 import { GitActions } from '../task-git/git-toolbar'
-import { useRunGitStep } from '../task-git/run-git-step'
+import { useHarnessPublishBlock, useRunGitStep } from '../task-git/run-git-step'
 import { ImpactChip } from '../task-assets/impact-chip'
 import { RunConfirmDialog } from './run-confirm-dialog'
 import { TaskWorktreeRemovalDialog } from './task-worktree-removal'
 import { activeStepIndex, railWanted, stepTally, WorkflowSteps } from './step-rail'
+import { runShellClass } from './run-shell'
 import { useDraft } from './thread-draft'
 import { copyToClipboard, useCanOpenTerminal, useRunActions, useRunOpenChoices, type RunActions } from './use-run-actions'
 import { writeClipboard } from '@/lib/clipboard'
@@ -109,12 +111,17 @@ import { isClosedAfterInactivity, TASK_STATE_META, taskStateText } from '@/lib/t
  */
 /** Which run-detail tab this header instance sits above — "Review changes" steps aside while a
  *  Changes view shows. A prop rather than a route match so the header stays testable bare. */
-export type RunTab = 'session' | 'changes' | 'commits' | 'files' | 'graph' | 'notes' | 'terminal' | 'preview'
+export type RunTab = 'session' | 'review' | 'changes' | 'commits' | 'files' | 'graph' | 'notes' | 'terminal' | 'preview'
 
 interface RunHeaderProps {
   run: ApiRun
   planTally?: { done: number; total: number }
   tab?: RunTab
+  /** Steps in EXECUTION order (harness pages derive it from the ledger) —
+   *  older harness runs recorded their dynamic steps appended at the tail. */
+  orderedSteps?: StepState[]
+  /** A harness status bar in the view already owns progress and the expandable timeline. */
+  hideWorkflowProgress?: boolean
   /** Fired the moment "Mark unread" is invoked, BEFORE the mutation — the Session tab uses it
    *  to suppress its auto-mark-read effect for the rest of the visit (#775). Optional because
    *  the three `task-git` tabs render this same header and run no such effect. */
@@ -131,6 +138,8 @@ interface RunHeaderProps {
 const headerPropComparators = {
   run: (before, after) => before.run === after.run,
   tab: (before, after) => before.tab === after.tab,
+  orderedSteps: (before, after) => before.orderedSteps === after.orderedSteps,
+  hideWorkflowProgress: (before, after) => before.hideWorkflowProgress === after.hideWorkflowProgress,
   onMarkedUnread: (before, after) => before.onMarkedUnread === after.onMarkedUnread,
   tabs: (before, after) => before.tabs === after.tabs,
   headerActions: (before, after) => before.headerActions === after.headerActions,
@@ -148,11 +157,14 @@ function RunHeaderView({
   run,
   planTally,
   tab = 'session',
+  orderedSteps,
+  hideWorkflowProgress = false,
   onMarkedUnread,
   tabs,
   headerActions,
   wide = false,
 }: RunHeaderProps) {
+  const headerRef = useRef<HTMLElement>(null)
   const attention = headerAttention(run)
   const budget = budgetStop(run)
   const actions = useRunActions(run, { onMarkedUnread })
@@ -178,6 +190,32 @@ function RunHeaderView({
   const [classicCollapsed, setCollapsed] = useHeaderCollapsed()
   const collapsed = !newView && classicCollapsed
 
+  // Only the harness rail reads the header height; ordinary runs skip the observer.
+  const harnessRun = Boolean(run.harness)
+  useEffect(() => {
+    const el = headerRef.current
+    if (!el || !harnessRun) return
+    const publish = () => {
+      document.documentElement.style.setProperty(
+        '--run-header-h',
+        `${Math.round(el.getBoundingClientRect().height)}px`,
+      )
+    }
+    publish()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', publish)
+      return () => {
+        window.removeEventListener('resize', publish)
+        document.documentElement.style.removeProperty('--run-header-h')
+      }
+    }
+    const observer = new ResizeObserver(publish)
+    observer.observe(el)
+    return () => {
+      observer.disconnect()
+      document.documentElement.style.removeProperty('--run-header-h')
+    }
+  }, [harnessRun])
   // The phone-width details disclosure (#765). The map is the state, so switching runs reads that
   // run's own answer instead of the last one's.
   const [, bumpDetails] = useReducer((n: number) => n + 1, 0)
@@ -191,10 +229,11 @@ function RunHeaderView({
   return (
     <ReferenceStatusProvider projectId={refs.projectId} requests={refs.requests}>
       <header
+        ref={headerRef}
         data-slot="run-header"
         className="relative z-20 border-b border-border bg-background/95 px-3 pt-2 backdrop-blur md:sticky md:top-0 md:px-6 md:pt-3"
       >
-        <div className={cn('mx-auto w-full', !wide && 'max-w-[var(--measure)]')}>
+        <div className={wide ? 'mx-auto w-full' : runShellClass(harnessRun)}>
           <ManagerBackLink runId={run.id} />
           {/* `min-h-[30px]` is a `size="sm"` button's height: the row keeps it whether or not an
               action is on offer, so the header — and the work under it — never jumps. */}
@@ -218,7 +257,7 @@ function RunHeaderView({
               {collapsed ? <RunTagChips tags={run.tags} max={3} className="max-md:hidden shrink-0" /> : null}
             </span>
             <span className="ml-auto flex shrink-0 items-center gap-2">
-              <HeaderActions run={run} actions={actions} newView={newView} changesShowing={tab === 'changes'} onRename={() => beginRename.current()} onTags={() => {
+              <HeaderActions run={run} actions={actions} newView={newView} tab={tab} onRename={() => beginRename.current()} onTags={() => {
                 if (collapsed) setCollapsed(false)
                 setTagsOpen(true)
               }} />
@@ -283,14 +322,15 @@ function RunHeaderView({
           <DispatchParentLine run={run} />
           <DispatchChildrenLine run={run} />
 
-          <div data-slot="run-tabs" className="mt-1.5 flex items-end gap-1 md:mt-2.5">
+          <div data-slot="run-tabs" className="mt-1.5 flex items-end gap-1 overflow-x-auto md:mt-2.5 md:overflow-x-visible">
             {tabs ?? <FallbackTabs run={run} tab={tab} notesTab={!newView} terminalAvailable={health.data?.capabilities?.terminal === true} />}
+            <HarnessTabs run={run} tab={tab} />
           </div>
 
           {/* The rail earns its row only when it has more to say than "k of n done" (line 2). */}
-          {!newView && railWanted(run.steps) ? (
+          {!newView && !hideWorkflowProgress && (harnessRun ? run.steps.length > 0 : railWanted(run.steps)) ? (
             <div className={cn('border-t border-border pt-1 pb-0 md:pt-2 md:pb-1', collapsed && 'md:hidden')}>
-              <WorkflowSteps runId={run.id} steps={run.steps} closedAs={runClosure(run)} />
+              <WorkflowSteps runId={run.id} steps={orderedSteps ?? run.steps} overlay={harnessRun} closedAs={runClosure(run)} />
             </div>
           ) : null}
         </div>
@@ -308,6 +348,16 @@ function RunHeaderView({
         ) : null}
       </header>
     </ReferenceStatusProvider>
+  )
+}
+
+/** The harness ledger page (spec 2026-07-23-harness-orchestration): Review for every harness run. */
+function HarnessTabs({ run, tab }: { run: ApiRun; tab: RunTab }) {
+  if (!run.harness) return null
+  return (
+    <TabLink to={`/tasks/${run.id}/review`} active={tab === 'review'}>
+      Review
+    </TabLink>
   )
 }
 
@@ -332,6 +382,7 @@ export function statusChipLabel(run: ApiRun, queuePosition?: number): string | n
     case 'review':
       return 'Needs review'
     case 'waiting':
+      if (harnessReviewPending(run)) return 'Review needed'
       if (run.parked?.kind === 'auth') return 'Needs sign-in'
       return budgetStop(run) ? 'Budget reached' : 'Asked'
     case 'queued':
@@ -406,14 +457,14 @@ function HeaderActions({
   run,
   actions,
   newView,
-  changesShowing,
+  tab,
   onRename,
   onTags,
 }: {
   run: ApiRun
   actions: RunActions
   newView: boolean
-  changesShowing: boolean
+  tab: RunTab
   onRename: () => void
   /** Opens the header's tag picker (spec 2026-11-23-task-tags § 7.3). */
   onTags: () => void
@@ -436,9 +487,11 @@ function HeaderActions({
   // Read at render: the bridge is published after the workspace commits, so the first paint has
   // no "Write to the agent" row and the next one does — menus are opened later than that.
   const workspace = taskWorkspaceFor(run.id)
+  const acceptBlocked = useHarnessPublishBlock(run)
   const commands = buildTaskCommands(
     {
       run,
+      acceptBlocked,
       canResume: canResumeHere,
       git: git.action,
       gitPending: git.pending,
@@ -488,7 +541,9 @@ function HeaderActions({
     'remove-worktree': actions.removeWorktree.isPending,
   }
 
-  const primary = primaryRunAction(run, { git: git.action, ...(prUrl ? { prUrl } : {}), changesShowing })
+  const primary = primaryRunAction(run, {
+    git: git.action, ...(prUrl ? { prUrl } : {}), changesShowing: tab === 'changes', harnessReviewShowing: tab === 'review',
+  })
   const secondary = secondaryRunAction(run, primary, git.action)
   // The composer when a Chat column shows one; else bring the chat up (the workspace) or go there.
   const toComposer = (fromMenu = false) => {
@@ -534,6 +589,8 @@ function HeaderActions({
         return toComposer()
       case 'review':
         return toChanges()
+      case 'harness-review':
+        return navigate(`/tasks/${run.id}/review`)
       case 'open-pr':
         return primary?.kind === 'open-pr' ? window.open(primary.url, '_blank', 'noopener,noreferrer') : undefined
       case 'stop':
@@ -721,7 +778,7 @@ function FallbackTabs({ run, tab, notesTab, terminalAvailable }: { run: ApiRun; 
   const views = FIXED_VIEW_ORDER.filter(
     (view) => (view !== 'graph' || hasWorkflowGraph(run)) && (view !== 'terminal' || terminalAvailable),
   )
-  const activeView: ViewId | 'notes' = tab === 'preview' ? 'browser' : tab
+  const activeView: ViewId | 'notes' | 'review' = tab === 'preview' ? 'browser' : tab
   const groups = stripGroups(stripTabs(views, notesTab))
   return (
     <>

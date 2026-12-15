@@ -3,6 +3,7 @@ import type { RepoBranchDetails, RepoResponse } from '@open-mercato/cezar-contra
 import { promisify } from 'node:util';
 import { lstat, realpath, stat } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
+import { pinnedGitEnv } from '../git-pin.ts';
 
 import { gitSingleFlight } from '../git-single-flight.ts';
 
@@ -31,11 +32,12 @@ async function git(
   args: string[],
   options: { env?: NodeJS.ProcessEnv } = {},
 ): Promise<string> {
-  const { stdout } = await gitSingleFlight(root, args, options.env !== undefined, () =>
+  const pinned = pinnedGitEnv(root);
+  const { stdout } = await gitSingleFlight(root, args, pinned !== undefined || options.env !== undefined, () =>
     exec('git', args, {
       cwd: root,
       maxBuffer: 10 * 1024 * 1024,
-      env: options.env,
+      env: pinned ? { ...(options.env ?? process.env), ...pinned } : options.env,
     }));
   return stdout;
 }

@@ -40,6 +40,7 @@ const SETUP_FILES = new Set(['packages/cezar/vitest.setup.ts', 'packages/web/src
 // neither listed here nor exempted there, so the list stays complete.
 const CEZAR = 'packages/cezar/src/';
 const WEB = 'packages/web/src/';
+const HARNESS_SKILL = 'packages/cezar/vendor/skills/cez-harness/';
 export const TREE_GUARDS = {
   // Walk the whole service tree, or start the CLI (`index.ts`) and everything it loads.
   'packages/cezar/src/data-gitignore.test.ts': [CEZAR],
@@ -74,6 +75,29 @@ export const TREE_GUARDS = {
   'packages/cezar/src/webhooks/transport-diagnostics.test.ts': [`${CEZAR}webhooks/`, `${CEZAR}core/secret-redaction.ts`],
   'packages/cezar/src/webhooks/transport-loopback.test.ts': [`${CEZAR}webhooks/`, `${CEZAR}core/secret-redaction.ts`],
   'packages/cezar/src/workflows/node-outputs-parity.test.ts': [`${WEB}lib/workflow-node-outputs.ts`],
+  // The staged workflows also read their vendored runtime and the cockpit's source directly.
+  'packages/cezar/src/harness/driver.test.ts': [HARNESS_SKILL],
+  'packages/cezar/src/harness/git-recovery.test.ts': [HARNESS_SKILL],
+  'packages/cezar/src/harness/index-normalization.test.ts': [HARNESS_SKILL, 'docs/multi-model-harness.md'],
+  'packages/cezar/src/harness/process-tree-exit.test.ts': [`${CEZAR}harness/process-tree.ts`, `${CEZAR}core/process-launch.ts`, `${CEZAR}core/child-kill-guard.ts`],
+  'packages/cezar/src/harness/reviewer-binding.test.ts': [`${CEZAR}harness/reviewer-binding.ts`, `${WEB}routes/new-task-harness-form.ts`],
+  'packages/cezar/src/harness/reviewer-prompt.test.ts': [HARNESS_SKILL],
+  'packages/cezar/src/harness/runtime-buffers.test.ts': [HARNESS_SKILL],
+  'packages/cezar/src/harness/runtime-seam.test.ts': [HARNESS_SKILL],
+  'packages/cezar/src/harness/safety.test.ts': [`${CEZAR}harness/issue-claim.ts`],
+  'packages/cezar/src/harness/sparse-index-guards.test.ts': [HARNESS_SKILL],
+  'packages/cezar/src/harness/sparse-staging.test.ts': [HARNESS_SKILL],
+  'packages/cezar/src/harness/stage-path-sets.test.ts': [HARNESS_SKILL],
+  'packages/cezar/src/harness/subject-stage-parity.test.ts': [HARNESS_SKILL],
+  'packages/cezar/src/vendor-skills.test.ts': ['packages/cezar/vendor/skills/', 'scripts/vendor-skills.mjs'],
+  'packages/cezar/src/workflows/cancel-concurrent-sessions.test.ts': [`${CEZAR}workflows/run.ts`],
+  'packages/web/src/routes/new-task-bundle.test.ts': [
+    `${WEB}routes/new-task.tsx`, `${WEB}routes/new-task-form.ts`, `${WEB}routes/settings/registry.tsx`, `${WEB}routes/task-thread/task-thread.tsx`,
+    `${WEB}routes/task-git/run-git-step.tsx`, `${WEB}api/client.ts`, `${WEB}api/queries.ts`,
+  ],
+  'packages/web/src/routes/task-thread/subagent-dock.test.ts': [`${WEB}routes/task-thread/subagent-dock.ts`],
+  'packages/web/src/routes/task-thread/thread-state-ordinary.test.ts': ['packages/web/e2e/fixtures/'],
+  'packages/cezar/src/runs/event-history-harness.test.ts': [`${WEB}routes/task-thread/`],
   // Start vitest itself on a sibling test, so that test's whole graph is theirs.
   'packages/cezar/src/workspace/home-safety.test.ts': [`${CEZAR}workspace/`, `${CEZAR}paths.ts`],
   'packages/cezar/src/workspace/home-safety-isolation.test.ts': [`${CEZAR}workspace/`, `${CEZAR}paths.ts`],
