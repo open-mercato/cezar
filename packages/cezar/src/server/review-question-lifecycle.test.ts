@@ -270,7 +270,12 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     vi.spyOn(Date, 'now').mockReturnValue(start + 61_000);
     const later = await get('/workspace/questions', questionsResponseSchema);
     expect(later.open).toContainEqual(expect.objectContaining({ key: open.key, prEnded: { state: 'merged' } }));
-    expect(graphqlCalls().filter((args) => args.includes('name=widget'))).toHaveLength(2);
+    const widget = graphqlCalls().filter((args) => args.includes('name=widget'));
+    expect(widget).toHaveLength(2);
+    // The merged PR is final: only the open one is asked about again.
+    const second = widget[1]!.find((arg) => arg.startsWith('query='))!;
+    expect(second).toContain('issueOrPullRequest(number: 43)');
+    expect(second).not.toContain('issueOrPullRequest(number: 42)');
     assertReadOnly();
   });
 

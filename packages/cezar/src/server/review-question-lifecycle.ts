@@ -85,6 +85,8 @@ async function prefetchStatuses(targets: ReadonlyArray<{ root: string; pr: Pr; a
   for (const target of targets) {
     const checkedAfter = checkedAfterOf(target.root, target.pr, target.askedAt, now);
     if (checkedAfter === undefined) continue;
+    // Already fresh enough for this ask: the group's newest bound must not drag it along (a merged PR).
+    if ((readExactPrStatus(target.root, target.pr)?.checkedAt ?? -Infinity) >= checkedAfter) continue;
     const key = repoKey(target.root, target.pr);
     const group = groups.get(key) ?? { root: target.root, pr: target.pr, checkedAfter, numbers: new Set<number>() };
     group.checkedAfter = Math.max(group.checkedAfter, checkedAfter);

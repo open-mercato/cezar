@@ -1786,6 +1786,10 @@ const ghRefStatusPrSchema = z
     /** When it merged or closed: Needs you settles an item only for a PR that ended after it began. */
     mergedAt: z.string().nullish(),
     closedAt: z.string().nullish(),
+    /** Activity dates for the idle back-off: `updatedAt` moves on a push, a comment or a review. */
+    createdAt: z.string().nullish(),
+    updatedAt: z.string().nullish(),
+    latestReview: z.object({ nodes: z.array(z.object({ submittedAt: z.string().nullish() }).nullish()) }).nullish(),
     isDraft: z.boolean().nullish(),
     reviewDecision: z.string().nullish(),
     /** `MERGEABLE` | `CONFLICTING` | `UNKNOWN` — GitHub computes it in the background, so
@@ -1871,7 +1875,7 @@ function standingReviewRequestedAt(
   return newest;
 }
 
-const ghRefStatusIssueSchema = z.object({ state: z.string(), stateReason: z.string().nullish() }).nullish();
+const ghRefStatusIssueSchema = z.object({ state: z.string(), stateReason: z.string().nullish(), updatedAt: z.string().nullish() }).nullish();
 
 // The aliases hold two DIFFERENT shapes, so the record stays unvalidated here and each alias is
 // parsed by its own schema below. A union at this level would be wrong, not merely loose: zod
@@ -1909,7 +1913,7 @@ function refStatusQuery(numbers: number[]): string {
   const aliases = numbers
     .map(
       (n, i) =>
-        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { title url state mergedAt closedAt isDraft reviewDecision mergeable mergeStateStatus commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state } } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } duplicates: timelineItems(last: 1, itemTypes: [MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT]) { nodes { __typename ... on MarkedAsDuplicateEvent { duplicate { ... on PullRequest { url } } canonical { ... on PullRequest { url } } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason } }`,
+        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { title url state mergedAt closedAt createdAt updatedAt isDraft reviewDecision mergeable mergeStateStatus commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state } } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } latestReview: reviews(last: 1) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } duplicates: timelineItems(last: 1, itemTypes: [MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT]) { nodes { __typename ... on MarkedAsDuplicateEvent { duplicate { ... on PullRequest { url } } canonical { ... on PullRequest { url } } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason updatedAt } }`,
     )
     .join('\n');
   return `query ($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n    viewerPermission\n${aliases}\n  }\n}`;
@@ -2108,7 +2112,8 @@ export interface ResolvedReference {
   supersededBy?: string;
   /** Cached CI check rollup (`passing` / `failing` / `pending`), when present on the PR head commit. */
   checks?: 'passing' | 'failing' | 'pending';
-  /** Newest head commit, review or review request on an open PR; dates the idle back-off. */
+  /** Newest activity on an open PR or issue (update, creation, commit, review, review request);
+   *  dates the idle back-off. */
   activeAt?: string;
 }
 
@@ -2216,15 +2221,22 @@ export async function fetchRefStatuses(
             ...((pr.mergedAt ?? pr.closedAt) ? { endedAt: (pr.mergedAt ?? pr.closedAt)! } : {}),
             ...(checks ? { checks } : {}),
             ...(pr.state === 'OPEN' ? withActiveAt([
+              pr.createdAt,
+              pr.updatedAt,
               head?.committedDate,
               pr.reviews?.nodes[0]?.submittedAt,
+              pr.latestReview?.nodes.at(-1)?.submittedAt,
               ...(pr.timelineItems?.nodes ?? []).map((item) => item?.createdAt),
             ]) : {}),
           };
         } else if (node.__typename === 'Issue') {
           const issue = ghRefStatusIssueSchema.parse(node);
           if (!issue) return;
-          out.resolved[number] = { kind: 'issue', status: deriveIssueReferenceStatus(issue) };
+          out.resolved[number] = {
+            kind: 'issue',
+            status: deriveIssueReferenceStatus(issue),
+            ...(issue.state === 'OPEN' ? withActiveAt([issue.updatedAt]) : {}),
+          };
         }
       });
     } catch (err) {
@@ -2287,9 +2299,14 @@ export function forgetRefStatus(repoRoot: string, number: number): void {
   for (const key of refStatusCache.keys()) {
     if (key.startsWith(`${repoRoot}\0`) && key.endsWith(`#${number}`)) refStatusCache.delete(key);
   }
-  // The merge box too: after cezar's own push or merge its next read must be live.
-  for (const key of mergeStateCache.keys()) {
-    if (key.startsWith(`${repoRoot}\0`) && key.endsWith(`/pull/${number}`)) mergeStateCache.delete(key);
+  // The merge box too: after cezar's own push or merge its next read must be live. A read already
+  // in flight began before the action, so it is neither joined nor allowed to cache its answer.
+  const thisPr = (key: string) => key.startsWith(`${repoRoot}\0`) && key.endsWith(`/pull/${number}`);
+  for (const key of mergeStateCache.keys()) if (thisPr(key)) mergeStateCache.delete(key);
+  for (const key of mergeStateReads.keys()) {
+    if (!thisPr(key)) continue;
+    mergeStateReads.delete(key);
+    mergeStateEpoch.set(key, (mergeStateEpoch.get(key) ?? 0) + 1);
   }
   forgetBranchPrs(repoRoot);
 }
@@ -2393,14 +2410,13 @@ function withActiveAt(dates: ReadonlyArray<string | null | undefined>): { active
   return newest === undefined ? {} : { activeAt: new Date(newest).toISOString() };
 }
 
-/** An open PR or issue nobody has touched for an hour, with no CI running, is re-read every three
- *  minutes instead of every minute: the chips of a project's idle backlog were most of the
+/** An open PR or issue with no activity for an hour (and, for a PR, no CI running and no
+ *  mergeability being computed) is re-read every three minutes instead of every minute: the chips of a project's idle backlog were most of the
  *  `gh api graphql` traffic of a cockpit left open all day. */
 const REF_STATUS_IDLE_AFTER_MS = 60 * 60_000;
 const REF_STATUS_IDLE_TTL = 3 * 60_000;
 
 function refStatusIdle(entry: ResolvedReference, now: number): boolean {
-  if (entry.kind === 'issue') return true;
   if (entry.checks === 'pending' || entry.mergeable === 'unknown' || !entry.activeAt) return false;
   return now - Date.parse(entry.activeAt) >= REF_STATUS_IDLE_AFTER_MS;
 }
@@ -3781,6 +3797,8 @@ export function detectGithubCached(repoRoot: string): ForgeAvailability | null {
 const mergeStateCache = new Map<string, { at: number; value: ForgePrMergeStateResult }>();
 /** One read per PR at a time: two merge boxes, a chat card and a manager check share it. */
 const mergeStateReads = new Map<string, Promise<ForgePrMergeStateResult>>();
+/** Bumped when `forgetRefStatus` abandons a read in flight; that read then caches nothing. */
+const mergeStateEpoch = new Map<string, number>();
 const mergeInflight = new Set<string>();
 const MERGE_CACHE_MS = 15_000;
 
@@ -4187,6 +4205,7 @@ async function branchUnprotected(repoRoot: string, repo: string, base: string, p
 export function __clearMergeStateCacheForTests(): void {
   mergeStateCache.clear();
   mergeStateReads.clear();
+  mergeStateEpoch.clear();
   mergePolicyCache.clear();
   mergeQueueCache.clear();
 }
@@ -4252,6 +4271,7 @@ async function readPrMergeState(
   target: string,
   key: string,
 ): Promise<ForgePrMergeStateResult> {
+  const epoch = mergeStateEpoch.get(key) ?? 0;
   try {
     // The core fields ONLY (#969) — `statusCheckRollup` is deliberately absent. It used to ride
     // along here, and on a token that cannot read its contexts `gh` exits 1 with empty stdout,
@@ -4316,7 +4336,7 @@ async function readPrMergeState(
       if (closed !== 'open') mergeQueueCache.delete(key);
       evictGithubProjectCaches(repoRoot);
     }
-    mergeStateCache.set(key, { at: Date.now(), value });
+    if ((mergeStateEpoch.get(key) ?? 0) === epoch) mergeStateCache.set(key, { at: Date.now(), value });
     if (closed === 'merged' || closed === 'closed') {
       reportPrClosed(repoRoot, number, closed);
       reportPrObservation(repoRoot, parsedPr.url, { at: new Date().toISOString(), status: closed });
