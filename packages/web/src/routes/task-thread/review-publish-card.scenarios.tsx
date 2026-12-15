@@ -30,8 +30,8 @@ import { normalizeReviewPreview } from './draft-selection'
 import { previewFingerprint, REVIEW_BODY_DRAFT } from './publish-revise'
 
 const PR_NUMBER = 104
-const PR_URL = `https://github.com/acme/widgets/pull/${PR_NUMBER}`
-const REPORT_KEY = 'widgets/run-demo-104'
+const PR_URL = `https://github.com/acme/widget/pull/${PR_NUMBER}`
+const REPORT_KEY = 'widget/run-demo-104'
 const HEAD_SHA = '0a1b2c3d4e5f60718293a4b5c6d7e8f901234567'
 const MOVED_SHA = '9f8e7d6c5b4a39281706f5e4d3c2b1a098765432'
 
@@ -39,7 +39,7 @@ const baseQuestion = [
   {
     id: 'publish-review',
     header: `#${PR_NUMBER} review`,
-    question: `Post the review of acme/widgets#${PR_NUMBER} to GitHub?`,
+    question: `Post the review of acme/widget#${PR_NUMBER} to GitHub?`,
     multiSelect: false,
     options: [
       { label: 'Post selected', description: 'Submit the chosen review state and checked comments.' },
@@ -468,7 +468,7 @@ async function goalReceiptApi(messageId: string, body: unknown, { queryClient, w
 /** The task card's last Post, for its status poll. */
 let taskPost: (TaskReviewPublication & { receipt: Extract<ReviewPublishReceipt, { status: 'posting' }> }) | undefined
 
-const TASK_PROJECT = 'widgets'
+const TASK_PROJECT = 'widget'
 const TASK_RUN = 'run-demo-104'
 
 /** The same card in a task's thread, its publish stored on the run (#2818). */
@@ -477,7 +477,7 @@ function TaskBox({ data, receipt, id }: { data: ReviewCardData; receipt: Receipt
   const answer = data.initialReviewAnswer ?? ANSWER
   const publication: TaskReviewPublication = { answer, preview: data.preview, receipt: designReceipt(data, receipt) }
   const run = {
-    id: TASK_RUN, title: 'Review acme/widgets#104', workflow: 'quick-task', task: 'Review acme/widgets#104', status: 'waiting',
+    id: TASK_RUN, title: 'Review acme/widget#104', workflow: 'quick-task', task: 'Review acme/widget#104', status: 'waiting',
     createdAt: '2026-11-20T08:00:00.000Z', tokensUsed: 0, archived: false, runner: 'claude', steps: [],
     asks: [{ requestId, askedAt: '2026-11-20T09:00:00.000Z', cardId: 'publish-review', questions: baseQuestion, preview: data.preview, reviewPublication: publication }],
   } as unknown as ApiRun
