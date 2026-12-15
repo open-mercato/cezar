@@ -93,7 +93,7 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  in a goal chat: offers a fix in a project this workspace
                                                  cannot write to, to a workspace that can; nothing starts
                                                  there until the user approves the card
-  cez manager goal create --title "…" [--purpose "…"] [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]
+  cez manager goal create --title "…" [--purpose "…"] [--step "…"]… [--ask "…"]… [--done "…"]… [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]
                                                  start a new goal for the user's work and print its id;
                                                  then file the work there: task create --goal <id>
   cez manager goal list | goal link|unlink --goal <id> [--project <id>] [--approved <card>] <run>
@@ -353,13 +353,17 @@ lands (the task finishes, and its own pull request, if it opened one, merges).
 Tints the goal's icon in the cockpit, so the user tells goals apart at a glance. One of
 ${GOAL_COLORS.join(', ')}; default takes the tint off. The goal defaults to this goal chat's.`,
   'goal list': 'cez manager goal list [--json]\n\nEvery goal of this workspace: id, status, title and how many tasks it has.',
-  'goal create': `cez manager goal create --title "…" [--purpose "…"] [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]
+  'goal create': `cez manager goal create --title "…" [--purpose "…"] [--step "…"]… [--ask "…"]… [--done "…"]… [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]
 
 Starts a new goal in this workspace and prints its id: new multi-part work the user asked for gets
 its own goal, chat and tasks. Then file the work under it (task create --goal <id>, or goal link).
 The user's message shows a link to the new goal.
   --title "…"           the goal's short title, in the user's words (up to 160 characters)
-  --purpose "…"         what done looks like, in a sentence or two
+  --purpose "…"         what the goal achieves, one sentence
+  --step "…"            a first step of the plan (repeat, 2-5)
+  --ask "…"             a decision or review the user will be asked for (repeat)
+  --done "…"            a checkable outcome that means done (repeat)
+                        The thread opens with the user's request and a summary of these.
   --kind once|ongoing   once (default) ends when it is done; ongoing keeps going (a standing duty)
   --projects a,b        the projects it works in (default: all this workspace's projects)
   --from-message <id>   the user's message it comes from (default: the newest one this turn answers)`,
@@ -1031,14 +1035,24 @@ export async function runManagerCommand(
         if (sub === 'create') {
           const { values, positionals } = parse('goal create', goalArgs, {
             title: { type: 'string' }, purpose: { type: 'string' }, kind: { type: 'string' }, projects: { type: 'string' }, 'from-message': { type: 'string' },
+            step: { type: 'string', multiple: true }, ask: { type: 'string', multiple: true }, done: { type: 'string', multiple: true },
           }, true);
           // A bare title works too: `goal create "Make search faster"`.
           const title = (values.title ?? positionals.join(' ')).trim();
-          if (!title || (values.title !== undefined && positionals.length > 0)) fail('usage: cez manager goal create --title "…" [--purpose "…"] [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]');
+          if (!title || (values.title !== undefined && positionals.length > 0)) fail('usage: cez manager goal create --title "…" [--purpose "…"] [--step "…"]… [--ask "…"]… [--done "…"]… [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]');
           if (title.length > 160) fail('--title is up to 160 characters: keep it short, put the rest in --purpose');
           if (values.kind !== undefined && values.kind !== 'once' && values.kind !== 'ongoing') fail('--kind is once or ongoing');
           if (env.CEZ_MANAGER_TURN === 'watch') fail('a watch check is read-only: ask the user instead');
           const projects = values.projects?.split(',').map((project) => project.trim()).filter(Boolean);
+          // The opening summary's lists (goal opening variant B): blank lines drop, each capped as the route caps it.
+          const lines = (flag: 'step' | 'ask' | 'done') => {
+            const kept = (values[flag] ?? []).map((line) => line.trim()).filter(Boolean);
+            if (kept.length > 10) fail(`--${flag} is up to 10 lines`);
+            if (kept.some((line) => line.length > 300)) fail(`each --${flag} is up to 300 characters`);
+            return kept;
+          };
+          const [steps, asks, done] = [lines('step'), lines('ask'), lines('done')];
+          const opening = { ...(steps.length ? { steps } : {}), ...(asks.length ? { asks } : {}), ...(done.length ? { done } : {}) };
           if (projects?.length) {
             const connected = (await snapshot()).projects.map((project) => project.projectId);
             const unknown = projects.filter((project) => !connected.includes(project));
@@ -1052,6 +1066,7 @@ export async function runManagerCommand(
               ...(values.kind ? { kind: values.kind } : {}),
               ...(projects?.length ? { projects } : {}),
               ...(values['from-message'] ? { fromMessage: values['from-message'] } : {}),
+              ...(Object.keys(opening).length ? { opening } : {}),
             },
           });
           io.log(goal.id);

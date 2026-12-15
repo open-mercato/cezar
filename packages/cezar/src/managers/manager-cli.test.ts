@@ -202,6 +202,26 @@ describe('cez manager', () => {
     expect(withGoal.logs.at(-1)).toContain('filed under goal “Docs” (g2)');
   });
 
+  it('goal create sends --step/--ask/--done as the opening summary, blank lines dropped', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ url: String(url), method: init?.method ?? 'GET', ...(body !== undefined ? { body } : {}) });
+      return Response.json({ goal: { id: 'g9', title: 'Weekly digest' } }, { status: 201 });
+    }) as typeof fetch;
+    const { run, errors } = harness({}, {}, [], { fetch: fetcher });
+    expect(await run('goal', 'create', '--title', 'Weekly digest', '--purpose', 'Leads get a Monday digest.', '--step', 'Collect PRs', '--step', ' ', '--step', 'Draft it', '--ask', 'Approve the test email', '--done', 'It arrives on Mondays')).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({
+      title: 'Weekly digest',
+      purpose: 'Leads get a Monday digest.',
+      opening: { steps: ['Collect PRs', 'Draft it'], asks: ['Approve the test email'], done: ['It arrives on Mondays'] },
+    });
+    expect(await run('goal', 'create', '--title', 'Plain goal')).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({ title: 'Plain goal' });
+    expect(await run('goal', 'create', '--title', 'Too long', '--step', 'x'.repeat(301))).toBe(1);
+    expect(errors.at(-1)).toContain('each --step is up to 300 characters');
+  });
+
   it('goal list, link and unlink file an existing task under a goal, completing a short run id', async () => {
     const calls: Array<{ url: string; method: string; body?: unknown }> = [];
     const tasks = [{ runId: 'ab12cd34-0000-4000-8000-000000000001', title: 'Shell', status: 'running', workflow: 'w', childCount: 0 }];
