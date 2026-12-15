@@ -32,7 +32,15 @@ describe('Merges › Wait for checks to finish', () => {
     const goalsStore = new GoalsStore(() => {});
     const pr = { checks: [] as CheckState[], head: 'a'.repeat(40), state: 'open' };
     const mergeCalls: number[] = [];
-    engine = new ManagerEngine({
+    engine = build(store, goalsStore, pr, mergeCalls);
+    const created = await engine.create({ name: 'Workspace', instructions: 'Watch the demo workspace', projects: ['demo'], cronMinutes: 0, ...settings });
+    if ('error' in created) throw new Error(created.error);
+    const goal = goalsStore.create(created.id, { title: 'Synthetic goal', projects: ['demo'] }, new Date(clock).toISOString());
+    return { engine, store, goalsStore, pr, mergeCalls, id: created.id, goal };
+  }
+
+  function build(store: ManagerStore, goalsStore: GoalsStore, pr: { checks: CheckState[]; head: string; state: string }, mergeCalls: number[]) {
+    return new ManagerEngine({
       store,
       goalsStore,
       emit: () => {},
@@ -69,10 +77,6 @@ describe('Merges › Wait for checks to finish', () => {
       costVisible: () => false,
       now: () => clock,
     });
-    const created = await engine.create({ name: 'Workspace', instructions: 'Watch the demo workspace', projects: ['demo'], cronMinutes: 0, ...settings });
-    if ('error' in created) throw new Error(created.error);
-    const goal = goalsStore.create(created.id, { title: 'Synthetic goal', projects: ['demo'] }, new Date(clock).toISOString());
-    return { engine, store, goalsStore, pr, mergeCalls, id: created.id, goal };
   }
 
   const mergeCards = (store: ManagerStore, id: string) =>
@@ -261,5 +265,47 @@ describe('Merges › Wait for checks to finish', () => {
     await engine.propose(id, { action: merge42, reason: 'Ready' });
     const reread = new ManagerStore(() => {});
     expect(reread.state(id).checksHolds).toEqual([expect.objectContaining({ action: expect.objectContaining({ number: 42 }), reason: 'Ready' })]);
+  });
+
+  it('a fresh engine releases a hold saved before the restart', async () => {
+    const { engine: first, pr, mergeCalls, id } = await setup({ mergeWaitForChecks: true });
+    pr.checks = ['pending'];
+    await first.propose(id, { action: merge42, reason: 'Ready' });
+    await first.shutdown();
+    engine = undefined;
+
+    const store = new ManagerStore(() => {});
+    engine = build(store, new GoalsStore(() => {}), pr, mergeCalls);
+    pr.checks = ['passing'];
+    await engine.checksTick();
+    expect(mergeCards(store, id).map((card) => ({ status: card.status, reason: card.reason }))).toEqual([{ status: 'pending', reason: 'Ready' }]);
+    expect(store.state(id).checksHolds).toHaveLength(0);
+  });
+
+  it('drops a restored hold older than 6 hours even with the option turned off', async () => {
+    const { engine: first, pr, mergeCalls, id } = await setup({ mergeProposals: 'auto', mergeWaitForChecks: true });
+    pr.checks = ['pending'];
+    await first.propose(id, { action: merge42 });
+    await first.update(id, { mergeWaitForChecks: false });
+    await first.shutdown();
+    engine = undefined;
+
+    clock += 3 * 24 * 60 * 60_000;
+    const store = new ManagerStore(() => {});
+    engine = build(store, new GoalsStore(() => {}), pr, mergeCalls);
+    pr.checks = ['passing'];
+    await engine.checksTick();
+    expect(mergeCalls).toEqual([]);
+    expect(mergeCards(store, id)).toHaveLength(0);
+    expect(store.messages(id).filter((message) => message.kind === 'notice' && message.text.includes('Stopped waiting for checks on #42'))).toHaveLength(1);
+  });
+
+  it('a damaged saved hold drops only itself', async () => {
+    const { engine: first, store, pr, id } = await setup({ mergeWaitForChecks: true });
+    pr.checks = ['pending'];
+    await first.propose(id, { action: merge42 });
+    store.updateState(id, (state) => ({ ...state, checksHolds: [{ id: 'broken', since: 'yesterday' } as never, ...state.checksHolds] }));
+    const reread = new ManagerStore(() => {});
+    expect(reread.state(id).checksHolds.map((hold) => hold.action)).toEqual([expect.objectContaining({ number: 42 })]);
   });
 });

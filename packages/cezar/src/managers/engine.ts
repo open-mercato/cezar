@@ -6551,7 +6551,8 @@ export class ManagerEngine {
             continue;
           }
           const waits = this.mergeWaitForChecksFor(fresh, hold.sources, action);
-          if (waits && this.now() - hold.since > CHECKS_HOLD_MS) {
+          // Whatever the setting now says: a head judged more than 6 hours ago is never proposed or merged on its own.
+          if (this.now() - hold.since > CHECKS_HOLD_MS) {
             this.dropHold(manager.id, hold.id);
             this.addNotice(manager.id, `Stopped waiting for checks on #${action.number} after 6 hours: no merge proposed.`);
             continue;

@@ -56,6 +56,16 @@ const sessionMetaSchema = z
   .optional()
   .catch(undefined);
 
+const checksHoldSchema = z.object({
+  id: z.string(),
+  action: managerActionRequestSchema,
+  reason: z.string().optional(),
+  sources: z.array(managerTaskSourceSchema).catch([]),
+  since: z.number(),
+  /** The held card had commits nobody judged: once checks finish it comes back as a card, never an automatic merge. */
+  unjudged: z.literal(true).optional(),
+});
+
 const stateSchema = z
   .object({
     sessionId: z.string().optional().catch(undefined),
@@ -98,15 +108,11 @@ const stateSchema = z
     /** `goalId`: the goal that tracks the task, whose thread takes the turn (#2616 follow-up routing). */
     followups: z.array(z.object({ ledger: z.string(), line: z.string(), goalId: z.string().optional().catch(undefined) })).catch([]),
     /** Merges held while their PR's checks run (Merges › Wait for checks); survive a restart. */
-    checksHolds: z.array(z.object({
-      id: z.string(),
-      action: managerActionRequestSchema,
-      reason: z.string().optional(),
-      sources: z.array(managerTaskSourceSchema).catch([]),
-      since: z.number(),
-      /** The held card had commits nobody judged: once checks finish it comes back as a card, never an automatic merge. */
-      unjudged: z.literal(true).optional(),
-    })).catch([]),
+    /** Per-entry salvage: one unreadable hold is dropped, the rest survive. */
+    checksHolds: z.array(z.unknown()).catch([]).transform((entries) => entries.flatMap((entry) => {
+      const parsed = checksHoldSchema.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    })),
     /** The MCP servers the last Claude session reported (spec 2026-11-12-manager-connectors). */
     connectors: z
       .object({
