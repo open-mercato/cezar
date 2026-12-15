@@ -256,7 +256,7 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     const open = cold.review('https://github.com/acme/widget/pull/43');
     answer('OPEN', null, { states: { 42: 'MERGED' } });
     const start = Date.now();
-    for (const offset of [0, 10_000, 31_000, 45_000]) {
+    for (const offset of [0, 5_000, 10_000]) {
       vi.spyOn(Date, 'now').mockReturnValue(start + offset);
       const inbox = await get('/workspace/questions', questionsResponseSchema);
       const byKey = new Map(inbox.open.map((item) => [item.key, item]));
@@ -265,9 +265,9 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     }
     expect(graphqlCalls().filter((args) => args.includes('name=widget'))).toHaveLength(1);
 
-    // Past the open PR's cache lifetime it is read again, so a merge still shows within a minute.
+    // Past the open PR's 15 s cache lifetime it is read again, so a merge shows within seconds.
     answer('MERGED', null);
-    vi.spyOn(Date, 'now').mockReturnValue(start + 61_000);
+    vi.spyOn(Date, 'now').mockReturnValue(start + 16_000);
     const later = await get('/workspace/questions', questionsResponseSchema);
     expect(later.open).toContainEqual(expect.objectContaining({ key: open.key, prEnded: { state: 'merged' } }));
     const widget = graphqlCalls().filter((args) => args.includes('name=widget'));

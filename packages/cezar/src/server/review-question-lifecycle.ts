@@ -47,7 +47,7 @@ async function matchesRemote(root: string, pr: Pr): Promise<boolean> {
 
 /** A cached close is re-read before it withdraws a card, since a closed PR can be reopened. */
 const CLOSED_CONFIRM_MS = 30_000;
-/** An open PR under review is re-read at least once a minute, even when its chip has backed off. */
+/** An open PR under review is re-read at least once a minute, whatever the status cache holds. */
 const OPEN_CONFIRM_MS = 60_000;
 
 /**
