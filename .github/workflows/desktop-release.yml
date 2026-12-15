@@ -721,14 +721,20 @@ jobs:
           gh release delete-asset "$TAG" latest.json --yes --repo "$REPO" 2>/dev/null || true
           # skip_untrusted_platforms: every asset of a left-out platform (installer, updater
           # bundle, `.sig`, versionless copy, `.sha256`) comes off the draft before it is published.
+          # Each listing is captured first: under `bash -e` without pipefail, a failed
+          # `gh release view` at the head of a pipe would delete nothing and still publish.
           for p in $EXCLUDED; do
             PATTERN=$(node packages/desktop/scripts/desktop-release-gates.mjs platform-assets "$p")
-            gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name' \
-              | { grep -E "$PATTERN" || true; } \
-              | while read -r asset; do
-                  gh release delete-asset "$TAG" "$asset" --yes --repo "$REPO"
-                  echo "removed $asset ($p is left out of this release)"
-                done
+            ASSETS=$(gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name')
+            for asset in $(grep -E "$PATTERN" <<<"$ASSETS" || true); do
+              gh release delete-asset "$TAG" "$asset" --yes --repo "$REPO"
+              echo "removed $asset ($p is left out of this release)"
+            done
+            REMAINING=$(gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name')
+            if LEFT=$(grep -E "$PATTERN" <<<"$REMAINING"); then
+              echo "::error::$p assets are still on $TAG after removal (${LEFT//$'\n'/ }); the release stays a draft"
+              exit 1
+            fi
           done
           if [ "$TRUSTED" != "true" ]; then
             # allow_untrusted: no manifest, so no installed shell can adopt this build.

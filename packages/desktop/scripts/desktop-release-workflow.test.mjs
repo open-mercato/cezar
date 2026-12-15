@@ -266,6 +266,16 @@ describe('desktop release workflow signing path', () => {
     expect(remove).toBeGreaterThanOrEqual(0)
     expect(remove).toBeLessThan(release.run.indexOf('build-updater-manifest.mjs'))
     expect(remove).toBeLessThan(release.run.indexOf('--draft=false'))
+    // A failed listing stops the step instead of feeding an empty pipe, and a platform
+    // asset still listed after the deletions fails the step before the draft is published.
+    expect(release.run).not.toMatch(/gh release view[^\n]*\\\n\s*\|/)
+    expect(release.run).toContain('ASSETS=$(gh release view "$TAG" --repo "$REPO" --json assets -q \'.assets[].name\')')
+    const relist = release.run.indexOf('REMAINING=$(gh release view "$TAG" --repo "$REPO" --json assets -q \'.assets[].name\')')
+    const leftover = release.run.slice(relist, release.run.indexOf('done', relist))
+    expect(relist).toBeGreaterThan(remove)
+    expect(leftover).toMatch(/if LEFT=\$\(grep -E "\$PATTERN" <<<"\$REMAINING"\); then\n\s*echo "::error::[^\n]*\n\s*exit 1\n\s*fi/)
+    expect(relist).toBeLessThan(release.run.indexOf('--draft=false'))
+    expect(relist).toBeLessThan(release.run.indexOf('build-updater-manifest.mjs'))
     expect(release.run).toContain('"https://github.com/$REPO/releases/download/$TAG" --omit "$EXCLUDED"')
     expect(rolling.run).toContain('for f in $(node "$GATES" rolling-assets "$EXCLUDED"); do')
     expect(rolling.run).not.toContain('cezar-windows-x86_64-setup.exe')
