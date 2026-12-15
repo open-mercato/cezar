@@ -110,6 +110,35 @@ describe('cez manager', () => {
     expect((await harness().run('task', 'needs-you', '--help'))).toBe(0);
   });
 
+  it('task files and task log read a task\'s changed files and messages, finding its project', async () => {
+    const files = { runId: 'r1', worktreePath: '/w/r1', base: 'abc123', head: 'def456', files: [{ path: 'a.ts', absolutePath: '/w/r1/a.ts', status: 'M' }, { path: 'b.md', absolutePath: '/w/r1/b.md', status: '?' }] };
+    const log = { runId: 'r1', messages: [{ role: 'user', text: 'Add the scenarios', at: 't1' }, { role: 'assistant', text: 'Added two scenarios', at: 't2' }], omitted: 3 };
+    const { run, calls, logs, errors } = harness({}, {}, [], {
+      fetch: vi.fn(async (url: string | URL | Request) => {
+        calls.push({ url: String(url), method: 'GET' });
+        if (String(url).endsWith('/snapshot')) return Response.json(snapshot);
+        if (String(url).includes('/task-files?')) return Response.json(files);
+        if (String(url).includes('/task-log?')) return Response.json(log);
+        return Response.json({});
+      }) as typeof fetch,
+    });
+    expect(await run('task', 'files', 'r1')).toBe(0);
+    expect(calls.at(-1)?.url).toBe('http://x/api/v1/workspace/managers/m1/task-files?projectId=alpha&runId=r1');
+    expect(logs).toContain('M  /w/r1/a.ts');
+    expect(logs).toContain('?  /w/r1/b.md');
+    expect(await run('task', 'log', '--limit', '2', '--grep', 'scenario', 'r1')).toBe(0);
+    expect(calls.at(-1)?.url).toBe('http://x/api/v1/workspace/managers/m1/task-log?projectId=alpha&runId=r1&limit=2&grep=scenario');
+    expect(logs.at(-1)).toBe('[t2 assistant] Added two scenarios');
+    expect(logs.join('\n')).toContain('3 older messages not shown');
+    const before = calls.length;
+    expect(await run('task', 'log', '--limit', '0', 'r1')).toBe(1);
+    expect(errors.at(-1)).toContain('--limit');
+    expect(await run('task', 'files')).toBe(1);
+    expect(errors.at(-1)).toContain('usage: cez manager task files');
+    expect(calls.slice(before).some((call) => call.url.includes('/task-'))).toBe(false);
+    expect(await run('task', 'files', '--help')).toBe(0);
+  });
+
   it('follows and unfollows a task, finding its project from the snapshot', async () => {
     const { run, calls, logs, errors } = harness();
     expect(await run('task', 'follow', 'r1')).toBe(0);
@@ -913,7 +942,7 @@ describe('cez manager', () => {
     it('an unknown subcommand fails instead of being read as a run id', async () => {
       const { run, calls, errors } = harness();
       expect(await run('task', 'foo')).toBe(1);
-      expect(errors.at(-1)).toContain("unknown subcommand 'foo' for 'task'. Valid: create, say, switch, cancel, retry, follow, unfollow, needs-you, retrying, clear-call, or a run id");
+      expect(errors.at(-1)).toContain("unknown subcommand 'foo' for 'task'. Valid: create, files, log, say, switch, cancel, retry, follow, unfollow, needs-you, retrying, clear-call, or a run id");
       expect(await run('job', 'frob')).toBe(1);
       expect(errors.at(-1)).toContain("unknown subcommand 'frob' for 'job'. Valid: add, list, run, remove");
       expect(calls).toEqual([]);

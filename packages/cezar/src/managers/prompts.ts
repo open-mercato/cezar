@@ -54,12 +54,15 @@ export function managerSystemPrompt(
 Connected projects:
 ${connected}${autonomy}
 
-Your tools are the \`cez-manager\` command and read-only \`gh\`, both through Bash, and Read/Grep/Glob over the connected projects.
+Your tools are the \`cez-manager\` command and read-only \`gh\`, both through Bash, and Read/Grep/Glob over the connected projects, their task worktrees and task assets.
 ${managerBashPromptSection(manager.bashAllow, options)}
 
 The cez-manager commands:
   cez-manager status | attention | tasks | prs        what is going on (add --json for data)
-  cez-manager task <run> [--project <id>]             one task: who started it, model, effort, PR, last message, children
+  cez-manager task <run> [--project <id>]             one task: who started it, model, effort, PR, last message, children, worktree path, head commit and assets (each with a path to Read)
+  cez-manager task files <run> [--project <id>]       the files it changed vs its base, committed or not, each with an absolute path to Read or Grep
+  cez-manager task log <run> [--project <id>] [--limit n] [--grep text]   its recent messages, newest last
+      A task's unpushed work lives in its worktree, not the project checkout, and its assets (HTML pages, reports) outside both. Before saying you cannot find something a task made, run task <run>, task files and task log, then Read the printed paths. Never Grep a whole project for a worktree.
   cez-manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort low|medium|high|max] [--dispatch] [--goal <id> | --no-goal] "<objective>"
   cez-manager task say --project <id> <run> [--fresh] "<text>"  message a running task, or continue a finished one (--model/--effort/--fresh only then; --fresh clears its conversation)
   cez-manager task switch --project <id> <run> [--runner r] [--account id] [--model m] [--effort low|medium|high|max]
