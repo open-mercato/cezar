@@ -1786,10 +1786,6 @@ const ghRefStatusPrSchema = z
     /** When it merged or closed: Needs you settles an item only for a PR that ended after it began. */
     mergedAt: z.string().nullish(),
     closedAt: z.string().nullish(),
-    /** Activity dates for the idle back-off: `updatedAt` moves on a push, a comment or a review. */
-    createdAt: z.string().nullish(),
-    updatedAt: z.string().nullish(),
-    latestReview: z.object({ nodes: z.array(z.object({ submittedAt: z.string().nullish() }).nullish()) }).nullish(),
     isDraft: z.boolean().nullish(),
     reviewDecision: z.string().nullish(),
     /** `MERGEABLE` | `CONFLICTING` | `UNKNOWN` — GitHub computes it in the background, so
@@ -1875,7 +1871,7 @@ function standingReviewRequestedAt(
   return newest;
 }
 
-const ghRefStatusIssueSchema = z.object({ state: z.string(), stateReason: z.string().nullish(), updatedAt: z.string().nullish() }).nullish();
+const ghRefStatusIssueSchema = z.object({ state: z.string(), stateReason: z.string().nullish() }).nullish();
 
 // The aliases hold two DIFFERENT shapes, so the record stays unvalidated here and each alias is
 // parsed by its own schema below. A union at this level would be wrong, not merely loose: zod
@@ -1913,7 +1909,7 @@ function refStatusQuery(numbers: number[]): string {
   const aliases = numbers
     .map(
       (n, i) =>
-        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { title url state mergedAt closedAt createdAt updatedAt isDraft reviewDecision mergeable mergeStateStatus commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state } } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } latestReview: reviews(last: 1) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } duplicates: timelineItems(last: 1, itemTypes: [MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT]) { nodes { __typename ... on MarkedAsDuplicateEvent { duplicate { ... on PullRequest { url } } canonical { ... on PullRequest { url } } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason updatedAt } }`,
+        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { title url state mergedAt closedAt isDraft reviewDecision mergeable mergeStateStatus commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state } } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } duplicates: timelineItems(last: 1, itemTypes: [MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT]) { nodes { __typename ... on MarkedAsDuplicateEvent { duplicate { ... on PullRequest { url } } canonical { ... on PullRequest { url } } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason } }`,
     )
     .join('\n');
   return `query ($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n    viewerPermission\n${aliases}\n  }\n}`;
@@ -2112,9 +2108,6 @@ export interface ResolvedReference {
   supersededBy?: string;
   /** Cached CI check rollup (`passing` / `failing` / `pending`), when present on the PR head commit. */
   checks?: 'passing' | 'failing' | 'pending';
-  /** Newest activity on an open PR or issue (update, creation, commit, review, review request);
-   *  dates the idle back-off. */
-  activeAt?: string;
 }
 
 function exactSupersession(pr: GhRefStatusPr): string | undefined {
@@ -2215,28 +2208,16 @@ export async function fetchRefStatuses(
               reviewRequestedAt: standingReviewRequestedAt(pr.reviewRequests, pr.timelineItems),
             }),
             // The tri-state, not a boolean: `unknown` has to survive as far as the cache, which
-            // is what decides to ask again in seconds rather than in a minute.
+            // is what decides to ask again within the 5 s mergeability window.
             ...(mergeability ? { mergeable: mergeability } : {}),
             ...(mergeReady ? { mergeReady: true } : {}),
             ...((pr.mergedAt ?? pr.closedAt) ? { endedAt: (pr.mergedAt ?? pr.closedAt)! } : {}),
             ...(checks ? { checks } : {}),
-            ...(pr.state === 'OPEN' ? withActiveAt([
-              pr.createdAt,
-              pr.updatedAt,
-              head?.committedDate,
-              pr.reviews?.nodes[0]?.submittedAt,
-              pr.latestReview?.nodes.at(-1)?.submittedAt,
-              ...(pr.timelineItems?.nodes ?? []).map((item) => item?.createdAt),
-            ]) : {}),
           };
         } else if (node.__typename === 'Issue') {
           const issue = ghRefStatusIssueSchema.parse(node);
           if (!issue) return;
-          out.resolved[number] = {
-            kind: 'issue',
-            status: deriveIssueReferenceStatus(issue),
-            ...(issue.state === 'OPEN' ? withActiveAt([issue.updatedAt]) : {}),
-          };
+          out.resolved[number] = { kind: 'issue', status: deriveIssueReferenceStatus(issue) };
         }
       });
     } catch (err) {
@@ -2285,7 +2266,7 @@ export function __seedRefStatusCacheForTests(
  * Called where cezar itself CHANGES a pull request — it merges one, it opens one — because those
  * are the only forge changes this process can know about without asking. Everything else has to
  * be polled (GitHub cannot push to a cockpit with no public endpoint), but waiting out a TTL to
- * notice our own merge is a self-inflicted staleness: for up to a minute every chip would keep
+ * notice our own merge is a self-inflicted staleness: until the TTL ran out every chip would keep
  * showing the pre-merge status of a pull request the user watched this server merge.
  *
  * Deleting rather than overwriting with a guessed `merged`: the forge is the authority on what a
@@ -2401,30 +2382,15 @@ export function refNumberFromUrl(url: string): number | null {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-function withActiveAt(dates: ReadonlyArray<string | null | undefined>): { activeAt?: string } {
-  let newest: number | undefined;
-  for (const date of dates) {
-    const at = date ? Date.parse(date) : Number.NaN;
-    if (Number.isFinite(at) && (newest === undefined || at > newest)) newest = at;
-  }
-  return newest === undefined ? {} : { activeAt: new Date(newest).toISOString() };
-}
+/** Anything that can still change — an open, draft or ready PR, CI running, an open issue — is
+ *  re-read every 15 s, so a chip changes colour within seconds of GitHub. The cost stays bounded:
+ *  final answers are cached (below), a hidden cockpit tab schedules nothing, and each poll queries
+ *  only the batch's non-final numbers. */
+const REF_STATUS_LIVE_TTL = 15_000;
 
-/** An open PR or issue with no activity for an hour (and, for a PR, no CI running and no
- *  mergeability being computed) is re-read every three minutes instead of every minute: the chips of a project's idle backlog were most of the
- *  `gh api graphql` traffic of a cockpit left open all day. */
-const REF_STATUS_IDLE_AFTER_MS = 60 * 60_000;
-const REF_STATUS_IDLE_TTL = 3 * 60_000;
-
-function refStatusIdle(entry: ResolvedReference, now: number): boolean {
-  if (entry.checks === 'pending' || entry.mergeable === 'unknown' || !entry.activeAt) return false;
-  return now - Date.parse(entry.activeAt) >= REF_STATUS_IDLE_AFTER_MS;
-}
-
-/** A closed issue or an abandoned PR can be REOPENED, so this is long rather than forever — but
- *  it is the rare event, and re-asking a hundred settled references every minute to catch it is
- *  the wrong trade. */
-const REF_STATUS_CLOSED_TTL = 10 * 60_000;
+/** A closed issue or PR can be REOPENED, so it is not final: re-read every few minutes (and on tab
+ *  focus once that old), slower than live references. Only a merged PR is never re-read. */
+const REF_STATUS_CLOSED_TTL = 3 * 60_000;
 /** A merged pull request is merged forever: GitHub has no un-merge. Capped at a day only so a
  *  long-lived server eventually re-reads rather than trusting a value from another era. */
 const REF_STATUS_MERGED_TTL = 24 * 60 * 60_000;
@@ -2441,10 +2407,10 @@ const REF_STATUS_MERGED_TTL = 24 * 60 * 60_000;
  */
 function refStatusTtl(entry: ResolvedReference | null, unknownSince?: number, now = Date.now()): number {
   if (!entry) return CACHE_MS;
-  // Mergeability GitHub has not finished computing is not an answer to cache for a minute. It is
+  // Mergeability GitHub has not finished computing is not an answer to cache for the usual 15 s. It is
   // the normal reply for the first seconds after a push, and holding it that long is what let a
   // conflicting pull request read "Ready to merge" until the page was reloaded. Ask again in
-  // seconds instead — and only while it is still plausibly being computed, so a repository that
+  // 5 s instead — and only while it is still plausibly being computed, so a repository that
   // answers `UNKNOWN` indefinitely settles back to the ordinary cadence rather than spawning `gh`
   // every few seconds forever.
   if (
@@ -2462,7 +2428,7 @@ function refStatusTtl(entry: ResolvedReference | null, unknownSince?: number, no
     case 'not-planned':
       return REF_STATUS_CLOSED_TTL;
     default:
-      return refStatusIdle(entry, now) ? REF_STATUS_IDLE_TTL : CACHE_MS;
+      return REF_STATUS_LIVE_TTL;
   }
 }
 
@@ -2741,6 +2707,9 @@ export async function fetchGithubRefStatus(
   input: { prs?: number[]; issues?: number[] },
   exactRepo?: GithubRepoRef,
   checkedAfter?: number,
+  /** Serve a cached answer up to this old even past its TTL (still bounded by `checkedAfter`): the
+   *  review-card path re-reads once a minute; only chips need the 15 s cadence. */
+  acceptAgeMs = 0,
 ): Promise<GithubRefStatusData> {
   const asPrs = sanitizeRefNumbers(input.prs);
   const asIssues = sanitizeRefNumbers(input.issues);
@@ -2752,7 +2721,7 @@ export async function fetchGithubRefStatus(
   const resolved = { prs: {} as Record<number, ReferenceStatus>, issues: {} as Record<number, ReferenceStatus> };
   // How soon each reference in the answer could differ — what the batch's cadence is the minimum
   // of. Per reference rather than per batch because mergeability still being computed is worth
-  // coming back for in seconds while everything else holds for a minute.
+  // coming back for in 5 s while other open references hold for 15 s and settled ones far longer.
   const rechecks: (number | null)[] = [];
   // The second axis, and a list rather than a map because it is nearly always empty: only the
   // pull requests the forge actively called CONFLICTING are named (see `mergeabilityOf`).
@@ -2770,7 +2739,7 @@ export async function fetchGithubRefStatus(
   const now = Date.now();
   for (const n of wanted) {
     const hit = refStatusCache.get(key(n));
-    if (!hit || (checkedAfter !== undefined && hit.at < checkedAfter) || now - hit.at >= refStatusTtl(hit.resolved, hit.unknownSince, now)) misses.push(n);
+    if (!hit || (checkedAfter !== undefined && hit.at < checkedAfter) || now - hit.at >= Math.max(refStatusTtl(hit.resolved, hit.unknownSince, now), acceptAgeMs)) misses.push(n);
     else file(n, hit.resolved, hit.unknownSince);
   }
   if (misses.length === 0) {

@@ -256,6 +256,7 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     const open = cold.review('https://github.com/acme/widget/pull/43');
     answer('OPEN', null, { states: { 42: 'MERGED' } });
     const start = Date.now();
+    // Review cards keep a one-minute cadence; only the chips need the 15 s status TTL.
     for (const offset of [0, 10_000, 31_000, 45_000]) {
       vi.spyOn(Date, 'now').mockReturnValue(start + offset);
       const inbox = await get('/workspace/questions', questionsResponseSchema);
@@ -265,7 +266,7 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     }
     expect(graphqlCalls().filter((args) => args.includes('name=widget'))).toHaveLength(1);
 
-    // Past the open PR's cache lifetime it is read again, so a merge still shows within a minute.
+    // Past a minute the open PR is read again, so a merge still withdraws its card.
     answer('MERGED', null);
     vi.spyOn(Date, 'now').mockReturnValue(start + 61_000);
     const later = await get('/workspace/questions', questionsResponseSchema);
