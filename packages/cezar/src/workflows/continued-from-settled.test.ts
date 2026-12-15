@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, AgentRunResult, AgentRunSpec } from '../core/agent-runner.ts';
 import { RunStore, type RunRecord } from '../runs/store.ts';
+import { automationInFlightRun } from '../automations/paused-work.ts';
 import { RunManager } from './run.ts';
 
 const run = promisify(execFile);
@@ -89,5 +90,34 @@ describe('continuedFromSettledAt', { timeout: 20_000 }, () => {
     expect(manager!.continueRun(runId, { text: 'Use the second option.' })).toEqual({ ok: true });
     expect(store.getRun(runId)?.continuedFromSettledAt).toBeUndefined();
     await settled(runId);
+  });
+
+  // A user's agent switch on a settled run is a Continue too (PR #2862 review).
+  const switchInput = (changedBy: string) => ({ runner: 'claude' as const, agentProfile: 'default', changedBy });
+
+  it('marks a done run the user switched to another agent, releasing its schedule', () => {
+    const runId = parked('done');
+    expect(manager!.switchAgent(runId, switchInput('the user'), 'claude', undefined, { byUser: true })).not.toHaveProperty('error');
+    const record = store.getRun(runId)!;
+    expect(record.continuedFromSettledAt).toEqual(expect.any(String));
+    expect(automationInFlightRun([record], 'auto')).toBeUndefined();
+  });
+
+  it('does not mark a stall-watchdog restart or an out-of-limits move', () => {
+    const watched = parked('done');
+    expect(manager!.switchAgent(watched, switchInput('the stall watchdog'), 'claude', { prompt: 'Pick up where you left off.', summary: 'Restarted after a stall' })).not.toHaveProperty('error');
+    expect(store.getRun(watched)?.continuedFromSettledAt).toBeUndefined();
+    const moved = parked('failed');
+    expect(manager!.switchAgent(moved, switchInput('cezar: the account is out of usage limits'), 'claude')).not.toHaveProperty('error');
+    expect(store.getRun(moved)?.continuedFromSettledAt).toBeUndefined();
+    expect(automationInFlightRun([store.getRun(moved)!], 'auto')).toMatchObject({ runId: moved, status: 'queued' });
+  });
+
+  it('does not mark an automatic agent fallback', () => {
+    const runId = parked('failed');
+    const fallback = (manager as unknown as { queueAgentHandoff(id: string, selection: { runner: 'claude' }, prompt: string): { ok: boolean } })
+      .queueAgentHandoff(runId, { runner: 'claude' }, 'Continue on the fallback agent.');
+    expect(fallback.ok).toBe(true);
+    expect(store.getRun(runId)?.continuedFromSettledAt).toBeUndefined();
   });
 });

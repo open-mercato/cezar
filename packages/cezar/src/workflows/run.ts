@@ -7082,9 +7082,13 @@ export class RunManager {
     defaultRunner?: RunnerId,
     /** The stall watchdog's restart reuses this handoff with its own opening and lifecycle line. */
     handoff?: { prompt: string; summary: string },
+    /** The user asked for it (the switch route). Off for the watchdog, limits and routing moves. */
+    origin: { byUser?: boolean } = {},
   ): { summary: string } | { error: string } {
     const run = this.store.getRun(runId);
     if (!run) return { error: 'task not found' };
+    // Read before the switch requeues the run: a user switch on a settled run is a Continue.
+    const settledBefore = ['review', 'done', 'failed', 'cancelled'].includes(run.status);
     if (input.agentProfileAddedAt === undefined && input.agentProfileIncarnation === undefined) {
       const binding = this.bindApiKeySelection(input.runner, input.agentProfile);
       if (binding) input = { ...input, ...binding };
@@ -7204,6 +7208,10 @@ export class RunManager {
     const keptAccount = current.runner === input.runner
       && (current.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID) === (input.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID);
     if (!keptAccount && this.store.getRun(runId)?.accountPinnedByUser) this.store.updateRun(runId, { accountPinnedByUser: undefined });
+    // Like a Continue from a settled state, it resumes old work: it stops holding its schedule.
+    if (origin.byUser && settledBefore && !this.store.getRun(runId)?.continuedFromSettledAt) {
+      this.store.updateRun(runId, { continuedFromSettledAt: new Date().toISOString() });
+    }
     this.store.appendEvent(runId, { type: 'lifecycle', tone: 'info', message: summary });
     this.store.flush();
     void this.pump();

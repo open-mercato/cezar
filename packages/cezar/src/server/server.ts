@@ -6735,7 +6735,7 @@ export function createAppParts(deps: ServerDeps) {
         ...input,
         agentProfile: account.profile.id,
         ...runAccountBinding(account.profile),
-      }, defaultRunner);
+      }, defaultRunner, undefined, { byUser: true });
       return 'error' in switched ? c.json({ error: switched.error }, 409) : c.json(switched);
     })
 
