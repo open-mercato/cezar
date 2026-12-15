@@ -217,6 +217,18 @@ describe('normalizeMergeState', () => {
     expect(state.checks[0]).toMatchObject({ name: 'test', state: 'passing', required: true });
   });
 
+  it('says whether the user can push a conflict fix to the head branch', () => {
+    const policy = (push?: boolean) => ({ allow_squash_merge: true, ...(push === undefined ? {} : { permissions: { push } }) });
+    const pushable = (pr: object, push?: boolean) => normalizeMergeState({ ...ready, ...pr }, policy(push)).pushable;
+    expect(pushable({ isCrossRepository: false }, true)).toBe(true);
+    expect(pushable({ isCrossRepository: true, maintainerCanModify: true }, true)).toBe(true);
+    expect(pushable({ isCrossRepository: true, maintainerCanModify: false }, true)).toBe(false);
+    expect(pushable({ isCrossRepository: false }, false)).toBe(false);
+    // Unknown stays absent: the card still offers the button.
+    expect(pushable({}, true)).toBeUndefined();
+    expect('pushable' in normalizeMergeState(ready, policy())).toBe(false);
+  });
+
   it('never presents unknown rules or a changed review decision as ready', () => {
     const unknown = normalizeMergeState({ ...ready, mergeStateStatus: 'UNKNOWN' }, {
       allow_merge_commit: true,

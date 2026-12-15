@@ -316,6 +316,8 @@ const mergePrSchema = z.object({
   mergeStateStatus: z.string().nullish(),
   reviewDecision: z.string().nullish(),
   statusCheckRollup: z.array(mergeCheckSchema).nullish(),
+  isCrossRepository: z.boolean().nullish(),
+  maintainerCanModify: z.boolean().nullish(),
 });
 /** The check detail, fetched on its OWN `gh pr view` call (#969) so that a token which cannot read
  *  `statusCheckRollup`'s contexts loses only the detail, never the merge state around it. */
@@ -328,6 +330,7 @@ const repoMergePolicySchema = z.object({
   allow_rebase_merge: z.boolean().default(false),
   merge_commit_title: z.string().nullish(),
   squash_merge_commit_title: z.string().nullish(),
+  permissions: z.object({ push: z.boolean().nullish() }).nullish(),
 });
 const mergeReadbackSchema = mergePrSchema.pick({ number: true, url: true, state: true, headRefOid: true }).extend({
   state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
@@ -3975,6 +3978,12 @@ export function normalizeMergeState(
     blockers.push({ code: 'unknown', message: 'GitHub could not confirm every merge requirement.' });
   }
   const canMerge = eligibility === 'ready';
+  // Whether the user's gh can push a conflict fix to the head branch; unknown stays absent.
+  const writable = policy.permissions?.push ?? undefined;
+  const crossRepo = pr.isCrossRepository ?? undefined;
+  const pushable = writable === false ? false
+    : crossRepo === undefined || writable === undefined ? undefined
+      : !crossRepo || pr.maintainerCanModify === true;
   return {
     number: pr.number,
     title: pr.title,
@@ -3995,6 +4004,7 @@ export function normalizeMergeState(
     blockers,
     canMerge,
     canOverride: false,
+    ...(pushable !== undefined ? { pushable } : {}),
   };
 }
 
@@ -4254,7 +4264,7 @@ async function readPrMergeState(
     // token reads all three. The check detail now has its own call, and its own way to degrade.
     const readPr = async () => mergePrSchema.parse(JSON.parse(await gh(repoRoot, [
       'pr', 'view', String(number), '--repo', `${repoRef.host ?? GITHUB_COM}/${repoRef.owner}/${repoRef.repo}`, '--json',
-      'number,title,url,state,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision',
+      'number,title,url,state,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision,isCrossRepository,maintainerCanModify',
     ])));
     let parsedPr = await readPr();
     // GitHub computes mergeability lazily: the first read after a push often says UNKNOWN. A fresh

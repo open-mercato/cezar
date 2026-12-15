@@ -43,6 +43,7 @@ import {
   getGithubPrChanges,
   getGithubPrMergeState,
   getMergeCardHead,
+  getMergeCardState,
   getGithubRefStatus,
   getGroup,
   getHealth,
@@ -2617,6 +2618,18 @@ export function useGithubPrMergeState(number: number | undefined, enabled = true
     queryFn: ({ signal }) => getGithubPrMergeState(number!, {}, { signal }),
     enabled: enabled && number !== undefined,
     staleTime: 60_000,
+    retry: false,
+  })
+}
+
+/** A merge card's conflicts and push access; polled while a resolve runs (`everyMs`). Failure is silent. */
+export function useMergeCardState(projectId: string, number: number, everyMs: number | false = false) {
+  return useQuery({
+    queryKey: ['merge-card-state', projectId, number] as const,
+    queryFn: ({ signal }) => getMergeCardState(projectId, number, { signal }),
+    staleTime: 30_000,
+    refetchOnMount: 'always',
+    refetchInterval: everyMs,
     retry: false,
   })
 }
