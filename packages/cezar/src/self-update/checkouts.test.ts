@@ -141,7 +141,12 @@ describe('linked checkouts', () => {
     ]);
 
     await link(found[0]!.packageRoot, 'main');
-    expect((await discoverCheckouts(env))[0]).toMatchObject({ linked: true, id: '0.13.0+main' });
+    expect((await discoverCheckouts(env))[0]).toMatchObject({ linked: true, id: '0.13.0+main', outdated: false });
+
+    // A link is a copy: a rebuild after the install is not running until it is installed again.
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(join(found[0]!.packageRoot, 'dist', 'index.js'), later, later);
+    expect((await discoverCheckouts(env))[0]).toMatchObject({ linked: true, outdated: true });
   });
 
   // Forty `cez/<id8>` branches read the same: discovery names each by the task that owns it, its

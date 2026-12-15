@@ -200,6 +200,7 @@ export class SelfUpdateService {
         commit: checkout.commit,
         builtAt: checkout.builtAt,
         stale: checkout.stale,
+        outdated: checkout.outdated,
         task: checkout.task,
         pr: prByBranch.get(checkout.branch) ?? null,
       })),
