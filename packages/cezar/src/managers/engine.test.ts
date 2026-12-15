@@ -686,6 +686,115 @@ describe('ManagerEngine', () => {
         expect(store.state(id).resume?.goalMessages).toEqual([{ goalId: goal.id, messageId: goalReply?.id }]);
       });
 
+      describe('an automatic turn after a limit-only reply', () => {
+        const limitText = 'You’ve hit your session limit · resets 4:10pm (Europe/Warsaw)';
+        const broken: Script = { play: (emit) => emit({ type: 'text', text: 'Half done' }), fail: 'claude CLI exited with code 1' };
+
+        it('an answer replacing a read limit line counts as unread and alerts', async () => {
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+          try {
+            const raised: Array<[string, string]> = [];
+            const engine = makeEngine({ now: () => clock, notifySystem: (title: string, body: string) => raised.push([title, body]) });
+            const id = await create(engine, 0);
+            backend.scripts.push(limited);
+            engine.send(id, 'rebase the stack');
+            await settled(engine);
+            const limitReply = assistants(id)[0]!;
+            engine.read(id);
+            expect((await engine.summary(id))?.unread).toBe(0);
+
+            clock = Date.parse(resetAt);
+            backend.scripts.push(say('MANAGER:IMPORTANT Stack rebased\nAll checks pass.'));
+            engine.tick();
+            await settled(engine);
+            expect(assistants(id)).toHaveLength(1);
+            expect(assistants(id)[0]).toMatchObject({ id: limitReply.id, text: 'All checks pass.' });
+            expect(assistants(id)[0]!.seq).toBeGreaterThan(limitReply.seq);
+            expect((await engine.summary(id))).toMatchObject({ unread: 1, important: 1 });
+            vi.advanceTimersByTime(3_000);
+            expect(raised).toEqual([[store.get(id)!.name, 'Stack rebased']]);
+          } finally {
+            vi.useRealTimers();
+          }
+        });
+
+        it('a goal routine that was limited takes its own limit line’s place once it runs', async () => {
+          const goals = new GoalsStore(() => {});
+          const engine = makeEngine({ now: () => clock, goalsStore: goals });
+          const id = await create(engine, 0);
+          const goal = goals.create(id, { title: 'Ship the widget' }, '2026-11-10T13:00:00.000Z');
+          await engine.update(id, { jobs: [{ name: 'Digest', prompt: 'Summarize the week', everyMinutes: 60, enabled: true }] });
+          goals.linkRoutine(id, goal.id, { kind: 'manager-job', jobId: store.get(id)!.jobs[0]!.id }, '2026-11-10T13:00:00.000Z');
+          const replies = () => goals.allMessages(id, goal.id).filter((message) => message.kind === 'assistant');
+          clock = Date.parse('2026-11-10T15:05:00Z');
+          backend.scripts.push(limited);
+          engine.tick();
+          await settled(engine);
+          expect(replies()).toEqual([expect.objectContaining({ turn: 'job', resumeAt: resetAt })]);
+          const limitReply = replies()[0]!;
+
+          clock = Date.parse(resetAt);
+          backend.scripts.push(say('Digest done'));
+          engine.tick();
+          await settled(engine);
+          expect(replies()).toHaveLength(1);
+          expect(replies()[0]).toMatchObject({ id: limitReply.id, text: 'Digest done' });
+          expect(replies()[0]!.seq).toBeGreaterThan(limitReply.seq);
+        });
+
+        it('a job never overwrites the limit reply to a typed message: it posts its own', async () => {
+          const engine = makeEngine({ now: () => clock });
+          const id = await create(engine, 0);
+          backend.scripts.push(limited);
+          engine.send(id, 'rebase the stack');
+          await settled(engine);
+          // Don’t resume: nothing replays the typed request at the reset.
+          engine.stop(id);
+          await engine.update(id, { jobs: [{ name: 'Digest', prompt: 'Summarize the week', everyMinutes: 60, enabled: true }] });
+          clock = Date.parse(resetAt);
+          backend.scripts.push(say('Digest done'));
+          engine.tick();
+          await settled(engine);
+          expect(assistants(id).map((message) => message.text)).toEqual([limitText, 'Digest done']);
+          expect(assistants(id)[1]).toMatchObject({ turn: 'job', jobName: 'Digest' });
+        });
+
+        it('a failed replay leaves the limit line in place and posts its error below', async () => {
+          const engine = makeEngine({ now: () => clock });
+          const id = await create(engine, 0);
+          backend.scripts.push(limited);
+          engine.send(id, 'rebase the stack');
+          await settled(engine);
+          const limitReply = assistants(id)[0]!;
+          clock = Date.parse(resetAt);
+          // Twice: a failure on a resumed transcript is retried once on a fresh one.
+          backend.scripts.push(broken, broken);
+          engine.tick();
+          await settled(engine);
+          expect(assistants(id)).toHaveLength(2);
+          expect(assistants(id)[0]).toMatchObject({ id: limitReply.id, text: limitText, seq: limitReply.seq });
+          expect(assistants(id)[1]).toHaveProperty('error');
+        });
+
+        it('a stopped replay leaves the limit line in place and posts the stop below', async () => {
+          const engine = makeEngine({ now: () => clock });
+          const id = await create(engine, 0);
+          backend.scripts.push(limited);
+          engine.send(id, 'rebase the stack');
+          await settled(engine);
+          const limitReply = assistants(id)[0]!;
+          clock = Date.parse(resetAt);
+          backend.scripts.push({ hold: true });
+          engine.tick();
+          await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+          engine.stop(id);
+          await settled(engine);
+          expect(assistants(id)).toHaveLength(2);
+          expect(assistants(id)[0]).toMatchObject({ id: limitReply.id, text: limitText, seq: limitReply.seq, streaming: false });
+          expect(assistants(id)[1]).toMatchObject({ stopped: true });
+        });
+      });
+
       it('Don’t resume drops a goal thread’s hint too', async () => {
         const goals = new GoalsStore(() => {});
         const engine = makeEngine({ now: () => clock, goalsStore: goals });

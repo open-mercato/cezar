@@ -31,7 +31,9 @@ limit arms the same hold, so follow-ups, watches and jobs wait for the reset ins
 the limit; clearing the hold also clears that reply's hint (`resume.goalMessages`), and a main-chat
 message sent during the hold leaves it. An automatic turn (replay, follow-up, job) after a
 limit-only reply (`lastLimit`) takes that reply's place, so a retry that hits the limit again moves
-its hint instead of posting another.
+its hint instead of posting another; a reply to typed messages is taken only by their replay. An
+answer in its place gets a fresh seq (unread, alerts); a failed or stopped retry leaves the line and
+posts below it.
 
 A reply cut off after it acted stays (`cutOff: true`); the backup's prompt starts with the commands
 that already ran (`cutOffNote`). An echoed limit or login line is dropped instead.

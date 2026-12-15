@@ -2012,12 +2012,17 @@ export class ManagerEngine {
     return (parseUsageLimit(result.error, now) ?? (quiet ? parseUsageLimit(result.text, now) : null))?.resetAt;
   }
 
-  /** The thread's last message, when it is the limit-only reply `lastLimit` recorded. */
-  private limitReplyToReuse(id: string, goalId: string | undefined): { id: string; seq: number } | undefined {
+  /**
+   * The limit-only reply an automatic turn (replay, follow-up, job) may take the place of: still its
+   * thread's newest message, and, when it answered typed messages, only for the replay of those.
+   */
+  private limitReplyToReuse(id: string, goalId: string | undefined, turn: ActiveTurn, chat?: Extract<QueueItem, { kind: 'chat' }>): ManagerMessage | undefined {
+    if (chat && !turn.replay) return undefined;
     const last = this.deps.store.state(id).lastLimit;
     if (!last || last.goalId !== goalId) return undefined;
+    if (last.chat && !(turn.replay && chat && last.chat.every((messageId) => chat.messageIds.includes(messageId)))) return undefined;
     const tail = (goalId ? this.deps.goalsStore?.allMessages(id, goalId) ?? [] : this.deps.store.messages(id)).at(-1);
-    return tail?.kind === 'assistant' && tail.id === last.messageId ? { id: tail.id, seq: tail.seq } : undefined;
+    return tail?.kind === 'assistant' && tail.id === last.messageId && !tail.streaming ? tail : undefined;
   }
 
   /** Ends a usage-limit hold early; the next tick runs what it held. */
@@ -2418,7 +2423,7 @@ export class ManagerEngine {
     // Before the reply's slot: a switch notice reads above the answer it explains.
     const plan = await this.chainPlan(id, manager);
     // An automatic turn after a limit-only reply takes that reply's place: hitting the limit again moves its hint, not a new post.
-    const repeat = chat && !turn.replay ? undefined : this.limitReplyToReuse(id, goalId);
+    const repeat = this.limitReplyToReuse(id, goalId, turn, chat);
     let base = {
       sourceTasks: turn.sourceTasks ?? [], id: repeat?.id ?? randomUUID(), seq: repeat?.seq ?? nextSeq(), at: this.iso(), kind: 'assistant' as const, turn: kind,
       ...(jobName ? { jobName } : {}),
@@ -2499,6 +2504,16 @@ export class ManagerEngine {
     if (!store.get(id)) return 'failed';
     this.addCost(id, result.costUsd);
     const resetAt = chain.exhaustedUntil ?? this.usageLimit(result, turn);
+    if (repeat && base.id === repeat.id) {
+      if (!resetAt && (result.error || turn.stopped)) {
+        // Neither the limit again nor an answer: the limit line stays, and this outcome posts below it.
+        publishTurnMessage(repeat, true);
+        base = { ...base, id: randomUUID(), seq: nextSeq() };
+      } else if (!resetAt) {
+        // An answer in the limit line's place is new to the reader: a fresh seq counts it unread.
+        base = { ...base, seq: nextSeq() };
+      }
+    }
     const cause = result.error ? failureCause(result.error, result.text) : undefined;
     const failed = cause && !turn.stopped && !resetAt ? this.recordFailure(id, kind, cause, result.runner) : undefined;
     // A rejected login renders the reconnect card, and a reconnect of that account re-runs the chat.
@@ -2532,7 +2547,9 @@ export class ManagerEngine {
     }, true);
     turn.replied = true;
     turn.replyMessage = undefined;
-    const limitOnly = resetAt && result.commands.length === 0 ? { messageId: final.id, ...(goalId ? { goalId } : {}) } : undefined;
+    const limitOnly = resetAt && result.commands.length === 0
+      ? { messageId: final.id, ...(goalId ? { goalId } : {}), ...(chat ? { chat: chat.messageIds } : {}) }
+      : undefined;
     if (limitOnly || store.state(id).lastLimit) store.updateState(id, (state) => ({ ...state, lastLimit: limitOnly }));
     // Each further card the reply stacked is its own message, right below it (PR 4242).
     const extras = judgement.moreAsks.map((ask) => publishTurnMessage({

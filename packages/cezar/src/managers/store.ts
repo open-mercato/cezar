@@ -124,7 +124,12 @@ const stateSchema = z
       .optional()
       .catch(undefined),
     /** The last limit-only reply: an automatic retry that hits the limit again updates it, not a new one. */
-    lastLimit: z.object({ messageId: z.string(), goalId: z.string().optional() }).optional().catch(undefined),
+    lastLimit: z.object({
+      messageId: z.string(),
+      goalId: z.string().optional(),
+      /** The typed messages it answered; absent for an automatic turn. Only their replay may reuse it. */
+      chat: z.array(z.string()).optional(),
+    }).optional().catch(undefined),
     /** The chat a rejected login cut off (spec 2026-11-18-inline-account-reconnect): a reconnect
      *  of that account replays it once. Cleared by the next chat turn either way. */
     authRetry: z
