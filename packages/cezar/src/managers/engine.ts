@@ -1998,6 +1998,14 @@ export class ManagerEngine {
     return (parseUsageLimit(result.error, now) ?? (quiet ? parseUsageLimit(result.text, now) : null))?.resetAt;
   }
 
+  /** Ends a usage-limit hold early; the next tick runs what it held. */
+  private liftResume(id: string): void {
+    const resume = this.deps.store.state(id).resume;
+    if (!resume || msOf(resume.at) <= this.now()) return;
+    this.deps.store.updateState(id, (state) => (state.resume ? { ...state, resume: { ...state.resume, at: this.iso() } } : state));
+    this.reschedule();
+  }
+
   /** Holds every turn until `resetAt`, then replays the chat the limit cut off. */
   private armResume(id: string, resetAt: Date, messageId: string, chat?: Extract<QueueItem, { kind: 'chat' }>): void {
     this.deps.store.updateState(id, (state) => {
@@ -2504,7 +2512,13 @@ export class ManagerEngine {
       }
     } else {
       this.closeMarked(id, judgement.closes, final.id, goalId);
-      if (resetAt) return 'limited';
+      // The limit is the manager's, not the thread's: hold follow-ups, watches and jobs until the reset.
+      if (resetAt) {
+        this.armResume(id, resetAt, base.id);
+        return 'limited';
+      }
+      // A goal turn that got through proves the limit lifted: replay what the main chat was holding now.
+      if (!result.error && !turn.stopped) this.liftResume(id);
     }
     const body = alertBody(judgement);
     // `alert` gates on the Classic chat's read state; a goal thread's seq is its own counter.

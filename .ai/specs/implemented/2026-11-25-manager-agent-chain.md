@@ -24,7 +24,9 @@ another account can get around (`failoverReason`: usage limit, auth, billing, mi
 hold and hands the SAME turn to the next open row; busy servers, network, session, stops and the
 30-minute limit never switch. A turn tries each row at most once. Holds: a usage limit until its
 reset (1 h when the provider named none); the others 15 minutes, then 1 h. Every row out: today's
-`armResume` at the earliest reset (only for usage limits, and only with auto-resume on).
+`armResume` at the earliest reset (only for usage limits, and only with auto-resume on). A reset a
+provider reported wins over another row's 1 h guess (`guessed`). A goal thread's limit arms the same
+hold, so follow-ups, watches and jobs wait for the reset instead of re-posting the limit.
 
 A reply cut off after it acted stays (`cutOff: true`); the backup's prompt starts with the commands
 that already ran (`cutOffNote`). An echoed limit or login line is dropped instead.

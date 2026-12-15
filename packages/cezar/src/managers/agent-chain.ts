@@ -22,6 +22,8 @@ export interface ChainHold {
   streak?: number;
   /** `runner:account`, the queue's key; set on usage limits so tasks see the hold too. */
   accountKey?: string;
+  /** The provider named no reset: `until` is the `UNKNOWN_RESET_MS` guess. */
+  guessed?: true;
 }
 
 /** A manager with no backups is today's manager: no chain logic runs at all. */
@@ -69,7 +71,8 @@ export const UNKNOWN_RESET_MS = 60 * 60_000;
 
 export function holdFor(reason: ChainHold['reason'], previous: ChainHold | undefined, now: number, resetAt?: number): ChainHold {
   if (reason === 'usage-limit' || reason === 'held') {
-    return { until: new Date(resetAt && resetAt > now ? resetAt : now + UNKNOWN_RESET_MS).toISOString(), reason };
+    if (resetAt && resetAt > now) return { until: new Date(resetAt).toISOString(), reason };
+    return { until: new Date(now + UNKNOWN_RESET_MS).toISOString(), reason, guessed: true };
   }
   const streak = previous && previous.reason === reason ? (previous.streak ?? 1) + 1 : 1;
   const wait = RETRY_BACKOFF_MS[Math.min(streak, RETRY_BACKOFF_MS.length) - 1]!;
@@ -107,9 +110,14 @@ export function nextRow(
   return order.find((row) => !attempted.has(row.slot) && !held(row));
 }
 
-/** The earliest moment any row may answer again, among holds that end. */
+/**
+ * The earliest moment any row may answer again, among holds that end. A reset a provider reported
+ * wins over a row's +1h guess: resuming on the guess only re-hits the limit and re-posts it.
+ */
 export function earliestRelease(holds: ReadonlyArray<ChainHold | undefined>): number | undefined {
-  const times = holds.flatMap((hold) => (hold ? [Date.parse(hold.until)] : [])).filter((at) => Number.isFinite(at));
+  const ending = holds.filter((hold): hold is ChainHold => hold !== undefined && Number.isFinite(Date.parse(hold.until)));
+  const known = ending.filter((hold) => !hold.guessed);
+  const times = (known.length > 0 ? known : ending).map((hold) => Date.parse(hold.until));
   return times.length > 0 ? Math.min(...times) : undefined;
 }
 

@@ -59,6 +59,15 @@ describe('agent chain', () => {
     expect(earliestRelease([undefined])).toBeUndefined();
   });
 
+  it('a reported reset wins over a row the provider gave no reset for; the +1h guess only when none did', () => {
+    expect(holdFor('usage-limit', undefined, now, now + 5_000)).not.toHaveProperty('guessed');
+    const guess = holdFor('usage-limit', undefined, now);
+    expect(guess).toMatchObject({ guessed: true, until: new Date(now + 60 * 60_000).toISOString() });
+    const reported = hold(now + 2 * 60 * 60_000);
+    expect(earliestRelease([reported, guess])).toBe(now + 2 * 60 * 60_000);
+    expect(earliestRelease([guess, undefined])).toBe(now + 60 * 60_000);
+  });
+
   it('notes the commands a cut-off turn ran, and nothing when it ran none', () => {
     expect(cutOffNote('#1 claude · Work', [])).toBe('');
     expect(cutOffNote('#1 claude · Work', [{ summary: 'cez-manager task create', output: 'run 1a2b\nmore' }])).toContain('- cez-manager task create → run 1a2b');

@@ -639,6 +639,48 @@ describe('ManagerEngine', () => {
         expect(store.get(id)?.jobs[0]?.lastRunAt).toBeDefined();
       });
 
+      it('a limit in a goal thread holds the manager until the reported reset, so unattended wakes do not re-post it', async () => {
+        const goals = new GoalsStore(() => {});
+        const engine = makeEngine({ now: () => clock, goalsStore: goals });
+        const id = await create(engine, 0);
+        const goal = goals.create(id, { title: 'Ship the widget' }, '2026-11-10T13:00:00.000Z');
+        backend.scripts.push(limited);
+        engine.sendGoalMessage(id, goal.id, 'rebase the stack');
+        await settled(engine);
+        const replies = () => goals.allMessages(id, goal.id).filter((message) => message.kind === 'assistant');
+        expect(replies()).toEqual([expect.objectContaining({ resumeAt: resetAt })]);
+        expect(store.state(id).resume?.at).toBe(resetAt);
+
+        // A job due before the reset runs no turn and posts nothing.
+        await engine.update(id, { jobs: [{ name: 'Digest', prompt: 'Summarize the week', everyMinutes: 60, enabled: true }] });
+        clock = Date.parse('2026-11-10T15:05:00Z');
+        engine.tick();
+        await settled(engine);
+        expect(backend.specs).toHaveLength(1);
+        expect(replies()).toHaveLength(1);
+
+        clock = Date.parse(resetAt);
+        backend.scripts.push(say('Digest done'));
+        engine.tick();
+        await settled(engine);
+        expect(backend.specs).toHaveLength(2);
+        expect(backend.specs[1]?.userPrompt).toContain('Summarize the week');
+        expect(store.state(id).resume).toBeUndefined();
+      });
+
+      it('a goal turn that gets through lifts the hold early', async () => {
+        const goals = new GoalsStore(() => {});
+        const engine = makeEngine({ now: () => clock, goalsStore: goals });
+        const id = await create(engine, 0);
+        const goal = goals.create(id, { title: 'Ship the widget' }, '2026-11-10T13:00:00.000Z');
+        backend.scripts.push(limited, say('Done.'));
+        engine.sendGoalMessage(id, goal.id, 'rebase the stack');
+        await settled(engine);
+        engine.sendGoalMessage(id, goal.id, 'try again');
+        await settled(engine);
+        expect(store.state(id).resume?.at).toBe(new Date(clock).toISOString());
+      });
+
       it('with auto-resume switched off in Settings, a limit stays a plain failure', async () => {
         const engine = makeEngine({ now: () => clock, autoResume: () => false });
         const id = await create(engine);
@@ -8516,6 +8558,31 @@ describe('ManagerEngine', () => {
       expect(reply).toMatchObject({ resumeAt: resetAt });
       expect(reply).not.toHaveProperty('error');
       expect(store.state(id).resume?.at).toBe(resetAt);
+    });
+
+    it('a backup that names no reset does not pull the resume before #1’s reported reset', async () => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await withBackup(engine);
+      backend.scripts.push(limited, { fail: 'You’ve hit your usage limit.' });
+      engine.send(id, 'rebase the stack');
+      await settled(engine);
+      expect(backend.specs).toHaveLength(2);
+      expect(assistants(id).at(-1)).toMatchObject({ resumeAt: resetAt });
+      expect(store.state(id).resume?.at).toBe(resetAt);
+    });
+
+    it('with no row naming a reset, the resume falls back to an hour from now', async () => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await withBackup(engine);
+      backend.scripts.push({ fail: 'You’ve hit your usage limit.' }, { fail: 'You’ve hit your usage limit.' });
+      engine.send(id, 'rebase the stack');
+      await settled(engine);
+      const hour = new Date(clock + 60 * 60_000).toISOString();
+      expect(assistants(id).at(-1)).toMatchObject({ resumeAt: hour });
+      expect(Object.values(store.state(id).chain?.holds ?? {})).toEqual([
+        expect.objectContaining({ guessed: true, until: hour }),
+        expect.objectContaining({ guessed: true, until: hour }),
+      ]);
     });
 
     it('a reply cut off after it acted stays, and the backup is told what already ran', async () => {

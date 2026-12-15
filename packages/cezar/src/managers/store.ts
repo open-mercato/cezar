@@ -141,6 +141,7 @@ const stateSchema = z
           reason: z.enum(['usage-limit', 'held', 'auth', 'billing', 'missing-cli']),
           streak: z.number().int().min(1).optional(),
           accountKey: z.string().optional(),
+          guessed: z.literal(true).optional(),
         })).catch({}),
       })
       .optional()
