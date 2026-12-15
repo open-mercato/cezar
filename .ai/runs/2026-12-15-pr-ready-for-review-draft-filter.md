@@ -48,9 +48,9 @@ Add the `pull_request.ready_for_review` GitHub automation event and a 3-state `f
 
 ### Phase 1: Contract, poller, validation, and prompts
 
-- [ ] 1.1 Add `pull_request.ready_for_review` and `filters.drafts` to contract and backend schemas
-- [ ] 1.2 Implement `ready_for_review` polling and 3-state draft filtering in `GithubPoller`
-- [ ] 1.3 Update automation prompts reference and add backend unit tests
+- [x] 1.1 Add `pull_request.ready_for_review` and `filters.drafts` to contract and backend schemas — 1fcd1abd5
+- [x] 1.2 Implement `ready_for_review` polling and 3-state draft filtering in `GithubPoller` — 1fcd1abd5
+- [x] 1.3 Update automation prompts reference and add backend unit tests — 1fcd1abd5
 
 ### Phase 2: Web editor, log filter, CLI export, and docs
 
