@@ -758,9 +758,67 @@ describe('an earlier try’s claim on the same commit never dead-ends a card (it
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ attemptId: other, kind: 'redo' });
   });
 
+  it.each([true, false])('a pull request comment claim settles on the comment GitHub has (landed: %s)', async (landed) => {
+    const { task, authorized, posting, posts, request } = fixture();
+    const body = 'Summary the user skipped.\n\nOn sample.ts:9 (outdated)\n\nExact edited body.\n\nOn sample.ts:15 (outdated)\n\nSkipped draft.';
+    request.mockImplementation(async (_host, method, path) => {
+      if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'closed', merged: false, head: { sha: newHead } });
+      if (method === 'GET' && path === 'user') return JSON.stringify({ login: 'fixture-user' });
+      if (method === 'GET' && path.startsWith(`${commentEndpoint}?since=`)) {
+        return JSON.stringify(landed ? [{ id: 72, html_url: commentUrl, created_at: new Date().toISOString(), body, user: { login: 'fixture-user' } }] : []);
+      }
+      if (method === 'GET' && path === commentRead) return JSON.stringify({ id: 72, html_url: commentUrl, created_at: startedAt, body });
+      expect(path).toBe(commentEndpoint);
+      return JSON.stringify({ id: 72 });
+    });
+    const content = createHash('sha256').update(JSON.stringify(body)).digest('hex');
+    // That try's POST timed out after GitHub may have accepted it.
+    leaveClaim(task.dataDir, task.run.id, { attemptId: other, kind: 'comment', content }, 15 * 60_000);
+    const comment = { ...movedApproval, receipt: { ...movedApproval.receipt, attemptId: '012ecc4b-d0e2-459b-8887-ba543069162e', publication: 'pr-comment' as const } };
+    await expect(posting.run(task, comment, authorized)).resolves.toMatchObject({ reviewUrl: commentUrl });
+    expect(posts()).toHaveLength(landed ? 0 : 1);
+  });
+
+  it('a written claim GitHub still has is posted even when its readback no longer matches', async () => {
+    const { task, authorized, posting, posts, request } = fixture();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => {
+      if (args[1] === 'GET' && args[2] === `${endpoint}/reviews/88`) {
+        return Promise.resolve(JSON.stringify({ id: 88, state: 'DISMISSED', submitted_at: startedAt, commit_id: newHead, html_url: reviewUrl }));
+      }
+      return fallback(...args);
+    });
+    leaveClaim(task.dataDir, task.run.id, { attemptId: other, reviewId: 88 }, 15 * 60_000);
+    await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ reviewUrl: `${prUrl}#pullrequestreview-88` });
+    expect(posts()).toHaveLength(0);
+  });
+
+  it('two copies settling the same abandoned claim post once', async () => {
+    const { task, authorized, posting, posts, request } = fixture();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => {
+      if (args[1] === 'GET' && args[2] === 'user') return Promise.resolve(JSON.stringify({ login: 'fixture-user' }));
+      if (args[1] === 'GET' && args[2].startsWith(`${endpoint}/reviews?`)) return Promise.resolve('[]');
+      return fallback(...args);
+    });
+    leaveClaim(task.dataDir, task.run.id, { attemptId: other }, 15 * 60_000);
+    const second = { ...approval, receipt: { ...approval.receipt, attemptId: 'bd6a518a-9eba-4cab-b57e-d6f58a9138c1' } };
+    await Promise.all([posting.run(task, approval, authorized), posting.run(task, second, authorized)]);
+    expect(posts().filter(([, , path]) => path === `${endpoint}/reviews`)).toHaveLength(1);
+  });
+
   it('Check status on a card an old claim blocked offers Post again, or Re-review once the head moved', async () => {
     const { task, posting, request } = fixture();
     const blocked = { ...approval.receipt, status: 'failed' as const, error: 'Synthetic blocked text.', failure: 'ambiguous' as const, retryable: false };
+    const fallback = request.getMockImplementation()!;
+    // GitHub not answering the search keeps the card uncertain: only an answer proves nothing landed.
+    request.mockImplementation(async () => { throw new ReviewForgeHttpError('Server Error', 500); });
+    await expect(posting.reconcile(task, { ...blocked, attemptId: other })).resolves.toBeUndefined();
+    request.mockImplementation((...args) => {
+      if (args[1] === 'GET' && args[2] === 'user') return Promise.resolve(JSON.stringify({ login: 'fixture-user' }));
+      if (args[1] === 'GET' && args[2].startsWith(`${endpoint}/reviews?`)) return Promise.resolve('[]');
+      return fallback(...args);
+    });
     await expect(posting.reconcile(task, blocked)).resolves.toMatchObject({ failure: 'transient', retryable: true, error: expect.stringContaining('Nothing was posted') });
     const moved = 'b'.repeat(40);
     request.mockImplementation(async (_host, method, path) => {
