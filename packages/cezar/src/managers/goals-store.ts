@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -1352,26 +1352,34 @@ export class GoalsStore {
   private readonly chatCache = new Map<string, { ino: number; size: number; mtimeMs: number; byId: Map<string, ManagerMessage> }>();
 
   private diskMessages(path: string): Map<string, ManagerMessage> {
-    let stat;
-    try { stat = statSync(path); } catch { this.chatCache.delete(path); return new Map(); }
+    // Identity and contents come from one descriptor, so they describe the same file.
+    let fd: number;
+    try { fd = openSync(path, 'r'); } catch { this.chatCache.delete(path); return new Map(); }
     const hit = this.chatCache.get(path);
-    if (hit && hit.ino === stat.ino && hit.size === stat.size && hit.mtimeMs === stat.mtimeMs) return hit.byId;
+    let stat;
     let text: string | undefined;
+    let complete = true;
     let byId = new Map<string, ManagerMessage>();
     try {
+      stat = fstatSync(fd);
+      if (hit && hit.ino === stat.ino && hit.size === stat.size && hit.mtimeMs === stat.mtimeMs) return hit.byId;
       if (hit && hit.ino === stat.ino && stat.size > hit.size && hit.size > 0) {
         // The cached part must still end where it did: a rewrite in place reads whole.
-        const fd = openSync(path, 'r');
-        try {
-          const buf = Buffer.alloc(stat.size - hit.size + 1);
-          readSync(fd, buf, 0, buf.length, hit.size - 1);
-          if (buf[0] === 0x0a) { text = buf.subarray(1).toString('utf8'); byId = new Map(hit.byId); }
-        } finally { closeSync(fd); }
+        const buf = Buffer.alloc(stat.size - hit.size + 1);
+        const read = readSync(fd, buf, 0, buf.length, hit.size - 1);
+        if (read === buf.length && buf[0] === 0x0a) { text = buf.subarray(1).toString('utf8'); byId = new Map(hit.byId); }
       }
-      text ??= readFileSync(path, 'utf8');
+      if (text === undefined) {
+        const whole = Buffer.alloc(stat.size);
+        const read = readSync(fd, whole, 0, whole.length, 0);
+        text = whole.subarray(0, read).toString('utf8');
+        complete = read === whole.length;
+      }
     } catch {
       this.chatCache.delete(path);
       return new Map(); // live messages only when the disk read fails
+    } finally {
+      closeSync(fd);
     }
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
@@ -1383,7 +1391,7 @@ export class GoalsStore {
       }
     }
     // Only a file ending on a line boundary is safe to extend from its size later.
-    if (text.endsWith('\n') || text.length === 0) this.chatCache.set(path, { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, byId });
+    if (complete && (text.endsWith('\n') || text.length === 0)) this.chatCache.set(path, { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, byId });
     else this.chatCache.delete(path);
     return byId;
   }
