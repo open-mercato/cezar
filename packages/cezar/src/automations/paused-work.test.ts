@@ -75,6 +75,13 @@ describe('automationInFlightRun', () => {
     expect(automationInFlightRun([run('b', { status: 'running', automationTrigger: trigger('auto', 'manual') })], 'auto')).toMatchObject({ runId: 'b', trigger: 'manual' });
     expect(automationInFlightRun([run('c', { status: 'waiting', automationTrigger: trigger('auto') })], 'auto')).toBeUndefined();
     expect(automationInFlightRun([run('d', { status: 'review', automationTrigger: trigger('auto') })], 'auto')).toBeUndefined();
+    // A fresh run mid-turn has a session and still holds the schedule…
+    const fresh = [{ id: 'task', name: 'Task', status: 'running', sessionId: 'sess' }] as RunRecord['steps'];
+    expect(automationInFlightRun([run('e', { status: 'running', automationTrigger: trigger('auto'), steps: fresh })], 'auto')).toMatchObject({ runId: 'e' });
+    // …but a Continue of an old run never does, queued or running.
+    const continued = [{ id: 'task', name: 'Task', status: 'done', sessionId: 'sess' }, { id: 'continue-1', name: 'Continue', status: 'running' }] as RunRecord['steps'];
+    expect(automationInFlightRun([run('f', { status: 'running', automationTrigger: trigger('auto'), steps: continued })], 'auto')).toBeUndefined();
+    expect(automationInFlightRun([run('g', { status: 'queued', automationTrigger: trigger('auto'), steps: [{ id: 'task', name: 'Task', status: 'done', sessionId: 'sess' }] as RunRecord['steps'] })], 'auto')).toBeUndefined();
     expect(automationInFlightRun([
       run('old', { status: 'running', automationTrigger: trigger('auto') }),
       run('new', { status: 'running', automationTrigger: { ...trigger('auto'), occurrenceAt: later } }),

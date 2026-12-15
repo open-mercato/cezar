@@ -639,6 +639,38 @@ describe('WorkspaceAutomationScheduler — both kinds (spec 2026-09-14)', () => 
     }
   });
 
+  it('holds a one-time run behind a running task on the retry floor, then launches it', async () => {
+    vi.useFakeTimers();
+    try {
+      let inFlight: { runId: string; status: 'running' } | undefined = { runId: 'busy', status: 'running' };
+      let checks = 0;
+      const { store, scheduler, launchSchedule, tick } = await workspace(false, async () => { checks += 1; return inFlight; });
+      store.update('nightly', 1, { name: 'Nightly', enabled: true, kind: 'schedule', schedule: { type: 'once', date: '2026-09-14', hour: 4, minute: 0 }, task: { prompt: 'Bump' } });
+      vi.setSystemTime(T0);
+      await scheduler.start();
+      tick(Date.parse('2026-09-14T04:00:10Z'));
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(launchSchedule).not.toHaveBeenCalled();
+      const holds = () => store.logs({ automationId: 'nightly' }).filter((row) => row.overlapRunId === 'busy').length;
+      expect(holds()).toBe(1);
+      // Re-armed on the 60 s floor, not at its past instant: a few minutes later it has fired only a few times.
+      const before = checks;
+      tick(Date.parse('2026-09-14T04:03:10Z'));
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(holds()).toBe(1);
+      expect(checks - before).toBeLessThanOrEqual(4);
+      expect(store.get('nightly')?.enabled).toBe(true);
+      inFlight = undefined;
+      tick(Date.parse('2026-09-14T04:04:30Z'));
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(launchSchedule).toHaveBeenCalledTimes(1);
+      expect(store.get('nightly')?.enabled).toBe(false);
+      scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('skips the poll kind for a project without a GitHub remote but still fires its schedule', async () => {
     vi.useFakeTimers();
     try {

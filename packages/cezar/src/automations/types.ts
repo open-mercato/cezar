@@ -255,6 +255,8 @@ export const automationRuntimeStateSchema = z
     /** schedule kind (spec 2026-09-14): the next occurrence's instant and the last fired one's. */
     nextRunAt: z.string().datetime().optional(),
     lastRunAt: z.string().datetime().optional(),
+    /** A `once` occurrence held behind a still-running run: it launches when that run ends. */
+    heldOccurrenceAt: z.string().datetime().optional(),
     etags: z.record(z.string(), z.string()).optional(),
     backoffUntil: z.string().datetime().optional(),
     consecutiveFailures: z.number().int().nonnegative().optional(),

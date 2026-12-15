@@ -68,7 +68,9 @@ export type ScheduleFireOutcome =
   | { result: 'launched' | 'catch-up' | 'manual'; runId: string; occurrenceAt: string }
   | { result: 'skipped' | 'duplicate' | 'lease-held' | 'failed' | 'detection-only'; occurrenceAt?: string; reason?: string }
   /** A by-hand run refused: an earlier run of this automation is still in flight. */
-  | { result: 'already-running'; runId: string; reason: string };
+  | { result: 'already-running'; runId: string; reason: string }
+  /** A `once` occurrence due behind an in-flight run: kept due, retried on the next tick. */
+  | { result: 'held'; occurrenceAt: string; reason: string };
 
 export class ScheduleRunner {
   constructor(private readonly handle: ScheduleRunnerHandle) {}
@@ -106,7 +108,9 @@ export class ScheduleRunner {
     const due = this.dueAt(definition);
     if (due === null) return { result: 'skipped' };
     const age = now - due;
-    if (age <= SCHEDULE_GRACE_MS) {
+    // A held one-time occurrence launches whenever the run it waited behind ends, however late.
+    const held = definition.schedule.type === 'once' && this.handle.store.state(definition.id)?.heldOccurrenceAt === new Date(due).toISOString();
+    if (age <= SCHEDULE_GRACE_MS || held) {
       return this.launch(definition, { at: new Date(due).toISOString(), trigger: 'schedule' }, now);
     }
     // Late. Every occurrence from the due one up to now was missed; the newest may catch up.
@@ -119,8 +123,8 @@ export class ScheduleRunner {
     const latest = missed.at(-1) ?? due;
     const skippedCount = Math.max(0, missed.length - 1);
     if (now - latest <= SCHEDULE_CATCH_UP_MS) {
-      if (skippedCount > 0) this.logSkipped(definition, skippedCount, latest);
-      return this.launch(definition, { at: new Date(latest).toISOString(), trigger: 'catch-up' }, now);
+      // The missed-occurrences row is written after the overlap check, so it says what really happened.
+      return this.launch(definition, { at: new Date(latest).toISOString(), trigger: 'catch-up' }, now, { advance: true, missedBefore: skippedCount });
     }
     this.logSkipped(definition, missed.length, null);
     this.advance(definition, now, now);
@@ -148,6 +152,9 @@ export class ScheduleRunner {
     if (!lease) return { result: 'lease-held', occurrenceAt: occurrence.at };
     try {
       if (!lease.isValid()) return { result: 'lease-held', occurrenceAt: occurrence.at };
+      // Re-checked under the lease: a timer fire may have launched since the fast path.
+      const inFlight = await this.handle.inFlightRun?.(definition.id);
+      if (inFlight) return this.busy(inFlight);
       const reserved: AutomationReceipt = { ...receipt, status: 'reserved', error: undefined, updatedAt: new Date(now).toISOString() };
       this.handle.store.appendReceipt(reserved);
       return await this.launchReserved(definition, occurrence, reserved, now, { advance: false }, lease);
@@ -160,7 +167,7 @@ export class ScheduleRunner {
     definition: ScheduleAutomationDefinition,
     occurrence: ScheduleOccurrence,
     now: number,
-    options: { advance: boolean } = { advance: true },
+    options: { advance: boolean; missedBefore?: number } = { advance: true },
   ): Promise<ScheduleFireOutcome> {
     const { store } = this.handle;
     const lease = store.acquireLease();
@@ -173,18 +180,20 @@ export class ScheduleRunner {
       if (!lease.isValid()) return { result: 'lease-held', occurrenceAt: occurrence.at };
       const current = store.get(definition.id);
       if (!current || current.revision !== definition.revision) return { result: 'skipped', reason: 'The automation changed before this occurrence was reserved.' };
-      // Never pile up: a round due while the previous run is still queued or running is skipped,
-      // not queued, and the log warns that the schedule is too tight (#2094).
-      const inFlight = occurrence.trigger === 'manual' ? undefined : await this.handle.inFlightRun?.(definition.id);
+      // Never pile up (#2094): checked under the lease for every trigger, so a by-hand run and a
+      // timer fire cannot both pass. A due round is skipped, not queued, with a warning row.
+      const inFlight = await this.handle.inFlightRun?.(definition.id);
+      if (inFlight && occurrence.trigger === 'manual') return this.busy(inFlight);
+      const missed = options.missedBefore ?? 0;
+      if (inFlight && definition.schedule.type === 'once' && options.advance) return this.hold(definition, occurrence, inFlight);
       if (inFlight) {
+        if (missed > 0) this.logSkipped(definition, missed, null);
         const reason = overlapReason(occurrence.at, inFlight, this.handle.timeZone);
         store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'skipped', reason, overlapRunId: inFlight.runId });
-        if (options.advance) {
-          this.advance(definition, Date.parse(occurrence.at), now);
-          this.retireOnce(definition);
-        }
+        if (options.advance) this.advance(definition, Date.parse(occurrence.at), now);
         return { result: 'skipped', occurrenceAt: occurrence.at, reason };
       }
+      if (missed > 0) this.logSkipped(definition, missed, Date.parse(occurrence.at));
       const eventId = occurrence.trigger === 'manual' ? `manual:${occurrence.at}` : `schedule:${occurrence.at}`;
       const receipt = store.reserveReceipt({ automationId: definition.id, revision: definition.revision, eventId, occurrenceAt: occurrence.at });
       if (!receipt) {
@@ -238,7 +247,7 @@ export class ScheduleRunner {
       store.setState(definition.id, (current) => ({
         ...current,
         revision: definition.revision,
-        ...(options.advance ? { nextRunAt: nextIso(definition, Math.max(Date.parse(occurrence.at), now), this.handle.timeZone), lastRunAt: occurrence.at } : {}),
+        ...(options.advance ? { nextRunAt: nextIso(definition, Math.max(Date.parse(occurrence.at), now), this.handle.timeZone), lastRunAt: occurrence.at, heldOccurrenceAt: undefined } : {}),
         lastSuccessAt: new Date(this.now()).toISOString(),
         consecutiveFailures: 0,
       }));
@@ -305,12 +314,31 @@ export class ScheduleRunner {
     try { store.appendLog(row); } catch { /* an unwritable log must not undo a launch that already happened */ }
   }
 
-  /** A by-hand run never starts beside one still in flight; the caller tells the user. */
+  /** Fast path before the lease; `launch` and `retry` re-check under it. */
   private async alreadyRunning(definition: ScheduleAutomationDefinition): Promise<ScheduleFireOutcome | undefined> {
     const inFlight = await this.handle.inFlightRun?.(definition.id);
-    if (!inFlight) return undefined;
+    return inFlight ? this.busy(inFlight) : undefined;
+  }
+
+  /** A by-hand run never starts beside one still in flight; the caller tells the user. */
+  private busy(inFlight: AutomationInFlightRun): ScheduleFireOutcome {
     const when = inFlight.occurrenceAt ? ` the ${clock(inFlight.occurrenceAt, this.handle.timeZone)} run` : ' an earlier run';
     return { result: 'already-running', runId: inFlight.runId, reason: `Already running:${when} is still ${inFlight.status === 'queued' ? 'queued' : 'running'}. Wait for it to finish.` };
+  }
+
+  /**
+   * A `once` has no later round to wait for, so its occurrence is held rather than skipped: kept
+   * due (and not retired), logged once, and launched by the first tick after the run ends.
+   */
+  private hold(definition: ScheduleAutomationDefinition, occurrence: ScheduleOccurrence, inFlight: AutomationInFlightRun): ScheduleFireOutcome {
+    const { store } = this.handle;
+    const reason = `Holding the ${clock(occurrence.at, this.handle.timeZone)} one-time run: ${previousRun(inFlight, this.handle.timeZone)} is still ${inFlight.status === 'queued' ? 'queued' : 'running'}. It starts when that run finishes.`;
+    if (store.state(definition.id)?.heldOccurrenceAt !== occurrence.at) {
+      store.setState(definition.id, (current) => ({ ...current, revision: definition.revision, heldOccurrenceAt: occurrence.at }));
+      store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'skipped', reason, overlapRunId: inFlight.runId });
+      this.handle.onChange?.(definition.id, definition.revision);
+    }
+    return { result: 'held', occurrenceAt: occurrence.at, reason };
   }
 
   private advance(definition: ScheduleAutomationDefinition, fromMs: number, now: number): void {
@@ -344,10 +372,14 @@ function clock(iso: string, timeZone: string): string {
 }
 
 /** e.g. "Skipped the 14:00 run: the 13:30 run was still running." */
-export function overlapReason(occurrenceAt: string, inFlight: AutomationInFlightRun, timeZone: string): string {
-  const previous = inFlight.occurrenceAt
+function previousRun(inFlight: AutomationInFlightRun, timeZone: string): string {
+  return inFlight.occurrenceAt
     ? `the ${clock(inFlight.occurrenceAt, timeZone)}${inFlight.trigger === 'manual' ? ' run started by hand' : ' run'}`
     : 'the previous run';
+}
+
+export function overlapReason(occurrenceAt: string, inFlight: AutomationInFlightRun, timeZone: string): string {
+  const previous = previousRun(inFlight, timeZone);
   return `Skipped the ${clock(occurrenceAt, timeZone)} run: ${previous} was still ${inFlight.status === 'queued' ? 'queued' : 'running'}.`;
 }
 
