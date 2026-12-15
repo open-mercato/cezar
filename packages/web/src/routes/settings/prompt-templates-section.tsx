@@ -100,19 +100,22 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
       patchPromptTemplates(diffPromptTemplates(base, next)),
     onSuccess: (merged, { next, draft }) => {
       const stored = normalizePromptTemplates(merged.promptTemplates)
+      const server = new Map(stored.map((t) => [t.id, t]))
+      const sentSet = new Set(next)
+      setTemplates((current) => {
+        if (!draft && JSON.stringify(current) === JSON.stringify(next)) return stored
+        const removed = new Set(base.filter((t) => !next.some((s) => s.id === t.id)).map((t) => t.id))
+        const rebased = current.map((t) => (sentSet.has(t) ? (server.get(t.id) ?? t) : t))
+        const at = Math.min(next.length - 1, rebased.length)
+        const withDraft =
+          !draft || rebased.some((t) => t.id === draft.template.id)
+            ? rebased
+            : [...rebased.slice(0, at), server.get(draft.template.id) ?? draft.template, ...rebased.slice(at)]
+        const have = new Set(withDraft.map((t) => t.id))
+        return [...withDraft, ...stored.filter((t) => !have.has(t.id) && !removed.has(t.id))]
+      })
       setBase(stored)
       queryClient.setQueryData(queryKeys.uiState, merged)
-      // Rebase the CURRENT list on the server's copy: a row still the very object that was sent
-      // takes the server's normalized row; a row edited, added or removed in flight stays local.
-      const server = new Map(normalizePromptTemplates(merged.promptTemplates).map((t) => [t.id, t]))
-      const sent = new Set(next)
-      setTemplates((current) => {
-        const rebased = current.map((t) => (sent.has(t) ? (server.get(t.id) ?? t) : t))
-        if (!draft || rebased.some((t) => t.id === draft.template.id)) return rebased
-        const at = Math.min(next.length - 1, rebased.length)
-        const row = server.get(draft.template.id) ?? draft.template
-        return [...rebased.slice(0, at), row, ...rebased.slice(at)]
-      })
       if (draft) {
         const live = draftRef.current
         if (live.label === draft.rawLabel && live.text === draft.rawText) {

@@ -266,7 +266,7 @@ describe('the prompt templates section', () => {
     })
 
     await waitFor(() => expect(saveButton().disabled).toBe(true))
-    expect(requests.filter((r) => r.method === 'PUT')).toHaveLength(1)
+    expect(requests.filter((r) => r.method === 'PATCH')).toHaveLength(1)
     expect(rows()).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length + 1)
     expect(screen.getAllByDisplayValue('Once')).toHaveLength(1)
   })
@@ -277,7 +277,7 @@ describe('the prompt templates section', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
-        init?.method === 'PUT' ? new Response('{"error":"boom"}', { status: 500 }) : served(input, init),
+        init?.method === 'PATCH' ? new Response('{"error":"boom"}', { status: 500 }) : served(input, init),
       ),
     )
     renderSection()
