@@ -44,7 +44,18 @@ export interface ManagerReferenceProject {
 const BARE_NUMBER = /(?<![\w/#&[])#(\d{1,7})\b/g
 const PR_WORD_BEFORE = /\b(?:PRs?|pull requests?)\s*$/i
 const GITHUB_URL = /(?<![("<[])(https:\/\/github\.com\/[^\s/]+\/[^\s/]+)\/(pull|issues)\/(\d+)(?![\w/])/g
-const INLINE_CODE = /(`[^`]*`)/
+const INLINE_CODE = String.raw`\`[^\`]*\``
+/** A link's text, one nested bracket level deep; never a `[[pr:…]]` marker, which stays a chip. */
+const LINK_TEXT = String.raw`\[(?!\[(?:task|pr|issue):)(?:[^[\]\n]|\[[^[\]\n]*\])*\]`
+/** A markdown link or image, `[PR #12](url)` or `[PR #12][ref]`, or a whole `[ref]: url`
+ *  definition: its text and target stay one link, never split by a chip (#2827). */
+const MARKDOWN_LINK = [
+  String.raw`!?${LINK_TEXT}\((?:[^()\s]|\([^()\s]*\))*(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)`,
+  String.raw`!?${LINK_TEXT}\[[^[\]\n]*\]`,
+  String.raw`^ {0,3}${LINK_TEXT}:[ \t][^\n]*`,
+].join('|')
+/** Spans kept literal: code spans first, so a link written inside backticks stays code. */
+const LITERAL_SPAN = new RegExp(`(${INLINE_CODE}|${MARKDOWN_LINK})`)
 
 /** An inline reference becomes a hash link, which `ManagerLink` paints as a chip: splitting the
  *  markdown around it would break the paragraph or list item it sits in. */
@@ -65,7 +76,7 @@ function replyProject(text: string, projects: readonly ManagerReferenceProject[]
 /** Agents write bare numbers and GitHub URLs as often as tokens, so those become the same bubble.
  *  An unknown kind links as an issue: GitHub redirects `/issues/N` to a pull request. */
 function bareReferences(line: string, project: string, projects: readonly ManagerReferenceProject[]): string {
-  return line.split(INLINE_CODE).map((part, index) => {
+  return line.split(LITERAL_SPAN).map((part, index) => {
     if (index % 2 === 1) return part
     const linked = part.replace(GITHUB_URL, (url, repo: string, kind: string, number: string) => {
       const owner = projects.find((candidate) => candidate.repoUrl === repo)
