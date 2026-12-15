@@ -696,7 +696,7 @@ describe('an earlier try’s claim on the same commit never dead-ends a card (it
       if (args[1] === 'GET' && args[2].startsWith(`${endpoint}/reviews?`)) return Promise.resolve('[]');
       return fallback(...args);
     });
-    leaveClaim(task.dataDir, task.run.id, { attemptId: other }, 10 * 60_000);
+    leaveClaim(task.dataDir, task.run.id, { attemptId: other }, 15 * 60_000);
     await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ reviewUrl });
     expect(posts().filter(([, , path]) => path === `${endpoint}/reviews`)).toHaveLength(1);
   });
@@ -711,7 +711,7 @@ describe('an earlier try’s claim on the same commit never dead-ends a card (it
       }
       return fallback(...args);
     });
-    leaveClaim(task.dataDir, task.run.id, { attemptId: other }, 10 * 60_000);
+    leaveClaim(task.dataDir, task.run.id, { attemptId: other }, 15 * 60_000);
     await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ reviewUrl: `${prUrl}#pullrequestreview-77` });
     expect(posts()).toHaveLength(0);
   });
@@ -734,6 +734,28 @@ describe('an earlier try’s claim on the same commit never dead-ends a card (it
     gone = true;
     await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ reviewUrl });
     expect(posts().filter(([, , path]) => path === `${endpoint}/reviews`)).toHaveLength(1);
+  });
+
+  it('a claim whose write may still be waiting out a rate limit stays busy', async () => {
+    const { task, authorized, posting, posts, request } = fixture();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => {
+      if (args[1] === 'GET' && args[2] === 'user') return Promise.resolve(JSON.stringify({ login: 'fixture-user' }));
+      if (args[1] === 'GET' && args[2].startsWith(`${endpoint}/reviews?`)) return Promise.resolve('[]');
+      return fallback(...args);
+    });
+    // Two rate-limit waits of up to two minutes each can delay that try's write past three minutes.
+    leaveClaim(task.dataDir, task.run.id, { attemptId: other }, 4 * 60_000);
+    await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ failure: 'transient', error: expect.stringContaining('Another copy') });
+    expect(posts()).toHaveLength(0);
+  });
+
+  it('a re-review claim from another copy still fences the old commit', async () => {
+    const { task, authorized, posting, posts } = fixture();
+    const file = leaveClaim(task.dataDir, task.run.id, { attemptId: other, kind: 'redo' }, 60 * 60_000);
+    await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ retryable: true, error: expect.stringContaining('re-review') });
+    expect(posts()).toHaveLength(0);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ attemptId: other, kind: 'redo' });
   });
 
   it('Check status on a card an old claim blocked offers Post again, or Re-review once the head moved', async () => {

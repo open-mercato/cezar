@@ -52,11 +52,15 @@ const landedReviewSchema = z.object({
   submitted_at: z.iso.datetime({ offset: true }).nullish(), user: z.object({ login: z.string() }).nullish(),
 });
 const LANDED_RECHECK_MS = 10 * 60_000;
-/** A claim this young with nothing written yet belongs to a copy of the card that is still posting. */
-const CLAIM_BUSY_MS = 2 * 60_000;
+/**
+ * A claim this young with nothing written yet may belong to a copy still posting: it outlasts one
+ * attempt's longest write (two rate-limit waits of up to 2 min each, plus request timeouts).
+ */
+const CLAIM_BUSY_MS = 10 * 60_000;
 const CLAIM_CLOCK_SLACK_MS = 60_000;
 const CLAIM_BUSY = 'Another copy of this review is posting to this commit right now. Nothing more was sent. Wait a few seconds, then post again.';
 const NOT_POSTED = 'Nothing was posted: an earlier try on this commit never reached GitHub.';
+const REDONE = 'This review was replaced by a re-review of the new changes. Nothing was posted.';
 const threadReadbackQuery = `query($ids: [ID!]!) {
   nodes(ids: $ids) {
     ... on PullRequestReviewThread {
@@ -596,14 +600,16 @@ export function createReviewPublishTask(
    * GitHub shows, one still being written, or one that never reached GitHub and no longer blocks.
    */
   async function priorClaim(receipt: Receipt, path: string, content: string | undefined): Promise<
-    { claim: 'posted'; outcome: { reviewUrl: string; submittedAt?: string } } | { claim: 'busy' | 'free' | 'pending' } | { claim: 'unknown'; reason: string }
+    { claim: 'posted'; outcome: { reviewUrl: string; submittedAt?: string } } | { claim: 'busy' | 'free' | 'pending' | 'redone' } | { claim: 'unknown'; reason: string }
   > {
     const [journal, age] = await Promise.all([
       readJournal(path),
       stat(path).then((info) => Date.now() - info.mtimeMs, () => undefined),
     ]);
     if (age === undefined) return { claim: 'free' };
-    if (!journal || journal.kind === 'redo') return { claim: 'free' };
+    if (!journal) return { claim: 'free' };
+    // A re-review continuing on a new head keeps this fence: the old review must not post, nor the task continue twice.
+    if (journal.kind === 'redo') return { claim: 'redone' };
     const written = journal.reviewId ?? journal.pendingId ?? journal.commentId;
     const sameKind = (journal.kind === 'comment') === (receipt.publication === 'pr-comment');
     if (!written) {
@@ -683,6 +689,7 @@ export function createReviewPublishTask(
       const prior = await priorClaim(receipt, held, content);
       if (prior.claim === 'posted') return prior.outcome;
       if (prior.claim === 'busy') return fail(CLAIM_BUSY, 'transient');
+      if (prior.claim === 'redone') return fail(REDONE);
       if (prior.claim === 'pending') {
         return fail('An earlier try left a pending review on this pull request. Submit or delete it on GitHub, then post again.', 'transient');
       }
