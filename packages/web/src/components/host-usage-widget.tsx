@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import { useHostHistory, useHostLastFrameAt, useHostTransport, useHostUsage } from '@/api/host-usage'
+import { useHostHistory, useHostLastFrameAt, useHostTransport, useHostUsage, useHostUsageSubscription } from '@/api/host-usage'
 import { Link } from '@/lib/project-router'
 import { effectiveHostView, formatCpuCores, formatMemPair } from '@/lib/host-effective'
 import { useIsDesktop } from '@/lib/use-desktop'
@@ -63,6 +63,22 @@ export function HostUsageWidget() {
   const desktop = useIsDesktop()
   const transport = useHostTransport()
   if (!desktop || transport !== 'local') return null
+  return <HostUsageWidgetRow />
+}
+
+/**
+ * The same row for the new view's phone More tab (F8). Below `md` the root writer is off, so this
+ * mount is the `<md` demand, like the Machine card: it drives the card's view-scoped writer while
+ * it is on screen. Local only, as the sidebar glance.
+ */
+export function PhoneHostUsageWidget() {
+  const transport = useHostTransport()
+  if (transport !== 'local') return null
+  return <PhoneHostUsageWidgetRow />
+}
+
+function PhoneHostUsageWidgetRow() {
+  useHostUsageSubscription({ enabled: !useIsDesktop() })
   return <HostUsageWidgetRow />
 }
 

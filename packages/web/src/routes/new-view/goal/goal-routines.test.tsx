@@ -1,0 +1,259 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
+
+import type { Routine, RoutineRun } from '../routines-source'
+import { approvalOutcome, GoalRoutines } from './goal-routines'
+
+const state = vi.hoisted(() => ({
+  routines: [] as Routine[],
+  pending: [] as ManagerMessage[],
+  decide: vi.fn(async () => ({})),
+  settled: { status: 'done', result: 'Added job Nightly digest to Dependency updates' } as { status: string; result?: string },
+  setOn: vi.fn(async () => {}),
+  runNow: vi.fn(async () => ({})),
+  edit: vi.fn(async () => {}),
+  remove: vi.fn(async () => {}),
+  navigate: vi.fn(),
+  toast: vi.fn(),
+}))
+vi.mock('../routines-source', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../routines-source')>()),
+  useWorkspaceRoutines: () => ({ routines: state.routines, loading: false, automationsOff: false, projects: [] }),
+  useRoutineActions: () => ({ busy: false, setOn: state.setOn, runNow: state.runNow, remove: state.remove, edit: state.edit }),
+}))
+vi.mock('react-router', async (importOriginal) => ({ ...(await importOriginal<typeof import('react-router')>()), useNavigate: () => state.navigate }))
+vi.mock('@/components/ui/toaster', () => ({ toast: state.toast }))
+vi.mock('@/api/managers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/managers')>()),
+  getPendingManagerActions: async () => state.pending,
+  decideManagerAction: state.decide,
+  getManagerActionResult: async () => ({ kind: 'action', ...state.settled }),
+}))
+
+// jsdom has no scrollIntoView; the Radix Select calls it.
+Element.prototype.scrollIntoView = () => {}
+
+let workspace = { id: 'm1', name: 'Synthetic', jobs: [], pendingActions: 1 } as unknown as ManagerSummary
+const run = (runState: RoutineRun['state'], text: string): RoutineRun => ({ id: `${runState}-${text}`, at: '2026-12-11T08:00:00.000Z', state: runState, text, dest: { label: 'task', to: '/w/tasks/shop/r1' } })
+const routine = (over: Partial<Routine> = {}): Routine => ({
+  id: 'job:j1', title: 'Dependency updates', source: { kind: 'job', managerId: 'm1', job: { id: 'j1', name: 'Dependency updates', prompt: 'p', everyMinutes: 60, enabled: true } },
+  goalId: 'deps', on: true, pausedWithGoal: false, pending: false, when: 'Every hour', what: { kind: 'ask', prompt: 'p' }, report: 'every',
+  whenValue: { k: 'every', minutes: 60 }, raw: 'every 60m', triggerKind: 'schedule', runs7d: 1, runs: [], canRunNow: true, ...over,
+})
+const renderSection = () => render(
+  <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <MemoryRouter><GoalRoutines manager={workspace} goalId="deps" /></MemoryRouter>
+  </QueryClientProvider>,
+)
+
+describe('GoalRoutines (variant C)', () => {
+  beforeEach(() => {
+    state.routines = []
+    state.pending = []
+    state.settled = { status: 'done', result: 'Added job Nightly digest to Dependency updates' }
+    workspace = { id: 'm1', name: 'Synthetic', jobs: [], pendingActions: 1 } as unknown as ManagerSummary
+    vi.clearAllMocks()
+  })
+  afterEach(cleanup)
+
+  it('renders nothing for a goal without routines or proposals', () => {
+    state.routines = [routine({ goalId: 'other' })]
+    renderSection()
+    expect(document.querySelector('[data-slot="goal-panel-routines"]')).toBeNull()
+  })
+
+  it('shows schedule, last result linked to its task, state, Run now and the rest under ⋯', () => {
+    state.routines = [routine({ runs: [run('done', 'Opened 2 PRs')] })]
+    renderSection()
+    expect(screen.getByText('Routine')).toBeTruthy()
+    expect(screen.getByText('Active')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-routine-schedule"]')?.textContent).toBe('Every hour')
+    expect(screen.getByText('Opened 2 PRs')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Open task →' }).getAttribute('href')).toBe('/w/tasks/shop/r1')
+    expect(screen.getByRole('button', { name: /Run now/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'More for “Dependency updates”' })).toBeTruthy()
+  })
+
+  it('a failed last run says so and offers Run again', () => {
+    state.routines = [routine({ runs: [{ ...run('failed', 'Run failed'), why: 'Registry timed out' }] })]
+    renderSection()
+    expect(screen.getByText('Last run failed')).toBeTruthy()
+    expect(screen.getByText('Registry timed out')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Open failed run →' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Run again/ })).toBeTruthy()
+  })
+
+  it('a paused routine offers Resume and says it is not scheduled', () => {
+    state.routines = [routine({ on: false })]
+    renderSection()
+    expect(screen.getByText('Paused')).toBeTruthy()
+    expect(screen.getByText('Every hour · not scheduled')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Resume' }))
+    expect(state.setOn).toHaveBeenCalledWith(expect.objectContaining({ id: 'job:j1' }), true)
+  })
+
+  it('a job proposed for this goal waits here, and Approve and Not now answer its card', async () => {
+    state.pending = [{
+      id: 'card-1', seq: 3, at: '2026-12-11T08:00:00.000Z', kind: 'action', status: 'pending',
+      action: { type: 'add-job', name: 'Nightly digest', prompt: 'Summarize the day', everyMinutes: 1440, goalId: 'deps' },
+    } as ManagerMessage]
+    renderSection()
+    expect(await screen.findByText('Nightly digest')).toBeTruthy()
+    expect(screen.getByText('Waiting for your approval')).toBeTruthy()
+    expect(screen.getByText('Every day · after approval')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(state.decide).toHaveBeenCalledWith('m1', 'card-1', 'approve'))
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+    await waitFor(() => expect(state.decide).toHaveBeenCalledWith('m1', 'card-1', 'reject'))
+  })
+
+  const card = (): ManagerMessage => ({
+    id: 'card-1', seq: 3, at: '2026-12-11T08:00:00.000Z', kind: 'action', status: 'pending',
+    action: { type: 'add-job', name: 'Nightly digest', prompt: 'Summarize the day', everyMinutes: 1440, goalId: 'deps' },
+  } as ManagerMessage)
+  const openMenu = async () => {
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More for “Dependency updates”' }), { button: 0, pointerType: 'mouse' })
+    return screen.findAllByRole('menuitem')
+  }
+
+  it('Approve on a pending card says the routine is on when the card settled done', async () => {
+    state.pending = [card()]
+    renderSection()
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith('“Nightly digest” is on.'))
+  })
+
+  it.each([
+    ['failed', { status: 'failed', result: 'a manager holds at most 32 jobs' }, 'a manager holds at most 32 jobs'],
+    ['added but not linked', { status: 'done', result: 'Added job Nightly digest, not linked to its goal: that goal no longer exists' }, 'Added job Nightly digest, not linked to its goal: that goal no longer exists'],
+  ] as const)('Approve that %s shows the reason as a danger toast, never "is on"', async (_name, settled, reason) => {
+    state.pending = [card()]
+    state.settled = settled
+    renderSection()
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith(reason, { tone: 'danger' }))
+    expect(state.toast).not.toHaveBeenCalledWith('“Nightly digest” is on.')
+  })
+
+  it('approvalOutcome reads the settled card', () => {
+    expect(approvalOutcome({ status: 'done', result: 'Added job X to Y' })).toEqual({ ok: true })
+    expect(approvalOutcome({ status: 'failed' })).toEqual({ ok: false, reason: 'The routine was not added.' })
+  })
+
+  it('the ⋯ menu pauses an active routine', async () => {
+    state.routines = [routine({ runs: [run('done', 'Opened 1 PR')] })]
+    renderSection()
+    const items = await openMenu()
+    expect(items.map((item) => item.textContent)).toEqual(['Pause', 'Edit schedule', 'Open in Routines', 'Remove…'])
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Pause' }))
+    expect(state.setOn).toHaveBeenCalledWith(expect.objectContaining({ id: 'job:j1' }), false)
+  })
+
+  it('Edit schedule saves a new interval inline and an unchanged one does nothing', async () => {
+    state.routines = [routine()]
+    renderSection()
+    await openMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit schedule' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
+    expect(state.edit).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-slot="goal-routine-edit"]')).toBeNull()
+
+    await openMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit schedule' }))
+    fireEvent.click(await screen.findByRole('combobox', { name: 'How often it runs' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Every 2 hours' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(state.edit).toHaveBeenCalledWith(expect.objectContaining({ id: 'job:j1' }), { when: { k: 'every', minutes: 120 } })
+  })
+
+  it('Edit schedule on a daily or weekly routine opens its sheet in Routines instead', async () => {
+    state.routines = [routine({ whenValue: { k: 'daily', at: '09:00' }, when: 'Every day at 09:00' })]
+    renderSection()
+    await openMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit schedule' }))
+    expect(state.navigate).toHaveBeenCalledWith('/ws/m1/routines?routine=job%3Aj1')
+    expect(document.querySelector('[data-slot="goal-routine-edit"]')).toBeNull()
+  })
+
+  it('Remove… asks first: Keep leaves it, Remove removes it', async () => {
+    state.routines = [routine()]
+    renderSection()
+    await openMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove…' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep' }))
+    expect(state.remove).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-slot="goal-routine-remove"]')).toBeNull()
+    await openMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove…' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+    expect(state.remove).toHaveBeenCalledWith(expect.objectContaining({ id: 'job:j1' }))
+  })
+
+  it('a running run says when it started and links its task; a queued one says Queued; neither offers a run button', () => {
+    state.routines = [routine({ runs: [run('running', 'Running'), run('done', 'Opened 1 PR')] })]
+    const { unmount } = renderSection()
+    expect(screen.getByText('Running now')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-routine-last"]')?.textContent).toMatch(/^Started .+Open its task →$/)
+    expect(document.querySelector('[data-slot="goal-routine-primary"]')).toBeNull()
+    unmount()
+    state.routines = [routine({ runs: [run('queued', 'Queued'), run('done', 'Opened 1 PR')] })]
+    renderSection()
+    expect(document.querySelector('[data-slot="goal-routine-last"]')?.textContent).toMatch(/^Queued/)
+  })
+
+  it('"Last runs (N)" folds the run history open and shut', () => {
+    state.routines = [routine({ runs: [run('done', 'Opened 2 PRs'), run('nothing', 'Nothing to do'), run('failed', 'Timed out')] })]
+    renderSection()
+    const toggle = screen.getByRole('button', { name: 'Last runs (3) ▸' })
+    expect(document.querySelector('[data-slot="goal-routine-history"]')).toBeNull()
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelectorAll('[data-slot="goal-routine-history"] li')).toHaveLength(3)
+    fireEvent.click(toggle)
+    expect(document.querySelector('[data-slot="goal-routine-history"]')).toBeNull()
+  })
+
+  it('an enabled job in an inactive workspace says so, with no Resume and no Pause', async () => {
+    workspace = { ...workspace, inactive: { since: '2026-12-10T08:00:00.000Z' } } as ManagerSummary
+    state.routines = [routine({ on: false })]
+    renderSection()
+    expect(screen.getByText('Workspace inactive')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-routine-inactive"]')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull()
+    const items = await openMenu()
+    expect(items.map((item) => item.textContent)).toEqual(['Edit schedule', 'Open in Routines', 'Remove…'])
+  })
+
+  it('Resume on a job paused by hand in an inactive workspace says it runs once the workspace is active again', async () => {
+    workspace = { ...workspace, inactive: { since: '2026-12-10T08:00:00.000Z' } } as ManagerSummary
+    state.routines = [routine({ on: false, runs: [run('done', 'Opened 1 PR')], source: { kind: 'job', managerId: 'm1', job: { id: 'j1', name: 'Dependency updates', prompt: 'p', everyMinutes: 60, enabled: false } } })]
+    renderSection()
+    fireEvent.click(screen.getByRole('button', { name: 'Resume' }))
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith('“Dependency updates” is on. It runs once the workspace is active again.'))
+  })
+
+  it('a queued run reads Queued, not Running now', () => {
+    state.routines = [routine({ runs: [run('queued', 'Queued'), run('done', 'Opened 1 PR')] })]
+    renderSection()
+    expect(document.querySelector('[data-slot="goal-routine-state"]')?.textContent).toBe('Queued')
+  })
+
+  it('offers no Edit schedule on an event automation', async () => {
+    state.routines = [routine({ source: { kind: 'automation', projectId: 'p', automationId: 'a1', automationKind: 'github' } as unknown as Routine['source'], triggerKind: 'github-event', whenValue: null, when: 'When a pull request opens' })]
+    renderSection()
+    const items = await openMenu()
+    expect(items.map((item) => item.textContent)).not.toContain('Edit schedule')
+  })
+
+  it('never renders a non-web run destination as a link', () => {
+    state.routines = [routine({ runs: [{ ...run('done', 'Report'), dest: { label: 'x', href: 'javascript:void 0' } }] })]
+    renderSection()
+    expect(document.querySelector('[data-slot="goal-routine-run-link"]')).toBeNull()
+    expect(document.querySelector('a[href^="javascript:"]')).toBeNull()
+  })
+})

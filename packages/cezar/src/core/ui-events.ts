@@ -21,6 +21,7 @@
  * This module is pure vocabulary: no runtime imports, no runner coupling.
  * Mirrored into `packages/api-client/src/protocol/`.
  */
+import type { QuestionClosed } from '@open-mercato/cezar-contract';
 
 /** The backend that produced a session — mirrors `RunnerId` in
  *  `agent-runner.ts` (kept structurally identical; a type-level test
@@ -366,7 +367,7 @@ export interface UiAskQuestion {
 export interface UiAskClosedEvent {
   type: 'ask.closed';
   requestId: string;
-  reason: 'answered' | 'dismissed' | 'replaced' | 'retracted' | 'expired' | 'ended';
+  reason: QuestionClosed['reason'];
   detail?: string;
   replacedBy?: string;
   answer?: string;
@@ -387,6 +388,18 @@ export function askClosedEvent(
   };
 }
 
+/** What a publishing question would publish, shown in its card (contract `questionPreviewSchema`). */
+export interface UiAskPreview {
+  kind?: 'review' | 'comment' | 'pr-body' | 'release-note' | 'other';
+  summary?: string;
+  recommendation?: { state?: 'comment' | 'approve' | 'request-changes'; reason: string };
+  body?: string;
+  items?: Array<{ id?: string; file?: string; line?: number; body: string; hunk?: string; severity?: string }>;
+  prUrl?: string;
+  report?: string;
+  links?: Array<{ label: string; url: string }>;
+}
+
 /**
  * The agent asked the user a structured multiple-choice question via a
  * `CEZ:ASK` marker (spec `2026-07-18-askuser-across-runners`). Emitted by the
@@ -399,6 +412,8 @@ export interface UiAskRequestedEvent {
   type: 'ask.requested';
   requestId: string;
   questions: UiAskQuestion[];
+  /** What the card would publish; absent on an ordinary question. */
+  preview?: UiAskPreview;
   /** Who asks: absent = the agent (a `CEZ:ASK` marker); `'workflow'` = a graph gate or
    *  question node (spec 2026-09-30-workflow-node-editor) — the card says so. */
   source?: 'workflow';

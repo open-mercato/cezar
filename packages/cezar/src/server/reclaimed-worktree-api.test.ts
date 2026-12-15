@@ -81,12 +81,14 @@ describe('a reclaimed review run', () => {
     expect(commits.commits.map((c) => c.subject)).toEqual(['work']);
     const commit = await apiRequest(app, `/api/v1/runs/${id}/commit/${commits.commits[0]!.sha}`);
     expect(commit.status).toBe(200);
+    // The Changes tab too: the kept branch's committed changes, so its count matches its body.
     const changes = await apiRequest(app, `/api/v1/runs/${id}/changes`);
-    expect(changes.status).toBe(409);
-    const error = ((await changes.json()) as { error: string }).error;
-    expect(error).toContain('was reclaimed');
-    expect(error).toContain('Continue restores it');
-    expect(error).not.toContain('could not be restored');
+    expect(changes.status).toBe(200);
+    const body = (await changes.json()) as { files: Array<{ path: string; patch: string }>; stat: { files: number }; fromBranch?: string };
+    expect(body.files.map((file) => file.path)).toEqual(['feature.txt']);
+    expect(body.files[0]!.patch).toContain('+the work');
+    expect(body.stat.files).toBe(1);
+    expect(body.fromBranch).toBe(store.getRun(id)!.branch);
     expect(existsSync(store.getRun(id)!.worktreePath!)).toBe(false);
     expect(store.getRun(id)?.worktreeReclaimedAt).toBeDefined();
   });
@@ -99,6 +101,12 @@ describe('a reclaimed review run', () => {
     expect(createDraftPr).not.toHaveBeenCalled();
     expect(existsSync(store.getRun(id)!.worktreePath!)).toBe(false);
     expect(await (await apiRequest(app, `/api/v1/runs/${id}/diff`)).text()).toContain('reclaimed');
+    // No branch left to read: the Changes tab says why, and the cockpit hides its count.
+    const changes = await apiRequest(app, `/api/v1/runs/${id}/changes`);
+    expect(changes.status).toBe(409);
+    const error = ((await changes.json()) as { error: string }).error;
+    expect(error).toContain('was reclaimed');
+    expect(error).toContain('Continue restores it');
   });
 
   it('still opens its pull request, restoring the tree from the kept branch', async () => {
