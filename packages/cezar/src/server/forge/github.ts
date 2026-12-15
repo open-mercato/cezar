@@ -2305,8 +2305,8 @@ export function forgetRefStatus(repoRoot: string, number: number): void {
   for (const key of mergeStateCache.keys()) if (thisPr(key)) mergeStateCache.delete(key);
   for (const key of mergeStateReads.keys()) {
     if (!thisPr(key)) continue;
+    abandonedMergeReads.add(mergeStateReads.get(key)!.token);
     mergeStateReads.delete(key);
-    mergeStateEpoch.set(key, (mergeStateEpoch.get(key) ?? 0) + 1);
   }
   forgetBranchPrs(repoRoot);
 }
@@ -3796,9 +3796,9 @@ export function detectGithubCached(repoRoot: string): ForgeAvailability | null {
 
 const mergeStateCache = new Map<string, { at: number; value: ForgePrMergeStateResult }>();
 /** One read per PR at a time: two merge boxes, a chat card and a manager check share it. */
-const mergeStateReads = new Map<string, Promise<ForgePrMergeStateResult>>();
-/** Bumped when `forgetRefStatus` abandons a read in flight; that read then caches nothing. */
-const mergeStateEpoch = new Map<string, number>();
+const mergeStateReads = new Map<string, { read: Promise<ForgePrMergeStateResult>; token: object }>();
+/** Reads `forgetRefStatus` abandoned: they finish but cache nothing. Weak, so nothing to clear. */
+const abandonedMergeReads = new WeakSet<object>();
 const mergeInflight = new Set<string>();
 const MERGE_CACHE_MS = 15_000;
 
@@ -4205,7 +4205,6 @@ async function branchUnprotected(repoRoot: string, repo: string, base: string, p
 export function __clearMergeStateCacheForTests(): void {
   mergeStateCache.clear();
   mergeStateReads.clear();
-  mergeStateEpoch.clear();
   mergePolicyCache.clear();
   mergeQueueCache.clear();
 }
@@ -4256,10 +4255,12 @@ export async function fetchPrMergeState(
   const hit = mergeStateCache.get(key);
   if (!refresh && hit && Date.now() - hit.at < MERGE_CACHE_MS) return hit.value;
   const pending = refresh ? undefined : mergeStateReads.get(key);
-  if (pending) return pending;
-  const read = readPrMergeState(repoRoot, repoRef, number, refresh, target, key);
-  mergeStateReads.set(key, read);
-  void read.finally(() => { if (mergeStateReads.get(key) === read) mergeStateReads.delete(key); });
+  if (pending) return pending.read;
+  const token = {};
+  const read = readPrMergeState(repoRoot, repoRef, number, refresh, target, key, token);
+  const entry = { read, token };
+  mergeStateReads.set(key, entry);
+  void read.finally(() => { if (mergeStateReads.get(key) === entry) mergeStateReads.delete(key); });
   return read;
 }
 
@@ -4270,8 +4271,8 @@ async function readPrMergeState(
   refresh: boolean,
   target: string,
   key: string,
+  token: object,
 ): Promise<ForgePrMergeStateResult> {
-  const epoch = mergeStateEpoch.get(key) ?? 0;
   try {
     // The core fields ONLY (#969) — `statusCheckRollup` is deliberately absent. It used to ride
     // along here, and on a token that cannot read its contexts `gh` exits 1 with empty stdout,
@@ -4336,7 +4337,7 @@ async function readPrMergeState(
       if (closed !== 'open') mergeQueueCache.delete(key);
       evictGithubProjectCaches(repoRoot);
     }
-    if ((mergeStateEpoch.get(key) ?? 0) === epoch) mergeStateCache.set(key, { at: Date.now(), value });
+    if (!abandonedMergeReads.has(token)) mergeStateCache.set(key, { at: Date.now(), value });
     if (closed === 'merged' || closed === 'closed') {
       reportPrClosed(repoRoot, number, closed);
       reportPrObservation(repoRoot, parsedPr.url, { at: new Date().toISOString(), status: closed });
