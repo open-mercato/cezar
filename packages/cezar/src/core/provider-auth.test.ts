@@ -2222,6 +2222,63 @@ describe('inconclusive probe reports', () => {
     }
   });
 
+  // #2801: macOS Gatekeeper kills unapproved binaries with SIGKILL on Cancel; retrying pops a second modal.
+  it('does not retry SIGKILL or exit 137 on darwin, while still retrying on linux', async () => {
+    for (const result of [
+      { stdout: '', stderr: '', exitCode: null, signal: 'SIGKILL' },
+      { stdout: '', stderr: '', exitCode: 137 },
+    ]) {
+      const onInconclusive = vi.fn();
+      const darwinRun = vi.fn(codexOnly(result));
+      const darwinService = new ProviderAuthService({ platform: 'darwin', runCommand: darwinRun, onInconclusive });
+      const darwinRow = (await darwinService.status({ refresh: true })).providers.find((p) => p.provider === 'codex');
+      expect(darwinRow).toMatchObject({ status: 'unknown', hint: expect.stringContaining('interrupted') });
+      expect(darwinRun.mock.calls.filter(([executable]) => executable === 'codex')).toHaveLength(1);
+      expect(onInconclusive).not.toHaveBeenCalled();
+
+      const linuxRun = vi.fn(codexOnly(result));
+      const linuxService = new ProviderAuthService({ platform: 'linux', runCommand: linuxRun, onInconclusive });
+      const linuxRow = (await linuxService.status({ refresh: true })).providers.find((p) => p.provider === 'codex');
+      expect(linuxRow).toMatchObject({ status: 'unknown', hint: expect.stringContaining('interrupted') });
+      expect(linuxRun.mock.calls.filter(([executable]) => executable === 'codex')).toHaveLength(2);
+    }
+  });
+
+  // #2801: unapproved macOS-quarantined Mach-O CLIs must never be spawned by background auth probes.
+  it('skips spawning quarantined providers, omits telemetry reports, and self-heals once approved', async () => {
+    let quarantined = true;
+    const onInconclusive = vi.fn();
+    const probeJunie = vi.fn(async () => ({ connected: true }));
+    const runCommand = vi.fn(async (executable: string) => (
+      executable === 'codex'
+        ? connectedResults.codex!
+        : { stdout: '', stderr: '', exitCode: null, errorCode: 'ENOENT' }
+    ));
+    const service = new ProviderAuthService({
+      platform: 'darwin',
+      runCommand,
+      probeJunie,
+      onInconclusive,
+      isQuarantined: (executable) => quarantined && (executable === 'codex' || executable === 'junie'),
+    });
+
+    const first = await service.status({ refresh: true });
+    const codexFirst = first.providers.find((p) => p.provider === 'codex');
+    const junieFirst = first.providers.find((p) => p.provider === 'junie');
+    expect(codexFirst).toMatchObject({ status: 'unknown', hint: expect.stringContaining('Gatekeeper') });
+    expect(junieFirst).toMatchObject({ status: 'unknown', hint: expect.stringContaining('Gatekeeper') });
+    expect(runCommand.mock.calls.filter(([executable]) => executable === 'codex')).toHaveLength(0);
+    expect(probeJunie).not.toHaveBeenCalled();
+    expect(onInconclusive).not.toHaveBeenCalled();
+
+    quarantined = false;
+    const second = await service.status({ refresh: true });
+    expect(second.providers.find((p) => p.provider === 'codex')?.status).toBe('connected');
+    expect(second.providers.find((p) => p.provider === 'junie')?.status).toBe('connected');
+    expect(runCommand.mock.calls.filter(([executable]) => executable === 'codex')).toHaveLength(1);
+    expect(probeJunie).toHaveBeenCalledTimes(1);
+  });
+
   // Telemetry e316b141: claude and codex timed out together on a busy Windows host, then both
   // answered `--version` at once — a stall from the concurrent burst, not a CLI defect.
   it('asks a timed-out CLI once more with a longer budget', async () => {

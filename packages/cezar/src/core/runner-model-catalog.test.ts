@@ -16,6 +16,32 @@ describe('RunnerModelCatalog', () => {
     expect(discover).toHaveBeenCalledTimes(3);
   });
 
+  // #2801: a page load must not pop a Gatekeeper dialog; the user's refresh may.
+  it('does not launch a blocked CLI unasked, and resumes once unblocked', async () => {
+    let blocked: string | null = 'quarantined';
+    const discover = vi.fn().mockResolvedValue(models);
+    const catalog = new RunnerModelCatalog({ adapters: { codex: { discover, blocked: () => blocked } } });
+    await expect(catalog.get('codex')).resolves.toMatchObject({ source: 'unavailable', models: [], reason: 'quarantined' });
+    await expect(catalog.refresh('codex')).resolves.toMatchObject({ source: 'unavailable' });
+    expect(discover).not.toHaveBeenCalled();
+    blocked = null;
+    await expect(catalog.get('codex')).resolves.toMatchObject({ source: 'live', models });
+  });
+
+  it('keeps a stale list instead of refreshing a newly blocked CLI, but reprobe still runs it', async () => {
+    let now = 0;
+    let blocked: string | null = null;
+    const discover = vi.fn().mockResolvedValue(models);
+    const catalog = new RunnerModelCatalog({ adapters: { codex: { discover, blocked: () => blocked } }, now: () => now });
+    await catalog.get('codex');
+    blocked = 'quarantined';
+    now = 6 * 60 * 1_000;
+    await expect(catalog.get('codex')).resolves.toMatchObject({ source: 'cache', stale: true, models });
+    expect(discover).toHaveBeenCalledTimes(1);
+    await expect(catalog.reprobe('codex')).resolves.toMatchObject({ source: 'live' });
+    expect(discover).toHaveBeenCalledTimes(2);
+  });
+
   it('reprobe re-discovers now but keeps the last good list when the probe fails', async () => {
     const discover = vi.fn().mockResolvedValueOnce(models).mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce([{ id: 'composer', label: 'Composer', description: '' }]);
