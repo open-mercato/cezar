@@ -362,3 +362,22 @@ describe('tracker event draft', () => {
     expect(draft.trackerTrigger).toBeUndefined()
   })
 })
+
+describe('prepare scripts', () => {
+  it('round-trips a pinned cron and its prepare block without the server-owned pins', () => {
+    const draft = fromDefinition({
+      ...SCHEDULE_DEF,
+      schedule: { type: 'cron', expr: '0 18 L * *' },
+      timeZone: 'Asia/Tokyo',
+      prepare: { run: 'bash scripts/audit.sh', agentWhen: 'always', pins: [{ path: 'scripts/audit.sh', sha256: 'a'.repeat(64) }] },
+    })
+    expect(draft.prepare).toEqual({ run: 'bash scripts/audit.sh', agentWhen: 'always' })
+    expect(toBody(draft)).toMatchObject({
+      schedule: { type: 'cron', expr: '0 18 L * *' },
+      timeZone: 'Asia/Tokyo',
+      prepare: { run: 'bash scripts/audit.sh', agentWhen: 'always' },
+    })
+    expect(toBody({ ...draft, kind: 'github' })).not.toHaveProperty('prepare')
+    expect(toBody(fromDefinition(SCHEDULE_DEF))).not.toHaveProperty('prepare')
+  })
+})

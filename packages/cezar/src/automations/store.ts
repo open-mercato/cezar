@@ -9,11 +9,13 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import lockfile from 'proper-lockfile';
 import { renameSyncWithRetry } from '../fs-rename.ts';
 import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
 import { join } from 'node:path';
+import type { AutomationInFlightRun } from './paused-work.ts';
+import { removePrepareState } from './prepare-lifecycle.ts';
 import {
   automationDefinitionSchema,
   automationDefinitionsFileSchema,
@@ -28,7 +30,11 @@ import {
 import type { GithubCandidate } from './github-poller.ts';
 import type { TrackerAutomationCandidate } from './tracker-poller.ts';
 
-const DEFINITIONS = 'automations.json';
+export const AUTOMATION_DEFINITIONS = 'automations.json';
+/** Prepare-script definitions, mirrored (spec 2026-12-15-automation-prepare-scripts § Downgrade). */
+export const AUTOMATION_ACTIONS = 'automations-actions.json';
+const DEFINITIONS = AUTOMATION_DEFINITIONS;
+const ACTIONS = AUTOMATION_ACTIONS;
 const STATE = 'automation-state.json';
 const RECEIPTS = 'automation-receipts.ndjson';
 const LOG = 'automation-log.ndjson';
@@ -48,6 +54,7 @@ const RETENTION_MS = 90 * 24 * 60 * 60 * 1_000;
 
 type DefinitionsFile = ReturnType<typeof automationDefinitionsFileSchema.parse>;
 type StateFile = ReturnType<typeof automationStateFileSchema.parse>;
+type PrepareLeaseMetadata = Pick<AutomationInFlightRun, 'occurrenceAt' | 'trigger'> & { preview?: true };
 
 export interface AutomationStoreOptions {
   warn?: (message: string) => void;
@@ -64,6 +71,7 @@ export class AutomationStore {
   private definitions = new Map<string, AutomationDefinition>();
   private warned = new Set<string>();
   private logSeq = 0;
+  private logCache?: { version: string; rows: AutomationLogRecord[] };
   private readonly now: () => Date;
   private readonly secrets = collectSecretValues();
 
@@ -141,6 +149,8 @@ export class AutomationStore {
         // #1818: an old client's explicit single schedule REPLACES the union. Retaining an
         // unknown list would make its successful edit leave hidden triggers firing.
         ...(input.schedule && input.schedules === undefined ? { schedules: undefined } : {}),
+        // Likewise a schedule edit without a zone goes back to the machine's clock.
+        ...(input.schedule && input.timeZone === undefined ? { timeZone: undefined } : {}),
         ...(Array.isArray(input.schedules) ? { schedule: input.schedule ?? input.schedules[0] } : {}),
         id,
         revision: current.revision + 1,
@@ -153,9 +163,10 @@ export class AutomationStore {
       // an edit would skip the widening re-poll that makes the narrowed filter take effect, so the very
       // remediation the log prescribes would silently do nothing (#982).
       if (this.state(id)) {
-        const timingChanged = JSON.stringify(schedulesOf(current)) !== JSON.stringify(schedulesOf(definition));
+        const timingChanged = JSON.stringify(schedulesOf(current)) !== JSON.stringify(schedulesOf(definition))
+          || current.timeZone !== definition.timeZone;
         this.setState(id, (state) => ({ ...state, revision: definition.revision, pinnedCursor: undefined,
-          ...(timingChanged ? { nextRunAt: undefined } : {}),
+          ...(timingChanged ? { nextRunAt: undefined, previewHeldOccurrenceAt: undefined } : {}),
         }));
       }
       // Baseline and definition publish under one lease; readers snapshot under that lease too.
@@ -277,12 +288,15 @@ export class AutomationStore {
     if (!mutation) throw new Error('automation mutation conflict: a launch is in progress');
     try {
       this.loadDefinitions();
-      if (!this.definitions.delete(id)) return false;
+      const definition = this.definitions.get(id);
+      if (!definition) return false;
+      this.definitions.delete(id);
       this.definitionsFile.tombstones = {
         ...this.definitionsFile.tombstones,
         [id]: this.now().toISOString(),
       };
       this.persistDefinitions();
+      removePrepareState(this.dataDir, id);
       return true;
     } finally { this.loadDefinitions(); mutation.release(); }
   }
@@ -378,7 +392,7 @@ export class AutomationStore {
 
   logs(options: { automationId?: string; result?: AutomationLogRecord['result']; event?: AutomationLogRecord['event']; since?: string; cursor?: number; limit?: number } = {}): AutomationLogRecord[] {
     const limit = Math.min(Math.max(options.limit ?? 100, 1), 100);
-    return this.readNdjson(LOG, automationLogRecordSchema)
+    return this.logRows()
       .filter((row) => !options.automationId || row.automationId === options.automationId)
       .filter((row) => !options.result || row.result === options.result)
       .filter((row) => !options.event || row.event === options.event)
@@ -388,24 +402,79 @@ export class AutomationStore {
       .reverse();
   }
 
+  /** Every row since `since`, uncapped: a week's stats must see every round, not the newest 100. */
+  logsSince(since: string): AutomationLogRecord[] {
+    return this.logRows().filter((row) => row.ts >= since);
+  }
+
+  /** One snapshot and one pass for the list's capped per-automation history and uncapped stats. */
+  listLogRows(ids: readonly string[], since: string): { latestById: Map<string, AutomationLogRecord[]>; statsRows: AutomationLogRecord[] } {
+    const latestById = new Map(ids.map(id => [id, [] as AutomationLogRecord[]]));
+    const statsRows: AutomationLogRecord[] = [];
+    const rows = this.logRows();
+    for (let index = rows.length - 1; index >= 0; index--) {
+      const row = rows[index]!;
+      const recent = latestById.get(row.automationId);
+      const inPage = recent !== undefined && recent.length < 100;
+      if (inPage) recent.push(row);
+      if (inPage || row.ts >= since) statsRows.push(row);
+    }
+    return { latestById, statsRows };
+  }
+
+  private logRows(): AutomationLogRecord[] {
+    let version: string;
+    try {
+      const { dev, ino, size, mtimeNs, ctimeNs } = statSync(join(this.dataDir, LOG), { bigint: true });
+      version = `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+    } catch {
+      this.logCache = undefined;
+      return this.readNdjson(LOG, automationLogRecordSchema);
+    }
+    if (this.logCache?.version === version) return this.logCache.rows;
+    const rows = this.readNdjson(LOG, automationLogRecordSchema);
+    this.logCache = { version, rows };
+    return rows;
+  }
+
   compact(): void {
     const cutoff = this.now().getTime() - RETENTION_MS;
     const latest = [...this.latestReceipts().values()].filter(
       (row) => Date.parse(row.updatedAt) >= cutoff || (this.get(row.automationId)?.kind === 'tracker'),
     );
     this.rewriteNdjson(RECEIPTS, latest);
-    const logs = this.readNdjson(LOG, automationLogRecordSchema);
+    const logs = this.logRows();
     this.rewriteNdjson(LOG, logs.slice(-10_000));
   }
 
   maybeCompact(): void {
-    if (this.receipts().length > 20_000 || this.readNdjson(LOG, automationLogRecordSchema).length > 10_500) {
+    if (this.receipts().length > 20_000 || this.logRows().length > 10_500) {
       this.compact();
     }
   }
 
   acquireMutationLease(): AutomationLease | undefined {
     return this.acquireLease(10 * 60_000, MUTATION_LOCK);
+  }
+
+  /** While a script runs the project poll lease is free, but its automation stays in flight. */
+  acquirePrepareLease(id: string, occurrence: Required<Pick<PrepareLeaseMetadata, 'occurrenceAt' | 'trigger'>> & { preview?: true }): AutomationLease | undefined {
+    return this.tryAcquireLease(this.prepareLeasePath(id), GUARD_STALE_MS, occurrence);
+  }
+
+  preparingRun(id: string): AutomationInFlightRun | undefined {
+    const path = this.prepareLeasePath(id);
+    try {
+      if (Date.now() - statSync(`${path}${GUARD_SUFFIX}`).mtimeMs >= GUARD_STALE_MS) return undefined;
+    } catch { return undefined; }
+    const owner = readLeaseMetadata(path);
+    if (!owner?.pid || !(this.options.processAlive ?? isProcessAlive)(owner.pid)) return undefined;
+    return { status: owner.preview ? 'previewing' : 'preparing', ...(owner.occurrenceAt ? { occurrenceAt: owner.occurrenceAt } : {}), ...(owner.trigger ? { trigger: owner.trigger } : {}) };
+  }
+
+  private prepareLeasePath(id: string): string {
+    const key = createHash('sha256').update(id).digest('hex');
+    return join(this.dataDir, `automation-prepare-${key}.lock`);
   }
 
   /**
@@ -419,9 +488,9 @@ export class AutomationStore {
     return this.tryAcquireLease(join(this.dataDir, filename), staleAfterMs);
   }
 
-  private tryAcquireLease(path: string, staleAfterMs: number): AutomationLease | undefined {
+  private tryAcquireLease(path: string, staleAfterMs: number, occurrence?: PrepareLeaseMetadata): AutomationLease | undefined {
     try {
-      return this.createLease(path, staleAfterMs);
+      return this.createLease(path, staleAfterMs, occurrence);
     } catch {
       // A held, live, malformed, or unrecoverable guard reports busy. The lock primitive owns
       // stale recovery and performs it under its cross-platform atomic mkdir protocol (#998).
@@ -429,7 +498,7 @@ export class AutomationStore {
     }
   }
 
-  private createLease(path: string, staleAfterMs: number): AutomationLease {
+  private createLease(path: string, staleAfterMs: number, occurrence?: PrepareLeaseMetadata): AutomationLease {
     let compromised = false;
     const releaseGuard = lockfile.lockSync(path, {
       lockfilePath: `${path}${GUARD_SUFFIX}`,
@@ -448,7 +517,9 @@ export class AutomationStore {
       const existed = existsSync(path);
       const previous = existed ? readLeaseMetadata(path) : undefined;
       const ageMs = existed ? Math.max(0, this.now().getTime() - statSync(path).mtimeMs) : 0;
-      if (previous?.pid === process.pid || (previous?.pid && (this.options.processAlive ?? isProcessAlive)(previous.pid))) {
+      // Prepare leases take their liveness from the heartbeat. Once the guard is ours,
+      // old metadata can name a recycled PID and must not prevent recovery.
+      if (!occurrence && (previous?.pid === process.pid || (previous?.pid && (this.options.processAlive ?? isProcessAlive)(previous.pid)))) {
         throw new Error('lease is held by a live process');
       }
       if (existed && !previous?.pid && ageMs < staleAfterMs) {
@@ -463,7 +534,7 @@ export class AutomationStore {
         }
       }
       this.options.beforeLeaseMetadataWrite?.(path);
-      writeLeaseMetadataExclusive(path, JSON.stringify({ pid: process.pid, token, startedAt: this.now().toISOString() }));
+      writeLeaseMetadataExclusive(path, JSON.stringify({ pid: process.pid, token, startedAt: this.now().toISOString(), ...occurrence }));
       return new AutomationLease(path, token, releaseGuard, () => !compromised);
     } catch (error) {
       try { releaseGuard(); } catch { /* guard was already recovered */ }
@@ -478,7 +549,7 @@ export class AutomationStore {
       version: 1,
       states: {},
     });
-    const logs = this.readNdjson(LOG, automationLogRecordSchema);
+    const logs = this.logRows();
     this.logSeq = logs.at(-1)?.seq ?? 0;
   }
 
@@ -488,7 +559,10 @@ export class AutomationStore {
       version: 1,
       automations: [],
     });
-    for (const raw of this.definitionsFile.automations) {
+    const mirror = existsSync(join(this.dataDir, ACTIONS))
+      ? this.readJson(ACTIONS, automationDefinitionsFileSchema, { version: 1, automations: [] })
+      : undefined;
+    for (const raw of definitionRows(this.definitionsFile, mirror)) {
       const parsed = automationDefinitionSchema.safeParse(raw);
       if (parsed.success) this.definitions.set(parsed.data.id, parsed.data);
       else this.warnOnce('definitions', 'Ignored an invalid GitHub automation definition.');
@@ -497,7 +571,13 @@ export class AutomationStore {
 
   private persistDefinitions(): void {
     this.pruneTombstones();
-    this.definitionsFile.automations = [...this.definitions.values()];
+    const definitions = [...this.definitions.values()];
+    // Mirror first: a crash between the two writes leaves the mirror a superset, never short.
+    const actions = definitions.filter((definition) => definition.prepare);
+    if (actions.length || existsSync(join(this.dataDir, ACTIONS))) {
+      this.atomicJson(ACTIONS, { version: 1, automations: actions.map(encodeDefinition) });
+    }
+    this.definitionsFile.automations = definitions.map(encodeDefinition);
     this.atomicJson(DEFINITIONS, this.definitionsFile);
   }
 
@@ -615,12 +695,15 @@ function writeLeaseMetadataExclusive(path: string, contents: string): void {
 }
 
 /** Metadata written by `acquireLease`, or an empty object for malformed state. */
-function readLeaseMetadata(path: string): { pid?: number; token?: string } | undefined {
+function readLeaseMetadata(path: string): { pid?: number; token?: string } & PrepareLeaseMetadata | undefined {
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { pid?: unknown; token?: unknown } | null;
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
     return {
       pid: typeof parsed?.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed.pid : undefined,
       token: typeof parsed?.token === 'string' ? parsed.token : undefined,
+      ...(typeof parsed?.occurrenceAt === 'string' && Number.isFinite(Date.parse(parsed.occurrenceAt)) ? { occurrenceAt: parsed.occurrenceAt } : {}),
+      ...(parsed?.trigger === 'schedule' || parsed?.trigger === 'catch-up' || parsed?.trigger === 'manual' ? { trigger: parsed.trigger } : {}),
+      ...(parsed?.preview === true ? { preview: true as const } : {}),
     };
   } catch {
     return {};
@@ -666,4 +749,46 @@ export class AutomationLease {
     }
     try { this.releaseGuard(); } catch { /* already released or recovered during shutdown */ }
   }
+}
+
+function rawId(raw: unknown): string | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const id = (raw as Record<string, unknown>).id;
+  return typeof id === 'string' && id ? id : undefined;
+}
+
+/** Recover rows dropped by an older cezar. An explicit primary row or deletion always wins. */
+export function definitionRows(primary: DefinitionsFile, mirror?: DefinitionsFile): unknown[] {
+  const rows = primary.automations.map(decodeDefinition);
+  const ids = new Set(primary.automations.map(rawId));
+  for (const raw of mirror?.automations ?? []) {
+    const id = rawId(raw);
+    if (!id || ids.has(id) || Object.hasOwn(primary.tombstones ?? {}, id)) continue;
+    const parsed = automationDefinitionSchema.safeParse(decodeDefinition(raw));
+    if (!parsed.success || !parsed.data.prepare) continue;
+    rows.push(parsed.data);
+    ids.add(id);
+  }
+  return rows;
+}
+
+/**
+ * On disk a prepare definition keeps its agent task under `action` and has no `task` key. Every
+ * released cezar requires `task`, so it ignores the row instead of starting the agent on every
+ * occurrence without the script — which would spend exactly what the script saves.
+ */
+export function encodeDefinition(definition: AutomationDefinition): unknown {
+  if (!definition.prepare) return definition;
+  const { task, prepare, ...rest } = definition;
+  return { ...rest, action: { prepare, task } };
+}
+
+export function decodeDefinition(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const record = raw as Record<string, unknown>;
+  const action = record.action;
+  if (record.task !== undefined || !action || typeof action !== 'object' || Array.isArray(action)) return raw;
+  const { action: _action, ...rest } = record;
+  const { prepare, task } = action as Record<string, unknown>;
+  return { ...rest, task, prepare };
 }
