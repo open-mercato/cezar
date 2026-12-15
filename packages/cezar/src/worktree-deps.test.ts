@@ -5,10 +5,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWorktreeWithOutcome, WORKTREES_DIR } from './git-worktree.ts';
 import { slimWorktree } from './runs/worktree-slim.ts';
-import { cloneWorktreeDeps, depsCloneNote, hasCachedDeps, populateDepsCache, sweepStaleDepsStaging, waitForDepsInstalls, type CloneDepsOptions, type DepsInstallFn } from './worktree-deps.ts';
+import { cloneWorktreeDeps, depsCloneNote, hasCachedDeps, populateDepsCache, removeStaleDepsStage, sweepStaleDepsStaging, waitForDepsInstalls, type CloneDepsOptions, type DepsInstallFn } from './worktree-deps.ts';
 
 // Lets a test refuse any rename INTO this path: the rollback putting a parked tree back.
-const fsHooks = vi.hoisted(() => ({ refuseRenameTo: '' }));
+// `syncRmCalls` counts recursive rmSync calls: the server must never block on a tree delete.
+const fsHooks = vi.hoisted(() => ({ refuseRenameTo: '', syncRmCalls: 0 }));
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
   return {
@@ -17,12 +18,17 @@ vi.mock('node:fs', async (original) => {
       if (fsHooks.refuseRenameTo && String(to) === fsHooks.refuseRenameTo) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
       fs.renameSync(from, to);
     },
+    rmSync: (path: import('node:fs').PathLike, opts?: import('node:fs').RmOptions) => {
+      if (opts?.recursive) fsHooks.syncRmCalls += 1;
+      fs.rmSync(path, opts);
+    },
   };
 });
 
 const dirs: string[] = [];
 afterEach(async () => {
   fsHooks.refuseRenameTo = '';
+  fsHooks.syncRmCalls = 0;
   await waitForDepsInstalls();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
@@ -209,7 +215,10 @@ describe('cloneWorktreeDeps — the cache is the only source', { timeout: 30_000
       execFileSync('cp', ['-R', src, dest]);
       if (src.includes('packages/app')) mkdirSync(join(a, 'packages/app/node_modules'));
     };
+    fsHooks.syncRmCalls = 0;
     expect(await cloneWorktreeDeps(a, { ...opts, clone })).toMatchObject({ status: 'skipped' });
+    // The landed root clone was removed (async, awaited) before the parked tree went back in its place.
+    expect(fsHooks.syncRmCalls).toBe(0);
     expect(existsSync(join(a, 'node_modules/.package-lock.json'))).toBe(true);
     expect(existsSync(join(a, 'node_modules/left-pad'))).toBe(false);
   });
@@ -260,10 +269,25 @@ describe('cloneWorktreeDeps — the cache is the only source', { timeout: 30_000
       if (calls === 2) throw new Error('ENOSPC');
       execFileSync('cp', ['-R', src, dest]);
     };
+    fsHooks.syncRmCalls = 0;
     expect(await cloneWorktreeDeps(b, { ...opts, clone: flaky })).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/clone failed/) });
+    expect(fsHooks.syncRmCalls).toBe(0);
     expect(existsSync(join(b, 'node_modules'))).toBe(false);
     expect(existsSync(join(b, 'packages/app/node_modules'))).toBe(false);
     expect(readdirSync(join(cacheDir, '.staging'))).toEqual([]);
+  });
+
+  it('removeStaleDepsStage deletes the stage off the event loop and never rejects', async () => {
+    const stage = join(temp('cez-deps-stage-'), '.cez-deps-x-4194305-0badc0de');
+    mkdirSync(join(stage, 'node_modules/pkg'), { recursive: true });
+    writeFileSync(join(stage, 'node_modules/pkg/index.js'), 'x');
+    fsHooks.syncRmCalls = 0;
+    const pending = removeStaleDepsStage(stage);
+    expect(pending).toBeInstanceOf(Promise);
+    await pending;
+    expect(existsSync(stage)).toBe(false);
+    expect(fsHooks.syncRmCalls).toBe(0);
+    await expect(removeStaleDepsStage(join(stage, 'gone'))).resolves.toBeUndefined();
   });
 
   it('keys on every manifest: a tree whose package.json differs misses', async () => {
