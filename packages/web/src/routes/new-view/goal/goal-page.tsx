@@ -498,6 +498,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   // Opened from another new-view page (Tasks, Now, Routines…): Back returns there, not to the chat.
   const location = useLocation()
   // The old settings#memory link opened the editor. New editor links use the query string.
+  const [settingsInPlace, setSettingsInPlace] = useState(false)
+  useEffect(() => setSettingsInPlace(false), [goalId])
   const memoryOpen = settingsOpen && (new URLSearchParams(location.search).get('memory') === 'edit' || location.hash === '#memory')
   const moreButton = useRef<HTMLButtonElement>(null)
   const checklistButton = useRef<HTMLButtonElement>(null)
@@ -1077,10 +1079,11 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       <GoalSettingsPopover
         workspace={manager}
         goalId={goalId}
-        open={settingsOpen && !memoryOpen}
+        open={(settingsOpen || settingsInPlace) && !memoryOpen}
         onOpenChange={(next) => {
-          if (next) void navigate(goalSettingsHref(manager.id, goalId), { replace: true })
-          else closeGoalSettings()
+          // The ⚙ opens the popover where it is: an open branch stays open (item-f9f4b6).
+          setSettingsInPlace(next)
+          if (!next && settingsOpen) closeGoalSettings()
         }}
         trigger={phone ? undefined : (
           <Button type="button" variant="ghost" size="icon-sm" aria-label="Goal settings" title="Goal settings" data-slot="goal-settings">

@@ -52,6 +52,7 @@ import type { Theme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+import { GoalSettingsPopover } from './goal-settings-page'
 
 import { useForYou } from './for-you'
 import { useWorkspaceGoals, type ShellGoal } from './goals-source'
@@ -59,7 +60,7 @@ import { Button } from '@/components/ui/button'
 import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { SaySomethingButton, useSayFlashClass } from './say-something-button'
-import { DESKTOP_FOR_YOU, doneGoalsPath, goalIdOf, goalPath, goalSettingsPath, NEW_VIEW_FOR_YOU, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspaceChatPath } from './paths'
+import { DESKTOP_FOR_YOU, doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_FOR_YOU, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspaceChatPath } from './paths'
 import { RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, subRowSize } from './sidebar-density'
 import { useSwitchView } from './view-preference'
@@ -250,7 +251,7 @@ function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: Man
   return (
     <div data-slot="new-view-goals" data-dense={dense || undefined} className={cn('mt-0.5 mb-2 ml-3.5 flex flex-col border-l border-border pl-2', subRowSize(dense).list)}>
       {open.map((goal) => (
-        <GoalRow key={goal.id} goal={goal} workspaceId={workspaceId} to={goalPath(workspaceId, goal.id)} current={goal.id === currentGoal} dense={dense} onNavigate={onNavigate} />
+        <GoalRow key={goal.id} goal={goal} workspace={workspace} to={goalPath(workspaceId, goal.id)} current={goal.id === currentGoal} dense={dense} onNavigate={onNavigate} />
       ))}
       {done > 0 ? (
         <SubRow to={doneGoalsPath(workspaceId)} current={pathname === doneGoalsPath(workspaceId)} icon={<CheckIcon className="size-3" aria-hidden="true" />} label="Done" count={done} dense={dense} onNavigate={onNavigate} />
@@ -260,8 +261,10 @@ function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: Man
   )
 }
 
-export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: { goal: ShellGoal; workspaceId: string; to: string; current: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
+export function GoalRow({ goal, workspace, to, current, dense, onNavigate }: { goal: ShellGoal; workspace: ManagerSummary; to: string; current: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
+  const workspaceId = workspace.id
   const flash = useSayFlashClass(workspaceId, goal.id)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   return (
     <div className="group/row relative">
       <IconTooltip label={goal.attentionReason ?? `${goal.title} · ${goal.kind === 'recurring' ? 'recurring' : 'one-off'}`} side="right">
@@ -278,13 +281,27 @@ export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: {
         </Link>
       </IconTooltip>
       {/* The goal's settings live on its row, not in the task header (the ⋯ held only Open and Settings). */}
-      <IconTooltip label="Goal settings" side="right">
-        <Button asChild variant="ghost" size="icon-sm" className={cn(ROW_MENU, 'size-6 text-muted-foreground opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100', current && 'opacity-100')}>
-          <Link to={goalSettingsPath(workspaceId, goal.id)} onClick={onNavigate} aria-label={`Settings for ${goal.title}`} data-slot="goal-row-settings">
+      {/* Opens the settings popover in place; it never navigates to the goal (item-f9f4b6). */}
+      <GoalSettingsPopover
+        workspace={workspace}
+        goalId={goal.id}
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        trigger={(
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Settings for ${goal.title}`}
+            title="Goal settings"
+            data-slot="goal-row-settings"
+            onClick={(event) => event.stopPropagation()}
+            className={cn(ROW_MENU, 'size-6 text-muted-foreground opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100', (current || settingsOpen) && 'opacity-100')}
+          >
             <SettingsIcon aria-hidden="true" />
-          </Link>
-        </Button>
-      </IconTooltip>
+          </Button>
+        )}
+      />
     </div>
   )
 }

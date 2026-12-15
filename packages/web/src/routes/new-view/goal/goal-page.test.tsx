@@ -577,6 +577,27 @@ describe('GoalPage on a phone', () => {
     expect(side().className).not.toContain('hidden')
   })
 
+  it('the header ⚙ opens the goal settings in place and keeps the open branch (item-f9f4b6)', () => {
+    mocks.phone = false
+    let pathname = ''
+    function Where() {
+      pathname = useLocation().pathname
+      return null
+    }
+    const page = <><Where /><GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} /></>
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1/tasks/alpha/r1/changes']}>
+          <Routes><Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={page} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(document.querySelector('[data-slot="goal-settings"]')!)
+    expect(pathname).toBe('/ws/ws/goals/g1/tasks/alpha/r1/changes')
+    expect(document.querySelector('[data-slot="goal-settings-popover"]')).not.toBeNull()
+    expect(screen.getByText('The task view')).toBeTruthy()
+  })
+
   it('the header title is plain text, not a link (item-879fef)', () => {
     mocks.phone = false
     const manager = managerFixture({ id: 'ws' })
