@@ -1,7 +1,6 @@
 import { execFile } from '../core/process-launch.ts';
-import { constants, copyFileSync, rmSync } from 'node:fs';
-import { lstat, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
-import type { FileHandle } from 'node:fs/promises';
+import { constants as fsConstants, copyFileSync, rmSync } from 'node:fs';
+import { lstat, open, readFile, readdir, readlink, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { stripInheritedEndpointEnv } from '../core/agent-env.ts';
@@ -103,6 +102,8 @@ export interface ChangesPayload {
   /** The commit the diff is measured against, resolved to a sha so the old side of an image can
    *  be fetched by it (`/files?raw=1&rev=`). Absent when the anchor does not resolve. */
   baseSha?: string;
+  /** The task's worktree was reclaimed: the kept branch these committed changes were read from. */
+  fromBranch?: string;
 }
 
 export type ChangesResult = { ok: true; changes: ChangesPayload } | { ok: false; error: string };
@@ -365,6 +366,39 @@ export async function collectChanges(
   } finally {
     if (scratchIndex) rmSync(scratchIndex, { force: true });
   }
+}
+
+/**
+ * A reclaimed task's changes, read from its kept branch in the repository without a checkout
+ * (spec 2026-11-19-worktree-disk-usage): what the branch committed since it left `baseBranch`.
+ * Tree-to-tree, so it reads no index and writes nothing. Uncommitted work went with the tree.
+ */
+export async function collectBranchChanges(
+  repoRoot: string,
+  baseBranch: string,
+  branch: string,
+  patchCap = PATCH_CAP,
+): Promise<ChangesResult> {
+  if (!isSafeGitRef(baseBranch) || !isSafeGitRef(branch)) return { ok: false, error: 'refusing option-like ref' };
+  const env = { GIT_OPTIONAL_LOCKS: '0' };
+  const mergeBase = await git(repoRoot, ['merge-base', baseBranch, branch], env);
+  const base = mergeBase.ok && mergeBase.stdout.trim() ? mergeBase.stdout.trim() : baseBranch;
+  const [nameStatus, numstat, patchOut] = await Promise.all([
+    git(repoRoot, ['diff', '--name-status', '-z', '-M', base, branch], env),
+    git(repoRoot, ['diff', '--numstat', '-z', '-M', base, branch], env),
+    git(repoRoot, ['diff', '--patch', '-M', '--no-color', base, branch], env),
+  ]);
+  for (const listing of [nameStatus, numstat, patchOut]) {
+    if (!listing.ok) return { ok: false, error: gitReason(listing, 'git diff failed') };
+  }
+  return {
+    ok: true,
+    changes: {
+      ...assemblePayload(nameStatus.stdout, numstat.stdout, patchOut.stdout, patchCap),
+      ...(isCommitSha(base) ? { baseSha: base } : {}),
+      fromBranch: branch,
+    },
+  };
 }
 
 /** Copy the repository's real index to `dest` — false when there is none to copy (no index file
@@ -711,6 +745,30 @@ async function sniffBinary(handle: FileHandle, size: number): Promise<boolean> {
   return buf.includes(0);
 }
 
+async function listWorktreeDir(dirPath: string, display: string): Promise<FilesResult> {
+  let dirents;
+  try {
+    dirents = await readdir(dirPath, { withFileTypes: true });
+  } catch {
+    return { kind: 'missing', error: `no such file or directory in the worktree: ${display || '/'}` };
+  }
+  const entries = (await mapWithConcurrency(dirents, FILESYSTEM_LISTING_CONCURRENCY, async (d): Promise<DirEntry | null> => {
+    if (d.name === '.git') return null;
+    if (d.isDirectory()) {
+      return { name: d.name, type: 'dir' };
+    } else if (d.isFile()) {
+      const size = await stat(join(dirPath, d.name))
+        .then((s) => s.size)
+        .catch(() => undefined);
+      return { name: d.name, type: 'file', ...(size !== undefined ? { size } : {}) };
+    }
+    // Symlinks, sockets, … deliberately omitted from the listing.
+    return null;
+  })).filter((entry): entry is DirEntry => entry !== null);
+  entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
+  return { kind: 'dir', path: display, entries };
+}
+
 /**
  * Directory listing or file content from inside `root`, traversal-safe:
  * anything resolving outside the root (dot-segments, absolute paths, NUL) is
@@ -735,77 +793,74 @@ export async function readWorktreePath(
   }
   const display = target === rootAbs ? '' : target.slice(rootAbs.length + 1).split(sep).join('/');
 
-  let info;
-  try {
-    info = await lstat(target, { bigint: true });
-  } catch {
-    return { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` };
-  }
-  if (info.isSymbolicLink()) {
-    return { kind: 'invalid', error: `symlinks are not served: ${display}` };
-  }
-  // Intermediate symlinked DIRECTORIES: `resolve()` never follows links and the `lstat` above
-  // only guards the final component, so a path through a symlinked dir (e.g. `link/secret.txt`
-  // where `link -> /etc`) would otherwise be served. Resolve the whole chain and re-check
-  // containment against the real root (#blocker-symlink-traversal).
-  let realTarget: string;
-  let realRoot: string;
-  try {
-    realTarget = await realpath(target);
-    realRoot = await realpath(rootAbs);
-  } catch {
-    return { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` };
-  }
-  if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
-    return { kind: 'invalid', error: `path escapes the worktree: ${relPath}` };
-  }
+  const checkContained = async (): Promise<{ ok: true; realTarget: string; realRoot: string } | { ok: false; result: FilesResult }> => {
+    // Intermediate symlinked DIRECTORIES: `resolve()` never follows links and `O_NOFOLLOW`
+    // only guards the final component, so a path through a symlinked dir (e.g. `link/secret.txt`
+    // where `link -> /etc`) would otherwise be served. Resolve the whole chain and re-check
+    // containment against the real root (#blocker-symlink-traversal).
+    let realTarget: string;
+    let realRoot: string;
+    try {
+      realTarget = await realpath(target);
+      realRoot = await realpath(rootAbs);
+    } catch {
+      return { ok: false, result: { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` } };
+    }
+    if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
+      return { ok: false, result: { kind: 'invalid', error: `path escapes the worktree: ${relPath}` } };
+    }
+    return { ok: true, realTarget, realRoot };
+  };
 
-  if (info.isDirectory()) {
-    const dirents = await readdir(target, { withFileTypes: true });
-    const entries = (await mapWithConcurrency(dirents, FILESYSTEM_LISTING_CONCURRENCY, async (d): Promise<DirEntry | null> => {
-      if (d.name === '.git') return null;
-      if (d.isDirectory()) {
-        return { name: d.name, type: 'dir' };
-      } else if (d.isFile()) {
-        const size = await stat(join(target, d.name))
-          .then((s) => s.size)
-          .catch(() => undefined);
-        return { name: d.name, type: 'file', ...(size !== undefined ? { size } : {}) };
-      }
-      // Symlinks, sockets, … deliberately omitted from the listing.
-      return null;
-    })).filter((entry): entry is DirEntry => entry !== null);
-    entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
-    return { kind: 'dir', path: display, entries };
-  }
-
-  if (!info.isFile()) return { kind: 'invalid', error: `not a regular file: ${display}` };
-
-  const rawImage = includeImageBytes && imageMimeType(display) !== null;
+  // Open first, then prove the descriptor is the contained file (#2006). O_NONBLOCK: a FIFO
+  // must not hang the open.
   let handle: FileHandle;
   try {
-    // No-follow guards the leaf; nonblocking avoids hanging on a replacement FIFO.
-    // Neither guards an ancestor swap, so the descriptor is bound to the lstat identity
-    // below (#2006). Flags absent on a platform contribute zero.
-    handle = await open(realTarget, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  } catch {
-    return { kind: 'invalid', error: `file changed or is unreadable: ${display}` };
+    handle = await open(target, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ELOOP') {
+      return { kind: 'invalid', error: `symlinks are not served: ${display}` };
+    }
+    if (code === 'EISDIR' || code === 'EPERM') {
+      // On Windows, opening a directory fails with EISDIR/EPERM instead of returning a handle.
+      const contained = await checkContained();
+      if (!contained.ok) return contained.result;
+      return listWorktreeDir(contained.realTarget, display);
+    }
+    return { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` };
   }
+
   try {
+    const contained = await checkContained();
+    if (!contained.ok) return contained.result;
+    // `open` may have followed an ancestor that was swapped back before `realpath` looked.
     const opened = await handle.stat({ bigint: true });
-    if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino) {
+    const validated = await lstat(contained.realTarget, { bigint: true }).catch(() => null);
+    // Linux names the opened object itself, which no later swap can change.
+    const openedPath = await readlink(`/proc/self/fd/${handle.fd}`).catch(() => null);
+    if (
+      opened.dev !== validated?.dev ||
+      opened.ino !== validated.ino ||
+      (openedPath !== null && openedPath !== contained.realRoot && !openedPath.startsWith(contained.realRoot + sep))
+    ) {
       return { kind: 'invalid', error: `file changed while opening: ${display}` };
     }
+    if (opened.isDirectory()) {
+      return listWorktreeDir(contained.realTarget, display);
+    }
+    if (!opened.isFile()) return { kind: 'invalid', error: `not a regular file: ${display}` };
     const size = Number(opened.size);
     const binary = await sniffBinary(handle, size).catch(() => true);
     const tooLarge = size > contentCap;
     // Raw image bytes come from this same descriptor; an over-cap image is never served raw.
-    const bytes = rawImage && !tooLarge ? await handle.readFile() : undefined;
+    const bytes = includeImageBytes && !tooLarge && imageMimeType(display) !== null ? await handle.readFile() : undefined;
+    const raw = bytes ? { bytes } : {};
     if (binary || tooLarge) {
-      return { kind: 'file', path: display, size, binary, tooLarge, ...(bytes ? { bytes } : {}) };
+      return { kind: 'file', path: display, size, binary, tooLarge, ...raw };
     }
     const content = bytes ? bytes.toString('utf8') : await handle.readFile('utf8');
-    return { kind: 'file', path: display, size, binary: false, tooLarge: false, content, ...(bytes ? { bytes } : {}) };
+    return { kind: 'file', path: display, size, binary: false, tooLarge: false, content, ...raw };
   } finally {
     await handle.close();
   }

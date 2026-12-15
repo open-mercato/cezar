@@ -50,4 +50,14 @@ describe('the GitHub PR changes API', () => {
     expect((await apiRequest(app, '/api/v1/github/prs/1/changes?refresh=true')).status).toBe(400);
     expect((await apiRequest(app, '/api/v1/github/prs/1/changes?refresh=1')).status).toBe(200);
   });
+
+  it('scopes earlier review threads to a task and degrades without contacting GitHub in dry run', async () => {
+    const app = createApp({ repoRoot, store, manager: {} as RunManager, version: 'test' });
+    const { id } = store.createRun({ title: 'Review #128', workflow: 'review-pr', task: 'Review it', steps: [] });
+    const path = `/api/v1/p/default/runs/${id}/review-threads`;
+    const response = await apiRequest(app, path);
+    expect(await response.json()).toEqual({ available: false, reason: 'Earlier threads are unavailable in dry-run mode.' });
+    expect((await apiRequest(app, `${path}?prUrl=not-a-pr`)).status).toBe(400);
+    expect((await apiRequest(app, '/api/v1/p/default/runs/missing/review-threads')).status).toBe(404);
+  });
 });

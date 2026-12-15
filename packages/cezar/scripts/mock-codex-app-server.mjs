@@ -69,7 +69,7 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
   } else if (msg.method === 'model/list') {
     send({ id: msg.id, result: { data: MODELS, nextCursor: null } });
   } else if (msg.method === 'thread/start' || msg.method === 'thread/resume' || msg.method === 'thread/fork') {
-    send({ id: msg.id, result: { thread: { id: msg.method === 'thread/start' ? threadId : msg.params?.threadId ?? threadId }, ...(isolated ? { approvalPolicy: 'never', cwd: process.cwd(), sandbox: { type: 'readOnly', networkAccess: false } } : {}) } });
+    send({ id: msg.id, result: { thread: { id: msg.method === 'thread/start' ? threadId : msg.params?.threadId ?? threadId }, ...(isolated ? { approvalPolicy: 'never', cwd: msg.params?.cwd ?? process.cwd(), sandbox: { type: 'readOnly', networkAccess: false } } : {}) } });
   } else if (msg.method === 'turn/start') {
     const text = msg.params?.input?.map?.((part) => part.text ?? '').join('\n') ?? '';
     runTurn(msg.id, text);

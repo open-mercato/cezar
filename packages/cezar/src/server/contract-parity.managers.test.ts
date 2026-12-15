@@ -9,17 +9,23 @@ import type {
   managerActivityResponseSchema,
   managerCancelTaskInputSchema,
   managerCancelTaskResponseSchema,
+  managerFailureCallInputSchema,
+  managerFailureCallResponseSchema,
   managerRetryTaskInputSchema,
   managerSwitchTaskInputSchema,
   managerCreateTaskInputSchema,
   managerFollowTaskInputSchema,
+  managerGoalTaskInputSchema,
+  managerGoalTaskResponseSchema,
   managerFollowTaskResponseSchema,
   managerConnectorsResponseSchema,
+  managerMemoryCompactionSchema,
   managerMemoryResponseSchema,
   managerCreateTaskResponseSchema,
   managerListResponseSchema,
   managerMessagesResponseSchema,
   managerOkResponseSchema,
+  managerJobRunResponseSchema,
   managerSendResponseSchema,
   managerProposeActionInputSchema,
   managerProposeActionResponseSchema,
@@ -28,7 +34,14 @@ import type {
   managerTaskDetailSchema,
   managerTaskMessageInputSchema,
   managerTaskMessageResponseSchema,
+  mergeWorkspaceInputSchema,
+  mergeWorkspaceResponseSchema,
+  putManagerMemoryInputSchema,
+  sayRouteInputSchema,
+  sayRouteResponseSchema,
   sendManagerMessageInputSchema,
+  undoMergeWorkspaceInputSchema,
+  undoMergeWorkspaceResponseSchema,
   updateManagerInputSchema,
 } from '@open-mercato/cezar-contract';
 import type { AppType } from './app-type.ts';
@@ -43,6 +56,7 @@ describe('src/contract/managers.ts matches the managers routes exactly', () => {
 
   type Managers = typeof client.api.v1.workspace.managers;
   type One = Managers[':id'];
+  type Say = typeof client.api.v1.workspace.say;
   type Ok = z.infer<typeof managerOkResponseSchema>;
   type Body<R extends { json: unknown }> = R['json'];
 
@@ -60,7 +74,9 @@ describe('src/contract/managers.ts matches the managers routes exactly', () => {
     Assert<Mutual<z.infer<typeof managerConnectorsResponseSchema>, InferResponseType<One['connectors']['$get'], 200>>>,
     Assert<Mutual<z.infer<typeof managerConnectorsResponseSchema>, InferResponseType<One['connectors']['refresh']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof managerMemoryResponseSchema>, InferResponseType<One['memory']['$get'], 200>>>,
+    Assert<Mutual<z.infer<typeof managerMemoryCompactionSchema>, InferResponseType<One['memory']['compact']['$get'], 200>>>,
     Assert<Mutual<z.infer<typeof managerMemoryResponseSchema>, InferResponseType<One['memory'][':key']['$put'], 200>>>,
+    Assert<Mutual<z.input<typeof putManagerMemoryInputSchema>, Body<InferRequestType<One['memory'][':key']['$put']>>>>,
     Assert<Mutual<z.infer<typeof managerMemoryResponseSchema>, InferResponseType<One['memory'][':key']['$delete'], 200>>>,
     Assert<Mutual<Ok, InferResponseType<One['actions'][':actionId']['decision']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof managerSnapshotSchema>, InferResponseType<One['snapshot']['$get'], 200>>>,
@@ -68,12 +84,18 @@ describe('src/contract/managers.ts matches the managers routes exactly', () => {
     Assert<Mutual<z.infer<typeof managerCreateTaskResponseSchema>, InferResponseType<One['tasks']['$post'], 201>>>,
     Assert<Mutual<z.infer<typeof managerTaskMessageResponseSchema>, InferResponseType<One['task-message']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof managerFollowTaskResponseSchema>, InferResponseType<One['follows']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof managerGoalTaskResponseSchema>, InferResponseType<One['goal-task']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof managerCancelTaskResponseSchema>, InferResponseType<One['task-cancel']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof managerFailureCallResponseSchema>, InferResponseType<One['failure-call']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof managerCreateTaskResponseSchema>, InferResponseType<One['task-switch']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof managerCreateTaskResponseSchema>, InferResponseType<One['task-retry']['$post'], 201>>>,
     Assert<Mutual<z.infer<typeof managerProposeActionResponseSchema>, InferResponseType<One['actions']['$post'], 201>>>,
     Assert<Mutual<Ok, InferResponseType<One['jobs'][':jobId']['$delete'], 200>>>,
+    Assert<Mutual<z.infer<typeof managerJobRunResponseSchema>, InferResponseType<One['jobs'][':jobId']['run']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof managerActivityResponseSchema>, InferResponseType<Managers['activity']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof mergeWorkspaceResponseSchema>, InferResponseType<One['merge']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof undoMergeWorkspaceResponseSchema>, InferResponseType<Managers['undo-merge']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof sayRouteResponseSchema>, InferResponseType<Say['route']['$post'], 200>>>,
 
     Assert<Mutual<z.input<typeof createManagerInputSchema>, Body<InferRequestType<Managers['$post']>>>>,
     Assert<Mutual<z.input<typeof updateManagerInputSchema>, Body<InferRequestType<One['$patch']>>>>,
@@ -82,11 +104,16 @@ describe('src/contract/managers.ts matches the managers routes exactly', () => {
     Assert<Mutual<z.input<typeof managerCreateTaskInputSchema>, Body<InferRequestType<One['tasks']['$post']>>>>,
     Assert<Mutual<z.input<typeof managerTaskMessageInputSchema>, Body<InferRequestType<One['task-message']['$post']>>>>,
     Assert<Mutual<z.input<typeof managerFollowTaskInputSchema>, Body<InferRequestType<One['follows']['$post']>>>>,
+    Assert<Mutual<z.input<typeof managerGoalTaskInputSchema>, Body<InferRequestType<One['goal-task']['$post']>>>>,
     Assert<Mutual<z.input<typeof managerCancelTaskInputSchema>, Body<InferRequestType<One['task-cancel']['$post']>>>>,
+    Assert<Mutual<z.input<typeof managerFailureCallInputSchema>, Body<InferRequestType<One['failure-call']['$post']>>>>,
     Assert<Mutual<z.input<typeof managerSwitchTaskInputSchema>, Body<InferRequestType<One['task-switch']['$post']>>>>,
     Assert<Mutual<z.input<typeof managerRetryTaskInputSchema>, Body<InferRequestType<One['task-retry']['$post']>>>>,
     Assert<Mutual<z.input<typeof managerProposeActionInputSchema>, Body<InferRequestType<One['actions']['$post']>>>>,
     Assert<Mutual<z.input<typeof managerActivityInputSchema>, Body<InferRequestType<Managers['activity']['$post']>>>>,
+    Assert<Mutual<z.input<typeof mergeWorkspaceInputSchema>, Body<InferRequestType<One['merge']['$post']>>>>,
+    Assert<Mutual<z.input<typeof undoMergeWorkspaceInputSchema>, Body<InferRequestType<Managers['undo-merge']['$post']>>>>,
+    Assert<Mutual<z.input<typeof sayRouteInputSchema>, Body<InferRequestType<Say['route']['$post']>>>>,
   ];
 
   it('is enforced by tsc, not at runtime', () => {

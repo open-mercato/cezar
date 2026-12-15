@@ -61,8 +61,13 @@ describe('ProjectAutomationScheduler', () => {
     const scheduler = new ProjectAutomationScheduler({ projectId: 'p', timeZone: 'UTC', store, github: { owner: 'acme', repo: 'demo', poller: { poll: async () => ({ candidates: [candidate], truncated: false, pages: 1 }) } as never }, launch });
     await scheduler.check(definition);
     await scheduler.check(definition);
+    await scheduler.check(definition);
     expect(launch).toHaveBeenCalledTimes(1);
     expect(store.latestReceipts().get('one:event')).toMatchObject({ status: 'launched', runId: 'run' });
+    // A re-read of the handled item logs once, not once per poll, in plain words.
+    const duplicates = store.logs({ automationId: definition.id, result: 'duplicate' });
+    expect(duplicates).toHaveLength(1);
+    expect(duplicates[0]?.reason).toBe('Already handled: a task was already started for this event.');
   });
 
   it('deduplicates review-request bursts that straddle two polls', async () => {
@@ -117,7 +122,7 @@ describe('ProjectAutomationScheduler', () => {
     expect(store.logs({ automationId: definition.id, result: 'duplicate' })[0]).toMatchObject({
       event: 'pull_request.review_requested',
       githubNumber: 8,
-      reason: 'A durable receipt already exists for this automation and pull request review-request burst.',
+      reason: 'Already handled: a review was already requested on this pull request.',
     });
   });
 

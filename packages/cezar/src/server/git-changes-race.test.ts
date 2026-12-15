@@ -36,6 +36,29 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 import { readWorktreePath } from './git-changes.ts';
 
+/** Run `replace` at the first read of the next opened handle: validation is over by then. */
+function atFirstRead(replace: () => void): void {
+  boundary.afterOpen = () => {
+    const handle = boundary.handles.at(-1);
+    if (!handle) throw new Error('expected an open handle');
+    let pending = true;
+    const swap = () => {
+      if (pending) replace();
+      pending = false;
+    };
+    const read = handle.read.bind(handle);
+    const readFile = handle.readFile.bind(handle);
+    vi.spyOn(handle, 'read').mockImplementation(((...args: Parameters<typeof read>) => {
+      swap();
+      return read(...args);
+    }) as typeof handle.read);
+    vi.spyOn(handle, 'readFile').mockImplementation(((...args: Parameters<typeof readFile>) => {
+      swap();
+      return readFile(...args);
+    }) as typeof handle.readFile);
+  };
+}
+
 describe('readWorktreePath — checked file identity (CodeQL 29)', () => {
   let dir: string;
   let root: string;
@@ -82,6 +105,31 @@ describe('readWorktreePath — checked file identity (CodeQL 29)', () => {
     expect((await readWorktreePath(root, 'sub/file.txt')).kind).toBe('invalid');
   });
 
+  /** `sub` points outside while the file is opened, then is restored before validation. */
+  function swapAroundOpen(): void {
+    renameSync(join(root, 'sub'), join(root, 'old-sub'));
+    symlinkSync(dir, join(root, 'sub'));
+    boundary.afterOpen = () => {
+      rmSync(join(root, 'sub'));
+      renameSync(join(root, 'old-sub'), join(root, 'sub'));
+    };
+  }
+
+  it.skipIf(process.platform === 'win32')('rejects an outside file opened through an ancestor swapped back before validation', async () => {
+    swapAroundOpen();
+    expect((await readWorktreePath(root, 'sub/file.txt')).kind).toBe('invalid');
+  });
+
+  it.skipIf(process.platform !== 'linux')('rejects it even when the ancestor is swapped out again for the identity check', async () => {
+    swapAroundOpen();
+    boundary.afterResolve = () => {
+      // Fires on `realpath(target)`, so the identity `lstat` follows the link outside again.
+      renameSync(join(root, 'sub'), join(root, 'old-sub'));
+      symlinkSync(dir, join(root, 'sub'));
+    };
+    expect((await readWorktreePath(root, 'sub/file.txt')).kind).toBe('invalid');
+  });
+
   it('rejects a different regular file installed after validation', async () => {
     boundary.afterResolve = () => {
       renameSync(target, `${target}.old`);
@@ -99,10 +147,10 @@ describe('readWorktreePath — checked file identity (CodeQL 29)', () => {
   });
 
   it('keeps sniffing and content on the original descriptor after pathname replacement', async () => {
-    boundary.afterOpen = () => {
+    atFirstRead(() => {
       renameSync(target, `${target}.old`);
       writeFileSync(target, 'SECRET\n');
-    };
+    });
     expect(await readWorktreePath(root, 'sub/file.txt')).toEqual({
       kind: 'file', path: 'sub/file.txt', size: 5, binary: false, tooLarge: false, content: 'safe\n',
     });
@@ -169,10 +217,10 @@ describe('readWorktreePath — checked file identity (CodeQL 29)', () => {
   it('returns raw image bytes from the validated descriptor', async () => {
     const png = join(root, 'sub', 'a.png');
     writeFileSync(png, Buffer.from([0, 1, 2]));
-    boundary.afterOpen = () => {
+    atFirstRead(() => {
       renameSync(png, `${png}.old`);
       writeFileSync(png, 'SECRET');
-    };
+    });
     const r = await readWorktreePath(root, 'sub/a.png', undefined, true);
     expect(r).toMatchObject({ kind: 'file', binary: true, bytes: Buffer.from([0, 1, 2]) });
   });

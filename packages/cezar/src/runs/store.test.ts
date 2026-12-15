@@ -11,25 +11,6 @@ import { setConfiguredRunRetention } from './history-pools.ts';
 
 import type { RunRecord } from './store.ts';
 
-/** Every store a case opens schedules its debounced runs.json write 300ms out, and every case
- *  removes its data dir in `afterEach` — so the timer fires into a deleted directory and logs
- *  "failed to save runs.json" after the case settled. A log landing while the worker tears down
- *  fails the whole run (`EnvironmentTeardownError: Closing rpc while "onUserConsoleLog" was
- *  pending`, the 0.13.0 release run). Cancel what is still pending once each case ends. */
-const openedStores = new Set<RunStore>();
-const openStore = RunStore.open.bind(RunStore);
-RunStore.open = (dataDir, opts) => {
-  const store = openStore(dataDir, opts);
-  openedStores.add(store);
-  return store;
-};
-afterEach(() => {
-  for (const store of openedStores) {
-    clearTimeout((store as unknown as { saveTimer: NodeJS.Timeout | null }).saveTimer ?? undefined);
-  }
-  openedStores.clear();
-});
-
 /** A minimal pre-#389 record, exactly as an old runs.json holds it — no
  *  titleSummary, no diffStat. Loading it must keep working (additive proof). */
 const LEGACY_RUN = {
@@ -3066,7 +3047,7 @@ describe('RunStore — janitor cost once its answer is settled (#540)', () => {
     expect({ ...store.getRun(run.id), lastSeq: before?.lastSeq }).toEqual(before);
   });
 
-  it('skips the haystack once both candidate working sets are capped, even without a created PR', () => {
+  it('keeps scanning at both caps while no PR was created (#2773)', () => {
     const store = RunStore.open(dataDir);
     const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
     for (let n = 1; n <= 8; n += 1) {
@@ -3082,8 +3063,9 @@ describe('RunStore — janitor cost once its answer is settled (#540)', () => {
 
     store.appendEvent(run.id, { type: 'text', text: `new ${issue(9)} and https://github.com/o/r/pull/9` });
 
-    expect(trackPrs).not.toHaveBeenCalled();
-    expect(trackIssues).not.toHaveBeenCalled();
+    expect(trackPrs).toHaveBeenCalled();
+    expect(trackIssues).toHaveBeenCalled();
+    expect(store.getRun(run.id)?.referencedPrCandidates).toHaveLength(8);
   });
 
   it('keeps seeding issueNumber while a resolved issue has none, even at the cap', () => {
@@ -3405,5 +3387,65 @@ describe('step tool-policy persistence', () => {
       expect(store.getRun(LEGACY_RUN.id)?.steps[0]?.toolPolicy).toEqual({ allowedTools: ['Read'] });
       store.flush();
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('declared PR past the candidate cap (#2773)', () => {
+  let dataDir: string;
+  beforeEach(() => {
+    dataDir = mkdtempSync(join(tmpdir(), 'cez-pr-cap-'));
+  });
+  afterEach(() => rmSync(dataDir, { recursive: true, force: true }));
+
+  const pr = (n: number, repo = 'o/r') => `https://github.com/${repo}/pull/${n}`;
+
+  function surveyedRun() {
+    const store = RunStore.open(dataDir);
+    const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    for (let n = 1; n <= 8; n += 1) store.appendEvent(run.id, { type: 'text', text: `see ${pr(n)}` });
+    return { store, run };
+  }
+
+  const marker = (store: RunStore, id: string) => store.getRun(id)?.prRefs?.find((r) => r.origin === 'marker');
+
+  it('resolves a URL printed before the declaration', () => {
+    const { store, run } = surveyedRun();
+    store.appendEvent(run.id, { type: 'tool-result', result: pr(99) });
+    store.appendEvent(run.id, { type: 'text', text: `see ${pr(100)}` });
+
+    store.applyMarkerRefs(run.id, { pr: 99 });
+
+    expect(store.getRun(run.id)?.referencedPullRequestUrl).toBe(pr(99));
+    expect(marker(store, run.id)?.url).toBe(pr(99));
+    expect(store.getRun(run.id)?.pullRequestUrl).toBeUndefined();
+  });
+
+  it('resolves a URL printed after the declaration', () => {
+    const { store, run } = surveyedRun();
+    store.applyMarkerRefs(run.id, { pr: 99 });
+
+    store.appendEvent(run.id, { type: 'text', text: `see ${pr(99)}` });
+
+    expect(store.getRun(run.id)?.referencedPullRequestUrl).toBe(pr(99));
+    expect(marker(store, run.id)?.url).toBe(pr(99));
+  });
+
+  it('keeps the survey guard without a declaration', () => {
+    const { store, run } = surveyedRun();
+    store.appendEvent(run.id, { type: 'text', text: `see ${pr(99)}` });
+
+    expect(store.getRun(run.id)?.referencedPrCandidates).toHaveLength(8);
+    expect(store.getRun(run.id)?.referencedPullRequestUrl).toBeUndefined();
+  });
+
+  it('drops a marker URL once the repo handle proves it foreign', () => {
+    const { store, run } = surveyedRun();
+    store.appendEvent(run.id, { type: 'text', text: `see ${pr(99, 'x/other')}` });
+    store.applyMarkerRefs(run.id, { pr: 99 });
+
+    store.setRepoHandle({ owner: 'o', name: 'r' });
+
+    expect(store.getRun(run.id)?.referencedPullRequestUrl).toBeUndefined();
+    expect(marker(store, run.id)?.url).toBeUndefined();
   });
 });

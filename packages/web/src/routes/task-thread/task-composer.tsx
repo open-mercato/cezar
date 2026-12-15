@@ -2,10 +2,11 @@ import { useMemo, type CSSProperties, type ReactNode, type Ref } from 'react'
 
 import { useSkills } from '@/api/queries'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
-import { Composer } from '@/components/composer/composer'
+import { Composer, type ComposerHandle } from '@/components/composer/composer'
 import type { ComposerOptionRow } from '@/components/composer/composer-options'
 import { toast } from '@/components/ui/toaster'
 import { Link } from '@/lib/project-router'
+import { isClosedAfterInactivity, taskStateText } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 
 import { useActiveProviderAvailability } from './active-provider'
@@ -43,6 +44,7 @@ export function TaskComposer({
   getMentionCandidates,
   onSendingChange,
   onOpenComment,
+  composerRef,
 }: {
   run: ApiRun
   draft: Draft
@@ -54,6 +56,7 @@ export function TaskComposer({
   onSendingChange?: (sending: boolean) => void
   /** Passed to the chips — see `DiffCommentChips.onOpen`. */
   onOpenComment?: (comment: DiffComment) => void
+  composerRef?: Ref<ComposerHandle> | undefined
 }) {
   // The legacy session-open rule (web/app.js `updateDetail`): the composer can deliver while the
   // engine owns a live session — running queues the message, waiting answers it. A queued run's
@@ -112,6 +115,8 @@ export function TaskComposer({
   return (
     <>
       <Composer
+        ref={composerRef}
+        draftKey={`task:${run.id}:composer`}
         // The draft store's first host (#939). Controlled on BOTH seams — text and attachments — so
         // leaving the task mid-sentence and coming back restores the message exactly as it was left.
         // `draft.submit` wraps the real send: the optimistic clear only becomes a cleared draft once
@@ -170,6 +175,8 @@ export function TaskComposer({
         stop={stoppable ? { label: 'Stop the run', onStop: stopRun.request, pending: stopRun.pending } : undefined}
         placeholder={
           queued ? 'Add to the prompt — sent when the run starts…'
+          // Writing reopens it: a message to an idle park, or a Continue to a legacy close.
+          : isClosedAfterInactivity(run) && (sessionOpen || continuable) ? `${taskStateText('closed_after_inactivity', run)}…`
           : continuable ? 'Continue — add a prompt, or send to just reopen the session…'
           : run.status === 'waiting' ? 'Reply — / for skills, @ for files…'
           : 'Message the agent — / for skills, @ for files…'
@@ -214,7 +221,7 @@ export function TaskDock({
       data-floating={floating || undefined}
       style={style}
       className={cn(
-        'sticky bottom-[var(--kb,0px)] z-10 bg-background px-3 pt-1 pb-2 max-md:border-t max-md:border-border md:px-6 md:pt-1.5 md:pb-4',
+        'sticky bottom-[var(--kb,0px)] z-10 min-w-0 bg-background px-3 pt-1 pb-2 max-md:border-t max-md:border-border md:px-6 md:pt-1.5 md:pb-4',
         floating && 'pointer-events-none bg-transparent max-md:border-t-0 [&_[data-slot=composer]]:shadow-lg',
         className,
       )}
@@ -222,7 +229,7 @@ export function TaskDock({
       {overlay}
       <div
         className={cn(
-          'mx-auto flex w-full max-w-[var(--measure)] flex-col gap-1.5 md:gap-2.5',
+          'mx-auto flex w-full min-w-0 max-w-[var(--measure)] flex-col gap-1.5 md:gap-2.5 [&>*]:min-w-0',
           floating && 'pointer-events-auto',
         )}
       >
