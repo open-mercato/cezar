@@ -436,7 +436,7 @@ function PresetRow({
               type="button"
               aria-label={`Delete preset ${preset.name}`}
               onClick={() => onDelete(preset.id)}
-              className="inline-flex size-4 items-center justify-center rounded-full text-soft-foreground opacity-0 transition-opacity group-hover/preset:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100"
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-soft-foreground hover:bg-muted hover:text-foreground"
             >
               <XIcon aria-hidden="true" className="size-3" />
             </button>

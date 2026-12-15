@@ -243,6 +243,15 @@ afterEach(() => {
 })
 
 describe('harness review route', () => {
+  it('explains a missing review without repeating the ledger error', async () => {
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) =>
+      String(input).endsWith('/harness') ? json({ error: 'no harness ledger for this run' }, 404) : json(run))
+    renderRoute()
+    expect(await screen.findByText('No review data available')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Back to task' }).getAttribute('href')).toBe('/tasks/r1')
+    expect(screen.queryByText(/harness ledger/i)).toBeNull()
+  })
+
   it('colors completed council verdicts by the review result', async () => {
     stubApi()
     const { container } = renderRoute()

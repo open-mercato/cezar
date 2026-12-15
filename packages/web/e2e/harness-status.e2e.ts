@@ -96,7 +96,8 @@ describe('harness status layout in a real browser', () => {
 
   it('keeps the timeline summary clear of the close button at 320px', () => {
     browser.setViewport(320, 780)
-    browser.waitForFunction('window.innerWidth === 320')
+    browser.goto(`${projectUrl}/tasks/${runId}`)
+    browser.waitForFunction(`document.querySelector('[data-slot="harness-timeline-toggle"]') !== null`)
     browser.evaluate(`document.querySelector('[data-slot="harness-timeline-toggle"]').scrollIntoView({ block: 'center', behavior: 'instant' })`)
     browser.click('[data-slot="harness-timeline-toggle"]')
     browser.waitForFunction(`document.querySelector('[data-slot="harness-timeline"] h2 + span') !== null`)
@@ -136,7 +137,7 @@ describe('harness status layout in a real browser', () => {
     })()`)).toBe(true)
   })
 
-  it('keeps the preset role labels separate from the model names at 320px', () => {
+  it('keeps preset deletion visible without hover and separates labels from models at 320px', () => {
     browser.setViewport(320, 780)
     browser.goto(`${projectUrl}/new`)
     browser.waitForFunction(`document.querySelector('[data-slot="multi-model-tab"]') !== null`)
@@ -148,7 +149,11 @@ describe('harness status layout in a real browser', () => {
     browser.fill('[placeholder*="preset name"]', 'Dashboard reviewers')
     browser.press('Enter')
     const chip = '[data-slot="harness-presets"] button[aria-pressed]'
-    browser.waitForFunction(`document.querySelector('${chip}') !== null`)
+    browser.waitForFunction(`document.querySelector('${chip}') && !document.querySelector('[placeholder*="preset name"]')`)
+    const remove = '[aria-label="Delete preset Dashboard reviewers"]'
+    browser.hover(save)
+    browser.waitForFunction(`document.querySelector('${remove}').getAnimations().length === 0`)
+    expect(browser.evaluate(`getComputedStyle(document.querySelector('${remove}')).opacity`)).toBe('1')
     browser.hover(chip)
     const preview = '[data-slot="harness-preset-preview"]'
     browser.waitForFunction(`document.querySelector('${preview}').offsetWidth > 0`)

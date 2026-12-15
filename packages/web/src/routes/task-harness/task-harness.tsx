@@ -27,6 +27,7 @@ import { CenteredState } from '@/components/centered-state'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
+import { Link } from '@/lib/project-router'
 import { cn } from '@/lib/utils'
 
 import { RunHeader } from '../task-thread/run-header'
@@ -47,9 +48,11 @@ import {
 function HarnessLoadState({
   pending,
   error,
+  runId,
 }: {
   pending: boolean
   error?: Error | null
+  runId?: string
 }) {
   const notFound = error instanceof ApiError && error.status === 404
   return (
@@ -63,13 +66,18 @@ function HarnessLoadState({
         tone={error && !notFound ? 'danger' : 'neutral'}
         title={
           pending ? 'Loading harness state…'
-          : notFound ? 'No harness ledger'
+          : notFound ? 'No review data available'
           : 'Could not load the harness'
         }
         subtitle={
-          error?.message ??
-          'Reading the durable run ledger. Long-running progress resumes from this state after a restart.'
+          pending ? 'Reading the saved progress for this task.'
+          : notFound ? undefined : error?.message
         }
+        action={notFound && runId ? (
+          <Button asChild variant="outline" size="sm">
+            <Link to={`/tasks/${runId}`}>Back to task</Link>
+          </Button>
+        ) : null}
       />
     </div>
   )
@@ -557,7 +565,7 @@ export function TaskHarnessReviewRoute() {
   const { id, run, harness, ledger } = useHarnessRouteState()
   if (run.isPending || (run.data?.harness && harness.isPending)) return <HarnessLoadState pending />
   if (run.isError || harness.isError || !run.data || !ledger) {
-    return <HarnessLoadState pending={false} error={(run.error ?? harness.error) as Error | undefined} />
+    return <HarnessLoadState pending={false} runId={run.data?.id} error={run.error ?? harness.error} />
   }
   return (
     <HarnessPage run={run.data} ledger={ledger} tab="review">
