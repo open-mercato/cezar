@@ -310,16 +310,6 @@ interface RowInfo {
   endpointState?: ManagerAccountLimit['endpointState'];
 }
 
-/** A merge proposed while its PR's checks ran: proposed again once they finish. */
-interface ChecksHold {
-  id: string;
-  managerId: string;
-  action: Extract<ManagerActionRequest, { type: 'merge-pr' }>;
-  reason?: string;
-  sources: ManagerTaskSource[];
-  since: number;
-}
-
 interface ChainPlan {
   rows: ChainRow[];
   infos: RowInfo[];
@@ -359,6 +349,10 @@ const REPORT_REASON_LIMIT = 300;
 const TASK_REPORT_TEXT_LIMIT = 8_000;
 /** Events closer than this share one follow-up turn: a tree settling, a burst of finishes. At 2 s,
  *  ~18% of goal-thread cards still landed 2-30 s after another and each bought its own turn. */
+type ManagerChecksHold = ManagerState['checksHolds'][number];
+const sameHoldPr = (held: ManagerActionRequest, action: Extract<ManagerActionRequest, { type: 'merge-pr' }>) =>
+  held.type === 'merge-pr' && held.projectId === action.projectId && held.number === action.number;
+
 /** Merges › Wait for checks: how often held PRs and waiting cards are re-read, and how long a hold lasts. */
 const CHECKS_POLL_MS = 60_000;
 const CHECKS_HOLD_MS = 6 * 60 * 60_000;
@@ -873,8 +867,6 @@ export class ManagerEngine {
   private readonly autoMergeBlocked = new Map<string, string>();
   /** Automatic merges in flight, by manager, project and PR: a repeat call is refused, never run twice. */
   private readonly autoMerging = new Set<string>();
-  /** Merges held while their checks run (Merges › Wait for checks), by manager, project and PR. In memory only. */
-  private readonly checksHolds = new Map<string, ChecksHold>();
   private checksTimer?: NodeJS.Timeout;
   private checksTicking = false;
   /** Merge cards whose Resolve conflicts is being checked now, and when each was last checked. */
@@ -6172,8 +6164,11 @@ export class ManagerEngine {
     return { ok: true, result, action: { ...action, resultGoalId: goal.id } };
   }
 
-  /** `checksDone`: the checks of a held merge finished; `judgedHead` is the head the manager proposed. */
-  async propose(id: string, input: ManagerProposeActionInput, turnToken?: string, options?: { checksDone?: { judgedHead?: string } }): Promise<ProposeResult | ManagerRefusal> {
+  /**
+   * `checksDone`: the checks of a held merge finished. `judgedHead` is the head the manager proposed;
+   * `unjudged` marks a held card whose new commits nobody judged.
+   */
+  async propose(id: string, input: ManagerProposeActionInput, turnToken?: string, options?: { checksDone?: { judgedHead?: string; unjudged?: true } }): Promise<ProposeResult | ManagerRefusal> {
     const scope = await this.toolScope(id, actionProject(input.action), true);
     if ('error' in scope) return scope;
     const refused = accessRefusal(scope.manager, input.action);
@@ -6193,7 +6188,8 @@ export class ManagerEngine {
       : stamped;
     let fallback: { outcome: 'fallback'; result: string } | undefined;
     // Commits pushed while a held merge waited: nobody judged them, so they get a card, never an automatic merge.
-    const unjudged = action.type === 'merge-pr' && options?.checksDone?.judgedHead !== undefined && options.checksDone.judgedHead !== action.headSha;
+    const unjudged = action.type === 'merge-pr' && (options?.checksDone?.unjudged === true
+      || (options?.checksDone?.judgedHead !== undefined && options.checksDone.judgedHead !== action.headSha));
     if (action.type === 'merge-pr') {
       const sources = this.actionSources(action, input.reason ?? '', scope.source?.runs() ?? []);
       const mode = this.mergeModeFor(scope.manager, sources, action);
@@ -6202,7 +6198,7 @@ export class ManagerEngine {
       }
       if (!options?.checksDone && this.mergeWaitForChecksFor(scope.manager, sources, action)) {
         const checks = await this.prChecks(action.projectId, action.number);
-        if (checks?.running) return this.holdForChecks(id, action, input.reason, sources);
+        if (checks?.running) return this.holdForChecks(id, action, input.reason, sources, false);
       }
       // Any open PR in a connected project, the user's own or a contributor's they review (#2755).
       if (mode === 'auto' && !unjudged) {
@@ -6289,6 +6285,7 @@ export class ManagerEngine {
     };
     this.publish(id, message, true);
     if (action.type === 'merge-pr') {
+      this.armChecksTimer();
       this.managerActed(id, { prs: [{ projectId: action.projectId, number: action.number }] }, `you proposed merging #${action.number} since`);
       const skipCard = messageSkipCard(id, message);
       if (skipCard) await this.deps.clearAttentionSkip?.(skipCard.key, id);
@@ -6476,19 +6473,23 @@ export class ManagerEngine {
     }
   }
 
-  /** Holds a merge until its checks finish: no card meanwhile, and a card already shown steps back. */
-  private holdForChecks(id: string, action: Extract<ManagerActionRequest, { type: 'merge-pr' }>, reason: string | undefined, sources: ManagerTaskSource[]): ProposeResult {
-    const key = `${id}\0${action.projectId}\0${action.number}`;
-    const existing = this.checksHolds.get(key);
-    const hold: ChecksHold = {
+  /**
+   * Holds a merge until its checks finish: no card meanwhile, and a card already shown steps back.
+   * `unjudged`: the card held new commits nobody judged (`autoMergeHeld`), so it must come back as a
+   * card; a deliberate proposal (`false`) judges the head and clears it. Kept in the manager's state.
+   */
+  private holdForChecks(id: string, action: Extract<ManagerActionRequest, { type: 'merge-pr' }>, reason: string | undefined, sources: ManagerTaskSource[], unjudged: boolean): ProposeResult {
+    const existing = this.deps.store.state(id).checksHolds.find((hold) => sameHoldPr(hold.action, action));
+    const kept = reason ?? existing?.reason;
+    const hold: ManagerChecksHold = {
       id: existing?.id ?? randomUUID(),
-      managerId: id,
       action,
-      ...(reason ?? existing?.reason ? { reason: reason ?? existing?.reason } : {}),
+      ...(kept ? { reason: kept } : {}),
       sources,
       since: existing?.since ?? this.now(),
+      ...(unjudged ? { unjudged: true as const } : {}),
     };
-    this.checksHolds.set(key, hold);
+    this.deps.store.updateState(id, (state) => ({ ...state, checksHolds: [...state.checksHolds.filter((other) => !sameHoldPr(other.action, action)), hold] }));
     for (const card of this.deps.store.messages(id)) {
       if (card.kind === 'action' && card.status === 'pending' && cardSubject(card.action) === cardSubject(action)) this.settleAction(id, card, 'dismissed', CHECKS_RUNNING_RESULT);
     }
@@ -6496,12 +6497,17 @@ export class ManagerEngine {
     return { actionId: hold.id, status: 'pending', waitingOnChecks: true };
   }
 
+  private dropHold(id: string, holdId: string): void {
+    if (!this.deps.store.get(id)) return;
+    this.deps.store.updateState(id, (state) => ({ ...state, checksHolds: state.checksHolds.filter((hold) => hold.id !== holdId) }));
+  }
+
   /** Whether anything needs the checks poll: a held merge, or a waiting merge card under Wait for checks. */
   private checksWanted(): boolean {
-    if (this.checksHolds.size > 0) return true;
-    return this.deps.store.list().some((manager) => this.deps.store.messages(manager.id).some((message) =>
-      message.kind === 'action' && message.status === 'pending' && message.action.type === 'merge-pr'
-      && this.mergeWaitForChecksFor(manager, message.sourceTasks ?? [], message.action)));
+    return this.deps.store.list().some((manager) => this.deps.store.state(manager.id).checksHolds.length > 0
+      || this.deps.store.messages(manager.id).some((message) =>
+        message.kind === 'action' && message.status === 'pending' && message.action.type === 'merge-pr'
+        && this.mergeWaitForChecksFor(manager, message.sourceTasks ?? [], message.action)));
   }
 
   private armChecksTimer(): void {
@@ -6531,31 +6537,36 @@ export class ManagerEngine {
           const checks = await this.prChecks(card.action.projectId, card.action.number);
           const current = this.deps.store.message(manager.id, card.id);
           if (checks?.running && current?.kind === 'action' && current.status === 'pending' && current.action.type === 'merge-pr') {
-            this.holdForChecks(manager.id, current.action, current.reason, current.sourceTasks ?? []);
+            this.holdForChecks(manager.id, current.action, current.reason, current.sourceTasks ?? [], current.autoMergeHeld === true);
           }
         }
       }
-      for (const [key, hold] of [...this.checksHolds]) {
-        if (this.disposed) return;
-        if (this.checksHolds.get(key) !== hold) continue;
-        const manager = this.deps.store.get(hold.managerId);
-        if (!manager) {
-          this.checksHolds.delete(key);
-          continue;
+      for (const manager of this.deps.store.list()) {
+        for (const hold of this.deps.store.state(manager.id).checksHolds) {
+          if (this.disposed) return;
+          const action = hold.action;
+          const fresh = this.deps.store.get(manager.id);
+          if (!fresh || action.type !== 'merge-pr') {
+            this.dropHold(manager.id, hold.id);
+            continue;
+          }
+          const waits = this.mergeWaitForChecksFor(fresh, hold.sources, action);
+          if (waits && this.now() - hold.since > CHECKS_HOLD_MS) {
+            this.dropHold(manager.id, hold.id);
+            this.addNotice(manager.id, `Stopped waiting for checks on #${action.number} after 6 hours: no merge proposed.`);
+            continue;
+          }
+          const checks = waits ? await this.prChecks(action.projectId, action.number) : { open: true, running: false };
+          const still = this.deps.store.get(manager.id) ? this.deps.store.state(manager.id).checksHolds.find((other) => other.id === hold.id) : undefined;
+          // Read again after the await: a repeat proposal may have re-judged the hold meanwhile.
+          if (!checks || checks.running || !still || still.action.type !== 'merge-pr') continue;
+          this.dropHold(manager.id, still.id);
+          if (!checks.open) continue;
+          const released = still.action;
+          const proposed = await this.propose(manager.id, { action: released, ...(still.reason ? { reason: still.reason } : {}) }, undefined,
+            { checksDone: { ...(released.headSha ? { judgedHead: released.headSha } : {}), ...(still.unjudged ? { unjudged: true as const } : {}) } });
+          if ('error' in proposed && proposed.status !== 409) console.warn(`[cezar] merge after checks: ${proposed.error}`);
         }
-        const waits = this.mergeWaitForChecksFor(manager, hold.sources, hold.action);
-        if (waits && this.now() - hold.since > CHECKS_HOLD_MS) {
-          this.checksHolds.delete(key);
-          this.addNotice(hold.managerId, `Stopped waiting for checks on #${hold.action.number} after 6 hours: no merge proposed.`);
-          continue;
-        }
-        const checks = waits ? await this.prChecks(hold.action.projectId, hold.action.number) : { open: true, running: false };
-        if (!checks || checks.running || this.checksHolds.get(key) !== hold) continue;
-        this.checksHolds.delete(key);
-        if (!checks.open) continue;
-        const proposed = await this.propose(hold.managerId, { action: hold.action, ...(hold.reason ? { reason: hold.reason } : {}) }, undefined,
-          { checksDone: { ...(hold.action.headSha ? { judgedHead: hold.action.headSha } : {}) } });
-        if ('error' in proposed && proposed.status !== 409) console.warn(`[cezar] merge after checks: ${proposed.error}`);
       }
     } finally {
       this.checksTicking = false;
@@ -6586,7 +6597,7 @@ export class ManagerEngine {
       // New commits nobody judged: only an approval or a deliberate merge call merges this card now.
       if (current.autoMergeHeld) continue;
       if (this.mergeWaitForChecksFor(fresh, sources, current.action) && (await this.prChecks(current.action.projectId, current.action.number))?.running) {
-        this.holdForChecks(id, current.action, current.reason, sources);
+        this.holdForChecks(id, current.action, current.reason, sources, false);
         continue;
       }
       const action = current.action;

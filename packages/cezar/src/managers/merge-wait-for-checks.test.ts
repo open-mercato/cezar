@@ -169,4 +169,97 @@ describe('Merges › Wait for checks to finish', () => {
     await engine.checksTick();
     expect(mergeCards(store, id)).toHaveLength(0);
   });
+
+  it('a card held on unjudged commits steps back and returns as a card, never an automatic merge', async () => {
+    const { engine, store, pr, mergeCalls, id } = await setup({ mergeProposals: 'auto', mergeWaitForChecks: true });
+    pr.checks = ['failing'];
+    const first = await engine.propose(id, { action: merge42 });
+    if ('error' in first) throw new Error(first.error);
+    const card = store.message(id, first.actionId);
+    if (card?.kind !== 'action' || card.action.type !== 'merge-pr') throw new Error('no card');
+    // A push moved it to H2 and the auto-merge watch held it there (engine `movedTo`).
+    pr.head = 'c'.repeat(40);
+    store.persistMessage(id, { ...card, action: { ...card.action, headSha: pr.head }, autoMergeHeld: true });
+
+    pr.checks = ['pending'];
+    await engine.checksTick();
+    expect(store.message(id, first.actionId)).toMatchObject({ status: 'dismissed' });
+    pr.checks = ['passing'];
+    await engine.checksTick();
+    const back = mergeCards(store, id).filter((message) => message.status === 'pending');
+    expect(back).toHaveLength(1);
+    expect(back[0]).toMatchObject({ autoMergeHeld: true, action: { headSha: 'c'.repeat(40) } });
+    expect(mergeCalls).toEqual([]);
+  });
+
+  it('the auto-merge watch holds a waiting card whose checks run, without a “couldn’t merge” notice', async () => {
+    const { engine, store, pr, mergeCalls, id } = await setup({ mergeWaitForChecks: true });
+    pr.checks = ['failing'];
+    const first = await engine.propose(id, { action: merge42 });
+    if ('error' in first) throw new Error(first.error);
+    pr.checks = ['pending'];
+    await engine.update(id, { mergeProposals: 'auto' });
+    await engine.pendingAutoMerges;
+    expect(store.message(id, first.actionId)).toMatchObject({ status: 'dismissed' });
+    expect(store.state(id).checksHolds).toHaveLength(1);
+    expect(mergeCalls).toEqual([]);
+    expect(store.messages(id).some((message) => message.kind === 'notice' && message.text.includes('Couldn’t merge'))).toBe(false);
+  });
+
+  it('a hold arms the poll, which proposes the merge once checks pass', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { engine, store, pr, id } = await setup({ mergeWaitForChecks: true });
+      const tick = vi.spyOn(engine, 'checksTick');
+      pr.checks = ['pending'];
+      await engine.propose(id, { action: merge42 });
+      pr.checks = ['passing'];
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(tick).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(tick).toHaveBeenCalledTimes(1);
+      await tick.mock.results[0]?.value;
+      expect(mergeCards(store, id).map((card) => card.status)).toEqual(['pending']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a goal set to On waits even when the workspace does not', async () => {
+    const { engine, store, goalsStore, pr, id, goal } = await setup();
+    pr.checks = ['pending'];
+    goalsStore.update(id, goal.id, { settings: { mergeWaitForChecks: 'on' } }, new Date(clock).toISOString());
+    expect(await engine.propose(id, { action: { ...merge42, goalId: goal.id } })).toMatchObject({ waitingOnChecks: true });
+    expect(mergeCards(store, id)).toHaveLength(0);
+  });
+
+  it('turning the option off proposes a held merge on the next poll', async () => {
+    const { engine, store, pr, id } = await setup({ mergeWaitForChecks: true });
+    pr.checks = ['pending'];
+    await engine.propose(id, { action: merge42 });
+    await engine.update(id, { mergeWaitForChecks: false });
+    await engine.checksTick();
+    expect(mergeCards(store, id).map((card) => card.status)).toEqual(['pending']);
+    expect(store.state(id).checksHolds).toHaveLength(0);
+  });
+
+  it('a PR closed while held is dropped quietly', async () => {
+    const { engine, store, pr, id } = await setup({ mergeWaitForChecks: true });
+    pr.checks = ['pending'];
+    await engine.propose(id, { action: merge42 });
+    const notices = store.messages(id).filter((message) => message.kind === 'notice').length;
+    pr.state = 'closed';
+    await engine.checksTick();
+    expect(mergeCards(store, id)).toHaveLength(0);
+    expect(store.state(id).checksHolds).toHaveLength(0);
+    expect(store.messages(id).filter((message) => message.kind === 'notice')).toHaveLength(notices);
+  });
+
+  it('keeps held merges across a restart', async () => {
+    const { engine, store, pr, id } = await setup({ mergeWaitForChecks: true });
+    pr.checks = ['pending'];
+    await engine.propose(id, { action: merge42, reason: 'Ready' });
+    const reread = new ManagerStore(() => {});
+    expect(reread.state(id).checksHolds).toEqual([expect.objectContaining({ action: expect.objectContaining({ number: 42 }), reason: 'Ready' })]);
+  });
 });
