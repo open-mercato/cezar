@@ -41,6 +41,14 @@ retention's rematerialize — they all go through `materializeWorktree`.
 | The agent can read every file in its tree | Not for skipped files. The timeline notes the count and points at the main checkout, where the files are. A task that must have them in its tree: `CEZ_WORKTREE_SKIP_LARGE=0`. |
 | Diffs show the task's changes | Unchanged for committed work; uncommitted writes to skipped paths show once revived (Changes tab revives). |
 
+## Restore note
+
+A light checkout still writes every small file: ~15k files in the owner's repo took ~2 minutes
+on exFAT, so a Continue on a reclaimed task still waits. `runContinuation` now writes a lifecycle
+note (`RESTORING_WORKTREE_NOTE`) before `rematerializeReclaimedWorktree` when the task's tree is
+gone, so the thread shows at once that the message is on its way. Test:
+`workflows/restore-note.test.ts` (red without the note).
+
 ## Not done
 
 - No per-project config key: the threshold is fixed, the opt-out is the env var.

@@ -182,6 +182,7 @@ import {
 import { enforceArchivedTaskRetention } from '../runs/archived-cleanup.ts';
 import { isReclaimable, sweepWorktreeBacklog, reclaimSelectedWorktrees, rematerializeReclaimedWorktree, restoreReclaimedForPublish } from '../runs/retention.ts';
 import { lightCheckoutNote } from '../worktree-light.ts';
+
 import {
   AgentTempDirError,
   agentTmpEnv,
@@ -324,6 +325,9 @@ import {
   type AgentOutputTracker,
 } from './stall-watchdog.ts';
 import { heavySlotWaiterTaskIds } from '../workspace/heavy-slots.ts';
+
+/** Shown when a Continue has to bring a reclaimed task worktree back first. */
+export const RESTORING_WORKTREE_NOTE = 'restoring this task’s worktree, which retention had removed — your message reaches the agent as soon as it is back';
 
 async function configuredModelProvider(
   backend: RunnerId,
@@ -7674,6 +7678,11 @@ export class RunManager {
       if (preparing.cancelled) { this.dropActive(runId, preparing); return; }
       if (!gate.ready) { this.parkLifecycle(runId, preparing, gate.operationId); return; }
     } else {
+      // Restoring a reclaimed tree can take minutes on a slow disk, and the turn's user-message is
+      // only written once it is back: say so at once, or the message looks lost.
+      if (beforePreparation?.worktreePath && !existsSync(beforePreparation.worktreePath)) {
+        this.store.appendEvent(runId, { type: 'lifecycle', message: RESTORING_WORKTREE_NOTE });
+      }
       await rematerializeReclaimedWorktree(this.repoRoot, this.store, runId);
       if (this.abandonCancelledStart(runId)) return;
     }
