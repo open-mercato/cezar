@@ -4473,9 +4473,10 @@ export function createApp(deps: ServerDeps) {
   });
 
   /** The runs the log rows name, with their dispatch children (spec 2026-09-14 § API). */
-  const logRunsOf = (runStore: RunStore, records: ReadonlyArray<{ runId?: string }>) => {
+  const logRunsOf = (runStore: RunStore, records: ReadonlyArray<{ runId?: string; overlapRunId?: string }>) => {
     const runs: Record<string, { title: string; status: RunRecord['status']; costUsd?: number; children: Array<{ runId: string; kind?: NonNullable<RunRecord['dispatch']>['kind']; title: string; status: RunRecord['status']; costUsd?: number }> }> = {};
-    const wanted = new Set(records.map((row) => row.runId).filter((id): id is string => typeof id === 'string'));
+    // An overlap skip names the run it waited behind; its row labels the link by that run's state.
+    const wanted = new Set(records.flatMap((row) => [row.runId, row.overlapRunId]).filter((id): id is string => typeof id === 'string'));
     if (!wanted.size) return runs;
     const all = runStore.listRuns();
     const showCost = capabilities().costMetrics;
@@ -5613,6 +5614,31 @@ export function createApp(deps: ServerDeps) {
       return c.json({ finished: true });
     })
 
+<<<<<<< HEAD
+=======
+    .post('/runs/:id/switch-agent', paramZodValidator(runIdParamSchema), jsonZodValidator(switchRunAgentInputSchema), async (c) => {
+      if (!managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER))) {
+        return c.json({ error: 'switch-agent is available only to a cezar manager' }, 403);
+      }
+      const { root: repoRoot, store, manager } = c.get('project');
+      const { id } = c.req.valid('param');
+      const run = store.getRun(id);
+      if (!run) return c.json({ error: 'not found' }, 404);
+      const input = c.req.valid('json');
+      const account = await taskAdmissionProfile(repoRoot, input.runner, input.agentProfile);
+      if ('error' in account) return c.json({ error: account.error }, 400);
+      const blocked = await providerActionError([input.runner], { repoRoot, profileFor: () => account.profile.id });
+      if (blocked) return c.json({ error: blocked }, 409);
+      const defaultRunner = run.runner ?? (await loadConfig(repoRoot)).defaultRunner;
+      const switched = manager.switchAgent(id, {
+        ...input,
+        agentProfile: account.profile.id,
+        ...runAccountBinding(account.profile),
+      }, defaultRunner, undefined, { byUser: true });
+      return 'error' in switched ? c.json({ error: switched.error }, 409) : c.json(switched);
+    })
+
+>>>>>>> 085027e (fix(automations): only a user Continue of a settled run releases the schedule (#2862))
     // An in-place task's Commit to the base branch (spec 2026-10-20-trunk-based-projects).
     .post('/runs/:id/land', async (c) => {
       const { store, manager } = c.get('project');

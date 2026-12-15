@@ -250,6 +250,9 @@ export const runRecordSchema = z.object({
   /** Account/workflow confirmed for a composer-scheduled start (#1340); checked at launch. */
   deferredBinding: deferredBindingSchema.optional(),
   queueWaitReason: queueWaitReasonSchema.optional(),
+  /** Set when the user Continued this run from a settled state (review, done, failed,
+   *  cancelled): it resumes old work, so it no longer holds its automation's schedule. */
+  continuedFromSettledAt: z.string().optional(),
   /**
    * Provenance for a task a SCHEDULED automation launched (spec 2026-09-14-automations-redesign
    * § Data Model). A separate optional key rather than a loosened `automation`: `runs.json` is
