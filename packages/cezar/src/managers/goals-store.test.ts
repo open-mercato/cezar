@@ -244,6 +244,54 @@ describe('GoalsStore', () => {
     expect(page.messages[0]?.id).toBe(m1.id);
   });
 
+  it('parses an unchanged chat once and reads only an appended tail', () => {
+    const g = store.create('m1', { title: 'Cached chat' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'First note', '2026-12-01T10:01:00Z');
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const lines = () => parse.mock.calls.filter(([text]) => typeof text === 'string' && text.includes('"kind":"user"')).length;
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(lines()).toBe(1);
+
+      store.appendUserMessage('m1', g.id, 'Second note', '2026-12-01T10:02:00Z');
+      expect(store.allMessages('m1', g.id).map((m) => m.kind === 'user' && m.text)).toEqual(['First note', 'Second note']);
+      expect(lines()).toBe(2);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('rereads a chat restored in place, even one that grew past a line end it kept', () => {
+    const g = store.create('m1', { title: 'Restored chat' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'First note', '2026-12-01T10:01:00Z');
+    store.appendUserMessage('m1', g.id, 'Second note', '2026-12-01T10:02:00Z');
+    const two = store.snapshotGoalFiles('m1', g.id);
+    store.appendUserMessage('m1', g.id, 'Third note', '2026-12-01T10:03:00Z');
+    const three = store.snapshotGoalFiles('m1', g.id);
+
+    store.restoreGoalFiles('m1', g.id, two);
+    expect(store.allMessages('m1', g.id)).toHaveLength(2);
+    // Same length text, so the old end is still a newline: only the restore can say it changed.
+    store.restoreGoalFiles('m1', g.id, { chat: three.chat!.replace('First note', 'Fixed note') });
+    expect(store.allMessages('m1', g.id).map((m) => m.kind === 'user' && m.text)).toEqual(['Fixed note', 'Second note', 'Third note']);
+  });
+
+  it('never keeps a chat that ends mid-line', () => {
+    const g = store.create('m1', { title: 'Partial chat' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'Only note', '2026-12-01T10:01:00Z');
+    const path = join(store.goalDir('m1', g.id), 'chat.ndjson');
+    writeFileSync(path, readFileSync(path, 'utf8').trimEnd());
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(parse.mock.calls.filter(([text]) => typeof text === 'string' && text.includes('"kind":"user"'))).toHaveLength(2);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it('persists independent compaction refusals and retry tokens without touching existing rules', () => {
     const at = '2026-12-01T10:00:00Z';
     const a = store.create('m1', { title: 'Alpha guide' }, at);

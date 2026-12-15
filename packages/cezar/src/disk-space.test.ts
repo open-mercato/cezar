@@ -133,7 +133,10 @@ describe('dirSizeForBackground', () => {
 });
 
 describe('cachedChildSizes rescan rule', () => {
-  afterEach(() => resetDirSizeCacheForTests());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetDirSizeCacheForTests();
+  });
   const folder = '/fixture/wts';
   const a = `${folder}/run-a`;
   const b = `${folder}/run-b`;
@@ -165,6 +168,42 @@ describe('cachedChildSizes rescan rule', () => {
     cachedChildSizes(folder, [a], sizer, t0 + 9 * 60_000);
     expect(sizer).toHaveBeenCalledTimes(1);
     cachedChildSizes(folder, [a], sizer, t0 + 10 * 60_000 + 1_000);
+    expect(sizer).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses a slow scan for ten times its duration, even for a new worktree', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const sizer = vi.fn(async (dir: string, onChild?: (child: string, bytes: number) => void) => {
+      clock += 5 * 60_000; // a five-minute du
+      onChild?.(`${dir}/run-a`, 1024);
+      return 1024;
+    });
+    cachedChildSizes(folder, [a], sizer, clock);
+    await vi.waitFor(() => expect(isDirSizePending(folder)).toBe(false));
+    const done = clock;
+
+    cachedChildSizes(folder, [a, b], sizer, done + 2 * 60_000);
+    cachedChildSizes(folder, [a], sizer, done + 49 * 60_000);
+    expect(sizer).toHaveBeenCalledTimes(1);
+    cachedChildSizes(folder, [a], sizer, done + 51 * 60_000);
+    expect(sizer).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a slow scan that failed after the plain TTL, not ten times its duration', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const sizer = vi.fn(async () => {
+      clock += 15 * 60_000; // a du that ran into its timeout
+      return null;
+    });
+    cachedChildSizes(folder, [a], sizer, clock);
+    await vi.waitFor(() => expect(isDirSizePending(folder)).toBe(false));
+    const done = clock;
+
+    cachedChildSizes(folder, [a], sizer, done + 9 * 60_000);
+    expect(sizer).toHaveBeenCalledTimes(1);
+    cachedChildSizes(folder, [a], sizer, done + 10 * 60_000 + 1_000);
     expect(sizer).toHaveBeenCalledTimes(2);
   });
 });

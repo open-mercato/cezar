@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -374,6 +374,43 @@ describe('staging and the sweep', { timeout: 30_000 }, () => {
     expect(readdirSync(staging)).toEqual([`clone-${process.pid}-cafebabe`]);
     expect(entries(cacheDir)).toEqual(live);
     expect(await sweepStaleDepsStaging({ cacheDir: join(cacheDir, 'missing') })).toEqual([]);
+  });
+
+  it('walks a tree for legacy temps once per process, unless a live owner still holds one', async () => {
+    const cacheDir = temp('cez-deps-memo-cache-');
+    const parent = temp('cez-deps-memo-trees-');
+    const clean = join(parent, 'clean');
+    const held = join(parent, 'held');
+    mkdirSync(join(clean, 'packages/app'), { recursive: true });
+    mkdirSync(join(held, 'packages/app/node_modules.cez-clone-515151'), { recursive: true });
+    for (const tree of [clean, held]) writeFileSync(join(tree, 'packages/app/package.json'), '{}');
+    let alive = true;
+    const sweep = () => sweepStaleDepsStaging({ cacheDir, worktreesParent: parent, isAlive: () => alive });
+    expect(await sweep()).toEqual([]);
+
+    // A temp appearing later in an already-walked tree is not looked for again (none are created any more).
+    mkdirSync(join(clean, 'packages/app/node_modules.cez-clone-525252'));
+    alive = false;
+    expect(await sweep()).toEqual([join(held, 'packages/app/node_modules.cez-clone-515151')]);
+    expect(existsSync(join(clean, 'packages/app/node_modules.cez-clone-525252'))).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('retries a dead temp whose removal failed on the next sweep', async () => {
+    const cacheDir = temp('cez-deps-retry-cache-');
+    const parent = temp('cez-deps-retry-trees-');
+    const app = join(parent, 'stuck/packages/app');
+    const stale = join(app, 'node_modules.cez-clone-535353/dep');
+    mkdirSync(stale, { recursive: true });
+    writeFileSync(join(app, 'package.json'), '{}');
+    writeFileSync(join(stale, 'index.js'), '');
+    const sweep = () => sweepStaleDepsStaging({ cacheDir, worktreesParent: parent, isAlive: () => false });
+    chmodSync(join(app, 'node_modules.cez-clone-535353/dep'), 0o555);
+    try {
+      expect(await sweep()).toEqual([]);
+    } finally {
+      chmodSync(join(app, 'node_modules.cez-clone-535353/dep'), 0o755);
+    }
+    expect(await sweep()).toEqual([join(app, 'node_modules.cez-clone-535353')]);
   });
 });
 
