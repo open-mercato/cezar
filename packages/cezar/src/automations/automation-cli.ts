@@ -364,7 +364,14 @@ export async function runAutomationCommand(
   }
   // Nor does the cron preview: it is the check an agent runs before `add --cron`.
   if (command === 'cron') {
-    const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { tz: { type: 'string' }, count: { type: 'string' } } });
+    let parsed;
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: { tz: { type: 'string' }, count: { type: 'string' } } });
+    } catch (error) {
+      io.error(`cez automation cron: ${error instanceof Error ? error.message : String(error)}`);
+      return 2;
+    }
+    const { values, positionals } = parsed;
     const result = cronPreview(positionals, { timeZone: values.tz, count: values.count === undefined ? undefined : Number(values.count) });
     for (const line of result.lines) (result.ok ? io.log : io.error)(line);
     return result.ok ? 0 : 2;

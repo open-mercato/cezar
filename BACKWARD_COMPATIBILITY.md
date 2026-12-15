@@ -96,8 +96,8 @@ task) — a legacy list such as daily 09:00 + 09:02, accepted before, is now ref
 full-body update of an existing one until it is re-spaced. Stored definitions are never
 re-validated, so such an automation keeps firing. CLI, additive: `--cron` takes any five-field
 expression and may repeat (≤16), `--tz <zone>` pins `add --cron/--at` and `manager job add --cron`,
-and `automation cron "<expr>"… [--tz] [--count N]` previews offline (exit 0, 2 on a bad
-expression or flag). An `add --cron` shape the old flag refused (exit 2) is now accepted.
+and `automation cron "<expr>"… [--tz] [--count N]` previews offline (exit 0; 2 on a bad
+expression, an unknown flag, or a list that runs more often than every 5 minutes or never). An `add --cron` shape the old flag refused (exit 2) is now accepted.
 
 - Webhook receiver `format` accepts `cezar.json.v1` (default), `slack.v1`, and `discord.v1`.
   An omitted format means cezar JSON. Create/edit requests validate chat URLs for the selected

@@ -389,6 +389,13 @@ describe('cez automation add / run (spec 2026-09-14)', () => {
     expect(h.out[0]).toContain('ENABLED from a current-time baseline');
   });
 
+  it('cron answers an unknown flag as a usage error (exit 2), like add', async () => {
+    const h = harness([]);
+    expect(await runAutomationCommand(['cron', '0 9 * * 1-5', '--bogus'], env, h.io)).toBe(2);
+    expect(h.err[0]).toContain('cez automation cron');
+    expect(h.calls).toHaveLength(0);
+  });
+
   it('add refuses a bad or too-frequent cron, and missing flags, as usage errors before any request', async () => {
     const h = harness([]);
     expect(await runAutomationCommand(['add', '--name', 'x', '--cron', '0 9 * *', '--prompt', 'p'], env, h.io)).toBe(2);

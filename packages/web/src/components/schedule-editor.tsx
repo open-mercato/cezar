@@ -236,13 +236,13 @@ export function ScheduleEditor({
                   : <span className="text-meta text-muted-foreground">minute hour day month weekday · L = last day of the month. Edits here update the builder above, and back.</span>}
               </label>
             )}
-            <label className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1">
               <span className="text-meta text-soft-foreground">Time zone</span>
               <span className="flex flex-wrap items-center gap-2">
                 <ZonePicker machineTimeZone={machineTimeZone} value={value.timeZone} onChange={(zone) => emit(value.schedules, zone)} />
                 <span className="text-meta text-muted-foreground">{value.timeZone ? 'Pinned: runs on this zone’s clock wherever cezar runs.' : 'Follows the computer: a laptop that travels keeps its local time.'}</span>
               </span>
-            </label>
+            </div>
           </div>
         ) : null}
       </div>
