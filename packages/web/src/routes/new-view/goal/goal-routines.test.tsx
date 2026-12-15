@@ -10,6 +10,7 @@ import { approvalOutcome, GoalRoutines } from './goal-routines'
 
 const state = vi.hoisted(() => ({
   routines: [] as Routine[],
+  projects: [] as Array<{ id: string; name: string }>,
   pending: [] as ManagerMessage[],
   decide: vi.fn(async () => ({})),
   settled: { status: 'done', result: 'Added job Nightly digest to Dependency updates' } as { status: string; result?: string },
@@ -22,7 +23,7 @@ const state = vi.hoisted(() => ({
 }))
 vi.mock('../routines-source', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../routines-source')>()),
-  useWorkspaceRoutines: () => ({ routines: state.routines, loading: false, automationsOff: false, projects: [] }),
+  useWorkspaceRoutines: () => ({ routines: state.routines, loading: false, automationsOff: false, projects: state.projects }),
   useRoutineActions: () => ({ busy: false, setOn: state.setOn, runNow: state.runNow, remove: state.remove, edit: state.edit }),
 }))
 vi.mock('react-router', async (importOriginal) => ({ ...(await importOriginal<typeof import('react-router')>()), useNavigate: () => state.navigate }))
@@ -53,6 +54,7 @@ const renderSection = () => render(
 describe('GoalRoutines (variant C)', () => {
   beforeEach(() => {
     state.routines = []
+    state.projects = []
     state.pending = []
     state.settled = { status: 'done', result: 'Added job Nightly digest to Dependency updates' }
     workspace = { id: 'm1', name: 'Synthetic', jobs: [], pendingActions: 1 } as unknown as ManagerSummary
@@ -64,6 +66,21 @@ describe('GoalRoutines (variant C)', () => {
     state.routines = [routine({ goalId: 'other' })]
     renderSection()
     expect(document.querySelector('[data-slot="goal-panel-routines"]')).toBeNull()
+  })
+
+  it('opens the project action editor directly from a goal and keeps creation in the same goal', async () => {
+    state.projects = [{ id: 'samples', name: 'Samples' }]
+    state.routines = [routine({
+      id: 'automation:samples:sample', source: { kind: 'automation', projectId: 'samples', projectName: 'Samples', automationId: 'sample', automationKind: 'schedule' },
+      what: { kind: 'task', project: 'Samples', workflow: 'quick-task', prompt: '', prepareMode: 'script' }, pending: true, on: false,
+    })]
+    renderSection()
+    expect(screen.getByRole('link', { name: 'Add routine' }).getAttribute('href')).toContain('routine=new&goal=deps')
+    expect(screen.getByRole('link', { name: 'Review script' })).toBeTruthy()
+    expect(screen.getByText(/Script only/)).toBeTruthy()
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More for “Dependency updates”' }), { button: 0, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit what runs' }))
+    expect(state.navigate).toHaveBeenCalledWith(expect.stringContaining('routine=automation%3Asamples%3Asample&action=edit'))
   })
 
   it('shows schedule, last result linked to its task, state, Run now and the rest under ⋯', () => {

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AutomationDefinition, Goal, GoalChecklistUserItem, GoalRoutineItem, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
+import { AutomationStore } from '../automations/store.ts';
 import { automationReportMode, buildWorkspaceRoutines, effectiveMergeProposals, mergeRoutineChecklistHistory, resolveGoalTasks, summarizeGoal, taskWorkLandedAt, withLandedChecklist } from './routines.ts';
 
 function makeManager(over: Partial<Manager> = {}): Manager {
@@ -145,6 +146,24 @@ describe('routine read model & goal projections', () => {
 
   afterEach(() => {
     rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('projects goal-linked script actions and counts empty output as nothing to do', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    const prepare = { run: 'bash scripts/sample-audit.sh' };
+    store.create({ name: 'Sample audit', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: '' }, prepare: { ...prepare, agentWhen: 'never' } }, 'audit');
+    store.create({ name: 'Review samples', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Review {{script.output}}' }, prepare }, 'review');
+    store.appendLog({ automationId: 'audit', revision: 1, result: 'nothing-to-do', reason: 'Nothing to do: the script printed nothing.',
+      script: { verdict: 'nothing', durationMs: 200, exitCode: 0, agentStarted: false } });
+
+    const goal = makeGoal({ routineRefs: [{ kind: 'automation', projectId: 'p1', automationId: 'audit', linkedAt: now.toISOString() }] });
+    const routines = buildWorkspaceRoutines({ manager: makeManager(), goals: [goal], messages: [], projects: [{ projectId: 'p1', dataDir, runs: [] }], now });
+    expect(routines.find(routine => routine.id === 'automation:p1:audit')).toMatchObject({
+      goalId: goal.id, target: { prepareMode: 'script' }, week: { done: 0, nothing: 1 },
+      runs: [{ outcome: 'nothing', destination: { label: 'Script' } }],
+    });
+    expect(routines.find(routine => routine.id === 'automation:p1:review')?.target).toMatchObject({ prepareMode: 'script-agent' });
   });
 
   it('counts unique recorded results within the week across both routine sources, beyond the visible history', () => {

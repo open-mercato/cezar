@@ -107,7 +107,7 @@ export function achievedLine(routine: Routine, now = Date.now()): string {
 // ---- the Runs log: what happened, not every idle tick ------------------------------------------
 
 /** A check that started nothing: nothing to do, skipped, or an item already handled. */
-export const isQuiet = (run: RoutineRun): boolean => run.state === 'nothing'
+export const isQuiet = (run: RoutineRun): boolean => run.state === 'nothing' && !run.retryReceiptId
 
 /** The runs with an already-handled item listed once, at its newest read (older servers logged one per tick). */
 export function distinctRuns(runs: readonly RoutineRun[]): RoutineRun[] {
@@ -273,6 +273,8 @@ export function findOverlaps(routines: readonly Routine[], keptApart: ReadonlySe
 
 function overlapKey(routine: Routine): string | null {
   if (routine.what.kind === 'ask') return `ask|${routine.what.prompt.trim().toLowerCase()}`
+  // The workflow and prompt alone do not describe the work a script does.
+  if (routine.what.prepareMode) return null
   const prompt = routine.what.workflow === 'quick-task' ? `|${routine.what.prompt.trim().toLowerCase()}` : ''
   if (routine.triggerKind === 'github-event' || routine.triggerKind === 'tracker-event') return `${routine.triggerKind}|${routine.raw.split(', ').sort().join(',')}|${routine.what.workflow}${prompt}`
   return `timer|${routine.what.workflow}${prompt}`

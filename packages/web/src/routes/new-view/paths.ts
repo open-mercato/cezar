@@ -44,6 +44,8 @@ export interface NewGoalDraftState {
 }
 export const routinesPath = (workspaceId: string) => `${workspacePath(workspaceId)}/routines`
 export const routinePath = (workspaceId: string, routineId: string) => `${routinesPath(workspaceId)}?routine=${seg(routineId)}`
+export const newRoutinePath = (workspaceId: string, goalId: string | null, script = false) =>
+  `${routinePath(workspaceId, 'new')}${goalId ? `&goal=${seg(goalId)}` : ''}${script ? '&action=script' : ''}`
 export const workspaceChatPath = (workspaceId: string) => `${workspacePath(workspaceId)}/chat`
 /** The phone's page for a workspace: its goals list (desktop shows them in the sidebar). */
 export const workspaceGoalsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/goals`

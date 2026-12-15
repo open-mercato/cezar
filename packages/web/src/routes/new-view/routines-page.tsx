@@ -82,19 +82,19 @@ const TONE_TEXT = { ask: 'text-pending-strong', warn: 'text-pending-strong', bad
 function leadLine(routine: Routine): string {
   const what = routine.what.kind === 'ask'
     ? `the manager checks in: “${cut(routine.what.prompt, 48)}”`
-    : `${routine.what.workflow} in ${routine.what.project}`
+    : `${routine.what.prepareMode === 'script' ? 'run a script' : routine.what.prepareMode === 'script-agent' ? 'script → agent' : routine.what.workflow} in ${routine.what.project}`
   return `${routine.when} → ${what}`
 }
 
 /** The plain sentence of a routine: when → what → how it reports (prototype `plainLine`). */
 export function plainLine(routine: Routine): string {
-  return `${leadLine(routine)} → ${reportWords(routine.report)}`
+  return `${leadLine(routine)} → ${routine.what.kind === 'task' && routine.what.prepareMode === 'script' ? 'log the result' : reportWords(routine.report)}`
 }
 
 /** The row's sentence; an automation's last words are its report choice, changeable in place (#uc=goal-routines). */
 export function RoutineLine({ routine, actions }: { routine: Routine; actions: RoutineActions }) {
   // A manager job's answers always post: nothing to choose.
-  if (routine.source.kind !== 'automation') return <span className="block truncate text-meta text-muted-foreground">{plainLine(routine)}</span>
+  if (routine.source.kind !== 'automation' || routine.what.kind === 'task' && routine.what.prepareMode === 'script') return <span className="block truncate text-meta text-muted-foreground">{plainLine(routine)}</span>
   return (
     <span data-slot="routine-line" className="flex min-w-0 items-center gap-1 text-meta text-muted-foreground" title={plainLine(routine)}>
       <span className="min-w-0 truncate">{leadLine(routine)} →</span>
@@ -177,6 +177,7 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
     else next.delete('routine')
     if (goal) next.set('goal', goal)
     else next.delete('goal')
+    next.delete('action')
     setParams(next, { replace: id === null })
   }
   const showOverlap = (routine: Routine) => {
@@ -255,6 +256,8 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
         actions={actions}
         selected={selected}
         goalId={params.get('goal')}
+        editAction={params.get('action') === 'edit'}
+        startWithScript={params.get('action') === 'script'}
         attention={selected ? attention.get(selected) ?? null : null}
         onClose={() => openRoutine(null)}
         onOpen={(id) => openRoutine(id)}
@@ -378,6 +381,7 @@ function GoalLine({
 /** A routine row's menu (Routines page, goal rail): the row's own actions, plus pause/resume from its sheet. */
 export function routineMenuItems(routine: Routine, actions: RoutineActions, onOpen: () => void, navigate: (to: string) => void): RowMenuItem[] {
   const acts = rowActions(routine, false)
+  const script = routine.what.kind === 'task' && !!routine.what.prepareMode
   const run = (work: () => Promise<unknown>, done: string, failed: string) => () => {
     work().then(
       (result) => toast(result && typeof result === 'object' && 'queued' in result && result.queued ? 'Queued: it runs when the manager’s current turn ends.' : done),
@@ -392,17 +396,17 @@ export function routineMenuItems(routine: Routine, actions: RoutineActions, onOp
   if (firstRun || acts?.rerun) {
     items.push({
       key: 'rerun',
-      label: firstRun ? 'Run now' : acts?.failed ? 'Rerun' : 'Run again',
+      label: firstRun ? 'Run now' : acts?.failed ? script ? 'View runs' : 'Rerun' : 'Run again',
       icon: firstRun ? PlayIcon : RotateCwIcon,
       slot: firstRun ? 'routine-menu-run-now' : 'routine-menu-rerun',
       disabled: actions.busy,
-      onSelect: run(() => actions.runNow(routine), `Running “${routine.title}”${firstRun ? '' : ' again'}. It reports as it is set to.`, 'Could not start a run'),
+      onSelect: script && acts?.failed ? onOpen : run(() => actions.runNow(routine), `Running “${routine.title}”${firstRun ? '' : ' again'}. It reports as it is set to.`, 'Could not start a run'),
     })
   }
   if (!routine.pending && !routine.pausedWithGoal) {
     items.push(routine.on
       ? { key: 'pause', label: 'Pause', icon: PauseIcon, slot: 'routine-menu-pause', disabled: actions.busy, separated: true, onSelect: run(() => actions.setOn(routine, false), `“${routine.title}” is paused.`, 'Could not pause it') }
-      : { key: 'resume', label: 'Turn on', icon: PlayIcon, slot: 'routine-menu-resume', disabled: actions.busy, separated: true, onSelect: run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on') })
+      : { key: 'resume', label: script ? 'Review script' : 'Turn on', icon: PlayIcon, slot: 'routine-menu-resume', disabled: actions.busy, separated: true, onSelect: script ? onOpen : run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on') })
   }
   return items
 }
@@ -445,6 +449,7 @@ export function RowButtons({ routine, actions, phone, onOpen, hoverGroup = 'grou
   if (routine.pending) return null
   const acts = rowActions(routine, phone)
   const failed = !!acts?.failed
+  const scriptFailed = failed && routine.what.kind === 'task' && !!routine.what.prepareMode
   const label = (text: string) => <span className={phone ? 'sr-only' : undefined}>{text}</span>
   const open = acts?.openRun
   return (
@@ -454,7 +459,7 @@ export function RowButtons({ routine, actions, phone, onOpen, hoverGroup = 'grou
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()}
     >
-      {failed ? (
+      {scriptFailed ? <button type="button" className={ROW_BUTTON} onClick={onOpen}>View runs</button> : failed ? (
         open?.href ? (
           <a className={cn(ROW_BUTTON, phone && 'px-2 py-1')} href={open.href} target="_blank" rel="noreferrer" aria-label="Open the failed run" title="Open the failed run">
             <ExternalLinkIcon className="size-3" aria-hidden="true" />{label('Open failed run')}
@@ -465,7 +470,7 @@ export function RowButtons({ routine, actions, phone, onOpen, hoverGroup = 'grou
           </button>
         )
       ) : null}
-      {routine.canRunNow ? <RunNowButton routine={routine} actions={actions} /> : null}
+      {routine.canRunNow && !scriptFailed ? <RunNowButton routine={routine} actions={actions} /> : null}
     </span>
   )
 }

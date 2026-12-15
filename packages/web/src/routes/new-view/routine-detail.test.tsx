@@ -4,13 +4,14 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
-import { scheduleTimingIssue, type ManagerSummary, type Routine as ReadModelRoutine, type WorkflowsResponse } from '@open-mercato/cezar-api-client'
+import { scheduleTimingIssue, type AutomationDetailResponse, type AutomationLogRecord, type ManagerSummary, type Routine as ReadModelRoutine, type WorkflowsResponse } from '@open-mercato/cezar-api-client'
 
+import { getAutomationLog, retryAutomationReceipt, tryPrepareScript } from '@/api/client'
 import { createGoal } from '@/api/goals'
 import { toast } from '@/components/ui/toaster'
 
 import { RoutineSheet, RoutineWhen } from './routine-detail'
-import { routineFromReadModel, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
+import { readRoutineAutomation, routineFromReadModel, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
 
 vi.mock('@open-mercato/cezar-api-client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@open-mercato/cezar-api-client')>()
@@ -19,10 +20,17 @@ vi.mock('@open-mercato/cezar-api-client', async (importOriginal) => {
 
 vi.mock('./goals-source', () => ({ useWorkspaceGoals: () => ({ goals: [{ id: 'daily', title: 'Daily notes', done: false }] }) }))
 vi.mock('@/api/goals', async (importOriginal) => ({ ...(await importOriginal<object>()), createGoal: vi.fn(async () => ({ goal: { id: 'g-new', title: 'New' } })) }))
+vi.mock('@/api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/client')>()),
+  getAutomationLog: vi.fn(async () => ({ records: [], runs: {} })),
+  retryAutomationReceipt: vi.fn(async () => ({ receiptId: 'receipt-1', preparing: true })),
+  tryPrepareScript: vi.fn(),
+}))
 vi.mock('@/components/ui/toaster', async (importOriginal) => ({ ...(await importOriginal<object>()), toast: vi.fn() }))
 vi.mock('@/api/queries', async (importOriginal) => ({ ...(await importOriginal<object>()), useProjects: () => ({ data: { projects: [] } }) }))
 vi.mock('./routines-source', async (importOriginal) => ({
   ...(await importOriginal<object>()),
+  readRoutineAutomation: vi.fn(),
   projectWorkflows: vi.fn(async () => ({
     workflows: [
       { name: 'quick-task', description: 'One step', steps: [], capabilities: {} },
@@ -91,12 +99,12 @@ async function pick(label: string, option: string) {
   await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
 }
 
-function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selected: string = routine.id) {
-  const data: WorkspaceRoutines = { routines: [routine], loading: false, automationsOff: false, projects: [{ id: 'notes', name: 'notes' }, { id: 'site', name: 'site' }] }
+function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selected: string = routine.id, options: { goalId?: string; canEditScripts?: boolean } = {}) {
+  const data: WorkspaceRoutines = { routines: [routine], loading: false, automationsOff: false, canEditScripts: options.canEditScripts ?? true, projects: [{ id: 'notes', name: 'notes' }, { id: 'site', name: 'site' }] }
   render(
     <QueryClientProvider client={createQueryClient()}>
       <MemoryRouter>
-        <RoutineSheet workspace={workspace} data={data} actions={actions} selected={selected} goalId={null} attention={null} onClose={() => {}} onOpen={onOpen} onShowOverlap={() => {}} />
+        <RoutineSheet workspace={workspace} data={data} actions={actions} selected={selected} goalId={options.goalId ?? null} attention={null} onClose={() => {}} onOpen={onOpen} onShowOverlap={() => {}} />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -362,5 +370,99 @@ describe('new routine', () => {
     expect(createGoal).toHaveBeenCalledTimes(1)
     expect(actions.setGoal).toHaveBeenCalledTimes(2)
     expect(actions.setGoal).toHaveBeenLastCalledWith({ id: 'job:x', goalId: null, source: { kind: 'job', job: { id: 'x' } } }, 'g-new')
+  })
+})
+
+describe('goal routine scripts', () => {
+  afterEach(() => {
+    cleanup()
+    vi.clearAllMocks()
+  })
+
+  it('creates a script-only routine paused under its existing goal and previews in the chosen project', async () => {
+    vi.mocked(tryPrepareScript).mockResolvedValueOnce({ verdict: 'work', exitCode: 0, durationMs: 120, agentStarts: false, timedOut: false, stdout: 'Sample audit complete', stderr: '' })
+    const { actions } = open(brief(), mockActions(), vi.fn(), 'new', { goalId: 'daily' })
+    fireEvent.click(screen.getByRole('button', { name: 'ask the manager' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Run a script/i }))
+    fireEvent.change(screen.getByLabelText('Script command'), { target: { value: 'bash scripts/sample-audit.sh' } })
+    fireEvent.click(screen.getByRole('button', { name: 'notes' }))
+    await pick('Project', 'site')
+    fireEvent.click(screen.getByRole('button', { name: /^run a script$/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Try it' }))
+    expect(await screen.findByText('Sample audit complete')).toBeTruthy()
+    expect(tryPrepareScript).toHaveBeenCalledWith({ prepare: { run: 'bash scripts/sample-audit.sh', agentWhen: 'never' } }, 'site')
+    fireEvent.click(screen.getByRole('button', { name: 'Add the routine' }))
+    await waitFor(() => expect(actions.setGoal).toHaveBeenCalledWith(expect.objectContaining({ source: { kind: 'automation', projectId: 'site', automationId: 'x' } }), 'daily'))
+    expect(actions.createAutomation).toHaveBeenCalledWith('site', expect.objectContaining({ kind: 'schedule', prepare: { run: 'bash scripts/sample-audit.sh', agentWhen: 'never' }, task: { prompt: '' } }))
+    expect(vi.mocked(actions.createAutomation).mock.calls[0]?.[1]).not.toHaveProperty('enable', true)
+    expect(actions.createJob).not.toHaveBeenCalled()
+  })
+
+  it('changes an existing project agent routine to a script and preserves the agent prompt', async () => {
+    vi.mocked(tryPrepareScript).mockResolvedValueOnce({ verdict: 'work', exitCode: 0, durationMs: 200, agentStarts: true, timedOut: false, stdout: 'Two findings', stderr: '', prompt: 'Summarise the findings: Two findings' })
+    const { actions, chip } = open(brief())
+    fireEvent.click(chip('routine-chip-workflow'))
+    await pick('What runs', 'Script → agent')
+    fireEvent.change(screen.getByLabelText('Prepare script'), { target: { value: 'bash scripts/collect.sh' } })
+    fireEvent.change(screen.getByLabelText(/Agent instructions/), { target: { value: 'Summarise the findings: {{script.output}}' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Try it' }))
+    expect(await screen.findByText('Summarise the findings: Two findings')).toBeTruthy()
+    expect(tryPrepareScript).toHaveBeenCalledWith({ automationId: 'a1', prepare: { run: 'bash scripts/collect.sh' }, prompt: 'Summarise the findings: {{script.output}}' }, 'notes')
+    expect(screen.getByText('Saving pauses this routine until you approve the script.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save action' }))
+    await waitFor(() => expect(actions.edit).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { prepare: { run: 'bash scripts/collect.sh' }, prompt: 'Summarise the findings: {{script.output}}' }))
+  })
+
+  it('explains why a manager job uses a prompt and links to a script routine in the same goal', () => {
+    open(job())
+    expect(screen.getByText(/A manager job runs a saved prompt/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Add a project routine' }).getAttribute('href')).toContain('routine=new&goal=daily&action=script')
+    expect(screen.queryByLabelText('What runs')).toBeNull()
+  })
+
+  it('lets a script-and-agent routine return to an agent with an updated prompt', async () => {
+    const prompt = 'Review {{script.output}}'
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce({ automation: { id: 'a1', revision: 1, prepare: { run: 'bash scripts/collect.sh' }, task: { prompt } } } as AutomationDetailResponse)
+    const { actions, chip } = open(brief({ target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt, prepareMode: 'script-agent' } }))
+    fireEvent.click(chip('routine-chip-workflow'))
+    await screen.findByLabelText('What runs')
+    await pick('What runs', 'Agent only')
+    fireEvent.change(screen.getByLabelText(/Agent instructions/), { target: { value: 'Review the sample changes' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save action' }))
+    await waitFor(() => expect(actions.edit).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { prepare: null, prompt: 'Review the sample changes' }))
+  })
+
+  it('shows the scoped script output and retries only the latest row of a receipt', async () => {
+    const at = '2026-12-13T04:00:00.000Z'
+    const scripts = { verdict: 'failed' as const, exitCode: 2, agentStarted: false, durationMs: 250, stderrTail: 'Sample registry timeout' }
+    const records: AutomationLogRecord[] = [
+      { seq: 2, ts: at, automationId: 'a1', revision: 1, result: 'skipped', receiptId: 'receipt-1', script: scripts },
+      { seq: 1, ts: at, automationId: 'a1', revision: 1, result: 'failed', receiptId: 'receipt-1', script: scripts },
+    ]
+    vi.mocked(getAutomationLog).mockResolvedValueOnce({ records, runs: {}, retryableReceiptIds: ['receipt-1'] })
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce({ automation: { id: 'a1', revision: 1, prepare: { run: 'bash scripts/collect.sh', agentWhen: 'never' } } } as AutomationDetailResponse)
+    open(brief({
+      target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script' },
+      runs: [
+        { id: 'log:2', at, outcome: 'nothing', summary: 'Skipped: another launch held the lock', destination: { kind: 'none', label: 'Script' } },
+        { id: 'log:1', at, outcome: 'failed', summary: 'The script failed', destination: { kind: 'none', label: 'Script' } },
+      ],
+    }))
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1)
+    expect(retry.parentElement?.textContent).toContain('Skipped: another launch held the lock')
+    expect(getAutomationLog).toHaveBeenCalledWith('a1', expect.objectContaining({ signal: expect.anything() }), 'notes')
+    fireEvent.click(screen.getByRole('button', { name: /Skipped: another launch/ }))
+    expect(screen.getByText(/Script output · exit 2/)).toBeTruthy()
+    expect(screen.getByText('Sample registry timeout')).toBeTruthy()
+    fireEvent.click(retry)
+    await waitFor(() => expect(retryAutomationReceipt).toHaveBeenCalledWith('receipt-1', 'notes'))
+  })
+
+  it('shows the local-cockpit limit when scripts cannot be set up here', () => {
+    open(brief(), mockActions(), vi.fn(), 'new', { canEditScripts: false })
+    fireEvent.click(screen.getByRole('button', { name: 'ask the manager' }))
+    expect((screen.getByRole('button', { name: /^Run a script/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText('Set up scripts in the local cockpit')).toBeTruthy()
   })
 })
