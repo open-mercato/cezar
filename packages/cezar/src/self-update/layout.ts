@@ -263,8 +263,8 @@ export function isSymlinkedInstall(id: string, env: NodeJS.ProcessEnv = process.
   }
 }
 
-/** Every linked checkout, dangling ones included (a worktree that was removed) — `listInstalled`
- *  hides those, but they still need finding to be pruned or replaced. */
+/** Every linked checkout, including legacy symlinked ones whose worktree is gone (which
+ *  `listInstalled` hides) — they still need finding to be pruned or replaced. */
 export function listLinks(env: NodeJS.ProcessEnv = process.env): InstalledEntry[] {
   const dir = versionsDir(env);
   if (!existsSync(dir)) return [];
