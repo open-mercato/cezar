@@ -3802,9 +3802,10 @@ const abandonedMergeReads = new WeakSet<object>();
 const mergeInflight = new Set<string>();
 const MERGE_CACHE_MS = 15_000;
 
-/** Branch protection, rulesets and the repository's merge methods change rarely, yet every merge
- *  state refresh read all of them (five REST calls). One answer now serves a repository and base
- *  for five minutes; an explicit refresh or a merge still reads them live. */
+/** Classic branch protection and the repository's merge methods change rarely, yet every merge
+ *  state refresh read them (three REST calls). One answer now serves a repository and base for five
+ *  minutes; an explicit refresh or a merge still reads them live. Rulesets stay live: they carry
+ *  `merge_queue`, which is queue evidence the 15 s refresh must see. */
 const MERGE_POLICY_TTL_MS = 5 * 60_000;
 const MERGE_POLICY_CACHE_MAX = 200;
 const mergePolicyCache = new Map<string, { at: number; value: Promise<unknown> }>();
@@ -4127,14 +4128,18 @@ async function fetchMergeRequirements(
   repoRoot: string,
   repoRef: GithubRepoRef,
   base: string,
+  policyKey: string,
+  refresh: boolean,
 ): Promise<MergeRequirements> {
   const repo = `repos/${repoRef.owner}/${repoRef.repo}`;
   const branch = encodeURIComponent(base);
   const pinnedHost = ['--hostname', repoRef.host ?? GITHUB_COM];
   const classic = <T>(path: string, parse: (output: string) => T) =>
-    gh(repoRoot, ['api', `${repo}/branches/${branch}/protection/${path}`, ...pinnedHost])
-      .then(parse)
-      .catch((err: unknown) => (protectionAbsent(err) ? NOT_CONFIGURED : planGated(err) ? PLAN_GATED : null));
+    cachedMergePolicy(`${policyKey}\0protection\0${base}\0${path}`, refresh, () =>
+      gh(repoRoot, ['api', `${repo}/branches/${branch}/protection/${path}`, ...pinnedHost])
+        .then(parse)
+        .catch((err: unknown) => (protectionAbsent(err) ? NOT_CONFIGURED : planGated(err) ? PLAN_GATED : null)),
+    (answer) => answer !== null);
   const [checksRead, reviewsRead, rulesRead] = await Promise.all([
     classic('required_status_checks', (output) => {
       const body = z
@@ -4295,8 +4300,7 @@ async function readPrMergeState(
         () => gh(repoRoot, ['api', `repos/${repoRef.owner}/${repoRef.repo}`, '--hostname', repoRef.host ?? GITHUB_COM])
           .then((out): { out: string } | { error: unknown } => ({ out })).catch((error: unknown) => ({ error })),
         (answer) => 'out' in answer),
-      cachedMergePolicy(`${policyKey}\0rules\0${parsedPr.baseRefName}`, refresh,
-        () => fetchMergeRequirements(repoRoot, repoRef, parsedPr.baseRefName), (answer) => answer.readable),
+      fetchMergeRequirements(repoRoot, repoRef, parsedPr.baseRefName, policyKey, refresh),
       fetchMergeChecks(repoRoot, repoRef, number),
     ]);
     const exact = parsedPr.number === number && githubReviewPrRef(parsedPr.url)?.url.toLowerCase() === target.toLowerCase();

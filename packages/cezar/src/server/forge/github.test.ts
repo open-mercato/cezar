@@ -3638,7 +3638,8 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
       protection: () => { throw notProtected('Branch not protected'); },
       reviews: () => { throw notProtected('Branch not protected'); },
     };
-    const policyReads = (calls: string[]) => calls.filter((c) => c.startsWith('api repos/') && !c.includes('/pulls'));
+    const policyReads = (calls: string[]) => calls.filter((c) => c.startsWith('api repos/') && !c.includes('/pulls') && !c.includes('/rules/branches/'));
+    const rulesetReads = (calls: string[]) => calls.filter((c) => c.includes('/rules/branches/'));
 
     it('runs one read for concurrent requests about the same PR', async () => {
       const calls = routeGh({ detail });
@@ -3654,12 +3655,13 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
         const calls = routeGh(readable);
         await fetchPrMergeState('/repo/policy-cache', repoRef, 353);
         const policy = policyReads(calls).length;
-        expect(policy).toBeGreaterThanOrEqual(4); // repo, two classic protection reads, rulesets
+        expect(policy).toBe(3); // repo, two classic protection reads
 
         vi.setSystemTime(new Date(Date.now() + 16_000));
         await fetchPrMergeState('/repo/policy-cache', repoRef, 353);
         expect(calls.filter((call) => call.includes(CORE_FIELDS))).toHaveLength(2); // the PR is read again
-        expect(policyReads(calls)).toHaveLength(policy); // its base branch rules are not
+        expect(policyReads(calls)).toHaveLength(policy); // classic protection and merge methods are not
+        expect(rulesetReads(calls)).toHaveLength(2); // rulesets carry merge-queue evidence: always live
 
         vi.setSystemTime(new Date(Date.now() + 5 * 60_000));
         await fetchPrMergeState('/repo/policy-cache', repoRef, 353);
