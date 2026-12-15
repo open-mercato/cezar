@@ -294,6 +294,21 @@ describe('AutomationLog', () => {
     await waitFor(() => expect(sent).toContainEqual({ method: 'POST', path: retryPath }))
   })
 
+  it('offers Retry only on the latest row for a receipt even when a filter hides it', async () => {
+    const receiptId = 'rcpt-shared'
+    stubFetch({}, { records: [
+      row(4, '2026-09-16T05:00:00.000Z', 'skipped', { reason: 'Lease held.', receiptId }),
+      row(3, '2026-09-15T05:00:00.000Z', 'failed', { reason: 'Earlier attempt failed.', receiptId }),
+    ], runs: {}, retryableReceiptIds: [receiptId] })
+    renderLog()
+    const [latest, earlier] = await awaitRows(2)
+    expect(within(latest!).getByRole('button', { name: 'Retry round' })).toBeTruthy()
+    expect(within(earlier!).queryByRole('button', { name: /Retry/ })).toBeNull()
+    await pick('Filter by result', 'failed')
+    const [onlyFailed] = await awaitRows(1)
+    expect(within(onlyFailed!).queryByRole('button', { name: /Retry/ })).toBeNull()
+  })
+
   it('toasts the server\'s reason when the retry is refused', async () => {
     const launchError = row(6, '2026-09-16T05:00:00.000Z', 'failed', { reason: 'spawn ENOENT', receiptId: 'rcpt-9' })
     stubFetch({

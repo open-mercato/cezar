@@ -394,7 +394,7 @@ export function reconcileAutomationReceipts(automationStore: import('./store.js'
     if (receipt.status !== 'reserved' && receipt.status !== 'launch-error') continue;
     // A prepare script still running holds its receipt reserved; it settles the receipt itself.
     const preparing = receipt.status === 'reserved' ? automationStore.preparingRun(receipt.automationId) : undefined;
-    if (preparing && preparing.occurrenceAt === receipt.occurrenceAt) continue;
+    if (preparing?.status === 'preparing' && preparing.occurrenceAt === receipt.occurrenceAt) continue;
     const runId = byReceipt.get(receipt.receiptId);
     if (receipt.status === 'launch-error' && !runId) continue;
     automationStore.appendReceipt({

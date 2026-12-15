@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -161,6 +161,25 @@ describe('automation API — prepare scripts', () => {
     expect(AutomationStore.open(dataDir).logs({ automationId: saved.id })).toEqual([]);
   });
 
+  it('refuses oversized scratch copies and removes the temporary preview', async () => {
+    const server = app();
+    const saved = await create(server);
+    const dataDir = join(root, '.ai/cezar');
+    const scratch = prepareStatePath(dataDir, saved.id);
+    mkdirSync(scratch, { recursive: true });
+    const file = join(scratch, 'large-fixture');
+    writeFileSync(file, '');
+    truncateSync(file, 32 * 1024 ** 2 + 1);
+    const response = await apiRequest(server, '/api/v1/automations/prepare/try', json({
+      automationId: saved.id, prepare: { run: 'touch preview-started' },
+    }));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('copy limit is 32 MiB') });
+    expect(existsSync(join(root, 'preview-started'))).toBe(false);
+    expect(readdirSync(join(dataDir, 'automation-state'))).toEqual([saved.id]);
+    expect(AutomationStore.open(dataDir).preparingRun(saved.id)).toBeUndefined();
+  });
+
   const longScript = { ...scripted, enable: true, prepare: { run: 'printf "%s" "$$" > "$CEZ_STATE_DIR/pid"; exec sleep 30' } };
   const scriptPid = async (id: string) => {
     const path = join(prepareStatePath(join(root, '.ai/cezar'), id), 'pid');
@@ -190,6 +209,7 @@ describe('automation API — prepare scripts', () => {
     const preview = apiRequest(server, tryPath, json({ automationId: saved.id, prepare: { run: 'printf "%s" "$$" > preview.pid; exec sleep 30' } }));
     try {
       await vi.waitFor(() => expect(existsSync(join(root, 'preview.pid'))).toBe(true), { timeout: 4_000 });
+      expect(automationStore.preparingRun(saved.id)?.status).toBe('previewing');
       expect((await apiRequest(server, runPath, { method: 'POST' })).status).toBe(409);
     } finally {
       lifecycle.abort(dataDir, saved.id);
@@ -285,6 +305,33 @@ describe('automation API — prepare scripts', () => {
     try {
       await once(server, 'listening');
       await vi.waitFor(() => expect(existsSync(dir)).toBe(false), { timeout: 4_000 });
+    } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+  });
+
+  it('sweeps abandoned preview copies at boot and keeps live preview scratch', async () => {
+    process.env.CEZ_AUTOMATIONS = '0';
+    const dataDir = join(root, '.ai/cezar');
+    const abandoned = prepareStatePath(dataDir, 'try-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+    const legacy = prepareStatePath(dataDir, 'try-bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee');
+    const live = prepareStatePath(dataDir, 'try-cccccccc-bbbb-cccc-dddd-eeeeeeeeeeee');
+    const saved = prepareStatePath(dataDir, 'saved-audit');
+    for (const dir of [abandoned, legacy, live, saved]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'fixture'), 'cached input');
+    }
+    writeFileSync(`${abandoned}.owner`, JSON.stringify({ pid: 2_147_483_647 }));
+    writeFileSync(`${live}.owner`, JSON.stringify({ pid: process.pid }));
+    utimesSync(legacy, 1, 1);
+    const server = startServer({ repoRoot: root, store, manager: {} as RunManager, version: 'test', bindHost: '127.0.0.1' }, 0);
+    try {
+      await once(server, 'listening');
+      await vi.waitFor(() => {
+        expect(existsSync(abandoned)).toBe(false);
+        expect(existsSync(`${abandoned}.owner`)).toBe(false);
+        expect(existsSync(legacy)).toBe(false);
+      }, { timeout: 4_000 });
+      expect(readFileSync(join(live, 'fixture'), 'utf8')).toBe('cached input');
+      expect(readFileSync(join(saved, 'fixture'), 'utf8')).toBe('cached input');
     } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
   });
 });

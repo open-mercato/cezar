@@ -54,6 +54,7 @@ const RETENTION_MS = 90 * 24 * 60 * 60 * 1_000;
 
 type DefinitionsFile = ReturnType<typeof automationDefinitionsFileSchema.parse>;
 type StateFile = ReturnType<typeof automationStateFileSchema.parse>;
+type PrepareLeaseMetadata = Pick<AutomationInFlightRun, 'occurrenceAt' | 'trigger'> & { preview?: true };
 
 export interface AutomationStoreOptions {
   warn?: (message: string) => void;
@@ -454,7 +455,7 @@ export class AutomationStore {
   }
 
   /** While a script runs the project poll lease is free, but its automation stays in flight. */
-  acquirePrepareLease(id: string, occurrence: { occurrenceAt: string; trigger: NonNullable<AutomationInFlightRun['trigger']> }): AutomationLease | undefined {
+  acquirePrepareLease(id: string, occurrence: Required<Pick<PrepareLeaseMetadata, 'occurrenceAt' | 'trigger'>> & { preview?: true }): AutomationLease | undefined {
     return this.tryAcquireLease(this.prepareLeasePath(id), GUARD_STALE_MS, occurrence);
   }
 
@@ -465,7 +466,7 @@ export class AutomationStore {
     } catch { return undefined; }
     const owner = readLeaseMetadata(path);
     if (!owner?.pid || !(this.options.processAlive ?? isProcessAlive)(owner.pid)) return undefined;
-    return { status: 'preparing', ...(owner.occurrenceAt ? { occurrenceAt: owner.occurrenceAt } : {}), ...(owner.trigger ? { trigger: owner.trigger } : {}) };
+    return { status: owner.preview ? 'previewing' : 'preparing', ...(owner.occurrenceAt ? { occurrenceAt: owner.occurrenceAt } : {}), ...(owner.trigger ? { trigger: owner.trigger } : {}) };
   }
 
   private prepareLeasePath(id: string): string {
@@ -484,7 +485,7 @@ export class AutomationStore {
     return this.tryAcquireLease(join(this.dataDir, filename), staleAfterMs);
   }
 
-  private tryAcquireLease(path: string, staleAfterMs: number, occurrence?: Pick<AutomationInFlightRun, 'occurrenceAt' | 'trigger'>): AutomationLease | undefined {
+  private tryAcquireLease(path: string, staleAfterMs: number, occurrence?: PrepareLeaseMetadata): AutomationLease | undefined {
     try {
       return this.createLease(path, staleAfterMs, occurrence);
     } catch {
@@ -494,7 +495,7 @@ export class AutomationStore {
     }
   }
 
-  private createLease(path: string, staleAfterMs: number, occurrence?: Pick<AutomationInFlightRun, 'occurrenceAt' | 'trigger'>): AutomationLease {
+  private createLease(path: string, staleAfterMs: number, occurrence?: PrepareLeaseMetadata): AutomationLease {
     let compromised = false;
     const releaseGuard = lockfile.lockSync(path, {
       lockfilePath: `${path}${GUARD_SUFFIX}`,
@@ -691,7 +692,7 @@ function writeLeaseMetadataExclusive(path: string, contents: string): void {
 }
 
 /** Metadata written by `acquireLease`, or an empty object for malformed state. */
-function readLeaseMetadata(path: string): { pid?: number; token?: string } & Pick<AutomationInFlightRun, 'occurrenceAt' | 'trigger'> | undefined {
+function readLeaseMetadata(path: string): { pid?: number; token?: string } & PrepareLeaseMetadata | undefined {
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
     return {
@@ -699,6 +700,7 @@ function readLeaseMetadata(path: string): { pid?: number; token?: string } & Pic
       token: typeof parsed?.token === 'string' ? parsed.token : undefined,
       ...(typeof parsed?.occurrenceAt === 'string' && Number.isFinite(Date.parse(parsed.occurrenceAt)) ? { occurrenceAt: parsed.occurrenceAt } : {}),
       ...(parsed?.trigger === 'schedule' || parsed?.trigger === 'catch-up' || parsed?.trigger === 'manual' ? { trigger: parsed.trigger } : {}),
+      ...(parsed?.preview === true ? { preview: true as const } : {}),
     };
   } catch {
     return {};

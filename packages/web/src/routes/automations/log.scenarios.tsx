@@ -30,16 +30,16 @@ const OVERLAP: AutomationLogResponse = {
 
 const SINGLE: AutomationLogResponse = { records: OVERLAP.records.filter((record) => record.seq !== 4 && record.seq !== 5), runs: OVERLAP.runs }
 
-/** A nightly audit with quiet rounds, findings, and two rounds that can be retried. */
+/** A nightly audit with quiet rounds, findings, and two attempts for one receipt. */
 const SCRIPTED: AutomationLogResponse = {
   records: [
-    row(5, '2026-09-17T04:01:07.000Z', 'skipped', { reason: 'Another launch held the automation lease after the script finished. Retry it from the log.', receiptId: 'rcpt-lease', script: { verdict: 'work', exitCode: 0, durationMs: 7_000, agentStarted: false } }),
+    row(5, '2026-09-17T04:01:07.000Z', 'skipped', { reason: 'Another launch held the automation lease after the script finished. Retry it from the log.', receiptId: 'rcpt-s', script: { verdict: 'work', exitCode: 0, durationMs: 7_000, agentStarted: false } }),
     row(4, '2026-09-16T04:00:09.000Z', 'nothing-to-do', { reason: 'Nothing to do: the script printed nothing.', script: { verdict: 'nothing', exitCode: 0, durationMs: 8_400, agentStarted: false } }),
     row(3, '2026-09-15T04:00:31.000Z', 'launched', { reason: 'Scheduled run at Tue 04:00. The script found work: 2 advisories.', runId: 'run-s', script: { verdict: 'work', exitCode: 0, durationMs: 30_200, agentStarted: true, stdoutTail: 'widget-core 2.1.0 → 2.1.4 (moderate)\nsample-lib 0.9.2 → 0.9.3 (low)' } }),
     row(2, '2026-09-14T04:00:05.000Z', 'failed', { reason: 'The script failed with exit code 2: registry unreachable.', receiptId: 'rcpt-s', script: { verdict: 'failed', exitCode: 2, durationMs: 5_100, agentStarted: false, stderrTail: 'error: registry unreachable' } }),
     row(1, '2026-09-13T04:00:07.000Z', 'nothing-to-do', { reason: 'Nothing to do: the script printed nothing.', script: { verdict: 'nothing', exitCode: 0, durationMs: 7_000, agentStarted: false } }),
   ],
-  retryableReceiptIds: ['rcpt-lease', 'rcpt-s'],
+  retryableReceiptIds: ['rcpt-s'],
   runs: { 'run-s': { title: 'Bump two advisories', status: 'done', children: [] } },
 }
 

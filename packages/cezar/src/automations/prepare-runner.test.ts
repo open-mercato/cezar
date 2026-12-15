@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PrepareAgentWhen } from '@open-mercato/cezar-contract';
 import { AutomationStore } from './store.ts';
-import { ScheduleRunner, type PrepareExecutor, type PrepareRound } from './schedule-runner.ts';
+import { ONCE_RETIRED_REASON, ScheduleRunner, type PrepareExecutor, type PrepareRound } from './schedule-runner.ts';
 import { judgePrepare } from './prepare.ts';
 import { PrepareLifecycle } from './prepare-lifecycle.ts';
 import type { ScheduleAutomationDefinition } from './types.ts';
@@ -22,14 +22,14 @@ const ran = (stdout: string, exitCode = 0, agentWhen: PrepareAgentWhen = 'output
   outcome: judgePrepare({ agentWhen, output }, { exitCode, timedOut: false, durationMs: 1_200, stdout, stdoutOverflow: false, stderr }),
 });
 
-async function setup(options: { agentWhen?: PrepareAgentWhen; prompt?: string; round?: PrepareExecutor; lifecycle?: PrepareLifecycle } = {}) {
+async function setup(options: { agentWhen?: PrepareAgentWhen; prompt?: string; round?: PrepareExecutor; lifecycle?: PrepareLifecycle; schedule?: ScheduleAutomationDefinition['schedule'] } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'cezar-prepare-runner-'));
   dirs.push(dir);
   let now = T0;
   const clock = { now: () => now, set: (ms: number) => { now = ms; } };
   const store = AutomationStore.open(dir, { now: () => new Date(now) });
   const definition = store.create({
-    name: 'Review new PRs', enabled: true, kind: 'schedule', schedule: { type: 'daily', hour: 4, minute: 0 },
+    name: 'Review new PRs', enabled: true, kind: 'schedule', schedule: options.schedule ?? { type: 'daily', hour: 4, minute: 0 },
     task: { prompt: options.prompt ?? 'Review these: {{script.output}}' },
     prepare: { run: 'scripts/new-prs.sh', agentWhen: options.agentWhen ?? 'output' },
   }, 'prs') as ScheduleAutomationDefinition;
@@ -47,6 +47,51 @@ async function settle(outcome: Awaited<ReturnType<ScheduleRunner['fire']>>) {
 }
 
 describe('ScheduleRunner with a prepare script', () => {
+  it('leaves a recurring occurrence due while a preview holds the lock', async () => {
+    const { store, definition, runner, prepare, clock } = await setup({ round: async () => ran('') });
+    const at = new Date(FIRST_RUN).toISOString();
+    const lease = AutomationStore.open(store.dataDir).acquirePrepareLease(definition.id, { occurrenceAt: at, trigger: 'manual', preview: true })!;
+    try {
+      await expect(runner.fire(definition)).resolves.toMatchObject({ result: 'lease-held', occurrenceAt: at });
+      expect(store.state(definition.id)?.nextRunAt).toBe(at);
+      expect(store.logs()).toEqual([]);
+      expect(store.latestReceipts().size).toBe(0);
+      expect(prepare).not.toHaveBeenCalled();
+      // Even if another timer's backoff pushes us past the grace window, retain this instant.
+      clock.set(FIRST_RUN + 11 * 60_000);
+      await expect(runner.fire(definition)).resolves.toMatchObject({ result: 'lease-held', occurrenceAt: at });
+    } finally { lease.release(); }
+    await expect(settle(await runner.fire(definition))).resolves.toMatchObject({ result: 'nothing-to-do', occurrenceAt: at });
+    expect(store.state(definition.id)?.nextRunAt).toBe(new Date(FIRST_RUN + DAY).toISOString());
+  });
+
+  it.each(['pause', 'shutdown'] as const)('retires a stopped one-time schedule on %s and preserves only a shutdown retry', async (stop) => {
+    const lifecycle = new PrepareLifecycle();
+    const { store, definition, runner, launch } = await setup({
+      lifecycle,
+      schedule: { type: 'once', date: '2026-09-14', hour: 4, minute: 0 },
+      round: async (_definition, _occurrence, _state, signal) =>
+        new Promise(resolve => signal!.addEventListener('abort', () => resolve(ran('partial output')), { once: true })),
+    });
+    const running = await runner.fire(definition);
+    if (stop === 'pause') {
+      store.update(definition.id, definition.revision, { ...definition, enabled: false });
+      lifecycle.abort(store.dataDir, definition.id);
+    } else await lifecycle.shutdown();
+    await expect(settle(running)).resolves.toMatchObject({ result: 'skipped' });
+    const current = store.get(definition.id) as ScheduleAutomationDefinition;
+    expect(current.enabled).toBe(false);
+    expect(store.logs()).toContainEqual(expect.objectContaining({ reason: ONCE_RETIRED_REASON, revision: current.revision }));
+    expect(launch).not.toHaveBeenCalled();
+    const receipt = [...store.latestReceipts().values()][0]!;
+    expect(receipt.status).toBe(stop === 'shutdown' ? 'launch-error' : 'skipped');
+    if (stop === 'shutdown') {
+      const restarted = new ScheduleRunner({ projectId: 'p', store, timeZone: 'UTC', prepare: async () => ran(''), launch });
+      await expect(settle(await restarted.retry(current, receipt))).resolves.toMatchObject({ result: 'nothing-to-do' });
+      expect(store.get(definition.id)?.enabled).toBe(false);
+    }
+  });
+
   it('keeps an already advanced scheduled occurrence retryable through shutdown', async () => {
     const lifecycle = new PrepareLifecycle();
     const { store, definition, runner, launch } = await setup({

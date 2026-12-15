@@ -138,8 +138,8 @@ export class ScheduleRunner {
     const due = this.dueAt(definition);
     if (due === null) return { result: 'skipped' };
     const age = now - due;
-    // A held one-time occurrence launches whenever the run it waited behind ends, however late.
-    const held = definition.schedule.type === 'once' && this.handle.store.state(definition.id)?.heldOccurrenceAt === new Date(due).toISOString();
+    // A held occurrence keeps its original instant rather than entering the age-based catch-up.
+    const held = this.handle.store.state(definition.id)?.heldOccurrenceAt === new Date(due).toISOString();
     if (age <= SCHEDULE_GRACE_MS || held) {
       return this.launch(definition, { at: new Date(due).toISOString(), trigger: 'schedule' }, now);
     }
@@ -230,6 +230,13 @@ export class ScheduleRunner {
       // A prepare script still running counts too: its task may not exist yet.
       const inFlight = await this.inFlight(definition.id);
       if (inFlight && occurrence.trigger === 'manual') return this.busy(inFlight);
+      if (inFlight?.status === 'previewing') {
+        const state = store.state(definition.id);
+        if (state?.heldOccurrenceAt !== occurrence.at) {
+          store.setState(definition.id, current => ({ ...current, revision: definition.revision, nextRunAt: occurrence.at, heldOccurrenceAt: occurrence.at }));
+        }
+        return { result: 'lease-held', occurrenceAt: occurrence.at, reason: 'Waiting for the script preview to finish.' };
+      }
       const missed = options.missedBefore ?? 0;
       if (inFlight && definition.schedule.type === 'once' && options.advance) return this.hold(definition, occurrence, inFlight);
       if (inFlight) {
@@ -311,7 +318,7 @@ export class ScheduleRunner {
     } catch (error) {
       round = { kind: 'error', reason: error instanceof Error ? error.message : String(error) };
     }
-    if (signal.aborted) return this.stopPrepared(definition, receipt, signal);
+    if (signal.aborted) return this.stopPrepared(definition, receipt, signal, options.advance);
     const currentDefinition = this.currentPrepareDefinition(definition);
     if (!preparation.isValid() || !currentDefinition) {
       return this.skipPrepared(definition, receipt, 'The automation changed while its prepare script was running.');
@@ -357,7 +364,7 @@ export class ScheduleRunner {
     }
     const lease = await this.waitForLease(signal);
     try {
-      if (signal.aborted) return this.stopPrepared(definition, receipt, signal);
+      if (signal.aborted) return this.stopPrepared(definition, receipt, signal, options.advance);
       const current = this.currentPrepareDefinition(definition);
       if (!preparation.isValid() || !current) {
         return this.skipPrepared(definition, receipt, 'The automation changed before the agent could start.');
@@ -380,12 +387,22 @@ export class ScheduleRunner {
     return current && isScheduleAutomation(current) && samePrepareRun(definition, current) ? current : undefined;
   }
 
-  private stopPrepared(definition: ScheduleAutomationDefinition, receipt: AutomationReceipt, signal: AbortSignal): ScheduleFireOutcome {
+  private stopPrepared(definition: ScheduleAutomationDefinition, receipt: AutomationReceipt, signal: AbortSignal, scheduled: boolean): ScheduleFireOutcome {
     if (signal.reason === PREPARE_SHUTDOWN) {
       const current = this.currentPrepareDefinition(definition);
-      if (current) return this.skipPrepared(current, receipt, 'The cockpit stopped during preparation. Retry this round from the log.', { result: 'skipped' });
+      if (current) {
+        const skipped = this.skipPrepared(current, receipt, 'The cockpit stopped during preparation. Retry this round from the log.', { result: 'skipped' });
+        if (scheduled) this.retireOnce(current);
+        return skipped;
+      }
     }
-    return this.skipPrepared(definition, receipt, 'The prepare script was stopped before the agent could start.');
+    const current = this.handle.store.get(definition.id);
+    const at = Date.parse(receipt.occurrenceAt ?? '');
+    const stillPaused = scheduled && definition.schedule.type === 'once' && current && !current.enabled && isScheduleAutomation(current)
+      && current.schedule.type === 'once' && nextScheduleOccurrence(current, at - 1, this.handle.timeZone) === at;
+    const skipped = this.skipPrepared(stillPaused ? current : definition, receipt, 'The prepare script was stopped before the agent could start.');
+    if (stillPaused) this.retireOnce(current, true);
+    return skipped;
   }
 
   private skipPrepared(definition: ScheduleAutomationDefinition, receipt: AutomationReceipt, reason: string,
@@ -524,14 +541,14 @@ export class ScheduleRunner {
    * leaves it enabled with nothing left to fire, so that state gets an `error` row explaining it.
    * Never throws: it runs inside `launchReserved`'s try, after the task already launched.
    */
-  private retireOnce(definition: ScheduleAutomationDefinition): void {
-    if (definition.schedule.type !== 'once' || !definition.enabled) return;
+  private retireOnce(definition: ScheduleAutomationDefinition, logIfPaused = false): void {
+    if (definition.schedule.type !== 'once' || (!definition.enabled && !logIfPaused)) return;
     const { store } = this.handle;
     const { id, revision, createdAt: _c, updatedAt: _u, ...editable } = definition;
     let row: Parameters<AutomationStore['appendLog']>[0];
     try {
-      const paused = store.update(id, revision, { ...editable, enabled: false });
-      this.handle.onChange?.(id, paused.revision);
+      const paused = definition.enabled ? store.update(id, revision, { ...editable, enabled: false }) : definition;
+      if (definition.enabled) this.handle.onChange?.(id, paused.revision);
       row = { automationId: id, revision: paused.revision, result: 'skipped', reason: ONCE_RETIRED_REASON };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -549,6 +566,7 @@ export class ScheduleRunner {
 
   /** A by-hand run never starts beside one still in flight; the caller tells the user. */
   private busy(inFlight: AutomationInFlightRun): ScheduleFireOutcome {
+    if (inFlight.status === 'previewing') return { result: 'already-running', reason: 'A script preview is running. Wait for it to finish.' };
     const when = inFlight.occurrenceAt ? ` the ${clock(inFlight.occurrenceAt, this.handle.timeZone)} run` : ' an earlier run';
     const what = inFlight.status === 'preparing' ? `${when}'s script` : when;
     return { result: 'already-running', ...(inFlight.runId ? { runId: inFlight.runId } : {}), reason: `Already running:${what} is still ${inFlight.status === 'queued' ? 'queued' : 'running'}. Wait for it to finish.` };
@@ -574,6 +592,7 @@ export class ScheduleRunner {
       ...current,
       revision: definition.revision,
       nextRunAt: nextIso(definition, Math.max(fromMs, now), this.handle.timeZone),
+      heldOccurrenceAt: undefined,
     }));
     this.handle.onChange?.(definition.id, definition.revision);
   }

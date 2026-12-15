@@ -8,7 +8,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   PREPARE_OUTPUT_DEFAULT_KB,
@@ -31,9 +31,8 @@ import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts'
 import { signalCheckGroup, spawnCheck } from '../workflows/check-process.ts';
 import { CheckOutputBuffer, stripAnsi } from '../workflows/check-step.ts';
 import { chooseForkBase } from '../git-worktree.ts';
-import { prepareStatePath } from './prepare-lifecycle.ts';
+import { prepareOwnerIsGone, prepareStatePath, writePrepareOwner } from './prepare-lifecycle.ts';
 import { PrepareOutputRedactor } from './prepare-output.ts';
-import { isProcessIdentityAlive, ownHostedProcessIdentity, type ProcessIdentity } from '../runtime/process-identity.ts';
 
 /** JSON mode parses stdout whole; past this the round fails rather than parse a cut document. */
 export const PREPARE_STDOUT_LIMIT = 1024 * 1024;
@@ -329,9 +328,8 @@ export async function preparePlace(root: string, dataDir: string, cwd: PrepareIn
   const treeRoot = join(dataDir, PREPARE_TREES_DIR);
   const dir = join(treeRoot, `prep-${randomUUID()}`);
   const ref = await baseRef();
-  const owner = await ownHostedProcessIdentity().catch(() => undefined);
   mkdirSync(treeRoot, { recursive: true });
-  await writeFile(`${dir}.owner`, JSON.stringify(owner ?? { pid: process.pid }), { flag: 'wx', mode: 0o600 });
+  await writePrepareOwner(`${dir}.owner`);
   const cleanup = () => removePrepareTree(root, dir);
   // No checkout hooks: a hook changed on the base branch would run before the pin check.
   const added = await gitRun(root, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--detach', dir, ref]);
@@ -359,15 +357,7 @@ export async function sweepPrepareWorktrees(root: string, dataDir: string): Prom
     if (!/^prep-[a-f0-9-]{36}\.owner$/.test(entry)) continue;
     const marker = join(treeRoot, entry);
     try {
-      const owner = JSON.parse(await readFile(marker, 'utf8')) as Partial<ProcessIdentity>;
-      if (!Number.isInteger(owner.pid) || owner.pid! <= 0) continue;
-      if (owner.start && owner.boot && owner.host) {
-        if (await isProcessIdentityAlive(owner as ProcessIdentity)) continue;
-      } else {
-        try { process.kill(owner.pid!, 0); continue; }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue; }
-      }
-      await removePrepareTree(root, marker.slice(0, -'.owner'.length));
+      if (await prepareOwnerIsGone(marker)) await removePrepareTree(root, marker.slice(0, -'.owner'.length));
     } catch { /* An unverifiable owner must not lose a worktree. */ }
   }
 }

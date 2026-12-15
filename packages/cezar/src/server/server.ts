@@ -151,7 +151,7 @@ import { automationInFlightRun, automationWork, pauseHoldsDispatch, queuedToCanc
 import { automationTemplatesOf } from '../automations/templates.ts';
 import { canonicalJson, exportAutomations, planAutomationImport } from '../transfer/automations-file.ts';
 import { changedPin, createPrepareExecutor, pinPrepare, prepareBaseRef, prepareFilesNow, sweepPrepareWorktrees } from '../automations/prepare.ts';
-import { PrepareLifecycle, samePrepareRun } from '../automations/prepare-lifecycle.ts';
+import { PrepareLifecycle, samePrepareRun, sweepPreparePreviews } from '../automations/prepare-lifecycle.ts';
 import { AGENT_HEADER, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { applyConfigBundle, buildConfigBundle, planConfigBundle, projectRemote, type BundleEnv } from '../transfer/config-bundle.ts';
 import { automationEditableSchema, automationInputIssue, automationKindIssue, oncePassedIssue, prepareIssue, type AutomationEditableBody } from '../automations/validate-input.ts';
@@ -12000,14 +12000,15 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
         ? projects : [{ id: deps.bootProjectId ?? 'default', root: deps.repoRoot, status: 'ok' as const }, ...projects];
       coordinator.start(all);
       if (trialMode()) return;
-      const sweptPrepareTrees = Promise.all(all.map(project => sweepPrepareWorktrees(
-        project.root, project.root === deps.repoRoot ? bootAutomationStore.dataDir : join(project.root, '.ai/cezar'),
-      )));
+      const sweptPrepareScratch = Promise.all(all.flatMap(project => {
+        const dataDir = project.root === deps.repoRoot ? bootAutomationStore.dataDir : join(project.root, '.ai/cezar');
+        return [sweepPrepareWorktrees(project.root, dataDir), sweepPreparePreviews(dataDir)];
+      }));
       // #801: with automations off there is nothing to warm — no remote to resolve, no receipts
       // to reconcile, and above all no scheduler to start. The skills-update coordinator above is
       // a separate feature and starts either way.
       if (!automationsEnabled()) return;
-      void sweptPrepareTrees.then(() => Promise.all(all.map(async (project) => {
+      void sweptPrepareScratch.then(() => Promise.all(all.map(async (project) => {
         await registerAutomationProject(project.id, project.root);
         const automationStore = automationCoordinator.store(project.id, project.root);
         const runStore = project.id === (deps.bootProjectId ?? 'default')

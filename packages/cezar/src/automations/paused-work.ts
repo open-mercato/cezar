@@ -28,7 +28,7 @@ function isContinuation(run: RunRecord): boolean {
 export interface AutomationInFlightRun {
   /** Absent while a prepare script runs: no task exists yet. */
   runId?: string;
-  status: 'queued' | 'running' | 'preparing';
+  status: 'queued' | 'running' | 'preparing' | 'previewing';
   /** The occurrence it was launched for (a by-hand run: its launch time). */
   occurrenceAt?: string;
   trigger?: 'schedule' | 'catch-up' | 'manual';

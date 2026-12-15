@@ -37,13 +37,17 @@ Schedule → Prepare script → (gate) → Agent task
   `CEZ_LAST_WORK_AT` (advances only when an agent launched on work), `CEZ_PROJECT_DIR` and
   `CEZ_STATE_DIR` (`.ai/cezar/automation-state/<id>`, kept between runs).
   Try it uses the saved automation's identity and timestamps and runs against a temporary copy
-  of its scratch state under the same overlap guard. An ad hoc preview starts with empty scratch.
+  of its scratch state under the same overlap guard. The copy is limited to 32 MiB and 4,096
+  entries. An ad hoc preview starts with empty scratch. Boot removes abandoned preview copies.
 - **Overlap.** While the script runs the automation is in flight under the #2860 guard: a due
   occurrence logs a skipped row, Run now and Retry answer 409. The script runs outside the poll
   lease and holds an automation-specific lease visible to other cockpits. The agent launch takes
-  the poll lease afterwards. Lease contention and shutdown leave the occurrence retryable from
-  the log. Pause and delete stop in-flight scripts. Deleting the automation removes its scratch
-  directory. Renaming or relinking the automation preserves in-flight work.
+  the poll lease afterwards. While Try it holds the lock, a scheduled occurrence stays due for
+  the next retry after the preview. Lease contention and shutdown leave the round retryable from
+  the log. A stopped one-time schedule uses up its automatic occurrence. After shutdown the
+  interrupted round can still be retried from the log. Pause and delete stop in-flight scripts.
+  Deleting the automation removes its scratch directory. Renaming or relinking the automation
+  preserves in-flight work.
 - **Log and stats.** Rows carry a `script` summary; `nothing-to-do` and `script-ok` are new results.
   The stats strip shows agent runs avoided this week and script time.
 

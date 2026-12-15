@@ -2,8 +2,8 @@ import { basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { PREPARE_TIMEOUT_DEFAULT_SEC, prepareTryInputSchema } from '@open-mercato/cezar-contract';
-import { judgePrepare, prepareEnv, prepareFilesNow, preparePlace, preparePrompt, prepareStateDir, runPrepareProcess } from '../automations/prepare.ts';
-import { copyPrepareState, removePrepareState, type PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
+import { judgePrepare, prepareEnv, prepareFilesNow, preparePlace, preparePrompt, runPrepareProcess } from '../automations/prepare.ts';
+import { copyPrepareState, preparePreviewState, type PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import type { ProjectContext } from './project-context.ts';
 import { jsonZodValidator } from './validators.ts';
 
@@ -40,23 +40,24 @@ export function prepareAutomationRoutes(scriptWritesAllowed: () => boolean, scri
       const name = definition?.name ?? 'Try it';
       const dataDir = store.dataDir;
       const now = new Date().toISOString();
-      const lease = definition ? store.acquirePrepareLease(id, { occurrenceAt: now, trigger: 'manual' }) : undefined;
+      const lease = definition ? store.acquirePrepareLease(id, { occurrenceAt: now, trigger: 'manual', preview: true }) : undefined;
       if (definition && !lease) return c.json({ error: 'A script is already preparing for this automation. Try again when it finishes.' }, 409);
       const timeoutSec = Math.min(prepare.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC, PREPARE_TRY_TIMEOUT_SEC);
       return lifecycle.run(store, definition, async signal => {
         let place: Awaited<ReturnType<typeof preparePlace>> | undefined;
+        let scratch: Awaited<ReturnType<typeof preparePreviewState>> | undefined;
         try {
           signal.throwIfAborted();
           const state = definition ? store.state(id) : undefined;
-          const stateDir = prepareStateDir(dataDir, scratchId);
-          if (definition) await copyPrepareState(dataDir, id, stateDir);
+          scratch = await preparePreviewState(dataDir, scratchId);
+          if (definition) await copyPrepareState(dataDir, id, scratch.dir, signal);
           place = await preparePlace(project.root, dataDir, prepare.cwd, () => scriptBaseRef(project));
           signal.throwIfAborted();
           if (lease && !lease.isValid()) return c.json({ error: 'The script preview lost its execution lease.' }, 409);
           const result = await runPrepareProcess({
             command: prepare.run, cwd: place.dir, timeoutSec, signal,
             env: prepareEnv({ prepare, automationId: id, automationName: name, occurrenceAt: now, lastRunAt: state?.lastRunAt,
-              lastWorkAt: state?.lastWorkAt, projectDir: project.root, stateDir }),
+              lastWorkAt: state?.lastWorkAt, projectDir: project.root, stateDir: scratch.dir }),
           });
           signal.throwIfAborted();
           const outcome = judgePrepare({ ...prepare, timeoutSec }, result);
@@ -72,7 +73,7 @@ export function prepareAutomationRoutes(scriptWritesAllowed: () => boolean, scri
           return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
         } finally {
           try { await place?.cleanup(); }
-          finally { removePrepareState(dataDir, scratchId); }
+          finally { await scratch?.cleanup(); }
         }
       }).finally(() => lease?.release());
     })

@@ -77,6 +77,13 @@ export function AutomationLog({ automationId, automation, timeZone, onBack }: {
 
   const zone = timeZone ?? 'UTC'
   const retryableIds = useMemo(() => query.data?.retryableReceiptIds && new Set(query.data.retryableReceiptIds), [query.data?.retryableReceiptIds])
+  const latestReceiptRows = useMemo(() => {
+    const latest = new Map<string, AutomationLogRecord>()
+    for (const record of query.data?.records ?? []) {
+      if (record.receiptId && !latest.has(record.receiptId)) latest.set(record.receiptId, record)
+    }
+    return latest
+  }, [query.data?.records])
   const records = useMemo(() => {
     const rows = query.data?.records.filter((record) =>
       (result === 'all' || record.result === result) && (event === 'all' || record.event === event))
@@ -136,7 +143,7 @@ export function AutomationLog({ automationId, automation, timeZone, onBack }: {
                   : liveStatuses.data?.[record.overlapRunId] ?? query.data?.runs[record.overlapRunId]?.status}
                 last={index === records.length - 1}
                 timeZone={zone}
-                retryable={retryReceipt(record, retryableIds)}
+                retryable={record.receiptId && latestReceiptRows.get(record.receiptId) === record ? retryReceipt(record, retryableIds) : undefined}
                 retrying={retry.isPending && retry.variables === record.receiptId}
                 onRetry={(receiptId) => retry.mutate(receiptId)}
               />
