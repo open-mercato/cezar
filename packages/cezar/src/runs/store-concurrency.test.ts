@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { RunStore } from './store.ts';
 
 const fixture = fileURLToPath(new URL('./fixtures/index-writer.mjs', import.meta.url));
@@ -235,3 +235,60 @@ for (const failure of ['release', 'acquire']) {
     }, 20000);
   }
 }
+
+it('saves without re-reading runs.json while it is still this store\'s own write', () => {
+  const dir = setup();
+  const a = RunStore.open(dir, { keepLive: true });
+  const runs = [1, 2, 3].map((n) => a.createRun({ title: `run ${n}`, workflow: 'test', task: 'test', steps: [] }));
+  a.flush();
+  const onDisk = readFileSync(join(dir, 'runs.json'), 'utf8');
+  const parse = vi.spyOn(JSON, 'parse');
+  try {
+    a.updateRun(runs[0]!.id, { title: 'renamed', error: 'boom' });
+    a.flush();
+    a.updateRun(runs[0]!.id, { error: undefined });
+    a.flush();
+    expect(parse.mock.calls.some(([text]) => text === onDisk || String(text).length >= onDisk.length)).toBe(false);
+  } finally {
+    parse.mockRestore();
+  }
+  const saved = RunStore.open(dir, { keepLive: true });
+  expect(saved.getRun(runs[0]!.id)?.title).toBe('renamed');
+  expect(saved.getRun(runs[0]!.id)?.error).toBeUndefined();
+  expect(saved.listRuns().map((run) => run.id).sort()).toEqual(runs.map((run) => run.id).sort());
+});
+
+it('merges again from disk once another store has written in between own saves', () => {
+  const dir = setup();
+  const a = RunStore.open(dir, { keepLive: true });
+  const run = a.createRun({ title: 'first', workflow: 'test', task: 'test', steps: [] });
+  a.flush();
+  a.updateRun(run.id, { status: 'running' });
+  a.flush();
+  const b = RunStore.open(dir, { keepLive: true });
+  b.updateRun(run.id, { title: 'from the other cockpit' });
+  b.createRun({ title: 'theirs', workflow: 'test', task: 'test', steps: [] });
+  b.flush();
+  a.updateRun(run.id, { status: 'done' });
+  a.flush();
+  a.updateRun(run.id, { error: 'later' });
+  a.flush();
+  const saved = RunStore.open(dir, { keepLive: true });
+  expect(saved.getRun(run.id)).toMatchObject({ title: 'from the other cockpit', status: 'done', error: 'later' });
+  expect(saved.listRuns().map((r) => r.title).sort()).toEqual(['from the other cockpit', 'theirs']);
+});
+
+it('writes the same index bytes on the fast path as a full merge would', () => {
+  const dir = setup();
+  const a = RunStore.open(dir, { keepLive: true });
+  for (const n of [1, 2, 3]) a.createRun({ title: `run ${n}`, workflow: 'test', task: 'test', steps: [] });
+  a.flush();
+  const first = a.listRuns()[0]!;
+  a.updateRun(first.id, { title: 'changed' });
+  a.flush(); // fast path
+  const fast = readFileSync(join(dir, 'runs.json'), 'utf8');
+  const fresh = RunStore.open(dir, { keepLive: true });
+  fresh.updateRun(first.id, { title: 'changed' });
+  fresh.flush(); // first save of a fresh store: full merge
+  expect(JSON.parse(readFileSync(join(dir, 'runs.json'), 'utf8'))).toEqual(JSON.parse(fast));
+});
