@@ -12,9 +12,9 @@ const glob = createRequire(rimraf.resolve('glob/package.json'));
 const semver = cli('semver');
 const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url), 'utf8'));
 
-// Dependabot 112, 101/141, 85/127. Other tar advisories require 8.x and remain open.
+// Dependabot 131 requires tar 8.0.2 or newer. Keep the existing glob and minimatch floors.
 for (const [name, floor, parent] of [
-  ['tar', '7.5.24', cli],
+  ['tar', '8.0.2', cli],
   ['glob', '14.0.6', rimraf],
   ['minimatch', '11.0.8', glob],
 ]) {
