@@ -84,6 +84,22 @@ it('sizes every worktree from ONE du of the worktrees folder', async () => {
   expect(execFileMock.mock.calls[0]![1]).toEqual(['-k', '-d', '1', '/fixture/wts']);
 });
 
+it('keeps the sizes du printed when it exits 1 over one unreadable entry', async () => {
+  execFileMock.mockImplementation((_bin, _args, _options, callback) =>
+    callback(Object.assign(new Error('du: /fixture/wts/run-a/locked: Permission denied'), { code: 1 }), '3\t/fixture/wts/run-a\n9\t/fixture/wts\n', ''));
+  const children = new Map<string, number>();
+
+  await expect(folderSizeBytes('/fixture/wts', (child, bytes) => children.set(child, bytes))).resolves.toBe(9216);
+  expect(children.get('/fixture/wts/run-a')).toBe(3072);
+});
+
+it('treats a missing du (ENOENT) as unknown', async () => {
+  execFileMock.mockImplementation((_bin, _args, _options, callback) =>
+    callback(Object.assign(new Error('spawn du ENOENT'), { code: 'ENOENT' }), '', ''));
+
+  await expect(folderSizeBytes('/fixture/wts')).resolves.toBeNull();
+});
+
 it('bounds du with a timeout and degrades a timed-out du to null', async () => {
   execFileMock.mockImplementation((_bin, _args, _options, callback) =>
     callback(Object.assign(new Error('Command failed: du'), { killed: true, signal: 'SIGTERM' }), '', ''));
