@@ -696,7 +696,8 @@ mod tests {
     fn a_windows_zip_is_unpacked_without_its_top_folder() {
         let root = scratch("zip");
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        let options = zip::write::SimpleFileOptions::default();
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
         writer.add_directory("node-v22.11.0-win-x64/", options).unwrap();
         writer.start_file("node-v22.11.0-win-x64/node.exe", options).unwrap();
         writer.write_all(b"MZ").unwrap();
