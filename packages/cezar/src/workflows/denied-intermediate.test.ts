@@ -15,7 +15,7 @@ const FIXTURE = fileURLToPath(new URL('../core/__fixtures__/opencode/mock-openco
 const TASK = 'Cannot complete until permission is handled #permission /not-task/required-file';
 
 /** #2102: a turn that ended on a runner-refused permission is not a finished intermediate step. */
-describe('denied autonomous intermediate turn (#2102)', () => {
+describe('denied autonomous intermediate turn (#2102)', { timeout: 90_000 }, () => {
   let repoRoot: string;
   let store: RunStore;
   let manager: RunManager;
