@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { getAutomationLog, retryAutomationReceipt } from '@/api/client'
 import { onWorkspaceEvent } from '@/api/global-events'
+import { useRuns } from '@/api/queries'
 import { Pill } from '@/components/pill'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
@@ -19,6 +20,7 @@ import {
   type AutomationLogRecord,
   type AutomationLogResult,
   type AutomationLogRun,
+  type ApiRun,
 } from '@open-mercato/cezar-api-client'
 
 import { PageState } from './automations-route'
@@ -64,6 +66,14 @@ export function AutomationLog({ automationId, automation, timeZone, onBack }: {
     onSuccess: () => queryClient.invalidateQueries({ queryKey }),
     onError: (error) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }),
   })
+
+  // The run an overlap skip waited behind, live: its link reads "Open task" once it finishes.
+  const overlapIds = useMemo(() => [...new Set((query.data?.records ?? []).flatMap((record) => record.overlapRunId ?? []))].sort().join(' '), [query.data?.records])
+  const selectOverlapStatuses = useMemo(() => {
+    const ids = new Set(overlapIds.split(' '))
+    return (runs: ApiRun[]) => Object.fromEntries(runs.filter((run) => ids.has(run.id)).map((run) => [run.id, run.status]))
+  }, [overlapIds])
+  const liveStatuses = useRuns(selectOverlapStatuses)
 
   const zone = timeZone ?? 'UTC'
   const records = useMemo(() => {
@@ -121,6 +131,8 @@ export function AutomationLog({ automationId, automation, timeZone, onBack }: {
                 record={record}
                 count={count}
                 run={record.runId === undefined ? undefined : query.data?.runs[record.runId]}
+                overlapStatus={record.overlapRunId === undefined ? undefined
+                  : liveStatuses.data?.[record.overlapRunId] ?? query.data?.runs[record.overlapRunId]?.status}
                 last={index === records.length - 1}
                 timeZone={zone}
                 retrying={retry.isPending && retry.variables === record.receiptId}
@@ -159,6 +171,13 @@ export function collapseOverlaps(records: AutomationLogRecord[]): Array<{ record
   return rows
 }
 
+/** The overlapped run's link follows its state: it is only "running" while it still is. */
+export function overlapLinkLabel(status: AutomationLogRun['status'] | undefined): string {
+  if (status === 'running') return 'Open running task'
+  if (status === 'queued') return 'Open queued task'
+  return 'Open task'
+}
+
 /** The receipt of a `failed` row that never got a run: the launch itself threw, and the server's
  *  retry route accepts exactly that receipt (`launch-error`, no `runId`). Undefined otherwise. */
 function launchErrorReceipt(record: AutomationLogRecord): string | undefined {
@@ -166,9 +185,11 @@ function launchErrorReceipt(record: AutomationLogRecord): string | undefined {
 }
 
 /** One log row — kit values 1:1: grid `90px 110px 1fr auto auto`, `12px 16px`, 13px, gaps 8/12. */
-function LogRow({ record, count = 1, run, last, timeZone, retrying, onRetry }: {
+function LogRow({ record, count = 1, run, overlapStatus, last, timeZone, retrying, onRetry }: {
   record: AutomationLogRecord
   count?: number
+  /** The current status of the run an overlap skip waited behind, when known. */
+  overlapStatus?: AutomationLogRun['status']
   run: AutomationLogRun | undefined
   last: boolean
   timeZone: string
@@ -204,7 +225,7 @@ function LogRow({ record, count = 1, run, last, timeZone, retrying, onRetry }: {
       ) : overlap !== undefined ? (
         <Button variant="ghost" size="sm" asChild>
           <Link to={`/tasks/${encodeURIComponent(overlap)}`}>
-            Open running task
+            {overlapLinkLabel(overlapStatus)}
             <ArrowUpRightIcon className="size-3" />
           </Link>
         </Button>

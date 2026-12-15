@@ -4473,9 +4473,10 @@ export function createApp(deps: ServerDeps) {
   });
 
   /** The runs the log rows name, with their dispatch children (spec 2026-09-14 § API). */
-  const logRunsOf = (runStore: RunStore, records: ReadonlyArray<{ runId?: string }>) => {
+  const logRunsOf = (runStore: RunStore, records: ReadonlyArray<{ runId?: string; overlapRunId?: string }>) => {
     const runs: Record<string, { title: string; status: RunRecord['status']; costUsd?: number; children: Array<{ runId: string; kind?: NonNullable<RunRecord['dispatch']>['kind']; title: string; status: RunRecord['status']; costUsd?: number }> }> = {};
-    const wanted = new Set(records.map((row) => row.runId).filter((id): id is string => typeof id === 'string'));
+    // An overlap skip names the run it waited behind; its row labels the link by that run's state.
+    const wanted = new Set(records.flatMap((row) => [row.runId, row.overlapRunId]).filter((id): id is string => typeof id === 'string'));
     if (!wanted.size) return runs;
     const all = runStore.listRuns();
     const showCost = capabilities().costMetrics;
