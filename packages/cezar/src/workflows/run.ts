@@ -181,6 +181,7 @@ import {
 } from '../dispatch/engine.ts';
 import { enforceArchivedTaskRetention } from '../runs/archived-cleanup.ts';
 import { isReclaimable, sweepWorktreeBacklog, reclaimSelectedWorktrees, rematerializeReclaimedWorktree, restoreReclaimedForPublish } from '../runs/retention.ts';
+import { lightCheckoutNote } from '../worktree-light.ts';
 import {
   AgentTempDirError,
   agentTmpEnv,
@@ -8699,6 +8700,7 @@ export class RunManager {
         emit({ type: 'note', message: `worktree ready — branch ${wt.branch} (base ${wt.baseBranch})` });
         if (wt.seeded?.length) emit({ type: 'note', message: `seeded personal agent config: ${wt.seeded.join(', ')}` });
         if (wt.deps) emit({ type: 'note', message: depsCloneNote(wt.deps) });
+        if (wt.skippedLarge) emit({ type: 'note', message: lightCheckoutNote(wt.skippedLarge.count, wt.skippedLarge.bytes, this.repoRoot) });
         // Seed from this manager's project root: each multi-project context has
         // its own manager/repoRoot and must never copy another project's layer.
         this.armAutosave(runId, state);
