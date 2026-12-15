@@ -1536,7 +1536,7 @@ terminal need it done by hand (`npm install && npm run build` in the worktree). 
 - **Terminal**:
 
   ```bash
-  cezar link [<dir>] --use   # link the checkout (default: cwd) and make it current
+  cezar link [<dir>] --use   # install the built checkout (default: cwd) and make it current
   cezar versions             # installs, links, and cezar worktrees not linked yet
   cezar use 0.13.0           # back to a published release
   cezar unlink <id>          # forget a link (the worktree is untouched)
@@ -1545,8 +1545,10 @@ terminal need it done by hand (`npm install && npm run build` in the worktree). 
   The desktop app picks up a terminal switch on its next start, and the Versions menu refreshes
   when the window regains focus.
 
-Links are hidden from the lists once their worktree is deleted. Switch away before you remove a
-worktree the app is running from. Cockpits in hosted mode never list worktrees and never link
+A linked worktree is installed as a copy, with its own dependencies, so the installed version keeps
+running after the worktree is deleted; after a rebuild, link or switch to it again to install the new
+code. Links made by older releases are symlinks into the worktree: the worktree stays protected while
+such a link is the selected version, and running `cezar link` in it again turns it into a copy. Cockpits in hosted mode never list worktrees and never link
 one. Releases older than this feature ignore links, but the desktop menu still switches from them.
 
 ### In-checkout scripts

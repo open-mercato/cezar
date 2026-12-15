@@ -131,8 +131,8 @@ Usage:
   cezar versions            list installed versions and cezar worktrees (\`cezar use <id>\` switches)
   cezar versions prune      remove old versions, keeping the running one + 2 previous
                             (--keep <n>, --dry-run, --backups for ~/.cezar/versions.backup-*)
-  cezar link [<dir>]        run a cezar checkout/worktree (default: cwd) as a version — a
-                            link, not a copy, so rebuilds are live (--use to switch to it now);
+  cezar link [<dir>]        install a built cezar checkout/worktree (default: cwd) as a version —
+                            a copy, so the worktree can go (--use to switch to it now);
                             the desktop app runs it after a restart or from Cezar ▸ Versions
   cezar unlink <id>         forget a linked checkout (the checkout itself is untouched)
 
