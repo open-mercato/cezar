@@ -15,9 +15,11 @@ import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shel
 import { useWorkspaces } from './new-view-sidebar'
 import { PhoneMore } from './phone-more'
 import { PhoneWorkspaces } from './phone-workspaces'
+import { PhoneWorkspaceGoals } from './phone-workspace-goals'
 import { activePhoneWorkspace, newViewHomeTarget, phoneNowDestination } from './phone-navigation'
 import { SayFirstRun } from './say-first-run'
-import { DESKTOP_FOR_YOU, NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspaceSettingsPath } from './paths'
+import { RunningRedirect } from './running-redirect'
+import { DESKTOP_FOR_YOU, NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspaceHomePath, workspaceSettingsPath } from './paths'
 import { WorkspaceMoreMenu } from './workspace-merge-menu'
 
 const DoneGoalsPage = lazyRoute('new-view/goal/done-goals', () => import('./goal/done-goals').then((module) => ({ default: module.DoneGoalsPage })))
@@ -27,10 +29,9 @@ const GoalPage = goalRoute.Route
 const NewGoalPage = lazyRoute('new-view/new-goal-page', () => import('./new-goal-page').then((module) => ({ default: module.NewGoalPage })))
 const NowPage = nowRoute.Route
 const NewViewTaskRoute = lazyRoute('new-view/new-view-task-page', () => import('./new-view-task-page').then((module) => ({ default: module.NewViewTaskRoute })))
-const PhoneTasksPage = lazyRoute('new-view/phone-tasks-page', () => import('./phone-tasks-page').then((module) => ({ default: module.PhoneTasksPage })))
 const GoalTodoPage = lazyRoute('new-view/goal-todo-page', () => import('./goal-todo-page').then((module) => ({ default: module.GoalTodoPage })))
 const ForYouPage = lazyRoute('new-view/for-you-page', () => import('./for-you-page').then((module) => ({ default: module.ForYouPage })))
-const NewViewTasksTab = lazyRoute('new-view/new-view-tasks-tab', () => import('./new-view-tasks-tab').then((module) => ({ default: module.NewViewTasksTab })))
+const AllTasksPage = lazyRoute('new-view/all-tasks-page', () => import('./all-tasks-page').then((module) => ({ default: module.AllTasksPage })))
 const RoutinesPage = lazyRoute('new-view/routines-page', () => import('./routines-page').then((module) => ({ default: module.RoutinesPage })))
 const WorkflowDetailPage = lazyRoute('new-view/workflow-page', () => import('./workflow-page').then((module) => ({ default: module.WorkflowDetailPage })))
 const WorkspaceChatRoute = lazyRoute('new-view/workspace-chat', () => import('./workspace-chat').then((module) => ({ default: module.WorkspaceChatRoute })))
@@ -44,10 +45,10 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
       <Route path="now" element={<NowEntry />} />
       <Route path="for-you" element={<ForYouEntry />} />
       <Route path="todos" element={<LegacyTodos />} />
-      <Route path="running" element={<PhoneTasksPage />} />
+      <Route path="running" element={<RunningRedirect />} />
       <Route path="workspaces" element={<WorkspacesTab />} />
       <Route path="chat" element={<ActiveWorkspaceChat />} />
-      <Route path="tasks" element={<NewViewTasksTab />} />
+      <Route path="tasks" element={<AllTasksPage />} />
       <Route path="tasks/:projectId/:id" element={<NewViewTaskRoute />} />
       <Route path="tasks/:projectId/:id/commits/:sha" element={<NewViewTaskRoute />} />
       <Route path="tasks/:projectId/:id/assets/:name" element={<NewViewTaskRoute />} />
@@ -61,6 +62,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
   ) : (
     <Routes>
       <Route path=":workspaceId" element={<WorkspaceHomeRedirect />} />
+      <Route path=":workspaceId/goals" element={<WorkspaceScope page="goals" />} />
       <Route path=":workspaceId/goals/new" element={<WorkspaceScope page="new-goal" />} />
       <Route path=":workspaceId/goals/:goalId" element={<WorkspaceScope page="goal" />} />
       <Route path=":workspaceId/goals/:goalId/settings" element={<WorkspaceScope page="goal-settings" />} />
@@ -167,14 +169,15 @@ function NewViewHome() {
   return <Navigate to={newViewHomeTarget(phone, workspaces)} replace />
 }
 
-/** A workspace opens its manager chat: the old overview URL redirects there, search and hash kept. */
+/** The old overview URL opens the workspace's own page (goals list on a phone, chat on desktop), search and hash kept. */
 function WorkspaceHomeRedirect() {
+  const phone = useNewViewPhone()
   const { workspaceId = '' } = useParams()
   const { search, hash } = useLocation()
-  return <Navigate to={`${workspaceChatPath(workspaceId)}${search}${hash}`} replace />
+  return <Navigate to={`${workspaceHomePath(workspaceId, phone)}${search}${hash}`} replace />
 }
 
-type WorkspacePage = 'chat' | 'new-goal' | 'goal' | 'goal-settings' | 'goal-todo' | 'routines' | 'done' | 'settings' | 'workflow' | 'workflow-new'
+type WorkspacePage = 'chat' | 'goals' | 'new-goal' | 'goal' | 'goal-settings' | 'goal-todo' | 'routines' | 'done' | 'settings' | 'workflow' | 'workflow-new'
 
 /** Resolves `:workspaceId` to its manager once, for every workspace page. */
 function WorkspaceScope({ page }: { page: WorkspacePage }) {
@@ -207,7 +210,7 @@ function WorkspaceScope({ page }: { page: WorkspacePage }) {
 function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }: { workspace: ManagerSummary; workspaces: readonly ManagerSummary[]; page: WorkspacePage; goalId: string; workflowName: string }) {
   const phone = useNewViewPhone()
   const location = useLocation()
-  const upToWorkspace = { to: workspaceChatPath(workspace.id), label: workspace.name }
+  const upToWorkspace = { to: workspaceHomePath(workspace.id, phone), label: workspace.name }
   const settings = (
     <Button asChild variant="ghost" size="icon-sm" aria-label={`Settings for ${workspace.name}`} title="Workspace settings">
       <Link to={workspaceSettingsPath(workspace.id)}><SettingsIcon aria-hidden="true" /></Link>
@@ -226,9 +229,12 @@ function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }
   }
   // F5's goal settings popover opens over F1's goal page (preview integration, STACK.md).
   if (page === 'goal' || page === 'goal-settings') return <GoalPage key={goalId} manager={workspace} workspaces={workspaces} goalId={goalId} back={upToWorkspace} settingsOpen={page === 'goal-settings'} />
+  // Desktop lists a workspace's goals in the sidebar, so its goals URL opens the chat.
+  if (page === 'goals') return phone ? <PhoneWorkspaceGoals workspace={workspace} /> : <Navigate to={`${workspaceChatPath(workspace.id)}${location.search}${location.hash}`} replace />
   if (page === 'chat') {
+    // No back: the phone header has none on a workspace (item-a85792), its way up is the Workspaces tab.
     const actions = phone ? undefined : <><WorkspaceMoreMenu workspace={workspace} workspaces={workspaces} />{settings}</>
-    return <WorkspaceChatRoute workspace={workspace} back={{ to: NEW_VIEW_HOME, label: 'Workspaces' }} actions={actions} />
+    return <WorkspaceChatRoute workspace={workspace} actions={actions} />
   }
   if (page === 'goal-todo') return <GoalTodoPage workspace={workspace} goalId={goalId} />
   if (page === 'done') return <DoneGoalsPage workspaceId={workspace.id} back={upToWorkspace} />

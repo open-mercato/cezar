@@ -1,12 +1,25 @@
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { ApiError } from '@/api/client'
 
 import type { GoalTask } from './goal-data'
 import { ItemRaisedInChat, itemTasks } from './goal-item-tasks'
 import type { WhatsLeftItem } from './goal-whats-left'
 
-afterEach(cleanup)
+const located = vi.hoisted(() => ({
+  current: { isPending: false, isError: false, isSuccess: false, data: undefined as undefined | { thread: { kind: 'goal'; goalId: string } | { kind: 'workspace' }; message: { id: string } }, error: null as Error | null },
+}))
+
+vi.mock('@/api/goals', () => ({
+  useChatMessageLocation: () => located.current,
+}))
+
+afterEach(() => {
+  located.current = { isPending: false, isError: false, isSuccess: false, data: undefined, error: null }
+  cleanup()
+})
 
 const task = (runId: string, over: Partial<GoalTask> = {}): GoalTask => ({
   projectId: 'acme',
@@ -69,5 +82,21 @@ describe('ItemRaisedInChat', () => {
   it('renders nothing without a message or a goal scope', () => {
     expect(renderLink({ item: item(), scope })).toBeNull()
     expect(renderLink({ item: item({ fromMessageId: 'm' }), scope: null })).toBeNull()
+  })
+
+  it('says when the message is gone, instead of linking nowhere', () => {
+    located.current = { isPending: false, isError: true, isSuccess: false, data: undefined, error: new ApiError(404, 'message not found') }
+    render(<MemoryRouter><ItemRaisedInChat item={item({ fromMessageId: 'gone' })} scope={scope} /></MemoryRouter>)
+    expect(document.querySelector('[data-slot="whats-left-item-message"]')).toBeNull()
+    expect(document.querySelector('[data-slot="whats-left-item-message-missing"]')!.textContent).toBe('That message is no longer in the chat.')
+  })
+
+  it('opens the workspace chat or another goal when the message lives there', async () => {
+    located.current = { isPending: false, isError: false, isSuccess: true, data: { thread: { kind: 'workspace' }, message: { id: 'm1' } }, error: null }
+    const view = render(<MemoryRouter><ItemRaisedInChat item={item({ fromMessageId: 'm1' })} scope={scope} /></MemoryRouter>)
+    await waitFor(() => expect(document.querySelector('[data-slot="whats-left-item-message"]')!.getAttribute('href')).toBe('/ws/ws/chat#message-m1'))
+    located.current = { isPending: false, isError: false, isSuccess: true, data: { thread: { kind: 'goal', goalId: 'other' }, message: { id: 'm1' } }, error: null }
+    view.rerender(<MemoryRouter><ItemRaisedInChat item={item({ fromMessageId: 'm1' })} scope={scope} /></MemoryRouter>)
+    await waitFor(() => expect(document.querySelector('[data-slot="whats-left-item-message"]')!.getAttribute('href')).toBe('/ws/ws/goals/other#message-m1'))
   })
 })

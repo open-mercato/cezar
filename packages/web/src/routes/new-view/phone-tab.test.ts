@@ -4,11 +4,11 @@ import {
   currentTab,
   emptyPhoneTabs,
   loadPhoneTabs,
-  NEW_VIEW_PHONE_TASKS,
   NEW_VIEW_WORKSPACES,
   newViewHomeTarget,
   phoneGoalContext,
   phoneGoalTodoPath,
+  phonePlaceTab,
   phoneStackBack,
   phoneStackLabel,
   phoneTabHref,
@@ -39,7 +39,7 @@ describe('the /w redirect', () => {
 
   it('opens a legacy deep link with its workspace under it, not the Workspaces list', () => {
     const state = walk([['/manager/m1', 'pop'], ['/ws/m1/goals/g1', 'replace']])
-    expect(phoneStackBack(state)).toBe('/ws/m1/chat')
+    expect(phoneStackBack(state)).toBe('/ws/m1/goals')
   })
 })
 
@@ -63,8 +63,8 @@ describe('currentTab', () => {
     expect(currentTab(pathname)).toBe(tab)
   })
 
-  it('points the Tasks tab at the Running / Queued page', () => {
-    expect(NEW_VIEW_PHONE_TASKS).toBe('/w/running')
+  it('points the Tasks tab at the All tasks page', () => {
+    expect(phoneTabHref('tasks', emptyPhoneTabs(), '/w/for-you')).toBe('/w/tasks')
   })
 })
 
@@ -72,9 +72,9 @@ describe('per-tab back stacks', () => {
   it('opens a goal from For you as list › workspace › goal in the Workspaces stack (prototype openGoal)', () => {
     const state = walk([['/w/for-you'], ['/ws/m1/goals/g1?item=i1']])
     expect(state.tab).toBe('workspaces')
-    expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1/chat', '/ws/m1/goals/g1?item=i1'])
+    expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1/goals', '/ws/m1/goals/g1?item=i1'])
     expect(state.stacks.todos).toEqual(['/w/for-you'])
-    expect(phoneStackBack(state)).toBe('/ws/m1/chat')
+    expect(phoneStackBack(state)).toBe('/ws/m1/goals')
   })
 
   it('keeps each tab where it was left: a tab tap returns to the top of that tab', () => {
@@ -116,17 +116,18 @@ describe('per-tab back stacks', () => {
 describe('tapping the current tab again', () => {
   it('goes up one level in Workspaces: under a goal → goal → workspace → list', () => {
     expect(workspacesUp('/ws/m1/goals/g1/tasks/p1/r1')).toBe('/ws/m1/goals/g1')
-    expect(workspacesUp('/ws/m1/goals/g1')).toBe('/ws/m1/chat')
-    expect(workspacesUp('/ws/m1/routines')).toBe('/ws/m1/chat')
-    expect(workspacesUp('/ws/m1/chat')).toBe(NEW_VIEW_WORKSPACES)
+    expect(workspacesUp('/ws/m1/goals/g1')).toBe('/ws/m1/goals')
+    expect(workspacesUp('/ws/m1/routines')).toBe('/ws/m1/goals')
+    expect(workspacesUp('/ws/m1/chat')).toBe('/ws/m1/goals')
+    expect(workspacesUp('/ws/m1/goals')).toBe(NEW_VIEW_WORKSPACES)
     expect(workspacesUp(NEW_VIEW_WORKSPACES)).toBe(NEW_VIEW_WORKSPACES)
     const state = walk([['/ws/m1/goals/g1']])
-    expect(phoneTabHref('workspaces', state, '/ws/m1/goals/g1')).toBe('/ws/m1/chat')
+    expect(phoneTabHref('workspaces', state, '/ws/m1/goals/g1')).toBe('/ws/m1/goals')
   })
 
   it('returns the other tabs to their root', () => {
     const state = walk([['/w/tasks'], ['/w/tasks/p1/r1']])
-    expect(phoneTabHref('tasks', state, '/w/tasks/p1/r1')).toBe('/w/running')
+    expect(phoneTabHref('tasks', state, '/w/tasks/p1/r1')).toBe('/w/tasks')
   })
 })
 
@@ -158,6 +159,7 @@ describe('phoneStackLabel', () => {
     ['/w/tasks', 'Tasks'],
     ['/ws/m1/goals/g1/todo', 'Checklist'],
     [NEW_VIEW_WORKSPACES, 'Workspaces'],
+    ['/ws/m1/goals', 'cezar'],
     ['/ws/m1/chat', 'cezar'],
     // A stack saved before the overview became the chat still names the workspace.
     ['/ws/m1', 'cezar'],
@@ -165,5 +167,13 @@ describe('phoneStackLabel', () => {
     ['/ws/m1/routines', 'Back'],
   ])('%s reads %s', (url, label) => {
     expect(phoneStackLabel(url, names)).toBe(label)
+  })
+})
+
+describe('phonePlaceTab', () => {
+  const names = { workspace: (id: string) => (id === 'm1' ? 'cezar' : undefined), goal: () => 'New view on phones' }
+  it('sends a task with no goal to its workspace goals list, a goal task to its goal', () => {
+    expect(phonePlaceTab(emptyPhoneTabs(), '/w/tasks/p1/r1', names, () => ({ workspaceId: 'm1' }))).toEqual({ href: '/ws/m1/goals', label: 'cezar' })
+    expect(phonePlaceTab(emptyPhoneTabs(), '/w/tasks/p1/r1', names, () => ({ workspaceId: 'm1', goalId: 'g1' }))).toEqual({ href: '/ws/m1/goals/g1', label: 'New view on phones' })
   })
 })

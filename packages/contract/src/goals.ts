@@ -198,7 +198,8 @@ export type GoalChecklistUserItem = z.infer<typeof goalChecklistUserItemSchema>;
 /** Per-goal What's left state (prototype #uc=left-prs/left-none/left-gap): uncovered gaps, user items, ticks and dismissals. */
 export const goalChecklistSchema = z.object({
   gaps: z.array(goalChecklistGapSchema).max(50).optional(),
-  mine: z.array(goalChecklistUserItemSchema).max(100).optional(),
+  /** Uncapped: a goal holds any number of items (cost is kept down at render time). */
+  mine: z.array(goalChecklistUserItemSchema).optional(),
   ticked: z.record(z.string().max(120), z.boolean()).optional(),
   /** Server-stamped ticks on derived rows. Legacy ticks can lack dates. */
   tickedAt: z.record(z.string().max(120), z.string()).optional(),
@@ -422,7 +423,7 @@ export const goalTaskEntrySchema = z.object({
   awaitingAnswerSince: z.string().optional(),
   costUsd: z.number().optional(),
   /** The checklist items (`checklist.mine`) this task works on. */
-  items: z.array(z.object({ id: z.string(), title: z.string() })).max(100).optional(),
+  items: z.array(z.object({ id: z.string(), title: z.string() })).optional(),
   /** Reached the goal only through a checklist item, never linked itself. */
   viaItem: z.literal(true).optional(),
   /** The goal's own task (in `taskRefs`) that dispatched it, nearest first, for a `viaItem` task. */
@@ -579,6 +580,14 @@ export const goalRoutineLinkParamSchema = z.object({
   routineId: z.string().min(1).max(500),
 });
 
+const openingLines = z.array(z.string().trim().min(1).max(300)).max(10).optional();
+/** A new goal's opening summary: its first steps, what the user will be asked, what done means. */
+export const goalOpeningSchema = z.object({ steps: openingLines, asks: openingLines, done: openingLines });
+export type GoalOpening = z.infer<typeof goalOpeningSchema>;
+
+/** Id prefix of a goal's server-written opening message (#2779). */
+export const OPENING_BRIEF_ID_PREFIX = 'opening-brief:';
+
 export const createGoalInputSchema = z.object({
   title: z.string().trim().min(1).max(160),
   purpose: z.string().trim().max(2000).optional(),
@@ -587,6 +596,8 @@ export const createGoalInputSchema = z.object({
   settings: goalSettingsSchema.optional(),
   /** A manager turn's `cez-manager goal create --from-message`: the user's message the goal files (item-a7bf0f). */
   fromMessage: z.string().trim().min(1).max(200).optional(),
+  /** A manager turn's `--step/--ask/--done`: the goal's opening message, in one fixed shape. */
+  opening: goalOpeningSchema.optional(),
 });
 export type CreateGoalInput = z.infer<typeof createGoalInputSchema>;
 
@@ -642,7 +653,7 @@ export type UndoMoveGoalResponse = z.infer<typeof undoMoveGoalResponseSchema>;
 
 export const completeGoalInputSchema = z.object({
   /** Titles of checklist items that were still open when the user chose "Mark done anyway". */
-  openChecklistItems: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+  openChecklistItems: z.array(z.string().trim().min(1).max(200)).optional(),
 });
 export type CompleteGoalInput = z.infer<typeof completeGoalInputSchema>;
 
@@ -743,6 +754,16 @@ export const goalMessageResponseSchema = z.object({
   routing: managerMessageSchema.optional(),
 });
 export type GoalMessageResponse = z.infer<typeof goalMessageResponseSchema>;
+
+/** `GET …/managers/:id/chat-messages/:messageId`: where a checklist item's `fromMessageId` lives. */
+export const chatMessageLocationSchema = z.object({
+  message: managerMessageSchema,
+  thread: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('workspace') }),
+    z.object({ kind: z.literal('goal'), goalId: goalIdSchema }),
+  ]),
+});
+export type ChatMessageLocation = z.infer<typeof chatMessageLocationSchema>;
 
 // ---- a task's own goal items (`cez task items`, `cez task item link`, `cez task create --goal-item`) ----
 

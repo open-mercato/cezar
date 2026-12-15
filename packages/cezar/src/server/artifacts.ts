@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import type { RunArtifact, RunArtifactsEvent, RunArtifactVersion } from '@open-mercato/cezar-contract';
 import { imageMimeType } from './git-changes.ts';
+import { RELAY_ORIGIN } from '../relay/dispatcher.ts';
 import { artifactPickerScript } from './preview/picker-script.ts';
 
 /**
@@ -64,12 +65,17 @@ export function artifactsBaseUrl(requestUrl: string): string | undefined {
   return /^[A-Za-z0-9:/._~%@[\]-]+$/.test(base) ? base : undefined;
 }
 
+/** The phone app's loopback proxy page (iOS and Android alike). */
+const LOOPBACK_PARENT = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/;
+
 /**
  * The cockpit origins an artifact's picker may talk to: the request's authority over both
- * `http:` and `https:` (a TLS proxy in front sees one, this server the other). `undefined` for
- * a URL that is not http(s) — the page is then served unmodified.
+ * `http:` and `https:` (a TLS proxy in front sees one, this server the other), or, for a request
+ * tunnelled through the phone relay, the loopback `parent` it names. `undefined` for a URL that
+ * is not http(s), and for a relayed request without a valid `parent` — the page is then served
+ * unmodified, without the picker.
  */
-export function artifactPickerOrigins(requestUrl: string): string[] | undefined {
+export function artifactPickerOrigins(requestUrl: string, parent?: string): string[] | undefined {
   let url: URL;
   try {
     url = new URL(requestUrl);
@@ -77,6 +83,9 @@ export function artifactPickerOrigins(requestUrl: string): string[] | undefined 
     return undefined;
   }
   if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !url.host) return undefined;
+  // Through the phone relay this server sees `relay.invalid`, never the phone's loopback page, so
+  // the cockpit names its own origin. Only the paired phone reaches this branch.
+  if (url.origin === RELAY_ORIGIN) return parent && LOOPBACK_PARENT.test(parent) ? [parent] : undefined;
   return [`http://${url.host}`, `https://${url.host}`];
 }
 

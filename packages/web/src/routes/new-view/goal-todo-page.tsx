@@ -9,9 +9,9 @@ import { shortAge } from '@/lib/format'
 import { inlineReferenceText } from '@/lib/managers'
 import { cn } from '@/lib/utils'
 
-import { NewViewPage } from './new-view-shell'
-import { workspaceChatPath } from './paths'
-import { goalTaskCounts, goalTodoRows, NEW_VIEW_PHONE_TASKS } from './phone-tasks-model'
+import { NewViewPage, useNewViewPhone } from './new-view-shell'
+import { NEW_VIEW_TASKS, workspaceHomePath } from './paths'
+import { goalTaskCounts, goalTodoRows } from './phone-tasks-model'
 import { TodoRowLink } from './todos-page'
 import { checklistTasksOf } from './todos-model'
 import { useWorkspaceIndex } from './workspace-index'
@@ -23,6 +23,7 @@ import { useWorkspaceIndex } from './workspace-index'
  */
 export function GoalTodoPage({ workspace, goalId }: { workspace: ManagerSummary; goalId: string }) {
   const index = useWorkspaceIndex()
+  const phone = useNewViewPhone()
   const runs = useRunsIndex().data?.runs
   const [doneOpen, setDoneOpen] = React.useState(false)
   const goal = index.goals.get(workspace.id)?.find((candidate) => candidate.id === goalId)
@@ -33,7 +34,7 @@ export function GoalTodoPage({ workspace, goalId }: { workspace: ManagerSummary;
   if (index.loading) return <ScreenLoading label="Loading the checklist…" />
   if (!goal) {
     return (
-      <NewViewPage title="Checklist" back={{ to: workspaceChatPath(workspace.id), label: workspace.name }} slot="new-view-goal-todo">
+      <NewViewPage title="Checklist" back={{ to: workspaceHomePath(workspace.id, phone), label: workspace.name }} slot="new-view-goal-todo">
         <Empty title="This goal is gone" text="It was deleted, or the link is from another computer." slot="goal-todo-missing" />
       </NewViewPage>
     )
@@ -74,8 +75,8 @@ export function GoalTodoPage({ workspace, goalId }: { workspace: ManagerSummary;
       <div data-slot="goal-todo-tasks" className="mt-5.5 rounded-xl border border-border bg-card px-4 py-3.5">
         <p className="text-label text-muted-foreground">Tasks in this goal</p>
         <p className="mt-1 tabular-nums">{counts.running} running · {counts.queued} queued · {counts.finished} finished</p>
-        <Link to={NEW_VIEW_PHONE_TASKS} data-slot="goal-todo-all-tasks" className="mt-2 inline-block text-primary hover:underline">
-          Running and queued everywhere ›
+        <Link to={`${NEW_VIEW_TASKS}?tab=running`} data-slot="goal-todo-all-tasks" className="mt-2 inline-block text-primary hover:underline">
+          Running everywhere ›
         </Link>
       </div>
     </NewViewPage>

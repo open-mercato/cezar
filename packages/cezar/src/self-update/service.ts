@@ -10,9 +10,9 @@ import type { SelfUpdateDevelopment, SelfUpdateJob, SelfUpdateScheduled, SelfUpd
 import { loadWorkspaceConfig, mergeWriteWorkspaceConfig } from '../workspace/config.ts';
 import { describeRestartBlocker, type RestartGate } from '../workspace/restart-gate.ts';
 import type { WorkspaceSemaphore } from '../workspace/semaphore.ts';
-import { installFromLocal, installFromRegistry } from './installer.ts';
+import { installCheckout, installFromLocal, installFromRegistry, type runNpm } from './installer.ts';
 import { buildCheckout, discoverCheckouts } from './checkouts.ts';
-import { activate, detectInstallKind, findInstalled, linkCheckout, listInstalled, packageRootOf, type InstallKind } from './layout.ts';
+import { activate, detectInstallKind, findInstalled, listInstalled, packageRootOf, type InstallKind } from './layout.ts';
 import { CEZAR_REPO, fetchOpenPulls, OpenPullsCache, type OpenPulls } from './pulls.ts';
 import { distTagFor, RegistryCache, type PackageDocument } from './registry.ts';
 import { classifyVersion, isNewer } from './semver.ts';
@@ -51,6 +51,8 @@ export interface SelfUpdateDeps {
   pulls?: () => Promise<OpenPulls>;
   /** Builds an unbuilt or stale checkout before it is linked. Defaults to npm in the worktree. */
   buildCheckout?: typeof buildCheckout;
+  /** The npm runner a linked checkout is packed and installed with; tests substitute one. */
+  runNpm?: typeof runNpm;
 }
 
 export class SelfUpdateBusyError extends Error {
@@ -198,6 +200,7 @@ export class SelfUpdateService {
         commit: checkout.commit,
         builtAt: checkout.builtAt,
         stale: checkout.stale,
+        outdated: checkout.outdated,
         task: checkout.task,
         pr: prByBranch.get(checkout.branch) ?? null,
       })),
@@ -457,8 +460,9 @@ export class SelfUpdateService {
       log(`${checkout.built ? 'rebuilding' : 'building'} ${checkout.branch} first`);
       await (this.deps.buildCheckout ?? buildCheckout)(checkout, log);
     }
-    log(`linking ${checkout.packageRoot} (${checkout.branch})`);
-    return linkCheckout(checkout.packageRoot, checkout.branch, this.env, checkout.id).id;
+    log(`installing ${checkout.packageRoot} (${checkout.branch})`);
+    const runNpm = this.deps.runNpm;
+    return (await installCheckout(checkout.packageRoot, checkout.branch, { onLog: log, env: this.env, preferredId: checkout.id, ...(runNpm ? { runNpm } : {}) })).id;
   }
 
   /** At boot: lease the running version and prune old installs in the background. */

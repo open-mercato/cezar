@@ -9,8 +9,9 @@ import { apiPath, installFixture, workspacePath } from './fixture'
 const root = '/w'
 const paper = `${workspacePath}/goals/paper`
 const checkout = `${workspacePath}/goals/checkout`
-// A workspace opens its manager chat; the old overview URL redirects there.
+// A workspace's manager chat; on a phone the workspace itself opens its goals list (#2794).
 const chat = `${workspacePath}/chat`
+const goalsList = `${workspacePath}/goals`
 
 async function evidence(app: { screenshot: (label: string) => Promise<string> }, browser: Browser, label: string) {
   await browser.evaluate(async () => {
@@ -33,6 +34,8 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
     await expect(browser).toHaveURL(chat)
     await expect(screen.getByRole('heading', 'Paper Studio')).toBeVisible()
     await expect(screen.getByRole('textbox', 'What do you want done?')).toHaveCount(0)
+    // The sidebar has no All tasks row: it opens from a goal's task list.
+    await expect(screen.getByRole('link', /^All tasks/)).toHaveCount(0)
     await evidence(app, browser, 'workspace-desktop-1440x900')
     await app.open(checkout)
     await expect(screen.getByRole('heading', 'Simplify checkout')).toBeVisible()
@@ -66,22 +69,26 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await expect(screen.getByRole('link', /Checks running/)).toHaveCount(0)
   await evidence(app, browser, 'phone-for-you-390x844')
 
-  // Tasks: the running step, then the queue with the busy slots.
+  // Tasks opens All tasks; its Running tab shows the running step, Queued the busy slots.
   await tab(/^Tasks/).tap()
-  await expect(browser).toHaveURL('/w/running')
-  await expect(screen.getByText(/^Running checks · /)).toBeVisible()
+  await expect(browser).toHaveURL('/w/tasks')
+  await screen.getByRole('button', /^Running/).tap()
+  await expect(browser).toHaveURL('/w/tasks?tab=running')
+  await expect(screen.getByText(/Running checks · /)).toBeVisible()
   await evidence(app, browser, 'phone-tasks-running-390x844')
   await screen.getByRole('button', /^Queued/).tap()
+  await expect(browser).toHaveURL('/w/tasks?tab=queued')
   await expect(screen.getByText('Waits for a free slot (4 of 4 busy)')).toBeVisible()
   await evidence(app, browser, 'phone-tasks-queued-390x844')
 
-  // Workspaces → Paper Studio, then a goal: Tasks becomes that goal's "Checklist N".
+  // Workspaces → Paper Studio opens its goals list on a phone (#2794), then a goal: Tasks becomes
+  // that goal's "Checklist N".
   await tab(/^Workspaces/).tap()
   await expect(browser).toHaveURL('/w/workspaces')
   await screen.getByRole('link', /^Paper Studio\s+\d+ goals/).tap()
-  await expect(browser).toHaveURL(chat)
+  await expect(browser).toHaveURL(goalsList)
   await expect(screen.getByRole('heading', 'Paper Studio')).toBeVisible()
-  await evidence(app, browser, 'phone-workspace-chat-390x844')
+  await evidence(app, browser, 'phone-workspace-goals-390x844')
   await app.open(checkout)
   await expect(screen.getByRole('heading', 'Simplify checkout')).toBeVisible()
   // The goal's checklist is the bar's Checklist slot, opened as a sheet (item-0f5839).
@@ -94,7 +101,7 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await expect(goalChecklist).toHaveCount(0)
   await expect(browser).toHaveURL(checkout)
   await tab(/^Paper Studio/).tap()
-  await expect(browser).toHaveURL(chat)
+  await expect(browser).toHaveURL(goalsList)
   await enterStack(3)
   await expect(browser).toHaveURL(paper + '#decision-finish')
   await expect(screen.getByRole('group', 'What paper finish should we use?')).toBeVisible()
@@ -135,7 +142,7 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await back()
   await expect(browser).toHaveURL('/w/for-you')
   await app.open(workspacePath)
-  await expect(browser).toHaveURL(chat)
+  await expect(browser).toHaveURL(goalsList)
 
   await screen.getByRole('button', /^Do something/).tap()
   const say = screen.getByRole('dialog', /^Do something/)
@@ -158,21 +165,23 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await expect(browser).toHaveURL(paper)
   await expect(say).toHaveCount(0)
   await back()
-  await expect(browser).toHaveURL(chat)
+  await expect(browser).toHaveURL(goalsList)
 
   await screen.getByRole('link', 'More').tap()
   await expect(browser).toHaveURL('/w/more')
   await expect(screen.getByRole('button', /^Switch to Classic view/)).toBeVisible()
-  await screen.getByRole('link', 'All tasks').tap()
+  // All tasks opens from a goal's task list and the Tasks tab, never from More.
+  await expect(screen.getByRole('link', 'All tasks')).toHaveCount(0)
+  await app.open('/w/tasks')
   await expect(browser).toHaveURL('/w/tasks')
   await tab(/^Paper Studio/).tap()
-  await expect(browser).toHaveURL(chat)
+  await expect(browser).toHaveURL(goalsList)
 
   await app.open('/manager/paper-studio#decision-review')
   await expect(browser).toHaveURL(checkout + '#decision-review')
   await expect(screen.getByText('Clarify the error label.')).toBeVisible()
   await back()
-  await expect(browser).toHaveURL(chat)
+  await expect(browser).toHaveURL(goalsList)
 
   await app.open('/w/now?ws=paper-studio#now-decision-approval%3Apaper-studio%3Anotes')
   await expect(browser).toHaveURL(workspacePath + '/chat#decision-notes')
@@ -201,7 +210,7 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await app.open('/w/workspaces')
   await expect(browser).toHaveURL('/w/workspaces')
   await screen.getByRole('link', /^Ink Studio/).tap()
-  await expect(browser).toHaveURL('/ws/ink-studio/chat')
+  await expect(browser).toHaveURL('/ws/ink-studio/goals')
   await expect(screen.getByRole('heading', 'Ink Studio')).toBeVisible()
   await screen.getByRole('link', 'More').tap()
   await screen.getByRole('button', /^Switch to Classic view/).tap()

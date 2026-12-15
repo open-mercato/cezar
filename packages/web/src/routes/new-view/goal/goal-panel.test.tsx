@@ -132,6 +132,16 @@ describe('AllTasksView', () => {
     </QueryClientProvider>,
   )
 
+  it('widens to All goals from its scope switch (design all-tasks Variant A)', () => {
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter><AllTasksView tasks={[task()]} onClose={vi.fn()} allGoalsTo="/w/tasks?from=w1~g1&ws=w1" /></MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByRole('link', { name: 'All goals' }).getAttribute('href')).toBe('/w/tasks?from=w1~g1&ws=w1')
+    expect(screen.getByText('This goal').getAttribute('aria-current')).toBe('true')
+  })
+
   it('filters by state and pages in forties', () => {
     const tasks = [...Array.from({ length: 45 }, () => task()), task({ title: 'Broke', taskState: 'failed' })]
     renderAll(tasks)

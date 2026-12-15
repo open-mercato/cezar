@@ -1,5 +1,6 @@
 import { execFile } from '../core/process-launch.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ghEnv } from '../core/gh-env.ts';
 import { parseRemote } from '../git-remotes.ts';
@@ -238,7 +239,7 @@ export async function checkoutPr(input: PrCheckoutInput): Promise<PrCheckoutResu
   } catch (err) {
     // Nothing may outlive a failed checkout as if it were one: no tree, and no metadata or diff
     // still saying `checkedOut: true` — for agents through `--add-dir`, or for the user in Assets.
-    try { rmSync(join(input.dir, 'tree'), { recursive: true, force: true }); } catch { /* nothing more to do */ }
+    await rm(join(input.dir, 'tree'), { recursive: true, force: true }).catch(() => { /* nothing more to do */ });
     removePrFiles(input.dir);
     if (input.copyTo) removePrFiles(input.copyTo);
     return {
@@ -266,7 +267,8 @@ async function checkoutPrOrThrow(input: PrCheckoutInput): Promise<PrCheckoutResu
   let head = '';
   let checkedOut = false;
   // A re-run (a new push to the PR) starts from nothing: the old head is not this run's work.
-  rmSync(dir, { recursive: true, force: true });
+  // Async: the old export is a full repository copy, too big to delete on the event loop.
+  await rm(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   // ...and neither is the previous run's copy in the artifacts.
   if (input.copyTo) removePrFiles(input.copyTo);
@@ -339,7 +341,7 @@ async function checkoutPrOrThrow(input: PrCheckoutInput): Promise<PrCheckoutResu
       if (out.ok) checkedOut = true;
       else {
         // A half-written tree is no checkout: nothing may read it as one.
-        rmSync(tree, { recursive: true, force: true });
+        await rm(tree, { recursive: true, force: true });
         problems.push(`could not export ${head.slice(0, 12)} — ${lastLine(out.stderr)}`);
       }
     }

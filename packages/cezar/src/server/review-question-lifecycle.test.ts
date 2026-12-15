@@ -59,7 +59,7 @@ const vars = Object.fromEntries(args.filter(arg => /^(owner|name)=/.test(arg)).m
 if (reply.fail && vars.name === reply.fail) process.exit(1);
 const repository = {};
 for (const [, alias, number] of query.matchAll(/(r\\d+): issueOrPullRequest\\(number: (\\d+)\\)/g)) {
-  repository[alias] = { __typename: 'PullRequest', state: reply.states?.[number] ?? reply.state,
+  repository[alias] = { __typename: 'PullRequest', state: reply.states?.[number] ?? reply.state, mergeable: 'MERGEABLE',
     url: reply.url ?? \`https://github.com/\${vars.owner}/\${vars.name}/pull/\${number}\` };
 }
 process.stdout.write(JSON.stringify({ data: { repository } }));
@@ -143,7 +143,7 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
 
     answer('MERGED');
     const now = Date.now();
-    vi.spyOn(Date, 'now').mockReturnValue(now + 31_000);
+    vi.spyOn(Date, 'now').mockReturnValue(now + 61_000);
     expect((await get(runPath, runRecordSchema)).asks?.[0]).toMatchObject({ closed, preview });
     expect((await get(workspace, managerMessagesResponseSchema)).messages[0]).toMatchObject({ askClosed: closed, ask: { preview } });
     // The goal read never waits on GitHub (item-845533): the close lands a moment later.
@@ -247,6 +247,36 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     const widget = graphqlCalls().filter((args) => args.includes('name=widget'));
     expect(widget).toHaveLength(1);
     expect(widget[0]!.join(' ')).toMatch(/number: 42\)[\s\S]*number: 43\)|number: 43\)[\s\S]*number: 42\)/);
+    assertReadOnly();
+  });
+
+  it('serves repeated listings from the status cache instead of re-reading GitHub each poll', async () => {
+    const cold = await coldProject('polled');
+    const merged = cold.review();
+    const open = cold.review('https://github.com/acme/widget/pull/43');
+    answer('OPEN', null, { states: { 42: 'MERGED' } });
+    const start = Date.now();
+    // Review cards keep a one-minute cadence; only the chips need the 15 s status TTL.
+    for (const offset of [0, 10_000, 31_000, 45_000]) {
+      vi.spyOn(Date, 'now').mockReturnValue(start + offset);
+      const inbox = await get('/workspace/questions', questionsResponseSchema);
+      const byKey = new Map(inbox.open.map((item) => [item.key, item]));
+      expect(byKey.get(merged.key)).toMatchObject({ prEnded: { state: 'merged' } });
+      expect(byKey.get(open.key)).not.toHaveProperty('prEnded');
+    }
+    expect(graphqlCalls().filter((args) => args.includes('name=widget'))).toHaveLength(1);
+
+    // Past a minute the open PR is read again, so a merge still withdraws its card.
+    answer('MERGED', null);
+    vi.spyOn(Date, 'now').mockReturnValue(start + 61_000);
+    const later = await get('/workspace/questions', questionsResponseSchema);
+    expect(later.open).toContainEqual(expect.objectContaining({ key: open.key, prEnded: { state: 'merged' } }));
+    const widget = graphqlCalls().filter((args) => args.includes('name=widget'));
+    expect(widget).toHaveLength(2);
+    // The merged PR is final: only the open one is asked about again.
+    const second = widget[1]!.find((arg) => arg.startsWith('query='))!;
+    expect(second).toContain('issueOrPullRequest(number: 43)');
+    expect(second).not.toContain('issueOrPullRequest(number: 42)');
     assertReadOnly();
   });
 

@@ -6,7 +6,7 @@ import { getHealth, getSelfUpdate } from '@/api/client'
 import { useCancelScheduledSelfUpdate, useHealth, useRestartCezar, useSelfUpdate, workspaceQueryKeys } from '@/api/queries'
 import { describeRestartBlockers } from '@/components/self-update-when-idle'
 import { Button } from '@/components/ui/button'
-import { buildReloadWarning, buildSkew, reloadUpdatedPage, subscribeBuildSkew } from '@/lib/build-identity'
+import { buildReloadWarning, buildSkew, reloadUpdatedPage, subscribeBuildSkew, type BuildSkew } from '@/lib/build-identity'
 
 function inDesktopApp(): boolean {
   return typeof window !== 'undefined' && ('__CEZ_DESKTOP__' in window || !!document.documentElement.dataset.cezDesktop)
@@ -120,6 +120,11 @@ function useBannerRestart() {
 export function BuildSkewBanner() {
   const skew = useSyncExternalStore(subscribeBuildSkew, buildSkew, () => null)
   if (!skew) return null
+  return <BuildSkewBannerView skew={skew} />
+}
+
+/** The banner for a known skew; exported for design scenarios. */
+export function BuildSkewBannerView({ skew }: { skew: BuildSkew }) {
   return (
     <div
       role="status"

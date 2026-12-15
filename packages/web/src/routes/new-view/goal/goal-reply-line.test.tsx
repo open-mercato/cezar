@@ -886,3 +886,56 @@ describe('merge proposal card (#2616 item-168879)', () => {
     expect(selectGoalDecisions(tasks, [], [{ ...merge, status: 'done' } as never], 'card')).toEqual([])
   })
 })
+
+describe('a publish refused for stale comments (#2818)', () => {
+  const stale = {
+    id: 'm-stale', seq: 1, at: '2026-12-03T08:00:00.000Z', kind: 'assistant', text: '', turn: 'chat',
+    askAnswer: 'Post selected\nPost items: c1, c2 · state: comment · body: keep',
+    ask: {
+      questions: [{ header: 'Review', question: 'Post the review of PR 42?', options: [{ label: 'Post selected' }, { label: "Don't post" }] }],
+      preview: {
+        kind: 'review', body: 'Synthetic summary.', prUrl: 'https://github.com/fixture-owner/review-fixture/pull/42', reviewHeadSha: 'a'.repeat(40),
+        items: [
+          { id: 'c1', file: 'src/kept.ts', line: 40, body: 'Synthetic kept comment.' },
+          { id: 'c2', file: 'src/gone.ts', line: 3, body: 'Synthetic gone comment.' },
+        ],
+      },
+    },
+    reviewPublishReceipt: {
+      status: 'failed', action: 'comment', prNumber: 42, prUrl: 'https://github.com/fixture-owner/review-fixture/pull/42',
+      commentCount: 2, attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e', startedAt: '2026-12-03T10:00:00.000Z',
+      headSha: 'a'.repeat(40), redoHeadSha: 'b'.repeat(40), headMoved: true, failure: 'refused', retryable: true,
+      error: 'Synthetic error text.', staleComments: ['src/gone.ts:3'],
+    },
+  } as unknown as Decision
+
+  it('warns in the card, marks the obsolete comment and leads with Revise, with no separate receipt box', async () => {
+    renderLine(stale)
+    expect(document.querySelector('[data-slot="goal-review-receipt"]')).toBeNull()
+    const warning = document.querySelector('[data-slot="ask-preview-stale"]')!.textContent
+    expect(warning).toContain('1 selected comment no longer matches')
+    expect(warning).toContain('The pull request changed since this review.')
+    expect(document.querySelector('[data-item="c2"]')?.getAttribute('data-obsolete')).toBe('stale')
+    expect(document.querySelector('[data-item="c1"]')?.hasAttribute('data-obsolete')).toBe(false)
+    const buttons = [...document.querySelectorAll('[data-slot="ask-publish-buttons"] button')].map((button) => button.getAttribute('data-slot'))
+    expect(buttons[0]).toBe('ask-revise-stale')
+    expect(buttons).not.toContain('ask-rereview')
+    fireEvent.click(screen.getByRole('button', { name: 'Revise comments for the new changes' }))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'redo', attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e' }))
+  })
+
+  it('starts the obsolete comment unticked and keeps the rest', () => {
+    renderLine(stale)
+    const checked = (id: string) => document.querySelector<HTMLInputElement>(`[data-item="${id}"] input[type="checkbox"]`)?.checked
+    expect(checked('c2')).toBe(false)
+    expect(checked('c1')).toBe(true)
+  })
+
+  it('keeps the stack’s Next and Skip on the stale card', async () => {
+    const { onSkipAsk } = renderLine(stale)
+    fireEvent.click(screen.getByRole('button', { name: 'Next question →' }))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'next' }))
+    fireEvent.click(document.querySelector('[data-slot="goal-ask-skip"]')!)
+    await waitFor(() => expect(onSkipAsk).toHaveBeenCalledTimes(1))
+  })
+})

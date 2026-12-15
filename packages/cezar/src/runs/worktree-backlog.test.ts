@@ -8,6 +8,7 @@ import { createWorktree, localBranchExists, pruneOrphans, WORKTREES_DIR } from '
 import { SPOTLIGHT_MARKER } from '../spotlight-exclusion.ts';
 import { enforceWorktreeRetention, sweepWorktreeBacklog } from './retention.ts';
 import { RunStore, type RunRecord } from './store.ts';
+import { ignoredUserFiles } from '../worktree-removal.ts';
 import { slimWorktree } from './worktree-slim.ts';
 
 // Resource-caution goal: the EXISTING backlog of trees is swept on a timer, orphans with nothing
@@ -198,6 +199,21 @@ describe('pruneOrphans guards', () => {
 });
 
 describe('slimWorktree', () => {
+  it('removes ignored Swift and Xcode build output (#842)', async () => {
+    const run = await seed('review', { commit: true });
+    const dir = run.worktreePath!;
+    writeFileSync(join(dir, '.gitignore'), '.build/\nDerivedData/\n');
+    await exec('git', ['add', '.gitignore'], { cwd: dir });
+    await exec('git', [...GIT_ID, 'commit', '-q', '-m', 'ignore'], { cwd: dir });
+    for (const rel of ['.build/debug', 'ios/DerivedData/Build']) {
+      mkdirSync(join(dir, rel), { recursive: true });
+      writeFileSync(join(dir, rel, 'app.o'), 'o');
+    }
+
+    expect(await ignoredUserFiles(dir, repo)).toEqual([]);
+    expect((await slimWorktree(dir)).sort()).toEqual(['.build', 'ios/DerivedData']);
+  });
+
   it('removes only ignored regenerable dirs, never tracked files', async () => {
     const run = await seed('review', { commit: true });
     const dir = run.worktreePath!;

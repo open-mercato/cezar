@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import type { GoalSummary, ManagerSummary, RunIndexEntry } from '@open-mercato/cezar-api-client'
 
 import { canHold, canTake } from './hand-off-dialog'
-import { groupRows, isGroupOpen } from './new-view-tasks-tab'
 import { byWorkspace, placeOf, placeTasks } from './workspace-index'
 
 const ws = (id: string, projects: ManagerSummary['projects'], followedTasks: string[] = []) =>
@@ -63,40 +62,5 @@ describe('workspace index helpers', () => {
     expect(canHold(scoped(['web']), 'web')).toBe(true)
     expect(canHold(scoped(['api']), 'web')).toBe(false)
     expect(canHold(scoped(undefined, 'done'), 'web')).toBe(false)
-  })
-})
-
-describe('groupRows', () => {
-  it('orders workspaces as listed with unplaced last, goals by the workspace order, and rows by state then recency', () => {
-    const a = ws('a', 'all')
-    const b = ws('b', 'all')
-    const first = goal('first')
-    const second = goal('second')
-    type Row = Parameters<typeof groupRows>[0][number]
-    const row = (id: string, state: Row['state'], place: Row['place'], at: string): Row =>
-      ({ run: run('p', id, { createdAt: at }), state, place, projectName: 'p' })
-    const groups = groupRows([
-      row('none', 'done', { workspace: undefined, goal: undefined }, '2026-12-01T00:00:00.000Z'),
-      row('b-old', 'done', { workspace: b, goal: undefined }, '2026-11-01T00:00:00.000Z'),
-      row('a-second', 'done', { workspace: a, goal: second }, '2026-12-01T00:00:00.000Z'),
-      row('a-first-done', 'done', { workspace: a, goal: first }, '2026-12-01T00:00:00.000Z'),
-      row('a-first-waiting', 'waiting_on_you', { workspace: a, goal: first }, '2026-10-01T00:00:00.000Z'),
-      row('a-loose', 'failed', { workspace: a, goal: undefined }, '2026-12-01T00:00:00.000Z'),
-    ], [a, b], new Map([['a', [first, second]]]))
-    expect(groups.map((group) => group.key)).toEqual(['a', 'b', 'none'])
-    expect(groups[0]!.goals.map((g) => g.key)).toEqual(['first', 'second', ''])
-    expect(groups[0]!.goals[0]!.rows.map((r) => r.run.id)).toEqual(['a-first-waiting', 'a-first-done'])
-    expect(groups[0]!.count).toBe(4)
-  })
-})
-
-describe('isGroupOpen', () => {
-  const rows = [{ run: run('p', 'a') }, { run: run('p', 'b') }]
-  it('keeps a folded group open while it holds a selected row', () => {
-    expect(isGroupOpen({ expanded: false, searching: false, rows, selected: new Set() })).toBe(false)
-    expect(isGroupOpen({ expanded: false, searching: false, rows, selected: new Set(['p/b']) })).toBe(true)
-    expect(isGroupOpen({ expanded: false, searching: false, rows, selected: new Set(['q/b']) })).toBe(false)
-    expect(isGroupOpen({ expanded: true, searching: false, rows, selected: new Set() })).toBe(true)
-    expect(isGroupOpen({ expanded: false, searching: true, rows, selected: new Set() })).toBe(true)
   })
 })

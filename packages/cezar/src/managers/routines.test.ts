@@ -2,9 +2,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AutomationDefinition, Goal, GoalChecklistUserItem, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
+import type { AutomationDefinition, Goal, GoalChecklistUserItem, GoalRoutineItem, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
-import { automationReportMode, buildWorkspaceRoutines, effectiveMergeProposals, resolveGoalTasks, summarizeGoal, taskWorkLandedAt, withLandedChecklist } from './routines.ts';
+import { automationReportMode, buildWorkspaceRoutines, effectiveMergeProposals, mergeRoutineChecklistHistory, resolveGoalTasks, summarizeGoal, taskWorkLandedAt, withLandedChecklist } from './routines.ts';
 
 function makeManager(over: Partial<Manager> = {}): Manager {
   return {
@@ -505,5 +505,18 @@ describe('a goal\'s tasks include the children its checklist items link', () => 
     const manager = { id: 'm1' } as Manager;
     const goalsStore = { memoryCount: () => 0, allMessages: () => [] } as unknown as Parameters<typeof summarizeGoal>[2];
     expect(summarizeGoal(manager, goal, goalsStore, runs)).toMatchObject({ taskCount: 3, activeTaskCount: 1 });
+  });
+});
+
+describe('mergeRoutineChecklistHistory', () => {
+  const task = { projectId: 'p1', runId: 'r1' };
+  const row = (id: string, number: number, extra: Partial<GoalRoutineItem> = {}): GoalRoutineItem =>
+    ({ id, title: `Review PR ${number}`, task, routineId: 'auto-1', state: 'done', subject: { kind: 'pr', number }, ...extra } as GoalRoutineItem);
+
+  it('drops a history row for a pull request the live rows already show, under another id', () => {
+    const merged = mergeRoutineChecklistHistory([row('routine:p1/pr:7', 7, { state: 'open' })], [
+      row('pr:p1#7', 7), row('routine:p1/pr:8', 8), row('routine:p1/pr:8-legacy', 8),
+    ]);
+    expect(merged.map((item) => item.id)).toEqual(['routine:p1/pr:7', 'routine:p1/pr:8']);
   });
 });
