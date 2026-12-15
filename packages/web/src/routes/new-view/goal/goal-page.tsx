@@ -71,7 +71,7 @@ import {
 } from './goal-data'
 import { AllTasksView, GoalPanel, GoalScopeContext, GoalTaskListOriginContext, type GoalTaskListOrigin, type PhoneGoalList } from './goal-panel'
 import { GOAL_ROUTINES_ID, GoalRoutines, useGoalRoutines } from './goal-routines'
-import { goalRoutineStatus, scheduleLine } from './goal-routine-model'
+import { scheduleLine } from './goal-routine-model'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { SkippedCardsLink, skippedRows, useSkippedDecisions, type SkippedRow } from './skipped-cards'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
@@ -79,7 +79,7 @@ import { AskedLine, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
 import { useQuestionCursor } from './question-nav'
 import { GoalChecklistSection } from './goal-checklist-section'
 import { GoalPrStatusesContext, useGoalTasks } from './goal-tasks'
-import { deriveWhatsLeftItems, GoalWhatsLeftControl, isRoutineGoal } from './goal-whats-left'
+import { deriveWhatsLeftItems } from './goal-whats-left'
 import { GoalCompletionHistory, isGoalCompletion } from './goal-completion'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
 import { GoalMemoryDialog } from '@/routes/manager/manager-memory'
@@ -570,8 +570,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   // null follows the default (open on desktop when the goal is loaded); a toggle sets it.
   const [panelChoice, setPanelChoice] = useState<boolean | null>(() => readGoalPanelChoice(manager.id, goalId))
   const panel = goalPanelOpen(panelChoice, phone, goal ? 1 : 0)
-  // The header's "N left" bumps it: the panel opens and its checklist takes focus.
-  const [checklistFocus, setChecklistFocus] = useState(0)
   const transcript = useRef<HTMLElement>(null)
   const scrollPosition = useRef<{ hash: string; top: number } | null>(null)
   const rememberTranscript = () => {
@@ -773,8 +771,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const goalWorking = !done && (managerWorkingOnGoal || runningTaskCount > 0)
   const replyLineOccupied = !done && (openingId !== undefined || Boolean(replying && !held))
   const hasAssistantReply = goalMessages.some((message) => message.kind === 'assistant')
-  // A recurring or routine goal keeps running: Mark done sits in its ⋯ menu, not the header (item-e188be).
-  const routineGoal = !done && isRoutineGoal(goal) && !isQuickTasksGoal(goal)
+  // Mark done sits in the ⋯ menu for every goal: the header has no status button (item-5f900f).
+  const canMarkDone = !done && !isQuickTasksGoal(goal)
   // The header's loop icon jumps to the goal panel's Routines section (variant C).
   const firstRoutine = goalRoutines.routines[0]
   const routineJump = goalRoutines.routines.length + goalRoutines.proposals.length > 0 ? {
@@ -924,10 +922,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     if (activeList?.kind === 'tasks') closeList()
     else openList({ kind: 'tasks', filter: 'all' })
   }
-  const showChecklist = () => {
-    setPanel(true)
-    if (!phone) setChecklistFocus((count) => count + 1)
-  }
   const openMerge = decisions.find(isMergeDecision)
   const mergeLinks = new Map(decisions.filter(isMergeDecision).flatMap((merge) =>
     merge.action.type === 'merge-pr' ? [[`${merge.action.projectId}#${merge.action.number}`, decisionHref(manager.id, goalId, merge.id)] as const] : []))
@@ -1010,7 +1004,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               Goal color
             </DropdownMenuItem>
           ) : null}
-          {routineGoal ? (
+          {canMarkDone ? (
             <DropdownMenuItem
               data-slot="goal-menu-mark-done"
               disabled={markDone.isPending}
@@ -1147,18 +1141,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         <span data-slot="goal-done-pill" className="rounded-full bg-muted px-2.5 py-0.5 text-meta text-muted-foreground">
           Done{goal.doneAt ? ` ${new Date(goal.doneAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : ''}
         </span>
-      ) : (
-        <GoalWhatsLeftControl
-          goal={goal}
-          view={taskView}
-          mergeLinks={mergeLinks}
-          phone={phone}
-          markingDone={markDone.isPending}
-          onMarkDone={doMarkDone}
-          onShowChecklist={showChecklist}
-          routineStatus={goalRoutines.loading ? null : goalRoutineStatus(goalRoutines.routines, goalRoutines.proposals, Boolean(manager.inactive))}
-        />
-      )}
+      ) : null}
       {/* One header for the goal view: an open branch is a sub-view under it (item-879fef). */}
       {openTask ? chatToggle : null}
       {goalMenu(false)}

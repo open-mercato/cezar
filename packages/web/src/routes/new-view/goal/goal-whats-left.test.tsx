@@ -1,12 +1,8 @@
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { cleanup } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { applyGoalChange, goalQueryKeys } from '@/api/goals'
-
 import type { GoalSummary, GoalTask } from './goal-data'
-import { caughtUpLine, deriveItemLinks, deriveWhatsLeftItems, GoalWhatsLeftControl, itemStatusText } from './goal-whats-left'
+import { deriveItemLinks, deriveWhatsLeftItems, itemStatusText } from './goal-whats-left'
 
 const mocks = vi.hoisted(() => ({
   updateGoal: vi.fn(),
@@ -60,28 +56,6 @@ const task = (over: Partial<GoalTask> = {}): GoalTask => ({
   createdAt: '2026-11-01T10:00:00.000Z',
   ...over,
 })
-
-function renderControl(props: { goal: GoalSummary; tasks: GoalTask[]; phone?: boolean; routineStatus?: 'pending' | 'paused' | 'failed' | 'inactive' | 'active' }) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
-  const onMarkDone = vi.fn<(openChecklistItems?: readonly string[]) => void>()
-  const onShowChecklist = vi.fn()
-  const { unmount } = render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <GoalWhatsLeftControl
-          goal={props.goal}
-          view={{ tasks: props.tasks, prStatuses: new Map() }}
-          phone={props.phone ?? false}
-          markingDone={false}
-          {...(props.routineStatus ? { routineStatus: props.routineStatus } : {})}
-          onMarkDone={onMarkDone}
-          onShowChecklist={onShowChecklist}
-        />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  )
-  return { onMarkDone, onShowChecklist, unmount }
-}
 
 describe('deriveWhatsLeftItems', () => {
   it('does not reintroduce finished routine runs through the generic linked-run fallback', () => {
@@ -402,69 +376,7 @@ describe('deriveWhatsLeftItems: item-linked children', () => {
   })
 })
 
-describe('GoalWhatsLeftControl', () => {
-  it('shows the checklist on recurring goals, with Mark done left to the ⋯ menu (item-e188be)', () => {
-    renderControl({ goal: baseGoal({ kind: 'ongoing' }), tasks: [task({ taskState: 'in_progress' })] })
-    expect(document.querySelector('[data-slot="goal-mark-done"]')).toBeNull()
-    // The count lives in the checklist itself; the desktop header stays quiet while items are open.
-    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')).toBeNull()
-  })
-
-  it('says when a routine goal with an empty checklist runs next, without "All caught up" or a primary Mark done (item-e188be)', () => {
-    renderControl({ goal: baseGoal({ kind: 'ongoing', routineCount: 1, nextRoutineRunAt: '2030-01-01T09:00:00.000Z' }), tasks: [task({ taskState: 'done' })] })
-    expect(document.querySelector('[data-slot="goal-mark-done"]')).toBeNull()
-    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toMatch(/^Next run .*at /)
-  })
-
-  it('keeps "All caught up" on a recurring goal no routine serves: no runs will fill its checklist', () => {
-    renderControl({ goal: baseGoal({ kind: 'ongoing' }), tasks: [] })
-    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toBe('All caught up')
-  })
-
-  it('formats "All caught up · next run …" for routine headers', () => {
-    const now = new Date(2026, 11, 10, 15, 0)
-    expect(caughtUpLine(undefined, now)).toBe('All caught up')
-    const time = (at: Date) => at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    const tonight = new Date(2026, 11, 10, 18, 30)
-    expect(caughtUpLine(tonight.toISOString(), now)).toBe(`All caught up · next run at ${time(tonight)}`)
-    const tomorrow = new Date(2026, 11, 11, 9, 0)
-    expect(caughtUpLine(tomorrow.toISOString(), now)).toBe(`All caught up · next run tomorrow at ${time(tomorrow)}`)
-  })
-
-  it.each([
-    ['pending', 'Routine waiting for approval'],
-    ['paused', 'Routine paused'],
-    ['failed', 'Last run failed'],
-    ['inactive', 'Workspace inactive'],
-  ] as const)('a %s routine names its state instead of "All caught up"', (routineStatus, text) => {
-    renderControl({ goal: baseGoal({ kind: 'ongoing', routineCount: 1, nextRoutineRunAt: '2030-01-01T09:00:00.000Z' }), tasks: [], routineStatus })
-    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toBe(text)
-  })
-
-  it('offers no Mark goal as done on Quick tasks, by pinned id or by title (item-3ce5f2)', () => {
-    for (const goal of [baseGoal({ id: 'quick-tasks', title: 'Quick tasks', kind: 'ongoing' }), baseGoal({ id: 'quick-tasks-2', title: 'Quick tasks', kind: 'ongoing' })]) {
-      const { unmount } = renderControl({ goal, tasks: [task({ taskState: 'done' })] })
-      expect(document.querySelector('[data-slot="goal-mark-done"]')).toBeNull()
-      expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')).toBeTruthy()
-      unmount()
-    }
-  })
-
-  it('says "Nothing left" and marks the goal done cleanly', () => {
-    const { onMarkDone } = renderControl({ goal: baseGoal(), tasks: [task({ taskState: 'done' })] })
-    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')!.textContent).toContain('Nothing left')
-    fireEvent.click(document.querySelector('[data-slot="goal-mark-done"]')!)
-    expect(onMarkDone).toHaveBeenCalledWith(undefined)
-  })
-
-  it('shows no open count in the desktop header and marks done with the open titles', () => {
-    const goal = baseGoal({ checklist: { gaps: [{ id: 'flag', title: 'Drop old feature flag' }] } })
-    const { onMarkDone } = renderControl({ goal, tasks: [task({ taskState: 'failed', title: 'Fix checkout crash' })] })
-    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')).toBeNull()
-    fireEvent.click(document.querySelector('[data-slot="goal-mark-done"]')!)
-    expect(onMarkDone).toHaveBeenCalledWith(['Fix checkout crash', 'Drop old feature flag'])
-  })
-
+describe('item links and status', () => {
   it('keeps a PR only one item lands in on that row', () => {
     const links = deriveItemLinks(
       [
@@ -481,53 +393,4 @@ describe('GoalWhatsLeftControl', () => {
     expect(itemStatusText({ state: 'done' }, { done: true, doneBy: 'landed' })).toBe('Done · its work landed')
   })
 
-  it('renders a compact check icon button with count badge on phone that opens the checklist', () => {
-    const { onShowChecklist } = renderControl({
-      goal: baseGoal({ checklist: { gaps: [{ id: 'flag', title: 'Drop flag' }] } }),
-      tasks: [],
-      phone: true,
-    })
-    const trigger = document.querySelector('[data-slot="goal-whats-left-trigger"]') as HTMLButtonElement
-    expect(trigger.getAttribute('aria-label')).toContain('1 left')
-    expect(trigger.textContent).toContain('1')
-    expect(screen.queryByText('Mark goal as done')).toBeNull()
-    fireEvent.click(trigger)
-    expect(onShowChecklist).toHaveBeenCalledTimes(1)
-  })
-
-  it('ticks a landed item live when the server announces a goal change, with no reload', async () => {
-    const open = baseGoal({ checklist: { mine: [{ id: 'i1', title: 'Fix the badge', done: false, task: { projectId: 'shop', runId: 'r9' } }] } })
-    const landed = baseGoal({
-      checklist: { mine: [{ id: 'i1', title: 'Fix the badge', done: true, doneBy: 'landed', task: { projectId: 'shop', runId: 'r9' } }] },
-    })
-    const read = vi.fn().mockResolvedValueOnce({ goal: open, tasks: [] }).mockResolvedValue({ goal: landed, tasks: [] })
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    function LiveGoal() {
-      const { data } = useQuery({ queryKey: goalQueryKeys.detail('ws', 'g1'), queryFn: read })
-      if (!data) return null
-      return (
-        <GoalWhatsLeftControl
-          goal={data.goal}
-          view={{ tasks: data.tasks, prStatuses: new Map() }}
-          phone={false}
-          markingDone={false}
-          onMarkDone={vi.fn()}
-          onShowChecklist={vi.fn()}
-        />
-      )
-    }
-    render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <LiveGoal />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-    const trigger = () => document.querySelector('[data-slot="goal-whats-left-trigger"]')
-    await waitFor(() => expect(document.querySelector('[data-slot="goal-mark-done"]')).not.toBeNull())
-    expect(trigger()).toBeNull()
-    applyGoalChange(client, JSON.stringify({ managerId: 'ws' }))
-    await waitFor(() => expect(trigger()?.textContent).toContain('Nothing left'))
-    expect(read).toHaveBeenCalledTimes(2)
-  })
 })
