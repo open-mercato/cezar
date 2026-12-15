@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -169,9 +169,11 @@ describe('routine sheet: every chip of the sentence is editable', () => {
     expect(actions.edit).toHaveBeenLastCalledWith(expect.anything(), { when: { k: 'schedule', schedules: [{ type: 'cron', expr: '0 18 15,L * *' }], timeZone: 'Asia/Tokyo' } })
   })
 
-  it('links to script and agent settings from a scheduled task routine', () => {
-    open(brief())
-    expect(screen.getByRole('link', { name: 'Script and agent settings' }).getAttribute('href')).toBe('/p/notes/automations/a1')
+  it('edits what runs in the sheet without a duplicate Classic link', () => {
+    const { chip } = open(brief())
+    expect(screen.queryByRole('link', { name: 'Script and agent settings' })).toBeNull()
+    fireEvent.click(chip('routine-chip-workflow'))
+    expect(screen.getByRole('button', { name: 'Save action' })).toBeTruthy()
   })
 
   it('picks one of the project’s workflows', async () => {
@@ -594,28 +596,36 @@ describe('goal routine scripts', () => {
 describe('routine action editor navigation', () => {
   afterEach(cleanup)
 
-  it.each(['Done', 'Cancel', 'Save action'])('clears the edit link after %s and opens it again in the same sheet', async closeWith => {
-    const routine = brief({ target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script' } })
-    const actions = mockActions()
-    if (closeWith === 'Done') vi.mocked(readRoutineAutomation).mockImplementationOnce(() => new Promise(() => {}))
-    else vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'echo sample', agentWhen: 'never', pins: [] }))
+  const scriptRoutine = (extra: Partial<ReadModelRoutine> = {}) => brief({
+    target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script' },
+    ...extra,
+  })
+
+  function renderPage(routines: Routine[], actions: RoutineActions, startOnEdit = true, otherSearch = '') {
     vi.mocked(useRoutineActions).mockReturnValue(actions)
     vi.mocked(useWorkspaceRoutines).mockReturnValue({
-      routines: [routine], projects: [{ id: 'notes', name: 'notes' }], canEditScripts: true, loading: false, automationsOff: false,
+      routines, projects: [{ id: 'notes', name: 'notes' }], canEditScripts: true, loading: false, automationsOff: false,
     })
-    const base = `/ws/m1/routines?routine=${routine.id}&tab=all`
+    const base = `/ws/m1/routines?routine=${routines[0]!.id}&tab=all`
     function Navigation() {
       const location = useLocation()
       const navigate = useNavigate()
       return <>
         <output data-testid="location">{location.search}</output>
-        <button data-testid="review-link" onClick={() => void navigate(`${base}&action=edit`)}>Review script</button>
+        <button data-testid="switch-location" onClick={() => void navigate(otherSearch)}>Switch location</button>
         <button data-testid="back" onClick={() => void navigate(-1)}>Back</button>
         <button data-testid="forward" onClick={() => void navigate(1)}>Forward</button>
         <RoutinesPage workspace={workspace} />
       </>
     }
-    render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={[base, `${base}&action=edit`]}><Navigation /></MemoryRouter></QueryClientProvider>)
+    render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={startOnEdit ? [base, `${base}&action=edit`] : [base]}><Navigation /></MemoryRouter></QueryClientProvider>)
+  }
+
+  it.each(['Done', 'Cancel', 'Save action'])('clears the edit link after %s and keeps it cleared through browser history', async closeWith => {
+    const actions = mockActions()
+    if (closeWith === 'Done') vi.mocked(readRoutineAutomation).mockImplementationOnce(() => new Promise(() => {}))
+    else vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'echo sample', agentWhen: 'never', pins: [] }))
+    renderPage([scriptRoutine()], actions)
     if (closeWith === 'Save action') {
       fireEvent.change(await screen.findByLabelText('Script command'), { target: { value: 'echo new sample' } })
     }
@@ -627,9 +637,48 @@ describe('routine action editor navigation', () => {
     fireEvent.click(screen.getByTestId('back'))
     fireEvent.click(screen.getByTestId('forward'))
     expect(document.querySelector('[data-slot="routine-part-editor"]')).toBeNull()
+  })
+
+  it.each([
+    ['another routine', '?routine=job:j1&action=edit'],
+    ['another action', '?routine=automation:notes:a1&action=script'],
+  ])('keeps the URL for %s when an old action save finishes', async (_label, nextSearch) => {
+    const actions = mockActions()
+    let finishSave!: () => void
+    vi.mocked(actions.edit).mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve }))
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'echo sample', agentWhen: 'never', pins: [] }))
+    renderPage([scriptRoutine(), job()], actions, true, nextSearch)
+    fireEvent.change(await screen.findByLabelText('Script command'), { target: { value: 'echo revised' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save action' }))
+    expect(actions.edit).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByTestId('switch-location'))
+    expect(screen.getByTestId('location').textContent).toBe(nextSearch)
+    await act(async () => finishSave())
+    expect(screen.getByTestId('location').textContent).toBe(nextSearch)
+  })
+
+  it('reopens the action editor from Review script in an already-open sheet', async () => {
+    const routine = scriptRoutine({ enabled: false })
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'echo sample', agentWhen: 'never' }, '', false))
+    renderPage([routine], mockActions())
     const sheet = screen.getByRole('dialog')
-    fireEvent.click(screen.getByTestId('review-link'))
+    expect(within(sheet).queryByRole('button', { name: 'Save action' })).toBeNull()
+    const menuButton = screen.getByRole('button', { name: `More for “${routine.title}”`, hidden: true })
+    fireEvent.pointerDown(menuButton, { button: 0, pointerType: 'mouse' })
+    await waitFor(() => expect(document.querySelector('[data-slot="routine-menu-resume"]')).toBeTruthy())
+    fireEvent.click(document.querySelector('[data-slot="routine-menu-resume"]')!)
+    expect(await within(sheet).findByRole('button', { name: 'Save action' })).toBeTruthy()
     expect(screen.getByRole('dialog')).toBe(sheet)
-    expect(await screen.findByRole('button', { name: closeWith })).toBeTruthy()
+    expect(screen.getByTestId('location').textContent).toContain('action=edit')
+  })
+
+  it('runs an approved script again from its failed-run attention bar', async () => {
+    const routine = scriptRoutine({ runs: [{ id: 'log:1', at: '2026-12-13T04:00:00.000Z', outcome: 'failed', summary: 'Sample check failed', destination: { kind: 'none', label: 'Script' } }] })
+    const actions = mockActions()
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'echo sample', agentWhen: 'never', pins: [] }))
+    renderPage([routine], actions, false)
+    const attention = document.querySelector<HTMLElement>('[data-slot="routine-attention"]')!
+    fireEvent.click(await within(attention).findByRole('button', { name: 'Run it again' }))
+    expect(actions.runNow).toHaveBeenCalledWith(routine)
   })
 })

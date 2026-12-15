@@ -37,6 +37,7 @@ export type PreparePin = z.infer<typeof preparePinSchema>;
 
 /** The script and repository snapshot shown by the approval UI. */
 export const automationEnableInputSchema = z.object({
+  expectedRevision: z.number().int().positive().optional(),
   scriptReview: z.object({
     revision: z.number().int().positive(),
     pins: z.array(preparePinSchema).max(20),

@@ -1,6 +1,6 @@
 import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import type { AutomationLogRecord, AutomationScriptFilesResponse, PrepareInput } from '@open-mercato/cezar-api-client'
+import type { AutomationLogRecord, PrepareInput } from '@open-mercato/cezar-api-client'
 
 import { getAutomationLog, getAutomationScript, retryAutomationReceipt } from '@/api/client'
 import { onWorkspaceEvent } from '@/api/global-events'
@@ -30,26 +30,6 @@ export function useRoutineScriptFiles(projectId: string | undefined, automationI
     staleTime: 0,
     refetchOnMount: 'always',
   })
-}
-
-export function RoutineScriptReview({ command, files }: { command: string; files: AutomationScriptFilesResponse['files'] }) {
-  return (
-    <div data-slot="routine-script-review" className="min-w-0 space-y-2 rounded-xl border border-border p-3 text-meta">
-      <p className="font-medium">Script to approve</p>
-      <pre className="max-h-40 overflow-auto rounded-md bg-muted px-2.5 py-2 font-mono whitespace-pre-wrap break-all">{command}</pre>
-      {files.length ? <div className="space-y-1.5">
-        <p className="text-muted-foreground">Repository files</p>
-        {files.map(file => (
-          <details key={file.path} className="rounded-md border border-border px-2.5 py-1.5">
-            <summary className="cursor-pointer break-all"><span className="font-mono">{file.path}</span>{file.sha256 ? ' · will be pinned' : ' · missing'}</summary>
-            {file.content !== undefined ? (
-              <><pre className="mt-1.5 max-h-56 overflow-auto whitespace-pre-wrap break-all">{file.content}</pre>{file.truncated ? <p className="text-muted-foreground">First 64 KB shown.</p> : null}</>
-            ) : <p className="text-muted-foreground">The file no longer exists.</p>}
-          </details>
-        ))}
-      </div> : <p className="text-muted-foreground">No repository files to pin.</p>}
-    </div>
-  )
 }
 
 export function RoutinePrepareEditor({ routine, initial, initialWorkflow, canEditScript, actions, renderWorkflow, onDone }: {

@@ -5300,7 +5300,7 @@ export function createAppParts(deps: ServerDeps) {
 
   type AutomationToggle = { automation: AutomationDefinition } | { error: string; status: 400 | 404 | 409 };
   /** The one enable path: the enable route and goal resume both arm, re-check and re-time it. */
-  const enableAutomation = async (project: ProjectContext, id: string, options: { agent?: boolean; resume?: boolean; scriptReview?: AutomationEnableInput['scriptReview'] } = {}): Promise<AutomationToggle> => {
+  const enableAutomation = async (project: ProjectContext, id: string, options: AutomationEnableInput & { agent?: boolean; resume?: boolean } = {}): Promise<AutomationToggle> => {
     const store = project.automationStore;
     const current = store.get(id);
     if (!current) return { error: 'not found', status: 404 };
@@ -5308,8 +5308,11 @@ export function createAppParts(deps: ServerDeps) {
     const review = options.scriptReview;
     const reviewConflict = 'The script or its repository files changed. Review the current script before approving it again.';
     if (review && (!current.prepare || review.revision !== current.revision)) return { error: reviewConflict, status: 409 };
+    if (options.expectedRevision !== undefined && options.expectedRevision !== current.revision) {
+      return { error: 'The automation changed. Reload it before enabling.', status: 409 };
+    }
     if (current.prepare) {
-      // Enabling approves the script as it is now (spec 2026-12-15-automation-prepare-scripts § Safety).
+      // The cockpit approves reviewed bytes; CLI and manager approval pin the current files.
       if (!scriptWritesAllowed()) return { error: SCRIPT_REMOTE_REFUSAL, status: 409 };
       if (options.agent) return { error: SCRIPT_AGENT_REFUSAL, status: 409 };
       if (options.resume) {
@@ -5824,7 +5827,7 @@ export function createAppParts(deps: ServerDeps) {
     .post('/automations/:id/enable', jsonZodValidator(automationEnableInputSchema, { absent: {}, malformed: null }), async (c) => {
       const wasEnabled = c.get('project').automationStore.get(c.req.param('id'))?.enabled;
       const result = await enableAutomation(c.get('project'), c.req.param('id'), {
-        agent: fromAgent(c.req.header(AGENT_HEADER)), scriptReview: c.req.valid('json').scriptReview,
+        ...c.req.valid('json'), agent: fromAgent(c.req.header(AGENT_HEADER)),
       });
       if ('error' in result) return c.json({ error: result.error }, result.status);
       if (wasEnabled === false) track('automation_toggled', { label: 'enabled' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });

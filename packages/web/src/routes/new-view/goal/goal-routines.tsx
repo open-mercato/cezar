@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CalendarClockIcon, FileCodeIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, RepeatIcon, TerminalIcon, Trash2Icon } from 'lucide-react'
+import { CalendarClockIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, RepeatIcon, TerminalIcon, Trash2Icon } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 
@@ -12,7 +12,7 @@ import { cn, isHttpUrl } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from '../new-view-shell'
-import { automationSettingsPath, routinePath, workspaceChatPath } from '../paths'
+import { routinePath, workspaceChatPath } from '../paths'
 import type { When } from '../routines-model'
 import { RowMenu, type RowMenuItem } from '../row-menu'
 import { RunNowButton } from '../run-now-button'
@@ -223,7 +223,6 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
   if (when) items.push({ key: 'edit', label: 'Edit schedule', icon: CalendarClockIcon, slot: 'goal-routine-menu-edit', disabled: actions.busy, onSelect: () => setMode('edit') })
   if (source.kind === 'automation' && source.automationKind === 'schedule') {
     items.push({ key: 'action', label: 'Edit what runs', icon: TerminalIcon, slot: 'goal-routine-menu-action', onSelect: () => void navigate(editAction) })
-    items.push({ key: 'script', label: 'Script and agent settings', icon: FileCodeIcon, onSelect: () => void navigate(automationSettingsPath(source.projectId, source.automationId)) })
   }
   items.push({ key: 'open', label: 'Open in Routines', icon: PanelRightOpenIcon, slot: 'goal-routine-menu-open', onSelect: () => void navigate(open) })
   items.push({ key: 'remove', label: 'Remove…', icon: Trash2Icon, slot: 'goal-routine-menu-remove', destructive: true, separated: true, onSelect: () => setMode('remove') })

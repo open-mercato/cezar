@@ -43,6 +43,7 @@ import type {
   AutomationsResponse,
   AutomationCheck,
   AutomationCheckQueuedResponse,
+  AutomationEnableInput,
   AutomationLogResponse,
   AutomationResponse,
   AutomationRetryResponse,
@@ -2648,12 +2649,12 @@ export async function updateAutomation(
 
 /** Enable (from a current-time baseline — existing records never launch) or pause. Two routes,
  *  because they are two acts: only one of them establishes a baseline. */
-export async function setAutomationEnabled(id: string, enabled: boolean): Promise<AutomationResponse> {
+export async function setAutomationEnabled(id: string, enabled: boolean, input: AutomationEnableInput): Promise<AutomationResponse> {
   const param = { projectId: queryScope(), id: encodeURIComponent(id) }
   const label = `/automations/${encodeURIComponent(id)}/${enabled ? 'enable' : 'pause'}`
   return unwrap(
     enabled
-      ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param, json: {} })
+      ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param, json: input })
       : await cez.api.v1.p[':projectId'].automations[':id'].pause.$post({ param }),
     label,
   )

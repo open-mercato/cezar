@@ -23,6 +23,7 @@ import { scheduleSentence, scheduleTimingIssue, scriptNeedsApproval, type Create
 import { fromDefinition } from '@/routes/automations/editor-draft'
 import { EditorPrepare, prepareModeOf } from '@/routes/automations/editor-prepare'
 import { ScriptOutput } from '@/routes/automations/automation-run-details'
+import { ScriptReview, scriptReviewOf } from '@/routes/automations/script-review'
 
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
@@ -30,7 +31,7 @@ import { ASK_EVERY, REPORT_WORDS, askEvery, distinctRuns, isQuiet, runLog, sched
 import { automationSettingsPath, newRoutinePath, workflowPath, workspaceChatPath } from './paths'
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
-import { RoutinePrepareEditor, RoutineScriptReview, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
+import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
 import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
 
 const NEW_RECURRING_GOAL = '__new_goal__'
@@ -130,10 +131,9 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
   }
   const approve = async () => {
     if (!scriptMode) return actions.setOn(routine, true)
-    if (!canApprove || !files.data || scriptRevision === undefined) return
-    const pins = files.data.files.flatMap(({ path, sha256 }) => sha256 ? [{ path, sha256 }] : [])
+    if (!canApprove || !files.data || scriptRevision === undefined) throw new Error('Review the current script before approving it again.')
     try {
-      await actions.setOn(routine, true, { revision: scriptRevision, pins })
+      await actions.setOn(routine, true, scriptReviewOf(scriptRevision, files.data.files))
     } catch (error) {
       void script.refetch()
       void files.refetch()
@@ -171,7 +171,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
     { value: NEW_RECURRING_GOAL, label: 'A new recurring goal for it' },
   ]
   const owner = routine.source.kind === 'job' ? `${workspace.name}’s manager · a manager job` : `the ${routine.source.projectName} project · an automation`
-  const scriptSettings = routine.source.kind === 'automation' && routine.source.automationKind === 'schedule'
+  const projectSchedule = routine.source.kind === 'automation' && routine.source.automationKind === 'schedule'
   const classic = routine.source.kind === 'automation'
     ? automationSettingsPath(routine.source.projectId, routine.source.automationId)
     : workspaceChatPath(workspace.id)
@@ -204,7 +204,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
       </SheetHeader>
       <div className="flex flex-col gap-3 px-5 pt-3 pb-6">
         {review && scriptChange ? <p role="alert" className="text-meta text-warning">{scriptChange.currentSha256 ? `${scriptChange.path} changed since approval.` : `${scriptChange.path} is missing.`}</p> : null}
-        {review && savedScript && files.data ? <RoutineScriptReview command={savedScript.run} files={files.data.files} /> : null}
+        {review && savedScript && files.data ? <ScriptReview command={savedScript.run} files={files.data.files} /> : null}
         {review && !files.data && !files.isError && !script.isError ? <p className="text-meta text-muted-foreground">Reading the command and repository files…</p> : null}
         {review && files.isError ? <p role="alert" className="text-meta text-danger">{files.error.message} <button type="button" className="underline" onClick={() => void files.refetch()}>Reload files</button></p> : null}
         {scriptMode && !routine.on && !data.canEditScripts ? <p className="text-meta text-muted-foreground">Approve this script in the local cockpit.</p> : null}
@@ -252,7 +252,6 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             {!data.automationsOff && data.canEditScripts && data.projects.length ? <Link className="text-foreground underline underline-offset-2" to={newRoutinePath(workspace.id, routine.goalId, true)}>Add a project routine</Link> : null}
           </p>
         ) : null}
-        {scriptSettings ? <Link to={classic} className="self-start text-meta text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">Script and agent settings <span aria-hidden="true">→</span></Link> : null}
         <Runs routine={routine} workspace={workspace} canRun={canRun} />
         <details className="text-meta">
           <summary className="cursor-pointer text-muted-foreground">More settings</summary>
@@ -264,7 +263,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
               {' '}{scriptMode === 'script' ? 'Script results stay in Runs.' : `Task reports land in ${routine.goalId ? 'its goal’s chat' : 'the workspace chat'}.`}
             </p>
             <p className="text-muted-foreground">{routine.source.kind === 'automation' && routine.source.automationKind !== 'schedule' ? 'What cezar listens to' : 'Schedule'}: <span className="font-mono text-xs">{routine.raw}</span></p>
-            {!scriptSettings ? <Link to={classic} className="inline-flex items-center gap-1 text-foreground underline-offset-2 hover:underline">
+            {!projectSchedule ? <Link to={classic} data-slot="routine-open-settings" className="inline-flex items-center gap-1 text-foreground underline-offset-2 hover:underline">
               {routine.source.kind === 'automation' ? 'Edit every setting in the automation editor' : 'Open the manager’s chat'}<ChevronRightIcon className="size-3" aria-hidden="true" />
             </Link> : null}
           </div>

@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 import {
   CopyIcon,
   EyeIcon,
@@ -12,8 +13,9 @@ import {
   Trash2Icon,
 } from 'lucide-react'
 import { useState, type SyntheticEvent } from 'react'
-import type { AutomationListEntry, AutomationWork } from '@open-mercato/cezar-api-client'
+import { queryScope, type AutomationListEntry, type AutomationWork } from '@open-mercato/cezar-api-client'
 
+import { getAutomationScript } from '@/api/client'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -36,6 +38,7 @@ import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { useNavigate } from '@/lib/project-router'
 
 import { hasPendingWork, PendingWorkDialog } from './pending-work-dialog'
+import { ScriptReview, scriptReviewOf } from './script-review'
 import type { AutomationActions } from './use-automations'
 
 /**
@@ -51,10 +54,15 @@ import type { AutomationActions } from './use-automations'
 export function RowActions({ automation, actions }: { automation: AutomationListEntry; actions: AutomationActions }) {
   const navigate = useNavigate()
   const [confirming, setConfirming] = useState(false)
+  const [reviewing, setReviewing] = useState(false)
   // #1980: a pause discloses the queued and running work it leaves behind before it lands.
   const [work, setWork] = useState<{ work: AutomationWork; pausing: boolean }>()
   const togglePause = async () => {
-    if (!automation.enabled) return actions.toggleEnabled(automation)
+    if (!automation.enabled) {
+      if (automation.prepare) setReviewing(true)
+      else await actions.toggleEnabled(automation)
+      return
+    }
     const pending = await actions.loadWork(automation)
     // A failed read (already toasted) never blocks the pause — pausing is the safe direction.
     if (pending && hasPendingWork(pending)) setWork({ work: pending, pausing: true })
@@ -72,7 +80,7 @@ export function RowActions({ automation, actions }: { automation: AutomationList
   }
   const stop = (event: SyntheticEvent) => event.stopPropagation()
   const editorPath = `/automations/${encodeURIComponent(automation.id)}`
-  const pauseLabel = automation.enabled ? 'Pause' : 'Enable'
+  const pauseLabel = automation.enabled ? 'Pause' : automation.prepare ? 'Review script' : 'Enable'
 
   return (
     <span data-slot="row-actions" className="inline-flex gap-0.5" onClick={stop}>
@@ -148,6 +156,7 @@ export function RowActions({ automation, actions }: { automation: AutomationList
         onOpenChange={(open) => { if (!open) setWork(undefined) }}
         onConfirm={(cancelQueued) => void confirmPending(cancelQueued)}
       />
+      {reviewing && automation.prepare && !automation.enabled ? <ApproveScriptDialog automation={automation} actions={actions} onClose={() => setReviewing(false)} /> : null}
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent onClick={stop}>
           <AlertDialogHeader>
@@ -169,5 +178,44 @@ export function RowActions({ automation, actions }: { automation: AutomationList
         </AlertDialogContent>
       </AlertDialog>
     </span>
+  )
+}
+
+function ApproveScriptDialog({ automation, actions, onClose }: { automation: AutomationListEntry; actions: AutomationActions; onClose: () => void }) {
+  const projectId = queryScope()
+  const [error, setError] = useState<string>()
+  const files = useQuery({
+    queryKey: ['classic-script-review', projectId, automation.id, automation.revision],
+    queryFn: () => getAutomationScript(automation.id, projectId),
+    refetchOnMount: 'always',
+  })
+  const approve = async () => {
+    if (!files.isSuccess || files.isFetching || actions.busy) return
+    setError(undefined)
+    try {
+      await actions.toggleEnabled(automation, scriptReviewOf(automation.revision, files.data.files))
+      onClose()
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure))
+      void files.refetch()
+    }
+  }
+  return (
+    <AlertDialog open onOpenChange={open => { if (!open) onClose() }}>
+      <AlertDialogContent className="max-h-[90dvh] overflow-y-auto" onClick={event => event.stopPropagation()}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Enable “{automation.name}”?</AlertDialogTitle>
+          <AlertDialogDescription>Review the saved command and its repository files before enabling.</AlertDialogDescription>
+        </AlertDialogHeader>
+        {files.data && automation.prepare ? <ScriptReview command={automation.prepare.run} files={files.data.files} /> : null}
+        {files.isPending ? <p className="text-meta text-muted-foreground">Reading repository files…</p> : null}
+        {files.isError ? <p role="alert" className="text-meta text-danger">{files.error.message} <button type="button" className="underline" onClick={() => void files.refetch()}>Reload files</button></p> : null}
+        {error ? <p role="alert" className="text-meta text-danger">{error}</p> : null}
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <Button type="button" disabled={!files.isSuccess || files.isFetching || actions.busy} onClick={() => void approve()}>Approve script</Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }

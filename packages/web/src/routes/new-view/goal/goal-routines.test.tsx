@@ -213,12 +213,13 @@ describe('GoalRoutines (variant C)', () => {
     expect(state.navigate).not.toHaveBeenCalled()
   })
 
-  it('offers script and agent settings for a task-backed goal routine', async () => {
+  it('edits what runs in the routine sheet without a duplicate Classic menu entry', async () => {
     state.routines = [routine({ source: { kind: 'automation', projectId: 'sample', projectName: 'Sample', automationId: 'a1', automationKind: 'schedule' }, whenValue: { k: 'daily', at: '09:00' } })]
     renderSection()
     await openMenu()
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Script and agent settings' }))
-    expect(state.navigate).toHaveBeenCalledWith('/p/sample/automations/a1')
+    expect(screen.queryByRole('menuitem', { name: 'Script and agent settings' })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit what runs' }))
+    expect(state.navigate).toHaveBeenCalledWith(expect.stringMatching(/routine=.*&action=edit$/))
   })
 
   it('Remove… asks first: Keep leaves it, Remove removes it', async () => {

@@ -160,6 +160,18 @@ describe('automation API — prepare scripts', () => {
     expect(await approved.json()).toMatchObject({ automation: { enabled: true, prepare: { pins: freshReview.pins } } });
   });
 
+  it('refuses a stale Classic enable when an agent schedule was converted to a script', async () => {
+    const server = app();
+    const { id, revision } = await create(server, { ...scripted, prepare: undefined, task: { prompt: 'Summarize sample results.' } });
+    const route = `/api/v1/automations/${id}`;
+    const edited = await apiRequest(server, route, json({ ...scripted, enabled: false, expectedRevision: revision }, 'PUT'));
+    expect(edited.status).toBe(200);
+    const stale = await apiRequest(server, `${route}/enable`, json({ expectedRevision: revision }));
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: expect.stringMatching(/reload it before enabling/i) });
+    expect(await (await apiRequest(server, route)).json()).toMatchObject({ automation: { enabled: false, revision: revision + 1 } });
+  });
+
   it('runs a script by hand in the background and logs nothing to do', async () => {
     const server = app();
     const created = await create(server, { ...scripted, prepare: { run: 'true' } });
