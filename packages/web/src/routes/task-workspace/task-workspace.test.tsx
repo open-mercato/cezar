@@ -172,82 +172,9 @@ async function pickTile(view: ViewId) {
   fireEvent.click(tile()!)
 }
 
-<<<<<<< HEAD
-=======
-describe('the finished task header on Changes', () => {
-  const prUrl = 'https://github.com/acme/demo/pull/2636'
-  const finished: ApiRun = {
-    ...RUN,
-    titleSummary: 'Auto-reviewing PR with autofix',
-    status: 'done',
-    finishedAt: RUN.seenAt,
-    pullRequestUrl: prUrl,
-    steps: [...RUN.steps, { ...RUN.steps[0]!, id: 'continue', name: 'Continue' }],
-  }
-  const visibleTabs = ['Chat', 'Changes', 'Commits', 'Files', 'Preview', 'Assets', 'Terminal']
-
-  it.each([
-    { layout: 'Classic', entry: '/tasks/r1/changes', path: '/tasks/:id/changes', newView: false },
-    { layout: 'standalone New View', entry: '/w/tasks/demo/r1/changes', path: '/w/tasks/:projectId/:id/changes', newView: true },
-    {
-      layout: 'goal-embedded New View',
-      entry: '/ws/work/goals/goal/tasks/demo/r1/changes',
-      path: '/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/changes',
-      newView: true,
-    },
-  ])('shows the expected task controls in $layout', async ({ entry, path, newView }) => {
-    if (newView) localStorage.setItem('cez:run-header-collapsed', '1')
-    stubFetch({ run: finished })
-    render(
-      <QueryClientProvider client={createQueryClient()}>
-        <MemoryRouter initialEntries={[entry]}>
-          <LinkScope projectId="demo">
-            <Routes>
-              <Route path={path} element={<TaskWorkspaceRoute view="changes" />} />
-              <Route path="/w/tasks/:projectId/:id/notes" element={<TaskNotesRoute />} />
-            </Routes>
-          </LinkScope>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-    await waitFor(() => expect(activeCard()).toBe('Changes'))
-    const header = within(document.querySelector<HTMLElement>('[data-slot="run-header"]')!)
-    const controls = [
-      header.queryByRole('button', { name: 'Full view' }),
-      header.queryByRole('button', { name: /^(Collapse|Expand) header$/ }),
-      header.queryByRole('button', { name: 'Open PR' }),
-      header.queryByRole('button', { name: /^Continue$/ }),
-      header.queryByRole('button', { name: 'Workflow: Continue, step 2 of 2' }),
-      header.queryByRole('link', { name: 'Notes' }),
-    ]
-    expect(controls.map(Boolean)).toEqual(Array(6).fill(!newView))
-    expect(Boolean(header.queryByRole('button', { name: /^(Show|Hide) run details$/ }))).toBe(!newView)
-    expect(cardNames()).toEqual(visibleTabs)
-    expect(await header.findByRole('button', { name: 'Open in…' })).toBeTruthy()
-    const more = header.getByRole('button', { name: 'More actions' })
-    expect(header.getByRole('link', { name: /^Open the pull request for Auto-reviewing PR with autofix/ }).getAttribute('href')).toBe(prUrl)
-    expect(document.querySelector('[data-slot="run-header-details"]')?.className).not.toContain('md:hidden')
-
-    if (!newView) return
-    fireEvent.pointerDown(more)
-    let menu = within(await screen.findByRole('menu'))
-    fireEvent.click(menu.getByRole('menuitem', { name: /^Continue$/ }))
-    await waitFor(() => expect(activeCard()).toBe('Chat'))
-    expect(columnViews()).toContain('session')
-
-    fireEvent.pointerDown(more)
-    menu = within(await screen.findByRole('menu'))
-    fireEvent.click(menu.getByRole('menuitem', { name: /^Notes$/ }))
-    expect(await screen.findByText('Synthetic handoff notes')).toBeTruthy()
-    expect(screen.queryByRole('link', { name: 'Notes' })).toBeNull()
-    expect(localStorage.getItem('cez:run-header-collapsed')).toBe('1')
-    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/continue'))).toBe(false)
-  })
-})
-
 describe('a task record that does not arrive', () => {
   it('replaces the skeleton with a message and Retry, and opens once the record answers', async () => {
-    stubFetch({ run: { ...RUN, status: 'queued' } })
+    stubFetch()
     const answered = vi.mocked(fetch).getMockImplementation()!
     let hold = true
     vi.mocked(fetch).mockImplementation((input, init) =>
@@ -266,7 +193,6 @@ describe('a task record that does not arrive', () => {
   })
 })
 
->>>>>>> 7d03d5a (fix(runs): keep a switched task's record in step with the agent that starts (#2847))
 describe('the task workspace (main)', () => {
   it('opens on Chat, with the layout strip in place of the route tabs', async () => {
     stubFetch()

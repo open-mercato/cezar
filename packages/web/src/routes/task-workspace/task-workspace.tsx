@@ -135,7 +135,6 @@ export function TaskWorkspaceRoute({ view }: { view?: ViewId }) {
   if (run.isPending && slowRun) {
     return (
       <div data-route="task-workspace" className="flex min-h-full flex-col">
-        <div className="px-4"><ManagerBackLink runId={id ?? ''} /></div>
         <StillLoading onRetry={retryRun} message="Still loading this task — it may be starting or switching agents." className="flex-1 px-4" />
       </div>
     )
