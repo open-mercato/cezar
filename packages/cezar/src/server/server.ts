@@ -163,6 +163,7 @@ import {
   isTrackerAutomation,
   isScheduleAutomation,
   type AutomationDefinition,
+  type AutomationLogRecord,
   type AutomationRuntimeState,
 } from '../automations/types.ts';
 import { trackerAutomationOptionsSchema, trackerAutomationOptionsQuerySchema, schedulesOf, nextScheduleOccurrence, localTimeZone } from '@open-mercato/cezar-contract';
@@ -171,7 +172,7 @@ import { access, constants as fsConstants, lstat, mkdir, readFile, realpath, sta
 import { homedir } from 'node:os';
 import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Hono, type Context } from 'hono';
+import { Hono, type Context, type Env, type MiddlewareHandler } from 'hono';
 import type { HonoBase } from 'hono/hono-base';
 import type { BlankEnv, MergeSchemaPath, Next, Schema, TypedResponse } from 'hono/types';
 import { serve, type ServerType } from '@hono/node-server';
@@ -880,6 +881,20 @@ const automationLogQuerySchema = z.object({
   // never needed.
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
+// Name these validator payloads so `createAppParts`'s declaration cites the aliases instead of
+// expanding `automationEditableSchema` inline four times (`TS7056`).
+type AutomationCreateInputBody = z.input<typeof automationCreateSchema>;
+type AutomationCreateOutputBody = z.output<typeof automationCreateSchema>;
+type AutomationUpdateInputBody = z.input<typeof automationUpdateSchema>;
+type AutomationUpdateOutputBody = z.output<typeof automationUpdateSchema>;
+type AutomationLogQueryInput = z.input<typeof automationLogQuerySchema>;
+type AutomationLogQueryOutput = z.output<typeof automationLogQuerySchema>;
+const automationCreateValidator: MiddlewareHandler<Env, string, { in: { json: AutomationCreateInputBody }; out: { json: AutomationCreateOutputBody } }> =
+  jsonZodValidator(() => automationCreateSchema);
+const automationUpdateValidator: MiddlewareHandler<Env, string, { in: { json: AutomationUpdateInputBody }; out: { json: AutomationUpdateOutputBody } }> =
+  jsonZodValidator(() => automationUpdateSchema);
+const automationLogQueryValidator: MiddlewareHandler<Env, string, { in: { query: AutomationLogQueryInput }; out: { query: AutomationLogQueryOutput } }> =
+  queryZodValidator(automationLogQuerySchema);
 
 /** A failed run the cockpit still flags: Now's "Needs you" `failed` row (web `now-model.ts`
  *  `needsYouReason`) — not archived, not scheduled to resume, not an idle close or open question. */
@@ -925,6 +940,89 @@ type AutomationWriteBody = ReturnType<typeof automationWriteBody>;
 /** Reuse the inferred body name across write routes to keep AppType's declaration bounded. */
 function automationWriteReply<Status extends 200 | 201>(c: Context, automation: AutomationDefinition, status: Status): Response & TypedResponse<AutomationWriteBody, Status, 'json'> {
   return c.json(automationWriteBody(automation), status);
+}
+
+const automationDetailBody = (
+  automation: AutomationDefinition,
+  state: AutomationRuntimeState | undefined,
+  latestLog: AutomationLogRecord | undefined,
+) => ({
+  automation,
+  ...(state ? { state } : {}),
+  ...(latestLog ? { latestLog } : {}),
+});
+type AutomationDetailBody = ReturnType<typeof automationDetailBody>;
+
+/** Name the inferred detail body so `createAppParts`'s declaration stays under TS7056. */
+function automationDetailReply(
+  c: Context,
+  automation: AutomationDefinition,
+  state: AutomationRuntimeState | undefined,
+  latestLog: AutomationLogRecord | undefined,
+): Response & TypedResponse<AutomationDetailBody, 200, 'json'> {
+  return c.json(automationDetailBody(automation, state, latestLog), 200);
+}
+
+const automationListItem = (
+  automation: AutomationDefinition,
+  state: AutomationRuntimeState | undefined,
+  logs: AutomationLogRecord[],
+  row: ReturnType<typeof automationStats>['rows'] extends Map<string, infer R> ? R | undefined : never,
+  nextRunAt: string | undefined,
+) => {
+  const latestLog = logs[0];
+  return {
+    ...automation,
+    // Spread conditionally, never `state: maybeUndefined`: the latter types the key as
+    // always-present while `JSON.stringify` drops it from the wire, so the contract would
+    // have to describe a key consumers never receive.
+    ...(state ? { state } : {}),
+    ...(latestLog ? { latestLog } : {}),
+    counts: {
+      matches: logs.filter((entry) => entry.result === 'launched' || entry.result === 'duplicate').length,
+      launched: logs.filter((entry) => entry.result === 'launched' || entry.result === 'manual' || entry.result === 'catch-up').length,
+      duplicates: logs.filter((entry) => entry.result === 'duplicate').length,
+      errors: logs.filter((entry) => entry.result === 'error' || entry.result === 'rate-limited' || entry.result === 'failed').length,
+    },
+    ...(nextRunAt ? { nextRunAt } : {}),
+    ...(row?.lastRun ? { lastRun: row.lastRun } : {}),
+    runs7d: row?.runs7d ?? 0,
+    ...(row?.costUsd7d !== undefined ? { costUsd7d: row.costUsd7d } : {}),
+    ...(row?.checks7d !== undefined ? { checks7d: row.checks7d } : {}),
+  };
+};
+type AutomationListItem = ReturnType<typeof automationListItem>;
+const automationListBody = (
+  availability: ForgeAvailability,
+  automations: AutomationListItem[],
+  timeZone: string,
+  stats: ReturnType<typeof automationStats>['week'],
+) => {
+  const nextDue = automations.map((item) => item.nextRunAt).filter(Boolean).sort()[0];
+  return {
+    ...availability,
+    scheduler: {
+      // `as const` on both arms: in an object literal a conditional of two string literals
+      // widens to `string`, which would erase the two states this key can hold.
+      state: automations.some((item) => item.enabled) ? ('scheduled' as const) : ('idle' as const),
+      ...(nextDue ? { nextDue } : {}),
+    },
+    timeZone,
+    stats,
+    automations,
+  };
+};
+type AutomationListBody = ReturnType<typeof automationListBody>;
+
+/** Name the inferred list body so `createAppParts`'s declaration stays under TS7056. */
+function automationListReply(
+  c: Context,
+  availability: ForgeAvailability,
+  automations: AutomationListItem[],
+  timeZone: string,
+  stats: ReturnType<typeof automationStats>['week'],
+): Response & TypedResponse<AutomationListBody, 200, 'json'> {
+  return c.json(automationListBody(availability, automations, timeZone, stats), 200);
 }
 
 /** One row of the mirrored project-route table. */
@@ -5507,42 +5605,11 @@ export function createAppParts(deps: ServerDeps) {
       const automations = definitions.map((automation) => {
         const logs = logsById.get(automation.id) ?? [];
         const state = automationStore.state(automation.id);
-        const latestLog = logs[0];
         const row = stats.rows.get(automation.id);
         const nextRunAt = automation.enabled ? (automation.kind === 'schedule' ? state?.nextRunAt : state?.nextCheckAt) : undefined;
-        return {
-          ...automation,
-          // Spread conditionally, never `state: maybeUndefined`: the latter types the key as
-          // always-present while `JSON.stringify` drops it from the wire, so the contract would
-          // have to describe a key consumers never receive.
-          ...(state ? { state } : {}),
-          ...(latestLog ? { latestLog } : {}),
-          counts: {
-            matches: logs.filter((row) => row.result === 'launched' || row.result === 'duplicate').length,
-            launched: logs.filter((row) => row.result === 'launched' || row.result === 'manual' || row.result === 'catch-up').length,
-            duplicates: logs.filter((row) => row.result === 'duplicate').length,
-            errors: logs.filter((row) => row.result === 'error' || row.result === 'rate-limited' || row.result === 'failed').length,
-          },
-          ...(nextRunAt ? { nextRunAt } : {}),
-          ...(row?.lastRun ? { lastRun: row.lastRun } : {}),
-          runs7d: row?.runs7d ?? 0,
-          ...(row?.costUsd7d !== undefined ? { costUsd7d: row.costUsd7d } : {}),
-          ...(row?.checks7d !== undefined ? { checks7d: row.checks7d } : {}),
-        };
+        return automationListItem(automation, state, logs, row, nextRunAt);
       });
-      const nextDue = automations.map((item) => item.nextRunAt).filter(Boolean).sort()[0];
-      return c.json({
-        ...availability,
-        scheduler: {
-          // `as const` on both arms: in an object literal a conditional of two string literals
-          // widens to `string`, which would erase the two states this key can hold.
-          state: automations.some((item) => item.enabled) ? ('scheduled' as const) : ('idle' as const),
-          ...(nextDue ? { nextDue } : {}),
-        },
-        timeZone,
-        stats: stats.week,
-        automations,
-      });
+      return automationListReply(c, availability, automations, timeZone, stats.week);
     })
 
     // Export / import (spec 2026-11-04-automations-and-config-export-import). Registered ahead of
@@ -5587,7 +5654,7 @@ export function createAppParts(deps: ServerDeps) {
       }, 201);
     })
 
-    .post('/automations', jsonZodValidator(() => automationCreateSchema), async (c) => {
+    .post('/automations', automationCreateValidator, async (c) => {
       const { automationStore } = c.get('project');
       const parsed = { data: c.req.valid('json') };
       const kind = parsed.data.kind ?? 'github';
@@ -5621,14 +5688,10 @@ export function createAppParts(deps: ServerDeps) {
       if (!automation) return c.json({ error: 'not found' }, 404);
       const state = automationStore.state(automation.id);
       const latestLog = automationStore.logs({ automationId: automation.id, limit: 1 })[0];
-      return c.json({
-        automation,
-        ...(state ? { state } : {}),
-        ...(latestLog ? { latestLog } : {}),
-      });
+      return automationDetailReply(c, automation, state, latestLog);
     })
 
-    .put('/automations/:id', jsonZodValidator(() => automationUpdateSchema), async (c) => {
+    .put('/automations/:id', automationUpdateValidator, async (c) => {
       const { automationStore } = c.get('project');
       const parsed = { data: c.req.valid('json') };
       const current = automationStore.get(c.req.param('id'));
@@ -5923,7 +5986,7 @@ export function createAppParts(deps: ServerDeps) {
       return c.json({ runId: outcome.runId }, 202);
     })
 
-    .get('/automation-log', queryZodValidator(automationLogQuerySchema), (c) => {
+    .get('/automation-log', automationLogQueryValidator, (c) => {
       const project = c.get('project');
       const store = project.automationStore;
       const records = store.logs(c.req.valid('query'));
