@@ -281,7 +281,7 @@ export function HarnessTimeline({
         !frameless && 'rounded-xl border border-border shadow-xs',
       )}
     >
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border px-4 py-2.5">
+      <div className={cn('flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border px-4 py-2.5', frameless && 'pr-12')}>
         <h2 className="text-ui font-semibold">Run timeline</h2>
         <span className="text-xs text-muted-foreground tabular-nums">
           {phases.length} phases · {councilRounds} council{' '}

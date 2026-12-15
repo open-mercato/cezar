@@ -1279,6 +1279,77 @@ describe('/manager/:id', () => {
     await waitFor(() => expect(posted('/global/messages')[0]?.body).toEqual({ text: 'hello there', idempotencyKey: SEND_KEY }))
   })
 
+  describe('quoting a reply (#2554)', () => {
+    const PASSAGE = 'It applies one rule: a colored SplitPill beats outline.'
+    let box: typeof Range.prototype.getBoundingClientRect
+    beforeEach(() => {
+      box = Range.prototype.getBoundingClientRect
+      Range.prototype.getBoundingClientRect = () =>
+        ({ top: 300, bottom: 320, left: 100, width: 200, height: 20, right: 300, x: 100, y: 300, toJSON: () => ({}) }) as DOMRect
+    })
+    afterEach(() => {
+      Range.prototype.getBoundingClientRect = box
+    })
+    const selectReply = async (node: Element) => {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      window.getSelection()!.removeAllRanges()
+      window.getSelection()!.addRange(range)
+      await act(async () => {
+        fireEvent.pointerUp(node)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+    const quoteChips = () => document.querySelectorAll('[data-slot="diff-comment-chip"][data-kind="quote"]')
+
+    it('adds a selected passage as one quote chip and sends it with the next message', async () => {
+      server.messages = [assistantMessage(1, { text: PASSAGE })]
+      renderAt('/manager/global')
+      const paragraph = (await screen.findByText(PASSAGE)).closest('p')!
+      for (let i = 0; i < 2; i++) {
+        await selectReply(paragraph)
+        fireEvent.click(await screen.findByRole('button', { name: /Add to chat/ }))
+      }
+      await waitFor(() => expect(quoteChips()).toHaveLength(1))
+
+      send('why that order?')
+      await waitFor(() => expect(posted('/global/messages')).toHaveLength(1))
+      const text = (posted('/global/messages')[0]?.body as { text: string }).text
+      expect(text).toBe(`why that order?\n\nComments on your reply:\n\n- On this passage of your reply:\n\n  \`\`\`\n  ${PASSAGE}\n  \`\`\``)
+      await waitFor(() => expect(quoteChips()).toHaveLength(0))
+    })
+
+    it('keeps the quotes out of a command, and drops one on its ✕', async () => {
+      server.messages = [assistantMessage(1, { text: PASSAGE })]
+      renderAt('/manager/global')
+      await selectReply((await screen.findByText(PASSAGE)).closest('p')!)
+      fireEvent.click(await screen.findByRole('button', { name: /Add to chat/ }))
+      await waitFor(() => expect(quoteChips()).toHaveLength(1))
+      send('/check')
+      await waitFor(() => expect(posted('/global/check')).toHaveLength(1))
+      expect(quoteChips()).toHaveLength(1)
+      fireEvent.click(screen.getByRole('button', { name: /^Remove quote/ }))
+      expect(quoteChips()).toHaveLength(0)
+    })
+
+    it('offers nothing for text outside a reply body', async () => {
+      server.messages = [userMessage(1, 'my own words'), assistantMessage(2, { text: PASSAGE })]
+      renderAt('/manager/global')
+      await selectReply(await screen.findByText('my own words'))
+      expect(screen.queryByRole('toolbar', { name: 'Selected text' })).toBeNull()
+    })
+
+    it('shows a sent message\'s quotes as cards', async () => {
+      server.messages = [userMessage(1, `look\n\nComments on your reply:\n\n- On this passage of your reply:\n\n  \`\`\`\n  ${PASSAGE}\n  \`\`\`\n\n  why?`)]
+      renderAt('/manager/global')
+      await waitFor(() => expect(document.querySelector('[data-slot="review-comment"][data-kind="quote"]')).not.toBeNull())
+      const card = document.querySelector('[data-slot="review-comment"][data-kind="quote"]')!
+      expect(card.querySelector('[data-slot="review-comment-quote"]')?.textContent).toBe(PASSAGE)
+      expect(card.querySelector('[data-slot="review-comment-body"]')?.textContent).toBe('why?')
+      expect(screen.getByText('look')).not.toBeNull()
+    })
+  })
+
   it('expands a prompt command and routes /check and /stop', async () => {
     renderAt('/manager/global')
     await screen.findByRole('heading', { name: 'Global Manager' })
@@ -1392,7 +1463,7 @@ describe('/manager/:id', () => {
     seedChat({ pendingActions: 1, quickPrompts: [{ label: 'Standup', prompt: 'Write my standup.' }] })
     server.messages = [actionMessage(3)]
     renderAt('/manager/global')
-    await screen.findByRole('button', { name: 'Approve' })
+    await screen.findByRole('button', { name: 'Merge' })
     fireEvent.change(composer(), { target: { value: '' } })
     expect(chips()).toBeNull()
   })
@@ -1416,27 +1487,32 @@ describe('/manager/:id', () => {
   it('approves through the decision route, never as a chat message', async () => {
     server.messages = [actionMessage(3)]
     renderAt('/manager/global')
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
-    expect(posted('/global/actions/a3/decision')).toEqual([])
     fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
     await waitFor(() => {
-      expect(posted('/global/actions/a3/decision')[0]?.body).toEqual({ decision: 'approve' })
+      expect(posted('/global/actions/a3/decision')[0]?.body).toMatchObject({ decision: 'approve' })
     })
     expect(posted('/global/messages')).toEqual([])
+  })
+
+  it('settles the card after a decision without the live stream', async () => {
+    server.messages = [actionMessage(3)]
+    renderAt('/manager/global')
+    fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
+    server.messages = [actionMessage(3, { status: 'done', result: 'Merged #12.' })]
+    await waitFor(() => expect(document.querySelector('[data-action-id="a3"]')?.getAttribute('data-status')).toBe('done'))
   })
 
   it('sends the identical decision request with the step switched off', async () => {
     const seed = (managerConfirm?: object) => (client: QueryClient) => client.setQueryData(workspaceQueryKeys.uiState, { managerConfirm })
     server.messages = [actionMessage(3)]
     renderAt('/manager/global', seed())
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
     await waitFor(() => expect(posted('/global/actions/a3/decision')).toHaveLength(1))
     const confirmed = posted('/global/actions/a3/decision')[0]
     cleanup()
     calls.length = 0
     renderAt('/manager/global', seed({ 'merge-pr': false }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
     await waitFor(() => expect(posted('/global/actions/a3/decision')).toHaveLength(1))
     expect(posted('/global/actions/a3/decision')[0]).toEqual(confirmed)
   })
@@ -1445,7 +1521,7 @@ describe('/manager/:id', () => {
     server.messages = [actionMessage(3), actionMessage(4)]
     renderAt('/manager/global')
     vi.mocked(fetch).mockImplementationOnce(() => new Promise(() => {}))
-    const rejects = await screen.findAllByRole('button', { name: 'Reject' }) as HTMLButtonElement[]
+    const rejects = await screen.findAllByRole('button', { name: 'Don’t merge' }) as HTMLButtonElement[]
     fireEvent.click(rejects[0]!)
     expect(rejects[0]!.disabled).toBe(true)
     expect(rejects[1]!.disabled).toBe(false)
@@ -1483,7 +1559,7 @@ describe('/manager/:id', () => {
       server.managers = [managerFixture({ pendingActions: 2, pendingQuestions: 1 })]
       server.messages = [actionMessage(3)]
       renderAt('/manager/global')
-      await screen.findByRole('button', { name: 'Approve' })
+      await screen.findByRole('button', { name: 'Merge' })
       expect(strip()!.querySelector('[data-slot="manager-needs-you-count"]')?.textContent).toBe('2 approvals · 1 question')
       expect(strip()!.querySelector('[data-slot="status-dot"]')?.className).toContain('bg-info')
       expect(strip()!.className).toContain('border-b')
@@ -1603,7 +1679,8 @@ describe('/manager/:id', () => {
     await waitFor(() => expect(announcer()).toBe('Global Manager replied: Work is done'))
   })
 
-  it('keeps the floating jump button off the last lines by exactly its measured height', async () => {
+  /** Scroll the reader off the tail with the floating row laid out as `position` (md+ overlays it). */
+  async function leaveTailWithFloatingRow(position: 'absolute' | 'static') {
     const observed: Array<{ target: Element; options: ResizeObserverOptions | undefined; fire: () => void }> = []
     vi.stubGlobal('ResizeObserver', class {
       constructor(private callback: () => void) {}
@@ -1615,23 +1692,43 @@ describe('/manager/:id', () => {
       const height = this.dataset.slot === 'manager-floating' && this.childElementCount > 0 ? 52 : 0
       return { height, width: 0, top: 0, bottom: height, left: 0, right: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
     })
-    onTestFinished(() => rect.mockRestore())
+    const real = window.getComputedStyle.bind(window)
+    const style = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      const computed = real(element, pseudo)
+      return (element as HTMLElement).dataset?.slot === 'manager-floating'
+        ? new Proxy(computed, { get: (target, key) => (key === 'position' ? position : Reflect.get(target, key)) })
+        : computed
+    })
+    onTestFinished(() => {
+      rect.mockRestore()
+      style.mockRestore()
+    })
     seedChat()
     renderAt('/manager/global')
     await screen.findByText('jak progres prac')
     const body = document.querySelector<HTMLElement>('[data-slot="manager-transcript-body"]')!
     expect(body.style.paddingBottom).toBe('')
-    // The reader scrolls up: the jump button appears over the tail.
     const box = document.querySelector<HTMLElement>('[data-slot="manager-transcript"]')!
     Object.defineProperty(box, 'scrollHeight', { value: 900, configurable: true })
     Object.defineProperty(box, 'clientHeight', { value: 300, configurable: true })
-    // Once at the tail, then up: only a scroll that moved up counts as the reader leaving.
     box.scrollTop = 600
     fireEvent.scroll(box)
     box.scrollTop = 0
     fireEvent.scroll(box)
     await waitFor(() => expect(document.querySelector('[data-slot="manager-scroll-bottom"]')).not.toBeNull())
     act(() => observed.filter(({ target }) => target.getAttribute('data-slot') === 'manager-floating').forEach(({ fire }) => fire()))
+    return { body, observed, row: document.querySelector<HTMLElement>('[data-slot="manager-floating"]')! }
+  }
+
+  it('lays the jump button out in flow on a phone, so it never sits on a card button', async () => {
+    const { body, row } = await leaveTailWithFloatingRow('static')
+    // Below md the row is its own strip above the composer (item 7f84e6) and reserves nothing.
+    expect(row.className).toMatch(/(^|\s)max-md:static(\s|$)/)
+    expect(body.style.paddingBottom).toBe('')
+  })
+
+  it('keeps the floating jump button off the last lines by exactly its measured height', async () => {
+    const { body, observed } = await leaveTailWithFloatingRow('absolute')
     expect(body.style.paddingBottom).toMatch(/^calc\((1\.5rem \+ 52px|52px \+ 1\.5rem)\)$/)
     // The padding grows under a pinned reader: the box watches the border box so it re-pins.
     expect(observed.find(({ target }) => target === body)?.options).toEqual({ box: 'border-box' })

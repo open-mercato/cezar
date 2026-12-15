@@ -1,10 +1,10 @@
 import { queueWaitLabel } from '@/lib/queue-wait-label'
 import { useQueryClient } from '@tanstack/react-query'
 import { MessageSquareTextIcon, SearchXIcon } from 'lucide-react'
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { useLocation, useParams } from 'react-router'
 
-import { Link } from '@/lib/project-router'
+import { Link, useActiveProjectId } from '@/lib/project-router'
 
 import { ApiError } from '@/api/client'
 import {
@@ -16,10 +16,13 @@ import {
   useRun,
   useRunHarness,
   useProjectRepoBase,
+  useProjects,
   useRunArtifacts,
   useRuns,
   useContinueRun,
 } from '@/api/queries'
+import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
+import type { ComposerHandle } from '@/components/composer/composer'
 import { ReconnectSurfaceContext, type ReconnectSurface } from '@/components/reconnect/surface'
 import { ReconnectCard } from '@/components/reconnect/reconnect-card'
 import { useRunHistory, type RunHistoryState } from '@/api/run-history'
@@ -32,6 +35,7 @@ import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { useKeyboardInsetVar } from '@/lib/keyboard-inset'
 import { budgetStop, isAwaitingAnswer, isIdleClosed } from '@/lib/attention'
+import { isClosedAfterInactivity, taskStateText } from '@/lib/task-state'
 import { isUnread } from '@/lib/read-state'
 import { taskIssueUrl, taskPrUrl } from '@/lib/tasks-table'
 import { cn, isHttpUrl } from '@/lib/utils'
@@ -41,9 +45,8 @@ import { useFinishRun } from './use-finish-run'
 import { usePromoteRun, useStartRunNow } from './use-start-run-now'
 import { E2eSetupVerdict } from './e2e-setup-verdict'
 import { useDraft } from './thread-draft'
-import { holdsBareQuote, useDiffComments } from './diff-comments'
-import { ReplySelection } from './reply-selection'
-import { toast } from '@/components/ui/toaster'
+import { useDiffComments } from './diff-comments'
+import { ReplySelection, useReplyQuoteActions } from './reply-selection'
 import { TaskComposer, TaskDock } from './task-composer'
 import { WorkingIndicator } from './thread-items'
 import { useContinueAction } from './follow-up-engine'
@@ -283,8 +286,6 @@ function useThreadHarnessLedger(
   return useMemo(() => mergeHarnessLedger(harness.data, events), [harness.data, events])
 }
 
-export type ReportPlanTally = (runId: string, done: number, total: number) => void
-
 /** The loaded thread. The header owns its own data hooks (mutations, the runs list); the
  *  thread body stays presentational — tests drive it with reduced fixture states directly. */
 export function ThreadView({
@@ -295,7 +296,6 @@ export function ThreadView({
   harnessLedger: givenHarnessLedger,
   onMarkedUnread,
   embedded = false,
-  onPlanTally,
 }: {
   run: ApiRun
   thread: ThreadState
@@ -310,7 +310,6 @@ export function ThreadView({
   onMarkedUnread?: (runId: string) => void
   /** A task-workspace column: the workspace draws the one run header above every column. */
   embedded?: boolean
-  onPlanTally?: ReportPlanTally
 }) {
   const ownHarnessLedger = useThreadHarnessLedger(
     run,
@@ -328,9 +327,6 @@ export function ThreadView({
   const plan = latestPlanEntries(currentThread)
   const budget = budgetStop(run)
   const planTally = plan !== undefined && plan.length > 0 ? planCounts(plan) : undefined
-  const done = planTally?.done ?? 0
-  const total = planTally?.total ?? 0
-  useEffect(() => { onPlanTally?.(run.id, done, total) }, [onPlanTally, run.id, done, total])
   // The Agents dock's data: the current fan-out's sub-agents, or [] when there is none to
   // show (#474). Derived from the same reduced turns the thread renders — no new subscription.
   // The legacy session-open rule (web/app.js `updateDetail`): the composer can deliver while
@@ -402,7 +398,6 @@ export function ThreadView({
     [currentThread.turns, openAgentId],
   )
   // The reply composer's unsent content (#939) — server-side, per run, restored on return.
-  const draft = useDraft(run.id, 'composer')
   // Line comments left on the Changes tab — draft items that ride the next message (self-review).
   const diffComments = useDiffComments(run.id)
 
@@ -456,38 +451,39 @@ export function ThreadView({
   }, [edit, run.queuedMessages])
   // #526: the footer's issue link may be synthesized from the CEZ:ISSUE marker, and the only
   // repository it may ever name is the one on screen — never the transcript's.
-  const issueUrl = taskIssueUrl(run, useProjectRepoBase())
+  const activeProject = useActiveProjectId()
+  const projects = useProjects().data
+  const projectId = activeProject ?? projects?.bootProject
+  const repoUrl = useProjectRepoBase(activeProject)
+  const issueUrl = taskIssueUrl(run, repoUrl)
+  const chatProjects = useMemo(() => projectId ? [{ id: projectId, repoUrl }] : [], [projectId, repoUrl])
   const { search, hash } = useLocation()
+  const replyScope = useRef<HTMLDivElement>(null)
+  const composer = useRef<ComposerHandle>(null)
   // "Continue with a hint" and Now's Reply (`#reply`) both end in the composer: the next message
-  // is the hint. Reached by slot rather than a ref because the composer is the dock's.
+  // is the hint.
   const focusComposer = useCallback(() => {
-    document.querySelector<HTMLTextAreaElement>('[data-slot="composer"] textarea')?.focus()
+    replyScope.current?.querySelector<HTMLTextAreaElement>('[data-slot="composer"] textarea')?.focus()
   }, [])
   useEffect(() => {
     if (hash === '#reply') focusComposer()
   }, [hash, focusComposer, run.id])
-  // Text selected in the agent's replies rides the next message as a quote chip — bare (Add to
-  // chat) or with a note (Reply), in the same list as the diff comments.
-  const { addQuote, all: pendingComments } = diffComments
-  const addQuoteToChat = useCallback((excerpt: string) => {
-    // The same passage twice is one quote: a second Add to chat only refocuses the box.
-    if (holdsBareQuote(pendingComments, excerpt) || addQuote({ excerpt, body: '' })) focusComposer()
-  }, [addQuote, focusComposer, pendingComments])
-  const addReplyComment = useCallback((comment: { excerpt: string; body: string }) => {
-    const kept = addQuote(comment)
-    if (kept) toast('Comment added — it goes with your next message.')
-    return kept
-  }, [addQuote])
+  const replyQuotes = useReplyQuoteActions({
+    composer,
+    review: { held: diffComments.all, addQuote: diffComments.addQuote, focusComposer },
+  })
   const mode = threadRenderMode(search, rows.length)
   // A wait can ask for a plain-text reply. Without an open question card to handle #ask,
   // reveal the latest request instead of restoring an unrelated reading position.
-  const hasAskTarget = hash === '#ask' && sections.some((section) =>
-    section.entries.some((entry) => entry.kind === 'ask' && !entry.resolved),
+  const askHash = hash === '#ask' || hash.startsWith('#ask-')
+  const hasAskTarget = askHash && sections.some((section) =>
+    section.entries.some((entry) => entry.kind === 'ask' && !entry.resolved &&
+      (hash === '#ask' || hash === `#ask-${encodeURIComponent(entry.id)}`)),
   )
   const scroll = useThreadScroll(`${run.id}:main`, {
     onLoadOlder: history?.hasOlder ? history.loadOlder : undefined,
     onJumpToLatest: history?.jumpToLatest,
-    startAtLatest: hash === '#latest' || (hash === '#ask' && !hasAskTarget),
+    startAtLatest: hash === '#latest' || (askHash && !hasAskTarget),
     rowKeys: rows.map(({ key }) => key),
   })
   const harnessPublishBlocked = harnessPublishBlockedReason(run, harnessLedger)
@@ -521,16 +517,21 @@ export function ThreadView({
   )
 
   return (
+    <ChatOriginContext.Provider value={undefined}>
+    <ManagerProjectsContext.Provider value={chatProjects}>
     <ReconnectSurfaceContext.Provider value={reconnectSurface}>
     <div
+      ref={replyScope}
       data-route="task-thread"
       data-run-id={run.id}
-      className={cn('flex min-h-full flex-col', harnessLedger && RUN_RAIL_CONTAINER)}
+      className={cn('flex min-h-full min-w-0 flex-col', harnessLedger && RUN_RAIL_CONTAINER)}
     >
       <ReplySelection
-        runId={run.id}
-        onAddToChat={addQuoteToChat}
-        onComment={addReplyComment}
+        key={run.id}
+        scope={{ within: replyScope }}
+        onReplyWithQuote={lifecycleGate ? undefined : replyQuotes.onReplyWithQuote}
+        onAddToChat={replyQuotes.onAddToChat}
+        onComment={replyQuotes.onComment}
         canComment={diffComments.ready}
       />
       {embedded ? null : <RunHeader
@@ -560,7 +561,7 @@ export function ThreadView({
           this gap only separates the sections — rows, empty state, footer, review panel. */}
       <div
         className={cn(
-          'flex flex-1 flex-col gap-2.5 px-3 py-3 md:gap-3.5 md:px-6 md:py-5',
+          'flex min-w-0 flex-1 flex-col gap-2.5 px-3 py-3 md:gap-3.5 md:px-6 md:py-5',
           runShellClass(Boolean(harnessLedger)),
         )}
       >
@@ -588,6 +589,11 @@ export function ThreadView({
           ) : null}
         >
             {run.worktreeLifecycle ? <TaskLifecycleCard worktreeId={run.worktreeLifecycle.worktreeId} operationId={run.worktreeLifecycle.activeOperationId} worktreePath={run.worktreePath} taskTitle={run.title ?? run.task} /> : null}
+            {run.worktreeKeptReason ? (
+              <p data-testid="worktree-kept" className="min-w-0 text-meta text-muted-foreground wrap-anywhere">
+                Worktree kept on disk: {run.worktreeKeptReason === 'uncommitted' ? 'it has uncommitted changes' : 'its branch has commits that are not pushed or merged'}. It is removed automatically once that work lands.
+              </p>
+            ) : null}
             {history ? (
               <HistoryBoundary
                 hasOlder={history.hasOlder}
@@ -640,7 +646,7 @@ export function ThreadView({
             <div
               data-slot="thread-footer"
               data-state={footer.state}
-              className="mt-auto flex items-center gap-2 border-t border-border pt-3 text-label text-muted-foreground"
+              className="mt-auto flex min-w-0 flex-wrap items-center gap-2 border-t border-border pt-3 text-label text-muted-foreground"
             >
               {/* Same Continue wiring as main: the label decides whether it shows (`FooterLabel`). */}
               <FooterLabel
@@ -648,8 +654,8 @@ export function ThreadView({
                 onContinue={hasContinuation ? () => deliverPrompt('', []) : undefined}
                 blockedReason={continueBlockedReason}
               />
-              {isHttpUrl(taskPrUrl(run)) ? (
-                <a data-slot="pr-link" href={taskPrUrl(run)} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline-offset-2 hover:underline">
+              {isHttpUrl(taskPrUrl(run, repoUrl)) ? (
+                <a data-slot="pr-link" href={taskPrUrl(run, repoUrl)} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline-offset-2 hover:underline">
                   PR ↗
                 </a>
               ) : null}
@@ -720,10 +726,11 @@ export function ThreadView({
           `bottom: var(--kb)` is the iOS keyboard lift — 0 until the visualViewport watcher
           publishes an inset. */}
       <TaskDock
-        // The jump pill floats over the thread, just above the dock, centered.
+        // The jump pill floats over the thread, just above the dock, centered. On a phone it would
+        // land on a full-width card button, so it rides in the dock instead (item 7f84e6).
         overlay={
           scroll.pillVisible ? (
-            <div className="pointer-events-none absolute inset-x-0 -top-12 flex justify-center">
+            <div data-slot="thread-jump-row" className="pointer-events-none absolute inset-x-0 -top-12 flex justify-center max-md:static max-md:pb-1.5">
               {myMessages.items.length > 0
                 ? <MyMessagesPill nav={myMessages} onLatest={scroll.jumpToLatest} />
                 : <JumpToLatestPill onJump={scroll.jumpToLatest} />}
@@ -784,8 +791,18 @@ export function ThreadView({
           )
         ) : !lifecycleGate && run.status === 'waiting' && !guidedReview ? (
           <div data-slot="paused-hint" className={HINT_ROW}>
-            <StatusDot tone="pending" pulse />
-            <span className={HINT_TEXT}>The agent is paused, waiting for your reply</span>
+            {/* Closed after inactivity is quiet and still: no process waits, and writing reopens it. */}
+            {isClosedAfterInactivity(run) ? (
+              <>
+                <StatusDot tone="neutral" />
+                <span className={HINT_TEXT}>{taskStateText('closed_after_inactivity', run)}</span>
+              </>
+            ) : (
+              <>
+                <StatusDot tone="pending" pulse />
+                <span className={HINT_TEXT}>The agent is paused, waiting for your reply</span>
+              </>
+            )}
             {/* The other answer to "your turn": not replying at all. It sits beside the hint
                 because that is the moment the choice is made — reply below, or end it here. */}
             <span aria-hidden="true" className="max-sm:hidden">·</span>
@@ -820,10 +837,11 @@ export function ThreadView({
         {guidedReview ? <details className="rounded-lg border border-border p-3">
           <summary className="cursor-pointer text-label text-muted-foreground">Other instructions</summary>
           <p className="my-2 text-meta text-muted-foreground">Sending new instructions starts another implementation cycle. Use the verification actions above for one bounded pass.</p>
-          <TaskComposer run={run} draft={draft} diffComments={diffComments} continueAction={continueAction} getMentionCandidates={() => threadFilePaths(thread)} />
-        </details> : !lifecycleGate ? <TaskComposer
+          <ThreadComposer key={run.id} composerRef={composer} run={run} diffComments={diffComments} continueAction={continueAction} getMentionCandidates={() => threadFilePaths(thread)} />
+        </details> : !lifecycleGate ? <ThreadComposer
+          key={run.id}
+          composerRef={composer}
           run={run}
-          draft={draft}
           diffComments={diffComments}
           continueAction={continueAction}
           getMentionCandidates={() => threadFilePaths(thread)}
@@ -844,12 +862,19 @@ export function ThreadView({
       </TaskDock>
     </div>
     </ReconnectSurfaceContext.Provider>
+    </ManagerProjectsContext.Provider>
+    </ChatOriginContext.Provider>
   )
 }
 
-// On a phone the hint text wraps in its own column so End session stays one tappable line beside it.
+function ThreadComposer(props: Omit<ComponentProps<typeof TaskComposer>, 'draft'>) {
+  const draft = useDraft(props.run.id, 'composer')
+  return <TaskComposer {...props} draft={draft} />
+}
+
+// Hint text wraps in its own column so End session stays one tappable line beside it.
 const HINT_ROW = 'flex items-center gap-2 px-1 text-xs text-muted-foreground'
-const HINT_TEXT = 'max-sm:min-w-0 max-sm:flex-1'
+const HINT_TEXT = 'min-w-0 flex-1 wrap-anywhere'
 
 /** Ends a waiting session (`POST /finish`): the run completes as done, or parks at review when
  *  the worktree holds changes. A text button, like the footer's Continue — part of the hint line
@@ -1002,6 +1027,8 @@ function QueuedPlaceholder({ run }: { run: ApiRun }) {
   const position = queuePosition(runs.data ?? [], run.id)
   const startNow = useStartRunNow(run.id)
   const promote = usePromoteRun(run.id)
+  // A full worktree cap is a soft limit, like `maxParallel`: Start now still goes over it.
+  const slotWait = run.queueWaitReason === undefined || run.queueWaitReason.kind === 'worktree-slot'
   return (
     <div data-slot="queued-state" className="flex flex-col items-center gap-1.5 py-10 text-center">
       <StatusDot tone="pending" pulse />
@@ -1009,11 +1036,13 @@ function QueuedPlaceholder({ run }: { run: ApiRun }) {
         {queueWaitLabel(run.queueWaitReason) ?? `Waiting for a free agent slot${position !== undefined ? ` — #${position} in queue` : ''}`}
       </p>
       <p className="text-label text-muted-foreground">
-        {run.workflow} · {run.queueWaitReason ? 'starts automatically when the account and a slot are available' : 'starts automatically when a slot frees up'}
+        {run.workflow} · {run.queueWaitReason?.kind === 'worktree-slot'
+          ? 'starts automatically when a task session ends or idles out'
+          : run.queueWaitReason ? 'starts automatically when the account and a slot are available' : 'starts automatically when a slot frees up'}
       </p>
       <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
         {/* A usage-limit hold still applies to a forced start, so the button would do nothing there. */}
-        {!run.queueWaitReason && (
+        {slotWait && (
           <IconTooltip label="Start this task now, over the parallel-task limit">
             <Button
               data-slot="start-now"

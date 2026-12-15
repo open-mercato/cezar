@@ -25,10 +25,16 @@ Project settings → Worktrees → Reclaim now
 
 > **Good to know**: Reclaim keeps branches. Delete removes both the directory and its branch.
 
+> **Good to know**: A finished task (done, failed or cancelled), or a dispatched child whose work landed in its parent, loses its worktree once the grace period below has passed (24 hours by default) when nothing in it is uncommitted and its branch is pushed, merged or has no commits of its own. Only the branch is kept, and Continue recreates the worktree from it. A finished worktree whose commits are only on its branch stays at first and the task says why. The count and age limits remove it later, because the kept branch holds those commits.
+
 > **Good to know**: A worktree a running cezar uses is marked **Protected** with the reason — the desktop app's selected version (a `cezar link` of that worktree), a cezar server or other `node` process started from inside it. Retention skips it without counting it toward the limit, and Delete is refused. It becomes eligible again once nothing runs from it.
 
 > **Good to know**: A pinned task's worktree is never reclaimed automatically and does not count toward the limit. Unpin (or archive) the task to make it eligible again.
 
-> **Good to know**: Tasks in review and waiting are reclaimed too once they pass the age limit (default 7 days). The diff keeps working, read from the kept branch. Opening a pull request and Continue restore the worktree.
+> **Good to know**: Tasks in review are reclaimed too once they pass the age limit (default 7 days). The diff keeps working, read from the kept branch. Opening a pull request and Continue restore the worktree. A task waiting on you is never touched.
 
 > **Good to know**: Archiving a task also frees its worktree. The branch is kept.
+
+> **Good to know**: No automatic cleanup removes a worktree that holds your work: uncommitted or untracked files, gitignored files that are not build output (such as `.env` or notes), a stash made on its branch, or commits that are not on its kept branch, pushed or merged (for example after checking out another commit). It also waits **Keep a finished task's worktree for** (Settings → Behaviour → Resources, default 24 hours) after the task last did anything, and skips a worktree a terminal or editor has open. The disk guard skips that wait while the disk is almost full, but every other check still applies. A kept worktree only loses regenerable output (builds, caches, test reports). Each removal is noted on the task with the branch Continue recreates it from.
+
+> **Good to know**: With **Keep last N worktrees** set to unlimited (0), nothing is removed automatically — orphaned worktrees are only reported. Reclaim now on chosen tasks still works.

@@ -22,7 +22,7 @@ import { toast } from '@/components/ui/toaster'
 import { writeClipboard } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 
-import { agentName, failureCopy, fallbackCommand, KEY_CAPABLE, TERMINAL_ONLY, urlHost } from './copy'
+import { agentName, codeMethod, failureCopy, fallbackCommand, KEY_CAPABLE, TERMINAL_ONLY, urlHost } from './copy'
 import { RunnerMark } from './runner-mark'
 import { useReconnectSurface } from './surface'
 import { useReconnect } from './use-reconnect'
@@ -47,6 +47,27 @@ export interface ReconnectCardProps {
   /** "Also waiting on Work: 2 tasks · 1 manager" under the actions. */
   blocked?: ReactNode
   className?: string
+}
+
+function ApiKeyReconnect({ profile, who, className, switchMenu, blocked }: {
+  profile: AgentProfile
+  who: string
+  className: string | undefined
+  switchMenu: ReactNode
+  blocked: ReactNode
+}) {
+  const addAccount = useAddAccount()
+  return (
+    <div data-slot="reconnect-card" data-state="expired" data-provider={profile.provider} className={cn(CARD, className)}>
+      <div className={TITLE}><RunnerMark provider={profile.provider} small /> {who} needs an API key</div>
+      <p className={SUB}>Connect a valid key to use this account again.</p>
+      <div className={ACTIONS}>
+        {addAccount ? <Button type="button" variant="contrast" size="sm" onClick={() => addAccount.open({ editApiKey: profile })}>Paste a new key</Button> : null}
+        {switchMenu}
+      </div>
+      {blocked}
+    </div>
+  )
 }
 
 export function ReconnectCard({ provider, profileId, place, compact = false, inSheet = false, blocked, className }: ReconnectCardProps) {
@@ -80,6 +101,10 @@ export function ReconnectCard({ provider, profileId, place, compact = false, inS
     />
   ) : null
 
+  if (profile?.apiKey && view !== 'success') {
+    return <ApiKeyReconnect profile={profile} who={who} className={className} switchMenu={switchMenu} blocked={blocked} />
+  }
+
   if (view === 'signing' && session) {
     const body = (
       <SigningBody session={session} who={who} remote={remote} compact={compact || narrow} />
@@ -91,6 +116,7 @@ export function ReconnectCard({ provider, profileId, place, compact = false, inS
         stacked={narrow && !inSheet}
         onCheck={checkAgain}
         onRestart={() => reconnect()}
+        onUseCode={() => reconnect(codeMethod(provider))}
         onCancel={stop}
         checking={recheck.isPending}
       />
@@ -359,13 +385,15 @@ export function SigningBody({ session, who, remote, compact, stepsLabel = 'resum
   return <p className={SUB}>Signing in to {who}…</p>
 }
 
-export function SigningActions({ session, remote, stacked, checking, onCheck, onRestart, onCancel }: {
+export function SigningActions({ session, remote, stacked, checking, onCheck, onRestart, onUseCode, onCancel }: {
   session: LoginSession
   remote: boolean
   stacked: boolean
   checking: boolean
   onCheck: () => void
   onRestart: () => void
+  /** Desktop's browser sign-in: restart it as the code flow a phone gets. */
+  onUseCode?: (() => void) | undefined
   onCancel: () => void
 }) {
   const host = urlHost(session.url)
@@ -395,6 +423,9 @@ export function SigningActions({ session, remote, stacked, checking, onCheck, on
   return (
     <>
       {primary}
+      {session.method === 'browser' && onUseCode && codeMethod(session.provider) ? (
+        <Button type="button" variant="ghost" size={size} data-action="reconnect-use-code" onClick={onUseCode}>Sign in with a code instead</Button>
+      ) : null}
       <Button type="button" variant="ghost" size={size} data-action="reconnect-cancel" onClick={onCancel}>Cancel</Button>
     </>
   )

@@ -89,11 +89,11 @@ export function HarnessSection() {
 function ModelRow({ model }: { model: HarnessModel }) {
   return (
     <li className="flex flex-wrap items-center gap-2.5 border-b border-border px-3.5 py-2 text-label last:border-b-0">
-      <span className="w-[88px] shrink-0 font-semibold">{model.id}</span>
-      <span className="min-w-0 flex-1 truncate font-mono text-meta text-soft-foreground">
+      <span className="max-w-full shrink-0 font-semibold wrap-anywhere sm:w-[88px]">{model.id}</span>
+      <span className="min-w-0 flex-1 font-mono text-meta wrap-anywhere text-soft-foreground">
         {model.model ?? '—'}
       </span>
-      <span className="flex shrink-0 items-center gap-1">
+      <span className="flex w-full flex-wrap items-center gap-1 sm:w-auto">
         {model.roles.map((role) => (
           <span
             key={role}

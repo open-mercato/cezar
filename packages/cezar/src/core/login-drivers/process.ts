@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn } from '../process-launch.ts';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';

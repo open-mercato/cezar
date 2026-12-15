@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from '../core/process-launch.ts';
 import { copyFile, stat, utimes } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import {
@@ -88,6 +88,7 @@ import { harnessStageResultSchema, samePathSet } from './stage-result.js';
 import { loadTrustedHarnessSkill } from './skill-binding.js';
 import { acquireIssueClaim, issueClaimStaysHeld, releaseIssueClaim } from './issue-claim.js';
 import { readHarnessFsEntry } from '../fs-read.js';
+import { HARNESS_JSON_ARTIFACT_MAX_BYTES, readContractResult, readHarnessArtifactText } from './phase-result.js';
 import { pinnedGitEnv, pinWorktreeGitDir, resolveTrustedGitDir, verifyWorktreeGitPointer } from '../git-pin.js';
 import { captureHarnessHandoff } from './handoff.js';
 import { harnessPhaseSkills } from './skill-routing.js';
@@ -101,20 +102,6 @@ import type {
   HarnessSkillProfile,
   HarnessValidationCheck,
 } from './types.js';
-
-const HARNESS_JSON_ARTIFACT_MAX_BYTES = 2_000_000;
-
-function readHarnessArtifactText(
-  path: string,
-  maxBytes = HARNESS_JSON_ARTIFACT_MAX_BYTES,
-): string {
-  const entry = readHarnessFsEntry(path, maxBytes);
-  if (entry.kind !== 'file') throw new Error(`artifact is not a regular file: ${path}`);
-  if (entry.content === null) {
-    throw new Error(`artifact is ${entry.stat.size} bytes, exceeding the ${maxBytes}-byte safety limit`);
-  }
-  return entry.content.toString('utf8');
-}
 
 /**
  * The harness phase driver (spec 2026-07-23-harness-orchestration): cezar's
@@ -1381,114 +1368,8 @@ export async function runHarnessDriver(
   };
   const resultPathFor = (phaseId: string) => ownResultPath(`phase-${phaseId}`);
 
-  /**
-   * Pull the first schema-valid JSON object out of arbitrary session output.
-   *
-   * Small models honor the CONTENT of the result contract more reliably than
-   * its FRAMING: run 0fe16fb7's haiku reviewer produced a complete review —
-   * three blockers, seven majors — wrapped in a markdown summary, twice, and
-   * both attempts were discarded as "ended without a valid result file". When
-   * the object is present but decorated, extracting it is strictly better than
-   * failing: the schema still decides validity, so nothing unvalidated gets in.
-   * Bounded: 2 MB of text, at most 20 candidate objects, string-aware brace
-   * matching so JSON inside prose (or prose inside JSON strings) cannot confuse
-   * the scan.
-   */
-  const salvageJson = <S extends z.ZodTypeAny>(schema: S, raw: string): z.infer<S> | null => {
-    if (raw.length > 2_000_000) return null;
-    let candidates = 0;
-    for (let start = raw.indexOf('{'); start >= 0 && candidates < 20; start = raw.indexOf('{', start + 1)) {
-      let depth = 0;
-      let quoted = false;
-      let escaped = false;
-      for (let index = start; index < raw.length; index += 1) {
-        const char = raw[index];
-        if (quoted) {
-          if (escaped) escaped = false;
-          else if (char === '\\') escaped = true;
-          else if (char === '"') quoted = false;
-          continue;
-        }
-        if (char === '"') quoted = true;
-        else if (char === '{') depth += 1;
-        else if (char === '}') {
-          depth -= 1;
-          if (depth === 0) {
-            candidates += 1;
-            try {
-              const parsed = schema.safeParse(JSON.parse(raw.slice(start, index + 1)));
-              if (parsed.success) return parsed.data;
-            } catch {
-            }
-            break;
-          }
-        }
-      }
-    }
-    return null;
-  };
-
-  const readContractResult = <S extends z.ZodTypeAny>(
-    schema: S,
-    resultPath: string,
-  ): { result: z.infer<S> | null; failure: string | null; salvaged: boolean } => {
-    let text: string;
-    try {
-      text = readHarnessArtifactText(resultPath);
-    } catch (error) {
-      return {
-        result: null,
-        failure: existsSync(resultPath)
-          ? `wrote an unsafe result artifact (${
-              error instanceof Error ? error.message : String(error)
-            })`
-          : 'ended without writing its result file',
-        salvaged: false,
-      };
-    }
-    if (text.trim().length === 0) {
-      return { result: null, failure: 'ended with an empty result file', salvaged: false };
-    }
-    let schemaIssues: string | null = null;
-    try {
-      const parsed = schema.safeParse(JSON.parse(text));
-      if (parsed.success) return { result: parsed.data, failure: null, salvaged: false };
-      schemaIssues = parsed.error.issues
-        .slice(0, 3)
-        .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
-        .join('; ');
-    } catch {
-    }
-    const salvaged = salvageJson(schema, text);
-    if (salvaged !== null) return { result: salvaged, failure: null, salvaged: true };
-    return {
-      result: null,
-      failure: schemaIssues
-        ? `wrote JSON that does not match the result contract (${schemaIssues})`
-        : `wrote ${text.length} characters that do not contain the contracted JSON object (starts: ${JSON.stringify(
-            text.slice(0, 80),
-          )})`,
-      salvaged: false,
-    };
-  };
-
   const readResult = <T>(schema: z.ZodType<T>, phaseId: string): T | null =>
     readContractResult(schema, resultPathFor(phaseId)).result;
-
-  const readReviewResultFile = (
-    resultPath: string,
-  ): {
-    result: z.infer<typeof reviewResultSchema> | null;
-    failure: string | null;
-    salvaged: boolean;
-  } => {
-    const read = readContractResult(reviewResultSchema, resultPath);
-    return {
-      result: read.result,
-      failure: read.failure === null ? null : `the session ${read.failure}`,
-      salvaged: read.salvaged,
-    };
-  };
 
   const resultContractRetryAppendix = (
     failure: string,
@@ -3451,7 +3332,7 @@ export async function runHarnessDriver(
           if (failure.startsWith(REVIEWER_MUTATION_FAILURE) && (await council.currentSubjectSha256()) !== council.subjectSha256) break;
           continue;
         }
-        const read = readReviewResultFile(resultPath);
+        const read = readContractResult(reviewResultSchema, resultPath);
         parsed = read.result;
         if (read.salvaged) {
           host.emit({
@@ -3461,8 +3342,8 @@ export async function runHarnessDriver(
           });
         }
         if (parsed === null) {
-          lastFailure = read.failure ?? 'ended without a valid result file';
-          lastContractFailure = lastFailure.replace(/^the session /, '');
+          lastContractFailure = read.failure ?? 'ended without a valid result file';
+          lastFailure = `the session ${lastContractFailure}`;
           finishInvocation(invocation, 'failed', { error: lastFailure });
         } else {
           finishInvocation(invocation, 'completed', { artifactPath: resultPath, modelId: label });

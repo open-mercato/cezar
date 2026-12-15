@@ -1,4 +1,6 @@
-import { ChildProcess, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { isChildProcess } from '../core/child-kill-guard.ts';
+import { spawn } from '../core/process-launch.ts';
 
 /** The harness's own detached processes (runtime ops, validation commands, probes) are
  * process-tree owners: each is a Unix process-group leader and Windows termination uses
@@ -115,7 +117,7 @@ export function ownProcessShutdown(signals: readonly NodeJS.Signals[] = ['SIGINT
  * `ChildProcess` is tracked: a test double's made-up pid must never be signalled.
  */
 export function trackAgentProcessTree(child: ChildProcess): void {
-  if (!AGENT_PROCESS_DETACHED || !(child instanceof ChildProcess) || child.pid === undefined) return;
+  if (!AGENT_PROCESS_DETACHED || !isChildProcess(child) || child.pid === undefined) return;
   const group = child.pid;
   liveTrees.set(group, child);
   child.once('exit', () => forgetWhenEmpty(group));

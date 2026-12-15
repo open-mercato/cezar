@@ -80,7 +80,7 @@ afterAll(async () => {
 
 describe('tasks overview — first run outside a repository', () => {
   beforeAll(() => {
-    browser.goto(`${baseUrl}${scoped('/tasks')}`)
+    browser.goto(`${baseUrl}${scoped('/')}`)
     // The first run is async: it renders only after /api/v1/runs and the provider status answer.
     browser.waitForFunction(`document.querySelector('[data-slot="first-run"]') !== null`)
   })
@@ -123,10 +123,11 @@ describe('the 404 route', () => {
   })
 
   it('walks back to the tasks overview through the action', () => {
-    browser.click(`[data-route="not-found"] a[href="${scoped('/tasks')}"]`)
-    browser.waitForFunction(`location.pathname === '${scoped('/tasks')}'`)
+    browser.click(`[data-route="not-found"] a[href="${scoped('/')}"]`)
+    browser.waitForFunction(`location.pathname === '${scoped('/')}'`)
     // The URL flips a frame before the overview replaces its loading state.
-    browser.waitForFunction(`document.querySelector('[data-route="tasks"]') !== null`)
-    expect(browser.count('[data-route="tasks"]')).toBe(1)
+    // The project root is Now (spec: attention-first cockpit, 2026-11-11).
+    browser.waitForFunction(`document.querySelector('[data-route="now"]') !== null`)
+    expect(browser.count('[data-route="now"]')).toBe(1)
   })
 })

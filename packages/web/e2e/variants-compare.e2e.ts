@@ -131,7 +131,7 @@ afterAll(async () => {
 
 describe('the variants compare view against two settled dry runs', () => {
   it('the tasks overview offers the compare strip once every variant is terminal', () => {
-    browser.goto(`${baseUrl}${scoped('/tasks')}`)
+    browser.goto(`${baseUrl}${scoped('/')}`)
     browser.waitForFunction(`document.querySelector('[data-slot="compare-strip"]') !== null`)
     expect(
       browser.evaluate(

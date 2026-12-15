@@ -129,8 +129,8 @@ pub fn on_path(path: &str, dir: &Path) -> bool {
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use crate::child_process::command;
     use super::*;
-    use std::process::Command;
 
     fn applescript_string(value: &str) -> String {
         format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
@@ -145,22 +145,22 @@ mod mac {
             list,
             applescript_string(default)
         );
-        let output = Command::new("osascript").args(["-e", &script]).output().ok()?;
+        let output = command("osascript").args(["-e", &script]).output().ok()?;
         output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 
     fn tell(message: &str) {
         let script = format!("display dialog {} buttons {{\"OK\"}} default button \"OK\" with title \"Cezar\"", applescript_string(message));
-        let _ = Command::new("osascript").args(["-e", &script]).output();
+        let _ = command("osascript").args(["-e", &script]).output();
     }
 
     /// Runs `script` as the user, or through the macOS admin prompt when `dir` is not writable.
     fn run(script: &str, admin: bool) -> Result<(), String> {
         let output = if admin {
             let apple = format!("do shell script {} with administrator privileges", applescript_string(script));
-            Command::new("osascript").args(["-e", &apple]).output()
+            command("osascript").args(["-e", &apple]).output()
         } else {
-            Command::new("/bin/sh").args(["-c", script]).output()
+            command("/bin/sh").args(["-c", script]).output()
         }
         .map_err(|error| error.to_string())?;
         if output.status.success() {
@@ -259,7 +259,7 @@ mod tests {
     }
 
     fn run(script: &str) {
-        let status = std::process::Command::new("/bin/sh").args(["-c", script]).status().unwrap();
+        let status = crate::child_process::command("/bin/sh").args(["-c", script]).status().unwrap();
         assert!(status.success(), "{script}");
     }
 

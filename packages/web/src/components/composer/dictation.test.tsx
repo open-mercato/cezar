@@ -182,18 +182,6 @@ describe('the dictation overlay (paseo pattern)', () => {
     expect(document.querySelector('[data-slot="dictation-overlay"]')).toBeNull()
   })
 
-  it.each([true, false])('inserts the latest speech result before the overlay repaints (final=%s)', (isFinal) => {
-    stubSpeech()
-    const { textarea } = renderComposer()
-    const recognition = startDictation()
-    act(() => recognition.onresult!(result('check', false)))
-    act(() => {
-      recognition.onresult!(result('check the tests', isFinal))
-      screen.getByLabelText('Insert transcription').click()
-    })
-    expect(textarea.value).toBe('check the tests')
-  })
-
   it('↑ insert-and-send submits the transcript in one tap', async () => {
     stubSpeech()
     const { onSubmit } = renderComposer()

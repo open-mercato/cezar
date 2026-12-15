@@ -70,9 +70,10 @@ beforeAll(() => {
     loader: { '.css': 'empty' },
     platform: 'node',
     format: 'cjs',
-    // The reconnect UI imports query persistence, whose build ID uses import.meta.url.
-    // Supply the URL that CJS cannot preserve when bundling this browser projection.
-    define: { 'import.meta.url': JSON.stringify(import.meta.url) },
+    // The transcript imports query persistence and mascot portraits. The Node projection
+    // needs a build URL but renders no assets, so its Vite asset catalog can stay empty.
+    define: { 'import.meta.url': JSON.stringify(import.meta.url), 'import.meta.glob': 'assetGlob' },
+    banner: { js: 'const assetGlob = () => ({});' },
     write: false,
     logLevel: 'silent',
   });

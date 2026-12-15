@@ -1,4 +1,5 @@
-import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, spawnSync } from './process-launch.ts';
+import type { ChildProcess } from 'node:child_process';
 import { accessSync, constants, constants as fsConstants, statSync } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import { isAbsolute, posix, relative, resolve, sep, win32 } from 'node:path';

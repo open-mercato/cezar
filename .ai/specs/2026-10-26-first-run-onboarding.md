@@ -186,15 +186,21 @@ which a hosted cockpit also refuses. `CEZ_DRY_RUN=1` gets a fake code that appro
 
 ### `/api/v1/providers/setup`
 
-`GET` answers `{available: false, reason}` or `{available: true, agents, session}`. `POST
-/sessions` body `{provider, action: 'install'|'login', cols?, rows?}` runs one command in a PTY. The
-request never carries the command: `install` comes from `server/agent-setup.ts`, `login` from
-`loginCommand`. `output`, `input`, `resize` and `DELETE` work like a task's terminal, reach only
+> **As built (#2474):** spec `implemented/2026-11-25-agent-cli-install-and-update.md` replaced this
+> section's shape and install rules. `GET` answers one flat object `{available, reason, interactive,
+> agents, session}`, `action` also takes `'update'`, the recipes live in `core/agent-install.ts`, and
+> the install order is that spec's § Shape. The bullets below keep the original design where it still holds.
+
+`GET` answers `{available, reason, interactive, agents, session}`. `POST
+/sessions` body `{provider, action: 'install'|'login'|'update', cols?, rows?}` runs one command in a PTY. The
+request never carries the command: `install` and `update` come from the recipe table in
+`core/agent-install.ts`, `login` from `loginCommand`. `output`, `input`, `resize` and `DELETE` work like a task's terminal, reach only
 setup sessions, and share its cursor-only topic.
 
-- **Which install command.** npm when its global folder is writable, then the vendor's script
-  (Claude Code, Cursor), then `sudo npm`, whose password goes in the terminal. Without npm or curl
-  the row shows the CLI's install hint instead of a button. On Windows, Claude Code's native
+- **Which install command.** A method cezar runs beats one it only shows; within those the recipe's
+  order applies, npm needs a writable global folder, and `sudo npm` comes last — never for Claude
+  Code, which prefers its native installer. A recipe cezar does not run is shown to copy with its
+  docs link. On Windows, Claude Code's native
   installer first, because `resolveClaudeBin` does not accept npm's `.cmd` shim; the user reads the
   one-liner, and the PTY runs it through `-EncodedCommand`. OpenCode stays
   pinned to `opencode-ai@1`: the runner cannot drive 2.x yet.
@@ -208,8 +214,8 @@ setup sessions, and share its cursor-only topic.
   so it needs no flag; `CEZ_TERMINAL=0` turns it off.
 - **Telemetry.** The existing `provider_login_opened` and `provider_connected`; installs send nothing.
 - **Dry run.** `CEZ_DRY_RUN=1` shows the real command and runs an `echo`.
-- **Not here.** pi and Junie (no install recipe this repo vouches for), and named agent accounts:
-  setup signs in the default account, and Settings → Agents keeps the rest.
+- **Not here.** Named agent accounts: setup signs in the default account, and Settings → Agents
+  keeps the rest. pi, Junie and Gemini have copy-only recipes (shown, never run), Kimi a docs link.
 
 ### `POST /api/v1/projects/:projectId/publish-github`
 

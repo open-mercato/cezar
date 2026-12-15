@@ -182,7 +182,7 @@ describe('the thread composer against a live waiting session', () => {
     browser.waitForFunction(`document.querySelector('[data-slot="paused-hint"]') !== null`)
   }, 90_000)
 
-  const startDictation = () => {
+  it('dictation: recording swaps the footer for the overlay — timer, partial transcript', () => {
     // Replace the page's Web Speech global with a scriptable stand-in (see the header note).
     browser.evaluate(`(() => {
       class FakeRecognition {
@@ -195,10 +195,6 @@ describe('the thread composer against a live waiting session', () => {
     })()`)
     browser.click('[aria-label="Start dictation"]')
     browser.waitForFunction(`document.querySelector('[data-slot="dictation-overlay"]') !== null`)
-  }
-
-  it('dictation: recording swaps the footer for the overlay — timer, partial transcript', () => {
-    startDictation()
     expect(browser.text('[data-slot="dictation-timer"]')).toMatch(/^\d+:\d{2}$/)
     expect(browser.text('[data-slot="dictation-transcript"]')).toContain('Listening…')
 
@@ -210,13 +206,10 @@ describe('the thread composer against a live waiting session', () => {
     browser.waitForFunction(
       `document.querySelector('[data-slot="dictation-transcript"]').textContent === 'summarize what you did'`,
     )
-    browser.screenshot(`${artifactsDir}/composer-dictation.png`, { viewport: true })
-    browser.click('[aria-label="Cancel dictation"]')
-    browser.waitForFunction(`document.querySelector('[data-slot="dictation-overlay"]') === null`)
+    browser.screenshot(`${artifactsDir}/composer-dictation.png`)
   })
 
   it('insert puts the transcript into the textarea and restores the footer', () => {
-    startDictation()
     browser.evaluate(`window.__cezRecognition.onresult({
       resultIndex: 0,
       results: [{ isFinal: true, 0: { transcript: 'summarize what you did' } }],

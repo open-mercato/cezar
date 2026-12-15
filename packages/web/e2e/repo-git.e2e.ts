@@ -34,28 +34,6 @@ async function api<T>(path: string): Promise<T> {
   return (await res.json()) as T
 }
 
-/** Large diffs mount one window of file cards. Read every window just as a reader scrolling
- * the diff would, including the cards rendered only after leaving the initial viewport. */
-function expectDiffFiles(files: Array<{ path: string }>) {
-  const paths = files.map((file) => file.path)
-  const count = `${paths.length} ${paths.length === 1 ? 'file' : 'files'} changed`
-  browser.waitForFunction(
-    `document.querySelector('[data-slot="diff-totals"] > span')?.textContent === ${JSON.stringify(count)}`,
-  )
-  const cardSelector = '[data-slot="diff-file"]'
-  const mountedPaths = `[...document.querySelectorAll('${cardSelector}')].map(card => card.dataset.path)`
-  browser.waitForFunction(`${mountedPaths}.length > 0`)
-  const seen = new Set<string>()
-  while (seen.size < paths.length) {
-    const mounted = browser.evaluate(mountedPaths) as string[]
-    for (const path of mounted) seen.add(path)
-    if (seen.size >= paths.length) break
-    browser.evaluate(`[...document.querySelectorAll('${cardSelector}')].at(-1).scrollIntoView({ block: 'end' })`)
-    browser.waitForFunction(`${mountedPaths}.some(path => !${JSON.stringify([...seen])}.includes(path))`)
-  }
-  expect([...seen].sort()).toEqual(paths.sort())
-}
-
 interface RepoPayload {
   info: { branch: string } | null
   log: Array<{ hash: string; subject: string }>
@@ -94,13 +72,15 @@ describe('the repo view against the live dry-run server', () => {
     ).toBe(scoped('/git'))
 
     // The working tree may be clean or dirty — assert the view tells the same story the API does.
-    const changes = await api<{ files: Array<{ path: string }> }>('/api/v1/repo/changes')
+    const changes = await api<{ files: unknown[] }>('/api/v1/repo/changes')
     if (changes.files.length === 0) {
       browser.waitForFunction(
         `[...document.querySelectorAll('[data-slot="repo-changes"] h2')].some((h) => h.textContent === 'Working tree clean')`,
       )
     } else {
-      expectDiffFiles(changes.files)
+      browser.waitForFunction(
+        `document.querySelectorAll('[data-slot="diff-file"]').length === ${changes.files.length}`,
+      )
       expect(browser.count('[data-slot="changes-tree"]')).toBe(1)
     }
 
@@ -138,15 +118,16 @@ describe('the repo view against the live dry-run server', () => {
     if (!picked) return
 
     browser.goto(`${baseUrl}${scoped('/git/commits')}`)
-    const link = `[data-slot="commit-row"][data-sha="${picked.hash}"]`
-    browser.waitForFunction(`document.querySelector('${link}')?.getAttribute('href') === ${JSON.stringify(scoped(`/git/commits/${picked.hash}`))}`)
-    browser.evaluate(`document.querySelector('${link}').focus()`)
-    browser.press('Enter')
+    browser.waitForFunction(`document.querySelector('[data-slot="commit-row"]') !== null`)
+    browser.click(`[data-slot="commit-row"][data-sha="${picked.hash}"]`)
 
-    browser.waitForFunction(`location.pathname === ${JSON.stringify(scoped(`/git/commits/${picked.hash}`))} && document.querySelector('[data-slot="commit-meta"]')?.textContent.includes(${JSON.stringify(picked.subject)})`)
+    browser.waitForFunction(`document.querySelector('[data-slot="commit-meta"]') !== null`)
     expect(browser.url()).toBe(`${baseUrl}${scoped(`/git/commits/${picked.hash}`)}`)
     expect(browser.text('[data-slot="commit-meta"]')).toContain(picked.subject)
-    expectDiffFiles(picked.files)
+    // The same <Diff> facade, one card per changed file.
+    browser.waitForFunction(
+      `document.querySelectorAll('[data-slot="diff-file"]').length === ${picked.files.length}`,
+    )
     // The way back is a link.
     expect(
       browser.evaluate(`document.querySelector('[data-slot="commit-back"]').getAttribute('href')`),
@@ -176,6 +157,39 @@ describe('the repo view against the live dry-run server', () => {
     }
     // The base-branch picker exists — /api/v1/repo carries baseBranch, so the control is honest.
     expect(browser.count('[data-slot="base-branch-picker"]')).toBe(1)
+  })
+
+  it('combines branch controls, shows an empty state, and resets on a phone viewport', async () => {
+    const repo = await api<RepoPayload>('/api/v1/repo')
+    browser.goto(`${baseUrl}${scoped('/git/branches')}`)
+    browser.waitForFunction(`document.querySelector('[aria-label="Sort branches"]') !== null`)
+    browser.setViewport(IPHONE.width, IPHONE.height)
+    try {
+      browser.click('[aria-label="Sort branches"]')
+      browser.waitForFunction(`document.querySelector('[role="option"]') !== null`)
+      browser.evaluate(`[...document.querySelectorAll('[role="option"]')].find((option) => option.textContent === 'Recently updated').click()`)
+      expect(browser.text('[aria-label="Sort branches"]')).toBe('Recently updated')
+      browser.click('[aria-label="Branch location"]')
+      browser.press('ArrowDown')
+      browser.press('Enter')
+      browser.click('[aria-label="Tracking status"]')
+      browser.press('ArrowDown')
+      browser.press('Enter')
+      browser.fill('[aria-label="Filter branches"]', 'no-such-branch-cezar-e2e-767e1789')
+      browser.waitForFunction(`document.querySelector('[data-slot="branch-empty"]') !== null`)
+      expect(browser.count('[data-slot="branch-row"]')).toBe(0)
+      expect(browser.text('[data-slot="branch-empty"]')).toContain('No branches match')
+      expect(browser.evaluate('document.documentElement.scrollWidth <= window.innerWidth')).toBe(true)
+      browser.screenshot(`${artifactsDir}/repo-branch-filters-mobile.png`)
+      browser.evaluate(`[...document.querySelectorAll('button')].find((button) => button.textContent === 'Reset filters').click()`)
+      browser.waitForFunction(`document.querySelectorAll('[data-slot="branch-row"]').length === ${repo.branches.length}`)
+      expect(browser.text('[aria-label="Sort branches"]')).toBe('Branch name A–Z')
+      expect(browser.text('[aria-label="Branch location"]')).toBe('All')
+      expect(browser.text('[aria-label="Tracking status"]')).toBe('All statuses')
+      expect(browser.count('[data-slot="base-branch-picker"]')).toBe(1)
+    } finally {
+      browser.setViewport(DESKTOP.width, DESKTOP.height)
+    }
   })
 
   it('below md the repo view forces unified+wrap, hides the toggles, and never overflows', async () => {

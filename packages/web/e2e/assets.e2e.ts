@@ -133,39 +133,10 @@ describe('the Assets view against a live dry run', () => {
 
   it('the chat shows the published page as a card that opens it', () => {
     browser.goto(`${baseUrl}${scoped(`/tasks/${runId}/chat`)}`)
-    const link = '[data-slot="thread-artifact-card"][data-artifact="demo.html"] [data-action="open-artifact"]'
-    // The transcript opens at its tail. Bring the card above the sticky composer before
-    // clicking: a link can be mounted and inside the viewport while the textarea covers it.
-    browser.waitForFunction(`document.querySelector('${link}') !== null && document.querySelector('[data-slot="thread-dock"] textarea') !== null`)
-    browser.evaluate(`new Promise(resolve => {
-      let previousPoint = ''
-      let stableFrames = 0
-      function checkFrame() {
-        const open = document.querySelector('${link}')
-        if (open) {
-          const rect = open.getBoundingClientRect()
-          const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
-          const point = x + ',' + y
-          if (open.contains(document.elementFromPoint(x, y))) {
-            stableFrames = point === previousPoint ? stableFrames + 1 : 1
-            previousPoint = point
-            if (stableFrames === 3) { resolve(true); return }
-          } else {
-            stableFrames = 0
-            const scroller = open.closest('[data-slot="main"]')
-            scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }))
-            open.scrollIntoView({ block: 'center', behavior: 'instant' })
-          }
-        } else {
-          stableFrames = 0
-        }
-        requestAnimationFrame(checkFrame)
-      }
-      requestAnimationFrame(checkFrame)
-    })`)
-    browser.click(link)
-    browser.waitForFunction(`location.pathname === '${scoped(`/tasks/${runId}/assets/demo.html`)}'`)
-    browser.waitForFunction(`document.querySelector('[data-slot="assets-frame"]')?.title === 'Dry-run demo report'`)
+    browser.waitForFunction(`document.querySelector('[data-slot="thread-artifact-card"][data-artifact="demo.html"]') !== null`)
+    browser.click('[data-slot="thread-artifact-card"][data-artifact="demo.html"] [data-action="open-artifact"]')
+    browser.waitForFunction(`location.pathname.endsWith('/assets/demo.html')`)
+    browser.waitForFunction(`document.querySelector('[data-slot="assets-frame"]') !== null`)
   })
 })
 

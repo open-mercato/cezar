@@ -165,7 +165,7 @@ export function resetDictationAvailability(): void {
 export function useDictation(onNotice: (notice: DictationNotice) => void, language?: string): Dictation {
   const [recording, setRecording] = React.useState<DictationState | null>(null)
   const recognitionRef = React.useRef<SpeechRecognitionLike | null>(null)
-  const resultsRef = React.useRef({ finalText: '', interim: '' })
+  const finalRef = React.useRef('')
   // The mic renders (or not) per browser capability; the ctor itself is re-read on start so a
   // test stub installed after mount still wins.
   const [supported] = React.useState(() => speechRecognitionCtor() !== undefined)
@@ -178,7 +178,7 @@ export function useDictation(onNotice: (notice: DictationNotice) => void, langua
   const teardown = React.useCallback(() => {
     const recognition = recognitionRef.current
     recognitionRef.current = null
-    resultsRef.current = { finalText: '', interim: '' }
+    finalRef.current = ''
     setRecording(null)
     if (recognition) {
       recognition.onresult = null
@@ -203,8 +203,8 @@ export function useDictation(onNotice: (notice: DictationNotice) => void, langua
       recognition.interimResults = true
       const startedAt = Date.now()
       recognition.onresult = (event) => {
-        const folded = foldResults(resultsRef.current.finalText, event)
-        resultsRef.current = folded
+        const folded = foldResults(finalRef.current, event)
+        finalRef.current = folded.finalText
         setRecording({ transcript: folded.finalText + folded.interim, startedAt })
       }
       recognition.onerror = (event) => {
@@ -229,8 +229,10 @@ export function useDictation(onNotice: (notice: DictationNotice) => void, langua
 
   const finish = React.useCallback((): string => {
     const recognition = recognitionRef.current
-    // Insert can land between a speech event and React painting the overlay.
-    const { finalText, interim } = resultsRef.current
+    const transcript = (finalRef.current + '').trim() === '' ? '' : finalRef.current
+    // Prefer what the state saw last (finals + interim tail): stop() would eventually finalize
+    // the tail, but the user already chose to take what is on screen.
+    const onScreen = recording?.transcript ?? transcript
     if (recognition) {
       recognition.onresult = null
       recognition.onerror = null
@@ -238,10 +240,10 @@ export function useDictation(onNotice: (notice: DictationNotice) => void, langua
       recognition.stop()
     }
     recognitionRef.current = null
-    resultsRef.current = { finalText: '', interim: '' }
+    finalRef.current = ''
     setRecording(null)
-    return (finalText + interim).trim()
-  }, [])
+    return onScreen.trim()
+  }, [recording])
 
   return { supported, unavailable, recording, start, cancel, finish }
 }

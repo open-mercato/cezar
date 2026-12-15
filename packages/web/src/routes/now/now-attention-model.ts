@@ -10,6 +10,12 @@ import { taskPath } from '@/routes/manager/manager-session-card'
 
 export type NowScope = 'project' | 'all'
 
+/** `{ nowScope }` in a navigation's state, from the bottom bar's quick actions. */
+export function nowScopeFromState(state: unknown): NowScope | undefined {
+  const value = (state as { nowScope?: unknown } | null)?.nowScope
+  return value === 'all' || value === 'project' ? value : undefined
+}
+
 export const NOW_SCOPE_KEY = 'cez.now.scope'
 
 export function readNowScope(): NowScope {

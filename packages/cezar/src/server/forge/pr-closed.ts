@@ -24,3 +24,24 @@ export function reportPrClosed(root: string, number: number, state: ClosedPrStat
     }
   }
 }
+
+// Exact PR observations also cover open review/CI changes. Poll observations are hints to refresh
+// a tracked target; the reference-status cache supplies the evidence itself.
+type ObservationHint = { at: string; status?: ClosedPrState };
+type ObservationListener = (root: string, url: string, hint?: ObservationHint) => void;
+const observers = new Set<ObservationListener>();
+
+export function onPrObservation(listener: ObservationListener): () => void {
+  observers.add(listener);
+  return () => observers.delete(listener);
+}
+
+export function reportPrObservation(root: string, url: string, hint?: ObservationHint): void {
+  for (const listener of observers) {
+    try {
+      listener(root, url, hint);
+    } catch {
+      // The forge read or poll must still succeed.
+    }
+  }
+}

@@ -43,7 +43,6 @@ const storedTagSchema = z
 export type StoredTaskTag = z.infer<typeof storedTagSchema>;
 
 const tombstoneSchema = z.object({ id: taskTagIdSchema, deletedAt: z.string().catch('') }).passthrough();
-export type TaskTagTombstone = z.infer<typeof tombstoneSchema>;
 
 function salvage<T extends { id: string }>(schema: z.ZodType<T>) {
   return z

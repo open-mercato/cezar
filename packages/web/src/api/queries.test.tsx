@@ -7,10 +7,11 @@ import { ApiError } from './client'
 import { createQueryClient } from './query-client'
 import { setApiScope } from '@open-mercato/cezar-api-client'
 import { ProjectScopeContext } from './project-scope-context'
-import type { GithubRefStatusData, HarnessInvocationRecord, HealthResponse, ProviderStatusResponse } from '@open-mercato/cezar-api-client'
+import type { GithubRefStatusData, GithubReviewCommentsData, HarnessInvocationRecord, HealthResponse, ProviderStatusResponse } from '@open-mercato/cezar-api-client'
 import { usableRunners } from '@/lib/provider-status'
 import {
   refStatusRecheckAfter,
+  reviewCommentsRefetchAfter,
   useReferenceProjectId,
   useProjectRepoBase,
   queryKeys,
@@ -1547,6 +1548,22 @@ describe('useReferenceProjectId', () => {
     const { result } = renderHook(() => useReferenceProjectId(), { wrapper: mounted(null) })
     expect(result.current).toBeUndefined()
   })
+
+  it('takes the project the sidebar lists over the empty shell scope', () => {
+    // The shell chrome renders outside ProjectScopeProvider: on `/p/proj-a/…` its scope is null,
+    // and falling back to the boot project read proj-a's chips under the boot repo's numbers.
+    const { result } = renderHook(() => useReferenceProjectId('proj-a'), {
+      wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id' }),
+    })
+    expect(result.current).toBe('proj-a')
+  })
+
+  it('keeps the boot fallback when the sidebar names no project', () => {
+    const { result } = renderHook(() => useReferenceProjectId(null), {
+      wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id' }),
+    })
+    expect(result.current).toBe('boot-id')
+  })
 })
 
 describe('useProjectRepoBase', () => {
@@ -1595,6 +1612,38 @@ describe('useProjectRepoBase', () => {
       wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id', repo: { remote: 'git@github.com:o/boot.git' } }, []),
     })
     expect(result.current).toBe('https://github.com/o/boot')
+  })
+
+  it("answers the sidebar's active project, not the boot repo, from outside the scope provider", () => {
+    // The reported defect: a DentalOS task's PR #159 linked to the boot repo's /pull/159.
+    const { result } = renderHook(() => useProjectRepoBase('proj-a'), {
+      wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id', repo: { remote: 'git@github.com:o/boot.git' } }, REGISTRY),
+    })
+    expect(result.current).toBe('https://github.com/o/a')
+  })
+
+  it('never hands an active non-boot project without a remote the boot repo', () => {
+    const { result } = renderHook(() => useProjectRepoBase('proj-b'), {
+      wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id', repo: { remote: 'git@github.com:o/boot.git' } }, REGISTRY),
+    })
+    expect(result.current).toBeUndefined()
+  })
+})
+
+describe('reviewCommentsRefetchAfter', () => {
+  const answered = (recheckAfterMs: number | null): GithubReviewCommentsData => ({ available: true, comments: [], recheckAfterMs })
+
+  it('takes the cadence from the answer', () => {
+    expect(reviewCommentsRefetchAfter(answered(120_000))).toBe(120_000)
+  })
+
+  it('passes null through, so a merged PR or a missing gh schedules nothing', () => {
+    expect(reviewCommentsRefetchAfter(answered(null))).toBeNull()
+    expect(reviewCommentsRefetchAfter({ available: false, reason: 'gh CLI not found', comments: [], recheckAfterMs: null })).toBeNull()
+  })
+
+  it('falls back to the 60 s server cache before the first answer', () => {
+    expect(reviewCommentsRefetchAfter(undefined)).toBe(60_000)
   })
 })
 

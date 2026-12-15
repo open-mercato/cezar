@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ComponentProps } from 'react'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { RunRecord } from '@open-mercato/cezar-api-client'
 
+import { createQueryClient } from '@/api/query-client'
 import { TasksOverview } from './tasks-overview'
 
 /**
@@ -36,6 +38,7 @@ function run(over: Partial<RunRecord> = {}): RunRecord {
 
 function renderOverview(props: Partial<ComponentProps<typeof TasksOverview>> = {}) {
   render(
+    <QueryClientProvider client={createQueryClient()}>
     <MemoryRouter>
       <TasksOverview
         runs={[]}
@@ -47,7 +50,8 @@ function renderOverview(props: Partial<ComponentProps<typeof TasksOverview>> = {
         onRename={vi.fn()}
         {...props}
       />
-    </MemoryRouter>,
+    </MemoryRouter>
+    </QueryClientProvider>,
   )
 }
 
@@ -57,7 +61,7 @@ const card = (id: string) => document.querySelector(`[data-slot="task-card"][dat
 afterEach(cleanup)
 
 describe('status grammar', () => {
-  it('a done, cancelled or idle-closed row wears a shape-coded mark and no word; open states keep dot + word', () => {
+  it('a done, cancelled or idle-closed row wears the quiet task-state dot and no word; open states keep dot + word', () => {
     renderOverview({
       runs: [
         run({ id: 'done', title: 'Done task' }),
@@ -68,45 +72,41 @@ describe('status grammar', () => {
         run({ id: 'failed', status: 'failed' }),
       ],
     })
-    // The mark keeps the state's colour (owner review, 2026-11-12) AND a shape of its own, so
-    // done / cancelled / idle never differ by colour alone (WCAG 1.4.1).
+    // One canonical dot per state (`#uc=task-states`); the name rides on the dot and the title.
     const expected = {
-      done: { tone: 'success', label: 'done' },
-      cancelled: { tone: 'neutral', label: 'cancelled' },
-      idle: { tone: 'neutral', label: 'idle' },
+      done: { state: 'done', label: 'Done' },
+      cancelled: { state: 'cancelled', label: 'Cancelled' },
+      idle: { state: 'closed_after_inactivity', label: 'Closed after inactivity · write to reopen it' },
     } as const
-    const glyphs = new Set<string>()
     for (const id of ['done', 'cancelled', 'idle'] as const) {
       const cell = tableRow(id).querySelector('td[data-column-id="status"]') as HTMLElement
       expect(cell.querySelector('[data-slot="pill"]')).toBeNull()
       expect(cell.textContent).toBe('')
-      const mark = cell.querySelector('[data-slot="status-quiet"] [data-slot="status-mark"]') as HTMLElement
-      expect(mark.getAttribute('data-state')).toBe(id)
-      expect(mark.getAttribute('data-tone')).toBe(expected[id].tone)
-      // The word survives for assistive tech: the mark is a named image…
-      expect(within(cell).getByRole('img', { name: expected[id].label })).toBe(mark)
-      // …and the title link is described by it, without a tab stop per mark.
+      const dot = cell.querySelector('[data-slot="status-quiet"] [data-slot="task-state-dot"]') as HTMLElement
+      expect(dot.getAttribute('data-task-state')).toBe(expected[id].state)
+      // The word survives for assistive tech: the dot is a named image…
+      expect(within(cell).getByRole('img', { name: expected[id].label })).toBe(dot)
+      // …and the title link is described by it, without a tab stop per dot.
       expect(within(tableRow(id)).getByRole('link', { description: expected[id].label })).toBeTruthy()
       expect(within(card(id)).getByRole('link', { description: expected[id].label })).toBeTruthy()
-      glyphs.add(mark.querySelector('svg')?.getAttribute('class') ?? '')
       // The same grammar on the card.
       expect(card(id).querySelector('[data-slot="pill"]')).toBeNull()
-      expect(card(id).querySelector('[data-slot="status-quiet"] [data-slot="status-mark"]')?.getAttribute('data-state')).toBe(id)
-      // Active view: the mark only, the word stays off (owner design).
-      expect(tableRow(id).querySelector('[data-slot="status-mark-label"]')).toBeNull()
+      expect(card(id).querySelector('[data-slot="status-quiet"] [data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe(expected[id].state)
+      // Active view: the dot only, the word stays off (owner design).
+      expect(tableRow(id).querySelector('[data-slot="task-state-dot-label"]')).toBeNull()
     }
-    // Three different glyphs, not one shape in three colours.
-    expect(glyphs.size).toBe(3)
-    expect(within(tableRow('done')).getByRole('link', { name: /^Done task/, description: 'done' })).toBeTruthy()
-    expect(tableRow('review').querySelector('[data-slot="pill"]')?.textContent).toBe('needs review')
-    expect(tableRow('running').querySelector('[data-slot="pill"]')?.textContent).toBe('running')
-    expect(tableRow('failed').querySelector('[data-slot="pill"]')?.textContent).toBe('failed')
-    expect(tableRow('failed').querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('danger')
+    // Closed after inactivity is a dashed ring, never a failure's solid red.
+    expect(tableRow('idle').querySelector('[data-slot="task-state-dot"]')?.className).toContain('border-dashed')
+    expect(within(tableRow('done')).getByRole('link', { name: /^Done task/, description: 'Done' })).toBeTruthy()
+    expect(tableRow('review').querySelector('[data-slot="pill"]')?.textContent).toBe('Waiting on you')
+    expect(tableRow('running').querySelector('[data-slot="pill"]')?.textContent).toBe('In progress')
+    expect(tableRow('failed').querySelector('[data-slot="pill"]')?.textContent).toBe('Failed')
+    expect(tableRow('failed').querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('failed')
     // An open row's link is not described: its pill already says the word.
     expect(within(tableRow('review')).getAllByRole('link')[0]?.getAttribute('aria-describedby')).toBeNull()
   })
 
-  it('the Archived view prints the word beside the mark, where outcomes mix', () => {
+  it('the Archived view prints the word beside the dot, where outcomes mix', () => {
     renderOverview({
       view: 'archived',
       runs: [
@@ -118,24 +118,22 @@ describe('status grammar', () => {
     })
     const cell = (id: string) => tableRow(id).querySelector('td[data-column-id="status"]') as HTMLElement
     expect(cell('arc-failed').querySelector('[data-slot="pill"]')).toBeNull()
-    const failed = cell('arc-failed').querySelector('[data-slot="status-quiet"] [data-slot="status-mark"]')
-    expect(failed?.getAttribute('data-state')).toBe('failed')
-    expect(failed?.getAttribute('data-tone')).toBe('danger')
-    expect(cell('arc-failed').textContent).toBe('failed')
-    expect(cell('arc-done').textContent).toBe('done')
-    expect(cell('arc-cancelled').textContent).toBe('cancelled')
+    const failed = cell('arc-failed').querySelector('[data-slot="status-quiet"] [data-slot="task-state-dot"]')
+    expect(failed?.getAttribute('data-task-state')).toBe('failed')
+    expect(cell('arc-failed').textContent).toBe('Failed')
+    expect(cell('arc-done').textContent).toBe('Done')
+    expect(cell('arc-cancelled').textContent).toBe('Cancelled')
     // Said once to assistive tech: the image names it, the printed word is aria-hidden.
-    expect(within(cell('arc-failed')).getByRole('img', { name: 'failed' })).toBeTruthy()
-    expect(cell('arc-failed').querySelector('[data-slot="status-mark-label"]')?.getAttribute('aria-hidden')).toBe('true')
-    // An archived run that never closed keeps the dot (no outcome shape to give it), plus its word.
-    expect(cell('arc-review').querySelector('[data-slot="status-mark"]')).toBeNull()
-    expect(cell('arc-review').querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('info')
-    expect(cell('arc-review').textContent).toBe('needs review')
+    expect(within(cell('arc-failed')).getByRole('img', { name: 'Failed' })).toBeTruthy()
+    expect(cell('arc-failed').querySelector('[data-slot="task-state-dot-label"]')?.getAttribute('aria-hidden')).toBe('true')
+    // Archive is quiet whatever the state, so a review row prints its word beside the dot too.
+    expect(cell('arc-review').querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('waiting_on_you')
+    expect(cell('arc-review').textContent).toBe('Waiting on you')
   })
 
-  it('a queued row keeps its grey dot and word; the quiet mark sits on the pill dot\'s line', () => {
+  it('a queued row keeps its hollow dot and word; the quiet dot sits on the pill dot\'s line', () => {
     renderOverview({ runs: [run({ id: 'q', status: 'queued' }), run({ id: 'd' })] })
-    expect(tableRow('q').querySelector('[data-slot="pill"] [data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('neutral')
+    expect(tableRow('q').querySelector('[data-slot="pill"] [data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('queued')
     // Same horizontal padding as the pill, so every row's dot lines up down the column.
     expect(tableRow('d').querySelector('[data-slot="status-quiet"]')?.className).toContain('px-2.5')
   })
@@ -182,8 +180,8 @@ describe('row controls — revealed on hover, focus, or in selection mode', () =
     fireEvent.click(within(tableRow('a')).getByRole('checkbox', { name: 'Select Alpha' }))
     expect(tableRow('b').querySelector('[data-slot="row-controls"]')?.className).not.toContain('opacity-0')
     expect(screen.getByText('1 selected')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Archive (1)' }))
-    await waitFor(() => expect(onTaskAction).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'archive'))
+    fireEvent.click(screen.getByRole('button', { name: 'Mark read (1)' }))
+    await waitFor(() => expect(onTaskAction).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'read'))
   })
 
   it('shows no "Select tasks" bar before anything is picked', () => {

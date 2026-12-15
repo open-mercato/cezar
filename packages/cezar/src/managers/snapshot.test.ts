@@ -1,10 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { GithubData, ManagerSnapshot } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
-import { buildSnapshot, findRun, gateAttention, openTaskAskId, prAttention, readColdRuns, snapshotTasks, taskAttention, taskDetailRows, taskEventOf, type ManagerProjectSource } from './snapshot.ts';
+import { buildSnapshot, cachedColdRunsReader, findRun, gateAttention, openTaskAskId, prAttention, readColdRuns, snapshotTasks, taskAttention, taskDetailRows, taskEventOf, type ManagerProjectSource } from './snapshot.ts';
 
 const NOW = Date.parse('2026-10-31T12:00:00.000Z');
 const NOW_ISO = new Date(NOW).toISOString();
@@ -23,6 +23,22 @@ describe('attention', () => {
       const runs = readColdRuns(dir);
       expect(runs[0]?.status).toBe('waiting');
       expect(taskAttention('p', runs, NOW).map((item) => item.key)).toEqual([`task-needs-you:p:w1:${waitingSince}`]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('re-reads a cached cold store after its run file is atomically replaced', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-manager-cold-cache-'));
+    const path = join(dir, 'runs.json');
+    const read = cachedColdRunsReader();
+    const saved = { ...run({ id: 'r1' }), task: 't', tokensUsed: 0 };
+    try {
+      writeFileSync(path, JSON.stringify([saved]));
+      expect(read(dir)[0]?.status).toBe('done');
+      writeFileSync(`${path}.tmp`, JSON.stringify([{ ...saved, status: 'waiting' }]));
+      renameSync(`${path}.tmp`, path);
+      expect(read(dir)[0]?.status).toBe('waiting');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -140,6 +156,11 @@ describe('task-needs-you', () => {
 
   it('says what is being asked', () => {
     expect(needsYou(run({ id: 'r', status: 'waiting', waitingSince: at, attentionRequest: question }))[0]?.detail).toBe('Ship it?');
+  });
+
+  it('says it in one line, without the text below a --- line (#2477)', () => {
+    const long = { requestId: 'q1', askedAt: at, questions: [{ question: 'Ship it?\nTests pass.\n---\nStep 1: background' }] } as RunRecord['attentionRequest'];
+    expect(needsYou(run({ id: 'r', status: 'waiting', waitingSince: at, attentionRequest: long }))[0]?.detail).toBe('Ship it? Tests pass.');
   });
 
   it('reports a question whose session closed instead of filing it as a failure', () => {

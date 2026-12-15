@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { promisify } from 'node:util';
 import { taskRemotes } from '../git-worktree.ts';
 import { pinnedGitEnv } from '../git-pin.ts';

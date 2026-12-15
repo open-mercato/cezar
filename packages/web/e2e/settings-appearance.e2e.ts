@@ -30,13 +30,10 @@ const stateFiles = [uiStateFile, ...brandingFiles]
 
 let browser: AgentBrowser
 let baseUrl: string
-let capabilities: { phonePairing?: boolean; singleProject?: boolean }
 let previousStateFiles = new Map<string, { contents: Buffer; mode: number } | null>()
 
-beforeAll(async () => {
+beforeAll(() => {
   baseUrl = readTestEnv().baseUrl
-  const health = await (await fetch(`${baseUrl}/api/v1/health`)).json()
-  capabilities = health.capabilities
   previousStateFiles = new Map(stateFiles.map((path) => [
     path,
     existsSync(path) ? { contents: readFileSync(path), mode: statSync(path).mode & 0o7777 } : null,
@@ -75,16 +72,22 @@ describe('settings → appearance against the live dry-run server', () => {
     browser.goto(`${baseUrl}/settings/global/appearance`)
     browser.waitForFunction(`document.querySelector('[data-route="settings-global-appearance"]') !== null`)
 
+    // The GLOBAL nav: appearance, notifications, resources, skills, workspace secrets, agent accounts, projects and privacy,
+    // with nothing project-scoped.
     const nav = '[data-slot="settings-nav"][data-scope="global"]'
-    const sections = browser.evaluate(
-      `[...document.querySelectorAll('${nav} [data-section]')].map(link => link.dataset.section)`,
-    )
-    expect(sections).toEqual([
-      'appearance', 'keyboard', 'notifications', 'agents', 'behaviour', 'data-privacy',
-      ...(capabilities.phonePairing ? ['phones'] : []),
-      ...(capabilities.singleProject ? [] : ['projects']),
-      'task-tags',
-    ])
+    expect(browser.count(`${nav} [data-section]`)).toBe(8)
+    expect(browser.count(`${nav} [data-section="appearance"]`)).toBe(1)
+    expect(browser.count(`${nav} [data-section="notifications"]`)).toBe(1)
+    expect(browser.count(`${nav} [data-section="resources"]`)).toBe(1)
+    expect(browser.count(`${nav} [data-section="skills"]`)).toBe(1)
+    expect(browser.count(`${nav} [data-section="accounts"]`)).toBe(1)
+    expect(browser.count(`${nav} [data-section="workspace-secrets"]`)).toBe(1)
+    expect(browser.count(`${nav} [data-section="projects"]`)).toBe(1)
+    expect(browser.count(`${nav} [data-section="privacy"]`)).toBe(1)
+    // Project sections live in the OTHER area; hidden registry entries are nowhere at all.
+    expect(browser.count(`${nav} [data-section="agents"]`)).toBe(0)
+    expect(browser.count(`${nav} [data-section="bookmarklets"]`)).toBe(0)
+    expect(browser.count(`${nav} [data-section="mcp"]`)).toBe(0)
     expect(browser.count(`${nav} [aria-current="page"][data-section="appearance"]`)).toBe(1)
   })
 
@@ -92,8 +95,7 @@ describe('settings → appearance against the live dry-run server', () => {
     // Enter from a real page so Back has somewhere to return to (spec 2026-10-13-unified-settings).
     browser.goto(`${baseUrl}/`)
     browser.waitForFunction(`document.querySelector('[data-slot="sidebar"]') !== null`)
-    browser.click('[data-slot="sidebar-more"]')
-    browser.click('[data-slot="sidebar-more-content"] a[href="/settings/global"]')
+    browser.click('[data-slot="global-settings-link"]')
     // The global index has no page of its own; it lands on the first section.
     browser.waitForFunction(`document.querySelector('[data-route="settings-global-appearance"]') !== null`)
 
@@ -115,10 +117,13 @@ describe('settings → appearance against the live dry-run server', () => {
     browser.click('[data-slot="settings-back"]')
     browser.waitForFunction(`document.querySelector('[data-slot="sidebar"]') !== null`)
     expect(browser.count('[data-slot="app-shell"][data-chromeless]')).toBe(0)
+
+    // The tests below start on the appearance page without navigating — put the browser back.
+    browser.goto(`${baseUrl}/settings/global/appearance`)
+    browser.waitForFunction(`document.querySelector('[data-route="settings-global-appearance"]') !== null`)
   })
 
   it('flipping the theme flips the root class and persists across a reload', () => {
-    browser.goto(`${baseUrl}/settings/global/appearance`)
     browser.click('[data-slot="appearance-theme"] [data-value="light"]')
     browser.waitForFunction(`document.documentElement.classList.contains('light')`)
 
@@ -133,23 +138,19 @@ describe('settings → appearance against the live dry-run server', () => {
   })
 
   it('offers no accent picker: violet is the only accent (redesign 2026-11)', () => {
-    browser.goto(`${baseUrl}/settings/global/appearance`)
-    browser.waitForFunction(`document.querySelector('[data-slot="appearance-theme"]') !== null`)
     expect(browser.count('[data-slot="appearance-accent"]')).toBe(0)
     expect(browser.evaluate(`document.documentElement.dataset.accent === undefined`)).toBe(true)
   })
 
   it('compact density measurably tightens the spacing scale', async () => {
-    browser.goto(`${baseUrl}/settings/global/appearance`)
-    const launcher = `document.querySelector('[data-slot="settings-sidebar-content"] [data-slot="command-palette-hint"]')`
-    browser.click('[data-slot="appearance-density"] [data-value="comfortable"]')
-    browser.waitForFunction(`document.documentElement.dataset.density === undefined`)
-    const normal = Number(browser.evaluate(`${launcher}.offsetHeight`))
-    expect(normal).toBeGreaterThan(0)
+    // h-14 header: 14 spacing units. Comfortable = 4px/unit → 56px.
+    const header = `document.querySelector('[data-route="settings-global-appearance"] header')`
+    expect(Number(browser.evaluate(`${header}.offsetHeight`))).toBe(56)
 
     browser.click('[data-slot="appearance-density"] [data-value="compact"]')
     browser.waitForFunction(`document.documentElement.dataset.density === 'compact'`)
-    expect(Number(browser.evaluate(`${launcher}.offsetHeight`))).toBeLessThan(normal)
+    // The same 14 units at 3.5px/unit — the token really drives the built CSS.
+    expect(Number(browser.evaluate(`${header}.offsetHeight`))).toBe(49)
     await waitForServerAppearance((a) => a.density === 'compact')
 
     browser.screenshot(`${artifactsDir}/settings-appearance.png`)

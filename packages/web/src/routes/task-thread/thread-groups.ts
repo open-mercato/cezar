@@ -121,7 +121,7 @@ export const isWarningNote = (note: ThreadNote): boolean => note.tone === 'info'
 
 /**
  * "Set up: worktree cez/571c15ae from origin/main · installed deps · runner Claude" when the
- * notes are the run's setup; otherwise the notes themselves, joined (the row truncates).
+ * notes are the run's setup; otherwise the notes themselves, joined (the row wraps).
  */
 export function noteGroupSummary(notes: readonly ThreadNote[]): string {
   let worktree: string | undefined

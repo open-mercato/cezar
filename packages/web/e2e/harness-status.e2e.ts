@@ -14,6 +14,7 @@ const runId = 'harness-layout-fixture'
 let browser: AgentBrowser
 let server: ChildProcess
 let root: string
+let projectUrl: string
 
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'cezar-harness-layout-'))
@@ -49,7 +50,8 @@ beforeAll(async () => {
   expect((await fetch(`${baseUrl}/api/v1/p/${project}/runs/${runId}/harness`)).status).toBe(200)
   browser = AgentBrowser.open(`harness-layout-${process.pid}`)
   browser.setViewport(390, 1200)
-  browser.goto(`${baseUrl}/p/${project}/tasks/${runId}`)
+  projectUrl = `${baseUrl}/p/${project}`
+  browser.goto(`${projectUrl}/tasks/${runId}`)
   browser.waitForFunction(`document.querySelector('[data-slot="harness-status-bar"]') !== null`)
 }, 60_000)
 
@@ -90,5 +92,69 @@ describe('harness status layout in a real browser', () => {
     })()`)
     expect(geometry).toEqual({ text: 'Verification needed', labelFits: true, noOverlap: true, controlsFit: true, overflow: false })
     if (width === 390) browser.screenshot(resolve(import.meta.dirname, '../../../.ai/qa/artifacts_e2e/harness-status-390.png'), { viewport: true })
+  })
+
+  it('keeps the timeline summary clear of the close button at 320px', () => {
+    browser.setViewport(320, 780)
+    browser.waitForFunction('window.innerWidth === 320')
+    browser.evaluate(`document.querySelector('[data-slot="harness-timeline-toggle"]').scrollIntoView({ block: 'center', behavior: 'instant' })`)
+    browser.click('[data-slot="harness-timeline-toggle"]')
+    browser.waitForFunction(`document.querySelector('[data-slot="harness-timeline"] h2 + span') !== null`)
+    const overlap = browser.evaluate(`(() => {
+      const dialog = document.querySelector('[data-slot="harness-timeline-modal"]');
+      const summary = dialog.querySelector('h2 + span').getBoundingClientRect();
+      const close = dialog.querySelector('[data-slot="dialog-close"]').getBoundingClientRect();
+      return summary.right > close.left && summary.top < close.bottom;
+    })()`)
+    browser.press('Escape')
+    expect(overlap).toBe(false)
+  })
+
+  it('fits reviewer metrics in their columns at 320px', () => {
+    browser.setViewport(320, 780)
+    browser.goto(`${projectUrl}/tasks/${runId}/review`)
+    const reviewer = '[data-slot="harness-council-table"] tbody tr:first-child button'
+    browser.waitForFunction(`document.querySelector('${reviewer}') !== null`)
+    browser.evaluate(`document.querySelector('${reviewer}').scrollIntoView({ block: 'center', behavior: 'instant' })`)
+    browser.click(reviewer)
+    browser.waitForFunction(`document.querySelector('[data-slot="harness-reviewer-modal"]') !== null`)
+    const fits = browser.evaluate(`[...document.querySelectorAll('[data-slot="harness-reviewer-modal"] span')]
+      .filter(el => ['Verdict', 'Invocations', 'Duration'].includes(el.textContent))
+      .map(el => el.scrollWidth <= el.clientWidth)`)
+    browser.press('Escape')
+    expect(fits).toEqual([true, true, true])
+  })
+
+  it('shows the full host model alongside its roles at 320px', () => {
+    browser.setViewport(320, 780)
+    browser.goto(`${projectUrl}/settings/harness`)
+    const model = '[data-slot="harness-section"] li:first-child > span:nth-child(2)'
+    browser.waitForFunction(`document.querySelector('${model}') !== null`)
+    expect(browser.evaluate(`(() => {
+      const el = document.querySelector('${model}');
+      return el.scrollWidth <= el.clientWidth;
+    })()`)).toBe(true)
+  })
+
+  it('keeps the preset role labels separate from the model names at 320px', () => {
+    browser.setViewport(320, 780)
+    browser.goto(`${projectUrl}/new`)
+    browser.waitForFunction(`document.querySelector('[data-slot="multi-model-tab"]') !== null`)
+    browser.click('[data-slot="multi-model-tab"]')
+    const save = '[aria-label="Save preset"]'
+    browser.waitForFunction(`document.querySelector('${save}') !== null`)
+    browser.evaluate(`document.querySelector('${save}').scrollIntoView({ block: 'center', behavior: 'instant' })`)
+    browser.click(save)
+    browser.fill('[placeholder*="preset name"]', 'Dashboard reviewers')
+    browser.press('Enter')
+    const chip = '[data-slot="harness-presets"] button[aria-pressed]'
+    browser.waitForFunction(`document.querySelector('${chip}') !== null`)
+    browser.hover(chip)
+    const preview = '[data-slot="harness-preset-preview"]'
+    browser.waitForFunction(`document.querySelector('${preview}').offsetWidth > 0`)
+    expect(browser.evaluate(`[...document.querySelector('${preview}').children].map(row => {
+      const [role, model] = row.children;
+      return role.getBoundingClientRect().left + role.scrollWidth < model.getBoundingClientRect().left;
+    })`)).toEqual([true, true, true])
   })
 })

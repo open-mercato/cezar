@@ -117,9 +117,9 @@ describe('the inbox against the live dry-run server', () => {
     expect(browser.text(`${CARD}[data-id="e2e-inbox-1"]`)).toContain(
       'Open a follow-up PR for the flaky retry test',
     )
-    // Follow-ups awaiting a person share the blue "needs you" indicator.
+    // The attention dot: the "needs you" rung of the shared grammar, amber.
     expect(
-      browser.count(`${CARD} [data-slot="status-dot"][data-tone="info"][aria-label="needs you"]`),
+      browser.count(`${CARD} [data-slot="status-dot"][data-tone="pending"]`),
     ).toBe(2)
     // The meta row is honest about a source task the server no longer has.
     expect(browser.text(`${CARD}[data-id="e2e-inbox-1"]`)).toContain('source task deleted')

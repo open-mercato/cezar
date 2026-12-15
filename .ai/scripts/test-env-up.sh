@@ -228,15 +228,13 @@ try_reuse() {
   # different branch's build while reporting it as verified.
   health_repo_root_matches "$health" || { log "$url serves a different checkout — rebooting"; return 1; }
 
-  # Reuse a healthy process only within its TTL and for the build it is serving.
+  # Fresh: within TTL and no tracked source newer than startedAt.
   if [ -n "$started" ]; then
     age=$(node -e 'const t=Date.parse(process.argv[1]);process.stdout.write(String(isNaN(t)?1e9:Math.round((Date.now()-t)/1000)))' "$started")
     [ "$age" -le "$TEST_ENV_CACHE_TTL_SECONDS" ] || { log "descriptor is stale (${age}s old)"; return 1; }
+    newer=$(cd "$REPO_ROOT" && find $BUILD_INPUT_PATHS -newermt "$started" -type f -print -quit 2>/dev/null || true)
+    [ -z "$newer" ] || { log "source changed since boot ($newer)"; return 1; }
   fi
-  # Compare against the same inputs as ensure_build. A checkout may preserve old file
-  # times, and BSD find cannot parse the descriptor's ISO timestamp with -newermt.
-  [ -f "$CACHE_FILE" ] && artifacts_present || return 1
-  [ "$(cat "$CACHE_FILE")" = "$(fingerprint)" ] || return 1
 
   BASE_URL=$url
   BROWSER_INSTALLED=$(json_get "$ENV_DESCRIPTOR" browser.installed)
@@ -262,6 +260,24 @@ teardown_stale() {
   kill "$pid" 2>/dev/null || true
   sleep 1
   kill -9 "$pid" 2>/dev/null || true
+}
+
+# ---- live task data (PR #2430) ---------------------------------------------
+# The test cockpit serves $REPO_ROOT/.ai/cezar. In a main checkout cezar already keeps tasks in,
+# that is a live cockpit's data: it would resume those tasks on the mock. A linked worktree has a
+# `.git` FILE and its own data dir, so it is always safe; so is CI. A data dir this test env
+# created itself (first boot found no runs.json) is marked in its own CEZ_HOME and stays allowed.
+OWNS_DATA_MARKER="$CEZ_HOME/owns-repo-data"
+guard_live_task_data() {
+  [ -d "$REPO_ROOT/.git" ] || return 0
+  case "${CI:-}" in true|1) return 0 ;; esac
+  if [ -f "$REPO_ROOT/.ai/cezar/runs.json" ] && [ ! -f "$OWNS_DATA_MARKER" ]; then
+    log "refusing to start: $REPO_ROOT is a main checkout with live cezar tasks (.ai/cezar/runs.json)."
+    log "a test cockpit here would resume those tasks on the mock. Run it from a task worktree or a 'git worktree add' copy."
+    exit 1
+  fi
+  mkdir -p "$CEZ_HOME"
+  [ -f "$OWNS_DATA_MARKER" ] || : > "$OWNS_DATA_MARKER"
 }
 
 # ---- 4. build cache ---------------------------------------------------------
@@ -314,6 +330,12 @@ BROWSER_INSTALLED=0
 BROWSER_COMMAND=""
 BROWSER_VERSION=unknown
 BROWSER_ENV_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
+# Throwaway profile, never the login keychain: without these, macOS asks for the keychain
+# password ("Chrome for Testing wants to use Chromium Safe Storage").
+case ",${AGENT_BROWSER_ARGS:-}," in
+  *,--use-mock-keychain,*) ;;
+  *) AGENT_BROWSER_ARGS="${AGENT_BROWSER_ARGS:+$AGENT_BROWSER_ARGS,}--use-mock-keychain,--password-store=basic"; export AGENT_BROWSER_ARGS ;;
+esac
 BROWSER_ENV_AGENT_BROWSER_ARGS="${AGENT_BROWSER_ARGS:-}"
 BROWSER_NOTES=""
 
@@ -522,6 +544,8 @@ if try_reuse; then
   exit 0
 fi
 
+# After reuse: attaching to our own healthy instance never needs the guard.
+guard_live_task_data
 teardown_stale
 ensure_browser
 ensure_build

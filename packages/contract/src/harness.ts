@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { runIdParamSchema } from './events.ts';
 import { harnessEnvironmentSchema, harnessFindingHistoryRecordSchema, harnessReviewActionRecordSchema, harnessValidationCheckRecordSchema } from './harness-review.ts';
 
 /**
@@ -6,6 +7,11 @@ import { harnessEnvironmentSchema, harnessFindingHistoryRecordSchema, harnessRev
  * stable fields the cockpit consumes; ledger records stay open so newer harness runtimes can
  * append evidence without breaking an older cockpit.
  */
+
+export const harnessInvocationParamSchema = runIdParamSchema.extend({
+  invocationId: z.string().min(1).max(512),
+});
+export type HarnessInvocationParam = z.infer<typeof harnessInvocationParamSchema>;
 
 export const harnessProfileSchema = z.enum([
   'standard',

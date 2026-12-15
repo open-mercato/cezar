@@ -1,9 +1,9 @@
 import { useProjectRepoBase, useRuns } from '@/api/queries'
 import type { GithubItem } from '@open-mercato/cezar-api-client'
-import { StatusDot } from '@/components/status-dot'
-import { deriveAttention } from '@/lib/attention'
+import { TaskStateDot } from '@/components/task-state-dot'
 import { shortAge } from '@/lib/format'
 import { Link } from '@/lib/project-router'
+import { taskState, taskStateMeta } from '@/lib/task-state'
 import { relatedTasks } from '@/lib/tasks-table'
 import { runTitle } from '@/lib/task-groups'
 
@@ -22,7 +22,8 @@ export function GithubRelatedTasks({ item }: { item: Pick<GithubItem, 'kind' | '
       ) : (
         <ul className="divide-y divide-border rounded-md border border-border">
           {related.map((run) => {
-            const attention = deriveAttention(run)
+            const state = taskState(run)
+            const stateLabel = taskStateMeta(state).label
             return (
               <li key={run.id}>
                 <Link
@@ -30,11 +31,11 @@ export function GithubRelatedTasks({ item }: { item: Pick<GithubItem, 'kind' | '
                   data-slot="gh-related-task"
                   className="flex items-center gap-2 px-3 py-2 hover:bg-accent"
                 >
-                  <StatusDot tone={attention.tone} pulse={attention.pulse} aria-label={attention.label} role="img" />
+                  <TaskStateDot state={state} />
                   <span className="min-w-0 flex-1 truncate">{runTitle(run)}</span>
                   {run.archived ? <span className="text-micro text-soft-foreground">archived</span> : null}
                   <span className="shrink-0 text-label text-muted-foreground">
-                    {attention.label} · {shortAge(run.createdAt)} ago
+                    {stateLabel} · {shortAge(run.createdAt)} ago
                   </span>
                 </Link>
               </li>

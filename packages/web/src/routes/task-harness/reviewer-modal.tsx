@@ -271,15 +271,15 @@ export function ReviewerModal({
         className="flex max-h-[85vh] w-[min(760px,94vw)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[760px]"
         data-slot="harness-reviewer-modal"
       >
-        <DialogHeader className="border-b border-border px-5 py-4">
-          <DialogTitle className="flex items-center gap-2 text-sm">
+        <DialogHeader className="border-b border-border py-4 pr-12 pl-5">
+          <DialogTitle className="flex flex-wrap items-center gap-2 text-sm wrap-anywhere">
             <StatusDot tone={toneOf(reviewer?.status)} />
             {model?.model || shortModelName(reviewerId ?? '')}
             <span className="inline-flex h-[19px] items-center rounded-full bg-muted px-2 text-micro font-semibold text-muted-foreground">
               {model?.family ?? 'unknown'}
             </span>
           </DialogTitle>
-          <DialogDescription className="font-mono text-meta">
+          <DialogDescription className="font-mono text-meta wrap-anywhere">
             {model?.binding ?? reviewer?.model ?? reviewerId}
           </DialogDescription>
         </DialogHeader>
@@ -290,7 +290,7 @@ export function ReviewerModal({
             ['Invocations', String(model?.invocations ?? invocations.length)],
             ['Duration', model && model.totalDurationMs > 0 ? elapsed(model.totalDurationMs) : '—'],
           ].map(([label, value]) => (
-            <div key={label} className="bg-card px-5 py-2.5">
+            <div key={label} className="bg-card px-2 py-2.5 wrap-anywhere sm:px-5">
               <span className="block text-micro tracking-[0.05em] text-soft-foreground uppercase">
                 {label}
               </span>

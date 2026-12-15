@@ -388,11 +388,11 @@ function PresetRow({
   const { visible, overflow } = visibleHarnessPresets(presets, roles)
   const saveCheck = canSaveHarnessPreset(presets, name.trim())
   return (
-    <div className="flex flex-wrap items-center gap-1.5" data-slot="harness-presets">
+    <div className="relative flex flex-wrap items-center gap-1.5" data-slot="harness-presets">
       {visible.map((preset) => {
         const active = rolesEqual(roles, preset.roles)
         return (
-          <span key={preset.id} className="group/preset relative inline-flex items-center gap-0.5">
+          <span key={preset.id} className="group/preset inline-flex items-center gap-0.5 sm:relative">
             <button
               type="button"
               aria-pressed={active}
@@ -409,7 +409,7 @@ function PresetRow({
             <span
               role="tooltip"
               data-slot="harness-preset-preview"
-              className="pointer-events-none absolute top-[30px] left-0 z-30 hidden w-[250px] rounded-lg border border-border bg-card p-2.5 shadow-md group-focus-within/preset:block group-hover/preset:block"
+              className="pointer-events-none absolute top-full left-0 z-30 mt-1 hidden w-[250px] grid-cols-[max-content_minmax(0,1fr)] gap-x-2 gap-y-1 rounded-lg border border-border bg-card p-2.5 shadow-md group-focus-within/preset:grid group-hover/preset:grid max-sm:max-w-full"
             >
               {(
                 [
@@ -418,13 +418,13 @@ function PresetRow({
                   ['reviewers', preset.roles.reviewers],
                 ] as const
               ).map(([label, refs]) => (
-                <span key={label} className="flex gap-2 py-0.5">
-                  <span className="w-[68px] shrink-0 pt-px text-[9.5px] font-semibold tracking-[0.04em] text-soft-foreground uppercase">
+                <span key={label} className="contents">
+                  <span className="pt-px text-[9.5px] font-semibold tracking-[0.04em] text-soft-foreground uppercase">
                     {label}
                   </span>
-                  <span className="min-w-0 flex-1 font-mono text-micro text-muted-foreground">
+                  <span className="font-mono text-micro wrap-anywhere text-muted-foreground">
                     {refs.map((ref) => (
-                      <span key={`${ref.runner}::${ref.model}`} className="block truncate">
+                      <span key={`${ref.runner}::${ref.model}`} className="block">
                         {harnessRefDisplay(ref)}
                       </span>
                     ))}
@@ -901,7 +901,7 @@ export function HarnessPanel({
             <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs">
               <span className="font-semibold">Model readiness</span>
               <span className="text-soft-foreground">
-                {probePending ? 'checking bindings…' : probeError ? 'check failed' : probe ? (probe.ready ? 'verified now' : probe.reason ?? 'not ready') : 'checking bindings…'}
+                {probePending ? 'checking bindings…' : probeError ? 'check failed' : !probe ? 'checking bindings…' : probe.ready ? 'verified now' : 'needs attention'}
               </span>
             </div>
             {probeError ? (

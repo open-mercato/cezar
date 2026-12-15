@@ -10,7 +10,7 @@ import { queryKeys } from '@/api/queries'
 import { createQueryClient } from '@/api/query-client'
 import type { ProcessUsage, RunRecord } from '@open-mercato/cezar-api-client'
 import { ListViewProvider } from '@/components/list-view'
-import { TaskQuickListContainer } from '@/components/task-quick-list'
+import { RepoBaseContext, TaskQuickListContainer } from '@/components/task-quick-list'
 import { TasksOverview, TasksOverviewRoute } from '@/routes/tasks-overview'
 
 const NOW = Date.parse('2026-07-14T12:00:00.000Z')
@@ -235,7 +235,7 @@ describe('TasksOverview — the table', () => {
     expect(ids).toEqual(['rev1', 'run1', 'done1'])
   })
 
-  it('says the run status through the attention pill', () => {
+  it('says the run status through the canonical task-state pill', () => {
     renderOverview({
       runs: [
         run({ id: 'w', status: 'waiting' }),
@@ -245,23 +245,25 @@ describe('TasksOverview — the table', () => {
       ],
     })
     const pillOf = (id: string) => tableRow(id)?.querySelector('[data-slot="pill"]')
-    expect(pillOf('w')?.textContent).toBe('needs you')
-    expect(pillOf('v')?.textContent).toBe('needs review')
-    expect(pillOf('f')?.textContent).toBe('failed')
-    expect(pillOf('w')?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('info')
+    expect(pillOf('w')?.textContent).toBe('Waiting on you')
+    expect(pillOf('v')?.textContent).toBe('Waiting on you')
+    expect(pillOf('f')?.textContent).toBe('Failed')
+    expect(pillOf('w')?.querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('waiting_on_you')
+    // The pill already says the word, so its dot is decorative — said once to assistive tech.
+    expect(pillOf('w')?.querySelector('[data-slot="task-state-dot"]')?.getAttribute('aria-hidden')).toBe('true')
     // The status grammar (spec: attention-first cockpit, Proposal 7): a finished row wears its
-    // dot and no word — the word only where the state is still open, the colour always.
+    // dot and no word — the word only where the state is still open.
     expect(pillOf('d')).toBeNull()
     const quiet = tableRow('d')?.querySelector('[data-slot="status-quiet"]')
     expect(quiet?.textContent).toBe('')
-    expect(quiet?.querySelector('[data-slot="status-mark"]')?.getAttribute('data-tone')).toBe('success')
-    expect(quiet?.querySelector('[data-slot="status-mark"]')?.getAttribute('aria-label')).toBe('done')
+    expect(quiet?.querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('done')
+    expect(quiet?.querySelector('[data-slot="task-state-dot"]')?.getAttribute('aria-label')).toBe('Done')
   })
 
-  it('shows a usage-limit wait as "scheduled" with its time, not as a red failure', () => {
+  it('shows a usage-limit wait as in progress with its time, not as a red failure', () => {
     // The record is `failed`, but the task has an appointment (spec
-    // 2026-08-03-auto-resume-after-usage-limit): amber, still, and carrying the instant the way
-    // a queued row carries its position.
+    // 2026-08-03-auto-resume-after-usage-limit): the canonical rule calls it in progress, and the
+    // pill carries the instant the way a queued row carries its position.
     renderOverview({
       runs: [
         run({ id: 'sched', status: 'failed', autoResumeAt: new Date(NOW + 45 * 60_000).toISOString() }),
@@ -269,13 +271,13 @@ describe('TasksOverview — the table', () => {
       ],
     })
     const pillOf = (id: string) => tableRow(id)?.querySelector('[data-slot="pill"]')
-    expect(pillOf('sched')?.textContent).toContain('scheduled')
+    expect(pillOf('sched')?.textContent).toContain('In progress')
     // The time itself, locale-formatted — assert it is there rather than its spelling.
     expect(pillOf('sched')?.querySelector('.tabular-nums')?.textContent).toMatch(/\d{1,2}[:.]\d{2}/)
-    expect(pillOf('sched')?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('pending')
+    expect(pillOf('sched')?.querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('in_progress')
     // …and an ordinary failure is untouched.
-    expect(pillOf('broke')?.textContent).toBe('failed')
-    expect(pillOf('broke')?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('danger')
+    expect(pillOf('broke')?.textContent).toBe('Failed')
+    expect(pillOf('broke')?.querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('failed')
   })
 
   it('shows a queued issue reference before the agent starts', () => {
@@ -318,7 +320,7 @@ describe('TasksOverview — the table', () => {
 
     // Status | Task | Workflow | Branch | ± | PR | IN/OUT | Cost | Plan limit (folded) | CPU | Mem | Started
     expect(cellsOf('full')).toEqual([
-      'needs review',
+      'Waiting on you',
       'Structured changes endpoint',
       'feat',
       'cez/8f31ab02',
@@ -334,7 +336,7 @@ describe('TasksOverview — the table', () => {
     // No branch, no PR, no diff recorded, no cost yet — dashes, not zeros (a pre-R2 record has
     // no diffStat, and `+0 −0` would claim a measurement that never happened). Started falls
     // back to createdAt.
-    expect(cellsOf('bare')).toEqual(['needs you', 'Bare minimum', 'default', '—', '—', '—', '— / —', '—', '', '—', '—', '26m'])
+    expect(cellsOf('bare')).toEqual(['Waiting on you', 'Bare minimum', 'default', '—', '—', '—', '— / —', '—', '', '—', '—', '26m'])
     // The pair is two colored halves, not one string — green adds, red dels (design tokens).
     const diff = tableRow('full')?.querySelector('[data-slot="diff-stat"]')
     expect(diff?.querySelector('.text-success')?.textContent).toBe('+128')
@@ -382,8 +384,8 @@ describe('TasksOverview — the table', () => {
     )
     expect(headers).toEqual(['Status', 'Task', 'Workflow', 'Branch', '±', 'Ref', '', 'CPU', 'Mem', 'Updated'])
     expect(cellsOf('hidden')).toEqual([
-      '', // done: a mark, no word (Proposal 7)
-      'Hidden metricsdone', // + the link's hidden aria-describedby state
+      '', // done: a dot, no word (Proposal 7)
+      'Hidden metricsDone', // + the link's hidden aria-describedby state
       'default',
       '—',
       '—',
@@ -1127,7 +1129,7 @@ describe('TasksOverview — mobile cards and FAB', () => {
       ],
     })
     const c = card('c1') as HTMLElement
-    expect(c.querySelector('[data-slot="pill"]')?.textContent).toBe('needs review')
+    expect(c.querySelector('[data-slot="pill"]')?.textContent).toBe('Waiting on you')
     // The card names the run by the summary too — every surface reads through runTitle.
     expect(within(c).getByRole('link', { name: 'Structured changes endpoint' }).getAttribute('href')).toBe(
       '/tasks/c1'
@@ -1839,4 +1841,49 @@ describe('TasksOverviewRoute — scheduled tasks gate', () => {
     expect(screen.getByRole('link', { name: 'View run 1' }).getAttribute('href')).toBe('/tasks/started-run')
   })
 
+})
+
+describe('TasksOverview — number-only reference chips (#2678)', () => {
+  const REPO = 'https://github.com/o/r'
+  const renderWithRepo = (runs: RunRecord[], repoBase?: string) =>
+    render(
+      <RepoBaseContext.Provider value={repoBase}>
+        <MemoryRouter initialEntries={['/']}>
+          <LocationProbe />
+          <Routes>
+            <Route
+              path="/"
+              element={
+                <TasksOverview runs={runs} view="active" now={NOW} onViewChange={vi.fn()} onArchiveFinished={vi.fn()} onMarkAllRead={vi.fn()} onRename={vi.fn()} />
+              }
+            />
+            <Route path="*" element={null} />
+          </Routes>
+        </MemoryRouter>
+      </RepoBaseContext.Provider>,
+    )
+
+  it('links a PR known only by number to the project repo, in the table row and the card', () => {
+    renderWithRepo([run({ id: 'n1', status: 'review', markerRefs: { pr: 42 } })], REPO)
+    for (const host of [tableRow('n1'), card('n1')]) {
+      const chip = host?.querySelector('[data-slot="pr-chip"]')
+      expect(chip?.tagName).toBe('A')
+      expect(chip?.getAttribute('href')).toBe(`${REPO}/pull/42`)
+    }
+  })
+
+  it('links an issue known only by number', () => {
+    renderWithRepo([run({ id: 'n2', issueNumber: 7 })], REPO)
+    expect(tableRow('n2')?.querySelector('[data-slot="issue-chip"]')?.getAttribute('href')).toBe(`${REPO}/issues/7`)
+  })
+
+  it('never opens the task when an inert chip is clicked (no repo base)', () => {
+    renderWithRepo([run({ id: 'n3', status: 'review', markerRefs: { pr: 42 } })])
+    for (const host of [tableRow('n3'), card('n3')]) {
+      const chip = host?.querySelector('[data-slot="pr-chip"]') as HTMLElement
+      expect(chip.tagName).toBe('SPAN')
+      fireEvent.click(chip)
+      expect(location()).toBe('/')
+    }
+  })
 })

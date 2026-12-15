@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../core/process-launch.ts';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HarnessPublishPin } from '@open-mercato/cezar-contract';

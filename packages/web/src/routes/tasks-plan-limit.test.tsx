@@ -88,8 +88,9 @@ describe('TasksOverview — Plan limit column', () => {
     workflow: 'quick-task',
     task: id,
     status: 'done',
-    createdAt: '2026-11-19T10:00:00.000Z',
-    startedAt: '2026-11-19T10:00:00.000Z',
+    // Relative to now: a fixed date ages out of the 14-day consumers window and turns every cell into a dash.
+    createdAt: started.startedAt,
+    startedAt: started.startedAt,
     tokensUsed: 0,
     archived: false,
     steps: [],

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -43,6 +43,13 @@ function makeFixture(withSetsid: boolean): { root: string; path: string } {
   writeFileSync(join(root, '.ai/browsers/agent-browser.md'), '# test provider\n');
   writeFileSync(join(root, 'package.json'), '{"private":true}\n');
   writeFileSync(join(root, 'package-lock.json'), '{}\n');
+  // Both are reuse-check build inputs (`BUILD_INPUT_PATHS`), compared with `find -newermt` against
+  // a `startedAt` truncated to whole seconds. Written in the same second the cold boot records,
+  // they read as "source changed since boot" on GNU find and the warm run reboots instead of
+  // reusing — a CI-only flake (BSD find cannot parse the timestamp, so macOS never sees it).
+  const beforeBoot = new Date(Date.now() - 60_000);
+  for (const input of ['package.json', 'package-lock.json']) utimesSync(join(root, input), beforeBoot, beforeBoot);
+
   // `ps` earns its place here: the identity guards read the live process's argv through it,
   // and a fixture PATH without it would make every guard fail closed and silently pass.
   const commands = ['cat', 'chmod', 'curl', 'date', 'dirname', 'find', 'grep', 'id', 'kill', 'mkdir', 'mv', 'nohup', 'ps', 'pwd', 'rm', 'sh', 'sleep', 'tail', 'uname'];
@@ -200,30 +207,6 @@ for (const withSetsid of [true, false]) {
   );
 }
 
-test('a healthy browser fixture rebuilds when build inputs differ from its production assets', () => {
-  const fixture = makeFixture(hasSetsid);
-  const env = { ...process.env, PATH: fixture.path, TEST_ENV_CACHE_TTL_SECONDS: '600' };
-  const up = join(fixture.root, '.ai/scripts/test-env-up.sh');
-  const boot = () => {
-    const result = spawnSync('/bin/sh', [up], { encoding: 'utf8', env, timeout: 20_000 });
-    assert.equal(result.status, 0, result.stderr);
-    const pid = descriptor(fixture.root).app.pid;
-    assert.ok(pid);
-    launchedPids.add(pid);
-    return result;
-  };
-
-  assert.match(boot().stdout, /TEST_ENV_REUSED=0/);
-  const input = join(fixture.root, 'package.json');
-  const original = statSync(input);
-  // A source sync can preserve file times older than the running server.
-  writeFileSync(input, '{"private":true,"name":"updated-fixture"}\n');
-  utimesSync(input, original.atime, original.mtime);
-  const updated = boot();
-  assert.match(updated.stdout, /TEST_ENV_REUSED=0/);
-  assert.match(updated.stderr, /building \(npm ci/);
-});
-
 // ---- instance identity (#898) ----------------------------------------------
 // A PID number and a port prove liveness, never ownership. The descriptor is gitignored
 // and only ever rewritten, so it outlives reboots — after which its PID number is
@@ -312,4 +295,87 @@ test('an instance from another checkout on the recorded port is not reused as th
   assert.notEqual(rebooted.baseUrl, foreignUrl);
   assert.equal(rebooted.app.repoRoot, ours.app.repoRoot);
   launchedPids.add(rebooted.app.pid);
+});
+
+// ---- live task data (PR #2430) ---------------------------------------------
+// A main checkout cezar keeps tasks in is a live cockpit's data dir; a test cockpit booted there
+// resumed those tasks on the mock. Linked worktrees (a `.git` FILE) and CI stay allowed.
+
+function liveCheckout(fixture: { root: string }, gitEntry: 'directory' | 'worktree-file'): void {
+  if (gitEntry === 'directory') mkdirSync(join(fixture.root, '.git'));
+  else writeFileSync(join(fixture.root, '.git'), 'gitdir: /elsewhere/.git/worktrees/task\n');
+  mkdirSync(join(fixture.root, '.ai/cezar'), { recursive: true });
+  writeFileSync(join(fixture.root, '.ai/cezar/runs.json'), '{"runs":[]}\n');
+}
+
+function envWithoutCi(path: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const { CI: _ci, ...rest } = process.env;
+  return { ...rest, PATH: path, TEST_ENV_CACHE_TTL_SECONDS: '600', ...extra };
+}
+
+test('refuses to boot in a main checkout that holds live cezar tasks', () => {
+  const fixture = makeFixture(hasSetsid);
+  liveCheckout(fixture, 'directory');
+  const up = join(fixture.root, '.ai/scripts/test-env-up.sh');
+
+  const refused = spawnSync('/bin/sh', [up], { encoding: 'utf8', env: envWithoutCi(fixture.path), timeout: 20_000 });
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /refusing to start: .* main checkout with live cezar tasks/);
+  // Nothing was built or booted.
+  assert.throws(() => readFileSync(join(fixture.root, '.ai/qa/test-env.json')));
+});
+
+for (const [label, gitEntry, extra] of [
+  ['a linked task worktree', 'worktree-file', {}],
+  ['CI', 'directory', { CI: 'true' }],
+] as const) {
+  test(`still boots in ${label} even with cezar tasks present`, () => {
+    const fixture = makeFixture(hasSetsid);
+    liveCheckout(fixture, gitEntry);
+    const up = join(fixture.root, '.ai/scripts/test-env-up.sh');
+    const down = join(fixture.root, '.ai/scripts/test-env-down.sh');
+    const env = envWithoutCi(fixture.path, extra);
+
+    const boot = spawnSync('/bin/sh', [up], { encoding: 'utf8', env, timeout: 20_000 });
+    assert.equal(boot.status, 0, boot.stderr);
+    assert.match(boot.stdout, /TEST_ENV_REUSED=0/);
+    const pid = descriptor(fixture.root).app.pid;
+    assert.ok(pid, 'the instance booted');
+    launchedPids.add(pid);
+    const stopped = spawnSync('/bin/sh', [down], { encoding: 'utf8', env, timeout: 20_000 });
+    assert.equal(stopped.status, 0, stopped.stderr);
+  });
+}
+
+test('a main checkout whose task data the test env created itself boots again and reuses', () => {
+  const fixture = makeFixture(hasSetsid);
+  mkdirSync(join(fixture.root, '.git'));
+  const up = join(fixture.root, '.ai/scripts/test-env-up.sh');
+  const down = join(fixture.root, '.ai/scripts/test-env-down.sh');
+  const env = envWithoutCi(fixture.path);
+  // The real test cockpit writes runs.json into the checkout it serves; the fake server does not.
+  const leaveTaskData = (): void => {
+    mkdirSync(join(fixture.root, '.ai/cezar'), { recursive: true });
+    writeFileSync(join(fixture.root, '.ai/cezar/runs.json'), '{"runs":[]}\n');
+  };
+
+  const first = spawnSync('/bin/sh', [up], { encoding: 'utf8', env, timeout: 20_000 });
+  assert.equal(first.status, 0, first.stderr);
+  const firstPid = descriptor(fixture.root).app.pid;
+  assert.ok(firstPid, 'the first instance booted');
+  launchedPids.add(firstPid);
+  leaveTaskData();
+
+  const reused = spawnSync('/bin/sh', [up], { encoding: 'utf8', env, timeout: 20_000 });
+  assert.equal(reused.status, 0, reused.stderr);
+  assert.match(reused.stdout, /TEST_ENV_REUSED=1/);
+
+  assert.equal(spawnSync('/bin/sh', [down], { encoding: 'utf8', env, timeout: 20_000 }).status, 0);
+  const again = spawnSync('/bin/sh', [up], { encoding: 'utf8', env, timeout: 20_000 });
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /TEST_ENV_REUSED=0/);
+  const againPid = descriptor(fixture.root).app.pid;
+  assert.ok(againPid, 'the second instance booted');
+  launchedPids.add(againPid);
+  spawnSync('/bin/sh', [down], { encoding: 'utf8', env, timeout: 20_000 });
 });

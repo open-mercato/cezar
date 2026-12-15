@@ -1,11 +1,11 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { AgentBrowser, cezarCli, fixtureServeEnv, getJson, stopFixtureServer } from './agent-browser'
+import { AgentBrowser, cezarCli, fixtureServeEnv, getJson } from './agent-browser'
 
 /**
  * The `gemini` runner (#581, spec 2026-09-19-runner-seam-native-backends Phase 2 Step 7) end to end
@@ -106,9 +106,10 @@ beforeAll(async () => {
   browser.waitForFunction(`document.querySelector('[data-slot="review-panel"]') !== null`)
 }, 180_000)
 
-afterAll(async () => {
+afterAll(() => {
   browser?.close()
-  await stopFixtureServer(server, dataRoot)
+  server?.kill()
+  if (dataRoot) rmSync(dataRoot, { recursive: true, force: true })
 })
 
 describe('a task on the gemini runner (dry run)', () => {

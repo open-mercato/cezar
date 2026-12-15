@@ -88,6 +88,14 @@ describe('harness API', () => {
       body: JSON.stringify(body),
     });
 
+  it('validates harness path parameters before looking up a run', async () => {
+    const path = '/api/v1/runs/invalid!id/harness';
+    expect((await apiRequest(app, path)).status).toBe(400);
+    expect((await apiRequest(app, '/api/v1/runs/valid/harness/invocations/' + 'x'.repeat(513))).status).toBe(400);
+    expect((await post(path + '/accept-contested', { reason: 'Reviewed locally' })).status).toBe(400);
+    expect((await post(path + '/council-decision', { action: 'retry' })).status).toBe(400);
+  });
+
   describe('the instance feature flag (off by default)', () => {
     const disable = () => vi.stubEnv('CEZ_MULTI_MODEL', '0');
 

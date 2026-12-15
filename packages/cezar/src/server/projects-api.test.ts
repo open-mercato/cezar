@@ -1067,8 +1067,8 @@ describe('workspace projects API', () => {
       // §2 — the bookmarklet contract) plus the two new additive fields, and
       // nothing else. `latestVersion` is absent while no update is known.
       // `disk` is additive too (9cdcedc3, BACKWARD_COMPATIBILITY.md §2) and absent only where
-      // statfs cannot answer.
-      expect(Object.keys(body).filter((key) => key !== 'disk').sort()).toEqual(
+      // statfs cannot answer. `build` (item-c8c69a) is absent without a web build or dist stamp.
+      expect(Object.keys(body).filter((key) => key !== 'disk' && key !== 'build').sort()).toEqual(
         [
           'bootProject',
           'capabilities',
@@ -1094,6 +1094,7 @@ describe('workspace projects API', () => {
         localHandoff: true,
         terminal: true,
         designMode: true,
+        designPicker: 'mirror',
         followups: false,
         projectWorkspace: true,
         phonePairing: true,

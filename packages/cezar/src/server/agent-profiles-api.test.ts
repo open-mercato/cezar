@@ -2,18 +2,28 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { agentFallbackPolicySchema } from '@open-mercato/cezar-contract';
+import { agentAccountStatusResponseSchema, agentFallbackPolicySchema, agentProfileSchema } from '@open-mercato/cezar-contract';
 import type { AgentAccountStatusResponse, AgentProfilesResponse, AgentProfileResponse } from '@open-mercato/cezar-contract';
 import { agentAccountsPath } from '../paths.ts';
+import { runInRelayScope } from '../relay/scope.ts';
 import { RunStore } from '../runs/store.ts';
 import { RunManager } from '../workflows/run.ts';
 import { loadAgentAccounts, mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
+import * as agentAccounts from '../workspace/agent-accounts.ts';
+import { replaceApiKeyAccount } from '../workspace/agent-api-keys.ts';
+import { putAgentFallbackPolicy } from '../workspace/agent-fallback.ts';
 import { clearProjectProbeCache, listProjects, registerProject } from '../workspace/projects.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
+import { resolveProfileEnvForRoot } from '../workspace/agent-profiles.ts';
+import { buildChildEnv } from '../core/agent-env.ts';
+import { managedClaudeLaunchAuth } from '../core/process-launch.ts';
+import { apiKeySession } from '../core/api-key-session.ts';
+import { managerAccountLimit } from '../managers/account-limit.ts';
 import { PROFILE_CAPABLE_PROVIDERS } from '../core/agent-profiles.ts';
 import { ProviderAuthService } from '../core/provider-auth.ts';
 import { RunnerModelCatalog } from '../core/runner-model-catalog.ts';
 import { ProjectContexts } from './project-context.ts';
+import { unavailableProviderMessage, withSelectedAccounts } from './provider-action-gate.ts';
 import { createApp, WorkspaceEventBus, type ServerDeps } from './server.ts';
 
 // `resolveClaudeBin` probes the real machine for an install that is off PATH, so the claude
@@ -67,6 +77,7 @@ describe('agent profiles API', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     store.flush();
     // Boot warming can still be writing into `home` as the test ends; retry instead of ENOTEMPTY.
     for (const dir of [home, repoRoot]) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -108,6 +119,349 @@ describe('agent profiles API', () => {
     writeFileSync(join(dir, 'settings.json'), '{}', 'utf8');
     return dir;
   };
+
+  describe('API-key account', () => {
+    const route = '/api/v1/workspace/agent-profiles/api-key';
+    const endpoint = 'https://api.openai.com/v1';
+    const gateway = 'https://gateway.example.test/v1';
+    const key = 'fixture-original-key';
+    const replacement = 'fixture-replacement-key';
+    const model = 'vendor/model';
+    const fetcher = vi.fn<typeof fetch>();
+    const models = () => Response.json({ data: [{ id: model }] });
+    const inference = () => Response.json({
+      id: 'resp_fixture', object: 'response', status: 'completed', model,
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }],
+    });
+
+    beforeEach(() => {
+      fetcher.mockReset();
+      fetcher.mockImplementation(async (_url, init) => new Headers(init?.headers).get('authorization') === `Bearer ${key}`
+        ? models()
+        : Response.json({ message: 'Bad key' }, { status: 403 }));
+      vi.stubGlobal('fetch', fetcher);
+    });
+
+    it('refuses task admission when the vault belongs to an older account incarnation', async () => {
+      const { body: { profile } } = await send('POST', route, {
+        provider: 'codex', endpoint, key, label: 'Gateway',
+      });
+      const auth = { profileStatus: vi.fn(), forgetProfileStatus: vi.fn() };
+      const judge = () => withSelectedAccounts({ providers: [{ provider: 'codex', status: 'connected' }] },
+        ['codex'], { profileFor: () => profile.id }, auth);
+      expect(unavailableProviderMessage(['codex'], await judge())).toBeNull();
+      await mergeWriteAgentAccounts((accounts) => {
+        accounts.accounts.find(({ id }) => id === profile.id)!.apiKeyIncarnation = '5eb4a489-0fde-4916-9791-ecf20f493511';
+      });
+      expect(unavailableProviderMessage(['codex'], await judge())).toEqual(expect.stringContaining('account "Gateway" is not signed in'));
+      expect(auth.profileStatus).not.toHaveBeenCalled();
+    });
+
+    it('uses the project backup for a held implicit account and honors an explicit pick', async () => {
+      const create = (label: string, key: string, saveWithoutCredit = false) =>
+        send('POST', route, { provider: 'codex', endpoint, key, label, saveWithoutCredit });
+      fetcher.mockImplementation(async (_url, init) => {
+        const auth = new Headers(init?.headers).get('authorization');
+        if (auth === `Bearer ${key}`) return models();
+        return new Response(null, { status: auth?.startsWith('Bearer fixture-held-') ? 402 : 401 });
+      });
+      const primary = (await create('Primary', 'fixture-held-primary', true)).body.profile;
+      const heldBackup = (await create('Held backup', 'fixture-held-backup', true)).body.profile;
+      const backup = (await create('Backup', key)).body.profile;
+      await mergeWriteAgentAccounts((accounts) => { accounts.defaults.codex = primary.id; });
+
+      const startRun = vi.fn((_workflow: unknown, input: { task: string }) =>
+        store.createRun({ title: input.task, workflow: 'quick-task', task: input.task, steps: [] }));
+      const app = makeApp({ manager: { startRun, accountHolds: () => ({ deadline: new Set<string>() }) } as unknown as RunManager });
+      const start = (agentProfile?: string) => apiRequest(app, '/api/v1/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ task: 'Do the work', workflow: 'quick-task', runner: 'codex', model: 'primary/model', agentProfile }),
+      });
+
+      expect((await start()).status).toBe(409);
+      await putAgentFallbackPolicy(repoRoot, {
+        expectedRevision: 0, expectedIncarnation: null, enabled: true,
+        candidates: [
+          { provider: 'codex', profileId: heldBackup.id },
+          { provider: 'codex', profileId: backup.id, model: 'backup/model' },
+        ],
+      });
+      expect((await start(primary.id)).status).toBe(409);
+      expect(startRun).not.toHaveBeenCalled();
+      expect((await start()).status).toBe(201);
+      const { addedAt: agentProfileAddedAt, apiKeyIncarnation: agentProfileIncarnation } =
+        (await loadAgentAccounts()).accounts.find((account) => account.id === backup.id)!;
+      expect(startRun).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        runner: 'codex', agentProfile: backup.id, agentProfileAddedAt, agentProfileIncarnation, model: 'backup/model',
+        startupFallback: { from: 'codex · Primary', to: 'codex · Backup' },
+      }));
+      expect((await start(backup.id)).status).toBe(201);
+      expect(startRun).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+        runner: 'codex', agentProfile: backup.id, agentProfileAddedAt, agentProfileIncarnation, model: 'primary/model',
+      }));
+
+      await mergeWriteAgentAccounts((accounts) => { accounts.defaults.codex = backup.id; });
+      expect((await start()).status).toBe(201);
+      expect(startRun).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+        runner: 'codex', agentProfile: backup.id, agentProfileAddedAt, agentProfileIncarnation, model: 'primary/model',
+      }));
+    });
+
+    it('checks before creating, isolates the key and keeps it through a failed replacement', async () => {
+      const bad = await send('POST', route, { provider: 'codex', endpoint, key: replacement, label: 'Gateway' });
+      expect(bad).toMatchObject({ status: 422, body: { problem: 'invalid-key' } });
+      expect((await loadAgentAccounts()).accounts).toEqual([]);
+
+      const created = await send('POST', route, { provider: 'codex', endpoint, key, label: 'Gateway' });
+      expect(created.status).toBe(201);
+      expect(fetcher.mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true);
+      const profile = created.body.profile;
+      expect(profile.apiKey).toEqual({ endpoint, state: 'connected', lastFour: '-key', models: [model] });
+      expect(agentProfileSchema.parse(profile)).toHaveProperty('endpointModels', [model]);
+      expect(profile.status).toMatchObject({ status: 'connected', profileId: profile.id });
+      expect(JSON.stringify(await list())).not.toContain(key);
+      const file = join(profile.path, 'config.toml');
+      expect(readFileSync(file, 'utf8')).toContain('wire_api = "responses"');
+      expect(readFileSync(file, 'utf8')).not.toContain(key);
+      const vaultFile = join(home, 'agent-credentials', `codex-${profile.id}.json`);
+      expect(readFileSync(vaultFile, 'utf8')).not.toContain(key);
+      const { env } = await resolveProfileEnvForRoot(repoRoot, 'codex', profile.id);
+      expect(env.CEZAR_ENDPOINT_API_KEY).toBe(key);
+      expect(buildChildEnv({ backend: 'codex', extraEnv: env }).CEZAR_ENDPOINT_API_KEY).toBeUndefined();
+      expect(buildChildEnv({ backend: 'codex', source: { CEZ_AGENT_ENV_FULL: '1', ...env } }).CEZAR_ENDPOINT_API_KEY).toBeUndefined();
+      expect((await resolveProfileEnvForRoot(repoRoot, 'claude')).env).toEqual({});
+      const replaceRoute = `/api/v1/workspace/agent-profiles/${profile.id}/api-key`;
+      expect((await send('PUT', replaceRoute, { endpoint, key: replacement })).body).toMatchObject({ problem: 'probe-required' });
+      fetcher.mockImplementationOnce(async () => models());
+      expect(await send('PUT', replaceRoute, { endpoint, key: replacement, model, allowInference: true }))
+        .toMatchObject({ status: 422, body: { problem: 'model-check-failed' } });
+      for (const [status, problem] of [[401, 'invalid-key'], [402, 'no-credit'], [403, 'invalid-key']] as const) {
+        fetcher.mockImplementationOnce(async () => new Response(null, { status }));
+        const failed = await send('PUT', replaceRoute, { endpoint, key: replacement, model, allowInference: true, saveWithoutCredit: true });
+        expect(failed).toMatchObject({ status: 422, body: { problem } });
+      }
+      expect((await resolveProfileEnvForRoot(repoRoot, 'codex', profile.id)).env.CEZAR_ENDPOINT_API_KEY).toBe(key);
+
+      const events: unknown[] = [];
+      const session = apiKeySession('codex', { cwd: repoRoot, env, userPrompt: 'test' }, (event) => events.push(event));
+      session?.onEvent({ type: 'error', message: `unexpected status 402 Payment Required: ${key}` });
+      await expect(session?.settle(Promise.reject(new Error(`unexpected status 402: ${key}`)))).rejects.toThrow('credit balance is too low');
+      expect(JSON.stringify(events)).not.toContain(key);
+      expect((await managerAccountLimit(() => undefined, 'codex', profile.id)).endpointState).toBe('no-credit');
+      expect((await list()).profiles.find((item) => item.id === profile.id)?.apiKey?.state).toBe('no-credit');
+      expect(() => apiKeySession('codex', { cwd: repoRoot, env: { CEZAR_ENDPOINT_STATE: 'no-credit' }, userPrompt: 'test' })).toThrow('credit balance is too low');
+
+      const statusRoute = `/api/v1/workspace/agent-profiles/${profile.id}/status?refresh=1&recheck=1`;
+      const recheckRoute = `${replaceRoute}/recheck`;
+      fetcher.mockClear();
+      expect(await (await apiRequest(makeApp(), statusRoute)).json()).toMatchObject({ status: { status: 'disconnected' } });
+      expect(fetcher).not.toHaveBeenCalled();
+      fetcher.mockImplementationOnce(async () => models());
+      expect(await send('POST', recheckRoute, { allowInference: true, model })).toMatchObject({ status: 422, body: { problem: 'model-check-failed' } });
+      fetcher.mockImplementationOnce(async () => new Response(null, { status: 402 }));
+      expect(await send('POST', recheckRoute, { allowInference: true, model })).toMatchObject({ status: 422, body: { problem: 'no-credit' } });
+      expect((await managerAccountLimit(() => undefined, 'codex', profile.id)).endpointState).toBe('no-credit');
+      fetcher.mockImplementationOnce(async () => inference());
+      expect((await send('POST', recheckRoute, { allowInference: true, model })).body.profile.apiKey?.state).toBe('connected');
+
+      fetcher.mockImplementationOnce(async () => inference());
+      const changed = await send('PUT', replaceRoute, { endpoint: 'https://other.example.test/api', key: replacement, model, allowInference: true });
+      expect(changed.body.profile.apiKey?.state).toBe('connected');
+      session?.onEvent({ type: 'error', message: 'unexpected status 403 Forbidden' });
+      await session?.settle(Promise.resolve({ text: '', toolCalls: [], tokensUsed: 0 }));
+      expect((await managerAccountLimit(() => undefined, 'codex', profile.id)).endpointState).toBe('connected');
+
+      const latest = await resolveProfileEnvForRoot(repoRoot, 'codex', profile.id);
+      const rejected = apiKeySession('codex', { cwd: repoRoot, env: latest.env, userPrompt: 'test' });
+      await expect(rejected?.settle(Promise.reject(new Error('unexpected status 401 Unauthorized')))).rejects.toThrow('authentication failed');
+      expect((await list()).profiles.find((item) => item.id === profile.id)?.apiKey?.state).toBe('key-rejected');
+      expect(await (await apiRequest(makeApp(), statusRoute)).json()).toMatchObject({ status: { status: 'disconnected' } });
+      fetcher.mockImplementationOnce(async () => inference());
+      expect((await send('POST', recheckRoute, { allowInference: true, model })).body.profile.apiKey?.state).toBe('connected');
+
+      const out = await send('DELETE', replaceRoute);
+      expect(out.body.profile.apiKey?.state).toBe('signed-out');
+      expect(out.body.profile.apiKey).not.toHaveProperty('lastFour');
+      expect(readFileSync(vaultFile, 'utf8')).not.toContain('ciphertext');
+      expect(readFileSync(file, 'utf8')).not.toContain('base_url');
+      expect((await loadAgentAccounts()).accounts.map((entry) => entry.id)).toContain(profile.id);
+    });
+
+    it('uses Anthropic x-api-key for a compatible Messages endpoint', async () => {
+      fetcher.mockImplementation(async (url, init) => {
+        expect(String(url)).toBe('https://gateway.example.test/v1/messages');
+        const headers = new Headers(init?.headers);
+        expect(headers.get('anthropic-version')).toBe('2023-06-01');
+        return headers.get('x-api-key') === key
+          ? Response.json({ content: [{ type: 'text', text: 'OK' }] })
+          : new Response(null, { status: 401 });
+      });
+      const created = await send('POST', route, {
+        provider: 'claude', endpoint: 'https://gateway.example.test/', key, label: 'Endpoint', model, allowInference: true,
+      });
+      expect(created.status).toBe(201);
+      const { id, path } = created.body.profile;
+      const { env } = await resolveProfileEnvForRoot(repoRoot, 'claude', id);
+      expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: path, ANTHROPIC_API_KEY: key, ANTHROPIC_AUTH_TOKEN: '' });
+      expect(JSON.parse(readFileSync(join(path, 'settings.json'), 'utf8'))).toEqual({ env: { ANTHROPIC_BASE_URL: 'https://gateway.example.test' } });
+      const child = buildChildEnv({ backend: 'claude', extraEnv: env });
+      expect(child.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(managedClaudeLaunchAuth(env)).toEqual({ provider: 'claude', auth: 'x-api-key', key, baseUrl: 'https://gateway.example.test' });
+    });
+
+    it.each(['malformed config', 'missing folder'])('revokes the key despite a %s', async (failure) => {
+      const created = await send('POST', route, { provider: 'codex', endpoint, key, label: 'Gateway' });
+      const { id, path } = created.body.profile;
+      const config = join(path, 'config.toml');
+      if (failure === 'malformed config') writeFileSync(config, '[invalid');
+      else rmSync(path, { recursive: true, force: true });
+
+      const out = await send('DELETE', `/api/v1/workspace/agent-profiles/${id}/api-key`);
+      expect(out).toMatchObject({ status: 200, body: { profile: { apiKey: { state: 'signed-out' } } } });
+      expect(readFileSync(join(home, 'agent-credentials', `codex-${id}.json`), 'utf8')).not.toContain('ciphertext');
+      expect((await resolveProfileEnvForRoot(repoRoot, 'codex', id)).env).not.toHaveProperty('CEZAR_ENDPOINT_API_KEY');
+      if (failure === 'malformed config') {
+        expect(out.body).toHaveProperty('warning', expect.any(String));
+        expect(readFileSync(config, 'utf8')).toBe('[invalid');
+      }
+    });
+
+    it.each(['local', 'paired phone'])('revokes the key when %s removes an account whose missing folder cannot be verified', async (client) => {
+      const input = { provider: 'codex', endpoint, key, label: 'Gateway' };
+      const created = await send('POST', route, input);
+      expect(created.status).toBe(201);
+      const { id, path } = created.body.profile;
+      const vaultFile = join(home, 'agent-credentials', `codex-${id}.json`);
+      const { addedAt } = (await loadAgentAccounts()).accounts.find((account) => account.id === id)!;
+      expect(existsSync(vaultFile)).toBe(true);
+      rmSync(path, { recursive: true, force: true });
+      await mergeWriteAgentAccounts((accounts) => {
+        accounts.accounts.find((account) => account.id === id)!.configDir = join(home, 'old-agent-homes', id);
+      });
+
+      const remove = () => send('DELETE', `/api/v1/workspace/agent-profiles/${id}`);
+      expect(await (client === 'paired phone' ? runInRelayScope({ deviceId: 'phone' }, remove) : remove())).toEqual({
+        status: 200, body: { removed: true, id },
+      });
+      expect(existsSync(vaultFile)).toBe(false);
+      fetcher.mockClear();
+      await expect(replaceApiKeyAccount({ provider: 'codex', id, path, addedAt }, {
+        endpoint, key: replacement, model, allowInference: true,
+      })).resolves.toBe('check-failed');
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(existsSync(vaultFile)).toBe(false);
+      expect(await send('POST', route, input)).toMatchObject({ status: 201, body: { profile: { id } } });
+    });
+
+    it('a paired phone can revoke a managed key without deleting an unverified folder', async () => {
+      const created = await send('POST', route, { provider: 'codex', endpoint, key, label: 'Gateway' });
+      const { id } = created.body.profile;
+      const outside = claudeDir('outside-agent-homes');
+      await mergeWriteAgentAccounts((accounts) => {
+        accounts.accounts.find((account) => account.id === id)!.configDir = outside;
+      });
+      const removed = await runInRelayScope({ deviceId: 'phone' }, () => send('DELETE', `/api/v1/workspace/agent-profiles/${id}`));
+      expect(removed).toEqual({ status: 200, body: { removed: true, id } });
+      expect(existsSync(join(outside, 'settings.json'))).toBe(true);
+      expect(existsSync(join(home, 'agent-credentials', `codex-${id}.json`))).toBe(false);
+    });
+
+    it('leaves a pre-existing vault record intact when enrollment collides', async () => {
+      const input = { provider: 'codex', endpoint, key, label: 'Gateway' };
+      const created = await send('POST', route, input);
+      const { id, path } = created.body.profile;
+      const vaultFile = join(home, 'agent-credentials', `codex-${id}.json`);
+      const previous = readFileSync(vaultFile, 'utf8');
+      await mergeWriteAgentAccounts((store) => { store.accounts = []; });
+      rmSync(path, { recursive: true, force: true });
+
+      expect((await send('POST', route, input)).status).toBe(500);
+      expect(existsSync(vaultFile)).toBe(true);
+      expect(readFileSync(vaultFile, 'utf8')).toBe(previous);
+      expect(existsSync(path)).toBe(false);
+    });
+
+    it('checks a custom endpoint only with a model and consent, and can save without credit', async () => {
+      fetcher.mockImplementation(async (url, init) => {
+        expect(String(url)).toBe(`${gateway}/responses`);
+        expect(JSON.parse(String(init?.body))).toEqual({ model, input: 'Hi', max_output_tokens: 16, store: false });
+        return Response.json({ message: 'Insufficient funds' }, { status: 402 });
+      });
+      const input = { provider: 'codex', endpoint: gateway, key, label: 'Endpoint' };
+      expect((await send('POST', route, input)).body).toEqual({ problem: 'model-required' });
+      for (const allowInference of [undefined, false]) {
+        expect((await send('POST', route, { ...input, model, allowInference })).body).toEqual({ problem: 'probe-required' });
+      }
+      expect(fetcher).not.toHaveBeenCalled();
+      expect((await send('POST', route, { ...input, model, allowInference: true })).body).toEqual({ problem: 'no-credit' });
+      expect((await loadAgentAccounts()).accounts).toHaveLength(0);
+      const saved = await send('POST', route, { ...input, model, allowInference: true, saveWithoutCredit: true });
+      expect(saved.body.profile.apiKey).toMatchObject({ state: 'no-credit', models: [model] });
+    });
+
+    it.each(['missing', 'public'])('keeps catalog refresh separate from confirmed inference for a %s catalog', async (catalog) => {
+      const listedModel = 'new/from-catalog';
+      fetcher.mockImplementation(async (url) => String(url).endsWith('/models')
+        ? catalog === 'public' ? Response.json({ data: [{ id: listedModel }] }) : new Response(null, { status: 404 })
+        : inference());
+      const created = await send('POST', route, {
+        provider: 'codex', endpoint: gateway, key, model, allowInference: true, label: 'Endpoint',
+      });
+      expect(created).toMatchObject({ status: 201, body: { profile: { apiKey: { state: 'connected' } } } });
+
+      fetcher.mockClear();
+      const { id } = created.body.profile;
+      const status = await apiRequest(makeApp(), `/api/v1/workspace/agent-profiles/${id}/status?recheck=1`);
+      expect(status.status).toBe(200);
+      const body = agentAccountStatusResponseSchema.parse(await status.json());
+      expect(body).toMatchObject({ status: { status: 'connected' } });
+      expect(body.inferenceRequired).toBe(catalog === 'missing' ? true : undefined);
+      expect(fetcher.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([[`${gateway}/models`, undefined]]);
+      expect((await list()).profiles.find((item) => item.id === id)?.endpointModels).toEqual([catalog === 'public' ? listedModel : model]);
+      const paid = await send('POST', `/api/v1/workspace/agent-profiles/${id}/api-key/recheck`, { allowInference: true });
+      expect(paid).toMatchObject({ status: 200, body: { profile: { apiKey: { state: 'connected' } } } });
+      expect(fetcher.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
+    });
+
+    it.each([
+      [401, 'invalid-key'],
+      [403, 'invalid-key'],
+      [402, 'no-credit'],
+    ] as const)('reports catalog HTTP %s without changing account sign-in or its models', async (status, problem) => {
+      fetcher.mockImplementation(async (url) => String(url).endsWith('/models')
+        ? new Response(null, { status })
+        : inference());
+      const created = await send('POST', route, {
+        provider: 'codex', endpoint: gateway, key, model, allowInference: true, label: 'Endpoint',
+      });
+      expect(created.status).toBe(201);
+      fetcher.mockClear();
+
+      const { id } = created.body.profile;
+      const response = await apiRequest(makeApp(), `/api/v1/workspace/agent-profiles/${id}/status?recheck=1`);
+      expect(response.status).toBe(200);
+      expect(agentAccountStatusResponseSchema.parse(await response.json())).toMatchObject({
+        status: { status: 'connected' }, modelRefreshProblem: problem,
+      });
+      expect((await list()).profiles.find((item) => item.id === id)?.apiKey).toMatchObject({
+        state: 'connected', models: [model],
+      });
+      expect(fetcher.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([[`${gateway}/models`, undefined]]);
+    });
+
+    it('refuses invalid URLs and does not send keys across redirects', async () => {
+      const input = { provider: 'codex', key };
+      for (const endpoint of ['http://gateway.example.test/api', 'https://user:pass@gateway.example.test', 'https://gateway.example.test/?key=abc']) {
+        expect((await send('POST', route, { ...input, endpoint })).body).toEqual({ problem: 'invalid-url' });
+      }
+      expect(fetcher).not.toHaveBeenCalled();
+      fetcher.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: 'https://elsewhere.test' } }));
+      expect((await send('POST', route, { ...input, endpoint })).body).toEqual({ problem: 'invalid-url' });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(fetcher).toHaveBeenCalledWith(`${endpoint}/models`, expect.objectContaining({ redirect: 'manual' }));
+    });
+  });
 
   describe('fallback policy project availability', () => {
     const path = '/api/v1/workspace/agent-profiles/fallback-policy';
@@ -340,6 +694,29 @@ describe('agent profiles API', () => {
       });
       expect(status).toBe(200);
       expect(body.profile.path).toBe(moved);
+    });
+
+    it.each(['folder', 'label'])('does not patch a replacement API-key account’s %s', async (field) => {
+      const profile = await create('Work', claudeDir('claude-old'));
+      const configDir = claudeDir('new-api-key-account');
+      const realWrite = mergeWriteAgentAccounts;
+      const replace = vi.spyOn(agentAccounts, 'mergeWriteAgentAccounts').mockImplementationOnce(async (mutate) => {
+        await realWrite((store) => {
+          const entry = store.accounts.find(({ id }) => id === profile.id)!;
+          // A replacement may reuse both the slug and timestamp.
+          Object.assign(entry, { configDir, label: 'New account', apiKeyAccount: true,
+            apiKeyIncarnation: '5eb4a489-0fde-4916-9791-ecf20f493511' });
+        });
+        return realWrite(mutate);
+      });
+      try {
+        const change = field === 'folder' ? { configDir: claudeDir('claude-moved') } : { label: 'Stale label' };
+        expect((await send('PATCH', `/api/v1/workspace/agent-profiles/${profile.id}`, change)).status).toBe(409);
+        expect((await loadAgentAccounts()).accounts.find(({ id }) => id === profile.id))
+          .toMatchObject({ configDir, label: 'New account', apiKeyAccount: true });
+      } finally {
+        replace.mockRestore();
+      }
     });
 
     it('refuses a folder another account already uses', async () => {

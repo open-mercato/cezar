@@ -62,7 +62,7 @@ describe('webhook history navigation and mobile boundaries', () => {
     expect(browser.evaluate("document.activeElement?.getAttribute('aria-label')?.startsWith('More actions for')")).toBe(true)
   })
   it.each([
-    ['Add receiver', 'Webhook guide'],
+    ['Add receiver', 'Mark as reviewed'],
     ['Edit', 'History'],
     ['Activate', 'Send test'],
   ])('restores %s after Escape and preserves the next Tab destination', (label, next) => {
@@ -202,7 +202,7 @@ describe('webhook history navigation and mobile boundaries', () => {
     settle()
     expect(browser.evaluate("document.activeElement?.textContent.trim()")).toBe('Add receiver')
     browser.press('Tab')
-    expect(browser.evaluate("document.activeElement?.textContent.trim()")).toBe('Webhook guide')
+    expect(browser.evaluate("document.activeElement?.textContent.trim()")).toBe('Mark as reviewed')
   })
 
 })

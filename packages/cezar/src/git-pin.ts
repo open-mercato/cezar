@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './core/process-launch.ts';
 import { closeSync, constants, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeSync } from 'node:fs';
 import { readHarnessFsEntry } from './fs-read.ts';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';

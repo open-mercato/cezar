@@ -1095,6 +1095,17 @@ describe('harness driver — standard fix-issue graph', { timeout: 30_000 }, () 
     expect(ledger?.phases.find((p) => p.id === 'qualify')?.status).toBe('failed');
   });
 
+  it('bounds result recovery even when the opening braces never close', async () => {
+    const h = makeHarness(dir);
+    h.agentBehavior.set('qualify', (req) => {
+      const result = JSON.stringify({ outcome: 'work_needed', evidence: 'bug reproduced on main' });
+      writeFileSync(req.resultPath, '{'.repeat(20) + result);
+      return null;
+    });
+    expect(await runHarnessDriver(h.host, input, h.deps)).toMatch(/qualify/);
+    expect(h.calls.map((call) => call.id)).not.toContain('implement');
+  });
+
   it('guard: rejects an oversized phase artifact without parsing it into memory', async () => {
     const h = makeHarness(dir);
     let attempts = 0;

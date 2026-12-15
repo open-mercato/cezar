@@ -110,3 +110,8 @@ export function myMessageTime(ts: string | undefined): string {
   const date = new Date(ts)
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 }
+
+/** "New message" / "3 new messages": what Latest says while something arrived below the reader. */
+export function freshLabel(count: number): string {
+  return count === 1 ? 'New message' : `${count} new messages`
+}

@@ -1,5 +1,5 @@
 
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from '../core/process-launch.ts';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';

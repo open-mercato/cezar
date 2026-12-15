@@ -1,4 +1,5 @@
-import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn } from '../core/process-launch.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   existsSync,

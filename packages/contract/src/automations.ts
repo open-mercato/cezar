@@ -30,12 +30,14 @@ import { automationScheduleSchema, automationSchedulesSchema } from './automatio
 
 // ---- the definition ------------------------------------------------------------------------
 
-/** The GitHub activity an automation reacts to. Nine events, all bounded polls — never a webhook. */
+/** The GitHub activity an automation reacts to. Eleven events, all bounded polls — never a webhook. */
 export const automationEventSchema = z.enum([
   'pull_request.opened',
   'issue.opened',
   'issue.labeled',
   'issue.unlabeled',
+  'pull_request.labeled',
+  'pull_request.unlabeled',
   'pull_request.reviewed',
   'pull_request.review_requested',
   'pull_request.rereview_requested',
@@ -77,7 +79,7 @@ export const automationFiltersSchema = z.object({
   allLabels: z.array(z.string()).optional(),
   anyLabels: z.array(z.string()).optional(),
   excludeLabels: z.array(z.string()).optional(),
-  /** Required for the two label events — the server rejects a definition without it. */
+  /** Required for the four label events — the server rejects a definition without it. */
   changedLabels: z.array(z.string()).optional(),
   /** The GitHub logins a review event must name — the reviewer for `pull_request.reviewed`, the
    *  requested reviewer for the two `review_requested` events. Optional: an empty filter means
@@ -126,7 +128,7 @@ export type AutomationDispatch = z.infer<typeof automationDispatchSchema>;
  *    stores and answers it plainly, so it stays optional.
  */
 export const automationTaskSchema = createRunInputBaseSchema
-  .omit({ task: true, images: true, todoId: true, systemPrompt: true, tags: true })
+  .omit({ task: true, images: true, todoId: true, systemPrompt: true, tags: true, baseBranch: true })
   .extend({
     /** The prompt template. `{{github.number}}`, `{{github.title}}`, `{{github.url}}` and
      *  `{{github.labels}}` are substituted per match; GitHub content is appended as untrusted

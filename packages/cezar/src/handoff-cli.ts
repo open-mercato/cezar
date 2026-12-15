@@ -1,15 +1,17 @@
 /**
  * `cez handoff …` — the CLI a running agent uses to keep its handoff journal (spec 007) current,
  * instead of hand-typing a python heredoc for every Progress-log line (agents-master I049: the
- * same script was retyped across 7+ runs). It only edits the file named by `CEZ_HANDOFF_FILE`,
- * which every agent process gets; no server, no network.
+ * same script was retyped across 7+ runs). Managed tasks send edits to the
+ * owning process so the journal is sanitized before any bytes reach disk.
  */
-import { readFileSync, writeFileSync } from 'node:fs';
-
-import { insertProgressLine, progressLine, replaceResumeNotes } from './handoff.ts';
+import { collectSecretValues, CredentialPublication } from './core/secret-redaction.ts';
+import { editPublishedHandoff } from './handoff-writer.ts';
+import { updateHandoffFile } from './handoff.ts';
 
 export interface HandoffCliEnv {
   CEZ_HANDOFF_FILE?: string;
+  CEZ_HANDOFF_SOCKET?: string;
+  CEZ_REDACT_SECRETS?: string;
 }
 
 export interface HandoffCliIo {
@@ -54,21 +56,13 @@ export async function runHandoffCommand(
     return 2;
   }
   let text: string;
-  try {
-    text = readFileSync(file, 'utf8');
-  } catch (err) {
-    io.error(`cez handoff: cannot read ${file}: ${(err as Error).message}`);
-    return 1;
-  }
-
-  let next: string;
   if (command === 'log') {
     const note = rest.join(' ').trim();
     if (!note) {
       io.error('cez handoff log: give the line to log, e.g. cez handoff log "tests pass"');
       return 2;
     }
-    next = insertProgressLine(text, progressLine(note, io.now()));
+    text = note;
   } else {
     // An argument (even "") wins; otherwise piped stdin; a bare `resume` at a terminal is a
     // usage error rather than a silent clear.
@@ -77,13 +71,21 @@ export async function runHandoffCommand(
       io.error('cez handoff resume: give the notes as an argument or on stdin ("" clears them)');
       return 2;
     }
-    next = replaceResumeNotes(text, notes);
+    text = notes;
   }
 
   try {
-    writeFileSync(file, next, 'utf8');
+    if (env.CEZ_HANDOFF_SOCKET) {
+      if (env.CEZ_HANDOFF_SOCKET === 'unavailable' || !await editPublishedHandoff(env.CEZ_HANDOFF_SOCKET, { operation: command, text })) {
+        io.error('cez handoff: the managed task journal is unavailable');
+        return 1;
+      }
+    } else {
+      const publication = env.CEZ_REDACT_SECRETS === '0' ? undefined : new CredentialPublication(collectSecretValues());
+      updateHandoffFile(file, command, text, io.now(), publication && ((value) => publication.redactText(value)));
+    }
   } catch (err) {
-    io.error(`cez handoff: cannot write ${file}: ${(err as Error).message}`);
+    io.error(`cez handoff: cannot update ${file}: ${(err as Error).message}`);
     return 1;
   }
   io.log(command === 'log' ? 'cez handoff: logged under ## Progress log' : 'cez handoff: ## Resume notes updated');

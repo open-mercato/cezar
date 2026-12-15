@@ -335,6 +335,28 @@ describe('update when idle', () => {
     expect(restart).toHaveBeenCalledTimes(1);
   });
 
+  it('a plain restart when idle keeps a pending update to another version', async () => {
+    service.scheduleWhenIdle('0.12.1');
+    service.restartActive({ whenIdle: true });
+    expect((await service.status()).scheduled?.target).toBe('0.12.1');
+    idle = true;
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+    expect(activeId(env)).toBe('0.12.1');
+  });
+
+  it('a plain restart now applies a pending update instead of dropping it', async () => {
+    service.scheduleWhenIdle('0.12.1');
+    service.restartActive({ whenIdle: false });
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+    expect(activeId(env)).toBe('0.12.1');
+  });
+
+  it('a plain restart with nothing pending restarts into the active install', async () => {
+    service.restartActive({ whenIdle: false });
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+    expect(activeId(env)).toBe('0.12.0');
+  });
+
   // A checkout shows `0.12.0-dev`; `cezar update` must still compare the raw `0.12.0`.
   it('cezar update from a checkout of the latest release is already up to date', async () => {
     vi.stubEnv('CEZ_HOME', home);

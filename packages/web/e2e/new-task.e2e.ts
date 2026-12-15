@@ -176,8 +176,6 @@ describe('the full-screen /new against a live dry-run server', () => {
     expect(browser.text('[data-slot="variants-pill"]')).toContain('×1')
     expect(browser.text('[data-slot="base-pill"]')).toBe('main')
     browser.screenshot(`${artifactsDir}/new-task-options.png`)
-    browser.press('Escape')
-    browser.waitForFunction(`document.querySelector('[data-slot="composer-options"]') === null`)
   })
 
   it('the source dropdown groups project skills first and picking one updates the pill', () => {
@@ -239,7 +237,6 @@ describe('the full-screen /new against a live dry-run server', () => {
 
     // Leave it picked: the next spec submits from here.
     pickSpecWriter()
-    browser.waitForFunction(`document.querySelector('[data-slot="source-menu"]') === null`)
     browser.waitForFunction(
       `document.querySelector('[data-slot="source-pill"]')?.textContent.includes('spec-writer')`,
     )

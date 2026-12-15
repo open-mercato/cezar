@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const GUARD_SCRIPT = `#!/usr/bin/env node
 import { lstatSync, realpathSync } from 'node:fs'
@@ -140,35 +141,13 @@ export function sandboxRuntimeCliPath(): string {
 
 function macosSandboxWrapper(cliPath: string, settingsPath: string): string {
   return `#!/usr/bin/env node
-import { spawn } from 'node:child_process'
-
 const command = process.argv[2]
 if (typeof command !== 'string') {
   process.stderr.write('[cez-harness] sandbox wrapper received no command\\n')
   process.exit(2)
 }
-const child = spawn(process.execPath, [
-  ${JSON.stringify(cliPath)},
-  '--settings',
-  ${JSON.stringify(settingsPath)},
-  '-c',
-  command,
-], {
-  cwd: process.cwd(),
-  env: process.env,
-  stdio: 'inherit',
-})
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => child.kill(signal))
-}
-child.on('error', (error) => {
-  process.stderr.write(\`[cez-harness] could not start sandbox runtime: \${error.message}\\n\`)
-  process.exit(2)
-})
-child.on('exit', (code, signal) => {
-  if (code !== null) process.exit(code)
-  process.exit(signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1)
-})
+process.argv = [process.execPath, ${JSON.stringify(cliPath)}, '--settings', ${JSON.stringify(settingsPath)}, '-c', command]
+await import(${JSON.stringify(pathToFileURL(cliPath).href)})
 `;
 }
 

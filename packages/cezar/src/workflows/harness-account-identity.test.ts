@@ -34,6 +34,7 @@ describe('ordinary and harness account identity', () => {
     manager.dispose();
     store.flush();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -113,6 +114,17 @@ describe('ordinary and harness account identity', () => {
     expect(await manager.startNow(queued.id)).toBe('started');
     const fresh = manager.startRun(TASK, { task: 'fresh', runner: 'claude' });
     expect(await manager.startNow(fresh.id)).toBe('held');
+  });
+
+  it('keeps task-level fallback off for fixed harness roles, including manager routing', () => {
+    vi.stubEnv('CEZ_MULTI_MODEL', '1');
+    const input: StartRunInput = {
+      task: 'Fix #1', runner: 'claude', startedByManager: { id: 'm1', name: 'Coding Manager' },
+      managerAgent: { note: 'chosen', routed: true, fallback: [{ provider: 'codex', profileId: 'default' }] },
+    };
+    expect(manager.startRun(TASK, input).fallbackPolicy?.routed).toBe(true);
+    const queued = manager.startRun(HARNESS, { ...input, harness: { issueId: '1' } });
+    expect(store.getRun(queued.id)?.fallbackPolicy).toBeUndefined();
   });
 
   it('guard: a fresh harness run still waits for an explicit reviewer account deadline', async () => {

@@ -29,7 +29,7 @@ const COMMITS = 200
 
 const RUN_ID = 'cccccccc-2222-4333-8444-ddddddddeeee'
 
-const MAIN = `document.querySelector('[data-slot="commit-row"]').closest('[data-slot="main"]')`
+const MAIN = `document.querySelector('[data-slot="main"]')`
 const rowCount = () => browser.count('[data-slot="commit-row"]')
 
 /** Fractional-layout slack for the fold measurement below. Deliberately tiny: the regression

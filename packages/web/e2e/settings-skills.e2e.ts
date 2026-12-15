@@ -67,23 +67,19 @@ describe('settings → skills against the live dry-run server', () => {
     browser.goto(`${baseUrl}${scoped('/settings/skills')}`)
     browser.waitForFunction(`document.querySelector('${row(ALPHA)}') !== null`)
 
-    // Seeded repo skills are project skills — tagged and emphasized in the catalog (#377).
+    // Seeded repo skills are project skills — tagged, emphasized, and ahead of every
+    // global/team skill in the list (#377).
     expect(browser.count(`${row(ALPHA)}[data-project="true"]`)).toBe(1)
     expect(browser.count(`${row(BETA)}[data-project="true"]`)).toBe(1)
-    // The catalog groups skills by repository. Both fixture skills belong to the local
-    // group, where enabled project entries are emphasized and ordered alphabetically.
-    const local = '[data-slot="skill-group"][data-group="local"]'
-    const projectSkills = browser.evaluate(
-      `[...document.querySelectorAll('${local} [data-slot="skill-row"][data-project="true"]')].map(row => row.dataset.skill)`,
-    ) as string[]
-    expect(projectSkills).toContain(ALPHA)
-    expect(projectSkills.indexOf(BETA)).toBeGreaterThan(projectSkills.indexOf(ALPHA))
-    const weight = browser.evaluate(`(() => {
-      const label = [...document.querySelectorAll('${row(ALPHA)}[data-enabled="true"] span')]
-        .find(span => span.childElementCount === 0 && span.textContent === '${ALPHA}')
-      return label ? Number(getComputedStyle(label).fontWeight) : 0
-    })()`)
-    expect(weight).toBeGreaterThanOrEqual(600)
+    const ordered = browser.evaluate(
+      `(() => {
+        const rows = [...document.querySelectorAll('[data-slot="skill-row"]')]
+        const firstGlobal = rows.findIndex((r) => !r.hasAttribute('data-project'))
+        const lastProject = rows.map((r) => r.hasAttribute('data-project')).lastIndexOf(true)
+        return firstGlobal === -1 || lastProject < firstGlobal
+      })()`,
+    )
+    expect(ordered).toBe(true)
 
     browser.click(row(ALPHA))
     browser.waitForFunction(

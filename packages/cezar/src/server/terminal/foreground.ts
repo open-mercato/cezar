@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../../core/process-launch.ts';
 
 /**
  * What a terminal session is RUNNING right now (spec `.ai/specs/2026-10-07-task-workspace.md`

@@ -15,7 +15,7 @@ import type {
 import type { AppType } from './app-type.ts';
 
 /**
- * `contract/harness.ts` must describe EXACTLY what the six harness routes send.
+ * `contract/harness.ts` must describe EXACTLY what the seven harness routes send.
  *
  * Same guard as its siblings, same reasoning: both directions, because one-way assignability is
  * green on real drift, and `InferResponseType` reads what the ROUTE answers rather than what a

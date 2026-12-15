@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from './process-launch.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, opendirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -91,6 +91,22 @@ export function providerAuthChecksDisabled(
 ): boolean {
   return env[AGENT_MODELS_LOCKED_ENV] === '1';
 }
+
+/**
+ * Dry run only: agents named in `CEZ_MOCK_PROVIDERS_SIGNED_OUT` (comma list) start signed out, so
+ * the first-run sign-in can be clicked through offline. A connect "signs in" a few seconds later.
+ */
+const mockSignedIn = new Set<string>();
+export function mockProviderSignedOut(provider: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.CEZ_DRY_RUN !== '1') return false;
+  const listed = (env.CEZ_MOCK_PROVIDERS_SIGNED_OUT ?? '').split(',').map((p) => p.trim()).filter(Boolean);
+  return (listed.includes('*') || listed.includes(provider)) && !mockSignedIn.has(provider);
+}
+export function mockProviderSignIn(provider: string, afterMs = 4_000): void {
+  setTimeout(() => mockSignedIn.add(provider), afterMs).unref?.();
+}
+const dryRunRow = (provider: ProviderId): ProviderStatus =>
+  mockProviderSignedOut(provider) ? { provider, status: 'disconnected' } : { provider, status: 'connected' };
 
 /** What a status parser may consult beyond the command's own answer. */
 export interface ProviderParseContext {
@@ -251,9 +267,55 @@ const RUNTIME_API_KEY_FAILURE_PATTERNS = [
   /(?:^|\r?\n)\s*(?:error\s*[:=-]\s*)?(?:(?:http\s+)?401\b[\s:=-]*)?(?:(?:revoked|expired|invalid)\s+(?:api[-\s]?key|x-api-key)|(?:api[-\s]?key|x-api-key)\s+(?:(?:is|was|has been)\s+)?(?:revoked|expired|invalid))\s*(?:[.!]|$)/im,
 ] as const;
 
-export function isRuntimeProviderAuthFailure(message: string): boolean {
+/** Claude Code losing the OAuth refresh race to another of its processes on the same login
+ *  (204c5e03): "…another Claude Code process is refreshing it…" and, since 2.1.3xx,
+ *  `OAuthRefreshLockTimeoutError`'s "…another Claude Code process is holding the refresh lock". */
+const OAUTH_REFRESH_RACE_PATTERN = /\banother claude code process is (?:refreshing|holding the refresh lock)\b/i;
+
+/** Whether Claude Code lost the OAuth refresh race: transient, the stored login is untouched. */
+export function isOauthRefreshContention(message: string): boolean {
+  return OAUTH_REFRESH_RACE_PATTERN.test(message);
+}
+
+/** `OAuthRefreshStoreRefusedError`: the refreshed login could not be written to the Keychain. */
+const OAUTH_REFRESH_KEYCHAIN_PATTERN = /\bcould not be refreshed: can'?t save to the macos keychain\b/i;
+/** `OAuthRefreshDiskFullError`: the disk holding the config dir is full. */
+const OAUTH_REFRESH_DISK_FULL_PATTERN = /\bcould not be refreshed: the disk\b[^\n|]{0,120}\bis full\b/i;
+
+/** Claude Code could not store its refreshed login in the macOS Keychain (locked, or sandboxed). */
+export function isOauthRefreshKeychainFailure(message: string): boolean {
+  return OAUTH_REFRESH_KEYCHAIN_PATTERN.test(message);
+}
+
+/** Claude Code could not store its refreshed login because the disk is full. */
+export function isOauthRefreshDiskFull(message: string): boolean {
+  return OAUTH_REFRESH_DISK_FULL_PATTERN.test(message);
+}
+
+/** A refresh Claude Code lost, never sent or could not store: the stored login is untouched, and
+ *  signing in again fixes none of them. */
+const LOCAL_REFRESH_FAILURE_PATTERNS = [
+  OAUTH_REFRESH_RACE_PATTERN,
+  OAUTH_REFRESH_KEYCHAIN_PATTERN,
+  OAUTH_REFRESH_DISK_FULL_PATTERN,
+] as const;
+
+/** One error can carry several CLI lines: `claudeExitMessage` joins the stderr tail with " | ". */
+const MESSAGE_SEGMENT_SEPARATOR = /\r?\n|\s\|\s/;
+
+function matchesRuntimeAuthPattern(text: string): boolean {
   return [...RUNTIME_AUTH_FAILURE_PATTERNS, ...RUNTIME_API_KEY_FAILURE_PATTERNS]
-    .some((pattern) => pattern.test(message));
+    .some((pattern) => pattern.test(text));
+}
+
+export function isRuntimeProviderAuthFailure(message: string): boolean {
+  if (isDefinitiveProviderAuthFailure(message)) return true;
+  // Claude Code wraps local refresh failures in "Failed to authenticate: …", which would otherwise
+  // latch a live login. Only those lines are exempt: a real rejection beside one still latches.
+  const segments = message.split(MESSAGE_SEGMENT_SEPARATOR);
+  const exempt = (segment: string): boolean => LOCAL_REFRESH_FAILURE_PATTERNS.some((pattern) => pattern.test(segment));
+  if (!segments.some(exempt)) return matchesRuntimeAuthPattern(message);
+  return matchesRuntimeAuthPattern(segments.filter((segment) => !exempt(segment)).join('\n'));
 }
 
 export function isDefinitiveProviderAuthFailure(message: string): boolean {
@@ -1046,7 +1108,7 @@ export class ProviderAuthService {
   status(options?: { refresh?: boolean }): Promise<ProviderStatusResponse> {
     if (process.env.CEZ_DRY_RUN === '1' || providerAuthChecksDisabled()) {
       return Promise.resolve({
-        providers: PROVIDER_IDS.map((provider) => ({ provider, status: 'connected' })),
+        providers: PROVIDER_IDS.map((provider) => (process.env.CEZ_DRY_RUN === '1' ? dryRunRow(provider) : { provider, status: 'connected' as const })),
       });
     }
 
@@ -1416,7 +1478,7 @@ export class ProviderAuthService {
    *  no-spawn contract as {@link peekProfileStatus}. */
   peekStatus(): ProviderStatusResponse | undefined {
     if (process.env.CEZ_DRY_RUN === '1') {
-      return { providers: PROVIDER_IDS.map((provider) => ({ provider, status: 'connected' })) };
+      return { providers: PROVIDER_IDS.map(dryRunRow) };
     }
     if (!this.completed) return undefined;
     return this.withRuntimeFailures(this.completed.response);

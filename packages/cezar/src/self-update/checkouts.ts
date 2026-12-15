@@ -7,7 +7,7 @@
  * switch itself is `linkCheckout` in layout.ts.
  */
 
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { cpSync, existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';

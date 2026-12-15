@@ -72,23 +72,21 @@ describe('project settings → worktrees: retention against the live dry-run ser
   it('editing the count and saving persists through PUT /api/v1/config', async () => {
     gotoResources()
     browser.fill('[data-slot="resources-worktree-retention"]', '4')
-    browser.press('Tab')
+    browser.click('[data-action="resources-save-retention"]')
     await waitForConfig((c) => c.worktreeRetention === 4)
   })
 
   it('0 saves as unlimited (a real value, not a clear)', async () => {
-    gotoResources()
     browser.fill('[data-slot="resources-worktree-retention"]', '0')
-    browser.press('Tab')
+    browser.click('[data-action="resources-save-retention"]')
     const config = await waitForConfig((c) => c.worktreeRetention === 0)
     expect(config.worktreeRetention).toBe(0)
   })
 
   it('a cold load renders the persisted count — the field is a view of config.json', async () => {
-    gotoResources()
     // Set a distinctive value, then reload from scratch.
     browser.fill('[data-slot="resources-worktree-retention"]', '7')
-    browser.press('Tab')
+    browser.click('[data-action="resources-save-retention"]')
     await waitForConfig((c) => c.worktreeRetention === 7)
 
     gotoResources()
@@ -99,7 +97,7 @@ describe('project settings → worktrees: retention against the live dry-run ser
 
     // Neutralize for later suites (afterAll restores the file too).
     browser.fill('[data-slot="resources-worktree-retention"]', '10')
-    browser.press('Tab')
+    browser.click('[data-action="resources-save-retention"]')
     await waitForConfig((c) => c.worktreeRetention === 10)
   })
 })

@@ -1,28 +1,53 @@
-import { CircleAlertIcon, CircleCheckIcon, ClockIcon, ExternalLinkIcon, GitMergeIcon, PlugIcon, ZapIcon, type LucideIcon } from 'lucide-react'
+import { CircleAlertIcon, CircleCheckIcon, ClockIcon, ExternalLinkIcon, GitMergeIcon, ForwardIcon, PlugIcon, TriangleAlertIcon, ZapIcon, type LucideIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { useProjects, useRunsIndex, useWorkspaceUiState, type ReferenceStatusRequest } from '@/api/queries'
+import { useMergeCardHead, useProjects, useWorkspaceUiState, type ReferenceStatusRequest } from '@/api/queries'
+import { ChatMessageBody } from '@/components/chat/chat-message-body'
+import { ChatOriginContext } from '@/components/chat/chat-reference-scope'
 import { chipClass } from '@/components/chip'
 import { prTaskRuns } from '@/components/reference-conflict-action'
 import { ReferenceStatusProvider, useReferenceStatus } from '@/components/reference-status'
 import { StatusDot, type StatusDotTone } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
 import { useManagers } from '@/api/managers'
 import { deriveAttention } from '@/lib/attention'
 import { actionConfirms, actionTitle, managerConfirmOf, type ManagerOrigin } from '@/lib/managers'
 import { runTitle } from '@/lib/task-groups'
 import { cn } from '@/lib/utils'
-import type { ManagerActionRequest, ManagerActionStatus, ManagerMessage, RunRecord } from '@open-mercato/cezar-api-client'
+import type { GithubMergeMethod, ManagerActionDecisionInput, ManagerActionRequest, ManagerActionStatus, ManagerMessage, RunRecord } from '@open-mercato/cezar-api-client'
 
+import { useReferenceRows } from './reference-rows'
 import { DecisionSources } from './decision-sources'
 import { ManagerCard } from './manager-card'
-import { ForgeReference, ManagerReferenceText } from './manager-reference'
+import { MarkerReference } from './manager-reference'
 import { taskPath } from './manager-session-card'
 
-export type DecideAction = (actionId: string, decision: 'approve' | 'reject' | 'dismiss', opts?: { onlyIfStale?: boolean }) => Promise<unknown>
+export type DecideAction = (actionId: string, decision: 'approve' | 'reject' | 'dismiss', opts?: Omit<ManagerActionDecisionInput, 'decision'>) => Promise<unknown>
+
+export function mergeChoice(action: Extract<ManagerActionRequest, { type: 'merge-pr' }>, mergeMethod: GithubMergeMethod) {
+  return {
+    mergeMethod,
+    ...(action.headSha && /^[0-9a-f]{40}$/i.test(action.headSha) ? { mergeHeadSha: action.headSha } : {}),
+    ...(action.prUrl ? { mergePrUrl: action.prUrl } : {}),
+  }
+}
+
+export function MergeMethodSelect({ method, onChange, disabled, className }: { method: GithubMergeMethod | undefined; onChange: (method: GithubMergeMethod) => void; disabled: boolean; className?: string }) {
+  return (
+    <Select value={method} onValueChange={(value) => onChange(value as GithubMergeMethod)} disabled={disabled}>
+      <SelectTrigger aria-label="Merge method" className={cn('max-w-full min-w-0', className)}><SelectValue placeholder="Choose merge method" /></SelectTrigger>
+      <SelectContent>
+        <SelectItem value="merge">Create a merge commit</SelectItem>
+        <SelectItem value="squash">Squash and merge</SelectItem>
+        <SelectItem value="rebase">Rebase and merge</SelectItem>
+      </SelectContent>
+    </Select>
+  )
+}
 
 type ActionMessage = Extract<ManagerMessage, { kind: 'action' }>
 
@@ -40,16 +65,52 @@ const MERGE_STATUS: Partial<Record<ManagerActionStatus, string>> = { running: 'M
 
 const statusOf = (message: ActionMessage) => {
   const base = ACTION_STATUS[message.status]
+  if (message.action.type === 'merge-pr' && message.mergeOutcome === 'queued') return { tone: 'pending' as const, label: 'Queued to merge' }
+  if (message.action.type === 'merge-pr' && message.mergeOutcome === 'already-merged') return { ...base, label: 'Already merged' }
+  if (message.action.type === 'merge-pr' && message.status === 'pending' && message.mergeError) return { tone: 'danger' as const, label: 'Not merged' }
   const merge = message.action.type === 'merge-pr' ? MERGE_STATUS[message.status] : undefined
   return merge ? { ...base, label: merge } : base
 }
 
 /** Keyed by string: a type from a newer server must still get a sheet, never a crash. */
 const SHEET_COPY: Record<string, { title: string; confirm: string; effect: string } | undefined> = {
-  'merge-pr': { title: 'Merge this pull request?', confirm: 'Merge', effect: 'The merge is refused if the pull request changed after this proposal.' },
+  'merge-pr': { title: 'Merge this pull request?', confirm: 'Merge', effect: 'It merges the pull request as it is now; new commits since this proposal are flagged on the card.' },
   'enable-automation': { title: 'Enable this automation?', confirm: 'Enable', effect: 'It starts launching tasks on its own. It is refused if the automation was edited after this proposal.' },
   'add-job': { title: 'Add this job?', confirm: 'Add job', effect: 'It runs unattended on this interval until you remove it.' },
   'connector-call': { title: 'Make this call?', confirm: 'Make call', effect: 'cezar makes exactly this call with these arguments, and nothing else.' },
+  handoff: { title: 'Hand this fix over?', confirm: 'Hand it over', effect: 'It starts there as a new goal with one task, linked back to this goal.' },
+}
+
+const CLEANUP_GOALS_COPY: Record<'merge' | 'merge-and-delete' | 'delete', { title: string; confirm: string; effect: string }> = {
+  merge: {
+    title: 'Merge these goals?',
+    confirm: 'Merge goals',
+    effect: 'Moves tasks, routines and checklist items into the target goal. The duplicate goals stay as Done with their chat, memory and files; nothing is deleted.',
+  },
+  'merge-and-delete': {
+    title: 'Merge and delete these goals?',
+    confirm: 'Merge and delete',
+    effect: 'Moves tasks, routines, checklist items, chat history, memory and files into the target goal, then permanently deletes the duplicate goal folders.',
+  },
+  delete: {
+    title: 'Delete empty goals?',
+    confirm: 'Delete empty goals',
+    effect: 'Permanently deletes these empty goals and their folders. Only goals with no tasks, routines, checklist items, memory, files or chat conversation can be deleted.',
+  },
+}
+
+function CleanupGoalFacts({ action }: { action: Extract<ManagerActionRequest, { type: 'cleanup-goals' }> }) {
+  return (
+    <>
+      {action.targetGoalTitle || action.targetGoalId ? <Fact label="Keep">{action.targetGoalTitle ?? action.targetGoalId}</Fact> : null}
+      <Fact label={action.mode === 'delete' ? 'Delete' : 'Goals'}>{(action.goalTitles ?? action.goalIds).slice(0, 5).join(', ')}{action.goalIds.length > 5 ? ` (+${action.goalIds.length - 5} more)` : ''}</Fact>
+    </>
+  )
+}
+
+function sheetCopyFor(action: ManagerActionRequest): { title: string; confirm: string; effect: string } {
+  if (action.type === 'cleanup-goals') return CLEANUP_GOALS_COPY[action.mode]
+  return SHEET_COPY[action.type] ?? UNKNOWN_ACTION_COPY
 }
 
 const UNKNOWN_ACTION_COPY = { title: 'Approve this action?', confirm: 'Approve', effect: 'This version of the cockpit cannot describe it.' }
@@ -66,6 +127,7 @@ function actionDetail(action: ManagerActionRequest): string | undefined {
     case 'enable-automation': return action.summary
     case 'connector-call': return JSON.stringify(action.args, null, 2)
     case 'merge-pr': return undefined
+    case 'handoff': return action.text
   }
 }
 
@@ -93,6 +155,7 @@ const CARD_TITLE: Record<string, string | undefined> = {
   'enable-automation': 'Enable automation',
   'add-job': 'Add job',
   'connector-call': 'Connector call',
+  handoff: 'Hand work to another workspace',
 }
 
 const CARD_ICON: Record<string, LucideIcon | undefined> = {
@@ -100,27 +163,28 @@ const CARD_ICON: Record<string, LucideIcon | undefined> = {
   'enable-automation': ZapIcon,
   'add-job': ClockIcon,
   'connector-call': PlugIcon,
+  handoff: ForwardIcon,
 }
 
 /** The card's pinned facts (design, Proposal 10): the PR as the tables' chip, the head sha with
  *  what pinning means. The sheet keeps `ActionFacts`, where the link is what a reader checks. */
-function CardFacts({ action, projectName, origin }: { action: ManagerActionRequest; projectName: string | undefined; origin: ManagerOrigin }) {
+function CardFacts({ action, projectName, origin, observedMerge }: { action: ManagerActionRequest; projectName: string | undefined; origin: ManagerOrigin; observedMerge: boolean }) {
   if (action.type === 'merge-pr') {
     return (
       <>
         <Fact label="Project">{projectName ?? action.projectId}</Fact>
         <Fact label="Pull request">
           {/* The chat's own chip: without the URL it painted an inert span. */}
-          <ForgeReference kind="PR" projectId={action.projectId} number={action.number} {...(action.title ? { title: action.title } : {})} />
+          <MarkerReference kind="PR" projectId={action.projectId} number={action.number} {...(action.title ? { title: action.title } : {})} />
           {action.title ? <span className="ml-1.5">{action.title}</span> : null}
         </Fact>
         <PrTasks projectId={action.projectId} number={action.number} projectName={projectName} origin={origin} />
-        <Fact label="Method">{action.method ?? 'Repository default'}</Fact>
+        <Fact label={observedMerge ? 'Proposed method' : 'Method'}>{action.method ?? 'Repository default'}</Fact>
         <Fact label="Head">
           {action.headSha ? (
             <>
               <code title={action.headSha} className="font-mono text-xs">{action.headSha.slice(0, SHORT_SHA)}</code>
-              <span className="text-xs text-muted-foreground"> · pinned, a new push refuses</span>
+              <span className="text-xs text-muted-foreground"> · as proposed</span>
             </>
           ) : 'Latest at merge'}
         </Fact>
@@ -143,6 +207,37 @@ function CardFacts({ action, projectName, origin }: { action: ManagerActionReque
       </>
     )
   }
+  // A goal's split suggestion; the new view answers it in the goal's chat (F1 #2600).
+  if (action.type === 'split') return <Fact label="Goal">{action.targetTitle ? `${action.goalTitle ?? action.goalId} → ${action.targetTitle}` : action.goalTitle ?? action.goalId}</Fact>
+  // A goal manager's handoff (#uc=handoff); the new view asks it in the goal's reply line.
+  if (action.type === 'handoff') {
+    return (
+      <>
+        <Fact label="Goal">{action.goalTitle ?? action.goalId}</Fact>
+        <Fact label="Project">{projectName ?? action.projectId}</Fact>
+        <Fact label="Starts in">{action.workspaceName ?? action.workspaceId}</Fact>
+        <Fact label="The fix">{action.title}</Fact>
+      </>
+    )
+  }
+  // The new view's workspace chat asks it in its reply line; approving here takes the recommended move.
+  if (action.type === 'goal-proposal') {
+    return (
+      <>
+        {action.goalTitle ? <Fact label="Goal">{action.goalTitle}</Fact> : null}
+        {action.text ? <Fact label="You said">{action.text}</Fact> : null}
+      </>
+    )
+  }
+  if (action.type === 'complete-goal') {
+    return (
+      <>
+        <Fact label="Goal">{action.goalTitle}</Fact>
+        <Fact label="Evidence">{action.evidence}</Fact>
+      </>
+    )
+  }
+  if (action.type === 'cleanup-goals') return <CleanupGoalFacts action={action} />
   return (
     <>
       <Fact label="Project">{projectName ?? action.projectId}</Fact>
@@ -152,12 +247,55 @@ function CardFacts({ action, projectName, origin }: { action: ManagerActionReque
   )
 }
 
+/** The compare view between two heads, from the PR's own URL. */
+export function compareUrl(prUrl: string | undefined, from: string, to: string): string | undefined {
+  const repo = prUrl?.match(/^(https:\/\/[^/]+\/[^/]+\/[^/]+)\/pull\/\d+/)?.[1]
+  return repo ? `${repo}/compare/${from}...${to}` : undefined
+}
+
+/**
+ * New commits since the card pinned its head (#2769): a warning, never a block. Approving merges the
+ * current head; the read refreshes each time the card mounts.
+ */
+export function MovedHeadWarning({ action, className }: { action: Extract<ManagerActionRequest, { type: 'merge-pr' }>; className?: string }) {
+  const pinned = action.headSha && /^[0-9a-f]{40}$/i.test(action.headSha) ? action.headSha : undefined
+  const { data } = useMergeCardHead(action.projectId, action.number, pinned)
+  if (!pinned || data?.available !== true || data.mergeState.state !== 'open') return null
+  const live = data.mergeState.headSha
+  if (live.toLowerCase() === pinned.toLowerCase()) return null
+  const count = data.newCommits
+  const text = data.rewritten
+    ? 'The branch was rewritten since this was proposed'
+    : count === undefined || count === 0
+      ? 'The branch changed since this was proposed'
+      : `${count} new ${count === 1 ? 'commit' : 'commits'} since this was proposed`
+  // An unreadable compare usually means a force-push dropped the old head: the link would 404.
+  const href = count === undefined && !data.rewritten ? undefined : compareUrl(action.prUrl ?? data.mergeState.url, pinned, live)
+  return (
+    <p data-slot="manager-merge-moved-head" className={cn('flex items-start gap-1.5 text-sm text-warning', className)}>
+      <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+      <span className="min-w-0 break-words">
+        {text}. Merging takes the pull request as it is now.
+        {href ? (
+          <>
+            {' '}
+            <a href={href} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">
+              Compare changes
+              <ExternalLinkIcon aria-hidden="true" className="ml-0.5 inline size-3 align-[-1px]" />
+            </a>
+          </>
+        ) : null}
+      </span>
+    </p>
+  )
+}
+
 /**
  * The tasks carrying the PR, by the rule Resolve conflicts uses to find its owner (#2199): the
  * creator first. A read of the shared runs index, so a chat of merge cards fetches it once.
  */
 function PrTasks({ projectId, number, projectName, origin }: { projectId: string; number: number; projectName: string | undefined; origin: ManagerOrigin }) {
-  const runs = useRunsIndex().data?.runs
+  const runs = useReferenceRows([{ projectId, pr: String(number) }]).runs
   const repoBase = useProjects().data?.projects.find((entry) => entry.id === projectId)?.repoUrl
   const tasks = useMemo(() => (runs ? prTaskRuns(runs, projectId, number, repoBase) : []), [runs, projectId, number, repoBase])
   if (tasks.length === 0) return null
@@ -204,8 +342,8 @@ function MergeFacts({ action }: { action: Extract<ManagerActionRequest, { type: 
     <>
       <Fact label="Project">{project?.name ?? action.projectId}</Fact>
       <Fact label="Pull request">
-        {project?.repoUrl ? (
-          <a href={`${project.repoUrl}/pull/${action.number}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">
+        {action.prUrl || project?.repoUrl ? (
+          <a href={action.prUrl ?? `${project?.repoUrl}/pull/${action.number}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">
             #{action.number}
             <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
           </a>
@@ -245,6 +383,8 @@ function ActionFacts({ action }: { action: ManagerActionRequest }) {
           <Fact label="Tool"><code className="font-mono text-xs">{action.tool}</code></Fact>
         </>
       )
+    case 'cleanup-goals':
+      return <CleanupGoalFacts action={action} />
   }
 }
 
@@ -279,7 +419,7 @@ function ActionSheet({
   onCloseAutoFocus: (event: Event) => void
 }) {
   const { action, status } = message
-  const copy = SHEET_COPY[action.type] ?? UNKNOWN_ACTION_COPY
+  const copy = sheetCopyFor(action)
   const detail = actionDetail(action)
   // Decided elsewhere while this was open: the facts stay readable, but nothing is left to approve.
   const pending = status === 'pending'
@@ -332,7 +472,7 @@ const closedChecked = new Set<string>()
  * The fallback for a PR that merges while the chat is open: the chip's own status, which the
  * cockpit already polls, re-sends the onlyIfStale dismiss. The server confirms before closing.
  */
-function DismissWhenPrCloses({ message, onDecide }: { message: ActionMessage; onDecide: DecideAction }) {
+export function DismissWhenPrCloses({ message, onDecide }: { message: ActionMessage; onDecide: DecideAction }) {
   const { action } = message
   const merge = action.type === 'merge-pr' ? action : undefined
   const status = useReferenceStatus('PR', merge?.number, merge?.projectId).status
@@ -355,12 +495,15 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
   const { action } = message
   const status = statusOf(message)
   const detail = actionPreview(action)
+  const isMerge = action.type === 'merge-pr'
+  const [mergeMethod, setMergeMethod] = useState<GithubMergeMethod>()
+  const selectedMethod = mergeMethod ?? (isMerge ? action.method : undefined)
   const own = useManagers().data?.managers.find((entry) => entry.id === managerId)?.confirm
   const setting = managerConfirmOf(own, useWorkspaceUiState().data?.managerConfirm)
   const projectId = 'projectId' in action ? action.projectId : undefined
   const projectName = useProjects().data?.projects.find((entry) => entry.id === projectId)?.name ?? projectId
   const [sheetOpen, setSheetOpen] = useState(false)
-  const [deciding, setDeciding] = useState(false)
+  const [deciding, setDeciding] = useState<'approve' | 'reject' | 'dismiss' | false>(false)
   const [refusal, setRefusal] = useState<string>()
   // State only disables the buttons on the next render; a double tap lands before it.
   const inFlight = useRef(false)
@@ -385,15 +528,21 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
 
   const decide = async (decision: 'approve' | 'reject' | 'dismiss') => {
     if (inFlight.current) return
+    if (isMerge && decision === 'approve' && !selectedMethod) return
     inFlight.current = true
-    setDeciding(true)
+    setDeciding(decision)
     setRefusal(undefined)
     try {
-      await onDecide(message.id, decision)
+      if (isMerge && decision === 'approve' && selectedMethod) {
+        await onDecide(message.id, decision, mergeChoice(action, selectedMethod))
+      } else {
+        await onDecide(message.id, decision)
+      }
       focusCard()
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
-      setRefusal(reason)
+      // "Already running": another tab started it, which is no refusal (#2763).
+      if (!/already running/i.test(reason)) setRefusal(reason)
       toast(reason, { tone: 'danger' })
     } finally {
       inFlight.current = false
@@ -417,28 +566,34 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
       icon={<Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
       title={CARD_TITLE[action.type] ?? 'Approve an action'}
       status={<><StatusDot tone={status.tone} pulse={message.status === 'running'} />{status.label}</>}
+      className="min-w-0 max-md:max-w-[100vw]"
       actions={message.status === 'pending' ? (
-        <>
-          <Button
-            ref={approveButton}
-            className="max-md:h-10 max-md:flex-1"
-            disabled={deciding}
-            onClick={() => (actionConfirms(setting, action.type) ? openSheet() : void decide('approve'))}
-          >
-            Approve
-          </Button>
-          <Button variant="outline" className="max-md:h-10 max-md:flex-1" disabled={deciding} onClick={() => void decide('reject')}>Reject</Button>
-          {/* Neither yes nor no: the proposal is moot, e.g. its PR was merged elsewhere. */}
-          <Button variant="ghost" className="ml-auto max-md:h-10" disabled={deciding} onClick={() => void decide('dismiss')}>Dismiss</Button>
-        </>
+        <div data-slot="manager-action-buttons" className="flex min-w-0 w-full flex-col gap-2">
+          {isMerge ? <MergeMethodSelect method={selectedMethod} onChange={setMergeMethod} disabled={Boolean(deciding)} className="max-md:w-full" /> : null}
+          <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
+            <Button
+              ref={approveButton}
+              className="max-md:h-10 max-md:w-full max-md:justify-start"
+              disabled={Boolean(deciding) || (isMerge && !selectedMethod)}
+              onClick={() => (!isMerge && actionConfirms(setting, action.type) ? openSheet() : void decide('approve'))}
+            >
+              {isMerge ? (deciding === 'approve' ? 'Merging…' : message.mergeError ? 'Retry merge' : 'Merge') : 'Approve'}
+            </Button>
+            <Button variant="outline" className="max-md:h-10 max-md:w-full max-md:justify-start" disabled={Boolean(deciding)} onClick={() => void decide('reject')}>{isMerge ? 'Don’t merge' : 'Reject'}</Button>
+            {/* Neither yes nor no: the proposal is moot, e.g. its PR was merged elsewhere. */}
+            <Button variant="ghost" className="ml-auto max-md:ml-0 max-md:h-10 max-md:w-full" disabled={Boolean(deciding)} onClick={() => void decide('dismiss')}>Dismiss</Button>
+          </div>
+          {isMerge && !selectedMethod ? <p data-slot="manager-merge-method-hint" className="text-meta text-muted-foreground">Choose a merge method first.</p> : null}
+        </div>
       ) : undefined}
     >
       <DecisionSources message={message} origin={origin} />
       <ReferenceStatusProvider requests={references}>
         {action.type === 'merge-pr' && message.status === 'pending' ? <DismissWhenPrCloses message={message} onDecide={onDecide} /> : null}
         <dl className="flex flex-col gap-1.5">
-          <CardFacts action={action} projectName={projectName} origin={origin} />
+          <CardFacts action={action} projectName={projectName} origin={origin} observedMerge={message.mergeOutcome === 'queued' || message.mergeOutcome === 'already-merged'} />
         </dl>
+        {action.type === 'merge-pr' && message.status === 'pending' ? <MovedHeadWarning action={action} /> : null}
       </ReferenceStatusProvider>
       {/* What will actually run. Three lines here: a prompt can be 20,000 characters, and a nested
           scroller inside the chat traps a thumb. The sheet has it all, with any setting. */}
@@ -454,7 +609,11 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
           </button>
         </div>
       ) : null}
-      {message.reason ? <p className="text-sm"><ManagerReferenceText text={message.reason} origin={origin} /></p> : null}
+      {message.reason ? (
+        <ChatOriginContext.Provider value={origin}>
+          <div className="text-sm"><ChatMessageBody text={message.reason} taskCards={false} /></div>
+        </ChatOriginContext.Provider>
+      ) : null}
       {/* Always mounted, so the outcome replacing the buttons is announced ('Merged #128'). */}
       <div role="status" data-slot="manager-action-outcome" className="empty:hidden">
         {message.status === 'pending' ? null : (
@@ -466,10 +625,11 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
           </p>
         )}
       </div>
-      {refusal && message.status === 'pending' ? (
+      {/* GitHub's stored refusal wins over a local error (#2763). */}
+      {(message.mergeError?.reason ?? refusal) && message.status === 'pending' ? (
         <p role="alert" data-slot="manager-action-refusal" className="flex items-start gap-1.5 text-sm text-danger">
           <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-          {refusal}
+          {message.mergeError?.reason ?? refusal}
         </p>
       ) : null}
       <ActionSheet

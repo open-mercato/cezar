@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunStore } from './store.ts';
 import { attachmentLibraryPath, runImagesDir } from './task-files.ts';
 
@@ -25,7 +25,7 @@ describe('task files are cleaned up with the task', () => {
   const library = (name: string) => join(attachmentLibraryPath(dataDir), name);
   const newRun = (store: RunStore, title: string) => store.createRun({ title, workflow: 'w', task: 't', steps: [] });
 
-  it('deleting a task removes its artifacts and its dispatch tree, never a library file', () => {
+  it('deleting a task removes its artifacts and its dispatch tree, never a library file', async () => {
     const store = RunStore.open(dataDir);
     const a = newRun(store, 'a');
     const b = newRun(store, 'b');
@@ -40,7 +40,8 @@ describe('task files are cleaned up with the task', () => {
 
     expect(store.deleteRun(a.id)).toBe(true);
 
-    expect(existsSync(join(dataDir, 'artifacts', a.id))).toBe(false);
+    // Artifacts are deleted in the background (#1702), so a slow disk never stalls the cockpit.
+    await vi.waitFor(() => expect(existsSync(join(dataDir, 'artifacts', a.id))).toBe(false));
     expect(existsSync(join(dataDir, 'dispatch', a.id))).toBe(false);
     expect(existsSync(library('mine.pdf'))).toBe(true);
     expect(existsSync(library('shared.pdf'))).toBe(true);
@@ -61,7 +62,7 @@ describe('task files are cleaned up with the task', () => {
     expect(existsSync(join(dataDir, 'dispatch', root.id))).toBe(false);
   });
 
-  it('pruning past the run cap removes the pruned tasks\' files too', () => {
+  it('pruning past the run cap removes the pruned tasks\' files too', async () => {
     process.env.CEZ_RUNS_KEEP = '1';
     try {
       const store = RunStore.open(dataDir);
@@ -70,7 +71,7 @@ describe('task files are cleaned up with the task', () => {
       store.updateRun(first.id, { status: 'done', createdAt: '2026-01-01T00:00:00.000Z' });
       store.updateRun(newRun(store, 'second').id, { status: 'done' });
       expect(store.getRun(first.id)).toBeUndefined();
-      expect(existsSync(join(dataDir, 'artifacts', first.id))).toBe(false);
+      await vi.waitFor(() => expect(existsSync(join(dataDir, 'artifacts', first.id))).toBe(false));
     } finally {
       delete process.env.CEZ_RUNS_KEEP;
     }

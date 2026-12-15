@@ -3,10 +3,14 @@ import { join } from 'node:path';
 
 import {
   parseQuestionKey,
+  REVIEW_CHAT_REQUIRED,
+  reviewChoiceNeedsChat,
+  reviewPublishChoice,
   QUESTIONS_CLOSED_WINDOW_DAYS,
   questionKey,
   type QuestionClosed,
   type QuestionItem,
+  type QuestionPrEnded,
   type TaskAskRecord,
 } from '@open-mercato/cezar-contract';
 
@@ -16,10 +20,18 @@ import { loadWorkspaceConfig } from '../workspace/config.ts';
 import type { QuestionChange, QuestionProvider, QuestionResult } from '../questions/types.ts';
 import { readRunIndexFromDisk } from './run-index.ts';
 import type { RunRecord, RunStore } from './store.ts';
-import { ASK_ENDING_STATUSES, isAboutPr, isAboutTask, isOpenAsk, QUESTION_ALREADY_CLOSED } from './task-asks.ts';
+import { coldAskKey } from '../server/review-question-lifecycle.ts';
+import { bindReviewDraftHead, isReviewQuestion, taskDraftReference, readTaskDrafts } from './task-drafts.ts';
+import { ASK_ENDING_STATUSES, isAboutPr, isAboutTask, isOpenAsk, QUESTION_ALREADY_CLOSED, taskAskPreview } from './task-asks.ts';
 
 export interface TaskQuestionDeps {
   contexts: ProjectContexts;
+  /** The live context for a project id. Server passes one that maps the boot project to its own
+   *  context: building a second one would run recovery again and stop the boot manager's agents. */
+  context?: (projectId: string) => Promise<ProjectContext>;
+  bootContext?: () => Promise<ProjectContext>;
+  /** When set, only this project is visible, including when its context is still cold. */
+  projectScope?: () => Promise<string | undefined>;
   /** Registered projects (id, root). Default: the workspace registry, read without probing. */
   listProjects?: () => Promise<ReadonlyArray<{ id: string; root: string }>>;
   /** A cold project's runs, read-only. Default: `readRunIndexFromDisk`. */
@@ -27,6 +39,10 @@ export interface TaskQuestionDeps {
   now?: () => number;
   /** The provider gate the messages and Continue routes run: a refusal text, or null to proceed. */
   providerBlocked?: (ctx: ProjectContext, run: RunRecord) => Promise<string | null | undefined>;
+  /** A resident project: withdraw review cards whose PR ended (persisted). */
+  reconcileReview?: (ctx: ProjectContext, runs: readonly RunRecord[]) => Promise<void>;
+  /** An unopened project: `prEnded` per `coldAskKey`; the card stays open (#2616). */
+  reconcileColdReview?: (project: { id: string; root: string; dataDir: string }, runs: readonly RunRecord[]) => Promise<ReadonlyMap<string, QuestionPrEnded>>;
 }
 
 const DAY_MS = 86_400_000;
@@ -49,6 +65,7 @@ const sourceStatus = (run: RunRecord): string =>
 
 export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProvider & { dispose(): void } {
   const { contexts } = deps;
+  const resolveContext = deps.context ?? ((projectId: string) => contexts.context(projectId));
   const now = deps.now ?? Date.now;
   const readRuns = deps.readRuns ?? readRunIndexFromDisk;
   const listProjects = deps.listProjects ?? (async () => (await loadWorkspaceConfig()).projects);
@@ -60,7 +77,7 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
   /** Whether each run was already final, so the about-task sweep runs on the transition only. */
   const wasFinal = new Map<string, boolean>();
   let projectsCache: { at: number; list: ReadonlyArray<{ id: string; root: string }> } | undefined;
-  const coldCache = new Map<string, { mtimeMs: number; runs: RunRecord[] }>();
+  const coldCache = new Map<string, { dataDir: string; mtimeMs: number; runs: RunRecord[] }>();
 
   const fire = (change: QuestionChange) => {
     for (const listener of [...listeners]) {
@@ -85,18 +102,29 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
     askedAt: ask.askedAt,
     questions: ask.questions,
     ...(ask.about ? { about: ask.about } : {}),
+    ...(ask.preview && !ask.closed ? { preview: bindReviewDraftHead(taskAskPreview(projectId, run, ask)!, run) } : {}),
     ...(ask.stale ? { stale: ask.stale } : {}),
     older: false,
     ...(ask.closed ? { closed: ask.closed } : {}),
   });
 
-  const itemsOf = (projectId: string, runs: readonly RunRecord[]): QuestionItem[] => {
+  const itemsOf = async (
+    projectId: string, runs: readonly RunRecord[], dataDir: string, ended?: ReadonlyMap<string, QuestionPrEnded>,
+  ): Promise<QuestionItem[]> => {
     const since = now() - QUESTIONS_CLOSED_WINDOW_DAYS * DAY_MS;
     const out: QuestionItem[] = [];
     for (const run of runs) {
       for (const ask of run.asks ?? []) {
         if (ask.closed && Date.parse(ask.closed.at) < since) continue;
-        out.push(item(projectId, run, ask));
+        const row = item(projectId, run, ask);
+        const prEnded = ask.closed ? undefined : ended?.get(coldAskKey(run.id, ask));
+        if (prEnded) row.prEnded = prEnded;
+        const task = ask.closed ? undefined : taskDraftReference(ask, `${projectId}/${run.id}`);
+        if (task?.projectId === projectId && task.runId === run.id) {
+          const preview = await readTaskDrafts(projectId, dataDir, run, ask);
+          if (preview) row.preview = bindReviewDraftHead(preview, run);
+        }
+        out.push(row);
       }
     }
     return out;
@@ -176,7 +204,7 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
   cleanups.push(onPrClosed((root, number, state, verify) => {
     if (verify) return;
     const owners = builtContexts().filter((ctx) => ctx.root === root);
-    expire(owners, (ask) => isAboutPr(ask, number), { reason: 'expired', at: new Date(now()).toISOString(), detail: `PR #${number} ${state}` });
+    expire(owners, (ask) => isAboutPr(ask, number) && !isReviewQuestion(ask), { reason: 'expired', at: new Date(now()).toISOString(), detail: `PR #${number} ${state}` });
   }));
 
   const projects = async () => {
@@ -200,21 +228,22 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
       return [];
     }
     const cached = coldCache.get(projectId);
-    if (cached?.mtimeMs === mtimeMs) return cached.runs;
+    if (cached?.dataDir === dataDir && cached.mtimeMs === mtimeMs) return cached.runs;
     const runs = readRuns(dataDir).filter((run) => (run.asks?.length ?? 0) > 0);
-    coldCache.set(projectId, { mtimeMs, runs });
+    coldCache.set(projectId, { dataDir, mtimeMs, runs });
     return runs;
   };
 
   /** The project's live context, built if needed: acting on a question is a reason to open it. */
   const contextFor = async (projectId: string): Promise<ProjectContext | QuestionResult> => {
     try {
-      const ctx = await contexts.context(projectId);
+      const ctx = await resolveContext(projectId);
       attach(ctx);
       return ctx;
     } catch (err) {
       // A gone root answers 409 like every project route; anything else is not found.
       if (err instanceof ProjectContextError && err.reason === 'missing-root') return { ok: false, status: 409, error: `project folder not found: ${projectId}` };
+      if (err instanceof ProjectContextError && err.reason === 'in-use') return { ok: false, status: 409, error: err.message };
       return notFound;
     }
   };
@@ -222,6 +251,8 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
   const resolve = async (key: string) => {
     const parsed = parseQuestionKey(key);
     if (parsed?.kind !== 'task') return notFound;
+    const scope = await deps.projectScope?.();
+    if (scope !== undefined && scope !== parsed.projectId) return notFound;
     const ctx = await contextFor(parsed.projectId);
     if ('ok' in ctx) return ctx;
     const run = ctx.store.getRun(parsed.runId);
@@ -237,13 +268,28 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
 
 
   return {
-    async list() {
-      const built = builtContexts();
+    async list(options) {
+      const scope = await deps.projectScope?.();
+      const boot = await deps.bootContext?.();
+      if (boot) attach(boot);
+      const built = [...new Map([...(boot ? [boot] : []), ...builtContexts()].map((ctx) => [ctx.store, ctx])).values()]
+        .filter((ctx) => scope === undefined || scope === ctx.id);
       const builtIds = new Set(built.map((ctx) => ctx.id));
-      const out = built.flatMap((ctx) => itemsOf(ctx.id, ctx.store.listRuns()));
+      const out: QuestionItem[] = [];
+      for (const ctx of built) {
+        if (options?.reconcileReviews && deps.reconcileReview) {
+          await deps.reconcileReview(ctx, ctx.store.listRuns().filter((run) => run.asks?.some(isOpenAsk))).catch(() => undefined);
+        }
+        out.push(...await itemsOf(ctx.id, ctx.store.listRuns(), ctx.dataDir));
+      }
       for (const project of await projects()) {
-        if (builtIds.has(project.id)) continue;
-        out.push(...itemsOf(project.id, coldRuns(project.id, project.root)));
+        if ((scope !== undefined && scope !== project.id) || builtIds.has(project.id)) continue;
+        const dataDir = join(project.root, '.ai', 'cezar');
+        const runs = coldRuns(project.id, project.root);
+        const reconcile = options?.reconcileReviews && deps.reconcileColdReview;
+        const ended = reconcile ? await reconcile({ ...project, dataDir }, runs).catch(() => undefined) : undefined;
+        // Notes are keyed by askedAt, so a version written while checking GitHub keeps only matching asks.
+        out.push(...await itemsOf(project.id, reconcile ? coldRuns(project.id, project.root) : runs, dataDir, ended));
       }
       return out;
     },
@@ -255,8 +301,16 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
       if ('ok' in found) return found;
       if (found.ask.closed) return alreadyClosed;
       const { ctx, runId, requestId } = found;
+      if (reviewPublishChoice(text)) {
+        const preview = found.ask.preview ?? await readTaskDrafts(ctx.id, ctx.dataDir, found.run, found.ask);
+        if (reviewChoiceNeedsChat(text, preview)) return { ok: false, status: 409, error: REVIEW_CHAT_REQUIRED };
+      }
       const blocked = await deps.providerBlocked?.(ctx, found.run);
       if (blocked) return { ok: false, status: 409, error: blocked };
+      // Another cockpit surface may answer while the provider gate is resolving.
+      const currentAsk = ctx.store.getRun(runId)?.asks?.find((ask) => ask.requestId === requestId);
+      if (!currentAsk) return notFound;
+      if (currentAsk.closed) return alreadyClosed;
       const content = [{ type: 'text' as const, text }];
       // The composer's ladder (live session → between sessions), then the Continue an awaiting-answer run needs.
       const delivered = ctx.manager.sendMessage(runId, content, { askRequestId: requestId })
@@ -276,11 +330,33 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
       return current(found.ctx, found.runId, found.requestId);
     },
 
-    async close(key, closed) {
+    async close(key, closed, options) {
       const found = await resolve(key);
       if ('ok' in found) return found;
-      if (!found.ask.closed) found.ctx.store.closeTaskAsks(found.runId, (ask) => ask.requestId === found.requestId, closed);
-      return current(found.ctx, found.runId, found.requestId);
+      const { ctx, run, runId, requestId } = found;
+      const persisted = () => readRunIndexFromDisk(ctx.dataDir).find((row) => row.id === runId && row.createdAt === run.createdAt);
+      if (options?.durable) {
+        const saved = persisted();
+        const exact = saved?.asks?.find((ask) => ask.requestId === requestId && ask.askedAt === found.ask.askedAt);
+        if (!saved || !exact) return { ok: false, status: 409, error: 'The exact task question could not be found on disk.' };
+        if (exact.closed) return { ok: true, item: item(ctx.id, saved, exact) };
+      }
+      if (!found.ask.closed) ctx.store.closeTaskAsks(runId, (ask) => ask.requestId === requestId, closed);
+      if (options?.durable) {
+        try {
+          // A prior call may have closed the in-memory ask but failed to save it.
+          ctx.store.flush({ throwOnError: true });
+          const saved = persisted();
+          const exact = saved?.asks?.find((ask) => ask.requestId === requestId && ask.askedAt === found.ask.askedAt);
+          if (!saved || !exact?.closed) {
+            return { ok: false, status: 409, error: 'The exact task question closure could not be confirmed on disk.' };
+          }
+          return { ok: true, item: item(ctx.id, saved, exact) };
+        } catch {
+          return { ok: false, status: 409, error: 'Could not save the task question closure. Check it again.' };
+        }
+      }
+      return current(ctx, runId, requestId);
     },
 
     onChange(listener) {

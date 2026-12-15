@@ -426,7 +426,7 @@ describe('harness rail layout', () => {
     const { harness: _harness, ...ordinary } = run
     renderThread(ordinary)
 
-    expect(document.querySelector('[data-route="task-thread"]')!.className).toBe('flex min-h-full flex-col')
+    expect(document.querySelector('[data-route="task-thread"]')!.className).toBe('flex min-h-full min-w-0 flex-col')
     expect(document.querySelector('[data-slot="run-rail-grid"]')).toBeNull()
     expect(document.querySelector('[data-route="task-thread"] > div > .contents')).toBeNull()
   })

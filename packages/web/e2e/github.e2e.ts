@@ -143,7 +143,7 @@ describe('the GitHub tab against the live dry-run server', () => {
       `document.querySelectorAll('[data-slot="gh-workflow-option"]').length === ${workflows.workflows.length}`,
     )
     // The full name: the menu's fuzzy match also finds q-u-i-c-k in a harness workflow's
-    // description, which a local `multiModel` config lists.
+    // description when CEZ_MULTI_MODEL=1.
     browser.fill('[data-slot="command-input"]', 'quick-task')
     browser.waitForFunction(
       `document.querySelectorAll('[data-slot="gh-workflow-option"]').length === 1`,

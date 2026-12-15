@@ -346,19 +346,16 @@ describe(`diff virtualization on a generated ${FIXTURE_FILES}-file changeset`, (
       document.querySelector('[data-slot="repo-header"]').appendChild(grow);
       ${SCROLLER}.scrollTop = 1200
     })()`)
-    const geometry = `(() => {
-      const scroller = ${SCROLLER}
+    browser.waitForFunction(`document.querySelector('[data-slot="diff-file"]') !== null`)
+    const stuck = browser.evaluate(`(() => {
       const headerBottom = document.querySelector('[data-slot="repo-header"]').getBoundingClientRect().bottom
-      const top = scroller.getBoundingClientRect().top
-      const tops = [...scroller.querySelectorAll('[data-slot="diff-file"] > header')]
-        .map((header) => header.getBoundingClientRect())
-        .filter((rect) => rect.bottom > top && rect.top < top + 80)
-        .map((rect) => Math.round(rect.top))
+      const top = ${SCROLLER}.getBoundingClientRect().top
+      const tops = [...document.querySelectorAll('[data-slot="diff-file"] > header')]
+        .map((h) => h.getBoundingClientRect())
+        .filter((r) => r.bottom > top && r.top < top + 80)
+        .map((r) => Math.round(r.top))
       return { headerBottom: Math.round(headerBottom), scrollerTop: Math.round(top), tops }
-    })()`
-    // The old virtual window can still be mounted on the first frame after the resize and scroll.
-    browser.waitForFunction(`${SCROLLER}.scrollTop > 0 && ${geometry}.tops.length > 0`)
-    const stuck = browser.evaluate(geometry) as { headerBottom: number; scrollerTop: number; tops: number[] }
+    })()`) as { headerBottom: number; scrollerTop: number; tops: number[] }
 
     expect(stuck.scrollerTop, 'the diff column starts under the header').toBeGreaterThanOrEqual(stuck.headerBottom)
     expect(stuck.tops.length, 'no file header near the top of the diff column').toBeGreaterThan(0)

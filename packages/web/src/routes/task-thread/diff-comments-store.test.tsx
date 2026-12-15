@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
 
-import { useDiffComments, type DiffComment } from './diff-comments'
+import { useDiffComments, useHeldQuotes, type DiffComment } from './diff-comments'
 
 afterEach(() => {
   cleanup()
@@ -343,5 +343,47 @@ describe('reply quotes in the shared store', () => {
 
     act(() => void changes.result.current.remove('c1'))
     await waitFor(() => expect(server.stored()).toEqual([future]))
+  })
+})
+
+describe('quotes held by a chat with no draft store (the manager)', () => {
+  it('keeps quotes per chat for the session, drops what a send carried, keeps all on a failed send', async () => {
+    const first = renderHook(() => useHeldQuotes('chat-a'))
+    act(() => {
+      first.result.current.addQuote({ excerpt: '\npassage one\n', body: '' })
+      first.result.current.addQuote({ excerpt: 'passage two', body: 'why?' })
+    })
+    expect(first.result.current.all).toMatchObject([
+      { kind: 'quote', excerpt: 'passage one', body: '' },
+      { kind: 'quote', excerpt: 'passage two', body: 'why?' },
+    ])
+    first.unmount()
+    // Switching chats and back: still there. Another chat has its own.
+    const again = renderHook(() => useHeldQuotes('chat-a'))
+    expect(again.result.current.all).toHaveLength(2)
+    expect(renderHook(() => useHeldQuotes('chat-b')).result.current.all).toEqual([])
+
+    await act(async () => {
+      await expect(again.result.current.submit(() => Promise.reject(new Error('offline')))).rejects.toThrow('offline')
+    })
+    expect(again.result.current.all).toHaveLength(2)
+
+    let carried: unknown[] = []
+    await act(async () => {
+      await again.result.current.submit(async (quotes) => {
+        carried = quotes
+      })
+    })
+    expect(carried).toHaveLength(2)
+    expect(again.result.current.all).toEqual([])
+    again.unmount()
+    expect(renderHook(() => useHeldQuotes('chat-a')).result.current.all).toEqual([])
+  })
+
+  it('removes one quote', () => {
+    const view = renderHook(() => useHeldQuotes('chat-c'))
+    act(() => void view.result.current.addQuote({ excerpt: 'x', body: '' }))
+    act(() => view.result.current.remove(view.result.current.all[0]!.id))
+    expect(view.result.current.all).toEqual([])
   })
 })

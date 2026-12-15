@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../core/process-launch.ts';
 import {
   closeSync,
   mkdirSync,

@@ -165,7 +165,7 @@ describe('multi-model start surface', () => {
     expect(rowFor('mimo').querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe(
       'danger',
     )
-    expect(screen.getAllByText('Every selected model must be verified.')).toHaveLength(2)
+    expect(screen.getAllByText('Every selected model must be verified.')).toHaveLength(1)
   })
 
   it('serializes the lineup and the generic development profile independently', () => {

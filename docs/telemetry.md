@@ -108,13 +108,18 @@ directory, temp directory and registered project roots replaced by `~`, `<repo>`
 plus technical context: build, uptime, memory, route shape, browser engine, enabled feature flags.
 Every red error toast the cockpit shows is reported the same way — except an expected outcome the
 toast already tells you how to resolve (a file over the attachment limit, git refusing a pull or
-push, an agent CLI that is not installed), which is shown and not reported — with the method, status and
+push, an agent CLI that is not installed, the cockpit losing its connection to the cezar server), which is shown and not reported — with the method, status and
 route shape of the API call that failed just before it (e.g. `POST
 /api/v1/p/:param/runs/:param/messages`, 409). The toast's text is masked first: quoted values,
 emails, URLs, slash-bearing names (paths, branches, `owner/repo`), your project names and
 anything after a `: ` become placeholders. For a provider or agent-account call the report also
 names the agent (`claude`, `codex`, …). When the call got no answer at all, the report names the
 browser's own transport error (e.g. `TypeError: Load failed`), masked the same way.
+
+Some uncaught browser errors are not cezar's and are not reported: errors from browser extensions
+and from inline scripts, a request the cockpit itself cancelled because a newer one replaced it
+(`AbortError`), and the DOM errors a page translator or WebKit's reader causes (`NotFoundError`
+from a node React lost).
 
 Every error an agent shows in a task's thread is reported the same way, as an `AgentError` named
 by the agent (`opencode: OpenCode 1.18.0 or newer is required to use the free tier`), with whether
