@@ -806,7 +806,7 @@ const draftsSources = (sources: readonly ManagerProjectSource[]): DraftsSource[]
     return { projectId: source.id, dataDir: source.dataDir ?? join(source.root, '.ai', 'cezar'), runs: () => runs ??= source.runs() };
   });
 
-/** The end of a task's assistant text, off its event file. Best effort: a task may have none. */
+/** Files one `task files` answer lists at most. */
 const TASK_FILES_MAX = 500;
 
 /** The directory a task works in, when it is on disk: its worktree, or the root for an in-place run. */
@@ -815,6 +815,7 @@ function taskTreeOf(run: RunRecord, root: string): string | undefined {
   return tree && existsSync(tree) ? tree : undefined;
 }
 
+/** The end of a task's assistant text, off its event file. Best effort: a task may have none. */
 function lastAssistantText(root: string, runId: string): string | undefined {
   let fd: number;
   try {
