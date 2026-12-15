@@ -39,7 +39,7 @@ describe('Merges › Wait for checks to finish', () => {
     return { engine, store, goalsStore, pr, mergeCalls, id: created.id, goal };
   }
 
-  function build(store: ManagerStore, goalsStore: GoalsStore, pr: { checks: CheckState[]; head: string; state: string }, mergeCalls: number[]) {
+  function build(store: ManagerStore, goalsStore: GoalsStore, pr: { checks: CheckState[]; optional?: number[]; head: string; state: string; calls?: number; failCall?: number }, mergeCalls: number[]) {
     return new ManagerEngine({
       store,
       goalsStore,
@@ -53,7 +53,7 @@ describe('Merges › Wait for checks to finish', () => {
       accountError: async () => null,
       request: async (path) => {
         if (path.includes('/github/prs/42/merge-state')) {
-          pr.calls += 1;
+          pr.calls = (pr.calls ?? 0) + 1;
           if (pr.calls === pr.failCall) return Response.json({ error: 'GitHub is unavailable' }, { status: 502 });
           return Response.json({
             available: true,
@@ -65,7 +65,7 @@ describe('Merges › Wait for checks to finish', () => {
               state: pr.state,
               isDraft: false,
               mergeable: 'mergeable',
-              checks: pr.checks.map((state, index) => ({ name: `check-${index}`, state, required: pr.optional.includes(index) ? false : null })),
+              checks: pr.checks.map((state, index) => ({ name: `check-${index}`, state, required: pr.optional?.includes(index) ? false : null })),
             },
           });
         }
