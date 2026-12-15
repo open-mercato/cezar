@@ -4,7 +4,7 @@
  */
 
 export const MANAGER_COMMANDS = ['status', 'attention', 'tasks', 'prs', 'task', 'workflows', 'merge', 'automation', 'job', 'propose-action', 'propose-split', 'propose-handoff', 'rename', 'memory', 'history', 'goal'] as const;
-export const MANAGER_TASK_SUBCOMMANDS = ['create', 'say', 'switch', 'cancel', 'retry', 'follow', 'unfollow', 'needs-you', 'retrying', 'clear-call'] as const;
+export const MANAGER_TASK_SUBCOMMANDS = ['create', 'files', 'log', 'say', 'switch', 'cancel', 'retry', 'follow', 'unfollow', 'needs-you', 'retrying', 'clear-call'] as const;
 export const MANAGER_JOB_SUBCOMMANDS = ['add', 'list', 'run', 'remove'] as const;
 export const MANAGER_MEMORY_SUBCOMMANDS = ['list', 'show', 'compact', 'set', 'remove'] as const;
 export const MANAGER_GOAL_SUBCOMMANDS = ['create', 'list', 'link', 'unlink', 'item', 'color', 'propose-completion', 'propose-cleanup'] as const;

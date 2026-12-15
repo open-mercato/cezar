@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { goalItemRemovalMailboxSchema } from './goal-item-removal.ts';
 import { attachmentListSchema } from './runs.ts';
 import { runnerSchema } from './runners.ts';
+import { runArtifactKindSchema } from './artifacts.ts';
 import { questionAboutSchema, questionCardReplaces, questionPreviewSchema, questionPrEndedSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
 import { taskStateSchema } from './task-state.ts';
 import { githubMergeMethodSchema, githubMergeOutcomeSchema } from './github.ts';
@@ -1358,8 +1359,58 @@ export const managerTaskDetailSchema = z.object({
   /** The tail of the task's assistant text — what the manager quotes back. */
   lastMessage: z.string().optional(),
   children: z.array(managerSnapshotTaskSchema),
+  /** The task's worktree, when it still exists on disk: Read/Grep work under it. */
+  worktreePath: z.string().optional(),
+  branch: z.string().optional(),
+  /** The commit the worktree sits on. */
+  head: z.string().optional(),
+  /** What the task published for the user (its Assets view), each with an absolute path to Read. */
+  assets: z.array(z.object({
+    name: z.string(),
+    kind: runArtifactKindSchema,
+    title: z.string().optional(),
+    path: z.string(),
+    updatedAt: z.string(),
+  })).optional(),
 });
 export type ManagerTaskDetail = z.infer<typeof managerTaskDetailSchema>;
+
+/** `GET /workspace/managers/:id/task-files`: what the task changed vs its base, committed or not. */
+export const managerTaskFilesSchema = z.object({
+  runId: z.string(),
+  worktreePath: z.string(),
+  base: z.string(),
+  head: z.string().optional(),
+  files: z.array(z.object({
+    /** Repo-relative. */
+    path: z.string(),
+    /** Absolute, for Read. */
+    absolutePath: z.string(),
+    /** git's name-status letter; `?` for untracked. */
+    status: z.string(),
+  })),
+  truncated: z.boolean().optional(),
+});
+export type ManagerTaskFiles = z.infer<typeof managerTaskFilesSchema>;
+
+export const managerTaskLogQuerySchema = managerTaskDetailQuerySchema.extend({
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  grep: z.string().min(1).max(200).optional(),
+});
+/** `GET /workspace/managers/:id/task-log`: the task's messages, oldest first. */
+export const managerTaskLogSchema = z.object({
+  runId: z.string(),
+  messages: z.array(z.object({
+    /** `user` for what was sent to the task, `assistant` for what its agent said. */
+    role: z.enum(['user', 'assistant']),
+    text: z.string(),
+    at: z.string().optional(),
+    truncated: z.literal(true).optional(),
+  })),
+  /** Older matching messages left out by `limit`. */
+  omitted: z.number().int().optional(),
+});
+export type ManagerTaskLog = z.infer<typeof managerTaskLogSchema>;
 
 // ---- live events ------------------------------------------------------------
 
