@@ -5,6 +5,7 @@ import { basename, join, resolve } from 'node:path';
 import { stripInheritedEndpointEnv } from './core/agent-env.ts';
 import { diskFloorRefusal } from './disk-space.ts';
 import { resolveTaskDiffBase } from './git-diff-base.ts';
+import { SHALLOW_HISTORY_HINT, isAncestryHidden } from './git-shallow.ts';
 import { gitSingleFlight } from './git-single-flight.ts';
 import { PROVISION_SKILL_DIRS } from './skill-dirs.ts';
 import { isSafeGitRef } from './git-refs.ts';
@@ -224,7 +225,12 @@ export async function chooseForkBase(
   // Say so when a diverged default branch's local-only commits are left out of the task.
   if (!keepDiverged && resolved !== currentBranch) {
     const contained = await git(repoRoot, ['merge-base', '--is-ancestor', currentBranch, resolved]);
-    if (!contained.ok) note(`local "${currentBranch}" diverged from "${resolved}" — forking from "${resolved}"; local-only commits are not in this task`);
+    if (!contained.ok) {
+      const hidden = await isAncestryHidden((args) => git(repoRoot, args), currentBranch, resolved);
+      note(hidden
+        ? `forking from "${resolved}": ${SHALLOW_HISTORY_HINT}`
+        : `local "${currentBranch}" diverged from "${resolved}" — forking from "${resolved}"; local-only commits are not in this task`);
+    }
   }
   return resolved;
 }
@@ -931,17 +937,6 @@ export async function pushBranch(dir: string, branch: string): Promise<{ ok: tru
   return push.ok ? { ok: true } : { ok: false, error: (push.stderr || push.stdout).trim().split('\n')[0] || 'git push failed' };
 }
 
-/** True when the repository `dir` belongs to is shallow. Linked worktrees share the primary
- *  checkout's `shallow` file, so a depth-limited fetch by a task makes this true for everyone (#2180). */
-export async function isShallowRepository(dir: string): Promise<boolean> {
-  const r = await git(dir, ['rev-parse', '--is-shallow-repository']);
-  return r.ok && r.stdout.trim() === 'true';
-}
-
-/** Actionable diagnostic separating "history was cut short" from genuine divergence. Never repairs. */
-export const SHALLOW_HISTORY_HINT =
-  'the repository history is shallow (a depth-limited fetch shortens it for every worktree); this is not a real divergence — run `git fetch --unshallow` and retry';
-
 /**
  * Merge the freshest base into the worktree (the graph `git.sync-base` node): `<remote>/<base>`
  * after a fetch when the base remote (or the remote a recorded `upstream/main` names) has it,
@@ -970,7 +965,7 @@ export async function syncWithBase(
   const files = unmerged.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
   if (files.length) return { result: 'conflict', files };
   await git(dir, ['merge', '--abort']);
-  if (await isShallowRepository(dir)) return { result: 'failed', error: SHALLOW_HISTORY_HINT };
+  if (await isAncestryHidden((args) => git(dir, args), 'HEAD', ref)) return { result: 'failed', error: SHALLOW_HISTORY_HINT };
   return { result: 'failed', error: (merge.stderr || merge.stdout).trim().split('\n')[0] || 'git merge failed' };
 }
 

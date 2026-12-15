@@ -28,3 +28,9 @@ Settings → Behaviour → Resources
 3. Open Settings → Behaviour → Resources to review completed worktrees and free up disk space.
 
 > **Good to know**: Cezar keeps 10 completed worktrees by default. Set the value to 0 to keep them without a count limit.
+
+## Shared Git history
+
+Worktrees share one Git history with your checkout, so a depth-limited fetch inside a task would shorten your own repository. On Linux and macOS, Cezar puts a `git` shim on each task agent's `PATH` that drops `--depth`, `--shallow-since` and `--shallow-exclude` from `git fetch` and `git pull` in a repository with more than one worktree. The command then fetches normally and says what it dropped. Clones without extra worktrees are unaffected.
+
+> **Good to know**: This is a guardrail, not enforcement. An agent can still call Git by its full path. If a pull or branch sync reports shallow history, run `git fetch --unshallow`. Set `CEZ_GIT_SHALLOW_GUARD=0` to turn the shim off.
