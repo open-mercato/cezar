@@ -9,7 +9,10 @@ import { describe, expect, it } from 'vitest'
 
 import {
   macosState,
+  platformAssets,
+  publishPlan,
   publishTrusted,
+  rollingAssets,
   rollingDecision,
   rollingTitle,
   rollingVersion,
@@ -157,7 +160,7 @@ describe('desktop release workflow signing path', () => {
     const releasePin = readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8').match(/uses: (actions\/create-github-app-token@\S+)/)[1]
 
     expect(job.needs).toEqual(['prepare', 'publish'])
-    expect(job.if).toBe("${{ !inputs.dry_run && needs.publish.outputs.trusted == 'true' }}")
+    expect(job.if).toBe("${{ !inputs.dry_run && needs.publish.outputs.trusted == 'true' && !contains(needs.publish.outputs.excluded, 'macos') }}")
     expect(job.permissions).toEqual({ contents: 'read' })
     expect(mint.uses).toBe(releasePin)
     expect(mint['continue-on-error']).toBe(true)
@@ -217,15 +220,22 @@ describe('desktop release workflow signing path', () => {
     const rolling = step(publish.steps, 'Refresh the rolling desktop-latest release')
 
     expect(doc.on.workflow_dispatch.inputs.allow_untrusted).toMatchObject({ type: 'boolean', default: false })
+    expect(doc.on.workflow_dispatch.inputs.skip_untrusted_platforms).toMatchObject({ type: 'boolean', default: false })
     expect(publish.outputs.trusted).toBe('${{ steps.trust.outputs.trusted }}')
+    expect(publish.outputs.excluded).toBe('${{ steps.trust.outputs.excluded }}')
     expect(publish.steps.indexOf(trust)).toBe(1)
     expect(trust.env).toMatchObject({
       WINDOWS: '${{ needs.build.outputs.windows }}',
       MACOS_AARCH64: '${{ needs.build.outputs.macos_aarch64 }}',
       MACOS_X86_64: '${{ needs.build.outputs.macos_x86_64 }}',
       ALLOW_UNTRUSTED: '${{ inputs.allow_untrusted }}',
+      SKIP_UNTRUSTED: '${{ inputs.skip_untrusted_platforms }}',
     })
-    expect(trust.run).toContain('TRUSTED=$(node packages/desktop/scripts/desktop-release-gates.mjs publish-trust "$WINDOWS" "$MACOS_AARCH64" "$MACOS_X86_64")')
+    expect(trust.run).toContain('PLAN=$(node packages/desktop/scripts/desktop-release-gates.mjs publish-plan "$WINDOWS" "$MACOS_AARCH64" "$MACOS_X86_64" "$SKIP_UNTRUSTED")')
+    // Only the gate's two stable answers mean a stable release; anything else is untrusted.
+    expect(trust.run).toMatch(/stable\) TRUSTED=true ;;\n\s*stable:\*\) TRUSTED=true; EXCLUDED=\$\{PLAN#stable:\} ;;\n\s*\*\) TRUSTED=false ;;/)
+    expect(trust.run).toContain('echo "excluded=$EXCLUDED" >> "$GITHUB_OUTPUT"')
+    expect(trust.run).toContain('left out — not release-signed')
     expect(trust.run).toMatch(/else\n\s*echo "::error::refusing to publish[^\n]*\n[^\n]*\n\s*exit 1/)
     expect(trust.run).toContain('GITHUB_STEP_SUMMARY')
     expect(trust.run).toContain('| Windows | ${WINDOWS:-unknown} |')
@@ -241,6 +251,25 @@ describe('desktop release workflow signing path', () => {
     const untrusted = release.run.slice(untrustedBranch, release.run.indexOf('build-updater-manifest.mjs'))
     expect(untrusted).toMatch(/--prerelease[^\n]*\n[^\n]*\n\s*exit 0\n\s*fi/)
     expect(rolling.if).toBe("steps.trust.outputs.trusted == 'true'")
+  })
+
+  it('takes a platform skip_untrusted_platforms left out off the release, the manifest and desktop-latest', () => {
+    const publish = workflow().jobs.publish
+    const release = step(publish.steps, 'Write the updater manifest and publish')
+    const rolling = step(publish.steps, 'Refresh the rolling desktop-latest release')
+    const summary = step(publish.steps, 'Write workflow summary')
+
+    for (const s of [release, rolling, summary]) expect(s.env.EXCLUDED).toBe('${{ steps.trust.outputs.excluded }}')
+    // Its assets go before the manifest is built and before the draft is published.
+    const remove = release.run.indexOf('gh release delete-asset "$TAG" "$asset" --yes --repo "$REPO"')
+    expect(release.run).toContain('PATTERN=$(node packages/desktop/scripts/desktop-release-gates.mjs platform-assets "$p")')
+    expect(remove).toBeGreaterThanOrEqual(0)
+    expect(remove).toBeLessThan(release.run.indexOf('build-updater-manifest.mjs'))
+    expect(remove).toBeLessThan(release.run.indexOf('--draft=false'))
+    expect(release.run).toContain('"https://github.com/$REPO/releases/download/$TAG" --omit "$EXCLUDED"')
+    expect(rolling.run).toContain('for f in $(node "$GATES" rolling-assets "$EXCLUDED"); do')
+    expect(rolling.run).not.toContain('cezar-windows-x86_64-setup.exe')
+    expect(summary.run).toContain('rolling-assets "$EXCLUDED"')
   })
 
   it('never re-releases a published version in place', () => {
@@ -339,6 +368,44 @@ describe('desktop release gates (run, not matched)', () => {
     expect(publishTrusted('', '', '')).toBe(false)
   })
 
+  it('plans a stable release without one untrusted platform only when asked, and never without both', () => {
+    expect(publishPlan('trusted', 'developer-id', 'developer-id', 'false')).toBe('stable')
+    expect(publishPlan('trusted', 'developer-id', 'developer-id', 'true')).toBe('stable')
+    // The default fails closed exactly as before.
+    expect(publishPlan('test-signed', 'developer-id', 'developer-id', 'false')).toBe('untrusted')
+    expect(publishPlan('test-signed', 'developer-id', 'developer-id', '')).toBe('untrusted')
+    expect(publishPlan('test-signed', 'developer-id', 'developer-id', 'TRUE')).toBe('untrusted')
+    expect(publishPlan('test-signed', 'developer-id', 'developer-id', 'true')).toBe('stable:windows')
+    expect(publishPlan('unsigned', 'developer-id', 'developer-id', 'true')).toBe('stable:windows')
+    expect(publishPlan('', 'developer-id', 'developer-id', 'true')).toBe('stable:windows')
+    // macOS is one platform: one ad-hoc architecture leaves both out.
+    expect(publishPlan('trusted', 'developer-id', 'ad-hoc', 'true')).toBe('stable:macos')
+    expect(publishPlan('trusted', '', 'developer-id', 'true')).toBe('stable:macos')
+    // Nothing gated is trusted: no stable release, only Linux would be left.
+    expect(publishPlan('test-signed', 'ad-hoc', 'developer-id', 'true')).toBe('untrusted')
+    expect(publishPlan('', '', '', 'true')).toBe('untrusted')
+  })
+
+  it('names every asset of a left-out platform and keeps it off the rolling list', () => {
+    const assets = [
+      'Cezar_0.1.20_x64-setup.exe', 'Cezar_0.1.20_x64-setup.exe.sig', 'cezar-windows-x86_64-setup.exe', 'cezar-windows-x86_64-setup.exe.sha256',
+      'Cezar_aarch64.app.tar.gz', 'Cezar_aarch64.app.tar.gz.sig', 'Cezar_x64.app.tar.gz', 'Cezar_0.1.20_aarch64.dmg', 'Cezar_0.1.20_x64.dmg',
+      'cezar-macos-aarch64.dmg', 'cezar-macos-aarch64.dmg.sha256', 'cezar-macos-x86_64.dmg',
+      'Cezar_0.1.20_amd64.AppImage', 'Cezar_0.1.20_amd64.AppImage.sig', 'Cezar_0.1.20_amd64.deb', 'cezar-linux-x86_64.deb.sha256',
+      'cezar-linux-x86_64.pkg.tar.zst', 'desktop-latest.json',
+    ]
+    const matching = platform => assets.filter(name => new RegExp(platformAssets(platform)).test(name))
+    expect(matching('windows')).toEqual(assets.slice(0, 4))
+    expect(matching('macos')).toEqual(assets.slice(4, 12))
+    expect(() => platformAssets('linux')).toThrow(/not a gated platform/)
+
+    const all = rollingAssets()
+    expect(all).toHaveLength(6)
+    expect(rollingAssets(['windows'])).toEqual(all.filter(name => name !== 'cezar-windows-x86_64-setup.exe'))
+    expect(rollingAssets(['macos'])).toEqual(all.filter(name => !name.startsWith('cezar-macos-')))
+    expect(() => rollingAssets(['linux'])).toThrow(/not a gated platform/)
+  })
+
   it('reads back the title it writes, refuses downgrades, and throws on a title it did not write', () => {
     expect(rollingTitle('0.1.17')).toBe('cezar desktop (latest: v0.1.17)')
     for (const version of ['0.1.17', '1.2.3', '0.2.0-rc.1']) expect(rollingVersion(rollingTitle(version))).toBe(version)
@@ -368,6 +435,11 @@ describe('desktop release gates (run, not matched)', () => {
       expect(run('publish-trust', 'trusted', 'developer-id', 'developer-id')).toBe('true')
       expect(run('publish-trust', 'test-signed', 'developer-id', 'developer-id')).toBe('false')
       expect(run('rolling-decision', '0.1.16', 'cezar desktop (latest: v0.1.17)')).toBe('skip')
+      expect(run('publish-plan', 'test-signed', 'developer-id', 'developer-id', 'true')).toBe('stable:windows')
+      expect(run('publish-plan', 'test-signed', 'developer-id', 'developer-id', 'false')).toBe('untrusted')
+      expect(run('rolling-assets', '')).toBe(rollingAssets().join(' '))
+      expect(run('rolling-assets', 'windows')).toBe(rollingAssets(['windows']).join(' '))
+      expect(gate('platform-assets', 'linux').status).toBe(2)
 
       const unreadable = gate('rolling-decision', '0.1.18', 'something else')
       expect(unreadable.status).toBe(2)
