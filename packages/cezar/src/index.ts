@@ -600,11 +600,10 @@ async function serveCommand(
 
   // Task files whose task is gone (spec 2026-11-19-worktree-disk-usage); never blocks boot.
   setImmediate(() => {
-    try {
-      const swept = store.sweepOrphanTaskFiles();
+    store.sweepOrphanTaskFiles().then((swept) => {
       const count = swept.artifacts.length + swept.dispatch.length;
       if (count > 0) console.log(`  removed ${count} leftover task file set(s) of deleted tasks`);
-    } catch { /* best effort */ }
+    }).catch(() => { /* best effort */ });
   });
 
   let webhookPort = preferredPort;

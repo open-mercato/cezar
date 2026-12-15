@@ -42,13 +42,13 @@ describe('task files are cleaned up with the task', () => {
 
     // Artifacts are deleted in the background (#1702), so a slow disk never stalls the cockpit.
     await vi.waitFor(() => expect(existsSync(join(dataDir, 'artifacts', a.id))).toBe(false));
-    expect(existsSync(join(dataDir, 'dispatch', a.id))).toBe(false);
+    await vi.waitFor(() => expect(existsSync(join(dataDir, 'dispatch', a.id))).toBe(false));
     expect(existsSync(library('mine.pdf'))).toBe(true);
     expect(existsSync(library('shared.pdf'))).toBe(true);
     expect(existsSync(library('unrelated.pdf'))).toBe(true);
   });
 
-  it('keeps a dispatch tree while a member of it remains', () => {
+  it('keeps a dispatch tree while a member of it remains', async () => {
     const store = RunStore.open(dataDir);
     const root = newRun(store, 'root');
     const child = newRun(store, 'child');
@@ -59,7 +59,7 @@ describe('task files are cleaned up with the task', () => {
     store.deleteRun(root.id);
     expect(existsSync(join(dataDir, 'dispatch', root.id))).toBe(true);
     store.deleteRun(child.id);
-    expect(existsSync(join(dataDir, 'dispatch', root.id))).toBe(false);
+    await vi.waitFor(() => expect(existsSync(join(dataDir, 'dispatch', root.id))).toBe(false));
   });
 
   it('pruning past the run cap removes the pruned tasks\' files too', async () => {
@@ -77,7 +77,7 @@ describe('task files are cleaned up with the task', () => {
     }
   });
 
-  it('the startup sweep removes leftovers of gone tasks and keeps everything a known task holds', () => {
+  it('the startup sweep removes leftovers of gone tasks and keeps everything a known task holds', async () => {
     const store = RunStore.open(dataDir);
     const live = newRun(store, 'live');
     store.updateRun(live.id, { status: 'running', dispatch: { rootRunId: 'root-of-live' } });
@@ -93,7 +93,7 @@ describe('task files are cleaned up with the task', () => {
       aged(join(dataDir, dir));
     }
 
-    const swept = store.sweepOrphanTaskFiles();
+    const swept = await store.sweepOrphanTaskFiles();
 
     expect(swept.artifacts).toEqual(['gone-run']);
     expect(swept.dispatch).toEqual(['gone-root']);
@@ -104,7 +104,7 @@ describe('task files are cleaned up with the task', () => {
     expect(existsSync(library('orphan.pdf'))).toBe(true); // the user's file, whoever held it
   });
 
-  it('the startup sweep removes nothing when the task index could not be loaded', () => {
+  it('the startup sweep removes nothing when the task index could not be loaded', async () => {
     writeFileSync(join(dataDir, 'runs.json'), '{ truncated');
     const store = RunStore.open(dataDir);
     expect(store.getIndexReadHealth().state).toBe('unavailable');
@@ -113,17 +113,17 @@ describe('task files are cleaned up with the task', () => {
     file(library('held.pdf'), 'held');
     for (const dir of ['artifacts/some-run', 'dispatch/some-root']) aged(join(dataDir, dir));
 
-    expect(store.sweepOrphanTaskFiles()).toEqual({ artifacts: [], dispatch: [] });
+    expect(await store.sweepOrphanTaskFiles()).toEqual({ artifacts: [], dispatch: [] });
     expect(existsSync(join(dataDir, 'artifacts', 'some-run'))).toBe(true);
     expect(existsSync(join(dataDir, 'dispatch', 'some-root'))).toBe(true);
     expect(existsSync(library('held.pdf'))).toBe(true);
   });
 
-  it('the startup sweep removes nothing behind an empty index', () => {
+  it('the startup sweep removes nothing behind an empty index', async () => {
     RunStore.open(dataDir);
     file(join(dataDir, 'artifacts', 'some-run', 'a.html'), 'x');
     aged(join(dataDir, 'artifacts', 'some-run'));
-    expect(RunStore.open(dataDir).sweepOrphanTaskFiles()).toEqual({ artifacts: [], dispatch: [] });
+    expect(await RunStore.open(dataDir).sweepOrphanTaskFiles()).toEqual({ artifacts: [], dispatch: [] });
     expect(existsSync(join(dataDir, 'artifacts', 'some-run'))).toBe(true);
   });
 });

@@ -2501,15 +2501,15 @@ describe('RunStore — per-record salvage of records this version cannot read (P
     expect(saved.find((r) => r.id === 'future-1')).toEqual(unreadable); // byte-for-byte the element that came in
   });
 
-  it('deleteRun removes a salvaged record and its companions, and it stays gone after the next save', () => {
+  it('deleteRun removes a salvaged record and its companions, and it stays gone after the next save', async () => {
     write([unreadable, readable]);
     const store = RunStore.open(dataDir); // creates <dataDir>/runs
     writeFileSync(join(dataDir, 'runs', 'future-1.ndjson'), '{"type":"note"}\n', 'utf8');
     mkdirSync(join(prCheckoutDir(dataDir, 'future-1'), 'tree'), { recursive: true });
     expect(store.deleteRun('future-1')).toBe(true);
     expect(existsSync(join(dataDir, 'runs', 'future-1.ndjson'))).toBe(false);
-    // A review's exported PR goes with the task.
-    expect(existsSync(prCheckoutDir(dataDir, 'future-1'))).toBe(false);
+    // A review's exported PR goes with the task, off the event loop.
+    await vi.waitFor(() => expect(existsSync(prCheckoutDir(dataDir, 'future-1'))).toBe(false));
     store.flush();
     expect(onDisk().map((r) => r.id)).toEqual(['good-1']);
     expect(store.deleteRun('future-1')).toBe(false);

@@ -2834,7 +2834,7 @@ export class RunStore extends EventEmitter {
 
   /** Startup sweep: artifacts and dispatch trees whose task is gone (spec
    *  2026-11-19-worktree-disk-usage). Never throws. */
-  sweepOrphanTaskFiles(): ReturnType<typeof sweepOrphanTaskFiles> {
+  async sweepOrphanTaskFiles(): ReturnType<typeof sweepOrphanTaskFiles> {
     // Behind an index that did not load in full (or is empty), every task looks gone: sweep nothing,
     // the same guard as the layout prune.
     const health = this.getIndexReadHealth();
@@ -2851,14 +2851,14 @@ export class RunStore extends EventEmitter {
       // A dispatch tree outlives its root while a member remains (they share CEZ_TREE_DIR).
       const tree = root ?? id;
       if (![...this.runs.values()].some((run) => run.id === tree || run.dispatch?.rootRunId === tree)) {
-        rmSync(join(this.dataDir, 'dispatch', tree), { recursive: true, force: true });
+        this.removeTreeInBackground(join(this.dataDir, 'dispatch', tree));
       }
       rmSync(this.eventsPath(id), { force: true });
-      rmSync(reviewPublishDir(this.dataDir, id), { recursive: true, force: true });
+      this.removeTreeInBackground(reviewPublishDir(this.dataDir, id));
       rmSync(this.handoffPath(id), { force: true }); // spec 007: the journal goes with the task
       this.removeTreeInBackground(this.imagesDir(id)); // agent screenshots
       this.removeTreeInBackground(artifactsDir(this.dataDir, id));
-      rmSync(prCheckoutDir(this.dataDir, id), { recursive: true, force: true });
+      this.removeTreeInBackground(prCheckoutDir(this.dataDir, id)); // a full repository copy
       // Unsent drafts go with the task (#939): a draft for a run that no longer exists is
       // unreachable by definition, and it may be holding megabytes of pasted screenshots.
       deleteRunDrafts(this.dataDir, id);
