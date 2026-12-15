@@ -1,0 +1,498 @@
+/**
+ * The Routines page's view of a workspace's routines (spec 2026-11-26-manager-workspace,
+ * IMPLEMENTATION-MAP § 6), read from the data layer's routine read model
+ * (`GET /workspace/managers/:id/routines`, `contract/routines.ts`): manager jobs and the
+ * automations of the workspace's projects, with runs, outcomes and destinations. This file maps
+ * that model to what the page renders and owns the writes, which still go to the jobs and
+ * automations routes the read model is built over.
+ */
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useRef } from 'react'
+
+import { cez, runManagerJobNow, unwrap } from '@/api/client'
+import { goalQueryKeys, linkRoutineToGoal, unlinkRoutineFromGoal, useWorkspaceRoutines as useRoutineReadModel } from '@/api/goals'
+import { onWorkspaceEvent } from '@/api/global-events'
+import { managerKeys, updateManager } from '@/api/managers'
+import { useHealth, useProjects } from '@/api/queries'
+import { inlineReferenceText } from '@/lib/managers'
+import { fromDefinition, pickSource, toBody, type EditorDraft } from '@/routes/automations/editor-draft'
+import type {
+  AutomationDefinition,
+  AutomationKind,
+  CreateAutomationInput,
+  ManagerJob,
+  ManagerSummary,
+  Routine as ReadModelRoutine,
+  RoutineResult,
+  RoutineRunDestination,
+  WorkflowsResponse,
+} from '@open-mercato/cezar-api-client'
+
+import { goalPath, newViewTaskPath, workspaceChatPath } from './paths'
+import { scheduleOf, whenOf, type When } from './routines-model'
+
+// ---- the shape the page reads ------------------------------------------------------------------
+
+/** One run's plain state (prototype `OST`). */
+export type RoutineRunState = 'done' | 'nothing' | 'cancelled' | 'failed' | 'running' | 'queued'
+
+/** Where a run's result went, and how to open it (prototype `runDest`, scenario `run-dest`). */
+export interface RunDestination {
+  label: string
+  /** An in-app link (a task, a chat) … */
+  to?: string
+  /** … or a GitHub page. */
+  href?: string
+  openLabel?: string
+  /** A pull request or issue by number: drawn as cezar's reference chip, not its label. */
+  reference?: RunReference
+  /** What else the run produced or referenced (a pull request a task opened, its chat report). */
+  extra?: Array<{ label: string; to?: string; href?: string; reference?: RunReference }>
+}
+
+export interface RunReference {
+  kind: 'PR' | 'Issue'
+  number: number
+  projectId?: string
+  url?: string
+}
+
+export interface RoutineRun {
+  id: string
+  at: string
+  state: RoutineRunState
+  text: string
+  /** The summary as the run wrote it, `[[pr:…]]` markers and `#12`s included. */
+  said?: string
+  /** A plain reason, for failed and cancelled runs. */
+  why?: string
+  dest: RunDestination
+  /** A re-read of an item a run already handled: quiet, and listed once per item. */
+  handled?: boolean
+  /** Started by hand (Run now), not by its schedule or events. */
+  manual?: boolean
+}
+
+/** How a run reports: after every run, only on failure, or never (prototype `JREP`). */
+export type RoutineReport = 'every' | 'fail' | 'silent'
+
+export type RoutineSource =
+  | { kind: 'job'; managerId: string; job: ManagerJob }
+  | { kind: 'automation'; projectId: string; projectName: string; automationId: string; automationKind: AutomationKind }
+
+export interface Routine {
+  /** The read model's id: `job:<jobId>` or `automation:<projectId>:<automationId>`. */
+  id: string
+  title: string
+  source: RoutineSource
+  /** The goal it serves; null = the workspace itself. */
+  goalId: string | null
+  on: boolean
+  /** Paused because its goal is done; reopening the goal offers to resume it. */
+  pausedWithGoal: boolean
+  /** Created and never turned on: it waits for the user's yes [routine-approval]. */
+  pending: boolean
+  /** The sentence's three parts: when → what → how it reports. */
+  when: string
+  what: { kind: 'ask'; prompt: string } | { kind: 'task'; workflow: string; project: string; prompt: string }
+  report: RoutineReport
+  /** The "when" as the sheet's picker reads it; `null` when it is not one pickable schedule. */
+  whenValue: When | null
+  /** The schedule or the events cezar listens to, verbatim. */
+  raw: string
+  triggerKind: ReadModelRoutine['trigger']['kind']
+  nextRunAt?: string
+  /** Runs in the last 7 days. */
+  runs7d: number
+  /** The read model's tallies over every run of the week; `runs` holds only the newest few. */
+  week?: { done: number; nothing: number; cancelled: number; failed: number }
+  results?: RoutineResult[]
+  /** Newest first. */
+  runs: RoutineRun[]
+  canRunNow: boolean
+}
+
+export interface WorkspaceRoutines {
+  routines: Routine[]
+  loading: boolean
+  /** Automations are off on this cockpit: only manager jobs show, and none can be added. */
+  automationsOff: boolean
+  /** The projects a new automation may go to. */
+  projects: Array<{ id: string; name: string }>
+  /** The read model failed: the page says so instead of drawing an empty workspace. */
+  error?: Error | null
+  refetch?: () => void
+}
+
+// ---- project-scoped reads that name their project (the shared client follows the open project) --
+
+export async function projectWorkflows(projectId: string, signal?: AbortSignal): Promise<WorkflowsResponse> {
+  return unwrap(await cez.api.v1.p[':projectId'].workflows.$get({ param: { projectId } }, { init: { signal } }), '/workflows')
+}
+
+export const routineKeys = {
+  workflows: (projectId: string) => ['new-view', 'routines', projectId, 'workflows'] as const,
+}
+
+// ---- adapter -----------------------------------------------------------------------------------
+
+const RUN_TEXT: Record<RoutineRunState, string> = {
+  done: 'Did something',
+  nothing: 'Nothing to do',
+  cancelled: 'Cancelled',
+  failed: 'Failed',
+  running: 'Running',
+  queued: 'Queued',
+}
+
+const REPORT: Record<ReadModelRoutine['reportMode'], RoutineReport> = { every: 'every', failure: 'fail', silent: 'silent' }
+export const REPORT_MODE = { every: 'post-result', fail: 'notify-on-failure', silent: 'none' } as const satisfies Record<RoutineReport, string>
+
+
+/** A read-model link → somewhere the cockpit can open. */
+function linkOf(ref: { kind: string; managerId?: string; goalId?: string; projectId?: string; runId?: string; url?: string; number?: number }, workspaceId: string): { to?: string; href?: string; openLabel?: string } {
+  if (ref.kind === 'task' && ref.projectId && ref.runId) return { to: newViewTaskPath(ref.projectId, ref.runId), openLabel: 'Open its task' }
+  if ((ref.kind === 'pr' || ref.kind === 'issue') && ref.url) return { href: ref.url, openLabel: 'Open it on GitHub' }
+  if (ref.kind === 'message') {
+    const managerId = ref.managerId ?? workspaceId
+    return ref.goalId ? { to: goalPath(managerId, ref.goalId), openLabel: 'Open it in its goal' } : { to: workspaceChatPath(managerId), openLabel: 'Open it in the workspace chat' }
+  }
+  return {}
+}
+
+/** A numbered pull request or issue (`#212`, not a tracker key like `ENG-12`). */
+function referenceOf(ref: { kind: string; number?: number; projectId?: string; url?: string }): { reference: RunReference } | Record<string, never> {
+  if ((ref.kind !== 'pr' && ref.kind !== 'issue') || !ref.number) return {}
+  return { reference: { kind: ref.kind === 'pr' ? 'PR' : 'Issue', number: ref.number, ...(ref.projectId ? { projectId: ref.projectId } : {}), ...(ref.url ? { url: ref.url } : {}) } }
+}
+
+function destOf(destination: RoutineRunDestination, workspaceId: string): RunDestination {
+  return {
+    label: destination.label,
+    ...linkOf(destination, workspaceId),
+    ...referenceOf(destination),
+    ...(destination.refs?.length ? { extra: destination.refs.map((ref) => ({ label: ref.label, ...linkOf(ref, workspaceId), ...referenceOf(ref) })) } : {}),
+  }
+}
+
+function sourceOf(routine: ReadModelRoutine, workspace: ManagerSummary, projectNames: ReadonlyMap<string, string>): RoutineSource {
+  const from = routine.source
+  if (from.kind === 'automation') {
+    return { kind: 'automation', projectId: from.projectId, projectName: projectNames.get(from.projectId) ?? from.projectId, automationId: from.automationId, automationKind: from.automationKind }
+  }
+  const job = workspace.jobs.find((candidate) => candidate.id === from.jobId) ?? {
+    id: from.jobId,
+    name: routine.name,
+    prompt: routine.target.kind === 'ask-manager' ? routine.target.prompt : '',
+    everyMinutes: routine.trigger.kind === 'interval' ? routine.trigger.everyMinutes : 60,
+    enabled: routine.enabled,
+  }
+  return { kind: 'job', managerId: from.managerId, job }
+}
+
+/** Exported for tests: the read model's routine as the page reads it. */
+export function routineFromReadModel(routine: ReadModelRoutine, workspace: ManagerSummary, projectNames: ReadonlyMap<string, string>): Routine {
+  const source = sourceOf(routine, workspace, projectNames)
+  const target = routine.target
+  const label = routine.trigger.label
+  const raw = routine.trigger.kind === 'github-event' || routine.trigger.kind === 'tracker-event' ? routine.trigger.events.join(', ') : label
+  return {
+    id: routine.id,
+    title: routine.name,
+    source,
+    goalId: routine.goalId,
+    on: routine.enabled && !(source.kind === 'job' && workspace.inactive),
+    pausedWithGoal: routine.pausedWithGoal,
+    // A job's `lastRunAt` is also the engine's due-time baseline, stamped when the job is saved: only runs count.
+    pending: !routine.enabled && routine.runs.length === 0 && !routine.pausedWithGoal && (source.kind === 'job' || !routine.lastRunAt),
+    when: label.charAt(0).toUpperCase() + label.slice(1),
+    what: target.kind === 'ask-manager'
+      ? { kind: 'ask', prompt: target.prompt }
+      : { kind: 'task', workflow: target.workflow, project: projectNames.get(target.projectId) ?? target.projectId, prompt: target.prompt },
+    report: REPORT[routine.reportMode],
+    whenValue: whenValueOf(routine.trigger),
+    raw,
+    triggerKind: routine.trigger.kind,
+    ...(routine.nextRunAt ? { nextRunAt: routine.nextRunAt } : {}),
+    runs7d: routine.week.runs,
+    week: { done: routine.week.done, nothing: routine.week.nothing, cancelled: routine.week.cancelled, failed: routine.week.failed },
+    ...(routine.week.results?.length ? { results: routine.week.results } : {}),
+    runs: routine.runs.map((run) => runOf(run, workspace.id)),
+    // Jobs run through the manager, schedules launch, event automations check now (Classic's Run now).
+    canRunNow: true,
+  }
+}
+
+/** An already-handled read; older servers wrote it as "A durable receipt already exists…". */
+const HANDLED_RE = /^(?:Already handled|A durable receipt already exists)/i
+
+function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): RoutineRun {
+  const dest = destOf(run.destination, workspaceId)
+  // Started by Run now: the engine records it (a job's reply, a schedule's manual trigger).
+  const manual = run.manual ? { manual: true } : {}
+  // A skip that started no task is a quiet check, not a cancelled run (older servers sent `cancelled`).
+  const state: RoutineRunState = run.outcome === 'cancelled' && run.id.startsWith('log:') ? 'nothing' : run.outcome
+  if (state === 'nothing' && run.summary && HANDLED_RE.test(run.summary)) {
+    const ref = dest.reference
+    return { id: run.id, at: run.at, state, text: `Already handled${ref ? ` · ${ref.kind === 'PR' ? 'PR' : 'Issue'} #${ref.number}` : ''}`, dest, handled: true, ...manual }
+  }
+  return {
+    id: run.id,
+    at: run.at,
+    state,
+    // Words wherever a run is a plain string (a tooltip, an attention line); `said` keeps the
+    // markers for the sheet, which draws them as cezar's chips.
+    text: run.summary ? inlineReferenceText(run.summary) : RUN_TEXT[state],
+    ...(run.summary ? { said: run.summary } : {}),
+    ...(state === 'failed' || state === 'cancelled' ? { why: run.summary && inlineReferenceText(run.summary) } : {}),
+    dest,
+    ...manual,
+  }
+}
+
+function whenValueOf(trigger: ReadModelRoutine['trigger']): When | null {
+  if (trigger.kind === 'interval') return { k: 'every', minutes: trigger.everyMinutes }
+  if (trigger.kind === 'schedule' && trigger.schedules.length === 1) return whenOf(trigger.schedules[0]!)
+  return null
+}
+
+export function everyText(minutes: number): string {
+  if (minutes % 1440 === 0) return minutes === 1440 ? 'Every day' : `Every ${minutes / 1440} days`
+  if (minutes % 60 === 0) return minutes === 60 ? 'Every hour' : `Every ${minutes / 60} hours`
+  return `Every ${minutes} minutes`
+}
+
+// ---- the hook ----------------------------------------------------------------------------------
+
+const NO_PROJECTS: readonly string[] = []
+
+/** `undefined` while the sidebar has not resolved the workspace yet: reads nothing. */
+export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): WorkspaceRoutines {
+  const health = useHealth()
+  const automationsOff = health.data !== undefined && health.data.capabilities?.automations !== true
+  const projectsQuery = useProjects()
+  const query = useRoutineReadModel(workspace?.id)
+  const projectIds = workspace?.connectedProjectIds ?? NO_PROJECTS
+  const workspaceId = workspace?.id
+  const names = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const project of projectsQuery.data?.projects ?? []) map.set(project.id, project.name)
+    return map
+  }, [projectsQuery.data])
+  const queryClient = useQueryClient()
+  // A fire, a pause or an edit anywhere repaints the list, like the Automations page.
+  useEffect(() => onWorkspaceEvent((name, payload) => {
+    if (name !== 'automation-change') return
+    const project = (payload as { project?: unknown }).project
+    if (workspaceId && typeof project === 'string' && projectIds.includes(project)) void queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(workspaceId) })
+  }), [projectIds, queryClient, workspaceId])
+  const routines = useMemo(
+    () => (workspace ? (query.data?.routines ?? []).map((routine) => routineFromReadModel(routine, workspace, names)) : []),
+    [query.data, workspace, names],
+  )
+  return {
+    routines,
+    loading: !!workspace && query.isPending,
+    automationsOff,
+    projects: projectIds.map((id) => ({ id, name: names.get(id) ?? id })),
+    error: query.error,
+    refetch: () => void query.refetch(),
+  }
+}
+
+// ---- writes ------------------------------------------------------------------------------------
+
+/** What moving a routine between goals reads: a just-created routine has no other fields yet. */
+export type GoalLinkable = Pick<Routine, 'id' | 'goalId'> & { source: { kind: 'job'; job: { id: string } } | { kind: 'automation'; projectId: string; automationId: string } }
+
+/** Run now's answer: `queued`, a job waits behind the manager's current turn (#2616). */
+export interface RunNowResult { queued?: boolean }
+
+export interface RoutineActions {
+  setOn: (routine: Routine, on: boolean) => Promise<void>
+  runNow: (routine: Routine) => Promise<RunNowResult | void>
+  remove: (routine: Routine) => Promise<void>
+  createJob: (input: { name: string; prompt: string; everyMinutes: number }) => Promise<string>
+  createAutomation: (projectId: string, input: CreateAutomationInput) => Promise<string>
+  /** Move a routine to the goal it serves, or back to the workspace itself (`null`). */
+  setGoal: (routine: GoalLinkable, goalId: string | null) => Promise<void>
+  /** How an automation's runs report: a summary in the chat, failures only, or silent (#uc=goal-routines). */
+  setReport: (routine: Routine, report: RoutineReport) => Promise<void>
+  /** Change one part of the sentence: the automation PUT with its revision, or the manager's job list. */
+  edit: (routine: Routine, change: RoutineChange) => Promise<void>
+  /** Move an automation to another project (an automation lives in one); answers its new routine id. */
+  moveToProject: (routine: Routine, projectId: string) => Promise<string>
+  busy: boolean
+}
+
+/** One sentence part the routine sheet changes in place. */
+export interface RoutineChange {
+  when?: When
+  /** `quick-task` = the default, no workflow key. */
+  workflow?: string
+  prompt?: string
+}
+
+/** The Classic editor's draft with `change` applied (exported for tests). */
+export function applyChange(draft: EditorDraft, change: RoutineChange): EditorDraft {
+  return {
+    ...draft,
+    // One schedule replaces the list: the sheet only offers the picker for a single schedule.
+    ...(change.when ? { schedule: scheduleOf(change.when), schedules: undefined } : {}),
+    ...(change.workflow !== undefined ? pickSource(change.workflow === 'quick-task' ? null : { source: 'workflow', ref: change.workflow }) : {}),
+    ...(change.prompt !== undefined ? { prompt: change.prompt } : {}),
+  }
+}
+
+/** The job with `change` applied; a job only repeats every N minutes and has no workflow. */
+export function applyJobChange(job: ManagerJob, change: RoutineChange): ManagerJob {
+  return {
+    ...job,
+    ...(change.when?.k === 'every' ? { everyMinutes: change.when.minutes } : {}),
+    ...(change.prompt !== undefined ? { prompt: change.prompt } : {}),
+  }
+}
+
+/** Whether the sheet can pick this routine's schedule: one daily/weekday/weekly/hourly schedule, or a job. */
+export function editableWhen(routine: Routine): boolean {
+  if (routine.source.kind === 'job') return true
+  return routine.source.automationKind === 'schedule' && routine.triggerKind === 'schedule' && routine.whenValue !== null
+}
+
+async function readAutomation(projectId: string, automationId: string): Promise<AutomationDefinition> {
+  const res = await cez.api.v1.p[':projectId'].automations[':id'].$get({ param: { projectId, id: encodeURIComponent(automationId) } })
+  return (await unwrap(res, '/automations/:id')).automation
+}
+
+export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
+  const queryClient = useQueryClient()
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(workspace.id) })
+    await queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(workspace.id) })
+    // Jobs live on the manager list; its chats and other managers' data are not routines'.
+    await queryClient.invalidateQueries({ queryKey: managerKeys.list, exact: true })
+  }
+  // Writes replace the whole list: each builds on the last one sent, so a merge pausing several jobs
+  // in a row does not undo its own earlier pauses from a render-time `workspace.jobs`.
+  const jobsRef = useRef(workspace.jobs)
+  useEffect(() => { jobsRef.current = workspace.jobs }, [workspace.jobs])
+  const saveJobs = async (update: (jobs: readonly ManagerJob[]) => ManagerJob[]) => {
+    const jobs = update(jobsRef.current)
+    jobsRef.current = jobs
+    await updateManager(workspace.id, { jobs: jobs.map(({ lastRunAt: _last, ...job }) => job) })
+  }
+
+  const mutation = useMutation({
+    mutationFn: async (work: () => Promise<unknown>) => work(),
+  })
+  const run = <T,>(work: () => Promise<T>) => mutation.mutateAsync(work) as Promise<T>
+
+  return {
+    busy: mutation.isPending,
+    setOn: (routine, on) => run(async () => {
+      if (routine.source.kind === 'job') {
+        const id = routine.source.job.id
+        await saveJobs((jobs) => jobs.map((job) => (job.id === id ? { ...job, enabled: on } : job)))
+      } else {
+        const { projectId, automationId } = routine.source
+        const p = { projectId, id: encodeURIComponent(automationId) }
+        await unwrap(on ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param: p }) : await cez.api.v1.p[':projectId'].automations[':id'].pause.$post({ param: p }), '/automations/:id')
+      }
+      await refresh()
+    }),
+    runNow: (routine) => run(async (): Promise<RunNowResult> => {
+      const from = routine.source
+      let result: RunNowResult = {}
+      if (from.kind === 'job') result = { queued: (await runManagerJobNow(from.managerId, from.job.id)).queued }
+      else {
+        const param = { projectId: from.projectId, id: encodeURIComponent(from.automationId) }
+        // Classic's Run now: a schedule launches, an event automation checks for matches now.
+        if (from.automationKind === 'schedule') await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].run.$post({ param, query: {} }), '/automations/:id/run')
+        else await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].check.$post({ param, json: { mode: 'execute' } }), '/automations/:id/check')
+      }
+      await refresh()
+      return result
+    }),
+    remove: (routine) => run(async () => {
+      // A goal must not keep naming a routine that no longer exists.
+      if (routine.goalId) await unlinkRoutineFromGoal(workspace.id, routine.goalId, routine.id)
+      if (routine.source.kind === 'job') {
+        const id = routine.source.job.id
+        await saveJobs((jobs) => jobs.filter((job) => job.id !== id))
+      } else {
+        const { projectId, automationId } = routine.source
+        const res = await cez.api.v1.p[':projectId'].automations[':id'].$delete({ param: { projectId, id: encodeURIComponent(automationId) }, query: {} })
+        if (!res.ok) await unwrap(res, '/automations/:id')
+      }
+      await refresh()
+    }),
+    createJob: (input) => run(async () => {
+      const id = `job-${Date.now().toString(36)}`
+      await saveJobs((jobs) => [...jobs, { id, name: input.name, prompt: input.prompt, everyMinutes: input.everyMinutes, enabled: false }])
+      await refresh()
+      return `job:${id}`
+    }),
+    createAutomation: (projectId, input) => run(async () => {
+      const created = await unwrap(await cez.api.v1.p[':projectId'].automations.$post({ param: { projectId }, json: input }), '/automations')
+      await refresh()
+      return `automation:${projectId}:${created.automation.id}`
+    }),
+    setReport: (routine, report) => run(async () => {
+      if (routine.source.kind !== 'automation' || routine.report === report) return
+      const { projectId, automationId } = routine.source
+      // `none` is a saved silent: a goal routine with no saved report reads as summary.
+      await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].report.$put({
+        param: { projectId, id: encodeURIComponent(automationId) },
+        json: { report: { managerId: workspace.id, mode: REPORT_MODE[report] } },
+      }), '/automations/:id/report')
+      await refresh()
+    }),
+    edit: (routine, change) => run(async () => {
+      if (routine.source.kind === 'job') {
+        const id = routine.source.job.id
+        await saveJobs((jobs) => jobs.map((job) => (job.id === id ? applyJobChange(job, change) : job)))
+      } else {
+        const { projectId, automationId } = routine.source
+        const definition = await readAutomation(projectId, automationId)
+        // The Classic editor's round trip: what the sheet does not touch is saved as it was.
+        const body = toBody(applyChange(fromDefinition(definition), change))
+        await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].$put({
+          param: { projectId, id: encodeURIComponent(automationId) },
+          json: { ...body, enabled: definition.enabled, expectedRevision: definition.revision },
+        }), '/automations/:id')
+      }
+      await refresh()
+    }),
+    moveToProject: (routine, projectId) => run(async () => {
+      if (routine.source.kind !== 'automation') throw new Error('Only a task routine runs in a project.')
+      const from = routine.source
+      if (from.projectId === projectId) return routine.id
+      const definition = await readAutomation(from.projectId, from.automationId)
+      // Create the copy first: a failure after it leaves two routines, never none.
+      const created = await unwrap(await cez.api.v1.p[':projectId'].automations.$post({
+        param: { projectId },
+        json: { ...toBody(fromDefinition(definition)), enable: definition.enabled, ...(definition.report ? { report: definition.report } : {}) },
+      }), '/automations')
+      const id = `automation:${projectId}:${created.automation.id}`
+      if (routine.goalId) {
+        await unlinkRoutineFromGoal(workspace.id, routine.goalId, routine.id)
+        await linkRoutineToGoal(workspace.id, routine.goalId, { kind: 'automation', projectId, automationId: created.automation.id })
+      }
+      const res = await cez.api.v1.p[':projectId'].automations[':id'].$delete({ param: { projectId: from.projectId, id: encodeURIComponent(from.automationId) }, query: {} })
+      if (!res.ok) await unwrap(res, '/automations/:id')
+      await refresh()
+      return id
+    }),
+    setGoal: (routine, goalId) => run(async () => {
+      if (routine.goalId === goalId) return
+      if (routine.goalId) await unlinkRoutineFromGoal(workspace.id, routine.goalId, routine.id)
+      if (goalId) {
+        await linkRoutineToGoal(workspace.id, goalId, routine.source.kind === 'job'
+          ? { kind: 'manager-job', jobId: routine.source.job.id }
+          : { kind: 'automation', projectId: routine.source.projectId, automationId: routine.source.automationId })
+      }
+      await refresh()
+    }),
+  }
+}
+

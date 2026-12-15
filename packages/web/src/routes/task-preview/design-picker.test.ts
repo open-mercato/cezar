@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 // The picker is the SERVER's (it is what the design proxy injects), but it is a browser script
 // and this is the workspace with a DOM to run it in — a test-only reach across packages, by
 // relative path on purpose (AGENTS.md § Repository layout names exactly this exception).
-import { pickerScript } from '../../../../cezar/src/server/preview/picker-script.ts'
+import { artifactPickerScript, pickerScript } from '../../../../cezar/src/server/preview/picker-script.ts'
 
 /**
  * The Design Mode picker, run for real in a framed document (spec
@@ -39,6 +39,13 @@ function mouse(type: string, target: Element) {
   target.dispatchEvent(new page.MouseEvent(type, { bubbles: true, cancelable: true }))
 }
 
+/** jsdom may lack `PointerEvent`; a MouseEvent carrying `pointerType` is all the picker reads. */
+function pointer(type: string, target: Element, pointerType: 'mouse' | 'touch', at = { x: 0, y: 0 }) {
+  const event = new page.MouseEvent(type, { bubbles: true, cancelable: true, clientX: at.x, clientY: at.y })
+  Object.defineProperties(event, { pointerType: { value: pointerType }, isPrimary: { value: true } })
+  target.dispatchEvent(event)
+}
+
 const hoverBox = () => page.document.querySelector<HTMLElement>('[data-cezar-design=box]')
 const marks = () => [...page.document.querySelectorAll<HTMLElement>('[data-cezar-design=mark]')]
 const shown = (node: HTMLElement | null) => node !== null && node.style.display !== 'none'
@@ -53,7 +60,7 @@ beforeEach(async () => {
   host.addEventListener('message', onMessage)
   page.document.body.innerHTML =
     '<main><h1 id="title">Blue mug</h1><button class="buy" onclick="window.clicked = true">Add to cart</button></main>'
-  page.eval(pickerScript({ parentOrigin: HOST, upstreamOrigin: 'http://localhost:5173' }))
+  page.eval(pickerScript({ parentOrigins: [HOST], upstreamOrigin: 'http://localhost:5173' }))
   tell({ type: 'set-active', active: true })
   await settle()
 })
@@ -126,6 +133,58 @@ describe('selecting an element', () => {
     await settle()
     expect(posted.filter((message) => message.type === 'picked')).toHaveLength(1)
     expect(posted.at(-1)).toMatchObject({ type: 'mark-clicked', key })
+  })
+
+  it('picks on a touch tap, without the click iOS never sends for a plain element', async () => {
+    const title = page.document.querySelector('#title')!
+    pointer('pointerup', title, 'touch')
+    expect(marks()).toHaveLength(1)
+    await settle()
+    expect(posted.filter((message) => message.type === 'picked')).toHaveLength(1)
+  })
+
+  it('swallows the tap\'s own click: the app never runs it and the element is not picked twice', async () => {
+    const button = page.document.querySelector('.buy')!
+    pointer('pointerup', button, 'touch')
+    const touchEnd = new page.Event('touchend', { bubbles: true, cancelable: true })
+    button.dispatchEvent(touchEnd)
+    expect(touchEnd.defaultPrevented).toBe(true)
+    mouse('click', button)
+    await settle()
+    expect((page as unknown as { clicked?: boolean }).clicked).toBeUndefined()
+    expect(posted.filter((message) => message.type === 'picked')).toHaveLength(1)
+    expect(posted.some((message) => message.type === 'mark-clicked')).toBe(false)
+  })
+
+  it('does not pick at the end of a touch drag (a canvas or slider with touch-action: none)', async () => {
+    const title = page.document.querySelector('#title')!
+    pointer('pointerdown', title, 'touch', { x: 10, y: 10 })
+    pointer('pointerup', title, 'touch', { x: 60, y: 12 })
+    expect(marks()).toHaveLength(0)
+    // A finger that wobbles a few px is still a tap.
+    pointer('pointerdown', title, 'touch', { x: 10, y: 10 })
+    pointer('pointerup', title, 'touch', { x: 14, y: 13 })
+    expect(marks()).toHaveLength(1)
+    await settle()
+    expect(posted.filter((message) => message.type === 'picked')).toHaveLength(1)
+  })
+
+  it.each(['mouse', 'touch'] as const)('keeps the page\'s own pointer listeners from running (%s)', (pointerType) => {
+    const button = page.document.querySelector('.buy')!
+    const heard: string[] = []
+    button.addEventListener('pointerdown', () => heard.push('pointerdown'))
+    button.addEventListener('pointerup', () => heard.push('pointerup'))
+    pointer('pointerdown', button, pointerType)
+    pointer('pointerup', button, pointerType)
+    expect(heard).toEqual([])
+  })
+
+  it('leaves a mouse to its click, as before', () => {
+    const button = page.document.querySelector('.buy')!
+    pointer('pointerup', button, 'mouse')
+    expect(marks()).toHaveLength(0)
+    mouse('click', button)
+    expect(marks()).toHaveLength(1)
   })
 
   it('leaves Esc to the cockpit: it is reported, and the picker keeps selecting', async () => {
@@ -242,5 +301,40 @@ describe('the Design Mode key', () => {
     expect(press({ code: 'KeyD', key: 'd', ctrlKey: true, altKey: true }).defaultPrevented).toBe(false)
     await settle()
     expect(posted.some((message) => message.type === 'toggle')).toBe(false)
+  })
+})
+
+describe('the artifact picker (several parent origins)', () => {
+  let second: HTMLIFrameElement
+  let framed: Window & typeof globalThis
+
+  beforeEach(() => {
+    second = document.createElement('iframe')
+    document.body.appendChild(second)
+    framed = second.contentWindow as Window & typeof globalThis
+    framed.document.body.innerHTML = '<p class="x">hi</p>'
+    framed.eval(artifactPickerScript(['https://a.example', HOST]))
+  })
+
+  afterEach(() => second.remove())
+
+  const from = (origin: string, active: boolean) =>
+    framed.dispatchEvent(
+      new framed.MessageEvent('message', {
+        data: { source: 'cezar-design-host', type: 'set-active', active },
+        origin,
+        source: framed.parent,
+      }),
+    )
+
+  it('obeys set-active from any listed origin and ignores any other', () => {
+    const el = framed.document.querySelector('.x')!
+    from('http://c.example', true)
+    el.dispatchEvent(new framed.MouseEvent('mousemove', { bubbles: true }))
+    expect(framed.document.querySelector('[data-cezar-design=box]')).toBeNull()
+
+    from(HOST, true)
+    el.dispatchEvent(new framed.MouseEvent('mousemove', { bubbles: true }))
+    expect(framed.document.querySelector<HTMLElement>('[data-cezar-design=box]')!.style.display).toBe('block')
   })
 })

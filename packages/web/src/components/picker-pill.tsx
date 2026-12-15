@@ -21,6 +21,7 @@ import { RUNNERS } from '@/routes/new-task-form'
 /** The mockup's `.chip` — defined once in `components/chip.tsx` (spec 2026-09-14-automations-redesign
  *  § Primitives) and re-exported here for the composer's existing importers. */
 import { chipChevron as chevron, chipClass } from '@/components/chip'
+import { useAddAccount } from '@/components/add-account/add-account-host'
 import { cn } from '@/lib/utils'
 
 export { chevron, chipClass }
@@ -47,12 +48,14 @@ export function PickerPill({
   status,
   searchPlaceholder,
   className,
+  action,
+  actions,
 }: {
   slot: string
   ariaLabel: string
   label: ReactNode
   value: string
-  options: ReadonlyArray<{ value: string; label: string; desc?: string }>
+  options: ReadonlyArray<{ value: string; label: string; desc?: string; disabled?: boolean }>
   onPick: (value: string) => void
   disabled?: boolean
   /** Display the resolved value without presenting a selector. */
@@ -66,6 +69,10 @@ export function PickerPill({
   searchPlaceholder?: string
   /** Extra trigger classes — the composer joins two pills into one `agent · model` chip. */
   className?: string
+  /** One command below the options (the runner pill's "Add account…", model pill's "Refresh models…"). */
+  action?: { label: string; slot: string; disabled?: boolean; onSelect: () => void } | undefined
+  /** Additional commands below the options, separated from the radio list (e.g. "Add an account…", "Manage agents…"). */
+  actions?: ReadonlyArray<{ label: string; slot: string; disabled?: boolean; onSelect: () => void }> | undefined
 }) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
@@ -104,12 +111,12 @@ export function PickerPill({
       </span>
     )
   }
-  const renderOption = (option: { value: string; label: string; desc?: string }) => (
-    <DropdownMenuRadioItem key={option.value} value={option.value} className="gap-2.5">
+  const renderOption = (option: { value: string; label: string; desc?: string; disabled?: boolean }) => (
+    <DropdownMenuRadioItem key={option.value} value={option.value} disabled={option.disabled} className="gap-2.5">
       <span className="flex min-w-0 flex-col">
         <span className="text-label font-medium">{option.label}</span>
         {option.desc ? (
-          <span className="max-w-[calc(100vw-3rem)] whitespace-normal break-words text-meta text-muted-foreground md:max-w-96">
+          <span className="max-w-[calc(100vw-3rem)] whitespace-normal break-words text-meta text-muted-foreground in-data-[disabled]:text-foreground md:max-w-96">
             {option.desc}
           </span>
         ) : null}
@@ -172,7 +179,7 @@ export function PickerPill({
                   // Enter takes the top match of a typed filter.
                   event.preventDefault()
                   event.stopPropagation()
-                  const first = visibleOptions[0]
+                  const first = visibleOptions.find((option) => !option.disabled)
                   if (!first) return
                   onPick(first.value)
                   setOpen(false)
@@ -216,6 +223,27 @@ export function PickerPill({
             {status}
           </DropdownMenuItem>
         ) : null}
+        {action ? (
+          <DropdownMenuItem
+            data-action={action.slot}
+            disabled={action.disabled}
+            className="border-t border-border text-label"
+            onSelect={action.onSelect}
+          >
+            {action.label}
+          </DropdownMenuItem>
+        ) : null}
+        {actions?.map((item, idx) => (
+          <DropdownMenuItem
+            key={item.slot}
+            data-action={item.slot}
+            disabled={item.disabled}
+            className={cn(idx === 0 && !action && 'border-t border-border', 'text-label')}
+            onSelect={item.onSelect}
+          >
+            {item.label}
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -286,6 +314,8 @@ export function RunnerPill({
   className?: string
 }) {
   const available = RUNNERS.filter((r) => runners.includes(r.id))
+  const addAccount = useAddAccount()
+  const addFor = addAccount?.capable.includes(value) ? value : available.find((runner) => addAccount?.capable.includes(runner.id))?.id
   const options = available.flatMap((runner) => {
     const logins = accounts.filter((entry) => entry.provider === runner.id)
     // One login is not a choice, so it does not become a row of its own — the agent is the row.
@@ -320,6 +350,12 @@ export function RunnerPill({
         onPick(runner as Runner, picked ?? null)
       }}
       options={options}
+      // A new login is selected here once it signs in (spec 2026-11-24-add-account-in-cockpit).
+      action={addAccount && addFor ? {
+        label: 'Add account…',
+        slot: 'runner-pill-add-account',
+        onSelect: () => addAccount.open({ provider: addFor, onAdded: (profile) => onPick(profile.provider as Runner, profile.id) }),
+      } : undefined}
     />
   )
 }

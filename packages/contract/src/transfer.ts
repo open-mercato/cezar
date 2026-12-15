@@ -135,6 +135,9 @@ export const bundleWorkspaceSchema = z
     agentDefaults: jsonValue.optional(),
     disabledProviders: jsonValue.optional(),
     systemPrompt: jsonValue.optional(),
+    /** Rides with the global instructions it shapes. Absent in an older bundle: the target keeps its own. */
+    responseStyle: jsonValue.optional(),
+    workStyle: jsonValue.optional(),
     modelsLocked: jsonValue.optional(),
     orgSkillsRepos: jsonValue.optional(),
     skillsAutoUpdate: jsonValue.optional(),
@@ -147,6 +150,8 @@ export const bundleProjectConfigSchema = z
   .object({
     skillsRepos: jsonValue.optional(),
     worktreeRetention: jsonValue.optional(),
+    worktreeIdleDays: jsonValue.optional(),
+    archivedTaskDeleteDays: jsonValue.optional(),
     defaultRunner: jsonValue.optional(),
     plannerModel: jsonValue.optional(),
     namerModel: jsonValue.optional(),

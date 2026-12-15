@@ -5,15 +5,27 @@ import {
   apiPath,
   type AttachmentEntry,
   type CreateManagerInput,
+  type GoalReviewReceiptInput,
+  type GoalReviewReceiptResponse,
   type ManagerDeltaEvent,
   type ManagerActionDecisionInput,
   type ManagerConnectorsResponse,
+  type ManagerMemoryResponse,
+  type PutManagerMemoryInput,
   type ManagerListResponse,
   type ManagerMessage,
   type ManagerMessagesResponse,
   type ManagerSummary,
+  type MergeWorkspaceResponse,
+  type SayDecide,
+  type SayTaskDefaults,
+  type UndoMergeWorkspaceResponse,
   type UpdateManagerInput,
 } from '@open-mercato/cezar-api-client'
+import { desktopForgeOptions, desktopReviewReceiptOptions } from './review-receipts'
+import { isOpenReviewProposal, REVIEW_PROPOSAL_REFRESH_MS } from './review-proposal-refresh'
+import { relayForgeOptions } from './queued-forge-actions'
+import { newViewRunKeys } from './new-view-runs'
 import {
   useInfiniteQuery,
   useMutation,
@@ -24,10 +36,12 @@ import {
 } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
+import { forgetWorkspaceDrafts } from '@/lib/chat-drafts'
 import { uuidv7 } from '@/lib/sid'
 
 import { bounded } from './bounded'
 import { ApiError, cez, unwrap } from './client'
+import { applyGoalChange, applyGoalMessage, goalQueryKeys } from './goals'
 import { cachedAt } from './query-persist'
 
 /**
@@ -38,6 +52,32 @@ import { cachedAt } from './query-persist'
 const managerParam = (id: string) => ({ id: encodeURIComponent(id) })
 const managers = () => cez.api.v1.workspace.managers
 const managerPath = (id: string, rest = '') => `/workspace/managers/${encodeURIComponent(id)}${rest}`
+
+export async function updateManagerReviewReceipt(
+  client: QueryClient, managerId: string, messageId: string, input: GoalReviewReceiptInput,
+): Promise<GoalReviewReceiptResponse> {
+  const result = await unwrap(
+    await managers()[':id']['review-receipts'][':messageId'].$post({
+      param: { ...managerParam(managerId), messageId }, json: input,
+    }, desktopReviewReceiptOptions(input)),
+    managerPath(managerId, `/review-receipts/${encodeURIComponent(messageId)}`),
+  )
+  if (input.operation === 'check') {
+    const message = result.message
+    if (message.kind === 'assistant' && message.reviewPublishReceipt?.status !== 'posting') {
+      client.setQueryData<MessagePages>(managerKeys.messages(managerId), (pages) => {
+        const previous = managerChat(pages).find((row) => row.id === messageId)
+        const receipt = previous?.kind === 'assistant' ? previous.reviewPublishReceipt : undefined
+        if (!receipt || receipt.status === 'discarded' || receipt.attemptId !== input.attemptId) return pages
+        return applyManagerMessage(pages, previous?.kind === 'assistant' && previous.reviewPublishAdvanced
+          ? { ...message, reviewPublishAdvanced: true } : message)
+      })
+    }
+  } else {
+    await refreshManagerChat(client, managerId)
+  }
+  return result
+}
 
 export async function getManagers(opts?: { signal?: AbortSignal }): Promise<ManagerListResponse> {
   return unwrap(await managers().$get({}, { init: { signal: opts?.signal } }), '/workspace/managers')
@@ -51,8 +91,21 @@ export async function updateManager(id: string, patch: UpdateManagerInput): Prom
   return unwrap(await managers()[':id'].$patch({ param: managerParam(id), json: patch }), managerPath(id))
 }
 
+/** Deactivate or reactivate (spec 2026-11-19-manager-deactivate); `catchUp` runs one forced check. */
+export async function setManagerActive(id: string, active: boolean, opts?: { catchUp?: boolean }): Promise<ManagerSummary> {
+  return updateManager(id, { active, ...(active && opts?.catchUp ? { catchUp: true as const } : {}) })
+}
+
+/** Every manager at once (the bulk route): the ids whose state changed. */
+export async function setManagersActive(active: boolean): Promise<string[]> {
+  return (await unwrap(await managers().activity.$post({ json: { active } }), '/workspace/managers/activity')).changed
+}
+
 export async function deleteManager(id: string) {
-  return unwrap(await managers()[':id'].$delete({ param: managerParam(id) }), managerPath(id))
+  const deleted = unwrap(await managers()[':id'].$delete({ param: managerParam(id) }), managerPath(id))
+  // A workspace is a manager: its chats' unsent replies, its goals' included, go with it.
+  forgetWorkspaceDrafts(id)
+  return deleted
 }
 
 export const MANAGER_PAGE_SIZE = 50
@@ -60,12 +113,13 @@ export const MANAGER_PAGE_SIZE = 50
 export async function getManagerMessages(
   id: string,
   before: number | undefined,
-  opts?: { signal?: AbortSignal; pending?: boolean },
+  opts?: { signal?: AbortSignal; pending?: boolean; kind?: 'user'; limit?: number },
 ): Promise<ManagerMessagesResponse> {
   const query = {
-    limit: String(MANAGER_PAGE_SIZE),
+    limit: String(opts?.limit ?? MANAGER_PAGE_SIZE),
     ...(before === undefined ? {} : { before: String(before) }),
     ...(opts?.pending ? { pending: '1' as const } : {}),
+    ...(opts?.kind ? { kind: opts.kind } : {}),
   }
   const since = streamClock
   const page = await unwrap(
@@ -152,11 +206,13 @@ export function resetManagerSendKeys(): void {
   unansweredSends.clear()
 }
 
-export async function sendManagerMessage(id: string, text: string, images?: AttachmentEntry[], askId?: string) {
+export async function sendManagerMessage(id: string, text: string, images?: AttachmentEntry[], askId?: string, opts?: { reactivate?: boolean; propose?: boolean; routeOnly?: boolean; hold?: boolean; taskDefaults?: SayTaskDefaults | undefined; decide?: SayDecide | undefined }) {
   // Staging may re-upload a file under a new id, so a file counts by its name, not its upload.
   const files = (images ?? []).map((image) => ('data' in image ? `${image.mediaType}:${image.data.length}` : image.name ?? '?'))
-  const fingerprint = JSON.stringify([id, askId ?? '', text, files])
-  const base = { text, ...(images?.length ? { images } : {}) }
+  const fingerprint = JSON.stringify([id, askId ?? '', text, files, opts?.routeOnly === true])
+  // `reactivate`: the user confirmed waking an inactive manager for this message (spec 2026-11-19-manager-deactivate).
+  // `propose`: the new view's workspace chat, where work-like words get a goal proposal (WORKSPACE-CHAT.md).
+  const base = { text, ...(images?.length ? { images } : {}), ...(opts?.reactivate ? { reactivate: true as const } : {}), ...(opts?.propose ? { propose: true as const } : {}), ...(opts?.routeOnly ? { routeOnly: true as const } : {}), ...(opts?.hold ? { hold: true as const } : {}), ...(opts?.taskDefaults ? { taskDefaults: opts.taskDefaults } : {}), ...(opts?.decide ? { decide: opts.decide } : {}) }
   const timeout = images?.length ? MANAGER_SEND_WITH_FILES_TIMEOUT_MS : MANAGER_SEND_TIMEOUT_MS
   const post = (json: typeof base & { askId?: string; idempotencyKey?: string }) => bounded(async (signal) =>
     unwrap(await managers()[':id'].messages.$post({ param: managerParam(id), json }, { init: { signal } }), managerPath(id, '/messages')), timeout, MANAGER_SEND_INTERRUPTED)
@@ -166,7 +222,7 @@ export async function sendManagerMessage(id: string, text: string, images?: Atta
   const send = async (json: typeof base & { askId?: string; idempotencyKey?: string }): Promise<Awaited<ReturnType<typeof post>>> =>
     post(json).catch((failure: unknown) => {
       if (!(failure instanceof ApiError) || failure.status !== 400) throw failure
-      const known = Object.fromEntries(Object.entries(json).filter(([key]) => key === 'text' || key === 'images' || !failure.message.includes(key)))
+      const known = Object.fromEntries(Object.entries(json).filter(([key]) => key === 'text' || key === 'images' || key === 'reactivate' || key === 'routeOnly' || !failure.message.includes(key)))
       if (Object.keys(known).length === Object.keys(json).length) throw failure
       return send(known as typeof json)
     })
@@ -196,6 +252,11 @@ export async function sendManagerMessage(id: string, text: string, images?: Atta
 export const managerAttachmentUrl = (id: string, file: string): string =>
   apiPath(managerPath(id, `/attachments/${encodeURIComponent(file)}`))
 
+/** Starts a task the way the workspace's own manager does: on the workspace's accounts (`taskAgentsOf`), followed by it. */
+export async function createWorkspaceTask(id: string, input: { projectId: string; task: string; workflow?: string; title?: string; goalId?: string }) {
+  return unwrap(await managers()[':id'].tasks.$post({ param: managerParam(id), json: input }), managerPath(id, '/tasks'))
+}
+
 export async function stopManager(id: string) {
   return unwrap(await managers()[':id'].stop.$post({ param: managerParam(id) }), managerPath(id, '/stop'))
 }
@@ -208,12 +269,13 @@ export async function markManagerRead(id: string) {
   return unwrap(await managers()[':id'].read.$post({ param: managerParam(id) }), managerPath(id, '/read'))
 }
 
-export async function decideManagerAction(id: string, actionId: string, decision: ManagerActionDecisionInput['decision'], opts?: { onlyIfStale?: boolean }) {
+export async function decideManagerAction(id: string, actionId: string, decision: ManagerActionDecisionInput['decision'], opts?: Omit<ManagerActionDecisionInput, 'decision'>) {
   return unwrap(
     await managers()[':id'].actions[':actionId'].decision.$post({
       param: { ...managerParam(id), actionId: encodeURIComponent(actionId) },
-      json: { decision, ...(opts?.onlyIfStale ? { onlyIfStale: true } : {}) },
-    }),
+      json: { decision, ...opts },
+    }, decision === 'approve' && opts?.mergeMethod ? desktopForgeOptions()
+      : decision !== 'approve' && !opts?.onlyIfStale ? relayForgeOptions() : undefined),
     managerPath(id, `/actions/${encodeURIComponent(actionId)}/decision`),
   )
 }
@@ -226,6 +288,38 @@ export async function refreshManagerConnectors(id: string): Promise<ManagerConne
   return unwrap(await managers()[':id'].connectors.refresh.$post({ param: managerParam(id) }), managerPath(id, '/connectors/refresh'))
 }
 
+export async function getManagerMemory(id: string, opts?: { signal?: AbortSignal }): Promise<ManagerMemoryResponse> {
+  return unwrap(await managers()[':id'].memory.$get({ param: managerParam(id) }, { init: { signal: opts?.signal } }), managerPath(id, '/memory'))
+}
+
+export async function putManagerMemory(id: string, key: string, input: PutManagerMemoryInput): Promise<ManagerMemoryResponse> {
+  return unwrap(
+    await managers()[':id'].memory[':key'].$put({ param: { ...managerParam(id), key }, json: input }),
+    managerPath(id, `/memory/${encodeURIComponent(key)}`),
+  )
+}
+
+export async function deleteManagerMemory(id: string, key: string): Promise<ManagerMemoryResponse> {
+  return unwrap(
+    await managers()[':id'].memory[':key'].$delete({ param: { ...managerParam(id), key } }),
+    managerPath(id, `/memory/${encodeURIComponent(key)}`),
+  )
+}
+
+export async function mergeWorkspace(id: string, targetManagerId: string): Promise<MergeWorkspaceResponse> {
+  return unwrap(
+    await managers()[':id'].merge.$post({ param: managerParam(id), json: { targetManagerId } }),
+    managerPath(id, '/merge'),
+  )
+}
+
+export async function undoMergeWorkspace(undoToken: string): Promise<UndoMergeWorkspaceResponse> {
+  return unwrap(
+    await managers()['undo-merge'].$post({ json: { undoToken } }),
+    '/workspace/managers/undo-merge',
+  )
+}
+
 // ---- cache ---------------------------------------------------------------------------------
 
 export const managerKeys = {
@@ -235,14 +329,16 @@ export const managerKeys = {
   approvals: (id: string) => ['workspace', 'managers', 'approvals', id] as const,
   allApprovals: ['workspace', 'managers', 'approvals'] as const,
   connectors: (id: string) => ['workspace', 'managers', 'connectors', id] as const,
+  memory: (id: string) => ['workspace', 'managers', 'memory', id] as const,
 }
 
 type MessagePages = InfiniteData<ManagerMessagesResponse, number | undefined>
 
 /** Most recently active first; a manager that never spoke sorts by its creation. */
+/** Most recent first, inactive managers after the active ones (spec 2026-11-19-manager-deactivate). */
 export function orderManagers(managers: readonly ManagerSummary[]): ManagerSummary[] {
   const at = (manager: ManagerSummary) => Date.parse(manager.lastActivityAt ?? manager.createdAt) || 0
-  return [...managers].sort((a, b) => at(b) - at(a))
+  return [...managers].sort((a, b) => Number(a.inactive !== undefined) - Number(b.inactive !== undefined) || at(b) - at(a))
 }
 
 export function applyManagerChange(
@@ -265,16 +361,21 @@ export function applyManagerChange(
 export function applyManagerMessage(pages: MessagePages | undefined, message: ManagerMessage): MessagePages | undefined {
   if (!pages || pages.pages.length === 0) return pages
   let replaced = false
+  let movedToNewest = false
   const next = pages.pages.map((page) => {
     const at = page.messages.findIndex((row) => row.id === message.id)
     if (at === -1) return page
     replaced = true
+    if (message.seq > page.messages[at]!.seq) {
+      movedToNewest = true
+      return { ...page, messages: page.messages.filter((row) => row.id !== message.id) }
+    }
     const messages = [...page.messages]
     messages[at] = message
     return { ...page, messages }
   })
-  if (replaced) return { ...pages, pages: next }
-  const [newest, ...older] = pages.pages
+  if (replaced && !movedToNewest) return { ...pages, pages: next }
+  const [newest, ...older] = replaced ? next : pages.pages
   return { ...pages, pages: [{ ...newest!, messages: [...newest!.messages, message] }, ...older] }
 }
 
@@ -349,7 +450,10 @@ function reconcileLive(managerId: string, message: ManagerMessage, since: number
 }
 
 function cachedStreaming(queryClient: QueryClient, delta: ManagerDeltaEvent): { managerId: string; message: Assistant } | undefined {
-  const message = managerChat(queryClient.getQueryData<MessagePages>(managerKeys.messages(delta.managerId))).find((row) => row.id === delta.messageId)
+  const rows = delta.goalId
+    ? (queryClient.getQueryData<ManagerMessagesResponse>(goalQueryKeys.messages(delta.managerId, delta.goalId))?.messages ?? [])
+    : managerChat(queryClient.getQueryData<MessagePages>(managerKeys.messages(delta.managerId)))
+  const message = rows.find((row) => row.id === delta.messageId)
   return message && isStreaming(message) ? { managerId: delta.managerId, message } : undefined
 }
 
@@ -362,6 +466,13 @@ function applyDelta(queryClient: QueryClient, delta: ManagerDeltaEvent): void {
   ahead.set(delta.messageId, [...(ahead.get(delta.messageId) ?? []), delta])
   const message = settleLive(delta.managerId, known.message)
   if (message === known.message) return
+  if (delta.goalId) {
+    queryClient.setQueryData<ManagerMessagesResponse>(
+      goalQueryKeys.messages(delta.managerId, delta.goalId),
+      (prev) => applyGoalMessage(prev, message),
+    )
+    return
+  }
   queryClient.setQueryData<MessagePages>(managerKeys.messages(delta.managerId), (pages) => applyManagerMessage(pages, message))
 }
 
@@ -396,8 +507,25 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
   if (name === 'manager-message') {
     const parsed = managerMessageEventSchema.safeParse(payload)
     if (!parsed.success) return
-    const { managerId } = parsed.data
+    const { managerId, goalId } = parsed.data
     let message = parsed.data.message
+    const jobMessage = message.kind === 'assistant' && message.turn === 'job'
+    const goalDecision = goalId && (message.kind === 'action' || (message.kind === 'assistant' && (message.ask || message.reviewPublishReceipt)))
+    const workspaceGoalDecision = !goalId && (message.kind === 'assistant' ? message.ask?.about?.some((ref) => 'task' in ref || 'pr' in ref)
+      : message.kind === 'action' && ['split', 'handoff', 'merge-pr'].includes(message.action.type))
+    // A job's run is its assistant message (routines read model): its start and its end repaint Routines.
+    if (jobMessage) {
+      void queryClient.invalidateQueries({ queryKey: ['workspace', 'managers', managerId, 'routines'] })
+      void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
+    }
+    if (jobMessage || goalDecision) {
+      void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefWorkspace(managerId) })
+    }
+    const routineUpdate = message.kind === 'assistant' &&
+      ((goalId && (message.jobStartedTasks || message.automationReport || message.taskReport)) || message.reviewPublishReceipt)
+    if (goalDecision || workspaceGoalDecision || routineUpdate || (goalId && message.kind === 'user' && message.checklistRemoval)) {
+      applyGoalChange(queryClient, JSON.stringify({ managerId }))
+    }
     if (message.kind === 'assistant') {
       if (message.streaming) {
         // The stream is ordered: a full frame already holds every delta sent before it.
@@ -405,6 +533,13 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
         message = settleLive(managerId, message)
       }
       else remember(message)
+    }
+    if (goalId) {
+      queryClient.setQueryData<ManagerMessagesResponse>(
+        goalQueryKeys.messages(managerId, goalId),
+        (prev) => applyGoalMessage(prev, message),
+      )
+      return
     }
     queryClient.setQueryData<MessagePages>(managerKeys.messages(managerId), (pages) => applyManagerMessage(pages, message))
     if (message.kind === 'action') {
@@ -419,6 +554,7 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
   refreshInFlightManagerList(queryClient)
   const before = queryClient.getQueryData<ManagerListResponse>(managerKeys.list)?.managers.find((row) => row.id === id)
   queryClient.setQueryData<ManagerListResponse>(managerKeys.list, (list) => applyManagerChange(list, id, manager, deleted))
+  if (before && manager?.inactive !== before.inactive) applyGoalChange(queryClient, JSON.stringify({ managerId: id }))
   if (deleted) {
     queryClient.removeQueries({ queryKey: managerKeys.messages(id) })
     queryClient.removeQueries({ queryKey: managerKeys.approvals(id) })
@@ -430,6 +566,11 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
   // A frame that raced the page fetch would otherwise leave a half-written reply until reload.
   if (before?.status === 'working' && manager && manager.status !== 'working') {
     void refreshManagerChat(queryClient, id).catch(() => {})
+    void queryClient.invalidateQueries({
+      queryKey: goalQueryKeys.list(id),
+      // Every goal's thread (`goalQueryKeys.messages`), not the list, details or memory.
+      predicate: (query) => query.queryKey.at(-1) === 'messages',
+    })
   }
 }
 
@@ -505,7 +646,7 @@ export async function refreshManagerChat(queryClient: QueryClient, id: string): 
   if (!query?.state.data) return
   // A restored copy is one page and may be old: fetch it whole, which also marks it current.
   if (cachedAt(key) !== undefined) return queryClient.invalidateQueries({ queryKey: key, exact: true })
-  if (query.getObserversCount() === 0) return queryClient.invalidateQueries({ queryKey: key, exact: true, refetchType: 'none' })
+  if (!query.isActive()) return queryClient.invalidateQueries({ queryKey: key, exact: true, refetchType: 'none' })
   const since = streamClock
   const fresh = await getManagerMessages(id, undefined)
   // A next-page fetch writes back the pages it started from: land after it, not under it.
@@ -537,15 +678,55 @@ export function useManagers(enabled = true) {
   })
 }
 
-export function useManagerMessages(id: string) {
-  return useInfiniteQuery({
+export function useManagerMessages(id: string, enabled = true) {
+  const client = useQueryClient()
+  const chat = useInfiniteQuery({
     queryKey: managerKeys.messages(id),
+    enabled,
     queryFn: ({ pageParam, signal }) => getManagerMessages(id, pageParam, { signal }),
     initialPageParam: undefined as number | undefined,
     getNextPageParam: (page) => (page.hasMore ? page.messages[0]?.seq : undefined),
     // The stream keeps it current; a refetch per focus would re-read every loaded page.
     // Catching up goes through `refreshManagerChat`, which reads only the newest.
     staleTime: Infinity,
+  })
+  const watching = enabled && chat.data?.pages.some((page) => page.messages.some(isOpenReviewProposal))
+  // Recheck the latest page unless the user has paged back to an older proposal.
+  useQuery({
+    queryKey: [...managerKeys.messages(id), 'review-proposals'],
+    queryFn: async () => {
+      if (chat.data?.pages.slice(1).some((page) => page.messages.some(isOpenReviewProposal))) await chat.refetch()
+      else await refreshManagerChat(client, id)
+      return null
+    },
+    enabled: Boolean(watching),
+    staleTime: REVIEW_PROPOSAL_REFRESH_MS,
+    refetchInterval: REVIEW_PROPOSAL_REFRESH_MS,
+  })
+  return chat
+}
+
+/**
+ * Every message the user sent, oldest first, for the "your messages" list
+ * (spec 2026-11-17-my-message-navigation). Pages back with `before` until the start.
+ */
+export function useManagerUserMessages(id: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['workspace', 'managers', 'user-messages', id] as const,
+    queryFn: async ({ signal }) => {
+      const out: ManagerMessage[] = []
+      let before: number | undefined
+      // 20 × 500 messages; a chat longer than that lists its newest 10,000.
+      for (let page = 0; page < 20; page += 1) {
+        const { messages, hasMore } = await getManagerMessages(id, before, { signal, kind: 'user', limit: 500 })
+        out.unshift(...messages)
+        if (!hasMore || messages.length === 0) break
+        before = messages[0]!.seq
+      }
+      return out
+    },
+    enabled,
+    staleTime: 15_000,
   })
 }
 
@@ -554,8 +735,8 @@ export function managerChat(pages: { pages: ManagerMessagesResponse[] } | undefi
   return (pages?.pages ?? []).flatMap((page) => page.messages).sort((a, b) => a.seq - b.seq)
 }
 
-export function useManagerChat(id: string) {
-  const query = useManagerMessages(id)
+export function useManagerChat(id: string, enabled = true) {
+  const query = useManagerMessages(id, enabled)
   const messages = useMemo(() => managerChat(query.data), [query.data])
   return { ...query, messages }
 }
@@ -568,6 +749,25 @@ export function useUpdateManager(id: string) {
     onSuccess: (manager) => {
       queryClient.setQueryData<ManagerListResponse>(managerKeys.list, (list) => applyManagerChange(list, id, manager, false))
     },
+  })
+}
+
+/** Deactivate or reactivate any manager; the list row updates from the answer. */
+export function useSetManagerActive() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, active, catchUp }: { id: string; active: boolean; catchUp?: boolean }) => setManagerActive(id, active, { ...(catchUp ? { catchUp } : {}) }),
+    onSuccess: (manager) => {
+      queryClient.setQueryData<ManagerListResponse>(managerKeys.list, (list) => applyManagerChange(list, manager.id, manager, false))
+    },
+  })
+}
+
+export function useSetManagersActive() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ active }: { active: boolean }) => setManagersActive(active),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: managerKeys.list }),
   })
 }
 
@@ -584,6 +784,25 @@ export function useRefreshManagerConnectors(id: string) {
   return useMutation({
     mutationFn: () => refreshManagerConnectors(id),
     onSuccess: (response) => queryClient.setQueryData(managerKeys.connectors(id), response),
+  })
+}
+
+export function useManagerMemory(id: string, enabled = true, options?: { staleTime: number }) {
+  return useQuery({
+    queryKey: managerKeys.memory(id),
+    queryFn: ({ signal }) => getManagerMemory(id, { signal }),
+    enabled,
+    ...options,
+  })
+}
+
+/** Spec 2026-11-21-manager-short-sessions-and-memory § 2.1: the user's own edits to a manager's memory. */
+export function useManagerMemoryWrite(id: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (change: { key: string; input?: PutManagerMemoryInput }) =>
+      change.input ? putManagerMemory(id, change.key, change.input) : deleteManagerMemory(id, change.key),
+    onSuccess: (response) => queryClient.setQueryData(managerKeys.memory(id), response),
   })
 }
 

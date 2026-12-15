@@ -113,7 +113,7 @@ export function WorkspaceColumns({
   // An empty layout — just created, or with its last window closed — is the tile picker.
   if (columns.length === 0) {
     return (
-      <div data-slot="workspace-columns" className="flex min-h-0 flex-1 flex-col">
+      <div data-slot="workspace-columns" className="flex min-h-0 min-w-0 flex-1 flex-col">
         <ViewTiles onPick={actions.addColumn} />
       </div>
     )
@@ -167,7 +167,7 @@ export function WorkspaceColumns({
     const slot = slots[slotIndex]!
     const column = slot === 'pending' ? null : columns[slot]!
     return (
-      <div data-slot="workspace-columns" data-narrow="" className="flex min-h-0 flex-1 flex-col">
+      <div data-slot="workspace-columns" data-narrow="" className="flex min-h-0 min-w-0 flex-1 flex-col">
         {slots.length > 1 ? (
           <Tabs
             value={String(slotIndex)}
@@ -217,7 +217,7 @@ export function WorkspaceColumns({
               grip={false}
               extras={headerExtras?.(column.view, slot as number)}
             />
-            <div data-slot="main" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            <div data-slot="main" className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
               {renderView(column.view, slot as number, column)}
             </div>
           </>
@@ -230,7 +230,7 @@ export function WorkspaceColumns({
     <div
       ref={rowRef}
       data-slot="workspace-columns"
-      className="flex min-h-0 flex-1 items-stretch"
+      className="flex min-h-0 min-w-0 flex-1 items-stretch"
     >
       {columns.flatMap((column, index) => [
         index === pending ? pendingWindow : null,
@@ -270,7 +270,7 @@ export function WorkspaceColumns({
             trailing={index === columns.length - 1 ? <FullViewExit className="ml-1.5" /> : null}
             extras={headerExtras?.(column.view, index)}
           />
-          <div data-slot="main" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <div data-slot="main" className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
             <WorkspaceMaximizeContext.Provider value={null}>
               {renderView(column.view, index, column)}
             </WorkspaceMaximizeContext.Provider>

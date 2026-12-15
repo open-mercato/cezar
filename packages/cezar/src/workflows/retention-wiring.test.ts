@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -59,9 +59,11 @@ describe('worktree retention fires on a terminal transition (#483)', () => {
     const reviewId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
     // Each prior run gets a real worktree (stable id → deterministic dir) and a
     // store record whose worktreePath points at it.
-    const older = await seedWithId(store, repoRoot, oldId, 'done', '2026-07-01T00:00:00.000Z');
-    const newer = await seedWithId(store, repoRoot, newId, 'done', '2026-07-09T00:00:00.000Z');
-    const review = await seedWithId(store, repoRoot, reviewId, 'review', '2026-07-10T00:00:00.000Z');
+    // Past the 24 h removal grace, inside the 7-day age retention: only the count pass may act.
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    const older = await seedWithId(store, repoRoot, oldId, 'done', daysAgo(4));
+    const newer = await seedWithId(store, repoRoot, newId, 'done', daysAgo(3));
+    const review = await seedWithId(store, repoRoot, reviewId, 'review', daysAgo(2));
 
     expect(existsSync(older.path)).toBe(true);
     expect(existsSync(newer.path)).toBe(true);
@@ -114,6 +116,9 @@ async function seedWithId(
 ): Promise<{ recId: string; path: string }> {
   const wt = await createWorktree(repoRoot, id, 'main');
   const rec = store.createRun({ title: id, workflow: 'w', task: 't', steps: [] });
-  store.updateRun(rec.id, { status, finishedAt, worktreePath: wt.path, branch: wt.branch });
+  // Activity at the finish time: past the 24 h removal grace (PR #2657 safety rules), not yet idle for age retention.
+  store.updateRun(rec.id, { status, createdAt: finishedAt, finishedAt, worktreePath: wt.path, branch: wt.branch });
+  const events = join(repoRoot, '.ai/cezar/runs', `${rec.id}.ndjson`);
+  if (existsSync(events)) utimesSync(events, new Date(finishedAt), new Date(finishedAt));
   return { recId: rec.id, path: wt.path };
 }

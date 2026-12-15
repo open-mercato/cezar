@@ -1,9 +1,9 @@
 import { queueWaitLabel } from '@/lib/queue-wait-label'
 import { MessageSquareTextIcon, SearchXIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { useLocation, useParams } from 'react-router'
 
-import { Link } from '@/lib/project-router'
+import { Link, useActiveProjectId } from '@/lib/project-router'
 
 import { ApiError } from '@/api/client'
 import {
@@ -13,11 +13,18 @@ import {
   useRemoveQueuedMessage,
   useRun,
   useProjectRepoBase,
+  useProjects,
   useRunArtifacts,
   useRuns,
+  useContinueRun,
 } from '@/api/queries'
+import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
+import type { ComposerHandle } from '@/components/composer/composer'
+import { ReconnectSurfaceContext, type ReconnectSurface } from '@/components/reconnect/surface'
+import { ReconnectCard } from '@/components/reconnect/reconnect-card'
 import { useRunHistory, type RunHistoryState } from '@/api/run-history'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
+import { MyMessagesPill } from '@/components/my-messages/my-messages-pill'
 import { CenteredState } from '@/components/centered-state'
 import { TaskLifecycleCard } from '@/components/worktree-lifecycle-operation'
 import { StatusDot } from '@/components/status-dot'
@@ -25,6 +32,7 @@ import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { useKeyboardInsetVar } from '@/lib/keyboard-inset'
 import { budgetStop, isAwaitingAnswer, isIdleClosed } from '@/lib/attention'
+import { isClosedAfterInactivity, taskStateText } from '@/lib/task-state'
 import { isUnread } from '@/lib/read-state'
 import { taskIssueUrl, taskPrUrl } from '@/lib/tasks-table'
 import { isHttpUrl } from '@/lib/utils'
@@ -35,6 +43,7 @@ import { usePromoteRun, useStartRunNow } from './use-start-run-now'
 import { E2eSetupVerdict } from './e2e-setup-verdict'
 import { useDraft } from './thread-draft'
 import { useDiffComments } from './diff-comments'
+import { ReplySelection, useReplyQuoteActions } from './reply-selection'
 import { TaskComposer, TaskDock } from './task-composer'
 import { WorkingIndicator } from './thread-items'
 import { useContinueAction } from './follow-up-engine'
@@ -54,6 +63,7 @@ import { useRunRecordReconcile } from './run-reconcile'
 import { ThreadLoading } from './thread-loading'
 import { threadRenderMode } from './thread-scroll'
 import { JumpToLatestPill, useThreadScroll } from './thread-scroller'
+import { useThreadMyMessages } from './use-thread-my-messages'
 import {
   SessionTranscript,
   buildTranscriptRows,
@@ -64,6 +74,7 @@ import {
 import {
   latestPlanEntries,
   reduceThread,
+  trackedAsks,
   threadFilePaths,
   threadFooter,
   type ThreadAsk,
@@ -87,13 +98,14 @@ export function TaskThreadRoute() {
   const run = useRun(id)
   const history = useRunHistory(id)
   const runStatus = run.data?.status
+  const asks = trackedAsks(run.data)
   const thread = useMemo(
-    () => reduceThread(history.visibleEvents, { activeTurn: runStatus === 'running', runner: run.data?.runner }),
-    [history.visibleEvents, runStatus, run.data?.runner],
+    () => reduceThread(history.visibleEvents, { activeTurn: runStatus === 'running', runner: run.data?.runner, trackedAsks: asks }),
+    [history.visibleEvents, runStatus, run.data?.runner, asks],
   )
   const currentThread = useMemo(
-    () => reduceThread(history.currentEvents, { activeTurn: runStatus === 'running', runner: run.data?.runner }),
-    [history.currentEvents, runStatus, run.data?.runner],
+    () => reduceThread(history.currentEvents, { activeTurn: runStatus === 'running', runner: run.data?.runner, trackedAsks: asks }),
+    [history.currentEvents, runStatus, run.data?.runner, asks],
   )
 
   // Read receipt (#unread-done-items): opening a finished task's thread marks it read — the same
@@ -279,7 +291,6 @@ export function ThreadView({
     [currentThread.turns, openAgentId],
   )
   // The reply composer's unsent content (#939) — server-side, per run, restored on return.
-  const draft = useDraft(run.id, 'composer')
   // Line comments left on the Changes tab — draft items that ride the next message (self-review).
   const diffComments = useDiffComments(run.id)
 
@@ -333,40 +344,90 @@ export function ThreadView({
   }, [edit, run.queuedMessages])
   // #526: the footer's issue link may be synthesized from the CEZ:ISSUE marker, and the only
   // repository it may ever name is the one on screen — never the transcript's.
-  const issueUrl = taskIssueUrl(run, useProjectRepoBase())
+  const activeProject = useActiveProjectId()
+  const projects = useProjects().data
+  const projectId = activeProject ?? projects?.bootProject
+  const repoUrl = useProjectRepoBase(activeProject)
+  const issueUrl = taskIssueUrl(run, repoUrl)
+  const chatProjects = useMemo(() => projectId ? [{ id: projectId, repoUrl }] : [], [projectId, repoUrl])
   const { search, hash } = useLocation()
+  const replyScope = useRef<HTMLDivElement>(null)
+  const composer = useRef<ComposerHandle>(null)
   // "Continue with a hint" and Now's Reply (`#reply`) both end in the composer: the next message
-  // is the hint. Reached by slot rather than a ref because the composer is the dock's.
+  // is the hint.
   const focusComposer = useCallback(() => {
-    document.querySelector<HTMLTextAreaElement>('[data-slot="composer"] textarea')?.focus()
+    replyScope.current?.querySelector<HTMLTextAreaElement>('[data-slot="composer"] textarea')?.focus()
   }, [])
   useEffect(() => {
     if (hash === '#reply') focusComposer()
   }, [hash, focusComposer, run.id])
+  const replyQuotes = useReplyQuoteActions({
+    composer,
+    review: { held: diffComments.all, addQuote: diffComments.addQuote, focusComposer },
+  })
   const mode = threadRenderMode(search, rows.length)
   // A wait can ask for a plain-text reply. Without an open question card to handle #ask,
   // reveal the latest request instead of restoring an unrelated reading position.
-  const hasAskTarget = hash === '#ask' && sections.some((section) =>
-    section.entries.some((entry) => entry.kind === 'ask' && !entry.resolved),
+  const askHash = hash === '#ask' || hash.startsWith('#ask-')
+  const hasAskTarget = askHash && sections.some((section) =>
+    section.entries.some((entry) => entry.kind === 'ask' && !entry.resolved &&
+      (hash === '#ask' || hash === `#ask-${encodeURIComponent(entry.id)}`)),
   )
   const scroll = useThreadScroll(`${run.id}:main`, {
     onLoadOlder: history?.hasOlder ? history.loadOlder : undefined,
     onJumpToLatest: history?.jumpToLatest,
-    startAtLatest: hash === '#latest' || (hash === '#ask' && !hasAskTarget),
+    startAtLatest: hash === '#latest' || (askHash && !hasAskTarget),
     rowKeys: rows.map(({ key }) => key),
   })
+  // "Your messages" (spec 2026-11-17-my-message-navigation): the jump pill grows into ▲ · 💬 · ▼.
+  const myMessages = useThreadMyMessages({ runId: run.id, sections, rowKeys: rows.map(({ key }) => key), history, scroll })
   // The iOS keyboard lifts the dock via `--kb`; once it settles, a pinned reader re-pins
   // (research §7: re-run scrollToEnd after the viewport settles).
   useKeyboardInsetVar(scroll.restickIfStuck)
 
+  // "Use <other> instead" on a reconnect card: Continue on that account, a fresh session (spec
+  // 2026-11-18-inline-account-reconnect; 2026-07-29-agent-profiles § sessionId and profileId).
+  const continueOn = useContinueRun(run.id)
+  // The park is the source of truth: a rejection the runtime observer could not latch leaves no
+  // card in the transcript, so the dock carries it instead.
+  const parked = run.status === 'waiting' && run.parked?.kind === 'auth' ? run.parked : undefined
+  const reconnectSurface = useMemo<ReconnectSurface>(() => ({
+    kind: 'task',
+    ownId: run.id,
+    switchTo: (agentProfile: string) => continueOn.mutateAsync({ agentProfile }),
+    parked: parked ? { provider: parked.provider, profileId: parked.profileId } : null,
+  }), [continueOn.mutateAsync, run.id, parked?.provider, parked?.profileId])
+  const transcriptCard = useMemo(
+    () => parked !== undefined && thread.turns.some((turn) => turn.items.some((item) =>
+      item.kind === 'provider-auth-required' && item.state === undefined
+      && item.provider === parked.provider && (item.profileId ?? 'default') === parked.profileId)),
+    [thread.turns, parked],
+  )
+
   return (
-    <div data-route="task-thread" data-run-id={run.id} className="flex min-h-full flex-col">
+    <ChatOriginContext.Provider value={undefined}>
+    <ManagerProjectsContext.Provider value={chatProjects}>
+    <ReconnectSurfaceContext.Provider value={reconnectSurface}>
+    <div ref={replyScope} data-route="task-thread" data-run-id={run.id} className="flex min-h-full min-w-0 flex-col">
+      <ReplySelection
+        key={run.id}
+        scope={{ within: replyScope }}
+        onReplyWithQuote={lifecycleGate ? undefined : replyQuotes.onReplyWithQuote}
+        onAddToChat={replyQuotes.onAddToChat}
+        onComment={replyQuotes.onComment}
+        canComment={diffComments.ready}
+      />
       {embedded ? null : <RunHeader run={run} planTally={planTally} onMarkedUnread={markedUnread} />}
 
       {/* Row spacing lives on each thread row (pb-2.5, both render modes measure alike);
           this gap only separates the sections — rows, empty state, footer, review panel. */}
-      <div className="mx-auto flex w-full max-w-[var(--measure)] flex-1 flex-col gap-2.5 px-3 py-3 md:gap-3.5 md:px-6 md:py-5">
+      <div className="mx-auto flex w-full min-w-0 max-w-[var(--measure)] flex-1 flex-col gap-2.5 px-3 py-3 md:gap-3.5 md:px-6 md:py-5">
         {run.worktreeLifecycle ? <TaskLifecycleCard worktreeId={run.worktreeLifecycle.worktreeId} operationId={run.worktreeLifecycle.activeOperationId} worktreePath={run.worktreePath} taskTitle={run.title ?? run.task} /> : null}
+        {run.worktreeKeptReason ? (
+          <p data-testid="worktree-kept" className="min-w-0 text-meta text-muted-foreground wrap-anywhere">
+            Worktree kept on disk: {run.worktreeKeptReason === 'uncommitted' ? 'it has uncommitted changes' : 'its branch has commits that are not pushed or merged'}. It is removed automatically once that work lands.
+          </p>
+        ) : null}
         {history ? (
           <HistoryBoundary
             hasOlder={history.hasOlder}
@@ -419,7 +480,7 @@ export function ThreadView({
             <div
               data-slot="thread-footer"
               data-state={footer.state}
-              className="mt-auto flex items-center gap-2 border-t border-border pt-3 text-label text-muted-foreground"
+              className="mt-auto flex min-w-0 flex-wrap items-center gap-2 border-t border-border pt-3 text-label text-muted-foreground"
             >
               {/* Same Continue wiring as main: the label decides whether it shows (`FooterLabel`). */}
               <FooterLabel
@@ -427,8 +488,8 @@ export function ThreadView({
                 onContinue={hasContinuation ? () => deliverPrompt('', []) : undefined}
                 blockedReason={continueBlockedReason}
               />
-              {isHttpUrl(taskPrUrl(run)) ? (
-                <a data-slot="pr-link" href={taskPrUrl(run)} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline-offset-2 hover:underline">
+              {isHttpUrl(taskPrUrl(run, repoUrl)) ? (
+                <a data-slot="pr-link" href={taskPrUrl(run, repoUrl)} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline-offset-2 hover:underline">
                   PR ↗
                 </a>
               ) : null}
@@ -484,11 +545,14 @@ export function ThreadView({
           `bottom: var(--kb)` is the iOS keyboard lift — 0 until the visualViewport watcher
           publishes an inset. */}
       <TaskDock
-        // The jump pill floats over the thread, just above the dock, centered.
+        // The jump pill floats over the thread, just above the dock, centered. On a phone it would
+        // land on a full-width card button, so it rides in the dock instead (item 7f84e6).
         overlay={
           scroll.pillVisible ? (
-            <div className="pointer-events-none absolute inset-x-0 -top-12 flex justify-center">
-              <JumpToLatestPill onJump={scroll.jumpToLatest} />
+            <div data-slot="thread-jump-row" className="pointer-events-none absolute inset-x-0 -top-12 flex justify-center max-md:static max-md:pb-1.5">
+              {myMessages.items.length > 0
+                ? <MyMessagesPill nav={myMessages} onLatest={scroll.jumpToLatest} />
+                : <JumpToLatestPill onJump={scroll.jumpToLatest} />}
             </div>
           ) : null
         }
@@ -512,29 +576,47 @@ export function ThreadView({
         <AutoResumeHint run={run} />
 
         {!lifecycleGate && budget ? (
-          <div
-            data-slot="budget-hint"
-            className="flex items-center gap-2 px-1 text-xs text-muted-foreground"
-          >
+          <div data-slot="budget-hint" className={HINT_ROW}>
             <StatusDot tone="pending" pulse />
-            Budget reached — spent ${budget.spent.toFixed(2)} of ${budget.ceiling.toFixed(2)}; send a message to continue.
+            <span className={HINT_TEXT}>
+              Budget reached — spent ${budget.spent.toFixed(2)} of ${budget.ceiling.toFixed(2)}; send a message to continue.
+            </span>
             {run.status === 'waiting' ? (
               <>
-                <span aria-hidden="true">·</span>
+                <span aria-hidden="true" className="max-sm:hidden">·</span>
                 <EndSessionButton runId={run.id} />
               </>
             ) : null}
           </div>
+        ) : !lifecycleGate && parked !== undefined ? (
+          // Parked on an expired login (spec 2026-11-18-inline-account-reconnect).
+          transcriptCard ? (
+            <div data-slot="sign-in-hint" className={HINT_ROW}>
+              <StatusDot tone="pending" />
+              <span className={HINT_TEXT}>Reconnect the account above and the task continues where it stopped</span>
+            </div>
+          ) : (
+            <div data-slot="provider-auth-required" data-profile-id={parked.profileId}>
+              <ReconnectCard provider={parked.provider} profileId={parked.profileId} place="task" />
+            </div>
+          )
         ) : !lifecycleGate && run.status === 'waiting' ? (
-          <div
-            data-slot="paused-hint"
-            className="flex items-center gap-2 px-1 text-xs text-muted-foreground"
-          >
-            <StatusDot tone="pending" pulse />
-            The agent is paused, waiting for your reply
+          <div data-slot="paused-hint" className={HINT_ROW}>
+            {/* Closed after inactivity is quiet and still: no process waits, and writing reopens it. */}
+            {isClosedAfterInactivity(run) ? (
+              <>
+                <StatusDot tone="neutral" />
+                <span className={HINT_TEXT}>{taskStateText('closed_after_inactivity', run)}</span>
+              </>
+            ) : (
+              <>
+                <StatusDot tone="pending" pulse />
+                <span className={HINT_TEXT}>The agent is paused, waiting for your reply</span>
+              </>
+            )}
             {/* The other answer to "your turn": not replying at all. It sits beside the hint
                 because that is the moment the choice is made — reply below, or end it here. */}
-            <span aria-hidden="true">·</span>
+            <span aria-hidden="true" className="max-sm:hidden">·</span>
             <EndSessionButton runId={run.id} />
           </div>
         ) : null}
@@ -549,9 +631,10 @@ export function ThreadView({
           </div>
         ) : null}
 
-        {!lifecycleGate ? <TaskComposer
+        {!lifecycleGate ? <ThreadComposer
+          key={run.id}
+          composerRef={composer}
           run={run}
-          draft={draft}
           diffComments={diffComments}
           continueAction={continueAction}
           getMentionCandidates={() => threadFilePaths(thread)}
@@ -562,13 +645,29 @@ export function ThreadView({
             pick here is exactly what the next submission sends. */}
         {!lifecycleGate ? (
           <div data-slot="session-usage" className="flex justify-end px-1">
-            <RunUsage run={run} continuationEngine={continuable ? continueAction.pills : undefined} />
+            <RunUsage
+              run={run}
+              continuationEngine={continuable ? continueAction.pills : undefined}
+              reportedModel={currentThread.sessionModel ?? thread.sessionModel}
+            />
           </div>
         ) : null}
       </TaskDock>
     </div>
+    </ReconnectSurfaceContext.Provider>
+    </ManagerProjectsContext.Provider>
+    </ChatOriginContext.Provider>
   )
 }
+
+function ThreadComposer(props: Omit<ComponentProps<typeof TaskComposer>, 'draft'>) {
+  const draft = useDraft(props.run.id, 'composer')
+  return <TaskComposer {...props} draft={draft} />
+}
+
+// Hint text wraps in its own column so End session stays one tappable line beside it.
+const HINT_ROW = 'flex items-center gap-2 px-1 text-xs text-muted-foreground'
+const HINT_TEXT = 'min-w-0 flex-1 wrap-anywhere'
 
 /** Ends a waiting session (`POST /finish`): the run completes as done, or parks at review when
  *  the worktree holds changes. A text button, like the footer's Continue — part of the hint line
@@ -582,7 +681,7 @@ function EndSessionButton({ runId }: { runId: string }) {
         data-slot="end-session"
         disabled={finish.isPending}
         onClick={() => finish.mutate()}
-        className="rounded-sm font-medium text-foreground underline-offset-2 hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60"
+        className="shrink-0 rounded-sm font-medium whitespace-nowrap text-foreground underline-offset-2 hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60 pointer-coarse:max-md:min-h-11 pointer-coarse:max-md:px-2"
       >
         End session
       </button>
@@ -673,6 +772,8 @@ function QueuedPlaceholder({ run }: { run: ApiRun }) {
   const position = queuePosition(runs.data ?? [], run.id)
   const startNow = useStartRunNow(run.id)
   const promote = usePromoteRun(run.id)
+  // A full worktree cap is a soft limit, like `maxParallel`: Start now still goes over it.
+  const slotWait = run.queueWaitReason === undefined || run.queueWaitReason.kind === 'worktree-slot'
   return (
     <div data-slot="queued-state" className="flex flex-col items-center gap-1.5 py-10 text-center">
       <StatusDot tone="pending" pulse />
@@ -680,11 +781,13 @@ function QueuedPlaceholder({ run }: { run: ApiRun }) {
         {queueWaitLabel(run.queueWaitReason) ?? `Waiting for a free agent slot${position !== undefined ? ` — #${position} in queue` : ''}`}
       </p>
       <p className="text-label text-muted-foreground">
-        {run.workflow} · {run.queueWaitReason ? 'starts automatically when the account and a slot are available' : 'starts automatically when a slot frees up'}
+        {run.workflow} · {run.queueWaitReason?.kind === 'worktree-slot'
+          ? 'starts automatically when a task session ends or idles out'
+          : run.queueWaitReason ? 'starts automatically when the account and a slot are available' : 'starts automatically when a slot frees up'}
       </p>
       <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
         {/* A usage-limit hold still applies to a forced start, so the button would do nothing there. */}
-        {!run.queueWaitReason && (
+        {slotWait && (
           <IconTooltip label="Start this task now, over the parallel-task limit">
             <Button
               data-slot="start-now"

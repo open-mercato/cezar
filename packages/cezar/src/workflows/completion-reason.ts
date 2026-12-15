@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { resolveTaskDiffBase } from '../git-diff-base.ts';
 import type { RunRecord } from '../runs/store.ts';
 import type { WebhookCompletionReason } from '@open-mercato/cezar-contract';

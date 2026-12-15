@@ -1,4 +1,4 @@
-import { runEventPollCycle, launchEventCandidate } from './event-poll-cycle.ts';
+import { appendDuplicateOnce, runEventPollCycle, launchEventCandidate } from './event-poll-cycle.ts';
 import type { AutomationCoordinator } from './coordinator.ts';
 import { POLL_RECORD_CEILING } from './github-poller.ts';
 import type { GithubCandidate, GithubPoller, GithubPollResult } from './github-poller.ts';
@@ -39,7 +39,14 @@ export interface ProjectAutomationHandle {
   store: AutomationStore;
   /** The zone every schedule is evaluated in — the server's own. */
   timeZone: string;
-  github?: { owner: string; repo: string; poller: GithubPoller };
+  /** `onPullRequestClosed` hears every merged or closed PR a poll saw, so managers close its merge cards. */
+  github?: {
+    owner: string;
+    repo: string;
+    poller: GithubPoller;
+    onPullRequestClosed?: (number: number, state: 'merged' | 'closed') => void;
+    onPullRequestObserved?: (candidate: GithubCandidate) => void;
+  };
   /** `getDriver` re-resolves the project's tracker connection on every poll (it can be added,
    *  removed or reconnected between ticks) rather than being captured once at handle build time. */
   tracker?: { getDriver: () => Promise<TrackerDriver | TrackerFailure>; poller: TrackerPoller };
@@ -113,6 +120,11 @@ export class ProjectAutomationScheduler {
           }
           exhausted = pinned(result);
         }
+        for (const candidate of result.candidates) {
+          if (candidate.event.startsWith('pull_request.')) github.onPullRequestObserved?.(candidate);
+          if (candidate.event === 'pull_request.merged') github.onPullRequestClosed?.(candidate.number, 'merged');
+          else if (candidate.event === 'pull_request.closed') github.onPullRequestClosed?.(candidate.number, 'closed');
+        }
         return result;
       },
       eligible: (candidate, state) => !state.cursor || Date.parse(candidate.timestamp) >= Date.parse(state.cursor.timestamp) - CURSOR_OVERLAP_MS,
@@ -151,7 +163,7 @@ export class ProjectAutomationScheduler {
 
   private async launch(definition: GithubAutomationDefinition, candidate: GithubCandidate): Promise<void> {
     if (this.hasRecentReviewRequestReceipt(definition, candidate)) {
-      this.handle.store.appendLog({ automationId: definition.id, revision: definition.revision, event: candidate.event, result: 'duplicate', reason: 'A durable receipt already exists for this automation and pull request review-request burst.', githubNumber: candidate.number, githubTitle: candidate.title, githubUrl: candidate.url });
+      appendDuplicateOnce(this.handle.store, { automationId: definition.id, revision: definition.revision, event: candidate.event, reason: 'Already handled: a review was already requested on this pull request.', githubNumber: candidate.number, githubTitle: candidate.title, githubUrl: candidate.url });
       return;
     }
     await launchEventCandidate({ store: this.handle.store, definition,

@@ -279,3 +279,11 @@ describe('normalizeModelForBackend', () => {
     expect(normalized && formatModelIdentity(normalized.identity)).toBe('anthropic/sonnet');
   });
 });
+
+it.each(['claude', 'codex'] as const)('preserves endpoint model IDs verbatim for %s', (backend) => {
+  const account = { apiKeyAccount: true };
+  for (const id of ['Anthropic/claude-sonnet', 'openai/gpt-5.5', 'policy/failover', 'custom']) {
+    expect(normalizeModelForBackend(backend, id, account)?.backendModel).toBe(id);
+  }
+  expect(normalizeModelForBackend(backend, undefined, account)).toBeUndefined();
+});

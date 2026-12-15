@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { DISCLAIM_EXEC_FLAG, disclaimedCommand } from './disclaim-spawn.ts';
+import { PROVIDER_DISCLAIM_EXEC_FLAG } from './process-launch.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'cez-disclaim-'));
 const exe = (name: string, body: string | Buffer = '#!/bin/sh\n') => {
@@ -30,6 +31,17 @@ describe('disclaimedCommand', () => {
     expect(disclaimedCommand('claude', ['-p'], { PATH: dir }, { ...darwin, platform: 'linux' })).toEqual(['claude', ['-p']]);
     expect(disclaimedCommand('claude', [], { PATH: dir }, { platform: 'darwin', hostEnv: { CEZ_DISCLAIM_EXEC: join(dir, 'gone') } }))
       .toEqual(['claude', []]);
+  });
+
+  it('uses the provider handoff only when the desktop advertises it', () => {
+    const args = ['-p', 'fixture'];
+    const env = { PATH: dir };
+    const managedProvider = { ...darwin, managedProvider: true };
+    expect(disclaimedCommand('claude', args, env, managedProvider)).toEqual(['claude', args]);
+    const supported = { ...darwin, hostEnv: { ...darwin.hostEnv, CEZAR_DISCLAIM_PROVIDER_EXEC: '1' } };
+    expect(disclaimedCommand('claude', args, env, { ...supported, managedProvider: true }))
+      .toEqual([trampoline, [PROVIDER_DISCLAIM_EXEC_FLAG, claude, ...args]]);
+    expect(disclaimedCommand('claude', args, env, supported)).toEqual([trampoline, [DISCLAIM_EXEC_FLAG, claude, ...args]]);
   });
 
   it('keeps a missing program a plain spawn, so ENOENT and its install hint survive', () => {

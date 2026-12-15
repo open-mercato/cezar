@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from './process-launch.ts';
 import { promisify } from 'node:util';
 import { buildChildEnv } from './agent-env.ts';
 import { resolveAntigravityBin } from './antigravity-runner.ts';

@@ -65,9 +65,16 @@ export const artifactNestedParamSchema = z.object({
 });
 export type ArtifactNestedParam = z.infer<typeof artifactNestedParamSchema>;
 
-/** `GET /runs/:id/artifacts/:name?v=<n>` — serve kept revision `n` (spec R4), same headers. */
+/**
+ * `GET /runs/:id/artifacts/:name?v=<n>` — serve kept revision `n` (spec R4), same headers.
+ * `picker=1` appends the Design Mode picker to an HTML artifact (other kinds are unchanged).
+ * `parent` is the cockpit's own loopback origin, honoured only for a request that came through
+ * the phone relay, whose server-side URL cannot name the phone's page (`artifactPickerOrigins`).
+ */
 export const artifactFileQuerySchema = z.object({
   v: z.string().regex(/^[1-9][0-9]{0,5}$/).optional(),
+  picker: z.literal('1').optional(),
+  parent: z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/).optional(),
 });
 export type ArtifactFileQuery = z.infer<typeof artifactFileQuerySchema>;
 

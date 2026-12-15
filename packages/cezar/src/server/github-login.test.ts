@@ -167,3 +167,10 @@ describe('createDryRunGithubLogin', () => {
     }
   });
 });
+
+describe('mockGithubSignedOut (dry-run first-run fixture)', () => {
+  it('is inert outside a dry run', async () => {
+    const { mockGithubSignedOut } = await import('./github-login.ts');
+    expect(mockGithubSignedOut({ CEZ_MOCK_GITHUB_SIGNED_OUT: '1' })).toBe(false);
+  });
+});
