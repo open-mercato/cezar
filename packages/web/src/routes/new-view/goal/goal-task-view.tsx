@@ -1,10 +1,11 @@
 import { ArrowLeftIcon } from 'lucide-react'
-import { lazy, Suspense, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { ProjectScopeProvider } from '@/api/project-scope-context'
 import { useProjects } from '@/api/queries'
 import { LoadingState } from '@/components/loading-state'
+import { useOpenFeedback } from '@/components/open-feedback'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { LinkScope } from '@/lib/project-router'
@@ -55,10 +56,15 @@ export function GoalTaskView({
   headerActions?: ReactNode
 }) {
   const projects = useProjects()
+  // The project list only decides the API scope; past the wait the scoped spelling serves any project.
+  const { slow: slowProjects } = useOpenFeedback(!projects.data && !projects.isError)
+  // Latched: a project list arriving later must not re-scope (and remount) the open task.
+  const [scopedFallback, setScopedFallback] = useState(false)
+  if (slowProjects && !scopedFallback) setScopedFallback(true)
   const phone = useNewViewPhone()
   const phoneBack = usePhoneBack(backTo)
   // The boot project mounts unscoped, as `ProjectScopeRoute` does: its API calls stay `/api/v1/…`.
-  const scopeId = projects.data?.bootProject === projectId ? null : projectId
+  const scopeId = !scopedFallback && projects.data?.bootProject === projectId ? null : projectId
   const backContents = <><ArrowLeftIcon aria-hidden="true" className="size-3.5" />{phone && !onBack ? phoneBack.label : backText}</>
   const goBack = onBack ?? (phone ? phoneBack.action : undefined)
   return (
@@ -91,7 +97,7 @@ export function GoalTaskView({
         ) : null}
         {phone ? <PhoneWorkspaceMenu /> : null}
       </div>
-      {!projects.data && !projects.isError ? <LoadingState label="Loading task…" /> : (
+      {!projects.data && !projects.isError && !slowProjects && !scopedFallback ? <LoadingState label="Loading task…" /> : (
         // overflow-clip, not overflow-y-auto: pairing would make this a page-wide horizontal
         // scroller. The workspace columns own vertical scroll.
         <div className="min-h-0 min-w-0 flex-1 overflow-clip">

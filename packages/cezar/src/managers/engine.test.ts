@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -7718,6 +7719,50 @@ describe('ManagerEngine', () => {
       engine.send(id, 'Approve: Need more info', [], first.id);
       await settled(engine);
       expect(assistants(id).at(-1)).toMatchObject({ ask, sourceTasks: [{ projectId: 'alpha', runId: 'new-run' }] });
+    });
+
+    it('a turn may Read task worktrees and assets kept outside the project root, after the roots', async () => {
+      const outside = mkdtempSync(join(tmpdir(), 'cez-manager-outside-'));
+      try {
+        const tree = join(outside, 'tree');
+        const data = join(outside, 'data');
+        mkdirSync(tree);
+        mkdirSync(join(data, 'artifacts'), { recursive: true });
+        runs.push(run({ id: 'outside-task', worktreePath: tree }));
+        const engine = makeEngine({ projects: async () => [{ ...connected, root, dataDir: data, runs: () => runs }] });
+        const id = await create(engine, 0);
+        engine.send(id, 'What did the task make?');
+        await settled(engine);
+        expect(backend.specs[0]?.additionalDirectories).toEqual([root, join(data, 'artifacts'), tree]);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+
+    it('task detail, files and log read a task\'s worktree, assets and messages', async () => {
+      const tree = join(root, '.ai', 'cezar', 'worktrees', 'tree-task');
+      mkdirSync(tree, { recursive: true });
+      const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: tree, encoding: 'utf8' });
+      git('init', '-q', '-b', 'main');
+      writeFileSync(join(tree, 'a.txt'), 'one\n');
+      git('add', '.');
+      git('commit', '-qm', 'base');
+      git('checkout', '-qb', 'cez/tree');
+      writeFileSync(join(tree, 'page.scenarios.tsx'), 'export const scenarios = [];\n');
+      const assets = join(dataDir(), 'artifacts', 'tree-task');
+      mkdirSync(assets, { recursive: true });
+      writeFileSync(join(assets, 'design.html'), '<title>Synthetic design</title>');
+      finalMessage('tree-task', 'Added the scenarios.');
+      runs.push(run({ id: 'tree-task', worktreePath: tree, branch: 'cez/tree', baseBranch: 'main' }), run({ id: 'gone-task', worktreePath: join(root, 'gone'), baseBranch: 'main' }));
+      const engine = followedEngine();
+      const id = await create(engine, 0);
+      const detail = await engine.taskDetail(id, 'alpha', 'tree-task');
+      expect(detail).toMatchObject({ worktreePath: tree, branch: 'cez/tree', head: expect.stringMatching(/^[0-9a-f]{40}$/), assets: [{ name: 'design.html', kind: 'html', title: 'Synthetic design', path: join(assets, 'design.html') }] });
+      expect(await engine.taskFiles(id, 'alpha', 'tree-task')).toMatchObject({ worktreePath: tree, files: [{ path: 'page.scenarios.tsx', status: '?', absolutePath: join(tree, 'page.scenarios.tsx') }] });
+      expect(await engine.taskFiles(id, 'alpha', 'gone-task')).toMatchObject({ status: 409 });
+      expect(await engine.taskFiles(id, 'beta', 'tree-task')).toMatchObject({ status: 403 });
+      expect(await engine.taskLog(id, 'alpha', 'tree-task', { grep: 'scenarios' })).toMatchObject({ messages: [{ role: 'assistant', text: expect.stringContaining('Added the scenarios.') }] });
+      expect(await engine.taskLog(id, 'alpha', 'missing', {})).toMatchObject({ status: 404 });
     });
 
     it('tracks a task discovered by a detail tool during an ordinary chat', async () => {

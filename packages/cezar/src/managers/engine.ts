@@ -48,6 +48,8 @@ import {
   type ManagerSnapshot,
   type ManagerSummary,
   type ManagerTaskDetail,
+  type ManagerTaskFiles,
+  type ManagerTaskLog,
   type ManagerTaskAgent,
   type ManagerAgentRef,
   type ManagerAgentSwitchReason,
@@ -202,6 +204,8 @@ import {
   type ManagerAskResult,
   type PrRef,
 } from './questions.ts';
+import { taskAssets, taskDataDir, taskMessages, taskReadDirs } from './task-reads.ts';
+import { worktreeFileChanges, worktreeHead } from '../git-worktree.ts';
 import { condenseRunText, finalAssistantText, resumeLabel, runAsksForAction } from './automation-reports.ts';
 import type { ManagerState, ManagerStore } from './store.ts';
 import { outsideRelayScope } from '../relay/scope.ts';
@@ -801,6 +805,14 @@ const draftsSources = (sources: readonly ManagerProjectSource[]): DraftsSource[]
     let runs: ReturnType<ManagerProjectSource['runs']> | undefined;
     return { projectId: source.id, dataDir: source.dataDir ?? join(source.root, '.ai', 'cezar'), runs: () => runs ??= source.runs() };
   });
+
+const TASK_FILES_MAX = 500;
+
+/** The directory a task works in, when it is on disk: its worktree, or the root for an in-place run. */
+function taskTreeOf(run: RunRecord, root: string): string | undefined {
+  const tree = run.worktreePath ?? (run.worktree === false ? root : undefined);
+  return tree && existsSync(tree) ? tree : undefined;
+}
 
 /** The end of a task's assistant text, off its event file. Best effort: a task may have none. */
 function lastAssistantText(root: string, runId: string): string | undefined {
@@ -3852,8 +3864,10 @@ export class ManagerEngine {
       ...(runner === 'claude' ? { sandboxExcludedCommands: [...MANAGER_SANDBOX_EXCLUDED] } : {}),
       // Attachments stay readable: "that screenshot" can come a few turns later.
       additionalDirectories: [
+        // Roots and attachments first: a backend that caps the list (Gemini) drops task folders, never these.
         ...sources.filter((source) => source.available).map((source) => source.root),
         ...(existsSync(store.attachmentsDir(id)) ? [store.attachmentsDir(id)] : []),
+        ...sources.filter((source) => source.available).flatMap((source) => taskReadDirs(source)),
       ],
       ...(turn.images ? { images: turn.images } : {}),
       env: {
@@ -4756,7 +4770,51 @@ export class ManagerEngine {
     if (!source || !rows) return { error: 'task not found', status: 404 };
     this.rememberTaskSource(id, projectId, rows.task.runId);
     const lastMessage = lastAssistantText(source.root, rows.task.runId);
-    return { ...rows, ...(lastMessage ? { lastMessage } : {}) };
+    const run = findRun(source.runs(), rows.task.runId);
+    const worktreePath = run ? taskTreeOf(run, source.root) : undefined;
+    const head = worktreePath ? await worktreeHead(worktreePath) : undefined;
+    const assets = await taskAssets(taskDataDir(source), rows.task.runId);
+    return {
+      ...rows,
+      ...(lastMessage ? { lastMessage } : {}),
+      ...(worktreePath ? { worktreePath } : {}),
+      ...(run?.branch ? { branch: run.branch } : {}),
+      ...(head ? { head } : {}),
+      ...(assets.length > 0 ? { assets } : {}),
+    };
+  }
+
+  /** What the task changed vs its base, committed or not, with absolute paths to Read. */
+  async taskFiles(id: string, projectId: string, runId: string): Promise<ManagerTaskFiles | ManagerRefusal> {
+    const scope = await this.toolScope(id, projectId, false);
+    if ('error' in scope) return scope;
+    const run = scope.source ? findRun(scope.source.runs(), runId) : undefined;
+    if (!scope.source || !run) return { error: 'task not found', status: 404 };
+    this.rememberTaskSource(id, projectId, run.id);
+    const worktreePath = taskTreeOf(run, scope.source.root);
+    if (!worktreePath) return { error: `task ${run.id} has no worktree on disk${run.branch ? `; its branch ${run.branch} is kept` : ''}`, status: 409 };
+    if (!run.baseBranch) return { error: `task ${run.id} records no base to compare with`, status: 409 };
+    const changes = await worktreeFileChanges(worktreePath, run.baseBranch, { ...(run.branch ? { taskBranch: run.branch } : {}), ...(run.startedAt ? { runStartedAt: run.startedAt } : {}) });
+    if (!changes) return { error: `git could not diff task ${run.id}`, status: 409 };
+    const files = changes.files.slice(0, TASK_FILES_MAX).map((file) => ({ ...file, absolutePath: join(worktreePath, file.path) }));
+    return {
+      runId: run.id,
+      worktreePath,
+      base: changes.base,
+      ...(changes.head ? { head: changes.head } : {}),
+      files,
+      ...(changes.files.length > files.length ? { truncated: true } : {}),
+    };
+  }
+
+  /** The task's messages, oldest first. */
+  async taskLog(id: string, projectId: string, runId: string, opts: { limit?: number; grep?: string }): Promise<ManagerTaskLog | ManagerRefusal> {
+    const scope = await this.toolScope(id, projectId, false);
+    if ('error' in scope) return scope;
+    const run = scope.source ? findRun(scope.source.runs(), runId) : undefined;
+    if (!scope.source || !run) return { error: 'task not found', status: 404 };
+    this.rememberTaskSource(id, projectId, run.id);
+    return taskMessages(taskDataDir(scope.source), run.id, opts);
   }
 
   /** The user's own chat message, read off the log: `fromMessage` copies it verbatim, attachments too. */

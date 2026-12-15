@@ -7,7 +7,8 @@
  *   - the version `current` points at, or the one this process runs;
  *   - a version another live process runs — its lease in `versions/.in-use/` (written by every
  *     cockpit at boot) or a `ps` command line naming `versions/<id>/`;
- *   - a linked checkout (a link costs no disk, and it is the developer's own pick);
+ *   - a symlinked checkout from before links became copies (it costs no disk; a copied link is
+ *     pruned like any other install, and switching to its worktree installs it again);
  *   - anything while an install is in flight: a `.staging-*` directory whose pid is alive skips
  *     the whole prune, and `versions/.lock` serializes the prune's renames with the installer's
  *     commit (`installer.ts`).
@@ -24,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 
 import { cezarHomeDir } from '../paths.ts';
 import { loadWorkspaceConfig } from '../workspace/config.ts';
-import { activeId, CURRENT_LINK, listInstalled, versionsDir } from './layout.ts';
+import { activeId, CURRENT_LINK, isSymlinkedInstall, listInstalled, versionsDir } from './layout.ts';
 
 /** Versions kept by default: the running one plus two previous ones for rollback. */
 export const DEFAULT_VERSION_RETENTION = 3;
@@ -345,10 +346,11 @@ export async function pruneVersions(opts: PruneOptions): Promise<PruneResult> {
     const installed = listInstalled(env);
     const plan: Array<{ entry: (typeof installed)[number]; reason: KeepReason | null }> = [];
     // The running version is one of the `keep`; the rest go to the most recently installed.
-    let budget = opts.keep - (installed.some((entry) => entry.id === running && entry.source !== 'link') ? 1 : 0);
+    const symlinked = (entry: (typeof installed)[number]) => entry.source === 'link' && isSymlinkedInstall(entry.id, env);
+    let budget = opts.keep - (installed.some((entry) => entry.id === running && !symlinked(entry)) ? 1 : 0);
     for (const entry of installed) {
       let reason: KeepReason | null = null;
-      if (entry.source === 'link') reason = 'link';
+      if (symlinked(entry)) reason = 'link';
       else if (entry.id === running) reason = 'running';
       else if (budget > 0) {
         budget -= 1;

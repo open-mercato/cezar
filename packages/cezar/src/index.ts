@@ -131,8 +131,8 @@ Usage:
   cezar versions            list installed versions and cezar worktrees (\`cezar use <id>\` switches)
   cezar versions prune      remove old versions, keeping the running one + 2 previous
                             (--keep <n>, --dry-run, --backups for ~/.cezar/versions.backup-*)
-  cezar link [<dir>]        run a cezar checkout/worktree (default: cwd) as a version — a
-                            link, not a copy, so rebuilds are live (--use to switch to it now);
+  cezar link [<dir>]        install a built cezar checkout/worktree (default: cwd) as a version —
+                            a copy, so the worktree can go (--use to switch to it now);
                             the desktop app runs it after a restart or from Cezar ▸ Versions
   cezar unlink <id>         forget a linked checkout (the checkout itself is untouched)
 
@@ -600,11 +600,10 @@ async function serveCommand(
 
   // Task files whose task is gone (spec 2026-11-19-worktree-disk-usage); never blocks boot.
   setImmediate(() => {
-    try {
-      const swept = store.sweepOrphanTaskFiles();
+    store.sweepOrphanTaskFiles().then((swept) => {
       const count = swept.artifacts.length + swept.dispatch.length;
       if (count > 0) console.log(`  removed ${count} leftover task file set(s) of deleted tasks`);
-    } catch { /* best effort */ }
+    }).catch(() => { /* best effort */ });
   });
 
   let webhookPort = preferredPort;

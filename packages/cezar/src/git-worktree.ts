@@ -1037,6 +1037,47 @@ export async function worktreeChangedFiles(
   return res.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
 }
 
+export interface WorktreeFileChange {
+  path: string;
+  /** git's name-status letter (A, M, D, R, …); `?` for an untracked file. */
+  status: string;
+}
+
+/** Like `worktreeChangedFiles`, but never writes: no `add -N`, no optional index locks, so a
+ *  manager can look at a live task's tree. Untracked files come from `ls-files`. Null on git failure. */
+export async function worktreeFileChanges(
+  worktreePath: string,
+  baseBranch: string,
+  opts: { taskBranch?: string; runStartedAt?: string } = {},
+): Promise<{ base: string; head?: string; files: WorktreeFileChange[] } | null> {
+  if (!isSafeGitRef(baseBranch)) return null;
+  const env = { GIT_OPTIONAL_LOCKS: '0' };
+  const run = (args: string[]) => git(worktreePath, args, { env });
+  const { base } = await resolveTaskDiffBase(run, baseBranch, opts);
+  const [diff, untracked, head] = await Promise.all([
+    run(['diff', '--name-status', '-z', '--no-renames', base]),
+    run(['ls-files', '--others', '--exclude-standard', '-z']),
+    run(['rev-parse', 'HEAD']),
+  ]);
+  if (!diff.ok) return null;
+  const files: WorktreeFileChange[] = [];
+  const fields = diff.stdout.split('\0');
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const status = fields[index]!.trim();
+    const path = fields[index + 1]!;
+    if (status && path) files.push({ path, status: status[0]! });
+  }
+  if (untracked.ok) for (const path of untracked.stdout.split('\0')) if (path) files.push({ path, status: '?' });
+  const sha = head.ok ? head.stdout.trim() : '';
+  return { base, ...(sha ? { head: sha } : {}), files };
+}
+
+/** The commit a worktree sits on, or undefined. Read-only (no optional index locks). */
+export async function worktreeHead(worktreePath: string): Promise<string | undefined> {
+  const head = await git(worktreePath, ['rev-parse', 'HEAD'], { env: { GIT_OPTIONAL_LOCKS: '0' } });
+  return head.ok && head.stdout.trim() ? head.stdout.trim() : undefined;
+}
+
 export async function worktreeShortstat(
   worktreePath: string,
   baseBranch: string,
@@ -1106,7 +1147,7 @@ export async function pruneOrphans(
   }
   // Dot-prefixed entries are cezar's own, never a run id: a crashed `.cez-deps-*` clone stage goes
   // quietly once its owner is gone, and nothing else there is ever reported as a removed task.
-  for (const entry of entries) if (entry.isDirectory() && isStaleDepsStage(entry.name)) removeStaleDepsStage(join(repoRoot, WORKTREES_DIR, entry.name));
+  for (const entry of entries) if (entry.isDirectory() && isStaleDepsStage(entry.name)) await removeStaleDepsStage(join(repoRoot, WORKTREES_DIR, entry.name));
   const orphans = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !validIds.has(entry.name));
   if (orphans.length === 0) return [];
   // Lazy: config.ts reaches the agent runners, which must not load with this module.

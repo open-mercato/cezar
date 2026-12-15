@@ -67,6 +67,7 @@ import {
   managerMessagesQuerySchema,
   managerProposeActionInputSchema,
   managerTaskDetailQuerySchema,
+  managerTaskLogQuerySchema,
   managerTaskMessageInputSchema,
   managerFollowTaskInputSchema,
   managerGoalTaskInputSchema,
@@ -237,7 +238,7 @@ import {
 import { dispatchInputSchema, dispatchReportSchema } from '@open-mercato/cezar-contract';
 import { dispatchCredentialRefusal } from '../dispatch/engine.ts';
 import { phoneDeviceParamSchema, phonePairingParamSchema, renamePhoneInputSchema, setComputerNameInputSchema, setPhonePushGrantInputSchema, setRelayAccountInputSchema, setRelayAddressInputSchema, setRelayKeepAwakeInputSchema, testRelayAddressInputSchema, type PhonePairingEvent, type PhonePushState, type PhoneSignalEvent, type RelayAccountError } from '@open-mercato/cezar-contract';
-import { detectEnvironment } from '../core/backend-detect.ts';
+import { detectEnvironment, invalidateGithubProbe } from '../core/backend-detect.ts';
 import { LatestVersions } from '../core/agent-cli-versions.ts';
 import { resolveCursorAgentBin } from '../core/cursor-bin.ts';
 import { resolveAntigravityBin } from '../core/antigravity-runner.ts';
@@ -4881,6 +4882,7 @@ export function createAppParts(deps: ServerDeps) {
       if (state.status === 'done') {
         forgetGithubListCache();
         clearProjectProbeCache();
+        invalidateGithubProbe();
       }
       return c.json(loginBody(state), 200);
     })
@@ -10969,6 +10971,16 @@ export function createAppParts(deps: ServerDeps) {
       const { projectId, runId } = c.req.valid('query');
       const detail = await managerEngine.taskDetail(c.req.valid('param').id, projectId, runId);
       return 'error' in detail ? c.json({ error: detail.error }, detail.status) : c.json(detail);
+    })
+    .get('/workspace/managers/:id/task-files', paramZodValidator(managerIdParamSchema), queryZodValidator(managerTaskDetailQuerySchema), async (c) => {
+      const { projectId, runId } = c.req.valid('query');
+      const files = await managerEngine.taskFiles(c.req.valid('param').id, projectId, runId);
+      return 'error' in files ? c.json({ error: files.error }, files.status) : c.json(files);
+    })
+    .get('/workspace/managers/:id/task-log', paramZodValidator(managerIdParamSchema), queryZodValidator(managerTaskLogQuerySchema), async (c) => {
+      const { projectId, runId, limit, grep } = c.req.valid('query');
+      const log = await managerEngine.taskLog(c.req.valid('param').id, projectId, runId, { ...(limit ? { limit } : {}), ...(grep ? { grep } : {}) });
+      return 'error' in log ? c.json({ error: log.error }, log.status) : c.json(log);
     })
     .post('/workspace/managers/:id/tasks', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerCreateTaskInputSchema), async (c) => {
       const token = c.req.header(MANAGER_TURN_TOKEN_HEADER);

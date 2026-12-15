@@ -102,9 +102,12 @@ export function diskFullAgentErrorText(text: string, path?: string, probe = prob
 /** How long a size is reused, a failed one (`null`) included: `du` over many checkouts is seconds
  *  of I/O, and a `du` that failed or timed out would fail again on the very next pass. */
 const SIZE_TTL_MS = 10 * 60_000;
+/** A size is also reused for this many times its own scan's duration: a `du` taking minutes over
+ *  dozens of worktrees would otherwise run most of the time on a 10-minute TTL. */
+const SCAN_IDLE_FACTOR = 10;
 /** `onChild` receives each direct child's size from the same scan (`folderSizeBytes`). */
 type Sizer = (path: string, onChild?: (child: string, bytes: number) => void) => Promise<number | null>;
-const sizeCache = new Map<string, { at: number; bytes: number | null; sizer?: Sizer }>();
+const sizeCache = new Map<string, { at: number; bytes: number | null; sizer?: Sizer; tookMs?: number }>();
 /** In-flight `du` per dir and per sizer: one scan per dir at a time. */
 const sizeInFlight = new Map<string, Map<Sizer, Promise<number | null>>>();
 
@@ -113,10 +116,13 @@ function refreshDirSize(dir: string, sizer: Sizer): Promise<number | null> {
   const runs = sizeInFlight.get(dir) ?? new Map<Sizer, Promise<number | null>>();
   const running = runs.get(sizer);
   if (running) return running;
+  const started = Date.now();
   const next = sizer(dir, (child, bytes) => sizeCache.set(resolve(child), { at: Date.now(), bytes, sizer }))
     .catch(() => null)
     .then((bytes) => {
-      sizeCache.set(dir, { at: Date.now(), bytes, sizer });
+      const at = Date.now();
+      // A failed or timed-out scan keeps the plain TTL: its duration says nothing about a retry.
+      sizeCache.set(dir, { at, bytes, sizer, ...(bytes !== null ? { tookMs: Math.max(0, at - started) } : {}) });
       return bytes;
     })
     .finally(() => {
@@ -136,7 +142,7 @@ function refreshDirSize(dir: string, sizer: Sizer): Promise<number | null> {
 export function cachedDirSize(dir: string, sizer: Sizer, now = Date.now(), maxAgeMs = SIZE_TTL_MS): number | undefined {
   dir = resolve(dir);
   const hit = sizeCache.get(dir);
-  if (!hit || now - hit.at > maxAgeMs) void refreshDirSize(dir, sizer);
+  if (!hit || now - hit.at > Math.max(maxAgeMs, (hit.tookMs ?? 0) * SCAN_IDLE_FACTOR)) void refreshDirSize(dir, sizer);
   return hit?.bytes ?? undefined;
 }
 

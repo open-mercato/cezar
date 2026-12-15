@@ -7,7 +7,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
-import type { GoalItemRemovalCompleteResponse, GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
+import type { GoalItemRemovalCompleteResponse, GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskFiles, ManagerTaskLog, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
 import { GOAL_CHECKLIST_ORDER_MAX, GOAL_COLORS, goalColorSchema, isGoalTryItTarget, type ManagerFailureCallResponse, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager, type ProposeGoalCompletionResponse } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
@@ -44,7 +44,11 @@ export interface ManagerCliIo {
 const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGERS=0 on the cockpit turns managers off)
 
   cez manager status | attention | tasks | prs   what is going on (add --json for data)
-  cez manager task <run> [--project <id>]        one task, its model, PR, last message and children
+  cez manager task <run> [--project <id>]        one task, its model, PR, last message, children, worktree
+                                                 path, head commit and assets (absolute paths to Read)
+  cez manager task files <run> [--project <id>]  files it changed vs its base, committed or not, to Read
+  cez manager task log <run> [--project <id>] [--limit n] [--grep text]
+                                                 its recent messages, newest last
   cez manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort e] [--dispatch] [--goal <id> | --no-goal] "<objective>"
                                                  in a goal chat the task joins that goal; work from the user's
                                                  message stays there (propose-split first, then --approved <card>)
@@ -163,10 +167,26 @@ const HELP: Record<string, string> = {
   tasks: SNAPSHOT_HELP('tasks', "Every connected project's tasks, the user's own included, with their model, effort and PR."),
   prs: SNAPSHOT_HELP('prs', 'Open pull requests and their status.'),
   task: `cez manager task <run> [--project <id>]
-cez manager task create|say|switch|cancel|retry|follow|unfollow|needs-you|retrying|clear-call …   (each takes --help)
+cez manager task files|log|create|say|switch|cancel|retry|follow|unfollow|needs-you|retrying|clear-call …   (each takes --help)
 
-One task as JSON: status, startedBy, runner, model, actualModel (what the agent reported running), effort, prNumber/prUrl, its last message and its children.
+One task as JSON: status, startedBy, runner, model, actualModel (what the agent reported running), effort, prNumber/prUrl, its last message and its children;
+also worktreePath (its unpushed work, readable with Read/Grep), branch, head (the commit it sits on) and assets
+(what it published for the user: name, kind, title, path to Read).
   --project <id>   the task's project; found from the snapshot when omitted`,
+  'task files': `cez manager task files <run> [--project <id>] [--json]
+
+The files the task changed vs its base, committed and uncommitted (untracked included), one per line:
+its status letter (A added, M modified, D deleted, ? untracked) and an absolute path to Read or Grep.
+Works on a running task's worktree before anything is pushed.
+  --project <id>   the task's project; found from the snapshot when omitted
+  --json           the data, as JSON`,
+  'task log': `cez manager task log <run> [--project <id>] [--limit n] [--grep text] [--json]
+
+The task's recent messages (what it was sent and what its agent said), newest last, each trimmed.
+  --limit <n>      the newest n messages that match (default 20, at most 200)
+  --grep <text>    only messages containing this text (case-insensitive)
+  --project <id>   the task's project; found from the snapshot when omitted
+  --json           the data, as JSON`,
   'task create': `cez manager task create --project <id> [flags] "<objective>"
 
 Starts a task.
@@ -839,6 +859,40 @@ export async function runManagerCommand(
             }
           }
           if (created.warning) io.log(`warning: ${created.warning}`);
+          return 0;
+        }
+        if (sub === 'files' || sub === 'log') {
+          const { values, positionals } = parse(`task ${sub}`, taskArgs, {
+            project: { type: 'string' }, json: { type: 'boolean' },
+            ...(sub === 'log' ? { limit: { type: 'string' }, grep: { type: 'string' } } : {}),
+          }, true);
+          const [runId, ...extra] = positionals;
+          if (!runId || extra.length > 0) fail(`usage: cez manager task ${sub} <run> [--project <id>]${sub === 'log' ? ' [--limit n] [--grep text]' : ''}`);
+          const projectId = await projectForRun(values.project, runId);
+          if (sub === 'files') {
+            const files = await call<ManagerTaskFiles>(`/task-files?${new URLSearchParams({ projectId, runId })}`);
+            if (values.json) {
+              printJson(files);
+              return 0;
+            }
+            io.log(`worktree ${files.worktreePath}${files.head ? ` at ${files.head.slice(0, 12)}` : ''}, compared with ${files.base.slice(0, 12)}`);
+            if (files.files.length === 0) io.log('no changed files');
+            for (const file of files.files) io.log(`${file.status}  ${file.absolutePath}`);
+            if (files.truncated) io.log(`(more files not listed: Glob or Grep under ${files.worktreePath})`);
+            return 0;
+          }
+          const { limit: rawLimit, grep } = values as { limit?: string; grep?: string };
+          const limit = rawLimit === undefined ? undefined : Number(rawLimit);
+          if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 200)) fail('--limit is a whole number from 1 to 200');
+          const query = new URLSearchParams({ projectId, runId, ...(limit ? { limit: String(limit) } : {}), ...(grep ? { grep } : {}) });
+          const log = await call<ManagerTaskLog>(`/task-log?${query}`);
+          if (values.json) {
+            printJson(log);
+            return 0;
+          }
+          if (log.messages.length === 0) io.log(grep ? `no message of ${runId} contains “${grep}”` : `${runId} has no messages yet`);
+          if (log.omitted) io.log(`(${log.omitted} older message${log.omitted === 1 ? '' : 's'} not shown: raise --limit or narrow with --grep)`);
+          for (const message of log.messages) io.log(`[${message.at ?? ''} ${message.role}] ${message.text}`);
           return 0;
         }
         if (sub === 'say') {
