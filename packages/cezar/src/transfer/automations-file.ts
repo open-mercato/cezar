@@ -36,6 +36,7 @@ function portable(definition: AutomationDefinition): PortableAutomation {
     trackerTrigger: definition.trackerTrigger,
     schedule: definition.schedule,
     schedules: definition.schedules,
+    timeZone: definition.timeZone,
     task: definition.task,
     // Pins are this machine's approval: an imported script is approved again where it lands.
     prepare: definition.prepare ? (({ pins: _pins, ...rest }) => rest)(definition.prepare) : undefined,

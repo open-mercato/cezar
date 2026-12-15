@@ -19,6 +19,7 @@ export * from './agent-config.ts';
 export * from './agent-profiles.ts';
 export * from './agent-login.ts';
 export * from './zoned-time.ts';
+export * from './cron.ts';
 export * from './automation-schedule.ts';
 export * from './automations.ts';
 export * from './automation-prepare.ts';

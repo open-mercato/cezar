@@ -8,23 +8,25 @@ import { useProjects } from '@/api/queries'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
+import { ScheduleEditor } from '@/components/schedule-editor'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
+import { fallbackEveryMinutes, scheduleForInterval } from '@/lib/schedule-builder'
 import { cn } from '@/lib/utils'
 import type { TaskState } from '@/lib/task-state'
 import { ManagerProjectsContext, ManagerReferenceText } from '@/routes/manager/manager-reference'
-import type { CreateAutomationInput, ManagerSummary, WorkflowCatalogEntry } from '@open-mercato/cezar-api-client'
+import { scheduleSentence, scheduleTimingIssue, type CreateAutomationInput, type ManagerSummary, type WorkflowCatalogEntry } from '@open-mercato/cezar-api-client'
 
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
-import { ASK_EVERY, REPORT_WORDS, TASK_EVERY, askEvery, distinctRuns, isQuiet, runLog, scheduleOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
+import { ASK_EVERY, REPORT_WORDS, askEvery, distinctRuns, isQuiet, runLog, scheduleOf, schedulesOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
 import { workflowPath, workspaceChatPath } from './paths'
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
-import { editableWhen, everyText, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
+import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
 
 const NEW_RECURRING_GOAL = '__new_goal__'
 /** A routine that serves no goal reports to the workspace itself (`goalId: null`). */
@@ -262,18 +264,23 @@ function Sentence({ routine, workspace, data, actions, onMoved }: {
   const automation = routine.source.kind === 'automation' ? routine.source : null
   const ask = routine.source.kind === 'job'
   const toggle = (next: SheetPart) => setPart(part === next ? null : next)
-  const save = async (work: () => Promise<unknown>, done: string) => {
+  const save = async (work: () => Promise<unknown>, done: string): Promise<boolean> => {
     try {
       await work()
       toast(done)
+      return true
     } catch (error) {
       toast(error instanceof Error ? error.message : 'That did not save', { tone: 'danger' })
+      return false
     }
   }
-  const saveWhen = (next: When, settled: boolean) => {
+  const saveWhen = (next: When) => {
+    if (JSON.stringify(next) === storedWhen) return
+    const before = when
     setWhen(next)
-    if (!settled || JSON.stringify(next) === JSON.stringify(routine.whenValue)) return
+    // A refused save puts the chip back on what is stored.
     void save(() => actions.edit(routine, { when: next }), `“${routine.title}” now runs ${whenText(next).replace(/^E/, 'e')}.`)
+      .then((saved) => { if (!saved) setWhen((current) => current === next ? before : current) })
   }
   const saveWorkflow = (workflow: string) => {
     if (what.kind !== 'task' || workflow === what.workflow) return
@@ -315,7 +322,7 @@ function Sentence({ routine, workspace, data, actions, onMoved }: {
       {part ? (
         <div data-slot="routine-part-editor" className="flex flex-col gap-2 rounded-xl border border-border bg-muted/40 p-3">
           {part === 'when' && when ? (
-            <WhenPicker value={when} ask={ask} disabled={actions.busy} onChange={saveWhen} />
+            <RoutineWhen value={when} ask={ask} disabled={actions.busy} onSave={saveWhen} />
           ) : part === 'workflow' && automation && what.kind === 'task' ? (
             <WorkflowPicker projectId={automation.projectId} value={what.workflow} disabled={actions.busy} onChange={saveWorkflow} />
           ) : part === 'proj' && automation ? (
@@ -496,6 +503,10 @@ function RunReferenceChip({ reference, title }: { reference: RunReference; title
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 
 function whenText(when: When): string {
+  if (when.k === 'schedule') {
+    const sentence = scheduleSentence({ schedules: when.schedules })
+    return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}${when.timeZone ? ` (${when.timeZone})` : ''}`
+  }
   if (when.k === 'every') return everyText(when.minutes)
   if (when.k === 'weekly') return `Every ${DAYS[when.day - 1]} at ${when.at}`
   return when.k === 'daily' ? `Every day at ${when.at}` : `Every weekday at ${when.at}`
@@ -540,8 +551,9 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
   const toggle = (next: Part) => setPart(part === next ? null : next)
   const pickKind = (next: 'ask' | 'task') => {
     setKind(next)
-    // Manager jobs only repeat every N minutes.
-    if (next === 'ask') setWhen(when.k === 'every' ? { k: 'every', minutes: askEvery(when.minutes) } : { k: 'every', minutes: 240 })
+    // A job repeats: an interval snaps to the job's choices, a one-time run falls back to one.
+    if (next === 'ask' && when.k === 'every') setWhen({ k: 'every', minutes: askEvery(when.minutes) })
+    if (next === 'ask' && schedulesOf(when).schedules.some((schedule) => schedule.type === 'once')) setWhen({ k: 'every', minutes: 240 })
     if (next === 'task' && when.k === 'every') setWhen({ k: 'every', minutes: taskEvery(when.minutes) })
     if (next === 'ask') setReport('every')
   }
@@ -554,11 +566,13 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
     try {
       if (!made.current) {
         const id = kind === 'ask'
-          ? await actions.createJob({ name: title, prompt: prompt.trim(), everyMinutes: when.k === 'every' ? when.minutes : 1440 })
+          ? await actions.createJob({ name: title, prompt: prompt.trim(), ...(when.k === 'every' ? { everyMinutes: when.minutes } : jobSchedule(when)) })
           : await actions.createAutomation(projectId, {
           name: title,
           kind: 'schedule',
           schedule: scheduleOf(when),
+          ...(schedulesOf(when).schedules.length > 1 ? { schedules: schedulesOf(when).schedules } : {}),
+          ...(schedulesOf(when).timeZone ? { timeZone: schedulesOf(when).timeZone } : {}),
           task: { prompt: prompt.trim(), ...(workflow !== 'quick-task' ? { workflow } : {}) },
           report: { managerId: workspace.id, mode: report === 'every' ? 'post-result' : report === 'fail' ? 'notify-on-failure' : 'none' },
         } satisfies CreateAutomationInput)
@@ -630,7 +644,7 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
           <div data-slot="routine-part-editor" className="flex flex-col gap-2 rounded-xl border border-border bg-muted/40 p-3">
             {part === 'when' ? (
               <>
-                <WhenPicker value={when} ask={kind === 'ask'} onChange={setWhen} />
+                <RoutineWhen value={when} ask={kind === 'ask'} onChange={setWhen} />
                 {canTask ? <p className="text-meta text-muted-foreground">On a GitHub event instead? <Link className="underline" to={`/p/${encodeURIComponent(projectId)}/automations/new`}>Set it up in the automation editor</Link>.</p> : null}
               </>
             ) : part === 'what' ? (
@@ -674,7 +688,6 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
 
 // ---- the sentence's pickers: the new-routine editor and the routine sheet share them -------------
 
-const SELECT = 'h-8 rounded-md border border-border bg-card px-2 text-meta'
 const PICK = 'h-8 text-meta'
 
 /** `disabled`: `true` while saving; a string says why it cannot be picked. */
@@ -687,39 +700,57 @@ function Option({ on, label, hint, onClick, disabled }: { on: boolean; label: st
   )
 }
 
+const machineZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+
 /**
- * Time and days. `settled` is false while a time is being typed: the sheet saves on settled
- * changes only (a pick, or leaving the time field), so one edit is one save.
+ * The routine's "when": the schedule Builder (spec 2026-12-15-cron-schedules). A job saved on an
+ * interval keeps it until the user sets a schedule. With `onSave` (the routine sheet) edits wait for
+ * one Save; with `onChange` (a new routine) they apply at once.
  */
-function WhenPicker({ value, ask, disabled, onChange }: { value: When; ask: boolean; disabled?: boolean; onChange: (next: When, settled: boolean) => void }) {
-  const set = (next: When) => onChange(next, true)
+export function RoutineWhen({ value, ask, disabled, onSave, onChange }: { value: When; ask: boolean; disabled?: boolean; onSave?: (next: When) => void; onChange?: (next: When) => void }) {
+  const [draft, setDraft] = useState<When>(value)
+  const stored = JSON.stringify(value)
+  useEffect(() => setDraft(JSON.parse(stored) as When), [stored])
+  const edit = (next: When) => (onSave ? setDraft(next) : onChange?.(next))
+  const current = onSave ? draft : value
+  const changed = JSON.stringify(current) !== stored
+  const schedule = schedulesOf(current)
+  const scheduleKey = JSON.stringify(schedule.schedules)
+  const machineTimeZone = machineZone()
+  const timeZone = schedule.timeZone ?? machineTimeZone
+  const valid = useMemo(() => {
+    if (current.k === 'every') return true
+    if (ask && schedule.schedules.some((s) => s.type === 'once')) return false
+    return schedule.schedules[0]?.type === 'once' || scheduleTimingIssue(schedule, timeZone) === null
+  }, [ask, current.k, scheduleKey, timeZone]) // eslint-disable-line react-hooks/exhaustive-deps -- scheduleKey tracks the schedule contents.
   return (
-    <>
-      <div className="flex flex-wrap gap-1.5" role="group" aria-label="When">
-        {(['every', 'daily', 'weekdays', 'weekly'] as const).map((k) => (
-          <Button key={k} size="sm" variant={value.k === k ? 'contrast' : 'outline'} disabled={disabled || ask && k !== 'every'} aria-pressed={value.k === k} onClick={() => {
-            if (value.k === k) return
-            const at = value.k === 'every' ? '09:00' : value.at
-            set(k === 'every' ? { k, minutes: ask ? 240 : 360 } : k === 'weekly' ? { k, day: 1, at } : { k, at })
-          }}>{{ every: 'Every few', daily: 'Daily', weekdays: 'Weekdays', weekly: 'Weekly' }[k]}</Button>
-        ))}
-      </div>
-      <div className="flex flex-wrap items-center gap-2 text-meta">
-        {value.k === 'every' ? (
-          <><W>Every</W><PickSelect className={PICK} label="How often" disabled={disabled} value={String(value.minutes)} onChange={(next) => set({ k: 'every', minutes: Number(next) })}
-            options={everyChoices(ask ? ASK_EVERY : TASK_EVERY, value.minutes).map((minutes) => ({ value: String(minutes), label: everyText(minutes).replace(/^Every /, '') }))} /></>
-        ) : (
-          <>
-            {value.k === 'weekly' ? <><W>Every</W><PickSelect className={PICK} label="Day" disabled={disabled} value={String(value.day)} onChange={(next) => set({ k: 'weekly', day: Number(next), at: value.at })} options={DAYS.map((day, index) => ({ value: String(index + 1), label: day }))} /></> : <W>{value.k === 'daily' ? 'Every day' : 'Monday to Friday'}</W>}
-            <W>at</W><input type="time" className={SELECT} aria-label="Time" disabled={disabled} value={value.at}
-              onChange={(event) => onChange({ ...value, at: event.target.value || value.at }, false)}
-              onBlur={() => onChange(value, true)}
-              onKeyDown={(event) => { if (event.key === 'Enter') onChange(value, true) }} />
-          </>
-        )}
-      </div>
-      {ask ? <p className="text-meta text-muted-foreground">The manager repeats on an interval; for a time of day, run a workflow instead.</p> : null}
-    </>
+    <div data-slot="routine-when" className="flex flex-col gap-3">
+      {ask && current.k === 'every' ? (
+        <p data-slot="routine-when-interval" className="m-0 flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
+          Runs every
+          <PickSelect className="h-8 text-meta" label="How often" disabled={disabled} value={String(current.minutes)} onChange={(next) => edit({ k: 'every', minutes: Number(next) })}
+            options={everyChoices(ASK_EVERY, current.minutes).map((minutes) => ({ value: String(minutes), label: everyText(minutes).replace(/^Every /, '') }))} />
+          counted from its last run.
+          <Button size="sm" variant="outline" disabled={disabled} onClick={() => edit({ k: 'schedule', schedules: scheduleForInterval(current.minutes) })}>Set a schedule</Button>
+        </p>
+      ) : (
+        <>
+          <ScheduleEditor
+            allowOnce={!ask}
+            machineTimeZone={machineTimeZone}
+            value={schedule}
+            onChange={(next) => edit({ k: 'schedule', schedules: next.schedules, ...(next.timeZone ? { timeZone: next.timeZone } : {}) })}
+          />
+          {ask ? <Button size="sm" variant="ghost" className="self-start" disabled={disabled} onClick={() => edit({ k: 'every', minutes: askEvery(fallbackEveryMinutes(schedule.schedules)) })}>Use an interval instead</Button> : null}
+        </>
+      )}
+      {onSave && changed ? (
+        <div className="flex justify-end gap-2">
+          <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setDraft(JSON.parse(stored) as When)}>Undo</Button>
+          <Button size="sm" disabled={disabled || !valid} onClick={() => onSave(current)} data-slot="routine-when-save">Save schedule</Button>
+        </div>
+      ) : null}
+    </div>
   )
 }
 

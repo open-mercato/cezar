@@ -234,14 +234,17 @@ describe('automation API — prepare scripts', () => {
     expect((await waitForLog(server, saved.id))[0]).toMatchObject({ result: 'nothing-to-do', revision: saved.revision + 1 });
   });
 
-  it('stops a preparing round when its agent prompt changes', async () => {
+  it.each([
+    ['agent prompt', { task: { prompt: 'Summarize the synthetic findings.' } }],
+    ['time zone', { timeZone: 'Asia/Tokyo' }],
+  ] as const)('stops a preparing round when its %s changes', async (_field, patch) => {
     const server = app();
     const saved = await create(server, longScript);
     const path = `/api/v1/automations/${saved.id}`;
     expect((await apiRequest(server, `${path}/run`, { method: 'POST' })).status).toBe(202);
     const pid = await scriptPid(saved.id);
     const updated = await apiRequest(server, path, json({
-      ...scripted, prepare: longScript.prepare, task: { prompt: 'Summarize the synthetic findings.' }, enabled: true, expectedRevision: saved.revision,
+      ...scripted, prepare: longScript.prepare, ...patch, enabled: true, expectedRevision: saved.revision,
     }, 'PUT'));
     expect(updated.status).toBe(200);
     expect((await waitForLog(server, saved.id))[0]).toMatchObject({ result: 'skipped', reason: expect.stringContaining('stopped') });

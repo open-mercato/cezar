@@ -52,6 +52,8 @@ export const routineTriggerSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('schedule'),
     schedules: z.array(automationScheduleSchema),
+    /** The pinned IANA zone (spec 2026-12-15-cron-schedules); absent = the machine's own. */
+    timeZone: z.string().optional(),
     label: z.string(),
   }),
   z.object({

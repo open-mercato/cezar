@@ -56,6 +56,8 @@ export interface EditorDraft {
   schedule: AutomationSchedule
   /** Additional triggers; the first retains the legacy draft field. */
   schedules?: AutomationSchedule[]
+  /** A pinned IANA zone; absent = the machine's clock (spec 2026-12-15-cron-schedules). */
+  timeZone?: string
   events: AutomationEvent[]
   intervalSeconds: number
   filters: DraftFilters
@@ -212,6 +214,7 @@ export function fromDefinition(definition: AutomationDefinition): EditorDraft {
     trackerTrigger: definition.trackerTrigger,
     schedule: definition.schedule ? { ...definition.schedule } : base.schedule,
     schedules: definition.schedules?.map(schedule => ({ ...schedule })),
+    ...(definition.timeZone ? { timeZone: definition.timeZone } : {}),
     events: definition.events?.length ? [...definition.events] : base.events,
     intervalSeconds: definition.intervalSeconds ?? base.intervalSeconds,
     filters: filters ? draftFiltersOf(filters) : base.filters,
@@ -237,6 +240,7 @@ export function fromDefinition(definition: AutomationDefinition): EditorDraft {
 /** What the palette hands over: a built-in template or another project's automation. */
 export type TemplatePick = Pick<AutomationTemplateDraft, 'name' | 'kind' | 'schedule' | 'events' | 'intervalSeconds' | 'prompt' | 'workflow' | 'dispatch'> & {
   schedules?: AutomationSchedule[]
+  timeZone?: string
   filters?: AutomationFilters
   steps?: TaskSteps
   runner?: string
@@ -253,6 +257,7 @@ export function templatePick(template: AutomationTemplate): TemplatePick {
     kind: template.kind,
     ...(template.schedule ? { schedule: template.schedule } : {}),
     ...(template.schedules ? { schedules: template.schedules } : {}),
+    ...(template.timeZone ? { timeZone: template.timeZone } : {}),
     ...(template.events ? { events: template.events } : {}),
     ...(template.intervalSeconds !== undefined ? { intervalSeconds: template.intervalSeconds } : {}),
     ...(template.filters ? { filters: template.filters } : {}),
@@ -281,6 +286,7 @@ export function applyTemplate(draft: EditorDraft, template: TemplatePick): Edito
     kind: template.kind,
     schedule: template.schedule ? { ...template.schedule } : draft.schedule,
     schedules: template.schedules?.map(schedule => ({ ...schedule })),
+    timeZone: template.timeZone,
     events: template.events?.length ? [...template.events] : draft.events,
     intervalSeconds: template.intervalSeconds ?? draft.intervalSeconds,
     // The trigger and the task source are the template's, or the default: a second pick must never
@@ -308,6 +314,7 @@ export function applyTemplate(draft: EditorDraft, template: TemplatePick): Edito
 export function scheduleBody(schedule: AutomationSchedule): AutomationSchedule {
   const s = normalizeSchedule(schedule)
   switch (s.type) {
+    case 'cron': return { type: 'cron', expr: schedule.expr?.trim() ?? '' }
     case 'hours': return { type: 'hours', every: s.every }
     case 'weekly': return { type: 'weekly', hour: s.hour, minute: s.minute, day: s.day }
     case 'once': return { type: 'once', hour: s.hour, minute: s.minute, ...(s.date ? { date: s.date } : {}) }
@@ -336,6 +343,7 @@ export function toBody(draft: EditorDraft): AutomationBody {
   if (draft.kind === 'schedule') {
     return { name: draft.name.trim(), kind: 'schedule', schedule: scheduleBody(draft.schedule),
       ...(draft.schedules ? { schedules: [draft.schedule, ...draft.schedules.slice(1)].map(scheduleBody) } : {}),
+      ...(draft.timeZone ? { timeZone: draft.timeZone } : {}),
       ...(draft.prepare ? { prepare: draft.prepare } : {}), task }
   }
   if (draft.kind === 'tracker') {
@@ -388,6 +396,7 @@ export function cliDefinitionOf(draft: EditorDraft): CliDefinition {
     ...(body.trackerTrigger ? { trackerTrigger: body.trackerTrigger } : {}),
     ...(body.schedule ? { schedule: body.schedule } : {}),
     ...(body.schedules ? { schedules: body.schedules } : {}),
+    ...(body.timeZone ? { timeZone: body.timeZone } : {}),
     ...(body.events ? { events: body.events } : {}),
     ...(body.intervalSeconds !== undefined ? { intervalSeconds: body.intervalSeconds } : {}),
     ...(body.filters ? { filters: body.filters } : {}),
