@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkspaceAutomationScheduler } from '../automations/scheduler.ts';
+import { ScheduleRunner } from '../automations/schedule-runner.ts';
 import { AutomationStore } from '../automations/store.ts';
 import { RunStore } from '../runs/store.ts';
 import { registerProject } from '../workspace/projects.ts';
@@ -104,4 +105,53 @@ describe('automations on a project registered out of process (#2041)', () => {
       server.close();
     }
   });
+
+  it('wires the timer handle to the project\'s in-flight runs, so a due round skips behind one', async () => {
+    let scheduler!: WorkspaceAutomationScheduler;
+    const originalStart = WorkspaceAutomationScheduler.prototype.start;
+    vi.spyOn(WorkspaceAutomationScheduler.prototype, 'start').mockImplementation(async function (this: WorkspaceAutomationScheduler) {
+      scheduler = this;
+      await originalStart.call(this);
+    });
+    const server = startServer(
+      { repoRoot: bootRoot, store, manager: { isActive: () => false } as unknown as RunManager, version: '0.0.0-test' },
+      0,
+    );
+    try {
+      await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+      await vi.waitFor(() => expect(scheduler).toBeDefined(), { timeout: 4000, interval: 10 });
+      const { port } = server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${port}/api/v1/automations`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Hourly', enable: true, kind: 'schedule', schedule: { type: 'hours', every: 1 }, task: { prompt: 'Sync' } }),
+      });
+      expect(response.status).toBe(201);
+      const automationId = ((await response.json()) as { automation: { id: string } }).automation.id;
+      const busy = store.createRun({ title: 'automation', workflow: 'quick-task', task: 't', steps: [{ id: 'task', name: 'Task', kind: 'agent' }] });
+      store.updateRun(busy.id, { status: 'running', automationTrigger: { automationId, automationRevision: 1, receiptId: 'r-busy', trigger: 'schedule', occurrenceAt: new Date().toISOString() } });
+
+      // The handle the timer fires through — the one server.ts builds for the workspace scheduler.
+      const options = (scheduler as unknown as { options: { coordinator: { enabledProjectIds(): string[]; store(id: string): AutomationStore }; handle: (id: string, store: AutomationStore) => import('../automations/scheduler.ts').ProjectAutomationHandle } }).options;
+      await vi.waitFor(() => expect(options.coordinator.enabledProjectIds()).toHaveLength(1), { timeout: 4000, interval: 10 });
+      const projectId = options.coordinator.enabledProjectIds()[0]!;
+      const automations = options.coordinator.store(projectId);
+      const handle = options.handle(projectId, automations)!;
+      expect(await handle.inFlightRun?.(automationId)).toMatchObject({ runId: busy.id, status: 'running' });
+
+      const definition = automations.get(automationId) as import('../automations/types.ts').ScheduleAutomationDefinition;
+      automations.setState(automationId, (current) => ({ ...current, nextRunAt: new Date(Date.now() - 1_000).toISOString() }));
+      const launchSchedule = vi.fn(handle.launchSchedule!);
+      const outcome = await new ScheduleRunner({ ...handle, launch: launchSchedule }).fire(definition);
+      expect(outcome).toMatchObject({ result: 'skipped' });
+      expect(launchSchedule).not.toHaveBeenCalled();
+      expect(automations.logs({ automationId })[0]).toMatchObject({ result: 'skipped', overlapRunId: busy.id });
+      // The log names the overlapped run's state, so the cockpit can label its link.
+      const log = await (await fetch(`http://127.0.0.1:${port}/api/v1/automation-log?automationId=${automationId}`)).json() as { runs: Record<string, { status: string }> };
+      expect(log.runs[busy.id]).toMatchObject({ status: 'running' });
+    } finally {
+      server.close();
+    }
+  });
 });
+

@@ -282,6 +282,14 @@ never a status from last week shown with confidence on a cold morning. Writes ar
 a timer, and every part of it degrades to the pre-persistence behaviour on a quota error, a
 disabled store or a payload from another version.
 
+**Across tabs and restarts (#2863).** The memory now lives in `reference-memory.ts`, mirrored into
+one `localStorage` snapshot, so a new tab or a desktop restart paints what the cockpit knew. The
+safety bound moved from the tab's lifetime to the entry's age: every entry carries the time it was
+learned, a restore drops merged PRs after 90 days and everything else after 7, and every chip still
+fetches on mount, so a restored colour lasts one round trip at most. Writes are debounced, merged
+over what other tabs stored (newer wins), and skipped for an unchanged answer within the hour. The
+old `sessionStorage` payload is adopted once, only for keys the snapshot lacks, then removed.
+
 What remains is the very first load of a fresh tab, where the cockpit genuinely does not know yet —
 and says so: the chip is neutral and its tooltip reads *Checking GitHub…*.
 

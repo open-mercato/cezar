@@ -147,7 +147,7 @@ import { TrackerPoller } from '../automations/tracker-poller.ts';
 import { ProjectAutomationScheduler, ProjectTrackerAutomationScheduler, WorkspaceAutomationScheduler, type ProjectAutomationHandle } from '../automations/scheduler.ts';
 import { ScheduleRunner } from '../automations/schedule-runner.ts';
 import { automationStats } from '../automations/stats.ts';
-import { automationWork, hasUnstartedAutomationRun, pauseHoldsDispatch, queuedToCancel } from '../automations/paused-work.ts';
+import { automationInFlightRun, automationWork, pauseHoldsDispatch, queuedToCancel } from '../automations/paused-work.ts';
 import { automationTemplatesOf } from '../automations/templates.ts';
 import { exportAutomations, planAutomationImport } from '../transfer/automations-file.ts';
 import { applyConfigBundle, buildConfigBundle, planConfigBundle, projectRemote, type BundleEnv } from '../transfer/config-bundle.ts';
@@ -5314,13 +5314,14 @@ export function createAppParts(deps: ServerDeps) {
     launch: (definition: Parameters<typeof launchScheduledRun>[0]['definition'], occurrence: Parameters<typeof launchScheduledRun>[0]['occurrence'], receiptId: string) =>
       launchScheduledRun({ root: project.root, manager: project.manager, store: project.store, definition, occurrence, receiptId, projectName: basename(project.root), timeZone: localTimeZone(), dispatchEnabled: capabilities().dispatch }),
     onChange: (automationId: string, revision: number) => emitAutomationChange(project, automationId, revision),
-    hasUnstartedRun: (automationId: string) => hasUnstartedAutomationRun(project.store.listRuns(), automationId),
+    inFlightRun: (automationId: string) => automationInFlightRun(project.store.listRuns(), automationId),
   });
 
   /** The runs the log rows name, with their dispatch children (spec 2026-09-14 § API). */
-  const logRunsOf = (runStore: RunStore, records: ReadonlyArray<{ runId?: string }>) => {
+  const logRunsOf = (runStore: RunStore, records: ReadonlyArray<{ runId?: string; overlapRunId?: string }>) => {
     const runs: Record<string, { title: string; status: RunRecord['status']; costUsd?: number; children: Array<{ runId: string; kind?: NonNullable<RunRecord['dispatch']>['kind']; title: string; status: RunRecord['status']; costUsd?: number }> }> = {};
-    const wanted = new Set(records.map((row) => row.runId).filter((id): id is string => typeof id === 'string'));
+    // An overlap skip names the run it waited behind; its row labels the link by that run's state.
+    const wanted = new Set(records.flatMap((row) => [row.runId, row.overlapRunId]).filter((id): id is string => typeof id === 'string'));
     if (!wanted.size) return runs;
     const all = runStore.listRuns();
     const showCost = capabilities().costMetrics;
@@ -5815,6 +5816,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!isScheduleAutomation(automation)) return c.json({ error: 'a GitHub automation is run through check with mode execute' }, 409);
       const runner = new ScheduleRunner(scheduleHandle(project));
       const outcome = await runner.runNow(automation);
+      if (outcome.result === 'already-running') return c.json({ error: outcome.reason }, 409);
       if (outcome.result === 'lease-held') return c.json({ error: 'automation polling lease is held by another process' }, 409);
       if (outcome.result === 'duplicate') return c.json({ error: 'this instant was already launched' }, 409);
       if (!('runId' in outcome)) {
@@ -5848,6 +5850,7 @@ export function createAppParts(deps: ServerDeps) {
       // receipt (spec 2026-09-14 § API).
       if (isScheduleAutomation(definition)) {
         const outcome = await new ScheduleRunner(scheduleHandle(project)).retry(definition, receipt);
+        if (outcome.result === 'already-running') return c.json({ error: outcome.reason }, 409);
         if (outcome.result === 'lease-held') return c.json({ error: 'automation polling lease is held by another process' }, 409);
         if (!('runId' in outcome)) return c.json({ error: launchFailedMessage(outcome) }, 409);
         return c.json({ receiptId: receipt.receiptId, runId: outcome.runId }, 202);
@@ -6732,7 +6735,7 @@ export function createAppParts(deps: ServerDeps) {
         ...input,
         agentProfile: account.profile.id,
         ...runAccountBinding(account.profile),
-      }, defaultRunner);
+      }, defaultRunner, undefined, { byUser: true });
       return 'error' in switched ? c.json({ error: switched.error }, 409) : c.json(switched);
     })
 
@@ -11356,7 +11359,7 @@ export function createAppParts(deps: ServerDeps) {
     setAutomationEnabled: setGoalAutomationEnabled,
     onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
     goalWriteRefusal: (managerId, token) => managerEngine.goalWriteRefusal(managerId, token),
-    goalCreatedByTurn: (managerId, goal, token, fromMessage) => managerEngine.goalCreatedByTurn(managerId, goal, token, fromMessage),
+    goalCreatedByTurn: (managerId, goal, token, fromMessage, opening) => managerEngine.goalCreatedByTurn(managerId, goal, token, fromMessage, opening),
     memoryInstructions: (manager, goal) => managerEngine.memoryInstructions(manager, goal),
     proposeGoalCompletion: (managerId, goalId, evidence, token) => managerEngine.proposeGoalCompletion(managerId, goalId, evidence, token),
     settleGoalCompletion: (managerId, goalId, message, status, result) => managerEngine.settleGoalCompletion(managerId, goalId, message, status, result),
@@ -11828,6 +11831,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
         deferredHoldUntil,
         validateDeferred: async definition => validateDeferredBinding(project.root, definition),
         deferredRunIds: async (id, ids) => (await contextOf()).store.listPersistedRuns().filter(r => ids.includes(r.id) && r.automationTrigger?.automationId === id).map(r => r.id),
+        inFlightRun: async (automationId) => automationInFlightRun((await contextOf()).store.listRuns(), automationId),
         launchSchedule: async (definition, occurrence, receiptId) => {
           const context = await contextOf();
           return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: localTimeZone(), dispatchEnabled });

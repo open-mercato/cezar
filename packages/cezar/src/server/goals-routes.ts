@@ -496,9 +496,9 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const token = c.req.header(MANAGER_TURN_TOKEN_HEADER);
         const refused = token === undefined ? undefined : refuseGoalWrite(c, manager.id);
         if (refused) return refused;
-        const { fromMessage, ...input } = c.req.valid('json');
+        const { fromMessage, opening, ...input } = c.req.valid('json');
         const created = deps.goalsStore.create(manager.id, input, iso());
-        if (token !== undefined) deps.goalCreatedByTurn?.(manager.id, created, token, fromMessage);
+        if (token !== undefined) deps.goalCreatedByTurn?.(manager.id, created, token, fromMessage, opening);
         const sources = await deps.projectSources(manager);
         const body: GoalResponse = {
           goal: summarize(manager, created, sources),

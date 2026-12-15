@@ -424,7 +424,8 @@ describe('the managers routes', () => {
     const response = await request(path, { method: 'POST', body: { ...body, runner: 'codex' } });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ...body, notice: 'Switched task agent' });
-    expect(switchAgent).toHaveBeenCalledWith(run.id, { runner: 'codex', agentProfile: 'default', changedBy: 'Release Manager' }, 'claude');
+    // An explicit switch is the user's (delegated) Continue: it releases a settled run's schedule (PR #2862).
+    expect(switchAgent).toHaveBeenCalledWith(run.id, { runner: 'codex', agentProfile: 'default', changedBy: 'Release Manager' }, 'claude', undefined, { byUser: true });
   });
 
   it('a fallback entry’s model crosses POST /runs, with the manager token, into the run’s input', async () => {

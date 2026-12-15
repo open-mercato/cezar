@@ -75,7 +75,25 @@ const MESSAGES: Record<string, ManagerMessage> = {
   thinking: assistant('thinking', { streaming: true, text: '' }),
   user: { id: 'user', seq: 1, at: AT, kind: 'user', text: `How is the release going? Anything blocking [[pr:${PROJECT}/4821]]?` },
   notice: { id: 'notice', seq: 1, at: AT, kind: 'notice', text: 'Watching widget every 15 minutes' },
+  // Goal opening variant B: the request where it was said, then the summary in its fixed shape.
+  openingRequest: { id: 'opening-request', seq: 1, at: AT, kind: 'user', text: 'Can we email team leads every Monday with last week’s merged PRs and anything still blocked? Keep it to one screen.', via: 'the workspace chat' },
+  openingSummary: assistant('opening-brief:design', {
+    text: [
+      '**Goal:** Team leads get a short Monday email with last week’s merged PRs and open blockers.',
+      '**Plan**\n1. Collect merged PRs and open blockers per team\n2. Draft the email template\n3. Send you a test digest',
+      '**I’ll ask you to**\n- Approve the test email before it goes out',
+      '**Done when**\n- Leads receive it every Monday at 08:00',
+      'Started “Collect weekly PR and blocker data”. I’ll report back here when it settles, or sooner if a decision comes up.',
+    ].join('\n\n'),
+  }),
 }
+
+const opening = () => (
+  <div className="flex max-w-3xl flex-col gap-5">
+    <ManagerMessageRow message={MESSAGES.openingRequest!} origin={ORIGIN} onDecide={async () => {}} />
+    <ManagerMessageRow message={MESSAGES.openingSummary!} origin={ORIGIN} onDecide={async () => {}} />
+  </div>
+)
 
 const row = (key: keyof typeof MESSAGES, retry = false) => (
   <div className="max-w-3xl">
@@ -104,6 +122,7 @@ export default defineScenarios({
     { id: 'answered', label: 'Answered question', group: 'Questions', seed, render: () => row('answered') },
     { id: 'user', label: 'Your message', group: 'Conversation', seed, render: () => row('user') },
     { id: 'notice', label: 'Notice line', group: 'Conversation', seed, render: () => row('notice') },
+    { id: 'goal-opening', label: 'New goal: request and opening summary', group: 'Conversation', seed, render: opening },
     { id: 'thinking', label: 'Thinking…', group: 'Conversation', seed, render: () => row('thinking') },
     { id: 'check-failed', label: 'Watch check failed', group: 'Errors', seed, render: () => row('checkFailed') },
     { id: 'chat-error', label: 'Reply failed, try again', group: 'Errors', seed, render: () => row('chatError', true) },

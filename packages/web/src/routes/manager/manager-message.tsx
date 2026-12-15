@@ -631,6 +631,11 @@ function MessageBody({
     case 'user':
       return (
         <div data-slot="manager-user" data-message-id={message.id} className="flex flex-col items-end gap-2">
+          {message.via ? (
+            <p data-slot="manager-user-via" className="-mb-1 text-xs text-muted-foreground">
+              You, in {message.via === 'the workspace chat' ? message.via : `“${message.via}”`}
+            </p>
+          ) : null}
           {message.text ? (
             <div data-slot="manager-user-bubble" className="min-w-0 max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm wrap-anywhere md:max-w-[75%]">
               <CollapsibleMessage text={message.text}>

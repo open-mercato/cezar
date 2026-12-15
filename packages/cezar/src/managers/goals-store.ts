@@ -33,6 +33,7 @@ import {
   type PutManagerMemoryInput,
   type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
+  OPENING_BRIEF_ID_PREFIX,
 } from '@open-mercato/cezar-contract';
 import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
@@ -198,8 +199,8 @@ function planMemoryCarry(
 
 /** The schema caps (`goalSchema`): a write past them would make the goal unreadable. */
 /** Id of a goal's server-seeded opening brief (Variant A, #2779). */
-export const openingBriefId = (): string => `opening-brief:${randomUUID()}`;
-export const isOpeningBriefId = (id: string): boolean => id.startsWith('opening-brief:');
+export const openingBriefId = (): string => `${OPENING_BRIEF_ID_PREFIX}${randomUUID()}`;
+export const isOpeningBriefId = (id: string): boolean => id.startsWith(OPENING_BRIEF_ID_PREFIX);
 
 export const GOAL_TASK_REFS_MAX = 2000;
 export const GOAL_ROUTINE_REFS_MAX = 500;
