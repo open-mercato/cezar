@@ -257,6 +257,8 @@ export const automationLogRecordSchema = z.object({
   durationMs: z.number().optional(),
   receiptId: z.string().optional(),
   runId: z.string().optional(),
+  /** A `skipped` round: the earlier run of this automation that was still in flight (a warning). */
+  overlapRunId: z.string().optional(),
   trackerKey: z.string().optional(),
   trackerTitle: z.string().optional(),
   trackerUrl: z.string().optional(),

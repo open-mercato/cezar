@@ -344,4 +344,24 @@ describe('AutomationLog', () => {
     act(() => emitWorkspaceEvent?.('automation-change', { project: 'p1', automationId: AUTOMATION_ID, revision: 2 }))
     await waitFor(() => expect(gets()).toBe(2))
   })
+
+  it('shows rounds skipped behind a running task as one warning row with a count', async () => {
+    const skip = (seq: number, hour: string) => row(seq, `2026-09-16T${hour}:00:01.000Z`, 'skipped', { reason: `Skipped the ${hour}:00 run: the 08:00 run was still running.`, overlapRunId: 'run-long' })
+    stubFetch({}, {
+      records: [
+        row(5, '2026-09-16T12:00:02.000Z', 'launched', { reason: 'Scheduled run at Wed 12:00.', runId: 'run-next' }),
+        skip(4, '11'), skip(3, '10'), skip(2, '09'),
+        row(1, '2026-09-16T08:00:02.000Z', 'launched', { reason: 'Scheduled run at Wed 08:00.', runId: 'run-long' }),
+      ],
+      runs: {},
+    })
+    renderLog()
+    const [, warning] = await awaitRows(3)
+    expect(warning!.dataset.warning).toBe('overlap')
+    expect(pillTone(warning!)).toBe('pending')
+    expect((warning!.children[2] as HTMLElement).className).toContain('text-warning')
+    expect(warning!.textContent).toContain('Skipped the 11:00 run: the 08:00 run was still running.')
+    expect(warning!.textContent).toContain('3 rounds in a row were skipped')
+    expect(within(warning!).getByRole('link', { name: /Open running task/ }).getAttribute('href')).toContain('/tasks/run-long')
+  })
 })

@@ -35,6 +35,7 @@ export interface ProjectAutomationHandle {
   validateDeferred?: import('./schedule-runner.ts').ScheduleRunnerHandle['validateDeferred'];
   deferredHoldUntil?: import('./schedule-runner.ts').ScheduleRunnerHandle['deferredHoldUntil'];
   deferredRunIds?: import('./schedule-runner.ts').ScheduleRunnerHandle['deferredRunIds'];
+  inFlightRun?: import('./schedule-runner.ts').ScheduleRunnerHandle['inFlightRun'];
   projectId: string;
   store: AutomationStore;
   /** The zone every schedule is evaluated in — the server's own. */
@@ -413,6 +414,8 @@ export class WorkspaceAutomationScheduler {
             // Schedules retain their due instant on contention. Use the workspace's
             // existing retry floor so a busy project cannot starve every other due item.
             if (outcome.result === 'lease-held') throw new Error('Scheduled task lease is held');
+            // A held one-time occurrence stays due; retry it on the floor, not at its past instant.
+            if (outcome.result === 'held') throw new Error(outcome.reason);
             return outcome;
           } });
         } else if (isTrackerAutomation(definition)) {
