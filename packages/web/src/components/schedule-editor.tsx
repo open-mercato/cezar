@@ -56,7 +56,7 @@ function zoneList(machine: string, current?: string): string[] {
   return [...new Set([...(current ? [current] : []), machine, 'UTC', ...all])]
 }
 
-function todayIn(timeZone: string, now: number): string {
+function defaultOnceDateIn(timeZone: string, now: number): string {
   const p = zonedParts(now + 86_400_000, timeZone)
   return p ? `${p.year}-${pad(p.month)}-${pad(p.day)}` : new Date(now + 86_400_000).toISOString().slice(0, 10)
 }
@@ -181,7 +181,7 @@ export function ScheduleEditor({
     return cron ? cron.hours.flatMap((h) => cron.minutes.map((m) => `${pad(h)}:${pad(m)}`)) : []
   })), [key]) // eslint-disable-line react-hooks/exhaustive-deps
   const year = zonedParts(now, zone)?.year
-  const tomorrow = todayIn(zone, now)
+  const defaultOnceDate = defaultOnceDateIn(zone, now)
 
   return (
     <div data-slot="schedule-editor" className="@container flex min-w-0 flex-col gap-4">
@@ -212,7 +212,7 @@ export function ScheduleEditor({
       </div>
 
       {builder ? (
-        <BuilderControls state={builder} onChange={editBuilder} today={tomorrow} />
+        <BuilderControls state={builder} onChange={editBuilder} defaultOnceDate={defaultOnceDate} />
       ) : (
         <p data-slot="schedule-custom" className="m-0 rounded-md border border-dashed border-border px-3 py-2.5 text-ui text-muted-foreground">
           Edit this schedule in <b className="font-medium text-foreground">Cron &amp; time zone</b> or{' '}
@@ -253,7 +253,7 @@ export function ScheduleEditor({
               </span>
             </div>
             {allowOnce && !once ? <div className="self-start"><Quiet onClick={() => {
-              editBuilder(withMode(builder ?? defaultBuilder(), 'once', tomorrow))
+              editBuilder(withMode(builder ?? defaultBuilder(), 'once', defaultOnceDate))
               setOpen(false)
             }}>Run once instead</Quiet></div> : null}
             {onUseInterval ? <div className="self-start"><Quiet onClick={onUseInterval}>Use an interval instead</Quiet></div> : null}
@@ -349,14 +349,14 @@ function DayChips({ days, label, onToggle }: { days: readonly number[]; label: s
   )
 }
 
-function BuilderControls({ state, today, onChange }: { state: BuilderState; today: string; onChange: (next: BuilderState) => void }) {
+function BuilderControls({ state, defaultOnceDate, onChange }: { state: BuilderState; defaultOnceDate: string; onChange: (next: BuilderState) => void }) {
   const set = (patch: Partial<BuilderState>) => onChange({ ...state, ...patch })
   const [monthsOpen, setMonthsOpen] = useState(state.months.length < 12)
   return (
     <div data-slot="schedule-builder" className="flex flex-col gap-3.5">
       <div role="group" aria-label="Repeat" className="flex flex-wrap gap-1.5">
         {MODES.map(([mode, label]) => (
-          <Chip key={mode} active={state.mode === mode} aria-pressed={state.mode === mode} className={SELECTED_CHIP} onClick={() => { if (state.mode !== mode) onChange(withMode(state, mode, today)) }}>{label}</Chip>
+          <Chip key={mode} active={state.mode === mode} aria-pressed={state.mode === mode} className={SELECTED_CHIP} onClick={() => { if (state.mode !== mode) onChange(withMode(state, mode, defaultOnceDate)) }}>{label}</Chip>
         ))}
       </div>
 

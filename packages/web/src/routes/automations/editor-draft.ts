@@ -144,7 +144,7 @@ export const DEFAULT_FILTERS: DraftFilters = {
   maxRecords: 25,
 }
 
-/** A fresh form starts paused on weekdays at 09:00. */
+/** A fresh form starts paused with a schedule of every day at 09:00. */
 export function newDraft(): EditorDraft {
   return {
     name: '',
