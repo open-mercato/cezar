@@ -6,6 +6,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
 import { cn } from '@/lib/utils'
 
+import type { ComposerOptionRow, ComposerOptionSummary } from '@/components/composer/composer-options'
+
 import type { SayOptions } from './say-send'
 import { resolveWorkspaceProjects, useWorkspaceWorkflows } from './use-workspace-workflows'
 
@@ -20,6 +22,7 @@ export function sayOptionsSummary(options: SayOptions): string[] {
  */
 // Radix Select cannot hold an empty value; this stands for "Workspace default" (no override).
 const DEFAULT = '__default'
+const NO_PROJECTS: never[] = []
 
 function OptionSelect({ label, value, onChange, items, className }: {
   label: string
@@ -70,4 +73,25 @@ export function SayOptionsRow({ options, onChange, workspace, compact = false }:
       </div>
     </div>
   )
+}
+
+/**
+ * The same three choices as rows of the composer's own "Options ⌄" popover: the goal chat's
+ * composer sets them for any task its message starts (item-b6c4c3).
+ */
+export function useSayOptionRows(options: SayOptions, onChange: (options: SayOptions) => void, workspace: ManagerSummary | undefined, open: boolean): { rows: ComposerOptionRow[]; summary: ComposerOptionSummary[] } {
+  const projects = useProjects().data?.projects
+  const providers = useProviderStatus().data
+  const runners: ProviderId[] = (providers?.providers ?? []).filter((row) => row.status === 'connected' && row.enabled !== false).map((row) => row.provider)
+  const scoped = useMemo(() => (workspace ? resolveWorkspaceProjects(workspace, projects ?? []) : (projects ?? []).filter((project) => project.status === 'ok')), [workspace, projects])
+  // Workflows load only while the popover is open.
+  const { allItems } = useWorkspaceWorkflows(open ? scoped : NO_PROJECTS)
+  const names = [...new Set(allItems.map((item) => item.workflow.name))]
+  const select = 'h-8 w-full rounded-[8px] border border-border bg-card px-2 text-label data-[size=sm]:h-8'
+  const rows: ComposerOptionRow[] = [
+    { id: 'say-runner', label: 'Runner', control: <OptionSelect label="Runner" value={options.runner} onChange={(runner) => onChange({ ...options, runner: runner as ProviderId | '' })} items={runners.map((provider) => ({ value: provider, label: PROVIDER_LABELS[provider] ?? provider }))} className={select} /> },
+    { id: 'say-model', label: 'Model', control: <input aria-label="Model" value={options.model} onChange={(event) => onChange({ ...options, model: event.target.value })} placeholder="Default" className="h-8 w-full rounded-[8px] border border-border bg-card px-2 text-label outline-none placeholder:text-soft-foreground" /> },
+    { id: 'say-workflow', label: 'Workflow', control: <OptionSelect label="Workflow" value={options.workflow} onChange={(workflow) => onChange({ ...options, workflow })} items={names.map((name) => ({ value: name, label: name }))} className={select} /> },
+  ]
+  return { rows, summary: sayOptionsSummary(options).map((label) => ({ id: label, label })) }
 }

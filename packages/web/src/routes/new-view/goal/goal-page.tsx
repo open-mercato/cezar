@@ -39,7 +39,7 @@ import { useChatAway, useChatMyMessages } from '@/components/my-messages/use-cha
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import { isQuickTasksGoal, messageSkipCard, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { isQuickTasksGoal, messageSkipCard, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary, type SayTaskDefaults } from '@open-mercato/cezar-api-client'
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
@@ -929,10 +929,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     ? deriveWhatsLeftItems(goal, tasks, mergeLinks, scope, taskView.prStatuses).filter((item) => !item.done).map((item) => item.title)
     : []
   const checklistProps = { manager, goal, view: taskView, mergeLinks, scope }
-  const sendToGoal = async (text: string, answering?: Decision, askId?: string, attachments: AttachmentEntry[] = []) => {
+  const sendToGoal = async (text: string, answering?: Decision, askId?: string, attachments: AttachmentEntry[] = [], taskDefaults?: SayTaskDefaults) => {
     // Your own words on a merge send it back, with this note (prototype `respondFree`).
     try {
-      const sent = await send.mutateAsync({ text, ...(askId ? { askId } : {}), ...(attachments.length > 0 ? { images: attachments } : {}) })
+      const sent = await send.mutateAsync({ text, ...(askId ? { askId } : {}), ...(attachments.length > 0 ? { images: attachments } : {}), ...(taskDefaults ? { taskDefaults } : {}) })
       // A handoff answered in your own words is a "Not now" too (prototype `respondFree` `handoff`).
       if (answering && (isMergeDecision(answering) || isHandoffDecision(answering))) await decide(answering.id, 'reject').catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
       return sent
@@ -1319,7 +1319,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   composer={chat.composer}
                   composerRef={composer}
                   held={held ? <HeldQuestionsHint count={shown.length} onOpen={hold.open} /> : null}
-                  onSend={chat.track((text, attachments) => sendToGoal(text, undefined, undefined, attachments))}
+                  workspace={manager}
+                  onSend={chat.track((text, attachments, taskDefaults) => sendToGoal(text, undefined, undefined, attachments, taskDefaults))}
                   onReopen={startReopen}
                 />
               )}
