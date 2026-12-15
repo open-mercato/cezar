@@ -4106,8 +4106,7 @@ export class ManagerEngine {
   }
 
   private resolveDueAt(id: string, now: number): number | undefined {
-    const watched = this.deps.store.messages(id).filter((message) => message.kind === 'action' && message.status === 'pending'
-      && message.resolveConflicts && !message.resolveConflicts.failed && (!message.resolveConflicts.resolvedAt || message.resolveConflicts.mergeWhenResolved));
+    const watched = this.deps.store.messages(id).filter((message) => message.kind === 'action' && resolveWatched(message));
     if (watched.length === 0) return undefined;
     return Math.max(now, Math.min(...watched.map((message) => (this.resolveCheckedAt.get(message.id) ?? 0) + RESOLVE_CHECK_MS)));
   }
@@ -6649,7 +6648,9 @@ export class ManagerEngine {
       ...(current?.mergeWhenResolved ? { mergeWhenResolved: true as const } : {}),
       ...(current?.method ? { method: current.method } : {}),
     });
-    this.publish(id, { ...fresh, resolveConflicts }, true);
+    // A fresh resolve: GitHub's last refusal and a hold on an older head no longer apply.
+    const { mergeError: _refusal, autoMergeHeld: _held, ...open } = fresh;
+    this.publish(id, { ...open, resolveConflicts }, true);
     this.addNote(id, `${describeAction(action)}: the user asked to resolve its conflicts (task ${task.runId}).`);
     this.emitChange(id);
     this.reschedule();
@@ -6671,9 +6672,7 @@ export class ManagerEngine {
   private checkResolves(now: number): void {
     for (const manager of this.deps.store.list()) {
       for (const message of this.deps.store.messages(manager.id)) {
-        if (message.kind !== 'action' || message.status !== 'pending' || !message.resolveConflicts || message.resolveConflicts.failed) continue;
-        // Resolved without Merge when resolved: nothing left to watch.
-        if (message.resolveConflicts.resolvedAt && !message.resolveConflicts.mergeWhenResolved) continue;
+        if (message.kind !== 'action' || !resolveWatched(message)) continue;
         if (now - (this.resolveCheckedAt.get(message.id) ?? 0) < RESOLVE_CHECK_MS) continue;
         void this.checkResolve(manager.id, message.id, false);
       }
@@ -6715,18 +6714,40 @@ export class ManagerEngine {
         return;
       }
       if (state.mergeable !== 'mergeable') return;
-      // The head the user's own resolve pushed is the one they asked to merge.
-      const marked = {
-        ...now,
-        action: { ...action, headSha: state.headSha },
-        resolveConflicts: { ...resolve, resolvedAt: resolve.resolvedAt ?? this.iso() },
+      // The head the resolving task ended on is the one the user asked to merge; read once, when it ended.
+      let pushedHead = resolve.pushedHead;
+      if (!pushedHead) {
+        const source = (await this.deps.projects()).find((candidate) => candidate.id === resolve.projectId);
+        const run = source?.runs().find((candidate) => candidate.id === resolve.runId);
+        const tree = run && source && resolveEnded(run, resolve.startedAt) ? taskTreeOf(run, source.root) : undefined;
+        pushedHead = tree ? await worktreeHead(tree) : undefined;
+      }
+      const latest = this.deps.store.message(id, actionId);
+      if (latest?.kind !== 'action' || latest.status !== 'pending' || latest.action.type !== 'merge-pr' || !latest.resolveConflicts || latest.resolveConflicts.failed) return;
+      // GitHub's head is not the one the task left: never follow it, hold the card as #2769 does.
+      const moved = pushedHead !== undefined && pushedHead !== state.headSha;
+      const next: Extract<ManagerMessage, { kind: 'action' }> = {
+        ...latest,
+        action: pushedHead ? { ...latest.action, headSha: pushedHead } : latest.action,
+        resolveConflicts: { ...latest.resolveConflicts, resolvedAt: latest.resolveConflicts.resolvedAt ?? this.iso(), ...(pushedHead ? { pushedHead } : {}) },
+        ...(moved || latest.autoMergeHeld ? { autoMergeHeld: true as const } : {}),
       };
-      if (!resolve.resolvedAt || action.headSha !== state.headSha) {
-        this.publish(id, marked, true);
+      if (JSON.stringify(next) !== JSON.stringify(latest)) {
+        this.publish(id, next, true);
+        if (moved && !latest.autoMergeHeld && next.resolveConflicts?.mergeWhenResolved) {
+          this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `#${action.number} has commits after the ones its conflict fix pushed, so it won’t merge by itself. Its card waits for your approval.` }, true);
+        }
         this.emitChange(id);
       }
-      if (resolve.mergeWhenResolved && state.canMerge) {
-        await this.decide(id, actionId, 'approve', {}, false, undefined, undefined, resolve.method ?? action.method ?? state.defaultMethod ?? undefined);
+      const merge = next.resolveConflicts;
+      // Once only: GitHub's refusal or a hold leaves the card for the user (no retry every minute).
+      if (!merge?.mergeWhenResolved || !pushedHead || moved || next.autoMergeHeld || next.mergeError || !state.canMerge) return;
+      await this.decide(id, actionId, 'approve', {}, false, undefined, undefined, merge.method ?? action.method ?? state.defaultMethod ?? undefined);
+      const after = this.deps.store.message(id, actionId);
+      if (after?.kind === 'action' && after.status === 'pending' && after.resolveConflicts?.mergeWhenResolved) {
+        const { mergeWhenResolved: _off, method: _method, ...rest } = after.resolveConflicts;
+        this.publish(id, { ...after, resolveConflicts: rest }, true);
+        this.emitChange(id);
       }
     } catch {
       // The next tick or task change looks again.
@@ -7214,12 +7235,31 @@ export function resolveConflictsTaskText(number: number): string {
   return `Pull request #${number} has merge conflicts with its base branch. Fetch the newest base, merge it into the pull request's branch, resolve the conflicts, run the checks related to the files you touched, and push to the same branch. Do not open a new pull request. If a conflict needs a decision only the user can make, stop and say which.`;
 }
 
-/** The task that owns PR `number`: the one that created it, else declared it; live before archived, then newest. */
+/**
+ * The task that owns PR `number` and may push to it: the one that created it, else declared it, never a
+ * review, read-only, archived, failed or cancelled run (as `findExistingPrTask`); then the newest.
+ */
 export function resolveOwnerRun(runs: RunRecord[], number: number): RunRecord | undefined {
   return runs
+    .filter((run) => !run.archived && run.status !== 'failed' && run.status !== 'cancelled' && !run.readOnly && !run.enforceReadOnly && !isReviewRun(run))
     .map((run) => ({ run, tie: prTie(run, number) }))
     .filter((entry): entry is { run: RunRecord; tie: 0 | 1 } => entry.tie === 0 || entry.tie === 1)
-    .sort((a, b) => a.tie - b.tie || Number(Boolean(a.run.archived)) - Number(Boolean(b.run.archived)) || (a.run.createdAt < b.run.createdAt ? 1 : a.run.createdAt > b.run.createdAt ? -1 : 0))[0]?.run;
+    .sort((a, b) => a.tie - b.tie || (a.run.createdAt < b.run.createdAt ? 1 : a.run.createdAt > b.run.createdAt ? -1 : 0))[0]?.run;
+}
+
+/** A pending card whose resolve still needs looking at: running, or resolved with a merge still owed. */
+function resolveWatched(message: Extract<ManagerMessage, { kind: 'action' }>): boolean {
+  const resolve = message.resolveConflicts;
+  if (message.status !== 'pending' || !resolve || resolve.failed) return false;
+  if (!resolve.resolvedAt) return true;
+  return resolve.mergeWhenResolved === true && !message.autoMergeHeld && !message.mergeError;
+}
+
+/** The resolving task stopped after the resolve began, so its branch head is what it pushed. */
+function resolveEnded(run: RunRecord, startedAt: string): boolean {
+  if (!resolveTaskEnded(run)) return false;
+  const ended = run.status === 'waiting' ? run.waitingSince : run.finishedAt;
+  return ended !== undefined && ended >= startedAt;
 }
 
 /** A run that stopped working: it may have pushed, or given up. */

@@ -177,8 +177,11 @@ function MergeButtons({ decision, task, tasks, managerId, onDecide, skip }: { de
   }
   const prUrl = task?.prUrl ?? decision.action.prUrl
   // A conflict swaps the merge row for Resolve conflicts (design variant A); a merge in flight keeps it.
-  const autoResolved = conflicts.phase === 'resolved' && decision.resolveConflicts?.mergeWhenResolved === true
-  if (!error && ((autoResolved && !clicked) || (!busy && conflicts.phase !== 'normal' && conflicts.phase !== 'resolved'))) {
+  // Merges by itself only while nothing holds it: a refusal or a moved head (#2769) gives the row back.
+  const autoResolved = conflicts.phase === 'resolved' && decision.resolveConflicts?.mergeWhenResolved === true && !decision.autoMergeHeld && !error
+  // A conflict outranks an older merge refusal: Resolve conflicts stays on offer, not only Retry merge.
+  const conflicted = conflicts.phase !== 'normal' && conflicts.phase !== 'resolved'
+  if ((autoResolved && !clicked) || (!busy && conflicted)) {
     return (
       <ConflictMergeActions decision={decision} phase={autoResolved ? 'resolved-auto' : conflicts.phase as Exclude<typeof conflicts.phase, 'normal' | 'resolved'>}
         base={conflicts.base} method={selectedMethod ?? conflicts.defaultMethod} managerId={managerId} tasks={tasks} prUrl={prUrl} onReject={() => decide('reject')} extra={skip} />

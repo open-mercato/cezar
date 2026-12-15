@@ -10967,7 +10967,10 @@ export function createAppParts(deps: ServerDeps) {
     .post('/workspace/managers/:id/actions/:actionId/resolve-conflicts', paramZodValidator(managerActionParamSchema), jsonZodValidator(managerResolveConflictsInputSchema), async (c) => {
       const { id, actionId } = c.req.valid('param');
       const input = c.req.valid('json');
-      if (input.mergeWhenResolved && !await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+      // A start or Try again that leaves the field out keeps the card's earlier choice: gate on the effective one.
+      const card = managerStore.message(id, actionId);
+      const merges = input.mergeWhenResolved ?? (card?.kind === 'action' && card.resolveConflicts?.mergeWhenResolved === true);
+      if (merges && !await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
       const outcome = await managerEngine.resolveConflicts(id, actionId, input);
       return 'error' in outcome ? c.json({ error: outcome.error }, outcome.status) : c.json(outcome);
     })

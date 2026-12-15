@@ -10,6 +10,7 @@ import { useMergeCardState } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
+import { MovedHeadWarning } from '@/routes/manager/manager-approval'
 import { goalTaskPath, newViewTaskPath } from '../paths'
 import { GoalScopeContext } from './goal-panel'
 import type { GoalTask } from './goal-data'
@@ -123,7 +124,7 @@ export function ConflictMergeActions({ decision, phase, base, method, managerId,
   const toggle = (on: boolean) => {
     setChecked(on)
     // Before a resolve starts the box is only remembered; during one the card stores it.
-    if (phase === 'resolving') void call({ optionsOnly: true, mergeWhenResolved: on, ...(on && method ? { method } : {}) })
+    if (phase === 'resolving' || phase === 'resolved-auto') void call({ optionsOnly: true, mergeWhenResolved: on, ...(on && method ? { method } : {}) })
   }
 
   const taskLink = resolve ? <TaskLink resolve={resolve} tasks={tasks} scope={scope} /> : null
@@ -171,7 +172,9 @@ export function ConflictMergeActions({ decision, phase, base, method, managerId,
               ? <span className="shimmer">Merging on GitHub as you…</span>
               : <span className="text-muted-foreground">Merges as you once its checks pass.</span>}
           </Note>
-          {github ? row(github) : null}
+          <MovedHeadWarning action={decision.action} className="text-label" />
+          {box}
+          {row(<>{reject}{github}{extra}</>)}
         </>
       ) : phase === 'failed' ? (
         <>
