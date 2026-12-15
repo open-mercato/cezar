@@ -1,5 +1,5 @@
 import { fireDeferred } from './deferred-lifecycle.ts';
-import { nextScheduleOccurrence, scheduleOccurrencesBetween } from '@open-mercato/cezar-contract';
+import { nextScheduleOccurrence, scheduleOccurrencesBetween, scheduleZoneOf } from '@open-mercato/cezar-contract';
 import type { AutomationInFlightRun } from './paused-work.ts';
 import type { AutomationStore } from './store.ts';
 import type { AutomationLogRecord, AutomationReceipt, ScheduleAutomationDefinition } from './types.ts';
@@ -79,6 +79,11 @@ export class ScheduleRunner {
     return this.handle.now?.() ?? Date.now();
   }
 
+  /** The automation's own zone when it pins one (spec 2026-12-15-cron-schedules), else the server's. */
+  private zone(definition: ScheduleAutomationDefinition): string {
+    return scheduleZoneOf(definition, this.handle.timeZone);
+  }
+
   /**
    * When the timer should next fire this definition: the stored `nextRunAt`, or — for a
    * definition never armed, or whose schedule was edited (the PUT clears `nextRunAt`) — the next
@@ -95,7 +100,7 @@ export class ScheduleRunner {
     }
     const state = this.handle.store.state(definition.id) ?? {};
     if (state.nextRunAt) return Date.parse(state.nextRunAt);
-    const next = nextScheduleOccurrence(definition, this.now(), this.handle.timeZone);
+    const next = nextScheduleOccurrence(definition, this.now(), this.zone(definition));
     if (next === null) return null;
     this.handle.store.setState(definition.id, (current) => ({ ...current, revision: definition.revision, nextRunAt: new Date(next).toISOString() }));
     return next;
@@ -114,10 +119,11 @@ export class ScheduleRunner {
       return this.launch(definition, { at: new Date(due).toISOString(), trigger: 'schedule' }, now);
     }
     // Late. Every occurrence from the due one up to now was missed; the newest may catch up.
-    // #1818: scan only the latest recurrence window, never the first 1,000 of years of sleep.
-    // Every recurring shape repeats within nine days (including DST); once is just one instant.
+    // #1818: scan only the latest nine days, never the first 1,000 of years of sleep. Only the
+    // newest occurrence within a day may catch up, so nine days always holds it; a monthly cron
+    // may have none in the window, and then `due` itself is the one missed occurrence.
     const from = definition.schedule.type === 'once' ? due : Math.max(due, now - 9 * 86_400_000);
-    const missed = scheduleOccurrencesBetween(definition, from, now + 1, this.handle.timeZone, 4_000);
+    const missed = scheduleOccurrencesBetween(definition, from, now + 1, this.zone(definition), 4_000);
     if (from > due) this.handle.store.appendLog({ automationId: definition.id, revision: definition.revision,
       result: 'skipped', reason: 'Older missed occurrences omitted; catch-up scans only the latest nine days.' });
     const latest = missed.at(-1) ?? due;
@@ -126,7 +132,7 @@ export class ScheduleRunner {
       // The missed-occurrences row is written after the overlap check, so it says what really happened.
       return this.launch(definition, { at: new Date(latest).toISOString(), trigger: 'catch-up' }, now, { advance: true, missedBefore: skippedCount });
     }
-    this.logSkipped(definition, missed.length, null);
+    this.logSkipped(definition, Math.max(1, missed.length), null);
     this.advance(definition, now, now);
     this.retireOnce(definition);
     return { result: 'skipped', occurrenceAt: new Date(latest).toISOString() };
@@ -188,7 +194,7 @@ export class ScheduleRunner {
       if (inFlight && definition.schedule.type === 'once' && options.advance) return this.hold(definition, occurrence, inFlight);
       if (inFlight) {
         if (missed > 0) this.logSkipped(definition, missed, null);
-        const reason = overlapReason(occurrence.at, inFlight, this.handle.timeZone);
+        const reason = overlapReason(occurrence.at, inFlight, this.zone(definition));
         store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'skipped', reason, overlapRunId: inFlight.runId });
         if (options.advance) this.advance(definition, Date.parse(occurrence.at), now);
         return { result: 'skipped', occurrenceAt: occurrence.at, reason };
@@ -241,13 +247,13 @@ export class ScheduleRunner {
       if (!lease.isValid()) return { result, runId: launched.runId, occurrenceAt: occurrence.at };
       store.appendLog({
         automationId: definition.id, revision: definition.revision, result,
-        reason: reasonFor(occurrence, this.handle.timeZone),
+        reason: reasonFor(occurrence, this.zone(definition)),
         receiptId: receipt.receiptId, runId: launched.runId, durationMs: Date.now() - started,
       });
       store.setState(definition.id, (current) => ({
         ...current,
         revision: definition.revision,
-        ...(options.advance ? { nextRunAt: nextIso(definition, Math.max(Date.parse(occurrence.at), now), this.handle.timeZone), lastRunAt: occurrence.at, heldOccurrenceAt: undefined } : {}),
+        ...(options.advance ? { nextRunAt: nextIso(definition, Math.max(Date.parse(occurrence.at), now), this.zone(definition)), lastRunAt: occurrence.at, heldOccurrenceAt: undefined } : {}),
         lastSuccessAt: new Date(this.now()).toISOString(),
         consecutiveFailures: 0,
       }));
@@ -276,7 +282,7 @@ export class ScheduleRunner {
         ...current,
         revision: definition.revision,
         consecutiveFailures: failures,
-        ...(advance ? { nextRunAt: nextIso(definition, Math.max(Date.parse(occurrence.at), now), this.handle.timeZone) } : {}),
+        ...(advance ? { nextRunAt: nextIso(definition, Math.max(Date.parse(occurrence.at), now), this.zone(definition)) } : {}),
       };
     });
     if (failures >= SCHEDULE_AUTO_PAUSE_AFTER && definition.enabled) {
@@ -332,7 +338,7 @@ export class ScheduleRunner {
    */
   private hold(definition: ScheduleAutomationDefinition, occurrence: ScheduleOccurrence, inFlight: AutomationInFlightRun): ScheduleFireOutcome {
     const { store } = this.handle;
-    const reason = `Holding the ${clock(occurrence.at, this.handle.timeZone)} one-time run: ${previousRun(inFlight, this.handle.timeZone)} is still ${inFlight.status === 'queued' ? 'queued' : 'running'}. It starts when that run finishes.`;
+    const reason = `Holding the ${clock(occurrence.at, this.zone(definition))} one-time run: ${previousRun(inFlight, this.zone(definition))} is still ${inFlight.status === 'queued' ? 'queued' : 'running'}. It starts when that run finishes.`;
     if (store.state(definition.id)?.heldOccurrenceAt !== occurrence.at) {
       store.setState(definition.id, (current) => ({ ...current, revision: definition.revision, heldOccurrenceAt: occurrence.at }));
       store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'skipped', reason, overlapRunId: inFlight.runId });
@@ -345,7 +351,7 @@ export class ScheduleRunner {
     this.handle.store.setState(definition.id, (current) => ({
       ...current,
       revision: definition.revision,
-      nextRunAt: nextIso(definition, Math.max(fromMs, now), this.handle.timeZone),
+      nextRunAt: nextIso(definition, Math.max(fromMs, now), this.zone(definition)),
     }));
     this.handle.onChange?.(definition.id, definition.revision);
   }

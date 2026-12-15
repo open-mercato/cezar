@@ -1,5 +1,6 @@
 import { ROUTINE_FOLLOW_UPS_MAX, routineFollowUpSchema } from './routine-follow-up.ts';
 import { z } from 'zod';
+import { automationSchedulesSchema } from './automation-schedule.ts';
 import { goalItemRemovalMailboxSchema } from './goal-item-removal.ts';
 import { attachmentListSchema } from './runs.ts';
 import { runnerSchema } from './runners.ts';
@@ -148,6 +149,10 @@ export const managerJobSchema = z.object({
   name: z.string().trim().min(1).max(80),
   prompt: z.string().trim().min(1).max(20_000),
   everyMinutes: z.number().int().min(5).max(10_080),
+  /** Wall-clock schedules (spec 2026-12-15-cron-schedules); when present they replace `everyMinutes`. */
+  schedules: automationSchedulesSchema.optional(),
+  /** IANA zone the schedules run in; absent = the machine's own. */
+  timeZone: z.string().max(100).optional(),
   enabled: z.boolean(),
   lastRunAt: z.string().optional(),
 });
@@ -554,6 +559,9 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     name: z.string().trim().min(1).max(80),
     prompt: z.string().trim().min(1).max(20_000),
     everyMinutes: z.number().int().min(5).max(10_080),
+    /** `cez manager job add --cron`: wall-clock schedules that replace `everyMinutes`. */
+    schedules: automationSchedulesSchema.optional(),
+    timeZone: z.string().max(100).optional(),
     /** The goal it serves: approval links the new job into that goal's `routineRefs`. */
     goalId: splitGoalId.optional(),
   }),

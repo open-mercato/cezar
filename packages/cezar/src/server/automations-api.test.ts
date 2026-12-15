@@ -346,6 +346,28 @@ describe('automation API — kinds, run, templates (spec 2026-09-14)', () => {
     expect(((await (await apiRequest(server, `/api/v1/automations/${created.id}`)).json()) as any).state.nextRunAt).toBe(armed);
   });
 
+  it('stores a cron schedule with a pinned zone, re-arms on a zone change, and refuses bad timing (spec 2026-12-15-cron-schedules)', async () => {
+    const server = app();
+    const cron = { ...schedule, schedule: { type: 'cron', expr: '0 18 L * *' }, timeZone: 'Asia/Tokyo' };
+    for (const [body, reason] of [
+      [{ ...cron, schedule: { type: 'cron', expr: '* * * * *' } }, 'every 5 minutes'],
+      [{ ...cron, schedule: { type: 'cron', expr: '0 0 30 2 *' } }, 'never runs'],
+      [{ ...cron, schedule: { type: 'cron', expr: '0 9 * *' } }, 'cron needs 5'],
+      [{ ...cron, timeZone: 'Mars/Olympus' }, 'unknown time zone'],
+    ] as const) {
+      const refused = await apiRequest(server, '/api/v1/automations', json(body));
+      expect(refused.status, reason).toBe(400);
+      expect(JSON.stringify(await refused.json())).toContain(reason);
+    }
+    const created = ((await (await apiRequest(server, '/api/v1/automations', json({ ...cron, enable: true }))).json()) as any).automation;
+    expect(created).toMatchObject({ schedule: { type: 'cron', expr: '0 18 L * *' }, timeZone: 'Asia/Tokyo' });
+    const armed = ((await (await apiRequest(server, `/api/v1/automations/${created.id}`)).json()) as any).state.nextRunAt;
+    // 18:00 in Tokyo is 09:00 UTC, on the month's last day.
+    expect(armed).toMatch(/T09:00:00\.000Z$/);
+    await apiRequest(server, `/api/v1/automations/${created.id}`, json({ name: cron.name, schedule: cron.schedule, timeZone: 'UTC', task: schedule.task, enabled: true, expectedRevision: created.revision }, 'PUT'));
+    expect(((await (await apiRequest(server, `/api/v1/automations/${created.id}`)).json()) as any).state.nextRunAt).toBeUndefined();
+  });
+
   it('runs a schedule by hand while paused, links the run in the log, and refuses run/check across kinds', async () => {
     const server = app();
     const created = ((await (await apiRequest(server, '/api/v1/automations', json(schedule))).json()) as any).automation;

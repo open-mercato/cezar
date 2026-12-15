@@ -61,6 +61,7 @@
     "@types/node": "^20.14.0",
     "@types/proper-lockfile": "4.1.4",
     "@types/ws": "^8.18.1",
+    "croner": "^11.1.0",
     "esbuild": "^0.28.1",
     "jsdom": "^29.1.1",
     "tsx": "^4.19.0",

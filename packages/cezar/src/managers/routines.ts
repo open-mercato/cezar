@@ -6,7 +6,9 @@ import {
   goalChecklistOutcome,
   isAutomaticDoneBy,
   legacyGoalChecklistPrNumber,
+  localTimeZone,
   routineIdOf,
+  scheduleSentence,
   schedulesOf,
   type AutomationDefinition,
   type AutomationLogRecord,
@@ -35,6 +37,7 @@ import {
   automationStateFileSchema,
 } from '../automations/types.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
+import { jobIsScheduled, scheduledJobDueAt } from './job-schedule.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { automaticChecklistItemTitle, canFixChecklistItem, dedupeGoalChecklist, goalItemWork, hasImplementationFiles, taskChecklistOutcome } from './goal-items.ts';
 import type { GoalRoutineProjection, GoalRoutineTask } from './goal-routine-checklist.ts';
@@ -156,10 +159,13 @@ function formatAutomationTrigger(def: AutomationDefinition): RoutineTrigger {
         case 'once':
           label = `Once on ${first.date ?? ''} at ${at}`.trim();
           break;
+        case 'cron':
+          break;
       }
-      if (schedules.length > 1) label += ` (+${schedules.length - 1} more)`;
+      if (schedules.some((schedule) => schedule.type === 'cron')) label = scheduleSentence({ schedules });
+      else if (schedules.length > 1) label += ` (+${schedules.length - 1} more)`;
     }
-    return { kind: 'schedule', schedules, label };
+    return { kind: 'schedule', schedules, ...(def.timeZone ? { timeZone: def.timeZone } : {}), label };
   }
   if (def.kind === 'tracker') {
     const events = def.trackerTrigger?.events ?? [];
@@ -557,11 +563,15 @@ export function buildWorkspaceRoutines(params: {
     // Mirrors the engine's `jobDueAt`: a job that never ran is due now, unless a reactivation holds it back.
     const every = job.everyMinutes * 60_000;
     const activeSince = manager.activeSince ? Date.parse(manager.activeSince) || 0 : 0;
+    const scheduled = jobIsScheduled(job);
+    const scheduledBase = job.lastRunAt ? Math.max(Date.parse(job.lastRunAt) || nowMs, activeSince) : Math.max(Date.parse(manager.createdAt) || 0, activeSince);
     const nextRunAt =
       job.enabled && !manager.inactive
-        ? new Date(job.lastRunAt
-          ? Math.max(Date.parse(job.lastRunAt) || nowMs, activeSince) + every
-          : Math.max(nowMs, activeSince ? activeSince + every : 0)).toISOString()
+        ? new Date(scheduled
+          ? Math.max(nowMs, scheduledJobDueAt(job, scheduledBase, nowMs, localTimeZone()))
+          : job.lastRunAt
+            ? Math.max(Date.parse(job.lastRunAt) || nowMs, activeSince) + every
+            : Math.max(nowMs, activeSince ? activeSince + every : 0)).toISOString()
         : undefined;
 
     const routine: Routine = {
@@ -572,11 +582,9 @@ export function buildWorkspaceRoutines(params: {
       name: job.name,
       enabled: job.enabled,
       pausedWithGoal: link?.pausedWithGoal ?? false,
-      trigger: {
-        kind: 'interval',
-        everyMinutes: job.everyMinutes,
-        label: formatIntervalLabel(job.everyMinutes),
-      },
+      trigger: scheduled
+        ? { kind: 'schedule', schedules: job.schedules!, ...(job.timeZone ? { timeZone: job.timeZone } : {}), label: scheduleSentence({ schedules: job.schedules! }) }
+        : { kind: 'interval', everyMinutes: job.everyMinutes, label: formatIntervalLabel(job.everyMinutes) },
       target: { kind: 'ask-manager', prompt: job.prompt },
       reportMode: 'every',
       ...(nextRunAt !== undefined ? { nextRunAt } : {}),
@@ -988,7 +996,9 @@ export function summarizeGoal(
     const job = ref.kind === 'manager-job' ? manager.jobs.find((entry) => entry.id === ref.jobId) : undefined;
     if (!job?.enabled) return [];
     const last = job.lastRunAt ? Date.parse(job.lastRunAt) : NaN;
-    return Number.isFinite(last) ? [new Date(last + job.everyMinutes * 60_000).toISOString()] : [];
+    if (!Number.isFinite(last)) return [];
+    if (jobIsScheduled(job)) return [new Date(scheduledJobDueAt(job, last, Date.now(), localTimeZone())).toISOString()];
+    return [new Date(last + job.everyMinutes * 60_000).toISOString()];
   }).sort()[0];
   return {
     ...landed,

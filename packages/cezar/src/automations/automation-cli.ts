@@ -16,7 +16,7 @@
  */
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { trackerAutomationOptionsSchema, SCHEDULE_TYPES, parseCron, parseScheduleDate, scheduleLabel, schedulesOf, type AutomationSchedule, type AutomationResponse, type AutomationsResponse, type AutomationsFile, type AutomationImportPreview, type AutomationImportResolutions, type AutomationImportResult, type AutomationReport, type AutomationReportMode } from '@open-mercato/cezar-contract';
+import { trackerAutomationOptionsSchema, MAX_AUTOMATION_SCHEDULES, isValidTimeZone, localTimeZone, parseScheduleDate, scheduleFromCron, scheduleLabel, scheduleOccurrencesBetween, scheduleSentence, schedulesOf, scheduleTimingIssue, type AutomationSchedule, type AutomationResponse, type AutomationsResponse, type AutomationsFile, type AutomationImportPreview, type AutomationImportResolutions, type AutomationImportResult, type AutomationReport, type AutomationReportMode } from '@open-mercato/cezar-contract';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
 import { AUTOMATION_SCHEMA_REFERENCE } from './prompts.ts';
@@ -50,14 +50,18 @@ const USAGE = `cez automation — create and manage automations (GitHub/Jira/Lin
   cez automation create [--file <def.json> | --json '<json>'] [--enable]
                                                 create one from a JSON definition (stdin when neither flag is given);
                                                 paused unless --enable
-  cez automation add --name <name> (--cron "<M H * * *>" | --at "YYYY-MM-DD HH:MM" | --on <event>[,<event>] --every <5m|1h>)
+  cez automation add --name <name> (--cron "<expr>"... [--tz <zone>] | --at "YYYY-MM-DD HH:MM" | --on <event>[,<event>] --every <5m|1h>)
                      [--prompt <text> | --prompt-file <path>] [--workflow <w>] [--runner ${RUNNER_IDS.join('|')}]
                      [--model <m>] [--autonomous | --no-autonomous] [--dispatch [--max-subtasks N] [--review-child]]
                      [--label <l>]... [--author <a>]... [--enable]
                      [--report-to-manager [--manager <id>] [--report-mode post-result|failure-only|none]]
-                                                the same, from flags: --cron takes "M H * * *" (daily), "M H * * 1-5"
-                                                (weekdays), "M H * * D" (one weekday, 0 or 7 = Sunday) or "0 */N * * *"
-                                                (every N hours, N in 1,2,3,4,6,8,12); anything else needs the JSON form
+                                                the same, from flags: --cron takes a standard five-field expression
+                                                (minute hour day-of-month month day-of-week; L = last day of the month),
+                                                repeat it for several schedules (at most 16); runs at most every 5 minutes.
+                                                --tz pins an IANA zone (default: the cockpit machine's zone)
+  cez automation cron "<expr>"... [--tz <zone>] [--count N]
+                                                check expressions without creating anything: prints the sentence the
+                                                cockpit shows and the next N runs (default 5); needs no cockpit
   cez automation add --kind tracker --name <name> --on issue.status_changed --to-status <status-id>
                      [--changed-label <label-id>] [--require-label <name>]... [--every 30m] --prompt <text> [--enable]
                                                 use this project's configured tracker; only advertised events are accepted
@@ -85,7 +89,7 @@ const CHECK_POLL_MS = 500;
 const CHECK_TIMEOUT_MS = 120_000;
 
 /** The keys `PUT /automations/:id` accepts besides `enabled` and `expectedRevision`. */
-const EDITABLE_KEYS = ['name', 'description', 'kind', 'events', 'intervalSeconds', 'filters', 'schedule', 'schedules', 'trackerTrigger', 'task'] as const;
+const EDITABLE_KEYS = ['name', 'description', 'kind', 'events', 'intervalSeconds', 'filters', 'schedule', 'schedules', 'timeZone', 'trackerTrigger', 'task'] as const;
 
 function base(env: AutomationCliEnv): { url: string; scope: string; projectId?: string } | null {
   const url = env.CEZ_API_URL?.replace(/\/+$/, '');
@@ -204,22 +208,56 @@ export function reportFromFlags(
   return { managerId, mode: parseReportMode(values['report-mode'] ?? jsonMode) };
 }
 
+/**
+ * `cez automation cron "<expr>"…`: validate expressions and preview them as the cockpit does — the
+ * sentence and the next runs — without a cockpit (spec 2026-12-15-cron-schedules).
+ */
+export function cronPreview(expressions: string[], options: { timeZone?: string; count?: number; now?: number } = {}): { ok: boolean; lines: string[] } {
+  if (!expressions.length) return { ok: false, lines: ['cez automation cron: give at least one expression, e.g. cez automation cron "0 9 * * 1-5"'] };
+  const timeZone = options.timeZone ?? localTimeZone();
+  if (!isValidTimeZone(timeZone)) return { ok: false, lines: [`--tz "${timeZone}" is not a known IANA time zone, e.g. Europe/Warsaw`] };
+  const count = options.count ?? 5;
+  if (!Number.isInteger(count) || count < 1 || count > 100) return { ok: false, lines: ['--count wants a whole number from 1 to 100'] };
+  const schedules: AutomationSchedule[] = [];
+  for (const expr of expressions) {
+    const result = scheduleFromCron(expr);
+    if ('error' in result) return { ok: false, lines: [`"${expr}": ${result.error}`] };
+    schedules.push(result.schedule);
+  }
+  const timing = scheduleTimingIssue({ schedules });
+  if (timing) return { ok: false, lines: [timing] };
+  const now = options.now ?? Date.now();
+  const runs = scheduleOccurrencesBetween({ schedules }, now + 1, now + 9 * 366 * 86_400_000, timeZone, count);
+  const format = new Intl.DateTimeFormat('en-GB', { timeZone, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return {
+    ok: true,
+    lines: [
+      `${scheduleSentence({ schedules })} (${timeZone})`,
+      ...runs.map((at) => `  ${format.format(new Date(at))}`),
+    ],
+  };
+}
+
 const REPORT_FLAGS = {
   'report-to-manager': { type: 'boolean' }, 'report-mode': { type: 'string' }, manager: { type: 'string' }, 'no-report': { type: 'boolean' },
 } as const;
 
 /** The `add` flags as the `create` body they stand for. Exported so the tests pin the mapping. */
 export function bodyFromAddFlags(values: {
-  name?: string; cron?: string; at?: string; on?: string; every?: string; prompt?: string; kind?: string; 'to-status'?: string[]; 'changed-label'?: string[]; 'require-label'?: string[];
+  name?: string; cron?: string | string[]; tz?: string; at?: string; on?: string; every?: string; prompt?: string; kind?: string; 'to-status'?: string[]; 'changed-label'?: string[]; 'require-label'?: string[];
   workflow?: string; runner?: string; model?: string; autonomous?: boolean; 'no-autonomous'?: boolean;
   dispatch?: boolean; 'max-subtasks'?: string; 'review-child'?: boolean; label?: string[]; author?: string[]; enable?: boolean;
 }, prompt: string): Record<string, unknown> {
   if (!values.name?.trim()) throw new Error('--name is required');
   if (!prompt.trim()) throw new Error('--prompt (or --prompt-file) is required');
-  if (values.cron && values.at) throw new Error('give --cron (a recurring schedule) OR --at (one run), not both');
-  const timed = values.cron ?? values.at;
-  if (timed && values.on) throw new Error(`give --${values.cron ? 'cron' : 'at'} (a schedule) OR --on (a GitHub poll), not both`);
-  if (!timed && !values.on) throw new Error('give --cron "<M H * * *>" or --at "<YYYY-MM-DD HH:MM>" for a schedule, or --on <event> for a GitHub poll');
+  const crons = values.cron === undefined ? [] : Array.isArray(values.cron) ? values.cron : [values.cron];
+  if (crons.length && values.at) throw new Error('give --cron (a recurring schedule) OR --at (one run), not both');
+  const timed = crons.length > 0 || values.at !== undefined;
+  if (timed && values.on) throw new Error(`give --${crons.length ? 'cron' : 'at'} (a schedule) OR --on (a GitHub poll), not both`);
+  if (!timed && !values.on) throw new Error('give --cron "<expr>" or --at "<YYYY-MM-DD HH:MM>" for a schedule, or --on <event> for a GitHub poll');
+  if (values.tz !== undefined && !timed) throw new Error('--tz applies to --cron and --at only');
+  if (values.tz !== undefined && !isValidTimeZone(values.tz)) throw new Error(`--tz "${values.tz}" is not a known IANA time zone, e.g. Europe/Warsaw`);
+  if (crons.length > MAX_AUTOMATION_SCHEDULES) throw new Error(`at most ${MAX_AUTOMATION_SCHEDULES} --cron schedules`);
   if (values.kind && !['github', 'schedule', 'tracker'].includes(values.kind)) throw new Error('--kind must be github, schedule or tracker');
   if (values.kind === 'tracker' && (timed || values.label?.length || values.author?.length)) throw new Error('tracker polls use --on and --to-status/--changed-label, not --cron/--at/--label/--author');
   if (values.kind !== 'tracker' && (values['to-status']?.length || values['changed-label']?.length || values['require-label']?.length)) throw new Error('--to-status/--changed-label/--require-label require --kind tracker');
@@ -242,16 +280,22 @@ export function bodyFromAddFlags(values: {
   const body: Record<string, unknown> = { name: values.name.trim(), task };
   if (values.at) {
     const schedule = parseAt(values.at);
-    if (!schedule) throw new Error(`--at "${values.at}" is not a date and time; give "YYYY-MM-DD HH:MM" in the cockpit's time zone, e.g. --at "2026-10-05 23:00"`);
+    if (!schedule) throw new Error(`--at "${values.at}" is not a date and time; give "YYYY-MM-DD HH:MM" in the cockpit's time zone (or --tz), e.g. --at "2026-10-05 23:00"`);
     body.kind = 'schedule';
     body.schedule = schedule;
-  } else if (values.cron) {
-    const schedule: AutomationSchedule | null = parseCron(values.cron);
-    if (!schedule) {
-      throw new Error(`--cron "${values.cron}" is not one of the shapes a recurring schedule can take (${SCHEDULE_TYPES.filter((type) => type !== 'once').join(', ')}): "M H * * *", "M H * * 1-5", "M H * * D" (0 or 7 = Sunday) or "0 */N * * *" (N in 1,2,3,4,6,8,12). For a single run use --at; for anything else use the JSON form: cez automation schema`);
-    }
+    if (values.tz) body.timeZone = values.tz;
+  } else if (crons.length) {
+    const schedules = crons.map((expr): AutomationSchedule => {
+      const result = scheduleFromCron(expr);
+      if ('error' in result) throw new Error(`--cron "${expr}": ${result.error}. Check one with: cez automation cron "<expr>"`);
+      return result.schedule;
+    });
+    const timing = scheduleTimingIssue({ schedules });
+    if (timing) throw new Error(`--cron: ${timing}`);
     body.kind = 'schedule';
-    body.schedule = schedule;
+    if (schedules.length === 1) body.schedule = schedules[0];
+    else body.schedules = schedules;
+    if (values.tz) body.timeZone = values.tz;
   } else if (values.kind === 'tracker') {
     body.kind = 'tracker';
     body.trackerTrigger = { access: { version: 1, writes: [] }, events: values.on!.split(',').map(event => event.trim()).filter(Boolean),
@@ -318,6 +362,13 @@ export async function runAutomationCommand(
     io.log(AUTOMATION_SCHEMA_REFERENCE);
     return 0;
   }
+  // Nor does the cron preview: it is the check an agent runs before `add --cron`.
+  if (command === 'cron') {
+    const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { tz: { type: 'string' }, count: { type: 'string' } } });
+    const result = cronPreview(positionals, { timeZone: values.tz, count: values.count === undefined ? undefined : Number(values.count) });
+    for (const line of result.lines) (result.ok ? io.log : io.error)(line);
+    return result.ok ? 0 : 2;
+  }
   const api = base(env);
   if (!api) {
     io.error(missingCockpitMessage({
@@ -337,7 +388,7 @@ export async function runAutomationCommand(
     const response = await json(`${api.scope}/automations`, { method: 'POST', body: JSON.stringify(body) });
     if (!response.ok) throw new Error(`create refused — ${await readError(response)}`);
     const { automation } = (await response.json()) as AutomationResponse;
-    const schedule = automation.kind === 'schedule' ? ` — ${schedulesOf(automation).map(scheduleLabel).join('; ')}, in the cockpit's time zone` : '';
+    const schedule = automation.kind === 'schedule' ? ` — ${schedulesOf(automation).map(scheduleLabel).join('; ')}, ${automation.timeZone ? `in ${automation.timeZone}` : "in the cockpit's time zone"}` : '';
     io.log(`created automation ${automation.id} "${automation.name}" — ${automation.enabled ? (automation.kind === 'schedule' ? 'ENABLED, next occurrence armed' : 'ENABLED from a current-time baseline') : 'paused'}${schedule}`);
     if (automation.report) io.log(reportLine(automation.report));
     io.log(`cockpit: ${pageUrl(api, automation.id)}`);
@@ -373,7 +424,7 @@ export async function runAutomationCommand(
           allowPositionals: false,
           options: {
             kind: { type: 'string' }, 'to-status': { type: 'string', multiple: true }, 'changed-label': { type: 'string', multiple: true }, 'require-label': { type: 'string', multiple: true },
-            name: { type: 'string' }, cron: { type: 'string' }, at: { type: 'string' }, on: { type: 'string' }, every: { type: 'string' },
+            name: { type: 'string' }, cron: { type: 'string', multiple: true }, tz: { type: 'string' }, at: { type: 'string' }, on: { type: 'string' }, every: { type: 'string' },
             prompt: { type: 'string' }, 'prompt-file': { type: 'string' },
             workflow: { type: 'string' }, runner: { type: 'string' }, model: { type: 'string' },
             autonomous: { type: 'boolean', default: false }, 'no-autonomous': { type: 'boolean', default: false },

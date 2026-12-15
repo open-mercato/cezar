@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { isoWeekday, zonedParts, zonedWallTimeToUtc } from './zoned-time.ts';
+import { cronMatchesDay, describeCron, parseCronExpression, type CronFields } from './cron.ts';
+import { isoWeekday, isValidTimeZone, zonedParts, zonedWallTimeToUtc } from './zoned-time.ts';
 
 /**
  * A scheduled automation's trigger (spec 2026-09-14-automations-redesign § Data Model) and the
@@ -12,9 +13,13 @@ import { isoWeekday, zonedParts, zonedWallTimeToUtc } from './zoned-time.ts';
  * task: "run this tonight at 23:00"). A cron string is DERIVED for display and for the CLI
  * (`cronOf` / `parseCron`), never stored and never evaluated — the shapes are what the math runs.
  * `once` has no cron inverse (cron has no year); the CLI spells it `--at`.
+ *
+ * Spec 2026-12-15-cron-schedules adds a sixth shape, `cron`: one standard five-field expression
+ * (`./cron.ts`). Editors write a legacy shape whenever the expression fits one (`scheduleFromCron`),
+ * because an older cezar drops a definition it cannot parse.
  */
 
-export const SCHEDULE_TYPES = ['daily', 'weekdays', 'weekly', 'hours', 'once'] as const;
+export const SCHEDULE_TYPES = ['daily', 'weekdays', 'weekly', 'hours', 'once', 'cron'] as const;
 export type ScheduleType = (typeof SCHEDULE_TYPES)[number];
 
 /** The `every` choices for the `hours` shape — the ones that divide a day evenly. */
@@ -41,6 +46,8 @@ export const automationScheduleSchema = z.object({
   ]).optional(),
   /** The calendar day in the schedule's zone; `once`, where it is required. */
   date: scheduleDateSchema.optional(),
+  /** A standard five-field cron expression; `cron`, where it is required. */
+  expr: z.string().trim().min(1).max(200).optional(),
 });
 export type AutomationSchedule = z.infer<typeof automationScheduleSchema>;
 
@@ -53,6 +60,10 @@ export const automationSchedulesSchema = z.array(automationScheduleSchema).min(1
     }
     schedules.forEach((schedule, index) => {
       if (schedule.type === 'once' && !schedule.date) ctx.addIssue({ code: 'custom', path: [index, 'date'], message: 'a one-time schedule needs a date' });
+      if (schedule.type === 'cron') {
+        const parsed = parseCronExpression(schedule.expr ?? '');
+        if (!parsed.ok) ctx.addIssue({ code: 'custom', path: [index, 'expr'], message: `cron: ${parsed.error}` });
+      }
     });
   });
 
@@ -99,6 +110,8 @@ export interface NormalizedSchedule {
   every: ScheduleEvery;
   /** `once` only; `null` when absent — such a schedule never fires. */
   date: string | null;
+  /** `cron` only: the parsed expression, `null` when it does not parse — such a schedule never fires. */
+  cron: CronFields | null;
 }
 
 export function normalizeSchedule(schedule: AutomationSchedule): NormalizedSchedule {
@@ -109,7 +122,64 @@ export function normalizeSchedule(schedule: AutomationSchedule): NormalizedSched
     day: schedule.day ?? 1,
     every: schedule.every ?? 6,
     date: schedule.type === 'once' ? schedule.date ?? null : null,
+    cron: schedule.type === 'cron' ? cronFieldsOf(schedule) : null,
   };
+}
+
+/** Any recurring schedule as parsed cron fields (legacy shapes via `cronOf`); `null` for `once` or a bad expression. */
+export function cronFieldsOf(schedule: AutomationSchedule): CronFields | null {
+  if (schedule.type === 'once') return null;
+  const parsed = parseCronExpression(schedule.type === 'cron' ? schedule.expr ?? '' : cronOf(schedule));
+  return parsed.ok ? parsed.cron : null;
+}
+
+/**
+ * A cron expression as the schedule an editor stores: the legacy shape when it fits one, so an
+ * older cezar can still read it, otherwise `{ type: 'cron', expr }` with any macro expanded.
+ */
+export function scheduleFromCron(expression: string): { schedule: AutomationSchedule } | { error: string } {
+  const parsed = parseCronExpression(expression);
+  if (!parsed.ok) return { error: parsed.error };
+  const legacy = parseCron(parsed.cron.expr);
+  return { schedule: legacy ?? { type: 'cron', expr: parsed.cron.expr } };
+}
+
+/** The shortest gap two runs may have (spec 2026-12-15-cron-schedules): each run is a whole task. */
+export const MIN_SCHEDULE_SPACING_MINUTES = 5;
+/** A fixed UTC reference so the input check answers the same today and next year. */
+const CHECK_FROM = Date.UTC(2027, 0, 4);
+
+/**
+ * The input-boundary timing rules: a recurring schedule must run at least once, and no two runs of
+ * the whole list may be closer than `MIN_SCHEDULE_SPACING_MINUTES`. Never applied when reading
+ * storage, so an older definition is never dropped by it.
+ */
+export function scheduleTimingIssue(selection: ScheduleSelection): string | null {
+  const schedules = schedulesOf(selection).filter((schedule) => schedule.type !== 'once');
+  if (!schedules.length) return null;
+  for (const schedule of schedules) {
+    if (nextOccurrence(schedule, CHECK_FROM, 'UTC') === null) return `${scheduleLabel(schedule)} never runs: no date matches it`;
+  }
+  const sample = scheduleOccurrencesBetween({ schedules }, CHECK_FROM, CHECK_FROM + 366 * 86_400_000, 'UTC', 3_000);
+  for (let i = 1; i < sample.length; i += 1) {
+    if (sample[i]! - sample[i - 1]! < MIN_SCHEDULE_SPACING_MINUTES * 60_000) {
+      return `runs more often than every ${MIN_SCHEDULE_SPACING_MINUTES} minutes; each run starts a whole task, so space it out`;
+    }
+  }
+  return null;
+}
+
+/** The zone a definition's schedules run in: its own when set and known, else the machine's. */
+export function scheduleZoneOf(definition: { timeZone?: string }, fallback: string): string {
+  return isValidTimeZone(definition.timeZone) ? definition.timeZone : fallback;
+}
+
+/** One sentence for a whole list: `Weekdays at 09:00 and 17:30`. A `once` keeps its own label. */
+export function scheduleSentence(selection: ScheduleSelection): string {
+  const schedules = schedulesOf(selection);
+  const crons = schedules.map(cronFieldsOf);
+  if (!schedules.length || crons.some((cron) => cron === null)) return schedules.map(scheduleLabel).join('; ');
+  return describeCron(crons as CronFields[]);
 }
 
 /** `[year, month, day]` of a `YYYY-MM-DD` string, or `null` when it names no calendar day. */
@@ -147,6 +217,7 @@ export function scheduleLabel(schedule: AutomationSchedule): string {
     case 'hours': return s.every === 1 ? 'every hour' : `every ${s.every} hours`;
     case 'weekly': return `${WEEKDAY_LONG[s.day - 1]}s at ${hm(s.hour, s.minute)}`;
     case 'once': return s.date === null ? 'once (no date set)' : `once on ${s.date} at ${hm(s.hour, s.minute)}`;
+    case 'cron': return s.cron ? describeCron([s.cron]) : `cron ${schedule.expr ?? ''} (invalid)`;
   }
 }
 
@@ -165,6 +236,7 @@ export function cronOf(schedule: AutomationSchedule): string {
       const parsed = s.date === null ? null : parseScheduleDate(s.date);
       return parsed ? `${s.minute} ${s.hour} ${parsed[2]} ${parsed[1]} *` : `${s.minute} ${s.hour} * * *`;
     }
+    case 'cron': return s.cron?.expr ?? schedule.expr ?? '';
   }
 }
 
@@ -200,8 +272,9 @@ export function parseCron(expression: string): AutomationSchedule | null {
   return null;
 }
 
-/** The wall times (hour, minute) a shape fires at on one calendar day, given that day's weekday. */
-function wallTimesOn(s: NormalizedSchedule, weekday: number): Array<[number, number]> {
+/** The wall times (hour, minute) a shape fires at on one calendar day. */
+function wallTimesOn(s: NormalizedSchedule, year: number, month: number, day: number): Array<[number, number]> {
+  const weekday = isoWeekday(year, month, day);
   switch (s.type) {
     case 'daily': return [[s.hour, s.minute]];
     case 'weekdays': return weekday <= 5 ? [[s.hour, s.minute]] : [];
@@ -213,6 +286,11 @@ function wallTimesOn(s: NormalizedSchedule, weekday: number): Array<[number, num
     }
     // A single instant, not a daily wall time: `occurrencesBetween` answers it before the walk.
     case 'once': return [];
+    case 'cron': {
+      const cron = s.cron;
+      if (!cron || !cronMatchesDay(cron, year, month, day, weekday % 7)) return [];
+      return cron.hours.flatMap((hour) => cron.minutes.map((minute): [number, number] => [hour, minute]));
+    }
   }
 }
 
@@ -245,10 +323,11 @@ export function occurrencesBetween(
     const year = date.getUTCFullYear();
     const month = date.getUTCMonth() + 1;
     const day = date.getUTCDate();
-    for (const [hour, minute] of wallTimesOn(s, isoWeekday(year, month, day))) {
+    for (const [hour, minute] of wallTimesOn(s, year, month, day)) {
       const at = zonedWallTimeToUtc(year, month, day, hour, minute, timeZone);
       if (at === null) return out;
-      if (at >= fromMs && at < toMs) {
+      // Two wall times in a spring-forward gap can land on one instant: fire it once.
+      if (at >= fromMs && at < toMs && !out.slice(-3).includes(at)) {
         out.push(at);
         if (out.length >= limit) return out;
       }
@@ -263,7 +342,9 @@ export function nextOccurrence(schedule: AutomationSchedule, afterMs: number, ti
     const at = onceInstant(schedule, timeZone);
     return at !== null && at > afterMs ? at : null;
   }
-  // Every shape recurs within 7 days; 9 covers a weekly at the far end of a DST week.
-  const [first] = occurrencesBetween(schedule, afterMs + 1, afterMs + 9 * 86_400_000, timeZone, 1);
+  // Every legacy shape recurs within 7 days; 9 covers a weekly at the far end of a DST week. A
+  // cron expression may wait years (29 February); nine years covers every leap-day case.
+  const span = schedule.type === 'cron' ? 9 * 366 : 9;
+  const [first] = occurrencesBetween(schedule, afterMs + 1, afterMs + span * 86_400_000, timeZone, 1);
   return first ?? null;
 }

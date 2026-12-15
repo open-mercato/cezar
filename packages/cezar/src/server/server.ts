@@ -162,7 +162,7 @@ import {
   type AutomationDefinition,
   type AutomationRuntimeState,
 } from '../automations/types.ts';
-import { trackerAutomationOptionsSchema, trackerAutomationOptionsQuerySchema, schedulesOf, nextScheduleOccurrence, localTimeZone } from '@open-mercato/cezar-contract';
+import { trackerAutomationOptionsSchema, trackerAutomationOptionsQuerySchema, schedulesOf, nextScheduleOccurrence, localTimeZone, scheduleZoneOf } from '@open-mercato/cezar-contract';
 import type { IncomingMessage } from 'node:http';
 import { access, constants as fsConstants, lstat, mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -5244,7 +5244,7 @@ export function createAppParts(deps: ServerDeps) {
   const armAutomation = (store: AutomationStore, automation: AutomationDefinition): void => {
     const now = Date.now();
     if (isScheduleAutomation(automation)) {
-      const next = nextScheduleOccurrence(automation, now, localTimeZone());
+      const next = nextScheduleOccurrence(automation, now, scheduleZoneOf(automation, localTimeZone()));
       store.setState(automation.id, (current) => ({
         ...current,
         revision: automation.revision,
@@ -5275,7 +5275,7 @@ export function createAppParts(deps: ServerDeps) {
       const issue = await trackerTriggerIssue(project, current.trackerTrigger);
       if (issue) return { error: issue, status: 400 };
     }
-    const passedIssue = oncePassedIssue(current.schedule, true);
+    const passedIssue = oncePassedIssue(current.schedule, true, Date.now(), scheduleZoneOf(current, localTimeZone()));
     if (passedIssue) return { error: passedIssue, status: 409 };
     let automation: AutomationDefinition;
     try {
@@ -5312,7 +5312,7 @@ export function createAppParts(deps: ServerDeps) {
     store: project.automationStore,
     timeZone: localTimeZone(),
     launch: (definition: Parameters<typeof launchScheduledRun>[0]['definition'], occurrence: Parameters<typeof launchScheduledRun>[0]['occurrence'], receiptId: string) =>
-      launchScheduledRun({ root: project.root, manager: project.manager, store: project.store, definition, occurrence, receiptId, projectName: basename(project.root), timeZone: localTimeZone(), dispatchEnabled: capabilities().dispatch }),
+      launchScheduledRun({ root: project.root, manager: project.manager, store: project.store, definition, occurrence, receiptId, projectName: basename(project.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled: capabilities().dispatch }),
     onChange: (automationId: string, revision: number) => emitAutomationChange(project, automationId, revision),
     inFlightRun: (automationId: string) => automationInFlightRun(project.store.listRuns(), automationId),
   });
@@ -5602,7 +5602,7 @@ export function createAppParts(deps: ServerDeps) {
         const issue = await trackerTriggerIssue(c.get('project'), parsed.data.trackerTrigger);
         if (issue) return c.json({ error: issue }, 400);
       }
-      const passedIssue = oncePassedIssue(schedulesOf(parsed.data)[0], parsed.data.enabled === true);
+      const passedIssue = oncePassedIssue(schedulesOf(parsed.data)[0], parsed.data.enabled === true, Date.now(), scheduleZoneOf(parsed.data, localTimeZone()));
       if (passedIssue) return c.json({ error: passedIssue }, 400);
       const promptIssue = validateAutomationPrompt(parsed.data.task.prompt, kind);
       if (promptIssue) return c.json({ error: promptIssue }, 400);
@@ -11833,7 +11833,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
         inFlightRun: async (automationId) => automationInFlightRun((await contextOf()).store.listRuns(), automationId),
         launchSchedule: async (definition, occurrence, receiptId) => {
           const context = await contextOf();
-          return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: localTimeZone(), dispatchEnabled });
+          return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled });
         },
         launchTracker: async (definition, candidate, receiptId) => {
           const context = await contextOf();

@@ -153,7 +153,8 @@ export class AutomationStore {
       // an edit would skip the widening re-poll that makes the narrowed filter take effect, so the very
       // remediation the log prescribes would silently do nothing (#982).
       if (this.state(id)) {
-        const timingChanged = JSON.stringify(schedulesOf(current)) !== JSON.stringify(schedulesOf(definition));
+        const timingChanged = JSON.stringify(schedulesOf(current)) !== JSON.stringify(schedulesOf(definition))
+          || current.timeZone !== definition.timeZone;
         this.setState(id, (state) => ({ ...state, revision: definition.revision, pinnedCursor: undefined,
           ...(timingChanged ? { nextRunAt: undefined } : {}),
         }));

@@ -1,4 +1,5 @@
-import { deriveTaskState } from '@open-mercato/cezar-contract';
+import { deriveTaskState, localTimeZone } from '@open-mercato/cezar-contract';
+import { jobIsScheduled, jobScheduleIssue, scheduledJobDueAt, scheduledJobRunsBetween } from './job-schedule.ts';
 import type { GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeState, GithubPrMergeStateResponse, ManagerResolveConflicts, ManagerResolveConflictsInput, ManagerResolveConflictsResponse } from '@open-mercato/cezar-contract';
 import type { ForgeMergeResult } from '../server/forge/types.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -447,8 +448,15 @@ const connectedTo = (manager: Manager, projectId: string): boolean =>
 const floorAt = (manager: Manager, iso: string | undefined): number =>
   Math.max(msOf(iso ?? manager.createdAt), manager.activeSince ? msOf(manager.activeSince) : 0);
 
-/** A job that never ran is due at once, but a reactivation still holds it back one interval (spec 2026-11-19). */
-const jobDueAt = (manager: Manager, job: ManagerJob): number => {
+/**
+ * A job that never ran is due at once, but a reactivation still holds it back one interval (spec 2026-11-19).
+ * A scheduled job (spec 2026-12-15-cron-schedules) is due at its next occurrence after its last run, or its creation.
+ */
+const jobDueAt = (manager: Manager, job: ManagerJob, now: number): number => {
+  if (jobIsScheduled(job)) {
+    const base = job.lastRunAt !== undefined ? floorAt(manager, job.lastRunAt) : Math.max(msOf(manager.createdAt), manager.activeSince ? msOf(manager.activeSince) : 0);
+    return scheduledJobDueAt(job, base, now, localTimeZone());
+  }
   const every = job.everyMinutes * 60_000;
   if (job.lastRunAt !== undefined) return floorAt(manager, job.lastRunAt) + every;
   return Math.max(msOf(manager.createdAt), manager.activeSince ? msOf(manager.activeSince) + every : 0);
@@ -1386,6 +1394,8 @@ export class ManagerEngine {
     if (issue) return issue;
     const badPattern = input.bashAllow?.map(managerBashPatternIssue).find(Boolean);
     if (badPattern) return { error: badPattern, status: 400 };
+    const badJob = input.jobs?.map(jobScheduleIssue).find(Boolean);
+    if (badJob) return { error: badJob, status: 400 };
     const optional = <K extends 'runner' | 'taskRunner' | 'taskAgents' | 'model' | 'effort' | 'agentProfile' | 'failback' | 'taskBusyAt' | 'taskLimitSwitch'>(key: K): Partial<Pick<Manager, K>> => {
       const value = input[key];
       if (value === null) return {};
@@ -1519,7 +1529,9 @@ export class ManagerEngine {
       const automationReports = missed.filter((message) => message.kind === 'assistant' && message.automationReport).length;
       const span = Math.max(0, this.now() - after);
       const checksSkipped = current.cronMinutes > 0 ? Math.floor(span / (current.cronMinutes * 60_000)) : 0;
-      const jobRunsSkipped = current.jobs.filter((job) => job.enabled).reduce((sum, job) => sum + Math.floor(span / (job.everyMinutes * 60_000)), 0);
+      const jobRunsSkipped = current.jobs.filter((job) => job.enabled).reduce((sum, job) => sum + (jobIsScheduled(job)
+        ? scheduledJobRunsBetween(job, after, this.now(), localTimeZone())
+        : Math.floor(span / (job.everyMinutes * 60_000))), 0);
       const heard = [taskUpdates > 0 ? plural(taskUpdates, 'task update') : '', automationReports > 0 ? plural(automationReports, 'automation report') : ''].filter(Boolean);
       const skipped = [checksSkipped > 0 ? plural(checksSkipped, 'check') : '', jobRunsSkipped > 0 ? plural(jobRunsSkipped, 'job run') : ''].filter(Boolean);
       const meanwhile = [heard.join(', '), skipped.length > 0 ? `${skipped.join(' and ')} skipped` : ''].filter(Boolean).join('; ');
@@ -4156,7 +4168,7 @@ export class ManagerEngine {
   private nextTurnDue(manager: Manager, now: number): number | undefined {
     const resume = this.deps.store.state(manager.id).resume;
     if (resume) return Math.max(msOf(resume.at), now);
-    const dues = manager.jobs.filter((job) => job.enabled).map((job) => jobDueAt(manager, job));
+    const dues = manager.jobs.filter((job) => job.enabled).map((job) => jobDueAt(manager, job, now));
     if (this.watchTimerEnabled(manager)) dues.push(this.checkDueAt(manager, this.deps.store.state(manager.id)));
     return dues.length > 0 ? Math.max(Math.min(...dues), now) : undefined;
   }
@@ -4200,7 +4212,7 @@ export class ManagerEngine {
         this.enqueue(manager.id, { kind: 'watch', forced: false });
       }
       for (const job of manager.jobs) {
-        if (!job.enabled || jobDueAt(manager, job) > now) continue;
+        if (!job.enabled || jobDueAt(manager, job, now) > now) continue;
         this.enqueue(manager.id, { kind: 'job', jobId: job.id });
       }
     }
@@ -7048,7 +7060,7 @@ export class ManagerEngine {
     if (action.type === 'connector-call') return this.callConnector(id, action);
     if (action.type === 'add-job') {
       // Counted from now: an approved job must not fire seconds after the click.
-      const added = this.addJob(id, { name: action.name, prompt: action.prompt, everyMinutes: action.everyMinutes, enabled: true, lastRunAt: this.iso() });
+      const added = this.addJob(id, { name: action.name, prompt: action.prompt, everyMinutes: action.everyMinutes, ...(action.schedules ? { schedules: action.schedules } : {}), ...(action.timeZone ? { timeZone: action.timeZone } : {}), enabled: true, lastRunAt: this.iso() });
       if ('error' in added) return { ok: false, result: added.error };
       // The goal's page reads its routines from routineRefs; an unlinked job is invisible there.
       const goals = this.deps.goalsStore;
@@ -7139,6 +7151,8 @@ export class ManagerEngine {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
     if (manager.jobs.length >= 32) return { error: 'a manager holds at most 32 jobs', status: 409 };
+    const scheduleIssue = jobScheduleIssue(input);
+    if (scheduleIssue) return { error: scheduleIssue, status: 400 };
     const job: ManagerJob = { ...input, id: randomUUID() };
     this.deps.store.update(id, (manager) => ({ ...manager, jobs: [...manager.jobs.filter((other) => other.id !== job.id), job], updatedAt: this.iso() }));
     this.reschedule();
@@ -7264,7 +7278,7 @@ const actionKey = (action: ManagerActionRequest): string => {
   if (action.type === 'handoff') return `handoff:${action.goalId}:${action.workspaceId ?? ''}`;
   if (action.type === 'complete-goal') return `complete-goal:${action.goalTitle}`;
   if (action.type === 'cleanup-goals') return `cleanup-goals:${action.mode}:${action.targetGoalId ?? ''}:${[...action.goalIds].sort().join(',')}`;
-  return `job:${action.goalId ?? ''}:${action.name}:${action.everyMinutes}:${action.prompt}`;
+  return `job:${action.goalId ?? ''}:${action.name}:${action.everyMinutes}:${action.schedules ? `${JSON.stringify(action.schedules)}@${action.timeZone ?? ''}:` : ''}${action.prompt}`;
 };
 
 /** What one waiting card may exist for: a PR or an automation. Other kinds may repeat. */
