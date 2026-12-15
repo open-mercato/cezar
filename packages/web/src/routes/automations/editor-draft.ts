@@ -14,6 +14,7 @@ import {
 } from '@open-mercato/cezar-api-client'
 
 import type { CliDefinition } from '@/lib/automation-cli'
+import { DEFAULT_BUILDER_SCHEDULE } from '@/lib/schedule-builder'
 import { QUICK_TASK, type TaskSource } from '@/lib/task-source'
 import type { AutomationTemplateDraft } from '@/lib/automation-templates'
 
@@ -143,14 +144,12 @@ export const DEFAULT_FILTERS: DraftFilters = {
   maxRecords: 25,
 }
 
-export const DEFAULT_SCHEDULE: AutomationSchedule = { type: 'daily', hour: 4, minute: 0 }
-
-/** A fresh form: paused, daily at 04:00, `quick-task`, autonomous, no dispatch. */
+/** A fresh form starts paused on weekdays at 09:00. */
 export function newDraft(): EditorDraft {
   return {
     name: '',
     kind: 'schedule',
-    schedule: { ...DEFAULT_SCHEDULE },
+    schedule: { ...DEFAULT_BUILDER_SCHEDULE },
     events: ['issue.opened'],
     intervalSeconds: 300,
     filters: { ...DEFAULT_FILTERS },

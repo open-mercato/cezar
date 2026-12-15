@@ -19,6 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import {
   ALL_DAYS,
   EVERY_CHOICES,
+  WEEKDAYS,
   compileBuilder,
   cronTextOf,
   decompile,
@@ -41,13 +42,14 @@ export interface ScheduleValue {
 const DAY_SHORT = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa']
 const DAY_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-const MODES: ReadonlyArray<[BuilderMode, string]> = [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['every', 'Every…'], ['once', 'Once']]
+const MODES: ReadonlyArray<[BuilderMode, string]> = [['daily', 'Daily'], ['monthly', 'Monthly'], ['every', 'Every…']]
+const SELECTED_CHIP = 'data-[active=true]:border-primary data-[active=true]:bg-primary/10'
 const SELECT = 'h-7 rounded-md border border-border bg-card px-2 text-ui text-foreground'
 const pad = (n: number) => String(n).padStart(2, '0')
 const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
-const toggle = (values: readonly number[], value: number): number[] =>
-  values.includes(value) ? (values.length > 1 ? values.filter((v) => v !== value) : [...values]) : [...values, value]
+const toggle = (values: readonly number[], value: number, allowEmpty = false): number[] =>
+  values.includes(value) ? (allowEmpty || values.length > 1 ? values.filter((v) => v !== value) : [...values]) : [...values, value]
 
 function zoneList(machine: string, current?: string): string[] {
   const all = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : ['UTC', 'Europe/London', 'Europe/Warsaw', 'America/New_York', 'America/Los_Angeles', 'Asia/Tokyo', 'Asia/Kolkata', 'Australia/Sydney']
@@ -101,6 +103,7 @@ export function ScheduleEditor({
   onChange,
   machineTimeZone,
   allowOnce = true,
+  onUseInterval,
   now: pinnedNow,
 }: {
   value: ScheduleValue
@@ -109,6 +112,8 @@ export function ScheduleEditor({
   machineTimeZone: string
   /** Automations may run once; a manager job always repeats. */
   allowOnce?: boolean
+  /** Manager jobs may fall back to a cadence measured from their last run. */
+  onUseInterval?: () => void
   /** Pins the clock (tests, design scenarios). */
   now?: number
 }) {
@@ -133,7 +138,9 @@ export function ScheduleEditor({
   const [open, setOpen] = useState(() => decompile(value.schedules) === null)
   useEffect(() => {
     if (key === emitted.current) return
-    setBuilder(decompile(value.schedules))
+    const next = decompile(value.schedules)
+    setBuilder(next)
+    if (!next) setOpen(true)
     setCronText(cronTextOf(value.schedules))
     setCronError('')
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` is the value's identity.
@@ -174,6 +181,7 @@ export function ScheduleEditor({
     return cron ? cron.hours.flatMap((h) => cron.minutes.map((m) => `${pad(h)}:${pad(m)}`)) : []
   })), [key]) // eslint-disable-line react-hooks/exhaustive-deps
   const year = zonedParts(now, zone)?.year
+  const tomorrow = todayIn(zone, now)
 
   return (
     <div data-slot="schedule-editor" className="@container flex min-w-0 flex-col gap-4">
@@ -204,18 +212,18 @@ export function ScheduleEditor({
       </div>
 
       {builder ? (
-        <BuilderControls state={builder} allowOnce={allowOnce} onChange={editBuilder} today={todayIn(zone, now)} />
+        <BuilderControls state={builder} onChange={editBuilder} today={tomorrow} />
       ) : (
         <p data-slot="schedule-custom" className="m-0 rounded-md border border-dashed border-border px-3 py-2.5 text-ui text-muted-foreground">
-          This schedule is written in cron and the builder can’t show it. Edit it under <b className="font-medium text-foreground">Cron &amp; time zone</b>, or{' '}
-          <button type="button" className="text-foreground underline underline-offset-2" onClick={() => editBuilder(defaultBuilder())}>start over with the builder</button>.
+          Edit this schedule in <b className="font-medium text-foreground">Cron &amp; time zone</b> or{' '}
+          <button type="button" className="text-foreground underline underline-offset-2" onClick={() => editBuilder(defaultBuilder())}>start over with the Builder</button>.
         </p>
       )}
 
       <div data-slot="schedule-machinery" className="border-t border-border pt-2">
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex flex-wrap items-center gap-x-1.5 py-1 text-left text-meta text-soft-foreground hover:text-foreground">
           <span className="whitespace-nowrap"><span aria-hidden="true">{open ? '▾' : '▸'}</span> Cron &amp; time zone</span>
-          <code className="min-w-0 break-all font-mono text-meta text-muted-foreground">{once ? 'one time' : value.schedules.length === 1 ? cronText : `${value.schedules.length} lines`} · {value.timeZone ?? 'this machine'}</code>
+          <code className="min-w-0 break-words font-mono text-meta text-muted-foreground">{once ? 'one time' : value.schedules.length === 1 ? cronTextOf(value.schedules) : `${value.schedules.length} lines`} · {value.timeZone ?? 'this machine'}</code>
         </button>
         {open ? (
           <div className="mt-2 flex flex-col gap-3">
@@ -244,6 +252,11 @@ export function ScheduleEditor({
                 <span className="text-meta text-muted-foreground">{value.timeZone ? 'Pinned: runs on this zone’s clock wherever cezar runs.' : 'Follows the computer: a laptop that travels keeps its local time.'}</span>
               </span>
             </div>
+            {allowOnce && !once ? <div className="self-start"><Quiet onClick={() => {
+              editBuilder(withMode(builder ?? defaultBuilder(), 'once', tomorrow))
+              setOpen(false)
+            }}>Run once instead</Quiet></div> : null}
+            {onUseInterval ? <div className="self-start"><Quiet onClick={onUseInterval}>Use an interval instead</Quiet></div> : null}
           </div>
         ) : null}
       </div>
@@ -260,8 +273,8 @@ function Row({ label, children, start = false }: { label: string; children: Reac
   )
 }
 
-function Quiet({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
-  return <button type="button" onClick={onClick} className="px-1 text-meta text-soft-foreground underline-offset-2 hover:text-foreground hover:underline">{children}</button>
+function Quiet({ onClick, children, className }: { onClick: () => void; children: React.ReactNode; className?: string }) {
+  return <button type="button" onClick={onClick} className={cn('px-1 text-meta text-soft-foreground underline-offset-2 hover:text-foreground hover:underline', className)}>{children}</button>
 }
 
 /** A short list of numbers as the cockpit's Select (the native `<select>` is retired). */
@@ -326,9 +339,9 @@ function ZonePicker({ machineTimeZone, value, onChange }: { machineTimeZone: str
 
 function DayChips({ days, label, onToggle }: { days: readonly number[]; label: string; onToggle: (day: number) => void }) {
   return (
-    <span role="group" aria-label={label} className="flex flex-wrap gap-1">
+    <span role="group" aria-label={label} className="grid w-full max-w-[17.25rem] grid-cols-7 gap-1">
       {ALL_DAYS.map((day) => (
-        <Chip key={day} active={days.includes(day)} aria-pressed={days.includes(day)} aria-label={DAY_LONG[day]} className="min-w-9 justify-center px-2" onClick={() => onToggle(day)}>
+        <Chip key={day} active={days.includes(day)} aria-pressed={days.includes(day)} aria-label={DAY_LONG[day]} className={cn('min-w-0 justify-center rounded-md px-0', SELECTED_CHIP)} onClick={() => onToggle(day)}>
           {DAY_SHORT[day]}
         </Chip>
       ))}
@@ -336,21 +349,21 @@ function DayChips({ days, label, onToggle }: { days: readonly number[]; label: s
   )
 }
 
-function BuilderControls({ state, allowOnce, today, onChange }: { state: BuilderState; allowOnce: boolean; today: string; onChange: (next: BuilderState) => void }) {
+function BuilderControls({ state, today, onChange }: { state: BuilderState; today: string; onChange: (next: BuilderState) => void }) {
   const set = (patch: Partial<BuilderState>) => onChange({ ...state, ...patch })
   const [monthsOpen, setMonthsOpen] = useState(state.months.length < 12)
   return (
     <div data-slot="schedule-builder" className="flex flex-col gap-3.5">
       <div role="group" aria-label="Repeat" className="flex flex-wrap gap-1.5">
-        {MODES.filter(([mode]) => allowOnce || mode !== 'once').map(([mode, label]) => (
-          <Chip key={mode} active={state.mode === mode} aria-pressed={state.mode === mode} onClick={() => onChange(withMode(state, mode, today))}>{label}</Chip>
+        {MODES.map(([mode, label]) => (
+          <Chip key={mode} active={state.mode === mode} aria-pressed={state.mode === mode} className={SELECTED_CHIP} onClick={() => { if (state.mode !== mode) onChange(withMode(state, mode, today)) }}>{label}</Chip>
         ))}
       </div>
 
-      {state.mode === 'weekly' ? (
+      {state.mode === 'daily' ? (
         <Row label="On">
           <DayChips days={state.days} label="Days of the week" onToggle={(day) => set({ days: toggle(state.days, day) })} />
-          <Quiet onClick={() => set({ days: [1, 2, 3, 4, 5] })}>weekdays</Quiet>
+          <Quiet onClick={() => set({ days: [...WEEKDAYS] })}>weekdays</Quiet>
           <Quiet onClick={() => set({ days: [0, 6] })}>weekend</Quiet>
         </Row>
       ) : null}
@@ -358,24 +371,24 @@ function BuilderControls({ state, allowOnce, today, onChange }: { state: Builder
       {state.mode === 'monthly' ? (
         <>
           <Row label="On day" start>
-            <span role="group" aria-label="Days of the month" className="grid grid-cols-7 gap-1">
+            <span role="group" aria-label="Days of the month" className="grid w-full max-w-[17.25rem] grid-cols-7 gap-1">
               {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => (
-                <Chip key={day} active={state.doms.includes(day)} aria-pressed={state.doms.includes(day)} className="w-9 justify-center px-0 tabular-nums"
-                  onClick={() => set({ doms: state.doms.includes(day) ? state.doms.filter((d) => d !== day) : [...state.doms, day].sort((a, b) => a - b), ...(state.doms.length === 1 && state.doms[0] === day && !state.lastDay ? { lastDay: true } : {}) })}>
+                <Chip key={day} active={state.doms.includes(day)} aria-pressed={state.doms.includes(day)} className={cn('min-w-0 justify-center rounded-md px-0 tabular-nums', SELECTED_CHIP)}
+                  onClick={() => set({ doms: toggle(state.doms, day, state.lastDay) })}>
                   {day}
                 </Chip>
               ))}
-              <Chip active={state.lastDay} aria-pressed={state.lastDay} className="col-span-2 justify-center px-0"
-                onClick={() => set({ lastDay: !state.lastDay, ...(state.lastDay && !state.doms.length ? { doms: [1] } : {}) })}>
+              <Chip active={state.lastDay} aria-pressed={state.lastDay} className={cn('col-span-2 justify-center rounded-md px-0', SELECTED_CHIP)}
+                onClick={() => { if (!state.lastDay || state.doms.length) set({ lastDay: !state.lastDay }) }}>
                 Last day
               </Chip>
             </span>
           </Row>
           <Row label="In">
-            {monthsOpen ? (
+            {monthsOpen || state.months.length < 12 ? (
               <>
                 {MONTHS.map((name, index) => (
-                  <Chip key={name} active={state.months.includes(index + 1)} aria-pressed={state.months.includes(index + 1)} className="min-w-11 justify-center px-2"
+                  <Chip key={name} active={state.months.includes(index + 1)} aria-pressed={state.months.includes(index + 1)} className={cn('min-w-11 justify-center rounded-md px-2', SELECTED_CHIP)}
                     onClick={() => set({ months: toggle(state.months, index + 1) })}>{name}</Chip>
                 ))}
                 <Quiet onClick={() => set({ months: [1, 4, 7, 10] })}>quarterly</Quiet>
@@ -396,9 +409,9 @@ function BuilderControls({ state, allowOnce, today, onChange }: { state: Builder
           <Row label="Every">
             <NumberSelect label="Interval" value={state.every} options={EVERY_CHOICES.map((minutes) => ({ value: minutes, label: everyLabel(minutes) }))} onChange={(every) => set({ every })} />
           </Row>
-          <Row label="Hours">
+          <Row label="Between">
             <label className="flex items-center gap-1.5 text-ui text-muted-foreground">
-              <input type="checkbox" checked={state.window} onChange={(event) => set({ window: event.target.checked })} /> only between
+              <input type="checkbox" aria-label="Only between hours" checked={state.window} onChange={(event) => set({ window: event.target.checked })} /> only
             </label>
             {state.window ? (
               <>
@@ -424,7 +437,7 @@ function BuilderControls({ state, allowOnce, today, onChange }: { state: Builder
         <Row label="At">
           {state.times.map((time, index) => (
             <span key={index} className="inline-flex items-center rounded-md border border-border bg-card pl-2">
-              <input type="time" aria-label={`Time ${index + 1}`} className="bg-transparent py-1 font-mono text-ui outline-none" value={time}
+              <input type="time" aria-label={`Time ${index + 1}`} className="w-24 bg-transparent py-1 font-mono text-ui outline-none" value={time}
                 onChange={(event) => { if (event.target.value) set({ times: state.times.map((t, i) => (i === index ? event.target.value : t)) }) }} />
               {state.times.length > 1 ? (
                 <button type="button" aria-label={`Remove ${time}`} className="px-1.5 text-soft-foreground hover:text-danger" onClick={() => set({ times: state.times.filter((_, i) => i !== index) })}>×</button>
@@ -432,7 +445,7 @@ function BuilderControls({ state, allowOnce, today, onChange }: { state: Builder
             </span>
           ))}
           {state.mode !== 'once' && state.times.length < 8 ? (
-            <Quiet onClick={() => {
+            <Quiet className="text-primary" onClick={() => {
               const [h = 9, m = 0] = (state.times[state.times.length - 1] ?? '09:00').split(':').map(Number)
               set({ times: [...state.times, `${pad((h + 4) % 24)}:${pad(m)}`] })
             }}>+ time</Quiet>
