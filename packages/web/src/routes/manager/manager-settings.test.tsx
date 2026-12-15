@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TOUCH_PRIMARY_QUERY } from '@/lib/enter-key'
 
+import { fallbackEveryMinutes } from '@/lib/schedule-builder'
 import { managerFixture } from './manager-fixtures'
 import { jobIsValid, JobsDialog, ManagerSettings, PersonaDialog } from './manager-settings'
 
@@ -19,6 +20,21 @@ describe('jobIsValid', () => {
     expect(jobIsValid({ ...job, everyMinutes: 4 })).toBe(false)
     expect(jobIsValid({ ...job, everyMinutes: 10_081 })).toBe(false)
     expect(jobIsValid({ ...job, everyMinutes: 7.5 })).toBe(false)
+  })
+
+  it('refuses a schedule that is too frequent, never runs or runs once', () => {
+    expect(jobIsValid({ ...job, schedules: [{ type: 'cron', expr: '0 9 L * *' }] })).toBe(true)
+    expect(jobIsValid({ ...job, schedules: [{ type: 'cron', expr: '* * * * *' }] })).toBe(false)
+    expect(jobIsValid({ ...job, schedules: [{ type: 'cron', expr: '0 9 30 2 *' }] })).toBe(false)
+    expect(jobIsValid({ ...job, schedules: [{ type: 'once', date: '2027-01-04', hour: 9, minute: 0 }] })).toBe(false)
+  })
+})
+
+describe('fallbackEveryMinutes', () => {
+  it('is the gap between the next two runs, clamped to the job range', () => {
+    const now = Date.parse('2027-01-04T00:00:00Z')
+    expect(fallbackEveryMinutes([{ type: 'cron', expr: '*/30 9-17 * * 1-5' }], now)).toBe(30)
+    expect(fallbackEveryMinutes([{ type: 'cron', expr: '0 9 1 * *' }], now)).toBe(10_080)
   })
 })
 
@@ -36,9 +52,28 @@ describe('JobsDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save jobs' }))
     expect(onSave).toHaveBeenCalledWith([
       { id: 'j1', name: 'Nightly', prompt: 'Summarize', everyMinutes: 1440, enabled: true },
-      { name: 'Weekly', prompt: 'Report', everyMinutes: 60, enabled: true },
+      { name: 'Weekly', prompt: 'Report', everyMinutes: 1440, schedules: [{ type: 'weekdays', hour: 9, minute: 0 }], enabled: true },
     ])
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+  })
+
+  it('keeps an interval job as it is, and moves it onto the Builder on request', () => {
+    const onSave = vi.fn(() => Promise.resolve())
+    render(<JobsDialog manager={managerFixture({ jobs: [existing] })} open onOpenChange={vi.fn()} onSave={onSave} />)
+    expect(screen.getByText(/Runs daily, counted from its last run/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Set a schedule' }))
+    expect(document.querySelector('[data-slot="schedule-editor"]')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save jobs' }))
+    expect(onSave).toHaveBeenCalledWith([{ id: 'j1', name: 'Nightly', prompt: 'Summarize', everyMinutes: 1440, schedules: [{ type: 'daily', hour: 9, minute: 0 }], enabled: true }])
+  })
+
+  it('shows a scheduled job as its sentence and saves the pinned zone', () => {
+    const onSave = vi.fn(() => Promise.resolve())
+    const scheduled = { ...existing, schedules: [{ type: 'cron' as const, expr: '0 9 L * *' }], timeZone: 'Asia/Tokyo' }
+    render(<JobsDialog manager={managerFixture({ jobs: [scheduled] })} open onOpenChange={vi.fn()} onSave={onSave} />)
+    expect(document.querySelector('[data-slot="manager-job-when"]')?.textContent).toContain('On the last day of every month at 09:00 (Asia/Tokyo)')
+    fireEvent.click(screen.getByRole('button', { name: 'Save jobs' }))
+    expect(onSave).toHaveBeenCalledWith([{ id: 'j1', name: 'Nightly', prompt: 'Summarize', everyMinutes: 1440, schedules: [{ type: 'cron', expr: '0 9 L * *' }], timeZone: 'Asia/Tokyo', enabled: true }])
   })
 
   it('removes a job', () => {

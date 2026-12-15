@@ -366,6 +366,9 @@ describe('automation API — kinds, run, templates (spec 2026-09-14)', () => {
     expect(armed).toMatch(/T09:00:00\.000Z$/);
     await apiRequest(server, `/api/v1/automations/${created.id}`, json({ name: cron.name, schedule: cron.schedule, timeZone: 'UTC', task: schedule.task, enabled: true, expectedRevision: created.revision }, 'PUT'));
     expect(((await (await apiRequest(server, `/api/v1/automations/${created.id}`)).json()) as any).state.nextRunAt).toBeUndefined();
+    // A schedule edit without a zone unpins it: back on the machine's clock.
+    const unpinned = await apiRequest(server, `/api/v1/automations/${created.id}`, json({ name: cron.name, schedule: cron.schedule, task: schedule.task, enabled: true, expectedRevision: created.revision + 1 }, 'PUT'));
+    expect(((await unpinned.json()) as any).automation.timeZone).toBeUndefined();
   });
 
   it('runs a schedule by hand while paused, links the run in the log, and refuses run/check across kinds', async () => {

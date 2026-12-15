@@ -141,6 +141,8 @@ export class AutomationStore {
         // #1818: an old client's explicit single schedule REPLACES the union. Retaining an
         // unknown list would make its successful edit leave hidden triggers firing.
         ...(input.schedule && input.schedules === undefined ? { schedules: undefined } : {}),
+        // Likewise a schedule edit without a zone goes back to the machine's clock.
+        ...(input.schedule && input.timeZone === undefined ? { timeZone: undefined } : {}),
         ...(Array.isArray(input.schedules) ? { schedule: input.schedule ?? input.schedules[0] } : {}),
         id,
         revision: current.revision + 1,

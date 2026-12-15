@@ -329,18 +329,27 @@ describe('sheet edits on the Classic editor’s draft', () => {
     expect(applyChange(draft, { prompt: 'q' })).toEqual({ ...draft, prompt: 'q' })
   })
 
-  it('changes only a job’s interval and prompt', () => {
+  it('changes a job’s interval, schedule and prompt; an interval drops the schedule', () => {
     const job = { id: 'j', name: 'j', prompt: 'p', everyMinutes: 60, enabled: true }
-    expect(applyJobChange(job, { when: { k: 'daily', at: '09:00' } })).toEqual(job)
-    expect(applyJobChange(job, { when: { k: 'every', minutes: 30 }, prompt: 'q' })).toEqual({ ...job, everyMinutes: 30, prompt: 'q' })
+    const scheduled = applyJobChange(job, { when: { k: 'schedule', schedules: [{ type: 'cron', expr: '0 9 L * *' }], timeZone: 'Asia/Tokyo' } })
+    expect(scheduled).toMatchObject({ schedules: [{ type: 'cron', expr: '0 9 L * *' }], timeZone: 'Asia/Tokyo' })
+    expect(scheduled.everyMinutes).toBeGreaterThanOrEqual(5)
+    expect(applyJobChange(scheduled, { when: { k: 'every', minutes: 30 }, prompt: 'q' })).toEqual({ ...job, everyMinutes: 30, prompt: 'q' })
   })
 
-  it('reads the picker’s value from the read model, and offers it only for one schedule or a job', () => {
+  it('stores the Builder’s list and zone on the draft, and unpins without one', () => {
+    const next = applyChange({ ...draft, timeZone: 'Asia/Tokyo' }, { when: { k: 'schedule', schedules: [{ type: 'daily', hour: 7, minute: 0 }, { type: 'cron', expr: '0 19 L * *' }] } })
+    expect(next).toMatchObject({ schedule: { type: 'daily', hour: 7, minute: 0 }, schedules: [{ type: 'daily', hour: 7, minute: 0 }, { type: 'cron', expr: '0 19 L * *' }] })
+    expect(next.timeZone).toBeUndefined()
+  })
+
+  it('reads the picker’s value from the read model, for any schedule list or a job', () => {
     const daily = routineFromReadModel(automationRoutine({ trigger: { kind: 'schedule', schedules: [{ type: 'daily', hour: 7, minute: 45 }], label: 'every day at 07:45' } }), workspace, names)
     expect(daily.whenValue).toEqual({ k: 'daily', at: '07:45' })
     expect(editableWhen(daily)).toBe(true)
     const twice = routineFromReadModel(automationRoutine({ trigger: { kind: 'schedule', schedules: [{ type: 'daily', hour: 7 }, { type: 'daily', hour: 19 }], label: 'twice a day' } }), workspace, names)
-    expect(editableWhen(twice)).toBe(false)
+    expect(twice.whenValue).toEqual({ k: 'schedule', schedules: [{ type: 'daily', hour: 7 }, { type: 'daily', hour: 19 }] })
+    expect(editableWhen(twice)).toBe(true)
     expect(editableWhen(routineFromReadModel(jobRoutine(), workspace, names))).toBe(true)
   })
 })
