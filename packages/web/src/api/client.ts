@@ -1423,6 +1423,17 @@ export async function getGithubPrMergeState(
   )
 }
 
+/** A merge card's PR in its own project, as GitHub says now: mergeability and push access. */
+export async function getMergeCardState(projectId: string, number: number, opts?: ReadOptions): Promise<GithubPrMergeStateResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].github.prs[':number']['merge-state'].$get(
+      { param: { projectId, number: String(number) }, query: {} },
+      init(opts),
+    ),
+    `/github/prs/${number}/merge-state`,
+  )
+}
+
 /** A merge card's live head in its own project, with the commits since the head it pinned. */
 export async function getMergeCardHead(
   projectId: string,

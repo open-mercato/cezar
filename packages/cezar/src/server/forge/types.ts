@@ -194,6 +194,8 @@ export interface ForgePrMergeState {
   blockers: Array<{ code: string; message: string }>;
   canMerge: boolean;
   canOverride: boolean;
+  /** The user's gh can push to the head branch (its own repo, or a fork maintainers may edit). Absent: unknown. */
+  pushable?: boolean;
 }
 
 export type ForgePrMergeStateResult =

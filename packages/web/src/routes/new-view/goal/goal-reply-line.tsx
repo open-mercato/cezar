@@ -36,6 +36,7 @@ import { refreshPhoneQuestions } from '../phone-questions'
 import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
 import { noteQuestionMove, noteQuestionStep, settleQuestionMove, useFoldAnimation, useFoldSwipe, useQuestionEnter, useQuestionFold } from './question-fold'
 import { ReviewPublishReceiptLine } from './review-publish-receipt'
+import { ConflictMergeActions, ConflictsResolvedNote, useConflictPhase } from './goal-merge-conflicts'
 import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
 
 type Action = Extract<ManagerMessage, { kind: 'action' }>
@@ -144,8 +145,9 @@ function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = fals
   )
 }
 
-function MergeButtons({ decision, task, onDecide }: { decision: Action & { action: Extract<Action['action'], { type: 'merge-pr' }> }; task: GoalTask | undefined; onDecide: DecideAction }) {
+function MergeButtons({ decision, task, tasks, managerId, onDecide, skip }: { decision: Action & { action: Extract<Action['action'], { type: 'merge-pr' }> }; task: GoalTask | undefined; tasks: readonly GoalTask[]; managerId: string; onDecide: DecideAction; skip?: ReactNode }) {
   const [method, setMethod] = useState<NonNullable<typeof decision.action.method>>()
+  const conflicts = useConflictPhase(decision)
   const selectedMethod = method ?? decision.action.method
   const [clicked, setBusy] = useState<'approve' | 'reject' | false>(false)
   const [failed, setError] = useState<{ verdict: 'approve' | 'reject'; reason: string }>()
@@ -173,8 +175,21 @@ function MergeButtons({ decision, task, onDecide }: { decision: Action & { actio
         setBusy(false)
       })
   }
+  const prUrl = task?.prUrl ?? decision.action.prUrl
+  // A conflict swaps the merge row for Resolve conflicts (design variant A); a merge in flight keeps it.
+  // Merges by itself only while nothing holds it: a refusal or a moved head (#2769) gives the row back.
+  const autoResolved = conflicts.phase === 'resolved' && decision.resolveConflicts?.mergeWhenResolved === true && !decision.autoMergeHeld && !error
+  // A conflict outranks an older merge refusal: Resolve conflicts stays on offer, not only Retry merge.
+  const conflicted = conflicts.phase !== 'normal' && conflicts.phase !== 'resolved'
+  if ((autoResolved && !clicked) || (!busy && conflicted)) {
+    return (
+      <ConflictMergeActions decision={decision} phase={autoResolved ? 'resolved-auto' : conflicts.phase as Exclude<typeof conflicts.phase, 'normal' | 'resolved'>}
+        base={conflicts.base} method={selectedMethod ?? conflicts.defaultMethod} managerId={managerId} tasks={tasks} prUrl={prUrl} onReject={() => decide('reject')} extra={skip} />
+    )
+  }
   return (
     <div data-slot="goal-merge-actions" className="flex min-w-0 max-w-full flex-col gap-2">
+      {conflicts.phase === 'resolved' ? <ConflictsResolvedNote /> : null}
       <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
         <MergeMethodSelect method={selectedMethod} onChange={setMethod} disabled={Boolean(busy)} className="max-md:w-full" />
         <Button size="sm" disabled={Boolean(busy) || !selectedMethod} data-slot="goal-merge-approve" className="max-md:w-full" onClick={() => decide('approve')}>
@@ -187,6 +202,7 @@ function MergeButtons({ decision, task, onDecide }: { decision: Action & { actio
             <a href={task.prUrl} target="_blank" rel="noreferrer" data-slot="goal-merge-github"><ExternalLinkIcon aria-hidden="true" />Open on GitHub</a>
           </Button>
         ) : null}
+        {skip}
       </div>
       {decision.status === 'pending' ? <MovedHeadWarning action={decision.action} className="text-label" /> : null}
       {!selectedMethod ? <p data-slot="goal-merge-method-hint" className="text-meta text-muted-foreground">Choose a merge method first.</p> : null}
@@ -734,7 +750,8 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
       )
       question = `Merge ${action.title ? `“${action.title}”` : `#${action.number}`}?`
       evidence = task ? <Link to={taskHref(task, scope)} className="underline underline-offset-2 hover:text-foreground">See the changes</Link> : null
-      buttons = <MergeButtons decision={merge} task={task} onDecide={onDecide} />
+      // Skip joins the merge row itself, in every state of the card.
+      buttons = <MergeButtons decision={merge} task={task} tasks={tasks} managerId={ownerId} onDecide={onDecide} skip={onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : undefined} />
     } else if (action.type === 'split') {
       const split = decision as Action & { action: typeof action }
       question = splitQuestion(action)
@@ -814,7 +831,7 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
         <AskStatusSlotContext.Provider value={statusSlot}>
           {input === null ? buttons : (
             <>
-              <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}{decision.kind === 'action' && onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : null}</div>
+              <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}{decision.kind === 'action' && decision.action.type !== 'merge-pr' && onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : null}</div>
               {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} />}
             </>
           )}

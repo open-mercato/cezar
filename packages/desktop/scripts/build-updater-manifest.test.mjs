@@ -72,6 +72,23 @@ describe('buildUpdaterManifest', () => {
     })).toThrow(/two updater bundles claim windows-x86_64/)
   })
 
+  it('leaves an omitted platform out entirely, and still requires every other one', () => {
+    const logs = []
+    const manifest = buildUpdaterManifest({ version: '0.1.12', downloadBase: base, signatures: releaseSignatures(), omit: ['windows'], log: line => logs.push(line) })
+    expect(Object.keys(manifest.platforms).some(key => key.startsWith('windows-'))).toBe(false)
+    expect(manifest.platforms['darwin-aarch64'].signature).toBe('sig-mac-arm')
+    expect(logs).toEqual(['ignoring Cezar_0.1.12_x64-setup.exe.sig: its platform is left out of this release'])
+
+    const withoutWindows = releaseSignatures()
+    delete withoutWindows['Cezar_0.1.12_x64-setup.exe']
+    expect(() => buildUpdaterManifest({ version: '0.1.12', downloadBase: base, signatures: withoutWindows })).toThrow(/missing windows-x86_64/)
+    expect(Object.keys(buildUpdaterManifest({ version: '0.1.12', downloadBase: base, signatures: withoutWindows, omit: ['windows'] }).platforms)).toHaveLength(7)
+
+    delete withoutWindows['Cezar_x64.app.tar.gz']
+    expect(() => buildUpdaterManifest({ version: '0.1.12', downloadBase: base, signatures: withoutWindows, omit: ['windows'] })).toThrow(/missing darwin-x86_64/)
+    expect(() => buildUpdaterManifest({ version: '0.1.12', downloadBase: base, signatures: releaseSignatures(), omit: ['linux'] })).toThrow(/cannot omit/)
+  })
+
   it('reads each .sig file as the signature of the asset it is named after', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'cezar-desktop-sigs-'))
     writeFileSync(path.join(dir, 'Cezar_0.1.12_x64-setup.exe.sig'), 'sig-win')

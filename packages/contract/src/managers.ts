@@ -720,6 +720,27 @@ export const managerTaskSourceSchema = z.object({
 });
 export type ManagerTaskSource = z.infer<typeof managerTaskSourceSchema>;
 
+/** A merge card's Resolve conflicts run: the task merging the base in, and what it came to. */
+export const managerResolveConflictsSchema = z.object({
+  projectId: z.string(),
+  runId: z.string(),
+  startedAt: z.string(),
+  /** The PR's existing task took it; absent: a new task was started. */
+  continued: z.literal(true).optional(),
+  /** Merge as the user once the PR merges cleanly and its checks pass. */
+  mergeWhenResolved: z.literal(true).optional(),
+  method: githubMergeMethodSchema.optional(),
+  /** GitHub reported the PR mergeable again. */
+  resolvedAt: z.string().optional(),
+  /** The head the resolving task's branch was on when it ended: the only head Merge when resolved merges. */
+  pushedHead: z.string().max(200).optional(),
+  /** The card's `autoMergeHeld` is this resolve's (GitHub's head was not `pushedHead`): a new push by the task lifts it. */
+  held: z.literal(true).optional(),
+  /** The task ended with the PR still conflicting. */
+  failed: z.object({ reason: z.string().max(1000), at: z.string() }).optional(),
+});
+export type ManagerResolveConflicts = z.infer<typeof managerResolveConflictsSchema>;
+
 const managerMessageBase = {
   id: z.string(), seq: z.number().int().min(0), at: z.string(),
   /** Task context carried by the turn, independent of the model's wording. */
@@ -881,6 +902,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     mergeError: z.object({ reason: z.string().max(1000), at: z.string() }).optional(),
     /** An automatic merge met new commits: the card moved to the new head and watch checks no longer retry it (#2769). */
     autoMergeHeld: z.literal(true).optional(),
+    /** The user's Resolve conflicts on a conflicting merge card: the task doing it and how it went. */
+    resolveConflicts: managerResolveConflictsSchema.optional(),
   }),
   /** A quiet system line: "Connected to meblohand", "Merged #12". */
   z.object({
@@ -992,6 +1015,21 @@ export type SendManagerMessageInput = z.input<typeof sendManagerMessageInputSche
 
 export const managerSplitChoiceSchema = z.enum(['own-goal', 'move']);
 export type ManagerSplitChoice = z.infer<typeof managerSplitChoiceSchema>;
+
+
+/** `POST …/actions/:actionId/resolve-conflicts`: start (or retry) it, or only change Merge when resolved. */
+export const managerResolveConflictsInputSchema = z.strictObject({
+  mergeWhenResolved: z.boolean().optional(),
+  method: githubMergeMethodSchema.optional(),
+  /** Change the Merge when resolved choice of a running resolve; starts nothing. */
+  optionsOnly: z.boolean().optional(),
+});
+export type ManagerResolveConflictsInput = z.infer<typeof managerResolveConflictsInputSchema>;
+export const managerResolveConflictsResponseSchema = z.object({
+  resolveConflicts: managerResolveConflictsSchema,
+  notice: z.string().optional(),
+});
+export type ManagerResolveConflictsResponse = z.infer<typeof managerResolveConflictsResponseSchema>;
 
 export const managerActionDecisionInputSchema = z.object({
   decision: z.enum(['approve', 'reject', 'dismiss']),

@@ -217,6 +217,18 @@ describe('normalizeMergeState', () => {
     expect(state.checks[0]).toMatchObject({ name: 'test', state: 'passing', required: true });
   });
 
+  it('says whether the user can push a conflict fix to the head branch', () => {
+    const policy = (push?: boolean) => ({ allow_squash_merge: true, ...(push === undefined ? {} : { permissions: { push } }) });
+    const pushable = (pr: object, push?: boolean) => normalizeMergeState({ ...ready, ...pr }, policy(push)).pushable;
+    expect(pushable({ isCrossRepository: false }, true)).toBe(true);
+    expect(pushable({ isCrossRepository: true, maintainerCanModify: true }, true)).toBe(true);
+    expect(pushable({ isCrossRepository: true, maintainerCanModify: false }, true)).toBe(false);
+    expect(pushable({ isCrossRepository: false }, false)).toBe(false);
+    // Unknown stays absent: the card still offers the button.
+    expect(pushable({}, true)).toBeUndefined();
+    expect('pushable' in normalizeMergeState(ready, policy())).toBe(false);
+  });
+
   it('never presents unknown rules or a changed review decision as ready', () => {
     const unknown = normalizeMergeState({ ...ready, mergeStateStatus: 'UNKNOWN' }, {
       allow_merge_commit: true,
@@ -2584,7 +2596,11 @@ describe('fetchRefStatuses', () => {
     expect(runGraphql).toHaveBeenCalledTimes(1);
     expect(sent).toContain('issueOrPullRequest');
     expect(sent).toContain('... on PullRequest { title url state');
-    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'mergeable', checks: 'passing', activeAt: '2026-08-11T12:00:00.000Z', title: 'Retry checkout after a timeout', url: 'https://github.com/o/n/pull/7' });
+    // #2855's idle back-off fields are gone with it (#2859): nothing reads them.
+    expect(sent).not.toMatch(/updatedAt|latestReview/);
+    // `createdAt` stays only where the review-request date needs it.
+    expect(sent.match(/createdAt/g)?.length).toBe(sent.match(/createdAt requestedReviewer/g)?.length);
+    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'mergeable', checks: 'passing', title: 'Retry checkout after a timeout', url: 'https://github.com/o/n/pull/7' });
     expect(out[12]).toEqual({ kind: 'pr', status: 'merged', checks: 'passing' });
     expect(out[3]).toEqual({ kind: 'issue', status: 'not-planned' });
   });
@@ -2863,7 +2879,7 @@ describe('fetchRefStatuses', () => {
 
     expect(runGraphql).toHaveBeenCalledTimes(1);
     expect(sent).toContain('mergeable');
-    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'conflicting', checks: 'passing', activeAt: '2026-08-11T12:00:00.000Z' });
+    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'conflicting', checks: 'passing' });
   });
 
   it('keeps "still computing" apart from "merges cleanly" instead of collapsing both to false', async () => {
@@ -3128,7 +3144,7 @@ describe('fetchGithubRefStatus', () => {
 
     stubGh(pr('OPEN', 'PENDING'));
     const live = await fetchGithubRefStatus('/repo/recheck-live', { prs: [7] });
-    expect(live.recheckAfterMs).toBe(60_000); // checks running — ask again in a minute
+    expect(live.recheckAfterMs).toBe(15_000); // checks running — ask again in seconds
 
     stubGh(pr('MERGED', null));
     const merged = await fetchGithubRefStatus('/repo/recheck-merged', { prs: [8] });
@@ -3137,7 +3153,7 @@ describe('fetchGithubRefStatus', () => {
 
     stubGh(pr('CLOSED', null));
     const closed = await fetchGithubRefStatus('/repo/recheck-closed', { prs: [9] });
-    expect(closed.recheckAfterMs).toBe(10 * 60_000); // reopenable, so long rather than never
+    expect(closed.recheckAfterMs).toBe(3 * 60_000); // reopenable: every few minutes, never stopped
   });
 
   it('paces the whole batch by its most changeable reference', () => {
@@ -3154,58 +3170,80 @@ describe('fetchGithubRefStatus', () => {
       }),
     );
     return fetchGithubRefStatus('/repo/recheck-mixed', { prs: [7, 8] }).then((out) => {
-      expect(out.recheckAfterMs).toBe(60_000);
+      expect(out.recheckAfterMs).toBe(15_000);
     });
   });
 
-  const openPr = (activity: {
-    committedAt: string; reviewRequestedAt?: string; rollup?: string; reviewedAt?: string; createdAt?: string; updatedAt?: string;
-  }) =>
+  const openPr = (committedAt: string, rollup = 'SUCCESS') =>
     JSON.stringify({ data: { repository: { r0: {
       __typename: 'PullRequest', state: 'OPEN', isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE',
-      createdAt: activity.createdAt ?? activity.committedAt, updatedAt: activity.updatedAt ?? activity.createdAt ?? activity.committedAt,
-      commits: { nodes: [{ commit: { committedDate: activity.committedAt, statusCheckRollup: { state: activity.rollup ?? 'SUCCESS' } } }] },
+      commits: { nodes: [{ commit: { committedDate: committedAt, statusCheckRollup: { state: rollup } } }] },
       reviews: { nodes: [] },
-      latestReview: { nodes: activity.reviewedAt ? [{ submittedAt: activity.reviewedAt }] : [] },
-      timelineItems: { nodes: activity.reviewRequestedAt ? [{ createdAt: activity.reviewRequestedAt, requestedReviewer: null }] : [] },
     } } } });
-  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+  const weeksAgo = new Date(Date.now() - 30 * 86_400_000).toISOString();
 
-  it('backs off to three minutes for an open PR idle for an hour, and serves it from cache meanwhile', async () => {
-    stubGh(openPr({ committedAt: ago(2 * 60 * 60_000) }));
-    const first = await fetchGithubRefStatus('/repo/recheck-idle', { prs: [7] });
-    expect(first.recheckAfterMs).toBe(3 * 60_000);
+  it.each([
+    ['an open PR untouched for weeks', openPr(weeksAgo)],
+    ['an open PR with checks running', openPr(weeksAgo, 'PENDING')],
+    ['an open issue', JSON.stringify({ data: { repository: { r0: { __typename: 'Issue', state: 'OPEN', stateReason: null } } } })],
+  ])('re-reads %s within seconds, so its chip changes colour soon after GitHub does', async (label, reply) => {
+    const root = `/repo/recheck-live-${label.replace(/\W+/g, '-')}`;
+    stubGh(reply);
+    const first = await fetchGithubRefStatus(root, { prs: [7] });
+    expect(first.recheckAfterMs).toBe(15_000);
     const calls = execFileMock.mock.calls.length;
-
-    vi.setSystemTime(new Date(Date.now() + 61_000));
-    await fetchGithubRefStatus('/repo/recheck-idle', { prs: [7] });
+    vi.setSystemTime(new Date(Date.now() + 10_000));
+    await fetchGithubRefStatus(root, { prs: [7] }); // a second surface inside the window shares it
     expect(execFileMock.mock.calls.length).toBe(calls);
-
-    vi.setSystemTime(new Date(Date.now() + 2 * 60_000));
-    await fetchGithubRefStatus('/repo/recheck-idle', { prs: [7] });
+    vi.setSystemTime(new Date(Date.now() + 6_000));
+    await fetchGithubRefStatus(root, { prs: [7] });
     expect(execFileMock.mock.calls.length).toBeGreaterThan(calls);
   });
 
-  it.each([
-    ['a commit pushed minutes ago', { committedAt: ago(5 * 60_000) }],
-    ['a review requested minutes ago', { committedAt: ago(2 * 60 * 60_000), reviewRequestedAt: ago(5 * 60_000) }],
-    ['checks still running', { committedAt: ago(2 * 60 * 60_000), rollup: 'PENDING' }],
-    ['an approval submitted minutes ago', { committedAt: ago(2 * 60 * 60_000), reviewedAt: ago(5 * 60_000) }],
-    ['an old commit opened as a PR today', { committedAt: ago(30 * 86_400_000), createdAt: ago(10 * 60_000) }],
-    ['an old commit pushed minutes ago', { committedAt: ago(30 * 86_400_000), createdAt: ago(3 * 86_400_000), updatedAt: ago(5 * 60_000) }],
-  ])('keeps the one-minute cadence for an open PR with %s', async (_label, activity) => {
-    stubGh(openPr(activity));
-    const out = await fetchGithubRefStatus(`/repo/recheck-active-${_label.replace(/\W+/g, "-")}`, { prs: [7] });
-    expect(out.recheckAfterMs).toBe(60_000);
+  it('re-reads a closed PR every few minutes so a reopen shows, and never a merged one', async () => {
+    const reply = (state: string) => JSON.stringify({ data: { repository: { r0: {
+      __typename: 'PullRequest', state, isDraft: false, reviewDecision: null, commits: { nodes: [] }, reviews: { nodes: [] },
+    } } } });
+    stubGh(reply('CLOSED'));
+    await fetchGithubRefStatus('/repo/recheck-reopen', { prs: [7] });
+    stubGh(reply('MERGED'));
+    await fetchGithubRefStatus('/repo/recheck-merged-final', { prs: [7] });
+    const calls = execFileMock.mock.calls.length;
+    vi.setSystemTime(new Date(Date.now() + 2 * 60_000));
+    await fetchGithubRefStatus('/repo/recheck-reopen', { prs: [7] });
+    expect(execFileMock.mock.calls.length).toBe(calls);
+    vi.setSystemTime(new Date(Date.now() + 61_000));
+    stubGh(reply('OPEN'));
+    const reopened = await fetchGithubRefStatus('/repo/recheck-reopen', { prs: [7] });
+    expect(reopened.available && reopened.prs[7]).toBe('ready');
+    const merged = await fetchGithubRefStatus('/repo/recheck-merged-final', { prs: [7] });
+    expect(merged.available && merged.prs[7]).toBe('merged');
+    expect(merged.recheckAfterMs).toBeNull();
   });
 
-  it.each([
-    ['updated minutes ago', 5 * 60_000, 60_000],
-    ['untouched for two hours', 2 * 60 * 60_000, 3 * 60_000],
-  ])('paces an open issue %s by its activity', async (_label, age, cadence) => {
-    stubGh(JSON.stringify({ data: { repository: { r0: { __typename: 'Issue', state: 'OPEN', stateReason: null, updatedAt: ago(age) } } } }));
-    const out = await fetchGithubRefStatus(`/repo/recheck-issue-${age}`, { issues: [7] });
-    expect(out.recheckAfterMs).toBe(cadence);
+  it('re-asks only the batch\'s non-final numbers when a live chip polls', async () => {
+    stubGh(JSON.stringify({ data: { repository: {
+      r0: { __typename: 'PullRequest', state: 'MERGED', isDraft: false, reviewDecision: null, commits: { nodes: [] }, reviews: { nodes: [] } },
+      r1: { __typename: 'Issue', state: 'CLOSED', stateReason: 'COMPLETED' },
+      r2: { __typename: 'PullRequest', state: 'OPEN', isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE', commits: { nodes: [] }, reviews: { nodes: [] } },
+    } } }));
+    const first = await fetchGithubRefStatus('/repo/recheck-final', { prs: [7, 8, 9] });
+    expect(first.recheckAfterMs).toBe(15_000);
+    vi.setSystemTime(new Date(Date.now() + 16_000));
+    stubGh(JSON.stringify({ data: { repository: {
+      r0: { __typename: 'PullRequest', state: 'MERGED', isDraft: false, reviewDecision: null, commits: { nodes: [] }, reviews: { nodes: [] } },
+    } } }));
+    execFileMock.mockClear();
+    const second = await fetchGithubRefStatus('/repo/recheck-final', { prs: [7, 8, 9] });
+    const graphql = execFileMock.mock.calls.filter(([, argv]) => (argv as string[])[1] === 'graphql');
+    expect(graphql).toHaveLength(1);
+    const query = (graphql[0]![1] as string[]).find((arg) => arg.startsWith('query='))!;
+    expect(query).toContain('issueOrPullRequest(number: 9)');
+    expect(query).not.toContain('issueOrPullRequest(number: 7)');
+    expect(query).not.toContain('issueOrPullRequest(number: 8)');
+    // #9 merged meanwhile: only the closed issue still moves, so the batch drops to its slow cadence.
+    expect(second.available && second.prs).toEqual({ 7: 'merged', 9: 'merged' });
+    expect(second.recheckAfterMs).toBe(3 * 60_000);
   });
 
   // The reported regression, and the reason mergeability is a tri-state rather than a boolean:
@@ -3256,7 +3294,7 @@ describe('fetchGithubRefStatus', () => {
     expect(execFileMock.mock.calls.length).toBeGreaterThan(calls);
     expect(second.available && second.conflicts).toEqual([7]);
     // Answered now, so back to the ordinary cadence.
-    expect(second.available && second.recheckAfterMs).toBe(60_000);
+    expect(second.available && second.recheckAfterMs).toBe(15_000);
   });
 
   it('gives up the fast cadence for a forge that never answers, instead of polling forever', async () => {
@@ -3270,7 +3308,7 @@ describe('fetchGithubRefStatus', () => {
     vi.advanceTimersByTime(61_000);
     const later = await fetchGithubRefStatus('/repo/mergeability-stuck', { prs: [7] });
 
-    expect(later.available && later.recheckAfterMs).toBe(60_000);
+    expect(later.available && later.recheckAfterMs).toBe(15_000);
   });
 
   it('asks the cockpit to back off rather than hammer a forge that is not there', async () => {
