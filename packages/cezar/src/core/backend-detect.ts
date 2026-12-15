@@ -111,12 +111,22 @@ export function cachedProbe(
   };
 }
 
+// gh's "available" means signed in: a logout or a revoked token shows within a minute.
+const ghProbe = cachedProbe(probeGh, () => Date.now(), MISSING_PROBE_TTL_MS);
 const cachedProbes = [
-  probeClaude, probeCodex, probeOpencode, probeCursor, probePi, probeJunie, probeAntigravity,
-  probeCopilot, probeOmp, probeGemini, probeKimi,
-].map((probe) => cachedProbe(probe))
-  // gh's "available" means signed in: a logout or a revoked token shows within a minute.
-  .concat(cachedProbe(probeGh, () => Date.now(), MISSING_PROBE_TTL_MS), cachedProbe(probeGit));
+  ...[
+    probeClaude, probeCodex, probeOpencode, probeCursor, probePi, probeJunie, probeAntigravity,
+    probeCopilot, probeOmp, probeGemini, probeKimi,
+  ].map((probe) => cachedProbe(probe)),
+  ghProbe,
+  cachedProbe(probeGit),
+];
+
+/** After `gh auth login` finishes in the cockpit: the next health tick re-reads `gh` alone. */
+export function invalidateGithubProbe(): void {
+  ghProbe.invalidate();
+  environmentRound.invalidate();
+}
 
 const environmentRound = sharedRound(() => Promise.all(cachedProbes.map((probe) => probe.get())));
 
