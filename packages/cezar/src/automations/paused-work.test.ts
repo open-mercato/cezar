@@ -75,16 +75,41 @@ describe('automationInFlightRun', () => {
     expect(automationInFlightRun([run('b', { status: 'running', automationTrigger: trigger('auto', 'manual') })], 'auto')).toMatchObject({ runId: 'b', trigger: 'manual' });
     expect(automationInFlightRun([run('c', { status: 'waiting', automationTrigger: trigger('auto') })], 'auto')).toBeUndefined();
     expect(automationInFlightRun([run('d', { status: 'review', automationTrigger: trigger('auto') })], 'auto')).toBeUndefined();
-    // A fresh run mid-turn has a session and still holds the schedule…
+    // A fresh run mid-turn has a session and still holds the schedule.
     const fresh = [{ id: 'task', name: 'Task', status: 'running', sessionId: 'sess' }] as RunRecord['steps'];
     expect(automationInFlightRun([run('e', { status: 'running', automationTrigger: trigger('auto'), steps: fresh })], 'auto')).toMatchObject({ runId: 'e' });
-    // …but a Continue of an old run never does, queued or running.
-    const continued = [{ id: 'task', name: 'Task', status: 'done', sessionId: 'sess' }, { id: 'continue-1', name: 'Continue', status: 'running' }] as RunRecord['steps'];
-    expect(automationInFlightRun([run('f', { status: 'running', automationTrigger: trigger('auto'), steps: continued })], 'auto')).toBeUndefined();
-    expect(automationInFlightRun([run('g', { status: 'queued', automationTrigger: trigger('auto'), steps: [{ id: 'task', name: 'Task', status: 'done', sessionId: 'sess' }] as RunRecord['steps'] })], 'auto')).toBeUndefined();
     expect(automationInFlightRun([
       run('old', { status: 'running', automationTrigger: trigger('auto') }),
       run('new', { status: 'running', automationTrigger: { ...trigger('auto'), occurrenceAt: later } }),
     ], 'auto')).toMatchObject({ runId: 'new', occurrenceAt: later });
   });
 });
+
+describe('automationInFlightRun — resumed runs', () => {
+  const resumedSteps = [
+    { id: 'task', name: 'Task', status: 'failed', sessionId: 'sess' },
+    { id: 'continue-1', name: 'Continue', status: 'running', sessionId: 'sess' },
+  ] as RunRecord['steps'];
+
+  it('keeps holding the schedule after an automatic resume (usage limit, transient error)', () => {
+    const resumed = run('auto-resumed', { status: 'running', automationTrigger: trigger('auto'), steps: resumedSteps, autoResumeAttempts: 1 });
+    expect(automationInFlightRun([resumed], 'auto')).toMatchObject({ runId: 'auto-resumed' });
+    // Queued for its resume turn, behind maxParallel.
+    expect(automationInFlightRun([{ ...resumed, status: 'queued' }], 'auto')).toMatchObject({ runId: 'auto-resumed', status: 'queued' });
+  });
+
+  it('keeps holding the schedule after the run\'s own question is answered', () => {
+    const answered = run('answered', { status: 'running', automationTrigger: trigger('auto'), steps: [
+      { id: 'task', name: 'Task', status: 'done', sessionId: 'sess' },
+      { id: 'continue-1', name: 'Continue', status: 'running', sessionId: 'sess' },
+    ] as RunRecord['steps'] });
+    expect(automationInFlightRun([answered], 'auto')).toMatchObject({ runId: 'answered' });
+  });
+
+  it('stops holding it once the user Continued the run after it settled', () => {
+    const continued = run('continued', { status: 'running', automationTrigger: trigger('auto'), steps: resumedSteps, continuedFromSettledAt: at });
+    expect(automationInFlightRun([continued], 'auto')).toBeUndefined();
+    expect(automationInFlightRun([{ ...continued, status: 'queued' }], 'auto')).toBeUndefined();
+  });
+});
+
