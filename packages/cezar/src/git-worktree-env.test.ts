@@ -2,8 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { cachedDirSize, resetDirSizeCacheForTests } from './disk-space.ts';
-import { createWorktree, DU_MAX_CONCURRENT, DU_TIMEOUT_MS, folderSizeBytes, FOLDER_DU_TIMEOUT_MS, worktreeSizeBytes } from './git-worktree.ts';
+import { EventEmitter } from 'node:events';
+import { cachedChildSizes, resetDirSizeCacheForTests } from './disk-space.ts';
+import { createWorktree, DU_TIMEOUT_MS, folderSizeBytes, killLiveDu } from './git-worktree.ts';
 
 const execFileMock = vi.hoisted(() => vi.fn<(
   bin: string,
@@ -60,9 +61,9 @@ it('filters managed credentials from the worktree disk usage probe', async () =>
   vi.stubEnv('CEZAR_ENDPOINT_API_KEY', 'fixture-key');
   vi.stubEnv('CEZAR_MANAGED_ANTHROPIC_KEY', '1');
   vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'fixture-token');
-  execFileMock.mockImplementation((_bin, _args, _options, callback) => callback(null, '4 fixture\n', ''));
+  execFileMock.mockImplementation((_bin, _args, _options, callback) => callback(null, '4\t/fixture/worktree\n', ''));
 
-  await expect(worktreeSizeBytes('/fixture/worktree')).resolves.toBe(4096);
+  await expect(folderSizeBytes('/fixture/worktree')).resolves.toBe(4096);
   const [bin, , options] = execFileMock.mock.calls[0]!;
   expect(bin).toBe('du');
   const env = options.env ?? process.env;
@@ -70,53 +71,33 @@ it('filters managed credentials from the worktree disk usage probe', async () =>
   expect(env).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN');
 });
 
-it('caps concurrent du processes and starts the next as one finishes', async () => {
-  const pending: Array<(error: Error | null, stdout: string, stderr: string) => void> = [];
-  execFileMock.mockImplementation((_bin, _args, _options, callback) => { pending.push(callback); });
+it('sizes every worktree from ONE du of the worktrees folder', async () => {
+  execFileMock.mockImplementation((_bin, _args, _options, callback) => {
+    setTimeout(() => callback(null, '3\t/fixture/wts/run-a\n5\t/fixture/wts/run-b\n9\t/fixture/wts\n', ''), 0);
+  });
+  const paths = ['/fixture/wts/run-a', '/fixture/wts/run-b'];
 
-  const sizes = Array.from({ length: DU_MAX_CONCURRENT + 2 }, (_, i) => worktreeSizeBytes(`/fixture/wt-${i}`));
-  await vi.waitFor(() => expect(execFileMock).toHaveBeenCalledTimes(DU_MAX_CONCURRENT));
-  pending.shift()!(null, '1 fixture\n', '');
-  await vi.waitFor(() => expect(execFileMock).toHaveBeenCalledTimes(DU_MAX_CONCURRENT + 1));
-  for (let i = 1; i < sizes.length; i++) {
-    await vi.waitFor(() => expect(pending.length).toBeGreaterThan(0));
-    pending.shift()!(null, '1 fixture\n', '');
-  }
-  await expect(Promise.all(sizes)).resolves.toEqual(sizes.map(() => 1024));
+  expect(cachedChildSizes('/fixture/wts', paths, folderSizeBytes)).toEqual({ sizes: [null, null], pending: true });
+  await vi.waitFor(() => expect(cachedChildSizes('/fixture/wts', paths, folderSizeBytes).sizes).toEqual([3072, 5120]));
+  expect(cachedChildSizes('/fixture/wts', paths, folderSizeBytes).pending).toBe(false);
+  expect(execFileMock).toHaveBeenCalledTimes(1);
+  expect(execFileMock.mock.calls[0]![1]).toEqual(['-k', '-d', '1', '/fixture/wts']);
 });
 
 it('bounds du with a timeout and degrades a timed-out du to null', async () => {
   execFileMock.mockImplementation((_bin, _args, _options, callback) =>
     callback(Object.assign(new Error('Command failed: du'), { killed: true, signal: 'SIGTERM' }), '', ''));
 
-  await expect(worktreeSizeBytes('/fixture/slow')).resolves.toBeNull();
+  await expect(folderSizeBytes('/fixture/slow')).resolves.toBeNull();
   expect(execFileMock.mock.calls[0]![2].timeout).toBe(DU_TIMEOUT_MS);
 });
 
-it('does not spawn du again for a size asked twice within the cache window', async () => {
-  execFileMock.mockImplementation((_bin, _args, _options, callback) => callback(null, '2 fixture\n', ''));
+it('kills a still-running du when the server exits, instead of orphaning it', () => {
+  const child = Object.assign(new EventEmitter(), { kill: vi.fn() });
+  execFileMock.mockImplementation((() => child) as never);
 
-  expect(cachedDirSize('/fixture/cached', worktreeSizeBytes)).toBeUndefined();
-  await vi.waitFor(() => expect(cachedDirSize('/fixture/cached', worktreeSizeBytes)).toBe(2048));
-  expect(cachedDirSize('/fixture/cached', worktreeSizeBytes)).toBe(2048);
-  expect(execFileMock).toHaveBeenCalledTimes(1);
-});
-
-it('sizes a folder for the disk guard outside the panel queue, with its own long timeout', async () => {
-  const pending: Array<(error: Error | null, stdout: string, stderr: string) => void> = [];
-  execFileMock.mockImplementation((_bin, args, _options, callback) => {
-    if (args[1] === '/fixture/worktrees') callback(null, '8 fixture\n', '');
-    else pending.push(callback);
-  });
-
-  const queued = Array.from({ length: DU_MAX_CONCURRENT + 2 }, (_, i) => worktreeSizeBytes(`/fixture/wt-${i}`));
-  await vi.waitFor(() => expect(execFileMock).toHaveBeenCalledTimes(DU_MAX_CONCURRENT));
-  await expect(folderSizeBytes('/fixture/worktrees')).resolves.toBe(8192);
-  expect(execFileMock.mock.calls.at(-1)![2].timeout).toBe(FOLDER_DU_TIMEOUT_MS);
-
-  for (let i = 0; i < queued.length; i++) {
-    await vi.waitFor(() => expect(pending.length).toBeGreaterThan(0));
-    pending.shift()!(null, '1 fixture\n', '');
-  }
-  await Promise.all(queued);
+  void folderSizeBytes('/fixture/huge');
+  expect(killLiveDu()).toBe(1);
+  expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+  expect(killLiveDu()).toBe(0);
 });

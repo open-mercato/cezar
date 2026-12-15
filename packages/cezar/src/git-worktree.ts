@@ -1,4 +1,5 @@
 import { execFile } from './core/process-launch.ts';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, realpathSync, type Dirent } from 'node:fs';
 import { lstat, open, readdir, readFile, rm, stat, unlink } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
@@ -451,54 +452,55 @@ async function materializeWorktree(
   return {...worktreeInfo(absolutePath, branch, base), materialized: true};
 }
 
-/** `du -sk` in bytes; `null` when `du` is missing (all of Windows), fails or times out. Never throws. */
-function duBytes(path: string, timeout: number): Promise<number | null> {
+export const DU_TIMEOUT_MS = 15 * 60_000;
+const liveDu = new Set<ChildProcess>();
+let duExitHook = false;
+
+/** A server that exits (restart, update) takes its running `du`s with it instead of orphaning them. */
+function trackDu(child: ChildProcess | undefined): void {
+  if (!child) return;
+  liveDu.add(child);
+  child.once('exit', () => liveDu.delete(child));
+  if (duExitHook) return;
+  duExitHook = true;
+  process.once('exit', killLiveDu);
+}
+
+/** Kill every `du` this process still runs (the exit hook; exported for its test). */
+export function killLiveDu(): number {
+  const killed = liveDu.size;
+  for (const du of liveDu) du.kill('SIGKILL');
+  liveDu.clear();
+  return killed;
+}
+
+/**
+ * Size of `path` in bytes via `du -k -d 1` — ONE scan that also reports each direct child
+ * through `onChild`, so the worktrees folder's single `du` sizes every worktree in it (the panel
+ * once ran one `du` per worktree, and the guard a second full scan). `null` when `du` is missing
+ * (all of Windows), fails or exceeds `DU_TIMEOUT_MS`. Never throws.
+ */
+export function folderSizeBytes(path: string, onChild?: (child: string, bytes: number) => void): Promise<number | null> {
   return new Promise((resolve) => {
-    execFile('du', ['-sk', path], { encoding: 'utf8', env: stripInheritedEndpointEnv(), timeout }, (err, stdout) => {
+    const root = path.replace(/\/+$/, '');
+    const child = execFile('du', ['-k', '-d', '1', root], { encoding: 'utf8', env: stripInheritedEndpointEnv(), timeout: DU_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
       if (err) {
         resolve(null);
         return;
       }
-      const kib = Number.parseInt(stdout.trim().split(/\s+/)[0] ?? '', 10);
-      resolve(Number.isFinite(kib) ? kib * 1024 : null);
+      let total: number | null = null;
+      for (const line of stdout.split('\n')) {
+        const match = /^(\d+)\s+(.+)$/.exec(line);
+        if (!match) continue;
+        const bytes = Number(match[1]) * 1024;
+        const entry = match[2]!.replace(/\/+$/, '');
+        if (entry === root) total = bytes;
+        else onChild?.(entry, bytes);
+      }
+      resolve(total);
     });
+    trackDu(child);
   });
-}
-
-/**
- * One worktree's size for the worktrees panel and `cez worktrees`: at most `DU_MAX_CONCURRENT`
- * at once, each killed after `DU_TIMEOUT_MS` (a panel over 170 worktrees once spawned 170
- * parallel `du`s). A null only blanks the panel's size column.
- */
-export function worktreeSizeBytes(path: string): Promise<number | null> {
-  return withDuSlot(() => duBytes(path, DU_TIMEOUT_MS));
-}
-
-/**
- * The disk guard's and health's size of a whole folder or a reclaim candidate: outside the
- * panel's queue, so the guard never waits behind it, and with a long timeout a large tree fits in.
- */
-export function folderSizeBytes(path: string): Promise<number | null> {
-  return duBytes(path, FOLDER_DU_TIMEOUT_MS);
-}
-
-export const DU_MAX_CONCURRENT = 3;
-export const DU_TIMEOUT_MS = 30_000;
-export const FOLDER_DU_TIMEOUT_MS = 15 * 60_000;
-let duRunning = 0;
-const duWaiting: Array<() => void> = [];
-
-async function withDuSlot<T>(job: () => Promise<T>): Promise<T> {
-  if (duRunning >= DU_MAX_CONCURRENT) await new Promise<void>((resolve) => duWaiting.push(resolve));
-  else duRunning++;
-  try {
-    return await job();
-  } finally {
-    // Hand the slot straight to the next waiter; otherwise free it.
-    const next = duWaiting.shift();
-    if (next) next();
-    else duRunning--;
-  }
 }
 
 /** Unlink a junction without visiting its target. Report whether this path is an ordinary directory. */
