@@ -93,6 +93,18 @@ it('keeps the sizes du printed when it exits 1 over one unreadable entry', async
   expect(children.get('/fixture/wts/run-a')).toBe(3072);
 });
 
+it('logs why a code-1 du undercounts, once per folder and reason', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  execFileMock.mockImplementation((_bin, _args, _options, callback) =>
+    callback(Object.assign(new Error('Command failed: du'), { code: 1 }), '9\t/fixture/warned\n', 'du: /fixture/warned/run-a/locked: Permission denied\n'));
+
+  await folderSizeBytes('/fixture/warned');
+  await folderSizeBytes('/fixture/warned');
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(warn.mock.calls[0]![0]).toContain('Permission denied');
+  warn.mockRestore();
+});
+
 it('treats a missing du (ENOENT) as unknown', async () => {
   execFileMock.mockImplementation((_bin, _args, _options, callback) =>
     callback(Object.assign(new Error('spawn du ENOENT'), { code: 'ENOENT' }), '', ''));

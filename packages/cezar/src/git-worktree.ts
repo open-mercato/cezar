@@ -474,6 +474,16 @@ export function killLiveDu(): number {
   return killed;
 }
 
+const partialDuWarned = new Map<string, string>();
+
+/** A partial `du` undercounts: say why once per folder and reason, not on every 10-minute scan. */
+function warnPartialDu(root: string, stderr: string): void {
+  const reason = stderr.split('\n').find((line) => line.trim())?.trim() ?? 'du exited non-zero';
+  if (partialDuWarned.get(root) === reason) return;
+  partialDuWarned.set(root, reason);
+  console.warn(`[cezar] worktree sizes under ${root} are undercounts: ${reason}`);
+}
+
 /**
  * Size of `path` in bytes via `du -k -d 1` — ONE scan that also reports each direct child
  * through `onChild`, so the worktrees folder's single `du` sizes every worktree in it (the panel
@@ -483,7 +493,7 @@ export function killLiveDu(): number {
 export function folderSizeBytes(path: string, onChild?: (child: string, bytes: number) => void): Promise<number | null> {
   return new Promise((resolve) => {
     const root = path.replace(/\/+$/, '');
-    const child = execFile('du', ['-k', '-d', '1', root], { encoding: 'utf8', env: stripInheritedEndpointEnv(), timeout: DU_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
+    const child = execFile('du', ['-k', '-d', '1', root], { encoding: 'utf8', env: stripInheritedEndpointEnv(), timeout: DU_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
       // `du` exits 1 when one entry is unreadable or vanishes mid-scan, yet prints every other size:
       // keep those. Only a missing `du` (ENOENT), a timeout/kill or a buffer overflow is unknown.
       const failed = err && (typeof err.code !== 'number' || err.killed || err.signal);
@@ -491,6 +501,7 @@ export function folderSizeBytes(path: string, onChild?: (child: string, bytes: n
         resolve(null);
         return;
       }
+      if (err) warnPartialDu(root, String(stderr));
       let total: number | null = null;
       for (const line of stdout.split('\n')) {
         const match = /^(\d+)\s+(.+)$/.exec(line);
