@@ -69,6 +69,8 @@ export interface RetentionStore {
   setEventsMtimeMs?(id: string, ms: number): void;
   /** Where a run's PR review export lives (`prCheckoutDir`). Optional for test fakes. */
   prCheckoutDir?(id: string): string;
+  /** One run by id (a Map lookup on RunStore). Optional for test fakes, which fall back to listRuns. */
+  getRun?(id: string): RunRecord | undefined;
   /** The run's artifacts (`artifactsDir`), which hold the user's copy of `pr-N.json`. Optional for test fakes. */
   artifactsDir?(id: string): string;
 }
@@ -474,14 +476,21 @@ export async function reclaimIdlePrCheckouts(
   if (!store.prCheckoutDir || !Number.isFinite(days) || days <= 0) return [];
   const cutoff = (opts.nowMs ?? Date.now)() - days * 86_400_000;
   const activity = opts.activity ?? ((run: RunRecord) => lastActivityAt(run));
-  return freeEach(store, store.listRuns()
-    .filter((run) => prCheckoutReclaimable(run, opts.isLive) && Date.parse(activity(run)) < cutoff));
+  const eligible = (run: RunRecord) => prCheckoutReclaimable(run, opts.isLive) && Date.parse(activity(run)) < cutoff;
+  return freeEach(store, store.listRuns().filter(eligible).map((run) => run.id), eligible);
 }
 
-/** One run at a time: each removal is a whole repository copy. */
-async function freeEach(store: RetentionStore, runs: readonly RunRecord[]): Promise<string[]> {
+/**
+ * One run at a time: each removal is a whole repository copy. `ids` come pre-filtered from one
+ * snapshot; each is re-checked right before its free, since a Continue may claim a run (or it may
+ * go live) while an earlier one is deleted.
+ */
+async function freeEach(store: RetentionStore, ids: readonly string[], eligible: (run: RunRecord) => boolean): Promise<string[]> {
   const freed: string[] = [];
-  for (const run of runs) if (await freePrCheckoutTree(store, run.id)) freed.push(run.id);
+  for (const id of ids) {
+    const run = store.getRun ? store.getRun(id) : store.listRuns().find((r) => r.id === id);
+    if (run && eligible(run) && await freePrCheckoutTree(store, id)) freed.push(id);
+  }
   return freed;
 }
 
@@ -489,7 +498,8 @@ async function freeEach(store: RetentionStore, runs: readonly RunRecord[]): Prom
 export async function freePrCheckoutsOf(store: RetentionStore, ids: readonly string[], isLive: (runId: string) => boolean): Promise<string[]> {
   if (!store.prCheckoutDir || ids.length === 0) return [];
   const wanted = new Set(ids);
-  return freeEach(store, store.listRuns().filter((run) => wanted.has(run.id) && prCheckoutReclaimable(run, isLive)));
+  const eligible = (run: RunRecord) => prCheckoutReclaimable(run, isLive);
+  return freeEach(store, store.listRuns().filter((run) => wanted.has(run.id) && eligible(run)).map((run) => run.id), eligible);
 }
 
 /** A store's last-activity function: record stamps plus the event-log mtime when it has one. */

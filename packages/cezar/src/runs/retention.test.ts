@@ -264,6 +264,22 @@ describe('reclaimIdlePrCheckouts', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  it('re-checks each run right before freeing it: one that goes live mid-pass keeps its export', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-pr-retention-'));
+    try {
+      const records = ['a', 'b'].map((id) => run({ id, status: 'done', worktreePath: null, finishedAt: '2026-07-01T00:00:00Z' }));
+      for (const r of records) exportFor(root, r.id);
+      const listRuns = vi.fn(() => records);
+      const store = { listRuns, getRun: (id: string) => records.find((r) => r.id === id), updateRun: vi.fn(), prCheckoutDir: (id: string) => join(root, id) };
+      const live = new Set<string>();
+      const pass = freePrCheckoutsOf(store, ['a', 'b'], (id) => live.has(id));
+      live.add('b'); // a Continue starts on b while a's tree is being deleted
+      expect(await pass).toEqual(['a']);
+      expect(existsSync(join(root, 'b', 'tree'))).toBe(true);
+      expect(listRuns).toHaveBeenCalledTimes(1); // one snapshot per pass, not one per run
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('frees an archived or manually reclaimed run whatever its age, but never a live or pinned one', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cez-pr-retention-'));
     try {
