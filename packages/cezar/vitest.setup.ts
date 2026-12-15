@@ -2,6 +2,7 @@ import { accessSync, constants, existsSync, mkdtempSync, realpathSync, rmSync } 
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterAll, afterEach, beforeEach } from 'vitest'
+import { settleRunStores, trackRunStores } from './src/test-utils/track-run-stores.ts'
 import { RUN_SCOPED_ENV } from './src/workflows/run-env-keys.ts'
 import { guardChildProcessKill } from './src/core/child-kill-guard.ts'
 
@@ -141,6 +142,13 @@ if (process.env.CEZ_GEMINI_SMOKE !== '1') {
     delete process.env[name]
   }
 }
+// Flush/cancel debounced runs.json saves of every RunStore a case opened (#1148). Registered
+// before any suite's hooks, so the afterEach below runs after their `rmSync` of the data dir.
+beforeEach(async () => {
+  const mod = await import('./src/runs/store.ts')
+  trackRunStores(mod.RunStore)
+})
+afterEach(settleRunStores)
 // Registered before any suite's own hooks, so vitest runs it last on the way out —
 // after a case's `afterEach` has deleted the pin.
 afterEach(pinSandboxHome)

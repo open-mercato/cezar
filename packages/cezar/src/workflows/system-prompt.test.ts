@@ -10,6 +10,7 @@ import { HANDOFF_INSTRUCTIONS, HANDOFF_ONLY_INSTRUCTIONS } from '../handoff.ts';
 import { artifactsDir, RunStore } from '../runs/store.ts';
 import { artifactsPromptPart } from '../runs/artifacts.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
+import { workspaceConfigPath } from '../paths.ts';
 import { CLAUDE_HEADLESS_GUIDANCE } from '../core/claude-cli-runner.ts';
 import type { WorkflowDef } from './types.ts';
 import {
@@ -156,6 +157,9 @@ describe('systemPrompt end-to-end (dry run)', () => {
 
   beforeAll(async () => {
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-sysprompt-'));
+    // The goldens are the base composition; the default short response style and lean work are pinned in core/global-instructions.test.ts.
+    mkdirSync(join(workspaceConfigPath(), '..'), { recursive: true });
+    writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1, responseStyle: 'native', workStyle: 'native' }));
     argsFile = join(repoRoot, 'mock-args.ndjson');
     inheritedTodos = join(repoRoot, 'inherited-todos.json');
     savedEnv.CEZ_DRY_RUN = process.env.CEZ_DRY_RUN;
@@ -214,6 +218,7 @@ describe('systemPrompt end-to-end (dry run)', () => {
   });
 
   afterAll(() => {
+    rmSync(workspaceConfigPath(), { force: true });
     for (const [key, value] of Object.entries(savedEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -665,6 +670,9 @@ describe('the global follow-up gate (dry run)', () => {
 
   beforeAll(async () => {
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-followup-gate-'));
+    // The goldens are the base composition; the default short response style and lean work are pinned in core/global-instructions.test.ts.
+    mkdirSync(join(workspaceConfigPath(), '..'), { recursive: true });
+    writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1, responseStyle: 'native', workStyle: 'native' }));
     argsFile = join(repoRoot, 'mock-args.ndjson');
     inheritedTodos = join(repoRoot, 'inherited-todos.json');
     savedEnv.CEZ_DRY_RUN = process.env.CEZ_DRY_RUN;
@@ -696,6 +704,7 @@ describe('the global follow-up gate (dry run)', () => {
   });
 
   afterAll(() => {
+    rmSync(workspaceConfigPath(), { force: true });
     for (const [key, value] of Object.entries(savedEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

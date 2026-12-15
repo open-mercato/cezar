@@ -1,0 +1,20 @@
+{
+  "comment": "The stdout notification line between cezar (managers/system-notify.ts) and the desktop shell (src/notify.rs). Both test suites read this file, so a change on one side fails the other.",
+  "lines": [
+    {
+      "title": "Synthetic manager",
+      "body": "Needs your approval: \"merge\" of example#1\nsecond line ✓",
+      "path": "/manager/3bf8c8db-fc01-4422-9c92-be0b3778ff6a",
+      "line": "__CEZ_NOTIFY__ {\"title\":\"Synthetic manager\",\"body\":\"Needs your approval: \\\"merge\\\" of example#1\\nsecond line ✓\",\"path\":\"/manager/3bf8c8db-fc01-4422-9c92-be0b3778ff6a\"}"
+    },
+    {
+      "title": "Synthetic goal",
+      "body": "A step needs you",
+      "line": "__CEZ_NOTIFY__ {\"title\":\"Synthetic goal\",\"body\":\"A step needs you\"}"
+    }
+  ],
+  "managerIds": {
+    "valid": ["3bf8c8db-fc01-4422-9c92-be0b3778ff6a", "m", "abc-123"],
+    "invalid": ["", "../settings", "A", "a/b", "a b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  }
+}
