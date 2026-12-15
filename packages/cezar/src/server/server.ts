@@ -5471,7 +5471,8 @@ export function createAppParts(deps: ServerDeps) {
       // Derived, never stored (spec 2026-09-14 § Proposed Solution 4).
       const stats = automationStats({
         definitions,
-        logs: [...logsById.values()].flat(),
+        // The newest 100 per automation name the last run; the week's rows, uncapped, feed the counts.
+        logs: [...new Map([...logsById.values()].flat().concat(automationStore.logsSince(new Date(Date.now() - 8 * 86_400_000).toISOString())).map((row) => [row.seq, row] as const)).values()],
         runs: c.get('project').store.listRuns(),
         now: Date.now(),
         timeZone,

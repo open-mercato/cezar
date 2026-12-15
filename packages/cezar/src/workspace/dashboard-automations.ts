@@ -6,6 +6,7 @@ import {
   automationDefinitionsFileSchema,
   automationStateFileSchema,
 } from '../automations/types.ts';
+import { decodeDefinition } from '../automations/store.ts';
 
 /** Only ENOENT means empty. Corrupt/unreadable state must not masquerade as no automations. */
 async function readJson(path: string, fallback: unknown): Promise<unknown> {
@@ -26,7 +27,7 @@ export async function readDashboardAutomations(root: string): Promise<DashboardA
     readJson(join(dir, 'automation-state.json'), { version: 1, states: {} }),
   ]);
   const definitions = automationDefinitionsFileSchema.parse(rawDefinitions).automations.map(
-    (definition) => automationDefinitionSchema.parse(definition),
+    (definition) => automationDefinitionSchema.parse(decodeDefinition(definition)),
   );
   const states = automationStateFileSchema.parse(rawState).states;
   return {

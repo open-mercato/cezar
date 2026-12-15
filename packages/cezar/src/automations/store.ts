@@ -391,6 +391,11 @@ export class AutomationStore {
       .reverse();
   }
 
+  /** Every row since `since`, uncapped: a week's stats must see every round, not the newest 100. */
+  logsSince(since: string): AutomationLogRecord[] {
+    return this.readNdjson(LOG, automationLogRecordSchema).filter((row) => row.ts >= since);
+  }
+
   compact(): void {
     const cutoff = this.now().getTime() - RETENTION_MS;
     const latest = [...this.latestReceipts().values()].filter(

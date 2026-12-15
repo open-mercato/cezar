@@ -275,7 +275,7 @@ function ScriptOutput({ script }: { script: NonNullable<AutomationLogRecord['scr
       <summary className="cursor-pointer select-none">
         Script output · exit {script.exitCode} · {seconds} s{script.agentStarted ? ' · agent started' : ''}
       </summary>
-      {script.stderrTail ? <pre className="mt-1.5 max-h-48 overflow-auto rounded-md bg-muted px-2.5 py-2 font-mono text-meta whitespace-pre-wrap text-danger">{script.stderrTail}</pre> : null}
+      {script.stderrTail ? <pre className={`mt-1.5 max-h-48 overflow-auto rounded-md bg-muted px-2.5 py-2 font-mono text-meta whitespace-pre-wrap ${script.verdict === 'failed' ? 'text-danger' : 'text-muted-foreground'}`}>{script.stderrTail}</pre> : null}
       {script.stdoutTail ? <pre className="mt-1.5 max-h-48 overflow-auto rounded-md bg-muted px-2.5 py-2 font-mono text-meta whitespace-pre-wrap">{script.stdoutTail}</pre> : null}
     </details>
   )

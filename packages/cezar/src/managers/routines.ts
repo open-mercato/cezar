@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { decodeDefinition } from '../automations/store.ts';
 import { routineSteps, settleDeclaredOnDonePrs, settleMineOnRoutineRows } from './goal-routine-settle.ts';
 import { join } from 'node:path';
 import {
@@ -76,7 +77,8 @@ export function readProjectAutomationsFromDisk(dataDir: string): ProjectAutomati
   if (existsSync(defsPath)) {
     try {
       const parsed = automationDefinitionsFileSchema.safeParse(JSON.parse(readFileSync(defsPath, 'utf8')));
-      if (parsed.success) definitions = parsed.data.automations as AutomationDefinition[];
+      // Prepare rows keep their task under `action` (spec 2026-12-15-automation-prepare-scripts § Downgrade).
+      if (parsed.success) definitions = parsed.data.automations.map(decodeDefinition) as AutomationDefinition[];
     } catch {
       // unreadable definitions file degrades to empty
     }

@@ -538,9 +538,9 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
   )
 }
 
-/** The first non-empty line of a template, clipped — a tooltip is one line. */
 const SCRIPT_PLACEHOLDERS = ['{{script.output}}', '{{script.summary}}', '{{script.exitCode}}'] as const
 
+/** The first non-empty line of a template, clipped — a tooltip is one line. */
 function firstLine(text: string): string {
   const line = text.split('\n').map((part) => part.trim()).find(Boolean) ?? ''
   return line.length > 90 ? `${line.slice(0, 89)}…` : line

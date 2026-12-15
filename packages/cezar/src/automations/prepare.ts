@@ -285,7 +285,8 @@ export async function preparePlace(root: string, dataDir: string, cwd: PrepareIn
   if (cwd !== 'worktree') return { dir: root, cleanup: async () => undefined };
   const dir = join(dataDir, 'worktrees', `prep-${randomUUID().slice(0, 8)}`);
   const ref = await baseRef();
-  const added = await gitRun(root, ['worktree', 'add', '--detach', dir, ref]);
+  // No checkout hooks: a hook changed on the base branch would run before the pin check.
+  const added = await gitRun(root, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--detach', dir, ref]);
   if (!added.ok) throw new Error(`could not create a worktree at ${ref} for the script`);
   return {
     dir,
