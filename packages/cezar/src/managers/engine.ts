@@ -1,4 +1,5 @@
-import type { GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeStateResponse } from '@open-mercato/cezar-contract';
+import { deriveTaskState } from '@open-mercato/cezar-contract';
+import type { GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeState, GithubPrMergeStateResponse, ManagerResolveConflicts, ManagerResolveConflictsInput, ManagerResolveConflictsResponse } from '@open-mercato/cezar-contract';
 import type { ForgeMergeResult } from '../server/forge/types.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
@@ -856,6 +857,9 @@ export class ManagerEngine {
   private readonly autoMergeBlocked = new Map<string, string>();
   /** Automatic merges in flight, by manager, project and PR: a repeat call is refused, never run twice. */
   private readonly autoMerging = new Set<string>();
+  /** Merge cards whose Resolve conflicts is being checked now, and when each was last checked. */
+  private readonly resolveChecking = new Set<string>();
+  private readonly resolveCheckedAt = new Map<string, number>();
   private started = false;
   private disposed = false;
 
@@ -3358,6 +3362,7 @@ export class ManagerEngine {
   /** A run in a project's store changed (the live listener): within seconds, no model call. */
   taskChanged(projectId: string, dataDir: string, run: RunRecord, getRun: (runId: string) => RunRecord | undefined): void {
     this.deliverFollowed(projectId, dataDir, [run], getRun);
+    if (resolveTaskEnded(run)) this.checkResolvesOf(projectId, run.id);
   }
 
   /** A project's whole run list, at attach and at boot: what happened while nobody listened. */
@@ -4093,7 +4098,21 @@ export class ManagerEngine {
   // ---- the timer ---------------------------------------------------------------------------
 
   private nextDue(manager: Manager, now: number): number | undefined {
-    if (manager.inactive) return undefined;
+    // A card resolving its conflicts is looked at again even with no watch or job (no model call).
+    const resolving = this.resolveDueAt(manager.id, now);
+    if (manager.inactive) return resolving;
+    const due = this.nextTurnDue(manager, now);
+    return due === undefined ? resolving : resolving === undefined ? due : Math.min(due, resolving);
+  }
+
+  private resolveDueAt(id: string, now: number): number | undefined {
+    const watched = this.deps.store.messages(id).filter((message) => message.kind === 'action' && message.status === 'pending'
+      && message.resolveConflicts && !message.resolveConflicts.failed && (!message.resolveConflicts.resolvedAt || message.resolveConflicts.mergeWhenResolved));
+    if (watched.length === 0) return undefined;
+    return Math.max(now, Math.min(...watched.map((message) => (this.resolveCheckedAt.get(message.id) ?? 0) + RESOLVE_CHECK_MS)));
+  }
+
+  private nextTurnDue(manager: Manager, now: number): number | undefined {
     const resume = this.deps.store.state(manager.id).resume;
     if (resume) return Math.max(msOf(resume.at), now);
     const dues = manager.jobs.filter((job) => job.enabled).map((job) => jobDueAt(manager, job));
@@ -4122,6 +4141,7 @@ export class ManagerEngine {
     // A trial copy runs no watch, job or held replay: only what the user does there.
     if (trialMode()) return;
     const now = this.now();
+    this.checkResolves(now);
     for (const manager of this.deps.store.list()) {
       if (manager.inactive) continue;
       const runtime = this.runtime(manager.id);
@@ -6570,6 +6590,164 @@ export class ManagerEngine {
   }
 
   /**
+   * Resolve conflicts on a merge card: the PR's own task merges the newest base in and pushes, or a
+   * new task in the card's goal does. The card keeps the run, so every tab and the phone see it.
+   */
+  async resolveConflicts(id: string, actionId: string, input: ManagerResolveConflictsInput): Promise<ManagerResolveConflictsResponse | ManagerRefusal> {
+    const manager = this.deps.store.get(id);
+    if (!manager) return { error: 'manager not found', status: 404 };
+    const card = this.deps.store.message(id, actionId);
+    if (card?.kind !== 'action' || card.action.type !== 'merge-pr') return { error: 'merge card not found', status: 404 };
+    if (card.status !== 'pending') return { error: `this merge card is already ${card.status}`, status: 409 };
+    const action = card.action;
+    const current = card.resolveConflicts;
+    const options = (base: ManagerResolveConflicts): ManagerResolveConflicts => {
+      const { mergeWhenResolved: _on, method: _method, ...rest } = base;
+      const on = input.mergeWhenResolved ?? base.mergeWhenResolved === true;
+      const method = input.method ?? base.method;
+      return { ...rest, ...(on ? { mergeWhenResolved: true as const } : {}), ...(on && method ? { method } : {}) };
+    };
+    if (input.optionsOnly) {
+      if (!current || current.failed) return { error: 'Resolve conflicts is not running on this card.', status: 409 };
+      const resolveConflicts = options(current);
+      this.publish(id, { ...card, resolveConflicts }, true);
+      this.emitChange(id);
+      this.reschedule();
+      if (resolveConflicts.mergeWhenResolved && resolveConflicts.resolvedAt) void this.checkResolve(id, actionId, true);
+      return { resolveConflicts };
+    }
+    if (current && !current.failed && !current.resolvedAt) return { error: 'Conflicts are already being resolved.', status: 409 };
+    const source = (await this.sources(manager)).find((candidate) => candidate.id === action.projectId && candidate.available);
+    if (!source) return { error: `This manager is no longer connected to ${action.projectId}.`, status: 409 };
+    if (accessRefusal(manager, action)) return { error: accessRefusal(manager, action)!, status: 403 };
+    const text = resolveConflictsTaskText(action.number);
+    const owner = resolveOwnerRun(source.runs(), action.number);
+    let task: { projectId: string; runId: string; continued: boolean; notice?: string } | undefined;
+    if (owner) {
+      const sent = await this.taskMessage(id, { projectId: action.projectId, runId: owner.id, text });
+      if ('error' in sent) return sent;
+      task = { projectId: action.projectId, runId: owner.id, continued: true };
+    } else {
+      const goal = this.mergeSettingsGoal(id, card.sourceTasks ?? [], action);
+      const created = await this.createTask(id, {
+        projectId: action.projectId,
+        task: `${text}\n\nFirst check out the pull request's branch (gh pr checkout ${action.number}).`,
+        title: `Resolve conflicts in #${action.number}`,
+        ...(goal ? { goalId: goal.id } : {}),
+      }, undefined, 'explicit');
+      if ('error' in created) return created;
+      task = { projectId: created.projectId, runId: created.runId, continued: false, ...(created.notice ? { notice: created.notice } : {}) };
+    }
+    // Re-read: the delivery awaited, and another tab may have decided the card meanwhile.
+    const fresh = this.deps.store.message(id, actionId);
+    if (fresh?.kind !== 'action' || fresh.status !== 'pending') return { error: 'this merge card was already decided', status: 409 };
+    const resolveConflicts = options({
+      projectId: task.projectId,
+      runId: task.runId,
+      startedAt: this.iso(),
+      ...(task.continued ? { continued: true as const } : {}),
+      ...(current?.mergeWhenResolved ? { mergeWhenResolved: true as const } : {}),
+      ...(current?.method ? { method: current.method } : {}),
+    });
+    this.publish(id, { ...fresh, resolveConflicts }, true);
+    this.addNote(id, `${describeAction(action)}: the user asked to resolve its conflicts (task ${task.runId}).`);
+    this.emitChange(id);
+    this.reschedule();
+    return { resolveConflicts, ...(task.notice ? { notice: task.notice } : {}) };
+  }
+
+  /** A task that may be resolving a card's conflicts ended: look at its cards now. */
+  private checkResolvesOf(projectId: string, runId: string): void {
+    for (const manager of this.deps.store.list()) {
+      for (const message of this.deps.store.messages(manager.id)) {
+        if (message.kind !== 'action' || message.status !== 'pending' || !message.resolveConflicts) continue;
+        const { projectId: p, runId: r, failed } = message.resolveConflicts;
+        if (p === projectId && r === runId && !failed) void this.checkResolve(manager.id, message.id, true);
+      }
+    }
+  }
+
+  /** Every resolving card, at most once a minute each: GitHub computes mergeability lazily. */
+  private checkResolves(now: number): void {
+    for (const manager of this.deps.store.list()) {
+      for (const message of this.deps.store.messages(manager.id)) {
+        if (message.kind !== 'action' || message.status !== 'pending' || !message.resolveConflicts || message.resolveConflicts.failed) continue;
+        // Resolved without Merge when resolved: nothing left to watch.
+        if (message.resolveConflicts.resolvedAt && !message.resolveConflicts.mergeWhenResolved) continue;
+        if (now - (this.resolveCheckedAt.get(message.id) ?? 0) < RESOLVE_CHECK_MS) continue;
+        void this.checkResolve(manager.id, message.id, false);
+      }
+    }
+  }
+
+  /**
+   * Where a card's Resolve conflicts stands: mergeable again marks it resolved (and merges it, when
+   * the user asked to); still conflicting after its task ended marks it failed. Never throws.
+   */
+  async checkResolve(id: string, actionId: string, refresh: boolean): Promise<void> {
+    if (this.resolveChecking.has(actionId)) return;
+    this.resolveChecking.add(actionId);
+    this.resolveCheckedAt.set(actionId, this.now());
+    try {
+      const card = this.deps.store.message(id, actionId);
+      if (card?.kind !== 'action' || card.action.type !== 'merge-pr' || card.status !== 'pending' || !card.resolveConflicts || card.resolveConflicts.failed) return;
+      const action = card.action;
+      const state = await this.mergeStateOf(action.projectId, action.number, refresh);
+      if (!state || state.state !== 'open') return;
+      const now = this.deps.store.message(id, actionId);
+      if (now?.kind !== 'action' || now.status !== 'pending' || !now.resolveConflicts || now.resolveConflicts.failed) return;
+      const resolve = now.resolveConflicts;
+      if (state.mergeable === 'conflicting') {
+        // The base moved again after it was resolved: the card asks to resolve again.
+        if (resolve.resolvedAt) {
+          const { resolveConflicts: _old, ...card } = now;
+          this.publish(id, card, true);
+          this.emitChange(id);
+          return;
+        }
+        const source = (await this.deps.projects()).find((candidate) => candidate.id === resolve.projectId);
+        const run = source?.runs().find((candidate) => candidate.id === resolve.runId);
+        const reason = resolveFailure(run, resolve.startedAt);
+        if (!reason) return;
+        this.publish(id, { ...now, resolveConflicts: { ...resolve, failed: { reason, at: this.iso() } } }, true);
+        this.addNote(id, `${describeAction(action)}: resolving its conflicts did not work (${reason}).`);
+        this.emitChange(id);
+        return;
+      }
+      if (state.mergeable !== 'mergeable') return;
+      // The head the user's own resolve pushed is the one they asked to merge.
+      const marked = {
+        ...now,
+        action: { ...action, headSha: state.headSha },
+        resolveConflicts: { ...resolve, resolvedAt: resolve.resolvedAt ?? this.iso() },
+      };
+      if (!resolve.resolvedAt || action.headSha !== state.headSha) {
+        this.publish(id, marked, true);
+        this.emitChange(id);
+      }
+      if (resolve.mergeWhenResolved && state.canMerge) {
+        await this.decide(id, actionId, 'approve', {}, false, undefined, undefined, resolve.method ?? action.method ?? state.defaultMethod ?? undefined);
+      }
+    } catch {
+      // The next tick or task change looks again.
+    } finally {
+      this.resolveChecking.delete(actionId);
+    }
+  }
+
+  /** The PR's merge state as the forge says now; `undefined` when unknown. */
+  private async mergeStateOf(projectId: string, number: number, refresh: boolean): Promise<GithubPrMergeState | undefined> {
+    try {
+      const response = await this.forward(`/p/${encodeURIComponent(projectId)}/github/prs/${number}/merge-state${refresh ? '?refresh=1' : ''}`);
+      if (!response.ok) return undefined;
+      const body = (await response.json()) as Partial<GithubPrMergeStateResponse>;
+      return body.available && body.mergeState ? body.mergeState : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * One short line in the chat for a merge the user decided, and a follow-up turn so the manager can act
    * on it: one entry per card (a retry replaces it), under the same hourly brake as a task's follow-ups.
    */
@@ -7026,4 +7204,41 @@ function findExistingPrTask(
   });
   matches.sort(byLastActivityDesc);
   return matches[0];
+}
+
+/** How often a resolving merge card asks GitHub again. */
+const RESOLVE_CHECK_MS = 60_000;
+
+/** What the task resolving a merge card's conflicts is asked to do. */
+export function resolveConflictsTaskText(number: number): string {
+  return `Pull request #${number} has merge conflicts with its base branch. Fetch the newest base, merge it into the pull request's branch, resolve the conflicts, run the checks related to the files you touched, and push to the same branch. Do not open a new pull request. If a conflict needs a decision only the user can make, stop and say which.`;
+}
+
+/** The task that owns PR `number`: the one that created it, else declared it; live before archived, then newest. */
+export function resolveOwnerRun(runs: RunRecord[], number: number): RunRecord | undefined {
+  return runs
+    .map((run) => ({ run, tie: prTie(run, number) }))
+    .filter((entry): entry is { run: RunRecord; tie: 0 | 1 } => entry.tie === 0 || entry.tie === 1)
+    .sort((a, b) => a.tie - b.tie || Number(Boolean(a.run.archived)) - Number(Boolean(b.run.archived)) || (a.run.createdAt < b.run.createdAt ? 1 : a.run.createdAt > b.run.createdAt ? -1 : 0))[0]?.run;
+}
+
+/** A run that stopped working: it may have pushed, or given up. */
+function resolveTaskEnded(run: RunRecord): boolean {
+  const state = deriveTaskState(run);
+  return state !== 'in_progress' && state !== 'queued';
+}
+
+/**
+ * Why a resolve failed, once its task stopped after the resolve began with the PR still conflicting;
+ * `undefined` while it works (or has not taken the request yet).
+ */
+export function resolveFailure(run: RunRecord | undefined, startedAt: string): string | undefined {
+  if (!run) return 'its task is gone';
+  if (!resolveTaskEnded(run)) return undefined;
+  const ended = run.status === 'waiting' ? run.waitingSince : run.finishedAt;
+  if (!ended || ended < startedAt) return undefined;
+  if (run.status === 'failed') return 'the task failed';
+  if (run.status === 'cancelled') return 'the task was stopped';
+  if (run.status === 'waiting') return 'the task needs your answer';
+  return 'the task finished, but the pull request still has conflicts';
 }

@@ -44,6 +44,7 @@ import {
 import {
   createManagerInputSchema,
   managerActionDecisionInputSchema,
+  managerResolveConflictsInputSchema,
   managerActionParamSchema,
   managerCreateTaskInputSchema,
   managerIdParamSchema,
@@ -10960,6 +10961,14 @@ export function createAppParts(deps: ServerDeps) {
         }
       }
       const outcome = await managerEngine.decide(id, actionId, decision, { sid: deviceSid(c.req.header('x-cezar-sid')) }, onlyIfStale === true, choice, proposalChoice, mergeMethod);
+      return 'error' in outcome ? c.json({ error: outcome.error }, outcome.status) : c.json(outcome);
+    })
+    // A merge card's Resolve conflicts: continues the PR's task or starts one; the user's click only.
+    .post('/workspace/managers/:id/actions/:actionId/resolve-conflicts', paramZodValidator(managerActionParamSchema), jsonZodValidator(managerResolveConflictsInputSchema), async (c) => {
+      const { id, actionId } = c.req.valid('param');
+      const input = c.req.valid('json');
+      if (input.mergeWhenResolved && !await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+      const outcome = await managerEngine.resolveConflicts(id, actionId, input);
       return 'error' in outcome ? c.json({ error: outcome.error }, outcome.status) : c.json(outcome);
     })
     // The agent's tools (`cez manager`): scope and the watch refusal live in the engine.
