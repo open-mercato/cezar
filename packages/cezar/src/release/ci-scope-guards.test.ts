@@ -65,6 +65,7 @@ const NOT_SOURCE_READERS = new Set([
   'packages/cezar/src/server/review-publish-real-cards.test.ts',
   'packages/cezar/src/workflows/auth-park.test.ts',
   'packages/cezar/src/workflows/continue-stale-active.test.ts',
+  'packages/cezar/src/workflows/denied-intermediate.test.ts',
   // A `*.testkit.*` child.
   'packages/cezar/src/automations/store.test.ts',
   // Mock agents in `packages/cezar/scripts/` (plus fixtures and temp dirs).
