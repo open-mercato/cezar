@@ -624,6 +624,19 @@ describe('cez manager', () => {
     expect(logs).toHaveLength(autoMerge.outcome === 'fallback' ? 2 : 1);
   });
 
+  it('says CI is still running when the merge waits on checks', async () => {
+    actionsReply = { actionId: 'h1', status: 'pending', waitingOnChecks: true };
+    const { run, logs } = harness();
+    try {
+      expect(await run('merge', '--project', 'alpha', '4')).toBe(0);
+    } finally {
+      actionsReply = undefined;
+    }
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatch(/^waiting on checks: merging #4 has CI still running/);
+    expect(logs[0]).toContain('Tell the user CI is still running');
+  });
+
   it('says so when the proposal is already waiting, instead of claiming a new card', async () => {
     const { run, logs } = harness({}, {}, [{ id: 'a1', at: '2026-11-10T02:00:00.000Z' }]);
     expect(await run('merge', '--project', 'alpha', '4')).toBe(0);

@@ -134,7 +134,7 @@ import {
 import { isReviewPreview, queryScope, REFERENCE_STATUS_MAX, runnerDiscoversModels, type ModelDiscoveryRunner } from '@open-mercato/cezar-api-client'
 import { REVIEW_PROPOSAL_REFRESH_MS } from './review-proposal-refresh'
 import { useProjectScope } from './project-scope-context'
-import { isReferenceStatus } from '@/lib/reference-status'
+import { createReferenceMemory } from './reference-memory'
 import { githubRepoBase } from '@/lib/tasks-table'
 import { normalizeTagsForDisplay } from '@/lib/project-tags'
 import type { ContinueOptions, RepoSyncAction } from './client'
@@ -2735,8 +2735,8 @@ export interface ReferenceStatusEntry {
 export type ReferenceStatusLookup = (ref: ReferenceStatusRequest) => ReferenceStatusEntry
 
 /**
- * Every status this tab has ever learned, by reference — the memory that stops the chips
- * flickering.
+ * Every status the cockpit has learned, by reference — the memory that stops the chips
+ * flickering. Persisted across reloads, tabs and app restarts by `reference-memory.ts`.
  *
  * The queries are keyed by the WHOLE batch (`…/ref-status/40,42/12`), because a batch is what one
  * request covers. That makes the query cache exactly the wrong shape for DISPLAY: type one letter
@@ -2748,169 +2748,17 @@ export type ReferenceStatusLookup = (ref: ReferenceStatusRequest) => ReferenceSt
  * So what is REMEMBERED is per reference, and outlives any one batch, surface or failure. Nothing
  * here is ever invented: an entry appears only when the forge answered with a status for that
  * exact number, and any later answer overwrites it. The cost is bounded staleness — a chip can
- * show the last successful answer while a new one is in flight — which is the same 60 s staleness
+ * show the last successful answer while a new one is in flight — which is the same staleness
  * the cache already accepts, and is strictly better than blanking to a neutral chip that reads as
  * "nothing to see here".
  *
  * Module-level rather than per-hook so the sidebar, the table and the run header share one memory:
  * they routinely paint the same PR, and learning it three times would mean three flickers.
  */
-const rememberedStatuses = new Map<string, ReferenceStatus>(restoreRememberedStatuses())
-/** Bounded like the server's own caches. Insertion-ordered, so the least recently learned goes. */
-const REMEMBERED_MAX = 1000
-
-function rememberStatus(key: string, status: ReferenceStatus): void {
-  if (rememberedStatuses.get(key) === status) return
-  // Re-inserted rather than overwritten, so a status still being looked at stays young in the
-  // eviction order.
-  rememberedStatuses.delete(key)
-  rememberedStatuses.set(key, status)
-  while (rememberedStatuses.size > REMEMBERED_MAX) {
-    const oldest = rememberedStatuses.keys().next().value
-    if (oldest === undefined) break
-    rememberedStatuses.delete(oldest)
-  }
-  scheduleRememberedSave()
-}
-
-/**
- * The same memory, for the conflict axis — the numbers last seen as CONFLICTING.
- *
- * A set of keys rather than a second map, because only `true` is worth carrying: the interesting
- * population is tiny (a conflicting PR is the exception), and a key's absence already means the
- * one thing `undefined` has to mean everywhere else here — nothing is known. `rememberConflict`
- * deletes on a `false` answer, so a resolved conflict stops painting on the very next response
- * rather than lingering the way an un-cleared flag would.
- */
-const rememberedConflicts = new Set<string>(restoreRememberedConflicts())
-
-/** References whose real kind differs from the asked one (an issue ref naming a PR), so the chip
- *  keeps the PR's treatment between answers — and across a reload, beside the status it explains. */
-const rememberedKinds = new Map<string, 'PR' | 'Issue'>(restoreRememberedKinds())
-
-function rememberKind(key: string, kind: 'PR' | 'Issue' | undefined): void {
-  if (rememberedKinds.get(key) === kind) return
-  if (kind) rememberedKinds.set(key, kind)
-  else rememberedKinds.delete(key)
-  while (rememberedKinds.size > REMEMBERED_MAX) {
-    const oldest = rememberedKinds.keys().next().value
-    if (oldest === undefined) break
-    rememberedKinds.delete(oldest)
-  }
-  scheduleRememberedSave()
-}
-
-function rememberConflict(key: string, conflicting: boolean): void {
-  if (rememberedConflicts.has(key) === conflicting) return
-  if (conflicting) {
-    rememberedConflicts.add(key)
-    // Bounded on the same terms as the statuses; insertion-ordered, so the oldest goes first.
-    while (rememberedConflicts.size > REMEMBERED_MAX) {
-      const oldest = rememberedConflicts.values().next().value
-      if (oldest === undefined) break
-      rememberedConflicts.delete(oldest)
-    }
-  } else {
-    rememberedConflicts.delete(key)
-  }
-  scheduleRememberedSave()
-}
-
-/**
- * …and the same memory across a RELOAD, in `sessionStorage`.
- *
- * Without it a refresh repaints every chip neutral and then colours them in a beat later, which is
- * the "first we see the fallback, then it changes" flicker one level up from the one the in-memory
- * map fixed. The statuses are already on this machine; making the user watch them arrive again is
- * a choice, not a constraint.
- *
- * `sessionStorage`, not `localStorage`, and that is the safety bound: it dies with the tab, so the
- * oldest thing this can paint is from earlier in the same sitting — never a status from last week
- * shown with confidence on a cold morning. A live answer replaces it within one round trip either
- * way, and the tooltip labels a value as `last known` whenever the forge cannot be reached.
- *
- * Everything here is best-effort: private-mode quota errors, a disabled storage, a payload from a
- * future version — all degrade to the pre-persistence behaviour rather than breaking the cockpit.
- */
-const REMEMBERED_STORAGE_KEY = 'cez.reference-statuses.v1'
-/** The conflict axis, under its own key rather than inside the payload above: the status file's
- *  format is read by every bundle that has ever run in this tab, and widening its entries would
- *  make an older one discard every status it found there. A key it has never heard of it simply
- *  never reads. */
-const REMEMBERED_CONFLICTS_STORAGE_KEY = 'cez.reference-conflicts.v1'
-/** The real-kind overrides, under their own key for the same reason. */
-const REMEMBERED_KINDS_STORAGE_KEY = 'cez.reference-kinds.v1'
-
-/** Exported for tests: it runs once at module load, which is not a moment a test can observe. */
-export function restoreRememberedStatuses(): [string, ReferenceStatus][] {
-  try {
-    const raw = globalThis.sessionStorage?.getItem(REMEMBERED_STORAGE_KEY)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (entry): entry is [string, ReferenceStatus] =>
-        // The status is checked against the vocabulary this bundle knows, not merely against
-        // `string`: the payload may have been written by a NEWER cockpit in this same tab (it
-        // survives reloads, and a server rollback does not clear it), and a value added after
-        // this bundle shipped must degrade to the neutral chip rather than be painted with a
-        // presentation that does not exist.
-        Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && isReferenceStatus(entry[1]),
-    )
-  } catch {
-    return []
-  }
-}
-
-/** Exported for tests, like its sibling. A key list, and anything else in the slot is ignored —
- *  the file is best-effort in every direction. */
-export function restoreRememberedKinds(): [string, 'PR' | 'Issue'][] {
-  try {
-    const raw = globalThis.sessionStorage?.getItem(REMEMBERED_KINDS_STORAGE_KEY)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (entry): entry is [string, 'PR' | 'Issue'] =>
-        Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && (entry[1] === 'PR' || entry[1] === 'Issue'),
-    )
-  } catch {
-    return []
-  }
-}
-
-export function restoreRememberedConflicts(): string[] {
-  try {
-    const raw = globalThis.sessionStorage?.getItem(REMEMBERED_CONFLICTS_STORAGE_KEY)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter((key): key is string => typeof key === 'string')
-  } catch {
-    return []
-  }
-}
-
-let rememberedSave: ReturnType<typeof setTimeout> | undefined
-function scheduleRememberedSave(): void {
-  // Coalesced: a table's worth of statuses arrives as one response and would otherwise stringify
-  // the whole map once per reference.
-  if (rememberedSave !== undefined) return
-  rememberedSave = setTimeout(() => {
-    rememberedSave = undefined
-    try {
-      globalThis.sessionStorage?.setItem(REMEMBERED_STORAGE_KEY, JSON.stringify([...rememberedStatuses]))
-      // One timer, two slots: both are written by the same responses, so a second scheduler would
-      // only mean a second stringify pass over the same arrival.
-      globalThis.sessionStorage?.setItem(
-        REMEMBERED_CONFLICTS_STORAGE_KEY,
-        JSON.stringify([...rememberedConflicts]),
-      )
-      globalThis.sessionStorage?.setItem(REMEMBERED_KINDS_STORAGE_KEY, JSON.stringify([...rememberedKinds]))
-    } catch {
-      // Quota, private mode, storage disabled — the in-memory map still works.
-    }
-  }, 250)
+const referenceMemory = createReferenceMemory()
+if (typeof window !== 'undefined') {
+  // The debounced write must not be lost when the tab or desktop window closes.
+  window.addEventListener('pagehide', () => referenceMemory.flush())
 }
 
 /**
@@ -2952,10 +2800,10 @@ export function rememberReferenceStatuses(
 ): void {
   for (const [projectId, buckets] of Object.entries(byProject)) {
     for (const [number, status] of Object.entries(buckets.prs)) {
-      rememberStatus(refStatusKey({ projectId, kind: 'PR', number: Number(number) }), status)
+      referenceMemory.learnStatus(refStatusKey({ projectId, kind: 'PR', number: Number(number) }), status)
     }
     for (const [number, status] of Object.entries(buckets.issues)) {
-      rememberStatus(refStatusKey({ projectId, kind: 'Issue', number: Number(number) }), status)
+      referenceMemory.learnStatus(refStatusKey({ projectId, kind: 'Issue', number: Number(number) }), status)
     }
   }
 }
@@ -2963,18 +2811,12 @@ export function rememberReferenceStatuses(
 /** Test-only: the memory is module-level AND persisted, so one case's statuses would leak into
  *  the next — and, without clearing the store, into the next run of the suite. */
 export function __clearRememberedStatusesForTests(): void {
-  rememberedStatuses.clear()
-  rememberedConflicts.clear()
-  rememberedKinds.clear()
-  clearTimeout(rememberedSave)
-  rememberedSave = undefined
-  try {
-    globalThis.sessionStorage?.removeItem(REMEMBERED_STORAGE_KEY)
-    globalThis.sessionStorage?.removeItem(REMEMBERED_CONFLICTS_STORAGE_KEY)
-    globalThis.sessionStorage?.removeItem(REMEMBERED_KINDS_STORAGE_KEY)
-  } catch {
-    // Nothing to clear.
-  }
+  referenceMemory.clear()
+}
+
+/** Test-only: write the debounced snapshot now. */
+export function __flushRememberedStatusesForTests(): void {
+  referenceMemory.flush()
 }
 
 /**
@@ -3077,11 +2919,12 @@ export function useReferenceStatuses(
         const key = refStatusKey(ref)
         // Whatever this request says, the last thing we learned about this reference stands until
         // a NEWER answer replaces it.
-        const remembered = rememberedStatuses.get(key)
+        const memory = referenceMemory.get(key)
+        const remembered = memory?.status
         // Same rule as the status, one axis over: the last thing we were told stands until a
         // newer answer replaces it, and `undefined` stays available to mean "never told".
-        const rememberedConflict = rememberedConflicts.has(key) ? true : undefined
-        const rememberedKind = rememberedKinds.get(key)
+        const rememberedConflict = memory?.conflicting
+        const rememberedKind = memory?.kind
         const kindOf = rememberedKind ? { kind: rememberedKind } : {}
         if (data?.available) {
           // Either bucket. A repository numbers its issues and pull requests from one sequence, so
@@ -3142,9 +2985,7 @@ export function useReferenceStatuses(
   // Committed answers only: a render React throws away must not teach the shared memory.
   useEffect(() => {
     for (const { key, status, conflicting, kind } of learned) {
-      rememberStatus(key, status)
-      rememberKind(key, kind)
-      if (conflicting !== undefined) rememberConflict(key, conflicting)
+      referenceMemory.learn(key, { status, ...(conflicting !== undefined ? { conflicting } : {}), ...(kind ? { kind } : {}) })
     }
   }, [learned])
 
@@ -3155,13 +2996,12 @@ export function useReferenceStatuses(
       if (current) return current
       // Not in any batch on this surface — past the cap, or asked about by a different surface
       // that has since unmounted. Whatever was learned then is still the best answer there is.
-      const remembered = rememberedStatuses.get(key)
-      const kind = rememberedKinds.get(key)
+      const remembered = referenceMemory.get(key)
       return {
         state: 'idle',
-        ...(remembered ? { status: remembered } : {}),
-        ...(rememberedConflicts.has(key) ? { conflicting: true } : {}),
-        ...(kind ? { kind } : {}),
+        ...(remembered?.status ? { status: remembered.status } : {}),
+        ...(remembered?.conflicting ? { conflicting: true } : {}),
+        ...(remembered?.kind ? { kind: remembered.kind } : {}),
       }
     },
     [byRef],

@@ -16,6 +16,7 @@
  */
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
+import { PREPARE_OUTPUT_MAX_KB, PREPARE_TIMEOUT_MAX_SEC, PREPARE_TIMEOUT_MIN_SEC, type AutomationRunResponse, type PrepareTryResponse } from '@open-mercato/cezar-contract';
 import { trackerAutomationOptionsSchema, MAX_AUTOMATION_SCHEDULES, isValidTimeZone, localTimeZone, parseScheduleDate, scheduleFromCron, scheduleLabel, scheduleOccurrencesBetween, scheduleSentence, schedulesOf, scheduleTimingIssue, type AutomationSchedule, type AutomationResponse, type AutomationsResponse, type AutomationsFile, type AutomationImportPreview, type AutomationImportResolutions, type AutomationImportResult, type AutomationReport, type AutomationReportMode } from '@open-mercato/cezar-contract';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
@@ -55,10 +56,15 @@ const USAGE = `cez automation — create and manage automations (GitHub/Jira/Lin
                      [--model <m>] [--autonomous | --no-autonomous] [--dispatch [--max-subtasks N] [--review-child]]
                      [--label <l>]... [--author <a>]... [--enable]
                      [--report-to-manager [--manager <id>] [--report-mode post-result|failure-only|none]]
+                     [--run "<cmd>" [--json-output] [--cwd project|worktree] [--timeout <sec>] [--env K=V]...
+                      [--max-output-kb N] [--agent-when output|failure|always]]
                                                 the same, from flags: --cron takes a standard five-field expression
                                                 (minute hour day-of-month month day-of-week; L = last day of the month),
                                                 repeat it for several schedules (at most 16); runs at most every 5 minutes.
                                                 --tz pins an IANA zone (default: the cockpit machine's zone)
+                                                --run (schedules only) runs a prepare script first. Its stdout is
+                                                {{script.output}} in the prompt. With the default gate, empty output
+                                                skips the agent. --run without --prompt runs the script by itself.
   cez automation cron "<expr>"... [--tz <zone>] [--count N]
                                                 check expressions without creating anything: prints the sentence the
                                                 cockpit shows and the next N runs (default 5); needs no cockpit
@@ -67,15 +73,19 @@ const USAGE = `cez automation — create and manage automations (GitHub/Jira/Lin
                                                 use this project's configured tracker; only advertised events are accepted
   cez automation update <id> [--file | --json] [--tz <zone> | --clear-tz]
                                                 replace the definition's editable keys (name, description, kind,
-                                                events, intervalSeconds, filters, schedule, schedules, timeZone, task);
+                                                events, intervalSeconds, filters, schedule, schedules, timeZone, task, prepare);
                                                 omitted keys keep their value; an explicit schedule replaces the whole
                                                 list; --clear-tz (or "timeZone": null) unpins the zone
+                                                and "prepare": null removes the prepare script
   cez automation report <id> [--manager <id>] [--mode post-result|failure-only|none] | --unlink
                                                 post each finished run to a manager's chat (no flags: show the link);
                                                 create and add take --report-to-manager [--manager <id>] [--report-mode m]
   cez automation check <id> [--execute]         event poll: run the filter now — preview counts matches and launches
                                                 nothing, --execute launches a task per match exactly as a poll would
   cez automation run <id>                       schedule: launch it once, now, by hand (paused or not)
+  cez automation try (<id> | --run "<cmd>" [--json-output] [--cwd project|worktree] [--timeout <sec>] [--prompt <text>])
+                                                run a prepare script now and print its verdict and the prompt the
+                                                agent would get; launches nothing
   cez automation list [--json]                  every automation of this project, with state and counts
   cez automation show <id>                      one definition with its runtime state, as JSON
   cez automation enable <id>                    enable it from a current-time baseline (the backlog is never launched)
@@ -91,7 +101,55 @@ const CHECK_POLL_MS = 500;
 const CHECK_TIMEOUT_MS = 120_000;
 
 /** The keys `PUT /automations/:id` accepts besides `enabled` and `expectedRevision`. */
-const EDITABLE_KEYS = ['name', 'description', 'kind', 'events', 'intervalSeconds', 'filters', 'schedule', 'schedules', 'timeZone', 'trackerTrigger', 'task'] as const;
+const EDITABLE_KEYS = ['name', 'description', 'kind', 'events', 'intervalSeconds', 'filters', 'schedule', 'schedules', 'timeZone', 'trackerTrigger', 'task', 'prepare'] as const;
+
+const PREPARE_FLAGS = {
+  run: { type: 'string' }, 'json-output': { type: 'boolean', default: false }, cwd: { type: 'string' }, timeout: { type: 'string' },
+  env: { type: 'string', multiple: true }, 'max-output-kb': { type: 'string' }, 'agent-when': { type: 'string' },
+} as const;
+
+/** `--run` and its companions as a `prepare` block (spec 2026-12-15-automation-prepare-scripts). */
+export function prepareFromFlags(values: {
+  run?: string; 'json-output'?: boolean; cwd?: string; timeout?: string; env?: string[]; 'max-output-kb'?: string; 'agent-when'?: string;
+}, hasPrompt: boolean): Record<string, unknown> | undefined {
+  const companions = values['json-output'] || values.cwd !== undefined || values.timeout !== undefined || values.env?.length || values['max-output-kb'] !== undefined || values['agent-when'] !== undefined;
+  if (!values.run?.trim()) {
+    if (companions) throw new Error('--json-output, --cwd, --timeout, --env, --max-output-kb and --agent-when go with --run');
+    return undefined;
+  }
+  const prepare: Record<string, unknown> = { run: values.run.trim() };
+  if (values['json-output']) prepare.output = 'json';
+  if (values.cwd !== undefined) {
+    if (values.cwd !== 'project' && values.cwd !== 'worktree') throw new Error('--cwd must be project or worktree');
+    prepare.cwd = values.cwd;
+  }
+  const int = (flag: string, value: string | undefined, min: number, max: number) => {
+    if (value === undefined) return undefined;
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${flag} wants a whole number from ${min} to ${max}`);
+    return n;
+  };
+  const timeoutSec = int('--timeout', values.timeout, PREPARE_TIMEOUT_MIN_SEC, PREPARE_TIMEOUT_MAX_SEC);
+  if (timeoutSec !== undefined) prepare.timeoutSec = timeoutSec;
+  const maxOutputKb = int('--max-output-kb', values['max-output-kb'], 1, PREPARE_OUTPUT_MAX_KB);
+  if (maxOutputKb !== undefined) prepare.maxOutputKb = maxOutputKb;
+  if (values.env?.length) {
+    const env: Record<string, string> = {};
+    for (const pair of values.env) {
+      const at = pair.indexOf('=');
+      if (at <= 0) throw new Error(`--env wants NAME=value, not "${pair}"`);
+      env[pair.slice(0, at)] = pair.slice(at + 1);
+    }
+    prepare.env = env;
+  }
+  const when = values['agent-when'];
+  if (when !== undefined && !(['output', 'failure', 'always'] as string[]).includes(when)) throw new Error('--agent-when must be output, failure or always');
+  if (!hasPrompt) {
+    if (when !== undefined) throw new Error('--agent-when needs --prompt: it says when the agent starts');
+    prepare.agentWhen = 'never';
+  } else if (when) prepare.agentWhen = when;
+  return prepare;
+}
 
 function base(env: AutomationCliEnv): { url: string; scope: string; projectId?: string } | null {
   const url = env.CEZ_API_URL?.replace(/\/+$/, '');
@@ -249,12 +307,16 @@ export function bodyFromAddFlags(values: {
   name?: string; cron?: string | string[]; tz?: string; at?: string; on?: string; every?: string; prompt?: string; kind?: string; 'to-status'?: string[]; 'changed-label'?: string[]; 'require-label'?: string[];
   workflow?: string; runner?: string; model?: string; autonomous?: boolean; 'no-autonomous'?: boolean;
   dispatch?: boolean; 'max-subtasks'?: string; 'review-child'?: boolean; label?: string[]; author?: string[]; enable?: boolean;
+  run?: string; 'json-output'?: boolean; cwd?: string; timeout?: string; env?: string[]; 'max-output-kb'?: string; 'agent-when'?: string;
 }, prompt: string): Record<string, unknown> {
   if (!values.name?.trim()) throw new Error('--name is required');
-  if (!prompt.trim()) throw new Error('--prompt (or --prompt-file) is required');
+  const hasPrompt = Boolean(prompt.trim());
+  const prepare = prepareFromFlags(values, hasPrompt);
+  if (!hasPrompt && !prepare) throw new Error('--prompt (or --prompt-file) is required, or --run for a script-only automation');
   const crons = values.cron === undefined ? [] : Array.isArray(values.cron) ? values.cron : [values.cron];
-  if (crons.length && values.at) throw new Error('give --cron (a recurring schedule) OR --at (one run), not both');
+  if (crons.length && values.at !== undefined) throw new Error('give --cron (a recurring schedule) OR --at (one run), not both');
   const timed = crons.length > 0 || values.at !== undefined;
+  if (prepare && !timed) throw new Error('--run works with a schedule: give --cron or --at');
   if (timed && values.on) throw new Error(`give --${crons.length ? 'cron' : 'at'} (a schedule) OR --on (a GitHub poll), not both`);
   if (!timed && !values.on) throw new Error('give --cron "<expr>" or --at "<YYYY-MM-DD HH:MM>" for a schedule, or --on <event> for a GitHub poll');
   if (values.tz !== undefined && !timed) throw new Error('--tz applies to --cron and --at only');
@@ -280,7 +342,7 @@ export function bodyFromAddFlags(values: {
     task.dispatch = dispatch;
   }
   const body: Record<string, unknown> = { name: values.name.trim(), task };
-  if (values.at) {
+  if (values.at !== undefined) {
     const schedule = parseAt(values.at);
     if (!schedule) throw new Error(`--at "${values.at}" is not a date and time; give "YYYY-MM-DD HH:MM" in the cockpit's time zone (or --tz), e.g. --at "2026-10-05 23:00"`);
     body.kind = 'schedule';
@@ -316,6 +378,7 @@ export function bodyFromAddFlags(values: {
     if (values.author?.length) filters.authors = values.author;
     body.filters = filters;
   }
+  if (prepare) body.prepare = prepare;
   if (values.enable) body.enable = true;
   return body;
 }
@@ -387,8 +450,11 @@ export async function runAutomationCommand(
     }, env));
     return 2;
   }
+  // An agent's call says so: the cockpit then refuses to enable a prepare script (spec
+  // 2026-12-15-automation-prepare-scripts § Safety). A guard rail for agents, not a boundary.
+  const agent = env.CEZ_TASK_ID ? 'task' : env.CEZ_MANAGER_ID || options.neverEnable ? 'manager' : undefined;
   const json = async (url: string, init?: RequestInit): Promise<Response> =>
-    io.fetch(url, { ...init, headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) } });
+    io.fetch(url, { ...init, headers: { 'content-type': 'application/json', ...(agent ? { 'x-cez-agent': agent } : {}), ...(init?.headers ?? {}) } });
   const sleep = io.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   /** `create` and `add` share one POST and one report; the flags only differ in how the body is built. */
   const createFrom = async (requested: Record<string, unknown>): Promise<number> => {
@@ -441,6 +507,7 @@ export async function runAutomationCommand(
             label: { type: 'string', multiple: true }, author: { type: 'string', multiple: true },
             enable: { type: 'boolean', default: false },
             ...REPORT_FLAGS,
+            ...PREPARE_FLAGS,
           },
         });
         if (values.prompt && values['prompt-file']) {
@@ -510,9 +577,44 @@ export async function runAutomationCommand(
         if (!id) throw new Error('an automation id is required: cez automation run <id>');
         const response = await json(`${api.scope}/automations/${encodeURIComponent(id)}/run`, { method: 'POST' });
         if (!response.ok) throw new Error(`run refused — ${await readError(response)}`);
-        const { runId } = (await response.json()) as { runId: string };
-        io.log(`started automation ${id} by hand — task ${runId} is queued; the definition's schedule and enabled state are unchanged`);
+        const reply = (await response.json()) as AutomationRunResponse;
+        const runId = 'runId' in reply ? reply.runId : undefined;
+        io.log(runId
+          ? `started automation ${id} by hand — task ${runId} is queued; the definition's schedule and enabled state are unchanged`
+          : `started automation ${id} by hand — its prepare script is running; the log shows whether an agent started`);
         io.log(`cockpit: ${pageUrl(api, id)}`);
+        return 0;
+      }
+      case 'try': {
+        const { values, positionals } = parseArgs({
+          args: rest,
+          allowPositionals: true,
+          options: { ...PREPARE_FLAGS, prompt: { type: 'string' } },
+        });
+        let prepare: Record<string, unknown> | undefined;
+        let prompt = values.prompt;
+        if (positionals[0]) {
+          const response = await json(`${api.scope}/automations/${encodeURIComponent(positionals[0])}`);
+          if (!response.ok) throw new Error(`no such automation — ${await readError(response)}`);
+          const { automation } = (await response.json()) as AutomationResponse;
+          if (!automation.prepare) throw new Error(`${automation.id} has no prepare script`);
+          const { pins: _pins, ...rest } = automation.prepare;
+          prepare = rest;
+          prompt ??= automation.task.prompt;
+        } else {
+          prepare = prepareFromFlags(values, Boolean(prompt?.trim()));
+          if (!prepare) throw new Error('give an automation id or --run "<cmd>"');
+        }
+        const response = await json(`${api.scope}/automations/prepare/try`, { method: 'POST', body: JSON.stringify({
+          prepare, ...(prompt ? { prompt } : {}), ...(positionals[0] ? { automationId: positionals[0] } : {}),
+        }) });
+        if (!response.ok) throw new Error(`try refused — ${await readError(response)}`);
+        const result = (await response.json()) as PrepareTryResponse;
+        const verdict = result.verdict === 'work' ? 'work found' : result.verdict === 'nothing' ? 'nothing to do' : `failed (exit ${result.exitCode}${result.timedOut ? ', timed out' : ''})`;
+        io.log(`${verdict} in ${(result.durationMs / 1000).toFixed(1)} s — ${result.agentStarts ? 'the agent would start' : 'no agent would start'}${result.summary ? `: ${result.summary}` : ''}`);
+        if (result.stdout.trim()) io.log(`\nstdout:\n${result.stdout.trim()}`);
+        if (result.verdict === 'failed' && result.stderr.trim()) io.log(`\nstderr:\n${result.stderr.trim()}`);
+        if (result.prompt) io.log(`\nprompt the agent would get:\n${result.prompt}`);
         return 0;
       }
       case 'update': {
@@ -545,6 +647,9 @@ export async function runAutomationCommand(
         if ('schedule' in patch && !('schedules' in patch)) delete body.schedules;
         if ('schedules' in patch && !('schedule' in patch)) delete body.schedule;
         if (clearZone) delete body.timeZone;
+        // `"prepare": null` removes the script; the stored pins are the cockpit's, never sent back.
+        if (body.prepare === null) delete body.prepare;
+        else if (isRecord(body.prepare)) { const { pins: _pins, ...rest } = body.prepare; body.prepare = rest; }
         // A PUT restates `enabled` (an edit may not silently pause a running automation) and
         // echoes the revision it read, so a concurrent edit in the cockpit is a 409, not a clobber.
         withTrackerAccess(body, automation);

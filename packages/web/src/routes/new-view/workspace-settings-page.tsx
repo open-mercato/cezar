@@ -565,6 +565,25 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
               )
             })}
           </div>
+          {mergeModeOf(mergeProposals) !== 'off' && (
+            <label className="mt-2.5 flex cursor-pointer gap-2.5 text-ui" data-slot="merge-wait-for-checks">
+              <input
+                type="checkbox"
+                checked={workspace.mergeWaitForChecks === true}
+                disabled={update.isPending}
+                className="mt-0.5 size-4 shrink-0 accent-primary"
+                onChange={(event) => patchWorkspace({ mergeWaitForChecks: event.target.checked })}
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium text-foreground">Wait for checks to finish</span>
+                <span className="block text-meta text-muted-foreground">
+                  {mergeModeOf(mergeProposals) === 'auto'
+                    ? 'Merges once a pull request’s checks finish, with no card while they run.'
+                    : 'No merge card while a pull request’s checks are running; it appears once they finish.'}
+                </span>
+              </span>
+            </label>
+          )}
           {mergeModeOf(mergeProposals) === 'auto' && (
             <label className="mt-2.5 flex cursor-pointer gap-2.5 text-ui" data-slot="merge-without-review">
               <input

@@ -114,6 +114,20 @@ describe('WorkspaceSettingsPage Merges', () => {
     expect(updateMutate).toHaveBeenCalledWith({ mergeWithoutReview: true }, expect.anything())
   })
 
+  it('offers waiting for checks under Ask first and Merge automatically, off by default', () => {
+    renderWith('off')
+    expect(document.querySelector('[data-slot="merge-wait-for-checks"]')).toBeNull()
+    cleanup()
+    renderWith('card')
+    const box = screen.getByRole('checkbox', { name: /Wait for checks to finish/ }) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    expect(updateMutate).toHaveBeenCalledWith({ mergeWaitForChecks: true }, expect.anything())
+    cleanup()
+    renderWith('auto')
+    expect(screen.getByRole('checkbox', { name: /Wait for checks to finish/ })).toBeTruthy()
+  })
+
   it.each([['chip', 'card'], ['auto', 'auto'], ['off', 'off']] as const)('shows a stored %s as %s', (stored, shown) => {
     renderWith(stored)
     expect(document.querySelector<HTMLInputElement>('input[name="merge-mode"]:checked')?.value).toBe(shown)

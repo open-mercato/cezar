@@ -55,7 +55,7 @@ const DATA: AutomationsResponse = {
   available: true,
   scheduler: { state: 'idle' },
   timeZone: 'Europe/Warsaw',
-  stats: { runs: 0, failed: 0, agentSeconds: 0 },
+  stats: { runs: 0, failed: 0, agentSeconds: 0, agentRunsAvoided: 0, scriptSeconds: 0 },
   automations: [],
 }
 
@@ -137,6 +137,22 @@ function renderEditor(props: Partial<Parameters<typeof AutomationEditor>[0]> = {
 
 const sourcePill = () => screen.getByRole('button', { name: 'Choose a skill or workflow' })
 const saveButton = () => screen.getByRole('button', { name: /^Save/ })
+
+it.each([null, { run: 'bash scripts/audit.sh' }])('locks script mode changes and Try it outside the local cockpit (%j)', async (prepare) => {
+  const sent = stubFetch({ 'GET /api/v1/health': () => jsonResponse({ ...health(), capabilities: { ...health().capabilities, localHandoff: false } }) })
+  renderEditor({ automation: { ...EXISTING, ...(prepare ? { prepare } : {}) } })
+  await screen.findByText('Edit and try prepare scripts in the local cockpit.')
+  const unavailableMode = screen.getByRole('radio', { name: prepare ? /Agent only/ : /Script → agent/ })
+  expect(unavailableMode).toHaveProperty('disabled', true)
+  fireEvent.click(unavailableMode)
+  if (prepare) {
+    const tryButton = screen.getByRole('button', { name: 'Try it' })
+    expect(tryButton.closest('fieldset')?.disabled).toBe(true)
+    fireEvent.click(tryButton)
+  }
+  expect(screen.getByRole('radio', { name: prepare ? /Script → agent/ : /Agent only/ }).getAttribute('aria-checked')).toBe('true')
+  expect(sent.some(request => request.path.includes('/prepare/try'))).toBe(false)
+})
 const fillRequired = (name = 'Nightly bump', prompt = 'Bump the deps.') => {
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: name } })
   fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: prompt } })

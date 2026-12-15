@@ -1,4 +1,4 @@
-import { cronOf, hm, normalizeSchedule, type AutomationDefinition, type AutomationDispatch, type AutomationEvent, type AutomationFilters, type AutomationSchedule } from '@open-mercato/cezar-api-client'
+import { cronOf, hm, normalizeSchedule, type AutomationDefinition, type AutomationDispatch, type AutomationEvent, type AutomationFilters, type AutomationSchedule, type PrepareInput } from '@open-mercato/cezar-api-client'
 
 /**
  * The editor's "Copy as CLI" card (spec 2026-09-14-automations-redesign Q1): the flag form of
@@ -21,6 +21,8 @@ export interface CliDefinition {
   events?: AutomationEvent[]
   intervalSeconds?: number
   filters?: Partial<AutomationFilters>
+  /** A prepare script (spec 2026-12-15-automation-prepare-scripts); always printed as JSON. */
+  prepare?: PrepareInput
   task: {
     prompt: string
     workflow?: string
@@ -51,7 +53,7 @@ export function everyFlag(seconds: number): string {
 export function flagExpressible(definition: CliDefinition): boolean {
   // Several recurring schedules are one repeated `--cron`; a one-time run is `--at` and stands alone.
   if (definition.schedules && definition.schedules.length > 1 && definition.schedules.some((s) => s.type === 'once')) return false
-  if (definition.kind === 'tracker') return false
+  if (definition.kind === 'tracker' || definition.prepare) return false
   if (definition.kind === 'schedule') return !!definition.schedule && (definition.schedule.type !== 'once' || !!definition.schedule.date)
   if (!definition.events?.length) return false
   const filters = definition.filters ?? {}
@@ -104,6 +106,7 @@ export function cliJsonOf(definition: CliDefinition): string {
       : definition.kind === 'tracker'
         ? { trackerTrigger: definition.trackerTrigger ? { ...definition.trackerTrigger, access: { version: 1, writes: [] } } : undefined, intervalSeconds: definition.intervalSeconds ?? 1800, filters: { lookbackDays: 7, maxRecords: 25, ...definition.filters } }
         : { events: definition.events, intervalSeconds: definition.intervalSeconds ?? 300, filters: { lookbackDays: 7, maxRecords: 25, ...definition.filters } }),
+    ...(definition.prepare ? { prepare: definition.prepare } : {}),
     task: definition.task,
     ...(definition.enable && !trackerCliNeedsReview(definition) ? { enable: true } : {}),
   }

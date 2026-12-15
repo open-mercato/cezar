@@ -57,7 +57,7 @@ describe('automationStats', () => {
   it('sums this week from provenance-linked runs and rolls 7 days per row', () => {
     const result = automationStats({ definitions, logs, runs, now: NOW, timeZone: WARSAW, costMetrics: true });
     // This week: r1 (20 min), r2 (10 min, failed), r4 (60 min so far). r3 is last week, r5 is nobody's.
-    expect(result.week).toEqual({ runs: 3, failed: 1, agentSeconds: 90 * 60, costUsd: 0.94 });
+    expect(result.week).toEqual({ runs: 3, failed: 1, agentSeconds: 90 * 60, agentRunsAvoided: 0, scriptSeconds: 0, costUsd: 0.94 });
     expect(result.rows.get('a1')).toEqual({
       runs7d: 2,
       costUsd7d: 1.45,
@@ -72,7 +72,7 @@ describe('automationStats', () => {
 
   it('drops every dollar figure when cost metrics are off', () => {
     const result = automationStats({ definitions, logs, runs, now: NOW, timeZone: WARSAW, costMetrics: false });
-    expect(result.week).toEqual({ runs: 3, failed: 1, agentSeconds: 90 * 60 });
+    expect(result.week).toEqual({ runs: 3, failed: 1, agentSeconds: 90 * 60, agentRunsAvoided: 0, scriptSeconds: 0 });
     expect(result.rows.get('a1')).toEqual({ runs7d: 2, lastRun: { runId: 'r1', status: 'done', ts: iso(Date.parse('2026-09-14T02:00:00Z')) } });
   });
 
@@ -85,7 +85,7 @@ describe('automationStats', () => {
 
     it('counts a queued run that never started, but adds no agent time', () => {
       expect(week([run({ id: 'q', status: 'queued', createdAt: iso(NOW - 2 * H), ...trigger('a1') })]))
-        .toEqual({ runs: 1, failed: 0, agentSeconds: 0 });
+        .toEqual({ runs: 1, failed: 0, agentSeconds: 0, agentRunsAvoided: 0, scriptSeconds: 0 });
     });
 
     it('never goes backwards when queued work starts', () => {
@@ -97,7 +97,7 @@ describe('automationStats', () => {
 
     it('adds no agent time for a run cancelled before it started', () => {
       expect(week([run({ id: 'c', status: 'cancelled', createdAt: iso(NOW - 2 * H), finishedAt: iso(NOW), ...trigger('a1') })]))
-        .toEqual({ runs: 1, failed: 0, agentSeconds: 0 });
+        .toEqual({ runs: 1, failed: 0, agentSeconds: 0, agentRunsAvoided: 0, scriptSeconds: 0 });
     });
 
     it('keeps the measured time of a run cancelled after it started', () => {
@@ -122,7 +122,7 @@ describe('automationStats', () => {
 
     it('keeps the history of a removed or replaced automation in the week total', () => {
       const retired = run({ id: 'r', status: 'done', startedAt: iso(NOW - 2 * H), finishedAt: iso(NOW - 90 * 60_000), costUsd: 0.5, ...trigger('gone') });
-      expect(week([retired], [])).toEqual({ runs: 1, failed: 0, agentSeconds: 30 * 60 });
+      expect(week([retired], [])).toEqual({ runs: 1, failed: 0, agentSeconds: 30 * 60, agentRunsAvoided: 0, scriptSeconds: 0 });
       const result = automationStats({ definitions: [], logs: [], runs: [retired], now: NOW, timeZone: WARSAW, costMetrics: true });
       expect(result.week.costUsd).toBe(0.5);
       expect(result.rows.size).toBe(0); // no row for a definition that no longer exists
@@ -131,7 +131,24 @@ describe('automationStats', () => {
 
   it('answers zeros for an automation that never launched', () => {
     const result = automationStats({ definitions: [{ id: 'new' } as AutomationDefinition], logs: [], runs: [], now: NOW, timeZone: WARSAW, costMetrics: true });
-    expect(result.week).toEqual({ runs: 0, failed: 0, agentSeconds: 0, costUsd: 0 });
+    expect(result.week).toEqual({ runs: 0, failed: 0, agentSeconds: 0, agentRunsAvoided: 0, scriptSeconds: 0, costUsd: 0 });
     expect(result.rows.get('new')).toEqual({ runs7d: 0, costUsd7d: 0 });
+  });
+});
+
+describe('prepare scripts (spec 2026-12-15-automation-prepare-scripts)', () => {
+  it('counts agent runs avoided and script time apart from agent time and cost', () => {
+    const prepared = [{ id: 'p1', name: 'Review new PRs', kind: 'schedule', prepare: { run: 'scripts/new-prs.sh' } }] as unknown as AutomationDefinition[];
+    const script = (verdict: 'work' | 'nothing' | 'failed', durationMs: number) => ({ verdict, exitCode: verdict === 'failed' ? 1 : 0, durationMs });
+    const rows: AutomationLogRecord[] = [
+      { seq: 1, ts: iso(NOW - 3 * H), automationId: 'p1', revision: 1, result: 'nothing-to-do', script: script('nothing', 4_000) },
+      { seq: 2, ts: iso(NOW - 2 * H), automationId: 'p1', revision: 1, result: 'nothing-to-do', script: script('nothing', 6_000) },
+      { seq: 3, ts: iso(NOW - H), automationId: 'p1', revision: 1, result: 'failed', script: script('failed', 2_000) },
+      // Last week: outside the strip.
+      { seq: 4, ts: iso(Date.parse('2026-09-11T14:00:00Z')), automationId: 'p1', revision: 1, result: 'nothing-to-do', script: script('nothing', 9_000) },
+    ];
+    const result = automationStats({ definitions: prepared, logs: rows, runs: [], now: NOW, timeZone: WARSAW, costMetrics: true });
+    expect(result.week).toEqual({ runs: 0, failed: 0, agentSeconds: 0, agentRunsAvoided: 2, scriptSeconds: 12, costUsd: 0 });
+    expect(result.rows.get('p1')).toMatchObject({ runs7d: 0, checks7d: 4 });
   });
 });

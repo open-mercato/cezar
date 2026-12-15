@@ -733,7 +733,11 @@ export async function runManagerCommand(
    */
   const propose = async (body: { action: Record<string, unknown>; reason?: string }, what: string) => {
     const before = await call<{ messages: Array<{ id: string; at: string }> }>('/messages?pending=1&limit=500');
-    const proposed = await call<{ actionId: string; replaced?: string[]; alsoWaitingIn?: string[]; surfaced?: true; autoMerge?: { outcome: string; result: string } }>('/actions', { method: 'POST', body });
+    const proposed = await call<{ actionId: string; replaced?: string[]; alsoWaitingIn?: string[]; surfaced?: true; waitingOnChecks?: true; autoMerge?: { outcome: string; result: string } }>('/actions', { method: 'POST', body });
+    if (proposed.waitingOnChecks) {
+      io.log(`waiting on checks: ${what} has CI still running, and merges wait for checks here, so no card yet. cezar proposes it in this chat (or merges it, when merges are automatic) once the checks finish. Tell the user CI is still running; do not propose it again.`);
+      return;
+    }
     if (proposed.autoMerge && proposed.autoMerge.outcome !== 'fallback') {
       io.log(`${proposed.autoMerge.result}: merges are automatic in this workspace, so no card was needed. cezar already posted the result in the chat.`);
       return;

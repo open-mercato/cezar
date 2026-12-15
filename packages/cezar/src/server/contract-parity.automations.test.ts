@@ -9,6 +9,9 @@ import type {
   automationLogResponseSchema,
   automationResponseSchema,
   automationRetryResponseSchema,
+  automationRunResponseSchema,
+  automationScriptFilesResponseSchema,
+  prepareTryResponseSchema,
   automationsResponseSchema,
   automationsFileSchema,
   automationImportPreviewSchema,
@@ -74,6 +77,9 @@ describe('src/contract automation schemas match the routes exactly', () => {
     (typeof client.api.v1.automations)[':id']['check']['$post'],
     202
   >;
+  type RunAutomation202 = InferResponseType<(typeof client.api.v1.automations)[':id']['run']['$post'], 202>;
+  type AutomationScript200 = InferResponseType<(typeof client.api.v1.automations)[':id']['script']['$get'], 200>;
+  type TryPrepare200 = InferResponseType<typeof client.api.v1.automations.prepare.try.$post, 200>;
   type AutomationLog200 = InferResponseType<(typeof client.api.v1)['automation-log']['$get'], 200>;
   type RetryReceipt202 = InferResponseType<
     (typeof client.api.v1)['automation-log'][':receiptId']['retry']['$post'],
@@ -104,6 +110,9 @@ describe('src/contract automation schemas match the routes exactly', () => {
     Assert<Exact<z.infer<typeof automationCheckQueuedResponseSchema>, CheckAutomation202>>,
     Assert<Exact<z.infer<typeof automationLogResponseSchema>, AutomationLog200>>,
     Assert<Exact<z.infer<typeof automationRetryResponseSchema>, RetryReceipt202>>,
+    Assert<Exact<z.infer<typeof automationRunResponseSchema>, RunAutomation202>>,
+    Assert<Exact<z.infer<typeof automationScriptFilesResponseSchema>, AutomationScript200>>,
+    Assert<Exact<z.infer<typeof prepareTryResponseSchema>, TryPrepare200>>,
     Assert<Exact<z.infer<typeof automationCheckSchema>, AutomationCheck200>>,
     Assert<Exact<z.infer<typeof automationsFileSchema>, ExportAutomations200>>,
     Assert<Exact<z.infer<typeof automationImportPreviewSchema>, ImportPreview200>>,

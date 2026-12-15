@@ -22,6 +22,7 @@ export * from './zoned-time.ts';
 export * from './cron.ts';
 export * from './automation-schedule.ts';
 export * from './automations.ts';
+export * from './automation-prepare.ts';
 export * from './dispatch.ts';
 export * from './dashboard.ts';
 export * from './dashboard-costs.ts';

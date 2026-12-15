@@ -47,6 +47,9 @@ import type {
   AutomationResponse,
   AutomationRetryResponse,
   AutomationRunResponse,
+  AutomationScriptFilesResponse,
+  PrepareTryInput,
+  PrepareTryResponse,
   AutomationWork,
   AutomationCancelQueuedResponse,
   AutomationTemplatesResponse,
@@ -2736,6 +2739,22 @@ export async function runAutomationNow(id: string, expectedRevision?: number): P
       query: expectedRevision ? { expectedRevision: String(expectedRevision) } : {},
     }),
     `/automations/${encodeURIComponent(id)}/run`,
+  )
+}
+
+/** "Try it" (spec 2026-12-15-automation-prepare-scripts): run a prepare command now, launch nothing. */
+export async function tryPrepareScript(body: PrepareTryInput): Promise<PrepareTryResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations.prepare.try.$post({ param: { projectId: queryScope() }, json: body }),
+    '/automations/prepare/try',
+  )
+}
+
+/** The repo files a prepare command runs, now, beside the hashes approved on enable. */
+export async function getAutomationScript(id: string): Promise<AutomationScriptFilesResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].script.$get({ param: { projectId: queryScope(), id: encodeURIComponent(id) } }),
+    `/automations/${encodeURIComponent(id)}/script`,
   )
 }
 
