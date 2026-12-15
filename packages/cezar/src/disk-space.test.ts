@@ -107,6 +107,14 @@ describe('dirSizeForBackground', () => {
     expect(sizer).toHaveBeenCalledTimes(1);
   });
 
+  it('starts exactly one guard du while the panel\'s run is in flight and nothing is cached', async () => {
+    const dir = tmpdir();
+    cachedDirSize(dir, () => new Promise<number | null>(() => {}));
+    const guard = vi.fn(async () => 4096);
+    expect(await dirSizeForBackground(dir, guard)).toBe(4096);
+    expect(guard).toHaveBeenCalledTimes(1);
+  });
+
   it('never waits behind another sizer\'s queued du, nor trusts its failure', async () => {
     const dir = tmpdir();
     const panel = vi.fn<(path: string) => Promise<number | null>>(() => new Promise(() => {}));

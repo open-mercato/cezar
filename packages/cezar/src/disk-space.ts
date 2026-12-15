@@ -104,22 +104,26 @@ export function diskFullAgentErrorText(text: string, path?: string, probe = prob
 const SIZE_TTL_MS = 10 * 60_000;
 type Sizer = (path: string) => Promise<number | null>;
 const sizeCache = new Map<string, { at: number; bytes: number | null; sizer?: Sizer }>();
-const sizeInFlight = new Map<string, { sizer: Sizer; promise: Promise<number | null> }>();
+/** In-flight `du` per dir and per sizer: the disk guard never joins (waits in) the panel's queue. */
+const sizeInFlight = new Map<string, Map<Sizer, Promise<number | null>>>();
 
 function refreshDirSize(dir: string, sizer: Sizer): Promise<number | null> {
-  const running = sizeInFlight.get(dir);
-  // Join only the same sizer's run: the disk guard must never wait in the panel's `du` queue.
-  if (running?.sizer === sizer) return running.promise;
+  const runs = sizeInFlight.get(dir) ?? new Map<Sizer, Promise<number | null>>();
+  const running = runs.get(sizer);
+  if (running) return running;
   const next = sizer(dir)
     .catch(() => null)
     .then((bytes) => {
       sizeCache.set(dir, { at: Date.now(), bytes, sizer });
       return bytes;
+    })
+    .finally(() => {
+      runs.delete(sizer);
+      if (runs.size === 0 && sizeInFlight.get(dir) === runs) sizeInFlight.delete(dir);
     });
-  if (running) return next;
-  const tracked = next.finally(() => sizeInFlight.delete(dir));
-  sizeInFlight.set(dir, { sizer, promise: tracked });
-  return tracked;
+  runs.set(sizer, next);
+  sizeInFlight.set(dir, runs);
+  return next;
 }
 
 /**
