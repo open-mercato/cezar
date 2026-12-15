@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { AUTOMATION_ACTIONS, AUTOMATION_DEFINITIONS, definitionRows } from '../automations/store.ts';
 import { routineSteps, settleDeclaredOnDonePrs, settleMineOnRoutineRows } from './goal-routine-settle.ts';
 import { join } from 'node:path';
 import {
@@ -71,16 +72,18 @@ export interface ProjectAutomationSnapshot {
 
 /** Read-only snapshot of a project's automations, state, and log without opening or mutating stores. */
 export function readProjectAutomationsFromDisk(dataDir: string): ProjectAutomationSnapshot {
-  let definitions: AutomationDefinition[] = [];
-  const defsPath = join(dataDir, 'automations.json');
-  if (existsSync(defsPath)) {
+  const definitionFile = (name: string) => {
     try {
-      const parsed = automationDefinitionsFileSchema.safeParse(JSON.parse(readFileSync(defsPath, 'utf8')));
-      if (parsed.success) definitions = parsed.data.automations as AutomationDefinition[];
+      const parsed = automationDefinitionsFileSchema.safeParse(JSON.parse(readFileSync(join(dataDir, name), 'utf8')));
+      if (parsed.success) return parsed.data;
     } catch {
-      // unreadable definitions file degrades to empty
+      // An unreadable snapshot degrades to empty.
     }
-  }
+  };
+  const definitions = definitionRows(
+    definitionFile(AUTOMATION_DEFINITIONS) ?? { version: 1, automations: [] },
+    definitionFile(AUTOMATION_ACTIONS),
+  ) as AutomationDefinition[];
 
   let states: Record<string, AutomationRuntimeState> = {};
   const statePath = join(dataDir, 'automation-state.json');

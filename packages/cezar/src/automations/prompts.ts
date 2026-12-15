@@ -114,9 +114,29 @@ A schedule — same "name", "description" and "task", but "kind": "schedule" and
 
 Only "filters" decide which items launch a task; the prompt never does. A condition the user states — "when user octocat opens a PR", "review requests for octocat" (\`filters.reviewers\` on a review event), "only bugs", "unless labelled wip" — goes into authors, reviewers, labels or the other filters, never only into the prompt text: a condition left in prose launches a task for every item.
 
+A schedule may run a "prepare" script BEFORE its agent, so cheap mechanical work (new items since the last run, a diff, a linter, an API query) costs no agent usage, and the agent starts only when there is work:
+
+{
+  "name": "Review new PRs",
+  "kind": "schedule",
+  "schedule": { "type": "weekdays", "hour": 9, "minute": 0 },
+  "prepare": {
+    "run": "gh pr list --search \"created:>=$CEZ_LAST_WORK_AT\" --json number,title,url",   // bash -lc, in the project checkout
+    "output": "json",          // "text" (default) | "json": enables {{script.json.<path>}}
+    "cwd": "project",          // "project" (default) | "worktree": a throwaway worktree at the base branch tip
+    "timeoutSec": 300,         // default 300, 5-3600; the process group is killed on timeout
+    "maxOutputKb": 8,          // what the agent gets, head + tail; default 8, max 20
+    "env": { "SINCE": "24h" }, // plain values only, never secrets
+    "agentWhen": "output"      // "output" (default) | "failure" | "always" (output or failure) | "never" (script only)
+  },
+  "task": { "prompt": "Review each of these {{script.json.length}} pull requests and post a review." }
+}
+
+The gate: exit 0 with stdout = work, so the agent starts; exit 0 with EMPTY stdout (or JSON null, [] or {}) = nothing to do, so NO task starts and the log says so; any other exit or a timeout = failed. stdout is for the agent, stderr is for the log (its last line is the reason shown). The script gets CEZ_LAST_WORK_AT (the last occurrence that started the agent: "since the last run"), CEZ_LAST_RUN_AT, CEZ_OCCURRENCE_AT, CEZ_STATE_DIR (a folder kept between runs), CEZ_PROJECT_DIR, CEZ_AUTOMATION_ID and CEZ_AUTOMATION_NAME. Placeholders: {{script.output}}, {{script.json.<path>}}, {{script.exitCode}}, {{script.summary}}, {{script.durationSec}}; the output is appended as untrusted context unless {{script.output}} names it. "agentWhen": "never" with an empty prompt is a script-only automation. Scheduled automations only. An agent can create one but never enable it: the user enables it in the cockpit, and enabling pins the repo files the command runs, so a changed file pauses it until approved again. The user can run \`cez automation try <id>\` (or try --run "<cmd>") in their own terminal to see the verdict and the prompt without launching anything; it refuses agents, so ask the user to try it.
+
 For several times sharing one task, supply "schedules": [{ "type": "weekdays", "hour": 9 }, { "type": "weekly", "day": 5, "hour": 16 }] (1-16 entries). Omit "schedule" or mirror the first entry exactly. Coincident instants start one task; catch-up starts only the newest missed union occurrence. A "once" must have a date and cannot share a list with another entry. On update, explicit "schedule" without "schedules" replaces the entire list; other partial CLI edits preserve it. Multiple schedules use JSON create/update; add --cron remains a single schedule.
 
-For a GitHub poll, name, events, intervalSeconds, filters and task are required; for a tracker poll, name, kind, trackerTrigger, intervalSeconds, filters and task; for a schedule, name, kind, schedule (or schedules) and task. No other top-level key is accepted, except "report" on create. Schedules run in the cockpit's own time zone.
+For a GitHub poll, name, events, intervalSeconds, filters and task are required; for a tracker poll, name, kind, trackerTrigger, intervalSeconds, filters and task; for a schedule, name, kind, schedule (or schedules) and task, plus the optional "prepare". No other top-level key is accepted, except "report" on create. Schedules run in the cockpit's own time zone.
 
 Prompt placeholders, substituted per launch — GitHub poll: {{github.kind}} (issue | pull request), {{github.number}}, {{github.title}}, {{github.url}}, {{github.author}}, {{github.assignees}}, {{github.labels}} and {{github.event}}; schedule: {{date}}, {{time}}, {{project}} and {{automation}}. Any other {{…}} is rejected. The matched item's title, author, labels and URL (or the scheduled instant) are also appended to every launched task as untrusted context, so the prompt need not repeat them.
 

@@ -53,6 +53,9 @@ export interface ProjectAutomationHandle {
   tracker?: { getDriver: () => Promise<TrackerDriver | TrackerFailure>; poller: TrackerPoller };
   launch?: AutomationLauncher;
   launchSchedule?: ScheduleLauncher;
+  /** Runs a prepare automation's script (`prepare.ts`). */
+  prepareSchedule?: import('./schedule-runner.ts').PrepareExecutor;
+  prepareLifecycle?: import('./prepare-lifecycle.ts').PrepareLifecycle;
   launchTracker?: TrackerAutomationLauncher;
   onChange?: (automationId: string, revision: number) => void;
   now?: () => number;
@@ -418,7 +421,7 @@ export class WorkspaceAutomationScheduler {
           const retryAfterMs = Math.max(definition.intervalSeconds * 1_000, MIN_RETRY_MS);
           due.push({ key, at: this.notBefore(key, at, now, retryAfterMs), retryAfterMs, fire: () => scheduler.check(definition) });
         } else if (isScheduleAutomation(definition)) {
-          const runner = new ScheduleRunner({ ...handle, launch: handle.launchSchedule, now: this.options.now });
+          const runner = new ScheduleRunner({ ...handle, launch: handle.launchSchedule, prepare: handle.prepareSchedule, now: this.options.now });
           const at = runner.dueAt(definition);
           if (at === null) continue;
           due.push({ key, at: this.notBefore(key, at, now, MIN_RETRY_MS), retryAfterMs: MIN_RETRY_MS, fire: async () => {

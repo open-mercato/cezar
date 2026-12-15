@@ -26,8 +26,9 @@ function isContinuation(run: RunRecord): boolean {
  *  by-hand runs included. A `waiting` run is parked on the user and one the user Continued after
  *  it settled resumes old work, so neither holds the schedule. */
 export interface AutomationInFlightRun {
-  runId: string;
-  status: 'queued' | 'running';
+  /** Absent while a prepare script runs: no task exists yet. */
+  runId?: string;
+  status: 'queued' | 'running' | 'preparing' | 'previewing';
   /** The occurrence it was launched for (a by-hand run: its launch time). */
   occurrenceAt?: string;
   trigger?: 'schedule' | 'catch-up' | 'manual';

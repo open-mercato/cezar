@@ -40,6 +40,7 @@ import {
 } from './editor-draft'
 import { EditorGithubFields } from './editor-github-fields'
 import { EditorRunAs } from './editor-run-as'
+import { EditorPrepare, prepareModeOf } from './editor-prepare'
 import { EditorScheduleFields } from './editor-schedule-fields'
 import { PLACEHOLDERS, draftSentence, railSteps } from './editor-sentence'
 import { ManagerReportCard } from './manager-report-card'
@@ -144,7 +145,11 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
   const cli = useMemo(() => cliDefinitionOf(draft), [draft])
   const unenforcedLogins = useMemo(() => unenforcedPromptLogins(draft), [draft])
   const loginsFor = (field: 'authors' | 'reviewers') => unenforcedLogins.filter((entry) => entry.field === field).map((entry) => entry.login)
-  const canSave = draft.name.trim().length > 0 && draft.prompt.trim().length > 0 && !saving && (draft.kind !== 'tracker' || trackerValid)
+  const prepareMode = draft.kind === 'schedule' ? prepareModeOf(draft.prepare) : 'agent'
+  const canEditScript = health.data?.capabilities.localHandoff === true
+  const promptReady = prepareMode === 'script' ? (draft.prepare?.run.trim().length ?? 0) > 0 : draft.prompt.trim().length > 0 && (prepareMode === 'agent' || (draft.prepare?.run.trim().length ?? 0) > 0)
+  const canSave = draft.name.trim().length > 0 && promptReady && !saving && (draft.kind !== 'tracker' || trackerValid)
+  const placeholders = prepareMode === 'script-agent' ? [...PLACEHOLDERS[draft.kind], ...SCRIPT_PLACEHOLDERS] : PLACEHOLDERS[draft.kind]
   const rail = railSteps(draft, trackerValid)
   const sentence = draftSentence(draft, dispatchAvailable)
 
@@ -384,10 +389,24 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
             {error?.section === 'when' ? <InlineAlert>{error.message}</InlineAlert> : null}
           </Section>
 
-          <Section slot="what" title="What the agent does" why="The same words you would type into New task. Placeholders fill in per run.">
+          {draft.kind === 'schedule' ? (
+            <Section slot="prepare" title="What runs" why="A script can check first: the agent gets its output, and a run with nothing to do starts no agent.">
+              <EditorPrepare
+                prepare={draft.prepare}
+                prompt={draft.prompt}
+                canEdit={canEditScript}
+                onChange={(prepare) => patch({ prepare })}
+                {...(automation ? { automationId: automation.id } : {})}
+                {...(automation?.state?.scriptChange ? { scriptChange: automation.state.scriptChange } : {})}
+              />
+            </Section>
+          ) : null}
+
+          {prepareMode !== 'script' ? (
+          <Section slot="what" title="What the agent does" why={prepareMode === 'script-agent' ? 'The script\'s output is appended to this prompt, or lands where you put {{script.output}}.' : 'The same words you would type into New task. Placeholders fill in per run.'}>
             <div data-slot="editor-placeholders" className="flex flex-wrap items-center gap-1.5 text-label text-muted-foreground">
               Insert
-              {PLACEHOLDERS[draft.kind].map((token) => (
+              {placeholders.map((token) => (
                 <Chip key={token} className="h-6 font-mono text-meta" onClick={() => insertPlaceholder(token)}>
                   {token}
                 </Chip>
@@ -470,13 +489,14 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
             </div>
             {error?.section === 'what' ? <InlineAlert>{error.message}</InlineAlert> : null}
           </Section>
+          ) : null}
 
           <Section slot="live" title="Go live" why="Paused, it waits in the list where you can preview it. Enabled, it starts counting from now.">
             <p data-slot="editor-summary" className="m-0 rounded-xl border border-violet/40 bg-violet/10 px-4 py-3 text-body text-foreground">
               {sentence}
             </p>
             <Label className="mt-4 flex items-start gap-3 text-ui font-normal">
-              <Switch aria-label="Enabled" checked={draft.enabled} onCheckedChange={(enabled) => patch({ enabled })} className="mt-0.5" />
+              <Switch aria-label="Enabled" checked={draft.enabled} disabled={!!draft.prepare && !canEditScript && !automation?.enabled} onCheckedChange={(enabled) => patch({ enabled })} className="mt-0.5" />
               <span className="flex flex-col gap-0.5">
                 <span className="text-body text-foreground">Enabled</span>
                 <span className="text-label text-muted-foreground">
@@ -519,6 +539,8 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
     </div>
   )
 }
+
+const SCRIPT_PLACEHOLDERS = ['{{script.output}}', '{{script.summary}}', '{{script.exitCode}}'] as const
 
 /** The first non-empty line of a template, clipped — a tooltip is one line. */
 function firstLine(text: string): string {
