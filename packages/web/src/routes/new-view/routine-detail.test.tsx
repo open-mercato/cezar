@@ -152,6 +152,11 @@ describe('routine sheet: every chip of the sentence is editable', () => {
     expect(actions.edit).toHaveBeenLastCalledWith(expect.anything(), { when: { k: 'schedule', schedules: [{ type: 'cron', expr: '0 18 15,L * *' }], timeZone: 'Asia/Tokyo' } })
   })
 
+  it('links to script and agent settings from a scheduled task routine', () => {
+    open(brief())
+    expect(screen.getByRole('link', { name: 'Script and agent settings' }).getAttribute('href')).toBe('/p/notes/automations/a1')
+  })
+
   it('picks one of the project’s workflows', async () => {
     const { actions, chip } = open(brief())
     fireEvent.click(chip('routine-chip-workflow'))

@@ -23,7 +23,7 @@ import { scheduleSentence, scheduleTimingIssue, type CreateAutomationInput, type
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
 import { ASK_EVERY, REPORT_WORDS, askEvery, distinctRuns, isQuiet, runLog, scheduleOf, schedulesOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
-import { workflowPath, workspaceChatPath } from './paths'
+import { automationSettingsPath, workflowPath, workspaceChatPath } from './paths'
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
 import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
@@ -133,8 +133,9 @@ function RoutineDetail({ workspace, data, routine, actions, attention, onClose, 
     { value: NEW_RECURRING_GOAL, label: 'A new recurring goal for it' },
   ]
   const owner = routine.source.kind === 'job' ? `${workspace.name}’s manager · a manager job` : `the ${routine.source.projectName} project · an automation`
+  const scriptSettings = routine.source.kind === 'automation' && routine.source.automationKind === 'schedule'
   const classic = routine.source.kind === 'automation'
-    ? `/p/${encodeURIComponent(routine.source.projectId)}/automations/${encodeURIComponent(routine.source.automationId)}`
+    ? automationSettingsPath(routine.source.projectId, routine.source.automationId)
     : workspaceChatPath(workspace.id)
   const status = routine.pending ? null : routine.on
     ? routine.nextRunAt ? `Next run: ${new Date(routine.nextRunAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : routine.source.kind === 'job' ? `On · ${routine.when.toLowerCase()}` : 'On'
@@ -204,20 +205,21 @@ function RoutineDetail({ workspace, data, routine, actions, attention, onClose, 
         {routine.what.kind === 'task' && routine.source.kind === 'automation' ? <WorkflowBlock workspaceId={workspace.id} projectId={routine.source.projectId} name={routine.what.workflow} /> : (
           <p className="text-meta text-muted-foreground">Answered by {workspace.name}’s manager as its own turn: no task and no worktree.</p>
         )}
+        {scriptSettings ? <Link to={classic} className="self-start text-meta text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">Script and agent settings <span aria-hidden="true">→</span></Link> : null}
         <Runs routine={routine} workspace={workspace} />
         <details className="text-meta">
           <summary className="cursor-pointer text-muted-foreground">More settings</summary>
           <div className="mt-2 flex flex-col gap-1.5">
             <p className="text-muted-foreground">
               {routine.source.kind === 'automation'
-                ? `In cezar: an automation in ${routine.source.projectName}. Its runs are tasks.`
+                ? `In cezar: an automation in ${routine.source.projectName}.`
                 : 'In cezar: a saved prompt of the manager (a manager job), run as its own turn.'}
               {' '}Reports land in {routine.goalId ? 'its goal’s chat' : 'the workspace chat'}.
             </p>
             <p className="text-muted-foreground">{routine.source.kind === 'automation' && routine.source.automationKind !== 'schedule' ? 'What cezar listens to' : 'Schedule'}: <span className="font-mono text-xs">{routine.raw}</span></p>
-            <Link to={classic} className="inline-flex items-center gap-1 text-foreground underline-offset-2 hover:underline">
+            {!scriptSettings ? <Link to={classic} className="inline-flex items-center gap-1 text-foreground underline-offset-2 hover:underline">
               {routine.source.kind === 'automation' ? 'Edit every setting in the automation editor' : 'Open the manager’s chat'}<ChevronRightIcon className="size-3" aria-hidden="true" />
-            </Link>
+            </Link> : null}
           </div>
         </details>
       </div>
@@ -309,7 +311,7 @@ function Sentence({ routine, workspace, data, actions, onMoved }: {
   return (
     <>
       <p data-slot="routine-sentence" className="my-1 text-lead leading-[2.05]">
-        <Chip on={part === 'when'} onClick={whenEditable ? () => toggle('when') : undefined} aria-expanded={whenEditable ? part === 'when' : undefined} slot="routine-chip-when">{when && whenEditable ? whenText(when) : routine.when}</Chip> <Arrow />{' '}
+        <Chip on={part === 'when'} onClick={whenEditable ? () => toggle('when') : undefined} slot="routine-chip-when">{when && whenEditable ? whenText(when) : routine.when}</Chip> <Arrow />{' '}
         {what.kind === 'ask' ? (
           <><Chip>ask the manager</Chip> {promptChip}</>
         ) : (
@@ -503,7 +505,7 @@ function RunReferenceChip({ reference, title }: { reference: RunReference; title
 
 // ---- a new routine, from its sentence -----------------------------------------------------------
 
-function whenText(when: When): string {
+export function whenText(when: When): string {
   if (when.k === 'every') return everyText(when.minutes)
   const { schedules, timeZone } = schedulesOf(when)
   const sentence = scheduleSentence({ schedules })
@@ -630,7 +632,7 @@ function RoutineEditor({ workspace, data, actions, goalId, onCreated, onCancel }
       </SheetHeader>
       <div className="flex flex-col gap-3 px-5 pt-2 pb-6">
         <p data-slot="routine-sentence" className="my-1 text-lead leading-[2.05]">
-          <Chip on={part === 'when'} aria-expanded={part === 'when'} onClick={() => toggle('when')}>{whenText(when)}</Chip> <Arrow />{' '}
+          <Chip on={part === 'when'} onClick={() => toggle('when')}>{whenText(when)}</Chip> <Arrow />{' '}
           {kind === 'ask' ? (
             <><Chip on={part === 'what'} onClick={() => toggle('what')}>ask the manager</Chip> <Chip quiet={!!prompt} empty={!prompt} on={part === 'prompt'} onClick={() => toggle('prompt')}>{prompt ? `“${cut(prompt, 70)}”` : 'what should it do?'}</Chip></>
           ) : (
