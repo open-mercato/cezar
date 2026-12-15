@@ -244,6 +244,26 @@ describe('GoalsStore', () => {
     expect(page.messages[0]?.id).toBe(m1.id);
   });
 
+  it('parses an unchanged chat once, reads only an appended tail, and rereads a rewrite', () => {
+    const g = store.create('m1', { title: 'Cached chat' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'First note', '2026-12-01T10:01:00Z');
+    const parse = vi.spyOn(JSON, 'parse');
+    const lines = () => parse.mock.calls.filter(([text]) => typeof text === 'string' && text.includes('"kind":"user"')).length;
+    expect(store.allMessages('m1', g.id)).toHaveLength(1);
+    expect(store.allMessages('m1', g.id)).toHaveLength(1);
+    expect(lines()).toBe(1);
+
+    store.appendUserMessage('m1', g.id, 'Second note', '2026-12-01T10:02:00Z');
+    expect(store.allMessages('m1', g.id).map((m) => m.kind === 'user' && m.text)).toEqual(['First note', 'Second note']);
+    expect(lines()).toBe(2);
+
+    const snapshot = store.snapshotGoalFiles('m1', g.id);
+    store.appendUserMessage('m1', g.id, 'Third note', '2026-12-01T10:03:00Z');
+    store.restoreGoalFiles('m1', g.id, snapshot);
+    expect(store.allMessages('m1', g.id)).toHaveLength(2);
+    parse.mockRestore();
+  });
+
   it('persists independent compaction refusals and retry tokens without touching existing rules', () => {
     const at = '2026-12-01T10:00:00Z';
     const a = store.create('m1', { title: 'Alpha guide' }, at);
