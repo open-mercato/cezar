@@ -8,7 +8,8 @@
  */
 
 import { execFile } from 'node:child_process';
-import { cpSync, existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -274,7 +275,8 @@ export async function buildCheckout(
   // `emptyOutDir`): keep a copy, so a build that fails leaves the old cockpit, not none.
   const webDist = join(packageRoot, 'web', 'dist');
   const backup = join(packageRoot, 'web', '.dist-before-build');
-  rmSync(backup, { recursive: true, force: true });
+  // Async: this runs inside the server (Settings → link a checkout), and a sync delete blocks it.
+  await rm(backup, { recursive: true, force: true });
   if (existsSync(join(webDist, 'index.html'))) cpSync(webDist, backup, { recursive: true });
   try {
     for (const step of steps) {
@@ -284,12 +286,12 @@ export async function buildCheckout(
     if (!isBuilt(packageRoot)) throw new Error(`${worktree} built, but dist/index.js or web/dist is still missing`);
   } catch (error) {
     if (existsSync(backup) && !existsSync(join(webDist, 'index.html'))) {
-      rmSync(webDist, { recursive: true, force: true });
+      await rm(webDist, { recursive: true, force: true });
       renameSync(backup, webDist);
       onLog('the build failed — restored the previous cockpit build');
     }
     throw error;
   } finally {
-    rmSync(backup, { recursive: true, force: true });
+    await rm(backup, { recursive: true, force: true }).catch(() => {});
   }
 }
