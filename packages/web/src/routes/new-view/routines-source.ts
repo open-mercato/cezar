@@ -259,8 +259,9 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
 function whenValueOf(trigger: ReadModelRoutine['trigger']): When | null {
   if (trigger.kind === 'interval') return { k: 'every', minutes: trigger.everyMinutes }
   if (trigger.kind !== 'schedule' || !trigger.schedules.length) return null
-  // One classic schedule on the machine's clock keeps its short form; anything else is the Builder's.
-  const classic = trigger.schedules.length === 1 && !trigger.timeZone ? whenOf(trigger.schedules[0]!) : null
+  // An hours schedule still uses wall time. Only an interval trigger uses the last run as its base.
+  const [first] = trigger.schedules
+  const classic = first && first.type !== 'hours' && trigger.schedules.length === 1 && !trigger.timeZone ? whenOf(first) : null
   return classic ?? { k: 'schedule', schedules: trigger.schedules, ...(trigger.timeZone ? { timeZone: trigger.timeZone } : {}) }
 }
 

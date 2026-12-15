@@ -14,7 +14,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
-import { fallbackEveryMinutes, scheduleForInterval } from '@/lib/schedule-builder'
+import { DEFAULT_BUILDER_SCHEDULE, fallbackEveryMinutes, scheduleForInterval } from '@/lib/schedule-builder'
 import { cn } from '@/lib/utils'
 import type { TaskState } from '@/lib/task-state'
 import { ManagerProjectsContext, ManagerReferenceText } from '@/routes/manager/manager-reference'
@@ -27,7 +27,7 @@ import { ScriptOutput } from '@/routes/automations/automation-run-details'
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
 import { ASK_EVERY, REPORT_WORDS, askEvery, distinctRuns, isQuiet, runLog, scheduleOf, schedulesOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
-import { newRoutinePath, workflowPath, workspaceChatPath } from './paths'
+import { automationSettingsPath, newRoutinePath, workflowPath, workspaceChatPath } from './paths'
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
 import { RoutinePrepareEditor, RoutineScriptReview, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
@@ -156,7 +156,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
   ]
   const owner = routine.source.kind === 'job' ? `${workspace.name}’s manager · a manager job` : `the ${routine.source.projectName} project · an automation`
   const classic = routine.source.kind === 'automation'
-    ? `/p/${encodeURIComponent(routine.source.projectId)}/automations/${encodeURIComponent(routine.source.automationId)}`
+    ? automationSettingsPath(routine.source.projectId, routine.source.automationId)
     : workspaceChatPath(workspace.id)
   const status = routine.pending ? null : routine.on
     ? routine.nextRunAt ? `Next run: ${new Date(routine.nextRunAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : routine.source.kind === 'job' ? `On · ${routine.when.toLowerCase()}` : 'On'
@@ -315,7 +315,10 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, scri
     setWhen(next)
     // A refused save puts the chip back on what is stored.
     void save(() => actions.edit(routine, { when: next }), `“${routine.title}” now runs ${whenText(next).replace(/^E/, 'e')}.`)
-      .then((saved) => { if (!saved) setWhen((current) => current === next ? before : current) })
+      .then((saved) => {
+        if (saved) setPart((current) => current === 'when' ? null : current)
+        else setWhen((current) => current === next ? before : current)
+      })
   }
   const saveWorkflow = (workflow: string) => {
     if (what.kind !== 'task' || workflow === what.workflow) return
@@ -387,7 +390,7 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, scri
           ) : part === 'report' ? (
             <ReportOptions value={routine.report} ask={ask} disabled={actions.busy} onChange={saveReport} />
           ) : null}
-          {part !== 'prompt' && !(part === 'workflow' && scheduled && (!scriptMode || script.data)) ? <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => setPart(null)}>Done</Button></div> : null}
+          {part !== 'prompt' && part !== 'when' && !(part === 'workflow' && scheduled && (!scriptMode || script.data)) ? <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => setPart(null)}>Done</Button></div> : null}
         </div>
       ) : null}
       {automation && what.kind === 'task' && scriptMode !== 'script' && part !== 'workflow' ? (
@@ -563,16 +566,11 @@ function RunReferenceChip({ reference, title }: { reference: RunReference; title
 
 // ---- a new routine, from its sentence -----------------------------------------------------------
 
-const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
-
-function whenText(when: When): string {
-  if (when.k === 'schedule') {
-    const sentence = scheduleSentence({ schedules: when.schedules })
-    return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}${when.timeZone ? ` (${when.timeZone})` : ''}`
-  }
+export function whenText(when: When): string {
   if (when.k === 'every') return everyText(when.minutes)
-  if (when.k === 'weekly') return `Every ${DAYS[when.day - 1]} at ${when.at}`
-  return when.k === 'daily' ? `Every day at ${when.at}` : `Every weekday at ${when.at}`
+  const { schedules, timeZone } = schedulesOf(when)
+  const sentence = scheduleSentence({ schedules })
+  return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}${timeZone ? ` (${timeZone})` : ''}`
 }
 
 /** A short name from the prompt, like the prototype's `jobName`. */
@@ -608,7 +606,7 @@ function RoutineEditor({ workspace, data, actions, goalId, startWithScript, onCr
   const [pickedKind, setKind] = useState<'ask' | 'task' | 'script' | null>(null)
   const kind = pickedKind ?? (startWithScript && canTask && data.canEditScripts ? 'script' : 'ask')
   const [prepare, setPrepare] = useState<PrepareInput>({ run: '', agentWhen: 'never' })
-  const [when, setWhen] = useState<When>({ k: 'every', minutes: 240 })
+  const [when, setWhen] = useState<When>({ k: 'schedule', schedules: [{ ...DEFAULT_BUILDER_SCHEDULE }] })
   const [prompt, setPrompt] = useState('')
   const [pickedProject, setProjectId] = useState<string | null>(null)
   const projectId = pickedProject ?? data.projects[0]?.id ?? ''
@@ -765,7 +763,7 @@ function RoutineEditor({ workspace, data, actions, goalId, startWithScript, onCr
             ) : (
               <ReportOptions value={report} ask={kind === 'ask'} onChange={setReport} />
             )}
-            <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => setPart(null)}>Done</Button></div>
+            {part !== 'when' ? <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => setPart(null)}>Done</Button></div> : null}
           </div>
         ) : null}
         {error ? <p role="alert" className="text-meta text-danger">{error}</p> : null}
@@ -831,20 +829,19 @@ export function RoutineWhen({ value, ask, disabled, onSave, onChange }: { value:
           <Button size="sm" variant="outline" disabled={disabled} onClick={() => edit({ k: 'schedule', schedules: scheduleForInterval(current.minutes) })}>Set a schedule</Button>
         </p>
       ) : (
-        <>
+        <fieldset disabled={disabled} className="min-w-0">
           <ScheduleEditor
             allowOnce={!ask}
             machineTimeZone={machineTimeZone}
             value={schedule}
             onChange={(next) => edit({ k: 'schedule', schedules: next.schedules, ...(next.timeZone ? { timeZone: next.timeZone } : {}) })}
+            onUseInterval={ask ? () => edit({ k: 'every', minutes: askEvery(fallbackEveryMinutes(schedule.schedules)) }) : undefined}
           />
-          {ask ? <Button size="sm" variant="ghost" className="self-start" disabled={disabled} onClick={() => edit({ k: 'every', minutes: askEvery(fallbackEveryMinutes(schedule.schedules)) })}>Use an interval instead</Button> : null}
-        </>
+        </fieldset>
       )}
-      {onSave && changed ? (
-        <div className="flex justify-end gap-2">
-          <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setDraft(JSON.parse(stored) as When)}>Undo</Button>
-          <Button size="sm" disabled={disabled || !valid} onClick={() => onSave(current)} data-slot="routine-when-save">Save schedule</Button>
+      {onSave ? (
+        <div className="flex justify-end">
+          <Button size="sm" disabled={disabled || !changed || !valid} onClick={() => onSave(current)} data-slot="routine-when-save">Save schedule</Button>
         </div>
       ) : null}
     </div>
