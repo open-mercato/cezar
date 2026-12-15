@@ -76,6 +76,7 @@ export function AutomationLog({ automationId, automation, timeZone, onBack }: {
   const liveStatuses = useRuns(selectOverlapStatuses)
 
   const zone = timeZone ?? 'UTC'
+  const retryableIds = useMemo(() => query.data?.retryableReceiptIds && new Set(query.data.retryableReceiptIds), [query.data?.retryableReceiptIds])
   const records = useMemo(() => {
     const rows = query.data?.records.filter((record) =>
       (result === 'all' || record.result === result) && (event === 'all' || record.event === event))
@@ -84,13 +85,13 @@ export function AutomationLog({ automationId, automation, timeZone, onBack }: {
 
   return (
     <div data-route="automations" data-slot="automation-log" className="flex min-h-full flex-col">
-      <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-3 border-b border-border bg-background px-5">
+      <header className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-background px-3 py-2 sm:h-14 sm:flex-nowrap sm:gap-3 sm:px-5 sm:py-0">
         <Button variant="ghost" size="icon-sm" aria-label="Back" onClick={onBack}>
           <ArrowLeftIcon className="size-[15px]" />
         </Button>
-        <h1 className="m-0 text-base font-semibold">{automation ? automation.name : 'Automation'}</h1>
-        <span className="text-ui text-muted-foreground">· execution log</span>
-        <div className="flex flex-1 items-center justify-end gap-2">
+        <h1 className="m-0 min-w-0 flex-1 truncate text-base font-semibold sm:flex-none">{automation ? automation.name : 'Automation'}</h1>
+        <span className="hidden text-ui text-muted-foreground sm:inline">· execution log</span>
+        <div className="order-last flex basis-full items-center gap-2 sm:order-none sm:flex-1 sm:basis-auto sm:justify-end">
           <Select value={result} onValueChange={(next) => setResult(next as AutomationLogResult | 'all')}>
             <SelectTrigger size="sm" aria-label="Filter by result" className="text-label">
               <SelectValue placeholder="All results" />
@@ -116,7 +117,7 @@ export function AutomationLog({ automationId, automation, timeZone, onBack }: {
         </Button>
       </header>
 
-      <div className="flex justify-center p-5">
+      <div className="flex justify-center p-3 sm:p-5">
         {query.isError ? (
           <div className="w-full max-w-[820px]"><PageState text={query.error instanceof Error ? query.error.message : String(query.error)} /></div>
         ) : records === undefined ? (
@@ -135,6 +136,7 @@ export function AutomationLog({ automationId, automation, timeZone, onBack }: {
                   : liveStatuses.data?.[record.overlapRunId] ?? query.data?.runs[record.overlapRunId]?.status}
                 last={index === records.length - 1}
                 timeZone={zone}
+                retryable={retryReceipt(record, retryableIds)}
                 retrying={retry.isPending && retry.variables === record.receiptId}
                 onRetry={(receiptId) => retry.mutate(receiptId)}
               />
@@ -179,14 +181,15 @@ export function overlapLinkLabel(status: AutomationLogRun['status'] | undefined)
   return 'Open task'
 }
 
-/** The receipt of a `failed` row that never got a run: the launch itself threw, and the server's
- *  retry route accepts exactly that receipt (`launch-error`, no `runId`). Undefined otherwise. */
-function launchErrorReceipt(record: AutomationLogRecord): string | undefined {
-  return record.result === 'failed' && record.runId === undefined ? record.receiptId : undefined
+/** Older servers only offered retry for failed launches. New servers identify eligible receipts. */
+function retryReceipt(record: AutomationLogRecord, eligible: ReadonlySet<string> | undefined): string | undefined {
+  if (!record.receiptId || record.runId !== undefined) return undefined
+  if (record.result !== 'failed' && record.result !== 'skipped') return undefined
+  return (eligible?.has(record.receiptId) ?? record.result === 'failed') ? record.receiptId : undefined
 }
 
 /** One log row — kit values 1:1: grid `90px 110px 1fr auto auto`, `12px 16px`, 13px, gaps 8/12. */
-function LogRow({ record, count = 1, run, overlapStatus, last, timeZone, retrying, onRetry }: {
+function LogRow({ record, count = 1, run, overlapStatus, last, timeZone, retryable, retrying, onRetry }: {
   record: AutomationLogRecord
   count?: number
   /** The current status of the run an overlap skip waited behind, when known. */
@@ -194,6 +197,7 @@ function LogRow({ record, count = 1, run, overlapStatus, last, timeZone, retryin
   run: AutomationLogRun | undefined
   last: boolean
   timeZone: string
+  retryable?: string
   retrying: boolean
   onRetry: (receiptId: string) => void
 }) {
@@ -201,42 +205,42 @@ function LogRow({ record, count = 1, run, overlapStatus, last, timeZone, retryin
   const overlap = record.overlapRunId
   const tone = overlap !== undefined ? 'pending' : resultTone(record.result)
   const children = run?.children ?? []
-  const retryable = launchErrorReceipt(record)
+  const actionClass = AUTOMATION_COST_VISIBLE ? 'justify-self-end' : 'col-start-2 justify-self-end sm:col-start-auto'
   return (
     <div
       data-slot="log-row"
       data-result={record.result}
       {...(overlap !== undefined ? { 'data-warning': 'overlap' } : {})}
-      className={`grid ${AUTOMATION_COST_VISIBLE ? 'grid-cols-[90px_110px_1fr_auto_auto]' : 'grid-cols-[90px_110px_1fr_auto]'} items-center gap-x-3 gap-y-2 px-4 py-3 text-ui ${last ? '' : 'border-b border-border'}`}
+      className={`grid grid-cols-[auto_1fr] ${AUTOMATION_COST_VISIBLE ? 'sm:grid-cols-[90px_110px_1fr_auto_auto]' : 'sm:grid-cols-[90px_110px_1fr_auto]'} items-center gap-x-3 gap-y-2 px-4 py-3 text-ui ${last ? '' : 'border-b border-border'}`}
     >
       <span className="text-label font-medium text-muted-foreground tabular-nums">{logTime(record.ts, timeZone)}</span>
       <Pill dot={tone} className="w-fit">{record.result}</Pill>
-      <span className={`min-w-0 break-words ${tone === 'danger' ? 'text-danger' : overlap !== undefined ? 'text-warning' : 'text-muted-foreground'}`}>
+      <span className={`col-span-full min-w-0 break-words sm:col-span-1 ${tone === 'danger' ? 'text-danger' : overlap !== undefined ? 'text-warning' : 'text-muted-foreground'}`}>
         {record.reason ?? ''}
         {count > 1 ? ` ${count} rounds in a row were skipped behind this run; the schedule may be too tight.` : ''}
       </span>
       {AUTOMATION_COST_VISIBLE ? <span className="text-label text-soft-foreground tabular-nums">{run?.costUsd === undefined ? '—' : usd(run.costUsd)}</span> : null}
       {record.runId !== undefined ? (
-        <Button variant="ghost" size="sm" asChild>
+        <Button variant="ghost" size="sm" className={actionClass} asChild>
           <Link to={`/tasks/${encodeURIComponent(record.runId)}`}>
             Open task
             <ArrowUpRightIcon className="size-3" />
           </Link>
         </Button>
       ) : overlap !== undefined ? (
-        <Button variant="ghost" size="sm" asChild>
+        <Button variant="ghost" size="sm" className={actionClass} asChild>
           <Link to={`/tasks/${encodeURIComponent(overlap)}`}>
             {overlapLinkLabel(overlapStatus)}
             <ArrowUpRightIcon className="size-3" />
           </Link>
         </Button>
       ) : retryable !== undefined ? (
-        <Button variant="ghost" size="sm" disabled={retrying} onClick={() => onRetry(retryable)}>
+        <Button variant="ghost" size="sm" className={actionClass} disabled={retrying} onClick={() => onRetry(retryable)}>
           <RotateCcwIcon className="size-3" />
-          Retry task
+          {record.result === 'skipped' ? 'Retry round' : 'Retry task'}
         </Button>
       ) : (
-        <span />
+        <span className="hidden sm:block" />
       )}
       {record.script && (record.script.stdoutTail || record.script.stderrTail) ? <ScriptOutput script={record.script} /> : null}
       {children.length > 0 ? (

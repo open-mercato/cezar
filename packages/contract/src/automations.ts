@@ -419,6 +419,8 @@ export type AutomationLogRun = z.infer<typeof automationLogRunSchema>;
 
 export const automationLogResponseSchema = z.object({
   records: z.array(automationLogRecordSchema),
+  /** Launch-error receipts among these rows that have no recorded run. */
+  retryableReceiptIds: z.array(z.string()).optional(),
   /** Keyed by every `runId` the records name. */
   runs: z.record(z.string(), automationLogRunSchema),
 });

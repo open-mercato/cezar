@@ -278,6 +278,22 @@ describe('AutomationLog', () => {
     await waitFor(() => expect(sent.filter((r) => r.method === 'GET' && r.path === LOG_PATH).length).toBeGreaterThanOrEqual(2))
   })
 
+  it('offers Retry round only for a skipped row with a retryable receipt', async () => {
+    const records = [
+      row(4, '2026-09-16T05:00:00.000Z', 'skipped', { reason: 'Lease held. Retry it from the log.', receiptId: 'rcpt-contention' }),
+      row(3, '2026-09-15T05:00:00.000Z', 'skipped', { reason: 'Script stopped after pause.', receiptId: 'rcpt-paused' }),
+    ]
+    const retryPath = '/api/v1/automation-log/rcpt-contention/retry'
+    const sent = stubFetch({ [`POST ${retryPath}`]: () => jsonResponse({ receiptId: 'rcpt-contention', preparing: true }, 202) }, {
+      records, runs: {}, retryableReceiptIds: ['rcpt-contention'],
+    })
+    renderLog()
+    const [contention, paused] = await awaitRows(2)
+    expect(within(paused!).queryByRole('button', { name: /Retry/ })).toBeNull()
+    fireEvent.click(within(contention!).getByRole('button', { name: 'Retry round' }))
+    await waitFor(() => expect(sent).toContainEqual({ method: 'POST', path: retryPath }))
+  })
+
   it('toasts the server\'s reason when the retry is refused', async () => {
     const launchError = row(6, '2026-09-16T05:00:00.000Z', 'failed', { reason: 'spawn ENOENT', receiptId: 'rcpt-9' })
     stubFetch({

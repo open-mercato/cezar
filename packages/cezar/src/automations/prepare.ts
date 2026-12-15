@@ -66,6 +66,8 @@ export async function runPrepareProcess(options: { command: string; cwd: string;
     let stdoutEnd = '';
     let overflow = false;
     let stdoutSize = 0;
+    let keptBytes = 0;
+    let capped = false;
     const stderr = new CheckOutputBuffer(STDERR_CAP);
     const safeOut = new PrepareOutputRedactor(secrets, PREPARE_STDOUT_LIMIT);
     const safeErr = new PrepareOutputRedactor(secrets);
@@ -82,11 +84,24 @@ export async function runPrepareProcess(options: { command: string; cwd: string;
     }
     const timers: NodeJS.Timeout[] = [];
     const keepStdout = (chunk: string) => {
-      stdoutEnd = (stdoutEnd + chunk).slice(-STDERR_CAP);
-      if (stdout.length + chunk.length > PREPARE_STDOUT_LIMIT) {
-        stdout += chunk.slice(0, PREPARE_STDOUT_LIMIT - stdout.length);
-        overflow = true;
-      } else stdout += chunk;
+      // Remember the byte before the tail window so we can drop a word split at its start.
+      stdoutEnd = (stdoutEnd + chunk).slice(-(STDERR_CAP + 1));
+      if (capped) return;
+      const chunkBytes = Buffer.byteLength(chunk);
+      if (keptBytes + chunkBytes <= PREPARE_STDOUT_LIMIT) {
+        stdout += chunk;
+        keptBytes += chunkBytes;
+        return;
+      }
+      const prefix = new TextDecoder('utf-8', { ignoreBOM: true }).decode(Buffer.from(chunk).subarray(0, PREPARE_STDOUT_LIMIT - keptBytes), { stream: true });
+      stdout += prefix;
+      if (!/\s/.test(chunk[prefix.length] ?? '')) {
+        let cut = stdout.length;
+        while (cut > 0 && /\S/.test(stdout[cut - 1]!)) cut--;
+        stdout = stdout.slice(0, cut);
+        if (!stdout.trim()) stdout = '[output truncated]';
+      }
+      capped = overflow = true;
     };
     const finish = () => {
       if (settled) return;
@@ -97,6 +112,9 @@ export async function runPrepareProcess(options: { command: string; cwd: string;
       child.stderr?.destroy();
       keepStdout(safeOut.finish());
       stderr.append(safeErr.finish());
+      if (stdoutEnd.length > STDERR_CAP) {
+        stdoutEnd = /^\s/.test(stdoutEnd) ? stdoutEnd.slice(1) : stdoutEnd.replace(/^\S+/, '');
+      }
       done({ exitCode: exitCode ?? -1, timedOut, durationMs: Date.now() - started, stdout, stdoutOverflow: overflow, ...(overflow ? { stdoutEnd } : {}), stderr: stderr.text() });
     };
     const kill = (graceMs: number) => {

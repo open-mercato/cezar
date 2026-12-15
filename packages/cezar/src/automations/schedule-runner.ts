@@ -1,10 +1,10 @@
 import { fireDeferred } from './deferred-lifecycle.ts';
 import { setTimeout as delay } from 'node:timers/promises';
-import { PrepareLifecycle } from './prepare-lifecycle.ts';
+import { PREPARE_SHUTDOWN, PrepareLifecycle, samePrepareRun } from './prepare-lifecycle.ts';
 import { nextScheduleOccurrence, scheduleOccurrencesBetween } from '@open-mercato/cezar-contract';
 import type { AutomationInFlightRun } from './paused-work.ts';
 import type { AutomationLease, AutomationStore } from './store.ts';
-import type { AutomationLogRecord, AutomationReceipt, AutomationRuntimeState, ScheduleAutomationDefinition } from './types.ts';
+import { isScheduleAutomation, type AutomationLogRecord, type AutomationReceipt, type AutomationRuntimeState, type ScheduleAutomationDefinition } from './types.ts';
 import type { AutomationScriptChange } from '@open-mercato/cezar-contract';
 import type { PrepareContext, PrepareOutcome } from './prepare.ts';
 
@@ -302,25 +302,28 @@ export class ScheduleRunner {
   ): Promise<ScheduleFireOutcome> {
     const { store } = this.handle;
     const started = Date.now();
-    let round: PrepareRound;
-    const stopped = 'The prepare script was stopped before the agent could start.';
+    let round: PrepareRound | { kind: 'error'; reason: string };
     try {
       signal.throwIfAborted();
       if (!preparation.isValid()) throw new Error('The prepare script lost its execution lease.');
       if (!this.handle.prepare) throw new Error('This cockpit cannot run prepare scripts.');
       round = await this.handle.prepare(definition, occurrence, store.state(definition.id) ?? {}, signal);
     } catch (error) {
-      if (signal.aborted) return this.skipPrepared(definition, receipt, stopped);
-      const message = error instanceof Error ? error.message : String(error);
+      round = { kind: 'error', reason: error instanceof Error ? error.message : String(error) };
+    }
+    if (signal.aborted) return this.stopPrepared(definition, receipt, signal);
+    const currentDefinition = this.currentPrepareDefinition(definition);
+    if (!preparation.isValid() || !currentDefinition) {
+      return this.skipPrepared(definition, receipt, 'The automation changed while its prepare script was running.');
+    }
+    definition = currentDefinition;
+    if (round.kind === 'error') {
+      const { reason: message } = round;
       store.appendReceipt({ ...receipt, status: 'launch-error', error: message, updatedAt: new Date(this.now()).toISOString() });
       store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'failed', reason: message, receiptId: receipt.receiptId, durationMs: Date.now() - started });
       this.recordFailure(definition, occurrence, now, false);
       if (options.advance) this.retireOnce(definition);
       return { result: 'failed', occurrenceAt: occurrence.at, reason: message };
-    }
-    if (signal.aborted) return this.skipPrepared(definition, receipt, stopped);
-    if (!preparation.isValid() || store.get(definition.id)?.revision !== definition.revision) {
-      return this.skipPrepared(definition, receipt, 'The automation changed while its prepare script was running.');
     }
     if (round.kind === 'changed') return this.pauseForChange(definition, receipt, round.change);
     const { outcome } = round;
@@ -353,32 +356,45 @@ export class ScheduleRunner {
       return { result, occurrenceAt: occurrence.at, reason };
     }
     const lease = await this.waitForLease(signal);
-    if (!lease) {
-      if (signal.aborted) return this.skipPrepared(definition, receipt, stopped);
-      const message = 'Another launch held the automation lease after the script finished; retry it from the log.';
-      store.appendReceipt({ ...receipt, status: 'launch-error', error: message, updatedAt: new Date(this.now()).toISOString() });
-      store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'skipped', reason: message, receiptId: receipt.receiptId, script: { ...outcome.logSummary, agentStarted: false } });
-      this.handle.onChange?.(definition.id, definition.revision);
-      if (options.advance) this.retireOnce(definition);
-      return { result: 'lease-held', occurrenceAt: occurrence.at, reason: message };
-    }
     try {
-      if (signal.aborted) return this.skipPrepared(definition, receipt, stopped);
-      if (!preparation.isValid() || store.get(definition.id)?.revision !== definition.revision) {
+      if (signal.aborted) return this.stopPrepared(definition, receipt, signal);
+      const current = this.currentPrepareDefinition(definition);
+      if (!preparation.isValid() || !current) {
         return this.skipPrepared(definition, receipt, 'The automation changed before the agent could start.');
       }
-      return await this.launchReserved(definition, { ...occurrence, prepared: outcome.context }, receipt, now, options, lease, outcome);
+      if (!lease) {
+        const result = this.skipPrepared(current, receipt, 'Another launch held the automation lease after the script finished. Retry it from the log.', {
+          result: 'lease-held', script: { ...outcome.logSummary, agentStarted: false },
+        });
+        if (options.advance) this.retireOnce(current);
+        return result;
+      }
+      return await this.launchReserved(current, { ...occurrence, prepared: outcome.context }, receipt, now, options, lease, outcome);
     } finally {
-      lease.release();
+      lease?.release();
     }
   }
 
-  private skipPrepared(definition: ScheduleAutomationDefinition, receipt: AutomationReceipt, reason: string): ScheduleFireOutcome {
+  private currentPrepareDefinition(definition: ScheduleAutomationDefinition): ScheduleAutomationDefinition | undefined {
+    const current = this.handle.store.get(definition.id);
+    return current && isScheduleAutomation(current) && samePrepareRun(definition, current) ? current : undefined;
+  }
+
+  private stopPrepared(definition: ScheduleAutomationDefinition, receipt: AutomationReceipt, signal: AbortSignal): ScheduleFireOutcome {
+    if (signal.reason === PREPARE_SHUTDOWN) {
+      const current = this.currentPrepareDefinition(definition);
+      if (current) return this.skipPrepared(current, receipt, 'The cockpit stopped during preparation. Retry this round from the log.', { result: 'skipped' });
+    }
+    return this.skipPrepared(definition, receipt, 'The prepare script was stopped before the agent could start.');
+  }
+
+  private skipPrepared(definition: ScheduleAutomationDefinition, receipt: AutomationReceipt, reason: string,
+    retry?: { result: 'lease-held' | 'skipped'; script?: PrepareOutcome['logSummary'] }): ScheduleFireOutcome {
     const { store } = this.handle;
-    store.appendReceipt({ ...receipt, status: 'skipped', updatedAt: new Date(this.now()).toISOString() });
-    store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'skipped', reason, receiptId: receipt.receiptId });
+    store.appendReceipt({ ...receipt, status: retry ? 'launch-error' : 'skipped', ...(retry ? { error: reason } : {}), updatedAt: new Date(this.now()).toISOString() });
+    store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'skipped', reason, receiptId: receipt.receiptId, ...(retry?.script ? { script: retry.script } : {}) });
     this.handle.onChange?.(definition.id, definition.revision);
-    return { result: 'skipped', reason };
+    return { result: retry?.result ?? 'skipped', occurrenceAt: receipt.occurrenceAt, reason };
   }
 
   private async waitForLease(signal: AbortSignal): Promise<ReturnType<AutomationStore['acquireLease']>> {

@@ -867,12 +867,16 @@ command before its agent; the agent starts only when the command found work or f
   `maxOutputKb?`, `env?`, `agentWhen?`, and `pins` written by the server). `task.prompt` may be empty
   only with `agentWhen: "never"`. Runtime state gains `lastWorkAt` and `scriptChange`; log rows gain
   `script` and the results `nothing-to-do` and `script-ok`; list rows gain `checks7d`; `stats.week`
-  gains `agentRunsAvoided` and `scriptSeconds`. Exports carry `prepare` without `pins`.
+  gains `agentRunsAvoided` and `scriptSeconds`. `GET /automation-log` can include
+  `retryableReceiptIds` so clients offer Retry on interrupted rounds. Exports carry `prepare`
+  without `pins`.
 - **Response unions**: `POST /automations/:id/run` answers `202 {preparing: true}` and
   `POST /automation-log/:receiptId/retry` `{receiptId, preparing: true}` while the script runs,
   beside the old `{runId}` shapes. A client that reads `runId` unconditionally sees `undefined`.
 - **New routes**: `POST /api/v1/automations/prepare/try` (runs a command now, launches nothing)
   and `GET /api/v1/automations/:id/script` (the repo files it runs, beside the approved hashes).
+  A preview with `automationId` acquires the automation's prepare lease and copies its scratch
+  state into a temporary directory.
   Writing, enabling or trying a script is refused (`409`) outside the local cockpit, and enabling
   one is refused when the request carries `x-cez-agent`.
 - **Stored shape (downgrade)**: a row with a prepare script is written as `{…, action: {prepare,

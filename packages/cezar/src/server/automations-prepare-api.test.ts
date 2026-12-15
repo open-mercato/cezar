@@ -144,7 +144,7 @@ describe('automation API — prepare scripts', () => {
     expect(empty).toMatchObject({ verdict: 'nothing', agentStarts: false });
   });
 
-  it('uses the saved automation identity, scratch directory and checkpoints for Try it', async () => {
+  it('uses the saved identity and checkpoints with a disposable copy of scratch state for Try it', async () => {
     const server = app();
     const saved = await create(server);
     const dataDir = join(root, '.ai/cezar');
@@ -154,9 +154,10 @@ describe('automation API — prepare scripts', () => {
     const scratch = prepareStatePath(dataDir, saved.id);
     mkdirSync(scratch, { recursive: true });
     writeFileSync(join(scratch, 'fixture'), 'cached input');
-    const run = 'printf "%s|%s|%s|%s|" "$CEZ_AUTOMATION_ID" "$CEZ_AUTOMATION_NAME" "$CEZ_LAST_RUN_AT" "$CEZ_LAST_WORK_AT"; cat "$CEZ_STATE_DIR/fixture"';
+    const run = 'printf "%s|%s|%s|%s|" "$CEZ_AUTOMATION_ID" "$CEZ_AUTOMATION_NAME" "$CEZ_LAST_RUN_AT" "$CEZ_LAST_WORK_AT"; cat "$CEZ_STATE_DIR/fixture"; printf "preview input" > "$CEZ_STATE_DIR/fixture"';
     const result = await apiRequest(server, '/api/v1/automations/prepare/try', json({ automationId: saved.id, prepare: { run } }));
     expect(await result.json()).toMatchObject({ stdout: `${saved.id}|Nightly check|${lastRunAt}|${lastWorkAt}|cached input` });
+    expect(readFileSync(join(scratch, 'fixture'), 'utf8')).toBe('cached input');
     expect(AutomationStore.open(dataDir).logs({ automationId: saved.id })).toEqual([]);
   });
 
@@ -172,6 +173,60 @@ describe('automation API — prepare scripts', () => {
   const expectStopped = (pid: number) => {
     expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
   };
+
+  it('refuses Try it while a round is preparing and prevents Run now during a saved preview', async () => {
+    const server = app();
+    const saved = await create(server, { ...scripted, enable: true });
+    const dataDir = join(root, '.ai/cezar');
+    const automationStore = AutomationStore.open(dataDir);
+    const lease = automationStore.acquirePrepareLease(saved.id, { occurrenceAt: new Date().toISOString(), trigger: 'schedule' })!;
+    const tryPath = '/api/v1/automations/prepare/try';
+    const runPath = `/api/v1/automations/${saved.id}/run`;
+    try {
+      const refused = await apiRequest(server, tryPath, json({ automationId: saved.id, prepare: { run: 'true' } }));
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ error: expect.stringContaining('already preparing') });
+    } finally { lease.release(); }
+    const preview = apiRequest(server, tryPath, json({ automationId: saved.id, prepare: { run: 'printf "%s" "$$" > preview.pid; exec sleep 30' } }));
+    try {
+      await vi.waitFor(() => expect(existsSync(join(root, 'preview.pid'))).toBe(true), { timeout: 4_000 });
+      expect((await apiRequest(server, runPath, { method: 'POST' })).status).toBe(409);
+    } finally {
+      lifecycle.abort(dataDir, saved.id);
+      expect((await preview).status).toBe(409);
+    }
+    expect(automationStore.preparingRun(saved.id)).toBeUndefined();
+  });
+
+  it('keeps a preparing round alive through a rename and report-link edit', async () => {
+    const server = app();
+    const prepare = { run: 'printf "%s" "$$" > "$CEZ_STATE_DIR/pid"; while [ ! -f "$CEZ_STATE_DIR/ready" ]; do sleep 0.05; done' };
+    const saved = await create(server, { ...scripted, prepare, enable: true });
+    const path = `/api/v1/automations/${saved.id}`;
+    expect((await apiRequest(server, `${path}/run`, { method: 'POST' })).status).toBe(202);
+    await scriptPid(saved.id);
+    const rename = await apiRequest(server, path, json({
+      ...scripted, name: 'Renamed audit', prepare, enabled: true, expectedRevision: saved.revision,
+    }, 'PUT'));
+    expect(rename.status).toBe(200);
+    AutomationStore.open(join(root, '.ai/cezar')).setReport(saved.id, { managerId: 'fixture-manager', mode: 'post-result' });
+    writeFileSync(join(prepareStatePath(join(root, '.ai/cezar'), saved.id), 'ready'), '');
+    expect((await waitForLog(server, saved.id))[0]).toMatchObject({ result: 'nothing-to-do', revision: saved.revision + 1 });
+  });
+
+  it('stops a preparing round when its agent prompt changes', async () => {
+    const server = app();
+    const saved = await create(server, longScript);
+    const path = `/api/v1/automations/${saved.id}`;
+    expect((await apiRequest(server, `${path}/run`, { method: 'POST' })).status).toBe(202);
+    const pid = await scriptPid(saved.id);
+    const updated = await apiRequest(server, path, json({
+      ...scripted, prepare: longScript.prepare, task: { prompt: 'Summarize the synthetic findings.' }, enabled: true, expectedRevision: saved.revision,
+    }, 'PUT'));
+    expect(updated.status).toBe(200);
+    expect((await waitForLog(server, saved.id))[0]).toMatchObject({ result: 'skipped', reason: expect.stringContaining('stopped') });
+    expectStopped(pid);
+  });
 
   it.each(['pause', 'peer-pause', 'delete'] as const)('stops an in-flight script on %s and clears scratch state on delete', async (action) => {
     const server = app();
@@ -190,7 +245,7 @@ describe('automation API — prepare scripts', () => {
     if (action === 'delete') expect(existsSync(prepareStatePath(join(root, '.ai/cezar'), saved.id))).toBe(false);
   });
 
-  it('drains an in-flight script during server shutdown', async () => {
+  it('drains an in-flight script during server shutdown and offers retry after restart', async () => {
     const manager = { lifecycle: { shutdown: async () => {} }, dispose: () => {} } as unknown as RunManager;
     const server = startServer({ repoRoot: root, store, manager, version: 'test', prepareLifecycle: lifecycle, bindHost: '127.0.0.1' }, 0);
     try {
@@ -198,13 +253,26 @@ describe('automation API — prepare scripts', () => {
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Expected an HTTP listener');
       const base = `http://127.0.0.1:${address.port}/api/v1/automations`;
-      const response = await fetch(base, json(longScript));
+      const response = await fetch(base, json({ ...longScript, prepare: {
+        run: 'if [ -e "$CEZ_STATE_DIR/pid" ]; then exit 0; fi; printf "%s" "$$" > "$CEZ_STATE_DIR/pid"; exec sleep 30',
+      } }));
       expect(response.status).toBe(201);
       const { automation } = await response.json() as { automation: { id: string } };
       expect((await fetch(`${base}/${automation.id}/run`, { method: 'POST' })).status).toBe(202);
       const pid = await scriptPid(automation.id);
       await server.shutdownLifecycle();
       expectStopped(pid);
+      const restarted = app(new PrepareLifecycle());
+      const logPath = `/api/v1/automation-log?automationId=${automation.id}`;
+      const log = await (await apiRequest(restarted, logPath)).json() as { records: { receiptId: string; reason: string }[]; retryableReceiptIds: string[] };
+      expect(log.records[0]?.reason).toContain('Retry this round');
+      const receiptId = log.records[0]!.receiptId;
+      expect(log.retryableReceiptIds).toEqual([receiptId]);
+      expect((await apiRequest(restarted, `/api/v1/automation-log/${receiptId}/retry`, { method: 'POST' })).status).toBe(202);
+      await vi.waitFor(async () => {
+        const reply = await (await apiRequest(restarted, logPath)).json();
+        expect(reply).toMatchObject({ records: [expect.objectContaining({ result: 'nothing-to-do' }), expect.objectContaining({ result: 'skipped' })], retryableReceiptIds: [] });
+      }, { timeout: 4_000 });
     } finally { await server.shutdownLifecycle(); }
   });
 

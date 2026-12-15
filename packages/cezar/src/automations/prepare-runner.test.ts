@@ -6,6 +6,7 @@ import type { PrepareAgentWhen } from '@open-mercato/cezar-contract';
 import { AutomationStore } from './store.ts';
 import { ScheduleRunner, type PrepareExecutor, type PrepareRound } from './schedule-runner.ts';
 import { judgePrepare } from './prepare.ts';
+import { PrepareLifecycle } from './prepare-lifecycle.ts';
 import type { ScheduleAutomationDefinition } from './types.ts';
 
 // Prepare scripts in the schedule runner (spec 2026-12-15-automation-prepare-scripts).
@@ -21,7 +22,7 @@ const ran = (stdout: string, exitCode = 0, agentWhen: PrepareAgentWhen = 'output
   outcome: judgePrepare({ agentWhen, output }, { exitCode, timedOut: false, durationMs: 1_200, stdout, stdoutOverflow: false, stderr }),
 });
 
-async function setup(options: { agentWhen?: PrepareAgentWhen; prompt?: string; round?: () => Promise<PrepareRound> } = {}) {
+async function setup(options: { agentWhen?: PrepareAgentWhen; prompt?: string; round?: PrepareExecutor; lifecycle?: PrepareLifecycle } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'cezar-prepare-runner-'));
   dirs.push(dir);
   let now = T0;
@@ -34,7 +35,7 @@ async function setup(options: { agentWhen?: PrepareAgentWhen; prompt?: string; r
   }, 'prs') as ScheduleAutomationDefinition;
   const launch = vi.fn(async () => ({ runId: `run-${launch.mock.calls.length}` }));
   const prepare = vi.fn<PrepareExecutor>(options.round ?? (async () => ran('[{"number": 7}]')));
-  const runner = new ScheduleRunner({ projectId: 'p', store, timeZone: 'UTC', launch, prepare, now: clock.now });
+  const runner = new ScheduleRunner({ projectId: 'p', store, timeZone: 'UTC', launch, prepare, now: clock.now, prepareLifecycle: options.lifecycle });
   runner.dueAt(definition);
   clock.set(FIRST_RUN + 1_000);
   return { store, definition, launch, prepare, runner, clock };
@@ -46,6 +47,25 @@ async function settle(outcome: Awaited<ReturnType<ScheduleRunner['fire']>>) {
 }
 
 describe('ScheduleRunner with a prepare script', () => {
+  it('keeps an already advanced scheduled occurrence retryable through shutdown', async () => {
+    const lifecycle = new PrepareLifecycle();
+    const { store, definition, runner, launch } = await setup({
+      lifecycle,
+      round: async (_definition, _occurrence, _state, signal) =>
+        new Promise(resolve => signal!.addEventListener('abort', () => resolve(ran('partial output')), { once: true })),
+    });
+    const running = await runner.fire(definition);
+    expect(store.state(definition.id)?.nextRunAt).toBe(new Date(FIRST_RUN + DAY).toISOString());
+    await lifecycle.shutdown();
+    await expect(settle(running)).resolves.toMatchObject({ result: 'skipped', reason: expect.stringContaining('Retry this round') });
+    expect(launch).not.toHaveBeenCalled();
+    const reopened = AutomationStore.open(store.dataDir);
+    const receipt = [...reopened.latestReceipts().values()][0]!;
+    expect(receipt).toMatchObject({ status: 'launch-error', occurrenceAt: new Date(FIRST_RUN).toISOString() });
+    const later = new ScheduleRunner({ projectId: 'p', store: reopened, timeZone: 'UTC', prepare: async () => ran(''), launch });
+    await expect(settle(await later.retry(definition, receipt))).resolves.toMatchObject({ result: 'nothing-to-do' });
+    expect(reopened.state(definition.id)?.nextRunAt).toBe(new Date(FIRST_RUN + DAY).toISOString());
+  });
   it('keeps a lease contention retryable without counting it as a third failure', async () => {
     let contended = false;
     const now = vi.spyOn(Date, 'now');
@@ -63,7 +83,7 @@ describe('ScheduleRunner with a prepare script', () => {
       expect(store.get(definition.id)?.enabled).toBe(true);
       expect(store.state(definition.id)?.consecutiveFailures).toBe(2);
       expect([...store.latestReceipts().values()][0]).toMatchObject({ status: 'launch-error' });
-      expect(store.logs()[0]).toMatchObject({ result: 'skipped', reason: expect.stringContaining('retry') });
+      expect(store.logs()[0]).toMatchObject({ result: 'skipped', reason: expect.stringContaining('Retry it from the log') });
     } finally { now.mockRestore(); }
   });
   it('starts no agent when the script prints nothing, and logs "nothing to do"', async () => {

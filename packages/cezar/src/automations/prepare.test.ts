@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { prepareStartsAgent, prepareVerdict } from '@open-mercato/cezar-contract';
-import { changedPin, createPrepareExecutor, judgePrepare, pinPrepare, prepareFilesNow, preparePlace, runPrepareProcess, sweepPrepareWorktrees } from './prepare.ts';
+import { PREPARE_STDOUT_LIMIT, changedPin, createPrepareExecutor, judgePrepare, pinPrepare, prepareFilesNow, preparePlace, runPrepareProcess, sweepPrepareWorktrees } from './prepare.ts';
 import { ownHostedProcessIdentity } from '../runtime/process-identity.ts';
 import { AutomationStore } from './store.ts';
 import { renderScheduleTask } from './task-template.ts';
@@ -70,6 +70,18 @@ describe('the gate', () => {
 });
 
 describe('runPrepareProcess', () => {
+  it('discards the partial word at the 1 MiB stdout boundary', async () => {
+    const dir = await tempDir();
+    const width = PREPARE_STDOUT_LIMIT - 9;
+    const result = await runPrepareProcess({
+      command: `printf '%0${width}d %s\n' 0 'synthetic-boundary-fixture'`,
+      cwd: dir, env: { ...process.env }, timeoutSec: 5,
+    });
+    expect(result).toMatchObject({ exitCode: 0, stdoutOverflow: true });
+    expect(Buffer.byteLength(result.stdout)).toBe(width + 1);
+    expect(result.stdout.endsWith(' ')).toBe(true);
+    expect(result.stdoutEnd).toContain('synthetic-boundary-fixture');
+  });
   it('redacts a split credential before keeping stderr head and tail', async () => {
     const secret = 'fixture123sensitive-tail';
     const dir = await tempDir();

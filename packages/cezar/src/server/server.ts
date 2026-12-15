@@ -151,7 +151,7 @@ import { automationInFlightRun, automationWork, pauseHoldsDispatch, queuedToCanc
 import { automationTemplatesOf } from '../automations/templates.ts';
 import { canonicalJson, exportAutomations, planAutomationImport } from '../transfer/automations-file.ts';
 import { changedPin, createPrepareExecutor, pinPrepare, prepareBaseRef, prepareFilesNow, sweepPrepareWorktrees } from '../automations/prepare.ts';
-import { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
+import { PrepareLifecycle, samePrepareRun } from '../automations/prepare-lifecycle.ts';
 import { AGENT_HEADER, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { applyConfigBundle, buildConfigBundle, planConfigBundle, projectRemote, type BundleEnv } from '../transfer/config-bundle.ts';
 import { automationEditableSchema, automationInputIssue, automationKindIssue, oncePassedIssue, prepareIssue, type AutomationEditableBody } from '../automations/validate-input.ts';
@@ -5737,7 +5737,7 @@ export function createAppParts(deps: ServerDeps) {
           }
         }
         if (kind !== 'tracker' && automation.enabled && !current.enabled) armAutomation(automationStore, automation);
-        if (prepareChanged || (current.enabled && !automation.enabled)) prepareLifecycle.abort(automationStore.dataDir, automation.id);
+        if (!samePrepareRun(current, automation)) prepareLifecycle.abort(automationStore.dataDir, automation.id);
         if (pausedByAgent) automationStore.appendLog({ automationId: automation.id, revision: automation.revision, result: 'skipped', reason: 'Paused: an agent changed the script. Review it and enable it again in the cockpit.' });
         if (automation.enabled !== current.enabled) {
           track('automation_toggled', { label: automation.enabled ? 'enabled' : 'paused' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
@@ -5925,8 +5925,18 @@ export function createAppParts(deps: ServerDeps) {
 
     .get('/automation-log', queryZodValidator(automationLogQuerySchema), (c) => {
       const project = c.get('project');
-      const records = project.automationStore.logs(c.req.valid('query'));
-      return c.json({ records, runs: logRunsOf(project.store, records) });
+      const store = project.automationStore;
+      const records = store.logs(c.req.valid('query'));
+      const candidates = new Set(records.flatMap(row =>
+        !row.runId && row.receiptId && (row.result === 'skipped' || row.result === 'failed') ? [row.receiptId] : []));
+      let retryableReceiptIds: string[] | undefined;
+      if (candidates.size) {
+        try {
+          retryableReceiptIds = [...store.latestReceipts().values()].flatMap(receipt =>
+            receipt.status === 'launch-error' && !receipt.runId && candidates.has(receipt.receiptId) ? [receipt.receiptId] : []);
+        } catch { retryableReceiptIds = []; /* Unreadable receipts must not hide the log. */ }
+      }
+      return c.json({ records, runs: logRunsOf(project.store, records), ...(retryableReceiptIds ? { retryableReceiptIds } : {}) });
     })
 
     .post('/automation-log/:receiptId/retry', async (c) => {
