@@ -149,7 +149,7 @@ import {
   updateProjectInputSchema,
 } from '@open-mercato/cezar-contract';
 import { dispatchInputSchema, dispatchReportSchema } from '@open-mercato/cezar-contract';
-import { detectEnvironment } from '../core/backend-detect.ts';
+import { detectEnvironment, invalidateGithubProbe } from '../core/backend-detect.ts';
 import { resolveCursorAgentBin } from '../core/cursor-bin.ts';
 import { resolveAntigravityBin } from '../core/antigravity-runner.ts';
 import { hostUsageSampler, type HostSampler } from '../core/host-usage.ts';
@@ -4080,6 +4080,7 @@ export function createApp(deps: ServerDeps) {
       if (state.status === 'done') {
         forgetGithubListCache();
         clearProjectProbeCache();
+        invalidateGithubProbe();
       }
       return c.json(loginBody(state), 200);
     })
