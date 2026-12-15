@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -91,16 +91,23 @@ describe('pruning old versions', () => {
     expect(existsSync(join(versionsDir(env), '.in-use', '4343.json'))).toBe(false);
   });
 
-  it('never removes a linked checkout', async () => {
+  it('never removes a symlinked checkout; prunes a copied link like any install', async () => {
     eight();
     activate('0.18.0', env);
-    writeManifest('0.10.0+cez-old', { version: '0.10.0', source: 'link', installedAt: '2026-01-01T00:00:00.000Z', checkout: '/x' }, env);
-    const entry = versionEntry('0.10.0+cez-old', env);
+    const checkout = join(home, 'checkout');
+    mkdirSync(join(checkout, 'dist'), { recursive: true });
+    writeFileSync(join(checkout, 'dist', 'index.js'), '');
+    writeManifest('0.10.0+cez-old', { version: '0.10.0', source: 'link', installedAt: '2026-01-01T00:00:00.000Z', checkout }, env);
+    mkdirSync(join(versionsDir(env), '0.10.0+cez-old', 'node_modules', '@open-mercato'), { recursive: true });
+    symlinkSync(checkout, join(versionsDir(env), '0.10.0+cez-old', 'node_modules', '@open-mercato', 'cezar'), 'dir');
+    writeManifest('0.10.0+cez-copy', { version: '0.10.0', source: 'link', installedAt: '2026-01-01T00:00:00.000Z', checkout: '/x' }, env);
+    const entry = versionEntry('0.10.0+cez-copy', env);
     mkdirSync(join(entry, '..'), { recursive: true });
     writeFileSync(entry, '');
     const result = await prune({ keep: 1, entry: versionEntry('0.18.0', env) });
     expect(ids()).toEqual(['0.10.0+cez-old', '0.18.0']);
     expect(result.kept).toContainEqual({ id: '0.10.0+cez-old', reason: 'link' });
+    expect(result.removed.map((r) => r.id)).toContain('0.10.0+cez-copy');
   });
 
   it('deletes nothing on a dry run', async () => {

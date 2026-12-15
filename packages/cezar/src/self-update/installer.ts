@@ -7,6 +7,7 @@
  *   local     `<spec>` = a tarball from `npm pack` of the running package (a checkout or the npx
  *             cache) — how a PoC build, or an npx user pressing "install permanently", lands in
  *             `~/.cezar/versions` without a publish.
+ *   link      the same, from a cezar worktree the developer switched to (`installCheckout`).
  *
  * The install goes into a staging dir and is renamed into place only after the entry file
  * exists, so a killed install never leaves a half version `listInstalled` could offer.
@@ -20,7 +21,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 
 import { cezarHomeDir } from '../paths.ts';
-import { assertSafeId, installId, PACKAGE_NAME, versionDir, versionEntry, versionsDir, writeManifest } from './layout.ts';
+import { assertSafeId, type InstallManifest, installId, PACKAGE_NAME, planLink, removeOtherLinks, versionDir, versionEntry, versionsDir, writeManifest } from './layout.ts';
 import { acquireVersionsLock } from './versions-prune.ts';
 
 const packageJsonSchema = z.object({ name: z.string(), version: z.string().min(1) }).passthrough();
@@ -76,6 +77,38 @@ export async function installFromLocal(packageRoot: string, opts: InstallOptions
   if (!pkg.success || pkg.data.name !== PACKAGE_NAME) throw new Error(`${packageRoot} is not a built ${PACKAGE_NAME} package`);
   const version = pkg.data.version;
   const id = installId(version, 'local');
+  // A local reinstall replaces the previous local build of the same version — it is the
+  // point of the exercise when iterating on a checkout.
+  await installPacked(packageRoot, id, { version, source: 'local' }, opts);
+  return { id, version, entry: versionEntry(id, env) };
+}
+
+/**
+ * Install a built cezar worktree as the version `<version>+<branch>` (source `link`): packed and
+ * installed like a local build, so the install owns its code and its native modules and keeps
+ * running after the worktree is reclaimed. Re-installing the same checkout replaces its entry.
+ */
+export async function installCheckout(
+  packageRoot: string,
+  branch: string,
+  opts: InstallOptions & { preferredId?: string } = {},
+): Promise<InstallResult> {
+  const env = opts.env ?? process.env;
+  const { root, version, id } = planLink(packageRoot, branch, env, opts.preferredId);
+  await installPacked(root, id, { version, source: 'link', checkout: root, branch }, opts);
+  removeOtherLinks(root, id, env);
+  return { id, version, entry: versionEntry(id, env) };
+}
+
+/** A manifest before its install lands (`installedAt` is stamped then). */
+type PendingManifest = Pick<InstallManifest, 'version' | 'source' | 'checkout' | 'branch'>;
+
+async function installPacked(
+  packageRoot: string,
+  id: string,
+  manifest: PendingManifest,
+  opts: InstallOptions,
+): Promise<void> {
   const packDir = join(tmpdir(), `cezar-pack-${process.pid}-${Date.now()}`);
   mkdirSync(packDir, { recursive: true });
   try {
@@ -83,22 +116,20 @@ export async function installFromLocal(packageRoot: string, opts: InstallOptions
     await (opts.runNpm ?? runNpm)(['pack', '--pack-destination', packDir, '--silent'], packageRoot, opts.onLog);
     const tarball = readdirSync(packDir).find((name) => name.endsWith('.tgz'));
     if (!tarball) throw new Error('npm pack produced no tarball');
-    // A local reinstall replaces the previous local build of the same version — it is the
-    // point of the exercise when iterating on a checkout.
-    await removeTree(versionDir(id, env));
-    await installSpec(id, join(packDir, tarball), { version, source: 'local' }, opts, []);
+    // The worktree already installed these dependencies: npm's cache answers without the network.
+    await installSpec(id, join(packDir, tarball), manifest, opts, [], ['--prefer-offline']);
   } finally {
     await removeTree(packDir).catch(() => {});
   }
-  return { id, version, entry: versionEntry(id, env) };
 }
 
 async function installSpec(
   id: string,
   spec: string,
-  manifest: { version: string; source: 'registry' | 'local' },
+  manifest: PendingManifest,
   opts: InstallOptions,
   retryDelaysMs: readonly number[],
+  initialFlags: readonly string[] = [],
 ): Promise<void> {
   const env = opts.env ?? process.env;
   const npm = opts.runNpm ?? runNpm;
@@ -114,7 +145,7 @@ async function installSpec(
   try {
     opts.onLog?.(`npm install --prefix ${staging} ${spec}`);
     const args = ['install', '--prefix', staging, '--omit=dev', '--no-audit', '--no-fund', '--no-package-lock', '--loglevel=notice'];
-    const extra: string[] = [];
+    const extra: string[] = [...initialFlags];
     let retries = 0;
     for (;;) {
       const output: string[] = [];

@@ -4,7 +4,7 @@
  * registered project whose tree holds the `@open-mercato/cezar` package is a cezar repo, and
  * `git worktree list` in it names every task branch cezar (or the developer) checked out. A
  * worktree is switchable once it is built (`dist/index.js` and the cockpit's `web/dist`); the
- * switch itself is `linkCheckout` in layout.ts.
+ * switch itself is `installCheckout` in installer.ts.
  */
 
 import { execFile } from '../core/process-launch.ts';
@@ -16,7 +16,7 @@ import { promisify } from 'node:util';
 import { workspaceConfigPath } from '../paths.ts';
 import { loadWorkspaceConfig } from '../workspace/config.ts';
 import { runNpm } from './installer.ts';
-import { linkId, listLinks, PACKAGE_NAME, readManifest, suffixedLinkId } from './layout.ts';
+import { isSymlinkedInstall, linkId, listLinks, PACKAGE_NAME, readManifest, suffixedLinkId } from './layout.ts';
 
 const exec = promisify(execFile);
 
@@ -36,6 +36,8 @@ export interface CezarCheckout {
   builtAt: string | null;
   /** Built, but the last commit is newer than the build. */
   stale: boolean;
+  /** Linked, but built again since its copy was installed: switching to it re-installs. */
+  outdated: boolean;
   /** The cezar task that owns the worktree, from the repo's own run index. */
   task: { id: string; title: string; status: string } | null;
 }
@@ -172,14 +174,17 @@ export async function discoverCheckouts(env: NodeJS.ProcessEnv = process.env): P
       const link = links.find((entry) => entry.checkout === packageRoot);
       const task = tasks.find((row) => row.worktree === worktree) ?? (tree.branch ? tasks.find((row) => row.branch === tree.branch) : undefined);
       const built = isBuilt(packageRoot);
+      const builtAt = built ? builtAtOf(packageRoot) : null;
       found.push({
         packageRoot,
         worktree,
         branch,
         version,
         built,
-        builtAt: built ? builtAtOf(packageRoot) : null,
+        builtAt,
         stale: false,
+        // A legacy symlinked link runs the rebuild live; only a copy falls behind.
+        outdated: !!(link && builtAt && builtAt > link.installedAt && !isSymlinkedInstall(link.id, env)),
         task: task ? { id: task.id, title: task.title, status: task.status } : null,
         id: link?.id ?? '',
         linked: !!link,
@@ -202,7 +207,7 @@ export async function discoverCheckouts(env: NodeJS.ProcessEnv = process.env): P
  * Give every unlinked checkout an id no other checkout or install answers to: `apply` resolves a
  * target by id, so two clones on `main` (or `cez/foo` beside `cez-foo`) sharing
  * `<version>+main` would let a pick of one build and run the other. Links keep theirs; the
- * first unlinked checkout on a slug keeps the plain id, later ones get `linkCheckout`'s
+ * first unlinked checkout on a slug keeps the plain id, later ones get `planLink`'s
  * path-hash suffix — which `linkDiscovered` then passes back so the link lands under it.
  */
 function assignUniqueIds(found: Omit<CezarCheckout, 'commit'>[], links: { id: string; checkout?: string }[], env: NodeJS.ProcessEnv): void {
