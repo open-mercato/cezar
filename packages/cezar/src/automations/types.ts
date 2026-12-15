@@ -2,6 +2,7 @@ import { deferredStartStateSchema } from '@open-mercato/cezar-contract';
 import { z } from 'zod';
 import {
   DISPATCH_MAX_SUBTASKS,
+  automationDraftFilterSchema,
   trackerTriggerSchema,
   trackerAutomationEventSchema,
   trackerAssociationSchema,
@@ -19,6 +20,7 @@ import { workflowStepSchema } from '../workflows/types.ts';
 
 export const automationEventSchema = z.enum([
   'pull_request.opened',
+  'pull_request.ready_for_review',
   'issue.opened',
   'issue.labeled',
   'issue.unlabeled',
@@ -45,6 +47,7 @@ export const automationFiltersSchema = z
     excludeLabels: stringList,
     changedLabels: stringList,
     reviewers: stringList,
+    drafts: automationDraftFilterSchema.optional(),
     lookbackDays: z.number().int().min(1).max(90).default(7),
     maxRecords: z.number().int().min(1).max(100).default(25),
     /** Tracker kind only: the vendor workflow status a matching item must currently be in
@@ -127,7 +130,7 @@ export const automationDefinitionObjectSchema = z
     enabled: z.boolean().default(false),
     /** A definition written before schedules (spec 2026-09-14) has no `kind`: it is a poll. */
     kind: z.enum(['github', 'schedule', 'tracker']).default('github'),
-    events: z.array(automationEventSchema).min(1).max(11).optional(),
+    events: z.array(automationEventSchema).min(1).max(12).optional(),
     intervalSeconds: z.number().int().min(60).max(86_400).optional(),
     filters: automationFiltersSchema.optional(),
     trackerTrigger: trackerTriggerSchema.optional(),
