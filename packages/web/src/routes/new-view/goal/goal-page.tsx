@@ -1178,7 +1178,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   )
   // Desktop: the goal's header spans the page, built like the task header (crumb line over the title).
   const desktopHeader = phone ? null : (
-    <header data-slot="goal-header" data-tauri-drag-region="" className="relative z-20 shrink-0 border-b border-border bg-background px-6 py-4">
+    <header data-slot="goal-header" data-tauri-drag-region="" className="relative z-20 shrink-0 border-b border-border bg-background px-6 py-2">
       <div className="flex min-h-[30px] min-w-0 items-center gap-2.5">
         <span className="flex min-w-0 flex-1 flex-col">
           <span data-slot="goal-header-crumb" className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
