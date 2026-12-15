@@ -340,9 +340,9 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   const hasAssistantReply = stream.some((message) => message.kind === 'assistant')
   const hasConversationMessages = stream.some((message) => message.kind === 'user' || message.kind === 'assistant' || message.kind === 'action')
   // Goal opening variant B: the request opens the thread, the manager's reply summarizes it, so the purpose box steps aside.
-  const awaitingOpening = stream.some((message) => message.kind === 'user' && Boolean(message.via))
-  const opensWithSummary = awaitingOpening || stream.some((message) => message.id.startsWith(OPENING_BRIEF_ID_PREFIX))
-  const showPlanning = !loading && goal.status !== 'done' && (managerWorking || awaitingOpening) && !hasStreamingAssistant && !hasAssistantReply
+  const opensWithSummary = stream.some((message) => (message.kind === 'user' && Boolean(message.via)) || message.id.startsWith(OPENING_BRIEF_ID_PREFIX))
+  // Only while the manager has this goal queued or running: a kickoff lost to a restart must not plan forever.
+  const showPlanning = !loading && goal.status !== 'done' && managerWorking && !hasStreamingAssistant && !hasAssistantReply
   // Running tasks are unknown until the detail lands: never offer starters over them.
   const showWaitingEmpty = !loading && !tasksLoading && !managerWorking && runningTaskCount === 0 && decisions.length === 0 && !hasConversationMessages
   const starters = useMemo(() => (showWaitingEmpty && goal.status !== 'done' ? goalStarterPrompts(goal) : []), [showWaitingEmpty, goal])

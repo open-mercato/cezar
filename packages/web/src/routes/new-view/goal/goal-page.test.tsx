@@ -1531,9 +1531,16 @@ describe('GoalPage — new goal start Variant A', () => {
       view.unmount()
 
       mocks.messages = [{ id: 'req-1', seq: 1, at: '2026-10-31T10:00:00Z', kind: 'user', sourceTasks: [], text: 'Send leads a weekly digest', via: 'the workspace chat' }]
-      renderGoalPage()
+      const queued = renderGoalPage({ workingGoalIds: ['g1'] })
       expect(document.querySelector('[data-slot="manager-user-via"]')?.textContent).toBe('You, in the workspace chat')
       expect(document.querySelector('[data-slot="goal-planning"]')?.textContent).toContain('Planning the first step')
+      expect(document.querySelector('[data-slot="goal-purpose"]')).toBeNull()
+      queued.unmount()
+
+      // A kickoff lost to a restart: nothing has the goal queued, so nothing claims to be planning.
+      renderGoalPage()
+      expect(document.querySelector('[data-slot="manager-user-via"]')?.textContent).toBe('You, in the workspace chat')
+      expect(document.querySelector('[data-slot="goal-planning"]')).toBeNull()
       expect(document.querySelector('[data-slot="goal-purpose"]')).toBeNull()
     } finally {
       delete shown.purpose
