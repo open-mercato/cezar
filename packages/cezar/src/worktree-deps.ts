@@ -668,9 +668,8 @@ export async function sweepStaleDepsStaging(opts: SweepDepsStagingOptions = {}):
   const removed: string[] = [];
   const isAlive = opts.isAlive ?? alive;
   const now = opts.nowMs ?? Date.now();
-  const drop = async (path: string) => {
-    await rm(path, { recursive: true, force: true }).then(() => removed.push(path), () => undefined);
-  };
+  const drop = (path: string): Promise<boolean> =>
+    rm(path, { recursive: true, force: true }).then(() => { removed.push(path); return true; }, () => false);
   const cacheDir = opts.cacheDir ?? depsCacheDir();
   const list = (dir: string): string[] => { try { return readdirSync(dir); } catch { return []; } };
   for (const name of list(join(cacheDir, STAGING))) {
@@ -696,8 +695,8 @@ export async function sweepStaleDepsStaging(opts: SweepDepsStagingOptions = {}):
         for (const name of list(join(root, rel))) {
           const pid = Number(LEGACY_CLONE_TEMP.exec(name)?.[1]);
           if (!pid) continue;
-          if (pid !== process.pid && !isAlive(pid)) await drop(join(root, rel, name));
-          else pending = true;
+          // A live owner's temp, or a dead one whose removal failed, needs another sweep.
+          if (pid === process.pid || isAlive(pid) || !(await drop(join(root, rel, name)))) pending = true;
         }
       }
       if (!pending) legacyTempsSwept.add(root);
