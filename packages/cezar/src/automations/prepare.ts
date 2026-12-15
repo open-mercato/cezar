@@ -7,7 +7,7 @@
  * check env (host credentials removed), SIGTERM then SIGKILL on timeout.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   PREPARE_OUTPUT_DEFAULT_KB,
@@ -319,9 +319,12 @@ function readRepoFile(root: string, path: string): Buffer | undefined {
     const realRoot = realpathSync(root);
     const realFile = realpathSync(resolve(realRoot, path));
     if (!realFile.startsWith(realRoot + sep) || relative(realRoot, realFile).split(sep).includes('.git')) return undefined;
-    return statSync(realFile).isFile() ? readFileSync(realFile) : undefined;
+    // One descriptor for the check and the read, so the file cannot be swapped in between.
+    const fd = openSync(realFile, 'r');
+    try { return fstatSync(fd).isFile() ? readFileSync(fd) : undefined; }
+    finally { closeSync(fd); }
   } catch (error) {
-    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined;
+    if (['ENOENT', 'ENOTDIR', 'ELOOP', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined;
     throw error;
   }
 }
