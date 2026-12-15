@@ -3,6 +3,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { RunRecord, RunStatus } from './store.ts';
+
+// Recursive rmSync paths: a PR export is a whole repository, never deleted on the event loop.
+const fsHooks = vi.hoisted(() => ({ syncRmTrees: [] as string[] }));
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return {
+    ...fs,
+    rmSync: (path: import('node:fs').PathLike, opts?: import('node:fs').RmOptions) => {
+      if (opts?.recursive) fsHooks.syncRmTrees.push(String(path));
+      fs.rmSync(path, opts);
+    },
+  };
+});
 import { enforceWorktreeRetention, freePrCheckoutsOf, isReclaimable, rematerializeReclaimedWorktree, selectReclaimableWorktrees, reclaimIdlePrCheckouts, reclaimSelectedWorktrees, reclaimWorktrees } from './retention.ts';
 
 /**
@@ -237,13 +250,17 @@ describe('reclaimIdlePrCheckouts', () => {
       const records = [run({ id: 'r1', status: 'done', worktreePath: null, finishedAt: '2026-07-01T00:00:00Z' })];
       exportFor(root, 'r1');
       const store = { listRuns: () => records, updateRun: vi.fn(), prCheckoutDir: (id: string) => join(root, id) };
+      fsHooks.syncRmTrees.length = 0;
       expect(await freePrCheckoutsOf(store, ['r1'], () => false)).toEqual(['r1']);
       expect(readdirSync(join(root, 'r1')).sort()).toEqual(['pr-7.diff', 'pr-7.json']);
+      // Renamed aside and removed async: no recursive sync delete of the tree or its parked copy.
+      expect(fsHooks.syncRmTrees.filter((path) => path.startsWith(root))).toEqual([]);
       // A process that died between the rename and the delete.
       mkdirSync(join(root, 'r1', '.tree-reclaimed-1-1', 'sub'), { recursive: true });
       writeFileSync(join(root, 'r1', '.tree-reclaimed-1-1', 'sub', 'a.txt'), 'pr\n');
       expect(await freePrCheckoutsOf(store, ['r1'], () => false)).toEqual([]);
       expect(readdirSync(join(root, 'r1')).sort()).toEqual(['pr-7.diff', 'pr-7.json']);
+      expect(fsHooks.syncRmTrees.filter((path) => path.startsWith(root))).toEqual([]);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

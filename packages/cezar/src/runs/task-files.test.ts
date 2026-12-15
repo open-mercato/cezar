@@ -5,6 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunStore } from './store.ts';
 import { attachmentLibraryPath, runImagesDir } from './task-files.ts';
 
+// Recursive rmSync paths: artifact and dispatch trees are never deleted on the event loop.
+const fsHooks = vi.hoisted(() => ({ syncRmTrees: [] as string[] }));
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return {
+    ...fs,
+    rmSync: (path: import('node:fs').PathLike, opts?: import('node:fs').RmOptions) => {
+      if (opts?.recursive) fsHooks.syncRmTrees.push(String(path));
+      fs.rmSync(path, opts);
+    },
+  };
+});
+
 // Spec 2026-11-19-worktree-disk-usage: a task's artifacts and dispatch tree go with the task, and
 // the attachment library never does (BACKWARD_COMPATIBILITY.md §3: the user's own files).
 describe('task files are cleaned up with the task', () => {
@@ -13,7 +26,9 @@ describe('task files are cleaned up with the task', () => {
 
   beforeEach(() => {
     dataDir = mkdtempSync(join(tmpdir(), 'cez-taskfiles-'));
+    fsHooks.syncRmTrees.length = 0;
   });
+  const syncTreeDeletes = () => fsHooks.syncRmTrees.filter((path) => /[/\\](artifacts|dispatch)[/\\]/.test(path));
   afterEach(() => rmSync(dataDir, { recursive: true, force: true }));
 
   const file = (path: string, body: string) => {
@@ -60,6 +75,7 @@ describe('task files are cleaned up with the task', () => {
     expect(existsSync(join(dataDir, 'dispatch', root.id))).toBe(true);
     store.deleteRun(child.id);
     await vi.waitFor(() => expect(existsSync(join(dataDir, 'dispatch', root.id))).toBe(false));
+    expect(syncTreeDeletes()).toEqual([]);
   });
 
   it('pruning past the run cap removes the pruned tasks\' files too', async () => {
@@ -97,6 +113,7 @@ describe('task files are cleaned up with the task', () => {
 
     expect(swept.artifacts).toEqual(['gone-run']);
     expect(swept.dispatch).toEqual(['gone-root']);
+    expect(syncTreeDeletes()).toEqual([]);
     expect(existsSync(join(dataDir, 'artifacts', live.id))).toBe(true);
     expect(existsSync(join(dataDir, 'artifacts', 'fresh-run'))).toBe(true);
     expect(existsSync(join(dataDir, 'dispatch', 'root-of-live'))).toBe(true);
