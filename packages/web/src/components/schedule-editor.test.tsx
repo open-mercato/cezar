@@ -1,10 +1,19 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { ScheduleEditor, type ScheduleValue } from './schedule-editor'
 
 afterEach(cleanup)
+// jsdom has no scrollIntoView; the Select and the zone list call it on open.
+beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })
+
+/** The cockpit's Select and the zone popover alike: open by label, pick an option by name. */
+async function pick(label: string, option: string) {
+  fireEvent.click(screen.getByLabelText(label))
+  fireEvent.click(await screen.findByRole('option', { name: option }))
+  await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
+}
 
 // Monday 4 Jan 2027, 08:00Z — 09:00 in Warsaw.
 const NOW = Date.UTC(2027, 0, 4, 8, 0)
@@ -38,7 +47,7 @@ describe('ScheduleEditor', () => {
     expect(runs()[1]).toContain('28 Feb')
   })
 
-  it('edits the same schedule as cron, both ways', () => {
+  it('edits the same schedule as cron, both ways', async () => {
     const onValue = vi.fn()
     render(<Harness initial={{ schedules: [{ type: 'weekdays', hour: 9, minute: 0 }] }} onValue={onValue} />)
     openMachinery()
@@ -46,8 +55,8 @@ describe('ScheduleEditor', () => {
     expect(box.value).toBe('0 9 * * 1-5')
     fireEvent.change(box, { target: { value: '*/15 9-17 * * 1-5' } })
     expect(onValue).toHaveBeenLastCalledWith({ schedules: [{ type: 'cron', expr: '*/15 9-17 * * 1-5' }] })
-    expect((screen.getByLabelText('Interval') as HTMLSelectElement).value).toBe('15')
-    fireEvent.change(screen.getByLabelText('Interval'), { target: { value: '30' } })
+    expect(screen.getByLabelText('Interval').textContent).toBe('15 minutes')
+    await pick('Interval', '30 minutes')
     expect(box.value).toBe('*/30 9-17 * * 1-5')
   })
 
@@ -70,14 +79,14 @@ describe('ScheduleEditor', () => {
     expect(runs()).toHaveLength(0)
   })
 
-  it('pins a time zone and shows the machine time beside each run', () => {
+  it('pins a time zone and shows the machine time beside each run', async () => {
     const onValue = vi.fn()
     render(<Harness initial={{ schedules: [{ type: 'daily', hour: 9, minute: 0 }] }} onValue={onValue} />)
     openMachinery()
-    fireEvent.change(screen.getByLabelText('Time zone'), { target: { value: 'America/New_York' } })
+    await pick('Time zone', 'America/New_York')
     expect(onValue).toHaveBeenLastCalledWith({ schedules: [{ type: 'daily', hour: 9, minute: 0 }], timeZone: 'America/New_York' })
     expect(runs()[0]).toContain('15:00 here')
-    fireEvent.change(screen.getByLabelText('Time zone'), { target: { value: '' } })
+    await pick('Time zone', 'This machine (Europe/Warsaw)')
     expect(onValue).toHaveBeenLastCalledWith({ schedules: [{ type: 'daily', hour: 9, minute: 0 }] })
   })
 

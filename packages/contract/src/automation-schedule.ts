@@ -160,10 +160,27 @@ export function scheduleTimingIssue(selection: ScheduleSelection): string | null
   for (const schedule of schedules) {
     if (nextOccurrence(schedule, CHECK_FROM, 'UTC') === null) return `${scheduleLabel(schedule)} never runs: no date matches it`;
   }
-  const sample = scheduleOccurrencesBetween({ schedules }, CHECK_FROM, CHECK_FROM + 366 * 86_400_000, 'UTC', 3_000);
-  for (let i = 1; i < sample.length; i += 1) {
-    if (sample[i]! - sample[i - 1]! < MIN_SCHEDULE_SPACING_MINUTES * 60_000) {
-      return `runs more often than every ${MIN_SCHEDULE_SPACING_MINUTES} minutes; each run starts a whole task, so space it out`;
+  const crons = schedules.map(cronFieldsOf);
+  if (crons.some((cron) => cron === null)) return null; // an unparseable expression is the schema's error
+  // Walk a whole UTC year day by day, every schedule's wall times merged: a capped sample of the
+  // union would stop at a dense schedule's first days and miss a sparse one's clash in June.
+  let previous = -Infinity;
+  for (let d = 0; d < 366; d += 1) {
+    const date = new Date(CHECK_FROM + d * 86_400_000);
+    const year = date.getUTCFullYear();
+    const month = date.getUTCMonth() + 1;
+    const day = date.getUTCDate();
+    const minutes = new Set<number>();
+    for (const cron of crons as CronFields[]) {
+      if (!cronMatchesDay(cron, year, month, day, date.getUTCDay())) continue;
+      for (const hour of cron.hours) for (const minute of cron.minutes) minutes.add(hour * 60 + minute);
+    }
+    for (const minute of [...minutes].sort((a, b) => a - b)) {
+      const at = d * 1_440 + minute;
+      if (at - previous < MIN_SCHEDULE_SPACING_MINUTES) {
+        return `runs more often than every ${MIN_SCHEDULE_SPACING_MINUTES} minutes; each run starts a whole task, so space it out`;
+      }
+      previous = at;
     }
   }
   return null;

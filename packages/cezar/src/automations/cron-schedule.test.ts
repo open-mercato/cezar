@@ -221,6 +221,11 @@ describe('input timing rules', () => {
     expect(scheduleTimingIssue({ schedules: [cron('*/5 * * * *')] })).toBeNull();
     expect(scheduleTimingIssue({ schedules: [{ type: 'daily', hour: 9 }, cron('30 17 * * *')] })).toBeNull();
   });
+
+  it('finds a clash months away between a dense and a sparse schedule', () => {
+    expect(scheduleTimingIssue({ schedules: [cron('*/5 * * * *'), cron('2 0 1 6 *')] })).toContain('every 5 minutes');
+    expect(scheduleTimingIssue({ schedules: [cron('*/10 * * * *'), cron('5 0 1 6 *')] })).toBeNull();
+  });
   it('refuses a schedule that never runs, keeps leap days', () => {
     expect(scheduleTimingIssue({ schedules: [cron('0 0 30 2 *')] })).toContain('never runs');
     expect(scheduleTimingIssue({ schedules: [cron('0 12 29 2 *')] })).toBeNull();

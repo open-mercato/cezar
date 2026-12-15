@@ -10,7 +10,12 @@ import {
   zonedParts,
   type AutomationSchedule,
 } from '@open-mercato/cezar-api-client'
+import { CheckIcon, ChevronDownIcon } from 'lucide-react'
+
 import { Chip } from '@/components/chip'
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
   ALL_DAYS,
   EVERY_CHOICES,
@@ -234,10 +239,7 @@ export function ScheduleEditor({
             <label className="flex flex-col gap-1">
               <span className="text-meta text-soft-foreground">Time zone</span>
               <span className="flex flex-wrap items-center gap-2">
-                <select aria-label="Time zone" className={SELECT} value={value.timeZone ?? ''} onChange={(event) => emit(value.schedules, event.target.value || '')}>
-                  <option value="">This machine ({machineTimeZone})</option>
-                  {zoneList(machineTimeZone, value.timeZone).map((z) => <option key={z} value={z}>{z}</option>)}
-                </select>
+                <ZonePicker machineTimeZone={machineTimeZone} value={value.timeZone} onChange={(zone) => emit(value.schedules, zone)} />
                 <span className="text-meta text-muted-foreground">{value.timeZone ? 'Pinned: runs on this zone’s clock wherever cezar runs.' : 'Follows the computer: a laptop that travels keeps its local time.'}</span>
               </span>
             </label>
@@ -261,13 +263,63 @@ function Quiet({ onClick, children }: { onClick: () => void; children: React.Rea
   return <button type="button" onClick={onClick} className="px-1 text-meta text-soft-foreground underline-offset-2 hover:text-foreground hover:underline">{children}</button>
 }
 
-function HourSelect({ label, value, from, to, onChange }: { label: string; value: number; from: number; to: number; onChange: (hour: number) => void }) {
-  const hours: number[] = []
-  for (let h = from; h <= to; h += 1) hours.push(h)
+/** A short list of numbers as the cockpit's Select (the native `<select>` is retired). */
+function NumberSelect({ label, value, options, onChange }: { label: string; value: number; options: ReadonlyArray<{ value: number; label: string }>; onChange: (value: number) => void }) {
   return (
-    <select aria-label={label} className={SELECT} value={value} onChange={(event) => onChange(Number(event.target.value))}>
-      {hours.map((h) => <option key={h} value={h}>{pad(h % 24)}:00</option>)}
-    </select>
+    <Select value={String(value)} onValueChange={(next) => onChange(Number(next))}>
+      <SelectTrigger size="sm" aria-label={label} className="h-7 w-auto text-ui">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((option) => <SelectItem key={option.value} value={String(option.value)}>{option.label}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  )
+}
+
+function HourSelect({ label, value, from, to, onChange }: { label: string; value: number; from: number; to: number; onChange: (hour: number) => void }) {
+  const hours: Array<{ value: number; label: string }> = []
+  for (let h = from; h <= to; h += 1) hours.push({ value: h, label: `${pad(h % 24)}:00` })
+  return <NumberSelect label={label} value={value} options={hours} onChange={onChange} />
+}
+
+/** ~400 IANA zones: a searchable Command popover rather than a long Select. `''` = the machine's clock. */
+function ZonePicker({ machineTimeZone, value, onChange }: { machineTimeZone: string; value: string | undefined; onChange: (zone: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const zones = useMemo(() => zoneList(machineTimeZone, value), [machineTimeZone, value])
+  const pick = (zone: string) => {
+    onChange(zone)
+    setOpen(false)
+  }
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" aria-label="Time zone" data-slot="schedule-zone-trigger" className={cn(SELECT, 'inline-flex items-center gap-1.5')}>
+          <span className="max-w-56 truncate">{value ?? `This machine (${machineTimeZone})`}</span>
+          <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 text-soft-foreground" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" sideOffset={6} className="w-[300px] max-w-[calc(100vw-2rem)] p-0">
+        <Command label="Choose a time zone">
+          <CommandInput placeholder="search zones…" />
+          <CommandList data-slot="schedule-zone-menu" className="max-h-[min(16rem,calc(var(--radix-popover-content-available-height)-3rem))]">
+            <CommandEmpty>No zone matches.</CommandEmpty>
+            <CommandGroup>
+              <CommandItem value={`This machine ${machineTimeZone}`} onSelect={() => pick('')}>
+                <span className="min-w-0 flex-1 truncate">This machine ({machineTimeZone})</span>
+                {value ? null : <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />}
+              </CommandItem>
+              {zones.map((zone) => (
+                <CommandItem key={zone} value={zone} onSelect={() => pick(zone)}>
+                  <span className="min-w-0 flex-1 truncate">{zone}</span>
+                  {value === zone ? <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" /> : null}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -341,9 +393,7 @@ function BuilderControls({ state, allowOnce, today, onChange }: { state: Builder
       {state.mode === 'every' ? (
         <>
           <Row label="Every">
-            <select aria-label="Interval" className={SELECT} value={state.every} onChange={(event) => set({ every: Number(event.target.value) })}>
-              {EVERY_CHOICES.map((minutes) => <option key={minutes} value={minutes}>{everyLabel(minutes)}</option>)}
-            </select>
+            <NumberSelect label="Interval" value={state.every} options={EVERY_CHOICES.map((minutes) => ({ value: minutes, label: everyLabel(minutes) }))} onChange={(every) => set({ every })} />
           </Row>
           <Row label="Hours">
             <label className="flex items-center gap-1.5 text-ui text-muted-foreground">
