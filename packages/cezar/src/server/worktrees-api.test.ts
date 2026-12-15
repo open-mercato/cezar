@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Hono } from 'hono';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorktree } from '../git-worktree.ts';
 import { resetWorktreeHoldersMemo } from '../worktree-in-use.ts';
 import { RunStore } from '../runs/store.ts';
@@ -97,10 +97,15 @@ describe('the worktrees API', () => {
     expect(byRun[reviewId]!.reclaimable).toBe(true); // review is restorable from its branch
     expect(byRun[runningId]!.reclaimable).toBe(false); // live work
 
-    // Shape + real du sizes on this (POSIX) host.
+    // The first load answers before the background `du` (null sizes, null total); a later one has real sizes.
     expect(byRun[doneId]!.branch).toMatch(/^cez\//);
-    expect(typeof byRun[doneId]!.sizeBytes).toBe('number');
-    expect(body.totalBytes).not.toBeNull();
+    expect(byRun[doneId]!.sizeBytes).toBeNull();
+    expect(body.totalBytes).toBeNull();
+    await vi.waitFor(async () => {
+      const later = await getWorktrees();
+      expect(later.worktrees.every((w) => typeof w.sizeBytes === 'number')).toBe(true);
+      expect(later.totalBytes).not.toBeNull();
+    }, { timeout: 10_000 });
   });
 
   it('reflects the configured keep-limit', async () => {

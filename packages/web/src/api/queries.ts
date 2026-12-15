@@ -2004,8 +2004,16 @@ export function useWorktrees() {
   return useQuery({
     queryKey: queryKeys.worktrees,
     queryFn: ({ signal }) => getWorktrees({ signal }),
+    // Focus refetch stays off (query-client defaults). Sizes come from the server's cached
+    // background `du`, so the first load can answer before it finishes: poll a few times.
+    refetchInterval: (query) =>
+      query.state.data?.worktrees.some((w) => w.sizeBytes === null) && query.state.dataUpdateCount < WORKTREE_SIZE_POLLS
+        ? 5_000
+        : false,
   })
 }
+
+const WORKTREE_SIZE_POLLS = 6
 
 export function useUiState() {
   return useQuery({

@@ -457,10 +457,12 @@ async function materializeWorktree(
  * including all of Windows, where `du` is not a command — or on any error.
  * Never throws and never blocks: worktree retention is count-based, so a null
  * size only blanks the panel's size column, it does not affect reclamation.
+ * At most `DU_MAX_CONCURRENT` run at once, each killed after `DU_TIMEOUT_MS`
+ * (a panel over 170 worktrees once spawned 170 parallel `du`s).
  */
 export function worktreeSizeBytes(path: string): Promise<number | null> {
-  return new Promise((resolve) => {
-    execFile('du', ['-sk', path], { encoding: 'utf8', env: stripInheritedEndpointEnv() }, (err, stdout) => {
+  return withDuSlot(() => new Promise((resolve) => {
+    execFile('du', ['-sk', path], { encoding: 'utf8', env: stripInheritedEndpointEnv(), timeout: DU_TIMEOUT_MS }, (err, stdout) => {
       if (err) {
         resolve(null);
         return;
@@ -468,7 +470,25 @@ export function worktreeSizeBytes(path: string): Promise<number | null> {
       const kib = Number.parseInt(stdout.trim().split(/\s+/)[0] ?? '', 10);
       resolve(Number.isFinite(kib) ? kib * 1024 : null);
     });
-  });
+  }));
+}
+
+export const DU_MAX_CONCURRENT = 3;
+export const DU_TIMEOUT_MS = 30_000;
+let duRunning = 0;
+const duWaiting: Array<() => void> = [];
+
+async function withDuSlot<T>(job: () => Promise<T>): Promise<T> {
+  if (duRunning >= DU_MAX_CONCURRENT) await new Promise<void>((resolve) => duWaiting.push(resolve));
+  else duRunning++;
+  try {
+    return await job();
+  } finally {
+    // Hand the slot straight to the next waiter; otherwise free it.
+    const next = duWaiting.shift();
+    if (next) next();
+    else duRunning--;
+  }
 }
 
 /** Unlink a junction without visiting its target. Report whether this path is an ordinary directory. */

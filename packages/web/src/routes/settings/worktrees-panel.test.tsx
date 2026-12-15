@@ -1,4 +1,4 @@
-import { QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider, focusManager } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
@@ -94,6 +94,28 @@ describe('Settings → Resources: worktrees panel (#483)', () => {
     expect(document.querySelector('[data-slot="worktrees-footer"]')?.textContent).toContain('keeping the last 10')
     expect(document.querySelector('[data-slot="worktrees-footer"]')?.textContent).toContain('size unavailable')
   })
+
+  it('does not refetch on window focus, so focusing the cockpit starts no new du burst', async () => {
+    serve({ ...sample, worktrees: [sample.worktrees[0]!], totalBytes: 5 * 1024 * 1024 })
+    renderPanel()
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    act(() => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    act(() => focusManager.setFocused(undefined))
+    expect(requests.filter((r) => r.method === 'GET' && r.url === '/api/v1/worktrees')).toHaveLength(1)
+  })
+
+  it('polls again while a size is still being measured, then fills it in', async () => {
+    serve(sample)
+    renderPanel()
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    const measured: WorktreesResponse = { ...sample, worktrees: sample.worktrees.map((w) => ({ ...w, sizeBytes: 1024 * 1024 })), totalBytes: 2 * 1024 * 1024 }
+    serve(measured)
+    await waitFor(() => expect(document.body.textContent).toContain('2 MB'), { timeout: 7_000 })
+  }, 10_000)
 
   it('Delete calls the per-run remove-worktree route (after confirming the dialog)', async () => {
     serve(sample)

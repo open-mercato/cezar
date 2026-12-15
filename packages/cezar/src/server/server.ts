@@ -401,6 +401,7 @@ import {
 import { checkoutGitStatus } from '../workflows/landing.ts';
 import { deleteUpload, readUpload, writeUpload } from '../uploads.ts';
 import { diskHealth } from './disk-health.ts';
+import { cachedDirSize } from '../disk-space.ts';
 import { DiskGuard, type DiskGuardStatus } from '../runs/disk-guard.ts';
 import { workspaceDiskGuardDeps } from '../runs/disk-guard-workspace.ts';
 import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, pruneOrphans, removeWorktree, resolveBaseRef, worktreeDiff, worktreeDiffStat, worktreeSizeBytes } from '../git-worktree.ts';
@@ -7848,21 +7849,19 @@ export function createAppParts(deps: ServerDeps) {
       const activity = storeActivity(store);
       const runs = store.listRuns().filter((r) => r.worktreePath && existsSync(r.worktreePath));
       const inUse = await worktreesInUse(runs);
-      const worktrees = await Promise.all(
-        runs.map(async (r) => ({
-          runId: r.id,
-          title: r.title ?? r.id,
-          status: r.status,
-          branch: r.branch ?? null,
-          // POSIX `du` — degrades to null (Windows / du missing / error); never blocks.
-          sizeBytes: await worktreeSizeBytes(r.worktreePath as string),
-          finishedAt: r.finishedAt ?? null,
-          lastActivityAt: activity(r),
-          reclaimable: isIdleReclaimable(r) && !manager.isActive(r.id) && !inUse.has(r.id),
-          // Spread, not `key: undefined` — the contract types it as optional on the wire.
-          ...(inUse.has(r.id) ? { inUse: inUse.get(r.id)! } : {}),
-        })),
-      );
+      const worktrees = runs.map((r) => ({
+        runId: r.id,
+        title: r.title ?? r.id,
+        status: r.status,
+        branch: r.branch ?? null,
+        // Cached `du`, refreshed in the background: null until first measured (or on Windows / error).
+        sizeBytes: cachedDirSize(r.worktreePath as string, worktreeSizeBytes) ?? null,
+        finishedAt: r.finishedAt ?? null,
+        lastActivityAt: activity(r),
+        reclaimable: isIdleReclaimable(r) && !manager.isActive(r.id) && !inUse.has(r.id),
+        // Spread, not `key: undefined` — the contract types it as optional on the wire.
+        ...(inUse.has(r.id) ? { inUse: inUse.get(r.id)! } : {}),
+      }));
       // Total is null when any size degraded, so the panel never shows a wrong sum.
       const totalBytes = worktrees.some((w) => w.sizeBytes === null)
         ? null
