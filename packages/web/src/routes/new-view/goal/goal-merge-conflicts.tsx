@@ -118,7 +118,8 @@ export function ConflictMergeActions({ decision, phase, base, method, managerId,
     }
   }
   const start = () => call(
-    { ...(autoMerge ? { mergeWhenResolved: true } : {}), ...(autoMerge && method ? { method } : {}) },
+    // Always explicit: the server keeps the card's earlier choice when the field is absent.
+    { mergeWhenResolved: autoMerge, ...(autoMerge && method ? { method } : {}) },
     (result) => (result.resolveConflicts.continued ? 'Sent to the PR’s task — resolving conflicts' : 'Started a task to resolve the conflicts'),
   )
   const toggle = (on: boolean) => {
@@ -188,6 +189,7 @@ export function ConflictMergeActions({ decision, phase, base, method, managerId,
             ) : null}
             {reject}{extra}
           </>)}
+          {box}
         </>
       ) : phase === 'fork' ? (
         <>
