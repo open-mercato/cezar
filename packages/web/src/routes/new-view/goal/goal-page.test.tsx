@@ -570,6 +570,13 @@ describe('GoalPage on a phone', () => {
     expect(headers()).toHaveLength(1)
     expect(side().contains(headers()[0]!)).toBe(false)
     expect(headers()[0]!.querySelector('[data-slot="goal-chat-toggle"]')).toBeTruthy()
+    // Full width: the header sits above the chat, the branch and the branch list (item-11383d).
+    const header = headers()[0]!
+    expect(header.parentElement?.getAttribute('data-slot')).toBe('goal-page')
+    const body = document.querySelector('[data-slot="goal-body"]')!
+    expect(header.nextElementSibling).toBe(body)
+    expect(body.querySelector('#goal-panel, [data-slot="goal-panel"]')).toBeTruthy()
+    expect(header.querySelector('[data-slot="goal-panel-toggle"]')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Hide the goal chat' }))
     expect(side().className).toContain('hidden')
     expect(headers()).toHaveLength(1)

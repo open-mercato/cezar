@@ -1176,8 +1176,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const titleLink = (
     <span data-slot="goal-title" className={phone ? 'line-clamp-2 whitespace-normal' : 'block truncate'}>{goal.title}</span>
   )
-  // Desktop: the goal's header sits in the chat column, built like the task header (crumb line over
-  // the title), so the checklist runs the page's full height in both views.
+  // Desktop: the goal's header spans the page, built like the task header (crumb line over the title).
   const desktopHeader = phone ? null : (
     <header data-slot="goal-header" data-tauri-drag-region="" className="relative z-20 shrink-0 border-b border-border bg-background px-6 py-4">
       <div className="flex min-h-[30px] min-w-0 items-center gap-2.5">
@@ -1230,10 +1229,11 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       <GoalPrStatusesContext.Provider value={taskView.prStatuses}>
       {/* The rail's PR chips read conflicts and the status card from here, as the tasks list's do. */}
       <ReferenceStatusProvider requests={taskView.tasks.flatMap((task) => (task.prNumber !== undefined ? [{ projectId: task.projectId, kind: 'PR' as const, number: task.prNumber }] : []))}>
-      <div ref={goalLayout} data-slot="goal-page" className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-clip" onClickCapture={rememberListScroll} onScrollCapture={rememberListScroll}>
-        {/* The goal's one header spans the chat and an open branch; the panel keeps the full height. */}
-        <div data-slot="goal-main" className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div ref={goalLayout} data-slot="goal-page" className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col overflow-clip" onClickCapture={rememberListScroll} onScrollCapture={rememberListScroll}>
+        {/* The goal's one header spans the whole page: chat, open branch and branch list (item-11383d). */}
         {desktopHeader}
+        <div data-slot="goal-body" className="flex min-h-0 min-w-0 flex-1">
+        <div data-slot="goal-main" className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div data-slot="goal-columns" className="flex min-h-0 min-w-0 flex-1">
         <div
           data-slot="goal-chat-side"
@@ -1350,6 +1350,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         </div>
         </div>
         {keepPanel && !phone ? panelContents : null}
+        </div>
         {phone ? (
           <Sheet open={showPanel} onOpenChange={(open) => { if (!open) setPanel(false) }}>
             <SheetContent ref={checklistSheet} side="bottom" aria-describedby={undefined} className="max-h-[85dvh] gap-0 rounded-t-2xl pb-[env(safe-area-inset-bottom)]"
