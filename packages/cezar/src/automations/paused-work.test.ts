@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RunRecord } from '../runs/store.ts';
-import { automationWork, hasUnstartedAutomationRun, launchingAutomationId, pausedAutomationHold, pauseHoldsDispatch, queuedToCancel } from './paused-work.ts';
+import { automationInFlightRun, automationWork, launchingAutomationId, pausedAutomationHold, pauseHoldsDispatch, queuedToCancel } from './paused-work.ts';
 import type { AutomationDefinition } from './types.ts';
 
 const at = '2026-11-04T15:00:00.000Z';
@@ -67,12 +67,24 @@ describe('paused automation work (#1980)', () => {
   });
 });
 
-describe('hasUnstartedAutomationRun (#2094)', () => {
-  it('counts only a queued, never-started run the automation launched', () => {
-    const queued = run('a', { status: 'queued', automationTrigger: trigger('auto') });
-    expect(hasUnstartedAutomationRun([queued], 'auto')).toBe(true);
-    expect(hasUnstartedAutomationRun([queued], 'other')).toBe(false);
-    expect(hasUnstartedAutomationRun([run('b', { status: 'running', automationTrigger: trigger('auto') })], 'auto')).toBe(false);
-    expect(hasUnstartedAutomationRun([run('c', { status: 'queued', automationTrigger: trigger('auto', 'manual') })], 'auto')).toBe(false);
+describe('automationInFlightRun', () => {
+  it('finds the newest queued or running run of the automation, by-hand runs included, never a waiting one', () => {
+    const later = '2026-11-04T16:00:00.000Z';
+    expect(automationInFlightRun([run('a', { status: 'queued', automationTrigger: trigger('auto') })], 'auto')).toMatchObject({ runId: 'a', status: 'queued', occurrenceAt: at });
+    expect(automationInFlightRun([run('a', { status: 'queued', automationTrigger: trigger('auto') })], 'other')).toBeUndefined();
+    expect(automationInFlightRun([run('b', { status: 'running', automationTrigger: trigger('auto', 'manual') })], 'auto')).toMatchObject({ runId: 'b', trigger: 'manual' });
+    expect(automationInFlightRun([run('c', { status: 'waiting', automationTrigger: trigger('auto') })], 'auto')).toBeUndefined();
+    expect(automationInFlightRun([run('d', { status: 'review', automationTrigger: trigger('auto') })], 'auto')).toBeUndefined();
+    // A fresh run mid-turn has a session and still holds the schedule…
+    const fresh = [{ id: 'task', name: 'Task', status: 'running', sessionId: 'sess' }] as RunRecord['steps'];
+    expect(automationInFlightRun([run('e', { status: 'running', automationTrigger: trigger('auto'), steps: fresh })], 'auto')).toMatchObject({ runId: 'e' });
+    // …but a Continue of an old run never does, queued or running.
+    const continued = [{ id: 'task', name: 'Task', status: 'done', sessionId: 'sess' }, { id: 'continue-1', name: 'Continue', status: 'running' }] as RunRecord['steps'];
+    expect(automationInFlightRun([run('f', { status: 'running', automationTrigger: trigger('auto'), steps: continued })], 'auto')).toBeUndefined();
+    expect(automationInFlightRun([run('g', { status: 'queued', automationTrigger: trigger('auto'), steps: [{ id: 'task', name: 'Task', status: 'done', sessionId: 'sess' }] as RunRecord['steps'] })], 'auto')).toBeUndefined();
+    expect(automationInFlightRun([
+      run('old', { status: 'running', automationTrigger: trigger('auto') }),
+      run('new', { status: 'running', automationTrigger: { ...trigger('auto'), occurrenceAt: later } }),
+    ], 'auto')).toMatchObject({ runId: 'new', occurrenceAt: later });
   });
 });
