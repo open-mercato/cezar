@@ -8,6 +8,7 @@ import {
   type AutomationSchedule,
   type AutomationTemplate,
   type CreateAutomationInput,
+  type PrepareInput,
   type Runner,
   type ScheduleEvery,
 } from '@open-mercato/cezar-api-client'
@@ -75,6 +76,9 @@ export interface EditorDraft {
   maxSubtasks: number
   reviewChild: boolean
   enabled: boolean
+  /** The prepare script (spec 2026-12-15-automation-prepare-scripts); `null` = agent only.
+   *  Schedules only; `pins` are the server's and never travel back. */
+  prepare: PrepareInput | null
   /** `task.checkout`/`task.allowForkHeads` (spec 2026-10-06-agentic-e2e-checks Phase 3). The editor
    *  has no control for them yet; they are carried so saving a PR-head verifier from the cockpit
    *  never silently turns it back into a base-branch one. */
@@ -161,6 +165,7 @@ export function newDraft(): EditorDraft {
     maxSubtasks: 4,
     reviewChild: true,
     enabled: false,
+    prepare: null,
   }
 }
 
@@ -183,6 +188,11 @@ function draftFiltersOf(filters: AutomationFilters): DraftFilters {
     lookbackDays: filters.lookbackDays,
     maxRecords: filters.maxRecords,
   }
+}
+
+function withoutPins(prepare: NonNullable<AutomationDefinition['prepare']>): PrepareInput {
+  const { pins: _, ...rest } = prepare
+  return rest
 }
 
 export function fromDefinition(definition: AutomationDefinition): EditorDraft {
@@ -212,6 +222,7 @@ export function fromDefinition(definition: AutomationDefinition): EditorDraft {
     maxSubtasks: task.dispatch?.maxSubtasks ?? base.maxSubtasks,
     reviewChild: task.dispatch?.reviewChild ?? base.reviewChild,
     enabled: definition.enabled,
+    prepare: definition.prepare ? withoutPins(definition.prepare) : null,
     ...(task.checkout !== undefined ? { checkout: task.checkout } : {}),
     ...(task.allowForkHeads !== undefined ? { allowForkHeads: task.allowForkHeads } : {}),
   }
@@ -318,7 +329,8 @@ export function toBody(draft: EditorDraft): AutomationBody {
   }
   if (draft.kind === 'schedule') {
     return { name: draft.name.trim(), kind: 'schedule', schedule: scheduleBody(draft.schedule),
-      ...(draft.schedules ? { schedules: [draft.schedule, ...draft.schedules.slice(1)].map(scheduleBody) } : {}), task }
+      ...(draft.schedules ? { schedules: [draft.schedule, ...draft.schedules.slice(1)].map(scheduleBody) } : {}),
+      ...(draft.prepare ? { prepare: draft.prepare } : {}), task }
   }
   if (draft.kind === 'tracker') {
     return { name: draft.name.trim(), kind: 'tracker', trackerTrigger: draft.trackerTrigger,
@@ -372,6 +384,7 @@ export function cliDefinitionOf(draft: EditorDraft): CliDefinition {
     ...(body.events ? { events: body.events } : {}),
     ...(body.intervalSeconds !== undefined ? { intervalSeconds: body.intervalSeconds } : {}),
     ...(body.filters ? { filters: body.filters } : {}),
+    ...(body.prepare ? { prepare: body.prepare } : {}),
     task: body.task,
     ...(draft.enabled ? { enable: true } : {}),
   }

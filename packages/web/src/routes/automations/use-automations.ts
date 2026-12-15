@@ -78,8 +78,10 @@ export function useAutomationActions(data: AutomationsResponse | undefined): Aut
   const run = useMutation({
     mutationFn: async (automation: AutomationListEntry) => {
       if (automation.kind === 'schedule') {
-        await runAutomationNow(automation.id)
-        toast(`Started "${automation.name}" — the task is queued.`)
+        const reply = await runAutomationNow(automation.id)
+        toast('runId' in reply
+          ? `Started "${automation.name}" — the task is queued.`
+          : `Running "${automation.name}"'s prepare script — the log shows whether an agent starts.`)
       } else {
         await checkAutomation(automation.id, 'execute')
         toast(`Checking events for "${automation.name}" now.`)

@@ -55,7 +55,7 @@ const DATA: AutomationsResponse = {
   available: true,
   scheduler: { state: 'idle' },
   timeZone: 'Europe/Warsaw',
-  stats: { runs: 0, failed: 0, agentSeconds: 0 },
+  stats: { runs: 0, failed: 0, agentSeconds: 0, agentRunsAvoided: 0, scriptSeconds: 0 },
   automations: [],
 }
 

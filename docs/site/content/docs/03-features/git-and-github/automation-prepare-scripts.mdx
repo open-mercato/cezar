@@ -1,0 +1,39 @@
+---
+title: "Automation prepare scripts"
+description: "Run a script before a scheduled automation's agent, hand it the output, and skip the agent when there is nothing to do."
+related:
+  links:
+    - features/git-and-github/automations
+sources:
+  - label: "Implementation"
+    path: packages/cezar/src/automations/prepare.ts
+    line: 1
+    commit: f1b898c17
+  - label: "Specification"
+    path: .ai/specs/2026-12-15-automation-prepare-scripts.md
+    commit: f1b898c17
+---
+A scheduled automation can run a script first. The script does the cheap part, such as fetching CI logs or running an audit, and the agent gets its output. When the script prints nothing, no agent starts and the log says **nothing to do**.
+
+## Where to find it
+
+Automations → New automation → On a schedule → **What runs**
+
+## How to use it
+
+1. Pick **Script → agent** and enter the command, for example `bash scripts/audit.sh`.
+2. Make the script print what the agent should act on, and print nothing when there is no work. A non-zero exit counts as failed.
+3. Choose when the agent starts: **when it prints something**, **when it prints something or fails**, or **only if it fails**.
+4. Put `{{script.output}}` in the prompt where the output belongs. Without it, the output is added at the end of the prompt.
+5. Select **Try it** to run the script now and see the prompt the agent would get. It starts no agent.
+
+**Script only** runs the script and logs the result without an agent. The log shows each round's output and exit code, and the **This week** strip counts the agent runs that were avoided.
+
+From the terminal:
+
+```bash title="Terminal"
+cez automation add --name "Nightly audit" --cron "0 4 * * *" --run "bash scripts/audit.sh" --prompt "Fix these: {{script.output}}"
+cez automation try <id>
+```
+
+> **Good to know**: When you enable the automation, cezar records the content of each repository file the command names. If one of them changes, the automation pauses and the editor shows the new content. Enable it again to approve the change. Scripts can be written and enabled only in the local cockpit, and an agent cannot enable one. The default timeout is 300 seconds (at most 3600), and the agent gets at most 8 KB of output (up to 20 KB). Prepare scripts work on scheduled automations only.

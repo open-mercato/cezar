@@ -38,6 +38,13 @@ export function StatsStrip({
       <Stat label="failed" value={String(stats.failed)} danger={stats.failed > 0} />
       {/* Wall-clock from `startedAt`, parked turns included: not agent execution (#1988). */}
       <Stat label="elapsed" value={agentTime(stats.agentSeconds)} />
+      {/* Prepare scripts (spec 2026-12-15-automation-prepare-scripts): occurrences that needed no agent. */}
+      {stats.agentRunsAvoided > 0 || stats.scriptSeconds > 0 ? (
+        <>
+          <Stat label="agent runs avoided" value={String(stats.agentRunsAvoided)} />
+          <Stat label="in scripts" value={agentTime(stats.scriptSeconds)} />
+        </>
+      ) : null}
       <span data-slot="stats-polls" className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
         <StatusDot tone="pending" pulse />
         {pollCount} GitHub polls continuous

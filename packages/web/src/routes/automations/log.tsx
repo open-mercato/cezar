@@ -137,7 +137,7 @@ export function AutomationLog({ automationId, automation, timeZone, onBack }: {
 /** Every result the log can hold, in the contract's order — the filter's menu. */
 const RESULTS: readonly AutomationLogResult[] = [
   'launched', 'no-match', 'duplicate', 'rate-limited', 'error', 'baseline', 'preview',
-  'manual', 'catch-up', 'skipped', 'failed',
+  'manual', 'catch-up', 'skipped', 'failed', 'nothing-to-do', 'script-ok',
 ]
 
 /** The eleven bounded polls a GitHub automation can watch. */
@@ -217,6 +217,7 @@ function LogRow({ record, count = 1, run, last, timeZone, retrying, onRetry }: {
       ) : (
         <span />
       )}
+      {record.script && (record.script.stdoutTail || record.script.stderrTail) ? <ScriptOutput script={record.script} /> : null}
       {children.length > 0 ? (
         <div className="col-span-full flex flex-col gap-1 pl-3.5">
           {children.map((child) => {
@@ -242,5 +243,19 @@ function LogRow({ record, count = 1, run, last, timeZone, retrying, onRetry }: {
         </div>
       ) : null}
     </div>
+  )
+}
+
+/** The prepare script's output tails (spec 2026-12-15-automation-prepare-scripts), folded by default. */
+function ScriptOutput({ script }: { script: NonNullable<AutomationLogRecord['script']> }) {
+  const seconds = (script.durationMs / 1000).toFixed(1)
+  return (
+    <details data-slot="log-script" className="col-span-full pl-3.5 text-label text-muted-foreground">
+      <summary className="cursor-pointer select-none">
+        Script output · exit {script.exitCode} · {seconds} s{script.agentStarted ? ' · agent started' : ''}
+      </summary>
+      {script.stderrTail ? <pre className="mt-1.5 max-h-48 overflow-auto rounded-md bg-muted px-2.5 py-2 font-mono text-meta whitespace-pre-wrap text-danger">{script.stderrTail}</pre> : null}
+      {script.stdoutTail ? <pre className="mt-1.5 max-h-48 overflow-auto rounded-md bg-muted px-2.5 py-2 font-mono text-meta whitespace-pre-wrap">{script.stdoutTail}</pre> : null}
+    </details>
   )
 }
