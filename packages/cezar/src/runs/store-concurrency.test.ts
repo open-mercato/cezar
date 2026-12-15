@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -278,17 +278,37 @@ it('merges again from disk once another store has written in between own saves',
   expect(saved.listRuns().map((r) => r.title).sort()).toEqual(['from the other cockpit', 'theirs']);
 });
 
-it('writes the same index bytes on the fast path as a full merge would', () => {
-  const dir = setup();
-  const a = RunStore.open(dir, { keepLive: true });
-  for (const n of [1, 2, 3]) a.createRun({ title: `run ${n}`, workflow: 'test', task: 'test', steps: [] });
-  a.flush();
-  const first = a.listRuns()[0]!;
-  a.updateRun(first.id, { title: 'changed' });
-  a.flush(); // fast path
-  const fast = readFileSync(join(dir, 'runs.json'), 'utf8');
-  const fresh = RunStore.open(dir, { keepLive: true });
-  fresh.updateRun(first.id, { title: 'changed' });
-  fresh.flush(); // first save of a fresh store: full merge
-  expect(JSON.parse(readFileSync(join(dir, 'runs.json'), 'utf8'))).toEqual(JSON.parse(fast));
+/** JSON text with keys sorted at every level. */
+const canonical = (text: string) => JSON.stringify(JSON.parse(text), (_key, value: unknown) => (
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+    : value));
+
+it('writes the same index on the fast path as a full merge would', () => {
+  const fastDir = setup();
+  const seed = RunStore.open(fastDir, { keepLive: true });
+  for (const n of [1, 2, 3]) seed.createRun({ title: `run ${n}`, workflow: 'test', task: 'test', steps: [] });
+  seed.flush();
+  const [first, second, third] = seed.listRuns();
+  const fullDir = setup();
+  cpSync(fastDir, fullDir, { recursive: true });
+
+  const save = (dir: string, forceFullMerge: boolean) => {
+    const store = RunStore.open(dir, { keepLive: true });
+    store.updateRun(first!.id, { title: 'changed' });
+    store.flush(); // a fresh store's first save is always a full merge
+    // Same content, new stamp: the next save can no longer trust its own last write.
+    if (forceFullMerge) utimesSync(join(dir, 'runs.json'), new Date(2001, 0, 1), new Date(2001, 0, 1));
+    store.updateRun(second!.id, { title: 'changed too' });
+    store.deleteRun(third!.id);
+    store.flush();
+    return readFileSync(join(dir, 'runs.json'), 'utf8');
+  };
+  const fast = save(fastDir, false);
+  const full = save(fullDir, true);
+  expect(fast).toContain('changed too');
+  expect(fast).not.toContain(third!.id);
+  // Key order is zod's after a full merge and the record's own on the fast path; every value and
+  // the row order must match exactly.
+  expect(canonical(fast)).toBe(canonical(full));
 });
