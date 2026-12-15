@@ -1587,6 +1587,8 @@ export class RunManager {
   /** Messages that landed in the dequeue → session-open gap (#472), flushed as
    *  ordinary follow-up turns the moment the session opens. In-memory only. */
   private readonly deferredMessages = new Map<string, PastedContent[][]>();
+  /** Runs whose buffered messages include one the user typed (#2862): only that resume is a user Continue. */
+  private readonly deferredFromUser = new Set<string>();
   /** Armed usage-limit resumes, keyed by run id (spec
    *  2026-08-03-auto-resume-after-usage-limit). The DEADLINE itself lives on the record
    *  (`autoResumeAt`) — this map holds only the process-local timer, so a restart rebuilds it
@@ -3014,6 +3016,7 @@ export class RunManager {
     // A continuation already owns the run: its session's open flushes the buffer.
     if (this.active.has(runId) || this.starting.has(runId)) return;
     const pending = this.deferredMessages.get(runId);
+    const fromUser = this.deferredFromUser.has(runId);
     this.setDeferred(runId, undefined);
     if (!pending?.length) return;
     const undelivered = (reason: string, count = pending.length): void => {
@@ -3035,7 +3038,8 @@ export class RunManager {
     const text = pending.map(messageText).filter((t) => t.trim()).join('\n\n');
     const refusal = continuePromptRefusal(text, blocks);
     if (refusal) return undelivered(refusal);
-    const resumed = this.continueRun(runId, { text, images: blocks.filter((b) => b.type !== 'text') });
+    // Only engine messages (a child's report) resume like the other automatic paths: queued, unmarked.
+    const resumed = this.continueRun(runId, { text, images: blocks.filter((b) => b.type !== 'text') }, !fromUser);
     if (!resumed.ok) undelivered(resumed.error ?? 'continue could not start');
   }
 
@@ -3055,6 +3059,7 @@ export class RunManager {
       }
       return;
     }
+    this.deferredFromUser.delete(runId);
     if (!this.deferredMessages.delete(runId)) return;
     try {
       rmSync(marker, { force: true });
@@ -3770,7 +3775,7 @@ export class RunManager {
         this.ackPendingReport(parentId, child.id, at);
         return;
       }
-      if (this.deferMessage(parentId, blocks)) return;
+      if (this.deferMessage(parentId, blocks, { fromEngine: true })) return;
       // `cancelled` is deliberately NOT continuable from a child's report: nothing a child says may
       // restart a task a human cancelled.
       if (['done', 'failed', 'review'].includes(parent.status)) {
@@ -5203,7 +5208,7 @@ export class RunManager {
    * The buffer lives on the manager rather than the `ActiveRun` because the
    * `ActiveRun` does not exist yet for part of this window.
    */
-  deferMessage(runId: string, content: PastedContent[]): boolean {
+  deferMessage(runId: string, content: PastedContent[], options: { fromEngine?: boolean } = {}): boolean {
     // The window spans two sub-states: `starting` (no `ActiveRun` yet) and the
     // longer stretch where the `ActiveRun` exists but the backend is still being
     // spawned. `execute()` deletes the run from `starting` as soon as it builds
@@ -5222,6 +5227,7 @@ export class RunManager {
       && (!this.waiting.has(runId) || state.turnSettled === true) && !this.lifecycle.isBlocked(runId);
     if (!startingUp && !sessionGap) return false;
     this.setDeferred(runId, [...(this.deferredMessages.get(runId) ?? []), content]);
+    if (!options.fromEngine) this.deferredFromUser.add(runId);
     return true;
   }
 
@@ -5319,7 +5325,7 @@ export class RunManager {
         this.deliverMessage(runId, [{ type: 'text', text: REPO_ROOT_RESUMED_NOTE }], false);
         if (this.deliverMessage(runId, content, userAuthored, prepared)) return;
         // The session closed while we waited: keep the message the way the ladder would.
-        if (!this.enqueueMessage(runId, content)) this.deferMessage(runId, content);
+        if (!this.enqueueMessage(runId, content)) this.deferMessage(runId, content, { fromEngine: !userAuthored });
       });
       return true;
     }
@@ -5615,6 +5621,12 @@ export class RunManager {
     // human got there first — and then the counter starts over, because the cap only exists to
     // bound UNATTENDED resumes.
     this.clearAutoResume(runId);
+    // A Continue of a settled run resumes old work, so it stops holding its automation's schedule.
+    // Automatic resumes (usage limit, restart, reconnect, a child's report) defer for capacity
+    // and keep the run what it was.
+    if (!deferForCapacity && ['review', 'done', 'failed', 'cancelled'].includes(run.status) && !run.continuedFromSettledAt) {
+      this.store.updateRun(runId, { continuedFromSettledAt: new Date().toISOString() });
+    }
     // A human turn resets attempted candidates; the policy snapshot and account holds remain.
     if (!deferForCapacity && run.fallbackEpisode) this.store.updateRun(runId, { fallbackEpisode: undefined });
 

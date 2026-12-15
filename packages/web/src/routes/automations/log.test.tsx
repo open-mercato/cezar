@@ -353,7 +353,7 @@ describe('AutomationLog', () => {
         skip(4, '11'), skip(3, '10'), skip(2, '09'),
         row(1, '2026-09-16T08:00:02.000Z', 'launched', { reason: 'Scheduled run at Wed 08:00.', runId: 'run-long' }),
       ],
-      runs: {},
+      runs: { 'run-long': { title: 'Sync widgets', status: 'running', children: [] } },
     })
     renderLog()
     const [, warning] = await awaitRows(3)
@@ -364,4 +364,50 @@ describe('AutomationLog', () => {
     expect(warning!.textContent).toContain('3 rounds in a row were skipped')
     expect(within(warning!).getByRole('link', { name: /Open running task/ }).getAttribute('href')).toContain('/tasks/run-long')
   })
+
+  const overlapSkip = (seq: number, hour: string, runId: string, prior: string) =>
+    row(seq, `2026-09-16T${hour}:00:01.000Z`, 'skipped', { reason: `Skipped the ${hour}:00 run: the ${prior} run was still running.`, overlapRunId: runId })
+
+  it('keeps skips behind different runs as separate rows', async () => {
+    stubFetch({}, {
+      records: [overlapSkip(4, '11', 'run-b', '10:00'), overlapSkip(3, '09', 'run-a', '08:00'), overlapSkip(2, '08', 'run-a', '07:00'), overlapSkip(1, '07', 'run-z', '06:00')],
+      runs: {},
+    })
+    renderLog()
+    const [b, a, z] = await awaitRows(3)
+    expect(b!.textContent).not.toContain('rounds in a row')
+    expect(a!.textContent).toContain('2 rounds in a row were skipped')
+    expect(a!.textContent).toContain('Skipped the 09:00 run')
+    expect(z!.textContent).not.toContain('rounds in a row')
+  })
+
+  it('still collapses a streak with the result filter on', async () => {
+    stubFetch({}, {
+      records: [
+        row(5, '2026-09-16T12:00:02.000Z', 'launched', { reason: 'Scheduled run at Wed 12:00.', runId: 'run-next' }),
+        overlapSkip(4, '11', 'run-long', '08:00'), overlapSkip(3, '10', 'run-long', '08:00'),
+        row(2, '2026-09-16T08:00:02.000Z', 'launched', { reason: 'Scheduled run at Wed 08:00.', runId: 'run-long' }),
+        row(1, '2026-09-16T07:00:00.000Z', 'skipped', { reason: 'Missed 1 occurrence while cezar was not running; nothing was launched for them.' }),
+      ],
+      runs: {},
+    })
+    renderLog()
+    await awaitRows(4)
+    await pick('Filter by result', 'skipped')
+    const [streak, missed] = await awaitRows(2)
+    expect(streak!.textContent).toContain('2 rounds in a row were skipped')
+    expect(missed!.dataset.warning).toBeUndefined()
+  })
+
+  it('labels the link by the overlapped run\'s current state', async () => {
+    stubFetch({}, {
+      records: [overlapSkip(2, '11', 'run-done', '10:00'), overlapSkip(1, '09', 'run-queued', '08:00')],
+      runs: { 'run-done': { title: 'Sync widgets', status: 'done', children: [] }, 'run-queued': { title: 'Sync widgets', status: 'queued', children: [] } },
+    })
+    renderLog()
+    const [done, queued] = await awaitRows(2)
+    expect(within(done!).getByRole('link').textContent).toBe('Open task')
+    expect(within(queued!).getByRole('link').textContent).toBe('Open queued task')
+  })
 })
+
