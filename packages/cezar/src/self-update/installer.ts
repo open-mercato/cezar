@@ -12,8 +12,14 @@
  * exists, so a killed install never leaves a half version `listInstalled` could offer.
  */
 
+<<<<<<< HEAD
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+=======
+import { spawn, spawnWindowsNpm } from '../core/process-launch.ts';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+>>>>>>> ee4783c (perf: delete large trees off the server's event loop (#2852))
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -86,7 +92,7 @@ export async function installFromLocal(packageRoot: string, opts: InstallOptions
     rmSync(versionDir(id, env), { recursive: true, force: true });
     await installSpec(id, join(packDir, tarball), { version, source: 'local' }, opts, []);
   } finally {
-    rmSync(packDir, { recursive: true, force: true });
+    await removeTree(packDir).catch(() => {});
   }
   return { id, version, entry: versionEntry(id, env) };
 }
@@ -104,11 +110,11 @@ async function installSpec(
   // Both callers validate before they get here, but the staging path is built from `id` and
   // recursively removed — make that invariant structural rather than a property of call order.
   const staging = join(versionsDir(env), `.staging-${assertSafeId(id)}-${process.pid}`);
-  const freshStaging = () => {
-    rmSync(staging, { recursive: true, force: true });
+  const freshStaging = async () => {
+    await removeTree(staging);
     mkdirSync(staging, { recursive: true });
   };
-  freshStaging();
+  await freshStaging();
   try {
     opts.onLog?.(`npm install --prefix ${staging} ${spec}`);
     const args = ['install', '--prefix', staging, '--omit=dev', '--no-audit', '--no-fund', '--no-package-lock', '--loglevel=notice'];
@@ -128,7 +134,7 @@ async function installSpec(
           const cache = npmFallbackCache(env);
           opts.onLog?.(`npm's cache is not writable; retrying with ${cache}`);
           extra.push('--cache', cache);
-          freshStaging();
+          await freshStaging();
           continue;
         }
         if (!npmVersionNotFound(output)) throw error;
@@ -144,21 +150,42 @@ async function installSpec(
         await sleep(delay);
         // Revalidate every cached packument instead of trusting npm's copy from before the publish.
         if (!extra.includes('--prefer-online')) extra.push('--prefer-online');
-        freshStaging();
+        await freshStaging();
       }
     }
     const entry = join(staging, 'node_modules', ...PACKAGE_NAME.split('/'), 'dist', 'index.js');
     if (!existsSync(entry)) throw new Error('install finished but the entry file is missing');
+<<<<<<< HEAD
     // A stale complete install of the same id (registry re-install after a manual delete of
     // the manifest, say) is replaced wholesale.
     rmSync(versionDir(id, env), { recursive: true, force: true });
     renameSync(staging, versionDir(id, env));
     writeManifest(id, { ...manifest, installedAt: new Date().toISOString() }, env);
+=======
+    // The commit runs under the prune's lock, so a prune never trashes the id mid-swap. A lock
+    // still held after the wait is not worth failing an update over.
+    const release = await acquireVersionsLock({ env, waitMs: 30_000 });
+    if (!release) opts.onLog?.('versions/.lock is still held — installing anyway');
+    try {
+      // A stale complete install of the same id (registry re-install after a manual delete of
+      // the manifest, say) is replaced wholesale.
+      await removeTree(versionDir(id, env));
+      renameSync(staging, versionDir(id, env));
+      writeManifest(id, { ...manifest, installedAt: new Date().toISOString() }, env);
+    } finally {
+      release?.();
+    }
+>>>>>>> ee4783c (perf: delete large trees off the server's event loop (#2852))
     opts.onLog?.(`installed ${id}`);
   } catch (error) {
-    rmSync(staging, { recursive: true, force: true });
+    await removeTree(staging).catch(() => {});
     throw error;
   }
+}
+
+/** Version dirs hold a whole node_modules: a sync delete blocked the server's event loop. */
+function removeTree(path: string): Promise<void> {
+  return rm(path, { recursive: true, force: true });
 }
 
 /** The value of npm's `npm error <field> <value>` line (`npm ERR!` before npm 10). */
