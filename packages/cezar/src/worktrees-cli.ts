@@ -27,6 +27,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import { resolveWorktreeIdleDays, resolveWorktreeRetention } from './config.ts';
 import { pruneOrphans, worktreeSizeBytes } from './git-worktree.ts';
+import { dirSizeForBackground } from './disk-space.ts';
 import { deleteExpiredArchivedTasks } from './runs/archived-cleanup.ts';
 import {
   enforceWorktreeRetention,
@@ -351,7 +352,8 @@ function offlineBackend(root: string, io: WorktreesCliIo): Backend {
         title: r.title ?? r.id,
         status: r.status,
         branch: r.branch ?? null,
-        sizeBytes: await worktreeSizeBytes(r.worktreePath!),
+        // A one-shot process has no warm cache: measure, bounded by the `du` concurrency cap.
+        sizeBytes: (await dirSizeForBackground(r.worktreePath!, worktreeSizeBytes)) ?? null,
         finishedAt: r.finishedAt ?? null,
         lastActivityAt: activity(r),
         reclaimable: isIdleReclaimable(r) && !isLive(r) && !inUse.has(r.id),

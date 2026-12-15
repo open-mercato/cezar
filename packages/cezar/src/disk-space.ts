@@ -99,53 +99,62 @@ export function diskFullAgentErrorText(text: string, path?: string, probe = prob
   return `${text.trim()} — the disk is full${where}. Please ${RECLAIM_HINT}.`;
 }
 
-/** How long a worktrees-size estimate is reused: `du` over many checkouts is seconds of I/O. */
+/** How long a size is reused, a failed one (`null`) included: `du` over many checkouts is seconds
+ *  of I/O, and a `du` that failed or timed out would fail again on the very next pass. */
 const SIZE_TTL_MS = 10 * 60_000;
-const sizeCache = new Map<string, { at: number; bytes: number | null }>();
-const sizeInFlight = new Map<string, Promise<number | null>>();
+type Sizer = (path: string) => Promise<number | null>;
+const sizeCache = new Map<string, { at: number; bytes: number | null; sizer?: Sizer }>();
+/** In-flight `du` per dir and per sizer: the disk guard never joins (waits in) the panel's queue. */
+const sizeInFlight = new Map<string, Map<Sizer, Promise<number | null>>>();
 
-function refreshDirSize(dir: string, sizer: (path: string) => Promise<number | null>): Promise<number | null> {
-  const running = sizeInFlight.get(dir);
+function refreshDirSize(dir: string, sizer: Sizer): Promise<number | null> {
+  const runs = sizeInFlight.get(dir) ?? new Map<Sizer, Promise<number | null>>();
+  const running = runs.get(sizer);
   if (running) return running;
   const next = sizer(dir)
     .catch(() => null)
     .then((bytes) => {
-      sizeCache.set(dir, { at: Date.now(), bytes });
+      sizeCache.set(dir, { at: Date.now(), bytes, sizer });
       return bytes;
     })
-    .finally(() => sizeInFlight.delete(dir));
-  sizeInFlight.set(dir, next);
+    .finally(() => {
+      runs.delete(sizer);
+      if (runs.size === 0 && sizeInFlight.get(dir) === runs) sizeInFlight.delete(dir);
+    });
+  runs.set(sizer, next);
+  sizeInFlight.set(dir, runs);
   return next;
 }
 
 /**
  * The cached size of `dir`, refreshed in the BACKGROUND when stale — never awaited, so a request
- * path pays nothing; the first call answers `undefined`. `sizer` is `worktreeSizeBytes` (POSIX
- * `du`, `null` on Windows), passed in so this module stays free of git.
+ * path pays nothing; the first call answers `undefined`. `sizer` is `worktreeSizeBytes` or
+ * `folderSizeBytes` (POSIX `du`, `null` on Windows), passed in so this module stays free of git.
  */
-export function cachedDirSize(
-  dir: string,
-  sizer: (path: string) => Promise<number | null>,
-  now = Date.now(),
-): number | undefined {
+export function cachedDirSize(dir: string, sizer: Sizer, now = Date.now()): number | undefined {
   const hit = sizeCache.get(dir);
   if (!hit || now - hit.at > SIZE_TTL_MS) void refreshDirSize(dir, sizer);
   return hit?.bytes ?? undefined;
 }
 
+/** A `du` for `dir` is running or queued: an unknown size there is "measuring", not "unavailable". */
+export function isDirSizePending(dir: string): boolean {
+  return sizeInFlight.has(dir);
+}
+
 /**
  * For background passes only (the disk guard): the cached size, even stale (refreshed behind),
- * else one awaited, deduped `du`. Never use on a request path.
+ * else one awaited, deduped `du` when never measured. A failed `du` stays unknown until its TTL,
+ * so a `du` that times out is not restarted on every pass. Never use on a request path.
  */
-export async function dirSizeForBackground(
-  dir: string,
-  sizer: (path: string) => Promise<number | null>,
-): Promise<number | undefined> {
+export async function dirSizeForBackground(dir: string, sizer: Sizer): Promise<number | undefined> {
   // No worktrees directory yet is a known size: nothing (the boot pass runs before the first task).
   if (!fs.existsSync(dir)) return 0;
+  // A null from another sizer (the panel's 30-second `du`) says nothing about this one.
+  const hit = sizeCache.get(dir);
+  const measured = hit !== undefined && (hit.bytes !== null || hit.sizer === sizer);
   const cached = cachedDirSize(dir, sizer);
-  if (cached !== undefined) return cached;
-  // Never measured, or the last `du` failed: measure now rather than report "unknown" for a TTL.
+  if (cached !== undefined || measured) return cached;
   return (await refreshDirSize(dir, sizer)) ?? undefined;
 }
 
@@ -154,7 +163,7 @@ export async function dirSizeForBackground(
 export function adjustCachedDirSize(dir: string, deltaBytes: number): void {
   const hit = sizeCache.get(dir);
   if (hit?.bytes == null) return;
-  sizeCache.set(dir, { at: hit.at, bytes: Math.max(0, hit.bytes + deltaBytes) });
+  sizeCache.set(dir, { ...hit, bytes: Math.max(0, hit.bytes + deltaBytes) });
 }
 
 /** Drop one cached size (a reclaimed worktree no longer exists). */
