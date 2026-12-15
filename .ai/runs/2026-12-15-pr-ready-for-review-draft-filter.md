@@ -44,6 +44,8 @@ Add the `pull_request.ready_for_review` GitHub automation event and a 3-state `f
 
 ## Progress
 
+PR: #2873
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Contract, poller, validation, and prompts
@@ -57,3 +59,4 @@ Add the `pull_request.ready_for_review` GitHub automation event and a 3-state `f
 - [x] 2.1 Wire `pull_request.ready_for_review` and `filters.drafts` into web editor, log, and CLI helper — 0590ae963
 - [x] 2.2 Update GitHub automations documentation — 0590ae963
 - [x] 2.3 Add web unit tests and verify validation gate — 0590ae963
+- [x] Post-review fix: keep `createAppParts` under TS7056 (`server.ts`) and merge latest `origin/main` — c1bb0a25b, 397b8e4b8
