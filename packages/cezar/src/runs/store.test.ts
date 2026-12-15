@@ -7,27 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { currentTaskPr } from '../attention/list.ts';
 import { readRunIndexFromDisk } from './run-index.ts';
 import { prCheckoutDir, reconcileLoadedRun, RunStore } from './store.ts';
+import { setConfiguredRunRetention } from './history-pools.ts';
 
 import type { RunRecord } from './store.ts';
-
-/** Every store a case opens schedules its debounced runs.json write 300ms out, and every case
- *  removes its data dir in `afterEach` — so the timer fires into a deleted directory and logs
- *  "failed to save runs.json" after the case settled. A log landing while the worker tears down
- *  fails the whole run (`EnvironmentTeardownError: Closing rpc while "onUserConsoleLog" was
- *  pending`, the 0.13.0 release run). Cancel what is still pending once each case ends. */
-const openedStores = new Set<RunStore>();
-const openStore = RunStore.open.bind(RunStore);
-RunStore.open = (dataDir, opts) => {
-  const store = openStore(dataDir, opts);
-  openedStores.add(store);
-  return store;
-};
-afterEach(() => {
-  for (const store of openedStores) {
-    clearTimeout((store as unknown as { saveTimer: NodeJS.Timeout | null }).saveTimer ?? undefined);
-  }
-  openedStores.clear();
-});
 
 /** A minimal pre-#389 record, exactly as an old runs.json holds it — no
  *  titleSummary, no diffStat. Loading it must keep working (additive proof). */
@@ -666,6 +648,70 @@ describe('RunStore — secret redaction before persistence (#427)', () => {
     const raw = eventsFile(dataDir, run.id);
     expect(raw).not.toContain('gho_thisisarealsecrettoken123456');
     expect(raw).toContain('[REDACTED]');
+  });
+
+  it('scrubs managed credentials in nested tool input property names on disk and live', () => {
+    delete process.env.CEZ_REDACT_SECRETS;
+    const store = RunStore.open(dataDir);
+    const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    const key = 'synthetic-managed-credential-for-store';
+    store.registerRunSecrets(run.id, [key]);
+    const live: unknown[] = [];
+    store.on('event', (event) => live.push(event));
+    store.appendEvent(run.id, {
+      type: 'item.started',
+      item: {
+        id: 'tool', kind: 'tool', name: 'Bash', toolKind: 'execute', title: 'Run a command', status: 'running',
+        input: { entries: [{ [`header-${key}`]: 'value', ordinary: true }] },
+      },
+    });
+
+    const expected = { item: { input: { entries: [{ 'header-[REDACTED]': 'value', ordinary: true }] } } };
+    const raw = eventsFile(dataDir, run.id);
+    expect(raw).not.toContain(key);
+    expect(JSON.parse(raw.trim())).toMatchObject(expected);
+    expect(live).toEqual([{ runId: run.id, event: expect.objectContaining({ item: expect.objectContaining(expected.item) }) }]);
+  });
+
+  it('preserves protocol fields and discriminants on disk and live with overlapping short keys', () => {
+    delete process.env.CEZ_REDACT_SECRETS;
+    const store = RunStore.open(dataDir);
+    const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    store.registerRunSecrets(run.id, ['type', 'text', 'tool', 'input', 'kind', 'end_turn', 'output']);
+    const live: unknown[] = [];
+    store.on('event', ({ event }) => live.push(event));
+    const input = { entries: [{ type: 'text', 'kind-input': 'tool' }] };
+    const safeInput = { entries: [{ '[REDACTED]': '[REDACTED]', '[REDACTED]-[REDACTED]': '[REDACTED]' }] };
+    const call = { type: 'tool-call', id: 'a', tool: 'Bash', input };
+    const item = { kind: 'tool', id: 'a', toolKind: 'execute', name: 'Bash', title: 'Run a command', status: 'running', input };
+    const delta = { type: 'item.delta', itemId: 'a', field: 'output', delta: 'input' };
+    const end = { type: 'session.ended', reason: 'end_turn' };
+    store.appendEvent(run.id, call);
+    store.appendEvent(run.id, { type: 'item.started', item });
+    store.emitEphemeral(run.id, delta);
+    store.appendEvent(run.id, end);
+
+    const safeCall = { ...call, input: safeInput };
+    const safeItem = { type: 'item.started', item: { ...item, input: safeInput } };
+    expect(live).toMatchObject([safeCall, safeItem, { ...delta, delta: '[REDACTED]' }, end]);
+    expect(eventsFile(dataDir, run.id).trim().split('\n').map(line => JSON.parse(line)))
+      .toMatchObject([safeCall, safeItem, end]);
+  });
+
+  it('preserves the fixed install-skills note action on disk and live while scrubbing its text', () => {
+    delete process.env.CEZ_REDACT_SECRETS;
+    const store = RunStore.open(dataDir);
+    const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    const action = 'install-skills';
+    store.registerRunSecrets(run.id, [action]);
+    const live: unknown[] = [];
+    store.on('event', ({ event }) => live.push(event));
+    const note = { type: 'note', action, message: `Example: ${action}`, skillNames: [action] };
+    store.appendEvent(run.id, note);
+
+    const expected = { ...note, message: 'Example: [REDACTED]', skillNames: ['[REDACTED]'] };
+    expect(live).toMatchObject([expected]);
+    expect(JSON.parse(eventsFile(dataDir, run.id).trim())).toMatchObject(expected);
   });
 
   it('scrubs a token shape even when it never lived in cezar’s env', () => {
@@ -2455,15 +2501,15 @@ describe('RunStore — per-record salvage of records this version cannot read (P
     expect(saved.find((r) => r.id === 'future-1')).toEqual(unreadable); // byte-for-byte the element that came in
   });
 
-  it('deleteRun removes a salvaged record and its companions, and it stays gone after the next save', () => {
+  it('deleteRun removes a salvaged record and its companions, and it stays gone after the next save', async () => {
     write([unreadable, readable]);
     const store = RunStore.open(dataDir); // creates <dataDir>/runs
     writeFileSync(join(dataDir, 'runs', 'future-1.ndjson'), '{"type":"note"}\n', 'utf8');
     mkdirSync(join(prCheckoutDir(dataDir, 'future-1'), 'tree'), { recursive: true });
     expect(store.deleteRun('future-1')).toBe(true);
     expect(existsSync(join(dataDir, 'runs', 'future-1.ndjson'))).toBe(false);
-    // A review's exported PR goes with the task.
-    expect(existsSync(prCheckoutDir(dataDir, 'future-1'))).toBe(false);
+    // A review's exported PR goes with the task, off the event loop.
+    await vi.waitFor(() => expect(existsSync(prCheckoutDir(dataDir, 'future-1'))).toBe(false));
     store.flush();
     expect(onDisk().map((r) => r.id)).toEqual(['good-1']);
     expect(store.deleteRun('future-1')).toBe(false);
@@ -2482,7 +2528,9 @@ describe('RunStore — per-record salvage of records this version cannot read (P
     ];
     write([...oldSalvaged, ...many]);
     const store = RunStore.open(dataDir);
-    store.createRun({ title: 'new', workflow: 'quick-task', task: 'new', steps: [] });
+    // Pools count settled runs, so the new run takes its slot when it settles.
+    const created = store.createRun({ title: 'new', workflow: 'quick-task', task: 'new', steps: [] });
+    store.updateRun(created.id, { status: 'done' });
     store.flush();
     const ids = onDisk().map((r) => r.id);
     expect(ids).not.toContain('future-old-a');
@@ -2831,7 +2879,7 @@ describe('RunStore — a save never drops another process’s runs', () => {
     // Live runs are pinned against retention; only a settled run can be pruned.
     store.getRun(oldest)!.status = 'done';
 
-    for (let index = 0; index < 301; index++) newRun(store, `retained-${index}`);
+    for (let index = 0; index < 301; index++) store.updateRun(newRun(store, `retained-${index}`), { status: 'done' });
 
     expect(store.getRun(oldest)).toBeUndefined();
     expect(deleted.filter((id) => id === oldest)).toEqual([oldest]);
@@ -2999,7 +3047,7 @@ describe('RunStore — janitor cost once its answer is settled (#540)', () => {
     expect({ ...store.getRun(run.id), lastSeq: before?.lastSeq }).toEqual(before);
   });
 
-  it('skips the haystack once both candidate working sets are capped, even without a created PR', () => {
+  it('keeps scanning at both caps while no PR was created (#2773)', () => {
     const store = RunStore.open(dataDir);
     const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
     for (let n = 1; n <= 8; n += 1) {
@@ -3015,8 +3063,9 @@ describe('RunStore — janitor cost once its answer is settled (#540)', () => {
 
     store.appendEvent(run.id, { type: 'text', text: `new ${issue(9)} and https://github.com/o/r/pull/9` });
 
-    expect(trackPrs).not.toHaveBeenCalled();
-    expect(trackIssues).not.toHaveBeenCalled();
+    expect(trackPrs).toHaveBeenCalled();
+    expect(trackIssues).toHaveBeenCalled();
+    expect(store.getRun(run.id)?.referencedPrCandidates).toHaveLength(8);
   });
 
   it('keeps seeding issueNumber while a resolved issue has none, even at the cap', () => {
@@ -3081,7 +3130,7 @@ describe('RunStore — pruning spares live runs (telemetry 73c6e796)', () => {
     store.updateRun(root.id, { status: 'review', dispatch: { rootRunId: root.id } });
     store.updateRun(parent.id, { status: 'running', dispatch: { rootRunId: root.id, parentRunId: root.id } });
     store.updateRun(stale.id, { status: 'done' });
-    for (let i = 0; i < 300; i++) create(`filler ${i}`);
+    for (let i = 0; i < 300; i++) store.updateRun(create(`filler ${i}`).id, { status: 'done' });
 
     expect(store.getRun(parent.id)).toBeDefined();
     expect(store.getRun(root.id)).toBeDefined();
@@ -3104,6 +3153,60 @@ describe('RunStore — pruning spares live runs (telemetry 73c6e796)', () => {
       expect(store.listRuns().length).toBe(5);
     } finally {
       delete process.env.CEZ_RUNS_KEEP;
+    }
+  });
+
+  it('keeps regular and automation tasks in separate pools', () => {
+    process.env.CEZ_RUNS_KEEP = '3';
+    process.env.CEZ_AUTOMATION_RUNS_KEEP = '2';
+    try {
+      const store = RunStore.open(dataDir);
+      let clock = Date.parse('2026-01-01T00:00:00.000Z');
+      const make = (title: string, automation: boolean) => {
+        vi.setSystemTime((clock += 1_000));
+        const run = store.createRun({ title, workflow: 'quick-task', task: 't', steps: [] });
+        // The automation launcher writes provenance right after `createRun`, before the run settles.
+        if (automation) {
+          store.updateRun(run.id, {
+            automationTrigger: { automationId: 'a1', automationRevision: 1, receiptId: `r-${title}`, trigger: 'schedule', occurrenceAt: '2026-01-01T00:00:00.000Z' },
+          });
+        }
+        store.updateRun(run.id, { status: 'done' });
+        return run.id;
+      };
+      const manual = [make('m0', false), make('m1', false), make('m2', false)];
+      const autos = Array.from({ length: 20 }, (_, i) => make(`a${i}`, true));
+      for (const id of manual) expect(store.getRun(id)).toBeDefined();
+      expect(autos.filter((id) => store.getRun(id)).length).toBe(2);
+      // A child an automation's task dispatched belongs to the automation pool too.
+      vi.setSystemTime((clock += 1_000));
+      const child = store.createRun({ title: 'child', workflow: 'quick-task', task: 't', steps: [] });
+      store.updateRun(child.id, { dispatch: { rootRunId: autos[19]! } });
+      store.updateRun(child.id, { status: 'done' });
+      for (const id of manual) expect(store.getRun(id)).toBeDefined();
+      const newRegular = make('m3', false);
+      expect(store.getRun(newRegular)).toBeDefined();
+      expect(store.getRun(manual[0]!)).toBeUndefined();
+    } finally {
+      delete process.env.CEZ_RUNS_KEEP;
+      delete process.env.CEZ_AUTOMATION_RUNS_KEEP;
+    }
+  });
+
+  it('workspace retention settings win over the env', () => {
+    process.env.CEZ_RUNS_KEEP = '50';
+    setConfiguredRunRetention({ regular: 4 });
+    try {
+      const store = RunStore.open(dataDir);
+      let clock = Date.parse('2026-01-01T00:00:00.000Z');
+      for (let i = 0; i < 10; i++) {
+        vi.setSystemTime((clock += 1_000));
+        store.updateRun(store.createRun({ title: `r${i}`, workflow: 'quick-task', task: 't', steps: [] }).id, { status: 'done' });
+      }
+      expect(store.listRuns().length).toBe(4);
+    } finally {
+      delete process.env.CEZ_RUNS_KEEP;
+      setConfiguredRunRetention({});
     }
   });
 
@@ -3284,5 +3387,65 @@ describe('step tool-policy persistence', () => {
       expect(store.getRun(LEGACY_RUN.id)?.steps[0]?.toolPolicy).toEqual({ allowedTools: ['Read'] });
       store.flush();
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('declared PR past the candidate cap (#2773)', () => {
+  let dataDir: string;
+  beforeEach(() => {
+    dataDir = mkdtempSync(join(tmpdir(), 'cez-pr-cap-'));
+  });
+  afterEach(() => rmSync(dataDir, { recursive: true, force: true }));
+
+  const pr = (n: number, repo = 'o/r') => `https://github.com/${repo}/pull/${n}`;
+
+  function surveyedRun() {
+    const store = RunStore.open(dataDir);
+    const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    for (let n = 1; n <= 8; n += 1) store.appendEvent(run.id, { type: 'text', text: `see ${pr(n)}` });
+    return { store, run };
+  }
+
+  const marker = (store: RunStore, id: string) => store.getRun(id)?.prRefs?.find((r) => r.origin === 'marker');
+
+  it('resolves a URL printed before the declaration', () => {
+    const { store, run } = surveyedRun();
+    store.appendEvent(run.id, { type: 'tool-result', result: pr(99) });
+    store.appendEvent(run.id, { type: 'text', text: `see ${pr(100)}` });
+
+    store.applyMarkerRefs(run.id, { pr: 99 });
+
+    expect(store.getRun(run.id)?.referencedPullRequestUrl).toBe(pr(99));
+    expect(marker(store, run.id)?.url).toBe(pr(99));
+    expect(store.getRun(run.id)?.pullRequestUrl).toBeUndefined();
+  });
+
+  it('resolves a URL printed after the declaration', () => {
+    const { store, run } = surveyedRun();
+    store.applyMarkerRefs(run.id, { pr: 99 });
+
+    store.appendEvent(run.id, { type: 'text', text: `see ${pr(99)}` });
+
+    expect(store.getRun(run.id)?.referencedPullRequestUrl).toBe(pr(99));
+    expect(marker(store, run.id)?.url).toBe(pr(99));
+  });
+
+  it('keeps the survey guard without a declaration', () => {
+    const { store, run } = surveyedRun();
+    store.appendEvent(run.id, { type: 'text', text: `see ${pr(99)}` });
+
+    expect(store.getRun(run.id)?.referencedPrCandidates).toHaveLength(8);
+    expect(store.getRun(run.id)?.referencedPullRequestUrl).toBeUndefined();
+  });
+
+  it('drops a marker URL once the repo handle proves it foreign', () => {
+    const { store, run } = surveyedRun();
+    store.appendEvent(run.id, { type: 'text', text: `see ${pr(99, 'x/other')}` });
+    store.applyMarkerRefs(run.id, { pr: 99 });
+
+    store.setRepoHandle({ owner: 'o', name: 'r' });
+
+    expect(store.getRun(run.id)?.referencedPullRequestUrl).toBeUndefined();
+    expect(marker(store, run.id)?.url).toBeUndefined();
   });
 });

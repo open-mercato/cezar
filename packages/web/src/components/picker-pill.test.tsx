@@ -136,6 +136,29 @@ describe('PickerPill catalog status', () => {
     await waitFor(() => expect(screen.queryByRole('searchbox')).toBeNull())
   })
 
+  it('keeps disabled radio options visible with their reason and unselectable', async () => {
+    const onPick = vi.fn()
+    render(
+      <PickerPill
+        slot="sort-account-pill"
+        ariaLabel="Account"
+        label="Claude · Default"
+        value="claude:default"
+        onPick={onPick}
+        options={[
+          { value: 'claude:blocked', label: 'Claude · Klaudiusz US', desc: 'Main · Out of credits until Jan 1', disabled: true },
+          { value: 'claude:default', label: 'Claude · Default', desc: 'Main' },
+        ]}
+      />,
+    )
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Account' }))
+    const blocked = await screen.findByRole('menuitemradio', { name: /Claude · Klaudiusz US/ })
+    expect(blocked.hasAttribute('data-disabled')).toBe(true)
+    expect(blocked.textContent).toContain('Out of credits until Jan 1')
+    fireEvent.click(blocked)
+    expect(onPick).not.toHaveBeenCalled()
+  })
+
   it('windows a long branch list instead of mounting every row', async () => {
     // virtua measures with a ResizeObserver; jsdom has none and lays nothing out.
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

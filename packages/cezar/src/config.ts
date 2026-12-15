@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { perRunner } from '@open-mercato/cezar-contract';
 import { worktreeLifecycleConfigSchema } from '@open-mercato/cezar-contract';
-import { DEFAULT_ARCHIVED_TASK_DELETE_DAYS, DEFAULT_WORKTREE_IDLE_DAYS, loadWorkspaceConfig, type WorkspaceConfig } from './workspace/config.ts';
+import { DEFAULT_ARCHIVED_TASK_DELETE_DAYS, DEFAULT_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_REMOVE_GRACE_HOURS, loadWorkspaceConfig, type WorkspaceConfig } from './workspace/config.ts';
 import { RUNNER_IDS } from './core/agent-runner.ts';
 
 /**
@@ -313,6 +313,13 @@ export async function resolveWorktreeIdleDays(repoRoot: string): Promise<number>
   if (own !== undefined) return own;
   const workspace = await loadWorkspaceConfig().catch(() => null);
   return workspace?.resources.worktreeIdleDaysDefault ?? DEFAULT_WORKTREE_IDLE_DAYS;
+}
+
+/** How long (ms) a task's worktree waits after the task ends before automatic removal: the
+ *  workspace's `resources.worktreeRemoveGraceHours` (default 24; 0 = immediate). */
+export async function resolveWorktreeRemoveGraceMs(): Promise<number> {
+  const workspace = await loadWorkspaceConfig().catch(() => null);
+  return (workspace?.resources.worktreeRemoveGraceHours ?? DEFAULT_WORKTREE_REMOVE_GRACE_HOURS) * 3_600_000;
 }
 
 /** Effective archived-task lifetime in days for a repo (0 = never), same precedence as

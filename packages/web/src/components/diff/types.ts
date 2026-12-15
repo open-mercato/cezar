@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+
 /**
  * The `<Diff>` facade contract (spec §"Session git view — Changes & Files tabs (#390)",
  * R5 Step 1.4). These props are OURS — consumers (Changes tab, repo view, commit diff view)
@@ -105,6 +107,16 @@ export interface DiffNewLineComment extends DiffLineAnchor {
   body: string
 }
 
+/**
+ * A read-only thread from outside cezar (a GitHub review thread) anchored like a line comment.
+ * The diff only PLACES it — under its row, with its covered lines marked — and the host draws the
+ * card through `DiffProps.renderExternalThread`. Never editable, never part of `comments`.
+ */
+export interface DiffExternalThread extends DiffLineAnchor {
+  id: string
+  start?: DiffLineEnd
+}
+
 export interface DiffProps {
   files: DiffFileChange[]
   /** Layout: one interleaved column, or old|new side by side. Default `unified`. */
@@ -150,17 +162,29 @@ export interface DiffProps {
    * their DOM-based scroll there).
    */
   viewRef?: { current: DiffHandle | null }
+  /** Called with `true` once the renderer (engine or fallback) has published `viewRef`'s handle,
+   *  and `false` when it unmounts — the signal to reveal on, instead of polling the ref (#1286). */
+  onReady?: (ready: boolean) => void
   /**
    * Line comments for the agent (the self-review flow): rendered under the line they anchor to.
    * `onAddComment` absent ⇒ no "+" affordance at all; `onRemoveComment` absent ⇒ read-only
    * comments (and `onEditComment` absent ⇒ no Edit). The fallback renderer shows neither — it has no line model to anchor to.
    */
   comments?: readonly DiffLineComment[]
+  /** Override the saved comment card, keeping its position in the diff. */
+  renderComment?: ((comment: DiffLineComment) => ReactNode) | undefined
   /** Return `false` to refuse (the host could not keep it) — the editor then stays open with
    *  the text, instead of closing on a comment that was never stored. */
   onAddComment?: (comment: DiffNewLineComment) => boolean | void
   /** Absent ⇒ saved comments offer no Edit. Return `false` to refuse, as above. */
   onEditComment?: (id: string, body: string) => boolean | void
   onRemoveComment?: (id: string) => void
+  /** Read-only external threads, drawn above the user's own comments on the same row. Ignored
+   *  without `renderExternalThread`, and by the fallback renderer. */
+  externalThreads?: readonly DiffExternalThread[]
+  renderExternalThread?: (thread: DiffExternalThread) => ReactNode
+  /** External (GitHub) comments per file path, badged on the file header — every one, including
+   *  those the host lists apart from the diff. */
+  externalCounts?: ReadonlyMap<string, number>
   className?: string
 }

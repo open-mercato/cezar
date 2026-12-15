@@ -129,7 +129,8 @@ export function DesignNotePopup({
           // The window appears because the user just pointed at something to talk about.
           autoFocus
           rows={3}
-          className="min-h-16 resize-none text-ui md:text-ui"
+          // 16px below md: iOS zooms into any focused field smaller than that.
+          className="min-h-16 resize-none text-base md:text-ui"
         />
       ) : (
         <p data-slot="design-note-text" className="max-h-40 overflow-y-auto rounded-md border border-border bg-muted/40 px-2 py-1.5 text-ui break-words whitespace-pre-wrap text-foreground">

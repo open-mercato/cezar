@@ -17,8 +17,16 @@ const BUNDLES = [
 
 export const REQUIRED_PLATFORMS = ['darwin-aarch64', 'darwin-x86_64', 'windows-x86_64', 'linux-x86_64']
 
+// A platform `skip_untrusted_platforms` left out of the release (desktop-release-gates.mjs) has no
+// entry at all: its installed shells find no update for their target and stay where they are.
+const OMITTABLE = { windows: 'windows-', macos: 'darwin-' }
+
 /** signatures: { [assetName]: signature } — the asset each `.sig` belongs to. */
-export function buildUpdaterManifest({ version, downloadBase, signatures, pubDate = new Date().toISOString(), log = () => {} }) {
+export function buildUpdaterManifest({ version, downloadBase, signatures, omit = [], pubDate = new Date().toISOString(), log = () => {} }) {
+  for (const platform of omit) {
+    if (!OMITTABLE[platform]) throw new Error(`cannot omit ${JSON.stringify(platform)} from the updater manifest`)
+  }
+  const omitted = key => omit.some(platform => key.startsWith(OMITTABLE[platform]))
   const platforms = {}
   for (const [asset, signature] of Object.entries(signatures).sort(([a], [b]) => a.localeCompare(b))) {
     const bundle = BUNDLES.find(item => item.test.test(asset))
@@ -26,12 +34,16 @@ export function buildUpdaterManifest({ version, downloadBase, signatures, pubDat
       log(`ignoring ${asset}.sig: not an updater bundle`)
       continue
     }
+    if (bundle.keys.some(omitted)) {
+      log(`ignoring ${asset}.sig: its platform is left out of this release`)
+      continue
+    }
     for (const key of bundle.keys) {
       if (platforms[key]) throw new Error(`two updater bundles claim ${key}: ${asset} and ${platforms[key].asset}`)
       platforms[key] = { asset, signature: signature.trim(), url: `${downloadBase.replace(/\/$/, '')}/${encodeURIComponent(asset)}` }
     }
   }
-  const missing = REQUIRED_PLATFORMS.filter(key => !platforms[key])
+  const missing = REQUIRED_PLATFORMS.filter(key => !omitted(key) && !platforms[key])
   if (missing.length > 0) throw new Error(`updater manifest is missing ${missing.join(', ')}`)
   return {
     version,
@@ -50,13 +62,14 @@ export function readSignatures(signaturesDir) {
 }
 
 function main(argv) {
-  const [outPath, signaturesDir, version, downloadBase] = argv
-  if (!outPath || !signaturesDir || !version || !downloadBase) {
-    console.error('usage: build-updater-manifest.mjs <desktop-latest.json> <signature-dir> <version> <download-base-url>')
+  const [outPath, signaturesDir, version, downloadBase, ...rest] = argv
+  const omit = rest[0] === '--omit' ? rest.slice(1).flatMap(item => item.split(' ')).filter(Boolean) : []
+  if (!outPath || !signaturesDir || !version || !downloadBase || (rest.length > 0 && rest[0] !== '--omit')) {
+    console.error('usage: build-updater-manifest.mjs <desktop-latest.json> <signature-dir> <version> <download-base-url> [--omit "<windows|macos> ..."]')
     process.exitCode = 2
     return
   }
-  const manifest = buildUpdaterManifest({ version, downloadBase, signatures: readSignatures(signaturesDir), log: console.log })
+  const manifest = buildUpdaterManifest({ version, downloadBase, signatures: readSignatures(signaturesDir), omit, log: console.log })
   writeFileSync(outPath, `${JSON.stringify(manifest, null, 2)}\n`)
   console.log(`updater manifest: ${Object.keys(manifest.platforms).join(', ')}`)
 }

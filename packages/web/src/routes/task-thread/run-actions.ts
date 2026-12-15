@@ -1,4 +1,4 @@
-import type { RunRecord, RunStatus, Runner } from '@open-mercato/cezar-api-client'
+import { supersedingPrEnd, type RunRecord, type RunStatus, type Runner } from '@open-mercato/cezar-api-client'
 import { cliTargetRunner } from '@/components/open-in-menu'
 import { isAwaitingAnswer, isIdleClosed } from '@/lib/attention'
 import type { GitAction } from '@/lib/git-actions'
@@ -27,7 +27,11 @@ export function canRemoveTaskWorktree(run: RunRecord): boolean {
 
 /** The latest agent session across steps — what Continue/Terminal resume. */
 export function lastSessionId(run: RunRecord): string | undefined {
-  return [...run.steps].reverse().find((step) => step.sessionId)?.sessionId
+  return lastSessionStep(run)?.sessionId
+}
+
+function lastSessionStep(run: RunRecord) {
+  return [...run.steps].reverse().find((step) => step.sessionId)
 }
 
 /**
@@ -77,9 +81,9 @@ export function resumeCommand(runner: Runner | undefined, sessionId: string): st
  *  `resumeCommand` refuses (#431), exactly as for a run that never recorded a session. */
 export function resumeHint(run: RunRecord): string | undefined {
   if (isRunActive(run.status) || run.worktreeLifecycle?.activeOperationId) return undefined
-  const sessionId = lastSessionId(run)
-  if (sessionId === undefined) return undefined
-  const command = resumeCommand(run.runner, sessionId)
+  const session = lastSessionStep(run)
+  if (!session?.sessionId || session.sessionIdProjected) return undefined
+  const command = resumeCommand(run.runner, session.sessionId)
   if (command === undefined) return undefined
   return run.worktreePath ? `cd ${run.worktreePath} && ${command}` : command
 }
@@ -97,7 +101,8 @@ export function cliTargetResumes(run: RunRecord, targetId: string): boolean {
   const runner = cliTargetRunner(targetId)
   if (!runner) return false
   if (isRunActive(run.status) || run.worktreeLifecycle?.activeOperationId) return false
-  return runner === (run.runner ?? 'claude') && lastSessionId(run) !== undefined
+  const session = lastSessionStep(run)
+  return runner === (run.runner ?? 'claude') && !!session?.sessionId && !session.sessionIdProjected
 }
 
 export interface RunActionFlags {
@@ -138,12 +143,13 @@ export interface RunActionFlags {
 
 export function runActionFlags(run: RunRecord): RunActionFlags {
   const active = isRunActive(run.status)
-  const hasSession = lastSessionId(run) !== undefined
+  const session = lastSessionStep(run)
+  const hasSession = session !== undefined
   const gated = !!run.worktreeLifecycle?.activeOperationId
   return {
     finish: !gated && (run.status === 'waiting' || run.status === 'review'),
     continueRun: !gated && !active && hasSession,
-    terminal: !gated && !active && hasSession,
+    terminal: !gated && !active && hasSession && !session.sessionIdProjected,
     notes: true,
     archive: !active,
     pin: !run.archived,
@@ -272,8 +278,10 @@ export function primaryRunAction(
   const flags = runActionFlags(run)
   // A worktree operation owns the task until it is resolved (#1358): its card carries the actions.
   if (run.worktreeLifecycle?.activeOperationId) return null
-  if (run.status === 'waiting' || isAwaitingAnswer(run)) return { kind: 'answer' }
-  if (run.status === 'review' && !changesShowing) return { kind: 'review' }
+  // A stale wait on a task whose own PR merged or closed asks nothing (`supersedingPrEnd`).
+  const prEnded = supersedingPrEnd(run) !== undefined
+  if (!prEnded && (run.status === 'waiting' || isAwaitingAnswer(run))) return { kind: 'answer' }
+  if (!prEnded && run.status === 'review' && !changesShowing) return { kind: 'review' }
   if (git) return { kind: 'git', action: git }
   if (prUrl && /^https?:\/\//.test(prUrl)) return { kind: 'open-pr', url: prUrl }
   if (flags.cancel) return { kind: 'stop' }

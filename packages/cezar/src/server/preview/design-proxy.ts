@@ -3,6 +3,7 @@ import { connect, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 
 import { isLoopbackHostHeader } from '../capabilities.ts';
+import { heartbeatPorts } from './heartbeat.ts';
 import { PICKER_PATH, pickerScript } from './picker-script.ts';
 
 /**
@@ -142,6 +143,24 @@ export function allowFramingBy(headers: Record<string, string | string[]>, paren
   headers['content-security-policy'] = Array.isArray(csp) ? rewritten : rewritten[0]!;
 }
 
+/** Every live set of proxies, so the idle process stop can ask what is mirrored (`mirroredPorts`). */
+const LIVE = new Set<DesignProxies>();
+
+/** How long after its last request a mirrored dev server still counts as being looked at. */
+export const MIRROR_RECENT_MS = 5 * 60_000;
+
+/**
+ * Loopback ports on screen now — Design Mode mirrors them (a live socket or a request within
+ * `withinMs`) or plain Preview heartbeated them within `withinMs` (with `runId`, only that run's
+ * Preview beats count; mirrors stay port-keyed). The idle stop spares the task process serving one
+ * (PR #2657 review, finding 2).
+ */
+export function mirroredPorts(withinMs = MIRROR_RECENT_MS, now = Date.now(), runId?: string): Set<number> {
+  const out = new Set<number>(heartbeatPorts(withinMs, now, runId));
+  for (const proxies of LIVE) for (const port of proxies.mirroredPorts(withinMs, now)) out.add(port);
+  return out;
+}
+
 export class DesignProxies {
   private readonly entries = new Map<string, Entry>();
   private readonly idleMs: number;
@@ -202,12 +221,19 @@ export class DesignProxies {
       return { ok: true, origin: this.originOf(raced) };
     }
     this.entries.set(key, entry);
+    LIVE.add(this);
     this.startSweeper();
     return { ok: true, origin: this.originOf(entry) };
   }
 
   closeAll(): void {
     for (const entry of [...this.entries.values()]) this.close(entry);
+  }
+
+  mirroredPorts(withinMs: number, now = Date.now()): number[] {
+    return [...this.entries.values()]
+      .filter((entry) => entry.sockets.size > 0 || now - entry.lastUsed <= withinMs)
+      .map((entry) => portOf(entry.upstream));
   }
 
   /** The hostname the user typed, with the proxy's port: cookies are scoped by host and not by
@@ -220,6 +246,7 @@ export class DesignProxies {
 
   private close(entry: Entry): void {
     this.entries.delete(entry.key);
+    if (this.entries.size === 0) LIVE.delete(this);
     for (const socket of entry.sockets) socket.destroy();
     entry.server.close();
     entry.server.closeAllConnections?.();

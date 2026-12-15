@@ -1,6 +1,7 @@
-import { execFile } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
+import { execFile } from '../core/process-launch.ts';
 
-import { questionCardPartlyReasked, questionCardReplaces, questionCardSharedHeaders, TASK_ASKS_MAX, type QuestionClosed, type TaskAskRecord } from '@open-mercato/cezar-contract';
+import { previewWithTaskReport, questionCardPartlyReasked, questionCardReplaces, questionCardSharedHeaders, TASK_ASKS_MAX, type QuestionClosed, type QuestionPreview, type TaskAskRecord } from '@open-mercato/cezar-contract';
 
 import type { AskCloseMarker } from '../core/ask.ts';
 
@@ -17,12 +18,44 @@ export function isOpenAsk(ask: TaskAskRecord): boolean {
   return ask.closed === undefined;
 }
 
+/** Closed only so listings omit it while a Re-review continue is in flight. Keep the preview. */
+export const REREVIEW_PARK_DETAIL = 'Re-reviewing at the current PR head';
+
+export function isParkedRereview(ask: TaskAskRecord): boolean {
+  return ask.closed?.reason === 'retracted' && ask.closed.detail === REREVIEW_PARK_DETAIL;
+}
+
+/** First line of the Re-review continue prompt (web `rereviewRequest`). */
+export const REREVIEW_CONTINUE_PREFIX = 'Re-review this PR at the current head.';
+
+export function isRereviewContinue(text: string): boolean {
+  return text.includes(REREVIEW_CONTINUE_PREFIX);
+}
+
+export function rereviewCardIdFromText(text: string): string | undefined {
+  if (!isRereviewContinue(text)) return undefined;
+  return /SAME card id "([^"]+)"/.exec(text)?.[1];
+}
+
 /** The one refusal text for acting on a question that already closed (inbox, card, stale tab). */
 export const QUESTION_ALREADY_CLOSED = 'question already closed';
 
 /** The card `askRequestId` answers exists and already closed: a stale tab's reply. */
 export function askAlreadyClosed(run: { asks?: readonly TaskAskRecord[] }, askRequestId: string | undefined): boolean {
   return askRequestId !== undefined && (run.asks ?? []).some((ask) => ask.requestId === askRequestId && ask.closed !== undefined);
+}
+
+/**
+ * A park on a question that was answered after it began, with no question still open: the run waits
+ * on nobody, however stale its `askParked` or a restart's `awaitingAnswerSince` (item-226b11).
+ */
+export function answeredPark(run: { asks?: readonly TaskAskRecord[]; waitingSince?: string; awaitingAnswerSince?: string; askParked?: boolean }): boolean {
+  const asks = run.asks ?? [];
+  if (!asks.length || asks.some(isOpenAsk)) return false;
+  const waiting = run.awaitingAnswerSince ?? (run.askParked ? run.waitingSince : undefined);
+  // A restart re-stamps `awaitingAnswerSince`; `waitingSince` keeps when the park began.
+  const began = run.waitingSince && waiting && run.waitingSince < waiting ? run.waitingSince : waiting;
+  return began !== undefined && asks.some((ask) => ask.closed !== undefined && Date.parse(ask.closed.at) >= Date.parse(began));
 }
 
 export function openTaskAsks(asks: readonly TaskAskRecord[] | undefined): TaskAskRecord[] {
@@ -35,7 +68,11 @@ const cardOf = (ask: TaskAskRecord) => ({ id: ask.cardId, questions: ask.questio
 
 /** The open asks a new card replaces: the same card id, or one card re-asking every header (`questionCardReplaces`). */
 export function asksReplacedBy(asks: readonly TaskAskRecord[] | undefined, next: TaskAskRecord): TaskAskRecord[] {
-  return openTaskAsks(asks).filter((ask) => ask.requestId !== next.requestId && questionCardReplaces(cardOf(next), cardOf(ask)));
+  return (asks ?? []).filter((ask) =>
+    (isOpenAsk(ask) || isParkedRereview(ask))
+    && ask.requestId !== next.requestId
+    && questionCardReplaces(cardOf(next), cardOf(ask)),
+  );
 }
 
 /** The open asks a new card re-asks only in part: they stay open, flagged `partly-reasked`. */
@@ -144,3 +181,65 @@ export function hasCommitsSince(cwd: string, iso: string): Promise<boolean> {
     });
   });
 }
+
+/** A preview's every text through `redact` (the store's secret redaction), shape unchanged. */
+export function redactPreview(preview: QuestionPreview, redact: (text: string) => string): QuestionPreview {
+  return {
+    ...preview,
+    ...(preview.summary ? { summary: redact(preview.summary) } : {}),
+    ...(preview.recommendation ? { recommendation: { ...preview.recommendation, reason: redact(preview.recommendation.reason) } } : {}),
+    ...(preview.body ? { body: redact(preview.body) } : {}),
+    ...(preview.items ? {
+      items: preview.items.map((item) => ({
+        ...item,
+        body: redact(item.body),
+        ...(item.hunk ? { hunk: redact(item.hunk) } : {}),
+        ...(item.why ? { why: redact(item.why) } : {}),
+        ...(item.file ? { file: redact(item.file) } : {}),
+      })),
+    } : {}),
+    // A URL can carry a token (`https://user:token@…`) as easily as a body can.
+    ...(preview.prUrl ? { prUrl: redact(preview.prUrl) } : {}),
+    ...(preview.links ? { links: preview.links.map((link) => ({ label: redact(link.label), url: redact(link.url) })) } : {}),
+  };
+}
+
+/** Apply local changes by request ID, keeping other writers' asks and newer versions of the same ask. */
+export function mergeTaskAskRecords(
+  baseline: readonly TaskAskRecord[], local: readonly TaskAskRecord[], durable: readonly TaskAskRecord[],
+): TaskAskRecord[] {
+  const prior = new Map(baseline.map((ask) => [ask.requestId, ask]));
+  const mine = new Map(local.map((ask) => [ask.requestId, ask]));
+  const merged = new Map(durable.map((ask) => [ask.requestId, ask]));
+  const json = (ask: TaskAskRecord | undefined): unknown => ask && JSON.parse(JSON.stringify(ask));
+  for (const [id, before] of prior) {
+    if (!mine.has(id) && isDeepStrictEqual(json(merged.get(id)), before)) merged.delete(id);
+  }
+  for (const [id, ask] of mine) {
+    const before = prior.get(id);
+    if (isDeepStrictEqual(json(ask), before) || !isDeepStrictEqual(json(merged.get(id)), before)) continue;
+    merged.set(id, ask);
+  }
+  return [...merged.values()].sort((a, b) => Date.parse(a.askedAt) - Date.parse(b.askedAt));
+}
+
+/** A closed ask keeps no drafts: nobody can act on them, and runs.json stays small. */
+export function withoutPreview(ask: TaskAskRecord): TaskAskRecord {
+  if (!ask.preview) return ask;
+  const { preview: _preview, ...rest } = ask;
+  return rest;
+}
+
+/**
+ * A task's preview as the card shows it: the asking task is the report behind it unless the agent
+ * named another, and the PR it works on is the one the content goes to unless it named one.
+ */
+export function taskAskPreview(
+  projectId: string,
+  run: { id: string; pullRequestUrl?: string | undefined; referencedPullRequestUrl?: string | undefined },
+  ask: Pick<TaskAskRecord, 'preview'>,
+): QuestionPreview | undefined {
+  return ask.preview ? previewWithTaskReport(ask.preview, projectId, run) : undefined;
+}
+
+export { reviewAskIsSuccessor } from '@open-mercato/cezar-contract';

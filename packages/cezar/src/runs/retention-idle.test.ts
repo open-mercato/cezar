@@ -28,7 +28,7 @@ function rec(id: string, status: RunRecord['status'], at: string, extra: Partial
 
 // Spec 2026-11-19-worktree-disk-usage, decision 1.
 describe('age retention selection', () => {
-  it('takes every settled status — review and waiting included — idle past the limit, oldest first', () => {
+  it('takes every settled status — review included, waiting never — idle past the limit, oldest first', () => {
     const runs = [
       rec('review-old', 'review', daysAgo(30)),
       rec('waiting-old', 'waiting', daysAgo(10)),
@@ -37,7 +37,7 @@ describe('age retention selection', () => {
       rec('running-old', 'running', daysAgo(40)),
       rec('queued-old', 'queued', daysAgo(40)),
     ];
-    expect(selectIdleWorktrees(runs, 7, NOW)).toEqual(['review-old', 'waiting-old', 'done-old']);
+    expect(selectIdleWorktrees(runs, 7, NOW)).toEqual(['review-old', 'done-old']);
   });
 
   it('0 days is off', () => {
@@ -97,6 +97,7 @@ describe('reclaimIdleWorktrees against a real repo', () => {
 
   const opts = (live: Set<string> = new Set()) => ({
     isLive: (id: string) => live.has(id),
+    graceMs: 0,
     activity: (r: RunRecord) => lastActivityAt(r),
     nowMs: () => NOW,
     holders: async () => [],
@@ -105,17 +106,38 @@ describe('reclaimIdleWorktrees against a real repo', () => {
   it('reclaims an idle review run, keeps its branch, and Continue restores the tree with the work', async () => {
     const review = await seed('review', daysAgo(9));
     const fresh = await seed('done', daysAgo(1));
-
+    const tip = (await exec('git', ['rev-parse', review.branch!], { cwd: repo })).stdout.trim();
+    // Its commit is on no remote and not merged, but the kept branch holds it (PR #2657 finding 1).
     expect(await reclaimIdleWorktrees(repo, store, 7, opts())).toEqual([review.id]);
 
     expect(existsSync(review.worktreePath!)).toBe(false);
     expect(store.getRun(review.id)?.worktreeReclaimedAt).toBeDefined();
     expect(await localBranchExists(repo, review.branch!)).toBe(true);
+    expect((await exec('git', ['rev-parse', review.branch!], { cwd: repo })).stdout.trim()).toBe(tip);
     expect(existsSync(fresh.worktreePath!)).toBe(true);
 
     expect(await rematerializeReclaimedWorktree(repo, store, review.id)).toBe(true);
     expect(existsSync(join(review.worktreePath!, 'feature.txt'))).toBe(true);
     expect(store.getRun(review.id)?.worktreeReclaimedAt).toBeUndefined();
+  });
+
+  it('keeps a tree whose HEAD left its branch: those commits are on no kept ref', async () => {
+    const run = await seed('done', daysAgo(30));
+    await exec('git', ['checkout', '-q', '--detach'], { cwd: run.worktreePath! });
+    writeFileSync(join(run.worktreePath!, 'detached.txt'), 'x\n');
+    await exec('git', ['add', '-A'], { cwd: run.worktreePath! });
+    await exec('git', [...GIT_ID, 'commit', '-q', '-m', 'off-branch'], { cwd: run.worktreePath! });
+    expect(await reclaimIdleWorktrees(repo, store, 7, opts())).toEqual([]);
+    expect(existsSync(run.worktreePath!)).toBe(true);
+    expect(store.getRun(run.id)?.worktreeKeptReason).toBe('unpushed');
+  });
+
+  it('a finished task with no commits of its own loses its tree once the grace period is over', async () => {
+    const run = store.createRun({ title: 'empty', workflow: 'w', task: 't', steps: [] });
+    const wt = await createWorktree(repo, run.id, 'main');
+    store.updateRun(run.id, { status: 'done', createdAt: daysAgo(30), startedAt: daysAgo(30), finishedAt: daysAgo(30), worktreePath: wt.path, branch: wt.branch, baseBranch: 'main' });
+    expect(await reclaimIdleWorktrees(repo, store, 7, { ...opts(), graceMs: 24 * 3_600_000 })).toEqual([run.id]);
+    expect(existsSync(wt.path)).toBe(false);
   });
 
   it('never touches a live run (a parked session) or a running one', async () => {
@@ -136,7 +158,7 @@ describe('reclaimIdleWorktrees against a real repo', () => {
       await gate;
       rmSync(path, { recursive: true, force: true });
     };
-    const options = { remove, hasUnpreservedWork: async () => false };
+    const options = { remove, verdict: async () => ({ remove: true, reasons: [], details: [] }) };
     const first = reclaimRunWorktrees(repo, store, [run.id], () => true, options);
     await new Promise((r) => setTimeout(r, 20));
     const second = await reclaimRunWorktrees(repo, store, [run.id], () => true, options);

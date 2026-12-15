@@ -1,0 +1,836 @@
+{
+ "source": "Copied 2026-12-04 from ~/.cezar/managers/3bf8c8db…/goals/*/chat.ndjson (latest line per message) and shopware runs.json run 7f74670f; costUsd/agent dropped.",
+ "manager": {
+  "id": "3bf8c8db-fc01-4422-9c92-be0b3778ff6a",
+  "name": "Shopware Manager",
+  "instructions": "Manage shopware repos and work synchronisation",
+  "avatar": 2,
+  "projects": [
+   "frontends",
+   "shopware",
+   "shopware-private",
+   "shopware-commercial",
+   "rufus",
+   "shopware-saas",
+   "swagplatformsecurity"
+  ],
+  "cronMinutes": 0,
+  "createdAt": "2026-11-10T13:25:40.176Z",
+  "updatedAt": "2026-12-04T13:45:03.428Z",
+  "jobs": []
+ },
+ "goals": [
+  {
+   "id": "review-prs-i-m-marked-as-reviewer",
+   "managerId": "3bf8c8db-fc01-4422-9c92-be0b3778ff6a",
+   "title": "Review PRs I’m marked as reviewer",
+   "purpose": "Runs “Review PRs I’m marked as reviewer” and keeps its results in one place.",
+   "kind": "ongoing",
+   "status": "active",
+   "createdAt": "2026-12-02T18:24:36.919Z",
+   "updatedAt": "2026-12-04T13:43:36.121Z",
+   "taskRefs": [
+    {
+     "projectId": "shopware",
+     "runId": "7f74670f-173a-4626-95f8-c7a4cde1b17c",
+     "linkedAt": "2026-12-03T11:09:01.892Z"
+    }
+   ],
+   "routineRefs": []
+  },
+  {
+   "id": "openapi-pr-reviews",
+   "managerId": "3bf8c8db-fc01-4422-9c92-be0b3778ff6a",
+   "title": "OpenAPI PR reviews",
+   "purpose": "Runs “OpenAPI PR reviews” and keeps its results in one place.",
+   "kind": "ongoing",
+   "status": "active",
+   "createdAt": "2026-12-03T08:59:45.964Z",
+   "updatedAt": "2026-12-04T13:55:36.582Z",
+   "taskRefs": [],
+   "routineRefs": []
+  }
+ ],
+ "reviewGoal": [
+  {
+   "sourceTasks": [
+    {
+     "projectId": "shopware",
+     "runId": "7f74670f-173a-4626-95f8-c7a4cde1b17c"
+    }
+   ],
+   "id": "7715db63-1e99-433b-88ee-a06af1cea68e",
+   "seq": 22,
+   "at": "2026-12-03T11:51:34.379Z",
+   "kind": "assistant",
+   "turn": "chat",
+   "text": "The 23632 review task is now asking whether to post its five draft comments, and with which review state. Nothing has been posted. This card replaces my earlier 23632 card, and your answer goes straight to the task.",
+   "ask": {
+    "id": "pr-23632-post",
+    "about": [
+     {
+      "task": "shopware/7f74670f-173a-4626-95f8-c7a4cde1b17c",
+      "ask": "pr-23632-review"
+     }
+    ],
+    "questions": [
+     {
+      "header": "23632 post",
+      "question": "How should I post your review on [[pr:shopware/23632]]?",
+      "options": [
+       {
+        "label": "Request changes, 2 important (recommended)",
+        "description": "REQUEST_CHANGES with only the two important inline comments (CI struct-rule guard, features item required plus enum). No body text."
+       },
+       {
+        "label": "Request changes, all inline",
+        "description": "Same, plus the allOf/nullable generated-types comment and the changelog API-section nit, all inline. No body text."
+       },
+       {
+        "label": "Recheck newer rules first",
+        "description": "Re-run the schema part against your newer rules doc (bd495227) before deciding. Nothing posted yet."
+       },
+       {
+        "label": "Don't post",
+        "description": "Keep the drafts. Nothing goes on GitHub."
+       }
+      ],
+      "multiSelect": false
+     }
+    ],
+    "preview": {
+     "kind": "review",
+     "summary": "The 3.0 fix is correct and safe for 6.6.x, but the new features item schema lacks required and enum, and nothing in CI guards against 3.1-only constructs, because openapi-lint skips the struct rule.",
+     "recommendation": {
+      "state": "request-changes",
+      "reason": "The newly added OrderLineItem.payload.features items break the required and enum rules, and the PR has no test or CI check proving the schema stays valid 3.0."
+     },
+     "body": "Thanks, the Store API schema changes are the correct OpenAPI 3.0 forms and don't change runtime behaviour on 6.6.x. Two things before merging: make the new `features` item schema precise (`required` plus an enum for `type`), and add a guard test. CI can't catch these regressions, because `openapi-lint` runs redocly with `--skip-rule struct`. Details inline.",
+     "items": [
+      {
+       "id": "guard-test",
+       "file": "changelog/_unreleased/2026-12-01-make-the-store-api-schema-valid-openapi-3-0.md",
+       "line": 10,
+       "body": "Nothing in CI proves this line yet. `openapi-lint` runs redocly with `--skip-rule struct` (`.github/workflows/php.yml:154`), and `struct` is exactly the rule that rejects `type: [..]`, `type: \"null\"` and arrays without `items`. That's how the backports got into 6.6.x with green CI.\nCould you add a small unit test that loads the real `Schema/StoreApi` files with `OpenApiFileLoader` and walks them, asserting that no `type` is a list or `\"null\"`, every `type: array` has `items`, and every `nullable` has a `type` next to it? It should fail on the current 6.6.x base and pass with this change. Suggested commit: `test(store-api): guard Store API schema against OpenAPI 3.1-only constructs`.",
+       "hunk": "@@ -0,0 +1,10 @@\n+* Added the missing `items` to `payload.features` in `components/schemas/OrderLineItem.json`.\n+* Changed the generated `/store-api/_info/openapi3.json` to pass OpenAPI 3.0 validation, so client generators no longer fail on it.",
+       "severity": "important"
+      },
+      {
+       "id": "features-items",
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/components/schemas/OrderLineItem.json",
+       "line": 36,
+       "body": "Since this item schema is new, let's make it precise. `ProductFeatureBuilder` always sets all three keys, and `type` is one of the `ProductFeatureSetDefinition::TYPE_*` constants:\n\n```json\n\"required\": [\"label\", \"value\", \"type\"],\n...\n\"type\": { \"type\": \"string\", \"enum\": [\"product\", \"property\", \"customField\", \"referencePrice\"] }\n```\n\nClients branch on `type`, so a bare `string` doesn't tell them anything.",
+       "hunk": "@@ -32,7 +32,17 @@\n                             \"features\": {\n-                                \"type\": \"array\"\n+                                \"type\": \"array\",\n+                                \"items\": {\n+                                    \"type\": \"object\",\n+                                    \"properties\": {\n+                                        \"label\": { \"type\": \"string\" },",
+       "severity": "important"
+      },
+      {
+       "id": "nullable-allof",
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/components/schemas/CalculatedPrice.json",
+       "line": 46,
+       "body": "`type: object` + `allOf` + `nullable` satisfies redocly's `nullable-type-sibling`, but it can change generated clients: openapi-generator may emit an inline model instead of reusing `CartListPrice`, openapi-typescript may produce `Record<string, never> & CartListPrice`. On a patch branch the types should stay `CartListPrice | null`.\nCould you paste the generated output (e.g. `api-gen generate --apiType=store` or the explore-openapi preview) for `listPrice` and `referencePrice`, before and after?\nSide note: strictly by 3.0.3, `nullable` doesn't apply inside `allOf[0]`, so strict response validators would still reject `null`. The pattern is widely accepted, so I'm fine keeping it, as long as it's a deliberate choice.",
+       "hunk": "@@ -43,24 +43,22 @@\n                     \"referencePrice\": {\n-                        \"oneOf\": [\n+                        \"type\": \"object\",\n+                        \"allOf\": [\n                             {\n                                 \"$ref\": \"#/components/schemas/CartPriceReference\"",
+       "severity": "comment"
+      },
+      {
+       "id": "admin-criteria",
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/components/schemas/Criteria.json",
+       "line": 419,
+       "body": "👍 `null` now matches only this branch. The Admin API has the same construct at `AdminApi/components/schemas/Criteria.json:172` (`{ \"type\": \"null\" }`), and `/api/_info/openapi3.json` also declares 3.0.0. Could you fix it here as well, or open a follow-up?",
+       "hunk": "@@ -415,16 +415,14 @@\n                             {\n-                                \"type\": \"string\"\n+                                \"type\": \"string\",\n+                                \"nullable\": true\n                             },",
+       "severity": "pre_existing"
+      },
+      {
+       "id": "changelog-section",
+       "file": "changelog/_unreleased/2026-12-01-make-the-store-api-schema-valid-openapi-3-0.md",
+       "line": 4,
+       "body": "These are Store API contract changes, so `# API` fits better than `# Core`.",
+       "hunk": "@@ -0,0 +1,10 @@\n+---\n+title: Make the Store API schema valid OpenAPI 3.0\n+---\n+# Core",
+       "severity": "nit"
+      }
+     ],
+     "prUrl": "https://github.com/shopware/shopware/pull/23632",
+     "report": "shopware/7f74670f-173a-4626-95f8-c7a4cde1b17c"
+    }
+   },
+   "streaming": false,
+   "commands": []
+  },
+  {
+   "sourceTasks": [
+    {
+     "projectId": "shopware",
+     "runId": "7f74670f-173a-4626-95f8-c7a4cde1b17c"
+    }
+   ],
+   "id": "198a907d-5933-494c-a977-cd44d9026519",
+   "seq": 43,
+   "at": "2026-12-04T11:09:01.699Z",
+   "kind": "assistant",
+   "turn": "chat",
+   "text": "The re-review of [[pr:shopware/23632]] in [[task:shopware/7f74670f-173a-4626-95f8-c7a4cde1b17c]] recommends **request changes**. The bump to 3.1 is applied the same way in every file and is valid 3.1 as far as the task could tell. Nothing has been posted.\n\nThe open question is the bump itself: every 6.6 shop would serve a 3.1 document from a patch release. Generators without 3.1 support, like NSwag and Swagger Codegen, would reject it or produce wrong output. Extension schemas that still use `nullable: true` would quietly become non-nullable in generated clients, with no error. The task wants a maintainer to decide between 3.0 and 3.1 for 6.6.\n\nIt also found these gaps:\n- **No validity check in CI:** CI still skips redocly's `struct` rule, so it can't catch an invalid schema. The PR leaves out the `php.yml` fix that trunk has.\n- **Your rules:**\n  - `features[]` items still have no `required` list, and their `type` isn't an enum.\n  - `variantId` puts a regex in `format` where it should use `pattern`.\n- **Changelog and upgrade note:** The changelog says \"type lists\" while the files use `oneOf`. The upgrade note doesn't mention API consumers.\n\nThe task couldn't run redocly or check the new Swagger UI SRI hashes, because Bash was denied. If you choose to post, you'll have to do it through the task's Open in… action.",
+   "ask": {
+    "id": "pr-23632-post",
+    "about": [
+     {
+      "task": "shopware/7f74670f-173a-4626-95f8-c7a4cde1b17c"
+     }
+    ],
+    "questions": [
+     {
+      "header": "23632 post",
+      "question": "How should I handle the re-review of [[pr:shopware/23632]] (3.1 bump on 6.6.x)?",
+      "options": [
+       {
+        "label": "Request changes, key points (recommended)",
+        "description": "REQUEST_CHANGES with inline comments on the 3.1 patch-branch risk and extension nullable, the CI struct skip, and the features item required plus enum. No body text."
+       },
+       {
+        "label": "Request changes, all inline",
+        "description": "Also the variantId format-vs-pattern and the changelog/upgrade wording comments. No body text."
+       },
+       {
+        "label": "Comment, ask 3.0 vs 3.1",
+        "description": "COMMENT review with one inline question on the version bump asking maintainers to decide, no blocking state."
+       },
+       {
+        "label": "Don't post",
+        "description": "Keep the drafts. Nothing goes on GitHub."
+       }
+      ],
+      "multiSelect": false
+     }
+    ]
+   },
+   "streaming": false,
+   "commands": []
+  },
+  {
+   "id": "026b8ee3-9d96-4cdd-b3bc-77eed367dbf1",
+   "seq": 48,
+   "at": "2026-12-04T13:10:12.499Z",
+   "sourceTasks": [
+    {
+     "projectId": "shopware",
+     "runId": "7f74670f-173a-4626-95f8-c7a4cde1b17c"
+    }
+   ],
+   "kind": "assistant",
+   "text": "The 23632 review task is asking whether to post its drafts: 5 inline comments plus a review body, as request changes. Nothing has been posted. This card replaces my earlier 23632 card, and your answer goes straight to the task. It can't run `gh`, so if you choose to post, you'll have to do it through its Open in… action.",
+   "turn": "chat",
+   "streaming": false,
+   "ask": {
+    "id": "pr-23632-post",
+    "about": [
+     {
+      "task": "shopware/7f74670f-173a-4626-95f8-c7a4cde1b17c",
+      "ask": "pr-23632-review"
+     }
+    ],
+    "questions": [
+     {
+      "header": "23632 post",
+      "question": "How should I post your review on [[pr:shopware/23632]] (3.1 bump on 6.6.x)?",
+      "multiSelect": false,
+      "options": [
+       {
+        "label": "Request changes, inline only (recommended)",
+        "description": "REQUEST_CHANGES with the 5 inline comments and no review body, per your inline-only preference."
+       },
+       {
+        "label": "Request changes, inline + body",
+        "description": "REQUEST_CHANGES with the 5 inline comments and the drafted review body."
+       },
+       {
+        "label": "Comment, ask 3.0 vs 3.1",
+        "description": "COMMENT review with only the version-bump question inline, asking maintainers to decide. No body text."
+       },
+       {
+        "label": "Don't post",
+        "description": "Keep the drafts. Nothing goes on GitHub."
+       }
+      ]
+     }
+    ],
+    "preview": {
+     "kind": "review",
+     "summary": "The bump to 3.1 is applied the same way everywhere, but CI skips the struct rule so it can't confirm the result is valid; extension nullable becomes a silent no-op; the changelog describes the wrong nullable syntax; the features item has no required list or enum; and no test covers the version.",
+     "recommendation": {
+      "state": "request-changes",
+      "reason": "Changing the OpenAPI version on a patch branch needs a validity check that actually runs, a compatibility path for extension schemas, accurate upgrade notes and a test; the features schema also lacks guarantees the runtime always provides."
+     },
+     "body": "The PR leaves out the `php.yml` part of #7226. But 6.6.x's `openapi-lint` runs redocly with `--skip-rule struct`, and that's the rule that checks the document against the OAS 3.1 spec. So CI can't confirm the result is valid 3.1, which is what this PR is meant to fix. Please drop `--skip-rule struct` for the Store API lint, as trunk does, or show a clean `redocly lint` run on the generated documents.",
+     "items": [
+      {
+       "id": "features-required-enum",
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/components/schemas/OrderLineItem.json",
+       "line": 38,
+       "side": "RIGHT",
+       "body": "`ProductFeatureBuilder` always sets `label`, `value` and `type` on every entry, and `type` is always one of `ProductFeatureSetDefinition::TYPE_*`. Could we declare that, so clients don't have to treat every key as optional?\n```json\n\"required\": [\"label\", \"value\", \"type\"],\n\"properties\": {\n    …\n    \"type\": { \"type\": \"string\", \"enum\": [\"product\", \"property\", \"customField\", \"referencePrice\"] }\n}\n```\nOptionally, a `oneOf` per `type` would let clients narrow `value`: a scalar for `product`, the option list for `property`, `{id, type, content}` for `customField`, and `{price, purchaseUnit, referenceUnit, unitName}` for `referencePrice`.",
+       "hunk": "@@ -32,7 +32,17 @@\n                             },\n                             \"customFields\": { \"type\": \"object\" },\n                             \"features\": {\n-                                \"type\": \"array\"\n+                                \"type\": \"array\",\n+                                \"items\": {\n+                                    \"type\": \"object\",\n+                                    \"properties\": {\n+                                        \"label\": { \"type\": \"string\" },\n+                                        \"value\": {\n+                                            \"description\": \"Depends on `type`, for example a string, a price or a list of property options.\"\n+                                        },\n+                                        \"type\": { \"type\": \"string\" }\n+                                    }\n+                                }\n                             },",
+       "severity": "important",
+       "why": "The guideline asks schemas to declare the fields that are always there and the fixed values; ProductFeatureBuilder always returns all three keys, and type is one of 4 constants."
+      },
+      {
+       "id": "changelog-type-lists",
+       "file": "changelog/_unreleased/2026-12-04-bump-the-openapi-schema-version-to-3-1.md",
+       "line": 6,
+       "side": "RIGHT",
+       "body": "This says nullable values now use type lists like `[\"string\", \"null\"]`. The files in this PR use `oneOf: [{…}, {\"type\": \"null\"}]` instead (as trunk does), while `garan-label.json` and `legal-guarantee-notice.json` use type lists. Could the entry describe what the PR actually does, ideally saying which form to use for scalars?",
+       "hunk": "@@ -0,0 +1,13 @@\n+---\n+title: Bump the OpenAPI schema version to 3.1\n+---\n+# API\n+* Changed `OpenApi3Generator` and `StoreApiGenerator` to generate the Admin API and Store API schemas as OpenAPI `3.1.0` instead of `3.0.0`, as on 6.7.\n+* Changed the schema files in `src/Core/Framework/Api/ApiDefinition/Generator/Schema` to OpenAPI 3.1, describing nullable values with type lists such as `[\"string\", \"null\"]` instead of `nullable`.",
+       "severity": "nit",
+       "why": "The changelog says type lists, but the diff uses oneOf with a null branch."
+      },
+      {
+       "id": "extension-nullable",
+       "file": "changelog/_unreleased/2026-12-04-bump-the-openapi-schema-version-to-3-1.md",
+       "line": 13,
+       "side": "RIGHT",
+       "body": "This is the main risk for a patch release. An extension schema with `\"type\": \"string\", \"nullable\": true` stays valid 3.1, because `nullable` is just ignored. So nothing fails, but generated clients silently make those fields non-nullable. Could `OpenApiFileLoader` translate `nullable: true` when it merges `Resources/Schema` files? A scalar `type` would become `[type, \"null\"]`, and a `$ref` would be wrapped in `oneOf` with `{\"type\": \"null\"}`. Existing extensions would then keep their meaning.\nThe upgrade note should also tell API consumers what changes. Anyone generating clients from `/store-api/_info/openapi3.json` or `/api/_info/openapi3.json` now needs a generator that supports OpenAPI 3.1.",
+       "hunk": "@@ -0,0 +1,13 @@\n+___\n+# Upgrade Information\n+## OpenAPI 3.1 for the Admin API and Store API schemas\n+The generated Admin API and Store API schemas declare OpenAPI `3.1.0` now.\n+Schema files of extensions in `Resources/Schema/AdminApi` and `Resources/Schema/StoreApi` are merged into this document, so they should describe nullable values with type lists, for example `\"type\": [\"string\", \"null\"]`, instead of `\"nullable\": true`.",
+       "severity": "important",
+       "why": "Extension schemas that use nullable lose their meaning with no error, and the note doesn't tell API consumers that their generator must support 3.1."
+      },
+      {
+       "id": "version-test",
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/StoreApiGenerator.php",
+       "line": 61,
+       "side": "RIGHT",
+       "body": "Nothing tests the version: no test asserts that the generated document is `3.1.0`. Could `StoreApiGeneratorTest` and `OpenApi3GeneratorTest` assert `static::assertSame('3.1.0', $result['openapi'])`? That stops a later backport from silently flipping it back.",
+       "hunk": "@@ -57,7 +57,9 @@ public function supports(string $format, string $api): bool\n \n     public function generate(array $definitions, string $api, string $apiType, ?string $bundleName): array\n     {\n-        $openApi = new OpenApi([]);\n+        $openApi = new OpenApi([\n+            'openapi' => '3.1.0',\n+        ]);\n         $this->openApiBuilder->enrich($openApi, $api);",
+       "severity": "important",
+       "why": "AGENTS.md requires tests for a behaviour change, and the PR checklist box for tests is unchecked."
+      },
+      {
+       "id": "format-regex",
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/components/schemas/CalculatedPrice.json",
+       "line": 99,
+       "side": "RIGHT",
+       "body": "`format` holds a regex here. It should be `\"pattern\": \"^[0-9a-f]{32}$\"`. The same applies to `CartPriceReference.json`, and `Product.json:108` has `\"format\": \"\"`. Since these lines are rewritten anyway, could they be fixed here?",
+       "hunk": "                     \"variantId\": {\n-                        \"type\": \"string\",\n-                        \"format\": \"^[0-9a-f]{32}$\",\n-                        \"nullable\": true\n+                        \"oneOf\": [\n+                            {\n+                                \"type\": \"string\",\n+                                \"format\": \"^[0-9a-f]{32}$\"\n+                            },\n+                            {\n+                                \"type\": \"null\"\n+                            }\n+                        ]\n                     },",
+       "severity": "nit",
+       "why": "The bug was already there, but these lines are rewritten in this PR; a regex in format is ignored by validators and generators."
+      }
+     ],
+     "prUrl": "https://github.com/shopware/shopware/pull/23632",
+     "reviewHeadSha": "dd3d755bef1fac35b470ffe7acf5f7a3d5312015",
+     "report": "shopware/7f74670f-173a-4626-95f8-c7a4cde1b17c"
+    }
+   },
+   "askAnswer": "23632 post: Post selected\nPost items: features-required-enum, changelog-type-lists, version-test, format-regex · skip: extension-nullable · state: comment · body: keep",
+   "reviewPublishReceipt": {
+    "action": "comment",
+    "prNumber": 23632,
+    "prUrl": "https://github.com/shopware/shopware/pull/23632",
+    "commentCount": 4,
+    "includesBody": true,
+    "report": "shopware/7f74670f-173a-4626-95f8-c7a4cde1b17c",
+    "projectId": "shopware",
+    "headSha": "dd3d755bef1fac35b470ffe7acf5f7a3d5312015",
+    "attemptId": "23d3ad47-0518-4829-bf37-90b52108d34a",
+    "startedAt": "2026-12-04T13:15:17.829Z",
+    "taskQuestionKey": "r:shopware:7f74670f-173a-4626-95f8-c7a4cde1b17c:0467cf04-0063-47f8-9623-db6b12e71599",
+    "status": "failed",
+    "error": "GitHub has not confirmed review 6189641102. Check its status before posting again.",
+    "forgeReviewId": 6189641102,
+    "failure": "ambiguous",
+    "retryable": false
+   },
+   "commands": [],
+   "reviewPublishAdvanced": true
+  }
+ ],
+ "openapiGoal": [
+  {
+   "sourceTasks": [
+    {
+     "projectId": "shopware",
+     "runId": "ca05badb-4dca-4cb2-81f6-f05dbdafe1a4"
+    }
+   ],
+   "id": "be19146d-258c-446e-9c7d-187aae69a6c8",
+   "seq": 11,
+   "at": "2026-12-03T16:25:51.184Z",
+   "kind": "assistant",
+   "turn": "chat",
+   "text": "The re-check of [[pr:shopware/18747]] at the new head `7de1384c` found all 5 findings still apply, and nothing new. The new commits only touch the console command, not the Store API schema.\n\nSomeone else has already approved the PR. A \"request changes\" review from you would block it until it's resolved, and I think that's justified: the endpoint is published as stable even though it depends on an experimental API, and that sits squarely in your schema area. The card shows the exact 5 inline comments, with no review body. Nothing has been posted.\n\n[[task:shopware/ca05badb-4dca-4cb2-81f6-f05dbdafe1a4]]\n\nThe 23687 posting card is still open too.",
+   "ask": {
+    "id": "pr-18747-post",
+    "about": [
+     {
+      "pr": 18747
+     }
+    ],
+    "preview": {
+     "summary": "Review on shopware 18747 at 7de1384c: 5 inline comments, no body text. The PR is already approved by someone else.",
+     "recommendation": {
+      "reason": "The new cookie-consent-log operation lacks a 401, is published as stable although it depends on an experimental API, and its documented responses are untested over HTTP"
+     },
+     "items": [
+      {
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/paths/cookie.json",
+       "line": 120,
+       "body": "This operation requires `ApiKey`, so a request without `sw-access-key` gets a 401 before the route runs. `/cookie-groups` in this file documents that 401, but this operation doesn't. Please add `\"401\": { \"$ref\": \"#/components/responses/401\", \"description\": \"The \\`sw-access-key\\` header is missing.\" }`.",
+       "severity": "important"
+      },
+      {
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/paths/cookie.json",
+       "line": 47,
+       "body": "`CookieConsentLogRoute` is `@internal` and has no abstract route. It also relies on `/cookie-groups` (`technicalName`, the `cookie-consent-id` entry), which is tagged `Experimental` under `COOKIE_GROUPS_STORE_API`. Publishing this operation as stable promises more than the code does. Please add the `Experimental` tag and the \"not part of our backwards compatibility promise\" sentence, like `/cookie-groups` has.",
+       "severity": "important"
+      },
+      {
+       "file": "tests/integration/Core/Content/Cookie/SalesChannel/CookieConsentLogRouteTest.php",
+       "line": 110,
+       "body": "These tests build the payload object themselves and call `log()` directly, so `#[MapRequestPayload]` and the Store API error handling never run. Please add Store API browser tests for what `paths/cookie.json` documents: a valid body gives 204, malformed JSON gives 400, a non-JSON `Content-Type` gives 415, and a missing `consentId`, a pattern-breaking `consentId` or an unknown `consentAction` each give 422.",
+       "severity": "important"
+      },
+      {
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/paths/cookie.json",
+       "line": 95,
+       "body": "Requests are still rate limited while logging is off (`ensureNotRateLimited()` runs before the storage check), so a client can get a 429 here even though nothing is stored. Please mention that in the description, or skip the limiter when the storage is `none`.",
+       "severity": "nit"
+      },
+      {
+       "file": "tests/integration/Storefront/Controller/CookieControllerTest.php",
+       "line": 199,
+       "body": "Only an invalid `consentAction` is checked. Please add cases for a missing `consentId` and a `consentId` that breaks `^[A-Za-z0-9_-]{1,64}$`, so the HTTP layer is shown to enforce the `Assert\\Regex` rule too.",
+       "severity": "nit"
+      }
+     ],
+     "prUrl": "https://github.com/shopware/shopware/pull/18747"
+    },
+    "questions": [
+     {
+      "header": "18747 post",
+      "question": "How should the review of [[pr:shopware/18747]] be posted at 7de1384c, with inline comments only and no body? It is already approved by someone else.",
+      "options": [
+       {
+        "label": "Request changes (recommended)",
+        "description": "Post as a request-changes review with the inline comments you keep. This blocks the existing approval until it is resolved."
+       },
+       {
+        "label": "Comment only",
+        "description": "Post the same inline comments as a COMMENT review, without blocking the merge"
+       },
+       {
+        "label": "Don't post",
+        "description": "Keep the review local and post nothing"
+       }
+      ],
+      "multiSelect": false
+     }
+    ]
+   },
+   "streaming": false,
+   "commands": []
+  },
+  {
+   "sourceTasks": [],
+   "id": "9b3f8a1c-080b-4c35-a21c-cd61b63ed65d",
+   "seq": 14,
+   "at": "2026-12-04T13:49:12.155Z",
+   "kind": "assistant",
+   "turn": "chat",
+   "text": "The head of [[pr:shopware/23687]] is still `a8b153bf`, so the comments are current. I've dropped the `PaymentProcessor.php` comment and updated the card to the other 5 inline comments, with no body. I still need the review type before anything goes up.",
+   "ask": {
+    "id": "pr-23687-post",
+    "about": [
+     {
+      "pr": 23687
+     }
+    ],
+    "preview": {
+     "summary": "Review on shopware 23687 at a8b153bf: 5 inline comments, no body text (PaymentProcessor comment dropped)",
+     "recommendation": {
+      "reason": "isTest missing from required and the 403 without a body are schema contract gaps under your OpenAPI rules"
+     },
+     "items": [
+      {
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/components/schemas/Order.json",
+       "line": 205,
+       "body": "`isTest` is a non-null `BoolField` (`TINYINT(1) NOT NULL DEFAULT 0`), so every response contains it. Please add it to `required` (line 9). Otherwise the generated type is `isTest?: boolean`, and clients have to treat a missing value as `false` themselves.",
+       "severity": "important"
+      },
+      {
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/AdminApi/paths/test-session.json",
+       "line": 89,
+       "body": "This 403 has no body. Please add `\"$ref\": \"#/components/responses/403\"` as the 400 and 404 do. The description can stay as an override.",
+       "severity": "important"
+      },
+      {
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/AdminApi/paths/test-session.json",
+       "line": 25,
+       "body": "This endpoint needs an authenticated admin or integration, so please add `\"401\": { \"$ref\": \"#/components/responses/401\" }`.",
+       "severity": "nit"
+      },
+      {
+       "file": "src/Core/Framework/Api/Controller/SalesChannelProxyController.php",
+       "line": 120,
+       "body": "`testOrder` and the new 403 for a missing `order:create:test` aren't in the Admin API schema. I know `/_proxy-order` had no path file before this PR either. Still, could you add a small one, or a follow-up issue, so SDK users can find the test-order toggle?",
+       "severity": "nit"
+      },
+      {
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/AdminApi/paths/test-session.json",
+       "line": 70,
+       "body": "`url` and `startUrl` are always absolute http(s) URLs, because the controller skips other domains. Please add `\"format\": \"uri\"` to both.",
+       "severity": "nit"
+      }
+     ],
+     "prUrl": "https://github.com/shopware/shopware/pull/23687"
+    },
+    "questions": [
+     {
+      "header": "23687 post",
+      "question": "Post these 5 inline comments (no body, PaymentProcessor comment dropped) on [[pr:shopware/23687]] at a8b153bf as which review type?",
+      "options": [
+       {
+        "label": "Request changes (recommended)",
+        "description": "Blocks the PR until isTest is required and the 403 gets a body"
+       },
+       {
+        "label": "Comment only",
+        "description": "Posts the same 5 inline comments without blocking"
+       },
+       {
+        "label": "Don't post",
+        "description": "Post nothing"
+       }
+      ],
+      "multiSelect": false
+     }
+    ]
+   },
+   "streaming": false,
+   "commands": [
+    {
+     "id": "toolu_01CzCLbgx8tTLiSRp5zDZFFm",
+     "tool": "Bash",
+     "summary": "gh pr view 23687 --repo shopware/shopware --json state,headRefOid --jq \".state + \\\" \\\" + .headRefOid\"",
+     "output": "hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use this instead of polling:\n    gh event listen --resource https://github.com/shopware/shopware/pull/23687 --event com.github.pull_request.review.submitted.v1,com.github.pull_request.state.changed.v1\n  - It prints the first event as a JSON line on stdout and exits; run it again to wait for the next one.\n  - Add `--timeout` to stop waiting after a while, for example `--timeout 30m`; it then exits with status 8.\n  - Events carry no details; read the pull request to see what changed.\n  - It misses changes made before it starts, so read the pull request once it is running.\n  - See `gh event listen --help` for other event types.\n  - Event subscriptions are in preview and may not be enabled for your account.\nOPEN a8b153bfb6e9bfcf47d37ed6338da128864151a3"
+    }
+   ]
+  },
+  {
+   "sourceTasks": [],
+   "id": "49d0fb33-7de2-4e36-8176-4ab00e8115bb",
+   "seq": 16,
+   "at": "2026-12-04T13:52:39.448Z",
+   "kind": "assistant",
+   "turn": "chat",
+   "text": "No, it fails with 401. When `sw-access-key` is missing, `SalesChannelAuthenticationListener.php:72-76` throws `ApiException::unauthorized()`, which is Symfony's `UnauthorizedHttpException`, so the status is 401. An unknown key returns 412 instead, from `FRAMEWORK__ROUTING_SALES_CHANNEL_NOT_FOUND`. Nothing on this path returns 403.\n\nAt `7de1384c`, `/cookie-groups` documents 400 and 401, and `/cookie-consent-log` documents 204, 400, 415, 422 and 429. Item 1 is correct as written, so I left it as it was. The other items are also unchanged. Nothing has been posted.",
+   "ask": {
+    "id": "be19146d-258c-446e-9c7d-187aae69a6c8",
+    "about": [
+     {
+      "pr": 18747
+     }
+    ],
+    "preview": {
+     "summary": "Review on shopware 18747 at 7de1384c: 5 inline comments, no body text. Item 1 kept: a missing sw-access-key returns 401 (UnauthorizedHttpException), not 403. The PR is already approved by someone else.",
+     "recommendation": {
+      "reason": "The new cookie-consent-log operation lacks a 401, is published as stable although it depends on an experimental API, and its documented responses are untested over HTTP"
+     },
+     "items": [
+      {
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/paths/cookie.json",
+       "line": 120,
+       "body": "This operation requires `ApiKey`, so a request without `sw-access-key` gets a 401 before the route runs. `/cookie-groups` in this file documents that 401, but this operation doesn't. Please add `\"401\": { \"$ref\": \"#/components/responses/401\", \"description\": \"The \\`sw-access-key\\` header is missing.\" }`.",
+       "severity": "important"
+      },
+      {
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/paths/cookie.json",
+       "line": 47,
+       "body": "`CookieConsentLogRoute` is `@internal` and has no abstract route. It also relies on `/cookie-groups` (`technicalName`, the `cookie-consent-id` entry), which is tagged `Experimental` under `COOKIE_GROUPS_STORE_API`. Publishing this operation as stable promises more than the code does. Please add the `Experimental` tag and the \"not part of our backwards compatibility promise\" sentence, like `/cookie-groups` has.",
+       "severity": "important"
+      },
+      {
+       "file": "tests/integration/Core/Content/Cookie/SalesChannel/CookieConsentLogRouteTest.php",
+       "line": 110,
+       "body": "These tests build the payload object themselves and call `log()` directly, so `#[MapRequestPayload]` and the Store API error handling never run. Please add Store API browser tests for what `paths/cookie.json` documents: a valid body gives 204, malformed JSON gives 400, a non-JSON `Content-Type` gives 415, and a missing `consentId`, a pattern-breaking `consentId` or an unknown `consentAction` each give 422.",
+       "severity": "important"
+      },
+      {
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/paths/cookie.json",
+       "line": 95,
+       "body": "Requests are still rate limited while logging is off (`ensureNotRateLimited()` runs before the storage check), so a client can get a 429 here even though nothing is stored. Please mention that in the description, or skip the limiter when the storage is `none`.",
+       "severity": "nit"
+      },
+      {
+       "file": "tests/integration/Storefront/Controller/CookieControllerTest.php",
+       "line": 199,
+       "body": "Only an invalid `consentAction` is checked. Please add cases for a missing `consentId` and a `consentId` that breaks `^[A-Za-z0-9_-]{1,64}$`, so the HTTP layer is shown to enforce the `Assert\\Regex` rule too.",
+       "severity": "nit"
+      }
+     ],
+     "prUrl": "https://github.com/shopware/shopware/pull/18747"
+    },
+    "questions": [
+     {
+      "header": "18747 post",
+      "question": "How should the review of [[pr:shopware/18747]] be posted at 7de1384c, with inline comments only and no body? It is already approved by someone else.",
+      "options": [
+       {
+        "label": "Request changes (recommended)",
+        "description": "Post as a request-changes review with the inline comments you keep. This blocks the existing approval until it is resolved."
+       },
+       {
+        "label": "Comment only",
+        "description": "Post the same inline comments as a COMMENT review, without blocking the merge"
+       },
+       {
+        "label": "Don't post",
+        "description": "Keep the review local and post nothing"
+       }
+      ],
+      "multiSelect": false
+     }
+    ]
+   },
+   "streaming": false,
+   "commands": [
+    {
+     "id": "toolu_01QNZo2rZrXanW1NZXLPFSdr",
+     "tool": "Grep",
+     "summary": "ACCESS_KEY|function validateRequest|throw .*::",
+     "output": "46:                throw RoutingException::missingRequestParameter(PlatformRequest::HEADER_CONTEXT_TOKEN);\n102:            throw RoutingException::customerNotLoggedIn();\n106:            throw RoutingException::customerNotLoggedIn();"
+    },
+    {
+     "id": "toolu_01KAHinkTZTeCyg3ULrxvytc",
+     "tool": "Grep",
+     "summary": "sw-access-key|salesChannelNotFound|invalidAccessKey|accessKey",
+     "output": "/Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/EventListener/Authentication/SalesChannelAuthenticationListener.php:71:        $accessKey = $request->headers->get(PlatformRequest::HEADER_ACCESS_KEY);\n/Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/EventListener/Authentication/SalesChannelAuthenticationListener.php:72:        if (!$accessKey) {\n/Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/EventListener/Authentication/SalesChannelAuthenticationListener.php:79:        $origin = AccessKeyHelper::getOrigin($accessKey);\n/Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/EventListener/Authentication/SalesChannelAuthenticationListener.php:81:            throw ApiException::salesChannelNotFound();\n/Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/EventListener/Authentication/SalesChannelAuthenticationListener.php:84:        $salesChannelData = $this->getSalesChannelData($accessKey);\n/Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/EventListener/Authentication/SalesChannelAuthenticationListener.php:99:    private function getSalesChannelData(string $accessKey): array\n/Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/EventListener/Authentication/SalesChannelAuthenticationListener.php:110:            ->where('sales_channel.access_key = :accessKey')\n/Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/EventListener/Authentication/SalesChannelAuthenticationListener.php:112:            ->setParameter('accessKey', $accessKey)\n/Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/EventListener/Authentication/SalesChannelAuthenticationListener.php:118:            throw ApiException::salesChannelNotFound();\n/Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/EventListener/Authentication/SalesChannelAuthenticationListener.php:124:            throw ApiException::salesChannelNotFound();"
+    },
+    {
+     "id": "toolu_01NbrpBZc9uXBzKyzApNwkWj",
+     "tool": "Read",
+     "summary": "/Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/EventListener/Authentication/SalesChannelAuthenticationListener.php",
+     "output": "68\t            return;\n69\t        }\n70\t\n71\t        $accessKey = $request->headers->get(PlatformRequest::HEADER_ACCESS_KEY);\n72\t        if (!$accessKey) {\n73\t            throw ApiException::unauthorized(\n74\t                'header',\n75\t                \\sprintf('Header \"%s\" is required.', PlatformRequest::HEADER_ACCESS_KEY)\n76\t            );\n77\t        }\n78\t\n79\t        $origin = AccessKeyHelper::getOrigin($accessKey);"
+    },
+    {
+     "id": "toolu_016e7hRrFTuPim9ETB3aUVi9",
+     "tool": "Grep",
+     "summary": "function (salesChannelNotFound|unauthorized)\\b",
+     "output": "194:    public static function unauthorized(string $challenge, string $message): SymfonyHttpException\n195-    {\n196-        return new UnauthorizedHttpException($challenge, $message);\n197-    }\n198-\n199-    public static function noEntityCloned(string $entity, string $id): ShopwareHttpException\n200-    {\n201-        return new NoEntityClonedException($entity, $id);\n202-    }\n--\n235:    public static function salesChannelNotFound(): ShopwareHttpException\n236-    {\n237-        return new SalesChannelNotFoundException();\n238-    }\n239-\n240-    public static function deleteLiveVersion(): ShopwareHttpException\n241-    {\n242-        return new LiveVersionDeleteException();\n243-    }"
+    },
+    {
+     "id": "toolu_01LttVqfVD6vo38HNdZHho3y",
+     "tool": "Grep",
+     "summary": "getStatusCode|HTTP_|parent::__construct",
+     "output": "Path does not exist: /Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/Exception/SalesChannelNotFoundException.php. Note: your current working directory is /Users/patryk/.cezar/managers/3bf8c8db-fc01-4422-9c92-be0b3778ff6a/workdir.",
+     "isError": true
+    },
+    {
+     "id": "toolu_014UQ9nJkmnAp5CGuo9DZc3Z",
+     "tool": "Grep",
+     "summary": "\"40[13]\"",
+     "output": "No matches found"
+    },
+    {
+     "id": "toolu_01Uwq6CdfHcWQBW8GuQeXShj",
+     "tool": "Grep",
+     "summary": "class SalesChannelNotFoundException",
+     "output": "/Users/patryk/cezar/projects/shopware/src/Core/Content/MailTemplate/Exception/SalesChannelNotFoundException.php:16:class SalesChannelNotFoundException extends ShopwareHttpException\n/Users/patryk/cezar/projects/shopware/src/Core/Content/MailTemplate/Exception/SalesChannelNotFoundException.php-17-{\n/Users/patryk/cezar/projects/shopware/src/Core/Content/MailTemplate/Exception/SalesChannelNotFoundException.php-18-    public function __construct(string $salesChannelId)\n/Users/patryk/cezar/projects/shopware/src/Core/Content/MailTemplate/Exception/SalesChannelNotFoundException.php-19-    {\n/Users/patryk/cezar/projects/shopware/src/Core/Content/MailTemplate/Exception/SalesChannelNotFoundException.php-20-        parent::__construct(\n/Users/patryk/cezar/projects/shopware/src/Core/Content/MailTemplate/Exception/SalesChannelNotFoundException.php-21-            'Sales channel with id \"{{ salesChannelId }}\" was not found.',\n/Users/patryk/cezar/projects/shopware/src/Core/Content/MailTemplate/Exception/SalesChannelNotFoundException.php-22-            ['salesChannelId' => $salesChannelId]\n/Users/patryk/cezar/projects/shopware/src/Core/Content/MailTemplate/Exception/SalesChannelNotFoundException.php-23-        );\n/Users/patryk/cezar/projects/shopware/src/Core/Content/MailTemplate/Exception/SalesChannelNotFoundException.php-24-    }\n/Users/patryk/cezar/projects/shopware/src/Core/Content/MailTemplate/Exception/SalesChannelNotFoundException.php-25-\n/Users/patryk/cezar/projects/shopware/src/Core/Content/MailTemplate/Exception/SalesChannelNotFoundException.php-26-    public function getErrorCode(): string\n/Users/patryk/cezar/projects/shopware/src/Core/Content/MailTemplate/Exception/SalesChannelNotFoundException.php-27-    {\n/Users/patryk/cezar/projects/shopware/src/Core/Content/MailTemplate/Exception/SalesChannelNotFoundException.php-28-        Feature::triggerDeprecationOrThrow(\n--\n/Users/patryk/cezar/projects/shopware/src/Core/Content/ProductExport/Exception/SalesChannelNotFoundException.php:12:class SalesChannelNotFoundException extends ShopwareHttpException\n/Users/patryk/cezar/projects/shopware/src/Core/Content/ProductExport/Exception/SalesChannelNotFoundException.php-13-{\n/Users/patryk/cezar/projects/shopware/src/Core/Content/ProductExport/Exception/SalesChannelNotFoundException.php-14-    public function __construct(string $id)\n/Users/patryk/cezar/projects/shopware/src/Core/Content/ProductExport/Exception/SalesChannelNotFoundException.php-15-    {\n/Users/patryk/cezar/projects/shopware/src/Core/Content/ProductExport/Exception/SalesChannelNotFoundException.php-16-        parent::__construct('Sales channel with ID {{ id }} not found', ['id' => $id]);\n/Users/patryk/cezar/projects/shopware/src/Core/Content/ProductExport/Exception/SalesChannelNotFoundException.php-17-    }\n/Users/patryk/cezar/projects/shopware/src/Core/Content/ProductExport/Exception/SalesChannelNotFoundException.php-18-\n/Users/patryk/cezar/projects/shopware/src/Core/Content/ProductExport/Exception/SalesChannelNotFoundException.php-19-    public function getErrorCode(): string\n/Users/patryk/cezar/projects/shopware/src/Core/Content/ProductExport/Exception/SalesChannelNotFoundException.php-20-    {\n/Users/patryk/cezar/projects/shopware/src/Core/Content/ProductExport/Exception/SalesChannelNotFoundException.php-21-        return 'CONTENT__PRODUCT_EXPORT_SALES_CHANNEL_NOT_FOUND';\n/Users/patryk/cezar/projects/shopware/src/Core/Content/ProductExport/Exception/SalesChannelNotFoundException.php-22-    }\n/Users/patryk/cezar/projects/shopware/src/Core/Content/ProductExport/Exception/SalesChannelNotFoundException.php-23-}\n--\n/Users/patryk/cezar/projects/shopware/src/Core/Framework/Routing/Exception/SalesChannelNotFoundException.php:13:class SalesChannelNotFoundException extends ShopwareHttpException\n/Users/patryk/cezar/projects/shopware/src/Core/Framework/Routing/Exception/SalesChannelNotFoundException.php-14-{\n/Users/patryk/cezar/projects/shopware/src/Core/Framework/Routing/Exception/SalesChan"
+    },
+    {
+     "id": "toolu_0181PhPo1C9jvSvEtUcX4gsa",
+     "tool": "Bash",
+     "summary": "gh api \"repos/shopware/shopware/contents/src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/paths/cookie.json?ref=7de1384c5a11706c6f6756d8e9269e3c56cedd70\" --jq \".content\" | base64 -d | grep -n -A3 \"\\\"40[0-9]\\\"\"",
+     "output": "PreToolUse:Bash hook error: cezar manager policy: `base64` cannot read from a pipe here (only jq, grep, head, tail, wc, sort, uniq, cut)",
+     "isError": true
+    },
+    {
+     "id": "toolu_011FVDiJ1ANsdwitdHhmAfoj",
+     "tool": "Read",
+     "summary": "/Users/patryk/cezar/projects/shopware/src/Core/Framework/Routing/Exception/SalesChannelNotFoundException.php",
+     "output": "25\t    public function getStatusCode(): int\n26\t    {\n27\t        return Response::HTTP_PRECONDITION_FAILED;\n28\t    }"
+    },
+    {
+     "id": "toolu_014y93VokS5xaEXKS1URGqa5",
+     "tool": "Grep",
+     "summary": "\"40[13]\"",
+     "output": "/Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/paths/account.json:2\n/Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/paths/document.json:2\n/Users/patryk/cezar/projects/shopware/src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/paths/mcp.json:2\n\nFound 6 total occurrences across 3 files."
+    },
+    {
+     "id": "toolu_01UFgMYoSkx6cwBoLSy4jVde",
+     "tool": "Bash",
+     "summary": "gh api -H \"Accept: application/vnd.github.raw\" \"repos/shopware/shopware/contents/src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/paths/cookie.json?ref=7de1384c5a11706c6f6756d8e9269e3c56cedd70\" | grep -n -A3 \"\\\"4[0-9][0-9]\\\"\"",
+     "output": "PreToolUse:Bash hook error: cezar manager policy: `grep -A3` is not allowed",
+     "isError": true
+    },
+    {
+     "id": "toolu_01Y5HQzcuqTqHB1WYJ4esY5f",
+     "tool": "Bash",
+     "summary": "gh api -H \"Accept: application/vnd.github.raw\" \"repos/shopware/shopware/contents/src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/paths/cookie.json?ref=7de1384c5a11706c6f6756d8e9269e3c56cedd70\" --jq \"to_entries[] | .key as $p | .value | to_entries[] | [$p, .key, (.value.responses | key",
+     "output": "PreToolUse:Bash hook error: cezar manager policy: refused shell syntax: `$` (expansion)",
+     "isError": true
+    },
+    {
+     "id": "toolu_016srHVNW7CXSWRZTHqjaztn",
+     "tool": "Bash",
+     "summary": "gh api -H \"Accept: application/vnd.github.raw\" \"repos/shopware/shopware/contents/src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/paths/cookie.json?ref=7de1384c5a11706c6f6756d8e9269e3c56cedd70\" --jq \"[paths(type == \\\"object\\\") | select(length == 4 and .[2] == \\\"responses\\\") | join(\\\" \\",
+     "output": "[]"
+    },
+    {
+     "id": "toolu_014PKhtj65Te9ye2svV8xZgS",
+     "tool": "Bash",
+     "summary": "gh api -H \"Accept: application/vnd.github.raw\" \"repos/shopware/shopware/contents/src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/paths/cookie.json?ref=7de1384c5a11706c6f6756d8e9269e3c56cedd70\" --jq \"[paths | select(.[-1] == \\\"responses\\\" or (length > 1 and .[-2] == \\\"responses\\\")) | m",
+     "output": "[\"paths /cookie-consent-log post responses\",\"paths /cookie-consent-log post responses 204\",\"paths /cookie-consent-log post responses 400\",\"paths /cookie-consent-log post responses 415\",\"paths /cookie-consent-log post responses 422\",\"paths /cookie-consent-log post responses 429\",\"paths /cookie-groups get responses\",\"paths /cookie-groups get responses 200\",\"paths /cookie-groups get responses 400\",\"paths /cookie-groups get responses 401\"]"
+    }
+   ]
+  }
+ ],
+ "run": {
+  "id": "7f74670f-173a-4626-95f8-c7a4cde1b17c",
+  "title": "23632: review Store API schema OpenAPI 3.0 6.6.x",
+  "workflow": "review-pr",
+  "task": "Review https://github.com/shopware/shopware/pull/23632 (M-arcus: make the Store API schema valid OpenAPI 3.0, 6.6.x). The user owns OpenAPI schema quality and is requested as reviewer.\n\nApply the user's OpenAPI schema rules section by section to every schema change: the guideline doc in the final message of shopware task bd495227-f275-44bc-8ab4-82d170cf4f6a (older version: b088f3cc-3e72-41d5-a8bc-dfa950181ed4), plus the component naming rule from shopware issue 14039 (EntityUpdate; EntityCreate only for immutable fields; plain Entity for read with all fields required; Admin API scoped). Also check whether the result really is valid OpenAPI 3.0 and why openapi-lint / PHP lint were failing, and whether the change is BC-safe for a 6.6.x patch branch (clients generated from the old schema).\n\nRead-only review. Output: verdict (approve, comment, or request changes), findings ranked by severity, and draft inline comments as file:line + text, each anchored on a line in the current diff, for the user to pick from.\n\nStanding permissions: fetching the PR head locally (gh pr checkout / git fetch) is always allowed, do not ask. Do not post anything to GitHub, do not push.\nRun only checks really relevant to the changes, not the whole test suite. Any commit message suggestion must use Conventional Commits.",
+  "status": "waiting",
+  "referencedPullRequestUrl": "https://github.com/shopware/shopware/pull/23632",
+  "prNumber": 23632,
+  "prRefs": [
+   {
+    "number": 23632,
+    "url": "https://github.com/shopware/shopware/pull/23632",
+    "origin": "marker",
+    "at": "2026-12-04T13:10:06.135Z"
+   }
+  ],
+  "markerRefs": {
+   "pr": 23632
+  },
+  "createdAt": "2026-12-03T11:09:01.741Z",
+  "startedAt": "2026-12-03T11:09:27.934Z",
+  "waitingSince": "2026-12-04T13:10:06.147Z",
+  "asks": [
+   {
+    "requestId": "a0c581cb-a278-4345-ab26-ea2b0ad049bd",
+    "askedAt": "2026-12-03T11:51:32.266Z",
+    "cardId": "pr-23632-review",
+    "about": [
+     {
+      "pr": 23632
+     }
+    ],
+    "questions": [
+     {
+      "header": "Post review",
+      "question": "Post this review on PR #23632, and with which review state?",
+      "options": [
+       {
+        "label": "Request changes",
+        "description": "Post the selected comments and block the PR until the features schema and the regression guard are added."
+       },
+       {
+        "label": "Comment",
+        "description": "Post the selected comments without blocking the PR, since the 3.0 fix itself is correct."
+       },
+       {
+        "label": "Don't post",
+        "description": "Keep the drafts here and post nothing."
+       }
+      ]
+     }
+    ],
+    "closed": {
+     "reason": "answered",
+     "at": "2026-12-03T12:23:29.487Z",
+     "answer": "Post review: Don’t post. Publish nothing; keep the drafts local."
+    }
+   },
+   {
+    "requestId": "0467cf04-0063-47f8-9623-db6b12e71599",
+    "askedAt": "2026-12-04T13:10:06.138Z",
+    "cardId": "pr-23632-review",
+    "about": [
+     {
+      "pr": 23632
+     }
+    ],
+    "questions": [
+     {
+      "header": "Publish",
+      "question": "Post this review on PR #23632 (5 inline comments plus the review body)?",
+      "options": [
+       {
+        "label": "Post as request changes",
+        "description": "Publish the body and the selected inline comments with state REQUEST_CHANGES."
+       },
+       {
+        "label": "Post as comment",
+        "description": "Publish the same content as a neutral COMMENT review, leaving the decision to the 6.6 maintainers."
+       },
+       {
+        "label": "Don't post",
+        "description": "Keep the drafts local; nothing is written to GitHub."
+       }
+      ]
+     }
+    ],
+    "preview": {
+     "kind": "review",
+     "summary": "The bump to 3.1 is applied the same way everywhere, but CI skips the struct rule so it can't confirm the result is valid; extension nullable becomes a silent no-op; the changelog describes the wrong nullable syntax; the features item has no required list or enum; and no test covers the version.",
+     "recommendation": {
+      "state": "request-changes",
+      "reason": "Changing the OpenAPI version on a patch branch needs a validity check that actually runs, a compatibility path for extension schemas, accurate upgrade notes and a test; the features schema also lacks guarantees the runtime always provides."
+     },
+     "body": "The PR leaves out the `php.yml` part of #7226. But 6.6.x's `openapi-lint` runs redocly with `--skip-rule struct`, and that's the rule that checks the document against the OAS 3.1 spec. So CI can't confirm the result is valid 3.1, which is what this PR is meant to fix. Please drop `--skip-rule struct` for the Store API lint, as trunk does, or show a clean `redocly lint` run on the generated documents.",
+     "items": [
+      {
+       "id": "features-required-enum",
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/components/schemas/OrderLineItem.json",
+       "line": 38,
+       "side": "RIGHT",
+       "body": "`ProductFeatureBuilder` always sets `label`, `value` and `type` on every entry, and `type` is always one of `ProductFeatureSetDefinition::TYPE_*`. Could we declare that, so clients don't have to treat every key as optional?\n```json\n\"required\": [\"label\", \"value\", \"type\"],\n\"properties\": {\n    …\n    \"type\": { \"type\": \"string\", \"enum\": [\"product\", \"property\", \"customField\", \"referencePrice\"] }\n}\n```\nOptionally, a `oneOf` per `type` would let clients narrow `value`: a scalar for `product`, the option list for `property`, `{id, type, content}` for `customField`, and `{price, purchaseUnit, referenceUnit, unitName}` for `referencePrice`.",
+       "hunk": "@@ -32,7 +32,17 @@\n                             },\n                             \"customFields\": { \"type\": \"object\" },\n                             \"features\": {\n-                                \"type\": \"array\"\n+                                \"type\": \"array\",\n+                                \"items\": {\n+                                    \"type\": \"object\",\n+                                    \"properties\": {\n+                                        \"label\": { \"type\": \"string\" },\n+                                        \"value\": {\n+                                            \"description\": \"Depends on `type`, for example a string, a price or a list of property options.\"\n+                                        },\n+                                        \"type\": { \"type\": \"string\" }\n+                                    }\n+                                }\n                             },",
+       "severity": "important",
+       "why": "The guideline asks schemas to declare the fields that are always there and the fixed values; ProductFeatureBuilder always returns all three keys, and type is one of 4 constants."
+      },
+      {
+       "id": "changelog-type-lists",
+       "file": "changelog/_unreleased/2026-12-04-bump-the-openapi-schema-version-to-3-1.md",
+       "line": 6,
+       "side": "RIGHT",
+       "body": "This says nullable values now use type lists like `[\"string\", \"null\"]`. The files in this PR use `oneOf: [{…}, {\"type\": \"null\"}]` instead (as trunk does), while `garan-label.json` and `legal-guarantee-notice.json` use type lists. Could the entry describe what the PR actually does, ideally saying which form to use for scalars?",
+       "hunk": "@@ -0,0 +1,13 @@\n+---\n+title: Bump the OpenAPI schema version to 3.1\n+---\n+# API\n+* Changed `OpenApi3Generator` and `StoreApiGenerator` to generate the Admin API and Store API schemas as OpenAPI `3.1.0` instead of `3.0.0`, as on 6.7.\n+* Changed the schema files in `src/Core/Framework/Api/ApiDefinition/Generator/Schema` to OpenAPI 3.1, describing nullable values with type lists such as `[\"string\", \"null\"]` instead of `nullable`.",
+       "severity": "nit",
+       "why": "The changelog says type lists, but the diff uses oneOf with a null branch."
+      },
+      {
+       "id": "extension-nullable",
+       "file": "changelog/_unreleased/2026-12-04-bump-the-openapi-schema-version-to-3-1.md",
+       "line": 13,
+       "side": "RIGHT",
+       "body": "This is the main risk for a patch release. An extension schema with `\"type\": \"string\", \"nullable\": true` stays valid 3.1, because `nullable` is just ignored. So nothing fails, but generated clients silently make those fields non-nullable. Could `OpenApiFileLoader` translate `nullable: true` when it merges `Resources/Schema` files? A scalar `type` would become `[type, \"null\"]`, and a `$ref` would be wrapped in `oneOf` with `{\"type\": \"null\"}`. Existing extensions would then keep their meaning.\nThe upgrade note should also tell API consumers what changes. Anyone generating clients from `/store-api/_info/openapi3.json` or `/api/_info/openapi3.json` now needs a generator that supports OpenAPI 3.1.",
+       "hunk": "@@ -0,0 +1,13 @@\n+___\n+# Upgrade Information\n+## OpenAPI 3.1 for the Admin API and Store API schemas\n+The generated Admin API and Store API schemas declare OpenAPI `3.1.0` now.\n+Schema files of extensions in `Resources/Schema/AdminApi` and `Resources/Schema/StoreApi` are merged into this document, so they should describe nullable values with type lists, for example `\"type\": [\"string\", \"null\"]`, instead of `\"nullable\": true`.",
+       "severity": "important",
+       "why": "Extension schemas that use nullable lose their meaning with no error, and the note doesn't tell API consumers that their generator must support 3.1."
+      },
+      {
+       "id": "version-test",
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/StoreApiGenerator.php",
+       "line": 61,
+       "side": "RIGHT",
+       "body": "Nothing tests the version: no test asserts that the generated document is `3.1.0`. Could `StoreApiGeneratorTest` and `OpenApi3GeneratorTest` assert `static::assertSame('3.1.0', $result['openapi'])`? That stops a later backport from silently flipping it back.",
+       "hunk": "@@ -57,7 +57,9 @@ public function supports(string $format, string $api): bool\n \n     public function generate(array $definitions, string $api, string $apiType, ?string $bundleName): array\n     {\n-        $openApi = new OpenApi([]);\n+        $openApi = new OpenApi([\n+            'openapi' => '3.1.0',\n+        ]);\n         $this->openApiBuilder->enrich($openApi, $api);",
+       "severity": "important",
+       "why": "AGENTS.md requires tests for a behaviour change, and the PR checklist box for tests is unchecked."
+      },
+      {
+       "id": "format-regex",
+       "file": "src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/components/schemas/CalculatedPrice.json",
+       "line": 99,
+       "side": "RIGHT",
+       "body": "`format` holds a regex here. It should be `\"pattern\": \"^[0-9a-f]{32}$\"`. The same applies to `CartPriceReference.json`, and `Product.json:108` has `\"format\": \"\"`. Since these lines are rewritten anyway, could they be fixed here?",
+       "hunk": "                     \"variantId\": {\n-                        \"type\": \"string\",\n-                        \"format\": \"^[0-9a-f]{32}$\",\n-                        \"nullable\": true\n+                        \"oneOf\": [\n+                            {\n+                                \"type\": \"string\",\n+                                \"format\": \"^[0-9a-f]{32}$\"\n+                            },\n+                            {\n+                                \"type\": \"null\"\n+                            }\n+                        ]\n                     },",
+       "severity": "nit",
+       "why": "The bug was already there, but these lines are rewritten in this PR; a regex in format is ignored by validators and generators."
+      }
+     ],
+     "prUrl": "https://github.com/shopware/shopware/pull/23632",
+     "reviewHeadSha": "dd3d755bef1fac35b470ffe7acf5f7a3d5312015",
+     "report": "shopware/7f74670f-173a-4626-95f8-c7a4cde1b17c"
+    }
+   }
+  ]
+ }
+}

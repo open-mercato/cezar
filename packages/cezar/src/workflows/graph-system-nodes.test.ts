@@ -437,7 +437,7 @@ describe('graph system nodes', () => {
     expect(final.graphState?.outputs?.sub?.runId).toBe(latest?.id);
   }, 70_000);
 
-  it('dispatch waits for its child and takes done when the child settles', async () => {
+  it.each([undefined, false])('graph dispatch waits for its child even with agent dispatchAuthorized=%s (#2382)', async (dispatchAuthorized) => {
     const graph: WorkflowGraph = {
       nodes: [
         { id: 'start', type: 'start' },
@@ -449,13 +449,14 @@ describe('graph system nodes', () => {
         { from: 'sub.done', to: 'after' },
       ],
     };
-    const id = manager.startRun(def(graph), { task: 'x', worktree: false }).id;
+    const id = manager.startRun(def(graph), { task: 'x', worktree: false, dispatchAuthorized }).id;
     const final = await until(id, terminal, 40_000);
     expect(final.status).not.toBe('failed');
     const status = readFileSync(join(repoRoot, 'child.txt'), 'utf8').trim();
     expect(['done', 'review']).toContain(status);
     const children = store.listRuns().filter((r) => r.dispatch?.parentRunId === id);
     expect(children).toHaveLength(1);
+    if (dispatchAuthorized === false) expect(children[0]?.dispatchAuthorized).toBe(false);
   }, 50_000);
 
   const FORK: WorkflowGraph = {
@@ -496,6 +497,30 @@ describe('graph system nodes', () => {
     expect(final.steps.find((s) => s.id === 'correctness')?.status).toBe('done');
     expect(final.graphState?.taken).toEqual(expect.arrayContaining(['council.1->correctness', 'correctness.done->meet', 'meet.done->after']));
     expect(final.graphState?.outputs?.correctness?.runId).toBe(children.find((c) => c.title === 'Correctness')?.id);
+  }, 70_000);
+
+  it('a verdict agent after a fork routes its verdict instead of parking as a monitor (#2289)', async () => {
+    const graph: WorkflowGraph = {
+      nodes: [
+        { id: 'start', type: 'start' },
+        { id: 'council', type: 'fork', branches: 1 },
+        { id: 'review', type: 'agent', prompt: 'review mock:done', review: true },
+        { id: 'meet', type: 'join', wait: 'all' },
+        { id: 'judge', type: 'agent', prompt: 'judge mock:verdict=ship', verdicts: ['ship', 'fix'] },
+        { id: 'mark', type: 'check', command: 'echo "{{nodes.judge.verdict}}" > verdict.txt' },
+      ],
+      edges: [
+        { from: 'start', to: 'council' },
+        { from: 'council.1', to: 'review' },
+        { from: 'review.done', to: 'meet' },
+        { from: 'meet.done', to: 'judge' },
+        { from: 'judge.ship', to: 'mark' },
+      ],
+    };
+    const id = manager.startRun(def(graph), { task: 'x', worktree: false }).id;
+    const final = await until(id, terminal, 60_000);
+    expect(final.monitoringWakeAt).toBeUndefined();
+    expect(readFileSync(join(repoRoot, 'verdict.txt'), 'utf8').trim()).toBe('ship');
   }, 70_000);
 
   it("fork commits the task's work first, so the branches fork from it", async () => {

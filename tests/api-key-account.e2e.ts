@@ -8,11 +8,26 @@ import { openManagerSettings } from './helpers/manager-settings';
 
 test('API-key account setup, model choice, replacement and sign-out', { timeout: 90_000 }, async ({ app, screen, browser }) => {
   const valid = 'fixture-browser-credential';
+  let inferenceChecks = 0;
   const upstream = createServer((request, response) => {
     response.setHeader('content-type', 'application/json');
-    const accepted = request.url === '/v1/models' && request.headers.authorization === `Bearer ${valid}`;
-    response.statusCode = accepted ? 200 : 403;
-    response.end(JSON.stringify(accepted ? { data: [{ id: 'vendor/served-model' }] } : { error: 'Bad key' }));
+    request.resume();
+    const inference = request.method === 'POST' && request.url === '/v1/responses';
+    if (inference) inferenceChecks++;
+    if (request.headers.authorization !== `Bearer ${valid}`) {
+      response.statusCode = 403;
+      response.end(JSON.stringify({ error: 'Bad key' }));
+    } else if (inference) {
+      response.end(JSON.stringify({
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Hi' }] }],
+      }));
+    } else if (request.method === 'GET' && request.url === '/v1/models') {
+      response.end(JSON.stringify({ data: [{ id: 'vendor/served-model' }] }));
+    } else {
+      response.statusCode = 404;
+      response.end();
+    }
   });
   upstream.listen(0, '127.0.0.1');
   await once(upstream, 'listening');
@@ -35,10 +50,19 @@ test('API-key account setup, model choice, replacement and sign-out', { timeout:
     await screen.getByLabel('Endpoint URL').fill(endpoint);
     await screen.getByLabel('API key', { exact: true }).fill('fixture-rejected-credential');
     await screen.getByRole('button', 'Check and connect').click();
+    const consent = screen.getByLabel('Run a short billable model check');
+    await expect(consent).toBeVisible();
+    expect(inferenceChecks).toBe(0);
+    await screen.getByLabel('Model ID').fill('vendor/served-model');
+    await consent.check();
+    const connect = screen.getByRole('button', 'Check model and connect');
+    await connect.click();
     await expect(screen.getByRole('alert')).toContainText('didn’t accept that key');
+    expect(inferenceChecks).toBe(1);
     await screen.getByLabel('API key', { exact: true }).fill(valid);
-    await screen.getByRole('button', 'Check and connect').click();
+    await connect.click();
     await expect(screen.getByRole('status', { visible: true }).filter({ hasText: 'is signed in' })).toContainText(name);
+    expect(inferenceChecks).toBe(2);
     await screen.getByRole('button', 'Done', { exact: true }).click();
     const profile = (await profiles()).find((row) => row.label === name)!;
     expect(profile.apiKey?.models).toEqual(['vendor/served-model']);
@@ -65,6 +89,7 @@ test('API-key account setup, model choice, replacement and sign-out', { timeout:
     await row.getByRole('button', { name: 'Replace key', exact: true }).click();
     await expect(screen.getByRole('dialog')).toBeVisible();
     await screen.getByLabel('API key', { exact: true }).fill(valid);
+    await screen.getByLabel('Run a short billable model check').check();
     await screen.getByRole('button', 'Check and save key').click();
     await expect(screen.getByRole('dialog')).toBeHidden();
     await row.getByRole('button', { name: 'Sign out', exact: true }).click();

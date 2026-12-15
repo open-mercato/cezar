@@ -7,26 +7,41 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api/client'
 import { questionKeys, resetDismissals } from '@/api/questions'
 import { deriveAttention } from '@/lib/attention'
-import { AskCard, AskForm, latestOpenAskCard, revealAskCard } from './ask-card'
+import { AskCard, AskForm, DONT_POST_ANSWER, latestOpenAskCard, revealAskCard } from './ask-card'
 import { readAskSelections, resetAskSelections } from './ask-selections'
+import { isRereviewingAskId, resetPublishRevise, rereviewRequest, staleReviewHeadLine } from './publish-revise'
 import type { ThreadAsk } from './thread-state'
 import type { ApiRun, ProviderStatusResponse, StepState } from '@open-mercato/cezar-api-client'
 
 const mutateAsync = vi.fn().mockResolvedValue({})
 const continueAsync = vi.fn().mockResolvedValue({})
+const continueExisting = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 let providerStatus: ProviderStatusResponse
+let githubMergeState: { available: true; mergeState: { headSha: string } } | { available: false; reason: string } | undefined
 vi.mock('@/api/queries', () => ({
   useSendMessage: () => ({ mutateAsync, isPending: false }),
   useContinueRun: () => ({ mutateAsync: continueAsync, isPending: false }),
   useProviderStatus: () => ({ data: providerStatus, isSuccess: true }),
+  useGithubPrMergeState: () => ({ data: githubMergeState }),
+}))
+vi.mock('@/routes/new-view/pr-task-reuse', () => ({
+  continueExistingPrRun: continueExisting,
+  continueFromReviewReport: (preview: { report?: string } | undefined, text: string) => {
+    const report = preview?.report ?? ''
+    const slash = report.indexOf('/')
+    return continueExisting(report.slice(0, slash), report.slice(slash + 1), text)
+  },
 }))
 
 afterEach(() => {
   cleanup()
   resetAskSelections()
   resetDismissals()
+  resetPublishRevise()
   mutateAsync.mockClear().mockResolvedValue({})
   continueAsync.mockClear().mockResolvedValue({})
+  continueExisting.mockClear().mockResolvedValue(undefined)
+  githubMergeState = undefined
   providerStatus = {
     providers: [
       { provider: 'claude', status: 'connected', enabled: true },
@@ -136,7 +151,62 @@ describe('AskCard — who asks', () => {
   })
 })
 
+describe('AskCard — multi-line text and a Details section (#2477)', () => {
+  const gateAsk = (question: string): ThreadAsk => ({
+    ...singleAsk,
+    fromWorkflow: true,
+    questions: [{ header: 'Approval', question, options: [{ label: 'Approve' }, { label: 'Reject' }] }],
+  })
+  // `<details>` is a group too, so find the question's own by its attribute.
+  const questionText = () => document.getElementById(document.querySelector('[role="group"]')!.getAttribute('aria-labelledby')!)!
+
+  it('keeps the line breaks the workflow wrote', () => {
+    renderAsk(gateAsk('Approve the plan?\nTwo tables change.\n\nNothing is dropped.'))
+    const text = questionText()
+    expect(text.textContent).toBe('Approve the plan?\nTwo tables change.\n\nNothing is dropped.')
+    expect(text.className).toContain('whitespace-pre-wrap')
+    expect(document.querySelector('[data-slot="ask-details"]')).toBeNull()
+  })
+
+  it('folds the text after a --- line under a collapsed Details', () => {
+    renderAsk(gateAsk('Approve the plan?\n---\nStep 1: add the column\nStep 2: backfill'))
+    expect(questionText().textContent).toBe('Approve the plan?')
+    expect(screen.getByRole('group', { name: 'Approve the plan?' })).toBeTruthy()
+    const details = document.querySelector<HTMLDetailsElement>('[data-slot="ask-details"]')!
+    expect(details.open).toBe(false)
+    expect(details.querySelector('summary')?.textContent).toBe('Details')
+    const body = details.querySelector('p')!
+    expect(body.textContent).toBe('Step 1: add the column\nStep 2: backfill')
+    expect(body.className).toContain('whitespace-pre-wrap')
+    fireEvent.click(details.querySelector('summary')!)
+    expect(details.open).toBe(true)
+  })
+
+  it('a text with no --- line renders one question text, unchanged', () => {
+    renderAsk(singleAsk)
+    expect(questionText().textContent).toBe('Which date library should I standardize on?')
+    expect(document.querySelector('[data-slot="ask-details"]')).toBeNull()
+  })
+
+  it('shows markup in the text as text, never as HTML', () => {
+    renderAsk(gateAsk('Run <b>this</b>?\n---\n<img src=x onerror="pwn()"><script>bad()</script>'))
+    const card = document.querySelector('[data-slot="ask-card"]')!
+    expect(card.querySelector('b, img, script')).toBeNull()
+    expect(questionText().textContent).toBe('Run <b>this</b>?')
+    expect(card.querySelector('[data-slot="ask-details"] p')?.textContent).toBe('<img src=x onerror="pwn()"><script>bad()</script>')
+  })
+})
+
 describe('AskCard', () => {
+  it('focuses the exact unresolved question named by a deep link', () => {
+    const { container } = render(wrap(
+      <><AskCard ask={singleAsk} run={activeRun} /><AskCard ask={multiAsk} run={activeRun} /></>,
+      '/#ask-ask_1',
+    ))
+    const [target] = container.querySelectorAll('[data-slot="ask-card"]')
+    expect(document.activeElement?.closest('[data-slot="ask-card"]')).toBe(target)
+  })
+
   it('renders the header, question and each option with its description', () => {
     renderAsk(singleAsk)
     expect(screen.getByText('Library')).toBeTruthy()
@@ -147,7 +217,7 @@ describe('AskCard', () => {
 
   it('wraps schema-valid unbroken question and option text inside the card', () => {
     const question = 'q'.repeat(400)
-    const label = 'l'.repeat(60)
+    const label = 'l'.repeat(120)
     const description = 'd'.repeat(280)
     renderAsk({
       ...singleAsk,
@@ -594,19 +664,21 @@ describe('AskForm — phones, screen readers and a pending send', () => {
 
   it('a send in flight says so', () => {
     const delivery = { mode: 'live' as const, isPending: true, send: vi.fn() }
-    render(<MemoryRouter><AskForm ask={singleAsk} ownerId="m1" delivery={delivery} asker="Your decision" /></MemoryRouter>)
+    render(wrap(<AskForm ask={singleAsk} ownerId="m1" delivery={delivery} asker="Your decision" />))
     expect(screen.getByRole('status').textContent).toBe('Sending…')
     expect(document.querySelector('[data-slot="ask-card"]')?.getAttribute('aria-busy')).toBe('true')
   })
 
   it('unframed (a manager card, a Questions row) draws no box, no asker and no stray dot, but still says Sending…', () => {
     const delivery = { mode: 'live' as const, isPending: false, send: vi.fn() }
-    const { rerender } = render(<MemoryRouter><AskForm ask={singleAsk} ownerId="m1" delivery={delivery} asker="Your decision" framed={false} /></MemoryRouter>)
+    const { rerender } = render(wrap(<AskForm ask={singleAsk} ownerId="m1" delivery={delivery} asker="Your decision" framed={false} />))
     const card = document.querySelector<HTMLElement>('[data-slot="ask-card"]')!
-    expect(card.className).toBe('')
+    expect(card.className).toContain('overflow-x-hidden')
+    expect(card.className).not.toContain('rounded-lg')
+    expect(card.className).not.toContain('border-info')
     expect(card.querySelector('[data-slot="status-dot"]')).toBeNull()
     expect(card.querySelector('[data-slot="ask-asker"]')).toBeNull()
-    rerender(<MemoryRouter><AskForm ask={singleAsk} ownerId="m1" delivery={{ ...delivery, isPending: true }} asker="Your decision" framed={false} /></MemoryRouter>)
+    rerender(wrap(<AskForm ask={singleAsk} ownerId="m1" delivery={{ ...delivery, isPending: true }} asker="Your decision" framed={false} />))
     expect(screen.getByRole('status').textContent).toBe('Sending…')
     expect(card.querySelector('[data-slot="status-dot"]')).toBeNull()
   })
@@ -615,7 +687,7 @@ describe('AskForm — phones, screen readers and a pending send', () => {
 describe('the ask card wears the attention tone for "waiting on a person" (redesign 2026-11)', () => {
   it('its dot and tint are deriveAttention(waiting) — blue, pulsing — never the accent', () => {
     const delivery = { mode: 'live' as const, blockedBy: undefined, reason: undefined, isPending: false, error: undefined, send: vi.fn() }
-    render(<MemoryRouter><AskForm ask={singleAsk} ownerId="m1" delivery={delivery} asker="The agent is asking" /></MemoryRouter>)
+    render(wrap(<AskForm ask={singleAsk} ownerId="m1" delivery={delivery} asker="The agent is asking" />))
     const expected = deriveAttention({ status: 'waiting' })
     const card = document.querySelector<HTMLElement>('[data-slot="ask-card"]')!
     expect(card.dataset.tone).toBe(expected.tone)
@@ -625,6 +697,41 @@ describe('the ask card wears the attention tone for "waiting on a person" (redes
     expect(dot.dataset.tone).toBe(expected.tone)
     expect(dot.className.includes('animate-pulse')).toBe(expected.pulse)
   })
+})
+
+it('offers to publish a native review draft even after the read-only agent session ends', () => {
+  renderAsk({
+    ...singleAsk,
+    preview: { kind: 'review', body: 'Exact synthetic review.' },
+  }, { ...closedRun, workflow: 'review-pr', enforceReadOnly: true })
+  expect((screen.getByRole('button', { name: 'Comment with summary' }) as HTMLButtonElement).disabled).toBe(false)
+  expect(mutateAsync).not.toHaveBeenCalled()
+  expect(continueAsync).not.toHaveBeenCalled()
+})
+
+it.each([undefined, 'named-review'])('clears prior choices when an ID-less review is replaced by a review of a new head (%s)', (cardId) => {
+  const original = {
+    ...singleAsk,
+    preview: {
+      kind: 'review' as const, report: 'fixture/replaced-review', reviewHeadSha: 'a'.repeat(40),
+      items: [{ body: 'Check the timeout.' }, { body: 'Check the result.' }],
+    },
+  }
+  const next = { ...original, id: 'ask_2', preview: { ...original.preview, reviewHeadSha: 'b'.repeat(40) } }
+  const firstRecord = { requestId: original.id, askedAt: activeRun.createdAt, questions: original.questions }
+  const secondRecord = { ...firstRecord, requestId: next.id, ...(cardId ? { cardId } : {}) }
+  const picks = () => screen.getAllByRole<HTMLInputElement>('checkbox', { name: 'Post' })
+  renderAsk(original, { ...activeRun, asks: [firstRecord] })
+  expect(picks().map((box) => box.checked)).toEqual([true, true])
+  fireEvent.click(picks()[1]!)
+  cleanup()
+
+  renderAsk(next, {
+    ...activeRun,
+    asks: [{ ...firstRecord, closed: { reason: 'replaced', at: activeRun.createdAt, replacedByRequestId: next.id } }, secondRecord],
+  })
+  expect(picks().map((box) => box.checked)).toEqual([false, false])
+  expect(screen.getByText('The review target changed, so your selections were cleared.')).toBeTruthy()
 })
 
 describe('latestOpenAskCard / revealAskCard (#2297)', () => {
@@ -673,6 +780,14 @@ describe('AskCard — closed by the server', () => {
     expect(screen.queryByRole('button', { name: /date-fns/ })).toBeNull()
     if (reason === 'replaced') expect(screen.getByRole('link', { name: 'Go to the newer question ↓' }).getAttribute('href')).toBe('/#ask')
     if (reason === 'ended') expect(closed.textContent).toContain('The task was cancelled.')
+  })
+
+  it('strikes through the one-line summary of a multi-line question, without its Details (#2477)', () => {
+    const question = { ...singleAsk.questions[0]!, question: 'Approve the plan?\nTwo tables change.\n---\nStep 1: background' }
+    renderAsk({ ...singleAsk, questions: [question], resolved: true, closed: { reason: 'expired' } })
+    const closed = document.querySelector('[data-slot="ask-closed"]')!
+    expect(closed.querySelector('s')?.textContent).toBe('Approve the plan? Two tables change.')
+    expect(closed.textContent).not.toContain('Step 1')
   })
 
   it('an answer from the card keeps the answered summary', () => {
@@ -724,5 +839,296 @@ describe('AskCard — may be out of date', () => {
   it('no flag on the record, no note', () => {
     renderAsk(singleAsk, activeRun, '/p/alpha/tasks/r1/chat')
     expect(document.querySelector('[data-slot="question-stale"]')).toBeNull()
+  })
+})
+
+describe('Re-review on an unanswered review publish card', () => {
+  const reviewAsk: ThreadAsk = {
+    ...singleAsk,
+    preview: {
+      kind: 'review',
+      body: 'Exact synthetic review.',
+      report: 'alpha/r1',
+      prUrl: 'https://github.com/acme/repo/pull/12',
+      reviewHeadSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      items: [{ id: '1', body: 'Check the timeout.' }],
+    },
+  }
+  const delivery = { mode: 'live' as const, isPending: false, send: vi.fn().mockResolvedValue(undefined) }
+  const renderReview = (extra: { taskStatus?: string } = {}) => {
+    queryClient = new QueryClient()
+    return render(wrap(
+      <AskForm
+        ask={reviewAsk}
+        ownerId="r1"
+        delivery={delivery}
+        asker="The agent is asking"
+        versionKey="review-12"
+        revise={{ askId: 'review-12', send: (text: string) => continueExisting('alpha', 'r1', text) }}
+        questionKey="r:alpha:r1:ask_1"
+        inboxKeys={['r:alpha:r1:ask_1']}
+        rereviewAskId="review-12"
+        {...extra}
+      />,
+    ))
+  }
+
+  it('puts Re-review next to Discard, not instead of it', () => {
+    renderReview()
+    const actions = document.querySelector('[data-slot="ask-publish-actions"]')!
+    const discard = actions.querySelector('[data-slot="ask-dont-post"]')
+    const rereview = actions.querySelector('[data-slot="ask-rereview"]')
+    expect(discard?.textContent).toBe('Discard')
+    expect(rereview?.getAttribute('aria-label')).toBe('Re-review at the current PR head')
+    expect(discard && rereview && (discard.compareDocumentPosition(rereview) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Redo review on the new head' })).toBeNull()
+  })
+
+  it('continues the same runId and never creates a task', async () => {
+    renderReview()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-review at the current PR head' }))
+    await waitFor(() => expect(continueExisting).toHaveBeenCalledTimes(1))
+    expect(continueExisting).toHaveBeenCalledWith('alpha', 'r1', expect.stringContaining('Re-review this PR at the current head.'))
+    expect(continueExisting.mock.calls[0]?.[2]).toContain('SAME card id "review-12"')
+    expect(continueExisting.mock.calls[0]?.[2]).toContain('no --fresh')
+    expect(continueExisting.mock.calls[0]?.[1]).toBe('r1')
+  })
+
+  it('omits the card from the stack as soon as continue is accepted', async () => {
+    renderReview()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-review at the current PR head' }))
+    await waitFor(() => expect(isRereviewingAskId('review-12')).toBe(true))
+  })
+
+  it('a new preview on the same card id is the next version', () => {
+    const { rerender } = renderReview()
+    const next = {
+      ...reviewAsk,
+      preview: { ...reviewAsk.preview!, reviewHeadSha: 'b'.repeat(40), body: 'Reviewed the new head.' },
+    }
+    rerender(wrap(
+      <AskForm
+        ask={next}
+        ownerId="r1"
+        delivery={delivery}
+        asker="The agent is asking"
+        versionKey="review-12"
+        revise={{ askId: 'review-12', send: (text: string) => continueExisting('alpha', 'r1', text) }}
+      />,
+    ))
+    expect(screen.getByRole('button', { name: 'v1' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'v2' })).toBeTruthy()
+    expect(document.querySelectorAll('[data-slot="ask-card"]')).toHaveLength(1)
+  })
+
+  it('shows the stale-head line when the live PR head moved', () => {
+    githubMergeState = { available: true, mergeState: { headSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' } }
+    renderReview()
+    const line = document.querySelector('[data-slot="ask-review-stale-head"]')
+    expect(line?.textContent).toBe('reviewed at aaaaaaa, PR is now at bbbbbbb')
+    expect(screen.getByRole('button', { name: 'Re-review at the current PR head' })).toBeTruthy()
+  })
+
+  it('keeps today’s reviewed-commit line when the live head matches, and on lookup fail', () => {
+    githubMergeState = { available: true, mergeState: { headSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } }
+    renderReview()
+    expect(document.querySelector('[data-slot="ask-review-stale-head"]')).toBeNull()
+    expect(screen.getByText(/Reviewed commit/)).toBeTruthy()
+    cleanup()
+    githubMergeState = { available: false, reason: 'offline' }
+    renderReview()
+    expect(document.querySelector('[data-slot="ask-review-stale-head"]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Re-review at the current PR head' })).toBeTruthy()
+  })
+
+  it('restores the card with an error when continue fails, Re-review still enabled', async () => {
+    continueExisting.mockRejectedValueOnce(new Error('session closed'))
+    renderReview()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-review at the current PR head' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('session closed')
+    expect(isRereviewingAskId('review-12')).toBe(false)
+    expect((screen.getByRole('button', { name: 'Re-review at the current PR head' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('keeps Redo drafts and Discard as they were', () => {
+    renderReview()
+    expect(screen.getByRole('button', { name: 'Discard review (post nothing)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Revise item 1' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Redo review on the new head' })).toBeNull()
+  })
+
+  it('shows one ended-PR chip and its Discard sends the no-post answer', () => {
+    const send = vi.fn().mockResolvedValue(undefined)
+    render(wrap(
+      <AskForm
+        ask={{ ...reviewAsk, prEnded: { state: 'merged' } }}
+        ownerId="r1"
+        delivery={{ mode: 'live', isPending: false, send }}
+        asker="The agent is asking"
+      />,
+    ))
+    const chip = document.querySelector('[data-slot="ask-pr-ended"]')
+    expect(chip?.textContent).toContain('PR merged')
+    expect(document.querySelectorAll('[data-slot="ask-pr-ended"]')).toHaveLength(1)
+    fireEvent.click(document.querySelector('[data-slot="ask-pr-ended-discard"]')!)
+    expect(send).toHaveBeenCalledWith(`Library: ${DONT_POST_ANSWER}`)
+  })
+})
+
+describe('Post selected on an inline review card (#4009d7)', () => {
+  const ask: ThreadAsk = {
+    kind: 'ask',
+    id: 'ask_review',
+    resolved: false,
+    questions: [{ header: 'Review', question: 'Post these drafts?', options: [{ label: 'Comment' }, { label: "Don't post" }] }],
+    preview: {
+      summary: 'Five findings remain.',
+      recommendation: { reason: 'Needs a comment.' },
+      prUrl: 'https://github.com/acme/shop/pull/2616',
+      items: [
+        { file: 'a.ts', line: 1, body: 'One' },
+        { file: 'b.ts', line: 2, body: 'Two' },
+        { file: 'c.ts', line: 3, body: 'Three' },
+        { file: 'd.ts', line: 4, body: 'Four' },
+        { file: 'e.ts', line: 5, body: 'Five' },
+        { file: 'f.ts', line: 6, body: 'Six' },
+      ],
+    },
+  }
+
+  it('Post selected hits reviewSubmit, not the chat send path', async () => {
+    const reviewSubmit = vi.fn().mockResolvedValue(undefined)
+    const send = vi.fn().mockResolvedValue(undefined)
+    queryClient = new QueryClient()
+    render(wrap(
+      <AskForm ask={ask} ownerId="r1" delivery={{ mode: 'live', isPending: false, send }} asker="The agent is asking" reviewSubmit={reviewSubmit} />,
+    ))
+    expect(screen.getByRole('button', { name: 'Post selected' })).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('checkbox', { name: 'Post' })[5]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await waitFor(() => expect(reviewSubmit).toHaveBeenCalledWith(
+      expect.stringMatching(/^Review: Post selected\nPost items: 1, 2, 3, 4, 5 · skip: 6 · state: comment/),
+      expect.objectContaining({ items: expect.any(Array) }),
+    ))
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('Don’t post hits reviewSubmit, not send', async () => {
+    const reviewSubmit = vi.fn().mockResolvedValue(undefined)
+    const send = vi.fn().mockResolvedValue(undefined)
+    queryClient = new QueryClient()
+    render(wrap(
+      <AskForm ask={ask} ownerId="r1" delivery={{ mode: 'live', isPending: false, send }} asker="The agent is asking" reviewSubmit={reviewSubmit} />,
+    ))
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t post' }))
+    await waitFor(() => expect(reviewSubmit).toHaveBeenCalledWith(
+      `Review: ${DONT_POST_ANSWER}`,
+      expect.objectContaining({ items: expect.any(Array) }),
+    ))
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('Discard on a merged PR hits reviewSubmit, not send', async () => {
+    const reviewSubmit = vi.fn().mockResolvedValue(undefined)
+    const send = vi.fn().mockResolvedValue(undefined)
+    queryClient = new QueryClient()
+    render(wrap(
+      <AskForm
+        ask={{ ...ask, prEnded: { state: 'merged' } }}
+        ownerId="r1"
+        delivery={{ mode: 'live', isPending: false, send }}
+        asker="The agent is asking"
+        reviewSubmit={reviewSubmit}
+      />,
+    ))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Discard review (post nothing)' })[0]!)
+    await waitFor(() => expect(reviewSubmit).toHaveBeenCalledWith(
+      expect.stringContaining(DONT_POST_ANSWER),
+      expect.objectContaining({ items: expect.any(Array) }),
+    ))
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('a double tap on Post selected submits once', async () => {
+    let settle = () => {}
+    const reviewSubmit = vi.fn(() => new Promise<undefined>((resolve) => { settle = () => resolve(undefined) }))
+    const send = vi.fn().mockResolvedValue(undefined)
+    queryClient = new QueryClient()
+    render(wrap(
+      <AskForm ask={ask} ownerId="r1" delivery={{ mode: 'live', isPending: false, send }} asker="The agent is asking" reviewSubmit={reviewSubmit} />,
+    ))
+    const post = screen.getByRole('button', { name: 'Post selected' })
+    fireEvent.click(post)
+    fireEvent.click(post)
+    expect(reviewSubmit).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Posting…' })).toBeTruthy()
+    settle()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Post selected' })).toBeTruthy())
+  })
+
+  it('contains long drafts: wrap on the card, stack actions on a phone, scroll only inside a hunk (item-bc2f94)', () => {
+    queryClient = new QueryClient()
+    render(wrap(
+      <AskForm
+        ask={{
+          ...ask,
+          preview: {
+            ...ask.preview,
+            items: [{
+              id: 'path',
+              file: 'src/Core/Framework/Api/Controller/SalesChannelProxyController.php',
+              line: 12,
+              body: 'finding',
+              hunk: '@@ -12,2 +12,2 @@\n-old\n+new',
+            }],
+          },
+        }}
+        ownerId="r1"
+        delivery={{ mode: 'live', isPending: false, send: vi.fn() }}
+        asker="The agent is asking"
+        reviewSubmit={vi.fn()}
+      />,
+    ))
+    const card = document.querySelector('[data-slot="ask-card"]') as HTMLElement
+    expect(card.className).toContain('overflow-x-hidden')
+    expect(card.className).toContain('wrap-anywhere')
+    expect(card.className).toContain('min-w-0')
+    expect(card.className).toContain('max-md:max-w-[100vw]')
+    expect(card.className).toContain('ask-preview-hunk')
+    expect(document.querySelector('[data-slot="ask-publish-buttons"]')?.className).toContain('max-md:flex-col')
+    expect(screen.getByRole('button', { name: 'Post selected' }).className).toContain('max-md:w-full')
+    expect(screen.getByRole('button', { name: 'Post selected' }).className).toContain('shrink-0')
+    expect(screen.getByRole('button', { name: 'Don’t post' }).className).toContain('max-md:w-full')
+    expect(document.querySelector('[data-slot="ask-question"]')?.className).toContain('wrap-anywhere')
+    expect(document.querySelector('[data-slot="ask-question"]')?.className).toContain('overflow-x-hidden')
+  })
+
+  it('sticks the publish footer only on a framed task-thread card', () => {
+    queryClient = new QueryClient()
+    const { unmount } = render(wrap(
+      <AskForm ask={ask} ownerId="r1" delivery={{ mode: 'live', isPending: false, send: vi.fn() }} asker="The agent is asking" />,
+    ))
+    expect(document.querySelector('[data-slot="ask-publish-footer"]')?.className).toContain('sticky')
+    unmount()
+    render(wrap(
+      <AskForm ask={ask} ownerId="r1" delivery={{ mode: 'live', isPending: false, send: vi.fn() }} asker="The agent is asking" framed={false} />,
+    ))
+    expect(document.querySelector('[data-slot="ask-publish-footer"]')?.className).not.toContain('sticky')
+  })
+})
+
+describe('staleReviewHeadLine / rereviewRequest', () => {
+  it('names both SHAs only when they differ', () => {
+    expect(staleReviewHeadLine('a'.repeat(40), 'a'.repeat(40))).toBeUndefined()
+    expect(staleReviewHeadLine('a'.repeat(40), 'b'.repeat(40))).toBe('reviewed at aaaaaaa, PR is now at bbbbbbb')
+    expect(staleReviewHeadLine(undefined, 'b'.repeat(40))).toBeUndefined()
+  })
+
+  it('asks for a new preview on the same card id and no --fresh', () => {
+    const text = rereviewRequest({ askId: 'review-12' })
+    expect(text).toContain('Re-review this PR at the current head.')
+    expect(text).toContain('SAME card id "review-12"')
+    expect(text).toContain('Do not post')
+    expect(text).toContain('no --fresh')
   })
 })

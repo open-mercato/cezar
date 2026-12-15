@@ -12,37 +12,64 @@ import type { WorkflowDef } from './types.ts';
  *
  * Kept deliberately generic: every agent node leaves the runner to the task's own choice, and the
  * `Run tests` check runs the tests the agent says are related to its change (`RELATED_TESTS_COMMAND`),
- * falling back to `npm test`, the one command most repos answer.
+ * else the tests related to the diff, and the whole suite only when the project has no such mapping.
+ * A repository that wants the whole suite every time saves its own copy with `command: npm test`.
  */
 
 /**
  * The implement agent knows the repo's runner and which tests its change touches; cezar does not.
  * It records that command in `$CEZ_TEST_COMMAND_FILE`, and the check re-runs it for an exit code
- * of its own. No record (or only blanks and comments), the whole suite. The record is trusted
- * input: an agent can narrow it or neuter it, just as it could edit the tests, so the check
- * prints it first and `implement-review-pr`'s gate shows it (`recordedTests`). cezar clears it at
- * every agent round (`clearTestCommandRecord`), so a stale narrow command never outlives its round.
+ * of its own. The record is trusted input: an agent can narrow it or neuter it, just as it could
+ * edit the tests, so the check prints it first and `implement-review-pr`'s gate shows it
+ * under Details (`recordedTests`, #2477). cezar clears it at every agent round (`clearTestCommandRecord`), so a stale
+ * narrow command never outlives its round.
+ * No record: when `npm test` is one vitest or jest command (`$CEZ_TEST_RUNNER`, `npmTestRunner`) and the
+ * task's diff base resolves (`$CEZ_DIFF_BASE`, `resolveTaskDiffBase`), the tests related to that diff
+ * (`--changed` / `--changedSince`). Those follow imports only, so when the diff (committed or not) also
+ * touches a file outside the import graph — a fixture, `.env.example`, a doc a test reads; anything
+ * but JS/TS, stylesheets and `UNTESTED_DOC_PATHS` — or when no test relates, or there is no such mapping, the whole suite, queued behind `cez heavy` so parallel tasks of one repo never run it at
+ * once (`heavy-cli.ts`); plain `npm test` when `$CEZ_BIN` cannot load (`heavy --probe`).
  * Sourced in a subshell of the outer `bash -lc`, so profile functions such as nvm are there and the
  * profile is loaded once, never under errexit; `-eo pipefail` then makes a failing line or a failing
  * stage of `… | tail` fail the check.
  */
+/** Tests can read Markdown directly, so exempt only specs and the docs site from the fallback. */
+export const UNTESTED_DOC_PATHS = ['^\\.ai/specs/', '^docs/site/'];
+const UNTESTED_DOC_FILTER = `grep -vE '${UNTESTED_DOC_PATHS.join('|')}'`;
+
 export const RELATED_TESTS_COMMAND =
   'f="${CEZ_TEST_COMMAND_FILE:-}"; ' +
   'if [ -n "$f" ] && [ -f "$f" ] && grep -qvE \'^[[:space:]]*(#.*)?$\' "$f"; then ' +
   'echo "Related-tests command recorded by the agent ($f):"; sed \'s/^/  | /\' "$f"; echo; ' +
   '( set -eo pipefail; . "$f" ); ' +
-  'else echo \'No related-tests command recorded in $CEZ_TEST_COMMAND_FILE: running the whole suite (npm test).\'; npm test; fi';
+  'else echo \'No related-tests command recorded in $CEZ_TEST_COMMAND_FILE.\'; ' +
+  'full() { echo "$1"; ' +
+  'if [ -n "${CEZ_BIN:-}" ] && node "$CEZ_BIN" heavy --probe >/dev/null 2>&1; then node "$CEZ_BIN" heavy test -- "npm test"; else npm test; fi; }; ' +
+  'mb="${CEZ_DIFF_BASE:-}"; r="${CEZ_TEST_RUNNER:-}"; m=; nc=; ' +
+  'if [ -n "$mb" ] && { [ "$r" = vitest ] || [ "$r" = jest ]; }; then m=1; ' +
+  'nc="$( { git diff --name-only "$mb" -- 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | ' +
+  'grep -vE \'\\.[cm]?[jt]sx?$|\\.(vue|svelte|css|scss|sass|less)$\' | ' + UNTESTED_DOC_FILTER + ' | grep -v \'^$\' | head -n 3 | tr \'\\n\' \' \')"; fi; ' +
+  'if [ -n "$m" ] && [ -n "$nc" ]; then ' +
+  'full "The diff since $mb changes files no import graph traces (${nc% }): running the whole suite (npm test)."; ' +
+  'elif [ -n "$m" ]; then ' +
+  'if [ "$r" = vitest ]; then echo "Running the tests related to the diff since $mb (vitest --changed)."; set -- --changed "$mb"; ' +
+  'else echo "Running the tests related to the diff since $mb (jest --changedSince)."; set -- "--changedSince=$mb"; fi; ' +
+  'o="$(mktemp)"; ( set -o pipefail; npm test -- "$@" --passWithNoTests 2>&1 | tee "$o" ); s=$?; ' +
+  'if [ "$s" -eq 0 ] && grep -qE \'No test files found|No tests found\' "$o"; then rm -f "$o"; ' +
+  'full "0 tests ran: none relate to the diff since $mb. Running the whole suite instead (npm test)."; ' +
+  'else rm -f "$o"; ( exit "$s" ); fi; ' +
+  'else full \'No related-tests mapping for this project: running the whole suite (npm test).\'; fi; fi';
 
 export const RECORD_TESTS_PROMPT =
   'Run only the tests related to your change. When you are done, write the shell command that runs them ' +
   '(for example `npm test -- path/to/changed.test.ts`) to the file named by $CEZ_TEST_COMMAND_FILE, one command per ' +
   'line, without `&&` or `||` chains; the next step re-runs it to verify your work, and shows it to the reviewer. ' +
-  'cezar empties that file at the start of every agent round, so write it each time. Leave it absent only when the ' +
-  'whole suite is the right check.';
+  'cezar empties that file at the start of every agent round, so write it each time. Left absent, the check runs ' +
+  'the tests related to the diff, or the whole suite when the project has no way to find them.';
 
 const IMPLEMENT_PROMPT = `{{task}}\n\n${RECORD_TESTS_PROMPT}`;
 const UPDATE_TESTS_NOTE =
-  ' cezar emptied $CEZ_TEST_COMMAND_FILE for this round: write the related-tests command there again, or leave it absent to run the whole suite.';
+  ' cezar emptied $CEZ_TEST_COMMAND_FILE for this round: write the related-tests command there again, or leave it absent to run the tests related to the diff.';
 
 function builtIn(name: string, description: string, graph: WorkflowGraph): WorkflowDef {
   const issues = graphIssues(graph);
@@ -112,7 +139,7 @@ export const IMPLEMENT_REVIEW_PR = builtIn(
         session: { continue: 'implement' },
         prompt: 'The reviewer asked for changes:\n\n{{nodes.review.summary}}\n\nMake them.' + UPDATE_TESTS_NOTE,
       },
-      { id: 'gate', type: 'gate.human', name: 'Your review', message: 'Review verdict: {{nodes.review.verdict}}.\n\nRun tests ran the agent\'s related-tests command (blank: the whole suite ran):\n{{nodes.tests.recordedTests}}\n\nOpen a PR for “{{task}}”?' },
+      { id: 'gate', type: 'gate.human', name: 'Your review', message: 'Review verdict: {{nodes.review.verdict}}. Open a PR for “{{task}}”?\n---\nRun tests ran the agent\'s related-tests command (blank: the tests related to the diff ran, or the whole suite where the project has no mapping):\n{{nodes.tests.recordedTests}}' },
       { id: 'pr', type: 'github.draft-pr', name: 'Draft PR' },
       { id: 'done', type: 'end', name: 'PR opened', status: 'success' },
       { id: 'stopped', type: 'end', name: 'Stopped', status: 'failed' },
@@ -207,7 +234,8 @@ export const REVIEW_COUNCIL = builtIn(
         id: 'gate',
         type: 'gate.human',
         name: 'Your call',
-        message: 'Council verdict: {{nodes.judge.verdict}}.\n\n{{nodes.judge.summary}}\n\nOpen a PR for “{{task}}”?',
+        // The question comes first: the judge's summary folds under Details, so a `---` in it can never hide the question (#2477).
+        message: 'Council verdict: {{nodes.judge.verdict}}. Open a PR for “{{task}}”?\n---\n{{nodes.judge.summary}}',
       },
       { id: 'pr', type: 'github.draft-pr', name: 'Draft PR' },
       { id: 'done', type: 'end', name: 'PR opened', status: 'success' },
@@ -283,7 +311,13 @@ export const REVIEW_PR = builtIn(
           '## Tests\n{{nodes.tests.summary}}\n\n' +
           'Check each finding against the diff, drop duplicates and anything not a real problem, and write: ' +
           'the verdict (approve, changes or reject) with one line why; the findings, each as `path:line — problem`; ' +
-          'and a draft review comment per finding, ready to paste. Write them in your final message — never post them.',
+          'and a draft review comment per finding, ready to paste. Write them in your final message — never post them. ' +
+          'If you ask the user whether to post them, attach the drafts to that CEZ:ASK card as its "preview" ' +
+          '(kind "review", summary, recommendation with the review state and why, one item per finding with file, line, body, hunk and severity). ' +
+          'Use side ("LEFT" or "RIGHT") for the item’s diff coordinates and why for the reasoning shown separately from the posting text. ' +
+          'Use preview.body for the exact top-level text if there is any. The user can choose the review state, body and inline comments independently. ' +
+          'Discard (including the original no-post option on older cards) leaves all drafts local. ' +
+          'If an authorized posting task handles a publish answer, forward the original answer verbatim, including the selected items, body and state fields, any recovered-draft ID mapping, and the explicit "Resolve review threads:" selection if present.',
       },
       { id: 'done', type: 'end', name: 'Reviewed', status: 'success' },
     ],

@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { DEFAULT_IDLE_TIMEOUT_MINUTES, DEFAULT_MONITORING_WAKE_MINUTES, loadWorkspaceConfig } from './config.ts';
+import { setConfiguredRunRetention } from '../runs/history-pools.ts';
+import { DEFAULT_IDLE_TIMEOUT_MINUTES, DEFAULT_MAX_ACTIVE_WORKTREES, DEFAULT_MAX_HEAVY_RUNS, DEFAULT_MONITORING_WAKE_MINUTES, DEFAULT_STALL_TIMEOUT_MINUTES, loadWorkspaceConfig } from './config.ts';
 import { RestartGate } from './restart-gate.ts';
 
 /**
@@ -39,8 +40,15 @@ export interface WorkspaceResourceLimits {
   maxParallel: number;
   /** Durable monitoring sessions that do not consume active-task capacity. */
   maxMonitoringSessions?: number;
+  /** Machine-wide cap on task worktrees with a live session (spec 2026-12-04-machine-resource-caps).
+   *  Optional so older `load` stubs keep working; absent reads as the shipped default. */
+  maxActiveWorktrees?: number;
+  /** Machine-wide cap on concurrent check steps (`heavy-slots.ts`). Absent reads as the default. */
+  maxHeavyRuns?: number;
   /** Plain waiting/ASK session idle timeout in minutes; null/0 disables it. */
   idleTimeoutMinutes?: number | null;
+  /** Stall watchdog window in minutes; null/0 disables it. Absent reads as the default. */
+  stallTimeoutMinutes?: number | null;
   /** Automatic monitoring re-check cadence in minutes. Default ON at
    *  `DEFAULT_MONITORING_WAKE_MINUTES`; explicit `null` means stay parked; absent means
    *  "this loader predates the key" and reads as the default. */
@@ -93,6 +101,9 @@ export interface SemaphoreParticipant {
   /** Slots this manager currently holds. The #347 exemption lives in the
    *  participant's own accounting: `waiting` runs are already subtracted. */
   busySlots(): number;
+  /** Task worktrees this manager holds open with a live session — the second gate
+   *  (spec 2026-12-04-machine-resource-caps). Optional for stubs; absent holds none. */
+  activeWorktrees?(): number;
   /** Kick the manager's queue — capacity may have appeared. Awaited by
    *  `release()` so the manager taking a freed slot has registered it before
    *  the next participant evaluates capacity. */
@@ -134,7 +145,10 @@ export interface SemaphoreParticipant {
 const DEFAULT_LIMITS: WorkspaceResourceLimits = {
   maxParallel: 2,
   maxMonitoringSessions: 2,
+  maxActiveWorktrees: DEFAULT_MAX_ACTIVE_WORKTREES,
+  maxHeavyRuns: DEFAULT_MAX_HEAVY_RUNS,
   idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
+  stallTimeoutMinutes: DEFAULT_STALL_TIMEOUT_MINUTES,
   monitoringWakeIntervalMinutes: DEFAULT_MONITORING_WAKE_MINUTES,
   autoResumeOnUsageLimit: true,
   memoryLimitMb: null,
@@ -148,6 +162,8 @@ const DEFAULT_LIMITS: WorkspaceResourceLimits = {
  *  the keys match `normalizeRootSync`'s output at lookup time. */
 async function loadResourceLimits(): Promise<WorkspaceResourceLimits> {
   const { resources, projects } = await loadWorkspaceConfig();
+  // The one workspace-resources cache refresh: boot and every Settings write land here.
+  setConfiguredRunRetention({ regular: resources.runsKept, automation: resources.automationRunsKept });
   const projectLimits = new Map<string, number>();
   for (const project of projects) {
     if (typeof project.maxParallel === 'number') projectLimits.set(project.root, project.maxParallel);
@@ -155,7 +171,10 @@ async function loadResourceLimits(): Promise<WorkspaceResourceLimits> {
   return {
     maxParallel: resources.maxParallel,
     maxMonitoringSessions: resources.maxMonitoringSessions,
+    maxActiveWorktrees: resources.maxActiveWorktrees,
+    maxHeavyRuns: resources.maxHeavyRuns,
     idleTimeoutMinutes: resources.idleTimeoutMinutes,
+    stallTimeoutMinutes: resources.stallTimeoutMinutes,
     monitoringWakeIntervalMinutes: resources.monitoringWakeIntervalMinutes,
     autoResumeOnUsageLimit: resources.autoResumeOnUsageLimit,
     memoryLimitMb: resources.memoryLimitMb,
@@ -231,6 +250,13 @@ export class WorkspaceSemaphore {
     return total;
   }
 
+  /** Live task worktrees across EVERY registered manager — the worktree gate's count. */
+  activeWorktrees(): number {
+    let total = 0;
+    for (const participant of this.participants) total += participant.activeWorktrees?.() ?? 0;
+    return total;
+  }
+
   /** Runs a restart would interrupt, across every registered project — not just the boot one. */
   activeRuns(): number {
     let total = 0;
@@ -256,10 +282,25 @@ export class WorkspaceSemaphore {
     return this.limits.maxMonitoringSessions ?? 2;
   }
 
+  /** Cached machine-wide cap on live task worktrees. */
+  maxActiveWorktrees(): number {
+    return this.limits.maxActiveWorktrees ?? DEFAULT_MAX_ACTIVE_WORKTREES;
+  }
+
+  /** Cached machine-wide cap on concurrent heavy runs (check steps). */
+  maxHeavyRuns(): number {
+    return this.limits.maxHeavyRuns ?? DEFAULT_MAX_HEAVY_RUNS;
+  }
+
   idleTimeoutMinutes(): number | null {
     return this.limits.idleTimeoutMinutes === undefined
       ? DEFAULT_IDLE_TIMEOUT_MINUTES
       : this.limits.idleTimeoutMinutes;
+  }
+
+  stallTimeoutMinutes(): number | null {
+    const configured = this.limits.stallTimeoutMinutes;
+    return configured === undefined ? DEFAULT_STALL_TIMEOUT_MINUTES : configured;
   }
 
   /** Cadence for automatic monitoring re-checks, or null when the operator chose "park

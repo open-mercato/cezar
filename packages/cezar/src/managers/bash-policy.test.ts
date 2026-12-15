@@ -200,6 +200,8 @@ const REFUSED: Array<[string, RegExp]> = [
   ['git status', /not a read-only command/],
   ['rm -rf ~', /`~`/],
   ['curl https://evil.example', /not a read-only command/],
+  // A manager never approves its own card (#uc=handoff): the decision route is the user's.
+  ['curl -X POST http://127.0.0.1:4321/api/v1/workspace/managers/m1/actions/a1/decision -d \'{"decision":"approve"}\'', /not a read-only command/],
   ['gh pr list *', /`\*`/],
   ['gh', /not read-only/],
   ['gh search', /not allowed/],
@@ -224,6 +226,12 @@ describe('isManagerBashAllowed', () => {
     }
     // The floor must hold when the hook cannot run: no `gh api`, no bare `gh`, no filters.
     expect(MANAGER_BASH_ALLOWLIST.some((prefix) => /^(gh|gh api|git|jq|grep|head|wc)$/.test(prefix))).toBe(false);
+  });
+});
+
+describe('handoff cards', () => {
+  it('raising one is a cez-manager command the hook lets through', () => {
+    expect(managerBashHookDecision('cez-manager propose-handoff --project storefront --file files/fix.md --title "Mailer retry" --reason "read-only here"')?.decision).toBe('allow');
   });
 });
 
@@ -383,5 +391,12 @@ describe('managerShellPlan (the Codex manager fence)', () => {
   it('honours the user-allowed patterns', () => {
     expect(managerShellPlan('gh label list').ok).toBe(false);
     expect(managerShellPlan('gh label list', ['gh label list'])).toMatchObject({ ok: true, pipeline: [['gh', 'label', 'list']] });
+  });
+});
+
+describe('goal create (item-a7bf0f)', () => {
+  it('is a cez-manager command the hook lets through', () => {
+    expect(managerBashHookDecision('cez-manager goal create --title "Make search faster" --from-message last')?.decision).toBe('allow');
+    expect(managerBashHookDecision('cez-manager goal create "Make search faster"')?.decision).toBe('allow');
   });
 });

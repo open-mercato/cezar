@@ -60,6 +60,12 @@ describe('completed task worktree removal (#1600)', () => {
 })
 
 describe('runActionFlags — the visibility matrix, all 7 statuses × archived', () => {
+  it('can Continue a projected session without offering its alias as a CLI resume handle', () => {
+    const record = run('done', { runner: 'codex', steps: [step({ sessionId: 'ref_fixture', sessionIdProjected: true })] })
+    expect(runActionFlags(record)).toMatchObject({ continueRun: true, terminal: false })
+    expect(resumeHint(record)).toBeUndefined()
+    expect(cliTargetResumes(record, 'cli:codex')).toBe(false)
+  })
   // The legacy header's rules verbatim (web/app.js `updateDetail`):
   //   active(running|queued|waiting) → cancel, no delete/archive/continue/terminal;
   //   finish only at the waiting/review gates; continue+terminal need a closed run WITH a

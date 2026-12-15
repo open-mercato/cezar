@@ -117,7 +117,7 @@ export async function withSelectedAccounts(
     });
     if (profile.isDefault || (row.authFailureId && !profile.apiKeyAccount)) return row;
     if (options.refresh) auth.forgetProfileStatus(row.provider, profile.id);
-    const account = profile.apiKeyAccount ? await apiKeyProviderStatus(row.provider, profile.id)
+    const account = profile.apiKeyAccount ? await apiKeyProviderStatus(profile)
       : await auth.profileStatus(row.provider, { id: profile.id, configDir: profile.path });
     const answered: ProviderStatus = { ...row, status: account.status, profileId: profile.id };
     if (profile.apiKeyAccount) delete answered.authFailureId;

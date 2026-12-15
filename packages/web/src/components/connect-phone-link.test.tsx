@@ -10,9 +10,9 @@ import { createQueryClient } from '@/api/query-client'
 import { CONNECT_PHONE_HREF, ConnectPhoneLink, PhonesLink } from './connect-phone-link'
 
 const api = vi.hoisted(() => ({ getPhones: vi.fn(), getRelayAccount: vi.fn(), reconnectRelay: vi.fn() }))
-const health = vi.hoisted(() => ({ phonePairing: true }))
+const health = vi.hoisted(() => ({ phonePairing: true, trial: false }))
 
-vi.mock('@/api/queries', () => ({ useHealth: () => ({ data: { capabilities: { phonePairing: health.phonePairing } } }) }))
+vi.mock('@/api/queries', () => ({ useHealth: () => ({ data: { capabilities: { phonePairing: health.phonePairing, trial: health.trial } } }) }))
 let emit: ((name: string) => void) | undefined
 vi.mock('@/api/global-events', () => ({
   onWorkspaceEvent: (listener: (name: string) => void) => { emit = listener; return () => { emit = undefined } },
@@ -42,7 +42,7 @@ const open = (button: HTMLElement) => fireEvent.pointerDown(button, { button: 0,
 const show = () => render(<MemoryRouter><QueryClientProvider client={createQueryClient()}><ConnectPhoneLink /><PhonesLink /></QueryClientProvider></MemoryRouter>)
 
 describe('ConnectPhoneLink', () => {
-  beforeEach(() => { api.getPhones.mockReset(); health.phonePairing = true })
+  beforeEach(() => { api.getPhones.mockReset(); health.phonePairing = true; health.trial = false })
   afterEach(cleanup)
 
   it('opens Settings > Connect a phone, labelled, and hidden below md', async () => {
@@ -52,6 +52,30 @@ describe('ConnectPhoneLink', () => {
     expect(link.getAttribute('href')).toBe(CONNECT_PHONE_HREF)
     expect(link.getAttribute('title')).toBe('Get the CezarBot app on your phone and pair it with this computer')
     expect(link.className).toMatch(/^hidden\b.*\bmd:flex\b/)
+  })
+
+  it('icon variant (new view footer): always visible, same target, then the summary icon once paired', async () => {
+    api.getPhones.mockResolvedValue(list([]))
+    const showIcon = () => render(<MemoryRouter><QueryClientProvider client={createQueryClient()}><ConnectPhoneLink icon /><PhonesLink icon /></QueryClientProvider></MemoryRouter>)
+    showIcon()
+    const link = await screen.findByRole('link', { name: 'Connect your phone' })
+    expect(link.getAttribute('href')).toBe(CONNECT_PHONE_HREF)
+    expect(link.className).not.toMatch(/\bhidden\b/)
+    cleanup()
+    api.getPhones.mockResolvedValue(list(IPAD))
+    showIcon()
+    const icon = await screen.findByRole('button', { name: /^Phones/ })
+    expect(icon.className).not.toMatch(/\bhidden\b/)
+  })
+
+  it('icon variant keeps a phone icon in the trial copy, where pairing is off, and explains why', async () => {
+    health.phonePairing = false
+    health.trial = true
+    render(<MemoryRouter><QueryClientProvider client={createQueryClient()}><ConnectPhoneLink icon /></QueryClientProvider></MemoryRouter>)
+    const button = screen.getByRole('button', { name: 'Your phone' })
+    expect(api.getPhones).not.toHaveBeenCalled()
+    open(button)
+    expect(await screen.findByText('Your phone pairs with your real cezar')).toBeTruthy()
   })
 
   it('is gone once a phone is paired, and with pairing off', async () => {

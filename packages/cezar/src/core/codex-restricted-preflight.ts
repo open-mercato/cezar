@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { CODEX_ENDPOINT_PROVIDER } from './api-key-endpoint.ts';
 import { CodexToolPolicyError } from './codex-tool-policy.ts';
 import type { RestrictedCodexHome } from './codex-restricted-home.ts';
 
@@ -59,9 +60,16 @@ export function codexFeaturesToDisable(features: readonly CodexFeature[]): strin
   return features.filter(feature => feature.enabled && controllable(feature)).map(feature => feature.name);
 }
 
-export function verifyRestrictedCodexFeatures(features: readonly CodexFeature[]): void {
+// Still asked off, but allowed to stay on: `daemon_updates` only lets the shared daemon update
+// itself, grants no model-facing tool, and since openai/codex 0f3a4756 (Codex 0.174) only managed
+// requirements or MDM policy can turn it off, so user config and `-c` overrides are ignored.
+export const CODEX_ALLOWED_TO_STAY_ON: ReadonlySet<string> = new Set(['daemon_updates']);
+
+/** `allowedOn` never covers CODEX_DISABLED_FEATURES: those must report off, whatever the list says. */
+export function verifyRestrictedCodexFeatures(features: readonly CodexFeature[], allowedOn: ReadonlySet<string> = CODEX_ALLOWED_TO_STAY_ON): void {
   if (!features.length) fail('Codex cannot report its native features');
-  const on = features.filter(feature => feature.enabled && (controllable(feature) || (CODEX_DISABLED_FEATURES as readonly string[]).includes(feature.name)));
+  const required = (name: string) => (CODEX_DISABLED_FEATURES as readonly string[]).includes(name);
+  const on = features.filter(feature => feature.enabled && (required(feature.name) || (controllable(feature) && !allowedOn.has(feature.name))));
   if (on.length) fail(`native Codex features stayed enabled (${on.map(feature => feature.name).slice(0, 5).join(', ')})`);
 }
 
@@ -77,10 +85,22 @@ export function verifyRestrictedCodexConfig(value: unknown, home: RestrictedCode
     if (!map.success || Object.keys(map.data).length) fail(`native ${key} are present`);
   }
   for (const key of ['hooks', 'apps', 'browser_use', 'computer_use', 'notify']) if (config[key] != null) fail(`native ${key} are present`);
+  const endpoint = home.endpointProvider;
+  if (endpoint) {
+    const providers = object.safeParse(config.model_providers);
+    const provider = object.safeParse(providers.data?.[CODEX_ENDPOINT_PROVIDER]);
+    if (config.model_provider !== CODEX_ENDPOINT_PROVIDER || !provider.success
+      || Object.entries(endpoint).some(([name, value]) => provider.data[name] !== value)) fail('the effective endpoint transport differs from the launch configuration');
+  }
   if (!layers.some(layer => layer.name.type === 'user' && layer.name.file === `${home.path}/config.toml`)) fail('the isolated config layer is missing');
   for (const layer of layers) {
     if (layer.name.type === 'user' && layer.name.file === `${home.path}/config.toml`) {
       if (!isDeepStrictEqual(layer.config, JSON.parse(JSON.stringify(home.config)))) fail('the isolated configuration changed before startup');
+      continue;
+    }
+    if (layer.name.type === 'sessionFlags' && endpoint) {
+      const expected = { model_provider: CODEX_ENDPOINT_PROVIDER, model_providers: { [CODEX_ENDPOINT_PROVIDER]: endpoint } };
+      if (layer.disabledReason || !isDeepStrictEqual(layer.config, expected)) fail('the endpoint transport overrides differ from the launch configuration');
       continue;
     }
     if (layer.name.type === 'project' && layer.disabledReason) continue;

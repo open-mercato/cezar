@@ -8,7 +8,7 @@
  * and reports it — consent permitting — with what the marker and the desktop shell's
  * `~/.cezar/logs/cockpit.log` (#2489) say about it: facts only, never output text or paths.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './core/process-launch.ts';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, uptime as hostUptime } from 'node:os';
