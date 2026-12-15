@@ -191,6 +191,8 @@ class KimiSession implements AgentSession {
   private promptId: number | undefined;
   /** True once the opening prompt has been sent; until then follow-ups queue behind it. */
   private opened = false;
+  /** The prompt was answered but its `turn-end` is still waiting on the usage log. */
+  private settling = false;
   private imagesSupported = true;
   private readonly queued: ContentBlock[][] = [];
   private uiState: KimiUiMapperState = createKimiUiState();
@@ -252,6 +254,11 @@ class KimiSession implements AgentSession {
     return this.stdinOpen;
   }
 
+  /** No mid-turn steering: the engine holds a message until the turn ends. */
+  get acceptsMessages(): boolean {
+    return this.stdinOpen && this.opened && this.promptId === undefined && !this.settling && this.queued.length === 0;
+  }
+
   get pid(): number | undefined {
     return this.child.pid;
   }
@@ -265,7 +272,7 @@ class KimiSession implements AgentSession {
     if (content.length === 0) return true;
     // ACP has no steering: a message typed mid-turn — or before the opening prompt has even gone
     // out — becomes the next turn. Only one `session/prompt` is ever in flight.
-    if (this.promptId !== undefined || !this.opened) {
+    if (this.promptId !== undefined || this.settling || !this.opened) {
       this.queued.push(content);
       return true;
     }
@@ -509,9 +516,11 @@ class KimiSession implements AgentSession {
       // The turn is over. Its token usage lives in Kimi's session log, not on this wire: feed it
       // to the mapper first, so `turn.completed` carries the turn's counts.
       this.promptId = undefined;
+      this.settling = true;
       this.pending.delete(msg.id);
       this.turnsAnswered += 1;
       for (const record of await this.usageRecords()) this.emitUi((state) => mapKimiMessage(record, state));
+      this.settling = false;
       this.emitUi((state) => mapKimiMessage(msg, state));
       this.afterTurn();
       return;
@@ -546,7 +555,7 @@ class KimiSession implements AgentSession {
         return;
       }
     }
-    if (this.opts.autoEndAfterFirstTurn && !this.autoEndTimer) {
+    if (this.opts.autoEndAfterFirstTurn && this.promptId === undefined && !this.autoEndTimer) {
       this.autoEndTimer = setTimeout(() => this.end(), AUTO_END_DELAY_MS);
       this.autoEndTimer.unref?.();
     }

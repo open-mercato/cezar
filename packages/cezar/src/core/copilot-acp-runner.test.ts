@@ -188,6 +188,20 @@ describe('CopilotAcpRunner — session lifecycle', () => {
     expect(result.tokensUsed).toBe(340);
   });
 
+  it('takes no message while handshaking or mid-turn, and takes one again at turn-end', async () => {
+    const seen: Array<[string, boolean]> = [];
+    const session = new CopilotAcpRunner({ bin: MOCK }).startSession({ userPrompt: 'first', cwd }, (event) => {
+      if (event.type !== 'session' && event.type !== 'turn-end') return;
+      seen.push([event.type, session.acceptsMessages!]);
+      if (event.type !== 'turn-end') return;
+      if (seen.filter(([type]) => type === 'turn-end').length === 2) return session.end();
+      session.sendMessage([{ type: 'text', text: 'second' }]);
+      seen.push(['sent', session.acceptsMessages!]);
+    });
+    expect(session.acceptsMessages).toBe(false);
+    await session.result;
+    expect(seen).toEqual([['session', false], ['turn-end', true], ['sent', false], ['turn-end', true]]);
+  });
   it('refuses a message once the session is closed', async () => {
     const c = collect();
     const session = new CopilotAcpRunner({ bin: MOCK }).startSession({ userPrompt: 'hi', cwd }, c.onEvent, {

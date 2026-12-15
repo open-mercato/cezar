@@ -126,6 +126,10 @@ class JunieSession implements AgentSession {
   });
   private tokensUsed = 0;
   private busy = false;
+  /** The opening prompt is queued: until then the handshake is still running. */
+  private opened = false;
+  /** Cleared just before `turn-end`; `busy` outlives it until `runTurn` settles. */
+  private turnInFlight = false;
   private readonly queue: Array<Array<Record<string, unknown>>> = [];
   /** The turn currently in flight, if any — awaited (never rejected) by the
    *  result IIFE before it settles, so a turn whose request was rejected by
@@ -270,6 +274,11 @@ class JunieSession implements AgentSession {
     return this.stdinOpen;
   }
 
+  /** No mid-turn steering: the engine holds a message until the turn ends. */
+  get acceptsMessages(): boolean {
+    return this.stdinOpen && this.opened && !this.turnInFlight && this.queue.length === 0;
+  }
+
   get pid(): number | undefined {
     return this.child.pid;
   }
@@ -395,6 +404,7 @@ class JunieSession implements AgentSession {
 
     const first = prependSystemPrompt(this.spec.systemPrompt, this.spec.userPrompt);
     this.queue.push(toJuniePrompt([...(this.spec.images ?? []), { type: 'text', text: first }]));
+    this.opened = true;
     this.drainQueue();
   }
 
@@ -403,6 +413,7 @@ class JunieSession implements AgentSession {
     const prompt = this.queue.shift();
     if (!prompt) return;
     this.busy = true;
+    this.turnInFlight = true;
     const turn = this.runTurn(prompt).finally(() => {
       this.busy = false;
       this.drainQueue();
@@ -424,6 +435,7 @@ class JunieSession implements AgentSession {
         this.emit({ type: 'token-usage', tokensUsed: this.tokensUsed });
       }
       this.emitUi((state) => junieTurnCompleted(stopReason, usage, state));
+      this.turnInFlight = false;
       this.emit({ type: 'turn-end' });
     } catch (err) {
       this.textCoalescer.flush();
@@ -436,12 +448,13 @@ class JunieSession implements AgentSession {
       } else {
         this.emit({ type: 'error', message: `junie: turn failed: ${detail}` });
       }
+      this.turnInFlight = false;
       this.emit({ type: 'turn-end' });
     }
     // Scheduled on BOTH the success and failure paths — a failed turn still
     // ends the single-turn workflow-step session, exactly like every other
     // runner's autoEndAfterFirstTurn wiring.
-    if (this.opts.autoEndAfterFirstTurn && this.stdinOpen && !this.autoEndTimer) {
+    if (this.opts.autoEndAfterFirstTurn && this.stdinOpen && this.queue.length === 0 && !this.autoEndTimer) {
       this.autoEndTimer = setTimeout(() => this.end(), AUTO_END_DELAY_MS);
       this.autoEndTimer.unref?.();
     }

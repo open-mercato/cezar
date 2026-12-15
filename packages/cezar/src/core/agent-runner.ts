@@ -360,8 +360,8 @@ export interface AgentSession {
   readonly processExited?: Promise<void>;
   /** True while the session still accepts messages. */
   readonly open: boolean;
-  /** False when the backend cannot take a message while its turn runs (one-shot print mode): the
-   *  engine then holds the message and delivers it once the turn ends. Absent means it can. */
+  /** False when the backend cannot take a message while its turn runs (no steering, or one-shot
+   *  print mode): the engine then holds it until the turn ends. Absent means it can. */
   readonly acceptsMessages?: boolean;
 }
 

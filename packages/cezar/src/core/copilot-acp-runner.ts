@@ -168,6 +168,8 @@ class CopilotAcpSession implements AgentSession {
 
   private isOpen = true;
   private turnInFlight = false;
+  /** The opening prompt is queued: until then the handshake is still running. */
+  private opened = false;
   private turnsCompleted = 0;
   private readonly queue: AcpContentBlock[][] = [];
   private terminatedByCezar = false;
@@ -226,6 +228,11 @@ class CopilotAcpSession implements AgentSession {
 
   get open(): boolean {
     return this.isOpen;
+  }
+
+  /** No mid-turn steering: the engine holds a message until the turn ends. */
+  get acceptsMessages(): boolean {
+    return this.isOpen && !this.client.closed && this.opened && !this.turnInFlight && this.queue.length === 0;
   }
 
   sendMessage(content: ContentBlock[]): boolean {
@@ -391,6 +398,7 @@ class CopilotAcpSession implements AgentSession {
       { type: 'text', text: prependSystemPrompt(this.spec.systemPrompt, this.spec.userPrompt) },
     ];
     this.queue.unshift(this.toAcp(first));
+    this.opened = true;
     this.pump();
   }
 
@@ -418,7 +426,7 @@ class CopilotAcpSession implements AgentSession {
       this.pump();
       return;
     }
-    if (this.opts.autoEndAfterFirstTurn && this.isOpen && !this.autoEndTimer) {
+    if (this.opts.autoEndAfterFirstTurn && this.isOpen && !this.turnInFlight && !this.autoEndTimer) {
       this.autoEndTimer = setTimeout(() => this.end(), AUTO_END_DELAY_MS);
       this.autoEndTimer.unref?.();
     }
