@@ -4,13 +4,18 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
-import type { ManagerSummary, Routine as ReadModelRoutine, WorkflowsResponse } from '@open-mercato/cezar-api-client'
+import { scheduleTimingIssue, type ManagerSummary, type Routine as ReadModelRoutine, type WorkflowsResponse } from '@open-mercato/cezar-api-client'
 
 import { createGoal } from '@/api/goals'
 import { toast } from '@/components/ui/toaster'
 
-import { RoutineSheet } from './routine-detail'
+import { RoutineSheet, RoutineWhen } from './routine-detail'
 import { routineFromReadModel, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
+
+vi.mock('@open-mercato/cezar-api-client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@open-mercato/cezar-api-client')>()
+  return { ...actual, scheduleTimingIssue: vi.fn(actual.scheduleTimingIssue) }
+})
 
 vi.mock('./goals-source', () => ({ useWorkspaceGoals: () => ({ goals: [{ id: 'daily', title: 'Daily notes', done: false }] }) }))
 vi.mock('@/api/goals', async (importOriginal) => ({ ...(await importOriginal<object>()), createGoal: vi.fn(async () => ({ goal: { id: 'g-new', title: 'New' } })) }))
@@ -319,6 +324,27 @@ describe('routine sheet: the Runs log', () => {
 
 describe('new routine', () => {
   afterEach(cleanup)
+
+  it('reuses schedule validation when the controlled value is recreated', () => {
+    const validate = vi.mocked(scheduleTimingIssue)
+    validate.mockClear()
+    const onChange = vi.fn()
+    const editor = (hour: number, timeZone: string) => (
+      <RoutineWhen value={{ k: 'schedule', schedules: [{ type: 'daily', hour }], timeZone }} ask onChange={onChange} />
+    )
+    const { rerender } = render(editor(9, 'UTC'))
+    const firstChecks = validate.mock.calls.length
+    expect(firstChecks).toBeGreaterThan(0)
+    rerender(editor(9, 'UTC'))
+    expect(validate).toHaveBeenCalledTimes(firstChecks)
+
+    validate.mockClear()
+    rerender(editor(10, 'UTC'))
+    expect(validate).toHaveBeenCalledWith({ schedules: [{ type: 'daily', hour: 10 }], timeZone: 'UTC' }, 'UTC')
+    validate.mockClear()
+    rerender(editor(10, 'Asia/Tokyo'))
+    expect(validate).toHaveBeenCalledWith({ schedules: [{ type: 'daily', hour: 10 }], timeZone: 'Asia/Tokyo' }, 'Asia/Tokyo')
+  })
 
   it('retries only the filing after a failed link, never adding the routine twice', async () => {
     const actions = mockActions()
