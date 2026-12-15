@@ -2,6 +2,7 @@ import {
   normalizeSchedule,
   runnerSchema,
   type AutomationDefinition,
+  type AutomationDraftFilter,
   type AutomationEvent,
   type AutomationFilters,
   type AutomationKind,
@@ -39,6 +40,8 @@ export interface DraftFilters {
   changedLabels: string
   /** GitHub logins the three review events narrow to — the reviewer, or the requested one. */
   reviewers: string
+  /** Three-state draft PR filter (`include` is omitted on the wire for compatibility). */
+  drafts: AutomationDraftFilter
   lookbackDays: number
   maxRecords: number
 }
@@ -86,9 +89,10 @@ export interface EditorDraft {
   allowForkHeads?: boolean
 }
 
-/** The eleven events the poller reconstructs (Q6: nothing else is offered). */
+/** The twelve events the poller reconstructs (Q6: nothing else is offered). */
 export const GITHUB_EVENTS: readonly AutomationEvent[] = [
   'pull_request.opened',
+  'pull_request.ready_for_review',
   'issue.opened',
   'issue.labeled',
   'issue.unlabeled',
@@ -137,6 +141,7 @@ export const DEFAULT_FILTERS: DraftFilters = {
   excludeLabels: '',
   changedLabels: '',
   reviewers: '',
+  drafts: 'include',
   lookbackDays: 7,
   maxRecords: 25,
 }
@@ -185,6 +190,7 @@ function draftFiltersOf(filters: AutomationFilters): DraftFilters {
     excludeLabels: joinList(filters.excludeLabels),
     changedLabels: joinList(filters.changedLabels),
     reviewers: joinList(filters.reviewers),
+    drafts: filters.drafts ?? 'include',
     lookbackDays: filters.lookbackDays,
     maxRecords: filters.maxRecords,
   }
@@ -354,6 +360,7 @@ export function toBody(draft: EditorDraft): AutomationBody {
       ...list(f.excludeLabels, 'excludeLabels'),
       ...list(f.changedLabels, 'changedLabels'),
       ...list(f.reviewers, 'reviewers'),
+      ...(f.drafts !== 'include' ? { drafts: f.drafts } : {}),
       lookbackDays: clamp(f.lookbackDays, 1, 90),
       maxRecords: clamp(f.maxRecords, 1, 100),
     },
