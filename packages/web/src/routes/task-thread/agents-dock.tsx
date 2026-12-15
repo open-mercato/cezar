@@ -72,7 +72,10 @@ export function AgentsDock({
     <section
       data-slot="agents-dock"
       data-state={open ? 'open' : 'collapsed'}
-      className="min-w-0 overflow-hidden rounded-lg border border-border bg-card shadow-xs"
+      className={cn(
+        'min-w-0 overflow-hidden rounded-lg border border-border bg-card shadow-xs',
+        open ? 'flex min-h-[4.5rem] flex-col' : 'shrink-0',
+      )}
     >
       {/* The mockup's `.grad-edge` — the brand gradient as a hairline top edge. */}
       <div aria-hidden data-slot="grad-edge" className="h-[3px]" style={{ background: 'var(--grad)' }} />
@@ -80,7 +83,7 @@ export function AgentsDock({
         type="button"
         onClick={toggle}
         aria-expanded={open}
-        className={cn('flex w-full items-center gap-2 px-3.5 text-left text-ui', open ? 'pt-2 pb-1.5' : 'py-2')}
+        className={cn('flex w-full shrink-0 items-center gap-2 px-3.5 text-left text-ui', open ? 'pt-2 pb-1.5' : 'py-2')}
       >
         <BotIcon aria-hidden className="size-3.5 shrink-0 text-soft-foreground" />
         <span className="shrink-0 font-semibold">Agents</span>
@@ -98,7 +101,11 @@ export function AgentsDock({
         />
       </button>
       {open ? (
-        <ul data-slot="agents-list" className="flex flex-col gap-[7px] px-3.5 pb-3">
+        // Capped with its own scroll: a 20-agent fan-out otherwise pushes the toggle above it out of view.
+        <ul
+          data-slot="agents-list"
+          className="flex max-h-[min(40dvh,320px)] min-h-0 flex-col gap-[7px] overflow-y-auto overscroll-contain px-3.5 pb-3"
+        >
           {agents.map((agent) => (
             <AgentRow key={agent.id} agent={agent} onSelect={onSelect} />
           ))}
