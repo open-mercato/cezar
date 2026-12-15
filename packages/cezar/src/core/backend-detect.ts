@@ -1,4 +1,5 @@
 import { execFile } from './process-launch.ts';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { resolveCursorAgentBin } from './cursor-agent-runner.ts';
 import type { RunnerId } from './agent-runner.ts';
@@ -67,21 +68,35 @@ export function sharedRound<T>(probe: () => Promise<T>): { get(): Promise<T>; in
 export const FOUND_PROBE_TTL_MS = 10 * 60_000;
 export const MISSING_PROBE_TTL_MS = 60_000;
 
-/** What decides a probe's answer besides the binary itself: PATH and the `CEZ_*` overrides. */
+/** What decides a probe's answer besides the binary itself: PATH, the `CEZ_*` overrides and gh's
+ *  auth env. Hashed, so a token never sits in the key itself. */
 function probeEnvKey(env: NodeJS.ProcessEnv = process.env): string {
-  return JSON.stringify([env.PATH ?? '', ...Object.keys(env).filter((key) => key.startsWith('CEZ_')).sort().map((key) => [key, env[key]])]);
+  const keys = Object.keys(env).filter((key) => key.startsWith('CEZ_') || GH_AUTH_ENV.includes(key)).sort();
+  return createHash('sha256').update(JSON.stringify([env.PATH ?? '', ...keys.map((key) => [key, env[key]])])).digest('hex');
 }
+const GH_AUTH_ENV = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST'];
 
 /** One probe's last answer, reused until its TTL or an env change; `invalidate` forgets it. */
-export function cachedProbe(probe: () => Promise<BackendCheck>, now: () => number = Date.now): { get(): Promise<BackendCheck>; invalidate(): void } {
+export function cachedProbe(
+  probe: () => Promise<BackendCheck>,
+  now: () => number = () => Date.now(),
+  foundTtlMs = FOUND_PROBE_TTL_MS,
+): { get(): Promise<BackendCheck>; invalidate(): void } {
   let cached: { at: number; key: string; check: BackendCheck } | undefined;
   let generation = 0;
+  let roundKey: string | undefined;
   const round = sharedRound(probe);
   return {
     get() {
       const key = probeEnvKey();
-      const ttl = cached?.check.available ? FOUND_PROBE_TTL_MS : MISSING_PROBE_TTL_MS;
+      const ttl = cached?.check.available ? foundTtlMs : MISSING_PROBE_TTL_MS;
       if (cached && cached.key === key && now() - cached.at < ttl) return Promise.resolve(cached.check);
+      // A round started under another env answers for that env: never join it, never cache it.
+      if (roundKey !== undefined && roundKey !== key) {
+        generation++;
+        round.invalidate();
+      }
+      roundKey = key;
       const started = generation;
       return round.get().then((check) => {
         if (started === generation) cached = { at: now(), key, check };
@@ -98,8 +113,10 @@ export function cachedProbe(probe: () => Promise<BackendCheck>, now: () => numbe
 
 const cachedProbes = [
   probeClaude, probeCodex, probeOpencode, probeCursor, probePi, probeJunie, probeAntigravity,
-  probeCopilot, probeOmp, probeGemini, probeKimi, probeGh, probeGit,
-].map((probe) => cachedProbe(probe));
+  probeCopilot, probeOmp, probeGemini, probeKimi,
+].map((probe) => cachedProbe(probe))
+  // gh's "available" means signed in: a logout or a revoked token shows within a minute.
+  .concat(cachedProbe(probeGh, () => Date.now(), MISSING_PROBE_TTL_MS), cachedProbe(probeGit));
 
 const environmentRound = sharedRound(() => Promise.all(cachedProbes.map((probe) => probe.get())));
 
