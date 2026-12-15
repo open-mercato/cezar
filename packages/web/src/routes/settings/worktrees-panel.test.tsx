@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
 
 import { createQueryClient } from '@/api/query-client'
+import { WORKTREE_SIZE_POLL_MS } from '@/api/queries'
 import type { WorktreesResponse, WorktreeLifecycleSummary } from '@open-mercato/cezar-api-client'
 import { Toaster, resetToasts } from '@/components/ui/toaster'
 import { WorktreesPanel } from './worktrees-panel'
@@ -108,14 +109,43 @@ describe('Settings → Resources: worktrees panel (#483)', () => {
     expect(requests.filter((r) => r.method === 'GET' && r.url === '/api/v1/worktrees')).toHaveLength(1)
   })
 
-  it('polls again while a size is still being measured, then fills it in', async () => {
-    serve(sample)
-    renderPanel()
-    await waitFor(() => expect(rows()).toHaveLength(2))
-    const measured: WorktreesResponse = { ...sample, worktrees: sample.worktrees.map((w) => ({ ...w, sizeBytes: 1024 * 1024 })), totalBytes: 2 * 1024 * 1024 }
-    serve(measured)
-    await waitFor(() => expect(document.body.textContent).toContain('2 MB'), { timeout: 7_000 })
-  }, 10_000)
+  describe('size polling', () => {
+    const gets = () => requests.filter((r) => r.method === 'GET' && r.url === '/api/v1/worktrees').length
+    const measuring: WorktreesResponse = { ...sample, sizesPending: true }
+
+    afterEach(() => vi.useRealTimers())
+
+    it('polls while the server is still measuring, then fills the sizes in', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      serve(measuring)
+      renderPanel()
+      await waitFor(() => expect(rows()).toHaveLength(2))
+      serve({ ...sample, worktrees: sample.worktrees.map((w) => ({ ...w, sizeBytes: 1024 * 1024 })), totalBytes: 2 * 1024 * 1024 })
+      await act(() => vi.advanceTimersByTimeAsync(WORKTREE_SIZE_POLL_MS + 100))
+      await waitFor(() => expect(document.body.textContent).toContain('2 MB'))
+    })
+
+    it('does not poll when sizes stay null and nothing is measuring (no du, e.g. Windows)', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      serve(sample)
+      renderPanel()
+      await waitFor(() => expect(rows()).toHaveLength(2))
+      await act(() => vi.advanceTimersByTimeAsync(WORKTREE_SIZE_POLL_MS * 4))
+      expect(gets()).toBe(1)
+    })
+
+    it('stops polling once the budget runs out, even if the server keeps measuring', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      serve(measuring)
+      renderPanel()
+      await waitFor(() => expect(rows()).toHaveLength(2))
+      await act(() => vi.advanceTimersByTimeAsync(20 * 60_000))
+      const afterBudget = gets()
+      expect(afterBudget).toBeGreaterThan(1)
+      await act(() => vi.advanceTimersByTimeAsync(WORKTREE_SIZE_POLL_MS * 4))
+      expect(gets()).toBe(afterBudget)
+    })
+  })
 
   it('Delete calls the per-run remove-worktree route (after confirming the dialog)', async () => {
     serve(sample)

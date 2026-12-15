@@ -401,7 +401,7 @@ import {
 import { checkoutGitStatus } from '../workflows/landing.ts';
 import { deleteUpload, readUpload, writeUpload } from '../uploads.ts';
 import { diskHealth } from './disk-health.ts';
-import { cachedDirSize } from '../disk-space.ts';
+import { cachedDirSize, isDirSizePending } from '../disk-space.ts';
 import { DiskGuard, type DiskGuardStatus } from '../runs/disk-guard.ts';
 import { workspaceDiskGuardDeps } from '../runs/disk-guard-workspace.ts';
 import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, pruneOrphans, removeWorktree, resolveBaseRef, worktreeDiff, worktreeDiffStat, worktreeSizeBytes } from '../git-worktree.ts';
@@ -7866,7 +7866,8 @@ export function createAppParts(deps: ServerDeps) {
       const totalBytes = worktrees.some((w) => w.sizeBytes === null)
         ? null
         : worktrees.reduce((sum, w) => sum + (w.sizeBytes ?? 0), 0);
-      return c.json({ worktrees, totalBytes, keep, idleDays });
+      const sizesPending = runs.some((r, i) => worktrees[i]!.sizeBytes === null && isDirSizePending(r.worktreePath as string));
+      return c.json({ worktrees, totalBytes, keep, idleDays, ...(sizesPending ? { sizesPending: true as const } : {}) });
     })
 
     .post('/worktrees/reclaim', jsonZodValidator(reclaimWorktreesInputSchema, { absent: ({}), message: 'invalid body' }), async (c) => {

@@ -80,6 +80,7 @@ describe('the worktrees API', () => {
       }>;
       totalBytes: number | null;
       keep: number;
+      sizesPending?: true;
     };
 
   it('lists materialized worktrees with sizes, the keep-limit, and a reclaimable flag', async () => {
@@ -101,12 +102,14 @@ describe('the worktrees API', () => {
     expect(byRun[doneId]!.branch).toMatch(/^cez\//);
     expect(byRun[doneId]!.sizeBytes).toBeNull();
     expect(body.totalBytes).toBeNull();
+    expect(body.sizesPending).toBe(true);
     await vi.waitFor(async () => {
       const later = await getWorktrees();
       expect(later.worktrees.every((w) => typeof w.sizeBytes === 'number')).toBe(true);
       expect(later.totalBytes).not.toBeNull();
+      expect(later).not.toHaveProperty('sizesPending');
     }, { timeout: 10_000 });
-  });
+  }, 15_000);
 
   it('reflects the configured keep-limit', async () => {
     writeFileSync(join(repoRoot, '.ai/cezar/config.json'), JSON.stringify({ worktreeRetention: 2 }), 'utf8');
