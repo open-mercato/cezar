@@ -27,7 +27,7 @@ describe('task reads', () => {
       { type: 'user-message', text: 'Add two scenarios', ts: 't0' },
       { type: 'tool-call', name: 'Read' },
       { type: 'text', text: 'Added Ready', ts: 't1' },
-      { type: 'text', text: 'x'.repeat(3_000), ts: 't2' },
+      { type: 'text', text: `Start ${'x'.repeat(3_000)} final answer`, ts: 't2' },
       { type: 'text', text: 'Added Blocked scenario', ts: 't3' },
     ];
     writeFileSync(join(dataDir, 'runs', 'r1.ndjson'), `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`);
@@ -35,6 +35,9 @@ describe('task reads', () => {
     expect(all.messages.map((message) => message.role)).toEqual(['user', 'assistant', 'assistant', 'assistant']);
     expect(all.messages[2]).toMatchObject({ truncated: true });
     expect(all.messages[2]!.text.length).toBeLessThan(1_600);
+    // An assistant message keeps its conclusion, and a short head for context.
+    expect(all.messages[2]!.text.startsWith('Start ')).toBe(true);
+    expect(all.messages[2]!.text.endsWith(' final answer')).toBe(true);
     const grep = taskMessages(dataDir, 'r1', { grep: 'SCENARIO', limit: 1 });
     expect(grep).toEqual({ runId: 'r1', messages: [{ role: 'assistant', text: 'Added Blocked scenario', at: 't3' }], omitted: 1 });
     expect(taskMessages(dataDir, 'missing')).toEqual({ runId: 'missing', messages: [] });

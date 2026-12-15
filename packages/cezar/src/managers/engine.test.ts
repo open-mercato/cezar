@@ -7721,6 +7721,24 @@ describe('ManagerEngine', () => {
       expect(assistants(id).at(-1)).toMatchObject({ ask, sourceTasks: [{ projectId: 'alpha', runId: 'new-run' }] });
     });
 
+    it('a turn may Read task worktrees and assets kept outside the project root, after the roots', async () => {
+      const outside = mkdtempSync(join(tmpdir(), 'cez-manager-outside-'));
+      try {
+        const tree = join(outside, 'tree');
+        const data = join(outside, 'data');
+        mkdirSync(tree);
+        mkdirSync(join(data, 'artifacts'), { recursive: true });
+        runs.push(run({ id: 'outside-task', worktreePath: tree }));
+        const engine = makeEngine({ projects: async () => [{ ...connected, root, dataDir: data, runs: () => runs }] });
+        const id = await create(engine, 0);
+        engine.send(id, 'What did the task make?');
+        await settled(engine);
+        expect(backend.specs[0]?.additionalDirectories).toEqual([root, join(data, 'artifacts'), tree]);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+
     it('task detail, files and log read a task\'s worktree, assets and messages', async () => {
       const tree = join(root, '.ai', 'cezar', 'worktrees', 'tree-task');
       mkdirSync(tree, { recursive: true });

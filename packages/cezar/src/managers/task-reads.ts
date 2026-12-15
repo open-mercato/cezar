@@ -19,6 +19,14 @@ export function taskDataDir(source: { root: string; dataDir?: string }): string 
   return source.dataDir ?? join(source.root, '.ai', 'cezar');
 }
 
+/** A user message keeps its start (the ask); an assistant one its end (the conclusion), like
+ *  `lastAssistantText`, plus a short head for context. */
+function trimmed(role: 'user' | 'assistant', text: string): string {
+  if (role === 'user') return `${text.slice(0, MESSAGE_CHARS)}…`;
+  const head = 300;
+  return `${text.slice(0, head)}\n…\n${text.slice(-(MESSAGE_CHARS - head))}`;
+}
+
 /** Messages to and from the task, oldest first: the newest `limit` that contain `grep`. */
 export function taskMessages(dataDir: string, runId: string, opts: { limit?: number; grep?: string } = {}): ManagerTaskLog {
   const all: ManagerTaskLog['messages'] = [];
@@ -51,7 +59,7 @@ export function taskMessages(dataDir: string, runId: string, opts: { limit?: num
   const matching = needle ? all.filter((message) => message.text.toLowerCase().includes(needle)) : all;
   const limit = opts.limit ?? DEFAULT_LIMIT;
   const kept = matching.slice(-limit).map((message) => message.text.length > MESSAGE_CHARS
-    ? { ...message, text: `${message.text.slice(0, MESSAGE_CHARS)}…`, truncated: true as const }
+    ? { ...message, text: trimmed(message.role, message.text), truncated: true as const }
     : message);
   const omitted = matching.length - kept.length;
   return { runId, messages: kept, ...(omitted > 0 ? { omitted } : {}) };
