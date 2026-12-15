@@ -1283,7 +1283,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               </div>
             ) : null}
             {/* An open task has its own composer. A card takes what the chat leaves and scrolls inside (item-937413). */}
-            <div ref={floatingComposer} data-slot="goal-composer" className={cn('mx-auto flex min-h-0 min-w-0 w-full flex-col px-3 pb-3 md:px-6', floating ? 'pointer-events-auto max-w-[720px] pb-4 [&_[data-slot=goal-reply]]:rounded-2xl [&_[data-slot=goal-reply]]:shadow-[0_8px_32px_rgba(0,0,0,0.35)]' : 'max-w-[860px]')}>
+            {/* Floating or not, the same box as the chat view's composer: only the float and shadow differ (item-58820a). */}
+            <div ref={floatingComposer} data-slot="goal-composer" className={cn('mx-auto flex min-h-0 min-w-0 w-full max-w-[860px] flex-col px-3 pb-3 md:px-6', floating && 'pointer-events-auto [&_[data-slot=goal-reply]]:rounded-2xl [&_[data-slot=goal-reply]]:shadow-[0_8px_32px_rgba(0,0,0,0.35)]')}>
               <GoalHandoffs goal={goal} />
               {!done && !held ? <SkippedCardsLink rows={skippedRows(manager.id, skipView.skipped)} onReopen={reopenSkipped} className="mb-1 self-start" /> : null}
               {(chatVisible || floating) && goalWorking && !replyLineOccupied ? (

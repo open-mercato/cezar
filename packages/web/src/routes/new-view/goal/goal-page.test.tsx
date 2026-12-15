@@ -623,6 +623,10 @@ describe('GoalPage on a phone', () => {
     expect(side().className).toContain('absolute')
     expect(column().hidden).toBe(true)
     expect(side().querySelector('[data-slot="goal-reply-box"]')).toBeTruthy()
+    // The same box as the chat view's composer (item-58820a).
+    const box = side().querySelector<HTMLElement>('[data-slot="goal-composer"]')!
+    expect(box.className).toContain('max-w-[860px]')
+    expect(box.className).not.toMatch(/max-w-\[720px\]|pb-4/)
     fireEvent.change(screen.getByRole('textbox', { name: 'Reply' }), { target: { value: 'Looks good' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(side().hasAttribute('data-floating')).toBe(false))
