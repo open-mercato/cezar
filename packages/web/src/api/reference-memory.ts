@@ -6,7 +6,8 @@ import { isReferenceStatus } from '@/lib/reference-status'
  * desktop app restarts so a chip paints its last colour on the first frame.
  *
  * Two layers, both bounded:
- * - a `Map` in insertion order as the hot LRU (a read or write moves the key to the young end);
+ * - a `Map` in insertion order as the hot LRU, ordered by last LEARNED (a changed answer, or an
+ *   unchanged one past the hourly re-date, moves the key to the young end; `get` stays pure);
  * - one `localStorage` snapshot, read ONCE at startup and written debounced, off the chip path.
  *
  * A remembered value is only a starting colour: every chip's query still fetches on mount and any
@@ -147,16 +148,23 @@ export function createReferenceMemory(options: {
   } catch {
     persisted = []
   }
-  const memory = new Map<string, RememberedReference>()
-  for (const [key, entry] of [...legacyEntries(start), ...persisted].sort((a, b) => a[1].at - b[1].at)) {
-    memory.delete(key)
-    memory.set(key, entry)
-  }
-  trim()
-
+  const memory = new Map<string, RememberedReference>(persisted)
   // Keys learned in THIS tab since the last write; the write merges them over what other tabs saved.
   const dirty = new Set<string>()
   let timer: ReturnType<typeof setTimeout> | undefined
+
+  // The legacy payload carries no dates, so it only fills keys the snapshot lacks, then is consumed
+  // and written through: adopted once, never again over a newer answer.
+  const adopted = legacyEntries(start).filter(([key]) => !memory.has(key))
+  for (const [key, entry] of adopted) memory.set(key, entry)
+  trim()
+  try {
+    const session = storage('sessionStorage')
+    for (const key of Object.values(LEGACY_SESSION_KEYS)) session?.removeItem(key)
+  } catch {
+    // Nothing to consume.
+  }
+  for (const [key] of adopted) if (memory.has(key)) schedule(key)
 
   function trim(): void {
     while (memory.size > max) {

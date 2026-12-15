@@ -142,6 +142,20 @@ describe('reference memory', () => {
     window.sessionStorage.setItem('cez.reference-statuses.v1', JSON.stringify([['proj\u0000PR#9', 'merged']]))
     window.sessionStorage.setItem('cez.reference-kinds.v1', JSON.stringify([['proj\u0000PR#9', 'Issue']]))
     expect(make().get('proj\u0000PR#9')).toMatchObject({ status: 'merged', kind: 'Issue' })
+    expect(window.sessionStorage.getItem('cez.reference-statuses.v1')).toBeNull()
+    expect(window.sessionStorage.getItem('cez.reference-kinds.v1')).toBeNull()
+    vi.advanceTimersByTime(100)
+    // Written through, so the next start still has it without the legacy payload.
+    expect(make().get('proj\u0000PR#9')).toMatchObject({ status: 'merged', kind: 'Issue' })
+  })
+
+  it('never lets the undated legacy payload override a newer persisted answer', () => {
+    const first = make()
+    first.learn('proj\u0000PR#9', { status: 'merged' })
+    first.flush()
+    now += DAY
+    window.sessionStorage.setItem('cez.reference-statuses.v1', JSON.stringify([['proj\u0000PR#9', 'ready']]))
+    expect(make().get('proj\u0000PR#9')).toMatchObject({ status: 'merged' })
   })
 
   it('degrades to memory only when storage refuses writes', () => {
