@@ -502,6 +502,7 @@ export function forgetGithubListCache(): void {
   branchPrCache.clear();
   enterpriseHostByRoot.clear();
   mergeStateCache.clear();
+  mergePolicyCache.clear();
   for (const [key, entry] of mergeQueueCache) {
     if (entry.status !== 'queued') mergeQueueCache.delete(key);
   }
@@ -2107,6 +2108,8 @@ export interface ResolvedReference {
   supersededBy?: string;
   /** Cached CI check rollup (`passing` / `failing` / `pending`), when present on the PR head commit. */
   checks?: 'passing' | 'failing' | 'pending';
+  /** Newest head commit, review or review request on an open PR; dates the idle back-off. */
+  activeAt?: string;
 }
 
 function exactSupersession(pr: GhRefStatusPr): string | undefined {
@@ -2212,6 +2215,11 @@ export async function fetchRefStatuses(
             ...(mergeReady ? { mergeReady: true } : {}),
             ...((pr.mergedAt ?? pr.closedAt) ? { endedAt: (pr.mergedAt ?? pr.closedAt)! } : {}),
             ...(checks ? { checks } : {}),
+            ...(pr.state === 'OPEN' ? withActiveAt([
+              head?.committedDate,
+              pr.reviews?.nodes[0]?.submittedAt,
+              ...(pr.timelineItems?.nodes ?? []).map((item) => item?.createdAt),
+            ]) : {}),
           };
         } else if (node.__typename === 'Issue') {
           const issue = ghRefStatusIssueSchema.parse(node);
@@ -2278,6 +2286,10 @@ export function forgetRefStatus(repoRoot: string, number: number): void {
   refStatusCache.delete(refStatusKey(repoRoot, number));
   for (const key of refStatusCache.keys()) {
     if (key.startsWith(`${repoRoot}\0`) && key.endsWith(`#${number}`)) refStatusCache.delete(key);
+  }
+  // The merge box too: after cezar's own push or merge its next read must be live.
+  for (const key of mergeStateCache.keys()) {
+    if (key.startsWith(`${repoRoot}\0`) && key.endsWith(`/pull/${number}`)) mergeStateCache.delete(key);
   }
   forgetBranchPrs(repoRoot);
 }
@@ -2372,6 +2384,27 @@ export function refNumberFromUrl(url: string): number | null {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+function withActiveAt(dates: ReadonlyArray<string | null | undefined>): { activeAt?: string } {
+  let newest: number | undefined;
+  for (const date of dates) {
+    const at = date ? Date.parse(date) : Number.NaN;
+    if (Number.isFinite(at) && (newest === undefined || at > newest)) newest = at;
+  }
+  return newest === undefined ? {} : { activeAt: new Date(newest).toISOString() };
+}
+
+/** An open PR or issue nobody has touched for an hour, with no CI running, is re-read every three
+ *  minutes instead of every minute: the chips of a project's idle backlog were most of the
+ *  `gh api graphql` traffic of a cockpit left open all day. */
+const REF_STATUS_IDLE_AFTER_MS = 60 * 60_000;
+const REF_STATUS_IDLE_TTL = 3 * 60_000;
+
+function refStatusIdle(entry: ResolvedReference, now: number): boolean {
+  if (entry.kind === 'issue') return true;
+  if (entry.checks === 'pending' || entry.mergeable === 'unknown' || !entry.activeAt) return false;
+  return now - Date.parse(entry.activeAt) >= REF_STATUS_IDLE_AFTER_MS;
+}
+
 /** A closed issue or an abandoned PR can be REOPENED, so this is long rather than forever — but
  *  it is the rare event, and re-asking a hundred settled references every minute to catch it is
  *  the wrong trade. */
@@ -2413,7 +2446,7 @@ function refStatusTtl(entry: ResolvedReference | null, unknownSince?: number, no
     case 'not-planned':
       return REF_STATUS_CLOSED_TTL;
     default:
-      return CACHE_MS;
+      return refStatusIdle(entry, now) ? REF_STATUS_IDLE_TTL : CACHE_MS;
   }
 }
 
@@ -3746,8 +3779,31 @@ export function detectGithubCached(repoRoot: string): ForgeAvailability | null {
 }
 
 const mergeStateCache = new Map<string, { at: number; value: ForgePrMergeStateResult }>();
+/** One read per PR at a time: two merge boxes, a chat card and a manager check share it. */
+const mergeStateReads = new Map<string, Promise<ForgePrMergeStateResult>>();
 const mergeInflight = new Set<string>();
 const MERGE_CACHE_MS = 15_000;
+
+/** Branch protection, rulesets and the repository's merge methods change rarely, yet every merge
+ *  state refresh read all of them (five REST calls). One answer now serves a repository and base
+ *  for five minutes; an explicit refresh or a merge still reads them live. */
+const MERGE_POLICY_TTL_MS = 5 * 60_000;
+const MERGE_POLICY_CACHE_MAX = 200;
+const mergePolicyCache = new Map<string, { at: number; value: Promise<unknown> }>();
+
+/** Shared in flight and cached only when `keep` accepts the answer: a failed read is retried. */
+function cachedMergePolicy<T>(key: string, refresh: boolean, read: () => Promise<T>, keep: (value: T) => boolean): Promise<T> {
+  const hit = mergePolicyCache.get(key);
+  if (!refresh && hit && Date.now() - hit.at < MERGE_POLICY_TTL_MS) return hit.value as Promise<T>;
+  const value = read();
+  const entry = { at: Date.now(), value };
+  mergePolicyCache.delete(key);
+  mergePolicyCache.set(key, entry);
+  const drop = () => { if (mergePolicyCache.get(key) === entry) mergePolicyCache.delete(key); };
+  void value.then((answer) => { if (!keep(answer)) drop(); }, drop);
+  while (mergePolicyCache.size > MERGE_POLICY_CACHE_MAX) mergePolicyCache.delete(mergePolicyCache.keys().next().value!);
+  return value;
+}
 // Longer than the CLI's dispatch timeout. The claim's mtime also dates legacy claims and survives a crash.
 const MERGE_CLAIM_GRACE_MS = 30_000;
 
@@ -4130,6 +4186,8 @@ async function branchUnprotected(repoRoot: string, repo: string, base: string, p
 /** Test hook — the merge-state cache would otherwise leak state across cases in one process. */
 export function __clearMergeStateCacheForTests(): void {
   mergeStateCache.clear();
+  mergeStateReads.clear();
+  mergePolicyCache.clear();
   mergeQueueCache.clear();
 }
 
@@ -4178,6 +4236,22 @@ export async function fetchPrMergeState(
   const key = mergeTargetKey(repoRoot, target);
   const hit = mergeStateCache.get(key);
   if (!refresh && hit && Date.now() - hit.at < MERGE_CACHE_MS) return hit.value;
+  const pending = refresh ? undefined : mergeStateReads.get(key);
+  if (pending) return pending;
+  const read = readPrMergeState(repoRoot, repoRef, number, refresh, target, key);
+  mergeStateReads.set(key, read);
+  void read.finally(() => { if (mergeStateReads.get(key) === read) mergeStateReads.delete(key); });
+  return read;
+}
+
+async function readPrMergeState(
+  repoRoot: string,
+  repoRef: GithubRepoRef,
+  number: number,
+  refresh: boolean,
+  target: string,
+  key: string,
+): Promise<ForgePrMergeStateResult> {
   try {
     // The core fields ONLY (#969) — `statusCheckRollup` is deliberately absent. It used to ride
     // along here, and on a token that cannot read its contexts `gh` exits 1 with empty stdout,
@@ -4194,10 +4268,14 @@ export async function fetchPrMergeState(
       await delay(mergeabilityRetryMs);
       parsedPr = await readPr();
     }
+    const policyKey = `${repoRoot}\0${`${repoRef.host ?? GITHUB_COM}/${repoRef.owner}/${repoRef.repo}`.toLowerCase()}`;
     const [policyOut, requirements, checks] = await Promise.all([
-      gh(repoRoot, ['api', `repos/${repoRef.owner}/${repoRef.repo}`, '--hostname', repoRef.host ?? GITHUB_COM])
-        .then((out) => ({ out })).catch((error: unknown) => ({ error })),
-      fetchMergeRequirements(repoRoot, repoRef, parsedPr.baseRefName),
+      cachedMergePolicy(`${policyKey}\0policy`, refresh,
+        () => gh(repoRoot, ['api', `repos/${repoRef.owner}/${repoRef.repo}`, '--hostname', repoRef.host ?? GITHUB_COM])
+          .then((out): { out: string } | { error: unknown } => ({ out })).catch((error: unknown) => ({ error })),
+        (answer) => 'out' in answer),
+      cachedMergePolicy(`${policyKey}\0rules\0${parsedPr.baseRefName}`, refresh,
+        () => fetchMergeRequirements(repoRoot, repoRef, parsedPr.baseRefName), (answer) => answer.readable),
       fetchMergeChecks(repoRoot, repoRef, number),
     ]);
     const exact = parsedPr.number === number && githubReviewPrRef(parsedPr.url)?.url.toLowerCase() === target.toLowerCase();

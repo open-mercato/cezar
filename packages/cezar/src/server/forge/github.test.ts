@@ -3158,6 +3158,40 @@ describe('fetchGithubRefStatus', () => {
     });
   });
 
+  const openPr = (activity: { committedAt: string; reviewRequestedAt?: string; rollup?: string }) =>
+    JSON.stringify({ data: { repository: { r0: {
+      __typename: 'PullRequest', state: 'OPEN', isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE',
+      commits: { nodes: [{ commit: { committedDate: activity.committedAt, statusCheckRollup: { state: activity.rollup ?? 'SUCCESS' } } }] },
+      reviews: { nodes: [] },
+      timelineItems: { nodes: activity.reviewRequestedAt ? [{ createdAt: activity.reviewRequestedAt, requestedReviewer: null }] : [] },
+    } } } });
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+  it('backs off to three minutes for an open PR idle for an hour, and serves it from cache meanwhile', async () => {
+    stubGh(openPr({ committedAt: ago(2 * 60 * 60_000) }));
+    const first = await fetchGithubRefStatus('/repo/recheck-idle', { prs: [7] });
+    expect(first.recheckAfterMs).toBe(3 * 60_000);
+    const calls = execFileMock.mock.calls.length;
+
+    vi.setSystemTime(new Date(Date.now() + 61_000));
+    await fetchGithubRefStatus('/repo/recheck-idle', { prs: [7] });
+    expect(execFileMock.mock.calls.length).toBe(calls);
+
+    vi.setSystemTime(new Date(Date.now() + 2 * 60_000));
+    await fetchGithubRefStatus('/repo/recheck-idle', { prs: [7] });
+    expect(execFileMock.mock.calls.length).toBeGreaterThan(calls);
+  });
+
+  it.each([
+    ['a commit pushed minutes ago', { committedAt: ago(5 * 60_000) }],
+    ['a review requested minutes ago', { committedAt: ago(2 * 60 * 60_000), reviewRequestedAt: ago(5 * 60_000) }],
+    ['checks still running', { committedAt: ago(2 * 60 * 60_000), rollup: 'PENDING' }],
+  ])('keeps the one-minute cadence for an open PR with %s', async (_label, activity) => {
+    stubGh(openPr(activity));
+    const out = await fetchGithubRefStatus(`/repo/recheck-active-${_label.replace(/\W+/g, "-")}`, { prs: [7] });
+    expect(out.recheckAfterMs).toBe(60_000);
+  });
+
   // The reported regression, and the reason mergeability is a tri-state rather than a boolean:
   // GitHub COMPUTES it when asked and answers `UNKNOWN` while the job runs, which is the normal
   // reply for the first seconds after every push. Cached as an answer for the usual minute, that
@@ -3579,6 +3613,78 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
     await fetchPrMergeState('/repo/no-wasted-call', repoRef, 353);
 
     expect(calls.some((c) => c.startsWith('api graphql') && c.includes('statusCheckRollup'))).toBe(false);
+  });
+
+  describe('sharing reads', () => {
+    const detail = () => ({ statusCheckRollup: [{ name: 'ci', conclusion: 'SUCCESS' }] });
+    const readable = {
+      detail,
+      protection: () => { throw notProtected('Branch not protected'); },
+      reviews: () => { throw notProtected('Branch not protected'); },
+    };
+    const policyReads = (calls: string[]) => calls.filter((c) => c.startsWith('api repos/') && !c.includes('/pulls'));
+
+    it('runs one read for concurrent requests about the same PR', async () => {
+      const calls = routeGh({ detail });
+      const [a, b, c] = await Promise.all([1, 2, 3].map(() => fetchPrMergeState('/repo/concurrent', repoRef, 353)));
+      expect(a).toBe(b);
+      expect(b).toBe(c);
+      expect(calls.filter((call) => call.includes(CORE_FIELDS))).toHaveLength(1);
+    });
+
+    it('reuses branch protection and merge policy for five minutes after the PR cache expires', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const calls = routeGh(readable);
+        await fetchPrMergeState('/repo/policy-cache', repoRef, 353);
+        const policy = policyReads(calls).length;
+        expect(policy).toBeGreaterThanOrEqual(4); // repo, two classic protection reads, rulesets
+
+        vi.setSystemTime(new Date(Date.now() + 16_000));
+        await fetchPrMergeState('/repo/policy-cache', repoRef, 353);
+        expect(calls.filter((call) => call.includes(CORE_FIELDS))).toHaveLength(2); // the PR is read again
+        expect(policyReads(calls)).toHaveLength(policy); // its base branch rules are not
+
+        vi.setSystemTime(new Date(Date.now() + 5 * 60_000));
+        await fetchPrMergeState('/repo/policy-cache', repoRef, 353);
+        expect(policyReads(calls).length).toBeGreaterThan(policy);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('reads the rules live on an explicit refresh', async () => {
+      const calls = routeGh(readable);
+      await fetchPrMergeState('/repo/policy-refresh', repoRef, 353);
+      const policy = policyReads(calls).length;
+      await fetchPrMergeState('/repo/policy-refresh', repoRef, 353, true);
+      expect(policyReads(calls)).toHaveLength(2 * policy);
+    });
+
+    it('does not cache rules it could not read', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const calls = routeGh({ detail, protection: () => { throw notAccessible('gh api …/protection/required_status_checks'); } });
+        await fetchPrMergeState('/repo/policy-unreadable', repoRef, 353);
+        const protection = () => calls.filter((call) => call.includes('/protection/required_status_checks')).length;
+        expect(protection()).toBe(1);
+        vi.setSystemTime(new Date(Date.now() + 16_000));
+        await fetchPrMergeState('/repo/policy-unreadable', repoRef, 353);
+        expect(protection()).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('drops the cached merge state of a PR cezar just pushed to or merged', async () => {
+      const calls = routeGh({ detail });
+      await fetchPrMergeState('/repo/policy-forget', repoRef, 353);
+      await fetchPrMergeState('/repo/policy-forget', repoRef, 353);
+      expect(calls.filter((call) => call.includes(CORE_FIELDS))).toHaveLength(1);
+      forgetRefStatus('/repo/policy-forget', 353);
+      await fetchPrMergeState('/repo/policy-forget', repoRef, 353);
+      expect(calls.filter((call) => call.includes(CORE_FIELDS))).toHaveLength(2);
+    });
   });
 
   describe('reading the base branch rules', () => {
