@@ -5710,9 +5710,10 @@ export class RunManager {
     const beforePreparation = this.store.getRun(runId);
     const gatedContinuation = !!beforePreparation?.worktreePath && await this.lifecycle.requiresGate(runId).catch(() => true);
     if (this.abandonCancelledStart(runId)) return;
+    let preparing: ActiveRun | undefined;
     if (beforePreparation?.worktreePath && gatedContinuation) {
       // Keep the original continuation intent durable before any script can start.
-      const preparing: ActiveRun = {
+      preparing = {
         ownerToken: effectiveOwnerToken, cancelled: false, interrupt: () => undefined,
         cwd: beforePreparation.worktreePath, autonomous: beforePreparation.autonomous === true, autoContinues: 0,
         supervisedContinues: 0, emptyTurnStreak: 0,
@@ -5732,6 +5733,19 @@ export class RunManager {
       if (this.abandonCancelledStart(runId)) return;
     }
     const record = this.store.getRun(runId);
+<<<<<<< HEAD
+=======
+    if (record?.worktree !== false && record?.worktreePath !== this.repoRoot) {
+      await this.restoreWorktreeDeps(runId, record?.worktreePath);
+      // A switch during the restore already queued the successor: this opening must not start.
+      // A gated opening is registered as `preparing`, so the switch stopped that state instead.
+      if (preparing && (preparing.cancelled || this.active.get(runId) !== preparing)) {
+        this.dropActive(runId, preparing);
+        return;
+      }
+      if (this.abandonCancelledStart(runId)) return;
+    }
+>>>>>>> 7d03d5a (fix(runs): keep a switched task's record in step with the agent that starts (#2847))
     const continuationReasoningEffort = agentModelsLocked(this.repoRoot)
       ? undefined
       : record?.steps.find((step) => step.id === stepId)?.reasoningEffort;
@@ -6231,7 +6245,12 @@ export class RunManager {
     // through `deliverMessage`, so it needs the SAME delivery-only `/skill` rewrite the
     // live path applies (#811). Delivery-only: the `user-message` event above already
     // persisted the user's original text, and the transcript must keep showing that.
+<<<<<<< HEAD
     await this.provisionTaskSkills(state, { slash: leadingSlashSkillName(prompt) });
+=======
+    const continueSkills = await this.provisionTaskSkills(state, { slash: leadingSlashSkillName(prompt), text: prompt });
+    const recordedPrompt = this.dispatchExtraPrompt(runId, await this.refreshedExtraPrompt(runId, record?.systemPrompt));
+>>>>>>> 7d03d5a (fix(runs): keep a switched task's record in step with the agent that starts (#2847))
     // Preparation awaits can outlive consent or this state's ownership. Revalidate after
     // the last await, before consuming inbox messages or opening a provider session.
     if (this.disposed || state.cancelled || this.active.get(runId) !== state) {
@@ -6261,7 +6280,12 @@ export class RunManager {
       ? `${context}\n\n---\n\n## New user instruction\n${openingPrompt}`
       : openingPrompt;
     state.grantedAttachmentLibrary = this.prepareAttachmentLibrary();
+<<<<<<< HEAD
     const recordedPrompt = await this.refreshedExtraPrompt(runId, record?.systemPrompt);
+=======
+    this.clearTestCommandRecord(runId);
+    const planUsage = this.planUsageTracker(runId, continueProfile.planUsageAccount);
+>>>>>>> 7d03d5a (fix(runs): keep a switched task's record in step with the agent that starts (#2847))
     const launch = (launchSessionId: string, resume: boolean, context: string | undefined): AgentSession => {
       const contextualOpeningPrompt = withContext(context);
       const started = runner.startSession(
@@ -6516,6 +6540,11 @@ export class RunManager {
     } catch {
       // An unresolvable task-level model surfaces loudly at the step below; the
       // metadata echo stays absent rather than guessing.
+    }
+    // A switch during the awaits above already requeued the run: `running` would strand it.
+    if (state.cancelled) {
+      this.dropActive(runId, state);
+      return;
     }
     this.store.updateRun(runId, {
       status: 'running',
