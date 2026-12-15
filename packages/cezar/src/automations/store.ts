@@ -15,6 +15,7 @@ import { renameSyncWithRetry } from '../fs-rename.ts';
 import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
 import { join } from 'node:path';
 import type { AutomationInFlightRun } from './paused-work.ts';
+import { removePrepareState } from './prepare-lifecycle.ts';
 import {
   automationDefinitionSchema,
   automationDefinitionsFileSchema,
@@ -29,9 +30,11 @@ import {
 import type { GithubCandidate } from './github-poller.ts';
 import type { TrackerAutomationCandidate } from './tracker-poller.ts';
 
-const DEFINITIONS = 'automations.json';
+export const AUTOMATION_DEFINITIONS = 'automations.json';
 /** Prepare-script definitions, mirrored (spec 2026-12-15-automation-prepare-scripts § Downgrade). */
-const ACTIONS = 'automations-actions.json';
+export const AUTOMATION_ACTIONS = 'automations-actions.json';
+const DEFINITIONS = AUTOMATION_DEFINITIONS;
+const ACTIONS = AUTOMATION_ACTIONS;
 const STATE = 'automation-state.json';
 const RECEIPTS = 'automation-receipts.ndjson';
 const LOG = 'automation-log.ndjson';
@@ -67,6 +70,7 @@ export class AutomationStore {
   private definitions = new Map<string, AutomationDefinition>();
   private warned = new Set<string>();
   private logSeq = 0;
+  private logCache?: { version: string; rows: AutomationLogRecord[] };
   private readonly now: () => Date;
   private readonly secrets = collectSecretValues();
 
@@ -280,12 +284,15 @@ export class AutomationStore {
     if (!mutation) throw new Error('automation mutation conflict: a launch is in progress');
     try {
       this.loadDefinitions();
-      if (!this.definitions.delete(id)) return false;
+      const definition = this.definitions.get(id);
+      if (!definition) return false;
+      this.definitions.delete(id);
       this.definitionsFile.tombstones = {
         ...this.definitionsFile.tombstones,
         [id]: this.now().toISOString(),
       };
       this.persistDefinitions();
+      removePrepareState(this.dataDir, id);
       return true;
     } finally { this.loadDefinitions(); mutation.release(); }
   }
@@ -381,7 +388,7 @@ export class AutomationStore {
 
   logs(options: { automationId?: string; result?: AutomationLogRecord['result']; event?: AutomationLogRecord['event']; since?: string; cursor?: number; limit?: number } = {}): AutomationLogRecord[] {
     const limit = Math.min(Math.max(options.limit ?? 100, 1), 100);
-    return this.readNdjson(LOG, automationLogRecordSchema)
+    return this.logRows()
       .filter((row) => !options.automationId || row.automationId === options.automationId)
       .filter((row) => !options.result || row.result === options.result)
       .filter((row) => !options.event || row.event === options.event)
@@ -393,7 +400,37 @@ export class AutomationStore {
 
   /** Every row since `since`, uncapped: a week's stats must see every round, not the newest 100. */
   logsSince(since: string): AutomationLogRecord[] {
-    return this.readNdjson(LOG, automationLogRecordSchema).filter((row) => row.ts >= since);
+    return this.logRows().filter((row) => row.ts >= since);
+  }
+
+  /** One snapshot and one pass for the list's capped per-automation history and uncapped stats. */
+  listLogRows(ids: readonly string[], since: string): { latestById: Map<string, AutomationLogRecord[]>; statsRows: AutomationLogRecord[] } {
+    const latestById = new Map(ids.map(id => [id, [] as AutomationLogRecord[]]));
+    const statsRows: AutomationLogRecord[] = [];
+    const rows = this.logRows();
+    for (let index = rows.length - 1; index >= 0; index--) {
+      const row = rows[index]!;
+      const recent = latestById.get(row.automationId);
+      const inPage = recent !== undefined && recent.length < 100;
+      if (inPage) recent.push(row);
+      if (inPage || row.ts >= since) statsRows.push(row);
+    }
+    return { latestById, statsRows };
+  }
+
+  private logRows(): AutomationLogRecord[] {
+    let version: string;
+    try {
+      const { dev, ino, size, mtimeNs, ctimeNs } = statSync(join(this.dataDir, LOG), { bigint: true });
+      version = `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+    } catch {
+      this.logCache = undefined;
+      return this.readNdjson(LOG, automationLogRecordSchema);
+    }
+    if (this.logCache?.version === version) return this.logCache.rows;
+    const rows = this.readNdjson(LOG, automationLogRecordSchema);
+    this.logCache = { version, rows };
+    return rows;
   }
 
   compact(): void {
@@ -402,12 +439,12 @@ export class AutomationStore {
       (row) => Date.parse(row.updatedAt) >= cutoff || (this.get(row.automationId)?.kind === 'tracker'),
     );
     this.rewriteNdjson(RECEIPTS, latest);
-    const logs = this.readNdjson(LOG, automationLogRecordSchema);
+    const logs = this.logRows();
     this.rewriteNdjson(LOG, logs.slice(-10_000));
   }
 
   maybeCompact(): void {
-    if (this.receipts().length > 20_000 || this.readNdjson(LOG, automationLogRecordSchema).length > 10_500) {
+    if (this.receipts().length > 20_000 || this.logRows().length > 10_500) {
       this.compact();
     }
   }
@@ -422,7 +459,11 @@ export class AutomationStore {
   }
 
   preparingRun(id: string): AutomationInFlightRun | undefined {
-    const owner = readLeaseMetadata(this.prepareLeasePath(id));
+    const path = this.prepareLeasePath(id);
+    try {
+      if (Date.now() - statSync(`${path}${GUARD_SUFFIX}`).mtimeMs >= GUARD_STALE_MS) return undefined;
+    } catch { return undefined; }
+    const owner = readLeaseMetadata(path);
     if (!owner?.pid || !(this.options.processAlive ?? isProcessAlive)(owner.pid)) return undefined;
     return { status: 'preparing', ...(owner.occurrenceAt ? { occurrenceAt: owner.occurrenceAt } : {}), ...(owner.trigger ? { trigger: owner.trigger } : {}) };
   }
@@ -472,7 +513,9 @@ export class AutomationStore {
       const existed = existsSync(path);
       const previous = existed ? readLeaseMetadata(path) : undefined;
       const ageMs = existed ? Math.max(0, this.now().getTime() - statSync(path).mtimeMs) : 0;
-      if (previous?.pid === process.pid || (previous?.pid && (this.options.processAlive ?? isProcessAlive)(previous.pid))) {
+      // Prepare leases take their liveness from the heartbeat. Once the guard is ours,
+      // old metadata can name a recycled PID and must not prevent recovery.
+      if (!occurrence && (previous?.pid === process.pid || (previous?.pid && (this.options.processAlive ?? isProcessAlive)(previous.pid)))) {
         throw new Error('lease is held by a live process');
       }
       if (existed && !previous?.pid && ageMs < staleAfterMs) {
@@ -502,7 +545,7 @@ export class AutomationStore {
       version: 1,
       states: {},
     });
-    const logs = this.readNdjson(LOG, automationLogRecordSchema);
+    const logs = this.logRows();
     this.logSeq = logs.at(-1)?.seq ?? 0;
   }
 
@@ -512,23 +555,13 @@ export class AutomationStore {
       version: 1,
       automations: [],
     });
-    const rawIds = new Set<string>();
-    for (const raw of this.definitionsFile.automations) {
-      const id = rawId(raw);
-      if (id) rawIds.add(id);
-      const parsed = automationDefinitionSchema.safeParse(decodeDefinition(raw));
+    const mirror = existsSync(join(this.dataDir, ACTIONS))
+      ? this.readJson(ACTIONS, automationDefinitionsFileSchema, { version: 1, automations: [] })
+      : undefined;
+    for (const raw of definitionRows(this.definitionsFile, mirror)) {
+      const parsed = automationDefinitionSchema.safeParse(raw);
       if (parsed.success) this.definitions.set(parsed.data.id, parsed.data);
       else this.warnOnce('definitions', 'Ignored an invalid GitHub automation definition.');
-    }
-    // An older cezar cannot read a prepare definition, so its next write drops the row. The
-    // mirror brings it back: the older version never showed it, so it cannot have deleted it.
-    if (!existsSync(join(this.dataDir, ACTIONS))) return;
-    const mirror = this.readJson(ACTIONS, automationDefinitionsFileSchema, { version: 1, automations: [] });
-    for (const raw of mirror.automations) {
-      const id = rawId(raw);
-      if (!id || rawIds.has(id) || this.isTombstoned(id)) continue;
-      const parsed = automationDefinitionSchema.safeParse(decodeDefinition(raw));
-      if (parsed.success && parsed.data.prepare) this.definitions.set(parsed.data.id, parsed.data);
     }
   }
 
@@ -717,6 +750,21 @@ function rawId(raw: unknown): string | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const id = (raw as Record<string, unknown>).id;
   return typeof id === 'string' && id ? id : undefined;
+}
+
+/** Recover rows dropped by an older cezar. An explicit primary row or deletion always wins. */
+export function definitionRows(primary: DefinitionsFile, mirror?: DefinitionsFile): unknown[] {
+  const rows = primary.automations.map(decodeDefinition);
+  const ids = new Set(primary.automations.map(rawId));
+  for (const raw of mirror?.automations ?? []) {
+    const id = rawId(raw);
+    if (!id || ids.has(id) || Object.hasOwn(primary.tombstones ?? {}, id)) continue;
+    const parsed = automationDefinitionSchema.safeParse(decodeDefinition(raw));
+    if (!parsed.success || !parsed.data.prepare) continue;
+    rows.push(parsed.data);
+    ids.add(id);
+  }
+  return rows;
 }
 
 /**

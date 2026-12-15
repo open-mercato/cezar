@@ -94,6 +94,15 @@ describe('cez automation', () => {
       expect(await runAutomationCommand(['run', 'a1'], env, h.io)).toBe(0);
       expect(h.out[0]).toContain('its prepare script is running');
     });
+
+    it('sends the saved automation id when trying a definition', async () => {
+      const h = harness([
+        { status: 200, body: { automation: { id: 'a1', prepare: { run: 'true', pins: [] }, task: { prompt: 'Review input' } } } },
+        { status: 200, body: { verdict: 'nothing', agentStarts: false, exitCode: 0, timedOut: false, durationMs: 1, stdout: '', stderr: '' } },
+      ]);
+      expect(await runAutomationCommand(['try', 'a1'], env, h.io)).toBe(0);
+      expect(JSON.parse(String(h.calls[1]?.init?.body))).toEqual({ automationId: 'a1', prepare: { run: 'true' }, prompt: 'Review input' });
+    });
   });
 
   describe('report to a manager', () => {

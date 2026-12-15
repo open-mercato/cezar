@@ -8,6 +8,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   PREPARE_OUTPUT_DEFAULT_KB,
@@ -30,6 +31,9 @@ import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts'
 import { signalCheckGroup, spawnCheck } from '../workflows/check-process.ts';
 import { CheckOutputBuffer, stripAnsi } from '../workflows/check-step.ts';
 import { chooseForkBase } from '../git-worktree.ts';
+import { prepareStatePath } from './prepare-lifecycle.ts';
+import { PrepareOutputRedactor } from './prepare-output.ts';
+import { isProcessIdentityAlive, ownHostedProcessIdentity, type ProcessIdentity } from '../runtime/process-identity.ts';
 
 /** JSON mode parses stdout whole; past this the round fails rather than parse a cut document. */
 export const PREPARE_STDOUT_LIMIT = 1024 * 1024;
@@ -37,6 +41,7 @@ const STDERR_CAP = 20_000;
 const KILL_GRACE_MS = 10_000;
 const LOG_TAIL = 2_000;
 const FILE_SHOW_CAP = 64 * 1024;
+const PREPARE_TREES_DIR = 'automation-worktrees';
 
 export interface PrepareProcessResult {
   exitCode: number;
@@ -51,14 +56,21 @@ export interface PrepareProcessResult {
 }
 
 /** Spawn the command and collect both streams apart. Never throws. */
-export function runPrepareProcess(options: { command: string; cwd: string; env: NodeJS.ProcessEnv; timeoutSec: number }): Promise<PrepareProcessResult> {
+export async function runPrepareProcess(options: { command: string; cwd: string; env: NodeJS.ProcessEnv; timeoutSec: number; signal?: AbortSignal }): Promise<PrepareProcessResult> {
+  const { signal } = options;
+  signal?.throwIfAborted();
+  const secrets = [...new Set([...collectSecretValues(), ...collectSecretValues(options.env)])];
   const started = Date.now();
   return new Promise((done) => {
     let stdout = '';
     let stdoutEnd = '';
     let overflow = false;
+    let stdoutSize = 0;
     const stderr = new CheckOutputBuffer(STDERR_CAP);
+    const safeOut = new PrepareOutputRedactor(secrets, PREPARE_STDOUT_LIMIT);
+    const safeErr = new PrepareOutputRedactor(secrets);
     let timedOut = false;
+    let stopping = false;
     let settled = false;
     let exitCode: number | null = null;
     let child: ReturnType<typeof spawnCheck>;
@@ -69,29 +81,40 @@ export function runPrepareProcess(options: { command: string; cwd: string; env: 
       return;
     }
     const timers: NodeJS.Timeout[] = [];
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      for (const timer of timers) clearTimeout(timer);
-      child.stdout?.destroy();
-      child.stderr?.destroy();
-      done({ exitCode: exitCode ?? -1, timedOut, durationMs: Date.now() - started, stdout, stdoutOverflow: overflow, ...(overflow ? { stdoutEnd } : {}), stderr: stderr.text() });
-    };
-    const kill = () => {
-      signalCheckGroup(child, 'SIGTERM');
-      const hard = setTimeout(() => { signalCheckGroup(child, 'SIGKILL'); setTimeout(finish, 500).unref?.(); }, KILL_GRACE_MS);
-      hard.unref?.();
-      timers.push(hard);
-    };
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+    const keepStdout = (chunk: string) => {
       stdoutEnd = (stdoutEnd + chunk).slice(-STDERR_CAP);
-      if (overflow) return;
       if (stdout.length + chunk.length > PREPARE_STDOUT_LIMIT) {
         stdout += chunk.slice(0, PREPARE_STDOUT_LIMIT - stdout.length);
         overflow = true;
       } else stdout += chunk;
+    };
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', abort);
+      for (const timer of timers) clearTimeout(timer);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      keepStdout(safeOut.finish());
+      stderr.append(safeErr.finish());
+      done({ exitCode: exitCode ?? -1, timedOut, durationMs: Date.now() - started, stdout, stdoutOverflow: overflow, ...(overflow ? { stdoutEnd } : {}), stderr: stderr.text() });
+    };
+    const kill = (graceMs: number) => {
+      if (stopping) return;
+      stopping = true;
+      signalCheckGroup(child, 'SIGTERM');
+      const hard = setTimeout(() => { signalCheckGroup(child, 'SIGKILL'); setTimeout(finish, 500).unref?.(); }, graceMs);
+      hard.unref?.();
+      timers.push(hard);
+    };
+    const abort = () => kill(1_000);
+    signal?.addEventListener('abort', abort, { once: true });
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      stdoutSize += Buffer.byteLength(chunk);
+      if (stdoutSize > PREPARE_STDOUT_LIMIT) overflow = true;
+      keepStdout(safeOut.append(chunk));
     });
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => stderr.append(chunk));
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => stderr.append(safeErr.append(chunk)));
     child.on('error', (error) => {
       stderr.append(`failed to start: ${error.message}\n`);
       finish();
@@ -105,9 +128,11 @@ export function runPrepareProcess(options: { command: string; cwd: string; env: 
     });
     child.on('close', (code) => {
       exitCode ??= code;
+      // A child can close its pipes before the rest of the group has exited.
+      if (stopping) signalCheckGroup(child, 'SIGKILL');
       finish();
     });
-    const timer = setTimeout(() => { timedOut = true; kill(); }, options.timeoutSec * 1_000);
+    const timer = setTimeout(() => { if (!stopping) timedOut = true; kill(KILL_GRACE_MS); }, options.timeoutSec * 1_000);
     timer.unref?.();
     timers.push(timer);
   });
@@ -266,7 +291,7 @@ export function prepareEnv(options: {
 }
 
 export function prepareStateDir(dataDir: string, automationId: string): string {
-  const dir = join(dataDir, 'automation-state', automationId.replace(/[^A-Za-z0-9._-]/g, '_'));
+  const dir = prepareStatePath(dataDir, automationId);
   mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -283,18 +308,50 @@ function gitRun(cwd: string, args: string[]): Promise<{ ok: boolean; stdout: str
  */
 export async function preparePlace(root: string, dataDir: string, cwd: PrepareInput['cwd'], baseRef: () => Promise<string>): Promise<{ dir: string; cleanup: () => Promise<void> }> {
   if (cwd !== 'worktree') return { dir: root, cleanup: async () => undefined };
-  const dir = join(dataDir, 'worktrees', `prep-${randomUUID().slice(0, 8)}`);
+  const treeRoot = join(dataDir, PREPARE_TREES_DIR);
+  const dir = join(treeRoot, `prep-${randomUUID()}`);
   const ref = await baseRef();
+  const owner = await ownHostedProcessIdentity().catch(() => undefined);
+  mkdirSync(treeRoot, { recursive: true });
+  await writeFile(`${dir}.owner`, JSON.stringify(owner ?? { pid: process.pid }), { flag: 'wx', mode: 0o600 });
+  const cleanup = () => removePrepareTree(root, dir);
   // No checkout hooks: a hook changed on the base branch would run before the pin check.
   const added = await gitRun(root, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--detach', dir, ref]);
-  if (!added.ok) throw new Error(`could not create a worktree at ${ref} for the script`);
-  return {
-    dir,
-    cleanup: async () => {
-      await gitRun(root, ['worktree', 'remove', '--force', dir]);
-      await gitRun(root, ['worktree', 'prune']);
-    },
-  };
+  if (!added.ok) {
+    await cleanup();
+    throw new Error(`could not create a worktree at ${ref} for the script`);
+  }
+  return { dir, cleanup };
+}
+
+async function removePrepareTree(root: string, dir: string): Promise<void> {
+  const removed = await gitRun(root, ['worktree', 'remove', '--force', dir]);
+  // An interrupted checkout may leave an unregistered directory. Keep registered failures
+  // discoverable for the next sweep instead of deleting their files behind Git's back.
+  if (!removed.ok && await readFile(join(dir, '.git')).then(() => true, error => error.code !== 'ENOENT')) return;
+  await rm(dir, { recursive: true, force: true });
+  await rm(`${dir}.owner`, { force: true });
+}
+
+/** Reclaim this feature's detached trees after an unclean exit, leaving other cockpits' trees alone. */
+export async function sweepPrepareWorktrees(root: string, dataDir: string): Promise<void> {
+  const treeRoot = join(dataDir, PREPARE_TREES_DIR);
+  const entries = await readdir(treeRoot).catch(() => []);
+  for (const entry of entries) {
+    if (!/^prep-[a-f0-9-]{36}\.owner$/.test(entry)) continue;
+    const marker = join(treeRoot, entry);
+    try {
+      const owner = JSON.parse(await readFile(marker, 'utf8')) as Partial<ProcessIdentity>;
+      if (!Number.isInteger(owner.pid) || owner.pid! <= 0) continue;
+      if (owner.start && owner.boot && owner.host) {
+        if (await isProcessIdentityAlive(owner as ProcessIdentity)) continue;
+      } else {
+        try { process.kill(owner.pid!, 0); continue; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue; }
+      }
+      await removePrepareTree(root, marker.slice(0, -'.owner'.length));
+    } catch { /* An unverifiable owner must not lose a worktree. */ }
+  }
 }
 
 // ---- pins --------------------------------------------------------------------------------
@@ -431,18 +488,21 @@ export async function prepareFilesNow(prepare: AutomationPrepare, root: string, 
  * checked before anything runs, so a changed file never executes unapproved.
  */
 export function createPrepareExecutor(options: { root: string; dataDir: string; baseRef: () => Promise<string> }): import('./schedule-runner.ts').PrepareExecutor {
-  return async (definition, occurrence, state) => {
+  return async (definition, occurrence, state, signal) => {
     const prepare = definition.prepare;
     if (!prepare) throw new Error('this automation has no prepare script');
     if (!prepare.pins) throw new Error('Enable this automation in the local cockpit to approve its script before running it.');
+    signal?.throwIfAborted();
     const place = await preparePlace(options.root, options.dataDir, prepare.cwd, options.baseRef);
     try {
+      signal?.throwIfAborted();
       const change = changedPin(prepare, place.dir, options.root);
       if (change) return { kind: 'changed', change };
       const result = await runPrepareProcess({
         command: prepare.run,
         cwd: place.dir,
         timeoutSec: prepare.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC,
+        signal,
         env: prepareEnv({
           prepare,
           automationId: definition.id,
@@ -454,7 +514,7 @@ export function createPrepareExecutor(options: { root: string; dataDir: string; 
           stateDir: prepareStateDir(options.dataDir, definition.id),
         }),
       });
-      return { kind: 'ran', outcome: judgePrepare(prepare, result, collectSecretValues()) };
+      return { kind: 'ran', outcome: judgePrepare(prepare, result) };
     } finally {
       await place.cleanup();
     }

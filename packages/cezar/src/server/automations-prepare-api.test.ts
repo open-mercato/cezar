@@ -1,17 +1,21 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PrepareLifecycle, prepareStatePath } from '../automations/prepare-lifecycle.ts';
+import { AutomationStore } from '../automations/store.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
-import { createApp } from './server.ts';
+import { createApp, startServer } from './server.ts';
 
 // Prepare scripts on scheduled automations (spec 2026-12-15-automation-prepare-scripts).
 describe('automation API — prepare scripts', () => {
   let root: string;
   let home: string;
   let store: RunStore;
+  let lifecycle: PrepareLifecycle;
   const saved = { automations: process.env.CEZ_AUTOMATIONS, remote: process.env.CEZ_REMOTE };
 
   beforeEach(() => {
@@ -24,8 +28,10 @@ describe('automation API — prepare scripts', () => {
     mkdirSync(join(root, 'scripts'), { recursive: true });
     writeFileSync(join(root, 'scripts/check.sh'), 'echo found one\n');
     store = RunStore.open(join(root, '.ai/cezar'));
+    lifecycle = new PrepareLifecycle();
   });
-  afterEach(() => {
+  afterEach(async () => {
+    await lifecycle.shutdown();
     store.flush();
     rmSync(root, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
@@ -36,7 +42,7 @@ describe('automation API — prepare scripts', () => {
     }
   });
 
-  const app = () => createApp({ repoRoot: root, store, manager: {} as RunManager, version: 'test' });
+  const app = (prepareLifecycle = lifecycle) => createApp({ repoRoot: root, store, manager: {} as RunManager, version: 'test', prepareLifecycle });
   const json = (body: unknown, method = 'POST', headers: Record<string, string> = {}): RequestInit => ({
     method, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
   });
@@ -136,5 +142,81 @@ describe('automation API — prepare scripts', () => {
     expect(body.prompt).toContain('Fix:\ntwo findings');
     const empty = (await (await apiRequest(app(), '/api/v1/automations/prepare/try', json({ prepare: { run: 'true' } }))).json()) as any;
     expect(empty).toMatchObject({ verdict: 'nothing', agentStarts: false });
+  });
+
+  it('uses the saved automation identity, scratch directory and checkpoints for Try it', async () => {
+    const server = app();
+    const saved = await create(server);
+    const dataDir = join(root, '.ai/cezar');
+    const lastRunAt = '2026-09-10T00:00:00.000Z';
+    const lastWorkAt = '2026-09-09T00:00:00.000Z';
+    AutomationStore.open(dataDir).setState(saved.id, () => ({ lastRunAt, lastWorkAt }));
+    const scratch = prepareStatePath(dataDir, saved.id);
+    mkdirSync(scratch, { recursive: true });
+    writeFileSync(join(scratch, 'fixture'), 'cached input');
+    const run = 'printf "%s|%s|%s|%s|" "$CEZ_AUTOMATION_ID" "$CEZ_AUTOMATION_NAME" "$CEZ_LAST_RUN_AT" "$CEZ_LAST_WORK_AT"; cat "$CEZ_STATE_DIR/fixture"';
+    const result = await apiRequest(server, '/api/v1/automations/prepare/try', json({ automationId: saved.id, prepare: { run } }));
+    expect(await result.json()).toMatchObject({ stdout: `${saved.id}|Nightly check|${lastRunAt}|${lastWorkAt}|cached input` });
+    expect(AutomationStore.open(dataDir).logs({ automationId: saved.id })).toEqual([]);
+  });
+
+  const longScript = { ...scripted, enable: true, prepare: { run: 'printf "%s" "$$" > "$CEZ_STATE_DIR/pid"; exec sleep 30' } };
+  const scriptPid = async (id: string) => {
+    const path = join(prepareStatePath(join(root, '.ai/cezar'), id), 'pid');
+    return vi.waitFor(() => {
+      const pid = Number(readFileSync(path, 'utf8'));
+      expect(pid).toBeGreaterThan(1);
+      return pid;
+    }, { timeout: 4_000 });
+  };
+  const expectStopped = (pid: number) => {
+    expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+  };
+
+  it.each(['pause', 'peer-pause', 'delete'] as const)('stops an in-flight script on %s and clears scratch state on delete', async (action) => {
+    const server = app();
+    const saved = await create(server, longScript);
+    const path = `/api/v1/automations/${saved.id}`;
+    expect((await apiRequest(server, `${path}/run`, { method: 'POST' })).status).toBe(202);
+    const pid = await scriptPid(saved.id);
+    const target = action === 'peer-pause' ? app(new PrepareLifecycle()) : server;
+    if (action === 'delete') {
+      expect((await apiRequest(target, path, { method: 'DELETE' })).status).toBe(204);
+    } else {
+      expect((await apiRequest(target, `${path}/pause`, { method: 'POST' })).status).toBe(200);
+    }
+    expect((await waitForLog(server, saved.id))[0]).toMatchObject({ result: 'skipped', reason: expect.stringContaining('stopped') });
+    expectStopped(pid);
+    if (action === 'delete') expect(existsSync(prepareStatePath(join(root, '.ai/cezar'), saved.id))).toBe(false);
+  });
+
+  it('drains an in-flight script during server shutdown', async () => {
+    const manager = { lifecycle: { shutdown: async () => {} }, dispose: () => {} } as unknown as RunManager;
+    const server = startServer({ repoRoot: root, store, manager, version: 'test', prepareLifecycle: lifecycle, bindHost: '127.0.0.1' }, 0);
+    try {
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected an HTTP listener');
+      const base = `http://127.0.0.1:${address.port}/api/v1/automations`;
+      const response = await fetch(base, json(longScript));
+      expect(response.status).toBe(201);
+      const { automation } = await response.json() as { automation: { id: string } };
+      expect((await fetch(`${base}/${automation.id}/run`, { method: 'POST' })).status).toBe(202);
+      const pid = await scriptPid(automation.id);
+      await server.shutdownLifecycle();
+      expectStopped(pid);
+    } finally { await server.shutdownLifecycle(); }
+  });
+
+  it('sweeps an abandoned prepare tree at boot while automations are off', async () => {
+    process.env.CEZ_AUTOMATIONS = '0';
+    const dir = join(root, '.ai/cezar/automation-worktrees/prep-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(`${dir}.owner`, JSON.stringify({ pid: 2_147_483_647 }));
+    const server = startServer({ repoRoot: root, store, manager: {} as RunManager, version: 'test', bindHost: '127.0.0.1' }, 0);
+    try {
+      await once(server, 'listening');
+      await vi.waitFor(() => expect(existsSync(dir)).toBe(false), { timeout: 4_000 });
+    } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
   });
 });

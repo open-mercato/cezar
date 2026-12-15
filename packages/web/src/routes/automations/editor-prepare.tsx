@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { PlayIcon, ShieldAlertIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type KeyboardEvent } from 'react'
 
 import {
   PREPARE_AGENT_WHEN_LABELS,
@@ -46,12 +46,13 @@ export function withMode(prepare: PrepareInput | null, mode: PrepareMode, last: 
   return agentWhen && agentWhen !== 'never' ? { ...rest, agentWhen } : rest
 }
 
-export function EditorPrepare({ prepare, prompt, onChange, automationId, scriptChange }: {
+export function EditorPrepare({ prepare, prompt, onChange, automationId, scriptChange, canEdit = true }: {
   prepare: PrepareInput | null
   prompt: string
   onChange: (prepare: PrepareInput | null) => void
   automationId?: string
   scriptChange?: AutomationScriptChange
+  canEdit?: boolean
 }) {
   const [last, setLast] = useState<PrepareInput | null>(prepare)
   const [trying, setTrying] = useState(false)
@@ -68,11 +69,11 @@ export function EditorPrepare({ prepare, prompt, onChange, automationId, scriptC
   const maxKb = prepare?.maxOutputKb ?? PREPARE_OUTPUT_DEFAULT_KB
 
   const tryIt = async () => {
-    if (!prepare?.run.trim()) return
+    if (!canEdit || !prepare?.run.trim()) return
     setTrying(true)
     setTryError(null)
     try {
-      setTried(await tryPrepareScript({ prepare, ...(prompt.trim() && mode === 'script-agent' ? { prompt } : {}) }))
+      setTried(await tryPrepareScript({ prepare, ...(automationId ? { automationId } : {}), ...(prompt.trim() && mode === 'script-agent' ? { prompt } : {}) }))
     } catch (error) {
       setTried(null)
       setTryError(error instanceof Error ? error.message : String(error))
@@ -81,20 +82,34 @@ export function EditorPrepare({ prepare, prompt, onChange, automationId, scriptC
     }
   }
 
+  const moveMode = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const offset = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1
+      : event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : 0
+    if (!canEdit || !offset) return
+    event.preventDefault()
+    const next = (index + offset + MODES.length) % MODES.length
+    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus()
+    onChange(withMode(prepare, MODES[next]!.value, last))
+  }
+
   return (
     <div data-slot="editor-prepare" className="flex flex-col gap-4">
-      {scriptChange && automationId ? <ScriptChangeBanner automationId={automationId} change={scriptChange} /> : null}
+      {canEdit && scriptChange && automationId ? <ScriptChangeBanner automationId={automationId} change={scriptChange} /> : null}
+      {!canEdit ? <p className="text-label text-muted-foreground">Edit and try prepare scripts in the local cockpit.</p> : null}
       <div role="radiogroup" aria-label="What runs" className="grid gap-2 sm:grid-cols-3">
-        {MODES.map((option) => (
+        {MODES.map((option, index) => (
           <button
             key={option.value}
             type="button"
             role="radio"
             aria-checked={mode === option.value}
+            tabIndex={mode === option.value ? 0 : -1}
+            disabled={!canEdit && mode !== option.value}
             data-mode={option.value}
             onClick={() => onChange(withMode(prepare, option.value, last))}
+            onKeyDown={(event) => moveMode(event, index)}
             className={cn(
-              'flex flex-col items-start gap-1 rounded-xl border px-3.5 py-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+              'flex flex-col items-start gap-1 rounded-xl border px-3.5 py-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',
               mode === option.value ? 'border-primary bg-primary/5' : 'border-border hover:bg-muted',
             )}
           >
@@ -108,7 +123,7 @@ export function EditorPrepare({ prepare, prompt, onChange, automationId, scriptC
       </div>
 
       {prepare ? (
-        <>
+        <fieldset disabled={!canEdit} className="flex min-w-0 flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="prepare-run">Prepare script</Label>
             <Input
@@ -191,7 +206,7 @@ export function EditorPrepare({ prepare, prompt, onChange, automationId, scriptC
             {tryError ? <p role="alert" className="text-label text-danger">{tryError}</p> : null}
             {tried ? <TryResult result={tried} /> : null}
           </div>
-        </>
+        </fieldset>
       ) : null}
     </div>
   )

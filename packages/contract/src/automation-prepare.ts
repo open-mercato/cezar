@@ -157,6 +157,8 @@ export type AutomationScriptFilesResponse = z.infer<typeof automationScriptFiles
 /** `POST /automations/prepare/try` — run a prepare command now and launch nothing. */
 export const prepareTryInputSchema = z.object({
   prepare: prepareInputSchema,
+  /** Existing definition whose state and identity the preview should use. */
+  automationId: z.string().min(1).max(100).optional(),
   /** The prompt template, rendered with the output when the agent would start. */
   prompt: z.string().max(100_000).optional(),
 });

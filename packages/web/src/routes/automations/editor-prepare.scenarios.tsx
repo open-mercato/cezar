@@ -22,13 +22,14 @@ function api(request: DesignApiRequest): unknown {
   return undefined
 }
 
-function Live({ initial, scriptChange = false }: { initial: PrepareInput | null; scriptChange?: boolean }) {
+function Live({ initial, scriptChange = false, canEdit = true }: { initial: PrepareInput | null; scriptChange?: boolean; canEdit?: boolean }) {
   const [prepare, setPrepare] = useState(initial)
   return (
     <div className="p-4">
       <EditorPrepare
         prepare={prepare}
         prompt="Bump these and open a PR:\n{{script.output}}"
+        canEdit={canEdit}
         onChange={setPrepare}
         {...(scriptChange ? { automationId: 'auto-audit', scriptChange: { path: 'scripts/audit.sh', approvedSha256: 'a'.repeat(64), currentSha256: 'b'.repeat(64), at: CHANGED_AT } } : {})}
       />
@@ -47,5 +48,6 @@ export default defineScenarios({
     { id: 'agent-only', label: 'Agent only', group: 'Modes', render: () => <Live initial={null} /> },
     { id: 'script-only', label: 'Script only', group: 'Modes', render: () => <Live initial={{ run: 'bash scripts/report.sh', agentWhen: 'never' }} /> },
     { id: 'changed', label: 'Script changed since enabled', group: 'Approval', seed: (queryClient: QueryClient) => queryClient.setQueryData(['automation-script', 'auto-audit', CHANGED_AT], CHANGED_FILES), render: () => <Live initial={{ run: 'bash scripts/audit.sh' }} scriptChange /> },
+    { id: 'remote', label: 'Script controls outside the local cockpit', group: 'Approval', render: () => <Live initial={{ run: 'bash scripts/audit.sh' }} canEdit={false} /> },
   ],
 })

@@ -146,6 +146,7 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
   const unenforcedLogins = useMemo(() => unenforcedPromptLogins(draft), [draft])
   const loginsFor = (field: 'authors' | 'reviewers') => unenforcedLogins.filter((entry) => entry.field === field).map((entry) => entry.login)
   const prepareMode = draft.kind === 'schedule' ? prepareModeOf(draft.prepare) : 'agent'
+  const canEditScript = health.data?.capabilities.localHandoff === true
   const promptReady = prepareMode === 'script' ? (draft.prepare?.run.trim().length ?? 0) > 0 : draft.prompt.trim().length > 0 && (prepareMode === 'agent' || (draft.prepare?.run.trim().length ?? 0) > 0)
   const canSave = draft.name.trim().length > 0 && promptReady && !saving && (draft.kind !== 'tracker' || trackerValid)
   const placeholders = prepareMode === 'script-agent' ? [...PLACEHOLDERS[draft.kind], ...SCRIPT_PLACEHOLDERS] : PLACEHOLDERS[draft.kind]
@@ -393,6 +394,7 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
               <EditorPrepare
                 prepare={draft.prepare}
                 prompt={draft.prompt}
+                canEdit={canEditScript}
                 onChange={(prepare) => patch({ prepare })}
                 {...(automation ? { automationId: automation.id } : {})}
                 {...(automation?.state?.scriptChange ? { scriptChange: automation.state.scriptChange } : {})}
@@ -494,7 +496,7 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
               {sentence}
             </p>
             <Label className="mt-4 flex items-start gap-3 text-ui font-normal">
-              <Switch aria-label="Enabled" checked={draft.enabled} onCheckedChange={(enabled) => patch({ enabled })} className="mt-0.5" />
+              <Switch aria-label="Enabled" checked={draft.enabled} disabled={!!draft.prepare && !canEditScript && !automation?.enabled} onCheckedChange={(enabled) => patch({ enabled })} className="mt-0.5" />
               <span className="flex flex-col gap-0.5">
                 <span className="text-body text-foreground">Enabled</span>
                 <span className="text-label text-muted-foreground">

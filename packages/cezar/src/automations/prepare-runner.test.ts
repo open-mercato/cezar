@@ -46,6 +46,26 @@ async function settle(outcome: Awaited<ReturnType<ScheduleRunner['fire']>>) {
 }
 
 describe('ScheduleRunner with a prepare script', () => {
+  it('keeps a lease contention retryable without counting it as a third failure', async () => {
+    let contended = false;
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const { store, definition, launch, runner } = await setup({ round: async () => {
+        contended = true;
+        now.mockReturnValueOnce(1).mockReturnValueOnce(60_002);
+        return ran('synthetic work');
+      } });
+      store.setState(definition.id, state => ({ ...state, consecutiveFailures: 2 }));
+      const acquire = store.acquireLease.bind(store);
+      vi.spyOn(store, 'acquireLease').mockImplementation(() => contended ? undefined : acquire());
+      await expect(settle(await runner.fire(definition))).resolves.toMatchObject({ result: 'lease-held' });
+      expect(launch).not.toHaveBeenCalled();
+      expect(store.get(definition.id)?.enabled).toBe(true);
+      expect(store.state(definition.id)?.consecutiveFailures).toBe(2);
+      expect([...store.latestReceipts().values()][0]).toMatchObject({ status: 'launch-error' });
+      expect(store.logs()[0]).toMatchObject({ result: 'skipped', reason: expect.stringContaining('retry') });
+    } finally { now.mockRestore(); }
+  });
   it('starts no agent when the script prints nothing, and logs "nothing to do"', async () => {
     const { store, definition, launch, runner } = await setup({ round: async () => ran('', 0, 'output', 'checked 12 PRs\n0 new PRs since Mon 09:00\n') });
     const done = await settle(await runner.fire(definition));

@@ -48,6 +48,23 @@ describe('EditorPrepare', () => {
     expect(onChange).toHaveBeenLastCalledWith({ run: 'bash scripts/audit.sh' })
   })
 
+  it('moves focus and selection with arrow keys and keeps one tab stop', () => {
+    render(<Harness initial={null} />)
+    const agent = screen.getByRole('radio', { name: /Agent only/ })
+    const script = screen.getByRole('radio', { name: /Script only/ })
+    const pipeline = screen.getByRole('radio', { name: /Script → agent/ })
+    expect([agent.tabIndex, script.tabIndex, pipeline.tabIndex]).toEqual([0, -1, -1])
+    agent.focus()
+    fireEvent.keyDown(agent, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(script)
+    expect(script.getAttribute('aria-checked')).toBe('true')
+    fireEvent.keyDown(script, { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(pipeline)
+    expect([agent.tabIndex, script.tabIndex, pipeline.tabIndex]).toEqual([-1, -1, 0])
+    fireEvent.keyDown(pipeline, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(script)
+  })
+
   it('tries the script and shows the verdict and prompt', async () => {
     mocks.tryScript.mockResolvedValue({ verdict: 'nothing', agentStarts: false, exitCode: 0, timedOut: false, durationMs: 1500, stdout: '', stderr: '' })
     render(<Harness initial={{ run: 'bash scripts/audit.sh' }} />)

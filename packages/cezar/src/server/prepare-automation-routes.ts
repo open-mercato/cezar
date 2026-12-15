@@ -1,8 +1,9 @@
 import { basename } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { PREPARE_TIMEOUT_DEFAULT_SEC, prepareTryInputSchema } from '@open-mercato/cezar-contract';
 import { judgePrepare, prepareEnv, prepareFilesNow, preparePlace, preparePrompt, prepareStateDir, runPrepareProcess } from '../automations/prepare.ts';
-import { collectSecretValues } from '../core/secret-redaction.ts';
+import { removePrepareState, type PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import type { ProjectContext } from './project-context.ts';
 import { jsonZodValidator } from './validators.ts';
 
@@ -10,8 +11,8 @@ import { jsonZodValidator } from './validators.ts';
 const PREPARE_TRY_TIMEOUT_SEC = 300;
 
 /** The prompt "Try it" shows: the template filled as a scheduled run would fill it. */
-function tryPrompt(template: string, context: Parameters<typeof preparePrompt>[1], project: string, now: string): string {
-  const values: Record<string, string> = { date: now.slice(0, 10), time: now.slice(11, 16), project, automation: 'this automation' };
+function tryPrompt(template: string, context: Parameters<typeof preparePrompt>[1], project: string, automation: string, now: string): string {
+  const values: Record<string, string> = { date: now.slice(0, 10), time: now.slice(11, 16), project, automation };
   return preparePrompt(template, context, (key, whole) => values[key] ?? whole);
 }
 
@@ -22,7 +23,7 @@ export const AGENT_HEADER = 'x-cez-agent';
 export const fromAgent = (value: string | undefined) => Boolean(value?.trim());
 
 /** Project scope and the automations gate are mounted ahead of this family in server.ts. */
-export function prepareAutomationRoutes(scriptWritesAllowed: () => boolean, scriptBaseRef: (project: ProjectContext) => Promise<string>) {
+export function prepareAutomationRoutes(scriptWritesAllowed: () => boolean, scriptBaseRef: (project: ProjectContext) => Promise<string>, lifecycle: PrepareLifecycle) {
   return new Hono<{ Variables: { project: ProjectContext } }>()
     // "Try it" (spec 2026-12-15-automation-prepare-scripts): run a prepare command now, show the
     // verdict and the prompt the agent would get, launch nothing. Local cockpit only.
@@ -30,27 +31,44 @@ export function prepareAutomationRoutes(scriptWritesAllowed: () => boolean, scri
       if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
       if (fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: 'Try the script from the local cockpit or your terminal.' }, 409);
       const project = c.get('project');
-      const { prepare, prompt } = c.req.valid('json');
-      const dataDir = project.automationStore.dataDir;
+      const { prepare, prompt, automationId } = c.req.valid('json');
+      const store = project.automationStore;
+      const definition = automationId ? store.get(automationId) : undefined;
+      if (automationId && !definition) return c.json({ error: 'Automation not found.' }, 404);
+      const id = definition?.id ?? `try-${randomUUID()}`;
+      const name = definition?.name ?? 'Try it';
+      const state = definition ? store.state(id) : undefined;
+      const dataDir = store.dataDir;
       const timeoutSec = Math.min(prepare.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC, PREPARE_TRY_TIMEOUT_SEC);
-      let place: Awaited<ReturnType<typeof preparePlace>>;
-      try { place = await preparePlace(project.root, dataDir, prepare.cwd, () => scriptBaseRef(project)); }
-      catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 400); }
-      try {
-        const now = new Date().toISOString();
-        const result = await runPrepareProcess({
-          command: prepare.run, cwd: place.dir, timeoutSec,
-          env: prepareEnv({ prepare, automationId: 'try', automationName: 'Try it', occurrenceAt: now, projectDir: project.root, stateDir: prepareStateDir(dataDir, 'try') }),
-        });
-        const outcome = judgePrepare({ ...prepare, timeoutSec }, result, collectSecretValues());
-        const rendered = outcome.agentStarts && prompt?.trim() ? tryPrompt(prompt, outcome.context, basename(project.root), now) : undefined;
-        return c.json({
-          verdict: outcome.verdict, agentStarts: outcome.agentStarts, exitCode: result.exitCode, timedOut: result.timedOut,
-          durationMs: result.durationMs, stdout: outcome.display.stdout, stderr: outcome.display.stderr,
-          ...(outcome.summary ? { summary: outcome.summary } : {}),
-          ...(rendered ? { prompt: rendered } : {}),
-        });
-      } finally { await place.cleanup(); }
+      return lifecycle.run(store, definition, async signal => {
+        let place: Awaited<ReturnType<typeof preparePlace>> | undefined;
+        try {
+          signal.throwIfAborted();
+          place = await preparePlace(project.root, dataDir, prepare.cwd, () => scriptBaseRef(project));
+          signal.throwIfAborted();
+          const now = new Date().toISOString();
+          const result = await runPrepareProcess({
+            command: prepare.run, cwd: place.dir, timeoutSec, signal,
+            env: prepareEnv({ prepare, automationId: id, automationName: name, occurrenceAt: now, lastRunAt: state?.lastRunAt,
+              lastWorkAt: state?.lastWorkAt, projectDir: project.root, stateDir: prepareStateDir(dataDir, id) }),
+          });
+          signal.throwIfAborted();
+          const outcome = judgePrepare({ ...prepare, timeoutSec }, result);
+          const rendered = outcome.agentStarts && prompt?.trim() ? tryPrompt(prompt, outcome.context, basename(project.root), name, now) : undefined;
+          return c.json({
+            verdict: outcome.verdict, agentStarts: outcome.agentStarts, exitCode: result.exitCode, timedOut: result.timedOut,
+            durationMs: result.durationMs, stdout: outcome.display.stdout, stderr: outcome.display.stderr,
+            ...(outcome.summary ? { summary: outcome.summary } : {}),
+            ...(rendered ? { prompt: rendered } : {}),
+          });
+        } catch (error) {
+          if (signal.aborted) return c.json({ error: 'The script preview was stopped.' }, 409);
+          return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+        } finally {
+          await place?.cleanup();
+          if (!definition) removePrepareState(dataDir, id);
+        }
+      });
     })
 
     // The repo files a prepare command runs, now, beside the hashes approved when it was enabled.

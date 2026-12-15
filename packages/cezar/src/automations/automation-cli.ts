@@ -543,7 +543,9 @@ export async function runAutomationCommand(
           prepare = prepareFromFlags(values, Boolean(prompt?.trim()));
           if (!prepare) throw new Error('give an automation id or --run "<cmd>"');
         }
-        const response = await json(`${api.scope}/automations/prepare/try`, { method: 'POST', body: JSON.stringify({ prepare, ...(prompt ? { prompt } : {}) }) });
+        const response = await json(`${api.scope}/automations/prepare/try`, { method: 'POST', body: JSON.stringify({
+          prepare, ...(prompt ? { prompt } : {}), ...(positionals[0] ? { automationId: positionals[0] } : {}),
+        }) });
         if (!response.ok) throw new Error(`try refused — ${await readError(response)}`);
         const result = (await response.json()) as PrepareTryResponse;
         const verdict = result.verdict === 'work' ? 'work found' : result.verdict === 'nothing' ? 'nothing to do' : `failed (exit ${result.exitCode}${result.timedOut ? ', timed out' : ''})`;

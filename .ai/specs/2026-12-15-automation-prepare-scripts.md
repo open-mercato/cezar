@@ -31,14 +31,18 @@ Schedule → Prepare script → (gate) → Agent task
   before it reaches the prompt; secrets are redacted. On timeout the process group gets SIGTERM,
   then SIGKILL after 10 s.
 - **Where it runs.** The project checkout by default (`cwd: "project"`), or a throwaway detached
-  worktree of the base branch (`cwd: "worktree"`). Env: the check-step env plus `prepare.env`,
+  worktree of the base branch (`cwd: "worktree"`). The cockpit sweeps abandoned prepare worktrees
+  from `.ai/cezar/automation-worktrees/` at boot. The environment starts with the check-step env plus `prepare.env`,
   `CEZ_AUTOMATION_ID`, `CEZ_AUTOMATION_NAME`, `CEZ_OCCURRENCE_AT`, `CEZ_LAST_RUN_AT`,
   `CEZ_LAST_WORK_AT` (advances only when an agent launched on work), `CEZ_PROJECT_DIR` and
   `CEZ_STATE_DIR` (`.ai/cezar/automation-state/<id>`, kept between runs).
+  Try it uses the saved automation's identity and state when it has an ID. An ad hoc preview gets
+  its own temporary scratch directory.
 - **Overlap.** While the script runs the automation is in flight under the #2860 guard: a due
   occurrence logs a skipped row, Run now and Retry answer 409. The script runs outside the poll
   lease and holds an automation-specific lease visible to other cockpits. The agent launch takes
-  the poll lease afterwards.
+  the poll lease afterwards. Lease contention leaves the occurrence retryable. Pause, delete and
+  shutdown stop in-flight scripts. Deleting the automation also removes its scratch directory.
 - **Log and stats.** Rows carry a `script` summary; `nothing-to-do` and `script-ok` are new results.
   The stats strip shows agent runs avoided this week and script time.
 
@@ -51,6 +55,7 @@ Schedule → Prepare script → (gate) → Agent task
   named file appears, changes or disappears, the next run pauses the automation (`scriptChange`)
   and logs why. The local editor shows the current contents for re-approval. Shell expansions
   and files loaded by a script are outside the pin check.
+  Goal resume verifies existing pins without approving new contents.
 
 ## Downgrade
 

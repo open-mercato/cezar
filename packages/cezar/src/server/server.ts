@@ -150,7 +150,8 @@ import { automationStats } from '../automations/stats.ts';
 import { automationInFlightRun, automationWork, pauseHoldsDispatch, queuedToCancel } from '../automations/paused-work.ts';
 import { automationTemplatesOf } from '../automations/templates.ts';
 import { canonicalJson, exportAutomations, planAutomationImport } from '../transfer/automations-file.ts';
-import { createPrepareExecutor, pinPrepare, prepareBaseRef } from '../automations/prepare.ts';
+import { changedPin, createPrepareExecutor, pinPrepare, prepareBaseRef, prepareFilesNow, sweepPrepareWorktrees } from '../automations/prepare.ts';
+import { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import { AGENT_HEADER, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { applyConfigBundle, buildConfigBundle, planConfigBundle, projectRemote, type BundleEnv } from '../transfer/config-bundle.ts';
 import { automationEditableSchema, automationInputIssue, automationKindIssue, oncePassedIssue, prepareIssue, type AutomationEditableBody } from '../automations/validate-input.ts';
@@ -630,6 +631,7 @@ export interface ServerDeps {
    *  coordinator-owned instance so HTTP routes and the scheduler never cache
    *  separate views of the same project files. */
   automationStore?: AutomationStore;
+  prepareLifecycle?: PrepareLifecycle;
   /** Workspace-wide parallel-cap semaphore + cached resource config (spec
    *  2026-07-20, step 2.5): the ONE instance boot created, refreshed, and gave
    *  the boot manager — threaded into the default `ProjectContexts` so every
@@ -1674,6 +1676,7 @@ async function probeWritableDir(dir: string, create: boolean): Promise<string | 
 // Built separately from `createApp` so TypeScript serializes `v1` once instead of twice
 // (scoped + unscoped) when emitting declarations (`TS7056`), while `AppType` stays exact.
 export function createAppParts(deps: ServerDeps) {
+  const prepareLifecycle = deps.prepareLifecycle ?? new PrepareLifecycle();
   const { version, update, bindHost, bootProjectId } = deps;
   const runtimeId = deps.runtimeId ?? randomUUID();
   // Boot singletons keep DELIBERATELY distinct names (`boot*`): every
@@ -5299,7 +5302,25 @@ export function createAppParts(deps: ServerDeps) {
       // Enabling approves the script as it is now (spec 2026-12-15-automation-prepare-scripts § Safety).
       if (!scriptWritesAllowed()) return { error: SCRIPT_REMOTE_REFUSAL, status: 409 };
       if (options.agent) return { error: SCRIPT_AGENT_REFUSAL, status: 409 };
-      if (options.resume && store.state(id)?.scriptChange) return { error: 'its script changed since it was approved; review it and enable it in the cockpit', status: 409 };
+      if (options.resume) {
+        const prepare = current.prepare;
+        if (!prepare.pins || store.state(id)?.scriptChange) return { error: SCRIPT_APPROVAL_REQUIRED, status: 409 };
+        try {
+          const change = prepare.cwd === 'worktree'
+            ? (await prepareFilesNow(prepare, project.root, await scriptBaseRef(project))).find(file => file.changed)
+            : changedPin(prepare, project.root);
+          if (store.get(id)?.revision !== current.revision) return { error: 'The automation changed while checking its script.', status: 409 };
+          if (change) {
+            const { path, approvedSha256 } = change;
+            const currentSha256 = 'sha256' in change ? change.sha256 : 'currentSha256' in change ? change.currentSha256 : undefined;
+            store.setState(id, state => ({ ...state, scriptChange: { path, approvedSha256, currentSha256, at: new Date().toISOString() } }));
+            emitAutomationChange(project, id, current.revision);
+            return { error: SCRIPT_APPROVAL_REQUIRED, status: 409 };
+          }
+        } catch {
+          return { error: 'Could not verify the approved script for this automation.', status: 409 };
+        }
+      }
     }
     if (current.kind === 'tracker') {
       const issue = await trackerTriggerIssue(project, current.trackerTrigger);
@@ -5311,7 +5332,7 @@ export function createAppParts(deps: ServerDeps) {
     try {
       automation = store.update(
         current.id, current.revision,
-        { ...editableAutomation(current), enabled: true, ...(current.prepare ? { prepare: await approveScript(project, current.prepare) } : {}) },
+        { ...editableAutomation(current), enabled: true, ...(current.prepare && !options.resume ? { prepare: await approveScript(project, current.prepare) } : {}) },
         definition => { armAutomation(store, definition); if (definition.prepare) clearScriptChange(store, definition.id); },
       );
     }
@@ -5328,6 +5349,7 @@ export function createAppParts(deps: ServerDeps) {
     let automation: AutomationDefinition;
     try { automation = store.update(current.id, current.revision, { ...editableAutomation(current), enabled: false }); }
     catch (error) { return { error: error instanceof Error ? error.message : String(error), status: 409 }; }
+    prepareLifecycle.abort(store.dataDir, id);
     emitAutomationChange(project, automation.id, automation.revision);
     automationsChanged();
     return { automation };
@@ -5346,6 +5368,7 @@ export function createAppParts(deps: ServerDeps) {
     onChange: (automationId: string, revision: number) => emitAutomationChange(project, automationId, revision),
     inFlightRun: (automationId: string) => automationInFlightRun(project.store.listRuns(), automationId),
     prepare: createPrepareExecutor({ root: project.root, dataDir: project.automationStore.dataDir, baseRef: () => scriptBaseRef(project) }),
+    prepareLifecycle,
   });
 
   /** The runs the log rows name, with their dispatch children (spec 2026-09-14 § API). */
@@ -5466,15 +5489,18 @@ export function createAppParts(deps: ServerDeps) {
         ? forge.detectCached() ?? (await forge.detect())
         : { available: false, reason: 'No GitHub remote is configured' };
       const definitions = automationStore.list();
-      const logsById = new Map(definitions.map((definition) => [definition.id, automationStore.logs({ automationId: definition.id, limit: 100 })] as const));
+      const now = Date.now();
+      const { latestById: logsById, statsRows } = automationStore.listLogRows(
+        definitions.map(definition => definition.id), new Date(now - 8 * 86_400_000).toISOString(),
+      );
       const timeZone = localTimeZone();
       // Derived, never stored (spec 2026-09-14 § Proposed Solution 4).
       const stats = automationStats({
         definitions,
         // The newest 100 per automation name the last run; the week's rows, uncapped, feed the counts.
-        logs: [...new Map([...logsById.values()].flat().concat(automationStore.logsSince(new Date(Date.now() - 8 * 86_400_000).toISOString())).map((row) => [row.seq, row] as const)).values()],
+        logs: statsRows,
         runs: c.get('project').store.listRuns(),
-        now: Date.now(),
+        now,
         timeZone,
         costMetrics: capabilities().costMetrics,
       });
@@ -5711,6 +5737,7 @@ export function createAppParts(deps: ServerDeps) {
           }
         }
         if (kind !== 'tracker' && automation.enabled && !current.enabled) armAutomation(automationStore, automation);
+        if (prepareChanged || (current.enabled && !automation.enabled)) prepareLifecycle.abort(automationStore.dataDir, automation.id);
         if (pausedByAgent) automationStore.appendLog({ automationId: automation.id, revision: automation.revision, result: 'skipped', reason: 'Paused: an agent changed the script. Review it and enable it again in the cockpit.' });
         if (automation.enabled !== current.enabled) {
           track('automation_toggled', { label: automation.enabled ? 'enabled' : 'paused' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
@@ -5769,6 +5796,7 @@ export function createAppParts(deps: ServerDeps) {
       const creation = !current ? store.creationFor(id) : undefined;
       if (creation?.outcome === 'launched') return conflict('This scheduled task already started.', creation.runIds);
       if (!current || !store.delete(id)) return c.json({ error: 'not found' }, 404);
+      prepareLifecycle.abort(store.dataDir, id);
       emitAutomationChange(c.get('project'), id, current.revision, true);
       automationsChanged();
       track('automation_deleted', { label: automationLabel(current) }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
@@ -11715,7 +11743,7 @@ export function createAppParts(deps: ServerDeps) {
     app,
     v1,
     workspaceV1,
-    prepareV1: prepareAutomationRoutes(scriptWritesAllowed, scriptBaseRef),
+    prepareV1: prepareAutomationRoutes(scriptWritesAllowed, scriptBaseRef, prepareLifecycle),
     finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {
       // ---- SPA catch-all -------------------------------------------------------
       // Last, so every route above still wins. Any other GET gets the cockpit shell:
@@ -11784,6 +11812,7 @@ function diskGuardStatusBody(status: DiskGuardStatus, thresholds: { minFreePerce
 
 export function startServer(deps: ServerDeps, port: number): ServerType & { shutdownLifecycle(): Promise<void> } {
   let shutdownPromise: Promise<void> | undefined;
+  const prepareLifecycle = deps.prepareLifecycle ?? new PrepareLifecycle();
   const workspaceEvents = deps.workspaceEvents ?? new WorkspaceEventBus();
   const skillsUpdate = deps.skillsUpdate ?? new SkillsUpdateService({ invalidateCatalog: refreshTeamSkills });
   // The subscription hub rides the same HTTP server (one port, zero config):
@@ -11825,6 +11854,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
   const relay = deps.relay ?? new RelayService();
   const app = createApp({
     ...deps,
+    prepareLifecycle,
     relay,
     onManagerEngine: (engine) => { managerEngine = engine; deps.onManagerEngine?.(engine); },
     onRoutineChecklistReady: (start) => { startRoutineChecklist = start; deps.onRoutineChecklistReady?.(start); },
@@ -11914,6 +11944,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
           return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: localTimeZone(), dispatchEnabled });
         },
         prepareSchedule: createPrepareExecutor({ root: project.root, dataDir: join(project.root, '.ai/cezar'), baseRef: async () => prepareBaseRef(project.root, (await loadConfig(project.root)).baseBranch) }),
+        prepareLifecycle,
         launchTracker: async (definition, candidate, receiptId) => {
           const context = await contextOf();
           return launchTrackerAutomationRun({ root: context.root, manager: context.manager, store: context.store, definition, candidate, receiptId, dispatchEnabled });
@@ -11958,11 +11989,15 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
       const all = projects.some((project) => project.root === deps.repoRoot)
         ? projects : [{ id: deps.bootProjectId ?? 'default', root: deps.repoRoot, status: 'ok' as const }, ...projects];
       coordinator.start(all);
+      if (trialMode()) return;
+      const sweptPrepareTrees = Promise.all(all.map(project => sweepPrepareWorktrees(
+        project.root, project.root === deps.repoRoot ? bootAutomationStore.dataDir : join(project.root, '.ai/cezar'),
+      )));
       // #801: with automations off there is nothing to warm — no remote to resolve, no receipts
       // to reconcile, and above all no scheduler to start. The skills-update coordinator above is
       // a separate feature and starts either way.
-      if (!automationsEnabled() || trialMode()) return;
-      void Promise.all(all.map(async (project) => {
+      if (!automationsEnabled()) return;
+      void sweptPrepareTrees.then(() => Promise.all(all.map(async (project) => {
         await registerAutomationProject(project.id, project.root);
         const automationStore = automationCoordinator.store(project.id, project.root);
         const runStore = project.id === (deps.bootProjectId ?? 'default')
@@ -11970,10 +12005,10 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
           : sharedContexts.peek(project.id)?.store;
         if (automationStore && runStore) reconcileAutomationReceipts(automationStore, runStore);
         if (automationStore) rebaselineIdleAutomations(automationStore, (automationId, revision) => workspaceEvents.emit('automation-change', { project: project.id, automationId, revision }));
-      })).then(() => { if (!shutdownPromise) automationScheduler.start(); }).catch(() => undefined);
+      }))).then(() => { if (!shutdownPromise) automationScheduler.start(); }).catch(() => undefined);
     }).catch(() => undefined);
   });
-  server.once('close', () => { for (const cleanup of appCleanups) cleanup(); unsubscribe(); coordinator.stop(); automationScheduler.stop(); diskGuard?.stop(); });
+  server.once('close', () => { void prepareLifecycle.shutdown(); for (const cleanup of appCleanups) cleanup(); unsubscribe(); coordinator.stop(); automationScheduler.stop(); diskGuard?.stop(); });
   socketHub.attach(server, (req) => verifyWsUpgrade(req, deps.bindHost));
   return Object.assign(server, {
     shutdownLifecycle(): Promise<void> {
@@ -11984,7 +12019,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
       automationScheduler.stop();
       diskGuard?.stop();
       shutdownPromise = (async () => {
-        const results = await Promise.allSettled([managerEngine?.shutdown(), deps.manager.lifecycle.shutdown(), sharedContexts.shutdownAll()]);
+        const results = await Promise.allSettled([prepareLifecycle.shutdown(), managerEngine?.shutdown(), deps.manager.lifecycle.shutdown(), sharedContexts.shutdownAll()]);
         deps.manager.dispose();
         deps.store.flush({throwOnError: true});
         const failure = results.find(result => result.status === 'rejected');

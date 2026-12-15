@@ -1,11 +1,12 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { prepareStartsAgent, prepareVerdict } from '@open-mercato/cezar-contract';
-import { changedPin, createPrepareExecutor, judgePrepare, pinPrepare, prepareFilesNow, runPrepareProcess } from './prepare.ts';
+import { changedPin, createPrepareExecutor, judgePrepare, pinPrepare, prepareFilesNow, preparePlace, runPrepareProcess, sweepPrepareWorktrees } from './prepare.ts';
+import { ownHostedProcessIdentity } from '../runtime/process-identity.ts';
 import { AutomationStore } from './store.ts';
 import { renderScheduleTask } from './task-template.ts';
 import { validateAutomationPrompt } from './task-template.ts';
@@ -69,6 +70,19 @@ describe('the gate', () => {
 });
 
 describe('runPrepareProcess', () => {
+  it('redacts a split credential before keeping stderr head and tail', async () => {
+    const secret = 'fixture123sensitive-tail';
+    const dir = await tempDir();
+    const result = await runPrepareProcess({
+      command: 'printf "%04990d%s" 0 "${FIXTURE_TOKEN:0:10}" >&2; sleep 0.05; printf "%s%020000d" "${FIXTURE_TOKEN:10}" 0 >&2',
+      cwd: dir, env: { ...process.env, FIXTURE_TOKEN: secret }, timeoutSec: 5,
+    });
+    expect(result.exitCode).toBe(0);
+    // The marker can straddle the presentation cap. No secret prefix may survive it.
+    expect(result.stderr).toContain('[REDACTED]');
+    expect(result.stderr).not.toContain('fixture123');
+    expect(result.stderr).not.toContain('sensitive-tail');
+  });
   it('keeps stdout and stderr apart and reports the exit code', async () => {
     const dir = await tempDir();
     const result = await runPrepareProcess({ command: 'echo to-agent; echo to-log >&2; exit 3', cwd: dir, env: { ...process.env }, timeoutSec: 30 });
@@ -85,6 +99,26 @@ describe('runPrepareProcess', () => {
     expect(Date.now() - started).toBeLessThan(15_000);
     expect(judgePrepare({ timeoutSec: 1 }, result)).toMatchObject({ verdict: 'failed', summary: 'Timed out after 1 s and was stopped.' });
   }, 20_000);
+});
+
+it('keeps prepare trees outside task worktrees and sweeps only abandoned ones', async () => {
+  const root = await tempDir();
+  const dataDir = join(root, '.ai/cezar');
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, timeout: 10_000, encoding: 'utf8' });
+  git('init', '-q');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-qm', 'Fixture');
+  const live = await preparePlace(root, dataDir, 'worktree', async () => 'HEAD');
+  const stale = await preparePlace(root, dataDir, 'worktree', async () => 'HEAD');
+  try {
+    expect(live.dir).toContain(join(dataDir, 'automation-worktrees'));
+    expect(existsSync(join(dataDir, 'worktrees'))).toBe(false);
+    const owner = await ownHostedProcessIdentity();
+    writeFileSync(`${stale.dir}.owner`, JSON.stringify({ ...owner, start: `${owner.start}-stale` }));
+    await sweepPrepareWorktrees(root, dataDir);
+    expect(existsSync(live.dir)).toBe(true);
+    expect(existsSync(stale.dir)).toBe(false);
+    expect(git('worktree', 'list', '--porcelain')).not.toContain(stale.dir);
+  } finally { await Promise.all([live.cleanup(), stale.cleanup()]); }
 });
 
 describe('pins', () => {

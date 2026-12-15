@@ -127,6 +127,18 @@ describe('automations gate (#801, default-on since spec 2026-09-14)', () => {
       expect(((await res.json()) as { error: string }).error).toContain('CEZ_AUTOMATIONS');
     });
 
+    it('gates both scoped prepare routes before validation or lookup', async () => {
+      const server = app();
+      const prefix = '/api/v1/p/default/automations';
+      for (const response of [
+        await apiRequest(server, `${prefix}/prepare/try`, json({})),
+        await apiRequest(server, `${prefix}/missing/script`),
+      ]) {
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ error: expect.stringContaining('CEZ_AUTOMATIONS') });
+      }
+    });
+
     it('hides definitions without destroying them — flipping the flag brings them back', async () => {
       await apiRequest(app(), '/api/v1/automations');
       await apiRequest(app(), `/api/v1/automations/${automationId}`, { method: 'DELETE' });

@@ -55,6 +55,7 @@ export interface ProjectAutomationHandle {
   launchSchedule?: ScheduleLauncher;
   /** Runs a prepare automation's script (`prepare.ts`). */
   prepareSchedule?: import('./schedule-runner.ts').PrepareExecutor;
+  prepareLifecycle?: import('./prepare-lifecycle.ts').PrepareLifecycle;
   launchTracker?: TrackerAutomationLauncher;
   onChange?: (automationId: string, revision: number) => void;
   now?: () => number;
