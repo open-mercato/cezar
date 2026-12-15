@@ -347,8 +347,6 @@ export interface GoalRoutineRunReport extends Omit<AutomationRunReport, 'outcome
 const REPORT_REASON_LIMIT = 300;
 /** A task's final message rides its card whole up to this; `cez-manager task` reads the rest. */
 const TASK_REPORT_TEXT_LIMIT = 8_000;
-/** Events closer than this share one follow-up turn: a tree settling, a burst of finishes. At 2 s,
- *  ~18% of goal-thread cards still landed 2-30 s after another and each bought its own turn. */
 type ManagerChecksHold = ManagerState['checksHolds'][number];
 const sameHoldPr = (held: ManagerActionRequest, action: Extract<ManagerActionRequest, { type: 'merge-pr' }>) =>
   held.type === 'merge-pr' && held.projectId === action.projectId && held.number === action.number;
@@ -358,6 +356,8 @@ const CHECKS_POLL_MS = 60_000;
 const CHECKS_HOLD_MS = 6 * 60 * 60_000;
 const CHECKS_RUNNING_RESULT = 'Checks restarted: it comes back once they finish';
 
+/** Events closer than this share one follow-up turn: a tree settling, a burst of finishes. At 2 s,
+ *  ~18% of goal-thread cards still landed 2-30 s after another and each bought its own turn. */
 const FOLLOWUP_COALESCE_MS = 15_000;
 /** The oldest follow goes first past this; a manager rarely follows more than a handful. */
 const FOLLOW_LIMIT = 200;
@@ -6464,10 +6464,11 @@ export class ManagerEngine {
     try {
       const response = await this.forward(`/p/${encodeURIComponent(projectId)}/github/prs/${number}/merge-state`);
       if (!response.ok) return undefined;
-      const body = (await response.json()) as { available: boolean; mergeState?: { state: string; checks?: Array<{ state: string }> } };
+      const body = (await response.json()) as { available: boolean; mergeState?: { state: string; checks?: Array<{ state: string; required?: boolean | null }> } };
       if (!body.available || !body.mergeState) return undefined;
       const open = body.mergeState.state === 'open';
-      return { open, running: open && (body.mergeState.checks ?? []).some((check) => check.state === 'pending') };
+      // A check GitHub does not require never holds a merge, as in the merge box (forge/github.ts).
+      return { open, running: open && (body.mergeState.checks ?? []).some((check) => check.state === 'pending' && check.required !== false) };
     } catch {
       return undefined;
     }
@@ -6566,7 +6567,14 @@ export class ManagerEngine {
           const released = still.action;
           const proposed = await this.propose(manager.id, { action: released, ...(still.reason ? { reason: still.reason } : {}) }, undefined,
             { checksDone: { ...(released.headSha ? { judgedHead: released.headSha } : {}), ...(still.unjudged ? { unjudged: true as const } : {}) } });
-          if ('error' in proposed && proposed.status !== 409) console.warn(`[cezar] merge after checks: ${proposed.error}`);
+          if ('error' in proposed && proposed.status !== 409) {
+            // A transient failure keeps the hold, still bounded by the 6-hour limit: the manager was told not to propose again.
+            if (this.deps.store.get(manager.id)) {
+              this.deps.store.updateState(manager.id, (state) => state.checksHolds.some((other) => sameHoldPr(other.action, released))
+                ? state : { ...state, checksHolds: [...state.checksHolds, still] });
+            }
+            console.warn(`[cezar] merge after checks: ${proposed.error}`);
+          }
         }
       }
     } finally {

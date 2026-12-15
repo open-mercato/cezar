@@ -30,7 +30,7 @@ describe('Merges › Wait for checks to finish', () => {
   async function setup(settings: { mergeProposals?: 'card' | 'auto'; mergeWaitForChecks?: boolean } = {}) {
     const store = new ManagerStore(() => {});
     const goalsStore = new GoalsStore(() => {});
-    const pr = { checks: [] as CheckState[], head: 'a'.repeat(40), state: 'open' };
+    const pr = { checks: [] as CheckState[], optional: [] as number[], head: 'a'.repeat(40), state: 'open', calls: 0, failCall: 0 };
     const mergeCalls: number[] = [];
     engine = build(store, goalsStore, pr, mergeCalls);
     const created = await engine.create({ name: 'Workspace', instructions: 'Watch the demo workspace', projects: ['demo'], cronMinutes: 0, ...settings });
@@ -53,6 +53,8 @@ describe('Merges › Wait for checks to finish', () => {
       accountError: async () => null,
       request: async (path) => {
         if (path.includes('/github/prs/42/merge-state')) {
+          pr.calls += 1;
+          if (pr.calls === pr.failCall) return Response.json({ error: 'GitHub is unavailable' }, { status: 502 });
           return Response.json({
             available: true,
             mergeState: {
@@ -63,7 +65,7 @@ describe('Merges › Wait for checks to finish', () => {
               state: pr.state,
               isDraft: false,
               mergeable: 'mergeable',
-              checks: pr.checks.map((state, index) => ({ name: `check-${index}`, state, required: null })),
+              checks: pr.checks.map((state, index) => ({ name: `check-${index}`, state, required: pr.optional.includes(index) ? false : null })),
             },
           });
         }
@@ -151,6 +153,41 @@ describe('Merges › Wait for checks to finish', () => {
     expect(back).toHaveLength(1);
     expect(back[0]).toMatchObject({ autoMergeHeld: true, action: { headSha: 'c'.repeat(40) } });
     expect(mergeCalls).toEqual([]);
+  });
+
+  it('polls a card proposed on green checks, so it steps back when a push restarts them', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { engine, store, pr, id } = await setup({ mergeWaitForChecks: true });
+      const first = await engine.propose(id, { action: merge42 });
+      if ('error' in first) throw new Error(first.error);
+      pr.head = 'c'.repeat(40);
+      pr.checks = ['pending'];
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(store.message(id, first.actionId)).toMatchObject({ status: 'dismissed' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a pending check GitHub does not require holds nothing', async () => {
+    const { engine, store, pr, id } = await setup({ mergeWaitForChecks: true });
+    pr.checks = ['passing', 'pending'];
+    pr.optional = [1];
+    expect(await engine.propose(id, { action: merge42 })).not.toHaveProperty('waitingOnChecks');
+    expect(mergeCards(store, id)).toHaveLength(1);
+  });
+
+  it('keeps the hold when proposing after the checks fails for a moment', async () => {
+    const { engine, store, pr, id } = await setup({ mergeWaitForChecks: true });
+    pr.checks = ['pending'];
+    await engine.propose(id, { action: merge42 });
+    pr.checks = ['passing'];
+    pr.failCall = pr.calls + 2; // the tick's checks read passes, the proposal's own read fails
+    await engine.checksTick();
+    expect(mergeCards(store, id)).toHaveLength(0);
+    await engine.checksTick();
+    expect(mergeCards(store, id).map((card) => card.status)).toEqual(['pending']);
   });
 
   it('a goal override turns the wait on or off over the workspace', async () => {
