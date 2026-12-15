@@ -1078,6 +1078,27 @@ export async function worktreeHead(worktreePath: string): Promise<string | undef
   return head.ok && head.stdout.trim() ? head.stdout.trim() : undefined;
 }
 
+/** A commit of `commitsSince`: enough to tell whether a task made it. */
+export interface CommitOrigin { sha: string; parents: number; committerEmail: string; committedAt: number }
+
+/** The commits `from..to`, oldest first, when `to` descends from `from`; `undefined` when it does not, or git fails. */
+export async function commitsSince(dir: string, from: string, to: string): Promise<CommitOrigin[] | undefined> {
+  const env = { GIT_OPTIONAL_LOCKS: '0' };
+  if (!(await git(dir, ['merge-base', '--is-ancestor', from, to], { env })).ok) return undefined;
+  const log = await git(dir, ['log', '--reverse', '--format=%H%x00%P%x00%ce%x00%ct', `${from}..${to}`], { env });
+  if (!log.ok) return undefined;
+  return log.stdout.split('\n').filter(Boolean).map((line) => {
+    const [sha = '', parents = '', committerEmail = '', at = '0'] = line.split('\0');
+    return { sha, parents: parents.split(' ').filter(Boolean).length, committerEmail, committedAt: Number(at) * 1000 };
+  });
+}
+
+/** The committer email git would write in `dir`; `undefined` without an identity. */
+export async function committerEmail(dir: string): Promise<string | undefined> {
+  const ident = await git(dir, ['var', 'GIT_COMMITTER_IDENT'], { env: { GIT_OPTIONAL_LOCKS: '0' } });
+  return ident.ok ? /<([^>]*)>/.exec(ident.stdout)?.[1] || undefined : undefined;
+}
+
 export async function worktreeShortstat(
   worktreePath: string,
   baseBranch: string,

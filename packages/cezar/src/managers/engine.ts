@@ -206,7 +206,7 @@ import {
   type PrRef,
 } from './questions.ts';
 import { taskAssets, taskDataDir, taskMessages, taskReadDirs } from './task-reads.ts';
-import { worktreeFileChanges, worktreeHead } from '../git-worktree.ts';
+import { commitsSince, committerEmail, worktreeFileChanges, worktreeHead } from '../git-worktree.ts';
 import { condenseRunText, finalAssistantText, resumeLabel, runAsksForAction } from './automation-reports.ts';
 import type { ManagerState, ManagerStore } from './store.ts';
 import { outsideRelayScope } from '../relay/scope.ts';
@@ -6694,14 +6694,15 @@ export class ManagerEngine {
    * The head the resolving task ended on: `undefined` while it still works (or its project is
    * unknown), `null` once it ended but its tree or its record is gone, or `rev-parse` failed.
    */
-  private async endedHead(resolve: ManagerResolveConflicts): Promise<string | null | undefined> {
+  private async endedHead(resolve: ManagerResolveConflicts): Promise<{ head: string; tree: string } | null | undefined> {
     const source = (await this.deps.projects()).find((candidate) => candidate.id === resolve.projectId);
     if (!source) return undefined;
     const run = source.runs().find((candidate) => candidate.id === resolve.runId);
     if (!run) return null;
     if (!resolveEnded(run, resolve.startedAt)) return undefined;
     const tree = taskTreeOf(run, source.root);
-    return (tree ? await worktreeHead(tree) : undefined) ?? null;
+    const head = tree ? await worktreeHead(tree) : undefined;
+    return tree && head ? { head, tree } : null;
   }
 
   /** Every resolving card, at most once a minute each: GitHub computes mergeability lazily. */
@@ -6763,9 +6764,9 @@ export class ManagerEngine {
       let pushedHead = resolve.pushedHead;
       let unreadable = false;
       if (!pushedHead) {
-        const head = await this.endedHead(resolve);
-        if (head === null) unreadable = true;
-        else pushedHead = head;
+        const ended = await this.endedHead(resolve);
+        if (ended === null) unreadable = true;
+        else pushedHead = ended?.head;
       }
       const latest = this.deps.store.message(id, actionId);
       if (latest?.kind !== 'action' || latest.status !== 'pending' || latest.action.type !== 'merge-pr' || !latest.resolveConflicts || latest.resolveConflicts.failed) return;
@@ -6785,8 +6786,11 @@ export class ManagerEngine {
         ...latest,
         action: pushedHead ? { ...latest.action, headSha: pushedHead } : latest.action,
         resolveConflicts: nextResolve,
-        ...(moved || latest.autoMergeHeld ? { autoMergeHeld: true as const } : {}),
       };
+      // A hold this resolve put on (`held`) ends once GitHub is back at the pushed head; any other hold stays.
+      const ownHoldEnds = !moved && latest.resolveConflicts.held === true;
+      if (moved || (latest.autoMergeHeld && !ownHoldEnds)) next.autoMergeHeld = true;
+      else delete next.autoMergeHeld;
       if (JSON.stringify(next) !== JSON.stringify(latest)) {
         this.publish(id, next, true);
         if (moved && !latest.autoMergeHeld && latest.resolveConflicts.mergeWhenResolved) {
@@ -6815,21 +6819,27 @@ export class ManagerEngine {
     }
   }
 
-  /** Stores the head the resolving task ended on; a new head lifts the hold this resolve put on the card. */
+  /**
+   * Stores the head the resolving task ended on. A later end replaces it, lifting the hold this resolve
+   * put on the card, only when everything new is the task's own work (`ownCommitsSince`); otherwise the
+   * old head stays, so GitHub's newer head reads as moved and the card stays held (#2769).
+   */
   private async capturePushedHead(id: string, actionId: string): Promise<void> {
     const card = this.deps.store.message(id, actionId);
     if (card?.kind !== 'action' || !card.resolveConflicts) return;
-    const head = await this.endedHead(card.resolveConflicts);
-    if (!head) return;
+    const ended = await this.endedHead(card.resolveConflicts);
+    if (!ended) return;
+    const before = card.resolveConflicts.pushedHead;
+    if (before && before !== ended.head && !(await ownCommitsSince(ended.tree, before, ended.head, card.resolveConflicts.startedAt))) return;
     const latest = this.deps.store.message(id, actionId);
     if (latest?.kind !== 'action' || latest.status !== 'pending' || latest.action.type !== 'merge-pr' || !latest.resolveConflicts || latest.resolveConflicts.failed) return;
-    if (latest.resolveConflicts.pushedHead === head) return;
+    if (latest.resolveConflicts.pushedHead === ended.head || latest.resolveConflicts.pushedHead !== before) return;
     const { held, ...resolve } = latest.resolveConflicts;
     const { autoMergeHeld: _hold, ...unheld } = latest;
     this.publish(id, {
       ...(held ? unheld : latest),
-      action: { ...latest.action, headSha: head },
-      resolveConflicts: { ...(held ? resolve : latest.resolveConflicts), pushedHead: head },
+      action: { ...latest.action, headSha: ended.head },
+      resolveConflicts: { ...(held ? resolve : latest.resolveConflicts), pushedHead: ended.head },
     }, true);
     this.emitChange(id);
   }
@@ -7331,6 +7341,18 @@ function resolveWatched(message: Extract<ManagerMessage, { kind: 'action' }>): b
   if (message.status !== 'pending' || !resolve || resolve.failed) return false;
   if (!resolve.resolvedAt) return true;
   return resolve.mergeWhenResolved === true && !message.autoMergeHeld && !message.mergeError;
+}
+
+/**
+ * `to` adds only the resolving task's own work on top of `from`: it descends from it, and every commit
+ * between is a non-merge commit its worktree's committer made after the resolve began. A merge, a
+ * rebase or a pull of anyone else's commits fails, so nothing unseen merges by itself (#2769).
+ */
+async function ownCommitsSince(tree: string, from: string, to: string, startedAt: string): Promise<boolean> {
+  const [commits, email] = await Promise.all([commitsSince(tree, from, to), committerEmail(tree)]);
+  if (!commits || commits.length === 0 || !email) return false;
+  const since = Math.floor(msOf(startedAt) / 1000) * 1000;
+  return commits.every((commit) => commit.parents === 1 && commit.committerEmail === email && commit.committedAt >= since);
 }
 
 /** The resolving task stopped after the resolve began, so its branch head is what it pushed. */

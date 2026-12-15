@@ -29,9 +29,31 @@ function worktree(dir: string): string {
   mkdirSync(dir, { recursive: true });
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
   git('init', '-q', '-b', 'main');
+  // The task's own identity: the committer its commits carry.
+  git('config', 'user.email', 'qa@example.com');
+  git('config', 'user.name', 'QA');
   writeFileSync(join(dir, 'file.txt'), 'resolved\n');
   git('add', '.');
-  git('-c', 'user.email=qa@example.com', '-c', 'user.name=QA', 'commit', '-qm', 'Merge main');
+  git('commit', '-qm', 'Merge main');
+  return git('rev-parse', 'HEAD');
+}
+
+/** One more commit on the tree's branch: the task's own unless `email` names someone else. */
+function commit(dir: string, at: number, opts: { email?: string; merge?: boolean } = {}): string {
+  const env = { ...process.env, GIT_COMMITTER_DATE: new Date(at).toISOString(), GIT_AUTHOR_DATE: new Date(at).toISOString() };
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env }).trim();
+  const who = opts.email ? ['-c', `user.email=${opts.email}`, '-c', 'user.name=Someone'] : [];
+  if (opts.merge) {
+    git('checkout', '-qb', 'side', 'HEAD~0');
+    writeFileSync(join(dir, 'side.txt'), 'side\n');
+    git('add', '.');
+    git('commit', '-qm', 'Side work');
+    git('checkout', '-q', 'main');
+    git('merge', '-q', '--no-ff', '-m', 'Merge side', 'side');
+  } else {
+    writeFileSync(join(dir, 'file.txt'), `change ${at}\n`);
+    git(...who, 'commit', '-qam', 'More work');
+  }
   return git('rev-parse', 'HEAD');
 }
 
@@ -287,9 +309,11 @@ describe('resolve conflicts on a merge card', () => {
     expect(notices()).toHaveLength(1);
   });
 
-  it('takes the pushed head when the task ends, and a later end of the same task lifts the hold', async () => {
+  /** Captured at the task's end, then held for a head it did not end on; returns what each case needs. */
+  async function heldPastTheEnd(next: (tree: string) => string) {
     runs = [run({ id: 'owner', status: 'running', pullRequestUrl: PR })];
-    const { engine, id, actionId, card } = await setup();
+    const ctx = await setup();
+    const { engine, id, actionId, card } = ctx;
     await engine.resolveConflicts(id, actionId, { mergeWhenResolved: true });
     const first = ownerEnded();
     const tree = join(home, 'tree');
@@ -303,21 +327,66 @@ describe('resolve conflicts on a merge card', () => {
     expect(card().resolveConflicts?.resolvedAt).toBeUndefined();
 
     // The branch got another commit the task did not end on: held, not merged.
-    writeFileSync(join(tree, 'file.txt'), 'pushed again\n');
-    execFileSync('git', ['-c', 'user.email=qa@example.com', '-c', 'user.name=QA', 'commit', '-qam', 'Fix the build'], { cwd: tree });
-    const second = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: tree, encoding: 'utf8' }).trim();
+    const second = next(tree);
     githubHead = second;
     mergeable = 'MERGEABLE';
     await engine.checkResolve(id, actionId, true);
     expect(card().autoMergeHeld).toBe(true);
     expect(merges).toHaveLength(0);
 
-    // The same task was continued and ended again on that commit: it is now what it pushed.
+    // The same task was continued and ended again on that commit.
     clock += 60_000;
     runs = [run({ id: 'owner', pullRequestUrl: PR, worktreePath: tree, finishedAt: new Date(clock).toISOString() })];
     engine.taskChanged('demo', dataDir, runs[0]!, () => runs[0]);
+    return { ...ctx, first, second };
+  }
+
+  it('takes the pushed head when the task ends, and the task’s own later commit lifts the hold', async () => {
+    const { card, second } = await heldPastTheEnd((tree) => commit(tree, clock + 1_000));
     await vi.waitFor(() => expect(merges).toEqual([{ number: 7, method: 'squash', expectedHeadSha: second }]));
     expect(card().status).toBe('done');
+  });
+
+  it('keeps the card held when the continued task pulled in someone else’s commit', async () => {
+    const { engine, store, id, actionId, card, first } = await heldPastTheEnd((tree) => commit(tree, clock + 1_000, { email: 'someone@example.com' }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await engine.checkResolve(id, actionId, true);
+    expect(merges).toHaveLength(0);
+    expect(card().autoMergeHeld).toBe(true);
+    expect(card().resolveConflicts?.pushedHead).toBe(first);
+    expect(store.messages(id).filter((message) => message.kind === 'notice' && message.text.includes('won’t merge by itself'))).toHaveLength(1);
+  });
+
+  it('keeps the card held when the continued task ended on a merge commit', async () => {
+    const { engine, id, actionId, card, first } = await heldPastTheEnd((tree) => commit(tree, clock + 1_000, { merge: true }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await engine.checkResolve(id, actionId, true);
+    expect(merges).toHaveLength(0);
+    expect(card().autoMergeHeld).toBe(true);
+    expect(card().resolveConflicts?.pushedHead).toBe(first);
+  });
+
+  it('lets its own hold go once GitHub is back at the pushed head', async () => {
+    runs = [run({ id: 'owner', status: 'running', pullRequestUrl: PR })];
+    const { engine, id, actionId, card } = await setup();
+    await engine.resolveConflicts(id, actionId, { mergeWhenResolved: true });
+    const pushed = ownerEnded();
+    mergeable = 'MERGEABLE';
+    canMerge = false;
+
+    githubHead = 'c'.repeat(40);
+    await engine.checkResolve(id, actionId, true);
+    expect(card()).toMatchObject({ autoMergeHeld: true, resolveConflicts: { held: true } });
+
+    // Someone force-pushed the branch back to what the task pushed.
+    githubHead = pushed;
+    await engine.checkResolve(id, actionId, true);
+    expect(card().autoMergeHeld).toBeUndefined();
+    expect(card().resolveConflicts?.held).toBeUndefined();
+
+    canMerge = true;
+    await engine.checkResolve(id, actionId, true);
+    expect(merges).toEqual([{ number: 7, method: 'squash', expectedHeadSha: pushed }]);
   });
 
   it('starts one resolve when two starts race', async () => {
