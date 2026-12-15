@@ -1534,13 +1534,23 @@ describe('GoalPage — new goal start Variant A', () => {
       const queued = renderGoalPage({ workingGoalIds: ['g1'] })
       expect(document.querySelector('[data-slot="manager-user-via"]')?.textContent).toBe('You, in the workspace chat')
       expect(document.querySelector('[data-slot="goal-planning"]')?.textContent).toContain('Planning the first step')
-      expect(document.querySelector('[data-slot="goal-purpose"]')).toBeNull()
+      // No summary yet: the purpose still says what the goal is.
+      expect(document.querySelector('[data-slot="goal-purpose"]')).toBeTruthy()
       queued.unmount()
 
-      // A kickoff lost to a restart: nothing has the goal queued, so nothing claims to be planning.
-      renderGoalPage()
+      // A kickoff lost to a restart: nothing claims to be planning, and the purpose stays.
+      const lost = renderGoalPage()
       expect(document.querySelector('[data-slot="manager-user-via"]')?.textContent).toBe('You, in the workspace chat')
       expect(document.querySelector('[data-slot="goal-planning"]')).toBeNull()
+      expect(document.querySelector('[data-slot="goal-purpose"]')?.textContent).toBe('Leads get a short Monday digest.')
+      lost.unmount()
+
+      // The summary arrived: it carries the goal, so the purpose box steps aside.
+      mocks.messages = [
+        ...mocks.messages,
+        { id: 'reply-1', seq: 2, at: '2026-10-31T10:01:00Z', kind: 'assistant', turn: 'chat', sourceTasks: [], text: '**Goal:** Leads get a short Monday digest.', streaming: false, commands: [] },
+      ]
+      renderGoalPage()
       expect(document.querySelector('[data-slot="goal-purpose"]')).toBeNull()
     } finally {
       delete shown.purpose

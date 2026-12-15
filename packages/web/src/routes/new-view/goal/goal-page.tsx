@@ -340,7 +340,9 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   const hasAssistantReply = stream.some((message) => message.kind === 'assistant')
   const hasConversationMessages = stream.some((message) => message.kind === 'user' || message.kind === 'assistant' || message.kind === 'action')
   // Goal opening variant B: the request opens the thread, the manager's reply summarizes it, so the purpose box steps aside.
-  const opensWithSummary = stream.some((message) => (message.kind === 'user' && Boolean(message.via)) || message.id.startsWith(OPENING_BRIEF_ID_PREFIX))
+  // Hidden only once a summary exists: a lost kickoff leaves the request alone, so the purpose stays.
+  const opensWithRequest = stream.some((message) => message.kind === 'user' && Boolean(message.via))
+  const opensWithSummary = stream.some((message) => message.id.startsWith(OPENING_BRIEF_ID_PREFIX)) || (opensWithRequest && hasAssistantReply)
   // Only while the manager has this goal queued or running: a kickoff lost to a restart must not plan forever.
   const showPlanning = !loading && goal.status !== 'done' && managerWorking && !hasStreamingAssistant && !hasAssistantReply
   // Running tasks are unknown until the detail lands: never offer starters over them.
