@@ -229,7 +229,7 @@ type MergePrRef = { projectId: string; number: number; goalId?: string };
 
 /** `POST /workspace/managers/:id/actions`'s answer (`managerProposeActionResponseSchema`). */
 type ProposeResult = {
-  actionId: string; status: ManagerActionStatus; replaced?: string[]; alsoWaitingIn?: string[]; updated?: true; surfaced?: true;
+  actionId: string; status: ManagerActionStatus; replaced?: string[]; alsoWaitingIn?: string[]; updated?: true; surfaced?: true; waitingOnChecks?: true;
   autoMerge?: { outcome: GithubMergeOutcome | 'fallback'; result: string };
 };
 
@@ -347,6 +347,15 @@ export interface GoalRoutineRunReport extends Omit<AutomationRunReport, 'outcome
 const REPORT_REASON_LIMIT = 300;
 /** A task's final message rides its card whole up to this; `cez-manager task` reads the rest. */
 const TASK_REPORT_TEXT_LIMIT = 8_000;
+type ManagerChecksHold = ManagerState['checksHolds'][number];
+const sameHoldPr = (held: ManagerActionRequest, action: Extract<ManagerActionRequest, { type: 'merge-pr' }>) =>
+  held.type === 'merge-pr' && held.projectId === action.projectId && held.number === action.number;
+
+/** Merges › Wait for checks: how often held PRs and waiting cards are re-read, and how long a hold lasts. */
+const CHECKS_POLL_MS = 60_000;
+const CHECKS_HOLD_MS = 6 * 60 * 60_000;
+const CHECKS_RUNNING_RESULT = 'Checks restarted: it comes back once they finish';
+
 /** Events closer than this share one follow-up turn: a tree settling, a burst of finishes. At 2 s,
  *  ~18% of goal-thread cards still landed 2-30 s after another and each bought its own turn. */
 const FOLLOWUP_COALESCE_MS = 15_000;
@@ -860,6 +869,8 @@ export class ManagerEngine {
   private readonly autoMergeBlocked = new Map<string, string>();
   /** Automatic merges in flight, by manager, project and PR: a repeat call is refused, never run twice. */
   private readonly autoMerging = new Set<string>();
+  private checksTimer?: NodeJS.Timeout;
+  private checksTicking = false;
   /** Merge cards whose Resolve conflicts is being checked now, and when each was last checked. */
   private readonly resolveChecking = new Set<string>();
   private readonly resolveCheckedAt = new Map<string, number>();
@@ -963,6 +974,7 @@ export class ManagerEngine {
     // A trial copy never arms timers or replays follow-ups left over from the real cockpit (TRY-ON-MY-DATA.md).
     if (trialMode()) return;
     this.reschedule();
+    this.armChecksTimer();
     // Events that happened while cezar was down: their cards, then the turns still owed.
     void this.reconcileFollows().catch((error) => console.warn(`[cezar] manager follows: ${error instanceof Error ? error.message : String(error)}`));
     for (const manager of this.deps.store.list()) {
@@ -1043,6 +1055,8 @@ export class ManagerEngine {
     for (const off of this.offRestartGate.splice(0)) off();
     if (this.timer) clearTimeout(this.timer);
     if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
+    if (this.checksTimer) clearTimeout(this.checksTimer);
+    this.checksTimer = undefined;
     for (const timer of this.alerts) clearTimeout(timer);
     this.alerts.clear();
     for (const timer of this.followupTimers.values()) clearTimeout(timer);
@@ -1346,6 +1360,7 @@ export class ManagerEngine {
       ...(input.connectors !== undefined ? { connectors: input.connectors } : {}),
       ...(input.mergeProposals !== undefined ? { mergeProposals: input.mergeProposals } : {}),
       ...(input.mergeWithoutReview !== undefined ? { mergeWithoutReview: input.mergeWithoutReview } : {}),
+      ...(input.mergeWaitForChecks !== undefined ? { mergeWaitForChecks: input.mergeWaitForChecks } : {}),
       ...(input.projectBranches !== undefined ? { projectBranches: input.projectBranches } : {}),
       ...(input.autonomy !== undefined ? { autonomy: input.autonomy } : {}),
       ...(input.notifyMode !== undefined ? { notifyMode: input.notifyMode, notify: input.notifyMode !== 'off' } : {}),
@@ -1415,6 +1430,7 @@ export class ManagerEngine {
       ...(input.followUp !== undefined ? { followUp: input.followUp } : {}),
       ...(input.mergeProposals !== undefined ? { mergeProposals: input.mergeProposals } : {}),
       ...(input.mergeWithoutReview !== undefined ? { mergeWithoutReview: input.mergeWithoutReview } : {}),
+      ...(input.mergeWaitForChecks !== undefined ? { mergeWaitForChecks: input.mergeWaitForChecks } : {}),
       ...(input.projectBranches !== undefined ? { projectBranches: input.projectBranches } : {}),
       ...(input.autonomy !== undefined ? { autonomy: input.autonomy } : {}),
       ...(input.notifyMode !== undefined ? { notifyMode: input.notifyMode } : {}),
@@ -1459,6 +1475,7 @@ export class ManagerEngine {
     if ((current.agentProfile !== updated.agentProfile || current.runner !== updated.runner) && !updated.inactive) this.retryAuthFailedChat(id);
     for (const field of changedSettingFields(current, updated)) this.deps.telemetry?.track('manager_settings_changed', field, ctx);
     if (current.mergeProposals !== updated.mergeProposals) this.withdrawMergeProposals(id);
+    if (current.mergeWaitForChecks !== updated.mergeWaitForChecks) this.armChecksTimer();
     if (JSON.stringify(current.projects) !== JSON.stringify(updated.projects)) {
       const names = (await this.sources(updated)).map((source) => source.name);
       this.addNotice(id, names.length > 0 ? `Connected to ${names.join(', ')}` : 'No projects connected');
@@ -6214,7 +6231,11 @@ export class ManagerEngine {
     return { ok: true, result, action: { ...action, resultGoalId: goal.id } };
   }
 
-  async propose(id: string, input: ManagerProposeActionInput, turnToken?: string): Promise<ProposeResult | ManagerRefusal> {
+  /**
+   * `checksDone`: the checks of a held merge finished. `judgedHead` is the head the manager proposed;
+   * `unjudged` marks a held card whose new commits nobody judged.
+   */
+  async propose(id: string, input: ManagerProposeActionInput, turnToken?: string, options?: { checksDone?: { judgedHead?: string; unjudged?: true } }): Promise<ProposeResult | ManagerRefusal> {
     const scope = await this.toolScope(id, actionProject(input.action), true);
     if ('error' in scope) return scope;
     const refused = accessRefusal(scope.manager, input.action);
@@ -6233,14 +6254,21 @@ export class ManagerEngine {
       ? (() => { const { goalId: _unknown, ...rest } = stamped; return rest; })()
       : stamped;
     let fallback: { outcome: 'fallback'; result: string } | undefined;
+    // Commits pushed while a held merge waited: nobody judged them, so they get a card, never an automatic merge.
+    const unjudged = action.type === 'merge-pr' && (options?.checksDone?.unjudged === true
+      || (options?.checksDone?.judgedHead !== undefined && options.checksDone.judgedHead !== action.headSha));
     if (action.type === 'merge-pr') {
       const sources = this.actionSources(action, input.reason ?? '', scope.source?.runs() ?? []);
       const mode = this.mergeModeFor(scope.manager, sources, action);
       if (mode === 'off') {
         return { error: `merge proposals are off here: don't propose merging #${action.number}, the pull request shows as ready to merge`, status: 409 };
       }
+      if (!options?.checksDone && this.mergeWaitForChecksFor(scope.manager, sources, action)) {
+        const checks = await this.prChecks(action.projectId, action.number);
+        if (checks?.running) return this.holdForChecks(id, action, input.reason, sources, false);
+      }
       // Any open PR in a connected project, the user's own or a contributor's they review (#2755).
-      if (mode === 'auto') {
+      if (mode === 'auto' && !unjudged) {
         const auto = await this.autoMerge(id, action, input.reason, sources);
         if (!('fallback' in auto)) return auto;
         fallback = { outcome: 'fallback', result: auto.fallback };
@@ -6320,9 +6348,11 @@ export class ManagerEngine {
       action,
       ...(input.reason ? { reason: input.reason } : {}),
       status: 'pending',
+      ...(unjudged ? { autoMergeHeld: true as const } : {}),
     };
     this.publish(id, message, true);
     if (action.type === 'merge-pr') {
+      this.armChecksTimer();
       this.managerActed(id, { prs: [{ projectId: action.projectId, number: action.number }] }, `you proposed merging #${action.number} since`);
       const skipCard = messageSkipCard(id, message);
       if (skipCard) await this.deps.clearAttentionSkip?.(skipCard.key, id);
@@ -6446,6 +6476,14 @@ export class ManagerEngine {
     return goal?.settings?.mergeWithoutReview ?? manager.mergeWithoutReview ?? false;
   }
 
+  /** Whether merges wait for running checks: the goal's explicit setting, else the workspace's. */
+  private mergeWaitForChecksFor(manager: Manager | undefined, sources: readonly ManagerTaskSource[], pr?: MergePrRef): boolean {
+    if (!manager) return false;
+    const goalSetting = this.mergeSettingsGoal(manager.id, sources, pr)?.settings?.mergeWaitForChecks;
+    if (goalSetting === 'on' || goalSetting === 'off') return goalSetting === 'on';
+    return manager.mergeWaitForChecks === true;
+  }
+
   /** A merge's mode: its goal's setting, or the workspace's when no goal holds its task. */
   private mergeModeFor(manager: Manager, sources: readonly ManagerTaskSource[], pr?: MergePrRef): MergeProposalsMode {
     const goal = this.mergeSettingsGoal(manager.id, sources, pr);
@@ -6482,9 +6520,134 @@ export class ManagerEngine {
       this.settleAction(id, message, 'dismissed', MERGE_PROPOSALS_OFF_RESULT);
       withdrawn.push(message.id);
     }
+    this.armChecksTimer();
     // Merges just turned automatic: the cards already waiting merge now too, in the background.
     this.pendingAutoMerges = this.pendingAutoMerges.then(() => this.mergeWaitingCards(id)).catch(() => undefined);
     return withdrawn;
+  }
+
+  /** Whether an open PR's checks are still running. `undefined`: GitHub cannot tell, so nothing waits on it. */
+  private async prChecks(projectId: string, number: number): Promise<{ open: boolean; running: boolean } | undefined> {
+    try {
+      const response = await this.forward(`/p/${encodeURIComponent(projectId)}/github/prs/${number}/merge-state`);
+      if (!response.ok) return undefined;
+      const body = (await response.json()) as { available: boolean; mergeState?: { state: string; checks?: Array<{ state: string; required?: boolean | null }> } };
+      if (!body.available || !body.mergeState) return undefined;
+      const open = body.mergeState.state === 'open';
+      // A check GitHub does not require never holds a merge, as in the merge box (forge/github.ts).
+      return { open, running: open && (body.mergeState.checks ?? []).some((check) => check.state === 'pending' && check.required !== false) };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Holds a merge until its checks finish: no card meanwhile, and a card already shown steps back.
+   * `unjudged`: the card held new commits nobody judged (`autoMergeHeld`), so it must come back as a
+   * card; a deliberate proposal (`false`) judges the head and clears it. Kept in the manager's state.
+   */
+  private holdForChecks(id: string, action: Extract<ManagerActionRequest, { type: 'merge-pr' }>, reason: string | undefined, sources: ManagerTaskSource[], unjudged: boolean): ProposeResult {
+    const existing = this.deps.store.state(id).checksHolds.find((hold) => sameHoldPr(hold.action, action));
+    const kept = reason ?? existing?.reason;
+    const hold: ManagerChecksHold = {
+      id: existing?.id ?? randomUUID(),
+      action,
+      ...(kept ? { reason: kept } : {}),
+      sources,
+      since: existing?.since ?? this.now(),
+      ...(unjudged ? { unjudged: true as const } : {}),
+    };
+    this.deps.store.updateState(id, (state) => ({ ...state, checksHolds: [...state.checksHolds.filter((other) => !sameHoldPr(other.action, action)), hold] }));
+    for (const card of this.deps.store.messages(id)) {
+      if (card.kind === 'action' && card.status === 'pending' && cardSubject(card.action) === cardSubject(action)) this.settleAction(id, card, 'dismissed', CHECKS_RUNNING_RESULT);
+    }
+    this.armChecksTimer();
+    return { actionId: hold.id, status: 'pending', waitingOnChecks: true };
+  }
+
+  private dropHold(id: string, holdId: string): void {
+    if (!this.deps.store.get(id)) return;
+    this.deps.store.updateState(id, (state) => ({ ...state, checksHolds: state.checksHolds.filter((hold) => hold.id !== holdId) }));
+  }
+
+  /** Whether anything needs the checks poll: a held merge, or a waiting merge card under Wait for checks. */
+  private checksWanted(): boolean {
+    return this.deps.store.list().some((manager) => this.deps.store.state(manager.id).checksHolds.length > 0
+      || this.deps.store.messages(manager.id).some((message) =>
+        message.kind === 'action' && message.status === 'pending' && message.action.type === 'merge-pr'
+        && this.mergeWaitForChecksFor(manager, message.sourceTasks ?? [], message.action)));
+  }
+
+  private armChecksTimer(): void {
+    if (this.disposed || this.checksTimer || this.checksTicking || trialMode() || !this.checksWanted()) return;
+    this.checksTimer = setTimeout(() => {
+      this.checksTimer = undefined;
+      void this.checksTick().catch((error) => console.warn(`[cezar] merge checks: ${error instanceof Error ? error.message : String(error)}`));
+    }, CHECKS_POLL_MS);
+    this.checksTimer.unref?.();
+  }
+
+  /**
+   * One pass of Merges › Wait for checks: a waiting card whose checks restarted steps back, and a
+   * held merge whose checks finished (green or red) is proposed, or merged under Merge automatically.
+   */
+  async checksTick(): Promise<void> {
+    if (this.checksTicking || this.disposed) return;
+    this.checksTicking = true;
+    try {
+      for (const manager of this.deps.store.list()) {
+        const cards = this.deps.store.messages(manager.id).filter((message): message is Extract<ManagerMessage, { kind: 'action' }> =>
+          message.kind === 'action' && message.status === 'pending' && message.action.type === 'merge-pr');
+        for (const card of cards) {
+          if (card.action.type !== 'merge-pr') continue;
+          const sources = card.sourceTasks ?? [];
+          if (!this.mergeWaitForChecksFor(manager, sources, card.action) || this.mergeModeFor(manager, sources, card.action) === 'off') continue;
+          const checks = await this.prChecks(card.action.projectId, card.action.number);
+          const current = this.deps.store.message(manager.id, card.id);
+          if (checks?.running && current?.kind === 'action' && current.status === 'pending' && current.action.type === 'merge-pr') {
+            this.holdForChecks(manager.id, current.action, current.reason, current.sourceTasks ?? [], current.autoMergeHeld === true);
+          }
+        }
+      }
+      for (const manager of this.deps.store.list()) {
+        for (const hold of this.deps.store.state(manager.id).checksHolds) {
+          if (this.disposed) return;
+          const action = hold.action;
+          const fresh = this.deps.store.get(manager.id);
+          if (!fresh || action.type !== 'merge-pr') {
+            this.dropHold(manager.id, hold.id);
+            continue;
+          }
+          const waits = this.mergeWaitForChecksFor(fresh, hold.sources, action);
+          // Whatever the setting now says: a head judged more than 6 hours ago is never proposed or merged on its own.
+          if (this.now() - hold.since > CHECKS_HOLD_MS) {
+            this.dropHold(manager.id, hold.id);
+            this.addNotice(manager.id, `Stopped waiting for checks on #${action.number} after 6 hours: no merge proposed.`);
+            continue;
+          }
+          const checks = waits ? await this.prChecks(action.projectId, action.number) : { open: true, running: false };
+          const still = this.deps.store.get(manager.id) ? this.deps.store.state(manager.id).checksHolds.find((other) => other.id === hold.id) : undefined;
+          // Read again after the await: a repeat proposal may have re-judged the hold meanwhile.
+          if (!checks || checks.running || !still || still.action.type !== 'merge-pr') continue;
+          this.dropHold(manager.id, still.id);
+          if (!checks.open) continue;
+          const released = still.action;
+          const proposed = await this.propose(manager.id, { action: released, ...(still.reason ? { reason: still.reason } : {}) }, undefined,
+            { checksDone: { ...(released.headSha ? { judgedHead: released.headSha } : {}), ...(still.unjudged ? { unjudged: true as const } : {}) } });
+          if ('error' in proposed && proposed.status !== 409) {
+            // A transient failure keeps the hold, still bounded by the 6-hour limit: the manager was told not to propose again.
+            if (this.deps.store.get(manager.id)) {
+              this.deps.store.updateState(manager.id, (state) => state.checksHolds.some((other) => sameHoldPr(other.action, released))
+                ? state : { ...state, checksHolds: [...state.checksHolds, still] });
+            }
+            console.warn(`[cezar] merge after checks: ${proposed.error}`);
+          }
+        }
+      }
+    } finally {
+      this.checksTicking = false;
+      this.armChecksTimer();
+    }
   }
 
   /** Background merges of waiting cards; tests await it. */
@@ -6509,6 +6672,10 @@ export class ManagerEngine {
       if (!fresh || this.mergeModeFor(fresh, sources, current.action) !== 'auto') continue;
       // New commits nobody judged: only an approval or a deliberate merge call merges this card now.
       if (current.autoMergeHeld) continue;
+      if (this.mergeWaitForChecksFor(fresh, sources, current.action) && (await this.prChecks(current.action.projectId, current.action.number))?.running) {
+        this.holdForChecks(id, current.action, current.reason, sources, false);
+        continue;
+      }
       const action = current.action;
       const key = `${id}\0${action.projectId}\0${action.number}`;
       if (this.autoMerging.has(key)) continue;
