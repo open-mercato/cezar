@@ -2779,7 +2779,7 @@ describe('the facts line reads cleanly on both sides of the breakpoint', () => {
         })
         .map((node) => node.textContent?.trim())
     // The tag editor closes the line on both breakpoints (its "Tag" add button when untagged).
-    expect(reads('desktop')).toEqual(['quick-task', '·', '1 of 1 done', '·', 'cez/r1', '·', '+1 −0', '·', 'Tag'])
+    expect(reads('desktop')).toEqual(['quick-task', '·', '1 of 1 done', '·', 'cez/r1', '·', '+1 −0', '·', 'supervised', '·', 'Tag'])
     // A phone's "More" opens the desktop-only parts (#765), just before the tags.
     expect(reads('phone')).toEqual(['Needs review', '·', '1 of 1 done', '·', '+1 −0', '·', 'More', '·', 'Tag'])
   })
