@@ -112,13 +112,17 @@ export function nextRow(
 
 /**
  * The earliest moment any row may answer again, among holds that end. A reset a provider reported
- * wins over a row's +1h guess: resuming on the guess only re-hits the limit and re-posts it.
+ * wins over a row's +1h guess when it lands within `UNKNOWN_RESET_MS` of it: resuming on the guess
+ * then only re-hits the limit and re-posts it. A reset further out (a weekly window) leaves the
+ * guess first, so the guessed row is retried rather than the manager parked for days.
  */
 export function earliestRelease(holds: ReadonlyArray<ChainHold | undefined>): number | undefined {
   const ending = holds.filter((hold): hold is ChainHold => hold !== undefined && Number.isFinite(Date.parse(hold.until)));
-  const known = ending.filter((hold) => !hold.guessed);
-  const times = (known.length > 0 ? known : ending).map((hold) => Date.parse(hold.until));
-  return times.length > 0 ? Math.min(...times) : undefined;
+  const earliest = (list: ChainHold[]) => (list.length > 0 ? Math.min(...list.map((hold) => Date.parse(hold.until))) : undefined);
+  const known = earliest(ending.filter((hold) => !hold.guessed));
+  const guess = earliest(ending.filter((hold) => hold.guessed));
+  if (known === undefined || guess === undefined) return known ?? guess;
+  return known <= guess + UNKNOWN_RESET_MS ? known : guess;
 }
 
 /** The cut-off turn's commands, so the backup does not repeat what already happened. */

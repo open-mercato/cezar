@@ -1988,6 +1988,17 @@ export class ManagerEngine {
       const { resumeAt: _resumeAt, ...rest } = message;
       this.publish(id, rest, true);
     }
+    // A goal thread's limited reply holds the same window: its hint goes with the main chat's.
+    const goalsStore = this.deps.goalsStore;
+    if (!goalsStore || resume.messageIds.length === 0) return;
+    for (const goal of goalsStore.list(id)) {
+      for (const messageId of resume.messageIds) {
+        const message = goalsStore.message(id, goal.id, messageId);
+        if (message?.kind !== 'assistant' || !message.resumeAt) continue;
+        const { resumeAt: _resumeAt, ...rest } = message;
+        this.publishGoal(id, goal.id, rest, true);
+      }
+    }
   }
 
   /** The reset of a usage limit that ended this turn, when the provider named one (spec 2026-08-03-auto-resume-after-usage-limit). */

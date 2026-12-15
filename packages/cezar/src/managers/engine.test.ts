@@ -666,19 +666,76 @@ describe('ManagerEngine', () => {
         expect(backend.specs).toHaveLength(2);
         expect(backend.specs[1]?.userPrompt).toContain('Summarize the week');
         expect(store.state(id).resume).toBeUndefined();
+        expect(replies()[0]).not.toHaveProperty('resumeAt');
       });
 
-      it('a goal turn that gets through lifts the hold early', async () => {
+      it('Don’t resume drops a goal thread’s hint too', async () => {
         const goals = new GoalsStore(() => {});
         const engine = makeEngine({ now: () => clock, goalsStore: goals });
         const id = await create(engine, 0);
         const goal = goals.create(id, { title: 'Ship the widget' }, '2026-11-10T13:00:00.000Z');
-        backend.scripts.push(limited, say('Done.'));
+        backend.scripts.push(limited);
         engine.sendGoalMessage(id, goal.id, 'rebase the stack');
         await settled(engine);
-        engine.sendGoalMessage(id, goal.id, 'try again');
-        await settled(engine);
-        expect(store.state(id).resume?.at).toBe(new Date(clock).toISOString());
+        engine.stop(id);
+        expect(goals.allMessages(id, goal.id).find((message) => message.kind === 'assistant')).not.toHaveProperty('resumeAt');
+      });
+
+      describe('a goal turn after a goal-thread limit', () => {
+        const holdWithDueJob = async () => {
+          const goals = new GoalsStore(() => {});
+          const engine = makeEngine({ now: () => clock, goalsStore: goals });
+          const id = await create(engine, 0);
+          const goal = goals.create(id, { title: 'Ship the widget' }, '2026-11-10T13:00:00.000Z');
+          backend.scripts.push(limited);
+          engine.sendGoalMessage(id, goal.id, 'rebase the stack');
+          await settled(engine);
+          await engine.update(id, { jobs: [{ name: 'Digest', prompt: 'Summarize the week', everyMinutes: 60, enabled: true }] });
+          clock = Date.parse('2026-11-10T14:10:00Z');
+          return { engine, id, goal, goals };
+        };
+        const jobRan = () => backend.specs.some((spec) => spec.userPrompt?.includes('Summarize the week'));
+
+        it('that gets through lifts the hold, and the held job runs on the next tick', async () => {
+          const { engine, id, goal, goals } = await holdWithDueJob();
+          backend.scripts.push(say('Done.'));
+          engine.sendGoalMessage(id, goal.id, 'try again');
+          await settled(engine);
+          expect(store.state(id).resume?.at).toBe(new Date(clock).toISOString());
+          backend.scripts.push(say('Digest done'));
+          engine.tick();
+          await settled(engine);
+          expect(jobRan()).toBe(true);
+          expect(store.state(id).resume).toBeUndefined();
+          expect(goals.allMessages(id, goal.id).find((message) => message.kind === 'assistant')).not.toHaveProperty('resumeAt');
+        });
+
+        it('that fails keeps the hold: the job waits for the reset', async () => {
+          const { engine, id, goal, goals } = await holdWithDueJob();
+          // Twice: a failure on a resumed transcript is retried once on a fresh one.
+          const broken: Script = { play: (emit) => emit({ type: 'text', text: 'Half done' }), fail: 'claude CLI exited with code 1' };
+          backend.scripts.push(broken, broken);
+          engine.sendGoalMessage(id, goal.id, 'try again');
+          await settled(engine);
+          expect(goals.allMessages(id, goal.id).filter((message) => message.kind === 'assistant').at(-1)).toHaveProperty('error');
+          expect(store.state(id).resume?.at).toBe(resetAt);
+          engine.tick();
+          await settled(engine);
+          expect(jobRan()).toBe(false);
+        });
+
+        it('that is stopped keeps the hold: the job waits for the reset', async () => {
+          const { engine, id, goal } = await holdWithDueJob();
+          backend.scripts.push({ hold: true });
+          engine.sendGoalMessage(id, goal.id, 'try again');
+          await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+          engine.stop(id);
+          await settled(engine);
+          expect(store.state(id).resume?.at).toBe(resetAt);
+          engine.tick();
+          await settled(engine);
+          expect(jobRan()).toBe(false);
+        });
       });
 
       it('with auto-resume switched off in Settings, a limit stays a plain failure', async () => {
@@ -8569,6 +8626,20 @@ describe('ManagerEngine', () => {
       expect(backend.specs).toHaveLength(2);
       expect(assistants(id).at(-1)).toMatchObject({ resumeAt: resetAt });
       expect(store.state(id).resume?.at).toBe(resetAt);
+    });
+
+    it('a reported reset days out leaves the backup’s +1h guess first, so the backup is retried', async () => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await withBackup(engine);
+      backend.scripts.push(
+        { play: (emit) => emit({ type: 'text', text: 'You’ve hit your weekly limit · resets Nov 15, 9am (Europe/Warsaw)' }), fail: 'claude CLI exited with code 1' },
+        { fail: 'You’ve hit your usage limit.' },
+      );
+      engine.send(id, 'rebase the stack');
+      await settled(engine);
+      const hour = new Date(clock + 60 * 60_000).toISOString();
+      expect(assistants(id).at(-1)).toMatchObject({ resumeAt: hour });
+      expect(store.state(id).resume?.at).toBe(hour);
     });
 
     it('with no row naming a reset, the resume falls back to an hour from now', async () => {
