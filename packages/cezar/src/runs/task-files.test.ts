@@ -1,9 +1,22 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunStore } from './store.ts';
 import { attachmentLibraryPath, runImagesDir } from './task-files.ts';
+
+// Recursive rmSync paths: artifact and dispatch trees are never deleted on the event loop.
+const fsHooks = vi.hoisted(() => ({ syncRmTrees: [] as string[] }));
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return {
+    ...fs,
+    rmSync: (path: import('node:fs').PathLike, opts?: import('node:fs').RmOptions) => {
+      if (opts?.recursive) fsHooks.syncRmTrees.push(String(path));
+      fs.rmSync(path, opts);
+    },
+  };
+});
 
 // Spec 2026-11-19-worktree-disk-usage: a task's artifacts and dispatch tree go with the task, and
 // the attachment library never does (BACKWARD_COMPATIBILITY.md §3: the user's own files).
@@ -13,7 +26,9 @@ describe('task files are cleaned up with the task', () => {
 
   beforeEach(() => {
     dataDir = mkdtempSync(join(tmpdir(), 'cez-taskfiles-'));
+    fsHooks.syncRmTrees.length = 0;
   });
+  const syncTreeDeletes = () => fsHooks.syncRmTrees.filter((path) => /[/\\](artifacts|dispatch)[/\\]/.test(path));
   afterEach(() => rmSync(dataDir, { recursive: true, force: true }));
 
   const file = (path: string, body: string) => {
@@ -25,7 +40,7 @@ describe('task files are cleaned up with the task', () => {
   const library = (name: string) => join(attachmentLibraryPath(dataDir), name);
   const newRun = (store: RunStore, title: string) => store.createRun({ title, workflow: 'w', task: 't', steps: [] });
 
-  it('deleting a task removes its artifacts and its dispatch tree, never a library file', () => {
+  it('deleting a task removes its artifacts and its dispatch tree, never a library file', async () => {
     const store = RunStore.open(dataDir);
     const a = newRun(store, 'a');
     const b = newRun(store, 'b');
@@ -40,14 +55,15 @@ describe('task files are cleaned up with the task', () => {
 
     expect(store.deleteRun(a.id)).toBe(true);
 
-    expect(existsSync(join(dataDir, 'artifacts', a.id))).toBe(false);
-    expect(existsSync(join(dataDir, 'dispatch', a.id))).toBe(false);
+    // Artifacts are deleted in the background (#1702), so a slow disk never stalls the cockpit.
+    await vi.waitFor(() => expect(existsSync(join(dataDir, 'artifacts', a.id))).toBe(false));
+    await vi.waitFor(() => expect(existsSync(join(dataDir, 'dispatch', a.id))).toBe(false));
     expect(existsSync(library('mine.pdf'))).toBe(true);
     expect(existsSync(library('shared.pdf'))).toBe(true);
     expect(existsSync(library('unrelated.pdf'))).toBe(true);
   });
 
-  it('keeps a dispatch tree while a member of it remains', () => {
+  it('keeps a dispatch tree while a member of it remains', async () => {
     const store = RunStore.open(dataDir);
     const root = newRun(store, 'root');
     const child = newRun(store, 'child');
@@ -58,10 +74,11 @@ describe('task files are cleaned up with the task', () => {
     store.deleteRun(root.id);
     expect(existsSync(join(dataDir, 'dispatch', root.id))).toBe(true);
     store.deleteRun(child.id);
-    expect(existsSync(join(dataDir, 'dispatch', root.id))).toBe(false);
+    await vi.waitFor(() => expect(existsSync(join(dataDir, 'dispatch', root.id))).toBe(false));
+    expect(syncTreeDeletes()).toEqual([]);
   });
 
-  it('pruning past the run cap removes the pruned tasks\' files too', () => {
+  it('pruning past the run cap removes the pruned tasks\' files too', async () => {
     process.env.CEZ_RUNS_KEEP = '1';
     try {
       const store = RunStore.open(dataDir);
@@ -70,13 +87,13 @@ describe('task files are cleaned up with the task', () => {
       store.updateRun(first.id, { status: 'done', createdAt: '2026-01-01T00:00:00.000Z' });
       store.updateRun(newRun(store, 'second').id, { status: 'done' });
       expect(store.getRun(first.id)).toBeUndefined();
-      expect(existsSync(join(dataDir, 'artifacts', first.id))).toBe(false);
+      await vi.waitFor(() => expect(existsSync(join(dataDir, 'artifacts', first.id))).toBe(false));
     } finally {
       delete process.env.CEZ_RUNS_KEEP;
     }
   });
 
-  it('the startup sweep removes leftovers of gone tasks and keeps everything a known task holds', () => {
+  it('the startup sweep removes leftovers of gone tasks and keeps everything a known task holds', async () => {
     const store = RunStore.open(dataDir);
     const live = newRun(store, 'live');
     store.updateRun(live.id, { status: 'running', dispatch: { rootRunId: 'root-of-live' } });
@@ -92,10 +109,11 @@ describe('task files are cleaned up with the task', () => {
       aged(join(dataDir, dir));
     }
 
-    const swept = store.sweepOrphanTaskFiles();
+    const swept = await store.sweepOrphanTaskFiles();
 
     expect(swept.artifacts).toEqual(['gone-run']);
     expect(swept.dispatch).toEqual(['gone-root']);
+    expect(syncTreeDeletes()).toEqual([]);
     expect(existsSync(join(dataDir, 'artifacts', live.id))).toBe(true);
     expect(existsSync(join(dataDir, 'artifacts', 'fresh-run'))).toBe(true);
     expect(existsSync(join(dataDir, 'dispatch', 'root-of-live'))).toBe(true);
@@ -103,7 +121,7 @@ describe('task files are cleaned up with the task', () => {
     expect(existsSync(library('orphan.pdf'))).toBe(true); // the user's file, whoever held it
   });
 
-  it('the startup sweep removes nothing when the task index could not be loaded', () => {
+  it('the startup sweep removes nothing when the task index could not be loaded', async () => {
     writeFileSync(join(dataDir, 'runs.json'), '{ truncated');
     const store = RunStore.open(dataDir);
     expect(store.getIndexReadHealth().state).toBe('unavailable');
@@ -112,17 +130,17 @@ describe('task files are cleaned up with the task', () => {
     file(library('held.pdf'), 'held');
     for (const dir of ['artifacts/some-run', 'dispatch/some-root']) aged(join(dataDir, dir));
 
-    expect(store.sweepOrphanTaskFiles()).toEqual({ artifacts: [], dispatch: [] });
+    expect(await store.sweepOrphanTaskFiles()).toEqual({ artifacts: [], dispatch: [] });
     expect(existsSync(join(dataDir, 'artifacts', 'some-run'))).toBe(true);
     expect(existsSync(join(dataDir, 'dispatch', 'some-root'))).toBe(true);
     expect(existsSync(library('held.pdf'))).toBe(true);
   });
 
-  it('the startup sweep removes nothing behind an empty index', () => {
+  it('the startup sweep removes nothing behind an empty index', async () => {
     RunStore.open(dataDir);
     file(join(dataDir, 'artifacts', 'some-run', 'a.html'), 'x');
     aged(join(dataDir, 'artifacts', 'some-run'));
-    expect(RunStore.open(dataDir).sweepOrphanTaskFiles()).toEqual({ artifacts: [], dispatch: [] });
+    expect(await RunStore.open(dataDir).sweepOrphanTaskFiles()).toEqual({ artifacts: [], dispatch: [] });
     expect(existsSync(join(dataDir, 'artifacts', 'some-run'))).toBe(true);
   });
 });

@@ -298,6 +298,7 @@ describe('ThreadView', () => {
   it('waiting → the paused hint (pulsing dot) in the dock, right above an ENABLED composer', () => {
     renderView(<ThreadView run={run('waiting')} thread={reduceThread(EVENTS)} />)
     const hint = document.querySelector('[data-slot="thread-dock"] [data-slot="paused-hint"]')
+    expect(document.querySelector('[data-slot="thread-dock"]')?.className).toContain('min-w-0')
     expect(hint?.textContent).toContain('The agent is paused, waiting for your reply')
     expect(hint?.querySelector('[data-slot="status-dot"]')).not.toBeNull()
     // A phone wraps the hint text in its own column; End session stays one line and finger-sized.
@@ -778,6 +779,40 @@ describe('ThreadView', () => {
     )
     expect(document.querySelector('[data-slot="footer-continue"]')).toBeNull()
     expect(document.querySelector('[data-slot="thread-footer"]')?.textContent).toContain('continue to resume it')
+  })
+
+  it('an idle-parked wait reads quietly closed, and its composer invites writing to reopen it', () => {
+    renderView(
+      <ThreadView
+        run={run('waiting', { waitingSince: '2026-07-14T13:00:00.000Z', idleClosedAt: '2026-07-14T13:15:00.000Z' })}
+        thread={reduceThread(EVENTS)}
+      />,
+    )
+    const hint = document.querySelector('[data-slot="thread-dock"] [data-slot="paused-hint"]')
+    expect(hint?.textContent).toContain('Closed after 7 days · write to reopen it')
+    expect(hint?.textContent).not.toContain('waiting for your reply')
+    expect(hint?.querySelector('[data-slot="status-dot"]')?.className).not.toContain('animate-pulse')
+    const textarea = screen.getByLabelText('Reply to the agent') as HTMLTextAreaElement
+    expect(textarea.disabled).toBe(false)
+    expect(textarea.placeholder).toBe('Closed after 7 days · write to reopen it…')
+  })
+
+  it('a legacy idle close continues from the composer, with the same quiet invitation', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    renderView(
+      <ThreadView
+        run={run('failed', {
+          idleClosedAt: '2026-07-14T13:15:00.000Z',
+          steps: [
+            { id: 'task', name: 'Do the task', kind: 'agent', status: 'failed', iterations: 1, tokensUsed: 0, sessionId: 's-1' },
+          ],
+        })}
+        thread={reduceThread(EVENTS)}
+      />,
+    )
+    const textarea = screen.getByLabelText('Reply to the agent') as HTMLTextAreaElement
+    await waitFor(() => expect(textarea.disabled).toBe(false))
+    expect(textarea.placeholder).toBe('Closed after inactivity · write to reopen it…')
   })
 
   it('closed but resumable → the composer stays enabled, and sending is Continue', async () => {

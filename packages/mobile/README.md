@@ -265,7 +265,7 @@ your iPhone, and press Run.
 
 The relay keeps one HTML shell per server in `BundleCache`, in addition to WebKit's per-server
 `WKWebsiteDataStore`. A cold open paints the cached shell and revalidates once per proxy listener.
-In iOS 0.1.1 (10104), Reload could serve that shell again after the computer updated: the listener
+In iOS 0.1.1-rc.4 (10104), Reload could serve that shell again after the computer updated: the listener
 had already used its revalidation attempt. Query-string cache busting and WebKit cache clearing
 alone do not invalidate the separate native cache.
 

@@ -9,6 +9,12 @@ import type { RunManager } from '../workflows/run.ts';
 import type { GithubLogin } from './github-login.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
+import { invalidateGithubProbe } from '../core/backend-detect.ts';
+
+vi.mock('../core/backend-detect.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../core/backend-detect.ts')>()),
+  invalidateGithubProbe: vi.fn(),
+}));
 
 /** `POST/GET/DELETE /api/v1/github/login` (spec 2026-10-26-first-run-onboarding): the route over
  *  a scripted login. What it adds on top of the module is the browser hand-off — once per code,
@@ -74,9 +80,12 @@ describe('/api/v1/github/login', () => {
     expect(openUrl).toHaveBeenCalledTimes(1);
     expect(openUrl).toHaveBeenCalledWith('https://github.com/login/device');
 
+    expect(invalidateGithubProbe).not.toHaveBeenCalled();
     login.read = () => ({ status: 'done' });
     const read = await apiRequest(app, '/api/v1/github/login');
     expect(await read.json()).toEqual({ status: 'done' });
+    // Health's cached `gh` probe must not report "not logged in" after the sign-in (#2849 review).
+    expect(invalidateGithubProbe).toHaveBeenCalled();
   });
 
   it('refuses to sign the host in from a hosted cockpit — POST and DELETE start and cancel nothing', async () => {

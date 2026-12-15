@@ -1,12 +1,13 @@
 import { execFile } from '../core/process-launch.ts';
-import { rmSync } from 'node:fs';
-import { lstat, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { constants as fsConstants, copyFileSync, rmSync } from 'node:fs';
+import { open, readFile, readdir, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { stripInheritedEndpointEnv } from '../core/agent-env.ts';
 import { CEZAR_DATA_EXCLUDE } from '../data-gitignore.ts';
 import { resolveTaskDiffBase, type RepointedHead } from '../git-diff-base.ts';
 import { isSafeGitRef } from '../git-refs.ts';
+import { gitSingleFlight } from '../git-single-flight.ts';
 import { resolveTaskRemotes, splitRemoteRef } from '../git-remotes.ts';
 import { branchesCheckedOutElsewhere, gitHasIdentity, unresolvedConflicts } from '../git-worktree.ts';
 import { FILESYSTEM_LISTING_CONCURRENCY, mapWithConcurrency } from './concurrency.ts';
@@ -34,19 +35,20 @@ interface GitResult {
 /** Run git, never throw — degradation is the caller's policy. `env` overrides (e.g. a scratch
  *  `GIT_INDEX_FILE`) merge over the process env. */
 function git(cwd: string, args: string[], env?: Record<string, string>): Promise<GitResult> {
-  return new Promise((resolvePromise) => {
-    execFile(
-      'git',
-      args,
-      {
-        cwd,
-        maxBuffer: 32 * 1024 * 1024,
-        encoding: 'utf8',
-        env: stripInheritedEndpointEnv(process.env, env),
-      },
-      (err, stdout, stderr) => resolvePromise({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? '' }),
-    );
-  });
+  return gitSingleFlight(cwd, args, env !== undefined, () =>
+    new Promise<GitResult>((resolvePromise) => {
+      execFile(
+        'git',
+        args,
+        {
+          cwd,
+          maxBuffer: 32 * 1024 * 1024,
+          encoding: 'utf8',
+          env: stripInheritedEndpointEnv(process.env, env),
+        },
+        (err, stdout, stderr) => resolvePromise({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? '' }),
+      );
+    }));
 }
 
 /** First line of git's stderr (or stdout) as a one-line human reason. */
@@ -100,6 +102,8 @@ export interface ChangesPayload {
   /** The commit the diff is measured against, resolved to a sha so the old side of an image can
    *  be fetched by it (`/files?raw=1&rev=`). Absent when the anchor does not resolve. */
   baseSha?: string;
+  /** The task's worktree was reclaimed: the kept branch these committed changes were read from. */
+  fromBranch?: string;
 }
 
 export type ChangesResult = { ok: true; changes: ChangesPayload } | { ok: false; error: string };
@@ -291,15 +295,24 @@ export async function collectChanges(
   // `git add -N .` (intent-to-add) makes untracked files appear in the diff, but it MUTATES the
   // index — fine in a task worktree cezar owns, but forbidden on the user's real main tree (a
   // read-only GET must never stage files, #major-index-mutation). When `intentToAdd` is false we
-  // build a SCRATCH index (GIT_INDEX_FILE) seeded from HEAD + intent-to-add, so untracked files
-  // still show WITHOUT touching the user's real index.
+  // build a SCRATCH index (GIT_INDEX_FILE) seeded from the real index + intent-to-add, so
+  // untracked files still show WITHOUT touching the user's real index.
   let env: Record<string, string> | undefined;
   let scratchIndex: string | undefined;
   try {
     if (opts.intentToAdd === false) {
       scratchIndex = join(tmpdir(), `cez-scratch-index-${process.pid}-${scratchSeq++}`);
       env = { GIT_INDEX_FILE: scratchIndex };
-      await git(dir, ['read-tree', 'HEAD'], env); // seed with tracked files; harmless if no HEAD
+      // Seed by copying the real index, not `read-tree HEAD`: the tree route zeroes every entry's
+      // stat data, so the `update-index --refresh` below re-stats the whole worktree (~1s on a
+      // repo this size) on an index this call discards. The copy keeps the warm stats and still
+      // never writes the user's index (it lives in tmpdir). Without a HEAD — a copy would hide a
+      // staged file from a fresh repo's first diff (#2686) — or with no index to copy, fall back
+      // to `read-tree HEAD`, which leaves the scratch empty so `add -N` lists everything added.
+      const headExists = (await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])).ok;
+      if (!(headExists && await copyRealIndex(dir, scratchIndex))) {
+        await git(dir, ['read-tree', 'HEAD'], env);
+      }
       await git(dir, ['add', '-N', '.'], env);
     } else {
       await git(dir, ['add', '-N', '.']);
@@ -326,10 +339,15 @@ export async function collectChanges(
     await git(dir, ['update-index', '-q', '--refresh'], env);
     const readEnv = { ...env, GIT_OPTIONAL_LOCKS: '0' };
     const scope = opts.excludeCezarData ? ['--', '.', CEZAR_DATA_EXCLUDE] : [];
+    // Before the first commit there is no anchor to diff against (`git diff <base>` exits 128).
+    // The scratch index seeded with intent-to-add above IS the whole history, so diffing it
+    // against the worktree lists every file as added instead of failing the route.
+    const headExists = (await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], readEnv)).ok;
+    const anchor = headExists ? [base] : [];
     const [nameStatus, numstat, patchOut, baseRev] = await Promise.all([
-      git(dir, ['diff', '--name-status', '-z', '-M', base, ...scope], readEnv),
-      git(dir, ['diff', '--numstat', '-z', '-M', base, ...scope], readEnv),
-      git(dir, ['diff', '--patch', '-M', '--no-color', base, ...scope], readEnv),
+      git(dir, ['diff', '--name-status', '-z', '-M', ...anchor, ...scope], readEnv),
+      git(dir, ['diff', '--numstat', '-z', '-M', ...anchor, ...scope], readEnv),
+      git(dir, ['diff', '--patch', '-M', '--no-color', ...anchor, ...scope], readEnv),
       git(dir, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], readEnv),
     ]);
     for (const listing of [nameStatus, numstat, patchOut]) {
@@ -347,6 +365,52 @@ export async function collectChanges(
     };
   } finally {
     if (scratchIndex) rmSync(scratchIndex, { force: true });
+  }
+}
+
+/**
+ * A reclaimed task's changes, read from its kept branch in the repository without a checkout
+ * (spec 2026-11-19-worktree-disk-usage): what the branch committed since it left `baseBranch`.
+ * Tree-to-tree, so it reads no index and writes nothing. Uncommitted work went with the tree.
+ */
+export async function collectBranchChanges(
+  repoRoot: string,
+  baseBranch: string,
+  branch: string,
+  patchCap = PATCH_CAP,
+): Promise<ChangesResult> {
+  if (!isSafeGitRef(baseBranch) || !isSafeGitRef(branch)) return { ok: false, error: 'refusing option-like ref' };
+  const env = { GIT_OPTIONAL_LOCKS: '0' };
+  const mergeBase = await git(repoRoot, ['merge-base', baseBranch, branch], env);
+  const base = mergeBase.ok && mergeBase.stdout.trim() ? mergeBase.stdout.trim() : baseBranch;
+  const [nameStatus, numstat, patchOut] = await Promise.all([
+    git(repoRoot, ['diff', '--name-status', '-z', '-M', base, branch], env),
+    git(repoRoot, ['diff', '--numstat', '-z', '-M', base, branch], env),
+    git(repoRoot, ['diff', '--patch', '-M', '--no-color', base, branch], env),
+  ]);
+  for (const listing of [nameStatus, numstat, patchOut]) {
+    if (!listing.ok) return { ok: false, error: gitReason(listing, 'git diff failed') };
+  }
+  return {
+    ok: true,
+    changes: {
+      ...assemblePayload(nameStatus.stdout, numstat.stdout, patchOut.stdout, patchCap),
+      ...(isCommitSha(base) ? { baseSha: base } : {}),
+      fromBranch: branch,
+    },
+  };
+}
+
+/** Copy the repository's real index to `dest` — false when there is none to copy (no index file
+ *  yet, unreadable, or not a repository), so the caller falls back to `read-tree HEAD`. */
+async function copyRealIndex(dir: string, dest: string): Promise<boolean> {
+  const gitPath = (await git(dir, ['rev-parse', '--git-path', 'index'])).stdout.trim();
+  if (!gitPath) return false;
+  try {
+    copyFileSync(resolve(dir, gitPath), dest);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -673,17 +737,36 @@ export function isOsOpenableImage(path: string): boolean {
 }
 
 /** True when the first 8 KB contain a NUL byte — good enough for a viewer flag. */
-async function sniffBinary(path: string, size: number): Promise<boolean> {
-  const handle = await open(path, 'r');
+async function sniffBinary(handle: FileHandle, size: number): Promise<boolean> {
+  const len = Math.min(size, 8192);
+  if (len === 0) return false;
+  const buf = Buffer.alloc(len);
+  await handle.read(buf, 0, len, 0);
+  return buf.includes(0);
+}
+
+async function listWorktreeDir(dirPath: string, display: string): Promise<FilesResult> {
+  let dirents;
   try {
-    const len = Math.min(size, 8192);
-    if (len === 0) return false;
-    const buf = Buffer.alloc(len);
-    await handle.read(buf, 0, len, 0);
-    return buf.includes(0);
-  } finally {
-    await handle.close();
+    dirents = await readdir(dirPath, { withFileTypes: true });
+  } catch {
+    return { kind: 'missing', error: `no such file or directory in the worktree: ${display || '/'}` };
   }
+  const entries = (await mapWithConcurrency(dirents, FILESYSTEM_LISTING_CONCURRENCY, async (d): Promise<DirEntry | null> => {
+    if (d.name === '.git') return null;
+    if (d.isDirectory()) {
+      return { name: d.name, type: 'dir' };
+    } else if (d.isFile()) {
+      const size = await stat(join(dirPath, d.name))
+        .then((s) => s.size)
+        .catch(() => undefined);
+      return { name: d.name, type: 'file', ...(size !== undefined ? { size } : {}) };
+    }
+    // Symlinks, sockets, … deliberately omitted from the listing.
+    return null;
+  })).filter((entry): entry is DirEntry => entry !== null);
+  entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
+  return { kind: 'dir', path: display, entries };
 }
 
 /**
@@ -709,59 +792,61 @@ export async function readWorktreePath(
   }
   const display = target === rootAbs ? '' : target.slice(rootAbs.length + 1).split(sep).join('/');
 
-  let info;
+  const checkContained = async (): Promise<{ ok: true; realTarget: string } | { ok: false; result: FilesResult }> => {
+    // Intermediate symlinked DIRECTORIES: `resolve()` never follows links and `O_NOFOLLOW`
+    // only guards the final component, so a path through a symlinked dir (e.g. `link/secret.txt`
+    // where `link -> /etc`) would otherwise be served. Resolve the whole chain and re-check
+    // containment against the real root (#blocker-symlink-traversal).
+    let realTarget: string;
+    let realRoot: string;
+    try {
+      realTarget = await realpath(target);
+      realRoot = await realpath(rootAbs);
+    } catch {
+      return { ok: false, result: { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` } };
+    }
+    if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
+      return { ok: false, result: { kind: 'invalid', error: `path escapes the worktree: ${relPath}` } };
+    }
+    return { ok: true, realTarget };
+  };
+
+  // Open first with O_NOFOLLOW so there is no check-then-use race on `target`.
+  let handle: FileHandle;
   try {
-    info = await lstat(target);
-  } catch {
+    handle = await open(target, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ELOOP') {
+      return { kind: 'invalid', error: `symlinks are not served: ${display}` };
+    }
+    if (code === 'EISDIR' || code === 'EPERM') {
+      // On Windows, opening a directory fails with EISDIR/EPERM instead of returning a handle.
+      const contained = await checkContained();
+      if (!contained.ok) return contained.result;
+      return listWorktreeDir(contained.realTarget, display);
+    }
     return { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` };
   }
-  if (info.isSymbolicLink()) {
-    return { kind: 'invalid', error: `symlinks are not served: ${display}` };
-  }
-  // Intermediate symlinked DIRECTORIES: `resolve()` never follows links and the `lstat` above
-  // only guards the final component, so a path through a symlinked dir (e.g. `link/secret.txt`
-  // where `link -> /etc`) would otherwise be served. Resolve the whole chain and re-check
-  // containment against the real root (#blocker-symlink-traversal).
-  let realTarget: string;
-  let realRoot: string;
+
   try {
-    realTarget = await realpath(target);
-    realRoot = await realpath(rootAbs);
-  } catch {
-    return { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` };
+    const opened = await handle.stat();
+    const contained = await checkContained();
+    if (!contained.ok) return contained.result;
+    if (opened.isDirectory()) {
+      return listWorktreeDir(contained.realTarget, display);
+    }
+    if (!opened.isFile()) return { kind: 'invalid', error: `not a regular file: ${display}` };
+    const binary = await sniffBinary(handle, opened.size).catch(() => true);
+    const tooLarge = opened.size > contentCap;
+    if (binary || tooLarge) {
+      return { kind: 'file', path: display, size: opened.size, binary, tooLarge };
+    }
+    const content = await handle.readFile('utf8');
+    return { kind: 'file', path: display, size: opened.size, binary: false, tooLarge: false, content };
+  } finally {
+    await handle.close();
   }
-  if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
-    return { kind: 'invalid', error: `path escapes the worktree: ${relPath}` };
-  }
-
-  if (info.isDirectory()) {
-    const dirents = await readdir(target, { withFileTypes: true });
-    const entries = (await mapWithConcurrency(dirents, FILESYSTEM_LISTING_CONCURRENCY, async (d): Promise<DirEntry | null> => {
-      if (d.name === '.git') return null;
-      if (d.isDirectory()) {
-        return { name: d.name, type: 'dir' };
-      } else if (d.isFile()) {
-        const size = await stat(join(target, d.name))
-          .then((s) => s.size)
-          .catch(() => undefined);
-        return { name: d.name, type: 'file', ...(size !== undefined ? { size } : {}) };
-      }
-      // Symlinks, sockets, … deliberately omitted from the listing.
-      return null;
-    })).filter((entry): entry is DirEntry => entry !== null);
-    entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
-    return { kind: 'dir', path: display, entries };
-  }
-
-  if (!info.isFile()) return { kind: 'invalid', error: `not a regular file: ${display}` };
-
-  const binary = await sniffBinary(target, info.size).catch(() => true);
-  const tooLarge = info.size > contentCap;
-  if (binary || tooLarge) {
-    return { kind: 'file', path: display, size: info.size, binary, tooLarge };
-  }
-  const content = await readFile(target, 'utf8');
-  return { kind: 'file', path: display, size: info.size, binary: false, tooLarge: false, content };
 }
 
 // ---- branches -------------------------------------------------------------

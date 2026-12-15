@@ -9,12 +9,11 @@ import { useSidebarNavigate } from '@/components/app-shell'
 import { PinToggle } from '@/components/pin-toggle'
 import { TaskReferenceChip } from '@/components/reference-conflict-action'
 import { ReferenceStatusProvider } from '@/components/reference-status'
-import { StatusDot } from '@/components/status-dot'
+import { TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 import { ScheduledTasks } from '@/components/scheduled-tasks'
 import { RepoBaseContext, ROW_ACTION_BUTTON_CLASS, ROW_ACTIONS_CLASS, ROW_META_YIELD_CLASS } from '@/components/task-quick-list'
 import { toast } from '@/components/ui/toaster'
 import { UnreadMarker } from '@/components/unread-marker'
-import { deriveAttention } from '@/lib/attention'
 import { useHasSendingMessage } from '@/routes/task-thread/pending-messages'
 import { currentTasks } from '@/lib/current-tasks'
 import { shortAge } from '@/lib/format'
@@ -54,7 +53,10 @@ export function CurrentTasks({
   const onNavigate = useSidebarNavigate()
   return (
     <div data-slot="current-tasks">
-      <h2 className="px-3 pt-3 pb-1 eyebrow text-soft-foreground">Current tasks</h2>
+      <div className="flex items-center gap-1 px-3 pt-3 pb-1">
+        <h2 className="eyebrow text-soft-foreground">Current tasks</h2>
+        <TaskStateLegendButton side="right" align="start" className="size-5" />
+      </div>
       {rows.length === 0 ? (
         <p className="px-3 py-1.5 text-xs text-soft-foreground">No tasks yet — describe one.</p>
       ) : (
@@ -101,7 +103,6 @@ const CurrentTaskRow = React.memo(function CurrentTaskRow({
   const onNavigate = useSidebarNavigate()
   const canArchive = Boolean(onToggleArchive) && (Boolean(run.archived) || !isRunActive(run.status))
   const hasActions = Boolean(onTogglePin) || canArchive
-  const attention = deriveAttention(run)
   const sending = useHasSendingMessage(run.id) && run.status !== 'running'
   const statusId = React.useId()
   const reference = taskReference(run, React.useContext(RepoBaseContext))
@@ -128,9 +129,9 @@ const CurrentTaskRow = React.memo(function CurrentTaskRow({
         className="-ml-2.5 flex shrink-0 items-center self-stretch pl-2.5"
       >
         {sending ? (
-          <LoaderCircleIcon id={statusId} role="img" aria-label="sending" className="size-3 shrink-0 animate-spin text-muted-foreground" />
+          <LoaderCircleIcon id={statusId} role="img" aria-label="Sending" className="size-3 shrink-0 animate-spin text-muted-foreground" />
         ) : (
-          <StatusDot id={statusId} tone={attention.tone} pulse={attention.pulse} aria-label={attention.label} role="img" />
+          <TaskStateDot id={statusId} run={run} label={run.status === 'running' && run.activity === 'starting' ? 'Starting…' : undefined} />
         )}
       </Link>
       {reference ? (
