@@ -591,7 +591,7 @@ describe('ActivityGroup + NoteGroup', () => {
     expect(document.querySelectorAll('[data-slot="note-line"]')).toHaveLength(3)
   })
 
-  it('a long lifecycle summary wraps instead of widening the pane', () => {
+  it('a long lifecycle summary stays on one line, and its notes wrap when expanded', () => {
     const notes = [
       'goal achieved — session closed',
       'worktree kept: it holds uncommitted work (changes, untracked or ignored user files, or a stash) — commit, push or discard it and it is removed automatically',
@@ -601,8 +601,7 @@ describe('ActivityGroup + NoteGroup', () => {
     render(<NoteGroup group={group} />)
     const summary = document.querySelector('[data-slot="note-group-summary"]')
     expect(summary?.className).toContain('min-w-0')
-    expect(summary?.className).toContain('wrap-anywhere')
-    expect(summary?.className).not.toContain('truncate')
+    expect(summary?.className).toContain('truncate')
     fireEvent.click(screen.getByRole('button', { name: /^goal achieved/ }))
     const line = document.querySelector('[data-slot="note-line"]')
     expect(line?.className).toContain('min-w-0')
