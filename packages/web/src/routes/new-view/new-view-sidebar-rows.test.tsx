@@ -1,4 +1,3 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -9,12 +8,16 @@ import type { ShellGoal } from './goals-source'
 import { GoalRow, SubRow } from './new-view-sidebar'
 import { SUB_ROW_SIZE } from './sidebar-density'
 
-vi.mock('@/api/queries', async (importOriginal) => ({
+const archive = vi.hoisted(() => ({ mutate: vi.fn(), isPending: false }))
+vi.mock('./goal/goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useProjects: () => ({ data: { projects: [] } }),
+  useMarkGoalDone: () => archive,
 }))
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  archive.mutate.mockClear()
+})
 
 const workspace = managerFixture({ id: 'w1', name: 'Delivery' })
 
@@ -42,28 +45,36 @@ describe('sidebar goal rows', () => {
     expect(link.querySelector('svg')).not.toBeNull()
     expect(link.textContent).toContain('Ship the widget')
     expect(link.className).toContain(SUB_ROW_SIZE.roomy.row)
-    // Beside it, the goal's settings, in place of the old ⋯ menu: a button, not a link.
-    expect(container.querySelector('button[data-slot="goal-row-settings"]')).not.toBeNull()
+    // Beside it, an archive button shown on hover or focus; no settings ⚙ (item-65663b).
+    expect(container.querySelector('[data-slot="goal-row-settings"]')).toBeNull()
+    const archiveButton = container.querySelector('button[data-slot="goal-row-archive"]')!
+    expect(archiveButton.getAttribute('aria-label')).toBe('Archive goal Ship the widget')
+    expect(archiveButton.className).toContain('opacity-0')
+    expect(archiveButton.className).toContain('group-hover/row:opacity-100')
+    expect(archiveButton.className).toContain('group-focus-within/row:opacity-100')
     expect(container.querySelector('[data-slot="row-menu-trigger"]')).toBeNull()
   })
 
-  it('opens the goal settings in place without navigating (item-f9f4b6)', () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+  it('archives the goal from the row without navigating into it (item-65663b)', () => {
     let pathname = ''
     function Where() {
       pathname = useLocation().pathname
       return null
     }
     const { container } = render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/elsewhere']}>
-          <Routes><Route path="*" element={<><Where /><GoalRow goal={goal} workspace={workspace} to="/goal" current={false} dense={false} /></>} /></Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
+      <MemoryRouter initialEntries={['/elsewhere']}>
+        <Routes><Route path="*" element={<><Where /><GoalRow goal={goal} workspace={workspace} to="/goal" current={false} dense={false} /></>} /></Routes>
+      </MemoryRouter>,
     )
-    fireEvent.click(container.querySelector('[data-slot="goal-row-settings"]')!)
+    fireEvent.click(container.querySelector('[data-slot="goal-row-archive"]')!)
     expect(pathname).toBe('/elsewhere')
-    expect(document.querySelector('[data-slot="goal-settings-popover"]')).not.toBeNull()
+    expect(archive.mutate).toHaveBeenCalledTimes(1)
+    expect(archive.mutate.mock.calls[0]![0]).toBeUndefined()
+  })
+
+  it('offers no archive on Quick tasks', () => {
+    const { container } = render(<MemoryRouter><GoalRow goal={{ ...goal, id: 'quick-tasks', title: 'Quick tasks' }} workspace={workspace} to="/goal" current={false} dense={false} /></MemoryRouter>)
+    expect(container.querySelector('[data-slot="goal-row-archive"]')).toBeNull()
   })
 
   it('keeps Done and Routines rows one link with the icon inside, dense or not', () => {

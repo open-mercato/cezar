@@ -1,4 +1,5 @@
 import {
+  ArchiveIcon,
   BotIcon,
   CheckIcon,
   CircleDotIcon,
@@ -52,7 +53,9 @@ import type { Theme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
-import { GoalSettingsPopover } from './goal-settings-page'
+import { isQuickTasksGoal } from '@open-mercato/cezar-api-client'
+import { toast } from '@/components/ui/toaster'
+import { useMarkGoalDone } from './goal/goal-data'
 
 import { useForYou } from './for-you'
 import { useWorkspaceGoals, type ShellGoal } from './goals-source'
@@ -264,7 +267,7 @@ function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: Man
 export function GoalRow({ goal, workspace, to, current, dense, onNavigate }: { goal: ShellGoal; workspace: ManagerSummary; to: string; current: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
   const workspaceId = workspace.id
   const flash = useSayFlashClass(workspaceId, goal.id)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const archive = useMarkGoalDone(workspaceId, goal.id)
   return (
     <div className="group/row relative">
       <IconTooltip label={goal.attentionReason ?? `${goal.title} · ${goal.kind === 'recurring' ? 'recurring' : 'one-off'}`} side="right">
@@ -280,28 +283,30 @@ export function GoalRow({ goal, workspace, to, current, dense, onNavigate }: { g
           <span className="truncate">{goal.title}</span>
         </Link>
       </IconTooltip>
-      {/* The goal's settings live on its row, not in the task header (the ⋯ held only Open and Settings). */}
-      {/* Opens the settings popover in place; it never navigates to the goal (item-f9f4b6). */}
-      <GoalSettingsPopover
-        workspace={workspace}
-        goalId={goal.id}
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-        trigger={(
+      {/* Archive on hover; goals have no archived state, so it files the goal under Done (item-65663b). */}
+      {isQuickTasksGoal(goal) ? null : (
+        <IconTooltip label="Archive goal" side="right">
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label={`Settings for ${goal.title}`}
-            title="Goal settings"
-            data-slot="goal-row-settings"
-            onClick={(event) => event.stopPropagation()}
-            className={cn(ROW_MENU, 'size-6 text-muted-foreground opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100', (current || settingsOpen) && 'opacity-100')}
+            aria-label={`Archive goal ${goal.title}`}
+            data-slot="goal-row-archive"
+            disabled={archive.isPending}
+            onClick={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              archive.mutate(undefined, {
+                onSuccess: () => toast('Goal archived. It is under Done.'),
+                onError: (error) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }),
+              })
+            }}
+            className={cn(ROW_MENU, 'size-6 text-muted-foreground opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100')}
           >
-            <SettingsIcon aria-hidden="true" />
+            <ArchiveIcon aria-hidden="true" />
           </Button>
-        )}
-      />
+        </IconTooltip>
+      )}
     </div>
   )
 }
