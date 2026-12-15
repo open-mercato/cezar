@@ -1,9 +1,5 @@
-<<<<<<< HEAD
 import { execFile } from 'node:child_process';
-=======
-import { execFile } from './process-launch.ts';
 import { createHash } from 'node:crypto';
->>>>>>> e8055dd (fix(health): cache agent CLI probes instead of re-spawning them every 5s (#2849))
 import { promisify } from 'node:util';
 import { resolveCursorAgentBin } from './cursor-agent-runner.ts';
 import type { RunnerId } from './agent-runner.ts';
@@ -36,24 +32,6 @@ export interface BackendCheck {
  * least one agent CLI — the GUI degrades gracefully, only offers the
  * runners that are present, and shows the hints for the rest.
  */
-<<<<<<< HEAD
-export async function detectEnvironment(): Promise<BackendCheck[]> {
-  return Promise.all([
-    probeClaude(),
-    probeCodex(),
-    probeOpencode(),
-    probeCursor(),
-    probePi(),
-    probeJunie(),
-    probeAntigravity(),
-    probeCopilot(),
-    probeOmp(),
-    probeGemini(),
-    probeKimi(),
-    probeGh(),
-    probeGit(),
-  ]);
-=======
 export function detectEnvironment(): Promise<BackendCheck[]> {
   return environmentRound.get();
 }
@@ -94,7 +72,6 @@ export const MISSING_PROBE_TTL_MS = 60_000;
 function probeEnvKey(env: NodeJS.ProcessEnv = process.env): string {
   const keys = Object.keys(env).filter((key) => key.startsWith('CEZ_') || GH_AUTH_ENV.includes(key)).sort();
   return createHash('sha256').update(JSON.stringify([env.PATH ?? '', ...keys.map((key) => [key, env[key]])])).digest('hex');
->>>>>>> e8055dd (fix(health): cache agent CLI probes instead of re-spawning them every 5s (#2849))
 }
 const GH_AUTH_ENV = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST'];
 
