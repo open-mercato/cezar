@@ -86,7 +86,8 @@ No configuration, network, enabled-state default, or existing task setting chang
 Cron schedules (2026-12-15, spec `.ai/specs/2026-12-15-cron-schedules.md`) add a sixth stored
 shape `{ "type": "cron", "expr": "<five fields>" }` and an optional IANA `timeZone` on automation
 definitions, templates, manager jobs (`schedules` + `timeZone`, beside the still-required
-`everyMinutes`) and the routine read model's schedule trigger. Existing shapes and files read
+`everyMinutes`) and the routine read model's schedule trigger. Manager jobs optionally store
+the server-owned `scheduledSince` timestamp to anchor their current schedule. Existing shapes and files read
 unchanged; editors still write a legacy shape whenever an expression fits one. Downgrade: an
 older cezar drops a definition carrying a `cron` entry or rejects the whole union, and ignores
 `timeZone` (back on the machine's clock); a scheduled manager job falls back to its stored
@@ -95,8 +96,9 @@ refuse a schedule list that never runs or has two runs closer than 5 minutes (ea
 task) — a legacy list such as daily 09:00 + 09:02, accepted before, is now refused, and so is any
 full-body update of an existing one until it is re-spaced. Stored definitions are never
 re-validated, so such an automation keeps firing. CLI, additive: `--cron` takes any five-field
-expression and may repeat (≤16), `--tz <zone>` pins `add --cron/--at` and `manager job add --cron`,
-and `automation cron "<expr>"… [--tz] [--count N]` previews offline (exit 0; 2 on a bad
+expression and may repeat (≤16), `--tz <zone>` pins `add --cron/--at` and `manager job add --cron`.
+`automation update <id> --tz <zone>` pins an existing schedule and `--clear-tz` clears the pin.
+`automation cron "<expr>"… [--tz] [--count N]` previews offline (exit 0; 2 on a bad
 expression, an unknown flag, or a list that runs more often than every 5 minutes or never). An `add --cron` shape the old flag refused (exit 2) is now accepted.
 
 - Webhook receiver `format` accepts `cezar.json.v1` (default), `slack.v1`, and `discord.v1`.

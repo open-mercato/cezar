@@ -902,6 +902,8 @@ function editableAutomation(definition: AutomationDefinition) {
     trackerTrigger: definition.trackerTrigger,
     schedule: definition.schedule,
     ...(definition.schedules ? { schedules: definition.schedules } : {}),
+    // A schedule edit without a zone unpins it (store.update), so every rewrite must carry it.
+    ...(definition.timeZone ? { timeZone: definition.timeZone } : {}),
     task: definition.task,
   };
 }

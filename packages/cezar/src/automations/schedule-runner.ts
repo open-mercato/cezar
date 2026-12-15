@@ -72,6 +72,9 @@ export type ScheduleFireOutcome =
   /** A `once` occurrence due behind an in-flight run: kept due, retried on the next tick. */
   | { result: 'held'; occurrenceAt: string; reason: string };
 
+/** How many missed occurrences a late fire counts before it stops walking (#1818). */
+const MISSED_COUNT_CAP = 4_000;
+
 export class ScheduleRunner {
   constructor(private readonly handle: ScheduleRunnerHandle) {}
 
@@ -119,23 +122,25 @@ export class ScheduleRunner {
       return this.launch(definition, { at: new Date(due).toISOString(), trigger: 'schedule' }, now);
     }
     // Late. Every occurrence from the due one up to now was missed; the newest may catch up.
-    // #1818: scan only the latest nine days, never the first 1,000 of years of sleep. Only the
-    // newest occurrence within a day may catch up, so nine days always holds it; a monthly cron
-    // may have none in the window, and then `due` itself is the one missed occurrence.
-    const from = definition.schedule.type === 'once' ? due : Math.max(due, now - 9 * 86_400_000);
-    const missed = scheduleOccurrencesBetween(definition, from, now + 1, this.zone(definition), 4_000);
-    if (from > due) this.handle.store.appendLog({ automationId: definition.id, revision: definition.revision,
-      result: 'skipped', reason: 'Older missed occurrences omitted; catch-up scans only the latest nine days.' });
-    const latest = missed.at(-1) ?? due;
-    const skippedCount = Math.max(0, missed.length - 1);
-    if (now - latest <= SCHEDULE_CATCH_UP_MS) {
+    // Count from the actual due time, including sparse monthly schedules. Leave room for a
+    // catch-up and an extra occurrence that proves some were omitted. Beyond the cap only
+    // the last day matters for the launch decision.
+    const zone = this.zone(definition);
+    const missed = scheduleOccurrencesBetween(definition, due, now + 1, zone, MISSED_COUNT_CAP + 2);
+    const truncated = missed.length > MISSED_COUNT_CAP + 1;
+    const latest = truncated
+      ? scheduleOccurrencesBetween(definition, now - SCHEDULE_CATCH_UP_MS, now + 1, zone, MISSED_COUNT_CAP).at(-1)
+      : missed.at(-1) ?? due;
+    if (latest !== undefined && now - latest <= SCHEDULE_CATCH_UP_MS) {
       // The missed-occurrences row is written after the overlap check, so it says what really happened.
-      return this.launch(definition, { at: new Date(latest).toISOString(), trigger: 'catch-up' }, now, { advance: true, missedBefore: skippedCount });
+      return this.launch(definition, { at: new Date(latest).toISOString(), trigger: 'catch-up' }, now, {
+        advance: true, missedBefore: truncated ? MISSED_COUNT_CAP : missed.length - 1, missedTruncated: truncated,
+      });
     }
-    this.logSkipped(definition, Math.max(1, missed.length), null);
+    this.logSkipped(definition, truncated ? MISSED_COUNT_CAP : Math.max(1, missed.length), null, truncated);
     this.advance(definition, now, now);
     this.retireOnce(definition);
-    return { result: 'skipped', occurrenceAt: new Date(latest).toISOString() };
+    return { result: 'skipped', ...(latest !== undefined ? { occurrenceAt: new Date(latest).toISOString() } : {}) };
   }
 
   /** `POST /automations/:id/run`: fire now, by hand, paused or not; `nextRunAt` is untouched. */
@@ -173,7 +178,7 @@ export class ScheduleRunner {
     definition: ScheduleAutomationDefinition,
     occurrence: ScheduleOccurrence,
     now: number,
-    options: { advance: boolean; missedBefore?: number } = { advance: true },
+    options: { advance: boolean; missedBefore?: number; missedTruncated?: boolean } = { advance: true },
   ): Promise<ScheduleFireOutcome> {
     const { store } = this.handle;
     const lease = store.acquireLease();
@@ -193,13 +198,13 @@ export class ScheduleRunner {
       const missed = options.missedBefore ?? 0;
       if (inFlight && definition.schedule.type === 'once' && options.advance) return this.hold(definition, occurrence, inFlight);
       if (inFlight) {
-        if (missed > 0) this.logSkipped(definition, missed, null);
+        if (missed > 0) this.logSkipped(definition, missed, null, options.missedTruncated);
         const reason = overlapReason(occurrence.at, inFlight, this.zone(definition));
         store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'skipped', reason, overlapRunId: inFlight.runId });
         if (options.advance) this.advance(definition, Date.parse(occurrence.at), now);
         return { result: 'skipped', occurrenceAt: occurrence.at, reason };
       }
-      if (missed > 0) this.logSkipped(definition, missed, Date.parse(occurrence.at));
+      if (missed > 0) this.logSkipped(definition, missed, Date.parse(occurrence.at), options.missedTruncated);
       const eventId = occurrence.trigger === 'manual' ? `manual:${occurrence.at}` : `schedule:${occurrence.at}`;
       const receipt = store.reserveReceipt({ automationId: definition.id, revision: definition.revision, eventId, occurrenceAt: occurrence.at });
       if (!receipt) {
@@ -356,14 +361,14 @@ export class ScheduleRunner {
     this.handle.onChange?.(definition.id, definition.revision);
   }
 
-  private logSkipped(definition: ScheduleAutomationDefinition, count: number, firedInstead: number | null): void {
+  private logSkipped(definition: ScheduleAutomationDefinition, count: number, firedInstead: number | null, truncated = false): void {
+    const quantity = truncated ? `at least ${count}` : String(count);
+    const ending = firedInstead === null ? 'nothing was launched for them.' : 'only the latest one caught up.';
     this.handle.store.appendLog({
       automationId: definition.id,
       revision: definition.revision,
       result: 'skipped',
-      reason: firedInstead === null
-        ? `Missed ${count} occurrence${count === 1 ? '' : 's'} while cezar was not running; nothing was launched for them.`
-        : `Missed ${count} older occurrence${count === 1 ? '' : 's'} while cezar was not running; only the latest one caught up.`,
+      reason: `Missed ${quantity} ${firedInstead === null ? '' : 'older '}occurrence${count === 1 ? '' : 's'} while cezar was not running; ${ending}${truncated ? ' Older missed occurrences omitted.' : ''}`,
     });
   }
 }

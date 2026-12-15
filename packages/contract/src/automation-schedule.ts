@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { cronMatchesDay, describeCron, parseCronExpression, type CronFields } from './cron.ts';
-import { isoWeekday, isValidTimeZone, zonedParts, zonedWallTimeToUtc } from './zoned-time.ts';
+import { forwardClockChanges, isoWeekday, isValidTimeZone, zonedParts, zonedWallTimeToUtc } from './zoned-time.ts';
 
 /**
  * A scheduled automation's trigger (spec 2026-09-14-automations-redesign § Data Model) and the
@@ -148,41 +148,112 @@ export function scheduleFromCron(expression: string): { schedule: AutomationSche
 export const MIN_SCHEDULE_SPACING_MINUTES = 5;
 /** A fixed UTC reference so the input check answers the same today and next year. */
 const CHECK_FROM = Date.UTC(2027, 0, 4);
+const TOO_OFTEN = `runs more often than every ${MIN_SCHEDULE_SPACING_MINUTES} minutes; each run starts a whole task, so space it out`;
+
+/** Whether a shape fires at all on a calendar day; its wall times never depend on the day. */
+function firesOn(s: NormalizedSchedule, year: number, month: number, day: number): boolean {
+  const weekday = isoWeekday(year, month, day);
+  switch (s.type) {
+    case 'weekdays': return weekday <= 5;
+    case 'weekly': return weekday === s.day;
+    case 'cron': return !!s.cron && cronMatchesDay(s.cron, year, month, day, weekday % 7);
+    case 'once': return false;
+    default: return true;
+  }
+}
+
+/** The sorted minutes of the day a shape fires at, on a day it fires. */
+function wallMinutes(s: NormalizedSchedule): number[] {
+  const probe = s.type === 'cron' && s.cron ? s.cron.hours.flatMap((h) => s.cron!.minutes.map((m) => h * 60 + m)) : wallTimesOn(s, 2027, 1, 4).map(([h, m]) => h * 60 + m);
+  return [...new Set(probe)].sort((a, b) => a - b);
+}
+
+/**
+ * The shortest wall-clock gap over every kind of calendar day. Which shapes fire on a day depends
+ * only on its month, day, weekday and leap year, and 28 years hold every combination (29 February
+ * on each weekday included), so walking them is exhaustive; the day's union and the gap across
+ * midnight are memoised per set of firing shapes.
+ */
+function wallSpacingIssue(schedules: readonly NormalizedSchedule[]): boolean {
+  const minutes = schedules.map(wallMinutes);
+  const unions = new Map<string, number[]>();
+  const union = (key: string, mask: readonly number[]) => {
+    let found = unions.get(key);
+    if (!found) {
+      found = [...new Set(mask.flatMap((index) => minutes[index]!))].sort((a, b) => a - b);
+      unions.set(key, found);
+    }
+    return found;
+  };
+  const seen = new Set<string>();
+  let previous: string | null = null;
+  const start = Date.UTC(2028, 0, 1);
+  for (let d = 0; d < 28 * 366; d += 1) {
+    const date = new Date(start + d * 86_400_000);
+    const [year, month, day] = [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate()];
+    const mask = schedules.flatMap((schedule, index) => (firesOn(schedule, year, month, day) ? [index] : []));
+    const key = mask.join(',');
+    const today = union(key, mask);
+    if (!seen.has(key)) {
+      seen.add(key);
+      for (let i = 1; i < today.length; i += 1) if (today[i]! - today[i - 1]! < MIN_SCHEDULE_SPACING_MINUTES) return true;
+    }
+    const pair = `${previous}|${key}`;
+    if (previous !== null && today.length && !seen.has(pair)) {
+      seen.add(pair);
+      const before = unions.get(previous)!;
+      if (before.length && 1_440 - before[before.length - 1]! + today[0]! < MIN_SCHEDULE_SPACING_MINUTES) return true;
+    }
+    if (today.length) previous = key;
+    else if (previous !== null) previous = null;
+  }
+  return false;
+}
+
+/** Spring-forward can compress wall-clock gaps; fall-back only lengthens them. */
+function transitionSpacingIssue(schedules: readonly NormalizedSchedule[], timeZone: string, fromMs: number): boolean {
+  const minutes = schedules.map(wallMinutes);
+  const spacing = MIN_SCHEDULE_SPACING_MINUTES * 60_000;
+  for (const { at, before, after } of forwardClockChanges(timeZone, new Date(fromMs).getUTCFullYear())) {
+    // Missing wall times can move by the offset change in either direction. Only those times
+    // and their immediate neighbours can produce a new spacing violation.
+    const margin = after - before + spacing;
+    const first = at + before - margin;
+    const last = at + after + margin;
+    const instants = new Set<number>();
+    for (let dateMs = Math.floor(first / 86_400_000) * 86_400_000; dateMs <= last; dateMs += 86_400_000) {
+      const date = new Date(dateMs);
+      const [year, month, day] = [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate()];
+      schedules.forEach((schedule, index) => {
+        if (!firesOn(schedule, year, month, day)) return;
+        for (const minute of minutes[index]!) {
+          const wall = dateMs + minute * 60_000;
+          if (wall < first || wall > last) continue;
+          const instant = zonedWallTimeToUtc(year, month, day, Math.floor(minute / 60), minute % 60, timeZone);
+          if (instant !== null) instants.add(instant);
+        }
+      });
+    }
+    const sorted = [...instants].sort((a, b) => a - b);
+    for (let i = 1; i < sorted.length; i += 1) if (sorted[i]! - sorted[i - 1]! < spacing) return true;
+  }
+  return false;
+}
 
 /**
  * The input-boundary timing rules: a recurring schedule must run at least once, and no two runs of
- * the whole list may be closer than `MIN_SCHEDULE_SPACING_MINUTES`. Never applied when reading
- * storage, so an older definition is never dropped by it.
+ * the whole list may be closer than `MIN_SCHEDULE_SPACING_MINUTES` — on any calendar day and,
+ * in `timeZone`, across its clock changes. Never applied when reading storage, so an older
+ * definition is never dropped by it.
  */
-export function scheduleTimingIssue(selection: ScheduleSelection): string | null {
+export function scheduleTimingIssue(selection: ScheduleSelection, timeZone = 'UTC', fromMs = Date.now()): string | null {
   const schedules = schedulesOf(selection).filter((schedule) => schedule.type !== 'once');
   if (!schedules.length) return null;
   for (const schedule of schedules) {
     if (nextOccurrence(schedule, CHECK_FROM, 'UTC') === null) return `${scheduleLabel(schedule)} never runs: no date matches it`;
   }
-  const crons = schedules.map(cronFieldsOf);
-  if (crons.some((cron) => cron === null)) return null; // an unparseable expression is the schema's error
-  // Walk a whole UTC year day by day, every schedule's wall times merged: a capped sample of the
-  // union would stop at a dense schedule's first days and miss a sparse one's clash in June.
-  let previous = -Infinity;
-  for (let d = 0; d < 366; d += 1) {
-    const date = new Date(CHECK_FROM + d * 86_400_000);
-    const year = date.getUTCFullYear();
-    const month = date.getUTCMonth() + 1;
-    const day = date.getUTCDate();
-    const minutes = new Set<number>();
-    for (const cron of crons as CronFields[]) {
-      if (!cronMatchesDay(cron, year, month, day, date.getUTCDay())) continue;
-      for (const hour of cron.hours) for (const minute of cron.minutes) minutes.add(hour * 60 + minute);
-    }
-    for (const minute of [...minutes].sort((a, b) => a - b)) {
-      const at = d * 1_440 + minute;
-      if (at - previous < MIN_SCHEDULE_SPACING_MINUTES) {
-        return `runs more often than every ${MIN_SCHEDULE_SPACING_MINUTES} minutes; each run starts a whole task, so space it out`;
-      }
-      previous = at;
-    }
-  }
+  const normalized = schedules.map(normalizeSchedule);
+  if (wallSpacingIssue(normalized) || (isValidTimeZone(timeZone) && transitionSpacingIssue(normalized, timeZone, fromMs))) return TOO_OFTEN;
   return null;
 }
 
@@ -324,14 +395,16 @@ export function occurrencesBetween(
   timeZone: string,
   limit = 1_000,
 ): number[] {
+  if (limit <= 0 || toMs <= fromMs) return [];
   const s = normalizeSchedule(schedule);
   if (s.type === 'once') {
     const at = onceInstant(schedule, timeZone);
-    return at !== null && at >= fromMs && at < toMs && limit > 0 ? [at] : [];
+    return at !== null && at >= fromMs && at < toMs ? [at] : [];
   }
   const start = zonedParts(fromMs, timeZone);
-  if (!start || toMs <= fromMs) return [];
+  if (!start) return [];
   const out: number[] = [];
+  const pending = new Set<number>();
   // Walk calendar days in the zone, starting one day early so an offset change cannot hide the
   // first day's occurrence, and stopping one day past `toMs`.
   const dayCount = Math.ceil((toMs - fromMs) / 86_400_000) + 2;
@@ -340,14 +413,22 @@ export function occurrencesBetween(
     const year = date.getUTCFullYear();
     const month = date.getUTCMonth() + 1;
     const day = date.getUTCDate();
+    // A spring-forward gap shifts wall times onto, or past, their neighbours: one set per day,
+    // sorted, fires each instant once and in order.
+    const instants = new Set<number>();
     for (const [hour, minute] of wallTimesOn(s, year, month, day)) {
       const at = zonedWallTimeToUtc(year, month, day, hour, minute, timeZone);
       if (at === null) return out;
-      // Two wall times in a spring-forward gap can land on one instant: fire it once.
-      if (at >= fromMs && at < toMs && !out.slice(-3).includes(at)) {
-        out.push(at);
-        if (out.length >= limit) return out;
-      }
+      if (at >= fromMs && at < toMs) instants.add(at);
+    }
+    for (const at of instants) pending.add(at);
+    // A midnight offset change can also overlap two wall dates. Every UTC offset is under
+    // 24 hours, so no later wall date can add an instant before this date's UTC midnight.
+    const completeBefore = d === dayCount ? Infinity : date.getTime();
+    for (const at of [...pending].filter((at) => at < completeBefore).sort((a, b) => a - b)) {
+      pending.delete(at);
+      out.push(at);
+      if (out.length >= limit) return out;
     }
   }
   return out;

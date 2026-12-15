@@ -15,6 +15,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { IntegerStepper } from '@/components/integer-stepper'
 import { ScheduleEditor } from '@/components/schedule-editor'
 import { fallbackEveryMinutes, scheduleForInterval } from '@/lib/schedule-builder'
 import { Input } from '@/components/ui/input'
@@ -37,7 +38,7 @@ import { ShellAccessDialog } from './manager-shell-access'
 import { PICKER_TRIGGER, RefreshPicker, ProjectsPicker, type ManagerPatch } from './manager-pickers'
 import { ManagerAgentDialog } from './manager-agent-dialog'
 import { activityMenuLabel, useManagerActivityActions } from './manager-activity'
-import { everyLabel, isInactive, jobCadenceLabel } from '@/lib/managers'
+import { isInactive, jobCadenceLabel } from '@/lib/managers'
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -54,37 +55,53 @@ export function jobIsValid(job: JobDraft): boolean {
   if (job.name.trim() === '' || job.prompt.trim() === '') return false
   if (!Number.isInteger(job.everyMinutes) || job.everyMinutes < 5 || job.everyMinutes > 10_080) return false
   if (!job.schedules?.length) return true
-  return !job.schedules.some((schedule) => schedule.type === 'once') && scheduleTimingIssue({ schedules: job.schedules }) === null
+  return !job.schedules.some((schedule) => schedule.type === 'once') && scheduleTimingIssue({ schedules: job.schedules }, job.timeZone ?? machineZone()) === null
 }
 
 const machineZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
-/** A job's "when": the schedule Builder, or — for a job saved before schedules — its interval with a way onto the Builder. */
+/**
+ * A job's "when": an interval counted from its last run, or a wall-clock schedule in the Builder
+ * (spec 2026-12-15-cron-schedules). Either one switches to the other.
+ */
 function JobWhen({ job, onChange }: { job: JobDraft; onChange: (next: Partial<JobDraft>) => void }) {
   const [open, setOpen] = useState(() => !job.id)
   if (!job.schedules?.length) {
     return (
-      <p data-slot="manager-job-interval" className="m-0 flex flex-wrap items-center gap-2 text-label text-muted-foreground">
-        Runs {everyLabel(job.everyMinutes)}, counted from its last run.
+      <span data-slot="manager-job-interval" className="flex flex-wrap items-center gap-2 text-label text-muted-foreground">
+        Every
+        <IntegerStepper
+          aria-label="Job interval in minutes"
+          value={job.everyMinutes}
+          min={5}
+          max={10_080}
+          onCommit={(next) => onChange({ everyMinutes: next ?? 5 })}
+        />
+        minutes, counted from its last run.
         <Button type="button" variant="outline" size="sm" onClick={() => { onChange({ schedules: scheduleForInterval(job.everyMinutes) }); setOpen(true) }}>Set a schedule</Button>
-      </p>
+      </span>
     )
   }
+  const toInterval = <Button type="button" variant="ghost" size="sm" onClick={() => onChange({ schedules: undefined, timeZone: undefined })}>Use an interval instead</Button>
   if (!open) {
     return (
       <p data-slot="manager-job-when" className="m-0 flex flex-wrap items-center gap-2 text-label text-muted-foreground">
         {jobCadenceLabel(job).replace(/^./, (c) => c.toUpperCase())}
         <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(true)}>Change</Button>
+        {toInterval}
       </p>
     )
   }
   return (
-    <ScheduleEditor
-      allowOnce={false}
-      machineTimeZone={machineZone()}
-      value={{ schedules: job.schedules, ...(job.timeZone ? { timeZone: job.timeZone } : {}) }}
-      onChange={(value) => onChange({ schedules: value.schedules, timeZone: value.timeZone, everyMinutes: fallbackEveryMinutes(value.schedules) })}
-    />
+    <div className="flex flex-col gap-2">
+      <ScheduleEditor
+        allowOnce={false}
+        machineTimeZone={machineZone()}
+        value={{ schedules: job.schedules, ...(job.timeZone ? { timeZone: job.timeZone } : {}) }}
+        onChange={(value) => onChange({ schedules: value.schedules, timeZone: value.timeZone, everyMinutes: fallbackEveryMinutes(value.schedules) })}
+      />
+      <span className="self-start">{toInterval}</span>
+    </div>
   )
 }
 

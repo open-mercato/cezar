@@ -3850,6 +3850,31 @@ describe('ManagerEngine', () => {
       expect(backend.specs).toHaveLength(2);
     });
 
+    it.each(['new', 'converted'] as const)('a %s scheduled job starts counting at the time its schedule was set', async (kind) => {
+      let now = Date.parse('2026-11-02T08:00:00Z');
+      const engine = makeEngine({ now: () => now });
+      const id = await create(engine, 0);
+      const interval = { name: 'Digest', prompt: 'Check the queue', everyMinutes: 1440 };
+      if (kind === 'converted') {
+        await engine.update(id, { jobs: [{ ...interval, id: 'digest', enabled: false }] });
+      }
+
+      now = Date.parse('2026-11-02T10:00:00Z');
+      await engine.update(id, { jobs: [{
+        ...interval, id: 'digest', enabled: true, schedules: [{ type: 'daily', hour: 9 }], timeZone: 'UTC',
+      }] });
+      expect(store.get(id)?.jobs[0]?.scheduledSince).toBe('2026-11-02T10:00:00.000Z');
+      backend.scripts.push(say('Checked'));
+      engine.tick();
+      await settled(engine);
+      expect(backend.specs).toHaveLength(0);
+
+      now = Date.parse('2026-11-03T09:00:00Z');
+      engine.tick();
+      await settled(engine);
+      expect(backend.specs).toHaveLength(1);
+    });
+
     it('refuses a job schedule that runs more often than every five minutes or never', async () => {
       const engine = makeEngine();
       const id = await create(engine, 0);

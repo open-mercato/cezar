@@ -158,6 +158,18 @@ describe('clock changes keep today\'s rule: one run per wall time', () => {
     expect(new Set(autumn).size).toBe(autumn.length);
     expect(autumn).toHaveLength(24);
   });
+  it('a minute list across the spring-forward gap fires each instant once, in order, and the limit counts instants', () => {
+    // 02:00 and 02:30 do not exist on 28 March; they shift onto 01:00 and 01:30 CET.
+    const day = [Date.UTC(2027, 2, 27, 23), Date.UTC(2027, 2, 28, 2)] as const;
+    const runs = occurrencesBetween(cron('0,30 1,2,3 * * *'), day[0], day[1], warsaw).map(iso);
+    expect(runs).toEqual(['2027-03-28T00:00:00.000Z', '2027-03-28T00:30:00.000Z', '2027-03-28T01:00:00.000Z', '2027-03-28T01:30:00.000Z']);
+    expect(occurrencesBetween(cron('0,30 1,2,3 * * *'), day[0], day[1], warsaw, 3).map(iso)).toEqual(runs.slice(0, 3));
+  });
+
+  it('orders a shifted run across midnight before a later run on the previous wall date', () => {
+    const runs = occurrencesBetween(cron('0,10,50 0,23 * * *'), Date.UTC(1985, 11, 31, 18), Date.UTC(1985, 11, 31, 19, 30), 'Asia/Kathmandu', 3);
+    expect(runs.map(iso)).toEqual(['1985-12-31T18:15:00.000Z', '1985-12-31T18:20:00.000Z', '1985-12-31T18:25:00.000Z']);
+  });
 });
 
 describe('the sentence', () => {
@@ -221,10 +233,32 @@ describe('input timing rules', () => {
     expect(scheduleTimingIssue({ schedules: [cron('*/5 * * * *')] })).toBeNull();
     expect(scheduleTimingIssue({ schedules: [{ type: 'daily', hour: 9 }, cron('30 17 * * *')] })).toBeNull();
   });
-
   it('finds a clash months away between a dense and a sparse schedule', () => {
     expect(scheduleTimingIssue({ schedules: [cron('*/5 * * * *'), cron('2 0 1 6 *')] })).toContain('every 5 minutes');
     expect(scheduleTimingIssue({ schedules: [cron('*/10 * * * *'), cron('5 0 1 6 *')] })).toBeNull();
+  });
+
+  it('checks every kind of day, not a sample: 29 February, the first of a month and late in the year', () => {
+    expect(scheduleTimingIssue({ schedules: [cron('* * 29 2 *')] })).toContain('every 5 minutes');
+    expect(scheduleTimingIssue({ schedules: [cron('*/5 * * * *'), cron('2 0 1 12 *')] })).toContain('every 5 minutes');
+    expect(scheduleTimingIssue({ schedules: [cron('*/5 * * * *'), cron('2 12 29 2 *')] })).toContain('every 5 minutes');
+    expect(scheduleTimingIssue({ schedules: [cron('*/10 * * * *'), cron('5 12 L * *')] })).toBeNull();
+  });
+  it('catches runs that only meet across midnight', () => {
+    expect(scheduleTimingIssue({ schedules: [cron('58 23 * * 1'), cron('1 0 * * 2')] })).toContain('every 5 minutes');
+    expect(scheduleTimingIssue({ schedules: [cron('58 23 * * 1'), cron('1 0 * * 3')] })).toBeNull();
+    expect(scheduleTimingIssue({ schedules: [cron('58 23 L * *'), cron('1 0 1 * *')] })).toContain('every 5 minutes');
+  });
+  it('checks the zone\'s clock changes: 01:58 and 03:00 meet in Europe/Warsaw on spring-forward day', () => {
+    const close = { schedules: [cron('58 1 * * *'), cron('0 3 * * *')] };
+    expect(scheduleTimingIssue(close)).toBeNull();
+    expect(scheduleTimingIssue(close, 'Europe/Warsaw')).toContain('every 5 minutes');
+    expect(scheduleTimingIssue({ schedules: [cron('0 * * * *')] }, 'Europe/Warsaw')).toBeNull();
+  });
+  it('checks a sparse DST collision that first occurs years later', () => {
+    const close = { schedules: [cron('58 1 31 3 *'), cron('0 3 31 3 *')] };
+    expect(scheduleTimingIssue(close, 'UTC')).toBeNull();
+    expect(scheduleTimingIssue(close, 'Europe/Warsaw', Date.UTC(2027, 0, 1))).toContain('every 5 minutes');
   });
   it('refuses a schedule that never runs, keeps leap days', () => {
     expect(scheduleTimingIssue({ schedules: [cron('0 0 30 2 *')] })).toContain('never runs');

@@ -449,6 +449,32 @@ describe('ScheduleRunner — cron schedules (spec 2026-12-15-cron-schedules)', (
     expect(store.state('nightly')?.nextRunAt).toBe('2026-10-14T04:00:00.000Z');
   });
 
+  it('a monthly cron asleep for three months counts every missed occurrence, with no "omitted" row', async () => {
+    const { store, definition, runner, launch, clock } = await setup(MONTHLY);
+    runner.dueAt(definition);
+    // 14 Sep, 14 Oct, 14 Nov, 14 Dec missed; woken on 20 Dec.
+    clock.set(Date.parse('2026-12-20T12:00:00Z'));
+    expect((await runner.fire(definition)).result).toBe('skipped');
+    expect(launch).not.toHaveBeenCalled();
+    expect(store.logs({ automationId: 'nightly' }).map((row) => [row.result, row.reason])).toEqual([
+      ['skipped', 'Missed 4 occurrences while cezar was not running; nothing was launched for them.'],
+    ]);
+    expect(store.state('nightly')?.nextRunAt).toBe('2027-01-14T04:00:00.000Z');
+  });
+
+  it.each([
+    [4_000, 'Missed 3999 older occurrences while cezar was not running; only the latest one caught up.'],
+    [4_001, 'Missed 4000 older occurrences while cezar was not running; only the latest one caught up.'],
+    [4_002, 'Missed at least 4000 older occurrences while cezar was not running; only the latest one caught up. Older missed occurrences omitted.'],
+  ])('reports whether the missed-occurrence count was truncated at %i runs', async (count, reason) => {
+    const { store, definition, runner, clock } = await setup({ type: 'cron', expr: '*/5 * * * *' });
+    const first = runner.dueAt(definition)!;
+    clock.set(first + (count - 1) * 5 * 60_000 + 2 * 60_000);
+    expect((await runner.fire(definition)).result).toBe('catch-up');
+    const skipped = store.logs({ automationId: 'nightly' }).filter((row) => row.result === 'skipped');
+    expect(skipped.map((row) => row.reason)).toEqual([reason]);
+  });
+
   it('a monthly cron missed by an hour still catches up once', async () => {
     const { definition, runner, launch, clock } = await setup(MONTHLY);
     runner.dueAt(definition);

@@ -155,10 +155,12 @@ export const managerJobSchema = z.object({
   timeZone: z.string().max(100).optional(),
   enabled: z.boolean(),
   lastRunAt: z.string().optional(),
+  /** When its current schedule was set (server-owned): a scheduled job counts from here, never from before it existed. */
+  scheduledSince: z.string().optional(),
 });
 export type ManagerJob = z.infer<typeof managerJobSchema>;
 
-export const managerJobInputSchema = managerJobSchema.omit({ id: true, lastRunAt: true }).extend({
+export const managerJobInputSchema = managerJobSchema.omit({ id: true, lastRunAt: true, scheduledSince: true }).extend({
   id: z.string().min(1).max(64).optional(),
 });
 

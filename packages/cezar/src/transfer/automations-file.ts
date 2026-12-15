@@ -36,6 +36,7 @@ function portable(definition: AutomationDefinition): PortableAutomation {
     trackerTrigger: definition.trackerTrigger,
     schedule: definition.schedule,
     schedules: definition.schedules,
+    timeZone: definition.timeZone,
     task: definition.task,
   };
   for (const key of Object.keys(row)) if (row[key] === undefined) delete row[key];

@@ -14,7 +14,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
-import { scheduleForInterval } from '@/lib/schedule-builder'
+import { fallbackEveryMinutes, scheduleForInterval } from '@/lib/schedule-builder'
 import { cn } from '@/lib/utils'
 import type { TaskState } from '@/lib/task-state'
 import { ManagerProjectsContext, ManagerReferenceText } from '@/routes/manager/manager-reference'
@@ -22,7 +22,7 @@ import { scheduleSentence, scheduleTimingIssue, type CreateAutomationInput, type
 
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
-import { REPORT_WORDS, askEvery, distinctRuns, isQuiet, runLog, scheduleOf, schedulesOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
+import { ASK_EVERY, REPORT_WORDS, askEvery, distinctRuns, isQuiet, runLog, scheduleOf, schedulesOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
 import { workflowPath, workspaceChatPath } from './paths'
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
@@ -264,18 +264,23 @@ function Sentence({ routine, workspace, data, actions, onMoved }: {
   const automation = routine.source.kind === 'automation' ? routine.source : null
   const ask = routine.source.kind === 'job'
   const toggle = (next: SheetPart) => setPart(part === next ? null : next)
-  const save = async (work: () => Promise<unknown>, done: string) => {
+  const save = async (work: () => Promise<unknown>, done: string): Promise<boolean> => {
     try {
       await work()
       toast(done)
+      return true
     } catch (error) {
       toast(error instanceof Error ? error.message : 'That did not save', { tone: 'danger' })
+      return false
     }
   }
-  const saveWhen = (next: When, settled: boolean) => {
+  const saveWhen = (next: When) => {
+    if (JSON.stringify(next) === storedWhen) return
+    const before = when
     setWhen(next)
-    if (!settled || JSON.stringify(next) === JSON.stringify(routine.whenValue)) return
+    // A refused save puts the chip back on what is stored.
     void save(() => actions.edit(routine, { when: next }), `“${routine.title}” now runs ${whenText(next).replace(/^E/, 'e')}.`)
+      .then((saved) => { if (!saved) setWhen((current) => current === next ? before : current) })
   }
   const saveWorkflow = (workflow: string) => {
     if (what.kind !== 'task' || workflow === what.workflow) return
@@ -317,7 +322,7 @@ function Sentence({ routine, workspace, data, actions, onMoved }: {
       {part ? (
         <div data-slot="routine-part-editor" className="flex flex-col gap-2 rounded-xl border border-border bg-muted/40 p-3">
           {part === 'when' && when ? (
-            <RoutineWhen value={when} ask={ask} disabled={actions.busy} onSave={(next) => saveWhen(next, true)} />
+            <RoutineWhen value={when} ask={ask} disabled={actions.busy} onSave={saveWhen} />
           ) : part === 'workflow' && automation && what.kind === 'task' ? (
             <WorkflowPicker projectId={automation.projectId} value={what.workflow} disabled={actions.busy} onChange={saveWorkflow} />
           ) : part === 'proj' && automation ? (
@@ -710,21 +715,27 @@ function RoutineWhen({ value, ask, disabled, onSave, onChange }: { value: When; 
   const current = onSave ? draft : value
   const changed = JSON.stringify(current) !== stored
   const schedule = schedulesOf(current)
-  const valid = current.k === 'every' || (!(ask && schedule.schedules.some((s) => s.type === 'once')) && (schedule.schedules[0]?.type === 'once' || scheduleTimingIssue({ schedules: schedule.schedules }) === null))
+  const valid = current.k === 'every' || (!(ask && schedule.schedules.some((s) => s.type === 'once')) && (schedule.schedules[0]?.type === 'once' || scheduleTimingIssue({ schedules: schedule.schedules }, schedule.timeZone ?? machineZone()) === null))
   return (
     <div data-slot="routine-when" className="flex flex-col gap-3">
       {ask && current.k === 'every' ? (
         <p data-slot="routine-when-interval" className="m-0 flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
-          Runs {everyText(current.minutes).toLowerCase()}, counted from its last run.
+          Runs every
+          <PickSelect className="h-8 text-meta" label="How often" disabled={disabled} value={String(current.minutes)} onChange={(next) => edit({ k: 'every', minutes: Number(next) })}
+            options={everyChoices(ASK_EVERY, current.minutes).map((minutes) => ({ value: String(minutes), label: everyText(minutes).replace(/^Every /, '') }))} />
+          counted from its last run.
           <Button size="sm" variant="outline" disabled={disabled} onClick={() => edit({ k: 'schedule', schedules: scheduleForInterval(current.minutes) })}>Set a schedule</Button>
         </p>
       ) : (
-        <ScheduleEditor
-          allowOnce={!ask}
-          machineTimeZone={machineZone()}
-          value={schedule}
-          onChange={(next) => edit({ k: 'schedule', schedules: next.schedules, ...(next.timeZone ? { timeZone: next.timeZone } : {}) })}
-        />
+        <>
+          <ScheduleEditor
+            allowOnce={!ask}
+            machineTimeZone={machineZone()}
+            value={schedule}
+            onChange={(next) => edit({ k: 'schedule', schedules: next.schedules, ...(next.timeZone ? { timeZone: next.timeZone } : {}) })}
+          />
+          {ask ? <Button size="sm" variant="ghost" className="self-start" disabled={disabled} onClick={() => edit({ k: 'every', minutes: askEvery(fallbackEveryMinutes(schedule.schedules)) })}>Use an interval instead</Button> : null}
+        </>
       )}
       {onSave && changed ? (
         <div className="flex justify-end gap-2">

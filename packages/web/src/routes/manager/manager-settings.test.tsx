@@ -60,11 +60,27 @@ describe('JobsDialog', () => {
   it('keeps an interval job as it is, and moves it onto the Builder on request', () => {
     const onSave = vi.fn(() => Promise.resolve())
     render(<JobsDialog manager={managerFixture({ jobs: [existing] })} open onOpenChange={vi.fn()} onSave={onSave} />)
-    expect(screen.getByText(/Runs daily, counted from its last run/)).toBeTruthy()
+    expect(document.querySelector('[data-slot="manager-job-interval"]')?.textContent).toContain('counted from its last run')
     fireEvent.click(screen.getByRole('button', { name: 'Set a schedule' }))
     expect(document.querySelector('[data-slot="schedule-editor"]')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Save jobs' }))
     expect(onSave).toHaveBeenCalledWith([{ id: 'j1', name: 'Nightly', prompt: 'Summarize', everyMinutes: 1440, schedules: [{ type: 'daily', hour: 9, minute: 0 }], enabled: true }])
+  })
+
+  it('edits an interval job as an interval, and switches a scheduled job back to one', () => {
+    const onSave = vi.fn(() => Promise.resolve())
+    const scheduled = { ...existing, id: 'j2', name: 'Weekly', schedules: [{ type: 'cron' as const, expr: '0 9 * * 1' }], timeZone: 'Asia/Tokyo' }
+    render(<JobsDialog manager={managerFixture({ jobs: [existing, scheduled] })} open onOpenChange={vi.fn()} onSave={onSave} />)
+    const stepper = screen.getByLabelText('Job interval in minutes')
+    fireEvent.change(stepper, { target: { value: '90' } })
+    fireEvent.blur(stepper)
+    fireEvent.click(screen.getByRole('button', { name: 'Use an interval instead' }))
+    expect(screen.getAllByLabelText('Job interval in minutes')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Save jobs' }))
+    expect(onSave).toHaveBeenCalledWith([
+      { id: 'j1', name: 'Nightly', prompt: 'Summarize', everyMinutes: 90, enabled: true },
+      { id: 'j2', name: 'Weekly', prompt: 'Summarize', everyMinutes: 1440, enabled: true },
+    ])
   })
 
   it('shows a scheduled job as its sentence and saves the pinned zone', () => {

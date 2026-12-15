@@ -121,6 +121,16 @@ describe('routine sheet: every chip of the sentence is editable', () => {
     expect(actions.edit).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { when: { k: 'schedule', schedules: [{ type: 'cron', expr: '45 7 * * 1-4' }] } })
   })
 
+  it('puts the chip back on the stored schedule when the server refuses the save', async () => {
+    const actions = { ...mockActions(), edit: vi.fn(async () => { throw new Error('automation revision conflict') }) }
+    const { chip } = open(brief(), actions)
+    fireEvent.click(chip('routine-chip-when'))
+    fireEvent.click(screen.getByRole('button', { name: 'Weekly' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }))
+    expect(chip('routine-chip-when').textContent).toBe('Weekdays at 07:45')
+    await waitFor(() => expect(chip('routine-chip-when').textContent).toBe('Every day at 07:45'))
+  })
+
   it('shows a cron schedule as its sentence and saves the last day of the month', () => {
     const { actions, chip } = open(brief({ trigger: { kind: 'schedule', schedules: [{ type: 'cron', expr: '0 18 L * *' }], timeZone: 'Asia/Tokyo', label: 'cron' } } as Partial<ReadModelRoutine>))
     expect(chip('routine-chip-when').textContent).toBe('On the last day of every month at 18:00 (Asia/Tokyo)')
@@ -206,10 +216,24 @@ describe('routine sheet: every chip of the sentence is editable', () => {
     expect(actions.setGoal).not.toHaveBeenCalled()
   })
 
+  it('edits a job\'s interval in place, and switches a scheduled job back to one', async () => {
+    const { actions, chip } = open(job())
+    fireEvent.click(chip('routine-chip-when'))
+    await pick('How often', 'hour')
+    fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }))
+    expect(actions.edit).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'job:j1' }), { when: { k: 'every', minutes: 60 } })
+    cleanup()
+    const scheduled = open(brief({ id: 'job:j1', source: { kind: 'manager-job', managerId: 'm1', jobId: 'j1' }, trigger: { kind: 'schedule', schedules: [{ type: 'cron', expr: '0 9 * * 1' }], label: 'cron' }, target: { kind: 'ask-manager', prompt: 'weekly' } }))
+    fireEvent.click(scheduled.chip('routine-chip-when'))
+    fireEvent.click(screen.getByRole('button', { name: 'Use an interval instead' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }))
+    expect(scheduled.actions.edit).toHaveBeenLastCalledWith(expect.anything(), { when: { k: 'every', minutes: 1440 } })
+  })
+
   it('names a stored interval the Builder does not offer (every week) instead of showing another', () => {
     const { chip } = open(brief({ id: 'job:j1', source: { kind: 'manager-job', managerId: 'm1', jobId: 'j1' }, trigger: { kind: 'interval', everyMinutes: 10080, label: 'every 7 days' }, target: { kind: 'ask-manager', prompt: 'weekly' } }))
     fireEvent.click(chip('routine-chip-when'))
-    expect(document.querySelector('[data-slot="routine-when-interval"]')?.textContent).toContain('Runs every 7 days')
+    expect(screen.getByLabelText('How often').textContent).toContain('7 days')
   })
 
 })

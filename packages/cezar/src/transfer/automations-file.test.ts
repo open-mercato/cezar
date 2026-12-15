@@ -60,6 +60,17 @@ describe('automations file', () => {
     expect(review.filters).toMatchObject(poll.filters);
   });
 
+  it('carries a cron schedule\'s pinned zone through export and import (spec 2026-12-15-cron-schedules)', async () => {
+    const a = storeIn();
+    a.create({ ...schedule, schedule: { type: 'cron', expr: '0 18 L * *' }, timeZone: 'Asia/Tokyo' });
+    const wire = JSON.parse(JSON.stringify(exportAutomations(a.list())));
+    expect(wire.automations[0]).toMatchObject({ schedule: { type: 'cron', expr: '0 18 L * *' }, timeZone: 'Asia/Tokyo' });
+    const b = storeIn();
+    const plan = await planAutomationImport(automationsFileSchema.parse(wire), undefined, b.list(), local);
+    b.importMany({ creates: plan.creates, replaces: plan.replaces });
+    expect(b.list()[0]?.timeZone).toBe('Asia/Tokyo');
+  });
+
   it('exports only the selected ids and never a composer start', () => {
     const a = storeIn();
     const one = a.create(poll);

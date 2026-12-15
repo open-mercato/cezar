@@ -65,9 +65,11 @@ const USAGE = `cez automation — create and manage automations (GitHub/Jira/Lin
   cez automation add --kind tracker --name <name> --on issue.status_changed --to-status <status-id>
                      [--changed-label <label-id>] [--require-label <name>]... [--every 30m] --prompt <text> [--enable]
                                                 use this project's configured tracker; only advertised events are accepted
-  cez automation update <id> [--file | --json]  replace the definition's editable keys (name, description, kind,
-                                                events, intervalSeconds, filters, schedule, schedules, task); omitted
-                                                keys keep their value; an explicit schedule replaces the whole list
+  cez automation update <id> [--file | --json] [--tz <zone> | --clear-tz]
+                                                replace the definition's editable keys (name, description, kind,
+                                                events, intervalSeconds, filters, schedule, schedules, timeZone, task);
+                                                omitted keys keep their value; an explicit schedule replaces the whole
+                                                list; --clear-tz (or "timeZone": null) unpins the zone
   cez automation report <id> [--manager <id>] [--mode post-result|failure-only|none] | --unlink
                                                 post each finished run to a manager's chat (no flags: show the link);
                                                 create and add take --report-to-manager [--manager <id>] [--report-mode m]
@@ -224,7 +226,7 @@ export function cronPreview(expressions: string[], options: { timeZone?: string;
     if ('error' in result) return { ok: false, lines: [`"${expr}": ${result.error}`] };
     schedules.push(result.schedule);
   }
-  const timing = scheduleTimingIssue({ schedules });
+  const timing = scheduleTimingIssue({ schedules }, timeZone);
   if (timing) return { ok: false, lines: [timing] };
   const now = options.now ?? Date.now();
   const runs = scheduleOccurrencesBetween({ schedules }, now + 1, now + 9 * 366 * 86_400_000, timeZone, count);
@@ -290,7 +292,7 @@ export function bodyFromAddFlags(values: {
       if ('error' in result) throw new Error(`--cron "${expr}": ${result.error}. Check one with: cez automation cron "<expr>"`);
       return result.schedule;
     });
-    const timing = scheduleTimingIssue({ schedules });
+    const timing = scheduleTimingIssue({ schedules }, values.tz && isValidTimeZone(values.tz) ? values.tz : localTimeZone());
     if (timing) throw new Error(`--cron: ${timing}`);
     body.kind = 'schedule';
     if (schedules.length === 1) body.schedule = schedules[0];
@@ -517,11 +519,19 @@ export async function runAutomationCommand(
         const { values, positionals } = parseArgs({
           args: rest,
           allowPositionals: true,
-          options: { file: { type: 'string' }, json: { type: 'string' } },
+          options: { file: { type: 'string' }, json: { type: 'string' }, tz: { type: 'string' }, 'clear-tz': { type: 'boolean', default: false } },
         });
         const id = positionals[0];
         if (!id) throw new Error('an automation id is required: cez automation update <id> --file <def.json>');
-        const patch = await readDefinition(values, io);
+        if (values.tz !== undefined && values['clear-tz']) throw new Error('give --tz <zone> OR --clear-tz, not both');
+        if (values.tz !== undefined && !isValidTimeZone(values.tz)) throw new Error(`--tz "${values.tz}" is not a known IANA time zone, e.g. Europe/Warsaw`);
+        // A zone-only change needs no definition file.
+        const zoneOnly = (values.tz !== undefined || values['clear-tz']) && values.file === undefined && values.json === undefined;
+        const patch = zoneOnly ? {} : await readDefinition(values, io);
+        if (values.tz !== undefined) patch.timeZone = values.tz;
+        // `"timeZone": null` in the file, or --clear-tz, unpins: back on the cockpit machine's clock.
+        const clearZone = values['clear-tz'] || patch.timeZone === null;
+        if (patch.timeZone === null) delete patch.timeZone;
         const current = await json(`${api.scope}/automations/${encodeURIComponent(id)}`);
         if (!current.ok) throw new Error(`could not read automation ${id} — ${await readError(current)}`);
         const { automation } = (await current.json()) as { automation: Record<string, unknown> };
@@ -534,6 +544,7 @@ export async function runAutomationCommand(
         // partial update retains the entire union, while a legacy --file with schedule replaces it.
         if ('schedule' in patch && !('schedules' in patch)) delete body.schedules;
         if ('schedules' in patch && !('schedule' in patch)) delete body.schedule;
+        if (clearZone) delete body.timeZone;
         // A PUT restates `enabled` (an edit may not silently pause a running automation) and
         // echoes the revision it read, so a concurrent edit in the cockpit is a 409, not a clobber.
         withTrackerAccess(body, automation);

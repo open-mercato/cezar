@@ -20,32 +20,38 @@ schedule that keeps its own zone on a travelling laptop. This spec records what 
    oracle; there is no new runtime dependency.
 3. **Limits.** At the input boundary only (API, CLI, editors): a recurring list must run at least
    once, and no two runs of the whole list may be closer than 5 minutes
-   (`MIN_SCHEDULE_SPACING_MINUTES`), checked over a whole UTC year (`scheduleTimingIssue`). Storage
-   is never re-validated, so an older definition is never dropped by it.
+   (`MIN_SCHEDULE_SPACING_MINUTES`). The check covers all Gregorian calendar patterns and forward
+   clock changes projected by the selected zone's time-zone data. Storage reads keep older lists
+   even when an edit would require re-spacing them.
 4. **Clock changes.** Unchanged: a wall time a spring-forward gap skips runs once, shifted; a
    repeated hour runs once. Two wall times landing on one instant fire once.
 5. **Catch-up.** Unchanged rule: only the newest missed occurrence within the catch-up window may
-   run. The scan stays bounded to the latest nine days; a monthly cron with no occurrence in that
-   window falls back to the due occurrence itself.
+   run. The count starts at the persisted due occurrence, including sparse monthly schedules.
+   Above the count cap, the log gives a lower bound and the runner checks the last 24 hours for a
+   catch-up candidate.
 6. **Time zones.** The schedule runner, the launch's `{{date}}`/`{{time}}`, the overlap and
    catch-up log lines and the one-time "not in the future" check all use the automation's zone
-   (`scheduleZoneOf`), falling back to the machine's. A schedule edit without a zone unpins it,
-   mirroring #1818's rule for `schedules`.
+   (`scheduleZoneOf`), falling back to the machine's. Calendar and rail views display those
+   instants on the viewer's clock, and sorting uses the same instants. Enable, pause, export and
+   copy keep the pinned zone. A schedule edit without a zone unpins it, mirroring #1818's rule
+   for `schedules`.
 7. **Manager jobs.** Optional `schedules` + `timeZone`; when present they replace `everyMinutes`,
    which stays stored (the gap between the next two runs, or 1440 from the CLI) so an older cezar
-   still reads the job. A scheduled job is due at its next occurrence after its last run; one
-   older than a day skips to the next. Jobs never take a `once`. The watch cadence
+   still reads the job. A scheduled job counts from the latest of its last run, its server-owned
+   `scheduledSince` timestamp and the manager's reactivation. An occurrence older than a day
+   skips to the next. Jobs never take a `once`. The watch cadence
    (`cronMinutes`) stays a fixed list.
 8. **CLI.** `automation add --cron` takes any expression and repeats (≤16); `--tz` pins a zone;
    `automation cron "<expr>"… [--tz] [--count N]` previews the sentence and next runs offline.
+   `automation update <id> --clear-tz` clears the pin.
    `manager job add --cron … [--tz …]` sits beside `--every`.
 9. **Cockpit.** One `ScheduleEditor` (Daily · Weekly · Monthly → Last day · Every… · Once) in the
    automation editor, the Routines sheet and the Jobs dialog. The sentence and next runs sit on
    top; raw cron and the time zone are one click away and edit the same schedule both ways. A
    schedule the Builder cannot show stays editable as cron. Different times on one day become one
    cron line per minute value. The Routines sheet saves a schedule with one **Save schedule**
-   click. A job on an interval keeps it until **Set a schedule**; new jobs start on weekdays at
-   09:00. The Jobs dialog and the Routines sheet use the browser's zone as "this machine".
+   click. Jobs support editing intervals and switching in either direction. New jobs start on
+   weekdays at 09:00. The Jobs dialog and the Routines sheet use the browser's zone as "this machine".
 
 ## Compatibility
 

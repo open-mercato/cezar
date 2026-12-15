@@ -49,13 +49,13 @@ export type AutomationKind = 'github' | 'schedule' | 'tracker';
 export function automationKindIssue(body: AutomationEditableBody, kind: AutomationKind): string | null {
   const timingIssue = automationScheduleIssue(body, kind);
   if (timingIssue) return timingIssue;
-  // Tracker automations have no create/edit route yet (2026-09-19): hand-authored into
-  // `automations.json` only. Refuse explicitly rather than misapplying the GitHub filter rules
-  // below to one that reaches this far (e.g. a PUT that omits `kind` on an existing tracker row).
-  if (kind === 'tracker') return body.trackerTrigger ? null : 'Choose an event to finish configuring this automation';
+  if (kind === 'tracker') {
+    if (body.timeZone !== undefined) return 'a tracker automation has no time zone';
+    return body.trackerTrigger ? null : 'Choose an event to finish configuring this automation';
+  }
   if (kind === 'schedule') {
     if (body.timeZone !== undefined && !isValidTimeZone(body.timeZone)) return `unknown time zone "${body.timeZone}"; use an IANA name such as Europe/Warsaw`;
-    const timing = scheduleTimingIssue(body);
+    const timing = scheduleTimingIssue(body, scheduleZoneOf(body, localTimeZone()));
     if (timing) return timing;
     if (body.events || body.filters || body.intervalSeconds !== undefined || body.trackerTrigger) return 'a scheduled automation has no GitHub filter';
     return null;

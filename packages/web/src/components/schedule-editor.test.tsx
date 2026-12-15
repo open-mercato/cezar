@@ -36,6 +36,19 @@ describe('ScheduleEditor', () => {
     expect(screen.getByText('Europe/Warsaw · this machine')).not.toBeNull()
   })
 
+  it('pinning the machine\'s own zone says it is pinned, and clearing it goes back to the machine', async () => {
+    const onValue = vi.fn()
+    render(<Harness initial={{ schedules: [{ type: 'daily', hour: 9, minute: 0 }] }} onValue={onValue} />)
+    openMachinery()
+    await pick('Time zone', 'Europe/Warsaw (pinned)')
+    expect(onValue).toHaveBeenLastCalledWith({ schedules: [{ type: 'daily', hour: 9, minute: 0 }], timeZone: 'Europe/Warsaw' })
+    expect(screen.getByText('Europe/Warsaw time · pinned')).not.toBeNull()
+    expect(runs()[0]).not.toContain(' here')
+    await pick('Time zone', 'This machine (Europe/Warsaw)')
+    expect(onValue).toHaveBeenLastCalledWith({ schedules: [{ type: 'daily', hour: 9, minute: 0 }] })
+    expect(screen.getByText('Europe/Warsaw · this machine')).not.toBeNull()
+  })
+
   it('builds the last day of the month, and the preview walks February', () => {
     const onValue = vi.fn()
     render(<Harness initial={{ schedules: [{ type: 'daily', hour: 18, minute: 0 }] }} onValue={onValue} />)

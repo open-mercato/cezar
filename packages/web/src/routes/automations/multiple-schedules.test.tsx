@@ -4,6 +4,7 @@ import { type AutomationListEntry } from '@open-mercato/cezar-api-client'
 import { nextRuns } from './next-runs-rail'
 import { ScheduleEditor } from '@/components/schedule-editor'
 import { occurrencesIn } from './calendar-parts'
+import { nextAutomationRun } from './automation-order'
 import { cliDefinitionOf, fromDefinition, toBody } from './editor-draft'
 import { cliOf } from '@/lib/automation-cli'
 import { triggerLabel } from '@/lib/automation-format'
@@ -31,5 +32,13 @@ describe('#1818 union consumers', () => {
     expect(document.querySelectorAll('[data-slot="schedule-run"]')).toHaveLength(5)
     expect(nextRuns([definition], at, 'UTC', 2).map(row => row.at)).toEqual([at + 9 * 3_600_000, at + 16 * 3_600_000])
     expect(occurrencesIn([definition], at, at + 86_400_000, 'UTC').map(row => row.at)).toEqual([at + 9 * 3_600_000, at + 16 * 3_600_000])
+  })
+  it('rail, calendar and sort run a pinned automation on its own clock, placed in the viewer\'s zone', () => {
+    const tokyo: AutomationListEntry = { ...definition, id: 't', schedule: { type: 'daily', hour: 9, minute: 0 }, schedules: undefined, timeZone: 'Asia/Tokyo' }
+    // 09:00 in Tokyo is 00:00 UTC.
+    const next = at + 86_400_000
+    expect(nextRuns([tokyo], at + 1, 'UTC', 1).map(row => row.at)).toEqual([next])
+    expect(occurrencesIn([tokyo], at + 1, at + 2 * 86_400_000, 'UTC').map(row => [row.at, row.parts.hour])).toEqual([[next, 0]])
+    expect(nextAutomationRun(tokyo, 'UTC', at + 1)).toBe(next)
   })
 })

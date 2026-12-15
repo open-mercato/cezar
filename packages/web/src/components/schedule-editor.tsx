@@ -120,7 +120,8 @@ export function ScheduleEditor({
   }, [pinnedNow])
   const now = pinnedNow ?? tick
   const zone = value.timeZone && isValidTimeZone(value.timeZone) ? value.timeZone : machineTimeZone
-  const pinned = !!value.timeZone && value.timeZone !== machineTimeZone
+  const pinned = isValidTimeZone(value.timeZone)
+  const elsewhere = pinned && zone !== machineTimeZone
 
   // The Builder keeps its own state (an emptied time chip, an open month row); a value that
   // arrives from outside — the cron field, a reload — is decompiled again.
@@ -159,7 +160,7 @@ export function ScheduleEditor({
   }
 
   const once = value.schedules[0]?.type === 'once'
-  const issue = useMemo(() => (once ? null : scheduleTimingIssue({ schedules: value.schedules })), [key, once]) // eslint-disable-line react-hooks/exhaustive-deps
+  const issue = useMemo(() => (once ? null : scheduleTimingIssue({ schedules: value.schedules }, zone)), [key, once, zone]) // eslint-disable-line react-hooks/exhaustive-deps
   const runs = useMemo(() => {
     if (!value.schedules.length || issue) return []
     if (once) {
@@ -182,7 +183,7 @@ export function ScheduleEditor({
         ) : (
           <p data-slot="schedule-sentence" className="m-0 text-lead font-semibold">{capitalize(scheduleSentence({ schedules: value.schedules })) || 'No schedule yet'}</p>
         )}
-        <p className="m-0 mt-0.5 text-meta text-soft-foreground">{pinned ? `${zone} time` : `${zone} · this machine`}</p>
+        <p className="m-0 mt-0.5 text-meta text-soft-foreground">{pinned ? `${zone} time · pinned` : `${zone} · this machine`}</p>
         {issue ? null : runs.length === 0 ? (
           <p className="m-0 mt-2 text-meta text-muted-foreground">{once ? 'This time has passed — pick a later one.' : 'No run in the next nine years.'}</p>
         ) : (
@@ -193,7 +194,7 @@ export function ScheduleEditor({
                 <li key={ms} data-slot="schedule-run" className={cn('flex flex-wrap items-baseline gap-x-2.5 text-ui', index >= 3 && '@max-[34rem]:hidden')}>
                   <span className="font-medium tabular-nums">{formatRun(ms, zone, zonedParts(ms, zone)?.year !== year)}</span>
                   <span className="text-meta text-soft-foreground">{relative(ms, now)}</span>
-                  {pinned ? <span className="text-meta text-soft-foreground">{formatRun(ms, machineTimeZone, false).replace(/^\w+ /, '')} here</span> : null}
+                  {elsewhere ? <span className="text-meta text-soft-foreground">{formatRun(ms, machineTimeZone, false).replace(/^\w+ /, '')} here</span> : null}
                   {note ? <span className="text-meta text-warning">{note}</span> : null}
                 </li>
               )
@@ -311,7 +312,7 @@ function ZonePicker({ machineTimeZone, value, onChange }: { machineTimeZone: str
               </CommandItem>
               {zones.map((zone) => (
                 <CommandItem key={zone} value={zone} onSelect={() => pick(zone)}>
-                  <span className="min-w-0 flex-1 truncate">{zone}</span>
+                  <span className="min-w-0 flex-1 truncate">{zone === machineTimeZone ? `${zone} (pinned)` : zone}</span>
                   {value === zone ? <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" /> : null}
                 </CommandItem>
               ))}

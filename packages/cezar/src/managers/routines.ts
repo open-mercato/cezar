@@ -37,7 +37,7 @@ import {
   automationStateFileSchema,
 } from '../automations/types.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
-import { jobIsScheduled, scheduledJobDueAt } from './job-schedule.ts';
+import { jobIsScheduled, scheduledJobBase, scheduledJobDueAt } from './job-schedule.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { automaticChecklistItemTitle, canFixChecklistItem, dedupeGoalChecklist, goalItemWork, hasImplementationFiles, taskChecklistOutcome } from './goal-items.ts';
 import type { GoalRoutineProjection, GoalRoutineTask } from './goal-routine-checklist.ts';
@@ -564,7 +564,7 @@ export function buildWorkspaceRoutines(params: {
     const every = job.everyMinutes * 60_000;
     const activeSince = manager.activeSince ? Date.parse(manager.activeSince) || 0 : 0;
     const scheduled = jobIsScheduled(job);
-    const scheduledBase = job.lastRunAt ? Math.max(Date.parse(job.lastRunAt) || nowMs, activeSince) : Math.max(Date.parse(manager.createdAt) || 0, activeSince);
+    const scheduledBase = scheduledJobBase(job, manager);
     const nextRunAt =
       job.enabled && !manager.inactive
         ? new Date(scheduled
@@ -995,9 +995,9 @@ export function summarizeGoal(
   const nextRoutineRunAt = goal.status === 'done' || manager.inactive ? undefined : goal.routineRefs.flatMap((ref) => {
     const job = ref.kind === 'manager-job' ? manager.jobs.find((entry) => entry.id === ref.jobId) : undefined;
     if (!job?.enabled) return [];
+    if (jobIsScheduled(job)) return [new Date(scheduledJobDueAt(job, scheduledJobBase(job, manager), Date.now(), localTimeZone())).toISOString()];
     const last = job.lastRunAt ? Date.parse(job.lastRunAt) : NaN;
     if (!Number.isFinite(last)) return [];
-    if (jobIsScheduled(job)) return [new Date(scheduledJobDueAt(job, last, Date.now(), localTimeZone())).toISOString()];
     return [new Date(last + job.everyMinutes * 60_000).toISOString()];
   }).sort()[0];
   return {
