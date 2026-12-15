@@ -568,6 +568,29 @@ describe('the managers routes', () => {
     expect(again.status).toBe(409);
   });
 
+  it('resolve conflicts that will merge needs the computer, even when the request keeps the earlier setting', async () => {
+    const { id, connectedProjectIds } = await createManager();
+    const [projectId] = connectedProjectIds;
+    const proposed = await request(`${BASE}/${id}/actions`, { method: 'POST', body: { action: { type: 'merge-pr', projectId, number: 130 } } });
+    const { actionId } = (await proposed.json()) as { actionId: string };
+    const path = `${BASE}/${id}/actions/${actionId}/resolve-conflicts`;
+    const trusted = (body: unknown) => app.request(path, {
+      method: 'POST',
+      headers: { ...JSON_HEADERS, origin: 'http://127.0.0.1', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' },
+      body: JSON.stringify(body),
+    }, { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } });
+
+    expect((await request(path, { method: 'POST', body: { mergeWhenResolved: true } })).status).toBe(403);
+    const started = await trusted({ mergeWhenResolved: true, method: 'squash' });
+    expect(started.status).toBe(200);
+    expect(await started.json()).toMatchObject({ resolveConflicts: { projectId, mergeWhenResolved: true, method: 'squash' } });
+    // Omitting the field keeps the merge on, so it still needs the computer.
+    expect((await request(path, { method: 'POST', body: { optionsOnly: true, method: 'merge' } })).status).toBe(403);
+    const off = await request(path, { method: 'POST', body: { optionsOnly: true, mergeWhenResolved: false } });
+    expect(off.status).toBe(200);
+    expect(((await off.json()) as { resolveConflicts: { mergeWhenResolved?: boolean } }).resolveConflicts.mergeWhenResolved).toBeUndefined();
+  });
+
   it('answers 409 with GitHub’s reason when the approved merge is refused (#2763)', async () => {
     const { id, connectedProjectIds } = await createManager();
     const [projectId] = connectedProjectIds;

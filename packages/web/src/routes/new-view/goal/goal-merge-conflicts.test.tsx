@@ -153,6 +153,40 @@ describe('merge card with conflicts (design variant A)', () => {
     expect(screen.queryByRole('button', { name: 'Approve and merge' })).toBeNull()
   })
 
+  it('still offers Don’t merge, Skip and the box while it waits to merge by itself', async () => {
+    api.live = { mergeable: 'mergeable' }
+    const { onDecide } = renderCard(resolving({ resolvedAt: '2026-12-04T08:20:00.000Z', mergeWhenResolved: true, method: 'squash' }))
+    expect(screen.getAllByRole('button', { name: 'Skip' })).toHaveLength(1)
+    const box = screen.getByRole('checkbox', { name: /Merge when resolved/ }) as HTMLInputElement
+    expect(box.checked).toBe(true)
+    fireEvent.click(box)
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', { optionsOnly: true, mergeWhenResolved: false }))
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
+    expect(onDecide).toHaveBeenCalledWith('merge-1', 'reject', undefined)
+  })
+
+  it('gives the merge row back when a moved head or a refusal holds the merge', () => {
+    api.live = { mergeable: 'mergeable' }
+    renderCard({ ...resolving({ resolvedAt: '2026-12-04T08:20:00.000Z', mergeWhenResolved: true }), autoMergeHeld: true } as unknown as Decision)
+    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+    cleanup()
+    renderCard({ ...resolving({ resolvedAt: '2026-12-04T08:20:00.000Z' }), mergeError: { reason: 'Blocked by a rule', at: '2026-12-04T08:25:00.000Z' } } as unknown as Decision)
+    expect(screen.getByRole('button', { name: 'Retry merge' })).toBeTruthy()
+  })
+
+  it('offers Resolve conflicts on a conflicting card that holds an older merge refusal', () => {
+    api.live = { mergeable: 'conflicting', pushable: true }
+    renderCard({ ...merge, mergeError: { reason: 'The branch has conflicts', at: '2026-12-04T08:25:00.000Z' } } as unknown as Decision)
+    expect(screen.getByRole('button', { name: 'Resolve conflicts' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Retry merge' })).toBeNull()
+  })
+
+  it('shows Skip exactly once on an ordinary merge card', () => {
+    api.live = { mergeable: 'mergeable' }
+    renderCard(merge)
+    expect(screen.getAllByRole('button', { name: 'Skip' })).toHaveLength(1)
+  })
+
   it('shows why it failed with Try again and the task', async () => {
     api.live = { mergeable: 'conflicting' }
     renderCard(resolving({ failed: { reason: 'the task failed', at: '2026-12-04T08:30:00.000Z' } }))

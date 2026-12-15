@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +12,7 @@ import { ManagerStore } from './store.ts';
 
 type Card = Extract<ManagerMessage, { kind: 'action' }>;
 
+const PR = 'https://github.com/example-org/demo/pull/7';
 const run = (over: Partial<RunRecord>): RunRecord => ({
   id: 'run-1',
   task: 'Synthetic task',
@@ -22,13 +24,25 @@ const run = (over: Partial<RunRecord>): RunRecord => ({
   ...over,
 } as RunRecord);
 
+/** A worktree whose HEAD is the commit the resolving task left behind. */
+function worktree(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(dir, 'file.txt'), 'resolved\n');
+  git('add', '.');
+  git('-c', 'user.email=qa@example.com', '-c', 'user.name=QA', 'commit', '-qm', 'Merge main');
+  return git('rev-parse', 'HEAD');
+}
+
 describe('resolve conflicts on a merge card', () => {
   let home: string;
   let engine: ManagerEngine | undefined;
   let clock: number;
   let mergeable: 'MERGEABLE' | 'CONFLICTING' = 'CONFLICTING';
   let canMerge = true;
-  let refuseMerge = false;
+  let githubHead = 'a'.repeat(40);
+  let refuse: string | undefined;
   let runs: RunRecord[] = [];
   const requests: Array<{ path: string; method: string; body?: unknown }> = [];
   const merges: Array<{ number: number; method: string; expectedHeadSha: string }> = [];
@@ -39,7 +53,8 @@ describe('resolve conflicts on a merge card', () => {
     clock = Date.parse('2026-12-01T10:00:00.000Z');
     mergeable = 'CONFLICTING';
     canMerge = true;
-    refuseMerge = false;
+    githubHead = 'a'.repeat(40);
+    refuse = undefined;
     runs = [];
     requests.length = 0;
     merges.length = 0;
@@ -74,8 +89,8 @@ describe('resolve conflicts on a merge card', () => {
           return Response.json({
             available: true,
             mergeState: {
-              number: 7, title: 'Synthetic change', url: 'https://github.com/example-org/demo/pull/7', state: 'open',
-              isDraft: false, headRef: 'feat/synthetic', baseRef: 'main', headSha: (resolved ? 'b' : 'a').repeat(40),
+              number: 7, title: 'Synthetic change', url: PR, state: 'open',
+              isDraft: false, headRef: 'feat/synthetic', baseRef: 'main', headSha: githubHead,
               mergeable: resolved ? 'mergeable' : 'conflicting', defaultMethod: 'squash', methods: ['squash', 'merge'],
               eligibility: resolved && canMerge ? 'ready' : 'blocked', blockers: [], canMerge: resolved && canMerge, canOverride: false,
             },
@@ -87,7 +102,7 @@ describe('resolve conflicts on a merge card', () => {
       },
       merge: async (_projectId, number, input) => {
         merges.push({ number, method: input.method, expectedHeadSha: input.expectedHeadSha });
-        if (refuseMerge) return { merged: false, status: 409, error: 'Repository rule violations found' };
+        if (refuse) return { error: refuse, code: 'blocked' } as never;
         return { number, url: `https://github.com/example-org/demo/pull/${number}`, method: input.method, merged: true, outcome: 'merged' };
       },
       costVisible: () => false,
@@ -102,8 +117,17 @@ describe('resolve conflicts on a merge card', () => {
     return { engine, store, goalsStore, id: created.id, actionId: proposed.actionId, goal, card };
   }
 
+  /** The owning task ends after the resolve began, sitting on the commit it pushed. */
+  function ownerEnded(): string {
+    const tree = join(home, 'tree');
+    const head = worktree(tree);
+    clock += 60_000;
+    runs = [run({ id: 'owner', pullRequestUrl: PR, worktreePath: tree, finishedAt: new Date(clock).toISOString() })];
+    return head;
+  }
+
   it('continues the PR’s own task and stores the resolve on the card', async () => {
-    runs = [run({ id: 'owner', pullRequestUrl: 'https://github.com/example-org/demo/pull/7' })];
+    runs = [run({ id: 'owner', pullRequestUrl: PR })];
     const { engine, id, actionId, card } = await setup();
 
     const result = await engine.resolveConflicts(id, actionId, {});
@@ -116,6 +140,21 @@ describe('resolve conflicts on a merge card', () => {
     expect(requests.some((request) => request.path.endsWith('/runs') && request.method === 'POST')).toBe(false);
     expect(card().resolveConflicts?.runId).toBe('owner');
     expect(card().status).toBe('pending');
+  });
+
+  it('never asks a review, read-only, archived, failed or cancelled task to push', async () => {
+    runs = [
+      run({ id: 'review', workflow: 'pr-review', pullRequestUrl: PR }),
+      run({ id: 'read-only', readOnly: true, enforceReadOnly: true, markerRefs: { pr: 7 } }),
+      run({ id: 'archived', archived: true, pullRequestUrl: PR }),
+      run({ id: 'failed', status: 'failed', pullRequestUrl: PR }),
+      run({ id: 'cancelled', status: 'cancelled', pullRequestUrl: PR }),
+    ];
+    const { engine, id, actionId } = await setup();
+    const result = await engine.resolveConflicts(id, actionId, {});
+    if ('error' in result) throw new Error(result.error);
+    expect(result.resolveConflicts.runId).toBe('new-run');
+    expect(requests.some((request) => /\/runs\/[^/]+\/messages$/.test(request.path))).toBe(false);
   });
 
   it('starts a task in the card’s goal when no task owns the PR', async () => {
@@ -132,7 +171,7 @@ describe('resolve conflicts on a merge card', () => {
   });
 
   it('refuses a second start while one runs, and changes only the option with optionsOnly', async () => {
-    runs = [run({ id: 'owner', pullRequestUrl: 'https://github.com/example-org/demo/pull/7' })];
+    runs = [run({ id: 'owner', pullRequestUrl: PR })];
     const { engine, id, actionId, card } = await setup();
     await engine.resolveConflicts(id, actionId, {});
 
@@ -143,31 +182,59 @@ describe('resolve conflicts on a merge card', () => {
     expect(requests.filter((request) => request.path.endsWith('/runs/owner/messages'))).toHaveLength(1);
   });
 
-  it('marks it resolved once GitHub says mergeable, and merges only when asked', async () => {
-    runs = [run({ id: 'owner', pullRequestUrl: 'https://github.com/example-org/demo/pull/7' })];
+  it('marks it resolved once GitHub says mergeable, and merges the pushed head only when asked', async () => {
+    runs = [run({ id: 'owner', status: 'running', pullRequestUrl: PR })];
     const { engine, id, actionId, card } = await setup();
     await engine.resolveConflicts(id, actionId, {});
+    const pushed = ownerEnded();
 
     mergeable = 'MERGEABLE';
+    githubHead = pushed;
     await engine.checkResolve(id, actionId, true);
+    expect(card().resolveConflicts).toMatchObject({ pushedHead: pushed });
     expect(card().resolveConflicts?.resolvedAt).toBeDefined();
+    expect(card().action).toMatchObject({ headSha: pushed });
     expect(card().status).toBe('pending');
     expect(merges).toHaveLength(0);
 
     await engine.resolveConflicts(id, actionId, { optionsOnly: true, mergeWhenResolved: true, method: 'merge' });
-    await vi.waitFor(() => expect(merges).toEqual([{ number: 7, method: 'merge', expectedHeadSha: 'b'.repeat(40) }]));
+    await vi.waitFor(() => expect(merges).toEqual([{ number: 7, method: 'merge', expectedHeadSha: pushed }]));
     expect(card().status).toBe('done');
   });
 
-  it('waits for checks before merging when resolved', async () => {
-    runs = [run({ id: 'owner', pullRequestUrl: 'https://github.com/example-org/demo/pull/7' })];
+  it('holds the card instead of merging a head the task did not push (#2769)', async () => {
+    runs = [run({ id: 'owner', status: 'running', pullRequestUrl: PR })];
+    const { engine, store, id, actionId, card } = await setup();
+    await engine.resolveConflicts(id, actionId, { mergeWhenResolved: true });
+    const pushed = ownerEnded();
+
+    mergeable = 'MERGEABLE';
+    githubHead = 'c'.repeat(40);
+    await engine.checkResolve(id, actionId, true);
+
+    expect(merges).toHaveLength(0);
+    expect(card().autoMergeHeld).toBe(true);
+    // The card stays pinned at what the task pushed, so its moved-head warning shows the extra commits.
+    expect(card().action).toMatchObject({ headSha: pushed });
+    expect(store.messages(id).some((message) => message.kind === 'notice' && message.text.includes('won’t merge by itself'))).toBe(true);
+    await engine.checkResolve(id, actionId, true);
+    expect(merges).toHaveLength(0);
+  });
+
+  it('waits for the task to end and for checks before merging when resolved', async () => {
+    runs = [run({ id: 'owner', status: 'running', pullRequestUrl: PR })];
     const { engine, id, actionId, card } = await setup();
     await engine.resolveConflicts(id, actionId, { mergeWhenResolved: true });
 
+    // GitHub already merges cleanly, but the task is still working: no head to merge yet.
     mergeable = 'MERGEABLE';
-    canMerge = false;
     await engine.checkResolve(id, actionId, true);
     expect(card().resolveConflicts?.resolvedAt).toBeDefined();
+    expect(merges).toHaveLength(0);
+
+    githubHead = ownerEnded();
+    canMerge = false;
+    await engine.checkResolve(id, actionId, true);
     expect(merges).toHaveLength(0);
 
     canMerge = true;
@@ -176,22 +243,27 @@ describe('resolve conflicts on a merge card', () => {
     expect(card().status).toBe('done');
   });
 
-  it('stops merging on its own once GitHub refuses the automatic merge', async () => {
-    runs = [run({ id: 'owner', pullRequestUrl: 'https://github.com/example-org/demo/pull/7' })];
-    const { engine, id, actionId, card } = await setup();
+  it('tries the merge once: GitHub’s refusal leaves the card for the user', async () => {
+    runs = [run({ id: 'owner', status: 'running', pullRequestUrl: PR })];
+    const { engine, store, id, actionId, card } = await setup();
     await engine.resolveConflicts(id, actionId, { mergeWhenResolved: true });
-
+    githubHead = ownerEnded();
     mergeable = 'MERGEABLE';
-    refuseMerge = true;
+    refuse = 'Blocked: a required check is failing.';
+
     await engine.checkResolve(id, actionId, true);
     expect(merges).toHaveLength(1);
-    expect(card()).toMatchObject({ status: 'pending', mergeError: { reason: expect.stringContaining('Repository rule') } });
-    expect(card().resolveConflicts?.resolvedAt).toBeDefined();
+    expect(card().status).toBe('pending');
+    expect(card().mergeError?.reason).toContain('required check');
     expect(card().resolveConflicts?.mergeWhenResolved).toBeUndefined();
+    const lines = store.messages(id).filter((message) => message.kind === 'notice').length;
 
     clock += 5 * 60_000;
-    await engine.checkResolve(id, actionId, false);
+    engine.tick();
+    await engine.checkResolve(id, actionId, true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(merges).toHaveLength(1);
+    expect(store.messages(id).filter((message) => message.kind === 'notice')).toHaveLength(lines);
   });
 
   it('starts one resolve when two starts race', async () => {
@@ -205,7 +277,7 @@ describe('resolve conflicts on a merge card', () => {
   });
 
   it('fails once the task ended after the resolve began with the PR still conflicting', async () => {
-    runs = [run({ id: 'owner', status: 'running', pullRequestUrl: 'https://github.com/example-org/demo/pull/7' })];
+    runs = [run({ id: 'owner', status: 'running', pullRequestUrl: PR })];
     const { engine, id, actionId, card } = await setup();
     await engine.resolveConflicts(id, actionId, {});
 
@@ -214,7 +286,7 @@ describe('resolve conflicts on a merge card', () => {
     expect(card().resolveConflicts?.failed).toBeUndefined();
 
     clock += 60_000;
-    runs = [run({ id: 'owner', status: 'review', finishedAt: new Date(clock).toISOString(), pullRequestUrl: 'https://github.com/example-org/demo/pull/7' })];
+    runs = [run({ id: 'owner', status: 'review', finishedAt: new Date(clock).toISOString(), pullRequestUrl: PR })];
     await engine.checkResolve(id, actionId, true);
     expect(card().resolveConflicts?.failed?.reason).toBe('the task finished, but the pull request still has conflicts');
 
@@ -224,8 +296,21 @@ describe('resolve conflicts on a merge card', () => {
     expect(card().resolveConflicts?.failed).toBeUndefined();
   });
 
+  it('starting a resolve clears a stored merge refusal', async () => {
+    runs = [run({ id: 'owner', pullRequestUrl: PR })];
+    const { engine, id, actionId, card } = await setup();
+    refuse = 'Blocked: the branch has conflicts.';
+    await engine.decide(id, actionId, 'approve', {}, false, undefined, undefined, 'squash');
+    expect(card().mergeError?.reason).toContain('conflicts');
+
+    const result = await engine.resolveConflicts(id, actionId, {});
+    if ('error' in result) throw new Error(result.error);
+    expect(card().mergeError).toBeUndefined();
+    expect(card().resolveConflicts?.runId).toBe('owner');
+  });
+
   it('asks again when the PR conflicts after it was resolved', async () => {
-    runs = [run({ id: 'owner', pullRequestUrl: 'https://github.com/example-org/demo/pull/7' })];
+    runs = [run({ id: 'owner', pullRequestUrl: PR })];
     const { engine, id, actionId, card } = await setup();
     await engine.resolveConflicts(id, actionId, {});
     mergeable = 'MERGEABLE';
@@ -235,6 +320,37 @@ describe('resolve conflicts on a merge card', () => {
     mergeable = 'CONFLICTING';
     await engine.checkResolve(id, actionId, true);
     expect(card().resolveConflicts).toBeUndefined();
+  });
+
+  it('a settling task, the timer tick and the timer schedule all reach a resolving card', async () => {
+    runs = [run({ id: 'owner', status: 'running', pullRequestUrl: PR })];
+    const { engine, store, id, actionId, card } = await setup();
+    const nextDue = (now: number) => (engine as unknown as { nextDue(manager: unknown, now: number): number | undefined }).nextDue(store.get(id), now);
+    // A manager with no watch or job has nothing due, until a card resolves.
+    expect(nextDue(clock)).toBeUndefined();
+    await engine.resolveConflicts(id, actionId, {});
+    expect(nextDue(clock)).toBe(clock);
+
+    // tick → checkResolves: GitHub is asked, and the card is next due a minute later.
+    const resolveReads = () => requests.filter((request) => request.path.includes('/merge-state?refresh=1')).length;
+    const reads = () => requests.filter((request) => request.path.endsWith('/merge-state')).length;
+    const before = reads();
+    engine.tick();
+    await vi.waitFor(() => expect(reads()).toBe(before + 1));
+    expect(nextDue(clock)).toBe(clock + 60_000);
+    engine.tick();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(reads()).toBe(before + 1);
+
+    // taskChanged → checkResolvesOf: the task ended, the PR is mergeable.
+    mergeable = 'MERGEABLE';
+    const ended = run({ id: 'owner', status: 'review', finishedAt: new Date(clock + 1).toISOString(), pullRequestUrl: PR });
+    runs = [ended];
+    engine.taskChanged('demo', join(home, '.ai', 'cezar'), ended, () => ended);
+    await vi.waitFor(() => expect(card().resolveConflicts?.resolvedAt).toBeDefined());
+    expect(resolveReads()).toBe(1);
+    // Resolved and no merge owed: nothing left on the timer.
+    expect(nextDue(clock)).toBeUndefined();
   });
 
   it('refuses a card that is not a pending merge', async () => {
@@ -251,11 +367,12 @@ describe('resolve helpers', () => {
   it('picks the task that created the PR over one that only declared it', () => {
     const runs = [
       run({ id: 'declared', markerRefs: { pr: 7 }, createdAt: '2026-12-01T11:00:00.000Z' }),
-      run({ id: 'created', pullRequestUrl: 'https://github.com/example-org/demo/pull/7' }),
+      run({ id: 'created', pullRequestUrl: PR }),
       run({ id: 'mentioned', prRefs: [{ number: 7, origin: 'conversation' } as never] }),
     ];
     expect(resolveOwnerRun(runs, 7)?.id).toBe('created');
     expect(resolveOwnerRun([runs[2]!], 7)).toBeUndefined();
+    expect(resolveOwnerRun([run({ id: 'review', workflow: 'pr-review', pullRequestUrl: PR }), runs[0]!], 7)?.id).toBe('declared');
   });
 
   it('says nothing while the task works or ended before the resolve began', () => {
