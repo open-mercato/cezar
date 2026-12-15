@@ -121,7 +121,8 @@ function refreshDirSize(dir: string, sizer: Sizer): Promise<number | null> {
     .catch(() => null)
     .then((bytes) => {
       const at = Date.now();
-      sizeCache.set(dir, { at, bytes, sizer, tookMs: Math.max(0, at - started) });
+      // A failed or timed-out scan keeps the plain TTL: its duration says nothing about a retry.
+      sizeCache.set(dir, { at, bytes, sizer, ...(bytes !== null ? { tookMs: Math.max(0, at - started) } : {}) });
       return bytes;
     })
     .finally(() => {
