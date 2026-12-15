@@ -273,13 +273,85 @@ describe('desktop release workflow signing path', () => {
     const relist = release.run.indexOf('REMAINING=$(gh release view "$TAG" --repo "$REPO" --json assets -q \'.assets[].name\')')
     const leftover = release.run.slice(relist, release.run.indexOf('done', relist))
     expect(relist).toBeGreaterThan(remove)
-    expect(leftover).toMatch(/if LEFT=\$\(grep -E "\$PATTERN" <<<"\$REMAINING"\); then\n\s*echo "::error::[^\n]*\n\s*exit 1\n\s*fi/)
+    expect(leftover).toMatch(/LEFT=\$\(matching "\$PATTERN" "\$REMAINING"\)\n\s*if \[ -n "\$LEFT" \]; then\n\s*echo "::error::[^\n]*\n\s*exit 1\n\s*fi/)
+    // grep's exit 2 (an error) never reads as "nothing matched".
+    expect(release.run).toContain('matching() { grep -E "$1" <<<"$2" || [ $? -eq 1 ]; }')
+    expect(release.run).not.toContain('|| true); do')
     expect(relist).toBeLessThan(release.run.indexOf('--draft=false'))
     expect(relist).toBeLessThan(release.run.indexOf('build-updater-manifest.mjs'))
     expect(release.run).toContain('"https://github.com/$REPO/releases/download/$TAG" --omit "$EXCLUDED"')
     expect(rolling.run).toContain('for f in $(node "$GATES" rolling-assets "$EXCLUDED"); do')
     expect(rolling.run).not.toContain('cezar-windows-x86_64-setup.exe')
     expect(summary.run).toContain('rolling-assets "$EXCLUDED"')
+  })
+
+  // The step's own script, run as Actions runs it (`bash -e`), against a stub `gh` on PATH.
+  describe.skipIf(process.platform === 'win32')('removing a left-out platform (run, not matched)', () => {
+    const GH_STUB = `#!/usr/bin/env bash
+echo "gh $*" >> "$GH_LOG"
+case "$1 $2" in
+  "release view") [ -n "$GH_FAIL_VIEW" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; cat "$GH_ASSETS" ;;
+  "release delete-asset") [ "$4" = "$GH_STICKY" ] && exit 0
+    grep -vxF "$4" "$GH_ASSETS" > "$GH_ASSETS.tmp" || true; mv "$GH_ASSETS.tmp" "$GH_ASSETS" ;;
+esac
+`
+    const ASSETS = ['Cezar_9.9.9_x64-setup.exe', 'Cezar_9.9.9_x64-setup.exe.sig', 'cezar-windows-x86_64-setup.exe', 'cezar-windows-x86_64-setup.exe.sha256', 'Cezar_9.9.9_aarch64.dmg', 'cezar-macos-aarch64.dmg', 'Cezar_9.9.9_amd64.AppImage']
+
+    function publishStep({ failView = false, sticky = '', node } = {}) {
+      const dir = mkdtempSync(path.join(tmpdir(), 'desktop-publish-'))
+      try {
+        const bin = path.join(dir, 'bin')
+        execFileSync('mkdir', [bin])
+        writeFileSync(path.join(bin, 'gh'), GH_STUB, { mode: 0o755 })
+        if (node) writeFileSync(path.join(bin, 'node'), node, { mode: 0o755 })
+        writeFileSync(path.join(dir, 'assets'), `${ASSETS.join('\n')}\n`)
+        writeFileSync(path.join(dir, 'log'), '')
+        const script = path.join(dir, 'step.sh')
+        writeFileSync(script, step(workflow().jobs.publish.steps, 'Write the updater manifest and publish').run)
+        const result = spawnSync('bash', ['-e', script], {
+          cwd: root,
+          encoding: 'utf8',
+          env: {
+            PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+            GH_LOG: path.join(dir, 'log'), GH_ASSETS: path.join(dir, 'assets'), GH_STICKY: sticky, GH_FAIL_VIEW: failView ? '1' : '',
+            TAG: 'desktop-v9.9.9', REPO: 'example/repo', VERSION: '9.9.9', HAS_UPDATER_KEY: 'false', TRUSTED: 'true', EXCLUDED: 'windows',
+          },
+        })
+        const calls = readFileSync(path.join(dir, 'log'), 'utf8')
+        const left = readFileSync(path.join(dir, 'assets'), 'utf8').split('\n').filter(Boolean)
+        return { ...result, calls, left, published: calls.includes('--draft=false') }
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+
+    it('removes every Windows asset and then publishes', () => {
+      const run = publishStep()
+      expect(run.status).toBe(0)
+      expect(run.left).toEqual(['Cezar_9.9.9_aarch64.dmg', 'cezar-macos-aarch64.dmg', 'Cezar_9.9.9_amd64.AppImage'])
+      expect(run.published).toBe(true)
+    })
+
+    it('stops without publishing when the asset listing fails', () => {
+      const run = publishStep({ failView: true })
+      expect(run.status).not.toBe(0)
+      expect(run.calls).not.toContain('delete-asset desktop-v9.9.9 Cezar')
+      expect(run.published).toBe(false)
+    })
+
+    it('stops without publishing when an asset survives its deletion', () => {
+      const run = publishStep({ sticky: 'cezar-windows-x86_64-setup.exe' })
+      expect(run.status).toBe(1)
+      expect(run.stdout).toContain('::error::windows assets are still on desktop-v9.9.9 after removal (cezar-windows-x86_64-setup.exe)')
+      expect(run.published).toBe(false)
+    })
+
+    it('stops without publishing when grep fails on the pattern instead of reading it as no match', () => {
+      const run = publishStep({ node: "#!/usr/bin/env bash\necho '('\n" })
+      expect(run.status).not.toBe(0)
+      expect(run.calls).not.toContain('delete-asset desktop-v9.9.9 Cezar')
+      expect(run.published).toBe(false)
+    })
   })
 
   it('never re-releases a published version in place', () => {

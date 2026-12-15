@@ -723,15 +723,19 @@ jobs:
           # bundle, `.sig`, versionless copy, `.sha256`) comes off the draft before it is published.
           # Each listing is captured first: under `bash -e` without pipefail, a failed
           # `gh release view` at the head of a pipe would delete nothing and still publish.
+          # grep exits 1 for no match and 2 for an error: only the first may read as "none".
+          matching() { grep -E "$1" <<<"$2" || [ $? -eq 1 ]; }
           for p in $EXCLUDED; do
             PATTERN=$(node packages/desktop/scripts/desktop-release-gates.mjs platform-assets "$p")
             ASSETS=$(gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name')
-            for asset in $(grep -E "$PATTERN" <<<"$ASSETS" || true); do
+            DOOMED=$(matching "$PATTERN" "$ASSETS")
+            for asset in $DOOMED; do
               gh release delete-asset "$TAG" "$asset" --yes --repo "$REPO"
               echo "removed $asset ($p is left out of this release)"
             done
             REMAINING=$(gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name')
-            if LEFT=$(grep -E "$PATTERN" <<<"$REMAINING"); then
+            LEFT=$(matching "$PATTERN" "$REMAINING")
+            if [ -n "$LEFT" ]; then
               echo "::error::$p assets are still on $TAG after removal (${LEFT//$'\n'/ }); the release stays a draft"
               exit 1
             fi
