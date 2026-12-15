@@ -375,6 +375,25 @@ describe('staging and the sweep', { timeout: 30_000 }, () => {
     expect(entries(cacheDir)).toEqual(live);
     expect(await sweepStaleDepsStaging({ cacheDir: join(cacheDir, 'missing') })).toEqual([]);
   });
+
+  it('walks a tree for legacy temps once per process, unless a live owner still holds one', async () => {
+    const cacheDir = temp('cez-deps-memo-cache-');
+    const parent = temp('cez-deps-memo-trees-');
+    const clean = join(parent, 'clean');
+    const held = join(parent, 'held');
+    mkdirSync(join(clean, 'packages/app'), { recursive: true });
+    mkdirSync(join(held, 'packages/app/node_modules.cez-clone-515151'), { recursive: true });
+    for (const tree of [clean, held]) writeFileSync(join(tree, 'packages/app/package.json'), '{}');
+    let alive = true;
+    const sweep = () => sweepStaleDepsStaging({ cacheDir, worktreesParent: parent, isAlive: () => alive });
+    expect(await sweep()).toEqual([]);
+
+    // A temp appearing later in an already-walked tree is not looked for again (none are created any more).
+    mkdirSync(join(clean, 'packages/app/node_modules.cez-clone-525252'));
+    alive = false;
+    expect(await sweep()).toEqual([join(held, 'packages/app/node_modules.cez-clone-515151')]);
+    expect(existsSync(join(clean, 'packages/app/node_modules.cez-clone-525252'))).toBe(true);
+  });
 });
 
 describe('slim and resume', { timeout: 30_000 }, () => {

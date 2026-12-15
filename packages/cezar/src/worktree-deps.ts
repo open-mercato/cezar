@@ -655,6 +655,9 @@ export interface SweepDepsStagingOptions {
   nowMs?: number;
 }
 
+/** Trees already walked for legacy `node_modules.cez-clone-<pid>` temps with none left behind. */
+const legacyTempsSwept = new Set<string>();
+
 /**
  * Remove what a killed clone or install left: `<cache>/.staging/*` whose owner is dead (or that is
  * older than any live operation runs), entries of an older cache version (including those filled
@@ -684,14 +687,20 @@ export async function sweepStaleDepsStaging(opts: SweepDepsStagingOptions = {}):
   if (opts.worktreesParent) {
     for (const tree of list(opts.worktreesParent)) {
       const root = join(opts.worktreesParent, tree);
-      if (!isDir(root)) continue;
+      // Legacy temps are no longer created, so a tree needs this synchronous walk once per process,
+      // not on every sweep (every run end walked every package dir of every worktree, #perf).
+      if (legacyTempsSwept.has(root) || !isDir(root)) continue;
       const dirs = walkPackageDirs(root, () => true);
+      let pending = false;
       for (const rel of dirs) {
         for (const name of list(join(root, rel))) {
           const pid = Number(LEGACY_CLONE_TEMP.exec(name)?.[1]);
-          if (pid && pid !== process.pid && !isAlive(pid)) await drop(join(root, rel, name));
+          if (!pid) continue;
+          if (pid !== process.pid && !isAlive(pid)) await drop(join(root, rel, name));
+          else pending = true;
         }
       }
+      if (!pending) legacyTempsSwept.add(root);
     }
   }
   return removed;
