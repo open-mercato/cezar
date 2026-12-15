@@ -474,22 +474,27 @@ export async function reclaimIdlePrCheckouts(
   if (!store.prCheckoutDir || !Number.isFinite(days) || days <= 0) return [];
   const cutoff = (opts.nowMs ?? Date.now)() - days * 86_400_000;
   const activity = opts.activity ?? ((run: RunRecord) => lastActivityAt(run));
-  return freeEach(store, store.listRuns()
-    .filter((run) => prCheckoutReclaimable(run, opts.isLive) && Date.parse(activity(run)) < cutoff));
+  return freeEach(store, store.listRuns().map((run) => run.id),
+    (run) => prCheckoutReclaimable(run, opts.isLive) && Date.parse(activity(run)) < cutoff);
 }
 
-/** One run at a time: each removal is a whole repository copy. */
-async function freeEach(store: RetentionStore, runs: readonly RunRecord[]): Promise<string[]> {
+/**
+ * One run at a time: each removal is a whole repository copy. Eligibility is re-read right before
+ * each free, since a Continue may claim a run (or it may go live) while an earlier one is deleted.
+ */
+async function freeEach(store: RetentionStore, ids: readonly string[], eligible: (run: RunRecord) => boolean): Promise<string[]> {
   const freed: string[] = [];
-  for (const run of runs) if (await freePrCheckoutTree(store, run.id)) freed.push(run.id);
+  for (const id of ids) {
+    const run = store.listRuns().find((r) => r.id === id);
+    if (run && eligible(run) && await freePrCheckoutTree(store, id)) freed.push(id);
+  }
   return freed;
 }
 
 /** Archive and a manual reclaim free these runs' PR exports whatever their age. Never throws. */
 export async function freePrCheckoutsOf(store: RetentionStore, ids: readonly string[], isLive: (runId: string) => boolean): Promise<string[]> {
   if (!store.prCheckoutDir || ids.length === 0) return [];
-  const wanted = new Set(ids);
-  return freeEach(store, store.listRuns().filter((run) => wanted.has(run.id) && prCheckoutReclaimable(run, isLive)));
+  return freeEach(store, [...new Set(ids)], (run) => prCheckoutReclaimable(run, isLive));
 }
 
 /** A store's last-activity function: record stamps plus the event-log mtime when it has one. */
