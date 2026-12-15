@@ -30,12 +30,14 @@ export interface AutomationStatsInput {
 
 export interface AutomationRowStats {
   runs7d: number;
+  /** Prepare automations: script rounds in the last 7 × 24 h. */
+  checks7d?: number;
   costUsd7d?: number;
   lastRun?: { runId: string; status: RunRecord['status']; ts: string; costUsd?: number };
 }
 
 export interface AutomationStatsResult {
-  week: { runs: number; failed: number; agentSeconds: number; costUsd?: number };
+  week: { runs: number; failed: number; agentSeconds: number; agentRunsAvoided: number; scriptSeconds: number; costUsd?: number };
   rows: Map<string, AutomationRowStats>;
 }
 
@@ -76,6 +78,16 @@ export function automationStats(input: AutomationStatsInput): AutomationStatsRes
     if (typeof run.costUsd === 'number') cost += run.costUsd;
   }
 
+  // Prepare scripts (spec 2026-12-15-automation-prepare-scripts): every round's script time, and
+  // the rounds whose script found nothing, so no agent ran. A script adds no agent time or cost.
+  let avoided = 0;
+  let scriptMs = 0;
+  for (const row of input.logs) {
+    if (!row.script || Date.parse(row.ts) < sinceWeek) continue;
+    scriptMs += row.script.durationMs;
+    if (row.result === 'nothing-to-do') avoided += 1;
+  }
+
   // Per row: launches from the log in the last 7 days, joined to their runs for cost and status.
   const rows = new Map<string, AutomationRowStats>();
   for (const definition of input.definitions) {
@@ -90,8 +102,12 @@ export function automationStats(input: AutomationStatsInput): AutomationStatsRes
     }
     const newest = launches[0];
     const newestRun = newest ? runsById.get(newest.runId!) : undefined;
+    const checks7d = definition.prepare
+      ? input.logs.filter((row) => row.automationId === definition.id && row.script && Date.parse(row.ts) >= since7d).length
+      : undefined;
     rows.set(definition.id, {
       runs7d: recent.length,
+      ...(checks7d !== undefined ? { checks7d } : {}),
       ...(costMetrics ? { costUsd7d: round(cost7d) } : {}),
       ...(newest && newestRun
         ? {
@@ -111,6 +127,8 @@ export function automationStats(input: AutomationStatsInput): AutomationStatsRes
       runs,
       failed,
       agentSeconds: Math.round(agentMs / 1_000),
+      agentRunsAvoided: avoided,
+      scriptSeconds: Math.round(scriptMs / 1_000),
       ...(costMetrics ? { costUsd: round(cost) } : {}),
     },
     rows,

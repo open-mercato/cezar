@@ -4,6 +4,7 @@ import {
   automationScheduleSchema,
   automationSchedulesSchema,
   automationScheduleIssue,
+  prepareInputSchema,
   localTimeZone,
   nextOccurrence,
   scheduleLabel,
@@ -32,6 +33,8 @@ export const automationEditableSchema = z
     schedule: automationScheduleSchema.optional(),
     schedules: automationSchedulesSchema.optional(),
     task: automationTaskSchema,
+    /** A script that runs before the agent (spec 2026-12-15-automation-prepare-scripts). */
+    prepare: prepareInputSchema.optional(),
   })
   .strict();
 export type AutomationEditableBody = z.infer<typeof automationEditableSchema>;
@@ -92,7 +95,16 @@ export async function automationInputIssue(
   }
   const passedIssue = oncePassedIssue(schedulesOf(body)[0], enable);
   if (passedIssue) return passedIssue;
-  const promptIssue = validateAutomationPrompt(body.task.prompt, kind);
+  const prepareProblem = prepareIssue(body, kind);
+  if (prepareProblem) return prepareProblem;
+  const promptIssue = validateAutomationPrompt(body.task.prompt, kind, { prepare: Boolean(body.prepare) });
   if (promptIssue) return promptIssue;
   return checks.accountIssue(body.task);
+}
+
+/** A prepare script needs a schedule; only a script-only automation may leave the prompt empty. */
+export function prepareIssue(body: Pick<AutomationEditableBody, 'prepare' | 'task'>, kind: AutomationKind): string | null {
+  if (body.prepare && kind !== 'schedule') return 'a prepare script is available on scheduled automations only';
+  if (body.prepare?.agentWhen !== 'never' && !body.task.prompt.trim()) return 'the task needs a prompt';
+  return null;
 }

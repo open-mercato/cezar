@@ -2,13 +2,14 @@ import { z } from 'zod';
 import type { RunnerId } from '../core/agent-runner.ts';
 import { validateDeferredBinding, DeferredPrelaunchError } from './deferred-start.ts';
 import type { DispatchIntent } from '@open-mercato/cezar-contract';
-import { dispatchIntentSchema, zonedParts } from '@open-mercato/cezar-contract';
+import { dispatchIntentSchema, isPreparePlaceholder, zonedParts } from '@open-mercato/cezar-contract';
+import { scriptContextBlock, scriptPlaceholderValue } from './prepare.ts';
 import { loadWorkflows } from '../workflows/load.ts';
 import { stepsIssue, type WorkflowDef } from '../workflows/types.ts';
 import type { RunStore } from '../runs/store.ts';
 import { VARIANT_HINTS, type RunManager, type StartRunInput } from '../workflows/run.ts';
 import type { GithubCandidate } from './github-poller.ts';
-import type { ScheduleOccurrence } from './schedule-runner.ts';
+import { preparingRun, type ScheduleOccurrence } from './schedule-runner.ts';
 import type { TrackerAutomationCandidate } from './tracker-poller.ts';
 import { resolvePrHead, type CommandRunner } from './pr-head.ts';
 import { automationLabel, automationTaskOrigin } from '../feature-telemetry.ts';
@@ -30,10 +31,15 @@ const TRACKER_PLACEHOLDERS = new Set([
 ]);
 const PLACEHOLDER_RE = /\{\{([^{}]+)\}\}/g;
 
-export function validateAutomationPrompt(prompt: string, kind: AutomationDefinition['kind'] = 'github'): string | null {
+export function validateAutomationPrompt(prompt: string, kind: AutomationDefinition['kind'] = 'github', options: { prepare?: boolean } = {}): string | null {
   const allowed = kind === 'schedule' ? SCHEDULE_PLACEHOLDERS : kind === 'tracker' ? TRACKER_PLACEHOLDERS : GITHUB_PLACEHOLDERS;
   for (const match of prompt.matchAll(PLACEHOLDER_RE)) {
-    if (!allowed.has(match[1]!)) return `unknown automation placeholder: {{${match[1]}}}`;
+    const key = match[1]!;
+    if (allowed.has(key)) continue;
+    // `{{script.*}}` (spec 2026-12-15-automation-prepare-scripts) only where a script fills it.
+    if (kind === 'schedule' && options.prepare && isPreparePlaceholder(key)) continue;
+    if (isPreparePlaceholder(key)) return `{{${key}}} needs a prepare script on a scheduled automation`;
+    return `unknown automation placeholder: {{${key}}}`;
   }
   return null;
 }
@@ -92,8 +98,9 @@ export function renderScheduleTask(
   context: { projectName: string; timeZone: string; dispatchEnabled?: boolean },
 ): string {
   if (definition.deferredStart) return definition.task.prompt;
-  const issue = validateAutomationPrompt(definition.task.prompt, 'schedule');
+  const issue = validateAutomationPrompt(definition.task.prompt, 'schedule', { prepare: Boolean(definition.prepare) });
   if (issue) throw new Error(issue);
+  const prepared = occurrence.prepared;
   const parts = zonedParts(Date.parse(occurrence.at), context.timeZone);
   const pad = (n: number) => String(n).padStart(2, '0');
   const date = parts ? `${parts.year}-${pad(parts.month)}-${pad(parts.day)}` : occurrence.at.slice(0, 10);
@@ -103,9 +110,19 @@ export function renderScheduleTask(
     project: bounded(context.projectName, 200),
     automation: bounded(definition.name, 200),
   };
-  const prompt = withReviewChild(definition.task.prompt.replace(PLACEHOLDER_RE, (_, key: string) => values[key] ?? ''), definition.task, context.dispatchEnabled ?? false);
+  let namedOutput = false;
+  const fill = (key: string): string => {
+    if (prepared && key.startsWith('script.')) {
+      if (key === 'script.output') namedOutput = true;
+      return scriptPlaceholderValue(key, prepared) ?? '';
+    }
+    return values[key] ?? '';
+  };
+  const prompt = withReviewChild(definition.task.prompt.replace(PLACEHOLDER_RE, (_, key: string) => fill(key)), definition.task, context.dispatchEnabled ?? false);
   const trigger = occurrence.trigger === 'manual' ? 'started by hand' : occurrence.trigger === 'catch-up' ? 'a missed occurrence, caught up after a gap' : 'a scheduled occurrence';
-  return `${prompt}\n\n---\nScheduled run context\nautomation: ${values.automation}\nproject: ${values.project}\nscheduled for: ${date} ${time} ${context.timeZone}\ntrigger: ${trigger}\nThis task was started by an automation, not by a person: nobody is waiting to answer questions, so decide and report.\n---`;
+  // A failure always shows the streams: the agent was started BECAUSE the script failed.
+  const scriptBlock = prepared ? `\n\n${scriptContextBlock(prepared, !namedOutput || prepared.verdict === 'failed')}` : '';
+  return `${prompt}${scriptBlock}\n\n---\nScheduled run context\nautomation: ${values.automation}\nproject: ${values.project}\nscheduled for: ${date} ${time} ${context.timeZone}\ntrigger: ${trigger}\nThis task was started by an automation, not by a person: nobody is waiting to answer questions, so decide and report.\n---`;
 }
 
 /** Tracker event metadata is untrusted; fresh issue context arrives at execution, without credentials. */
@@ -382,6 +399,8 @@ export function reconcileAutomationReceipts(automationStore: import('./store.js'
   }));
   for (const receipt of automationStore.latestReceipts().values()) {
     if (receipt.status !== 'reserved' && receipt.status !== 'launch-error') continue;
+    // A prepare script still running holds its receipt reserved; it settles the receipt itself.
+    if (receipt.status === 'reserved' && preparingRun(automationStore.dataDir, receipt.automationId)) continue;
     const runId = byReceipt.get(receipt.receiptId);
     if (receipt.status === 'launch-error' && !runId) continue;
     automationStore.appendReceipt({

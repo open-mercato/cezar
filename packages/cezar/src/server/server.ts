@@ -5,6 +5,7 @@ import { webhooksEnabled } from '../webhooks/service.ts';
 import { listServerInstances } from '../server-install/state.ts';
 import { resolveDeferredReset, deferredHoldUntil } from '../automations/deferred-reset.ts';
 import { deferredStartOptions, previewDeferredStart, digest, validateDeferredBinding } from '../automations/deferred-start.ts';
+import { PREPARE_TIMEOUT_DEFAULT_SEC, prepareTryInputSchema } from '@open-mercato/cezar-contract';
 import { deferredOptionsInputSchema, deferredPreviewInputSchema, deferredCreateInputSchema, deferredMutationQuerySchema } from '@open-mercato/cezar-contract';
 import { answerQuestionInputSchema, messageInputSchema, parseQuestionKey, questionKeyParamSchema } from '@open-mercato/cezar-contract';
 import { DEFAULT_PHONE_PUSH_PREFS, attentionOverrideClearInputSchema, attentionOverrideInputSchema, attentionSkipClearInputSchema, attentionSkipInputSchema, phonePushPrefsSchema, phonePushSettingsSchema, type AttentionResponse, type GitStatusResponse, type ManagerMessage } from '@open-mercato/cezar-contract';
@@ -149,9 +150,11 @@ import { ScheduleRunner } from '../automations/schedule-runner.ts';
 import { automationStats } from '../automations/stats.ts';
 import { automationInFlightRun, automationWork, pauseHoldsDispatch, queuedToCancel } from '../automations/paused-work.ts';
 import { automationTemplatesOf } from '../automations/templates.ts';
-import { exportAutomations, planAutomationImport } from '../transfer/automations-file.ts';
+import { canonicalJson, exportAutomations, planAutomationImport } from '../transfer/automations-file.ts';
+import { createPrepareExecutor, judgePrepare, pinPrepare, prepareBaseRef, prepareEnv, prepareFilesNow, preparePlace, prepareStateDir, runPrepareProcess, scriptContextBlock, scriptPlaceholderValue } from '../automations/prepare.ts';
+import { collectSecretValues } from '../core/secret-redaction.ts';
 import { applyConfigBundle, buildConfigBundle, planConfigBundle, projectRemote, type BundleEnv } from '../transfer/config-bundle.ts';
-import { automationEditableSchema, automationInputIssue, automationKindIssue, oncePassedIssue, type AutomationEditableBody } from '../automations/validate-input.ts';
+import { automationEditableSchema, automationInputIssue, automationKindIssue, oncePassedIssue, prepareIssue, type AutomationEditableBody } from '../automations/validate-input.ts';
 import { AutomationLaunchOutcome, launchAutomationRun, launchScheduledRun, launchTrackerAutomationRun, rebaselineIdleAutomations, reconcileAutomationReceipts, validateAutomationPrompt } from '../automations/task-template.ts';
 import {
   automationEventSchema,
@@ -890,6 +893,31 @@ function launchFailedMessage(outcome: { reason?: string }): string {
   return outcome.reason ? `the launch failed: ${outcome.reason}` : 'the launch failed — see the execution log';
 }
 
+/** "Try it" never holds a request open longer than this, whatever the automation's own timeout. */
+const PREPARE_TRY_TIMEOUT_SEC = 300;
+
+/** The prompt "Try it" shows: the template filled as a scheduled run would fill it. */
+function tryPrompt(template: string, context: Parameters<typeof scriptContextBlock>[0], project: string, now: string): string {
+  let named = false;
+  const values: Record<string, string> = { date: now.slice(0, 10), time: now.slice(11, 16), project, automation: 'this automation' };
+  const filled = template.replace(/\{\{([^{}]+)\}\}/g, (whole, key: string) => {
+    if (key === 'script.output') named = true;
+    return scriptPlaceholderValue(key, context) ?? values[key] ?? whole;
+  });
+  return `${filled}\n\n${scriptContextBlock(context, !named || context.verdict === 'failed')}`;
+}
+
+/** Prepare scripts (spec 2026-12-15-automation-prepare-scripts § Safety). */
+const SCRIPT_REMOTE_REFUSAL = 'Prepare scripts run commands on this computer: create, change and enable them in the local cockpit.';
+const SCRIPT_AGENT_REFUSAL = 'An agent cannot enable an automation that runs a script: it stays paused until you enable it in the cockpit.';
+/** Sent by `cez automation` when an agent (a task or a manager) runs it. A guard rail, not a boundary. */
+const AGENT_HEADER = 'x-cez-agent';
+const fromAgent = (value: string | undefined) => Boolean(value?.trim());
+const withoutPins = <T extends { pins?: unknown }>(prepare: T): Omit<T, 'pins'> => { const { pins: _pins, ...rest } = prepare; return rest; };
+function clearScriptChange(store: ProjectContext['automationStore'], id: string): void {
+  if (store.state(id)?.scriptChange) store.setState(id, (state) => ({ ...state, scriptChange: undefined }));
+}
+
 function editableAutomation(definition: AutomationDefinition) {
   return {
     name: definition.name,
@@ -903,6 +931,8 @@ function editableAutomation(definition: AutomationDefinition) {
     schedule: definition.schedule,
     ...(definition.schedules ? { schedules: definition.schedules } : {}),
     task: definition.task,
+    // Explicit, so a pause or an enable keeps the script: `store.update` merges over the stored row.
+    prepare: definition.prepare,
   };
 }
 
@@ -1850,6 +1880,8 @@ export function createAppParts(deps: ServerDeps) {
   const trackerWatches = new TrackerWatches(trackers, deps.socketHub);
   // The one place a relay request narrows (spec 2026-11-01-relay-qr-pairing § One new principal).
   const capabilities = () => narrowForRelay(resolveCapabilities(process.env, bindHost));
+  /** Writing or enabling a prepare script: the local cockpit only, never a hosted one or a phone. */
+  const scriptWritesAllowed = () => capabilities().localHandoff && !inRelayScope();
   // Account management needs the machine; a phone gets only the managed subset below.
   // One read of the boundary for both closures below (relay/authorization.test.ts counts them).
   const accountsAllowed = () => agentAccountsEnabled(process.env, bindHost);
@@ -5266,11 +5298,17 @@ export function createAppParts(deps: ServerDeps) {
 
   type AutomationToggle = { automation: AutomationDefinition } | { error: string; status: 400 | 404 | 409 };
   /** The one enable path: the enable route and goal resume both arm, re-check and re-time it. */
-  const enableAutomation = async (project: ProjectContext, id: string): Promise<AutomationToggle> => {
+  const enableAutomation = async (project: ProjectContext, id: string, options: { agent?: boolean; resume?: boolean } = {}): Promise<AutomationToggle> => {
     const store = project.automationStore;
     const current = store.get(id);
     if (!current) return { error: 'not found', status: 404 };
     if (current.deferredStart) return { error: 'Use the scheduled task actions in Tasks.', status: 409 };
+    if (current.prepare) {
+      // Enabling approves the script as it is now (spec 2026-12-15-automation-prepare-scripts § Safety).
+      if (!scriptWritesAllowed()) return { error: SCRIPT_REMOTE_REFUSAL, status: 409 };
+      if (options.agent) return { error: SCRIPT_AGENT_REFUSAL, status: 409 };
+      if (options.resume && store.state(id)?.scriptChange) return { error: 'its script changed since it was approved; review it and enable it in the cockpit', status: 409 };
+    }
     if (current.kind === 'tracker') {
       const issue = await trackerTriggerIssue(project, current.trackerTrigger);
       if (issue) return { error: issue, status: 400 };
@@ -5281,8 +5319,8 @@ export function createAppParts(deps: ServerDeps) {
     try {
       automation = store.update(
         current.id, current.revision,
-        { ...editableAutomation(current), enabled: true },
-        definition => armAutomation(store, definition),
+        { ...editableAutomation(current), enabled: true, ...(current.prepare ? { prepare: pinPrepare(current.prepare, project.root) } : {}) },
+        definition => { armAutomation(store, definition); if (definition.prepare) clearScriptChange(store, definition.id); },
       );
     }
     catch (error) { return { error: error instanceof Error ? error.message : String(error), status: 409 }; }
@@ -5315,6 +5353,7 @@ export function createAppParts(deps: ServerDeps) {
       launchScheduledRun({ root: project.root, manager: project.manager, store: project.store, definition, occurrence, receiptId, projectName: basename(project.root), timeZone: localTimeZone(), dispatchEnabled: capabilities().dispatch }),
     onChange: (automationId: string, revision: number) => emitAutomationChange(project, automationId, revision),
     inFlightRun: (automationId: string) => automationInFlightRun(project.store.listRuns(), automationId),
+    prepare: createPrepareExecutor({ root: project.root, dataDir: project.automationStore.dataDir, baseRef: async () => prepareBaseRef(project.root, (await loadConfig(project.root)).baseBranch) }),
   });
 
   /** The runs the log rows name, with their dispatch children (spec 2026-09-14 § API). */
@@ -5468,6 +5507,7 @@ export function createAppParts(deps: ServerDeps) {
           ...(row?.lastRun ? { lastRun: row.lastRun } : {}),
           runs7d: row?.runs7d ?? 0,
           ...(row?.costUsd7d !== undefined ? { costUsd7d: row.costUsd7d } : {}),
+          ...(row?.checks7d !== undefined ? { checks7d: row.checks7d } : {}),
         };
       });
       const nextDue = automations.map((item) => item.nextRunAt).filter(Boolean).sort()[0];
@@ -5527,6 +5567,34 @@ export function createAppParts(deps: ServerDeps) {
       }, 201);
     })
 
+    // "Try it" (spec 2026-12-15-automation-prepare-scripts): run a prepare command now, show the
+    // verdict and the prompt the agent would get, launch nothing. Local cockpit only.
+    .post('/automations/prepare/try', jsonZodValidator(prepareTryInputSchema), async (c) => {
+      if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      const project = c.get('project');
+      const { prepare, prompt } = c.req.valid('json');
+      const dataDir = project.automationStore.dataDir;
+      const timeoutSec = Math.min(prepare.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC, PREPARE_TRY_TIMEOUT_SEC);
+      let place: Awaited<ReturnType<typeof preparePlace>>;
+      try { place = await preparePlace(project.root, dataDir, prepare.cwd, async () => prepareBaseRef(project.root, (await loadConfig(project.root)).baseBranch)); }
+      catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 400); }
+      try {
+        const now = new Date().toISOString();
+        const result = await runPrepareProcess({
+          command: prepare.run, cwd: place.dir, timeoutSec,
+          env: prepareEnv({ prepare, automationId: 'try', automationName: 'Try it', occurrenceAt: now, projectDir: project.root, stateDir: prepareStateDir(dataDir, 'try') }),
+        });
+        const outcome = judgePrepare({ ...prepare, timeoutSec }, result, collectSecretValues());
+        const rendered = outcome.agentStarts && prompt?.trim() ? tryPrompt(prompt, outcome.context, basename(project.root), now) : undefined;
+        return c.json({
+          verdict: outcome.verdict, agentStarts: outcome.agentStarts, exitCode: result.exitCode, timedOut: result.timedOut,
+          durationMs: result.durationMs, stdout: outcome.display.stdout, stderr: outcome.display.stderr,
+          ...(outcome.summary ? { summary: outcome.summary } : {}),
+          ...(rendered ? { prompt: rendered } : {}),
+        });
+      } finally { await place.cleanup(); }
+    })
+
     .post('/automations', jsonZodValidator(() => automationCreateSchema), async (c) => {
       const { automationStore } = c.get('project');
       const parsed = { data: c.req.valid('json') };
@@ -5535,9 +5603,14 @@ export function createAppParts(deps: ServerDeps) {
       if (issue) return c.json({ error: issue }, 400);
       const { enable, ...input } = parsed.data;
       if (input.report && !managerStore.get(input.report.managerId)) return c.json({ error: `manager not found: ${input.report.managerId}` }, 400);
+      if (input.prepare) {
+        if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+        if (enable && fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
+      }
+      const prepare = input.prepare && enable ? pinPrepare(input.prepare, c.get('project').root) : input.prepare;
       try {
         const automation = automationStore.create(
-          { ...input, kind, enabled: enable === true },
+          { ...input, ...(prepare ? { prepare } : {}), kind, enabled: enable === true },
           undefined,
           enable ? definition => armAutomation(automationStore, definition) : undefined,
         );
@@ -5561,6 +5634,14 @@ export function createAppParts(deps: ServerDeps) {
         ...(state ? { state } : {}),
         ...(latestLog ? { latestLog } : {}),
       });
+    })
+
+    // The repo files a prepare command runs, now, beside the hashes approved when it was enabled.
+    .get('/automations/:id/script', (c) => {
+      const project = c.get('project');
+      const automation = project.automationStore.get(c.req.param('id'));
+      if (!automation) return c.json({ error: 'not found' }, 404);
+      return c.json({ files: automation.prepare ? prepareFilesNow(automation.prepare, project.root) : [] });
     })
 
     .put('/automations/:id', jsonZodValidator(() => automationUpdateSchema), async (c) => {
@@ -5604,11 +5685,29 @@ export function createAppParts(deps: ServerDeps) {
       }
       const passedIssue = oncePassedIssue(schedulesOf(parsed.data)[0], parsed.data.enabled === true);
       if (passedIssue) return c.json({ error: passedIssue }, 400);
-      const promptIssue = validateAutomationPrompt(parsed.data.task.prompt, kind);
+      const prepareProblem = prepareIssue(parsed.data, kind);
+      if (prepareProblem) return c.json({ error: prepareProblem }, 400);
+      const promptIssue = validateAutomationPrompt(parsed.data.task.prompt, kind, { prepare: Boolean(parsed.data.prepare) });
       if (promptIssue) return c.json({ error: promptIssue }, 400);
       const accountIssue = await automationAccountIssue(c.get('project').root, parsed.data.task);
       if (accountIssue) return c.json({ error: accountIssue }, 400);
-      const { expectedRevision, ...input } = parsed.data;
+      const { expectedRevision, ...body } = parsed.data;
+      // Prepare scripts (spec 2026-12-15-automation-prepare-scripts § Safety): only the local cockpit
+      // writes one; enabling or changing an enabled one approves it as it is now, pinning its files.
+      const prepareChanged = canonicalJson(body.prepare ?? null) !== canonicalJson(current.prepare ? withoutPins(current.prepare) : null);
+      if (prepareChanged && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      const agent = fromAgent(c.req.header(AGENT_HEADER));
+      const enabling = body.enabled === true && !current.enabled;
+      if (body.prepare && enabling && agent) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
+      // An agent changing an enabled script pauses it: the new script waits for the user's approval.
+      const pausedByAgent = Boolean(body.prepare) && agent && prepareChanged && body.enabled === true;
+      const enabledAfter = pausedByAgent ? false : body.enabled ?? false;
+      const approving = Boolean(body.prepare) && enabledAfter && (enabling || prepareChanged);
+      const prepare = !body.prepare ? undefined
+        : approving ? pinPrepare(body.prepare, c.get('project').root)
+          : enabledAfter && current.prepare?.pins ? { ...body.prepare, pins: current.prepare.pins }
+            : body.prepare;
+      const input = { ...body, prepare, enabled: enabledAfter };
       try {
         // Match the scanner's checkpoint identity: association and effective event selection.
         // Prompt and eligibility-filter edits keep progress so events since the last poll survive.
@@ -5625,8 +5724,9 @@ export function createAppParts(deps: ServerDeps) {
           && !(Date.now() - lastSuccess <= (current.filters?.lookbackDays ?? 7) * 86_400_000);
         const automation = automationStore.update(
           c.req.param('id'), expectedRevision,
-          { ...input, kind, enabled: input.enabled ?? false },
+          { ...input, kind, enabled: input.enabled },
           definition => {
+            if (approving) clearScriptChange(automationStore, definition.id);
             // Publish the new baseline and definition under the same mutation lease.
             if (kind === 'tracker' && definition.enabled && (!current.enabled || trackerSourceChanged || staleMigration)) armAutomation(automationStore, definition);
             else if (trackerSourceChanged) {
@@ -5652,6 +5752,7 @@ export function createAppParts(deps: ServerDeps) {
           }
         }
         if (kind !== 'tracker' && automation.enabled && !current.enabled) armAutomation(automationStore, automation);
+        if (pausedByAgent) automationStore.appendLog({ automationId: automation.id, revision: automation.revision, result: 'skipped', reason: 'Paused: an agent changed the script. Review it and enable it again in the cockpit.' });
         if (automation.enabled !== current.enabled) {
           track('automation_toggled', { label: automation.enabled ? 'enabled' : 'paused' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
         }
@@ -5717,7 +5818,7 @@ export function createAppParts(deps: ServerDeps) {
 
     .post('/automations/:id/enable', async (c) => {
       const wasEnabled = c.get('project').automationStore.get(c.req.param('id'))?.enabled;
-      const result = await enableAutomation(c.get('project'), c.req.param('id'));
+      const result = await enableAutomation(c.get('project'), c.req.param('id'), { agent: fromAgent(c.req.header(AGENT_HEADER)) });
       if ('error' in result) return c.json({ error: result.error }, result.status);
       if (wasEnabled === false) track('automation_toggled', { label: 'enabled' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
       return c.json({ automation: result.automation });
@@ -5816,6 +5917,12 @@ export function createAppParts(deps: ServerDeps) {
       const runner = new ScheduleRunner(scheduleHandle(project));
       const outcome = await runner.runNow(automation);
       if (outcome.result === 'already-running') return c.json({ error: outcome.reason }, 409);
+      if (outcome.result === 'preparing') {
+        // The script runs on; its log row (and the task, if it starts one) arrive by event.
+        void outcome.done.then(() => automationsChanged());
+        automationsChanged();
+        return c.json({ preparing: true as const }, 202);
+      }
       if (outcome.result === 'lease-held') return c.json({ error: 'automation polling lease is held by another process' }, 409);
       if (outcome.result === 'duplicate') return c.json({ error: 'this instant was already launched' }, 409);
       if (!('runId' in outcome)) {
@@ -5851,6 +5958,10 @@ export function createAppParts(deps: ServerDeps) {
         const outcome = await new ScheduleRunner(scheduleHandle(project)).retry(definition, receipt);
         if (outcome.result === 'already-running') return c.json({ error: outcome.reason }, 409);
         if (outcome.result === 'lease-held') return c.json({ error: 'automation polling lease is held by another process' }, 409);
+        if (outcome.result === 'preparing') {
+          void outcome.done.then(() => automationsChanged());
+          return c.json({ receiptId: receipt.receiptId, preparing: true as const }, 202);
+        }
         if (!('runId' in outcome)) return c.json({ error: launchFailedMessage(outcome) }, 409);
         return c.json({ receiptId: receipt.receiptId, runId: outcome.runId }, 202);
       }
@@ -11061,7 +11172,7 @@ export function createAppParts(deps: ServerDeps) {
     const current = ctx.automationStore.get(automationId);
     if (!current || current.deferredStart || current.enabled === enabled) return false;
     // The automation routes' own paths: enabling arms a poll's baseline, so a resume never launches a backlog.
-    const result = enabled ? await enableAutomation(ctx, automationId) : pauseAutomation(ctx, automationId);
+    const result = enabled ? await enableAutomation(ctx, automationId, { resume: true }) : pauseAutomation(ctx, automationId);
     return !('error' in result);
   };
 
@@ -11835,6 +11946,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
           const context = await contextOf();
           return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: localTimeZone(), dispatchEnabled });
         },
+        prepareSchedule: createPrepareExecutor({ root: project.root, dataDir: join(project.root, '.ai/cezar'), baseRef: async () => prepareBaseRef(project.root, (await loadConfig(project.root)).baseBranch) }),
         launchTracker: async (definition, candidate, receiptId) => {
           const context = await contextOf();
           return launchTrackerAutomationRun({ root: context.root, manager: context.manager, store: context.store, definition, candidate, receiptId, dispatchEnabled });

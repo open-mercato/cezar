@@ -1,0 +1,135 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PrepareAgentWhen } from '@open-mercato/cezar-contract';
+import { AutomationStore } from './store.ts';
+import { ScheduleRunner, preparingRun, type PrepareExecutor, type PrepareRound } from './schedule-runner.ts';
+import { judgePrepare } from './prepare.ts';
+import type { ScheduleAutomationDefinition } from './types.ts';
+
+// Prepare scripts in the schedule runner (spec 2026-12-15-automation-prepare-scripts).
+const dirs: string[] = [];
+afterEach(async () => Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))));
+
+const T0 = Date.parse('2026-09-14T03:59:30Z');
+const FIRST_RUN = Date.parse('2026-09-14T04:00:00Z');
+const DAY = 86_400_000;
+
+const ran = (stdout: string, exitCode = 0, agentWhen: PrepareAgentWhen = 'output', stderr = '', output: 'text' | 'json' = 'text'): PrepareRound => ({
+  kind: 'ran',
+  outcome: judgePrepare({ agentWhen, output }, { exitCode, timedOut: false, durationMs: 1_200, stdout, stdoutOverflow: false, stderr }),
+});
+
+async function setup(options: { agentWhen?: PrepareAgentWhen; prompt?: string; round?: () => Promise<PrepareRound> } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'cezar-prepare-runner-'));
+  dirs.push(dir);
+  let now = T0;
+  const clock = { now: () => now, set: (ms: number) => { now = ms; } };
+  const store = AutomationStore.open(dir, { now: () => new Date(now) });
+  const definition = store.create({
+    name: 'Review new PRs', enabled: true, kind: 'schedule', schedule: { type: 'daily', hour: 4, minute: 0 },
+    task: { prompt: options.prompt ?? 'Review these: {{script.output}}' },
+    prepare: { run: 'scripts/new-prs.sh', agentWhen: options.agentWhen ?? 'output' },
+  }, 'prs') as ScheduleAutomationDefinition;
+  const launch = vi.fn(async () => ({ runId: `run-${launch.mock.calls.length}` }));
+  const prepare = vi.fn<PrepareExecutor>(options.round ?? (async () => ran('[{"number": 7}]')));
+  const runner = new ScheduleRunner({ projectId: 'p', store, timeZone: 'UTC', launch, prepare, now: clock.now });
+  runner.dueAt(definition);
+  clock.set(FIRST_RUN + 1_000);
+  return { store, definition, launch, prepare, runner, clock };
+}
+
+async function settle(outcome: Awaited<ReturnType<ScheduleRunner['fire']>>) {
+  expect(outcome.result).toBe('preparing');
+  return outcome.result === 'preparing' ? outcome.done : outcome;
+}
+
+describe('ScheduleRunner with a prepare script', () => {
+  it('starts no agent when the script prints nothing, and logs "nothing to do"', async () => {
+    const { store, definition, launch, runner } = await setup({ round: async () => ran('', 0, 'output', 'checked 12 PRs\n0 new PRs since Mon 09:00\n') });
+    const done = await settle(await runner.fire(definition));
+    expect(done).toMatchObject({ result: 'nothing-to-do', reason: 'Nothing to do: 0 new PRs since Mon 09:00' });
+    expect(launch).not.toHaveBeenCalled();
+    const row = store.logs({ automationId: 'prs' })[0];
+    expect(row).toMatchObject({ result: 'nothing-to-do', script: { verdict: 'nothing', exitCode: 0, agentStarted: false } });
+    expect(row?.runId).toBeUndefined();
+    expect([...store.latestReceipts().values()][0]).toMatchObject({ status: 'skipped' });
+    expect(store.state('prs')).toMatchObject({ nextRunAt: new Date(FIRST_RUN + DAY).toISOString(), consecutiveFailures: 0 });
+    expect(store.state('prs')?.lastWorkAt).toBeUndefined();
+  });
+
+  it('starts the agent with the script output when it found work, and moves lastWorkAt', async () => {
+    const { store, definition, launch, runner } = await setup();
+    const done = await settle(await runner.fire(definition));
+    expect(done).toMatchObject({ result: 'launched', runId: 'run-1' });
+    expect(launch).toHaveBeenCalledWith(definition, expect.objectContaining({ prepared: expect.objectContaining({ verdict: 'work', output: '[{"number": 7}]' }) }), expect.any(String));
+    expect(store.logs({ automationId: 'prs' })[0]).toMatchObject({ result: 'launched', runId: 'run-1', script: { verdict: 'work', agentStarted: true } });
+    expect(store.state('prs')?.lastWorkAt).toBe(new Date(FIRST_RUN).toISOString());
+  });
+
+  it('fails without an agent when the script exits non-zero and the agent waits for output', async () => {
+    const { store, definition, launch, runner } = await setup({ round: async () => ran('', 4, 'output', 'gh: HTTP 401: Bad credentials\n') });
+    const done = await settle(await runner.fire(definition));
+    expect(done).toMatchObject({ result: 'failed', reason: 'The script failed with exit code 4: gh: HTTP 401: Bad credentials' });
+    expect(launch).not.toHaveBeenCalled();
+    expect(store.logs({ automationId: 'prs' })[0]).toMatchObject({ result: 'failed', script: { verdict: 'failed', exitCode: 4 } });
+    // Retryable from the log, and counted towards the three-strike pause.
+    expect([...store.latestReceipts().values()][0]).toMatchObject({ status: 'launch-error' });
+    expect(store.state('prs')?.consecutiveFailures).toBe(1);
+  });
+
+  it('escalates a failure to the agent with "only if it fails", and starts nothing on success', async () => {
+    const failing = await setup({ agentWhen: 'failure', prompt: 'The backup failed (exit {{script.exitCode}}).', round: async () => ran('', 3, 'failure', 'access denied\n') });
+    expect(await settle(await failing.runner.fire(failing.definition))).toMatchObject({ result: 'launched' });
+    expect(failing.launch).toHaveBeenCalledWith(failing.definition, expect.objectContaining({ prepared: expect.objectContaining({ verdict: 'failed', exitCode: 3 }) }), expect.any(String));
+
+    const passing = await setup({ agentWhen: 'failure', prompt: 'The backup failed.', round: async () => ran('uploaded', 0, 'failure') });
+    expect(await settle(await passing.runner.fire(passing.definition))).toMatchObject({ result: 'script-ok' });
+    expect(passing.launch).not.toHaveBeenCalled();
+  });
+
+  it('starts the agent on work and on failure with "always", never on nothing to do', async () => {
+    for (const [round, launched] of [[ran('{"merged": 9}', 0, 'always', '', 'json'), true], [ran('', 2, 'always'), true], [ran('{}', 0, 'always', '', 'json'), false]] as const) {
+      const { definition, launch, runner } = await setup({ agentWhen: 'always', round: async () => round });
+      await settle(await runner.fire(definition));
+      expect(launch.mock.calls.length > 0).toBe(launched);
+    }
+  });
+
+  it('holds the automation in flight while the script runs: a due round is skipped and Run now refused', async () => {
+    let release!: (round: PrepareRound) => void;
+    const { store, definition, launch, runner, clock } = await setup({ round: () => new Promise((resolve) => { release = resolve; }) });
+    const first = await runner.fire(definition);
+    expect(first.result).toBe('preparing');
+    expect(preparingRun(store.dataDir, 'prs')).toMatchObject({ status: 'preparing', occurrenceAt: new Date(FIRST_RUN).toISOString() });
+    await expect(runner.runNow(definition)).resolves.toMatchObject({ result: 'already-running', reason: expect.stringContaining("run's script is still running") });
+    clock.set(FIRST_RUN + DAY + 1_000);
+    await expect(runner.fire(definition)).resolves.toMatchObject({ result: 'skipped', reason: expect.stringContaining("'s script was still running") });
+    expect(store.logs({ automationId: 'prs' })[0]).toMatchObject({ result: 'skipped' });
+    release(ran('[{"number": 1}]'));
+    if (first.result === 'preparing') await first.done;
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(preparingRun(store.dataDir, 'prs')).toBeUndefined();
+  });
+
+  it('pauses the automation and runs nothing when a pinned script file changed', async () => {
+    const { store, definition, launch, runner } = await setup({ round: async () => ({ kind: 'changed', change: { path: 'scripts/new-prs.sh', approvedSha256: 'a'.repeat(64), currentSha256: 'b'.repeat(64) } }) });
+    const done = await settle(await runner.fire(definition));
+    expect(done).toMatchObject({ result: 'failed', reason: expect.stringContaining('scripts/new-prs.sh changed since this automation was enabled') });
+    expect(launch).not.toHaveBeenCalled();
+    expect(store.get('prs')?.enabled).toBe(false);
+    expect(store.get('prs')?.prepare?.run).toBe('scripts/new-prs.sh');
+    expect(store.state('prs')?.scriptChange).toMatchObject({ path: 'scripts/new-prs.sh', currentSha256: 'b'.repeat(64) });
+  });
+
+  it('a Run now of a prepare automation returns at once and leaves the schedule alone', async () => {
+    const { store, definition, launch, runner } = await setup();
+    const before = store.state('prs')?.nextRunAt;
+    const outcome = await runner.runNow(definition);
+    expect(outcome.result).toBe('preparing');
+    if (outcome.result === 'preparing') await expect(outcome.done).resolves.toMatchObject({ result: 'manual' });
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(store.state('prs')?.nextRunAt).toBe(before);
+  });
+});

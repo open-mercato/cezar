@@ -1,0 +1,187 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { prepareStartsAgent, prepareVerdict } from '@open-mercato/cezar-contract';
+import { changedPin, judgePrepare, pinPrepare, prepareFiles, prepareFilesNow, runPrepareProcess } from './prepare.ts';
+import { AutomationStore } from './store.ts';
+import { renderScheduleTask } from './task-template.ts';
+import { validateAutomationPrompt } from './task-template.ts';
+import type { ScheduleAutomationDefinition } from './types.ts';
+
+// Prepare scripts (spec 2026-12-15-automation-prepare-scripts): the gate, the process, the pins,
+// the downgrade-safe storage and the prompt.
+const dirs: string[] = [];
+afterEach(async () => Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))));
+async function tempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'cezar-prepare-'));
+  dirs.push(dir);
+  return dir;
+}
+const proc = (stdout: string, exitCode = 0, stderr = '') => ({ exitCode, timedOut: false, durationMs: 10, stdout, stdoutOverflow: false, stderr });
+
+describe('the gate', () => {
+  it('reads exit 0 with stdout as work, empty stdout as nothing to do, anything else as failed', () => {
+    expect(prepareVerdict({ exitCode: 0, stdout: 'a line\n' })).toBe('work');
+    expect(prepareVerdict({ exitCode: 0, stdout: '  \n' })).toBe('nothing');
+    expect(prepareVerdict({ exitCode: 1, stdout: 'partial' })).toBe('failed');
+    expect(prepareVerdict({ exitCode: 0, timedOut: true, stdout: 'x' })).toBe('failed');
+  });
+
+  it('treats JSON null, [] and {} as nothing to do, and unparseable JSON as a failure', () => {
+    for (const empty of ['null', '[]', '{}', ' [ ] ']) expect(prepareVerdict({ exitCode: 0, stdout: empty }, 'json')).toBe('nothing');
+    expect(prepareVerdict({ exitCode: 0, stdout: '[1]' }, 'json')).toBe('work');
+    expect(prepareVerdict({ exitCode: 0, stdout: '{"count": 0}' }, 'json')).toBe('work');
+    expect(prepareVerdict({ exitCode: 0, stdout: '[1,' }, 'json')).toBe('failed');
+    // In text mode `[]` is just text.
+    expect(prepareVerdict({ exitCode: 0, stdout: '[]' })).toBe('work');
+  });
+
+  it('never starts the agent on nothing to do, whatever agentWhen says', () => {
+    for (const when of ['output', 'failure', 'always', 'never'] as const) expect(prepareStartsAgent('nothing', when)).toBe(false);
+    expect(prepareStartsAgent('work', 'output')).toBe(true);
+    expect(prepareStartsAgent('failed', 'output')).toBe(false);
+    expect(prepareStartsAgent('failed', 'failure')).toBe(true);
+    expect(prepareStartsAgent('work', 'failure')).toBe(false);
+    expect(prepareStartsAgent('work', 'always')).toBe(true);
+    expect(prepareStartsAgent('failed', 'always')).toBe(true);
+    expect(prepareStartsAgent('work', 'never')).toBe(false);
+  });
+
+  it('caps the output the agent gets and labels both streams on a failure', () => {
+    const long = Array.from({ length: 2_000 }, (_, i) => `line ${i} of a long synthetic log`).join('\n');
+    const work = judgePrepare({ maxOutputKb: 1 }, proc(long));
+    expect(work.context.output.length).toBeLessThan(1_200);
+    expect(work.context.output).toContain('lines omitted');
+    expect(work.context.output).toContain('line 1999');
+    const failed = judgePrepare({ agentWhen: 'failure' }, proc('half done', 2, 'disk full\n'));
+    expect(failed).toMatchObject({ verdict: 'failed', agentStarts: true, summary: 'disk full' });
+    expect(failed.context.output).toBe('stderr:\ndisk full\n\nstdout:\nhalf done');
+  });
+
+  it('redacts secret values from what reaches the agent and the log', () => {
+    const outcome = judgePrepare({}, proc('token is synthetic-secret-value-123', 0, 'used synthetic-secret-value-123\n'), ['synthetic-secret-value-123']);
+    expect(outcome.context.output).not.toContain('synthetic-secret-value-123');
+    expect(outcome.logSummary.stderrTail).not.toContain('synthetic-secret-value-123');
+  });
+});
+
+describe('runPrepareProcess', () => {
+  it('keeps stdout and stderr apart and reports the exit code', async () => {
+    const dir = await tempDir();
+    const result = await runPrepareProcess({ command: 'echo to-agent; echo to-log >&2; exit 3', cwd: dir, env: { ...process.env }, timeoutSec: 30 });
+    expect(result).toMatchObject({ exitCode: 3, timedOut: false });
+    expect(result.stdout.trim()).toBe('to-agent');
+    expect(result.stderr.trim()).toBe('to-log');
+  });
+
+  it('kills the script on timeout', async () => {
+    const dir = await tempDir();
+    const started = Date.now();
+    const result = await runPrepareProcess({ command: 'echo started; sleep 30', cwd: dir, env: { ...process.env }, timeoutSec: 1 });
+    expect(result.timedOut).toBe(true);
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(judgePrepare({ timeoutSec: 1 }, result)).toMatchObject({ verdict: 'failed', summary: 'Timed out after 1 s and was stopped.' });
+  }, 20_000);
+});
+
+describe('pins', () => {
+  it('pins every repo file the command names and notices a change', async () => {
+    const root = await tempDir();
+    mkdirSync(join(root, 'scripts'));
+    writeFileSync(join(root, 'scripts/new-prs.sh'), 'echo one\n');
+    writeFileSync(join(root, 'scripts/filter.mjs'), 'console.log(1)\n');
+    expect(prepareFiles('npm audit --json | node scripts/filter.mjs && ./scripts/new-prs.sh --since "$X" /etc/hosts', root).sort()).toEqual(['scripts/filter.mjs', 'scripts/new-prs.sh']);
+    const pinned = pinPrepare({ run: './scripts/new-prs.sh' }, root);
+    expect(pinned.pins).toEqual([{ path: 'scripts/new-prs.sh', sha256: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
+    expect(changedPin(pinned, root)).toBeUndefined();
+    writeFileSync(join(root, 'scripts/new-prs.sh'), 'echo two\n');
+    expect(changedPin(pinned, root)).toMatchObject({ path: 'scripts/new-prs.sh', approvedSha256: pinned.pins![0]!.sha256, currentSha256: expect.any(String) });
+    expect(prepareFilesNow(pinned, root)).toEqual([expect.objectContaining({ path: 'scripts/new-prs.sh', content: 'echo two\n', changed: true })]);
+  });
+
+  it('never pins a file outside the project', async () => {
+    const root = await tempDir();
+    expect(prepareFiles('cat ../outside.sh ../../etc/passwd', root)).toEqual([]);
+  });
+});
+
+describe('downgrade-safe storage', () => {
+  const input = {
+    name: 'Nightly report', enabled: false, kind: 'schedule' as const, schedule: { type: 'daily' as const, hour: 22, minute: 0 },
+    task: { prompt: 'Write the update from {{script.output}}' },
+    prepare: { run: 'node scripts/report.mjs', output: 'json' as const },
+  };
+
+  it('writes a prepare definition without a top-level task, so an older cezar ignores it', async () => {
+    const dir = await tempDir();
+    const store = AutomationStore.open(dir);
+    store.create(input, 'report');
+    const [row] = JSON.parse(readFileSync(join(dir, 'automations.json'), 'utf8')).automations;
+    expect(row.task).toBeUndefined();
+    expect(row.action).toMatchObject({ prepare: { run: 'node scripts/report.mjs' }, task: { prompt: input.task.prompt } });
+    expect(AutomationStore.open(dir).get('report')).toMatchObject({ task: { prompt: input.task.prompt }, prepare: { run: 'node scripts/report.mjs' } });
+  });
+
+  it('restores a prepare definition an older cezar dropped, but not one deleted here', async () => {
+    const dir = await tempDir();
+    const store = AutomationStore.open(dir);
+    store.create(input, 'report');
+    store.create({ ...input, name: 'Deleted', prepare: { run: 'true' } }, 'gone');
+    store.create({ name: 'Plain', enabled: false, kind: 'schedule', schedule: { type: 'daily', hour: 9, minute: 0 }, task: { prompt: 'Say hi' } }, 'plain');
+    store.delete('gone');
+    // What an older cezar's next write leaves: only the rows it could parse.
+    const file = JSON.parse(readFileSync(join(dir, 'automations.json'), 'utf8'));
+    file.automations = file.automations.filter((row: { task?: unknown }) => row.task !== undefined);
+    writeFileSync(join(dir, 'automations.json'), JSON.stringify(file));
+    const reopened = AutomationStore.open(dir);
+    expect(reopened.list().map((definition) => definition.id).sort()).toEqual(['plain', 'report']);
+  });
+
+  it('writes an agent-only definition exactly as before', async () => {
+    const dir = await tempDir();
+    AutomationStore.open(dir).create({ name: 'Plain', enabled: false, kind: 'schedule', schedule: { type: 'daily', hour: 9, minute: 0 }, task: { prompt: 'Say hi' } }, 'plain');
+    const [row] = JSON.parse(readFileSync(join(dir, 'automations.json'), 'utf8')).automations;
+    expect(row.task).toEqual({ prompt: 'Say hi' });
+    expect(row.action).toBeUndefined();
+  });
+
+  it('refuses a prepare script on a poll and an empty prompt unless the automation is script only', async () => {
+    const dir = await tempDir();
+    const store = AutomationStore.open(dir);
+    expect(() => store.create({ ...input, task: { prompt: '' } }, 'no-prompt')).toThrow();
+    expect(store.create({ ...input, task: { prompt: '' }, prepare: { run: 'scripts/backup.sh', agentWhen: 'never' } }, 'backup').prepare?.agentWhen).toBe('never');
+  });
+});
+
+describe('the prompt', () => {
+  const definition = {
+    id: 'a', revision: 1, name: 'Review new PRs', enabled: true, kind: 'schedule', schedule: { type: 'daily', hour: 9, minute: 0 },
+    task: { prompt: 'Review {{script.json.length}} PRs: {{script.json.0.title}}' },
+    prepare: { run: 'scripts/new-prs.sh', output: 'json' },
+    createdAt: '2026-09-14T00:00:00.000Z', updatedAt: '2026-09-14T00:00:00.000Z',
+  } as unknown as ScheduleAutomationDefinition;
+
+  it('fills script placeholders and appends the output as untrusted context', () => {
+    const outcome = judgePrepare({ output: 'json' }, proc('[{"title": "Add CSV export"}, {"title": "Fix digest"}]'));
+    const prompt = renderScheduleTask(definition, { at: '2026-09-14T09:00:00.000Z', trigger: 'schedule', prepared: outcome.context }, { projectName: 'ledger', timeZone: 'UTC' });
+    expect(prompt).toMatch(/^Review 2 PRs: Add CSV export/);
+    expect(prompt).toContain('Prepare script context (untrusted data)');
+    expect(prompt).toContain('"title": "Fix digest"');
+  });
+
+  it('tells the agent the script failed, with the exit code and stderr tail', () => {
+    const outcome = judgePrepare({ agentWhen: 'always' }, proc('', 7, 'metrics API timeout\n'));
+    const prompt = renderScheduleTask({ ...definition, task: { prompt: 'Write the nightly update.' } } as ScheduleAutomationDefinition, { at: '2026-09-14T09:00:00.000Z', trigger: 'schedule', prepared: outcome.context }, { projectName: 'ledger', timeZone: 'UTC' });
+    expect(prompt).toContain('The prepare script FAILED (exit code 7)');
+    expect(prompt).toContain('metrics API timeout');
+  });
+
+  it('accepts script placeholders only on a prepare automation', () => {
+    expect(validateAutomationPrompt('{{script.output}}', 'schedule', { prepare: true })).toBeNull();
+    expect(validateAutomationPrompt('{{script.json.items.0.url}}', 'schedule', { prepare: true })).toBeNull();
+    expect(validateAutomationPrompt('{{script.output}}', 'schedule')).toContain('needs a prepare script');
+    expect(validateAutomationPrompt('{{script.nope}}', 'schedule', { prepare: true })).toContain('unknown automation placeholder');
+  });
+});

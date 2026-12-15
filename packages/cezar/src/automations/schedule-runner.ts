@@ -2,7 +2,9 @@ import { fireDeferred } from './deferred-lifecycle.ts';
 import { nextScheduleOccurrence, scheduleOccurrencesBetween } from '@open-mercato/cezar-contract';
 import type { AutomationInFlightRun } from './paused-work.ts';
 import type { AutomationStore } from './store.ts';
-import type { AutomationLogRecord, AutomationReceipt, ScheduleAutomationDefinition } from './types.ts';
+import type { AutomationLogRecord, AutomationReceipt, AutomationRuntimeState, ScheduleAutomationDefinition } from './types.ts';
+import type { AutomationScriptChange } from '@open-mercato/cezar-contract';
+import type { PrepareContext, PrepareOutcome } from './prepare.ts';
 
 /**
  * The schedule kind's evaluator (spec 2026-09-14-automations-redesign § Lifecycle): what fires
@@ -39,7 +41,35 @@ export interface ScheduleOccurrence {
   /** The scheduled wall-time instant (UTC ISO); for `manual`, the launch time. */
   at: string;
   trigger: ScheduleTrigger;
+  /** A prepare automation's script result, for `{{script.*}}` in the prompt. */
+  prepared?: PrepareContext;
 }
+
+/** One prepare round: the script ran, or a pinned file changed and nothing ran. */
+export type PrepareRound =
+  | { kind: 'ran'; outcome: PrepareOutcome }
+  | { kind: 'changed'; change: Omit<AutomationScriptChange, 'at'> };
+
+export type PrepareExecutor = (
+  definition: ScheduleAutomationDefinition,
+  occurrence: ScheduleOccurrence,
+  state: AutomationRuntimeState,
+) => Promise<PrepareRound>;
+
+/**
+ * Prepare scripts in flight, process-wide, keyed by project data dir and automation: while one
+ * runs, the automation is in flight for #2860's overlap guard although no task exists yet.
+ */
+const preparing = new Map<string, { occurrenceAt: string; trigger: ScheduleTrigger }>();
+const preparingKey = (dataDir: string, automationId: string) => `${dataDir}\0${automationId}`;
+
+export function preparingRun(dataDir: string, automationId: string): AutomationInFlightRun | undefined {
+  const entry = preparing.get(preparingKey(dataDir, automationId));
+  return entry ? { status: 'preparing', occurrenceAt: entry.occurrenceAt, trigger: entry.trigger } : undefined;
+}
+
+/** How long a prepared round waits for the launch lease before it gives up (retryable). */
+const PREPARED_LEASE_WAIT_MS = 60_000;
 
 export type ScheduleLauncher = (
   definition: ScheduleAutomationDefinition,
@@ -59,6 +89,8 @@ export interface ScheduleRunnerHandle {
    *  it and a by-hand run refuses, so runs never pile up (#2094). Independent of the schedule type. */
   inFlightRun?: (automationId: string) => AutomationInFlightRun | undefined | Promise<AutomationInFlightRun | undefined>;
   now?: () => number;
+  /** Runs a prepare automation's script. Absent = such an automation fails its rounds here. */
+  prepare?: PrepareExecutor;
   validateDeferred?: (definition: ScheduleAutomationDefinition) => Promise<void>;
   deferredHoldUntil?: (definition: ScheduleAutomationDefinition) => Promise<number | null>;
   deferredRunIds?: (automationId: string, ids: string[]) => Promise<string[]>;
@@ -66,9 +98,11 @@ export interface ScheduleRunnerHandle {
 
 export type ScheduleFireOutcome =
   | { result: 'launched' | 'catch-up' | 'manual'; runId: string; occurrenceAt: string }
-  | { result: 'skipped' | 'duplicate' | 'lease-held' | 'failed' | 'detection-only'; occurrenceAt?: string; reason?: string }
+  | { result: 'skipped' | 'duplicate' | 'lease-held' | 'failed' | 'detection-only' | 'nothing-to-do' | 'script-ok'; occurrenceAt?: string; reason?: string }
+  /** A prepare automation's script started; `done` settles with what the round did. */
+  | { result: 'preparing'; occurrenceAt: string; done: Promise<ScheduleFireOutcome> }
   /** A by-hand run refused: an earlier run of this automation is still in flight. */
-  | { result: 'already-running'; runId: string; reason: string }
+  | { result: 'already-running'; runId?: string; reason: string }
   /** A `once` occurrence due behind an in-flight run: kept due, retried on the next tick. */
   | { result: 'held'; occurrenceAt: string; reason: string };
 
@@ -148,19 +182,24 @@ export class ScheduleRunner {
     if (busy) return busy;
     const now = this.now();
     const occurrence: ScheduleOccurrence = { at: receipt.occurrenceAt ?? new Date(now).toISOString(), trigger: 'manual' };
+    let pending: AutomationReceipt;
     const lease = this.handle.store.acquireLease();
     if (!lease) return { result: 'lease-held', occurrenceAt: occurrence.at };
     try {
       if (!lease.isValid()) return { result: 'lease-held', occurrenceAt: occurrence.at };
       // Re-checked under the lease: a timer fire may have launched since the fast path.
-      const inFlight = await this.handle.inFlightRun?.(definition.id);
+      const inFlight = await this.inFlight(definition.id);
       if (inFlight) return this.busy(inFlight);
       const reserved: AutomationReceipt = { ...receipt, status: 'reserved', error: undefined, updatedAt: new Date(now).toISOString() };
       this.handle.store.appendReceipt(reserved);
-      return await this.launchReserved(definition, occurrence, reserved, now, { advance: false }, lease);
+      if (definition.prepare) {
+        this.markPreparing(definition, occurrence);
+        pending = reserved;
+      } else return await this.launchReserved(definition, occurrence, reserved, now, { advance: false }, lease);
     } finally {
       lease.release();
     }
+    return this.startPrepare(definition, occurrence, pending, now, { advance: false });
   }
 
   private async launch(
@@ -170,6 +209,7 @@ export class ScheduleRunner {
     options: { advance: boolean; missedBefore?: number } = { advance: true },
   ): Promise<ScheduleFireOutcome> {
     const { store } = this.handle;
+    let pending: AutomationReceipt;
     const lease = store.acquireLease();
     if (!lease) {
       // The holder may only be editing a composer start, not launching this occurrence.
@@ -182,14 +222,15 @@ export class ScheduleRunner {
       if (!current || current.revision !== definition.revision) return { result: 'skipped', reason: 'The automation changed before this occurrence was reserved.' };
       // Never pile up (#2094): checked under the lease for every trigger, so a by-hand run and a
       // timer fire cannot both pass. A due round is skipped, not queued, with a warning row.
-      const inFlight = await this.handle.inFlightRun?.(definition.id);
+      // A prepare script still running counts too: its task may not exist yet.
+      const inFlight = await this.inFlight(definition.id);
       if (inFlight && occurrence.trigger === 'manual') return this.busy(inFlight);
       const missed = options.missedBefore ?? 0;
       if (inFlight && definition.schedule.type === 'once' && options.advance) return this.hold(definition, occurrence, inFlight);
       if (inFlight) {
         if (missed > 0) this.logSkipped(definition, missed, null);
         const reason = overlapReason(occurrence.at, inFlight, this.handle.timeZone);
-        store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'skipped', reason, overlapRunId: inFlight.runId });
+        store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'skipped', reason, ...(inFlight.runId ? { overlapRunId: inFlight.runId } : {}) });
         if (options.advance) this.advance(definition, Date.parse(occurrence.at), now);
         return { result: 'skipped', occurrenceAt: occurrence.at, reason };
       }
@@ -205,11 +246,138 @@ export class ScheduleRunner {
         }
         return { result: 'duplicate', occurrenceAt: occurrence.at };
       }
-      return await this.launchReserved(definition, occurrence, receipt, now, options, lease);
+      if (!definition.prepare) return await this.launchReserved(definition, occurrence, receipt, now, options, lease);
+      // The script runs outside the lease: it may take minutes, and the lease is the project's.
+      this.markPreparing(definition, occurrence);
+      // Advance now, so the timer never fires this occurrence again while the script runs.
+      if (options.advance) this.advance(definition, Date.parse(occurrence.at), now);
+      pending = receipt;
     } finally {
       lease.release();
       try { store.maybeCompact(); } catch { /* append-only state remains readable; next fire retries */ }
     }
+    return this.startPrepare(definition, occurrence, pending, now, options);
+  }
+
+  private async inFlight(automationId: string): Promise<AutomationInFlightRun | undefined> {
+    return preparingRun(this.handle.store.dataDir, automationId) ?? await this.handle.inFlightRun?.(automationId);
+  }
+
+  private markPreparing(definition: ScheduleAutomationDefinition, occurrence: ScheduleOccurrence): void {
+    preparing.set(preparingKey(this.handle.store.dataDir, definition.id), { occurrenceAt: occurrence.at, trigger: occurrence.trigger });
+  }
+
+  /** Start the script in the background: a timer tick or a Run now never waits minutes for it. */
+  private startPrepare(
+    definition: ScheduleAutomationDefinition,
+    occurrence: ScheduleOccurrence,
+    receipt: AutomationReceipt,
+    now: number,
+    options: { advance: boolean },
+  ): ScheduleFireOutcome {
+    const key = preparingKey(this.handle.store.dataDir, definition.id);
+    const done = this.prepareAndLaunch(definition, occurrence, receipt, now, options)
+      .catch((error): ScheduleFireOutcome => ({ result: 'failed', occurrenceAt: occurrence.at, reason: error instanceof Error ? error.message : String(error) }))
+      .finally(() => { preparing.delete(key); });
+    return { result: 'preparing', occurrenceAt: occurrence.at, done };
+  }
+
+  /** The script, the gate, then the agent launch (or a log row saying why none started). */
+  private async prepareAndLaunch(
+    definition: ScheduleAutomationDefinition,
+    occurrence: ScheduleOccurrence,
+    receipt: AutomationReceipt,
+    now: number,
+    options: { advance: boolean },
+  ): Promise<ScheduleFireOutcome> {
+    const { store } = this.handle;
+    const started = Date.now();
+    let round: PrepareRound;
+    try {
+      if (!this.handle.prepare) throw new Error('This cockpit cannot run prepare scripts.');
+      round = await this.handle.prepare(definition, occurrence, store.state(definition.id) ?? {});
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      store.appendReceipt({ ...receipt, status: 'launch-error', error: message, updatedAt: new Date(this.now()).toISOString() });
+      store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'failed', reason: message, receiptId: receipt.receiptId, durationMs: Date.now() - started });
+      this.recordFailure(definition, occurrence, now, false);
+      if (options.advance) this.retireOnce(definition);
+      return { result: 'failed', occurrenceAt: occurrence.at, reason: message };
+    }
+    if (round.kind === 'changed') return this.pauseForChange(definition, receipt, round.change);
+    const { outcome } = round;
+    if (!outcome.agentStarts) {
+      const result = outcome.verdict === 'failed' ? 'failed' as const : outcome.verdict === 'nothing' ? 'nothing-to-do' as const : 'script-ok' as const;
+      const reason = scriptReason(outcome);
+      store.appendReceipt({
+        ...receipt,
+        status: result === 'failed' ? 'launch-error' : 'skipped',
+        ...(result === 'failed' ? { error: reason.slice(0, 2_000) } : {}),
+        updatedAt: new Date(this.now()).toISOString(),
+      });
+      store.appendLog({
+        automationId: definition.id, revision: definition.revision, result, reason,
+        receiptId: receipt.receiptId, durationMs: outcome.process.durationMs, script: { ...outcome.logSummary, agentStarted: false },
+      });
+      if (result === 'failed') {
+        this.recordFailure(definition, occurrence, now, false);
+      } else {
+        store.setState(definition.id, (current) => ({
+          ...current,
+          revision: definition.revision,
+          ...(occurrence.trigger !== 'manual' ? { lastRunAt: occurrence.at } : {}),
+          lastSuccessAt: new Date(this.now()).toISOString(),
+          consecutiveFailures: 0,
+        }));
+        this.handle.onChange?.(definition.id, definition.revision);
+      }
+      if (options.advance) this.retireOnce(definition);
+      return { result, occurrenceAt: occurrence.at, reason };
+    }
+    const lease = await this.waitForLease();
+    if (!lease) {
+      const message = 'Another launch held the automation lease after the script finished; retry it from the log.';
+      store.appendReceipt({ ...receipt, status: 'launch-error', error: message, updatedAt: new Date(this.now()).toISOString() });
+      store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'failed', reason: message, receiptId: receipt.receiptId, script: outcome.logSummary });
+      this.recordFailure(definition, occurrence, now, false);
+      return { result: 'failed', occurrenceAt: occurrence.at, reason: message };
+    }
+    try {
+      return await this.launchReserved(definition, { ...occurrence, prepared: outcome.context }, receipt, now, options, lease, outcome);
+    } finally {
+      lease.release();
+    }
+  }
+
+  private async waitForLease(): Promise<ReturnType<AutomationStore['acquireLease']>> {
+    const deadline = Date.now() + PREPARED_LEASE_WAIT_MS;
+    for (;;) {
+      const lease = this.handle.store.acquireLease();
+      if (lease || Date.now() >= deadline) return lease;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+
+  /** A pinned script file changed since it was approved: pause and say so; nothing runs. */
+  private pauseForChange(definition: ScheduleAutomationDefinition, receipt: AutomationReceipt, change: Omit<AutomationScriptChange, 'at'>): ScheduleFireOutcome {
+    const { store } = this.handle;
+    const reason = change.currentSha256
+      ? `Paused: ${change.path} changed since this automation was enabled. Review the new script and enable it again.`
+      : `Paused: ${change.path} is gone since this automation was enabled. Fix the command and enable it again.`;
+    const at = new Date(this.now()).toISOString();
+    store.appendReceipt({ ...receipt, status: 'skipped', error: reason, updatedAt: at });
+    store.setState(definition.id, (current) => ({ ...current, revision: definition.revision, scriptChange: { ...change, at } }));
+    let revision = definition.revision;
+    try {
+      const current = store.get(definition.id);
+      if (current?.enabled) {
+        const { id, revision: currentRevision, createdAt: _c, updatedAt: _u, ...editable } = current;
+        revision = store.update(id, currentRevision, { ...editable, enabled: false }).revision;
+      }
+    } catch { /* a concurrent edit wins; the log row still says why nothing ran */ }
+    store.appendLog({ automationId: definition.id, revision, result: 'failed', reason, receiptId: receipt.receiptId });
+    this.handle.onChange?.(definition.id, revision);
+    return { result: 'failed', reason };
   }
 
   private async launchReserved(
@@ -219,8 +387,10 @@ export class ScheduleRunner {
     now: number,
     options: { advance: boolean },
     lease: { isValid(): boolean },
+    prepared?: PrepareOutcome,
   ): Promise<ScheduleFireOutcome> {
     const { store } = this.handle;
+    const script = prepared ? { script: { ...prepared.logSummary, agentStarted: true } } : {};
     if (!this.handle.launch) {
       store.appendReceipt({ ...receipt, status: 'launch-error', error: 'This cockpit cannot launch tasks.', updatedAt: new Date(now).toISOString() });
       if (options.advance) {
@@ -241,12 +411,14 @@ export class ScheduleRunner {
       if (!lease.isValid()) return { result, runId: launched.runId, occurrenceAt: occurrence.at };
       store.appendLog({
         automationId: definition.id, revision: definition.revision, result,
-        reason: reasonFor(occurrence, this.handle.timeZone),
-        receiptId: receipt.receiptId, runId: launched.runId, durationMs: Date.now() - started,
+        reason: prepared ? `${reasonFor(occurrence, this.handle.timeZone)} ${scriptReason(prepared)}` : reasonFor(occurrence, this.handle.timeZone),
+        receiptId: receipt.receiptId, runId: launched.runId, durationMs: Date.now() - started, ...script,
       });
       store.setState(definition.id, (current) => ({
         ...current,
         revision: definition.revision,
+        // "Since the last run" moves only when work was handed to an agent that started.
+        ...(prepared?.verdict === 'work' ? { lastWorkAt: occurrence.at } : {}),
         ...(options.advance ? { nextRunAt: nextIso(definition, Math.max(Date.parse(occurrence.at), now), this.handle.timeZone), lastRunAt: occurrence.at, heldOccurrenceAt: undefined } : {}),
         lastSuccessAt: new Date(this.now()).toISOString(),
         consecutiveFailures: 0,
@@ -261,8 +433,8 @@ export class ScheduleRunner {
       if (!lease.isValid()) return { result: 'lease-held', occurrenceAt: occurrence.at };
       const message = error instanceof Error ? error.message : String(error);
       store.appendReceipt({ ...receipt, status: 'launch-error', error: message, updatedAt: new Date(this.now()).toISOString() });
-      store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'failed', reason: message, receiptId: receipt.receiptId, durationMs: Date.now() - started });
-      this.recordFailure(definition, occurrence, now, options.advance);
+      store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'failed', reason: message, receiptId: receipt.receiptId, durationMs: Date.now() - started, ...script });
+      this.recordFailure(definition, occurrence, now, options.advance && !prepared);
       return { result: 'failed', occurrenceAt: occurrence.at, reason: message };
     }
   }
@@ -282,7 +454,9 @@ export class ScheduleRunner {
     if (failures >= SCHEDULE_AUTO_PAUSE_AFTER && definition.enabled) {
       const { id, revision, createdAt: _c, updatedAt: _u, ...editable } = definition;
       const paused = store.update(id, revision, { ...editable, enabled: false });
-      store.appendLog({ automationId: id, revision: paused.revision, result: 'failed', reason: `Paused after ${SCHEDULE_AUTO_PAUSE_AFTER} consecutive launch failures; fix the task and enable it again.` });
+      store.appendLog({ automationId: id, revision: paused.revision, result: 'failed', reason: definition.prepare
+        ? `Paused after ${SCHEDULE_AUTO_PAUSE_AFTER} consecutive failures; fix the script or the task and enable it again.`
+        : `Paused after ${SCHEDULE_AUTO_PAUSE_AFTER} consecutive launch failures; fix the task and enable it again.` });
       this.handle.onChange?.(id, paused.revision);
       return;
     }
@@ -316,14 +490,15 @@ export class ScheduleRunner {
 
   /** Fast path before the lease; `launch` and `retry` re-check under it. */
   private async alreadyRunning(definition: ScheduleAutomationDefinition): Promise<ScheduleFireOutcome | undefined> {
-    const inFlight = await this.handle.inFlightRun?.(definition.id);
+    const inFlight = await this.inFlight(definition.id);
     return inFlight ? this.busy(inFlight) : undefined;
   }
 
   /** A by-hand run never starts beside one still in flight; the caller tells the user. */
   private busy(inFlight: AutomationInFlightRun): ScheduleFireOutcome {
     const when = inFlight.occurrenceAt ? ` the ${clock(inFlight.occurrenceAt, this.handle.timeZone)} run` : ' an earlier run';
-    return { result: 'already-running', runId: inFlight.runId, reason: `Already running:${when} is still ${inFlight.status === 'queued' ? 'queued' : 'running'}. Wait for it to finish.` };
+    const what = inFlight.status === 'preparing' ? `${when}'s script` : when;
+    return { result: 'already-running', ...(inFlight.runId ? { runId: inFlight.runId } : {}), reason: `Already running:${what} is still ${inFlight.status === 'queued' ? 'queued' : 'running'}. Wait for it to finish.` };
   }
 
   /**
@@ -335,7 +510,7 @@ export class ScheduleRunner {
     const reason = `Holding the ${clock(occurrence.at, this.handle.timeZone)} one-time run: ${previousRun(inFlight, this.handle.timeZone)} is still ${inFlight.status === 'queued' ? 'queued' : 'running'}. It starts when that run finishes.`;
     if (store.state(definition.id)?.heldOccurrenceAt !== occurrence.at) {
       store.setState(definition.id, (current) => ({ ...current, revision: definition.revision, heldOccurrenceAt: occurrence.at }));
-      store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'skipped', reason, overlapRunId: inFlight.runId });
+      store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'skipped', reason, ...(inFlight.runId ? { overlapRunId: inFlight.runId } : {}) });
       this.handle.onChange?.(definition.id, definition.revision);
     }
     return { result: 'held', occurrenceAt: occurrence.at, reason };
@@ -380,7 +555,18 @@ function previousRun(inFlight: AutomationInFlightRun, timeZone: string): string 
 
 export function overlapReason(occurrenceAt: string, inFlight: AutomationInFlightRun, timeZone: string): string {
   const previous = previousRun(inFlight, timeZone);
+  if (inFlight.status === 'preparing') return `Skipped the ${clock(occurrenceAt, timeZone)} run: ${previous}'s script was still running.`;
   return `Skipped the ${clock(occurrenceAt, timeZone)} run: ${previous} was still ${inFlight.status === 'queued' ? 'queued' : 'running'}.`;
+}
+
+/** The log reason for a prepare round: what the script said, in its own words when it gave any. */
+export function scriptReason(outcome: PrepareOutcome): string {
+  const said = outcome.summary ? `: ${outcome.summary}` : '';
+  switch (outcome.verdict) {
+    case 'nothing': return `Nothing to do${said || '.'}`;
+    case 'work': return `The script found work${said || '.'}`;
+    case 'failed': return outcome.process.timedOut ? outcome.summary ?? 'The script timed out.' : `The script failed with exit code ${outcome.process.exitCode}${said || '.'}`;
+  }
 }
 
 function reasonFor(occurrence: ScheduleOccurrence, timeZone: string): string {

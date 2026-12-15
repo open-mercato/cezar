@@ -29,6 +29,8 @@ import type { GithubCandidate } from './github-poller.ts';
 import type { TrackerAutomationCandidate } from './tracker-poller.ts';
 
 const DEFINITIONS = 'automations.json';
+/** Prepare-script definitions, mirrored (spec 2026-12-15-automation-prepare-scripts § Downgrade). */
+const ACTIONS = 'automations-actions.json';
 const STATE = 'automation-state.json';
 const RECEIPTS = 'automation-receipts.ndjson';
 const LOG = 'automation-log.ndjson';
@@ -488,16 +490,35 @@ export class AutomationStore {
       version: 1,
       automations: [],
     });
+    const rawIds = new Set<string>();
     for (const raw of this.definitionsFile.automations) {
-      const parsed = automationDefinitionSchema.safeParse(raw);
+      const id = rawId(raw);
+      if (id) rawIds.add(id);
+      const parsed = automationDefinitionSchema.safeParse(decodeDefinition(raw));
       if (parsed.success) this.definitions.set(parsed.data.id, parsed.data);
       else this.warnOnce('definitions', 'Ignored an invalid GitHub automation definition.');
+    }
+    // An older cezar cannot read a prepare definition, so its next write drops the row. The
+    // mirror brings it back: the older version never showed it, so it cannot have deleted it.
+    if (!existsSync(join(this.dataDir, ACTIONS))) return;
+    const mirror = this.readJson(ACTIONS, automationDefinitionsFileSchema, { version: 1, automations: [] });
+    for (const raw of mirror.automations) {
+      const id = rawId(raw);
+      if (!id || rawIds.has(id) || this.isTombstoned(id)) continue;
+      const parsed = automationDefinitionSchema.safeParse(decodeDefinition(raw));
+      if (parsed.success && parsed.data.prepare) this.definitions.set(parsed.data.id, parsed.data);
     }
   }
 
   private persistDefinitions(): void {
     this.pruneTombstones();
-    this.definitionsFile.automations = [...this.definitions.values()];
+    const definitions = [...this.definitions.values()];
+    // Mirror first: a crash between the two writes leaves the mirror a superset, never short.
+    const actions = definitions.filter((definition) => definition.prepare);
+    if (actions.length || existsSync(join(this.dataDir, ACTIONS))) {
+      this.atomicJson(ACTIONS, { version: 1, automations: actions.map(encodeDefinition) });
+    }
+    this.definitionsFile.automations = definitions.map(encodeDefinition);
     this.atomicJson(DEFINITIONS, this.definitionsFile);
   }
 
@@ -666,4 +687,31 @@ export class AutomationLease {
     }
     try { this.releaseGuard(); } catch { /* already released or recovered during shutdown */ }
   }
+}
+
+function rawId(raw: unknown): string | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const id = (raw as Record<string, unknown>).id;
+  return typeof id === 'string' && id ? id : undefined;
+}
+
+/**
+ * On disk a prepare definition keeps its agent task under `action` and has no `task` key. Every
+ * released cezar requires `task`, so it ignores the row instead of starting the agent on every
+ * occurrence without the script — which would spend exactly what the script saves.
+ */
+export function encodeDefinition(definition: AutomationDefinition): unknown {
+  if (!definition.prepare) return definition;
+  const { task, prepare, ...rest } = definition;
+  return { ...rest, action: { prepare, task } };
+}
+
+export function decodeDefinition(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const record = raw as Record<string, unknown>;
+  const action = record.action;
+  if (record.task !== undefined || !action || typeof action !== 'object' || Array.isArray(action)) return raw;
+  const { action: _action, ...rest } = record;
+  const { prepare, task } = action as Record<string, unknown>;
+  return { ...rest, task, prepare };
 }
