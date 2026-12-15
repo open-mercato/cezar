@@ -39,6 +39,8 @@ export const goalDecisionPath = (workspaceId: string, goalId: string, messageId:
 export const goalSettingsPath = (workspaceId: string, goalId: string) => `${goalPath(workspaceId, goalId)}/settings`
 export const goalMemoryPath = (workspaceId: string, goalId: string) => `${goalSettingsPath(workspaceId, goalId)}?memory=edit`
 export const newGoalPath = (workspaceId: string) => `${workspacePath(workspaceId)}/goals/new`
+
+export const automationSettingsPath = (projectId: string, automationId: string) => `/p/${seg(projectId)}/automations/${seg(automationId)}`
 export interface NewGoalDraftState {
   goalDraft: { title: string; kind: 'once' | 'ongoing'; purpose: string }
 }

@@ -17,7 +17,7 @@ import { Switch } from '@/components/ui/switch'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { IntegerStepper } from '@/components/integer-stepper'
 import { ScheduleEditor } from '@/components/schedule-editor'
-import { fallbackEveryMinutes, scheduleForInterval } from '@/lib/schedule-builder'
+import { DEFAULT_BUILDER_SCHEDULE, fallbackEveryMinutes, scheduleForInterval } from '@/lib/schedule-builder'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -47,8 +47,8 @@ type JobDraft = NonNullable<UpdateManagerInput['jobs']>[number]
 /** Header and footer stay put while the body scrolls: on a phone Save must not sit below a long form. */
 const SCROLLING_DIALOG = 'grid max-h-[85dvh] grid-rows-[auto_minmax(0,1fr)_auto]'
 
-/** A new job starts on the Builder's opening schedule: weekdays at 09:00 (spec 2026-12-15-cron-schedules). */
-const newJob = (): JobDraft => ({ name: '', prompt: '', everyMinutes: 1440, schedules: [{ type: 'weekdays', hour: 9, minute: 0 }], enabled: true })
+/** A new job starts on the Builder's opening schedule: every day at 09:00. */
+const newJob = (): JobDraft => ({ name: '', prompt: '', everyMinutes: 1440, schedules: [{ ...DEFAULT_BUILDER_SCHEDULE }], enabled: true })
 
 function jobScheduleIsValid(schedules: JobDraft['schedules'], timeZone: string): boolean {
   if (!schedules?.length) return true
@@ -86,26 +86,22 @@ function JobWhen({ job, onChange }: { job: JobDraft; onChange: (next: Partial<Jo
       </span>
     )
   }
-  const toInterval = <Button type="button" variant="ghost" size="sm" onClick={() => onChange({ schedules: undefined, timeZone: undefined })}>Use an interval instead</Button>
   if (!open) {
     return (
       <p data-slot="manager-job-when" className="m-0 flex flex-wrap items-center gap-2 text-label text-muted-foreground">
         {jobCadenceLabel(job).replace(/^./, (c) => c.toUpperCase())}
         <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(true)}>Change</Button>
-        {toInterval}
       </p>
     )
   }
   return (
-    <div className="flex flex-col gap-2">
-      <ScheduleEditor
-        allowOnce={false}
-        machineTimeZone={machineZone()}
-        value={{ schedules: job.schedules, ...(job.timeZone ? { timeZone: job.timeZone } : {}) }}
-        onChange={(value) => onChange({ schedules: value.schedules, timeZone: value.timeZone, everyMinutes: fallbackEveryMinutes(value.schedules) })}
-      />
-      <span className="self-start">{toInterval}</span>
-    </div>
+    <ScheduleEditor
+      allowOnce={false}
+      machineTimeZone={machineZone()}
+      value={{ schedules: job.schedules, ...(job.timeZone ? { timeZone: job.timeZone } : {}) }}
+      onUseInterval={() => onChange({ schedules: undefined, timeZone: undefined })}
+      onChange={(value) => onChange({ schedules: value.schedules, timeZone: value.timeZone, everyMinutes: fallbackEveryMinutes(value.schedules) })}
+    />
   )
 }
 

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -36,6 +36,29 @@ describe('ScheduleEditor', () => {
     expect(screen.getByText('Europe/Warsaw · this machine')).not.toBeNull()
   })
 
+  it('selects days and shortcuts in one Daily mode and explains the result', () => {
+    const onValue = vi.fn()
+    render(<Harness initial={{ schedules: [{ type: 'daily', hour: 9, minute: 0 }] }} onValue={onValue} />)
+    const modes = within(screen.getByRole('group', { name: 'Repeat' }))
+    expect(modes.getAllByRole('button').map((button) => button.textContent)).toEqual(['Daily', 'Monthly', 'Every…'])
+    const days = within(screen.getByRole('group', { name: 'Days of the week' }))
+    expect(days.getAllByRole('button', { pressed: true })).toHaveLength(7)
+    expect(sentence()).toBe('Every day at 09:00')
+
+    fireEvent.click(screen.getByRole('button', { name: 'weekdays' }))
+    expect(sentence()).toBe('Weekdays at 09:00')
+    for (const name of ['Tuesday', 'Thursday', 'Friday']) fireEvent.click(days.getByRole('button', { name }))
+    expect(sentence()).toBe('Mon, Wed at 09:00')
+    expect(onValue).toHaveBeenLastCalledWith({ schedules: [{ type: 'cron', expr: '0 9 * * 1,3' }] })
+    expect(modes.getByRole('button', { name: 'Daily', pressed: true })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'weekend' }))
+    expect(days.getAllByRole('button', { pressed: true }).map((button) => button.getAttribute('aria-label'))).toEqual(['Saturday', 'Sunday'])
+    expect(sentence()).toBe('Weekends at 09:00')
+    for (const name of ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']) fireEvent.click(days.getByRole('button', { name }))
+    expect(onValue).toHaveBeenLastCalledWith({ schedules: [{ type: 'daily', hour: 9, minute: 0 }] })
+  })
+
   it('pinning the machine\'s own zone says it is pinned, and clearing it goes back to the machine', async () => {
     const onValue = vi.fn()
     render(<Harness initial={{ schedules: [{ type: 'daily', hour: 9, minute: 0 }] }} onValue={onValue} />)
@@ -71,6 +94,12 @@ describe('ScheduleEditor', () => {
     expect(screen.getByLabelText('Interval').textContent).toBe('15 minutes')
     await pick('Interval', '30 minutes')
     expect(box.value).toBe('*/30 9-17 * * 1-5')
+    fireEvent.change(box, { target: { value: '0 9 * * 1,3' } })
+    expect(screen.getByRole('button', { name: 'Daily', pressed: true })).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: 'Days of the week' })).getAllByRole('button', { pressed: true }).map((button) => button.getAttribute('aria-label'))).toEqual(['Monday', 'Wednesday'])
+    fireEvent.change(box, { target: { value: '0 9 1 1,4,7,10 *' } })
+    expect(screen.getByRole('button', { name: 'Monthly', pressed: true })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Apr', pressed: true })).toBeTruthy()
   })
 
   it('keeps a cron the builder cannot show, and refuses a bad line without emitting', () => {
@@ -103,9 +132,19 @@ describe('ScheduleEditor', () => {
     expect(onValue).toHaveBeenLastCalledWith({ schedules: [{ type: 'daily', hour: 9, minute: 0 }] })
   })
 
-  it('offers Once only where a one-time run is allowed', () => {
+  it('offers a one-time run in the footer where allowed', () => {
     render(<Harness allowOnce={false} initial={{ schedules: [{ type: 'hours', every: 4 }] }} />)
-    expect(screen.queryByRole('button', { name: 'Once' })).toBeNull()
+    openMachinery()
+    expect(screen.queryByRole('button', { name: 'Run once instead' })).toBeNull()
     expect(sentence()).toBe('Every 4 hours')
+    cleanup()
+    const onValue = vi.fn()
+    render(<Harness initial={{ schedules: [{ type: 'daily', hour: 9, minute: 0 }] }} onValue={onValue} />)
+    openMachinery()
+    fireEvent.click(screen.getByRole('button', { name: 'Run once instead' }))
+    expect(screen.getByLabelText('Date')).toHaveProperty('value', '2027-01-05')
+    expect(onValue).toHaveBeenLastCalledWith({ schedules: [{ type: 'once', date: '2027-01-05', hour: 9, minute: 0 }] })
+    fireEvent.click(screen.getByRole('button', { name: 'Daily' }))
+    expect(onValue).toHaveBeenLastCalledWith({ schedules: [{ type: 'daily', hour: 9, minute: 0 }] })
   })
 })

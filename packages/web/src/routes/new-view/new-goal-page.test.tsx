@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -72,6 +72,30 @@ afterEach(() => {
 })
 
 describe('the new goal’s first message', () => {
+  it('starts new goal routines with all days and saves the chosen days without changing existing schedules', async () => {
+    const scheduled = { ...job, schedules: [{ type: 'weekdays' as const, hour: 7 }], timeZone: 'Europe/Warsaw' }
+    api.createGoal.mockResolvedValue({ goal })
+    api.updateManager.mockResolvedValue({ jobs: [scheduled, { id: 'new-job' }] })
+    api.linkRoutine.mockResolvedValue({})
+    api.sendGoalMessage.mockResolvedValue({})
+    openPage({ ...workspace, jobs: [scheduled] })
+    fireEvent.change(screen.getByLabelText('Goal'), { target: { value: 'Count sample items' } })
+    fireEvent.click(screen.getByRole('radio', { name: 'Recurring' }))
+    fireEvent.click(screen.getByText('Every day at 09:00', { selector: 'summary' }))
+    const days = within(screen.getByRole('group', { name: 'Days of the week' }))
+    expect(days.getAllByRole('button', { pressed: true })).toHaveLength(7)
+    fireEvent.click(screen.getByRole('button', { name: 'weekdays' }))
+    for (const day of ['Tuesday', 'Thursday', 'Friday']) fireEvent.click(days.getByRole('button', { name: day }))
+    expect(screen.queryByRole('button', { name: 'Save schedule' })).toBeNull()
+    fireEvent.change(screen.getByLabelText('What the manager does each time'), { target: { value: 'Count items in the sample queue' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create goal' }))
+    await screen.findByRole('heading', { name: 'Checkout chat' })
+    expect(api.updateManager).toHaveBeenCalledExactlyOnceWith({ jobs: [scheduled, {
+      name: 'Count items in the sample queue', prompt: 'Count items in the sample queue', enabled: true,
+      everyMinutes: expect.any(Number), schedules: [{ type: 'cron', expr: '0 9 * * 1,3' }],
+    }] })
+  })
+
   it('sends the original Brief text when the adjusted goal is created', async () => {
     const text = '  Reduce checkout friction.\nKeep guest checkout.  '
     api.createGoal.mockResolvedValue({ goal })

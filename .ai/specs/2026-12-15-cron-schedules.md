@@ -45,13 +45,16 @@ schedule that keeps its own zone on a travelling laptop. This spec records what 
    `automation cron "<expr>"… [--tz] [--count N]` previews the sentence and next runs offline.
    `automation update <id> --clear-tz` clears the pin.
    `manager job add --cron … [--tz …]` sits beside `--every`.
-9. **Cockpit.** One `ScheduleEditor` (Daily · Weekly · Monthly → Last day · Every… · Once) in the
-   automation editor, the Routines sheet and the Jobs dialog. The sentence and next runs sit on
-   top; raw cron and the time zone are one click away and edit the same schedule both ways. A
-   schedule the Builder cannot show stays editable as cron. Different times on one day become one
-   cron line per minute value. The Routines sheet saves a schedule with one **Save schedule**
-   click. Jobs support editing intervals and switching in either direction. New jobs start on
-   weekdays at 09:00. The Jobs dialog and the Routines sheet use the browser's zone as "this machine".
+9. **Cockpit.** One `ScheduleEditor` in the goal routine editor, New goal form, Routines sheet,
+   Jobs dialog and automation editor. The mode row is **Daily · Monthly · Every…**. Daily has
+   seven day chips and shortcuts for weekdays and weekends. New schedules start at 09:00 with all
+   seven days selected. Monthly includes **Last day**. The sentence and next runs sit on top.
+   **Cron & time zone** opens the raw editor for the same schedule and offers **Run once instead**
+   for automations. A schedule the Builder cannot show stays editable as cron. Different times on
+   one day become one cron line per minute value when stored as cron. The goal routine editor and
+   Routines sheet save edits with one **Save schedule** click. Jobs support editing intervals and
+   switching in either direction. The goal and Routines editors and Jobs dialog use the browser's
+   zone as "this machine".
 
 ## Compatibility
 
