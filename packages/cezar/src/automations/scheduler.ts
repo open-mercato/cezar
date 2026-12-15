@@ -35,6 +35,7 @@ export interface ProjectAutomationHandle {
   validateDeferred?: import('./schedule-runner.ts').ScheduleRunnerHandle['validateDeferred'];
   deferredHoldUntil?: import('./schedule-runner.ts').ScheduleRunnerHandle['deferredHoldUntil'];
   deferredRunIds?: import('./schedule-runner.ts').ScheduleRunnerHandle['deferredRunIds'];
+  inFlightRun?: import('./schedule-runner.ts').ScheduleRunnerHandle['inFlightRun'];
   projectId: string;
   store: AutomationStore;
   /** The zone every schedule is evaluated in — the server's own. */

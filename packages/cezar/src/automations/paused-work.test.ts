@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RunRecord } from '../runs/store.ts';
-import { automationWork, hasUnstartedAutomationRun, launchingAutomationId, pausedAutomationHold, pauseHoldsDispatch, queuedToCancel } from './paused-work.ts';
+import { automationInFlightRun, automationWork, launchingAutomationId, pausedAutomationHold, pauseHoldsDispatch, queuedToCancel } from './paused-work.ts';
 import type { AutomationDefinition } from './types.ts';
 
 const at = '2026-11-04T15:00:00.000Z';
@@ -67,12 +67,17 @@ describe('paused automation work (#1980)', () => {
   });
 });
 
-describe('hasUnstartedAutomationRun (#2094)', () => {
-  it('counts only a queued, never-started run the automation launched', () => {
-    const queued = run('a', { status: 'queued', automationTrigger: trigger('auto') });
-    expect(hasUnstartedAutomationRun([queued], 'auto')).toBe(true);
-    expect(hasUnstartedAutomationRun([queued], 'other')).toBe(false);
-    expect(hasUnstartedAutomationRun([run('b', { status: 'running', automationTrigger: trigger('auto') })], 'auto')).toBe(false);
-    expect(hasUnstartedAutomationRun([run('c', { status: 'queued', automationTrigger: trigger('auto', 'manual') })], 'auto')).toBe(false);
+describe('automationInFlightRun', () => {
+  it('finds the newest queued or running run of the automation, by-hand runs included, never a waiting one', () => {
+    const later = '2026-11-04T16:00:00.000Z';
+    expect(automationInFlightRun([run('a', { status: 'queued', automationTrigger: trigger('auto') })], 'auto')).toMatchObject({ runId: 'a', status: 'queued', occurrenceAt: at });
+    expect(automationInFlightRun([run('a', { status: 'queued', automationTrigger: trigger('auto') })], 'other')).toBeUndefined();
+    expect(automationInFlightRun([run('b', { status: 'running', automationTrigger: trigger('auto', 'manual') })], 'auto')).toMatchObject({ runId: 'b', trigger: 'manual' });
+    expect(automationInFlightRun([run('c', { status: 'waiting', automationTrigger: trigger('auto') })], 'auto')).toBeUndefined();
+    expect(automationInFlightRun([run('d', { status: 'review', automationTrigger: trigger('auto') })], 'auto')).toBeUndefined();
+    expect(automationInFlightRun([
+      run('old', { status: 'running', automationTrigger: trigger('auto') }),
+      run('new', { status: 'running', automationTrigger: { ...trigger('auto'), occurrenceAt: later } }),
+    ], 'auto')).toMatchObject({ runId: 'new', occurrenceAt: later });
   });
 });

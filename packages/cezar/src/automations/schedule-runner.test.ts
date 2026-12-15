@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutomationStore } from './store.ts';
 import { ONCE_RETIRED_REASON, SCHEDULE_AUTO_PAUSE_AFTER, ScheduleRunner } from './schedule-runner.ts';
+import type { AutomationInFlightRun } from './paused-work.ts';
 import type { ScheduleAutomationDefinition } from './types.ts';
 
 const dirs: string[] = [];
@@ -173,20 +174,69 @@ describe('ScheduleRunner', () => {
     expect(store.get('nightly')?.enabled).toBe(false);
   });
 
-  it('coalesces an occurrence behind a never-started queued run, but not a by-hand one (#2094)', async () => {
-    const { store, definition, launch, clock } = await setup();
-    let unstarted = true;
-    const runner = new ScheduleRunner({ projectId: 'p', store, timeZone: 'UTC', launch, now: clock.now, hasUnstartedRun: () => unstarted });
-    runner.dueAt(definition);
-    clock.set(FIRST_RUN + 2_000);
-    expect(await runner.fire(definition)).toMatchObject({ result: 'skipped' });
-    expect(launch).not.toHaveBeenCalled();
-    expect(store.logs({ automationId: 'nightly' })[0]).toMatchObject({ result: 'skipped', reason: expect.stringContaining('still queued') });
-    expect(store.state('nightly')?.nextRunAt).toBe(new Date(FIRST_RUN + DAY).toISOString());
-    expect(await runner.runNow(definition)).toMatchObject({ result: 'manual' });
-    unstarted = false;
-    clock.set(FIRST_RUN + DAY + 2_000);
-    expect(await runner.fire(definition)).toMatchObject({ result: 'launched' });
+  describe('overlap guard: runs never pile up', () => {
+    // Hourly from 04:00 UTC; the 04:00 run is still running when 05:00 and 06:00 come due.
+    async function overlapping() {
+      const ctx = await setup({ type: 'hours', every: 1 });
+      let inFlight: AutomationInFlightRun | undefined;
+      const runner = new ScheduleRunner({ projectId: 'p', store: ctx.store, timeZone: 'UTC', launch: ctx.launch, now: ctx.clock.now, inFlightRun: async () => inFlight });
+      return { ...ctx, runner, setInFlight: (next: AutomationInFlightRun | undefined) => { inFlight = next; } };
+    }
+    const RUNNING: AutomationInFlightRun = { runId: 'run-1', status: 'running', occurrenceAt: new Date(FIRST_RUN).toISOString(), trigger: 'schedule' };
+
+    it('skips a round due while the previous run is still running and logs a warning', async () => {
+      const { store, definition, runner, launch, clock, setInFlight } = await overlapping();
+      runner.dueAt(definition);
+      clock.set(FIRST_RUN + 1_000);
+      expect(await runner.fire(definition)).toMatchObject({ result: 'launched', runId: 'run-1' });
+      setInFlight(RUNNING);
+      clock.set(FIRST_RUN + HOUR + 1_000);
+      const outcome = await runner.fire(definition);
+      expect(outcome).toMatchObject({ result: 'skipped', reason: 'Skipped the 05:00 run: the 04:00 run was still running.' });
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(store.logs({ automationId: 'nightly' })[0]).toMatchObject({ result: 'skipped', overlapRunId: 'run-1', reason: 'Skipped the 05:00 run: the 04:00 run was still running.' });
+      // Skipped, not queued: the timer moves on to the next round, and no receipt is reserved for 05:00.
+      expect(store.state('nightly')?.nextRunAt).toBe(new Date(FIRST_RUN + 2 * HOUR).toISOString());
+      expect(store.latestReceipts().has(`nightly:schedule:${new Date(FIRST_RUN + HOUR).toISOString()}`)).toBe(false);
+    });
+
+    it('starts the next round normally once the previous run finishes', async () => {
+      const { store, definition, runner, launch, clock, setInFlight } = await overlapping();
+      runner.dueAt(definition);
+      clock.set(FIRST_RUN + 1_000);
+      await runner.fire(definition);
+      setInFlight(RUNNING);
+      clock.set(FIRST_RUN + HOUR + 1_000);
+      await runner.fire(definition);
+      setInFlight(undefined);
+      clock.set(FIRST_RUN + 2 * HOUR + 1_000);
+      expect(await runner.fire(definition)).toMatchObject({ result: 'launched', runId: 'run-2', occurrenceAt: new Date(FIRST_RUN + 2 * HOUR).toISOString() });
+      expect(launch).toHaveBeenCalledTimes(2);
+      expect(store.logs({ automationId: 'nightly' })[0]).toMatchObject({ result: 'launched', runId: 'run-2' });
+      expect(store.state('nightly')?.nextRunAt).toBe(new Date(FIRST_RUN + 3 * HOUR).toISOString());
+    });
+
+    it('also skips a catch-up behind a queued run', async () => {
+      const { store, definition, runner, launch, clock, setInFlight } = await overlapping();
+      runner.dueAt(definition);
+      setInFlight({ ...RUNNING, status: 'queued' });
+      clock.set(FIRST_RUN + 30 * 60_000);
+      expect(await runner.fire(definition)).toMatchObject({ result: 'skipped' });
+      expect(launch).not.toHaveBeenCalled();
+      expect(store.logs({ automationId: 'nightly' })[0]).toMatchObject({ reason: 'Skipped the 04:00 run: the 04:00 run was still queued.' });
+    });
+
+    it('refuses a by-hand run (and a retry) while a run is in flight, without logging', async () => {
+      const { store, definition, runner, launch, setInFlight } = await overlapping();
+      setInFlight({ ...RUNNING, trigger: 'manual' });
+      const before = store.logs({ automationId: 'nightly' }).length;
+      expect(await runner.runNow(definition)).toEqual({ result: 'already-running', runId: 'run-1', reason: 'Already running: the 04:00 run is still running. Wait for it to finish.' });
+      expect(await runner.retry(definition, { receiptId: 'r', receiptKey: 'k', automationId: 'nightly', revision: 1, eventId: 'e', status: 'launch-error', createdAt: '', updatedAt: '' } as never)).toMatchObject({ result: 'already-running' });
+      expect(launch).not.toHaveBeenCalled();
+      expect(store.logs({ automationId: 'nightly' })).toHaveLength(before);
+      setInFlight(undefined);
+      expect(await runner.runNow(definition)).toMatchObject({ result: 'manual', runId: 'run-1' });
+    });
   });
 
   it('retries a launch-error receipt under the same receipt id', async () => {

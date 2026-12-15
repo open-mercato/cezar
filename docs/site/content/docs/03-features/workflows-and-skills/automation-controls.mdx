@@ -12,6 +12,8 @@ sources:
 ---
 Each row has Run now and Pause or Enable. Manually running a scheduled rule does not shift its next scheduled time.
 
+A scheduled rule never runs twice at once. When a round comes due while the rule's previous task is still queued or running, cezar skips that round instead of queuing it, and the execution log shows a warning such as *Skipped the 14:00 run: the 13:30 run was still running*. Consecutive skips behind the same task collapse into one row with a count. Run now refuses the same way and says the rule is already running. A task waiting on you does not hold the schedule.
+
 ## Where to find it
 
 Automations → selected rule

@@ -346,6 +346,8 @@ export const automationLogRecordSchema = z
     durationMs: z.number().int().nonnegative().optional(),
     receiptId: z.string().optional(),
     runId: z.string().optional(),
+    /** A `skipped` round: the earlier run of this automation that was still in flight. */
+    overlapRunId: z.string().optional(),
     githubNumber: z.number().int().positive().optional(),
     githubTitle: z.string().max(500).optional(),
     githubUrl: z.string().url().optional(),
