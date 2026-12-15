@@ -165,13 +165,12 @@ describe('AutomationEditor — new', () => {
     const sent = stubFetch()
     const { onSaved } = renderEditor()
     fillRequired('Shared checks', 'Check once per instant')
-    fireEvent.click(screen.getByRole('button', { name: 'Add schedule' }))
-    expect(screen.getAllByLabelText('Hour')).toHaveLength(2)
-    const secondHour = screen.getAllByLabelText('Hour')[1]
-    if (!secondHour) throw new Error('expected the added schedule hour field')
-    fireEvent.change(secondHour, { target: { value: '16' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Add schedule' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Remove schedule 3' }))
+    // The Builder (spec 2026-12-15-cron-schedules): each time that fits a classic shape stays one.
+    fireEvent.click(screen.getByRole('button', { name: '+ time' }))
+    fireEvent.change(screen.getByLabelText('Time 2'), { target: { value: '16:00' } })
+    fireEvent.click(screen.getByRole('button', { name: '+ time' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove 20:00' }))
+    expect(document.querySelector('[data-slot="schedule-sentence"]')?.textContent).toBe('Every day at 04:00 and 16:00')
     fireEvent.click(saveButton())
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
     const body = sent.find(request => request.method === 'POST')?.body
@@ -194,9 +193,9 @@ describe('AutomationEditor — new', () => {
     expect(screen.getByRole('button', { name: 'Hide templates' })).not.toBeNull()
     expect(saveButton().textContent).toContain('Save paused')
     expect((saveButton() as HTMLButtonElement).disabled).toBe(true)
-    expect(document.querySelector('[data-slot="editor-cron"]')?.textContent).toBe('0 4 * * *')
-    expect(screen.getByText('Europe/Warsaw')).not.toBeNull()
-    expect(document.querySelectorAll('[data-slot="next-run"]')).toHaveLength(5)
+    expect(screen.getByRole('button', { name: /Cron & time zone/ }).textContent).toContain('0 4 * * * · this machine')
+    expect(screen.getByText('Europe/Warsaw · this machine')).not.toBeNull()
+    expect(document.querySelectorAll('[data-slot="schedule-run"]')).toHaveLength(5)
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Nightly bump' } })
     expect((saveButton() as HTMLButtonElement).disabled).toBe(true)
@@ -244,8 +243,8 @@ describe('AutomationEditor — new', () => {
     const { onSaved } = renderEditor()
     fillRequired()
     fireEvent.click(screen.getByRole('button', { name: 'Weekly' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Fri' }))
-    fireEvent.change(screen.getByLabelText('Hour'), { target: { value: '16' } })
+    for (const day of ['Monday', 'Tuesday', 'Wednesday', 'Thursday']) fireEvent.click(screen.getByRole('button', { name: day }))
+    fireEvent.change(screen.getByLabelText('Time 1'), { target: { value: '16:00' } })
     fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }))
     fireEvent.click(saveButton())
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
@@ -371,8 +370,8 @@ describe('AutomationEditor — new', () => {
     expect(screen.getByRole('button', { name: 'Start from a template' })).not.toBeNull()
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Flaky test hunt')
     expect((screen.getByLabelText('Prompt') as HTMLInputElement).value).toBe('Run the suite 5×, quarantine intermittent tests, open an issue per test.')
-    expect(screen.getByRole('button', { name: 'Tue' }).getAttribute('aria-pressed')).toBe('true')
-    expect(document.querySelector('[data-slot="editor-cron"]')?.textContent).toBe('0 2 * * 2')
+    expect(screen.getByRole('button', { name: 'Tuesday' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: /Cron & time zone/ }).textContent).toContain('0 2 * * 2')
     expect(screen.getByRole('switch', { name: 'Dispatch' }).getAttribute('aria-checked')).toBe('true')
     expect(document.querySelector('[data-slot="editor-dispatch-hint"]')?.textContent).toBe('≤ 9 agents')
     // Built-in templates name no workflow, so the cockpit default (no skill = quick-task) stays.
@@ -417,7 +416,7 @@ describe('AutomationEditor — new', () => {
     expect(alert.textContent).toContain('schedule: hour must be at most 23')
     // Rendered inside the When section, right after the schedule fields.
     const section = alert.closest('[data-slot="editor-section"]')
-    expect(section?.contains(document.querySelector('[data-slot="editor-schedule"]'))).toBe(true)
+    expect(section?.contains(document.querySelector('[data-slot="schedule-editor"]'))).toBe(true)
   })
 
   it('copies the CLI line and cancels back to the list', async () => {

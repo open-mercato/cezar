@@ -149,6 +149,8 @@ export class AutomationStore {
         // #1818: an old client's explicit single schedule REPLACES the union. Retaining an
         // unknown list would make its successful edit leave hidden triggers firing.
         ...(input.schedule && input.schedules === undefined ? { schedules: undefined } : {}),
+        // Likewise a schedule edit without a zone goes back to the machine's clock.
+        ...(input.schedule && input.timeZone === undefined ? { timeZone: undefined } : {}),
         ...(Array.isArray(input.schedules) ? { schedule: input.schedule ?? input.schedules[0] } : {}),
         id,
         revision: current.revision + 1,
@@ -161,7 +163,8 @@ export class AutomationStore {
       // an edit would skip the widening re-poll that makes the narrowed filter take effect, so the very
       // remediation the log prescribes would silently do nothing (#982).
       if (this.state(id)) {
-        const timingChanged = JSON.stringify(schedulesOf(current)) !== JSON.stringify(schedulesOf(definition));
+        const timingChanged = JSON.stringify(schedulesOf(current)) !== JSON.stringify(schedulesOf(definition))
+          || current.timeZone !== definition.timeZone;
         this.setState(id, (state) => ({ ...state, revision: definition.revision, pinnedCursor: undefined,
           ...(timingChanged ? { nextRunAt: undefined, previewHeldOccurrenceAt: undefined } : {}),
         }));

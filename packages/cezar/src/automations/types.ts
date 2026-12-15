@@ -133,6 +133,8 @@ export const automationDefinitionObjectSchema = z
     trackerTrigger: trackerTriggerSchema.optional(),
     schedule: automationScheduleSchema.optional(),
     schedules: automationSchedulesSchema.optional(),
+    /** IANA zone the schedules run in (spec 2026-12-15-cron-schedules); absent = the machine's. */
+    timeZone: z.string().max(100).optional().catch(undefined),
     task: automationTaskSchema,
     deferredStart: deferredStartStateSchema.optional(),
     /** A script that runs before the agent (spec 2026-12-15-automation-prepare-scripts). Stored

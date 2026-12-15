@@ -1,5 +1,5 @@
 import { BellIcon, BotIcon, BrainIcon, ClockIcon, MessageSquareTextIcon, OctagonXIcon, PlugIcon, PlusIcon, RefreshCwIcon, ReplyIcon, SettingsIcon, TerminalIcon, Trash2Icon, UserRoundIcon } from 'lucide-react'
-import { useCallback, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useCallback, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 
 import { checkManager, useDeleteManager, useUpdateManager } from '@/api/managers'
 import {
@@ -16,6 +16,8 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { IntegerStepper } from '@/components/integer-stepper'
+import { ScheduleEditor } from '@/components/schedule-editor'
+import { fallbackEveryMinutes, scheduleForInterval } from '@/lib/schedule-builder'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -25,7 +27,7 @@ import { enterInsertsNewline } from '@/lib/enter-key'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toaster'
 import { ManagerAvatar, PERSONA_CHOICES } from './manager-avatar'
-import { MANAGER_QUICK_PROMPTS_MAX, type ManagerMascot, type ManagerQuickPrompt, type ManagerSummary, type UpdateManagerInput } from '@open-mercato/cezar-api-client'
+import { MANAGER_QUICK_PROMPTS_MAX, scheduleTimingIssue, type ManagerMascot, type ManagerQuickPrompt, type ManagerSummary, type UpdateManagerInput } from '@open-mercato/cezar-api-client'
 
 import { MascotPicker } from './mascot-picker'
 
@@ -36,7 +38,7 @@ import { ShellAccessDialog } from './manager-shell-access'
 import { PICKER_TRIGGER, RefreshPicker, ProjectsPicker, type ManagerPatch } from './manager-pickers'
 import { ManagerAgentDialog } from './manager-agent-dialog'
 import { activityMenuLabel, useManagerActivityActions } from './manager-activity'
-import { isInactive } from '@/lib/managers'
+import { isInactive, jobCadenceLabel } from '@/lib/managers'
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -45,11 +47,66 @@ type JobDraft = NonNullable<UpdateManagerInput['jobs']>[number]
 /** Header and footer stay put while the body scrolls: on a phone Save must not sit below a long form. */
 const SCROLLING_DIALOG = 'grid max-h-[85dvh] grid-rows-[auto_minmax(0,1fr)_auto]'
 
-const newJob = (): JobDraft => ({ name: '', prompt: '', everyMinutes: 60, enabled: true })
+/** A new job starts on the Builder's opening schedule: weekdays at 09:00 (spec 2026-12-15-cron-schedules). */
+const newJob = (): JobDraft => ({ name: '', prompt: '', everyMinutes: 1440, schedules: [{ type: 'weekdays', hour: 9, minute: 0 }], enabled: true })
 
-/** A saved prompt must name itself and say something; `everyMinutes` is the contract's range. */
-export function jobIsValid(job: JobDraft): boolean {
-  return job.name.trim() !== '' && job.prompt.trim() !== '' && Number.isInteger(job.everyMinutes) && job.everyMinutes >= 5 && job.everyMinutes <= 10_080
+function jobScheduleIsValid(schedules: JobDraft['schedules'], timeZone: string): boolean {
+  if (!schedules?.length) return true
+  return !schedules.some((schedule) => schedule.type === 'once') && scheduleTimingIssue({ schedules }, timeZone) === null
+}
+
+/** A saved prompt must name itself and say something; `everyMinutes` is the contract's range; a schedule must be runnable. */
+export function jobIsValid(job: JobDraft, scheduleValid?: boolean): boolean {
+  if (job.name.trim() === '' || job.prompt.trim() === '') return false
+  if (!Number.isInteger(job.everyMinutes) || job.everyMinutes < 5 || job.everyMinutes > 10_080) return false
+  return scheduleValid ?? jobScheduleIsValid(job.schedules, job.timeZone ?? machineZone())
+}
+
+const machineZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+
+/**
+ * A job's "when": an interval counted from its last run, or a wall-clock schedule in the Builder
+ * (spec 2026-12-15-cron-schedules). Either one switches to the other.
+ */
+function JobWhen({ job, onChange }: { job: JobDraft; onChange: (next: Partial<JobDraft>) => void }) {
+  const [open, setOpen] = useState(() => !job.id)
+  if (!job.schedules?.length) {
+    return (
+      <span data-slot="manager-job-interval" className="flex flex-wrap items-center gap-2 text-label text-muted-foreground">
+        Every
+        <IntegerStepper
+          aria-label="Job interval in minutes"
+          value={job.everyMinutes}
+          min={5}
+          max={10_080}
+          onCommit={(next) => onChange({ everyMinutes: next ?? 5 })}
+        />
+        minutes, counted from its last run.
+        <Button type="button" variant="outline" size="sm" onClick={() => { onChange({ schedules: scheduleForInterval(job.everyMinutes) }); setOpen(true) }}>Set a schedule</Button>
+      </span>
+    )
+  }
+  const toInterval = <Button type="button" variant="ghost" size="sm" onClick={() => onChange({ schedules: undefined, timeZone: undefined })}>Use an interval instead</Button>
+  if (!open) {
+    return (
+      <p data-slot="manager-job-when" className="m-0 flex flex-wrap items-center gap-2 text-label text-muted-foreground">
+        {jobCadenceLabel(job).replace(/^./, (c) => c.toUpperCase())}
+        <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(true)}>Change</Button>
+        {toInterval}
+      </p>
+    )
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      <ScheduleEditor
+        allowOnce={false}
+        machineTimeZone={machineZone()}
+        value={{ schedules: job.schedules, ...(job.timeZone ? { timeZone: job.timeZone } : {}) }}
+        onChange={(value) => onChange({ schedules: value.schedules, timeZone: value.timeZone, everyMinutes: fallbackEveryMinutes(value.schedules) })}
+      />
+      <span className="self-start">{toInterval}</span>
+    </div>
+  )
 }
 
 export function JobsDialog({
@@ -66,8 +123,14 @@ export function JobsDialog({
   onCloseAutoFocus?: (event: Event) => void
 }) {
   const [jobs, setJobs] = useState<JobDraft[]>(() =>
-    manager.jobs.map(({ id, name, prompt, everyMinutes, enabled }) => ({ id, name, prompt, everyMinutes, enabled })))
+    manager.jobs.map(({ id, name, prompt, everyMinutes, schedules, timeZone, enabled }) => ({ id, name, prompt, everyMinutes, ...(schedules?.length ? { schedules } : {}), ...(timeZone ? { timeZone } : {}), enabled })))
   const [saving, setSaving] = useState(false)
+  const fallbackZone = machineZone()
+  const timingKey = JSON.stringify(jobs.map(({ schedules, timeZone }) => [schedules, timeZone]))
+  const validSchedules = useMemo(
+    () => jobs.map(({ schedules, timeZone }) => jobScheduleIsValid(schedules, timeZone ?? fallbackZone)),
+    [timingKey, fallbackZone], // eslint-disable-line react-hooks/exhaustive-deps
+  )
   const patch = (index: number, next: Partial<JobDraft>) =>
     setJobs((current) => current.map((job, at) => (at === index ? { ...job, ...next } : job)))
   const save = () => {
@@ -119,17 +182,7 @@ export function JobsDialog({
                 value={job.prompt}
                 onChange={(event) => patch(index, { prompt: event.target.value })}
               />
-              <span className="flex items-center gap-2 text-label text-muted-foreground">
-                Every
-                <IntegerStepper
-                  aria-label="Job interval in minutes"
-                  value={job.everyMinutes}
-                  min={5}
-                  max={10_080}
-                  onCommit={(next) => patch(index, { everyMinutes: next ?? 5 })}
-                />
-                minutes
-              </span>
+              <JobWhen job={job} onChange={(next) => patch(index, next)} />
             </fieldset>
           ))}
           <Button
@@ -146,7 +199,7 @@ export function JobsDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button disabled={saving || !jobs.every(jobIsValid)} onClick={save}>Save jobs</Button>
+          <Button disabled={saving || !jobs.every((job, index) => jobIsValid(job, validSchedules[index]))} onClick={save}>Save jobs</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

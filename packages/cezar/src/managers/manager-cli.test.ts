@@ -749,6 +749,18 @@ describe('cez manager', () => {
     expect(logs.join()).toContain('Pass --goal <goal id>');
   });
 
+  it('job add --cron proposes wall-clock schedules, and refuses a bad one before any request', async () => {
+    const { run, calls } = harness();
+    expect(await run('job', 'add', '--name', 'Report', '--cron', '0 18 L * *', '--cron', '0 9 * * 1-5', '--tz', 'Europe/Warsaw', 'Summarize')).toBe(0);
+    expect(calls.at(-1)?.body).toMatchObject({ action: { type: 'add-job', everyMinutes: 1440, timeZone: 'Europe/Warsaw',
+      schedules: [{ type: 'cron', expr: '0 18 L * *' }, { type: 'weekdays', hour: 9, minute: 0 }] } });
+    const bad = harness();
+    expect(await bad.run('job', 'add', '--name', 'R', '--cron', '* * * * *', 'x')).toBe(1);
+    expect(await bad.run('job', 'add', '--name', 'R', '--cron', '0 9 * * 1', '--every', '60', 'x')).toBe(1);
+    expect(bad.errors.join('\n')).toMatch(/every 5 minutes[\s\S]*not both/);
+    expect(bad.calls.filter((call) => call.method === 'POST')).toEqual([]);
+  });
+
   it('job add carries the goal it serves: --goal, else this goal chat', async () => {
     const named = harness();
     expect(await named.run('job', 'add', '--name', 'Digest', '--every', '60', '--goal', 'deps-goal', 'Summarize')).toBe(0);

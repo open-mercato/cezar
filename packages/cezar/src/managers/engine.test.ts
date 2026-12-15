@@ -4050,6 +4050,65 @@ describe('ManagerEngine', () => {
       expect(store.get(id)?.jobs[0]?.lastRunAt).toBeDefined();
     });
 
+    it('a cron job runs at its wall-clock time, not on its interval (spec 2026-12-15-cron-schedules)', async () => {
+      // Monday 08:00 UTC; the job runs weekdays at 09:00 UTC.
+      let now = Date.parse('2026-11-02T08:00:00.000Z');
+      const engine = makeEngine({ now: () => now });
+      const id = await create(engine, 0);
+      await engine.update(id, { jobs: [{ name: 'Standup', prompt: 'Post the standup', everyMinutes: 1440, schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }], timeZone: 'UTC', enabled: true }] });
+      backend.scripts.push(say('posted'), say('posted again'));
+      engine.tick();
+      await settled(engine);
+      expect(backend.specs).toHaveLength(0);
+      now = Date.parse('2026-11-02T09:00:30.000Z');
+      engine.tick();
+      await settled(engine);
+      expect(backend.specs).toHaveLength(1);
+      // Due again the next weekday at 09:00, not 1440 minutes after the run.
+      now = Date.parse('2026-11-03T08:59:00.000Z');
+      engine.tick();
+      await settled(engine);
+      expect(backend.specs).toHaveLength(1);
+      now = Date.parse('2026-11-03T09:00:10.000Z');
+      engine.tick();
+      await settled(engine);
+      expect(backend.specs).toHaveLength(2);
+    });
+
+    it.each(['new', 'converted'] as const)('a %s scheduled job starts counting at the time its schedule was set', async (kind) => {
+      let now = Date.parse('2026-11-02T08:00:00Z');
+      const engine = makeEngine({ now: () => now });
+      const id = await create(engine, 0);
+      const interval = { name: 'Digest', prompt: 'Check the queue', everyMinutes: 1440 };
+      if (kind === 'converted') {
+        await engine.update(id, { jobs: [{ ...interval, id: 'digest', enabled: false }] });
+      }
+
+      now = Date.parse('2026-11-02T10:00:00Z');
+      await engine.update(id, { jobs: [{
+        ...interval, id: 'digest', enabled: true, schedules: [{ type: 'daily', hour: 9 }], timeZone: 'UTC',
+      }] });
+      expect(store.get(id)?.jobs[0]?.scheduledSince).toBe('2026-11-02T10:00:00.000Z');
+      backend.scripts.push(say('Checked'));
+      engine.tick();
+      await settled(engine);
+      expect(backend.specs).toHaveLength(0);
+
+      now = Date.parse('2026-11-03T09:00:00Z');
+      engine.tick();
+      await settled(engine);
+      expect(backend.specs).toHaveLength(1);
+    });
+
+    it('refuses a job schedule that runs more often than every five minutes or never', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const job = (expr: string) => ({ jobs: [{ name: 'J', prompt: 'x', everyMinutes: 60, schedules: [{ type: 'cron' as const, expr }], enabled: true }] });
+      expect(await engine.update(id, job('* * * * *'))).toMatchObject({ status: 400, error: expect.stringContaining('every 5 minutes') });
+      expect(await engine.update(id, job('0 0 30 2 *'))).toMatchObject({ status: 400, error: expect.stringContaining('never runs') });
+      expect(await engine.update(id, { jobs: [{ ...job('0 9 * * *').jobs[0]!, timeZone: 'Mars/Olympus' }] })).toMatchObject({ status: 400 });
+    });
+
     it('Run now on a job already queued by its schedule marks that run manual', async () => {
       let now = Date.parse('2026-10-31T12:00:00.000Z');
       const engine = makeEngine({ now: () => now });

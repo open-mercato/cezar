@@ -8,6 +8,8 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
 import type { GoalItemRemovalCompleteResponse, GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskFiles, ManagerTaskLog, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
+import { scheduleFromCron, type AutomationSchedule } from '@open-mercato/cezar-contract';
+import { jobScheduleIssue } from './job-schedule.ts';
 import { GOAL_CHECKLIST_ORDER_MAX, GOAL_COLORS, goalColorSchema, isGoalTryItTarget, type ManagerFailureCallResponse, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager, type ProposeGoalCompletionResponse } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
@@ -79,7 +81,7 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  what it creates posts each run's result to this chat
                                                  (--report-mode failure-only|none, --no-report; change
                                                  it later with: report <id> --mode m | --unlink)
-  cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"
+  cez manager job add --name <name> (--every <minutes> | --cron "<expr>" [--tz <zone>]) [--goal <goal id>] "<prompt>"
                                                  proposes a job; the user approves it in the chat
   cez manager job list | job run <id> | job remove <id>
   cez manager propose-action --connector <key> --tool <tool> --args '<json>' [--reason "…"]
@@ -277,11 +279,15 @@ change it later with: report <id> --mode m | --unlink). See cez automation schem
   job: `cez manager job add|list|run|remove   (each takes --help)
 
 Saved prompts this manager runs on a cadence.`,
-  'job add': `cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"
+  'job add': `cez manager job add --name <name> (--every <minutes> | --cron "<expr>"... [--tz <zone>]) [--goal <goal id>] "<prompt>"
 
 Proposes a saved job; the user approves it in the chat.
   --name <name>        its name
-  --every <minutes>    how often it runs (5 to 10080)
+  --every <minutes>    how often it runs (5 to 10080), counted from its last run
+  --cron "<expr>"      runs at wall-clock times instead: a standard five-field cron expression,
+                       e.g. "0 9 * * 1-5" (weekdays 09:00) or "0 8 L * *" (last day of the month);
+                       repeat it for several (at most 16). Runs at most every 5 minutes.
+  --tz <zone>          the IANA zone --cron runs in (default: this machine's)
   --goal <goal id>     the goal it serves; approving links it there so the goal's page shows it
                        (default: this goal chat's goal). From the workspace chat, always pass the
                        goal you created or picked for it.`,
@@ -1372,13 +1378,24 @@ export async function runManagerCommand(
           return 0;
         }
         if (sub === 'add') {
-          const { values, positionals } = parse('job add', jobArgs, { name: { type: 'string' }, every: { type: 'string' }, goal: { type: 'string' } }, true);
+          const { values, positionals } = parse('job add', jobArgs, { name: { type: 'string' }, every: { type: 'string' }, cron: { type: 'string', multiple: true }, tz: { type: 'string' }, goal: { type: 'string' } }, true);
           const prompt = positionals.join(' ').trim();
-          const everyMinutes = Number(values.every);
-          if (!values.name || !prompt || !Number.isInteger(everyMinutes)) fail('usage: cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"');
+          const crons = values.cron ?? [];
+          if (crons.length && values.every) fail('give --every <minutes> OR --cron "<expr>", not both');
+          if (values.tz && !crons.length) fail('--tz applies to --cron only');
+          // A scheduled job still stores a daily interval, so an older cezar can read it.
+          const everyMinutes = crons.length ? 1440 : Number(values.every);
+          if (!values.name || !prompt || !Number.isInteger(everyMinutes)) fail('usage: cez manager job add --name <name> (--every <minutes> | --cron "<expr>" [--tz <zone>]) [--goal <goal id>] "<prompt>"');
+          const schedules = crons.map((expr) => {
+            const result = scheduleFromCron(expr);
+            if ('error' in result) fail(`--cron "${expr}": ${result.error}`);
+            return (result as { schedule: AutomationSchedule }).schedule;
+          });
+          const scheduleIssue = crons.length ? jobScheduleIssue({ schedules, ...(values.tz ? { timeZone: values.tz } : {}) }) : null;
+          if (scheduleIssue) fail(`--cron: ${scheduleIssue}`);
           // In a goal chat the job serves that goal; without one it stays a workspace job until linked.
           const goalId = values.goal?.trim() || env.CEZ_GOAL_ID;
-          await propose({ action: { type: 'add-job', name: values.name, prompt, everyMinutes, ...(goalId ? { goalId } : {}) } }, `the job ${values.name}`);
+          await propose({ action: { type: 'add-job', name: values.name, prompt, everyMinutes, ...(schedules.length ? { schedules } : {}), ...(values.tz ? { timeZone: values.tz } : {}), ...(goalId ? { goalId } : {}) } }, `the job ${values.name}`);
           if (!goalId) io.log('no goal named: approval links it only to a recurring goal with no routines that clearly fits it. Pass --goal <goal id> to choose the goal it serves');
           return 0;
         }

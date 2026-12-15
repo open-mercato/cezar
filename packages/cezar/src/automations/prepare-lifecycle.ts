@@ -21,6 +21,7 @@ export function samePrepareRun(original: AutomationDefinition, current: Automati
     && (!original.enabled || current.enabled)
     && isDeepStrictEqual(original.prepare, current.prepare)
     && isDeepStrictEqual(original.task, current.task)
+    && original.timeZone === current.timeZone
     && isDeepStrictEqual(schedulesOf(original), schedulesOf(current));
 }
 

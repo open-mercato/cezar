@@ -180,6 +180,8 @@ export const automationDefinitionSchema = z.object({
   trackerTrigger: trackerTriggerSchema.optional(),
   schedule: automationScheduleSchema.optional(),
   schedules: automationSchedulesSchema.optional(),
+  /** IANA zone the schedules run in (spec 2026-12-15-cron-schedules); absent = the machine's own. */
+  timeZone: z.string().max(100).optional(),
   // Composer-deferred tasks retain the full run dispatch intent. Keep this response-only:
   // ordinary automation inputs and templates still expose only their own dispatch settings.
   task: automationTaskSchema.extend({
@@ -481,6 +483,7 @@ export const automationTemplateSchema = z.object({
   trackerTrigger: trackerTriggerSchema.optional(),
   schedule: automationScheduleSchema.optional(),
   schedules: automationSchedulesSchema.optional(),
+  timeZone: z.string().max(100).optional(),
   events: z.array(automationEventSchema).optional(),
   intervalSeconds: z.number().optional(),
   /** `github` kind only. A copy without them would launch for every item. */

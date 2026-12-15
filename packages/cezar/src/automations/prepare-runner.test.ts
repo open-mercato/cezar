@@ -22,7 +22,7 @@ const ran = (stdout: string, exitCode = 0, agentWhen: PrepareAgentWhen = 'output
   outcome: judgePrepare({ agentWhen, output }, { exitCode, timedOut: false, durationMs: 1_200, stdout, stdoutOverflow: false, stderr }),
 });
 
-async function setup(options: { agentWhen?: PrepareAgentWhen; prompt?: string; round?: PrepareExecutor; lifecycle?: PrepareLifecycle; schedule?: ScheduleAutomationDefinition['schedule'] } = {}) {
+async function setup(options: { agentWhen?: PrepareAgentWhen; prompt?: string; round?: PrepareExecutor; lifecycle?: PrepareLifecycle; schedule?: ScheduleAutomationDefinition['schedule']; timeZone?: string } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'cezar-prepare-runner-'));
   dirs.push(dir);
   let now = T0;
@@ -30,6 +30,7 @@ async function setup(options: { agentWhen?: PrepareAgentWhen; prompt?: string; r
   const store = AutomationStore.open(dir, { now: () => new Date(now) });
   const definition = store.create({
     name: 'Review new PRs', enabled: true, kind: 'schedule', schedule: options.schedule ?? { type: 'daily', hour: 4, minute: 0 },
+    ...(options.timeZone ? { timeZone: options.timeZone } : {}),
     task: { prompt: options.prompt ?? 'Review these: {{script.output}}' },
     prepare: { run: 'scripts/new-prs.sh', agentWhen: options.agentWhen ?? 'output' },
   }, 'prs') as ScheduleAutomationDefinition;
@@ -125,14 +126,16 @@ describe('ScheduleRunner with a prepare script', () => {
     expect(reopened.state(definition.id)?.previewHeldOccurrenceAt).toBeUndefined();
   });
 
-  it.each(['pause', 'shutdown'] as const)('retires a stopped one-time schedule on %s and preserves only a shutdown retry', async (stop) => {
+  it.each(['pause', 'shutdown'] as const)('retires a stopped pinned one-time schedule on %s and preserves only a shutdown retry', async (stop) => {
     const lifecycle = new PrepareLifecycle();
     const { store, definition, runner, launch } = await setup({
       lifecycle,
-      schedule: { type: 'once', date: '2026-09-14', hour: 4, minute: 0 },
+      schedule: { type: 'once', date: '2026-09-14', hour: 13, minute: 0 },
+      timeZone: 'Asia/Tokyo',
       round: async (_definition, _occurrence, _state, signal) =>
         new Promise(resolve => signal!.addEventListener('abort', () => resolve(ran('partial output')), { once: true })),
     });
+    expect(runner.dueAt(definition)).toBe(FIRST_RUN);
     const running = await runner.fire(definition);
     if (stop === 'pause') {
       store.update(definition.id, definition.revision, { ...definition, enabled: false });
@@ -204,13 +207,22 @@ describe('ScheduleRunner with a prepare script', () => {
     expect(store.state('prs')?.lastWorkAt).toBeUndefined();
   });
 
-  it('starts the agent with the script output when it found work, and moves lastWorkAt', async () => {
-    const { store, definition, launch, runner } = await setup();
+  it('starts the agent with the script output on a pinned cron and moves lastWorkAt', async () => {
+    const { store, definition, launch, runner } = await setup({
+      schedule: { type: 'cron', expr: '0 13 14,15 9 *' },
+      timeZone: 'Asia/Tokyo',
+    });
+    expect(runner.dueAt(definition)).toBe(FIRST_RUN);
     const done = await settle(await runner.fire(definition));
     expect(done).toMatchObject({ result: 'launched', runId: 'run-1' });
     expect(launch).toHaveBeenCalledWith(definition, expect.objectContaining({ prepared: expect.objectContaining({ verdict: 'work', output: '[{"number": 7}]' }) }), expect.any(String));
-    expect(store.logs({ automationId: 'prs' })[0]).toMatchObject({ result: 'launched', runId: 'run-1', script: { verdict: 'work', agentStarted: true } });
+    expect(store.logs({ automationId: 'prs' })[0]).toMatchObject({
+      result: 'launched', runId: 'run-1',
+      reason: expect.stringMatching(/13:00.*The script found work/),
+      script: { verdict: 'work', agentStarted: true },
+    });
     expect(store.state('prs')?.lastWorkAt).toBe(new Date(FIRST_RUN).toISOString());
+    expect(runner.dueAt(definition)).toBe(FIRST_RUN + DAY);
   });
 
   it('fails without an agent when the script exits non-zero and the agent waits for output', async () => {
