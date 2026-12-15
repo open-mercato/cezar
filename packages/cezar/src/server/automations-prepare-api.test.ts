@@ -139,7 +139,7 @@ describe('automation API — prepare scripts', () => {
     const { id, revision } = await create(server);
     const route = `/api/v1/automations/${id}`;
     const review = async () => {
-      const { files }: AutomationScriptFilesResponse = await (await apiRequest(server, `${route}/script`)).json();
+      const { files } = (await (await apiRequest(server, `${route}/script`)).json()) as AutomationScriptFilesResponse;
       return { revision, pins: files.map(({ path, sha256 }) => ({ path, sha256 })) };
     };
     const scriptReview = await review();
