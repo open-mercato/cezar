@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { sharedRound } from './backend-detect.ts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cachedProbe, FOUND_PROBE_TTL_MS, MISSING_PROBE_TTL_MS, sharedRound } from './backend-detect.ts';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -40,5 +40,57 @@ describe('sharedRound', () => {
     expect(calls).toBe(2);
     pending[1]!.resolve('after install');
     await expect(fresh).resolves.toBe('after install');
+  });
+});
+
+describe('cachedProbe', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('reuses a found CLI for 10 minutes instead of re-spawning it on every health tick', async () => {
+    let t = 0;
+    const probe = vi.fn(async () => ({ name: 'codex' as const, available: true, version: '1.0.0' }));
+    const cached = cachedProbe(probe, () => t);
+    await cached.get();
+    t = 5_000; await cached.get();
+    t = FOUND_PROBE_TTL_MS - 1; await cached.get();
+    expect(probe).toHaveBeenCalledTimes(1);
+    t = FOUND_PROBE_TTL_MS + 1; await cached.get();
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-probes a missing CLI after a minute, so an install shows up soon', async () => {
+    let t = 0;
+    const probe = vi.fn(async () => ({ name: 'codex' as const, available: false }));
+    const cached = cachedProbe(probe, () => t);
+    await cached.get();
+    t = MISSING_PROBE_TTL_MS - 1; await cached.get();
+    expect(probe).toHaveBeenCalledTimes(1);
+    t = MISSING_PROBE_TTL_MS + 1; await cached.get();
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-probes when PATH or a CEZ_* override changes, and after invalidate()', async () => {
+    const probe = vi.fn(async () => ({ name: 'codex' as const, available: true }));
+    const cached = cachedProbe(probe, () => 0);
+    await cached.get();
+    vi.stubEnv('CEZ_CODEX_BIN', '/fixture/bin/codex');
+    await cached.get();
+    expect(probe).toHaveBeenCalledTimes(2);
+    cached.invalidate();
+    await cached.get();
+    expect(probe).toHaveBeenCalledTimes(3);
+  });
+
+  it('never caches a probe that began before invalidate()', async () => {
+    let resolveOld!: (value: { name: 'codex'; available: boolean }) => void;
+    const probe = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
+      .mockResolvedValue({ name: 'codex', available: true, version: '2.0.0' });
+    const cached = cachedProbe(probe, () => 0);
+    const old = cached.get();
+    cached.invalidate();
+    resolveOld({ name: 'codex', available: false });
+    await old;
+    expect((await cached.get()).version).toBe('2.0.0');
   });
 });

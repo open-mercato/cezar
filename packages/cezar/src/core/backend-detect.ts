@@ -40,6 +40,7 @@ export function detectEnvironment(): Promise<BackendCheck[]> {
  *  that began before the CLI changed. */
 export function invalidateEnvironment(): void {
   environmentRound.invalidate();
+  for (const probe of cachedProbes) probe.invalidate();
 }
 
 /** Concurrent callers share one in-flight `probe` (at boot the banner and health's pre-warm ask
@@ -61,25 +62,46 @@ export function sharedRound<T>(probe: () => Promise<T>): { get(): Promise<T>; in
   };
 }
 
-const environmentRound = sharedRound(() => probeAll());
+/** A found CLI is re-probed every 10 minutes, a missing one every minute: the health topic asks
+ *  every 5 s, and re-spawning every agent CLI's `--version` on each tick kept the server busy. */
+export const FOUND_PROBE_TTL_MS = 10 * 60_000;
+export const MISSING_PROBE_TTL_MS = 60_000;
 
-function probeAll(): Promise<BackendCheck[]> {
-  return Promise.all([
-    probeClaude(),
-    probeCodex(),
-    probeOpencode(),
-    probeCursor(),
-    probePi(),
-    probeJunie(),
-    probeAntigravity(),
-    probeCopilot(),
-    probeOmp(),
-    probeGemini(),
-    probeKimi(),
-    probeGh(),
-    probeGit(),
-  ]);
+/** What decides a probe's answer besides the binary itself: PATH and the `CEZ_*` overrides. */
+function probeEnvKey(env: NodeJS.ProcessEnv = process.env): string {
+  return JSON.stringify([env.PATH ?? '', ...Object.keys(env).filter((key) => key.startsWith('CEZ_')).sort().map((key) => [key, env[key]])]);
 }
+
+/** One probe's last answer, reused until its TTL or an env change; `invalidate` forgets it. */
+export function cachedProbe(probe: () => Promise<BackendCheck>, now: () => number = Date.now): { get(): Promise<BackendCheck>; invalidate(): void } {
+  let cached: { at: number; key: string; check: BackendCheck } | undefined;
+  let generation = 0;
+  const round = sharedRound(probe);
+  return {
+    get() {
+      const key = probeEnvKey();
+      const ttl = cached?.check.available ? FOUND_PROBE_TTL_MS : MISSING_PROBE_TTL_MS;
+      if (cached && cached.key === key && now() - cached.at < ttl) return Promise.resolve(cached.check);
+      const started = generation;
+      return round.get().then((check) => {
+        if (started === generation) cached = { at: now(), key, check };
+        return check;
+      });
+    },
+    invalidate() {
+      generation++;
+      cached = undefined;
+      round.invalidate();
+    },
+  };
+}
+
+const cachedProbes = [
+  probeClaude, probeCodex, probeOpencode, probeCursor, probePi, probeJunie, probeAntigravity,
+  probeCopilot, probeOmp, probeGemini, probeKimi, probeGh, probeGit,
+].map((probe) => cachedProbe(probe));
+
+const environmentRound = sharedRound(() => Promise.all(cachedProbes.map((probe) => probe.get())));
 
 async function probeClaude(): Promise<BackendCheck> {
   if (process.env.CEZ_DRY_RUN === '1') {
