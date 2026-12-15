@@ -860,6 +860,7 @@ export class ManagerEngine {
   /** Merge cards whose Resolve conflicts is being checked now, and when each was last checked. */
   private readonly resolveChecking = new Set<string>();
   private readonly resolveCheckedAt = new Map<string, number>();
+  private readonly resolveEndedAgain = new Set<string>();
   private started = false;
   private disposed = false;
 
@@ -6663,9 +6664,23 @@ export class ManagerEngine {
       for (const message of this.deps.store.messages(manager.id)) {
         if (message.kind !== 'action' || message.status !== 'pending' || !message.resolveConflicts) continue;
         const { projectId: p, runId: r, failed } = message.resolveConflicts;
-        if (p === projectId && r === runId && !failed) void this.checkResolve(manager.id, message.id, true);
+        if (p === projectId && r === runId && !failed) void this.checkResolve(manager.id, message.id, true, true);
       }
     }
+  }
+
+  /**
+   * The head the resolving task ended on: `undefined` while it still works (or its project is
+   * unknown), `null` once it ended but its tree or its record is gone, or `rev-parse` failed.
+   */
+  private async endedHead(resolve: ManagerResolveConflicts): Promise<string | null | undefined> {
+    const source = (await this.deps.projects()).find((candidate) => candidate.id === resolve.projectId);
+    if (!source) return undefined;
+    const run = source.runs().find((candidate) => candidate.id === resolve.runId);
+    if (!run) return null;
+    if (!resolveEnded(run, resolve.startedAt)) return undefined;
+    const tree = taskTreeOf(run, source.root);
+    return (tree ? await worktreeHead(tree) : undefined) ?? null;
   }
 
   /** Every resolving card, at most once a minute each: GitHub computes mergeability lazily. */
@@ -6683,14 +6698,20 @@ export class ManagerEngine {
    * Where a card's Resolve conflicts stands: mergeable again marks it resolved (and merges it, when
    * the user asked to); still conflicting after its task ended marks it failed. Never throws.
    */
-  async checkResolve(id: string, actionId: string, refresh: boolean): Promise<void> {
-    if (this.resolveChecking.has(actionId)) return;
+  async checkResolve(id: string, actionId: string, refresh: boolean, ended = false): Promise<void> {
+    if (this.resolveChecking.has(actionId)) {
+      // A task end must not be lost to a check already under way: it runs again after it.
+      if (ended) this.resolveEndedAgain.add(actionId);
+      return;
+    }
     this.resolveChecking.add(actionId);
     this.resolveCheckedAt.set(actionId, this.now());
     try {
       const card = this.deps.store.message(id, actionId);
       if (card?.kind !== 'action' || card.action.type !== 'merge-pr' || card.status !== 'pending' || !card.resolveConflicts || card.resolveConflicts.failed) return;
       const action = card.action;
+      // The task just ended: its head now is what it pushed. A later end (the same task continued) replaces it.
+      if (ended) await this.capturePushedHead(id, actionId);
       const state = await this.mergeStateOf(action.projectId, action.number, refresh);
       if (!state || state.state !== 'open') return;
       const now = this.deps.store.message(id, actionId);
@@ -6714,28 +6735,41 @@ export class ManagerEngine {
         return;
       }
       if (state.mergeable !== 'mergeable') return;
-      // The head the resolving task ended on is the one the user asked to merge; read once, when it ended.
+      // Captured when the task ended; read here only when that end was missed (a restart, say).
       let pushedHead = resolve.pushedHead;
+      let unreadable = false;
       if (!pushedHead) {
-        const source = (await this.deps.projects()).find((candidate) => candidate.id === resolve.projectId);
-        const run = source?.runs().find((candidate) => candidate.id === resolve.runId);
-        const tree = run && source && resolveEnded(run, resolve.startedAt) ? taskTreeOf(run, source.root) : undefined;
-        pushedHead = tree ? await worktreeHead(tree) : undefined;
+        const head = await this.endedHead(resolve);
+        if (head === null) unreadable = true;
+        else pushedHead = head;
       }
       const latest = this.deps.store.message(id, actionId);
       if (latest?.kind !== 'action' || latest.status !== 'pending' || latest.action.type !== 'merge-pr' || !latest.resolveConflicts || latest.resolveConflicts.failed) return;
       // GitHub's head is not the one the task left: never follow it, hold the card as #2769 does.
       const moved = pushedHead !== undefined && pushedHead !== state.headSha;
+      const { held: _held, ...open } = latest.resolveConflicts;
+      // No head to merge: Merge when resolved cannot happen, so it is switched off rather than watched forever.
+      const dropped = unreadable && open.mergeWhenResolved === true;
+      const { mergeWhenResolved: _on, method: _method, ...unboxed } = open;
+      const nextResolve = {
+        ...(dropped ? unboxed : open),
+        resolvedAt: latest.resolveConflicts.resolvedAt ?? this.iso(),
+        ...(pushedHead ? { pushedHead } : {}),
+        ...(moved && (!latest.autoMergeHeld || latest.resolveConflicts.held) ? { held: true as const } : {}),
+      };
       const next: Extract<ManagerMessage, { kind: 'action' }> = {
         ...latest,
         action: pushedHead ? { ...latest.action, headSha: pushedHead } : latest.action,
-        resolveConflicts: { ...latest.resolveConflicts, resolvedAt: latest.resolveConflicts.resolvedAt ?? this.iso(), ...(pushedHead ? { pushedHead } : {}) },
+        resolveConflicts: nextResolve,
         ...(moved || latest.autoMergeHeld ? { autoMergeHeld: true as const } : {}),
       };
       if (JSON.stringify(next) !== JSON.stringify(latest)) {
         this.publish(id, next, true);
-        if (moved && !latest.autoMergeHeld && next.resolveConflicts?.mergeWhenResolved) {
+        if (moved && !latest.autoMergeHeld && latest.resolveConflicts.mergeWhenResolved) {
           this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `#${action.number} has commits after the ones its conflict fix pushed, so it won’t merge by itself. Its card waits for your approval.` }, true);
+        }
+        if (dropped) {
+          this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `Couldn’t read the commit #${action.number}’s conflict fix left, so it won’t merge by itself. Its card waits for your approval.` }, true);
         }
         this.emitChange(id);
       }
@@ -6753,7 +6787,27 @@ export class ManagerEngine {
       // The next tick or task change looks again.
     } finally {
       this.resolveChecking.delete(actionId);
+      if (this.resolveEndedAgain.delete(actionId)) void this.checkResolve(id, actionId, true, true);
     }
+  }
+
+  /** Stores the head the resolving task ended on; a new head lifts the hold this resolve put on the card. */
+  private async capturePushedHead(id: string, actionId: string): Promise<void> {
+    const card = this.deps.store.message(id, actionId);
+    if (card?.kind !== 'action' || !card.resolveConflicts) return;
+    const head = await this.endedHead(card.resolveConflicts);
+    if (!head) return;
+    const latest = this.deps.store.message(id, actionId);
+    if (latest?.kind !== 'action' || latest.status !== 'pending' || latest.action.type !== 'merge-pr' || !latest.resolveConflicts || latest.resolveConflicts.failed) return;
+    if (latest.resolveConflicts.pushedHead === head) return;
+    const { held, ...resolve } = latest.resolveConflicts;
+    const { autoMergeHeld: _hold, ...unheld } = latest;
+    this.publish(id, {
+      ...(held ? unheld : latest),
+      action: { ...latest.action, headSha: head },
+      resolveConflicts: { ...(held ? resolve : latest.resolveConflicts), pushedHead: head },
+    }, true);
+    this.emitChange(id);
   }
 
   /** The PR's merge state as the forge says now; `undefined` when unknown. */

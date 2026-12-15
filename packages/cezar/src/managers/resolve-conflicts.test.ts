@@ -39,7 +39,7 @@ describe('resolve conflicts on a merge card', () => {
   let home: string;
   let engine: ManagerEngine | undefined;
   let clock: number;
-  let mergeable: 'MERGEABLE' | 'CONFLICTING' = 'CONFLICTING';
+  let mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN' = 'CONFLICTING';
   let canMerge = true;
   let githubHead = 'a'.repeat(40);
   let refuse: string | undefined;
@@ -91,7 +91,7 @@ describe('resolve conflicts on a merge card', () => {
             mergeState: {
               number: 7, title: 'Synthetic change', url: PR, state: 'open',
               isDraft: false, headRef: 'feat/synthetic', baseRef: 'main', headSha: githubHead,
-              mergeable: resolved ? 'mergeable' : 'conflicting', defaultMethod: 'squash', methods: ['squash', 'merge'],
+              mergeable: resolved ? 'mergeable' : mergeable === 'UNKNOWN' ? 'unknown' : 'conflicting', defaultMethod: 'squash', methods: ['squash', 'merge'],
               eligibility: resolved && canMerge ? 'ready' : 'blocked', blockers: [], canMerge: resolved && canMerge, canOverride: false,
             },
           });
@@ -264,6 +264,60 @@ describe('resolve conflicts on a merge card', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(merges).toHaveLength(1);
     expect(store.messages(id).filter((message) => message.kind === 'notice')).toHaveLength(lines);
+  });
+
+  it('switches Merge when resolved off, once, when the ended task’s head cannot be read', async () => {
+    runs = [run({ id: 'owner', status: 'running', pullRequestUrl: PR })];
+    const { engine, store, id, actionId, card } = await setup();
+    await engine.resolveConflicts(id, actionId, { mergeWhenResolved: true });
+    clock += 60_000;
+    runs = [run({ id: 'owner', pullRequestUrl: PR, worktreePath: join(home, 'reclaimed'), finishedAt: new Date(clock).toISOString() })];
+    mergeable = 'MERGEABLE';
+
+    await engine.checkResolve(id, actionId, true);
+    expect(merges).toHaveLength(0);
+    expect(card().resolveConflicts?.mergeWhenResolved).toBeUndefined();
+    expect(card().resolveConflicts?.resolvedAt).toBeDefined();
+    const notices = () => store.messages(id).filter((message) => message.kind === 'notice' && message.text.includes('won’t merge by itself'));
+    expect(notices()).toHaveLength(1);
+    // Nothing left to watch: no check a minute later, and no second note.
+    const nextDue = (engine as unknown as { nextDue(manager: unknown, now: number): number | undefined }).nextDue(store.get(id), clock);
+    expect(nextDue).toBeUndefined();
+    await engine.checkResolve(id, actionId, true);
+    expect(notices()).toHaveLength(1);
+  });
+
+  it('takes the pushed head when the task ends, and a later end of the same task lifts the hold', async () => {
+    runs = [run({ id: 'owner', status: 'running', pullRequestUrl: PR })];
+    const { engine, id, actionId, card } = await setup();
+    await engine.resolveConflicts(id, actionId, { mergeWhenResolved: true });
+    const first = ownerEnded();
+    const tree = join(home, 'tree');
+    const dataDir = join(home, '.ai', 'cezar');
+
+    // Read at the end, while GitHub still computes mergeability.
+    mergeable = 'UNKNOWN';
+    engine.taskChanged('demo', dataDir, runs[0]!, () => runs[0]);
+    await vi.waitFor(() => expect(card().resolveConflicts?.pushedHead).toBe(first));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(card().resolveConflicts?.resolvedAt).toBeUndefined();
+
+    // The branch got another commit the task did not end on: held, not merged.
+    writeFileSync(join(tree, 'file.txt'), 'pushed again\n');
+    execFileSync('git', ['-c', 'user.email=qa@example.com', '-c', 'user.name=QA', 'commit', '-qam', 'Fix the build'], { cwd: tree });
+    const second = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: tree, encoding: 'utf8' }).trim();
+    githubHead = second;
+    mergeable = 'MERGEABLE';
+    await engine.checkResolve(id, actionId, true);
+    expect(card().autoMergeHeld).toBe(true);
+    expect(merges).toHaveLength(0);
+
+    // The same task was continued and ended again on that commit: it is now what it pushed.
+    clock += 60_000;
+    runs = [run({ id: 'owner', pullRequestUrl: PR, worktreePath: tree, finishedAt: new Date(clock).toISOString() })];
+    engine.taskChanged('demo', dataDir, runs[0]!, () => runs[0]);
+    await vi.waitFor(() => expect(merges).toEqual([{ number: 7, method: 'squash', expectedHeadSha: second }]));
+    expect(card().status).toBe('done');
   });
 
   it('fails once the task ended after the resolve began with the PR still conflicting', async () => {

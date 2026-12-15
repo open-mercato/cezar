@@ -734,6 +734,8 @@ export const managerResolveConflictsSchema = z.object({
   resolvedAt: z.string().optional(),
   /** The head the resolving task's branch was on when it ended: the only head Merge when resolved merges. */
   pushedHead: z.string().max(200).optional(),
+  /** The card's `autoMergeHeld` is this resolve's (GitHub's head was not `pushedHead`): a new push by the task lifts it. */
+  held: z.literal(true).optional(),
   /** The task ended with the PR still conflicting. */
   failed: z.object({ reason: z.string().max(1000), at: z.string() }).optional(),
 });
