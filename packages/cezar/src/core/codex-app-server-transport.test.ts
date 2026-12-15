@@ -117,7 +117,11 @@ describe('Codex app-server transport', () => {
         { name: { type: 'user', file: path }, config: user },
         ...(flags.length ? [{ name: { type: 'sessionFlags' }, config: sessionFlags }] : []),
       ];
-      verifyRestrictedCodexConfig({ config: { mcp_servers: {}, plugins: {}, ...user, ...sessionFlags }, layers }, first);
+      // Codex sends config/read over JSON-RPC, which serializes smol-toml's null-prototype tables.
+      const verifyConfigRead = (result: unknown) => {
+        verifyRestrictedCodexConfig(JSON.parse(JSON.stringify(result)), first);
+      };
+      verifyConfigRead({ config: { mcp_servers: {}, plugins: {}, ...user, ...sessionFlags }, layers });
 
       const replacement = prepareRestrictedCodexHome({
         cwd, env: { [ENDPOINT_URL]: replacementEndpoint, [ENDPOINT_KEY]: 'fixture-second' },
@@ -133,14 +137,14 @@ describe('Codex app-server transport', () => {
         model_provider: 'cezar-endpoint',
         model_providers: { 'cezar-endpoint': { base_url: originalEndpoint, env_key: ENDPOINT_KEY } },
       });
-      expect(() => verifyRestrictedCodexConfig({
+      expect(() => verifyConfigRead({
         config: { mcp_servers: {}, plugins: {}, ...user, ...sessionFlags },
         layers: [layers[0], { name: { type: 'sessionFlags' }, config: { ...sessionFlags, approval_policy: 'on-request' } }],
-      }, first)).toThrow(/overrides differ/);
-      expect(() => verifyRestrictedCodexConfig({
+      })).toThrow(/overrides differ/);
+      expect(() => verifyConfigRead({
         config: { mcp_servers: {}, plugins: {}, ...user, ...sessionFlags },
         layers: [{ name: { type: 'user', file: path }, config: replacement.config }, ...layers.slice(1)],
-      }, first)).toThrow(/isolated configuration changed/);
+      })).toThrow(/isolated configuration changed/);
 
       const noLaunchKey = prepareRestrictedCodexHome({ cwd, env: { [ENDPOINT_URL]: originalEndpoint } }, {
         ...host, [ENDPOINT_KEY]: 'fixture-inherited',
