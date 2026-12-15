@@ -155,6 +155,8 @@ export function usePhoneQuestions(workspace: ManagerSummary) {
     goals: goals.data?.goals ?? [],
     cards: goals.isPending || (enabled && questions.isPending && !questions.isError) ? [] : phoneQuestions(workspace, goals.data?.goals ?? [], items, open, questions.data?.closed, hidden),
     loading: goals.isPending,
+    error: goals.error,
+    retry: () => void goals.refetch(),
   }
 }
 

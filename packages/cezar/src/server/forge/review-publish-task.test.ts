@@ -144,6 +144,9 @@ describe('user-approved review posting action', () => {
         throw new ReviewForgeNetworkError('Read timed out');
       }
       if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
+      if (method === 'GET' && path === `${endpoint}/files?per_page=100&page=1`) {
+        return JSON.stringify([{ filename: 'sample.ts', patch: `@@ -0,0 +1,101 @@\n${'+synthetic\n'.repeat(101)}` }]);
+      }
       if (method === 'POST' && path === `${endpoint}/reviews`) {
         expect(body).toEqual({ commit_id: head, event: 'APPROVE', comments: comments.map(({ original_line, ...entry }) => ({ ...entry, line: original_line })) });
         return JSON.stringify({ id: 88 });
@@ -155,8 +158,8 @@ describe('user-approved review posting action', () => {
     });
     const project = { root: task.root, dataDir: task.dataDir, projectId: 'review-project' };
     await expect(posting.run(project, chosen, authorized)).resolves.toEqual({ reviewUrl, submittedAt });
-    expect(counts).toEqual(new Map([[endpoint, 5], [`${endpoint}/reviews`, 3], [review, 3], [commentsPage, 3], [`${commentsPage}&page=2`, 3]]));
-    expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([250, 500, 300, 500, 250, 500, 250, 500, 250, 500]);
+    expect(counts).toEqual(new Map([[endpoint, 8], [`${endpoint}/files?per_page=100&page=1`, 5], [`${endpoint}/reviews`, 3], [review, 3], [commentsPage, 3], [`${commentsPage}&page=2`, 3]]));
+    expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([250, 500, 250, 500, 300, 500, 250, 500, 250, 500, 250, 500]);
     await expect(posting.reconcile(project, chosen.receipt)).resolves.toEqual({ reviewUrl, submittedAt });
     expect(counts.get(`${endpoint}/reviews`)).toBe(3);
   });
@@ -649,6 +652,7 @@ describe('moved and closed pull requests', () => {
         if (failure === 'read-network') throw new ReviewForgeNetworkError('Synthetic network error');
         return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
       }
+      if (method === 'GET' && path.startsWith(`${endpoint}/files`)) return JSON.stringify([{ filename: 'sample.ts', patch: '@@ -9,1 +15,1 @@\n-old\n+new' }]);
       if (failure === 'write-rate-limit') throw new ReviewForgeHttpError('Synthetic rate limit', 429, 300);
       if (failure === 'write-server-error') throw new ReviewForgeHttpError('Synthetic gateway failure', 502);
       throw new ReviewForgeNetworkError('Synthetic lost write response');

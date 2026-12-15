@@ -5,7 +5,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useGithubOwners, useProviderStatus, useWorkspaceUiState } from '@/api/queries'
 import { hasSignedInAgent } from '@/lib/onboarding'
 
-import { goalPath, NEW_VIEW_HOME, workspacePath } from './paths'
+import { goalPath, NEW_VIEW_HOME, workspaceChatPath } from './paths'
 import { useWorkspaces } from './new-view-sidebar'
 import { AgentStep } from './onboarding/agent-step'
 import { BackButton, OnboardingScreen, Spinner, StepRail, type RailStep } from './onboarding/frame'
@@ -127,7 +127,7 @@ export function NewViewFirstRun({ note }: { note?: string | undefined }) {
         </div>
       ) : null}
       {step === 'done' ? (
-        result ? <Finished result={result} onOpen={() => navigate(goalPath(result.workspaceId, result.goalId), { replace: true })} onWorkspace={() => navigate(workspacePath(result.workspaceId), { replace: true })} /> : <Lost onRestart={() => go('goal')} />
+        result ? <Finished result={result} onOpen={() => navigate(goalPath(result.workspaceId, result.goalId), { replace: true })} onWorkspace={() => navigate(workspaceChatPath(result.workspaceId), { replace: true })} /> : <Lost onRestart={() => go('goal')} />
       ) : null}
     </OnboardingScreen>
   )

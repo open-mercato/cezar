@@ -40,11 +40,11 @@ function renderPage(phone: boolean) {
 }
 
 describe('useWorkspaceCrumb', () => {
-  it('names the workspace and leads back to its overview on desktop', () => {
+  it('names the workspace and leads back to its chat on desktop', () => {
     const { container } = renderPage(false)
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Shop')
-    expect(container.querySelector('[data-slot="new-view-crumb-workspace"]')?.getAttribute('href')).toBe('/ws/m1')
-    expect(container.querySelector('[data-slot="new-view-crumb"]')?.textContent).toBe('Overview · Routines')
+    expect(container.querySelector('[data-slot="new-view-crumb-workspace"]')?.getAttribute('href')).toBe('/ws/m1/chat')
+    expect(container.querySelector('[data-slot="new-view-crumb"]')?.textContent).toBe('Chat · Routines')
   })
 
   it('is just the page name on a phone, whose top bar already leads back', () => {

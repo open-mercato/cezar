@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import type { GoalDetailResponse } from '@open-mercato/cezar-api-client'
 
+import type { ChecklistItemActions } from './goal-checklist-item-actions'
 import type { WhatsLeftItem } from './goal-whats-left'
 
 export function useRequestChecklistRemoval(managerId: string, goalId: string) {
@@ -45,13 +46,17 @@ export function useRequestChecklistRemoval(managerId: string, goalId: string) {
   }).mutateAsync
 }
 
-export function GoalChecklistRemovalControl({ item, onRequest, reordering, onToggleReordering }: {
+/** A checklist row's ⋯ menu: Ask for status, Mark as done (or Reopen in Done), then Remove. */
+export function GoalChecklistRemovalControl({ item, onRequest, actions, reordering, onToggleReordering }: {
   item: WhatsLeftItem
   onRequest: (item: WhatsLeftItem) => Promise<unknown>
+  actions?: ChecklistItemActions | undefined
   reordering?: boolean
   onToggleReordering?: (() => void) | undefined
 }) {
   const [dialogOpen, setDialogOpen] = useState(false)
+  // Mark as done confirms once, in the menu itself: the first pick arms it, the second ticks.
+  const [confirmingDone, setConfirmingDone] = useState(false)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string>()
   const inFlight = useRef(false)
@@ -82,7 +87,7 @@ export function GoalChecklistRemovalControl({ item, onRequest, reordering, onTog
     <div className="flex items-center gap-1">
       {pending ? <span role="status" className="text-label leading-tight text-muted-foreground">Removal requested</span> : null}
       {failed ? <span className="text-label leading-tight text-muted-foreground">Removal request failed</span> : null}
-      <DropdownMenu modal={false}>
+      <DropdownMenu modal={false} onOpenChange={(open) => { if (!open) setConfirmingDone(false) }}>
         <DropdownMenuTrigger asChild>
           <Button
             ref={trigger}
@@ -99,7 +104,35 @@ export function GoalChecklistRemovalControl({ item, onRequest, reordering, onTog
         <DropdownMenuContent align="end" className="max-w-56" onCloseAutoFocus={(event) => {
           if (dialogOpen) event.preventDefault()
         }}>
-          <DropdownMenuItem disabled={Boolean(unavailable)} detail={unavailable} onSelect={() => setDialogOpen(true)}>
+          {actions && !item.done ? (
+            <DropdownMenuItem data-slot="checklist-item-ask-status" onSelect={() => void actions.askStatus(item)}>
+              Ask for status
+            </DropdownMenuItem>
+          ) : null}
+          {actions && !item.done ? (
+            <DropdownMenuItem
+              data-slot="checklist-item-mark-done"
+              data-confirming={confirmingDone || undefined}
+              disabled={pending}
+              detail={confirmingDone ? 'Its task keeps running.' : undefined}
+              onSelect={(event) => {
+                if (!confirmingDone) {
+                  event.preventDefault()
+                  setConfirmingDone(true)
+                  return
+                }
+                void actions.markDone(item)
+              }}
+            >
+              {confirmingDone ? 'Confirm: mark as done' : 'Mark as done'}
+            </DropdownMenuItem>
+          ) : null}
+          {actions && item.done && actions.canReopen(item) ? (
+            <DropdownMenuItem data-slot="checklist-item-reopen" onSelect={() => void actions.reopen(item)}>
+              Reopen
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuItem variant="destructive" disabled={Boolean(unavailable)} detail={unavailable} onSelect={() => setDialogOpen(true)}>
             Remove
           </DropdownMenuItem>
           {onToggleReordering ? (

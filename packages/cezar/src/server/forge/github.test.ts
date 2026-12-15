@@ -1595,7 +1595,9 @@ describe('fetchGithub omits statusCheckRollup from the list call (#664)', () => 
         graphqlQuery = argv[argv.indexOf('-f') + 1] ?? '';
         stdout = JSON.stringify({ data: { repository: {
           issues: { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
-          pullRequests: { totalCount: 9, nodes: [{ number: 7, title: 'a pr', author: { login: 'x' }, createdAt: '2026-07-01T00:00:00Z', labels: [], url: 'https://github.com/owner/n/pull/7', comments: { totalCount: 4 }, isDraft: false, additions: 1, deletions: 2 }], pageInfo: { hasNextPage: true, endCursor: 'next-pr' } },
+          pullRequests: { totalCount: 9, nodes: [{ number: 7, title: 'a pr', author: { login: 'x' }, createdAt: '2026-07-01T00:00:00Z', labels: [], url: 'https://github.com/owner/n/pull/7', comments: { totalCount: 4 }, isDraft: false, additions: 1, deletions: 2, isCrossRepository: false },
+            { number: 8, title: 'b pr', author: { login: 'y' }, createdAt: '2026-07-01T00:00:00Z', labels: [], url: 'https://github.com/owner/n/pull/8', comments: { totalCount: 0 }, isDraft: false, isCrossRepository: true, maintainerCanModify: false },
+            { number: 9, title: 'c pr', author: { login: 'z' }, createdAt: '2026-07-01T00:00:00Z', labels: [], url: 'https://github.com/owner/n/pull/9', comments: { totalCount: 0 }, isDraft: false, isCrossRepository: true, maintainerCanModify: true }], pageInfo: { hasNextPage: true, endCursor: 'next-pr' } },
         } } });
       }
       cb(null, { stdout, stderr: '' });
@@ -1609,6 +1611,8 @@ describe('fetchGithub omits statusCheckRollup from the list call (#664)', () => 
     expect(data.prs[0]?.comments).toBe(4);
     expect(data.prsTotal).toBe(9);
     expect(data.prsNextCursor).toBe('next-pr');
+    // A fork's branch takes a push only when its author allows maintainer edits.
+    expect(data.prs.slice(0, 3).map((item) => item.pushable)).toEqual([true, false, true]);
   });
 
   it('sends page sizes typed and splits a limit above 100 into exact pages', async () => {
@@ -2580,8 +2584,8 @@ describe('fetchRefStatuses', () => {
     expect(runGraphql).toHaveBeenCalledTimes(1);
     expect(sent).toContain('issueOrPullRequest');
     expect(sent).toContain('... on PullRequest { title url state');
-    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'mergeable', title: 'Retry checkout after a timeout', url: 'https://github.com/o/n/pull/7' });
-    expect(out[12]).toEqual({ kind: 'pr', status: 'merged' });
+    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'mergeable', checks: 'passing', title: 'Retry checkout after a timeout', url: 'https://github.com/o/n/pull/7' });
+    expect(out[12]).toEqual({ kind: 'pr', status: 'merged', checks: 'passing' });
     expect(out[3]).toEqual({ kind: 'issue', status: 'not-planned' });
   });
 
@@ -2859,7 +2863,7 @@ describe('fetchRefStatuses', () => {
 
     expect(runGraphql).toHaveBeenCalledTimes(1);
     expect(sent).toContain('mergeable');
-    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'conflicting' });
+    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'conflicting', checks: 'passing' });
   });
 
   it('keeps "still computing" apart from "merges cleanly" instead of collapsing both to false', async () => {
@@ -2897,8 +2901,8 @@ describe('fetchRefStatuses', () => {
     const { resolved: out } = await fetchRefStatuses(runGraphql, 'o', 'n', [7, 8]);
 
     // No `mergeable` at all — the question does not apply, which is not the same as answering it.
-    expect(out[7]).toEqual({ kind: 'pr', status: 'merged' });
-    expect(out[8]).toEqual({ kind: 'pr', status: 'closed' });
+    expect(out[7]).toEqual({ kind: 'pr', status: 'merged', checks: 'passing' });
+    expect(out[8]).toEqual({ kind: 'pr', status: 'closed', checks: 'passing' });
   });
 });
 

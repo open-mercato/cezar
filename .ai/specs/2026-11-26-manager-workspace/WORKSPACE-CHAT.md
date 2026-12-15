@@ -40,7 +40,7 @@ shows the line, read-only.
 **Superseded for typed chat messages.** A message typed in a workspace chat or a goal chat goes straight to its
 manager as conversation: no proposal card, no work-router card. Follow-ups, clarifications, short replies and
 corrections are never read as new work; the manager reads the context and decides itself (task say, task create,
-goal create). The journeys below now run only from Do something (and the workspace Brief's say line), and only an
+goal create). The journeys below now run only from Do something, and only an
 answer to an existing routing card still goes through the router.
 
 ## Do something decides (item-7fb3fc, 2026-12-10)
@@ -53,9 +53,8 @@ another workspace's goal tracks (journey 8). The router (`POST /workspace/say/ro
 choices show inside the modal; nothing is sent until the pick, which goes with the send as `decide.choice`. Close,
 done and move still confirm.
 
-The phone's Do something sheet and the workspace home's text box use the same router: the choices show in the sheet
-or under the box, and only the pick sends. The home box no longer creates a goal or a quick task by its own rules;
-questions still go to the manager as conversation, and a routine still waits for its own approval.
+The phone's Do something sheet uses the same router: the choices show in the sheet, and only the pick sends. (The
+workspace home and its text box are gone, 2026-12-11: opening a workspace shows its manager chat.)
 
 A PR review (“review #484”, “review <PR url>”) is filed by its own rule: the goal whose tasks or checklist reference
 that PR, else the workspace's review goal, else Quick tasks. Its task runs in the project whose git remote owns the

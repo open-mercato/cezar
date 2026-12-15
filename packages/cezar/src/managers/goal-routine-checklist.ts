@@ -455,9 +455,11 @@ export function projectGoalRoutineWork(
       const fallbackId = pr ? `pr:${ref.projectId}#${pr.number}` : `task:${keyOf(ref)}`;
       if (!matchedBefore) {
         legacyItems.delete(legacy.id);
-        const shown = pr || ['queued', 'in_progress', 'waiting_on_you', 'failed'].includes(deriveTaskState(run)) ||
+        const carriedByOtherMine = input.goal.checklist?.mine?.some((item) =>
+          !item.done && item.id !== fallbackId && item.task && keyOf(item.task) === keyOf(ref));
+        const shown = !carriedByOtherMine && (pr || ['queued', 'in_progress', 'waiting_on_you', 'failed'].includes(deriveTaskState(run)) ||
           input.goal.checklist?.ticked?.[fallbackId] === true ||
-          input.goal.checklist?.mine?.some((item) => item.id === fallbackId && item.task && keyOf(item.task) === keyOf(ref));
+          input.goal.checklist?.mine?.some((item) => item.id === fallbackId && item.task && keyOf(item.task) === keyOf(ref)));
         if (shown && !legacyItems.has(fallbackId)) legacyItems.set(fallbackId, { ...legacy, id: fallbackId });
       }
     }
@@ -572,7 +574,7 @@ export function projectGoalRoutineWork(
       : evidence && !review ? undefined : receiptOutcome;
 
     const chatDecision = goalAsks.filter(openAsk).at(-1) ?? approvals.filter((message) =>
-      message.kind === 'action' && after(message.at, requestedAt) &&
+      message.kind === 'action' && after(message.proposedAt ?? message.at, requestedAt) &&
       message.action.type === 'merge-pr' && message.action.projectId === ref.projectId &&
       subject?.kind === 'pr' && message.action.number === subject.number && legacyIds.get(legacy)?.size === 1).at(-1);
     const taskAsk = asks.filter((ask) => !ask.closed &&

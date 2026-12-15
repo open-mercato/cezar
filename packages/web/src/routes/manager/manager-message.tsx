@@ -340,19 +340,13 @@ function ManagerQuestions({
   )
 }
 
-const THINKING_DELAYS = ['0ms', '160ms', '320ms']
-
 /** A reply with no words yet: without it the row is a bare timestamp, and a phone keyboard hides
  *  the footer spinner. Not a live region — the announcer speaks once the reply settles. */
 function Thinking() {
   return (
-    <p data-slot="manager-thinking" className="flex items-baseline gap-1 text-sm text-muted-foreground">
-      Thinking<span className="sr-only">…</span>
-      <span aria-hidden="true" className="inline-flex gap-0.5">
-        {THINKING_DELAYS.map((delay) => (
-          <span key={delay} style={{ animationDelay: delay }} className="size-1 rounded-full bg-current animate-pulse motion-reduce:animate-none" />
-        ))}
-      </span>
+    <p data-slot="manager-thinking" className="text-sm text-muted-foreground">
+      <span className="inline-block shimmer checklist-shimmer">Thinking</span>
+      <span className="sr-only">…</span>
     </p>
   )
 }

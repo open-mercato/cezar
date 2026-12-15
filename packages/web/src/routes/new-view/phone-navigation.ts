@@ -3,14 +3,12 @@ import { parseQuestionKey, type ManagerSummary } from '@open-mercato/cezar-api-c
 import { isCezarShell } from '@/lib/phone-app'
 import { DESKTOP_NAV_MIN_WIDTH } from '@/lib/use-compact-navigation'
 
-import { NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, goalDecisionPath, goalIdOf, goalPath, goalTaskPath, newViewTaskPath, rememberedWorkspace, workspaceChatPath, workspaceDecisionPath, workspaceIdOf, workspacePath } from './paths'
-import { NEW_VIEW_PHONE_TASKS, goalTodoPath } from './phone-tasks-model'
+import { NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, goalDecisionPath, goalIdOf, goalPath, goalTaskPath, newViewTaskPath, rememberedWorkspace, workspaceChatPath, workspaceDecisionPath, workspaceGoalsPath, workspaceIdOf, workspacePath } from './paths'
+import { goalTodoPath } from './phone-tasks-model'
 import { NEW_VIEW_TODOS } from './todos-model'
 
 export type PhoneTabId = 'todos' | 'tasks' | 'workspaces'
 
-/** The Tasks tab's page: Running / Queued (item-4d525d). `/w/tasks` stays the full list. */
-export { NEW_VIEW_PHONE_TASKS }
 /** The Workspaces tab's root: every workspace, one row each (prototype B `scrWsList`). */
 export const NEW_VIEW_WORKSPACES = '/w/workspaces'
 /** Inside a goal the Tasks tab becomes that goal's "Checklist N" list (item-4d525d builds the page). */
@@ -20,10 +18,16 @@ const GOAL_TODO = /^\/ws\/[^/]+\/goals\/[^/]+\/todo(?:\/|$)/
 const under = (pathname: string, root: string) => pathname === root || pathname.startsWith(`${root}/`)
 const pathOf = (url: string) => url.split(/[?#]/)[0] ?? url
 
+/** For you URLs that only redirect on a phone: a question deep link (`/w/now…#…`) and legacy `/w/todos`. */
+function isTabRedirect(url: string): boolean {
+  const path = pathOf(url)
+  return path === NEW_VIEW_TODOS || (path === NEW_VIEW_NOW && url.includes('#'))
+}
+
 /** The bottom-bar tab a URL belongs to (spec 2026-12-04-phone-bottom-nav, Variant B); null for pages outside the tabs. */
 export function currentTab(pathname: string): PhoneTabId | null {
   if (pathname === NEW_VIEW_FOR_YOU || pathname === NEW_VIEW_TODOS || pathname === NEW_VIEW_NOW) return 'todos'
-  if (under(pathname, NEW_VIEW_PHONE_TASKS) || under(pathname, NEW_VIEW_TASKS) || GOAL_TODO.test(pathname)) return 'tasks'
+  if (under(pathname, NEW_VIEW_TASKS) || GOAL_TODO.test(pathname)) return 'tasks'
   // `/w` and legacy URLs (`/manager/…`) only redirect; a stack holding one would bounce its tab there.
   if (pathname === NEW_VIEW_MORE || pathname === NEW_VIEW_HOME || !/^\/ws?\//.test(pathname)) return null
   return 'workspaces'
@@ -64,10 +68,10 @@ function stackKey(tab: PhoneTabId, state: PhoneTabState): PhoneStackKey {
 
 function rootOf(key: PhoneStackKey, state: PhoneTabState): string {
   if (key === 'todos') return NEW_VIEW_FOR_YOU
-  if (key === 'tasks') return NEW_VIEW_PHONE_TASKS
+  if (key === 'tasks') return NEW_VIEW_TASKS
   if (key === 'workspaces') return NEW_VIEW_WORKSPACES
   const goal = phoneGoalContext(state)
-  return goal ? phoneGoalTodoPath(goal.workspaceId, goal.goalId) : NEW_VIEW_PHONE_TASKS
+  return goal ? phoneGoalTodoPath(goal.workspaceId, goal.goalId) : NEW_VIEW_TASKS
 }
 
 /** The Workspaces pages above a URL: the list, its workspace, its goal. */
@@ -75,12 +79,12 @@ export function workspacesAncestors(pathname: string): string[] {
   const workspaceId = workspaceIdOf(pathname)
   const goalId = goalIdOf(pathname)
   const chain = [NEW_VIEW_WORKSPACES]
-  if (workspaceId) chain.push(workspacePath(workspaceId))
+  if (workspaceId) chain.push(workspaceGoalsPath(workspaceId))
   if (workspaceId && goalId) chain.push(goalPath(workspaceId, goalId))
   return chain.filter((url) => url !== pathname)
 }
 
-/** One level up in the Workspaces tab: anything under a goal → the goal → its workspace → the list. */
+/** One level up in the Workspaces tab: anything under a goal → the goal → its workspace's goals → the list. */
 export function workspacesUp(pathname: string): string {
   return workspacesAncestors(pathname).at(-1) ?? NEW_VIEW_WORKSPACES
 }
@@ -102,7 +106,8 @@ export type PhoneVisit = 'push' | 'replace' | 'pop' | 'tab'
 export function visitPhoneTab(state: PhoneTabState, url: string, how: PhoneVisit): PhoneTabState {
   const path = pathOf(url)
   const tab = currentTab(path)
-  if (!tab) return { ...state, tab: null }
+  // A redirect never becomes a tab's page, or the tab would reopen the deep-linked question.
+  if (!tab || isTabRedirect(url)) return { ...state, tab: null }
   const key = stackKey(tab, state)
   const fresh = tab === 'workspaces' ? [...workspacesAncestors(path), url] : [rootOf(key, state), url]
   const own = stackOf(key, state)
@@ -156,7 +161,7 @@ export function phonePlaceTab(
   const task = TASK_PAGE.exec(path)
   const place = task && taskPlace ? taskPlace(decodeURIComponent(task[1]!), decodeURIComponent(task[2]!)) : undefined
   const href = place
-    ? place.goalId ? goalPath(place.workspaceId, place.goalId) : workspacePath(place.workspaceId)
+    ? place.goalId ? goalPath(place.workspaceId, place.goalId) : workspaceGoalsPath(place.workspaceId)
     : phoneTabHref('workspaces', state, currentUrl)
   return { href, label: placeLabel(href, names) }
 }
@@ -182,12 +187,12 @@ export function phoneStackLabel(url: string, names: { workspace: (id: string) =>
   const path = pathOf(url)
   if (path === NEW_VIEW_FOR_YOU || path === NEW_VIEW_TODOS || path === NEW_VIEW_NOW) return 'For you'
   if (GOAL_TODO.test(path)) return 'Checklist'
-  if (path === NEW_VIEW_PHONE_TASKS || path === NEW_VIEW_TASKS) return 'Tasks'
+  if (path === NEW_VIEW_TASKS) return 'Tasks'
   if (path === NEW_VIEW_WORKSPACES) return 'Workspaces'
   const workspaceId = workspaceIdOf(path)
   const goalId = goalIdOf(path)
   if (workspaceId && goalId && path === goalPath(workspaceId, goalId)) return names.goal(workspaceId, goalId) ?? 'Goal'
-  if (workspaceId && path === workspacePath(workspaceId)) return names.workspace(workspaceId) ?? 'Workspace'
+  if (workspaceId && (path === workspaceGoalsPath(workspaceId) || path === workspaceChatPath(workspaceId) || path === workspacePath(workspaceId))) return names.workspace(workspaceId) ?? 'Workspace'
   return 'Back'
 }
 
@@ -201,7 +206,7 @@ export function loadPhoneTabs(): PhoneTabState {
     if (!raw || typeof raw !== 'object' || !raw.stacks) return fresh
     for (const key of Object.keys(fresh.stacks) as PhoneStackKey[]) {
       const list = (raw.stacks as Record<string, unknown>)[key]
-      if (Array.isArray(list)) fresh.stacks[key] = list.filter((entry): entry is string => typeof entry === 'string' && entry.startsWith('/')).slice(-30)
+      if (Array.isArray(list)) fresh.stacks[key] = list.filter((entry): entry is string => typeof entry === 'string' && entry.startsWith('/') && !isTabRedirect(entry)).slice(-30)
     }
     return fresh
   } catch {
@@ -229,7 +234,7 @@ export function isNewViewPhoneViewport(): boolean {
 export function newViewHomeTarget(phone: boolean, workspaces: readonly ManagerSummary[], remembered = rememberedWorkspace()): string {
   if (phone) return NEW_VIEW_FOR_YOU
   const target = workspaces.find((workspace) => workspace.id === remembered) ?? workspaces[0]
-  return target ? workspacePath(target.id) : NEW_VIEW_HOME
+  return target ? workspaceChatPath(target.id) : NEW_VIEW_HOME
 }
 
 export function activePhoneWorkspace(workspaces: readonly ManagerSummary[]) {

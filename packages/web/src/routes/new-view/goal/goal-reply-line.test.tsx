@@ -822,5 +822,120 @@ describe('merge proposal card (#2616 item-168879)', () => {
     renderLine(merge, onDecide)
     fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
     expect((await screen.findByRole('alert')).textContent).toContain('Pull request is not mergeable')
+    expect(screen.getByRole('button', { name: 'Retry merge' })).toBeTruthy()
+  })
+
+  it('a stored refusal stays on the card with Retry; a running merge shows it is merging (#2760)', () => {
+    renderLine({ ...merge, mergeError: { reason: 'Merge conflict: resolve the conflicts before merging.', at: '2026-12-04T08:01:00.000Z' } } as unknown as Decision)
+    expect(screen.getByRole('alert').textContent).toBe('Not merged: Merge conflict: resolve the conflicts before merging.')
+    expect(screen.getByRole('button', { name: 'Retry merge' })).toBeTruthy()
+    cleanup()
+    renderLine({ ...merge, status: 'running' } as unknown as Decision)
+    expect((screen.getByRole('button', { name: 'Merging…' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(document.querySelector('[data-slot="goal-merge-running"]')?.textContent).toBe('Merging on GitHub as you…')
+  })
+
+  it('GitHub’s stored refusal wins over the local error text (#2763)', async () => {
+    const onDecide = vi.fn().mockRejectedValueOnce(new Error('Blocked: review required.'))
+    const { rerender } = renderLine(merge, onDecide)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Not merged: Blocked: review required.')
+    rerender({ ...merge, mergeError: { reason: 'Blocked: review required; check failing: build.', at: '2026-12-04T08:01:00.000Z' } } as unknown as Decision)
+    expect(screen.getByRole('alert').textContent).toBe('Not merged: Blocked: review required; check failing: build.')
+  })
+
+  it('a failed Don’t merge never reads as a merge refusal', async () => {
+    const onDecide = vi.fn().mockRejectedValueOnce(new Error('network down'))
+    renderLine(merge, onDecide)
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Couldn’t close the card: network down')
+    expect(screen.queryByRole('button', { name: 'Retry merge' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+  })
+
+  it('a merge already running in another tab is not shown as a refusal', async () => {
+    const onDecide = vi.fn().mockRejectedValueOnce(new Error('this action is already running'))
+    renderLine(merge, onDecide)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
+    await waitFor(() => expect(onDecide).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy())
+    expect(document.querySelector('[data-slot="goal-merge-error"]')).toBeNull()
+  })
+
+  it('a running merge says how many cards wait behind it and keeps ‹ › to reach them (#2763)', () => {
+    const client = createQueryClient()
+    const onNext = vi.fn()
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+            <GoalReplyLine decision={{ ...merge, status: 'running' } as unknown as Decision} position={1} total={2} waiting={2} movable tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onPrev={vi.fn()} onNext={onNext} />
+          </GoalScopeContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(document.body.textContent).toContain('2 more waiting')
+    expect(document.body.textContent).not.toContain('1 of 2')
+    fireEvent.click(screen.getByRole('button', { name: /next/i }))
+    expect(onNext).toHaveBeenCalled()
+  })
+
+  it('a running merge keeps its card in the reply line', () => {
+    const tasks = [{ projectId: 'p', runId: 'r1', prNumber: 42 }] as unknown as Parameters<typeof selectGoalDecisions>[0]
+    expect(selectGoalDecisions(tasks, [], [{ ...merge, status: 'running' } as never], 'card').map((decision) => decision.id)).toEqual(['merge-1'])
+    expect(selectGoalDecisions(tasks, [], [{ ...merge, status: 'done' } as never], 'card')).toEqual([])
+  })
+})
+
+describe('a publish refused for stale comments (#2818)', () => {
+  const stale = {
+    id: 'm-stale', seq: 1, at: '2026-12-03T08:00:00.000Z', kind: 'assistant', text: '', turn: 'chat',
+    askAnswer: 'Post selected\nPost items: c1, c2 · state: comment · body: keep',
+    ask: {
+      questions: [{ header: 'Review', question: 'Post the review of PR 42?', options: [{ label: 'Post selected' }, { label: "Don't post" }] }],
+      preview: {
+        kind: 'review', body: 'Synthetic summary.', prUrl: 'https://github.com/fixture-owner/review-fixture/pull/42', reviewHeadSha: 'a'.repeat(40),
+        items: [
+          { id: 'c1', file: 'src/kept.ts', line: 40, body: 'Synthetic kept comment.' },
+          { id: 'c2', file: 'src/gone.ts', line: 3, body: 'Synthetic gone comment.' },
+        ],
+      },
+    },
+    reviewPublishReceipt: {
+      status: 'failed', action: 'comment', prNumber: 42, prUrl: 'https://github.com/fixture-owner/review-fixture/pull/42',
+      commentCount: 2, attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e', startedAt: '2026-12-03T10:00:00.000Z',
+      headSha: 'a'.repeat(40), redoHeadSha: 'b'.repeat(40), headMoved: true, failure: 'refused', retryable: true,
+      error: 'Synthetic error text.', staleComments: ['src/gone.ts:3'],
+    },
+  } as unknown as Decision
+
+  it('warns in the card, marks the obsolete comment and leads with Revise, with no separate receipt box', async () => {
+    renderLine(stale)
+    expect(document.querySelector('[data-slot="goal-review-receipt"]')).toBeNull()
+    const warning = document.querySelector('[data-slot="ask-preview-stale"]')!.textContent
+    expect(warning).toContain('1 selected comment no longer matches')
+    expect(warning).toContain('The pull request changed since this review.')
+    expect(document.querySelector('[data-item="c2"]')?.getAttribute('data-obsolete')).toBe('stale')
+    expect(document.querySelector('[data-item="c1"]')?.hasAttribute('data-obsolete')).toBe(false)
+    const buttons = [...document.querySelectorAll('[data-slot="ask-publish-buttons"] button')].map((button) => button.getAttribute('data-slot'))
+    expect(buttons[0]).toBe('ask-revise-stale')
+    expect(buttons).not.toContain('ask-rereview')
+    fireEvent.click(screen.getByRole('button', { name: 'Revise comments for the new changes' }))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'redo', attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e' }))
+  })
+
+  it('starts the obsolete comment unticked and keeps the rest', () => {
+    renderLine(stale)
+    const checked = (id: string) => document.querySelector<HTMLInputElement>(`[data-item="${id}"] input[type="checkbox"]`)?.checked
+    expect(checked('c2')).toBe(false)
+    expect(checked('c1')).toBe(true)
+  })
+
+  it('keeps the stack’s Next and Skip on the stale card', async () => {
+    const { onSkipAsk } = renderLine(stale)
+    fireEvent.click(screen.getByRole('button', { name: 'Next question →' }))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'next' }))
+    fireEvent.click(document.querySelector('[data-slot="goal-ask-skip"]')!)
+    await waitFor(() => expect(onSkipAsk).toHaveBeenCalledTimes(1))
   })
 })

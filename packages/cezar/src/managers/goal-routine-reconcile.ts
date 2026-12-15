@@ -11,6 +11,7 @@ import { goalRoutineReads, type GoalRoutineMatch } from './goal-routine-reads.ts
 import type { GoalsStore } from './goals-store.ts';
 import { routineSteps, settleDeclaredOnDonePrs } from './goal-routine-settle.ts';
 import { mergeRoutineChecklistHistory, skippedRoutineItems, type ProjectRoutineSource } from './routines.ts';
+import { managerNotifyTarget, type NotifyTarget } from './system-notify.ts';
 
 const OPEN_RECHECK_MS = 60_000;
 const CLOSED_RECHECK_MS = 10 * 60_000;
@@ -41,7 +42,7 @@ interface Deps {
   enabled: () => boolean;
   forge?: typeof github;
   /** The OS notification for a routine step newly waiting on the user (item-e188be). */
-  notify?: (title: string, body: string) => void;
+  notify?: (title: string, body: string, target?: NotifyTarget) => void;
   /** A card the user skipped in For you: its row is settled. */
   skipped?: (managerId: string) => ((message: ManagerMessage) => boolean) | undefined;
 }
@@ -175,7 +176,7 @@ export function createGoalRoutineReconciler(deps: Deps) {
     const fresh = new Set(deps.store.claimRoutineSteps(manager.id, goal.id, steps.map((step) => step.itemId)));
     const news = steps.filter((step) => fresh.has(step.itemId));
     if (!news.length || manager.notify === false || !deps.notify) return;
-    deps.notify(goal.title, news.length === 1 ? news[0]!.title : `${news[0]!.title} (+${news.length - 1} more need you)`);
+    deps.notify(goal.title, news.length === 1 ? news[0]!.title : `${news[0]!.title} (+${news.length - 1} more need you)`, managerNotifyTarget(manager.id));
   }
 
   async function discover(managerId: string, managers: ReadonlyMap<string, Manager>): Promise<void> {

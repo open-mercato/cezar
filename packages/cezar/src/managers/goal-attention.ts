@@ -93,6 +93,13 @@ export function projectGoalAttention(
       attention.pullRequests.push({ projectId, number: pr.number, url: pr.url });
     }
   }
+  for (const item of goal.checklist?.mine ?? []) {
+    const goalPr = item.fixedIn?.goalPr;
+    if (!goalPr || (projects.size > 0 && !projects.has(goalPr.projectId))) continue;
+    const owners = prProjects.get(goalPr.number) ?? new Set<string>();
+    owners.add(goalPr.projectId);
+    prProjects.set(goalPr.number, owners);
+  }
   for (const message of decisions) {
     if (message.kind === 'action') attention.decisions.push({ messageId: message.id, kind: 'approval', title: 'Review approval' });
     else if (message.ask.questions[0]) attention.decisions.push({ messageId: message.id, kind: 'question', title: message.ask.questions[0].question });
@@ -106,7 +113,9 @@ export function projectGoalAttention(
       if (message.result === MERGE_PROPOSALS_OFF_RESULT) return;
       const scoped = action.type === 'split' || action.type === 'handoff'
         ? action.goalId === goal.id
-        : action.type === 'merge-pr' && workspace?.mergeStyle !== 'off' && prProjects.get(action.number)?.has(action.projectId);
+        : action.type === 'merge-pr' && workspace?.mergeStyle !== 'off' && (action.goalId
+          ? action.goalId === goal.id
+          : prProjects.get(action.number)?.has(action.projectId));
       if (!inGoalChat && !scoped) return;
       openCards.approvals += 1;
     } else {
