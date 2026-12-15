@@ -1,4 +1,5 @@
-import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn as nodeSpawn } from './process-launch.ts';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AgentEvent, AgentRunResult, AgentRunSpec, AgentRunner, AgentSession, ContentBlock, SessionOptions } from './agent-runner.ts';

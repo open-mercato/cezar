@@ -1,5 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { promisify } from 'node:util';
 import { existsSync, realpathSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
@@ -14,7 +14,7 @@ import {
 import type { RunRecord, RunStore } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { isSafeGitRef } from '../git-refs.ts';
-import { createWorktree, createWorktreeWithOutcome, removeWorktree, worktreePathFor, branchFor } from '../git-worktree.ts';
+import { createWorktree, createWorktreeWithOutcome, removeWorktree, worktreePathFor, branchFor, type WorktreeInfo } from '../git-worktree.ts';
 import { inUseRefusal, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { seedAgentConfigLocalLayer } from '../agent-config/seed.ts';
 import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts';
@@ -166,7 +166,7 @@ export class WorktreeLifecycleCoordinator {
     }
   }
   /** Caller already holds normal task admission. No second slot is acquired for setup. */
-  async prepare(runId: string, base: string, pendingLaunch: LifecyclePendingLaunch, signal?: AbortSignal, choice: LifecycleBranchChoice = {}): Promise<{ready: boolean; path: string; branch: string; baseBranch: string; operationId?: string; seeded?: string[]}> {
+  async prepare(runId: string, base: string, pendingLaunch: LifecyclePendingLaunch, signal?: AbortSignal, choice: LifecycleBranchChoice = {}): Promise<{ready: boolean; path: string; branch: string; baseBranch: string; operationId?: string; seeded?: string[]; deps?: WorktreeInfo['deps']}> {
     const initialBranch = choice.branch ?? branchFor(runId);
     this.runs.flush();
     const prior = await this.readRecord(runId);
@@ -187,7 +187,8 @@ export class WorktreeLifecycleCoordinator {
       });
     }
     if (!prior && !configured.config.afterCreate.length && !configured.config.beforeRemove.length) {
-      const wt = await this.materialize(choice, branch => createWorktree(this.root, runId, base, {branch}));
+      const depsInstall = !this.runs.getRun(runId)?.prHead; // a PR head's lockfile is never cezar-installed
+      const wt = await this.materialize(choice, branch => createWorktree(this.root, runId, base, {branch, depsInstall}));
       const seeded = await seedAgentConfigLocalLayer(this.root, wt.path).catch(() => []);
       return {ready: true, ...wt, seeded};
     }
@@ -219,7 +220,7 @@ export class WorktreeLifecycleCoordinator {
         if (signal?.aborted) throw new Error('Preparation cancelled before materialization');
         {
           // Dry run mocks agents and script execution only; git and the store stay real (#1358 review).
-          const wt = await this.materialize({...choice, branch: record.branch ?? choice.branch}, branch => createWorktreeWithOutcome(this.root, runId, base, {branch}));
+          const wt = await this.materialize({...choice, branch: record.branch ?? choice.branch}, branch => createWorktreeWithOutcome(this.root, runId, base, {branch, depsInstall: !this.runs.getRun(runId)?.prHead}));
           record.worktreePath = wt.path; record.branch = wt.branch;
           this.runs.updateRun(runId, {worktreePath: wt.path, branch: wt.branch, baseBranch: wt.baseBranch, worktreeReclaimedAt: undefined});
           await seedAgentConfigLocalLayer(this.root, wt.path).catch(() => []);
@@ -638,7 +639,8 @@ export class WorktreeLifecycleCoordinator {
       if (current.revision !== input.expectedRevision) throw new LifecycleConflict('Operation changed; refresh and try again');
       const view = await this.view(current, record);
       if (!view.allowedActions.includes(input.action)) throw new LifecycleConflict('Action is not available for this operation');
-      if (!await this.processQuiescent(current)) throw new LifecycleConflict('Previous script may still be running; stop that process before retrying');
+      // #2165: cancel-task runs no script and removes nothing, so an unverified process may not block it.
+      if (input.action !== 'cancel-task' && !await this.processQuiescent(current)) throw new LifecycleConflict('Previous script may still be running; stop that process before retrying');
       current.requests.push({requestId: input.requestId, bodyHash: hash});
       current.decision = {action: input.action, actor: 'local-user', at: now()};
       if (input.action === 'stop') {
@@ -686,6 +688,8 @@ export class WorktreeLifecycleCoordinator {
     if (operation.state === 'queued' || operation.state === 'running') allowedActions = ['stop'];
     if (attention.has(operation.state) && await this.processQuiescent(operation)) allowedActions = operation.phase === 'setup'
       ? ['retry', 'start-anyway', 'cancel-task'] : ['retry', 'keep-worktree', 'force-delete'];
+    // #2165: an unverifiable setup process must still leave an exit, or the task can never be stopped.
+    else if (attention.has(operation.state) && operation.phase === 'setup' && !operation.agentQuiescencePending) allowedActions = ['cancel-task'];
     if (!existsSync(record.worktreePath)) allowedActions = allowedActions.filter(action => action !== 'start-anyway');
     return lifecycleOperationViewSchema.parse({...operation, history: operation.executions, entries, allowedActions});
   }

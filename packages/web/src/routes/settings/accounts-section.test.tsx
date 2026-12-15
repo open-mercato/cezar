@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +10,9 @@ import type { AgentProfile, AgentProfilesResponse } from '@open-mercato/cezar-ap
 import { Toaster, onDangerToast, resetToasts } from '@/components/ui/toaster'
 import { AppRoutes } from '@/routes'
 import { ThemeProvider } from '@/components/theme-provider'
+import { AddAccountProvider } from '@/components/add-account/add-account-host'
+import { ApiKeyForm } from '@/components/add-account/api-key-form'
+import { applyAgentLoginEvent } from '@/api/agent-login'
 
 /**
  * Global settings → Agent accounts (spec `.ai/specs/2026-07-29-agent-profiles.md`).
@@ -69,6 +72,14 @@ function serve(
     targets?: unknown
     status?: unknown
     connect?: { status: number; body: unknown }
+    apiKey?: {
+      replaceProblem?: string
+      recheckProblem?: string
+      signOutWarning?: string
+      inferenceRequired?: boolean
+      modelRefreshProblem?: 'invalid-key' | 'no-credit'
+    }
+    cursorModels?: { source: 'live' | 'cache' | 'unavailable'; stale: boolean; models: Array<{ id: string; label: string; description: string }> }
   } = {},
 ) {
   requests = []
@@ -84,7 +95,22 @@ function serve(
       const method = init?.method ?? 'GET'
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined
       requests.push({ method, url, body })
+      if (url === '/api/v1/providers/status') return json({ providers: state.profiles.map((p) => p.status ?? { provider: p.provider, status: 'unknown' }) })
       if (url === '/api/v1/workspace/agent-profiles' && method === 'GET') return json(state)
+      const keyRoute = url.match(/\/agent-profiles\/([^/]+)\/api-key(?:\/recheck)?$/)
+      if (keyRoute) {
+        const account = state.profiles.find((p) => p.id === keyRoute[1])!
+        if (method === 'PUT' && options.apiKey?.replaceProblem) return json({ problem: options.apiKey.replaceProblem }, 422)
+        if (method === 'POST' && options.apiKey?.recheckProblem) return json({ problem: options.apiKey.recheckProblem }, 422)
+        if (method === 'POST' && !body?.model) return json({ problem: 'model-required' }, 422)
+        const { lastFour: _lastFour, ...apiKey } = account.apiKey!
+        const updated: AgentProfile = {
+          ...account,
+          apiKey: method === 'DELETE' ? { ...apiKey, state: 'signed-out' } : { ...account.apiKey!, state: 'connected' },
+        }
+        state = { ...state, profiles: state.profiles.map((p) => p.id === account.id ? updated : p) }
+        return json({ profile: updated, ...(method === 'DELETE' && options.apiKey?.signOutWarning ? { warning: options.apiKey.signOutWarning } : {}) })
+      }
       if (url.startsWith('/api/v1/workspace/agent-profiles/') && method === 'DELETE') {
         if (options.deleteStatus) return json({ error: options.deleteError }, options.deleteStatus)
         const id = url.split('/').pop()!
@@ -103,6 +129,19 @@ function serve(
       }
       if (url === '/api/v1/workspace/agent-profiles' && method === 'POST') {
         if (options.createStatus) return json({ error: options.createError }, options.createStatus)
+        if (body?.managed) {
+          const made = profile({
+            id: 'work',
+            label: String(body.label ?? 'work'),
+            configDir: '/home/u/.cezar/agent-homes/claude/work',
+            path: '/home/u/.cezar/agent-homes/claude/work',
+            provider: body.provider as AgentProfile['provider'],
+            managed: true,
+            pending: true,
+          })
+          state = { ...state, profiles: [...state.profiles, made] }
+          return json({ profile: made }, 201)
+        }
         const created = profile({
           id: 'added',
           label: String(body?.label ?? 'added'),
@@ -126,7 +165,19 @@ function serve(
       }
       if (url.includes('/agent-profiles/') && url.includes('/status') && method === 'GET') {
         statusReads.push(url)
-        return json({ status: options.status ?? { provider: 'claude', status: 'connected' } })
+        return json({
+          status: options.status ?? { provider: 'claude', status: 'connected' },
+          ...(url.endsWith('recheck=1') && options.apiKey?.inferenceRequired ? { inferenceRequired: true } : {}),
+          ...(url.endsWith('recheck=1') && options.apiKey?.modelRefreshProblem
+            ? { modelRefreshProblem: options.apiKey.modelRefreshProblem }
+            : {}),
+        })
+      }
+      if (url === '/api/v1/providers/login' && method === 'POST') {
+        return json({ sessionId: 's1', provider: body?.provider, profileId: body?.profileId, method: 'browser', phase: 'starting' })
+      }
+      if (url === '/api/v1/providers/login/s1' && method === 'DELETE') {
+        return json({ sessionId: 's1', provider: 'claude', profileId: 'work', method: 'browser', phase: 'cancelled' })
       }
       if (url === '/api/v1/providers/connect' && options.connect) {
         return json(options.connect.body, options.connect.status)
@@ -152,6 +203,7 @@ function serve(
       }
       if (String(input).startsWith('/api/v1/models?runner=')) {
         const runner = String(input).includes('cursor') ? 'cursor' : 'codex'
+        if (runner === 'cursor' && options.cursorModels) return json({ runner, ...options.cursorModels })
         return json({ runner, models: [], source: 'unavailable', stale: false })
       }
       return new Promise<never>(() => {})
@@ -169,12 +221,17 @@ function AgentParamProbe() {
   )
 }
 
+let lastClient: ReturnType<typeof createQueryClient> | undefined
+/** The client the last `renderAccounts` mounted, for pushing SSE frames into it. */
+const currentClient = () => lastClient!
+
 function renderAccounts(
   entry = '/settings/global/accounts',
   extra: ReactNode = null,
   localHandoff: boolean | null = true,
 ) {
   const client = createQueryClient()
+  lastClient = client
   client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retry: false } })
   if (localHandoff !== null) client.setQueryData(queryKeys.health, {
     bootProject: 'boot',
@@ -196,9 +253,11 @@ function renderAccounts(
     <QueryClientProvider client={client}>
       <ThemeProvider>
         <MemoryRouter initialEntries={[entry]}>
-          <AppRoutes />
-          {extra}
-          <Toaster />
+          <AddAccountProvider>
+            <AppRoutes />
+            {extra}
+            <Toaster />
+          </AddAccountProvider>
         </MemoryRouter>
       </ThemeProvider>
     </QueryClientProvider>,
@@ -231,6 +290,75 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('Cursor connection', () => {
+  function serveCursor(state: 'connected' | 'disconnected' | 'not-installed' | 'unknown' = 'connected', options: Parameters<typeof serve>[1] = {}) {
+    serve({ editable: true, profileCapableProviders: ['claude', 'codex'], selections: {}, defaults: {}, profiles: [
+      profile({ id: 'default', provider: 'cursor', isDefault: true, status: { provider: 'cursor', status: state } }),
+    ] }, { status: { provider: 'cursor', status: state }, ...options })
+  }
+
+  it('gives a connected Cursor user sign-in, verification, live models, and a new-task action', async () => {
+    serveCursor('connected', {
+      connect: { status: 200, body: { opened: true, command: 'cursor-agent login' } },
+      cursorModels: { source: 'live', stale: false, models: [{ id: 'composer-2.5', label: 'Composer 2.5', description: '' }] },
+    })
+    renderAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in again' }))
+    await screen.findByText(/Finish signing in with Cursor/)
+    expect(requests.find((r) => r.url === '/api/v1/providers/connect')?.body).toEqual({ provider: 'cursor', reconnect: true })
+    expect(await screen.findByText('Composer 2.5')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'New task with Cursor' }).getAttribute('href')).toBe('/new?runner=cursor')
+    expect(screen.getByText(/attaching or listing existing Cloud Agent sessions is not supported/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Verify connection' }))
+    await waitFor(() => expect(statusReads.some((url) => url.includes('recheck=1'))).toBe(true))
+    await waitFor(() => expect(requests.filter((r) => r.url === '/api/v1/models?runner=cursor').length).toBeGreaterThan(1))
+    expect(await screen.findByText('Cursor connection check: connected.')).toBeTruthy()
+  })
+
+  it.each(['disconnected', 'unknown'] as const)('offers sign-in for a %s CLI and retains the manual command on failure', async (state) => {
+    serveCursor(state, { connect: { status: 409, body: { error: 'No terminal emulator could be opened. Run this command manually.', command: '/opt/cursor-agent login' } } })
+    renderAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Cursor account' }))
+    expect(await screen.findByText('/opt/cursor-agent login')).toBeTruthy()
+    expect(screen.getByText(/No terminal emulator could be opened/)).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'New task with Cursor' })).toBeNull()
+  })
+
+  it('explains installation when CLI is missing without opening a doomed login', async () => {
+    serveCursor('not-installed')
+    renderAccounts()
+    expect(await screen.findByRole('link', { name: 'Installation help' })).toBeTruthy()
+    expect(screen.getByText(/Install Cursor CLI on the machine running Cezar/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Connect Cursor account' })).toBeNull()
+  })
+
+  it('keeps verification useful when models are unavailable', async () => {
+    serveCursor()
+    renderAccounts()
+    expect(await screen.findByText(/Models could not be verified/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Verify connection' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Sign-in help' }).getAttribute('href')).toContain('/authentication')
+  })
+
+  it('explains how to enable a connected Cursor without offering a task that would select another runner', async () => {
+    serve({ editable: true, profileCapableProviders: [], selections: {}, defaults: {}, profiles: [
+      profile({ id: 'default', provider: 'cursor', isDefault: true, status: { provider: 'cursor', status: 'connected', enabled: false } }),
+    ] })
+    renderAccounts()
+    expect(await screen.findByText(/Cursor is disabled for tasks/)).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'New task with Cursor' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Open task agent settings' }).getAttribute('href')).toBe('/settings/agents')
+  })
+
+  it('shows host-side login instructions when local handoff is unavailable', async () => {
+    serveCursor('disconnected')
+    renderAccounts('/settings/global/accounts', null, false)
+    expect(await screen.findByText(/Sign in on the machine hosting Cezar/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Connect Cursor account' })).toBeNull()
+    expect(requests.some((r) => r.url === '/api/v1/providers/connect')).toBe(false)
+  })
+})
+
 /**
  * Rename and Remove live inside "Show details", not on the collapsed row: a row is a reading
  * surface, and a destructive action on it sits one stray click away from a list you scan. So every
@@ -246,6 +374,153 @@ const openDetails = async (id: string) => {
   await waitFor(() => expect(row.querySelector('[data-slot="account-details"]')).not.toBeNull())
   return row
 }
+
+describe('API-key account checks', () => {
+  const gateway = (state: NonNullable<AgentProfile['apiKey']>['state']): AgentProfilesResponse => ({
+    editable: true, profileCapableProviders: ['claude', 'codex'], defaults: {}, selections: {},
+    profiles: [profile({
+      id: 'gateway', provider: 'codex', managed: true,
+      apiKey: { endpoint: 'https://gateway.example.test/v1', state, models: ['vendor/model-a', 'vendor/model-b'], lastFour: '1234' },
+    })],
+  })
+
+  it('asks for confirmation before retrying enrollment with a paid model check', async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      return Response.json(body.allowInference ? { profile: gateway('connected').profiles[0] } : { problem: 'no-models' },
+        { status: body.allowInference ? 201 : 422 })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const onSaved = vi.fn()
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <ApiKeyForm provider="codex" onBack={() => {}} onSaved={onSaved} />
+      </QueryClientProvider>,
+    )
+    const key = screen.getByLabelText('API key', { exact: true })
+    fireEvent.change(key, { target: { value: 'fixture-enrollment-key' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Check and connect' }))
+    await screen.findByRole('alert')
+    fireEvent.change(screen.getByLabelText('Model ID'), { target: { value: 'vendor/model-a' } })
+    fireEvent.submit(key.closest('form')!)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Run a short billable model check' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Check model and connect' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
+    expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toMatchObject({ model: 'vendor/model-a', allowInference: true })
+  })
+
+  it('discloses billing and requires consent before submitting a replacement key', async () => {
+    serve(gateway('connected'), { apiKey: { replaceProblem: 'no-credit' } })
+    renderAccounts()
+    const row = await openDetails('gateway')
+    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: 'Replace key' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    const key = dialog.getByLabelText('API key', { exact: true })
+    fireEvent.change(key, { target: { value: 'fixture-replacement-key' } })
+    fireEvent.change(dialog.getByLabelText('Model ID'), { target: { value: 'manager/selected-model' } })
+    expect(dialog.getByText(/may bill .* 16 output tokens/)).toBeTruthy()
+    fireEvent.submit(key.closest('form')!)
+    expect(requests.some((r) => r.method === 'PUT' && r.url.endsWith('/api-key'))).toBe(false)
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Run a short billable model check' }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Check and save key' }))
+    expect((await dialog.findByRole('alert')).textContent).toContain('The saved key is unchanged.')
+    expect(requests.find((r) => r.method === 'PUT' && r.url.endsWith('/api-key'))?.body).toMatchObject({
+      allowInference: true, model: 'manager/selected-model',
+    })
+  })
+
+  it.each([
+    ['no-credit', 'Check credit'],
+    ['key-rejected', 'Check API key'],
+  ] as const)('uses an explicitly confirmed inference probe to recover %s', async (state, button) => {
+    serve(gateway(state))
+    renderAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: button }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(/may bill .* 16 output tokens/)).toBeTruthy()
+    expect(requests.some((r) => r.url.endsWith('/api-key/recheck'))).toBe(false)
+    fireEvent.click(dialog.getByRole('button', { name: 'Run billable check' }))
+    expect((await dialog.findByRole('alert')).textContent).toContain('Enter the ID of a model')
+    expect((dialog.getByLabelText('Model ID') as HTMLInputElement).required).toBe(true)
+    fireEvent.change(dialog.getByLabelText('Model ID'), { target: { value: 'manager/chosen-model' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Run billable check' }))
+    await screen.findByText('Signed in · API key')
+    expect(requests.filter((r) => r.method === 'POST' && r.url.endsWith('/api-key/recheck')).map((r) => r.body)).toEqual([
+      { allowInference: true },
+      { allowInference: true, model: 'manager/chosen-model' },
+    ])
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('keeps an inference-only account connected and offers a separately confirmed paid check', async () => {
+    serve(gateway('connected'), {
+      status: { provider: 'codex', status: 'connected' },
+      apiKey: { inferenceRequired: true },
+    })
+    renderAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh models' }))
+    const paidCheck = await screen.findByRole('button', { name: 'Check with a model' })
+    expect(screen.getByText('Signed in · API key')).toBeTruthy()
+    expect(screen.getByText('The endpoint didn’t return a model list.')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(paidCheck)
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(/may bill .* 16 output tokens/)).toBeTruthy()
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    expect(requests.some((r) => r.url.endsWith('/api-key/recheck'))).toBe(false)
+
+    fireEvent.click(paidCheck)
+    const confirmed = within(await screen.findByRole('dialog'))
+    fireEvent.change(confirmed.getByLabelText('Model ID'), { target: { value: 'vendor/model-a' } })
+    fireEvent.click(confirmed.getByRole('button', { name: 'Run billable check' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(statusReads).toEqual(['/api/v1/workspace/agent-profiles/gateway/status?refresh=1&recheck=1'])
+    expect(requests.filter((r) => r.method === 'POST' && r.url.endsWith('/api-key/recheck')).map((r) => r.body)).toEqual([
+      { allowInference: true, model: 'vendor/model-a' },
+    ])
+    expect(screen.getByText('Signed in · API key')).toBeTruthy()
+  })
+
+  it.each([
+    ['invalid-key', 'The model catalog rejected this key.'],
+    ['no-credit', 'The model catalog reported no credit.'],
+  ] as const)('shows the %s outcome after catalog refresh without changing sign-in', async (modelRefreshProblem, message) => {
+    serve(gateway('connected'), {
+      status: { provider: 'codex', status: 'connected' },
+      apiKey: { modelRefreshProblem },
+    })
+    renderAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh models' }))
+    expect(await screen.findByText(message)).toBeTruthy()
+    expect(screen.getByText('Signed in · API key')).toBeTruthy()
+    expect(requests.some((r) => r.url.endsWith('/api-key/recheck'))).toBe(false)
+  })
+
+  it('points to key replacement when a credit check rejects the saved key', async () => {
+    serve(gateway('no-credit'), { apiKey: { recheckProblem: 'invalid-key' } })
+    renderAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: 'Check credit' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Run billable check' }))
+    expect((await dialog.findByRole('alert')).textContent).toMatch(/replace key/i)
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByText('No credit')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Replace key' })).toBeTruthy()
+  })
+
+  it('shows signed-out state and the config warning when credential revocation succeeds', async () => {
+    const warning = 'The saved key was removed, but the endpoint could not be removed from the account config.'
+    serve(gateway('connected'), { apiKey: { signOutWarning: warning } })
+    renderAccounts()
+    const row = await openDetails('gateway')
+    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: 'Sign out' }))
+    const confirm = within(await screen.findByRole('alertdialog'))
+    fireEvent.click(confirm.getByRole('button', { name: 'Sign out' }))
+    await screen.findByText('Signed out')
+    expect(await screen.findByText(warning)).toBeTruthy()
+  })
+})
 
 describe('the agent accounts section', () => {
   it('unfolds the not-installed agent named by ?agent= — the Tools menu\'s "Set up" deep link', async () => {
@@ -744,8 +1019,7 @@ describe('the agent accounts section', () => {
       fireEvent.click(toggle())
 
       await waitFor(() => expect(fileMenus()).toHaveLength(2))
-      // A file the agent has not written yet is still offered, and says so in its own label —
-      // no native `title` (checklist: tooltips are the Tooltip component, titles are for links).
+      // A file the agent has not written yet is listed but disabled, and says so in its own label.
       expect(fileMenus().map((b) => b.textContent)).toEqual(['settings.json', 'CLAUDE.md (not created yet)'])
       expect(fileMenus().every((b) => b.getAttribute('title') === null)).toBe(true)
       expect(document.querySelector('[data-slot="account-open-folder"]')).not.toBeNull()
@@ -810,22 +1084,19 @@ describe('the agent accounts section', () => {
       expect(document.querySelector('[data-target="cli:claude"]')).toBeNull()
     })
 
-    it("surfaces the server's refusal when a file is not there yet", async () => {
-      serve(withFiles() as never, {
-        openStatus: 409,
-        openError: 'this account has no CLAUDE.md yet',
-      })
+    it('does not offer to open a file that is not there yet (telemetry 8b1ae4e3)', async () => {
+      serve(withFiles() as never)
       renderAccounts()
       await waitFor(() => expect(rows()).toHaveLength(1))
       fireEvent.click(toggle())
       await waitFor(() => expect(fileMenus()).toHaveLength(2))
 
-      await pickFrom(fileMenus()[1]!, 'system')
-      await waitFor(() =>
-        expect(document.querySelector('[data-slot="toast"]')?.textContent).toContain(
-          'no CLAUDE.md yet',
-        ),
-      )
+      const missing = fileMenus()[1] as HTMLButtonElement
+      expect(missing.disabled).toBe(true)
+      fireEvent.pointerDown(missing)
+      fireEvent.click(missing)
+      expect(document.querySelector('[data-target="system"]')).toBeNull()
+      expect(requests.some((r) => r.url.endsWith('/open'))).toBe(false)
     })
   })
 
@@ -943,9 +1214,12 @@ describe('the agent accounts section', () => {
  * not exist yet — neither is reachable through a picker that only lists visible directories.
  */
 describe('the add-account dialog', () => {
+  // The folder field is the wizard's Advanced choice now (spec 2026-11-24-add-account-in-cockpit).
   const openDialog = async () => {
-    await waitFor(() => expect(document.querySelector('[data-action="accounts-add"]')).not.toBeNull())
+    await waitFor(() => expect(document.querySelector<HTMLButtonElement>('[data-action="accounts-add"]')?.disabled).toBe(false))
     fireEvent.click(document.querySelector('[data-action="accounts-add"]')!)
+    await waitFor(() => expect(document.querySelector('[data-action="add-account-advanced"]')).not.toBeNull())
+    fireEvent.click(document.querySelector('[data-action="add-account-advanced"]')!)
     await waitFor(() => expect(document.querySelector('[data-slot="add-account-dialog"]')).not.toBeNull())
   }
   const dirField = () => screen.getByLabelText<HTMLInputElement>('Config folder')
@@ -1056,5 +1330,87 @@ describe('the add-account dialog', () => {
         "that is already this agent's default folder",
       ),
     )
+  })
+})
+
+/** Add account from the cockpit (spec 2026-11-24-add-account-in-cockpit). */
+describe('the add-account wizard', () => {
+  const PROFILES = { editable: true, profileCapableProviders: ['claude', 'codex'], defaults: {}, selections: {}, profiles: DEFAULTS } as AgentProfilesResponse
+  const openWizard = async () => {
+    await waitFor(() => expect(document.querySelector<HTMLButtonElement>('[data-action="accounts-add"]')?.disabled).toBe(false))
+    fireEvent.click(document.querySelector('[data-action="accounts-add"]')!)
+    await waitFor(() => expect(document.querySelector('[data-slot="add-account-wizard"]')).not.toBeNull())
+  }
+
+  it('creates a managed account, shows the link to copy without opening a tab, then who signed in', async () => {
+    serve(PROFILES)
+    const opened = vi.fn()
+    vi.stubGlobal('open', opened)
+    renderAccounts()
+    await openWizard()
+    fireEvent.change(document.querySelector('[data-slot="add-account-name"]')!, { target: { value: 'Work' } })
+    fireEvent.click(document.querySelector('[data-action="add-account-continue"]')!)
+
+    await waitFor(() => expect(requests.find((r) => r.method === 'POST' && r.url === '/api/v1/workspace/agent-profiles')?.body)
+      .toEqual({ provider: 'claude', managed: true, label: 'Work' }))
+    await waitFor(() => expect(requests.find((r) => r.url === '/api/v1/providers/login')?.body).toEqual({ provider: 'claude', profileId: 'work' }))
+    act(() => applyAgentLoginEvent(currentClient(), { sessionId: 's1', provider: 'claude', profileId: 'work', method: 'browser', phase: 'waiting', url: 'https://claude.com/cai/oauth/authorize?x=1' }))
+    await waitFor(() => expect(screen.getByText('https://claude.com/cai/oauth/authorize?x=1')).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Copy link' })).toBeTruthy()
+    expect(opened).not.toHaveBeenCalled()
+
+    act(() => applyAgentLoginEvent(currentClient(), { sessionId: 's1', provider: 'claude', profileId: 'work', method: 'browser', phase: 'connected' }))
+    await waitFor(() => expect(document.querySelector('[data-slot="add-account-ready"]')).not.toBeNull())
+    await waitFor(() => expect(document.querySelector('[data-slot="add-account-identity"]')?.textContent).toContain('me@example.com'))
+  })
+
+  it('cancelling a sign-in asks first, then deletes the new account', async () => {
+    serve(PROFILES)
+    renderAccounts()
+    await openWizard()
+    fireEvent.click(document.querySelector('[data-action="add-account-continue"]')!)
+    await waitFor(() => expect(document.querySelector('[data-slot="add-account-signing"]')).not.toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(document.querySelector('[data-slot="add-account-cancel"]')).not.toBeNull())
+    expect(requests.some((r) => r.method === 'DELETE' && r.url.includes('/agent-profiles/'))).toBe(false)
+    fireEvent.click(document.querySelector('[data-action="add-account-discard"]')!)
+    await waitFor(() => expect(requests.some((r) => r.method === 'DELETE' && r.url === '/api/v1/workspace/agent-profiles/work')).toBe(true))
+    await waitFor(() => expect(document.querySelector('[data-slot="add-account-wizard"]')).toBeNull())
+  })
+
+  it('shows the server refusal in step 1', async () => {
+    serve(PROFILES, { createStatus: 409, createError: 'agent accounts are disabled in hosted mode' })
+    renderAccounts()
+    await openWizard()
+    fireEvent.click(document.querySelector('[data-action="add-account-continue"]')!)
+    await waitFor(() => expect(document.querySelector('[data-slot="add-account-error"]')?.textContent).toContain('disabled in hosted mode'))
+  })
+
+  it('on a phone: no folder paths, no Advanced, and only cezar-made accounts can be removed', async () => {
+    serve({
+      ...PROFILES,
+      hostPaths: false,
+      profiles: [
+        ...DEFAULTS.map((row) => ({ ...row, configDir: '', path: '' })),
+        profile({ id: 'own', configDir: '', path: '' }),
+        profile({ id: 'made', configDir: '', path: '', managed: true }),
+        profile({ id: 'half', configDir: '', path: '', managed: true, pending: true }),
+      ],
+    })
+    renderAccounts()
+    await waitFor(() => expect(document.querySelector('[data-account="made"]')).not.toBeNull())
+    expect(document.querySelector('[data-slot="account-path"]')).toBeNull()
+    expect(document.querySelector('[data-account="half"] [data-slot="account-pending"]')).not.toBeNull()
+    expect(document.querySelector('[data-account="half"] [data-action="account-finish-sign-in"]')).not.toBeNull()
+
+    fireEvent.click(document.querySelector('[data-account="own"] [data-action="account-details-toggle"]')!)
+    await waitFor(() => expect(document.querySelector('[data-account="own"] [data-slot="account-details"]')).not.toBeNull())
+    expect(document.querySelector('[data-account="own"] [data-action="account-remove"]')).toBeNull()
+    fireEvent.click(document.querySelector('[data-account="made"] [data-action="account-details-toggle"]')!)
+    await waitFor(() => expect(document.querySelector('[data-account="made"] [data-action="account-remove"]')).not.toBeNull())
+    expect(document.querySelector('[data-account="made"] [data-action="account-rename"]')).toBeNull()
+
+    await openWizard()
+    expect(document.querySelector('[data-action="add-account-advanced"]')).toBeNull()
   })
 })

@@ -49,7 +49,7 @@ const HEALTH: HealthResponse = {
   checks: [],
   defaultRunner: 'claude',
   forge: { kind: 'github', available: true },
-  capabilities: { localHandoff: true, terminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: false, singleProject: false, automations: false, webhooks: false, dispatch: false },
+  capabilities: { localHandoff: true, terminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: false, phonePairing: false, singleProject: false, automations: false, webhooks: false, dispatch: false },
 }
 
 /** The PROJECT-scoped `/repo` answer. The remote that gates Push is read from here rather than
@@ -331,6 +331,23 @@ describe('the Changes tab route', () => {
     expect(document.querySelector('[data-slot="repointed-head-note"]')?.textContent).toContain(
       "HEAD is on review/pr-42, not this task's branch cez/abc12345 — showing only what this task changed there.",
     )
+  })
+
+  it('shows a reclaimed worktree\'s kept-branch changes and says where they come from', async () => {
+    stubFetch({
+      'GET /api/v1/runs/r1/changes': () =>
+        jsonResponse({
+          files: [{ path: 'a.ts', status: 'modified', adds: 1, dels: 0, binary: false, patch: 'diff --git a/a.ts b/a.ts\n' }],
+          stat: { adds: 1, dels: 0, files: 1 },
+          fromBranch: 'cez/abc12345',
+        }),
+      'GET /api/v1/runs/r1': () => jsonResponse({ ...RUN, worktreeReclaimedAt: '2026-11-30T10:00:00.000Z' }),
+    })
+    renderChangesRoute()
+
+    await waitFor(() => expect(document.querySelector('[data-slot="reclaimed-branch-note"]')).not.toBeNull())
+    expect(document.querySelector('[data-slot="reclaimed-branch-note"]')?.textContent).toContain('kept branch cez/abc12345')
+    expect(screen.queryByText('No changes to show')).toBeNull()
   })
 
   describe('image old sides', () => {

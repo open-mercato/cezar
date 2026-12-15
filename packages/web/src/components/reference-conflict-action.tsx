@@ -138,15 +138,25 @@ export function prOwnerRun<Run extends TaskReferenceInput & { projectId: string;
   number: number,
   repoBase?: string,
 ): Run | undefined {
-  let best: { run: Run; rank: number } | undefined
+  return prTaskRuns(runs, projectId, number, repoBase)[0]
+}
+
+/** Every task carrying pull request `#number`, in `prOwnerRun`'s order: the owner first. */
+export function prTaskRuns<Run extends TaskReferenceInput & { projectId: string; archived: boolean; createdAt: string }>(
+  runs: readonly Run[],
+  projectId: string,
+  number: number,
+  repoBase?: string,
+): Run[] {
+  const ranked: Array<{ run: Run; rank: number }> = []
   for (const run of runs) {
     if (run.projectId !== projectId) continue
     const tier = ownershipTier(run, number, repoBase)
     if (tier === undefined) continue
-    const rank = tier * 2 + (run.archived ? 1 : 0)
-    if (!best || rank < best.rank || (rank === best.rank && run.createdAt > best.run.createdAt)) best = { run, rank }
+    ranked.push({ run, rank: tier * 2 + (run.archived ? 1 : 0) })
   }
-  return best?.run
+  ranked.sort((a, b) => a.rank - b.rank || (a.run.createdAt > b.run.createdAt ? -1 : a.run.createdAt < b.run.createdAt ? 1 : 0))
+  return ranked.map((entry) => entry.run)
 }
 
 /** 0 created, 1 declared, 2 shown only; `undefined` when the run does not carry the PR at all. */
@@ -199,12 +209,15 @@ export function TaskReferenceChip({
   className,
   compact = false,
   projectId: rowProjectId,
+  repoBase,
 }: TaskReferenceChipRun & {
   reference: { kind: 'PR' | 'Issue'; number?: number; url?: string }
   className?: string
   /** The narrow sidebar row — the chip's own abbreviation. The panel it opens is the full one:
    *  there is room for words in a panel wherever the row it hangs off is. */
   compact?: boolean
+  /** The project's repo base, so the `+N` overflow links like the primary chip (#2678). */
+  repoBase?: string
 }) {
   const statuses = useReferenceStatusLookup()
   const { lookup } = statuses
@@ -215,7 +228,7 @@ export function TaskReferenceChip({
   // links reachable on surfaces that do not carry project metadata.
   const additional =
     reference.kind === 'PR'
-      ? taskReferences(run).filter(
+      ? taskReferences(run, repoBase).filter(
           (candidate) =>
             candidate.kind === 'PR' &&
             (candidate.number !== reference.number ||

@@ -83,7 +83,12 @@ let bootProject: string
  *  every cockpit link is scoped, and every legacy flat URL redirects onto its scoped twin. */
 const scoped = (path: string) => `/p/${bootProject}${path}`
 
-const MAIN = `document.querySelector('[data-slot="main"]')`
+// The cockpit renders two `[data-slot="main"]`; the thread scrolls in the one holding its rows (#2563).
+const MAIN = `document.querySelector('[data-slot="thread-rows"]').closest('[data-slot="main"]')`
+/** The tail button: the plain pill, or the my-messages pill's "Latest" when the thread holds the
+ *  reader's own messages (#2290) — this fixture does, so that is the one that renders. */
+const JUMP = `[data-slot="jump-to-latest"], [data-my-messages-latest]`
+const jumpShown = `document.querySelector('${JUMP}') !== null`
 const nearBottom = `(() => { const m = ${MAIN}; return m.scrollHeight - m.scrollTop - m.clientHeight < 80 })()`
 const rowCount = () => browser.count('[data-slot="thread-row"]')
 const domSize = () => Number(browser.evaluate(`document.querySelectorAll('*').length`))
@@ -221,21 +226,23 @@ describe('thread virtualization on a 1,000-row transcript', () => {
   }, 90_000)
 
   it('arrives pinned to the live tail (bottom-anchored), with no jump pill', () => {
+    // A scroller that cannot scroll is always "near bottom" — prove this one can.
+    expect(Number(browser.evaluate(`${MAIN}.scrollHeight - ${MAIN}.clientHeight`))).toBeGreaterThan(1000)
     expect(browser.evaluate(nearBottom)).toBe(true)
-    expect(browser.count('[data-slot="jump-to-latest"]')).toBe(0)
+    expect(browser.count(JUMP)).toBe(0)
     browser.screenshot(`${artifactsDir}/thread-long-desktop.png`)
   })
 
   it('scrolling up shows the jump pill; clicking it returns to the tail', () => {
     parkAt('0')
-    browser.waitForFunction(`document.querySelector('[data-slot="jump-to-latest"]') !== null`)
+    browser.waitForFunction(jumpShown)
     // Viewport shot: full-page capture scroll-stitches 48k px and re-pins the thread,
     // unmounting the very pill this is photographing.
     browser.screenshot(`${artifactsDir}/thread-jump-pill.png`, { viewport: true })
 
-    browser.click('[data-slot="jump-to-latest"]')
+    browser.click(JUMP)
     browser.waitForFunction(nearBottom)
-    browser.waitForFunction(`document.querySelector('[data-slot="jump-to-latest"]') === null`)
+    browser.waitForFunction(`!(${jumpShown})`)
     // Let the smooth scroll LAND, not merely enter the near-bottom slack — the next test
     // parks mid-thread, and a still-running animation would carry its park away.
     browser.waitForFunction(
@@ -245,7 +252,7 @@ describe('thread virtualization on a 1,000-row transcript', () => {
 
   it('an up nav key after clicking prose releases the stick and holds while the thread grows (#1800)', () => {
     openThread()
-    const AWAY = `(() => { const m = document.querySelector('[data-slot="thread-rows"]').closest('[data-slot="main"]'); return m.scrollHeight - m.scrollTop - m.clientHeight })()`
+    const AWAY = `(() => { const m = ${MAIN}; return m.scrollHeight - m.scrollTop - m.clientHeight })()`
     browser.waitForFunction(`${AWAY} < 80`)
     // A click on prose leaves <body> focused, so the key never passes through the scroller.
     browser.tapAt(700, 300)
@@ -261,7 +268,7 @@ describe('thread virtualization on a 1,000-row transcript', () => {
   it('restores the scroll position across a client-side leave and return', () => {
     // Park mid-thread (a position the arrival logic would never pick on its own).
     parkAt(`Math.round((m.scrollHeight - m.clientHeight) / 2)`)
-    browser.waitForFunction(`document.querySelector('[data-slot="jump-to-latest"]') !== null`)
+    browser.waitForFunction(jumpShown)
     const parked = Number(browser.evaluate(`${MAIN}.scrollTop`))
     expect(parked).toBeGreaterThan(1000)
     const maxTop = Number(browser.evaluate(`${MAIN}.scrollHeight - ${MAIN}.clientHeight`))
@@ -303,6 +310,40 @@ describe('iPhone viewport (390×844)', () => {
     expect(browser.evaluate(`getComputedStyle(document.querySelector('[data-slot="thread-dock"]')).bottom`)).toBe('0px')
 
     browser.screenshot(`${artifactsDir}/thread-iphone.png`, { viewport: true })
+    browser.setViewport(1440, 900)
+  }, 90_000)
+
+  it('a tap 44px above the tail does not snap the thread before its click lands (#2561)', () => {
+    browser.setViewport(390, 844)
+    openThread()
+    // At phone width the thread's scroller is the `main` holding its rows, not the first one.
+    const THREAD = `document.querySelector('[data-slot="thread-rows"]').closest('[data-slot="main"]')`
+
+    // Inside NEAR_BOTTOM_SLACK_PX, so still pinned — no wheel, which would unpin. Polled like
+    // parkAt: a write can lose a same-frame race against a late layout pass.
+    browser.waitForFunction(`(() => {
+      const m = ${THREAD}
+      if (m.scrollHeight - m.clientHeight < 400) return false
+      const target = m.scrollHeight - m.clientHeight - 44
+      if (Math.abs(m.scrollTop - target) > 2) { m.scrollTop = target; return false }
+      return true
+    })()`)
+    const result = browser.evaluate(`(() => {
+      const m = ${THREAD}
+      const before = m.scrollTop
+      const rows = m.querySelectorAll('[data-slot="thread-row"]')
+      const target = rows[rows.length - 1]
+      const rect = target.getBoundingClientRect()
+      const touch = new Touch({ identifier: 1, target, clientX: rect.left + 10, clientY: rect.top + 10 })
+      target.dispatchEvent(new TouchEvent('touchstart', { touches: [touch], changedTouches: [touch], bubbles: true }))
+      target.dispatchEvent(new TouchEvent('touchend', { touches: [], changedTouches: [touch], bubbles: true }))
+      const atClick = m.scrollTop
+      target.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      return { before, atClick, max: m.scrollHeight - m.clientHeight }
+    })()`) as { before: number; atClick: number; max: number }
+    expect(result.max - result.before).toBeGreaterThan(30) // really parked inside the slack…
+    expect(Math.abs(result.atClick - result.before)).toBeLessThan(1) // …and the tap did not move it
+
     browser.setViewport(1440, 900)
   }, 90_000)
 })

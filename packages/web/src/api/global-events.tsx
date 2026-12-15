@@ -1,6 +1,9 @@
 import { worktreeLifecycleInvalidationSchema } from '@open-mercato/cezar-api-client'
 import { lifecycleQueryKeys } from './worktree-lifecycle'
-import { applyManagerEvent, managerKeys, MANAGER_EVENT_NAMES, refreshManagerChats } from './managers'
+import { applyAccountReconnectedEvent, applyAgentLoginEvent } from './agent-login'
+import { newViewRunKeys } from './new-view-runs'
+import { applyGoalChange, noteGoalTaskChanged } from './goals'
+import { applyManagerEvent, managerKeys, MANAGER_EVENT_NAMES, refreshManagerApprovalLists, refreshManagerChats } from './managers'
 import { dashboardProjectTransition, dashboardTransition } from './dashboard-truth'
 import { dashboardWorkspaceUsageSchema } from '@open-mercato/cezar-api-client'
 import { dashboardLive } from './dashboard-live'
@@ -33,8 +36,11 @@ import {
   type UsageStore,
 } from './events'
 import { apiPath, getApiScope, queryScope } from '@open-mercato/cezar-api-client'
-import { queryKeys, useHealthSubscription, workspaceQueryKeys } from './queries'
-import { ApiError, getProjectRun } from './client'
+import { createAllTasksRefresher, queryKeys, useHealthSubscription, workspaceQueryKeys } from './queries'
+import { noteQuestionsMaybeChanged, questionKeys, useQuestionsSubscription } from './questions'
+import { attentionKeys, noteAttentionMaybeChanged } from './attention'
+import { attentionSkipKeys } from './attention-skips'
+import { ApiError, getHealth, getProjectRun } from './client'
 import { HIDDEN_STREAM_GRACE_MS, RUN_EVENT_BATCH_MS } from './run-events'
 import { hiddenTabAwaitsUiState, hiddenTabNeedsWorkspaceStream } from './hidden-stream'
 import type {
@@ -86,6 +92,14 @@ const REOPEN_DELAY_MS = 3_000
  *  once: an iOS WebView resumed from the background keeps a dead socket reporting OPEN. */
 export const RETURN_SILENCE_MS = 20_000
 
+/** While the stream is down on a visible page, ask for everything this often instead: plain HTTP
+ *  can work where the stream does not (a proxy that drops SSE), and the reader still sees changes. */
+export const POLL_WHILE_DOWN_MS = 30_000
+/** At most one plain-HTTP probe per this long while the stream keeps erroring, sent this long
+ *  after the drop (well inside the banner's 5 s delay) so a blip that reconnects at once sends none. */
+export const PROBE_WHILE_DOWN_MS = 10_000
+export const PROBE_DELAY_MS = 2_000
+
 /** Everything the stream is allowed to say. An unknown name never reaches `parseGlobalEvent`,
  *  because SSE only delivers named events to a matching listener in the first place. */
 const EVENT_NAMES = ['run', 'run-deleted', 'todos', 'usage', 'ping'] as const
@@ -96,7 +110,7 @@ const EVENT_NAMES = ['run', 'run-deleted', 'todos', 'usage', 'ping'] as const
  * projects query (the sidebar grows/loses a group without a reload) and fan out to whoever
  * subscribed via `onWorkspaceEvent`.
  */
-const WORKSPACE_EVENT_NAMES = ['project-added', 'project-removed', 'checkout-progress', 'automation-change', 'tracker-changed'] as const
+const WORKSPACE_EVENT_NAMES = ['project-added', 'project-removed', 'checkout-progress', 'automation-change', 'tracker-changed', 'phone-pairing'] as const
 
 type WorkspaceEventName = (typeof WORKSPACE_EVENT_NAMES)[number]
 
@@ -141,22 +155,49 @@ export const RECONCILE_TIMEOUT_MS = 15_000
  *  and one that outlives its provider would invalidate a cache nobody is reading. `cancel` runs
  *  in the effect cleanup. */
 function createRunsIndexRefresher(queryClient: QueryClient): {
-  onEvent: (event: GlobalEvent) => void
+  onEvent: (event: GlobalEvent, project?: string) => void
   cancel: () => void
 } {
   let pending: ReturnType<typeof setTimeout> | undefined
+  const allTasks = createAllTasksRefresher(queryClient)
+  const changed = new Map<string, Set<string>>()
+  let unknownProject = false
   return {
-    onEvent(event) {
+    onEvent(event, project) {
       if (event.type !== 'run' && event.type !== 'run-deleted') return
+      if (project) {
+        const ids = changed.get(project) ?? new Set<string>()
+        ids.add(event.type === 'run' ? event.run.id : event.id)
+        changed.set(project, ids)
+      } else unknownProject = true
       if (pending !== undefined) return
       pending = setTimeout(() => {
         pending = undefined
         void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.runsIndex })
+        allTasks.poke()
+        void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
+        void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
+        void queryClient.invalidateQueries({
+          queryKey: newViewRunKeys.references,
+          predicate: ({ queryKey }) => {
+            if (unknownProject) return true
+            const projectId = queryKey[3]
+            const ids = typeof projectId === 'string' ? changed.get(projectId) : undefined
+            if (!ids) return false
+            const target = queryKey[4] as { runId?: string } | undefined
+            return !target?.runId || ids.has(target.runId)
+          },
+        })
+        changed.clear()
+        unknownProject = false
       }, RUNS_INDEX_REFRESH_DEBOUNCE_MS)
     },
     cancel() {
       clearTimeout(pending)
       pending = undefined
+      allTasks.cancel()
+      changed.clear()
+      unknownProject = false
     },
   }
 }
@@ -465,6 +506,8 @@ async function reconcile(queryClient: QueryClient): Promise<void> {
     // Events happened while we were disconnected, and the index is cross-project — nothing else
     // here covers it.
     workspaceQueryKeys.runsIndex,
+    workspaceQueryKeys.allTasks,
+    newViewRunKeys.all,
     workspaceQueryKeys.dashboard,
     queryKeys.todos,
     queryKeys.health,
@@ -480,6 +523,10 @@ async function reconcile(queryClient: QueryClient): Promise<void> {
     workspaceQueryKeys.skillsUpdateAll,
     // Replies and approvals produced while the stream was down; the chats catch up below.
     managerKeys.list,
+    // Questions opened or closed while we were away; a remote cockpit has no topic for them.
+    questionKeys.all,
+    // Now's Needs you (spec 2026-11-20-phone-notifications-inbox).
+    attentionKeys.all,
     ['run-history', activeScope] as const,
     ['run-history-context', activeScope] as const,
   ] as const
@@ -497,6 +544,7 @@ async function reconcile(queryClient: QueryClient): Promise<void> {
       queryClient.invalidateQueries({queryKey: ['worktree-lifecycle'], refetchType: 'none'}),
       // Only each chat's newest page: invalidating the infinite query re-reads every loaded one.
       refreshManagerChats(queryClient),
+      refreshManagerApprovalLists(queryClient),
       ...cachedProjectScopes(queryClient)
         .filter((scope) => scope !== activeScope)
         .flatMap((scope) => eventQueryKeys(scope).map((queryKey) =>
@@ -716,7 +764,22 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
       refetchUncachedProviderStatus()
     }
 
+    let lastReconcileAt = Date.now()
+    // The banner reads the LAST request's outcome, usually from before the drop: ask once, shortly, so a
+    // dead server says "reconnecting" rather than "paused". Throttled past the browser's own retries.
+    let lastProbeAt = 0
+    let probeTimer: ReturnType<typeof setTimeout> | undefined
+    const probeRequests = (): void => {
+      if (probeTimer !== undefined || Date.now() - lastProbeAt < PROBE_WHILE_DOWN_MS) return
+      probeTimer = setTimeout(() => {
+        probeTimer = undefined
+        if (disposed || dashboardLive.isConnected()) return
+        lastProbeAt = Date.now()
+        void getHealth().catch(() => {})
+      }, PROBE_DELAY_MS)
+    }
     const reconcileNow = (): void => {
+      lastReconcileAt = Date.now()
       reconciliationDepth += 1
       runEventBatcher.beginReconcile()
       void reconcile(queryClient).finally(() => {
@@ -799,8 +862,12 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
           // for. Dropping those events left the global Tasks page entirely poll-driven: a title
           // the namer had rewritten stayed stale until the next tick, and the tick does not run
           // in a background tab, so coming back to one showed yesterday's rows until a reload.
-          runsIndexRefresher.onEvent(parsed.event)
+          runsIndexRefresher.onEvent(parsed.event, parsed.project ?? undefined)
           if (parsed.event.type === 'run' || parsed.event.type === 'run-deleted') {
+            // Goal task details and relayed cards span projects too.
+            if (parsed.project) noteGoalTaskChanged(queryClient, parsed.project, parsed.event.type === 'run-deleted' ? parsed.event.id : parsed.event.run.id)
+            noteQuestionsMaybeChanged(queryClient)
+            noteAttentionMaybeChanged(queryClient)
             stageDashboardRefresh()
             if (parsed.project) dashboardTransition(parsed.project, parsed.event.type === 'run-deleted' ? parsed.event.id : parsed.event.run)
             if (parsed.project && (parsed.event.type === 'run-deleted' || parsed.event.run.status !== 'running')) dashboardLive.remove(parsed.project, parsed.event.type === 'run-deleted' ? parsed.event.id : parsed.event.run.id)
@@ -904,6 +971,10 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
             void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.projects })
             void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.dashboard, refetchType: document.visibilityState === 'hidden' ? 'none' : 'active' })
           }
+          if (name === 'automation-change' || name === 'project-added' || name === 'project-removed') {
+            void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
+            void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
+          }
           for (const listener of [...workspaceListeners]) listener(name, payload)
         })
       }
@@ -915,8 +986,35 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
           if (disposed || source !== current) return
           lastFrameAt = Date.now()
           applyManagerEvent(queryClient, name, (event as MessageEvent<string>).data)
+          if (name === 'manager-change') {
+            void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
+            void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
+          }
+          if (name !== 'manager-delta') {
+            noteQuestionsMaybeChanged(queryClient)
+            noteAttentionMaybeChanged(queryClient)
+          }
         })
       }
+
+      // A snooze ending, a phone's dismissal, a PR closing: nothing else on the stream says so
+      // (spec 2026-11-23-needs-you-triage).
+      current.addEventListener('goal-change', (event) => {
+        if (disposed || source !== current) return
+        lastFrameAt = Date.now()
+        applyGoalChange(queryClient, (event as MessageEvent<string>).data)
+        noteAttentionMaybeChanged(queryClient)
+        void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
+      })
+
+      current.addEventListener('attention-change', () => {
+        if (disposed || source !== current) return
+        lastFrameAt = Date.now()
+        noteAttentionMaybeChanged(queryClient)
+        if (queryClient.getQueryData(attentionSkipKeys.all) !== undefined) {
+          void queryClient.invalidateQueries({ queryKey: attentionSkipKeys.all })
+        }
+      })
 
       current.addEventListener('provider-status', (event) => {
         if (disposed || source !== current) return
@@ -936,6 +1034,23 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
         applyProviderStatusEvent(row)
       })
 
+      // Inline account reconnect (spec 2026-11-18-inline-account-reconnect): host-wide, like
+      // provider-status, so neither event passes the project filter.
+      current.addEventListener('agent-login', (event) => {
+        if (disposed || source !== current) return
+        lastFrameAt = Date.now()
+        let payload: unknown
+        try { payload = JSON.parse((event as MessageEvent<string>).data) } catch { return }
+        applyAgentLoginEvent(queryClient, payload)
+      })
+      current.addEventListener('account-reconnected', (event) => {
+        if (disposed || source !== current) return
+        lastFrameAt = Date.now()
+        let payload: unknown
+        try { payload = JSON.parse((event as MessageEvent<string>).data) } catch { return }
+        applyAccountReconnectedEvent(queryClient, payload)
+      })
+
       current.addEventListener('error', () => {
         if (disposed || source !== current) return
         // An ordinary drop leaves the stream CONNECTING and the browser retries it on its own —
@@ -945,6 +1060,7 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
         // showing yesterday's state.
         dashboardLive.connected(false)
         connectionStatus.failedAttempt()
+        probeRequests()
         if (current.readyState === CLOSED) reopenLater()
       })
     }
@@ -1053,6 +1169,7 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
     // that cannot — a socket still reported OPEN that has silently stopped delivering.
     livenessTimer = setInterval(() => {
       if (disposed || document.visibilityState !== 'visible') return
+      if (!dashboardLive.isConnected() && reconciliationDepth === 0 && Date.now() - lastReconcileAt >= POLL_WHILE_DOWN_MS) reconcileNow()
       if (Date.now() - lastFrameAt <= STALE_MS) return
       connectionStatus.failedAttempt()
       clearTimeout(reopenTimer)
@@ -1072,6 +1189,7 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
       clearTimeout(reopenTimer)
       clearTimeout(reopenReconcileTimer)
       clearInterval(livenessTimer)
+      clearTimeout(probeTimer)
       clearTimeout(hiddenTimer)
       dashboardLive.connected(false)
       clearTimeout(dashboardTimer); clearTimeout(dashboardMax)
@@ -1113,6 +1231,8 @@ export function GlobalEventsProvider({ children }: { children: ReactNode }) {
   // mounted for the app's whole life, so health stays live continuously instead of flapping with
   // the lifecycles of the ~15 `useHealth` readers below.
   useHealthSubscription()
+  // The same, for the Questions badge (spec 2026-11-17-questions-inbox § Counts).
+  useQuestionsSubscription()
   return <UsageContext.Provider value={usage}>{children}</UsageContext.Provider>
 }
 

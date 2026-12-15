@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { DISCLAIM_EXEC_FLAG, disclaimedCommand } from './disclaim-spawn.ts';
+import { PROVIDER_DISCLAIM_EXEC_FLAG } from './process-launch.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'cez-disclaim-'));
 const exe = (name: string, body: string | Buffer = '#!/bin/sh\n') => {
@@ -30,6 +31,17 @@ describe('disclaimedCommand', () => {
     expect(disclaimedCommand('claude', ['-p'], { PATH: dir }, { ...darwin, platform: 'linux' })).toEqual(['claude', ['-p']]);
     expect(disclaimedCommand('claude', [], { PATH: dir }, { platform: 'darwin', hostEnv: { CEZ_DISCLAIM_EXEC: join(dir, 'gone') } }))
       .toEqual(['claude', []]);
+  });
+
+  it('uses the provider handoff only when the desktop advertises it', () => {
+    const args = ['-p', 'fixture'];
+    const env = { PATH: dir };
+    const managedProvider = { ...darwin, managedProvider: true };
+    expect(disclaimedCommand('claude', args, env, managedProvider)).toEqual(['claude', args]);
+    const supported = { ...darwin, hostEnv: { ...darwin.hostEnv, CEZAR_DISCLAIM_PROVIDER_EXEC: '1' } };
+    expect(disclaimedCommand('claude', args, env, { ...supported, managedProvider: true }))
+      .toEqual([trampoline, [PROVIDER_DISCLAIM_EXEC_FLAG, claude, ...args]]);
+    expect(disclaimedCommand('claude', args, env, supported)).toEqual([trampoline, [DISCLAIM_EXEC_FLAG, claude, ...args]]);
   });
 
   it('keeps a missing program a plain spawn, so ENOENT and its install hint survive', () => {
@@ -115,11 +127,12 @@ describe('disclaimedCommand', () => {
     const node = exe('npm/node', Buffer.from([0xcf, 0xfa, 0xed, 0xfe]));
     const pi = exe('npm/pi', '#!/usr/bin/env node\nconsole.log(1)\n');
     const flagged = exe('npm/flagged', `#!/usr/bin/env -S node --no-warnings\n`);
-    const [, argv] = disclaimedCommand('pi', ['--mode', 'rpc'], { PATH: join(dir, 'npm') }, darwin);
+    const opts = { ...darwin, clone };
+    const [, argv] = disclaimedCommand('pi', ['--mode', 'rpc'], { PATH: join(dir, 'npm') }, opts);
     expect(argv.slice(2)).toEqual([pi, '--mode', 'rpc']);
-    if (process.platform === 'darwin') expect(argv[1]).toMatch(/\/clones\/pi-[0-9a-f]{16}\/pi$/);
-    else expect(argv[1]).toBe(node);
-    expect(disclaimedCommand(flagged, [], { PATH: join(dir, 'npm') }, darwin)[1].slice(2)).toEqual(['--no-warnings', flagged]);
+    expect(argv[1]).toBe(join(cloneDir, 'pi', 'pi'));
+    expect(readFileSync(argv[1]!)).toEqual(readFileSync(node));
+    expect(disclaimedCommand(flagged, [], { PATH: join(dir, 'npm') }, opts)[1].slice(2)).toEqual(['--no-warnings', flagged]);
   });
 
   it('never renames a node that is really a Volta or mise shim', () => {

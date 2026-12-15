@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from '../core/process-launch.ts';
+import type { ChildProcess } from 'node:child_process';
 import type { GithubLoginState } from '@open-mercato/cezar-contract';
 import { ghEnv } from '../core/gh-env.ts';
 
@@ -139,6 +140,12 @@ export function createGithubLogin(
   return { start, read: () => state, cancel };
 }
 
+let mockGithubSignedIn = false;
+/** Dry run only: `CEZ_MOCK_GITHUB_SIGNED_OUT=1` answers "not signed in" until the fake login approves. */
+export function mockGithubSignedOut(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CEZ_DRY_RUN === '1' && env.CEZ_MOCK_GITHUB_SIGNED_OUT === '1' && !mockGithubSignedIn;
+}
+
 /** `CEZ_DRY_RUN=1`: a fake code that approves itself after a few seconds, so the dialog can be
  *  walked without touching GitHub. */
 export function createDryRunGithubLogin(approveAfterMs = 6_000): GithubLogin {
@@ -151,6 +158,7 @@ export function createDryRunGithubLogin(approveAfterMs = 6_000): GithubLogin {
         timer = setTimeout(() => {
           state = { status: 'done', login: 'dry-run-user' };
           timer = null;
+          mockGithubSignedIn = true;
         }, approveAfterMs);
       }
       return Promise.resolve(state);
