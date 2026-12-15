@@ -102,16 +102,18 @@ export function diskFullAgentErrorText(text: string, path?: string, probe = prob
 /** How long a size is reused, a failed one (`null`) included: `du` over many checkouts is seconds
  *  of I/O, and a `du` that failed or timed out would fail again on the very next pass. */
 const SIZE_TTL_MS = 10 * 60_000;
-type Sizer = (path: string) => Promise<number | null>;
+/** `onChild` receives each direct child's size from the same scan (`folderSizeBytes`). */
+type Sizer = (path: string, onChild?: (child: string, bytes: number) => void) => Promise<number | null>;
 const sizeCache = new Map<string, { at: number; bytes: number | null; sizer?: Sizer }>();
-/** In-flight `du` per dir and per sizer: the disk guard never joins (waits in) the panel's queue. */
+/** In-flight `du` per dir and per sizer: one scan per dir at a time. */
 const sizeInFlight = new Map<string, Map<Sizer, Promise<number | null>>>();
 
 function refreshDirSize(dir: string, sizer: Sizer): Promise<number | null> {
+  dir = resolve(dir);
   const runs = sizeInFlight.get(dir) ?? new Map<Sizer, Promise<number | null>>();
   const running = runs.get(sizer);
   if (running) return running;
-  const next = sizer(dir)
+  const next = sizer(dir, (child, bytes) => sizeCache.set(resolve(child), { at: Date.now(), bytes, sizer }))
     .catch(() => null)
     .then((bytes) => {
       sizeCache.set(dir, { at: Date.now(), bytes, sizer });
@@ -127,19 +129,46 @@ function refreshDirSize(dir: string, sizer: Sizer): Promise<number | null> {
 }
 
 /**
- * The cached size of `dir`, refreshed in the BACKGROUND when stale — never awaited, so a request
- * path pays nothing; the first call answers `undefined`. `sizer` is `worktreeSizeBytes` or
+ * The cached size of `dir`, refreshed in the BACKGROUND when older than `maxAgeMs` — never
+ * awaited, so a request path pays nothing; the first call answers `undefined`. `sizer` is
  * `folderSizeBytes` (POSIX `du`, `null` on Windows), passed in so this module stays free of git.
  */
-export function cachedDirSize(dir: string, sizer: Sizer, now = Date.now()): number | undefined {
+export function cachedDirSize(dir: string, sizer: Sizer, now = Date.now(), maxAgeMs = SIZE_TTL_MS): number | undefined {
+  dir = resolve(dir);
   const hit = sizeCache.get(dir);
-  if (!hit || now - hit.at > SIZE_TTL_MS) void refreshDirSize(dir, sizer);
+  if (!hit || now - hit.at > maxAgeMs) void refreshDirSize(dir, sizer);
   return hit?.bytes ?? undefined;
+}
+
+/** A size already known for `path` — its own scan or its parent folder's — never starting a `du`. */
+export function knownDirSize(path: string): number | undefined {
+  return sizeCache.get(resolve(path))?.bytes ?? undefined;
+}
+
+/** A worktree created after the last scan: rescan sooner than the TTL, but not on every request. */
+const NEW_CHILD_RESCAN_MS = 60_000;
+
+/**
+ * Sizes of `paths` (worktrees) from ONE cached scan of their parent `folder`, refreshed in the
+ * background; `pending` while that scan runs and some size is still unknown. Never awaits.
+ */
+export function cachedChildSizes(
+  folder: string,
+  paths: readonly string[],
+  sizer: Sizer,
+  now = Date.now(),
+): { sizes: (number | null)[]; pending: boolean } {
+  folder = resolve(folder);
+  const scanned = sizeCache.get(folder)?.bytes != null;
+  const newChild = paths.some((p) => dirname(resolve(p)) === folder && knownDirSize(p) === undefined);
+  cachedDirSize(folder, sizer, now, scanned && newChild ? NEW_CHILD_RESCAN_MS : SIZE_TTL_MS);
+  const sizes = paths.map((p) => knownDirSize(p) ?? null);
+  return { sizes, pending: sizeInFlight.has(folder) && sizes.some((size) => size === null) };
 }
 
 /** A `du` for `dir` is running or queued: an unknown size there is "measuring", not "unavailable". */
 export function isDirSizePending(dir: string): boolean {
-  return sizeInFlight.has(dir);
+  return sizeInFlight.has(resolve(dir));
 }
 
 /**
@@ -150,7 +179,8 @@ export function isDirSizePending(dir: string): boolean {
 export async function dirSizeForBackground(dir: string, sizer: Sizer): Promise<number | undefined> {
   // No worktrees directory yet is a known size: nothing (the boot pass runs before the first task).
   if (!fs.existsSync(dir)) return 0;
-  // A null from another sizer (the panel's 30-second `du`) says nothing about this one.
+  dir = resolve(dir);
+  // A null from another sizer says nothing about this one.
   const hit = sizeCache.get(dir);
   const measured = hit !== undefined && (hit.bytes !== null || hit.sizer === sizer);
   const cached = cachedDirSize(dir, sizer);
@@ -161,6 +191,7 @@ export async function dirSizeForBackground(dir: string, sizer: Sizer): Promise<n
 /** Correct a cached size after cezar itself removed `bytes` under `dir` — so health and the guard
  *  see the reclaim now, not after the next `du`. No-op when nothing is cached. */
 export function adjustCachedDirSize(dir: string, deltaBytes: number): void {
+  dir = resolve(dir);
   const hit = sizeCache.get(dir);
   if (hit?.bytes == null) return;
   sizeCache.set(dir, { ...hit, bytes: Math.max(0, hit.bytes + deltaBytes) });
@@ -168,7 +199,7 @@ export function adjustCachedDirSize(dir: string, deltaBytes: number): void {
 
 /** Drop one cached size (a reclaimed worktree no longer exists). */
 export function forgetDirSize(dir: string): void {
-  sizeCache.delete(dir);
+  sizeCache.delete(resolve(dir));
 }
 
 /** Which volume `path` lives on (its device id), so trees on one disk share one free-space budget. */
