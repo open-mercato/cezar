@@ -19,7 +19,7 @@
 // failure leaves the worktree a plain checkout and the agent installs as before.
 import { execFile } from './core/process-launch.ts';
 import { createHash, randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -131,9 +131,9 @@ export function isStaleDepsStage(name: string, isAlive: (pid: number) => boolean
   return !!match && !isAlive(Number(match[1]));
 }
 
-/** Remove such a stage. Never throws. */
-export function removeStaleDepsStage(path: string): void {
-  try { rmSync(path, { recursive: true, force: true }); } catch { /* retried on the next pass */ }
+/** Remove such a stage off the event loop (a node_modules clone is huge). Never rejects. */
+export async function removeStaleDepsStage(path: string): Promise<void> {
+  await rm(path, { recursive: true, force: true }).catch(() => undefined); // retried on the next pass
 }
 
 function alive(pid: number): boolean {
@@ -377,8 +377,9 @@ async function cloneDirsInto(
     for (const { aside } of parked) await rm(aside, { recursive: true, force: true });
     return { cloned: landed.map((rel) => rel || '.') };
   } catch (error) {
-    for (const rel of landed) rmSync(join(worktree, rel, 'node_modules'), { recursive: true, force: true });
-    for (const { temp } of staged) rmSync(temp, { recursive: true, force: true });
+    // Awaited: the parked copies are renamed back onto these same paths below.
+    for (const rel of landed) await rm(join(worktree, rel, 'node_modules'), { recursive: true, force: true }).catch(() => undefined);
+    for (const { temp } of staged) await rm(temp, { recursive: true, force: true }).catch(() => undefined);
     // A failed pass leaves the tree as it found it, partial trees included (PR #2657 re-review nit).
     // A copy that cannot go back is not deleted here, but it sits in staging, which the next sweep
     // clears (`sweepStaleDepsStaging`): say so rather than promise it is kept. It is regenerable.

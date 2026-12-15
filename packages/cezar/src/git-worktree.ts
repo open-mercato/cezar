@@ -1147,7 +1147,7 @@ export async function pruneOrphans(
   }
   // Dot-prefixed entries are cezar's own, never a run id: a crashed `.cez-deps-*` clone stage goes
   // quietly once its owner is gone, and nothing else there is ever reported as a removed task.
-  for (const entry of entries) if (entry.isDirectory() && isStaleDepsStage(entry.name)) removeStaleDepsStage(join(repoRoot, WORKTREES_DIR, entry.name));
+  for (const entry of entries) if (entry.isDirectory() && isStaleDepsStage(entry.name)) await removeStaleDepsStage(join(repoRoot, WORKTREES_DIR, entry.name));
   const orphans = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !validIds.has(entry.name));
   if (orphans.length === 0) return [];
   // Lazy: config.ts reaches the agent runners, which must not load with this module.
