@@ -31,6 +31,7 @@ import {
   type RoutineTrigger,
   type RoutineWeekStats,
   stripControlLines,
+  scriptNeedsApproval,
 } from '@open-mercato/cezar-contract';
 import {
   automationDefinitionsFileSchema,
@@ -674,6 +675,7 @@ export function buildWorkspaceRoutines(params: {
           workflow: def.task.workflow ?? 'quick-task',
           prompt: def.task.prompt,
           ...(def.prepare ? { prepareMode: def.prepare.agentWhen === 'never' ? 'script' as const : 'script-agent' as const } : {}),
+          ...(scriptNeedsApproval(def.prepare, state?.scriptChange) ? { scriptApprovalRequired: true as const } : {}),
           ...(def.task.runner !== undefined ? { runner: def.task.runner } : {}),
           ...(def.task.model !== undefined ? { model: def.task.model } : {}),
         },

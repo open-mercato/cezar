@@ -6,7 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createQueryClient } from '@/api/query-client'
 import { scheduleTimingIssue, type AutomationDetailResponse, type AutomationLogRecord, type ManagerSummary, type Routine as ReadModelRoutine, type WorkflowsResponse } from '@open-mercato/cezar-api-client'
 
-import { getAutomationLog, retryAutomationReceipt, tryPrepareScript } from '@/api/client'
+import { getAutomationLog, getAutomationScript, retryAutomationReceipt, tryPrepareScript } from '@/api/client'
 import { createGoal } from '@/api/goals'
 import { toast } from '@/components/ui/toaster'
 
@@ -23,6 +23,7 @@ vi.mock('@/api/goals', async (importOriginal) => ({ ...(await importOriginal<obj
 vi.mock('@/api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/client')>()),
   getAutomationLog: vi.fn(async () => ({ records: [], runs: {} })),
+  getAutomationScript: vi.fn(async () => ({ files: [] })),
   retryAutomationReceipt: vi.fn(async () => ({ receiptId: 'receipt-1', preparing: true })),
   tryPrepareScript: vi.fn(),
 }))
@@ -42,6 +43,10 @@ vi.mock('./routines-source', async (importOriginal) => ({
 const workspace = { id: 'm1', name: 'Personal', jobs: [{ id: 'j1', name: 'Check', prompt: 'check my PRs', everyMinutes: 240, enabled: true }], connectedProjectIds: ['notes', 'site'] } as unknown as ManagerSummary
 const names = new Map([['notes', 'notes'], ['site', 'site']])
 const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 }
+const scriptDefinition = (prepare: NonNullable<AutomationDetailResponse['automation']['prepare']>, prompt = '', enabled = true): AutomationDetailResponse => ({
+  automation: { id: 'a1', revision: 1, name: 'Sample audit', kind: 'schedule', enabled, prepare,
+    task: { prompt }, schedule: { type: 'daily', hour: 5 }, createdAt: '2026-12-01T04:00:00.000Z', updatedAt: '2026-12-01T04:00:00.000Z' },
+})
 
 const brief = (extra: Partial<ReadModelRoutine> = {}) => routineFromReadModel({
   id: 'automation:notes:a1',
@@ -159,7 +164,9 @@ describe('routine sheet: every chip of the sentence is editable', () => {
     fireEvent.click(chip('routine-chip-workflow'))
     await waitFor(async () => expect(await optionsOf('Workflow')).toEqual(['quick-task · One step', 'triage · Sort issues']))
     await pick('Workflow', 'triage · Sort issues')
-    expect(actions.edit).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { workflow: 'triage' })
+    expect(actions.edit).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Save action' }))
+    await waitFor(() => expect(actions.edit).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { workflow: 'triage' }))
   })
 
   it('moves it to another of the workspace’s projects and follows it there', async () => {
@@ -393,8 +400,8 @@ describe('goal routine scripts', () => {
     expect(tryPrepareScript).toHaveBeenCalledWith({ prepare: { run: 'bash scripts/sample-audit.sh', agentWhen: 'never' } }, 'site')
     fireEvent.click(screen.getByRole('button', { name: 'Add the routine' }))
     await waitFor(() => expect(actions.setGoal).toHaveBeenCalledWith(expect.objectContaining({ source: { kind: 'automation', projectId: 'site', automationId: 'x' } }), 'daily'))
-    expect(actions.createAutomation).toHaveBeenCalledWith('site', expect.objectContaining({ kind: 'schedule', prepare: { run: 'bash scripts/sample-audit.sh', agentWhen: 'never' }, task: { prompt: '' } }))
-    expect(vi.mocked(actions.createAutomation).mock.calls[0]?.[1]).not.toHaveProperty('enable', true)
+    expect(actions.createAutomation).toHaveBeenCalledWith('site', expect.objectContaining({ name: 'Run sample-audit.sh', kind: 'schedule', prepare: { run: 'bash scripts/sample-audit.sh', agentWhen: 'never' }, task: { prompt: '' } }))
+    expect(vi.mocked(actions.createAutomation).mock.calls[0]?.[1]).not.toHaveProperty('enable')
     expect(actions.createJob).not.toHaveBeenCalled()
   })
 
@@ -418,11 +425,62 @@ describe('goal routine scripts', () => {
     expect(screen.getByText(/A manager job runs a saved prompt/)).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Add a project routine' }).getAttribute('href')).toContain('routine=new&goal=daily&action=script')
     expect(screen.queryByLabelText('What runs')).toBeNull()
+    cleanup()
+    open(job(), mockActions(), vi.fn(), job().id, { canEditScripts: false })
+    expect(screen.queryByRole('link', { name: 'Add a project routine' })).toBeNull()
+  })
+
+  it('starts on the script action and chooses the first project when a deep link loads before the projects', () => {
+    const client = createQueryClient()
+    const data: WorkspaceRoutines = { routines: [], loading: false, automationsOff: false, canEditScripts: true, projects: [] }
+    const actions = mockActions()
+    const view = (projects: WorkspaceRoutines['projects']) => (
+      <QueryClientProvider client={client}><MemoryRouter>
+        <RoutineSheet workspace={workspace} data={{ ...data, projects }} actions={actions} selected="new" goalId="daily" startWithScript
+          attention={null} onOpen={() => {}} onClose={() => {}} onShowOverlap={() => {}} />
+      </MemoryRouter></QueryClientProvider>
+    )
+    const { rerender } = render(view([]))
+    expect(screen.queryByLabelText('Script command')).toBeNull()
+    rerender(view([{ id: 'notes', name: 'notes' }]))
+    expect(screen.getByLabelText('Script command')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'notes' })).toBeTruthy()
+  })
+
+  it('shows the saved command and pin contents before offering script approval', async () => {
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'bash scripts/sample.sh', agentWhen: 'never' }, '', false))
+    vi.mocked(getAutomationScript).mockResolvedValueOnce({ files: [{ path: 'scripts/sample.sh', sha256: 'synthetic', content: 'echo sample', changed: false }] })
+    const { actions } = open(brief({ enabled: false, target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script', scriptApprovalRequired: true } }))
+    expect((screen.getByRole('button', { name: 'Approve script' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(await screen.findByText('bash scripts/sample.sh')).toBeTruthy()
+    expect(screen.getByText('scripts/sample.sh')).toBeTruthy()
+    expect(screen.getByText('echo sample')).toBeTruthy()
+    expect(getAutomationScript).toHaveBeenCalledWith('a1', 'notes')
+    expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve script' }))
+    expect(actions.setOn).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Press again to turn it on' }))
+    await waitFor(() => expect(actions.setOn).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), true))
+  })
+
+  it('keeps the original gate and ignores property order after switching through script only', async () => {
+    const run = 'bash scripts/collect.sh'
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ agentWhen: 'always', run }, 'Review the samples'))
+    const { actions, chip } = open(brief({ target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: 'Review the samples', prepareMode: 'script-agent' } }))
+    fireEvent.click(chip('routine-chip-workflow'))
+    await screen.findByLabelText('What runs')
+    await pick('What runs', 'Script only')
+    expect(screen.queryByLabelText('Workflow')).toBeNull()
+    await pick('What runs', 'Script → agent')
+    expect(screen.getByText('when it prints something or fails')).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Save action' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByText(/Saving pauses/)).toBeNull()
+    expect(actions.edit).not.toHaveBeenCalled()
   })
 
   it('lets a script-and-agent routine return to an agent with an updated prompt', async () => {
     const prompt = 'Review {{script.output}}'
-    vi.mocked(readRoutineAutomation).mockResolvedValueOnce({ automation: { id: 'a1', revision: 1, prepare: { run: 'bash scripts/collect.sh' }, task: { prompt } } } as AutomationDetailResponse)
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'bash scripts/collect.sh' }, prompt))
     const { actions, chip } = open(brief({ target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt, prepareMode: 'script-agent' } }))
     fireEvent.click(chip('routine-chip-workflow'))
     await screen.findByLabelText('What runs')
@@ -440,7 +498,7 @@ describe('goal routine scripts', () => {
       { seq: 1, ts: at, automationId: 'a1', revision: 1, result: 'failed', receiptId: 'receipt-1', script: scripts },
     ]
     vi.mocked(getAutomationLog).mockResolvedValueOnce({ records, runs: {}, retryableReceiptIds: ['receipt-1'] })
-    vi.mocked(readRoutineAutomation).mockResolvedValueOnce({ automation: { id: 'a1', revision: 1, prepare: { run: 'bash scripts/collect.sh', agentWhen: 'never' } } } as AutomationDetailResponse)
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'bash scripts/collect.sh', agentWhen: 'never', pins: [] }))
     open(brief({
       target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script' },
       runs: [
@@ -457,6 +515,22 @@ describe('goal routine scripts', () => {
     expect(screen.getByText('Sample registry timeout')).toBeTruthy()
     fireEvent.click(retry)
     await waitFor(() => expect(retryAutomationReceipt).toHaveBeenCalledWith('receipt-1', 'notes'))
+  })
+
+  it('suppresses Retry and output controls for an unapproved script round with empty tails', async () => {
+    const at = '2026-12-13T04:00:00.000Z'
+    vi.mocked(getAutomationLog).mockResolvedValueOnce({ records: [
+      { seq: 1, ts: at, automationId: 'a1', revision: 1, result: 'failed', receiptId: 'receipt-1', script: { verdict: 'failed', agentStarted: false, exitCode: 2, durationMs: 200 } },
+    ], runs: {}, retryableReceiptIds: ['receipt-1'] })
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'bash scripts/collect.sh', agentWhen: 'never' }, '', false))
+    open(brief({ enabled: false, target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script', scriptApprovalRequired: true },
+      runs: [{ id: 'log:1', at, outcome: 'failed', summary: 'The script failed', destination: { kind: 'none', label: 'Script' } }],
+    }))
+    await screen.findByText('No repository files to pin.')
+    fireEvent.click(screen.getByRole('button', { name: /The script failed/ }))
+    expect(screen.getAllByText('The script failed')).toHaveLength(2)
+    expect(screen.queryByText(/Script output ·/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 
   it('shows the local-cockpit limit when scripts cannot be set up here', () => {

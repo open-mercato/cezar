@@ -171,13 +171,14 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
   const groups = useMemo(() => groupRoutines(data.routines, goals), [data.routines, goals])
 
   const selected = params.get('routine')
-  const openRoutine = (id: string | null, goal?: string) => {
+  const openRoutine = (id: string | null, goal?: string, action?: 'edit') => {
     const next = new URLSearchParams(params)
     if (id) next.set('routine', id)
     else next.delete('routine')
     if (goal) next.set('goal', goal)
     else next.delete('goal')
-    next.delete('action')
+    if (action) next.set('action', action)
+    else next.delete('action')
     setParams(next, { replace: id === null })
   }
   const showOverlap = (routine: Routine) => {
@@ -223,7 +224,7 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
               all={data.routines}
               actions={actions}
               phone={phone}
-              onOpen={(id) => openRoutine(id)}
+              onOpen={(id, action) => openRoutine(id, undefined, action)}
               onAdd={() => openRoutine('new', group.goalId ?? undefined)}
               onMerge={async (overlap) => {
                 const others = overlap.ids.filter((id) => id !== overlap.into)
@@ -316,7 +317,7 @@ function GoalLine({
   all: readonly Routine[]
   actions: RoutineActions
   phone: boolean
-  onOpen: (id: string) => void
+  onOpen: (id: string, action?: 'edit') => void
   onAdd: () => void
   onMerge: (overlap: Overlap) => Promise<void>
   onKeepApart: (overlap: Overlap) => void
@@ -368,7 +369,7 @@ function GoalLine({
             ) : null}
           </div> : null}
           {overlaps.map((overlap) => <OverlapCard key={overlap.id} overlap={overlap} routines={all} onMerge={onMerge} onKeepApart={onKeepApart} />)}
-          {group.routines.map((routine) => <RoutineRow key={routine.id} routine={routine} attention={attention.get(routine.id) ?? null} actions={actions} phone={phone} onOpen={() => onOpen(routine.id)} />)}
+          {group.routines.map((routine) => <RoutineRow key={routine.id} routine={routine} attention={attention.get(routine.id) ?? null} actions={actions} phone={phone} onOpen={(action) => onOpen(routine.id, action)} />)}
           <Button variant="ghost" size="sm" className="mt-1.5" onClick={onAdd}>
             <PlusIcon aria-hidden="true" />Add a routine{group.kind === 'workspace' ? ' to the workspace' : ''}
           </Button>
@@ -379,7 +380,7 @@ function GoalLine({
 }
 
 /** A routine row's menu (Routines page, goal rail): the row's own actions, plus pause/resume from its sheet. */
-export function routineMenuItems(routine: Routine, actions: RoutineActions, onOpen: () => void, navigate: (to: string) => void): RowMenuItem[] {
+export function routineMenuItems(routine: Routine, actions: RoutineActions, onOpen: (action?: 'edit') => void, navigate: (to: string) => void): RowMenuItem[] {
   const acts = rowActions(routine, false)
   const script = routine.what.kind === 'task' && !!routine.what.prepareMode
   const run = (work: () => Promise<unknown>, done: string, failed: string) => () => {
@@ -388,37 +389,39 @@ export function routineMenuItems(routine: Routine, actions: RoutineActions, onOp
       (error: unknown) => toast(error instanceof Error ? error.message : failed, { tone: 'danger' }),
     )
   }
-  const items: RowMenuItem[] = [{ key: 'open', label: 'Open routine', icon: PanelRightOpenIcon, slot: 'routine-menu-open', onSelect: onOpen }]
+  const items: RowMenuItem[] = [{ key: 'open', label: 'Open routine', icon: PanelRightOpenIcon, slot: 'routine-menu-open', onSelect: () => onOpen() }]
   const openRun = acts?.failed ? acts.openRun : null
   if (openRun?.to) items.push({ key: 'run', label: 'Open failed run', icon: ExternalLinkIcon, slot: 'routine-menu-failed-run', onSelect: () => navigate(openRun.to!) })
   else if (openRun?.href) items.push({ key: 'run', label: 'Open failed run', icon: ExternalLinkIcon, slot: 'routine-menu-failed-run', onSelect: () => window.open(openRun.href, '_blank', 'noreferrer') })
   const firstRun = !routine.pending && routine.canRunNow && routine.runs.length === 0
-  if (firstRun || acts?.rerun) {
+  if (script && acts?.failed) {
+    items.push({ key: 'runs', label: 'View runs', icon: PanelRightOpenIcon, slot: 'routine-menu-runs', onSelect: () => onOpen() })
+  } else if (firstRun || acts?.rerun) {
     items.push({
       key: 'rerun',
-      label: firstRun ? 'Run now' : acts?.failed ? script ? 'View runs' : 'Rerun' : 'Run again',
+      label: firstRun ? 'Run now' : acts?.failed ? 'Rerun' : 'Run again',
       icon: firstRun ? PlayIcon : RotateCwIcon,
       slot: firstRun ? 'routine-menu-run-now' : 'routine-menu-rerun',
       disabled: actions.busy,
-      onSelect: script && acts?.failed ? onOpen : run(() => actions.runNow(routine), `Running “${routine.title}”${firstRun ? '' : ' again'}. It reports as it is set to.`, 'Could not start a run'),
+      onSelect: run(() => actions.runNow(routine), `Running “${routine.title}”${firstRun ? '' : ' again'}. It reports as it is set to.`, 'Could not start a run'),
     })
   }
-  if (!routine.pending && !routine.pausedWithGoal) {
+  if ((!routine.pending || script) && !routine.pausedWithGoal) {
     items.push(routine.on
       ? { key: 'pause', label: 'Pause', icon: PauseIcon, slot: 'routine-menu-pause', disabled: actions.busy, separated: true, onSelect: run(() => actions.setOn(routine, false), `“${routine.title}” is paused.`, 'Could not pause it') }
-      : { key: 'resume', label: script ? 'Review script' : 'Turn on', icon: PlayIcon, slot: 'routine-menu-resume', disabled: actions.busy, separated: true, onSelect: script ? onOpen : run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on') })
+      : { key: 'resume', label: script ? 'Review script' : 'Turn on', icon: PlayIcon, slot: 'routine-menu-resume', disabled: actions.busy, separated: true, onSelect: script ? () => onOpen('edit') : run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on') })
   }
   return items
 }
 
-function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: Routine; attention: Attention | null; actions: RoutineActions; phone: boolean; onOpen: () => void }) {
+function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: Routine; attention: Attention | null; actions: RoutineActions; phone: boolean; onOpen: (action?: 'edit') => void }) {
   const runs = routine.runs.slice(0, 14).reverse()
   const menu = useRowMenu()
   const navigate = useNavigate()
   // The open button stretches behind the row, so its report picker and buttons stay siblings, not nested.
   return (
     <div {...menu.press} data-slot="routine-row" className={cn('group/row relative flex w-full items-start gap-2.5 border-t border-border px-1 py-2.5 text-left hover:bg-muted', menu.press.className)}>
-      <button type="button" onClick={onOpen} aria-label={`Open “${routine.title}”`} data-slot="routine-row-open" className="absolute inset-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+      <button type="button" onClick={() => onOpen()} aria-label={`Open “${routine.title}”`} data-slot="routine-row-open" className="absolute inset-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring" />
       <RoutineDot tone={stateDot(routine, attention)} />
       <span className="pointer-events-none relative min-w-0 flex-1 [&_a]:pointer-events-auto [&_button]:pointer-events-auto">
         <span className="block text-ui font-medium">

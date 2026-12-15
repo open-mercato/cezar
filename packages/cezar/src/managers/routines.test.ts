@@ -153,17 +153,18 @@ describe('routine read model & goal projections', () => {
     const store = AutomationStore.open(dataDir, { now: () => now });
     const prepare = { run: 'bash scripts/sample-audit.sh' };
     store.create({ name: 'Sample audit', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: '' }, prepare: { ...prepare, agentWhen: 'never' } }, 'audit');
-    store.create({ name: 'Review samples', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Review {{script.output}}' }, prepare }, 'review');
+    store.create({ name: 'Review samples', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Review {{script.output}}' }, prepare: { ...prepare, pins: [] } }, 'review');
     store.appendLog({ automationId: 'audit', revision: 1, result: 'nothing-to-do', reason: 'Nothing to do: the script printed nothing.',
       script: { verdict: 'nothing', durationMs: 200, exitCode: 0, agentStarted: false } });
 
     const goal = makeGoal({ routineRefs: [{ kind: 'automation', projectId: 'p1', automationId: 'audit', linkedAt: now.toISOString() }] });
     const routines = buildWorkspaceRoutines({ manager: makeManager(), goals: [goal], messages: [], projects: [{ projectId: 'p1', dataDir, runs: [] }], now });
     expect(routines.find(routine => routine.id === 'automation:p1:audit')).toMatchObject({
-      goalId: goal.id, target: { prepareMode: 'script' }, week: { done: 0, nothing: 1 },
+      goalId: goal.id, target: { prepareMode: 'script', scriptApprovalRequired: true }, week: { done: 0, nothing: 1 },
       runs: [{ outcome: 'nothing', destination: { label: 'Script' } }],
     });
     expect(routines.find(routine => routine.id === 'automation:p1:review')?.target).toMatchObject({ prepareMode: 'script-agent' });
+    expect(routines.find(routine => routine.id === 'automation:p1:review')?.target).not.toHaveProperty('scriptApprovalRequired');
   });
 
   it('counts unique recorded results within the week across both routine sources, beyond the visible history', () => {

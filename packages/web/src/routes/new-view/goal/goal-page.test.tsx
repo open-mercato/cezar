@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   refetchMessages: vi.fn(async () => ({})),
   routine: false,
   goalRoutine: false,
+  goalProjects: [] as Array<{ id: string; name: string }>,
   goalRoutineWhen: 'Every hour',
   markDone: vi.fn(),
 }))
@@ -152,7 +153,7 @@ vi.mock('@/api/attention-skips', async (importOriginal) => {
 // A routine filed under g1 when mocks.goalRoutine is set; nothing otherwise.
 vi.mock('../routines-source', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useWorkspaceRoutines: () => ({ loading: false, automationsOff: false, projects: [], routines: mocks.goalRoutine ? [{
+  useWorkspaceRoutines: () => ({ loading: false, automationsOff: false, projects: mocks.goalProjects, routines: mocks.goalRoutine ? [{
     id: 'job:j1', title: 'Nightly sweep', source: { kind: 'job', managerId: 'ws', job: { id: 'j1', name: 'Nightly sweep', prompt: 'p', everyMinutes: 60, enabled: true } },
     goalId: 'g1', on: true, pausedWithGoal: false, pending: false, when: mocks.goalRoutineWhen, what: { kind: 'ask', prompt: 'p' }, report: 'every',
     whenValue: { k: 'every', minutes: 60 }, raw: 'every 60m', triggerKind: 'schedule', runs7d: 0, runs: [], canRunNow: true,
@@ -176,6 +177,7 @@ afterEach(() => {
   mocks.skipped = []
   mocks.messagesPending = false
   mocks.goalRoutine = false
+  mocks.goalProjects = []
   mocks.goalRoutineWhen = 'Every hour'
   mocks.refetchMessages.mockClear()
   mocks.refetch.mockReset()
@@ -477,6 +479,26 @@ describe('GoalPage on a phone', () => {
     rerender(view())
     expect(screen.getByRole('heading', { name: 'This goal is gone' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
+  it('offers Add routine from the goal menu without adding an empty Routines section', async () => {
+    mocks.goalProjects = [{ id: 'sample', name: 'Sample project' }]
+    function Location() {
+      const { pathname, search } = useLocation()
+      return <output>{pathname}{search}</output>
+    }
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+      <MemoryRouter initialEntries={[{ pathname: '/ws/ws/goals/g1', state: { phoneGoalList: { kind: 'rail' }, phoneChecklistFrom: true } }]}>
+        <Routes>
+          <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+          <Route path="/ws/:workspaceId/routines" element={<Location />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>)
+    expect(document.querySelector('[data-slot="goal-panel-routines"]')).toBeNull()
+    fireEvent.pointerDown(document.querySelector('[data-slot="goal-more-menu"]')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Add routine' }))
+    expect(screen.getByRole('status').textContent).toBe('/ws/ws/routines?routine=new&goal=g1')
   })
 
   it('offers Rename and Merge into… from the goal more menu', async () => {

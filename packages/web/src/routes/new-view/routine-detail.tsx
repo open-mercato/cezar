@@ -18,10 +18,10 @@ import { fallbackEveryMinutes, scheduleForInterval } from '@/lib/schedule-builde
 import { cn } from '@/lib/utils'
 import type { TaskState } from '@/lib/task-state'
 import { ManagerProjectsContext, ManagerReferenceText } from '@/routes/manager/manager-reference'
-import { scheduleSentence, scheduleTimingIssue, type CreateAutomationInput, type ManagerSummary, type PrepareInput, type WorkflowCatalogEntry } from '@open-mercato/cezar-api-client'
+import { scheduleSentence, scheduleTimingIssue, scriptNeedsApproval, type CreateAutomationInput, type ManagerSummary, type PrepareInput, type WorkflowCatalogEntry } from '@open-mercato/cezar-api-client'
 
 import { fromDefinition } from '@/routes/automations/editor-draft'
-import { EditorPrepare, prepareModeOf, ScriptChangeBanner } from '@/routes/automations/editor-prepare'
+import { EditorPrepare, prepareModeOf } from '@/routes/automations/editor-prepare'
 import { ScriptOutput } from '@/routes/automations/automation-run-details'
 
 import { useWorkspaceGoals } from './goals-source'
@@ -30,7 +30,7 @@ import { ASK_EVERY, REPORT_WORDS, askEvery, distinctRuns, isQuiet, runLog, sched
 import { newRoutinePath, workflowPath, workspaceChatPath } from './paths'
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
-import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript } from './routine-script'
+import { RoutinePrepareEditor, RoutineScriptReview, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
 import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
 
 const NEW_RECURRING_GOAL = '__new_goal__'
@@ -101,9 +101,16 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
   const queryClient = useQueryClient()
   const script = useRoutineScript(routine)
   const scriptMode = routine.what.kind === 'task' ? routine.what.prepareMode : undefined
+  const projectAutomation = routine.source.kind === 'automation' ? routine.source : undefined
+  const savedScript = script.data?.automation.prepare
   const scriptChange = script.data?.state?.scriptChange
-  const canApprove = !scriptMode || data.canEditScripts === true && !script.isPending && !script.isError
-  const canRun = routine.canRunNow && (!scriptMode || !!script.data?.automation.prepare?.pins && !scriptChange)
+  const review = !!scriptMode && !routine.on && !routine.pausedWithGoal && data.canEditScripts === true
+  const files = useRoutineScriptFiles(projectAutomation?.projectId, projectAutomation?.automationId, script.data?.automation.revision, scriptChange?.at, review && !!savedScript)
+  const canApprove = !scriptMode || review && !!savedScript && !script.isError && !script.isFetching && files.isSuccess && !files.isFetching
+  const canRun = routine.canRunNow && (!scriptMode || !!savedScript && !scriptNeedsApproval(savedScript, scriptChange))
+  useEffect(() => {
+    setArmed(current => current === 'enable' ? null : current)
+  }, [script.data?.automation.revision, files.dataUpdatedAt])
   useEffect(() => {
     if (!armed) return
     const timer = window.setTimeout(() => setArmed(null), 4000)
@@ -179,9 +186,10 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
         </SheetDescription>
       </SheetHeader>
       <div className="flex flex-col gap-3 px-5 pt-3 pb-6">
-        {scriptChange && routine.source.kind === 'automation' && data.canEditScripts ? (
-          <ScriptChangeBanner automationId={routine.source.automationId} projectId={routine.source.projectId} change={scriptChange} />
-        ) : null}
+        {review && scriptChange ? <p role="alert" className="text-meta text-warning">{scriptChange.currentSha256 ? `${scriptChange.path} changed since approval.` : `${scriptChange.path} is missing.`}</p> : null}
+        {review && savedScript && files.data ? <RoutineScriptReview command={savedScript.run} files={files.data.files} /> : null}
+        {review && !files.data && !files.isError && !script.isError ? <p className="text-meta text-muted-foreground">Reading the command and repository files…</p> : null}
+        {review && files.isError ? <p role="alert" className="text-meta text-danger">{files.error.message} <button type="button" className="underline" onClick={() => void files.refetch()}>Reload files</button></p> : null}
         {scriptMode && !routine.on && !data.canEditScripts ? <p className="text-meta text-muted-foreground">Approve this script in the local cockpit.</p> : null}
         {scriptMode && script.isError ? <p role="alert" className="text-meta text-danger">{script.error.message} <button type="button" className="underline" onClick={() => void script.refetch()}>Reload script</button></p> : null}
         {routine.pausedWithGoal ? <p className="text-meta text-muted-foreground">Paused with its goal. Reopening the goal offers to resume it.</p> : routine.pending || scriptMode && !routine.on ? (
@@ -221,14 +229,13 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             void act(async () => { await actions.remove(routine); onClose() }, `Deleted “${routine.title}”. Its past runs stay in All tasks.`)
           }}>{armed === 'delete' ? 'Press again to delete' : 'Delete'}</Button>
         </div>
-        {routine.what.kind === 'task' && routine.source.kind === 'automation' && scriptMode !== 'script' ? <WorkflowBlock workspaceId={workspace.id} projectId={routine.source.projectId} name={routine.what.workflow} /> : null}
         {routine.source.kind === 'job' ? (
           <p className="text-meta text-muted-foreground">
             A manager job runs a saved prompt in the manager’s chat. Scripts run in a project routine.{' '}
-            {!data.automationsOff && data.projects.length ? <Link className="text-foreground underline underline-offset-2" to={newRoutinePath(workspace.id, routine.goalId, true)}>Add a project routine</Link> : null}
+            {!data.automationsOff && data.canEditScripts && data.projects.length ? <Link className="text-foreground underline underline-offset-2" to={newRoutinePath(workspace.id, routine.goalId, true)}>Add a project routine</Link> : null}
           </p>
         ) : null}
-        <Runs routine={routine} workspace={workspace} />
+        <Runs routine={routine} workspace={workspace} canRun={canRun} />
         <details className="text-meta">
           <summary className="cursor-pointer text-muted-foreground">More settings</summary>
           <div className="mt-2 flex flex-col gap-1.5">
@@ -354,16 +361,14 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, scri
           {part === 'when' && when ? (
             <RoutineWhen value={when} ask={ask} disabled={actions.busy} onSave={saveWhen} />
           ) : part === 'workflow' && automation && what.kind === 'task' ? (
-            <>
-              {scheduled ? (
+            scheduled ? (
                 scriptMode && !script.data ? <p className="text-meta text-muted-foreground">{script.isError ? 'Script settings are unavailable.' : 'Loading script settings…'}</p> : (
                   <RoutinePrepareEditor key={scriptMode ?? 'agent'} routine={{ ...routine, source: automation }}
                     initial={script.data ? fromDefinition(script.data.automation).prepare : null}
-                    canEdit={data.canEditScripts === true} actions={actions} onDone={() => setPart(null)} />
+                    initialWorkflow={what.workflow} canEditScript={data.canEditScripts === true} actions={actions} onDone={() => setPart(null)}
+                    renderWorkflow={(value, onChange, disabled) => <WorkflowPicker projectId={automation.projectId} value={value} onChange={onChange} disabled={disabled} />} />
                 )
-              ) : null}
-              {scriptMode !== 'script' ? <WorkflowPicker projectId={automation.projectId} value={what.workflow} disabled={actions.busy} onChange={saveWorkflow} /> : null}
-            </>
+            ) : <WorkflowPicker projectId={automation.projectId} value={what.workflow} disabled={actions.busy} onChange={saveWorkflow} />
           ) : part === 'proj' && automation ? (
             <>
               <ProjectPicker projects={data.projects} value={automation.projectId} disabled={actions.busy} onChange={saveProject} />
@@ -382,8 +387,11 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, scri
           ) : part === 'report' ? (
             <ReportOptions value={routine.report} ask={ask} disabled={actions.busy} onChange={saveReport} />
           ) : null}
-          {part !== 'prompt' && !(part === 'workflow' && scheduled && data.canEditScripts && (!scriptMode || script.data)) ? <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => setPart(null)}>Done</Button></div> : null}
+          {part !== 'prompt' && !(part === 'workflow' && scheduled && (!scriptMode || script.data)) ? <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => setPart(null)}>Done</Button></div> : null}
         </div>
+      ) : null}
+      {automation && what.kind === 'task' && scriptMode !== 'script' && part !== 'workflow' ? (
+        <WorkflowBlock workspaceId={workspace.id} projectId={automation.projectId} name={what.workflow} />
       ) : null}
     </>
   )
@@ -438,13 +446,13 @@ const RUN_STATE: Record<RoutineRun['state'], TaskState> = { done: 'done', nothin
 const QuietDot = () => <span className="mx-[3px] inline-block size-1.5 shrink-0 rounded-full bg-soft-foreground/45" aria-hidden="true" />
 
 /** The runs, each saying where its result went and opening it (scenario `run-dest`); quiet checks fold into one line. */
-function Runs({ routine, workspace }: { routine: Routine; workspace: ManagerSummary }) {
+function Runs({ routine, workspace, canRun }: { routine: Routine; workspace: ManagerSummary; canRun: boolean }) {
   const [open, setOpen] = useState<string | null>(null)
   const [showQuiet, setShowQuiet] = useState(false)
   const { log: rawLog, retry, rows, receipts } = useRoutineRunLog(routine, workspace.id)
   const listed = distinctRuns(routine.runs.map(run => {
     const raw = rows.get(run.id)
-    const retryReceiptId = raw && receipts.get(raw.seq)
+    const retryReceiptId = canRun && raw && receipts.get(raw.seq)
     return retryReceiptId ? { ...run, retryReceiptId } : run
   }))
   const hasQuiet = listed.some(isQuiet)
@@ -574,6 +582,13 @@ function nameFrom(prompt: string, workflow: string | null): string {
   return workflow ? `Run ${workflow}` : 'New routine'
 }
 
+function scriptName(command: string): string {
+  const words = command.trim().match(/"[^"]*"|'[^']*'|[^\s]+/g)?.map(word => word.replace(/^["']|["']$/g, '')) ?? []
+  const file = words.find(word => /\.(?:sh|bash|zsh|js|mjs|ts|py|rb|ps1)$/.test(word))
+  const label = (file ?? words[0])?.split('/').at(-1)
+  return label ? `Run ${cut(label, 40)}` : 'Script routine'
+}
+
 type Part = 'when' | 'what' | 'prompt' | 'proj' | 'report' | null
 
 function RoutineEditor({ workspace, data, actions, goalId, startWithScript, onCreated, onCancel }: {
@@ -590,11 +605,13 @@ function RoutineEditor({ workspace, data, actions, goalId, startWithScript, onCr
   const queryClient = useQueryClient()
   // Routines always live inside a goal: default to a new recurring goal when no goal is pre-selected.
   const [servesGoalId, setServesGoalId] = useState<string>(goalId ?? NEW_RECURRING_GOAL)
-  const [kind, setKind] = useState<'ask' | 'task' | 'script'>(startWithScript && canTask ? 'script' : 'ask')
+  const [pickedKind, setKind] = useState<'ask' | 'task' | 'script' | null>(null)
+  const kind = pickedKind ?? (startWithScript && canTask && data.canEditScripts ? 'script' : 'ask')
   const [prepare, setPrepare] = useState<PrepareInput>({ run: '', agentWhen: 'never' })
-  const [when, setWhen] = useState<When>({ k: 'every', minutes: kind === 'script' ? taskEvery(240) : 240 })
+  const [when, setWhen] = useState<When>({ k: 'every', minutes: 240 })
   const [prompt, setPrompt] = useState('')
-  const [projectId, setProjectId] = useState(data.projects[0]?.id ?? '')
+  const [pickedProject, setProjectId] = useState<string | null>(null)
+  const projectId = pickedProject ?? data.projects[0]?.id ?? ''
   const [workflow, setWorkflow] = useState('quick-task')
   // The editor opens on "ask the manager", whose answers always post.
   const [report, setReport] = useState<RoutineReport>('every')
@@ -605,7 +622,7 @@ function RoutineEditor({ workspace, data, actions, goalId, startWithScript, onCr
   const made = useRef<{ id: string; source: GoalLinkable['source']; goalId?: string } | null>(null)
   const projectName = data.projects.find((project) => project.id === projectId)?.name ?? projectId
   const scriptOnly = kind === 'script' && prepareModeOf(prepare) === 'script'
-  const title = name ?? (kind === 'script' ? 'Script routine' : nameFrom(prompt, kind === 'task' ? workflow : null))
+  const title = name ?? (kind === 'script' ? scriptName(prepare.run) : nameFrom(prompt, kind === 'task' ? workflow : null))
   const toggle = (next: Part) => setPart(part === next ? null : next)
   const pickKind = (next: 'ask' | 'task' | 'script') => {
     setKind(next)

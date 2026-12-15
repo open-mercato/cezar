@@ -82,6 +82,7 @@ export const routineTargetSchema = z.discriminatedUnion('kind', [
     workflow: z.string(),
     prompt: z.string(),
     prepareMode: z.enum(['script', 'script-agent']).optional(),
+    scriptApprovalRequired: z.literal(true).optional(),
     runner: z.string().optional(),
     model: z.string().optional(),
   }),

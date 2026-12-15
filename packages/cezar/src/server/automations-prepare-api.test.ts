@@ -104,6 +104,27 @@ describe('automation API — prepare scripts', () => {
     expect(((await edited.json()) as any).automation).toMatchObject({ enabled: false });
   });
 
+  it('shows the files before approval and hides receipt Retry while an edited script awaits approval', async () => {
+    const server = app();
+    const saved = await create(server, { ...scripted, enable: true, prepare: { run: 'exit 2', agentWhen: 'never' } });
+    const route = `/api/v1/automations/${saved.id}`;
+    const logPath = `/api/v1/automation-log?automationId=${saved.id}`;
+    expect((await apiRequest(server, `${route}/run`, { method: 'POST' })).status).toBe(202);
+    const [run] = await waitForLog(server, saved.id);
+    expect(run).toMatchObject({ result: 'failed', receiptId: expect.any(String) });
+    const retry = `/api/v1/automation-log/${run.receiptId}/retry`;
+    expect(await (await apiRequest(server, logPath)).json()).toMatchObject({ retryableReceiptIds: [run.receiptId] });
+
+    expect((await apiRequest(server, route, json({ ...scripted, enabled: false, expectedRevision: saved.revision }, 'PUT'))).status).toBe(200);
+    expect(await (await apiRequest(server, `${route}/script`)).json()).toMatchObject({ files: [{ path: 'scripts/check.sh', content: 'echo found one\n', sha256: expect.any(String), changed: false }] });
+    expect((await apiRequest(server, `${route}/run`, { method: 'POST' })).status).toBe(409);
+    expect((await apiRequest(server, retry, { method: 'POST' })).status).toBe(409);
+    expect(await (await apiRequest(server, logPath)).json()).toMatchObject({ records: [expect.objectContaining({ receiptId: run.receiptId })], retryableReceiptIds: [] });
+
+    expect((await apiRequest(server, `${route}/enable`, { method: 'POST' })).status).toBe(200);
+    expect(await (await apiRequest(server, logPath)).json()).toMatchObject({ retryableReceiptIds: [run.receiptId] });
+  });
+
   it('shows the current script contents beside the approved hash', async () => {
     const server = app();
     const created = await create(server, { ...scripted, enable: true });

@@ -163,6 +163,24 @@ describe('useRoutineActions', () => {
     } finally { fetchMock.mockRestore() }
   })
 
+  it('leaves an enabled script routine on when editing just its prompt and workflow', async () => {
+    const prepare = { run: 'bash scripts/sample-audit.sh', pins: [] }
+    const definition = { id: 'a1', revision: 3, name: 'Sample audit', kind: 'schedule', enabled: true,
+      schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Review the samples' }, prepare }
+    const writes: unknown[] = []
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(new URL(String(input), 'http://cockpit.test'), init)
+      if (request.method === 'PUT') writes.push(await request.json())
+      return Response.json({ automation: definition })
+    })
+    try {
+      const { edit } = actions()
+      await act(async () => edit(routineFromReadModel(automationRoutine(), workspace, names), { prompt: 'Review the latest samples', workflow: 'triage' }))
+      expect(writes).toMatchObject([{ enabled: true, prepare: { run: prepare.run }, task: { workflow: 'triage', prompt: 'Review the latest samples' } }])
+      expect(writes[0]).not.toHaveProperty('prepare.pins')
+    } finally { fetchMock.mockRestore() }
+  })
+
   it('keeps every pause when a merge pauses several jobs from one render', async () => {
     const { setOn } = actions()
     await act(async () => {

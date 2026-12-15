@@ -63,24 +63,26 @@ describe('GoalRoutines (variant C)', () => {
   afterEach(cleanup)
 
   it('renders nothing for a goal without routines or proposals', () => {
+    state.projects = [{ id: 'samples', name: 'Samples' }]
     state.routines = [routine({ goalId: 'other' })]
     renderSection()
     expect(document.querySelector('[data-slot="goal-panel-routines"]')).toBeNull()
   })
 
-  it('opens the project action editor directly from a goal and keeps creation in the same goal', async () => {
+  it('opens the same project action editor from both goal review links', async () => {
     state.projects = [{ id: 'samples', name: 'Samples' }]
     state.routines = [routine({
       id: 'automation:samples:sample', source: { kind: 'automation', projectId: 'samples', projectName: 'Samples', automationId: 'sample', automationKind: 'schedule' },
-      what: { kind: 'task', project: 'Samples', workflow: 'quick-task', prompt: '', prepareMode: 'script' }, pending: true, on: false,
+      what: { kind: 'task', project: 'Samples', workflow: 'quick-task', prompt: '', prepareMode: 'script' }, pending: false, on: false,
     })]
     renderSection()
-    expect(screen.getByRole('link', { name: 'Add routine' }).getAttribute('href')).toContain('routine=new&goal=deps')
-    expect(screen.getByRole('link', { name: 'Review script' })).toBeTruthy()
+    const edit = '/ws/m1/routines?routine=automation%3Asamples%3Asample&action=edit'
+    expect(screen.getByRole('link', { name: 'Review script' }).getAttribute('href')).toBe(edit)
     expect(screen.getByText(/Script only/)).toBeTruthy()
     fireEvent.pointerDown(screen.getByRole('button', { name: 'More for “Dependency updates”' }), { button: 0, pointerType: 'mouse' })
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit what runs' }))
-    expect(state.navigate).toHaveBeenCalledWith(expect.stringContaining('routine=automation%3Asamples%3Asample&action=edit'))
+    expect((await screen.findByRole('menuitem', { name: 'Edit what runs' })).getAttribute('data-slot')).toBe('goal-routine-menu-action')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Review script' }))
+    expect(state.navigate).toHaveBeenCalledWith(edit)
   })
 
   it('shows schedule, last result linked to its task, state, Run now and the rest under ⋯', () => {

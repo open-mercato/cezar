@@ -43,7 +43,8 @@ export function withMode(prepare: PrepareInput | null, mode: PrepareMode, last: 
   const base = prepare ?? last ?? { run: '' }
   if (mode === 'script') return { ...base, agentWhen: 'never' }
   const { agentWhen, ...rest } = base
-  return agentWhen && agentWhen !== 'never' ? { ...rest, agentWhen } : rest
+  const gate = agentWhen === 'never' ? last?.agentWhen : agentWhen
+  return gate && gate !== 'never' ? { ...rest, agentWhen: gate } : rest
 }
 
 export function EditorPrepare({ prepare, prompt, onChange, automationId, projectId, scriptChange, canEdit = true, compact, scriptModesOnly }: {
@@ -66,7 +67,7 @@ export function EditorPrepare({ prepare, prompt, onChange, automationId, project
   const set = (next: Partial<PrepareInput>) => {
     if (!prepare) return
     const value = { ...prepare, ...next }
-    setLast(value)
+    setLast(value.agentWhen === 'never' ? { ...value, agentWhen: last?.agentWhen } : value)
     onChange(value)
   }
   const timeout = prepare?.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC

@@ -17,6 +17,7 @@ export function retryableAutomationRows(log: AutomationLogResponse | undefined):
 
 /** The prepare script's output tails (spec 2026-12-15-automation-prepare-scripts), folded by default. */
 export function ScriptOutput({ script, className }: { script: NonNullable<AutomationLogRecord['script']>; className?: string }) {
+  if (!script.stdoutTail && !script.stderrTail) return null
   const seconds = (script.durationMs / 1000).toFixed(1)
   return (
     <details data-slot="log-script" className={cn('min-w-0 text-label text-muted-foreground', className)}>

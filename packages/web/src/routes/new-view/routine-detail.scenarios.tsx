@@ -35,6 +35,7 @@ const quietAt = '2026-12-13T04:00:02.000Z'
 const command = 'bash scripts/audit.sh'
 const failure = 'The script failed with exit code 2: sample registry unavailable.'
 const script = { ...task, target: { ...task.target, prepareMode: 'script-agent' } } as ReadModelRoutine
+const unapproved = { ...script, enabled: false, target: { ...script.target, scriptApprovalRequired: true } } as ReadModelRoutine
 const history: ReadModelRoutine = {
   ...script,
   runs: [
@@ -64,14 +65,14 @@ const actions: RoutineActions = {
   setReport: async () => {}, edit: async () => {}, moveToProject: async () => task.id,
 }
 
-function Preview({ selected, editAction = false, demo = 'edit' }: { selected?: string; editAction?: boolean; demo?: 'edit' | 'new' | 'preview' | 'log' }) {
+function Preview({ selected, editAction = false, demo = 'edit' }: { selected?: string; editAction?: boolean; demo?: 'edit' | 'new' | 'preview' | 'log' | 'approval' }) {
   const phone = useMediaQuery(PHONE_QUERY)
   const data: WorkspaceRoutines = {
-    routines: [demo === 'log' ? history : script, job].map(entry => routineFromReadModel(entry, WORKSPACE, new Map([[PROJECT, project.name]]))),
+    routines: [demo === 'log' ? history : demo === 'approval' ? unapproved : script, job].map(entry => routineFromReadModel(entry, WORKSPACE, new Map([[PROJECT, project.name]]))),
     loading: false, automationsOff: false, projects: [project], canEditScripts: true,
   }
   useEffect(() => {
-    if (demo === 'edit') return
+    if (demo === 'edit' || demo === 'approval') return
     const frame = requestAnimationFrame(() => {
       if (demo === 'new') {
         Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="routine-sentence"] button'))
@@ -102,7 +103,8 @@ export default defineScenarios({
   widths: [375, 1280],
   themes: ['dark'],
   api: ({ path, body }, { queryClient }) => {
-    if (path === '/automations/audit') return automation
+    if (path === '/automations/audit') return queryClient.getQueryData([PROJECT, 'routine-automation', 'audit']) ?? automation
+    if (path === '/automations/audit/script') return { files: [{ path: 'scripts/audit.sh', sha256: 'a'.repeat(64), content: '#!/bin/sh\nprintf "Sample audit complete\\n"\n', changed: false }] }
     if (path === '/automation-log') return queryClient.getQueryData([PROJECT, 'automation-log', 'audit']) ?? log
     if (path === '/automations/prepare/try') {
       const { prepare, prompt } = body as PrepareTryInput
@@ -130,6 +132,9 @@ export default defineScenarios({
       client.setQueryData([PROJECT, 'routine-automation', 'audit'], automation)
     }, render: () => <Preview selected={task.id} editAction demo="preview" /> },
     { id: 'manager-job', label: 'A manager check-in', group: 'Editor', render: () => <Preview selected={job.id} /> },
+    { id: 'approval', label: 'Review the saved command and pin targets', group: 'Editor', seed: client => {
+      client.setQueryData([PROJECT, 'routine-automation', 'audit'], { automation: { ...automation.automation, enabled: false, prepare: { run: command } } })
+    }, render: () => <Preview selected={task.id} demo="approval" /> },
     { id: 'runs', label: 'Script output and a retryable round', group: 'Runs', seed: client => {
       client.setQueryData([PROJECT, 'routine-automation', 'audit'], automation)
       client.setQueryData([PROJECT, 'automation-log', 'audit'], log)

@@ -225,7 +225,7 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     ...(routine.week.results?.length ? { results: routine.week.results } : {}),
     runs: routine.runs.map((run) => runOf(run, workspace.id)),
     // Jobs run through the manager, schedules launch, event automations check now (Classic's Run now).
-    canRunNow: true,
+    canRunNow: target.kind === 'ask-manager' || target.scriptApprovalRequired !== true,
   }
 }
 

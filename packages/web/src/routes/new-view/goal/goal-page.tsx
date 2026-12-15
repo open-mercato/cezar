@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { BrainIcon, CheckIcon, GitMergeIcon, ListIcon, MoreHorizontalIcon, PaletteIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
+import { BrainIcon, CheckIcon, GitMergeIcon, ListIcon, MoreHorizontalIcon, PaletteIcon, PencilIcon, RepeatIcon, SettingsIcon, TargetIcon } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 
@@ -41,7 +41,7 @@ import { isQuickTasksGoal, messageSkipCard, OPENING_BRIEF_ID_PREFIX, reviewCardM
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
-import { allGoalsHref, backLabel, goalMemoryPath, goalPath, goalTaskPath, workspaceMemoryPath, workspaceGoalsPath, type TaskFrom } from '../paths'
+import { allGoalsHref, backLabel, goalMemoryPath, goalPath, goalTaskPath, newRoutinePath, workspaceMemoryPath, workspaceGoalsPath, type TaskFrom } from '../paths'
 import { questionStackWorkspace } from '../phone-navigation'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { GoalTaskView } from './goal-task-view'
@@ -1064,6 +1064,12 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             <BrainIcon aria-hidden="true" />
             Goal memory
           </DropdownMenuItem>
+          {!done && goalRoutines.canAddProjectRoutine ? (
+            <DropdownMenuItem data-slot="goal-menu-add-routine" onSelect={() => void navigate(newRoutinePath(manager.id, goalId))}>
+              <RepeatIcon aria-hidden="true" />
+              Add routine
+            </DropdownMenuItem>
+          ) : null}
           {routineJump ? (
             <DropdownMenuItem data-slot="goal-menu-color" onSelect={() => { colorAfterMenu.current = true }}>
               <PaletteIcon aria-hidden="true" />

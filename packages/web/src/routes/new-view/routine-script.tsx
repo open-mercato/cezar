@@ -1,8 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
-import type { AutomationLogRecord, PrepareInput } from '@open-mercato/cezar-api-client'
+import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import type { AutomationLogRecord, AutomationScriptFilesResponse, PrepareInput } from '@open-mercato/cezar-api-client'
 
-import { getAutomationLog, retryAutomationReceipt } from '@/api/client'
+import { getAutomationLog, getAutomationScript, retryAutomationReceipt } from '@/api/client'
 import { onWorkspaceEvent } from '@/api/global-events'
 import { goalQueryKeys } from '@/api/goals'
 import { Button } from '@/components/ui/button'
@@ -22,26 +22,64 @@ export function useRoutineScript(routine: Routine) {
   })
 }
 
-export function RoutinePrepareEditor({ routine, initial, canEdit, actions, onDone }: {
+export function useRoutineScriptFiles(projectId: string | undefined, automationId: string | undefined, revision: number | undefined, changeAt: string | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: ['routine-script-files', projectId, automationId, revision, changeAt],
+    queryFn: () => getAutomationScript(automationId!, projectId),
+    enabled: enabled && !!projectId && !!automationId && revision !== undefined,
+    staleTime: 0,
+    refetchOnMount: 'always',
+  })
+}
+
+export function RoutineScriptReview({ command, files }: { command: string; files: AutomationScriptFilesResponse['files'] }) {
+  return (
+    <div data-slot="routine-script-review" className="min-w-0 space-y-2 rounded-xl border border-border p-3 text-meta">
+      <p className="font-medium">Script to approve</p>
+      <pre className="max-h-40 overflow-auto rounded-md bg-muted px-2.5 py-2 font-mono whitespace-pre-wrap break-all">{command}</pre>
+      {files.length ? <div className="space-y-1.5">
+        <p className="text-muted-foreground">Repository files</p>
+        {files.map(file => (
+          <details key={file.path} className="rounded-md border border-border px-2.5 py-1.5">
+            <summary className="cursor-pointer break-all"><span className="font-mono">{file.path}</span>{file.sha256 ? ' · will be pinned' : ' · missing'}</summary>
+            {file.content !== undefined ? (
+              <><pre className="mt-1.5 max-h-56 overflow-auto whitespace-pre-wrap break-all">{file.content}</pre>{file.truncated ? <p className="text-muted-foreground">First 64 KB shown.</p> : null}</>
+            ) : <p className="text-muted-foreground">The file no longer exists.</p>}
+          </details>
+        ))}
+      </div> : <p className="text-muted-foreground">No repository files to pin.</p>}
+    </div>
+  )
+}
+
+export function RoutinePrepareEditor({ routine, initial, initialWorkflow, canEditScript, actions, renderWorkflow, onDone }: {
   routine: Routine & { source: Extract<Routine['source'], { kind: 'automation' }> }
   initial: PrepareInput | null
-  canEdit: boolean
+  initialWorkflow: string
+  canEditScript: boolean
   actions: RoutineActions
+  renderWorkflow: (workflow: string, onChange: (workflow: string) => void, disabled: boolean) => ReactNode
   onDone: () => void
 }) {
   const [prepare, setPrepare] = useState(initial)
   const [prompt, setPrompt] = useState(routine.what.prompt)
+  const [workflow, setWorkflow] = useState(initialWorkflow)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const mode = prepareModeOf(prepare)
-  const prepareChanged = JSON.stringify(prepare) !== JSON.stringify(initial)
+  const prepareChanged = hashKey([prepare]) !== hashKey([initial])
   const promptChanged = prompt.trim() !== routine.what.prompt.trim()
+  const workflowChanged = mode !== 'script' && workflow !== initialWorkflow
   const valid = (!prepare || !!prepare.run.trim()) && (mode === 'script' || !!prompt.trim())
   const save = async () => {
     setSaving(true)
     setError('')
     try {
-      await actions.edit(routine, { ...(prepareChanged ? { prepare } : {}), ...(promptChanged ? { prompt: prompt.trim() } : {}) })
+      await actions.edit(routine, {
+        ...(prepareChanged ? { prepare } : {}),
+        ...(promptChanged ? { prompt: prompt.trim() } : {}),
+        ...(workflowChanged ? { workflow } : {}),
+      })
       toast(routine.on && prepareChanged && prepare ? 'Saved. Turn it on to approve the script.' : 'Saved what this routine runs.')
       onDone()
     } catch (cause) {
@@ -50,9 +88,10 @@ export function RoutinePrepareEditor({ routine, initial, canEdit, actions, onDon
   }
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <EditorPrepare compact prepare={prepare} prompt={prompt} onChange={setPrepare} canEdit={canEdit && !saving}
+      <EditorPrepare compact prepare={prepare} prompt={prompt} onChange={setPrepare} canEdit={canEditScript && !saving && !actions.busy}
         projectId={routine.source.projectId} automationId={routine.source.automationId} />
-      {canEdit && (mode === 'script-agent' || mode === 'agent' && initial) ? (
+      {mode !== 'script' ? renderWorkflow(workflow, setWorkflow, saving || actions.busy) : null}
+      {canEditScript && (mode === 'script-agent' || mode === 'agent' && initial) ? (
         <label className="flex flex-col gap-1.5 text-meta font-medium">
           Agent instructions
           <Textarea rows={3} value={prompt} onChange={event => setPrompt(event.target.value)} />
@@ -61,14 +100,12 @@ export function RoutinePrepareEditor({ routine, initial, canEdit, actions, onDon
             : <span className="font-normal text-muted-foreground">Remove any script placeholders from the agent instructions.</span>}
         </label>
       ) : null}
-      {canEdit && routine.on && prepareChanged && prepare ? <p className="text-meta text-muted-foreground">Saving pauses this routine until you approve the script.</p> : null}
+      {routine.on && prepareChanged && prepare ? <p className="text-meta text-muted-foreground">Saving pauses this routine until you approve the script.</p> : null}
       {error ? <p role="alert" className="text-meta text-danger">{error}</p> : null}
-      {canEdit ? (
-        <div className="flex justify-end gap-2">
-          <Button size="sm" variant="ghost" onClick={onDone}>Cancel</Button>
-          <Button size="sm" onClick={() => void save()} disabled={saving || actions.busy || !valid || (!prepareChanged && !promptChanged)}>Save action</Button>
-        </div>
-      ) : null}
+      <div className="flex justify-end gap-2">
+        <Button size="sm" variant="ghost" onClick={onDone}>Cancel</Button>
+        <Button size="sm" onClick={() => void save()} disabled={saving || actions.busy || !valid || (!prepareChanged && !promptChanged && !workflowChanged)}>Save action</Button>
+      </div>
     </div>
   )
 }

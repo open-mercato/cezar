@@ -62,6 +62,10 @@ export const automationPrepareSchema = prepareInputObject.extend({
   pins: z.array(preparePinSchema).max(20).optional(),
 });
 export type AutomationPrepare = z.infer<typeof automationPrepareSchema>;
+/** An empty pins array also records approval for a command without named repository files. */
+export function scriptNeedsApproval(prepare: AutomationPrepare | undefined, change: AutomationScriptChange | undefined): boolean {
+  return !!prepare && (!prepare.pins || !!change);
+}
 /** The storage half: unknown keys a newer cezar wrote survive a round trip. */
 export interface StoredAutomationPrepare extends AutomationPrepare {}
 export const automationPrepareStoredSchema: z.ZodType<StoredAutomationPrepare, StoredAutomationPrepare> = automationPrepareSchema.passthrough();
