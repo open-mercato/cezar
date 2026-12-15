@@ -195,24 +195,4 @@ describe('runnableCezBin', () => {
     const built = join('/usr', 'lib', 'node_modules', 'cezar', 'dist', 'index.js');
     expect(runnableCezBin(built)).toBe(built);
   });
-
-  it('the shim runs the source CLI under plain node', async () => {
-    const { spawnSync } = await import('node:child_process');
-    const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
-    const { tmpdir } = await import('node:os');
-    const { fileURLToPath } = await import('node:url');
-    const dir = mkdtempSync(join(tmpdir(), 'cez-bin-'));
-    const file = join(dir, 'handoff.md');
-    writeFileSync(file, '# H\n\n## Progress log\n\n## Resume notes\n');
-    const shim = runnableCezBin(fileURLToPath(new URL('./index.ts', import.meta.url)));
-    const res = spawnSync(process.execPath, [shim, 'handoff', 'resume', 'probe notes'], {
-      encoding: 'utf8',
-      env: { ...process.env, CEZ_HANDOFF_FILE: file },
-      timeout: 60_000,
-    });
-    expect(res.stderr).not.toMatch(/ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX/);
-    expect(res.status).toBe(0);
-    expect(readFileSync(file, 'utf8')).toContain('probe notes');
-    rmSync(dir, { recursive: true, force: true });
-  }, 90_000);
 });

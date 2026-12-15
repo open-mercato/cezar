@@ -50,6 +50,7 @@ export const TREE_GUARDS = {
   'packages/cezar/src/impact/impact-cli.test.ts': [CEZAR],
   'packages/cezar/src/index-env.test.ts': [CEZAR],
   'packages/cezar/src/unclean-exit.test.ts': [CEZAR],
+  'packages/cezar/src/cez-bin-source.test.ts': [CEZAR],
   'packages/cezar/src/server/managers-api.test.ts': [CEZAR],
   'packages/cezar/src/server/manager-routing-e2e.test.ts': [CEZAR],
   'packages/cezar/src/core/runner-union.test.ts': ['packages/contract/src/', 'packages/api-client/src/', CEZAR, WEB],
