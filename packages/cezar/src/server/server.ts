@@ -165,7 +165,7 @@ import {
   type AutomationDefinition,
   type AutomationRuntimeState,
 } from '../automations/types.ts';
-import { trackerAutomationOptionsSchema, trackerAutomationOptionsQuerySchema, schedulesOf, nextScheduleOccurrence, localTimeZone, scheduleZoneOf, scriptNeedsApproval } from '@open-mercato/cezar-contract';
+import { automationEnableInputSchema, trackerAutomationOptionsSchema, trackerAutomationOptionsQuerySchema, schedulesOf, nextScheduleOccurrence, localTimeZone, scheduleZoneOf, scriptNeedsApproval, type AutomationEnableInput } from '@open-mercato/cezar-contract';
 import type { IncomingMessage } from 'node:http';
 import { access, constants as fsConstants, lstat, mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -5300,11 +5300,14 @@ export function createAppParts(deps: ServerDeps) {
 
   type AutomationToggle = { automation: AutomationDefinition } | { error: string; status: 400 | 404 | 409 };
   /** The one enable path: the enable route and goal resume both arm, re-check and re-time it. */
-  const enableAutomation = async (project: ProjectContext, id: string, options: { agent?: boolean; resume?: boolean } = {}): Promise<AutomationToggle> => {
+  const enableAutomation = async (project: ProjectContext, id: string, options: { agent?: boolean; resume?: boolean; scriptReview?: AutomationEnableInput['scriptReview'] } = {}): Promise<AutomationToggle> => {
     const store = project.automationStore;
     const current = store.get(id);
     if (!current) return { error: 'not found', status: 404 };
     if (current.deferredStart) return { error: 'Use the scheduled task actions in Tasks.', status: 409 };
+    const review = options.scriptReview;
+    const reviewConflict = 'The script or its repository files changed. Review the current script before approving it again.';
+    if (review && (!current.prepare || review.revision !== current.revision)) return { error: reviewConflict, status: 409 };
     if (current.prepare) {
       // Enabling approves the script as it is now (spec 2026-12-15-automation-prepare-scripts § Safety).
       if (!scriptWritesAllowed()) return { error: SCRIPT_REMOTE_REFUSAL, status: 409 };
@@ -5337,9 +5340,17 @@ export function createAppParts(deps: ServerDeps) {
     if (passedIssue) return { error: passedIssue, status: 409 };
     let automation: AutomationDefinition;
     try {
+      const prepare = current.prepare && !options.resume ? await approveScript(project, current.prepare) : undefined;
+      if (review) {
+        const reviewedPins = new Map(review.pins.map(pin => [pin.path, pin.sha256]));
+        if (store.get(id)?.revision !== review.revision || !prepare?.pins || reviewedPins.size !== review.pins.length
+          || prepare.pins.length !== reviewedPins.size || prepare.pins.some(pin => reviewedPins.get(pin.path) !== pin.sha256)) {
+          return { error: reviewConflict, status: 409 };
+        }
+      }
       automation = store.update(
         current.id, current.revision,
-        { ...editableAutomation(current), enabled: true, ...(current.prepare && !options.resume ? { prepare: await approveScript(project, current.prepare) } : {}) },
+        { ...editableAutomation(current), enabled: true, ...(prepare ? { prepare } : {}) },
         definition => { armAutomation(store, definition); if (definition.prepare) clearScriptChange(store, definition.id); },
       );
     }
@@ -5810,9 +5821,11 @@ export function createAppParts(deps: ServerDeps) {
       return c.body(null, 204);
     })
 
-    .post('/automations/:id/enable', async (c) => {
+    .post('/automations/:id/enable', jsonZodValidator(automationEnableInputSchema, { absent: {}, malformed: null }), async (c) => {
       const wasEnabled = c.get('project').automationStore.get(c.req.param('id'))?.enabled;
-      const result = await enableAutomation(c.get('project'), c.req.param('id'), { agent: fromAgent(c.req.header(AGENT_HEADER)) });
+      const result = await enableAutomation(c.get('project'), c.req.param('id'), {
+        agent: fromAgent(c.req.header(AGENT_HEADER)), scriptReview: c.req.valid('json').scriptReview,
+      });
       if ('error' in result) return c.json({ error: result.error }, result.status);
       if (wasEnabled === false) track('automation_toggled', { label: 'enabled' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
       return automationWriteReply(c, result.automation, 200);

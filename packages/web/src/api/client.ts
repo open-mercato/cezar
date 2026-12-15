@@ -2653,7 +2653,7 @@ export async function setAutomationEnabled(id: string, enabled: boolean): Promis
   const label = `/automations/${encodeURIComponent(id)}/${enabled ? 'enable' : 'pause'}`
   return unwrap(
     enabled
-      ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param })
+      ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param, json: {} })
       : await cez.api.v1.p[':projectId'].automations[':id'].pause.$post({ param }),
     label,
   )

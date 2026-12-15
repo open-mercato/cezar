@@ -18,9 +18,9 @@ Automations → New automation → On a schedule
 
 ## How to use it
 
-1. Choose Daily, Weekly, Monthly, Every…, or Once.
-2. Pick the days and add one or more times. Monthly offers the days of the month and **Last day**; Every… runs every 5 minutes to 12 hours, optionally only between two hours.
-3. Open **Cron & time zone** to edit the same schedule as standard five-field cron, one schedule per line, or to pin a time zone. Changes there update the builder, and back.
+1. Choose **Daily**, **Monthly**, or **Every…**. A new schedule starts at 09:00 with all seven days selected. In **Daily**, use the day chips or the **weekdays** and **weekend** shortcuts to choose when it runs.
+2. Add one or more times. **Monthly** also offers a day grid, **Last day**, and a month picker. **Every…** runs every 5 minutes to 12 hours, with optional days and a time window.
+3. Open **Cron & time zone** to edit the same schedule as standard five-field cron, pin a time zone, or choose **Run once instead** for an automation. Cron edits update the Builder and vice versa.
 4. Enter the task, choose its agent, and enable the automation.
 
 From the CLI, `cez automation add --cron "0 9 * * 1-5" --cron "30 17 * * 1-5" --tz Europe/Warsaw …` creates the same schedule, and `cez automation cron "0 18 L * *"` previews an expression's next runs without creating anything.

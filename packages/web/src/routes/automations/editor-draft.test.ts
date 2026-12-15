@@ -100,12 +100,12 @@ const GITHUB_DEF: AutomationDefinition = {
 }
 
 describe('newDraft', () => {
-  it('starts paused, daily at 04:00, quick-task, autonomous, no dispatch, empty prompt', () => {
+  it('starts paused, daily at 09:00, quick-task, autonomous, no dispatch, empty prompt', () => {
     const draft = newDraft()
     expect(draft).toMatchObject({
       name: '',
       kind: 'schedule',
-      schedule: { type: 'daily', hour: 4, minute: 0 },
+      schedule: { type: 'daily', hour: 9, minute: 0 },
       workflow: 'quick-task',
       autonomous: true,
       dispatch: false,

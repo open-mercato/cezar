@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import type { AutomationDetailResponse, AutomationLogResponse, ManagerSummary, PrepareTryInput, Routine as ReadModelRoutine } from '@open-mercato/cezar-api-client'
 
 import { goalQueryKeys } from '@/api/goals'
@@ -67,6 +67,7 @@ const actions: RoutineActions = {
 
 function Preview({ selected, editAction = false, demo = 'edit' }: { selected?: string; editAction?: boolean; demo?: 'edit' | 'new' | 'preview' | 'log' | 'approval' }) {
   const phone = useMediaQuery(PHONE_QUERY)
+  const [actionOpen, setActionOpen] = useState(editAction)
   const data: WorkspaceRoutines = {
     routines: [demo === 'log' ? history : demo === 'approval' ? unapproved : script, job].map(entry => routineFromReadModel(entry, WORKSPACE, new Map([[PROJECT, project.name]]))),
     loading: false, automationsOff: false, projects: [project], canEditScripts: true,
@@ -92,7 +93,7 @@ function Preview({ selected, editAction = false, demo = 'edit' }: { selected?: s
           <h1 className="mb-4 text-xl font-semibold">Keep dependencies current</h1>
           <GoalRoutines manager={WORKSPACE} goalId={GOAL} />
         </main>
-        {selected ? <RoutineSheet workspace={WORKSPACE} data={data} actions={actions} selected={selected} editAction={editAction} goalId={GOAL} attention={null} onOpen={() => {}} onClose={() => {}} onShowOverlap={() => {}} /> : null}
+        {selected ? <RoutineSheet workspace={WORKSPACE} data={data} actions={actions} selected={selected} editAction={actionOpen} onCloseAction={() => setActionOpen(false)} goalId={GOAL} attention={null} onOpen={() => {}} onClose={() => {}} onShowOverlap={() => {}} /> : null}
     </NewViewPhoneProvider>
   )
 }
@@ -130,7 +131,7 @@ export default defineScenarios({
     { id: 'new', label: 'Choose what a new routine runs', group: 'Editor', render: () => <Preview selected="new" demo="new" /> },
     { id: 'edit', label: 'Edit and preview an existing script', group: 'Editor', seed: client => {
       client.setQueryData([PROJECT, 'routine-automation', 'audit'], automation)
-    }, render: () => <Preview selected={task.id} editAction demo="preview" /> },
+    }, render: () => <Preview key="action-preview" selected={task.id} editAction demo="preview" /> },
     { id: 'manager-job', label: 'A manager check-in', group: 'Editor', render: () => <Preview selected={job.id} /> },
     { id: 'approval', label: 'Review the saved command and pin targets', group: 'Editor', seed: client => {
       client.setQueryData([PROJECT, 'routine-automation', 'audit'], { automation: { ...automation.automation, enabled: false, prepare: { run: command } } })

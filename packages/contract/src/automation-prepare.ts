@@ -35,6 +35,15 @@ export const preparePinSchema = z.object({
 });
 export type PreparePin = z.infer<typeof preparePinSchema>;
 
+/** The script and repository snapshot shown by the approval UI. */
+export const automationEnableInputSchema = z.object({
+  scriptReview: z.object({
+    revision: z.number().int().positive(),
+    pins: z.array(preparePinSchema).max(20),
+  }).optional(),
+});
+export type AutomationEnableInput = z.infer<typeof automationEnableInputSchema>;
+
 const envName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/, 'env names are letters, digits and "_"');
 
 /** The editable part of a prepare step. `pins` is server-owned and never read from a request. */

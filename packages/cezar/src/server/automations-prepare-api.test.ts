@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AutomationScriptFilesResponse } from '@open-mercato/cezar-contract';
 import { PrepareLifecycle, prepareStatePath } from '../automations/prepare-lifecycle.ts';
 import { AutomationStore } from '../automations/store.ts';
 import { RunStore } from '../runs/store.ts';
@@ -131,6 +132,32 @@ describe('automation API — prepare scripts', () => {
     writeFileSync(join(root, 'scripts/check.sh'), 'echo something else\n');
     const files = ((await (await apiRequest(server, `/api/v1/automations/${created.id}/script`)).json()) as any).files;
     expect(files[0]).toMatchObject({ path: 'scripts/check.sh', content: 'echo something else\n', changed: true });
+  });
+
+  it('rejects approval if a reviewed file changed and accepts the refreshed hashes', async () => {
+    const server = app();
+    const { id, revision } = await create(server);
+    const route = `/api/v1/automations/${id}`;
+    const review = async () => {
+      const { files }: AutomationScriptFilesResponse = await (await apiRequest(server, `${route}/script`)).json();
+      return { revision, pins: files.map(({ path, sha256 }) => ({ path, sha256 })) };
+    };
+    const scriptReview = await review();
+    expect(scriptReview.pins).toEqual([{ path: 'scripts/check.sh', sha256: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
+    writeFileSync(join(root, 'scripts/check.sh'), 'echo revised sample\n');
+
+    const rejected = await apiRequest(server, `${route}/enable`, json({ scriptReview }));
+    expect(rejected.status).toBe(409);
+    expect(await rejected.json()).toMatchObject({ error: expect.stringMatching(/review the current script/i) });
+    const { automation } = await (await apiRequest(server, route)).json() as any;
+    expect(automation).toMatchObject({ revision, enabled: false });
+    expect(automation.prepare.pins).toBeUndefined();
+
+    const freshReview = await review();
+    expect(freshReview.pins).not.toEqual(scriptReview.pins);
+    const approved = await apiRequest(server, `${route}/enable`, json({ scriptReview: freshReview }));
+    expect(approved.status).toBe(200);
+    expect(await approved.json()).toMatchObject({ automation: { enabled: true, prepare: { pins: freshReview.pins } } });
   });
 
   it('runs a script by hand in the background and logs nothing to do', async () => {

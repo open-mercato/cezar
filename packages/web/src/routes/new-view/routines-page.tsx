@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronUpIcon, CopyIcon, ExternalLinkIcon, FolderIcon, HomeIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, PlusIcon, RepeatIcon, RotateCwIcon, TargetIcon } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 
 import { CenteredState } from '@/components/centered-state'
@@ -161,6 +161,11 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
   const { goals } = useWorkspaceGoals(workspace.id)
   const actions = useRoutineActions(workspace)
   const [params, setParams] = useSearchParams()
+  const currentParams = useRef<URLSearchParams | null>(null)
+  useEffect(() => {
+    currentParams.current = params
+    return () => { currentParams.current = null }
+  }, [params])
   const phone = useNewViewPhone()
   const [keptApart, setKeptApart] = useState(readKeptApart)
   // Unfolded on open (prototype 8fb7ba877); a click folds a goal for this visit.
@@ -179,7 +184,15 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
     else next.delete('goal')
     if (action) next.set('action', action)
     else next.delete('action')
-    setParams(next, { replace: id === null })
+    setParams(next, { replace: id === null || id === selected })
+  }
+  const closeActionEditor = () => {
+    // Saving is async. A save from an old sheet must not change the current location.
+    const current = currentParams.current
+    if (!current || current.get('routine') !== selected || current.get('action') !== 'edit') return
+    const next = new URLSearchParams(current)
+    next.delete('action')
+    setParams(next, { replace: true })
   }
   const showOverlap = (routine: Routine) => {
     const group = groups.find((candidate) => candidate.routines.some((r) => r.id === routine.id))
@@ -258,6 +271,7 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
         selected={selected}
         goalId={params.get('goal')}
         editAction={params.get('action') === 'edit'}
+        onCloseAction={closeActionEditor}
         startWithScript={params.get('action') === 'script'}
         attention={selected ? attention.get(selected) ?? null : null}
         onClose={() => openRoutine(null)}

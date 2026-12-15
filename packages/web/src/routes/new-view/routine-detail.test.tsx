@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
@@ -11,7 +11,9 @@ import { createGoal } from '@/api/goals'
 import { toast } from '@/components/ui/toaster'
 
 import { RoutineSheet, RoutineWhen } from './routine-detail'
-import { readRoutineAutomation, routineFromReadModel, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
+import type { Attention } from './routines-model'
+import { RoutinesPage } from './routines-page'
+import { readRoutineAutomation, routineFromReadModel, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
 
 vi.mock('@open-mercato/cezar-api-client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@open-mercato/cezar-api-client')>()
@@ -32,6 +34,8 @@ vi.mock('@/api/queries', async (importOriginal) => ({ ...(await importOriginal<o
 vi.mock('./routines-source', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readRoutineAutomation: vi.fn(),
+  useRoutineActions: vi.fn(),
+  useWorkspaceRoutines: vi.fn(),
   projectWorkflows: vi.fn(async () => ({
     workflows: [
       { name: 'quick-task', description: 'One step', steps: [], capabilities: {} },
@@ -104,12 +108,12 @@ async function pick(label: string, option: string) {
   await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
 }
 
-function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selected: string = routine.id, options: { goalId?: string; canEditScripts?: boolean } = {}) {
+function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selected: string = routine.id, options: { goalId?: string; canEditScripts?: boolean; attention?: Attention } = {}) {
   const data: WorkspaceRoutines = { routines: [routine], loading: false, automationsOff: false, canEditScripts: options.canEditScripts ?? true, projects: [{ id: 'notes', name: 'notes' }, { id: 'site', name: 'site' }] }
   render(
     <QueryClientProvider client={createQueryClient()}>
       <MemoryRouter>
-        <RoutineSheet workspace={workspace} data={data} actions={actions} selected={selected} goalId={options.goalId ?? null} attention={null} onClose={() => {}} onOpen={onOpen} onShowOverlap={() => {}} />
+        <RoutineSheet workspace={workspace} data={data} actions={actions} selected={selected} goalId={options.goalId ?? null} attention={options.attention ?? null} onClose={() => {}} onOpen={onOpen} onShowOverlap={() => {}} />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -126,27 +130,33 @@ describe('routine sheet: every chip of the sentence is editable', () => {
     expect(screen.getByRole('button', { name: /^Summary/ }).getAttribute('aria-pressed')).toBe('true')
   })
 
-  it('edits the schedule in the Builder and saves it once (spec 2026-12-15-cron-schedules)', () => {
+  it('edits the schedule in Daily and closes it with one save', async () => {
     const { actions, chip } = open(brief())
     expect(chip('routine-chip-when').textContent).toBe('Every day at 07:45')
     fireEvent.click(chip('routine-chip-when'))
     expect(document.querySelector('[data-slot="schedule-sentence"]')?.textContent).toBe('Every day at 07:45')
-    fireEvent.click(screen.getByRole('button', { name: 'Weekly' }))
+    expect(screen.queryByRole('button', { name: /^(Undo|Done)$/ })).toBeNull()
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save schedule' })
+    expect(save.disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'weekdays' }))
     fireEvent.click(screen.getByRole('button', { name: 'Friday' }))
     expect(actions.edit).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }))
+    fireEvent.click(save)
     expect(actions.edit).toHaveBeenCalledTimes(1)
     expect(actions.edit).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { when: { k: 'schedule', schedules: [{ type: 'cron', expr: '45 7 * * 1-4' }] } })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save schedule' })).toBeNull())
+    expect(chip('routine-chip-when').textContent).toBe('Mon, Tue, Wed, Thu at 07:45')
   })
 
   it('puts the chip back on the stored schedule when the server refuses the save', async () => {
     const actions = { ...mockActions(), edit: vi.fn(async () => { throw new Error('automation revision conflict') }) }
     const { chip } = open(brief(), actions)
     fireEvent.click(chip('routine-chip-when'))
-    fireEvent.click(screen.getByRole('button', { name: 'Weekly' }))
+    fireEvent.click(screen.getByRole('button', { name: 'weekdays' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }))
     expect(chip('routine-chip-when').textContent).toBe('Weekdays at 07:45')
     await waitFor(() => expect(chip('routine-chip-when').textContent).toBe('Every day at 07:45'))
+    expect(screen.getByRole('button', { name: 'Save schedule' })).toBeTruthy()
   })
 
   it('shows a cron schedule as its sentence and saves the last day of the month', () => {
@@ -157,6 +167,11 @@ describe('routine sheet: every chip of the sentence is editable', () => {
     fireEvent.click(screen.getByRole('button', { name: '15' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }))
     expect(actions.edit).toHaveBeenLastCalledWith(expect.anything(), { when: { k: 'schedule', schedules: [{ type: 'cron', expr: '0 18 15,L * *' }], timeZone: 'Asia/Tokyo' } })
+  })
+
+  it('links to script and agent settings from a scheduled task routine', () => {
+    open(brief())
+    expect(screen.getByRole('link', { name: 'Script and agent settings' }).getAttribute('href')).toBe('/p/notes/automations/a1')
   })
 
   it('picks one of the project’s workflows', async () => {
@@ -207,7 +222,8 @@ describe('routine sheet: every chip of the sentence is editable', () => {
     expect(document.querySelector('[data-slot="routine-when-interval"]')?.textContent).toContain('counted from its last run')
     fireEvent.click(screen.getByRole('button', { name: 'Set a schedule' }))
     // A job repeats: the Builder offers no one-time run.
-    expect(screen.queryByRole('button', { name: 'Once' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Cron & time zone/ }))
+    expect(screen.queryByRole('button', { name: 'Run once instead' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }))
     expect(actions.edit).toHaveBeenCalledWith(expect.objectContaining({ id: 'job:j1' }), { when: expect.objectContaining({ k: 'schedule' }) })
     fireEvent.click(chip('routine-chip-prompt'))
@@ -245,9 +261,20 @@ describe('routine sheet: every chip of the sentence is editable', () => {
     cleanup()
     const scheduled = open(brief({ id: 'job:j1', source: { kind: 'manager-job', managerId: 'm1', jobId: 'j1' }, trigger: { kind: 'schedule', schedules: [{ type: 'cron', expr: '0 9 * * 1' }], label: 'cron' }, target: { kind: 'ask-manager', prompt: 'weekly' } }))
     fireEvent.click(scheduled.chip('routine-chip-when'))
+    expect(screen.queryByRole('button', { name: 'Use an interval instead' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Cron & time zone/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Use an interval instead' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }))
     expect(scheduled.actions.edit).toHaveBeenLastCalledWith(expect.anything(), { when: { k: 'every', minutes: 1440 } })
+  })
+
+  it('opens a job’s wall-clock hours in Every so it can still pick days', () => {
+    const { chip } = open(brief({ id: 'job:j1', source: { kind: 'manager-job', managerId: 'm1', jobId: 'j1' }, trigger: { kind: 'schedule', schedules: [{ type: 'hours', every: 8 }], label: 'every 8 hours' }, target: { kind: 'ask-manager', prompt: 'Summarize' } }))
+    fireEvent.click(chip('routine-chip-when'))
+    expect(screen.getByRole('button', { name: 'Every…', pressed: true })).toBeTruthy()
+    expect(screen.getByLabelText('Interval').textContent).toBe('8 hours')
+    expect(within(screen.getByRole('group', { name: 'Days it runs' })).getAllByRole('button', { pressed: true })).toHaveLength(7)
+    expect(screen.queryByRole('button', { name: 'Set a schedule' })).toBeNull()
   })
 
   it('names a stored interval the Builder does not offer (every week) instead of showing another', () => {
@@ -374,6 +401,7 @@ describe('new routine', () => {
     fireEvent.click(document.querySelector('[data-slot="routine-create"]')!)
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith('job:x'))
     expect(actions.createJob).toHaveBeenCalledTimes(1)
+    expect(actions.createJob).toHaveBeenCalledWith(expect.objectContaining({ schedules: [{ type: 'daily', hour: 9, minute: 0 }] }))
     expect(createGoal).toHaveBeenCalledTimes(1)
     expect(actions.setGoal).toHaveBeenCalledTimes(2)
     expect(actions.setGoal).toHaveBeenLastCalledWith({ id: 'job:x', goalId: null, source: { kind: 'job', job: { id: 'x' } } }, 'g-new')
@@ -447,9 +475,10 @@ describe('goal routine scripts', () => {
     expect(screen.getByRole('button', { name: 'notes' })).toBeTruthy()
   })
 
-  it('shows the saved command and pin contents before offering script approval', async () => {
+  it('shows the saved command and submits the reviewed file hashes on script approval', async () => {
+    const sha256 = 'a'.repeat(64)
     vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'bash scripts/sample.sh', agentWhen: 'never' }, '', false))
-    vi.mocked(getAutomationScript).mockResolvedValueOnce({ files: [{ path: 'scripts/sample.sh', sha256: 'synthetic', content: 'echo sample', changed: false }] })
+    vi.mocked(getAutomationScript).mockResolvedValueOnce({ files: [{ path: 'scripts/sample.sh', sha256, content: 'echo sample', changed: false }] })
     const { actions } = open(brief({ enabled: false, target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script', scriptApprovalRequired: true } }))
     expect((screen.getByRole('button', { name: 'Approve script' }) as HTMLButtonElement).disabled).toBe(true)
     expect(await screen.findByText('bash scripts/sample.sh')).toBeTruthy()
@@ -460,7 +489,28 @@ describe('goal routine scripts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve script' }))
     expect(actions.setOn).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Press again to turn it on' }))
-    await waitFor(() => expect(actions.setOn).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), true))
+    await waitFor(() => expect(actions.setOn).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), true, {
+      revision: 1, pins: [{ path: 'scripts/sample.sh', sha256 }],
+    }))
+  })
+
+  it.each([true, false])('offers Run it again when script approval is %s', async approved => {
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({
+      run: 'bash scripts/sample.sh', agentWhen: 'never', ...(approved ? { pins: [] } : {}),
+    }, '', approved))
+    const routine = brief({ enabled: approved, target: {
+      kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script',
+      ...(!approved ? { scriptApprovalRequired: true } : {}),
+    } })
+    const attention = { tone: 'bad', short: 'Failed', text: 'Sample check failed.', fix: { action: 'run-now', label: 'Run it again' } } as const
+    const { actions } = open(routine, mockActions(), vi.fn(), routine.id, { attention })
+    if (approved) {
+      fireEvent.click(await screen.findByRole('button', { name: 'Run it again' }))
+      expect(actions.runNow).toHaveBeenCalledWith(routine)
+    } else {
+      await screen.findByText('No repository files to pin.')
+      expect(screen.queryByRole('button', { name: 'Run it again' })).toBeNull()
+    }
   })
 
   it('keeps the original gate and ignores property order after switching through script only', async () => {
@@ -538,5 +588,48 @@ describe('goal routine scripts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'ask the manager' }))
     expect((screen.getByRole('button', { name: /^Run a script/ }) as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByText('Set up scripts in the local cockpit')).toBeTruthy()
+  })
+})
+
+describe('routine action editor navigation', () => {
+  afterEach(cleanup)
+
+  it.each(['Done', 'Cancel', 'Save action'])('clears the edit link after %s and opens it again in the same sheet', async closeWith => {
+    const routine = brief({ target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script' } })
+    const actions = mockActions()
+    if (closeWith === 'Done') vi.mocked(readRoutineAutomation).mockImplementationOnce(() => new Promise(() => {}))
+    else vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'echo sample', agentWhen: 'never', pins: [] }))
+    vi.mocked(useRoutineActions).mockReturnValue(actions)
+    vi.mocked(useWorkspaceRoutines).mockReturnValue({
+      routines: [routine], projects: [{ id: 'notes', name: 'notes' }], canEditScripts: true, loading: false, automationsOff: false,
+    })
+    const base = `/ws/m1/routines?routine=${routine.id}&tab=all`
+    function Navigation() {
+      const location = useLocation()
+      const navigate = useNavigate()
+      return <>
+        <output data-testid="location">{location.search}</output>
+        <button data-testid="review-link" onClick={() => void navigate(`${base}&action=edit`)}>Review script</button>
+        <button data-testid="back" onClick={() => void navigate(-1)}>Back</button>
+        <button data-testid="forward" onClick={() => void navigate(1)}>Forward</button>
+        <RoutinesPage workspace={workspace} />
+      </>
+    }
+    render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={[base, `${base}&action=edit`]}><Navigation /></MemoryRouter></QueryClientProvider>)
+    if (closeWith === 'Save action') {
+      fireEvent.change(await screen.findByLabelText('Script command'), { target: { value: 'echo new sample' } })
+    }
+    fireEvent.click(await screen.findByRole('button', { name: closeWith }))
+    await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('action='))
+    expect(screen.getByTestId('location').textContent).toContain('tab=all')
+    if (closeWith === 'Save action') expect(actions.edit).toHaveBeenCalledOnce()
+    expect(document.querySelector('[data-slot="routine-part-editor"]')).toBeNull()
+    fireEvent.click(screen.getByTestId('back'))
+    fireEvent.click(screen.getByTestId('forward'))
+    expect(document.querySelector('[data-slot="routine-part-editor"]')).toBeNull()
+    const sheet = screen.getByRole('dialog')
+    fireEvent.click(screen.getByTestId('review-link'))
+    expect(screen.getByRole('dialog')).toBe(sheet)
+    expect(await screen.findByRole('button', { name: closeWith })).toBeTruthy()
   })
 })

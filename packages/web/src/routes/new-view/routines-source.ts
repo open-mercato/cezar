@@ -17,6 +17,7 @@ import { useHealth, useProjects } from '@/api/queries'
 import { inlineReferenceText } from '@/lib/managers'
 import { fromDefinition, pickSource, toBody, type EditorDraft } from '@/routes/automations/editor-draft'
 import type {
+  AutomationEnableInput,
   AutomationKind,
   AutomationDetailResponse,
   CreateAutomationInput,
@@ -259,8 +260,9 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
 function whenValueOf(trigger: ReadModelRoutine['trigger']): When | null {
   if (trigger.kind === 'interval') return { k: 'every', minutes: trigger.everyMinutes }
   if (trigger.kind !== 'schedule' || !trigger.schedules.length) return null
-  // One classic schedule on the machine's clock keeps its short form; anything else is the Builder's.
-  const classic = trigger.schedules.length === 1 && !trigger.timeZone ? whenOf(trigger.schedules[0]!) : null
+  // An hours schedule still uses wall time. Only an interval trigger uses the last run as its base.
+  const [first] = trigger.schedules
+  const classic = first && first.type !== 'hours' && trigger.schedules.length === 1 && !trigger.timeZone ? whenOf(first) : null
   return classic ?? { k: 'schedule', schedules: trigger.schedules, ...(trigger.timeZone ? { timeZone: trigger.timeZone } : {}) }
 }
 
@@ -321,7 +323,7 @@ export type GoalLinkable = Pick<Routine, 'id' | 'goalId'> & { source: { kind: 'j
 export interface RunNowResult { queued?: boolean }
 
 export interface RoutineActions {
-  setOn: (routine: Routine, on: boolean) => Promise<void>
+  setOn: (routine: Routine, on: boolean, scriptReview?: AutomationEnableInput['scriptReview']) => Promise<void>
   runNow: (routine: Routine) => Promise<RunNowResult | void>
   remove: (routine: Routine) => Promise<void>
   createJob: (input: { name: string; prompt: string; everyMinutes: number } & Pick<ManagerJob, 'schedules' | 'timeZone'>) => Promise<string>
@@ -416,14 +418,16 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
 
   return {
     busy: mutation.isPending,
-    setOn: (routine, on) => run(async () => {
+    setOn: (routine, on, scriptReview) => run(async () => {
       if (routine.source.kind === 'job') {
         const id = routine.source.job.id
         await saveJobs((jobs) => jobs.map((job) => (job.id === id ? { ...job, enabled: on } : job)))
       } else {
         const { projectId, automationId } = routine.source
         const p = { projectId, id: encodeURIComponent(automationId) }
-        await unwrap(on ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param: p }) : await cez.api.v1.p[':projectId'].automations[':id'].pause.$post({ param: p }), '/automations/:id')
+        await unwrap(on
+          ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param: p, json: { scriptReview } })
+          : await cez.api.v1.p[':projectId'].automations[':id'].pause.$post({ param: p }), '/automations/:id')
         await refreshAutomation(projectId, automationId)
       }
       await refresh()

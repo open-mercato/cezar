@@ -14,7 +14,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
-import { fallbackEveryMinutes, scheduleForInterval } from '@/lib/schedule-builder'
+import { DEFAULT_BUILDER_SCHEDULE, fallbackEveryMinutes, scheduleForInterval } from '@/lib/schedule-builder'
 import { cn } from '@/lib/utils'
 import type { TaskState } from '@/lib/task-state'
 import { ManagerProjectsContext, ManagerReferenceText } from '@/routes/manager/manager-reference'
@@ -27,7 +27,7 @@ import { ScriptOutput } from '@/routes/automations/automation-run-details'
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
 import { ASK_EVERY, REPORT_WORDS, askEvery, distinctRuns, isQuiet, runLog, scheduleOf, schedulesOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
-import { newRoutinePath, workflowPath, workspaceChatPath } from './paths'
+import { automationSettingsPath, newRoutinePath, workflowPath, workspaceChatPath } from './paths'
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
 import { RoutinePrepareEditor, RoutineScriptReview, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
@@ -46,6 +46,7 @@ export function RoutineSheet({
   goalId,
   attention,
   editAction = false,
+  onCloseAction,
   startWithScript = false,
   onClose,
   onOpen,
@@ -58,6 +59,7 @@ export function RoutineSheet({
   goalId: string | null
   attention: Attention | null
   editAction?: boolean
+  onCloseAction?: () => void
   startWithScript?: boolean
   onClose: () => void
   onOpen: (id: string) => void
@@ -76,7 +78,7 @@ export function RoutineSheet({
         {selected === 'new' ? (
           <RoutineEditor key={`${goalId}:${startWithScript}`} startWithScript={startWithScript} workspace={workspace} data={data} actions={actions} goalId={goalId} onCreated={onOpen} onCancel={onClose} />
         ) : routine ? (
-          <RoutineDetail key={`${routine.id}:${editAction}`} editAction={editAction} workspace={workspace} data={data} routine={routine} actions={actions} attention={attention} onClose={onClose} onMoved={onOpen} onShowOverlap={() => onShowOverlap(routine)} />
+          <RoutineDetail key={routine.id} editAction={editAction} onCloseAction={onCloseAction} workspace={workspace} data={data} routine={routine} actions={actions} attention={attention} onClose={onClose} onMoved={onOpen} onShowOverlap={() => onShowOverlap(routine)} />
         ) : null}
       </SheetContent>
     </Sheet>
@@ -85,13 +87,14 @@ export function RoutineSheet({
 
 // ---- one routine ---------------------------------------------------------------------------------
 
-function RoutineDetail({ workspace, data, routine, actions, attention, editAction, onClose, onMoved, onShowOverlap }: {
+function RoutineDetail({ workspace, data, routine, actions, attention, editAction, onCloseAction, onClose, onMoved, onShowOverlap }: {
   workspace: ManagerSummary
   data: WorkspaceRoutines
   routine: Routine
   actions: RoutineActions
   attention: Attention | null
   editAction: boolean
+  onCloseAction?: () => void
   onClose: () => void
   onMoved: (id: string) => void
   onShowOverlap: () => void
@@ -103,9 +106,10 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
   const scriptMode = routine.what.kind === 'task' ? routine.what.prepareMode : undefined
   const projectAutomation = routine.source.kind === 'automation' ? routine.source : undefined
   const savedScript = script.data?.automation.prepare
+  const scriptRevision = script.data?.automation.revision
   const scriptChange = script.data?.state?.scriptChange
   const review = !!scriptMode && !routine.on && !routine.pausedWithGoal && data.canEditScripts === true
-  const files = useRoutineScriptFiles(projectAutomation?.projectId, projectAutomation?.automationId, script.data?.automation.revision, scriptChange?.at, review && !!savedScript)
+  const files = useRoutineScriptFiles(projectAutomation?.projectId, projectAutomation?.automationId, scriptRevision, scriptChange?.at, review && !!savedScript)
   const canApprove = !scriptMode || review && !!savedScript && !script.isError && !script.isFetching && files.isSuccess && !files.isFetching
   const canRun = routine.canRunNow && (!scriptMode || !!savedScript && !scriptNeedsApproval(savedScript, scriptChange))
   useEffect(() => {
@@ -122,6 +126,18 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
       if (done) toast(typeof done === 'string' ? done : done(result))
     } catch (error) {
       toast(error instanceof Error ? error.message : 'That did not work', { tone: 'danger' })
+    }
+  }
+  const approve = async () => {
+    if (!scriptMode) return actions.setOn(routine, true)
+    if (!canApprove || !files.data || scriptRevision === undefined) return
+    const pins = files.data.files.flatMap(({ path, sha256 }) => sha256 ? [{ path, sha256 }] : [])
+    try {
+      await actions.setOn(routine, true, { revision: scriptRevision, pins })
+    } catch (error) {
+      void script.refetch()
+      void files.refetch()
+      throw error
     }
   }
   const changeServesGoal = async (nextValue: string) => {
@@ -155,8 +171,9 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
     { value: NEW_RECURRING_GOAL, label: 'A new recurring goal for it' },
   ]
   const owner = routine.source.kind === 'job' ? `${workspace.name}’s manager · a manager job` : `the ${routine.source.projectName} project · an automation`
+  const scriptSettings = routine.source.kind === 'automation' && routine.source.automationKind === 'schedule'
   const classic = routine.source.kind === 'automation'
-    ? `/p/${encodeURIComponent(routine.source.projectId)}/automations/${encodeURIComponent(routine.source.automationId)}`
+    ? automationSettingsPath(routine.source.projectId, routine.source.automationId)
     : workspaceChatPath(workspace.id)
   const status = routine.pending ? null : routine.on
     ? routine.nextRunAt ? `Next run: ${new Date(routine.nextRunAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : routine.source.kind === 'job' ? `On · ${routine.when.toLowerCase()}` : 'On'
@@ -198,7 +215,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             <Button size="sm" variant={armed === 'enable' ? 'contrast' : 'primary'} disabled={actions.busy || !canApprove} onClick={() => {
               if (armed !== 'enable') return setArmed('enable')
               setArmed(null)
-              void act(() => actions.setOn(routine, true), `“${routine.title}” is on.`)
+              void act(approve, `“${routine.title}” is on.`)
             }} data-slot="routine-enable">
               {armed === 'enable' ? 'Press again to turn it on' : scriptMode ? 'Approve script' : 'Turn on'}
             </Button>
@@ -208,12 +225,12 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
           <div data-slot="routine-attention" className={cn('flex items-center gap-2.5 rounded-lg px-3 py-2 text-meta', attention.tone === 'bad' ? 'bg-danger-strong/12' : 'bg-pending/12')}>
             <AlertTriangleIcon className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="flex-1">{attention.text}</span>
-            {attention.fix?.action === 'run-now' && !scriptMode ? <Button size="sm" variant="ghost" disabled={actions.busy} onClick={() => void act(() => actions.runNow(routine), (result) => (result?.queued ? 'Queued: it runs when the manager’s current turn ends.' : 'Started a run.'))}>{attention.fix.label}</Button> : null}
+            {attention.fix?.action === 'run-now' && canRun ? <Button size="sm" variant="ghost" disabled={actions.busy} onClick={() => void act(() => actions.runNow(routine), (result) => (result?.queued ? 'Queued: it runs when the manager’s current turn ends.' : 'Started a run.'))}>{attention.fix.label}</Button> : null}
             {attention.fix?.action === 'open-task' && lastTask ? <Button size="sm" variant="ghost" asChild><Link to={lastTask}>{attention.fix.label}</Link></Button> : null}
             {attention.fix?.action === 'overlap' ? <Button size="sm" variant="ghost" onClick={onShowOverlap}>{attention.fix.label}</Button> : null}
           </div>
         ) : null}
-        <Sentence editAction={editAction} script={script} routine={routine} workspace={workspace} data={data} actions={actions} onMoved={onMoved} />
+        <Sentence editAction={editAction} onCloseAction={onCloseAction} script={script} routine={routine} workspace={workspace} data={data} actions={actions} onMoved={onMoved} />
         <div className="flex items-center gap-2">
           {routine.pending || scriptMode && !routine.on ? null : (
             <>
@@ -235,6 +252,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             {!data.automationsOff && data.canEditScripts && data.projects.length ? <Link className="text-foreground underline underline-offset-2" to={newRoutinePath(workspace.id, routine.goalId, true)}>Add a project routine</Link> : null}
           </p>
         ) : null}
+        {scriptSettings ? <Link to={classic} className="self-start text-meta text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">Script and agent settings <span aria-hidden="true">→</span></Link> : null}
         <Runs routine={routine} workspace={workspace} canRun={canRun} />
         <details className="text-meta">
           <summary className="cursor-pointer text-muted-foreground">More settings</summary>
@@ -246,9 +264,9 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
               {' '}{scriptMode === 'script' ? 'Script results stay in Runs.' : `Task reports land in ${routine.goalId ? 'its goal’s chat' : 'the workspace chat'}.`}
             </p>
             <p className="text-muted-foreground">{routine.source.kind === 'automation' && routine.source.automationKind !== 'schedule' ? 'What cezar listens to' : 'Schedule'}: <span className="font-mono text-xs">{routine.raw}</span></p>
-            <Link to={classic} className="inline-flex items-center gap-1 text-foreground underline-offset-2 hover:underline">
+            {!scriptSettings ? <Link to={classic} className="inline-flex items-center gap-1 text-foreground underline-offset-2 hover:underline">
               {routine.source.kind === 'automation' ? 'Edit every setting in the automation editor' : 'Open the manager’s chat'}<ChevronRightIcon className="size-3" aria-hidden="true" />
-            </Link>
+            </Link> : null}
           </div>
         </details>
       </div>
@@ -277,16 +295,18 @@ type SheetPart = 'when' | 'workflow' | 'proj' | 'prompt' | 'report' | null
  * The routine as one sentence (prototype `jobSentence`): when → what runs → how it reports. Each
  * chip opens its picker, and a pick saves at once through the routine's own route.
  */
-function Sentence({ routine, workspace, data, actions, onMoved, editAction, script }: {
+function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCloseAction, script }: {
   routine: Routine
   workspace: ManagerSummary
   data: WorkspaceRoutines
   actions: RoutineActions
   onMoved: (id: string) => void
   editAction: boolean
+  onCloseAction?: () => void
   script: ReturnType<typeof useRoutineScript>
 }) {
-  const [part, setPart] = useState<SheetPart>(editAction ? 'workflow' : null)
+  const [localPart, setLocalPart] = useState<SheetPart>(null)
+  const part = editAction ? 'workflow' : localPart
   const [when, setWhen] = useState<When | null>(routine.whenValue)
   const [prompt, setPrompt] = useState(routine.what.prompt)
   // A save (or another tab) refreshes the routine: the pickers follow what is stored.
@@ -298,7 +318,11 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, scri
   const scheduled = automation?.automationKind === 'schedule'
   const scriptMode = what.kind === 'task' ? what.prepareMode : undefined
   const ask = routine.source.kind === 'job'
-  const toggle = (next: SheetPart) => setPart(part === next ? null : next)
+  const selectPart = (next: SheetPart) => {
+    setLocalPart(next)
+    if (editAction && next !== 'workflow') onCloseAction?.()
+  }
+  const toggle = (next: SheetPart) => selectPart(part === next ? null : next)
   const save = async (work: () => Promise<unknown>, done: string): Promise<boolean> => {
     try {
       await work()
@@ -315,7 +339,10 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, scri
     setWhen(next)
     // A refused save puts the chip back on what is stored.
     void save(() => actions.edit(routine, { when: next }), `“${routine.title}” now runs ${whenText(next).replace(/^E/, 'e')}.`)
-      .then((saved) => { if (!saved) setWhen((current) => current === next ? before : current) })
+      .then((saved) => {
+        if (saved) setLocalPart((current) => current === 'when' ? null : current)
+        else setWhen((current) => current === next ? before : current)
+      })
   }
   const saveWorkflow = (workflow: string) => {
     if (what.kind !== 'task' || workflow === what.workflow) return
@@ -333,8 +360,8 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, scri
   const promptChanged = prompt.trim() !== what.prompt.trim()
   const savePrompt = () => {
     if (!prompt.trim()) return toast('Write what it should do each time.', { tone: 'danger' })
-    if (!promptChanged) return setPart(null)
-    void save(async () => { await actions.edit(routine, { prompt: prompt.trim() }); setPart(null) }, 'Saved its instructions.')
+    if (!promptChanged) return selectPart(null)
+    void save(async () => { await actions.edit(routine, { prompt: prompt.trim() }); selectPart(null) }, 'Saved its instructions.')
   }
   const whenEditable = editableWhen(routine)
   const promptChip = <Chip quiet={!!what.prompt} empty={!what.prompt} on={part === 'prompt'} onClick={() => toggle('prompt')} slot="routine-chip-prompt">{what.prompt ? `“${cut(what.prompt, what.kind === 'ask' ? 70 : 50)}”` : 'what should it do?'}</Chip>
@@ -365,7 +392,7 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, scri
                 scriptMode && !script.data ? <p className="text-meta text-muted-foreground">{script.isError ? 'Script settings are unavailable.' : 'Loading script settings…'}</p> : (
                   <RoutinePrepareEditor key={scriptMode ?? 'agent'} routine={{ ...routine, source: automation }}
                     initial={script.data ? fromDefinition(script.data.automation).prepare : null}
-                    initialWorkflow={what.workflow} canEditScript={data.canEditScripts === true} actions={actions} onDone={() => setPart(null)}
+                    initialWorkflow={what.workflow} canEditScript={data.canEditScripts === true} actions={actions} onDone={() => selectPart(null)}
                     renderWorkflow={(value, onChange, disabled) => <WorkflowPicker projectId={automation.projectId} value={value} onChange={onChange} disabled={disabled} />} />
                 )
             ) : <WorkflowPicker projectId={automation.projectId} value={what.workflow} disabled={actions.busy} onChange={saveWorkflow} />
@@ -380,14 +407,14 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, scri
               <Textarea id="routine-sheet-prompt" rows={5} autoFocus value={prompt} onChange={(event) => setPrompt(event.target.value)}
                 onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) savePrompt() }} />
               <div className="flex justify-end gap-2">
-                <Button size="sm" variant="ghost" onClick={() => { setPrompt(what.prompt); setPart(null) }}>Cancel</Button>
+                <Button size="sm" variant="ghost" onClick={() => { setPrompt(what.prompt); selectPart(null) }}>Cancel</Button>
                 <Button size="sm" disabled={actions.busy || !promptChanged} onClick={savePrompt} data-slot="routine-prompt-save">Save</Button>
               </div>
             </>
           ) : part === 'report' ? (
             <ReportOptions value={routine.report} ask={ask} disabled={actions.busy} onChange={saveReport} />
           ) : null}
-          {part !== 'prompt' && !(part === 'workflow' && scheduled && (!scriptMode || script.data)) ? <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => setPart(null)}>Done</Button></div> : null}
+          {part !== 'prompt' && part !== 'when' && !(part === 'workflow' && scheduled && (!scriptMode || script.data)) ? <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => selectPart(null)}>Done</Button></div> : null}
         </div>
       ) : null}
       {automation && what.kind === 'task' && scriptMode !== 'script' && part !== 'workflow' ? (
@@ -563,16 +590,11 @@ function RunReferenceChip({ reference, title }: { reference: RunReference; title
 
 // ---- a new routine, from its sentence -----------------------------------------------------------
 
-const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
-
-function whenText(when: When): string {
-  if (when.k === 'schedule') {
-    const sentence = scheduleSentence({ schedules: when.schedules })
-    return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}${when.timeZone ? ` (${when.timeZone})` : ''}`
-  }
+export function whenText(when: When): string {
   if (when.k === 'every') return everyText(when.minutes)
-  if (when.k === 'weekly') return `Every ${DAYS[when.day - 1]} at ${when.at}`
-  return when.k === 'daily' ? `Every day at ${when.at}` : `Every weekday at ${when.at}`
+  const { schedules, timeZone } = schedulesOf(when)
+  const sentence = scheduleSentence({ schedules })
+  return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}${timeZone ? ` (${timeZone})` : ''}`
 }
 
 /** A short name from the prompt, like the prototype's `jobName`. */
@@ -608,7 +630,7 @@ function RoutineEditor({ workspace, data, actions, goalId, startWithScript, onCr
   const [pickedKind, setKind] = useState<'ask' | 'task' | 'script' | null>(null)
   const kind = pickedKind ?? (startWithScript && canTask && data.canEditScripts ? 'script' : 'ask')
   const [prepare, setPrepare] = useState<PrepareInput>({ run: '', agentWhen: 'never' })
-  const [when, setWhen] = useState<When>({ k: 'every', minutes: 240 })
+  const [when, setWhen] = useState<When>({ k: 'schedule', schedules: [{ ...DEFAULT_BUILDER_SCHEDULE }] })
   const [prompt, setPrompt] = useState('')
   const [pickedProject, setProjectId] = useState<string | null>(null)
   const projectId = pickedProject ?? data.projects[0]?.id ?? ''
@@ -765,7 +787,7 @@ function RoutineEditor({ workspace, data, actions, goalId, startWithScript, onCr
             ) : (
               <ReportOptions value={report} ask={kind === 'ask'} onChange={setReport} />
             )}
-            <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => setPart(null)}>Done</Button></div>
+            {part !== 'when' ? <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => setPart(null)}>Done</Button></div> : null}
           </div>
         ) : null}
         {error ? <p role="alert" className="text-meta text-danger">{error}</p> : null}
@@ -831,20 +853,19 @@ export function RoutineWhen({ value, ask, disabled, onSave, onChange }: { value:
           <Button size="sm" variant="outline" disabled={disabled} onClick={() => edit({ k: 'schedule', schedules: scheduleForInterval(current.minutes) })}>Set a schedule</Button>
         </p>
       ) : (
-        <>
+        <fieldset disabled={disabled} className="min-w-0">
           <ScheduleEditor
             allowOnce={!ask}
             machineTimeZone={machineTimeZone}
             value={schedule}
             onChange={(next) => edit({ k: 'schedule', schedules: next.schedules, ...(next.timeZone ? { timeZone: next.timeZone } : {}) })}
+            onUseInterval={ask ? () => edit({ k: 'every', minutes: askEvery(fallbackEveryMinutes(schedule.schedules)) }) : undefined}
           />
-          {ask ? <Button size="sm" variant="ghost" className="self-start" disabled={disabled} onClick={() => edit({ k: 'every', minutes: askEvery(fallbackEveryMinutes(schedule.schedules)) })}>Use an interval instead</Button> : null}
-        </>
+        </fieldset>
       )}
-      {onSave && changed ? (
-        <div className="flex justify-end gap-2">
-          <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setDraft(JSON.parse(stored) as When)}>Undo</Button>
-          <Button size="sm" disabled={disabled || !valid} onClick={() => onSave(current)} data-slot="routine-when-save">Save schedule</Button>
+      {onSave ? (
+        <div className="flex justify-end">
+          <Button size="sm" disabled={disabled || !changed || !valid} onClick={() => onSave(current)} data-slot="routine-when-save">Save schedule</Button>
         </div>
       ) : null}
     </div>
