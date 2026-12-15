@@ -216,6 +216,24 @@ describe('linked checkouts', () => {
     expect(existsSync(join(pkg, 'web', '.dist-before-build'))).toBe(false);
   });
 
+  it('a successful rebuild replaces a stale backup and leaves none behind', async () => {
+    const worktree = join(home, 'wt');
+    const pkg = fakeCheckout(worktree, '0.13.0', true);
+    writeFileSync(join(worktree, 'package.json'), JSON.stringify({ scripts: { 'build:server': 'x', 'build:web': 'x' } }));
+    mkdirSync(join(worktree, 'node_modules'), { recursive: true });
+    writeFileSync(join(worktree, 'node_modules', '.package-lock.json'), '{}');
+    const backup = join(pkg, 'web', '.dist-before-build');
+    mkdirSync(backup, { recursive: true });
+    writeFileSync(join(backup, 'stale.js'), '// stale');
+    const npm = async (args: string[]) => {
+      // The stale backup was removed (awaited) before the fresh copy was taken.
+      if (args[1] === 'build:server') expect(existsSync(join(backup, 'stale.js'))).toBe(false);
+    };
+    await buildCheckout({ worktree, packageRoot: pkg }, () => {}, npm);
+    expect(existsSync(backup)).toBe(false);
+    expect(existsSync(join(pkg, 'web', 'dist', 'index.html'))).toBe(true);
+  });
+
   // Two clones on `main` both slug to `0.13.0+main`; `apply` resolves by id, so a shared id let a
   // pick of one clone build and run the other.
   it('gives two checkouts on the same branch distinct ids, and apply() runs the one picked', async () => {
