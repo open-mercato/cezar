@@ -12,7 +12,7 @@ import {
   volumeOf,
   type DiskSpace,
 } from '../disk-space.ts';
-import { WORKTREES_DIR, worktreeSizeBytes } from '../git-worktree.ts';
+import { folderSizeBytes, WORKTREES_DIR } from '../git-worktree.ts';
 import { isIdleReclaimable, reclaimSelectedWorktrees, storeActivity, type ReclaimOptions, type RetentionStore } from './retention.ts';
 
 const GIB = 1024 ** 3;
@@ -140,7 +140,7 @@ export interface DiskGuardPass {
   status: DiskGuardStatus;
 }
 
-const defaultSize = (dir: string) => dirSizeForBackground(dir, worktreeSizeBytes);
+const defaultSize = (dir: string) => dirSizeForBackground(dir, folderSizeBytes);
 
 function defaultReclaimed(worktreesDir: string, worktreePath: string, bytes: number | undefined): void {
   forgetDirSize(worktreePath);

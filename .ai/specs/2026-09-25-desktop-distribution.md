@@ -107,11 +107,20 @@ to anyone but maintainers.
 
 ## Shell auto-update
 
-`tauri-plugin-updater` is initialised in `lib.rs`; once per launch, in the background, the shell
-fetches `desktop-latest.json`, verifies the minisign signature against the embedded public key,
-and installs silently — the new shell takes over on the **next** launch. It never restarts under
-the user (only the cockpit's own updater does that, after asking), never blocks startup, and is
-disabled in debug builds and by `CEZ_DESKTOP_NO_UPDATE=1`.
+`tauri-plugin-updater` is initialised in `lib.rs`. At launch and then every four hours while the
+app runs (`shell_update.rs`), the shell fetches `desktop-latest.json`, verifies the minisign
+signature against the embedded public key and puts the update in place in the background: on
+macOS and Linux (AppImage) the plugin replaces the app in place; on Windows, whose installer exits
+the app, the verified bytes are held. The cockpit then shows an "Update ready" card (injected by
+the shell, so every cockpit version gets it): **Restart now** restarts once into the new shell,
+and also installs a newer cezar from the channel when the user runs their newest registry install
+(never over a version they switched back to, or a linked checkout). **Later**, or a plain quit,
+applies it on the next launch (Windows runs the held installer on quit). It never restarts under
+the user, never blocks startup, and is disabled in debug builds and by `CEZ_DESKTOP_NO_UPDATE=1`.
+
+Before 0.1.18 the check ran only once per launch and installed for the launch after it: an app
+left running across a release never noticed it, so the first restart only fetched the update
+and the second one ran it.
 
 ## Shipping a shell change — what the maintainer does, what the user sees
 
@@ -130,11 +139,10 @@ Maintainer, per shell release:
    the installers under stable names and publishes `desktop-latest.json`. (Or run the
    workflow by hand: it reads the version from `tauri.conf.json`.)
 
-User: nothing. On the next launch the installed shell fetches `desktop-latest.json`, verifies
-the minisign signature against the compiled-in public key, downloads and installs the bundle
-in place (on macOS: the contents of `Cezar.app`), and the NEW shell runs on the launch after
-that. It never restarts under the user, so a running task is never interrupted by a shell
-update. A "Relaunch to update" prompt is a small later addition if the one-launch lag bothers.
+User: within a few hours (or at the next launch) the running shell fetches `desktop-latest.json`,
+verifies it, puts the new bundle in place and shows "Update ready". One click on **Restart now**,
+or the next quit and relaunch, runs the new shell. It never restarts under the user, so a running
+task is never interrupted by a shell update without that click.
 
 Until signing is set up, a shell update is manual: download the new `.dmg`, drag it over the
 old app. `~/.cezar` (versions, settings, window geometry) is untouched by that.

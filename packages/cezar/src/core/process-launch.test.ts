@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { probeInstallEnv } from '../server/agent-setup.ts';
 import type { PtyProcess } from '../server/terminal/pty-module.ts';
 import { buildChildEnv } from './agent-env.ts';
-import { execFile, execFileSync, managedClaudeLaunchAuth, PROVIDER_DISCLAIM_EXEC_FLAG, spawn, spawnProvider, spawnSync, spawnWindowsNpm, windowsStartCommand, wrapPtyModule } from './process-launch.ts';
+import { execFile, execFileSync, managedClaudeLaunchAuth, PROVIDER_DISCLAIM_EXEC_FLAG, spawn, spawnOperatorScript, spawnProvider, spawnSync, spawnWindowsNpm, windowsStartCommand, wrapPtyModule } from './process-launch.ts';
 
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
@@ -152,6 +152,24 @@ describe('subprocess environment boundary', () => {
     const env = mock.mock.calls[0]?.[2].env;
     expect(env).not.toHaveProperty('cezar_cockpit_browser_url');
     expect(env).not.toHaveProperty('CEZAR_ENDPOINT_API_KEY');
+  });
+
+  it('passes an explicit heavy command to fixed Windows cmd without inherited provider credentials', () => {
+    vi.stubEnv('SystemRoot', 'D:\\Fixture Windows');
+    vi.stubEnv('ComSpec', 'untrusted-shell.exe');
+    vi.stubEnv('CEZAR_ENDPOINT_API_KEY', 'fixture-parent');
+    const cwd = 'D:\\fixture-worktree';
+    const command = 'echo "fixture" && exit 3';
+    const child = {} as ChildProcessWithoutNullStreams;
+    const mock = vi.mocked(rawSpawn).mockClear().mockReturnValueOnce(child);
+
+    expect(spawnOperatorScript(command, cwd, 'win32')).toBe(child);
+    expect(mock).toHaveBeenCalledExactlyOnceWith(
+      'D:\\Fixture Windows\\System32\\cmd.exe',
+      ['/d', '/s', '/v:off', '/c', `"${command}"`],
+      expect.objectContaining({ cwd, shell: false, stdio: 'inherit', windowsVerbatimArguments: true }),
+    );
+    expect(mock.mock.calls[0]?.[2].env).not.toHaveProperty('CEZAR_ENDPOINT_API_KEY');
   });
 
   it('keeps Windows npm arguments and managed credentials out of the command source', () => {

@@ -1,5 +1,5 @@
 import type { RunRecord } from '../../runs/store.ts';
-import type { GithubItem } from '@open-mercato/cezar-contract';
+import type { GithubItem, GithubMergeResponse, GithubPrMergeState } from '@open-mercato/cezar-contract';
 
 /**
  * Forge-driver seam (cockpit-ui redesign spec §"Forge-driver seam"): every
@@ -190,7 +190,7 @@ export interface ForgePrMergeState {
   checksReason?: string;
   methods: ForgeMergeMethod[];
   defaultMethod: ForgeMergeMethod | null;
-  eligibility: 'ready' | 'blocked' | 'pending' | 'unauthorized' | 'terminal' | 'unknown';
+  eligibility: GithubPrMergeState['eligibility'];
   blockers: Array<{ code: string; message: string }>;
   canMerge: boolean;
   canOverride: boolean;
@@ -203,24 +203,29 @@ export type ForgePrMergeStateResult =
 export interface ForgeMergeInput {
   method: ForgeMergeMethod;
   expectedHeadSha: string;
-  overrideRules?: boolean;
+  url?: string | undefined;
+  /**
+   * The manager's automatic merge only, never the HTTP route: when a missing required review is
+   * the one blocker and GitHub says the user may bypass it, merge with `gh pr merge --admin`.
+   */
+  admin?: boolean;
+  /**
+   * A merge the user approved on its card: when GitHub blocks it on branch rules alone (a review,
+   * a failing or pending check) and says the user may bypass them, merge with `--admin`.
+   */
+  userApproved?: boolean;
 }
 
-export type ForgeMergeResult =
-  | {
-      merged: true;
-      number: number;
-      url: string;
-      method: ForgeMergeMethod;
-      mergeCommitSha?: string;
-    }
-  | {
-      merged: false;
-      status: 403 | 404 | 409 | 502;
-      error: string;
-      code?: string;
-      current?: ForgePrMergeState;
-    };
+export type ForgeMergeRefusal = {
+  merged: false;
+  status: 403 | 404 | 409 | 502;
+  error: string;
+  code?: string;
+  current?: ForgePrMergeState;
+};
+
+/** `bypassed`: merged with `--admin` (`ForgeMergeInput.admin`/`userApproved`); `bypassedRules` says which rules, in plain words. */
+export type ForgeMergeResult = (GithubMergeResponse & { bypassed?: true; bypassedRules?: string }) | ForgeMergeRefusal;
 
 export interface ForgePrChange {
   path: string;
@@ -297,7 +302,9 @@ export interface ForgeDriver {
   /** The branch's open/merged PR, or null when none (or the forge is down). */
   prStatus(branch: string): Promise<ForgePrStatus | null>;
   prMergeState?(number: number, opts?: { refresh?: boolean }): Promise<ForgePrMergeStateResult>;
-  mergePR?(number: number, input: ForgeMergeInput): Promise<ForgeMergeResult>;
+  mergePR?(number: number, input: ForgeMergeInput, stillApproved?: () => boolean): Promise<ForgeMergeResult>;
+  /** How `to` relates to `from`: new commits on top, or a rewritten branch. Undefined when the forge cannot say. */
+  commitsSince?(from: string, to: string): Promise<{ newCommits: number } | { rewritten: true } | undefined>;
   /** Bounded, read-only file changes for a pull request. */
   prDiff?(number: number, opts?: { refresh?: boolean }): Promise<ForgePrDiffResult>;
   /** Web URL for a ref on the forge, or null when the remote isn't parseable. */

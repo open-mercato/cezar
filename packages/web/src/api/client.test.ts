@@ -330,7 +330,7 @@ describe('request shapes', () => {
   ]
 
   it.each(cases)('$name hits $method $path', async ({ call, path, method, body }) => {
-    reply(path.startsWith('/api/v1/providers/') ? VALID_PROVIDER_STATUS : { ok: true })
+    reply(path.startsWith('/api/v1/providers/') ? VALID_PROVIDER_STATUS : path.endsWith('/cancel') ? { cancelled: true } : { ok: true })
     await call()
 
     const sent = lastCall()
@@ -426,7 +426,7 @@ describe('project scope (multi-project spec, step 3.1)', () => {
     await getRuns()
     expect(lastCall().path).toBe('/api/v1/p/proj-a/runs')
 
-    reply({ ok: true })
+    reply({ cancelled: true })
     await cancelRun('run-1')
     expect(lastCall().path).toBe('/api/v1/p/proj-a/runs/run-1/cancel')
 

@@ -9,7 +9,7 @@ import type { QuestionClosed, QuestionItem } from '@open-mercato/cezar-contract'
 export interface QuestionProvider {
   /** Open questions plus those closed in the last `QUESTIONS_CLOSED_WINDOW_DAYS`. `older` is always
    *  false here; `linked` is left unset (the aggregator fills both). */
-  list(): Promise<QuestionItem[]>;
+  list(options?: { reconcileReviews?: boolean }): Promise<QuestionItem[]>;
   /** Owns `key` (its `m:`/`r:` prefix and source). */
   owns(key: string): boolean;
   /** Deliver an answer, as the card itself would. Closes the item as `answered`. `reactivate`: the
@@ -19,8 +19,9 @@ export interface QuestionProvider {
   dismiss(key: string): Promise<QuestionResult>;
   /** Close from outside without telling the agent anything beyond `closed` itself: the aggregator
    *  uses it when the linked copy closed. A manager copy closed as `answered` on its task queues a
-   *  note for the manager's next turn. No-op (`ok`) when already closed. */
-  close(key: string, closed: QuestionClosed): Promise<QuestionResult>;
+   *  note for the manager's next turn. No-op (`ok`) when already closed. For task receipts a
+   *  durable close acknowledges the exact request in the persisted run index. */
+  close(key: string, closed: QuestionClosed, options?: { durable?: boolean }): Promise<QuestionResult>;
   /** Fired after any change to this provider's questions: opened, closed, flagged. `closedItem` is
    *  set when the change closed a question, so the aggregator can close its linked copy. */
   onChange(listener: (change: QuestionChange) => void): () => void;

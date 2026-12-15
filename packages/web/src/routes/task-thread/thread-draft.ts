@@ -111,6 +111,7 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
   const dirty = useRef(false)
   const seeded = useRef<string | undefined>(undefined)
   const sending = useRef(false)
+  const mounted = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const chain = useRef<Promise<unknown>>(Promise.resolve())
   // The identity here is the one the CURRENT text belongs to, and it is adopted at the key swap
@@ -314,24 +315,37 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
 
   const submit = useCallback(
     async <T,>(action: () => Promise<T>): Promise<T> => {
+      const submitted = latest.current
       sending.current = true
       cancelPending()
       try {
         const result = await action()
+        const remaining = latest.current
+        if (remaining.runId !== submitted.runId || remaining.surface !== submitted.surface) return result
         sending.current = false
-        clear()
+        if (!mounted.current) {
+          // A new mount may already have saved a draft for this same run while the send settled.
+          const stored = queryClient.getQueryData<RunDraftsResponse>(queryKeys.runs.drafts(runId))?.surfaces[surface]
+          const ids = draftImages(remaining.images).map((image) => image.id)
+          const storedIds = stored?.images?.map((image) => image.id) ?? []
+          if ((stored?.text ?? '') !== remaining.text || storedIds.length !== ids.length ||
+              storedIds.some((id, index) => id !== ids[index])) return result
+        }
+        if (remaining === submitted) clear()
+        else flush()
         return result
       } catch (error) {
-        sending.current = false
-        // Scheduled rather than flushed: the host restores the message AFTER this rejection
-        // propagates (the composer's own `restoreOnError`), so writing right here would persist
-        // the optimistic clear and only correct it a beat later. One debounce lets the restore
-        // land first, and the draft is written once, holding what the input actually shows.
-        schedule()
+        const remaining = latest.current
+        if (remaining.runId === submitted.runId && remaining.surface === submitted.surface) {
+          sending.current = false
+          // Review notes stay in their box during a send. An optimistically cleared draft is
+          // recorded when the composer restores it, possibly in another mount.
+          if (mounted.current && (remaining.text !== '' || remaining.images.length > 0)) schedule()
+        }
         throw error
       }
     },
-    [cancelPending, clear, schedule],
+    [cancelPending, clear, flush, queryClient, runId, schedule, surface],
   )
 
   // Drain whatever the surface swap left behind, once the render that queued it has committed.
@@ -416,13 +430,14 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
 
   // Unmount (a route change, the whole point of the feature) flushes immediately. Keyed on
   // nothing, so it runs once, at teardown, against the refs' latest values.
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
       if (timer.current === null) return
       flush()
-    },
-    [flush],
-  )
+    }
+  }, [flush])
 
   return {
     ready: !live || drafts.isSuccess || drafts.isError,

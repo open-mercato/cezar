@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, AgentRunResult, AgentRunSpec, RunnerId } from '../core/agent-runner.ts';
+import { GoalsStore } from '../managers/goals-store.ts';
 import { RunStore } from '../runs/store.ts';
 import { mergeWriteWorkspaceConfig } from '../workspace/config.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
@@ -174,6 +175,44 @@ describe('a task session after the global instructions change', { timeout: 20_00
     store.flush();
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     vi.unstubAllEnvs();
+  });
+
+  it('includes only the launch goal rules once in the task brief and respects archive and reopen', async () => {
+    const goals = new GoalsStore(() => {});
+    const at = '2026-12-01T10:00:00Z';
+    const owner = 'm1';
+    const goal = goals.create(owner, { title: 'Map tests' }, at);
+    const sibling = goals.create(owner, { title: 'Chart tests' }, at);
+    goals.setMemory(owner, goal.id, 'markers', { text: 'Use orange markers', why: 'Fixture reason', kind: 'decision', source: 'user' }, at);
+    goals.setMemory(owner, sibling.id, 'chart', { text: 'Show revenue on charts', kind: 'decision', source: 'user' }, at);
+
+    const one = { ...workflow, steps: [workflow.steps[0]!] };
+    const launch = async (goalId?: string) => {
+      const count = sessions.length;
+      const startedByManager = { id: owner, name: 'Documentation', ...(goalId ? { goal: { id: goalId, createdAt: at } } : {}) };
+      const { id } = manager.startRun(one, { task: 'Update the examples', worktree: false, startedByManager });
+      await vi.waitFor(() => expect(sessions).toHaveLength(count + 1), wait);
+      const { spec, settle } = sessions.at(-1)!;
+      settle();
+      await vi.waitFor(() => expect(manager.isActive(id)).toBe(false), wait);
+      expect(store.getRun(id)?.task).toBe('Update the examples');
+      expect(spec.userPrompt).not.toContain('Fixture reason');
+      expect(spec.userPrompt).not.toContain('Show revenue on charts');
+      return spec.userPrompt;
+    };
+    const active = await launch(goal.id);
+    expect(active.match(/Use orange markers/g) ?? []).toHaveLength(1);
+    expect(active).toContain('Goal memory:\n- Use orange markers [decision: markers]');
+    expect(await launch()).not.toContain('Goal memory');
+    goals.setLifecycle(owner, goal.id, 'done', at);
+    expect(await launch(goal.id)).not.toContain('Goal memory');
+    goals.setLifecycle(owner, goal.id, 'active', at);
+    expect(await launch(goal.id)).toContain('Use orange markers');
+    goals.remove(owner, goal.id);
+    const replacement = goals.create(owner, { title: goal.title }, '2026-12-02T10:00:00Z');
+    expect(replacement.id).toBe(goal.id);
+    goals.setMemory(owner, replacement.id, 'fresh', { text: 'Use triangle markers', kind: 'preference', source: 'user' }, at);
+    expect(await launch(goal.id)).not.toContain('Goal memory');
   });
 
   const expectCurrent = (spec: AgentRunSpec | undefined) => {
