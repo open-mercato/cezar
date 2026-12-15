@@ -669,6 +669,23 @@ describe('ManagerEngine', () => {
         expect(replies()[0]).not.toHaveProperty('resumeAt');
       });
 
+      it('a main-chat message sent during the hold keeps a goal thread’s hint while the limit still holds', async () => {
+        const goals = new GoalsStore(() => {});
+        const engine = makeEngine({ now: () => clock, goalsStore: goals });
+        const id = await create(engine, 0);
+        const goal = goals.create(id, { title: 'Ship the widget' }, '2026-11-10T13:00:00.000Z');
+        backend.scripts.push(limited, limited, limited);
+        engine.send(id, 'rebase the stack');
+        await settled(engine);
+        engine.sendGoalMessage(id, goal.id, 'tidy the docs');
+        await settled(engine);
+        engine.send(id, 'and the changelog');
+        await settled(engine);
+        const goalReply = goals.allMessages(id, goal.id).find((message) => message.kind === 'assistant');
+        expect(goalReply).toMatchObject({ resumeAt: resetAt });
+        expect(store.state(id).resume?.goalMessages).toEqual([{ goalId: goal.id, messageId: goalReply?.id }]);
+      });
+
       it('Don’t resume drops a goal thread’s hint too', async () => {
         const goals = new GoalsStore(() => {});
         const engine = makeEngine({ now: () => clock, goalsStore: goals });
@@ -8640,6 +8657,29 @@ describe('ManagerEngine', () => {
       const hour = new Date(clock + 60 * 60_000).toISOString();
       expect(assistants(id).at(-1)).toMatchObject({ resumeAt: hour });
       expect(store.state(id).resume?.at).toBe(hour);
+    });
+
+    it('an automatic retry that hits the limit again moves the hint instead of posting another limit reply', async () => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await withBackup(engine);
+      backend.scripts.push(
+        { play: (emit) => emit({ type: 'text', text: 'You’ve hit your weekly limit · resets Nov 15, 9am (Europe/Warsaw)' }), fail: 'claude CLI exited with code 1' },
+        { fail: 'You’ve hit your usage limit.' },
+      );
+      engine.send(id, 'rebase the stack');
+      await settled(engine);
+      const first = assistants(id);
+      expect(first.at(-1)).toMatchObject({ resumeAt: new Date(clock + 60 * 60_000).toISOString() });
+
+      // An hour on, the held chat replays; #1 is still out and the backup hits its limit again.
+      clock += 60 * 60_000;
+      backend.scripts.push({ fail: 'You’ve hit your usage limit.' });
+      engine.tick();
+      await settled(engine);
+      expect(backend.specs).toHaveLength(3);
+      expect(assistants(id)).toHaveLength(first.length);
+      expect(assistants(id).at(-1)).toMatchObject({ id: first.at(-1)?.id, resumeAt: new Date(clock + 60 * 60_000).toISOString() });
+      expect(store.state(id).resume?.at).toBe(new Date(clock + 60 * 60_000).toISOString());
     });
 
     it('with no row naming a reset, the resume falls back to an hour from now', async () => {

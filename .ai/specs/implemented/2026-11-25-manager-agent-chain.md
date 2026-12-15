@@ -28,7 +28,10 @@ reset (1 h when the provider named none); the others 15 minutes, then 1 h. Every
 provider reported wins over another row's 1 h guess (`guessed`) when it lands within an hour of it;
 one further out (a weekly window) leaves the guess first, so that row is retried. A goal thread's
 limit arms the same hold, so follow-ups, watches and jobs wait for the reset instead of re-posting
-the limit; clearing the hold also clears that reply's hint.
+the limit; clearing the hold also clears that reply's hint (`resume.goalMessages`), and a main-chat
+message sent during the hold leaves it. An automatic turn (replay, follow-up, job) after a
+limit-only reply (`lastLimit`) takes that reply's place, so a retry that hits the limit again moves
+its hint instead of posting another.
 
 A reply cut off after it acted stays (`cutOff: true`); the backup's prompt starts with the commands
 that already ran (`cutOffNote`). An echoed limit or login line is dropped instead.

@@ -473,6 +473,8 @@ type QueueItem =
   | { kind: 'resume' };
 
 interface ActiveTurn {
+  /** A held chat replayed after a usage limit: automatic, like a follow-up or a job. */
+  replay?: boolean;
   sourceTasks?: ReturnType<typeof taskSources>;
   jobStartedTasks?: ReturnType<typeof taskSources>;
   /** Tasks filed under `goalId` during this turn: attached to the assistant reply as live chips. */
@@ -1750,7 +1752,7 @@ export class ManagerEngine {
     // A message typed while a limit holds carries the one waiting for it, and runs now.
     const pending = this.deps.store.state(id).resume?.chat;
     if (pending) {
-      this.clearResume(id, true);
+      this.clearResume(id, true, true);
       item.text = [pending.text, opts.reviewResultInstruction ? item.text : turnText].filter(Boolean).join('\n\n');
       item.paths = [...pending.paths, ...item.paths];
       item.messageIds = [...pending.messageIds, ...item.messageIds];
@@ -1977,27 +1979,28 @@ export class ManagerEngine {
     return true;
   }
 
-  /** Drops the hints; `keepWindow` keeps watches and jobs waiting out the limit. */
-  private clearResume(id: string, keepWindow: boolean): void {
+  /**
+   * Drops the hints; `keepWindow` keeps watches and jobs waiting out the limit. `keepGoalHints`
+   * (a main-chat message carrying the held one) leaves goal replies' hints: their hold still applies.
+   */
+  private clearResume(id: string, keepWindow: boolean, keepGoalHints = false): void {
     const { store } = this.deps;
     const resume = store.state(id).resume;
     if (!resume) return;
-    store.updateState(id, (state) => ({ ...state, resume: keepWindow ? { at: resume.at, messageIds: [] } : undefined }));
+    const goalMessages = resume.goalMessages ?? [];
+    const kept = keepGoalHints && goalMessages.length > 0 ? { goalMessages } : {};
+    store.updateState(id, (state) => ({ ...state, resume: keepWindow ? { at: resume.at, messageIds: [], ...kept } : undefined }));
     for (const message of store.messages(id)) {
       if (message.kind !== 'assistant' || !resume.messageIds.includes(message.id) || !message.resumeAt) continue;
       const { resumeAt: _resumeAt, ...rest } = message;
       this.publish(id, rest, true);
     }
-    // A goal thread's limited reply holds the same window: its hint goes with the main chat's.
-    const goalsStore = this.deps.goalsStore;
-    if (!goalsStore || resume.messageIds.length === 0) return;
-    for (const goal of goalsStore.list(id)) {
-      for (const messageId of resume.messageIds) {
-        const message = goalsStore.message(id, goal.id, messageId);
-        if (message?.kind !== 'assistant' || !message.resumeAt) continue;
-        const { resumeAt: _resumeAt, ...rest } = message;
-        this.publishGoal(id, goal.id, rest, true);
-      }
+    if (keepGoalHints) return;
+    for (const { goalId, messageId } of goalMessages) {
+      const message = this.deps.goalsStore?.message(id, goalId, messageId);
+      if (message?.kind !== 'assistant' || !message.resumeAt) continue;
+      const { resumeAt: _resumeAt, ...rest } = message;
+      this.publishGoal(id, goalId, rest, true);
     }
   }
 
@@ -2009,6 +2012,14 @@ export class ManagerEngine {
     return (parseUsageLimit(result.error, now) ?? (quiet ? parseUsageLimit(result.text, now) : null))?.resetAt;
   }
 
+  /** The thread's last message, when it is the limit-only reply `lastLimit` recorded. */
+  private limitReplyToReuse(id: string, goalId: string | undefined): { id: string; seq: number } | undefined {
+    const last = this.deps.store.state(id).lastLimit;
+    if (!last || last.goalId !== goalId) return undefined;
+    const tail = (goalId ? this.deps.goalsStore?.allMessages(id, goalId) ?? [] : this.deps.store.messages(id)).at(-1);
+    return tail?.kind === 'assistant' && tail.id === last.messageId ? { id: tail.id, seq: tail.seq } : undefined;
+  }
+
   /** Ends a usage-limit hold early; the next tick runs what it held. */
   private liftResume(id: string): void {
     const resume = this.deps.store.state(id).resume;
@@ -2018,7 +2029,7 @@ export class ManagerEngine {
   }
 
   /** Holds every turn until `resetAt`, then replays the chat the limit cut off. */
-  private armResume(id: string, resetAt: Date, messageId: string, chat?: Extract<QueueItem, { kind: 'chat' }>): void {
+  private armResume(id: string, resetAt: Date, messageId: string, chat?: Extract<QueueItem, { kind: 'chat' }>, goalId?: string): void {
     this.deps.store.updateState(id, (state) => {
       const prior = state.resume;
       const at = prior && msOf(prior.at) > resetAt.getTime() ? prior.at : resetAt.toISOString();
@@ -2029,7 +2040,16 @@ export class ManagerEngine {
             messageIds: [...(prior?.chat?.messageIds ?? []), ...chat.messageIds],
           }
         : prior?.chat;
-      return { ...state, resume: { at, messageIds: [...new Set([...(prior?.messageIds ?? []), messageId])], ...(merged ? { chat: merged } : {}) } };
+      const goalMessages = [...(prior?.goalMessages ?? []).filter((entry) => entry.messageId !== messageId), ...(goalId ? [{ goalId, messageId }] : [])];
+      return {
+        ...state,
+        resume: {
+          at,
+          messageIds: goalId ? prior?.messageIds ?? [] : [...new Set([...(prior?.messageIds ?? []), messageId])],
+          ...(goalMessages.length > 0 ? { goalMessages } : {}),
+          ...(merged ? { chat: merged } : {}),
+        },
+      };
     });
   }
 
@@ -2253,6 +2273,7 @@ export class ManagerEngine {
       // Pasted images are not kept as blocks; their saved paths still reach the prompt.
       item = { kind: 'chat', ...resume.chat, images: [] };
       turn.messageIds = item.messageIds;
+      turn.replay = true;
     }
     if (item.kind === 'watch') {
       // Stamped first: a snapshot that throws must wait for the next tick, not retry in a loop.
@@ -2396,8 +2417,10 @@ export class ManagerEngine {
       : store.setLiveMessage(id, message, turn.publication);
     // Before the reply's slot: a switch notice reads above the answer it explains.
     const plan = await this.chainPlan(id, manager);
+    // An automatic turn after a limit-only reply takes that reply's place: hitting the limit again moves its hint, not a new post.
+    const repeat = chat && !turn.replay ? undefined : this.limitReplyToReuse(id, goalId);
     let base = {
-      sourceTasks: turn.sourceTasks ?? [], id: randomUUID(), seq: nextSeq(), at: this.iso(), kind: 'assistant' as const, turn: kind,
+      sourceTasks: turn.sourceTasks ?? [], id: repeat?.id ?? randomUUID(), seq: repeat?.seq ?? nextSeq(), at: this.iso(), kind: 'assistant' as const, turn: kind,
       ...(jobName ? { jobName } : {}),
       ...(turn.jobId ? { jobId: turn.jobId } : {}),
       ...(turn.manual ? { manual: true } : {}),
@@ -2509,6 +2532,8 @@ export class ManagerEngine {
     }, true);
     turn.replied = true;
     turn.replyMessage = undefined;
+    const limitOnly = resetAt && result.commands.length === 0 ? { messageId: final.id, ...(goalId ? { goalId } : {}) } : undefined;
+    if (limitOnly || store.state(id).lastLimit) store.updateState(id, (state) => ({ ...state, lastLimit: limitOnly }));
     // Each further card the reply stacked is its own message, right below it (PR 4242).
     const extras = judgement.moreAsks.map((ask) => publishTurnMessage({
       ...base, id: randomUUID(), seq: nextSeq(), at: this.iso(), text: '', ask, streaming: false, commands: [],
@@ -2525,7 +2550,7 @@ export class ManagerEngine {
       this.closeMarked(id, judgement.closes, final.id, goalId);
       // The limit is the manager's, not the thread's: hold follow-ups, watches and jobs until the reset.
       if (resetAt) {
-        this.armResume(id, resetAt, base.id);
+        this.armResume(id, resetAt, base.id, undefined, goalId);
         return 'limited';
       }
       // A goal turn that got through proves the limit lifted: replay what the main chat was holding now.

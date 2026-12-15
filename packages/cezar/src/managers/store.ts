@@ -117,10 +117,14 @@ const stateSchema = z
         at: z.string(),
         /** The assistant messages showing the hint, cleared when it fires or is cancelled. */
         messageIds: z.array(z.string()),
+        /** Goal-thread replies showing the hint, with their goal so clearing is a direct lookup. */
+        goalMessages: z.array(z.object({ goalId: z.string(), messageId: z.string() })).optional(),
         chat: z.object({ text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) }).optional(),
       })
       .optional()
       .catch(undefined),
+    /** The last limit-only reply: an automatic retry that hits the limit again updates it, not a new one. */
+    lastLimit: z.object({ messageId: z.string(), goalId: z.string().optional() }).optional().catch(undefined),
     /** The chat a rejected login cut off (spec 2026-11-18-inline-account-reconnect): a reconnect
      *  of that account replays it once. Cleared by the next chat turn either way. */
     authRetry: z
