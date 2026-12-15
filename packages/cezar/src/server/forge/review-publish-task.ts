@@ -621,7 +621,8 @@ export function createReviewPublishTask(
     const sameKind = (journal.kind === 'comment') === (receipt.publication === 'pr-comment');
     if (!written) {
       if (age < CLAIM_BUSY_MS) return { claim: 'busy' };
-      if (!sameKind) return { claim: 'free' };
+      // A different review or comment's claim: what it left on GitHub never makes this one posted.
+      if (!sameKind || (journal.content && content && journal.content !== content)) return { claim: 'free' };
       // A write that died before its answer was saved: the user's own post since the claim settles it.
       const since = new Date(Date.now() - age - CLAIM_CLOCK_SLACK_MS).toISOString();
       try {
