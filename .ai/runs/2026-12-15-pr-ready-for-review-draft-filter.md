@@ -54,6 +54,6 @@ Add the `pull_request.ready_for_review` GitHub automation event and a 3-state `f
 
 ### Phase 2: Web editor, log filter, CLI export, and docs
 
-- [ ] 2.1 Wire `pull_request.ready_for_review` and `filters.drafts` into web editor, log, and CLI helper
-- [ ] 2.2 Update GitHub automations documentation
-- [ ] 2.3 Add web unit tests and verify validation gate
+- [x] 2.1 Wire `pull_request.ready_for_review` and `filters.drafts` into web editor, log, and CLI helper — 0590ae963
+- [x] 2.2 Update GitHub automations documentation — 0590ae963
+- [x] 2.3 Add web unit tests and verify validation gate — 0590ae963
