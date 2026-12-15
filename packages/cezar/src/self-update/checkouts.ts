@@ -15,7 +15,7 @@ import { promisify } from 'node:util';
 import { workspaceConfigPath } from '../paths.ts';
 import { loadWorkspaceConfig } from '../workspace/config.ts';
 import { runNpm } from './installer.ts';
-import { linkId, listLinks, PACKAGE_NAME, readManifest, suffixedLinkId } from './layout.ts';
+import { isSymlinkedInstall, linkId, listLinks, PACKAGE_NAME, readManifest, suffixedLinkId } from './layout.ts';
 
 const exec = promisify(execFile);
 
@@ -173,15 +173,17 @@ export async function discoverCheckouts(env: NodeJS.ProcessEnv = process.env): P
       const link = links.find((entry) => entry.checkout === packageRoot);
       const task = tasks.find((row) => row.worktree === worktree) ?? (tree.branch ? tasks.find((row) => row.branch === tree.branch) : undefined);
       const built = isBuilt(packageRoot);
+      const builtAt = built ? builtAtOf(packageRoot) : null;
       found.push({
         packageRoot,
         worktree,
         branch,
         version,
         built,
-        builtAt: built ? builtAtOf(packageRoot) : null,
+        builtAt,
         stale: false,
-        outdated: !!(link && built && (builtAtOf(packageRoot) ?? '') > link.installedAt),
+        // A legacy symlinked link runs the rebuild live; only a copy falls behind.
+        outdated: !!(link && builtAt && builtAt > link.installedAt && !isSymlinkedInstall(link.id, env)),
         task: task ? { id: task.id, title: task.title, status: task.status } : null,
         id: link?.id ?? '',
         linked: !!link,
