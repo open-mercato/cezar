@@ -22,9 +22,34 @@ function isContinuation(run: RunRecord): boolean {
   return run.steps.some((step) => Boolean(step.sessionId) || step.id.startsWith('continue-'));
 }
 
-/** Is a run this automation launched still queued and never started? (#2094: a schedule coalesces behind it.) */
-export function hasUnstartedAutomationRun(runs: readonly RunRecord[], automationId: string): boolean {
-  return runs.some((run) => run.status === 'queued' && launchingAutomationId(run) === automationId && !isContinuation(run));
+/** The earlier run of this schedule automation still in flight, if any: queued or running,
+ *  by-hand runs included. A `waiting` run is parked on the user and a continued one resumes old
+ *  work, so neither holds the schedule. */
+export interface AutomationInFlightRun {
+  runId: string;
+  status: 'queued' | 'running';
+  /** The occurrence it was launched for (a by-hand run: its launch time). */
+  occurrenceAt?: string;
+  trigger?: 'schedule' | 'catch-up' | 'manual';
+}
+
+export function automationInFlightRun(runs: readonly RunRecord[], automationId: string): AutomationInFlightRun | undefined {
+  let found: RunRecord | undefined;
+  for (const run of runs) {
+    if (run.automationTrigger?.automationId !== automationId) continue;
+    if (run.status !== 'queued' && run.status !== 'running') continue;
+    // A Continue revives an old run; only a fresh scheduled or by-hand run holds the schedule.
+    // A fresh running run has a session too, so for it only a `continue-` step counts.
+    if (run.status === 'queued' ? isContinuation(run) : run.steps.some((step) => step.id.startsWith('continue-'))) continue;
+    if (!found || run.automationTrigger.occurrenceAt > (found.automationTrigger?.occurrenceAt ?? '')) found = run;
+  }
+  if (!found?.automationTrigger) return undefined;
+  return {
+    runId: found.id,
+    status: found.status as 'queued' | 'running',
+    occurrenceAt: found.automationTrigger.occurrenceAt,
+    trigger: found.automationTrigger.trigger,
+  };
 }
 
 /** Every live run in the trees this automation launched, split into pending and active. */
