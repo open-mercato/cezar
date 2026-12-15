@@ -7631,9 +7631,10 @@ export class RunManager {
     const beforePreparation = this.store.getRun(runId);
     const gatedContinuation = !!beforePreparation?.worktreePath && await this.lifecycle.requiresGate(runId).catch(() => true);
     if (this.abandonCancelledStart(runId)) return;
+    let preparing: ActiveRun | undefined;
     if (beforePreparation?.worktreePath && gatedContinuation) {
       // Keep the original continuation intent durable before any script can start.
-      const preparing: ActiveRun = {
+      preparing = {
         ownerToken: effectiveOwnerToken, cancelled: false, interrupt: () => undefined,
         cwd: beforePreparation.worktreePath, autonomous: beforePreparation.autonomous === true, autoContinues: 0,
         supervisedContinues: 0, emptyTurnStreak: 0,
@@ -7657,6 +7658,11 @@ export class RunManager {
     if (record?.worktree !== false && record?.worktreePath !== this.repoRoot) {
       await this.restoreWorktreeDeps(runId, record?.worktreePath);
       // A switch during the restore already queued the successor: this opening must not start.
+      // A gated opening is registered as `preparing`, so the switch stopped that state instead.
+      if (preparing && (preparing.cancelled || this.active.get(runId) !== preparing)) {
+        this.dropActive(runId, preparing);
+        return;
+      }
       if (this.abandonCancelledStart(runId)) return;
     }
     const continuationReasoningEffort = agentModelsLocked(this.repoRoot)

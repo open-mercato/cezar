@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { actionMessage, assistantMessage, managerFixture, userMessage } from '@/routes/manager/manager-fixtures'
 import { ApiError } from '@/api/client'
 import { scrollWithin } from '@/lib/scroll-within'
-import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+import { getApiScope, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import type { GoalSummary, GoalTask } from './goal-data'
 import type { Decision } from './goal-reply'
@@ -115,6 +115,23 @@ vi.mock('./goal-task-view', () => ({
     </div>
   ),
 }))
+// The real GoalTaskView's project-list wait (below): a list held by the test, and a workspace stub
+// that says which API scope it was mounted under.
+const projectList = vi.hoisted(() => ({ held: false, data: undefined as undefined | { projects: unknown[]; bootProject: string } }))
+vi.mock('@/api/queries', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/queries')>()
+  return {
+    ...actual,
+    useProjects: (...args: Parameters<typeof actual.useProjects>) => {
+      const real = actual.useProjects(...args)
+      return projectList.held ? { ...real, data: projectList.data, isError: false } : real
+    },
+  }
+})
+vi.mock('@/routes/task-workspace/task-workspace', async () => {
+  const { useProjectScope } = await import('@/api/project-scope-context')
+  return { TaskWorkspaceRoute: () => <div data-testid="scoped-task" data-scope={useProjectScope().projectId ?? 'unscoped'} /> }
+})
 vi.mock('@/routes/manager/manager-avatar', () => ({
   ManagerAvatar: ({ avatar }: { avatar: number }) => <span data-slot="manager-avatar" data-avatar={avatar} />,
 }))
@@ -1574,5 +1591,44 @@ describe('GoalPage — new goal start Variant A', () => {
     expect(starter).toBeTruthy()
     fireEvent.click(starter)
     await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ text: starter.textContent }))
+  })
+})
+
+describe('a goal task opened while the project list does not load', () => {
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    projectList.held = false
+    projectList.data = undefined
+  })
+
+  async function renderRealTaskView() {
+    const { GoalTaskView } = await vi.importActual<typeof import('./goal-task-view')>('./goal-task-view')
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = () => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1/tasks/proj-a/r-1']}>
+          <GoalTaskView projectId="proj-a" view={undefined} backTo="/ws/ws/goals/g1" />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    const view = render(tree())
+    return { rerender: () => view.rerender(tree()) }
+  }
+
+  it('opens the task scoped to its project after the wait, and keeps that scope when the list arrives late', async () => {
+    projectList.held = true
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const view = await renderRealTaskView()
+    expect(screen.getByText('Loading task…')).toBeTruthy()
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_000) })
+    const task = await screen.findByTestId('scoped-task')
+    expect(task.getAttribute('data-scope')).toBe('proj-a')
+    // The list arrives naming this as the boot project: the open task is not re-scoped under the reader.
+    projectList.data = { projects: [], bootProject: 'proj-a' }
+    act(() => view.rerender())
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    expect(screen.getByTestId('scoped-task')).toBe(task)
+    expect(getApiScope()).toBe('proj-a')
   })
 })
