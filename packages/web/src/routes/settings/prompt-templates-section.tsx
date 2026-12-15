@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, NotebookPenIcon, PlusIcon, SparklesIcon, XIcon } from 'lucide-react'
 import { useRef, useState } from 'react'
 
-import { putUiState } from '@/api/client'
+import { patchPromptTemplates } from '@/api/client'
 import { queryKeys, useSkills, useUiState } from '@/api/queries'
 import type { Skill } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
@@ -24,6 +24,7 @@ import { toast } from '@/components/ui/toaster'
 import { LoadingState, RowsSkeleton, SettingsSkeleton } from '@/components/loading-state'
 import {
   DEFAULT_PROMPT_TEMPLATES,
+  diffPromptTemplates,
   makeTemplateId,
   normalizePromptTemplates,
   PROMPT_TEMPLATE_TEXT_LIMIT,
@@ -82,6 +83,9 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
   // Already cached by the section gate above; read again here for the picker's #519 tiers.
   const uiState = useUiState()
   const [templates, setTemplates] = useState<PromptTemplate[]>(initial)
+  // The list this session loaded or last saved (#2749). Never the live `initial`: a refetch would
+  // turn another session's new template into a removal.
+  const [base, setBase] = useState<PromptTemplate[]>(initial)
   const [newLabel, setNewLabel] = useState('')
   const [newText, setNewText] = useState('')
   const [saved, flash] = useSavedFlash()
@@ -91,21 +95,34 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
   const savingRef = useRef(false)
 
   const save = useMutation({
+    // #2749: send this session's edits; the server merges them into what is stored now.
     mutationFn: ({ next }: { next: PromptTemplate[]; draft?: SubmittedDraft }) =>
-      putUiState({ promptTemplates: next }),
+      patchPromptTemplates(diffPromptTemplates(base, next)),
     onSuccess: (merged, { next, draft }) => {
-      queryClient.setQueryData(queryKeys.uiState, merged)
-      // Rebase the CURRENT list on the server's copy: a row still the very object that was sent
-      // takes the server's normalized row; a row edited, added or removed in flight stays local.
-      const server = new Map(normalizePromptTemplates(merged.promptTemplates).map((t) => [t.id, t]))
+      // Adopt templates another session saved meanwhile; keep anything edited, added or removed
+      // in flight, and take the server's normalized copy for rows still untouched since Save.
+      const stored = normalizePromptTemplates(merged.promptTemplates)
+      const server = new Map(stored.map((t) => [t.id, t]))
       const sent = new Set(next)
+      const sentIds = new Set(next.map((t) => t.id))
+      const removed = new Set(base.filter((t) => !sentIds.has(t.id)).map((t) => t.id))
+      const expected = draft ? next.slice(0, -1) : next
       setTemplates((current) => {
+        if (current.length === expected.length && current.every((t, i) => t === expected[i])) return stored
         const rebased = current.map((t) => (sent.has(t) ? (server.get(t.id) ?? t) : t))
-        if (!draft || rebased.some((t) => t.id === draft.template.id)) return rebased
-        const at = Math.min(next.length - 1, rebased.length)
-        const row = server.get(draft.template.id) ?? draft.template
-        return [...rebased.slice(0, at), row, ...rebased.slice(at)]
+        const withDraft =
+          !draft || rebased.some((t) => t.id === draft.template.id)
+            ? rebased
+            : [
+                ...rebased.slice(0, Math.min(next.length - 1, rebased.length)),
+                server.get(draft.template.id) ?? draft.template,
+                ...rebased.slice(Math.min(next.length - 1, rebased.length)),
+              ]
+        const have = new Set(withDraft.map((t) => t.id))
+        return [...withDraft, ...stored.filter((t) => !have.has(t.id) && !sentIds.has(t.id) && !removed.has(t.id))]
       })
+      setBase(stored)
+      queryClient.setQueryData(queryKeys.uiState, merged)
       if (draft) {
         const live = draftRef.current
         if (live.label === draft.rawLabel && live.text === draft.rawText) {
@@ -195,7 +212,7 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
           </Button>
         }
       >
-        <FormRow stacked label="Templates" description="Edit in place, then Save — the list is written as a whole.">
+        <FormRow stacked label="Templates" description="Edit in place, then Save — only your changes are written, so templates saved from another window are kept.">
           <div data-slot="prompt-template-list" className="flex flex-col gap-3">
             {templates.length === 0 ? (
               <p data-slot="prompt-templates-empty" className="text-ui text-muted-foreground">
@@ -307,7 +324,7 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
           </div>
         </FormRow>
 
-        <FormRow saved={saved} label="Save templates" description={invalid ? undefined : 'Writes the whole list; the composers read it at once.'}>
+        <FormRow saved={saved} label="Save templates" description={invalid ? undefined : 'The composers read it at once.'}>
           {invalid ? (
             <p data-slot="prompt-templates-invalid" className="text-meta text-danger">
               {hasIncompleteTemplate

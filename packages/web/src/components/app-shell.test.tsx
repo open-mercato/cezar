@@ -1319,15 +1319,22 @@ describe('AppShell', () => {
     })
 
     it('closes when available width reveals the desktop sidebar', async () => {
-      onTestFinished(() => { vi.unstubAllGlobals() })
-      vi.stubGlobal('innerWidth', 700)
+      onTestFinished(() => {
+        vi.unstubAllGlobals()
+        vi.restoreAllMocks()
+      })
+      let width = 700
+      let observeResize = () => {}
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ width }) as DOMRect)
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(callback: () => void) { observeResize = callback }
+        observe() { observeResize() }
+        disconnect() {}
+      })
       renderShell()
       openMenu()
       expect(drawer()).not.toBeNull()
-      act(() => {
-        vi.stubGlobal('innerWidth', 1200)
-        window.dispatchEvent(new Event('resize'))
-      })
+      act(() => { width = 1200; observeResize() })
       await waitFor(() => expect(drawer()).toBeNull())
     })
 

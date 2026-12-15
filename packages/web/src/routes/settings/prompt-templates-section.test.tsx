@@ -2,19 +2,33 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { queryKeys } from '@/api/queries'
 import { createQueryClient } from '@/api/query-client'
 import { Toaster, resetToasts } from '@/components/ui/toaster'
-import { DEFAULT_PROMPT_TEMPLATES } from '@/lib/prompt-templates'
+import { DEFAULT_PROMPT_TEMPLATES, type PromptTemplate } from '@/lib/prompt-templates'
 import { PromptTemplatesSection } from './prompt-templates-section'
 
 /**
  * Settings → Prompt templates (#413): the round-trip against a stubbed `/api/v1/ui-state` — an
  * untouched repo shows the built-ins with nothing persisted yet, edits are local until Save,
- * and Save PUTs the whole `promptTemplates` array (the ui-state merge is shallow, same rule as
- * Appearance's accent/density PUT).
+ * and Save PATCHes only this session's edits (#2749); the stub merges them like the server does.
  */
 
 let requests: Array<{ method: string; url: string; body?: unknown }> = []
+/** What the stubbed server has stored: lets a test change it behind the form's back. */
+let stored: Record<string, unknown> = {}
+let lastSaved: PromptTemplate[] | undefined
+
+/** The server's merge (`PATCH /ui-state/prompt-templates`), in miniature. */
+function applyPatch(current: Record<string, unknown>, patch: { upsert?: PromptTemplate[]; remove?: string[]; seed?: PromptTemplate[] }) {
+  const base = Array.isArray(current.promptTemplates) ? (current.promptTemplates as PromptTemplate[]) : (patch.seed ?? [])
+  const removed = new Set(patch.remove ?? [])
+  const ups = new Map((patch.upsert ?? []).map((t) => [t.id, t]))
+  const next = base.filter((t) => !removed.has(t.id)).map((t) => ups.get(t.id) ?? t)
+  const have = new Set(next.map((t) => t.id))
+  for (const t of ups.values()) if (!have.has(t.id)) next.push(t)
+  return next
+}
 
 /** Two skills, deliberately global-first, so the project-first grouping rule (#377) is visible. */
 const SKILLS = [
@@ -24,6 +38,8 @@ const SKILLS = [
 
 function serve(uiState: Record<string, unknown> = {}, skills: unknown[] = SKILLS) {
   requests = []
+  stored = uiState
+  lastSaved = undefined
   // The skills picker is cmdk, which sizes its list with a ResizeObserver and scrolls the active
   // item into view; jsdom has neither (same stubs as command-palette.test.tsx / github.test.tsx).
   vi.stubGlobal(
@@ -44,7 +60,12 @@ function serve(uiState: Record<string, unknown> = {}, skills: unknown[] = SKILLS
       const method = init?.method ?? 'GET'
       const body = init?.body ? (JSON.parse(String(init.body)) as unknown) : undefined
       requests.push({ method, url, body })
-      if (url === '/api/v1/ui-state' && method === 'GET') return json(uiState)
+      if (url === '/api/v1/ui-state' && method === 'GET') return json(stored)
+      if (url === '/api/v1/ui-state/prompt-templates' && method === 'PATCH') {
+        lastSaved = applyPatch(stored, body as never)
+        stored = { ...stored, promptTemplates: lastSaved }
+        return json(stored)
+      }
       if (url === '/api/v1/ui-state' && method === 'PUT')
         return json({ ...uiState, ...(body as Record<string, unknown>) })
       if (url.startsWith('/api/v1/skills')) return json(skills)
@@ -53,18 +74,19 @@ function serve(uiState: Record<string, unknown> = {}, skills: unknown[] = SKILLS
   )
 }
 
-function renderSection() {
+function renderSection(client = createQueryClient()) {
   render(
-    <QueryClientProvider client={createQueryClient()}>
+    <QueryClientProvider client={client}>
       <PromptTemplatesSection />
       <Toaster />
     </QueryClientProvider>,
   )
 }
 
-const putBody = () =>
-  requests.find((r) => r.method === 'PUT' && r.url === '/api/v1/ui-state')?.body as
-    | { promptTemplates?: unknown[] }
+const putBody = () => (lastSaved ? { promptTemplates: lastSaved as unknown[] } : undefined)
+const patchBody = () =>
+  requests.find((r) => r.method === 'PATCH')?.body as
+    | { upsert?: PromptTemplate[]; remove?: string[] }
     | undefined
 const rows = () => [...document.querySelectorAll<HTMLElement>('[data-slot="prompt-template-row"]')]
 const saveButton = () => document.querySelector<HTMLButtonElement>('[data-action="prompt-templates-save"]')!
@@ -197,13 +219,13 @@ describe('the prompt templates section', () => {
 
   it('input typed while a direct Save is in flight survives the save (QA step 13 on #2742)', async () => {
     serve()
-    // Hold the PUT open so the test can type while the save is pending.
+    // Hold the PATCH open so the test can type while the save is pending.
     const served = globalThis.fetch
-    let releasePut: () => void = () => {}
+    let releasePatch: () => void = () => {}
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (init?.method === 'PUT') await new Promise<void>((resolve) => (releasePut = resolve))
+        if (init?.method === 'PATCH') await new Promise<void>((resolve) => (releasePatch = resolve))
         return served(input, init)
       }),
     )
@@ -220,7 +242,7 @@ describe('the prompt templates section', () => {
     fireEvent.change(screen.getByLabelText('New template label'), { target: { value: 'Second draft' } })
     fireEvent.change(screen.getByLabelText('New template text'), { target: { value: 'Second text.' } })
 
-    await act(async () => releasePut())
+    await act(async () => releasePatch())
     await waitFor(() => expect(rows()).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length + 1))
     expect(putBody()?.promptTemplates).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length + 1)
     expect(screen.getByDisplayValue('First draft')).toBeTruthy()
@@ -244,7 +266,7 @@ describe('the prompt templates section', () => {
     })
 
     await waitFor(() => expect(saveButton().disabled).toBe(true))
-    expect(requests.filter((r) => r.method === 'PUT')).toHaveLength(1)
+    expect(requests.filter((r) => r.method === 'PATCH')).toHaveLength(1)
     expect(rows()).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length + 1)
     expect(screen.getAllByDisplayValue('Once')).toHaveLength(1)
   })
@@ -255,7 +277,7 @@ describe('the prompt templates section', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
-        init?.method === 'PUT' ? new Response('{"error":"boom"}', { status: 500 }) : served(input, init),
+        init?.method === 'PATCH' ? new Response('{"error":"boom"}', { status: 500 }) : served(input, init),
       ),
     )
     renderSection()
@@ -297,7 +319,7 @@ describe('the prompt templates section', () => {
     await waitFor(() => expect(putBody()?.promptTemplates).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length))
   })
 
-  it('a PUT failure surfaces as a toast', async () => {
+  it('a save failure surfaces as a toast', async () => {
     requests = []
     vi.stubGlobal(
       'fetch',
@@ -306,7 +328,7 @@ describe('the prompt templates section', () => {
         const method = init?.method ?? 'GET'
         if (url === '/api/v1/ui-state' && method === 'GET')
           return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
-        if (url === '/api/v1/ui-state' && method === 'PUT')
+        if (url === '/api/v1/ui-state/prompt-templates' && method === 'PATCH')
           return new Response(JSON.stringify({ error: 'disk full' }), {
             status: 500,
             headers: { 'content-type': 'application/json' },
@@ -480,5 +502,97 @@ describe('assigning a template to a skill', () => {
     expect(document.querySelector('[title]')).toBeNull()
     expect(rows()[0]!.querySelector('[data-slot="prompt-template-skills-trigger"]')?.getAttribute('aria-label')).toContain('automatically with a skill')
     expect(rows()[0]!.querySelector('[data-action="prompt-template-remove"]')?.textContent).toContain('Remove')
+  })
+
+  it('Save sends only this session’s edits, so a stale session keeps another session’s template (#2749)', async () => {
+    serve({ promptTemplates: [{ id: 'a', label: 'A', text: 'Do A.' }] })
+    renderSection()
+    await waitFor(() => expect(rows()).toHaveLength(1))
+
+    // Session B saves a new template while this (stale) session still holds only `a`.
+    stored = {
+      promptTemplates: [
+        { id: 'a', label: 'A', text: 'Do A.' },
+        { id: 'b', label: 'From session B', text: 'Do B.' },
+      ],
+    }
+
+    fireEvent.change(screen.getByLabelText('New template label'), { target: { value: 'From session A' } })
+    fireEvent.change(screen.getByLabelText('New template text'), { target: { value: 'Do A2.' } })
+    fireEvent.click(addButton())
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(putBody()).toBeDefined())
+    expect(patchBody()?.upsert).toHaveLength(1)
+    expect(patchBody()?.remove).toEqual([])
+    expect(putBody()?.promptTemplates?.map((t) => (t as PromptTemplate).label)).toEqual([
+      'A',
+      'From session B',
+      'From session A',
+    ])
+    // The form adopts session B's template instead of showing a list that lacks it.
+    await waitFor(() => expect(screen.getByDisplayValue('From session B')).toBeTruthy())
+    expect(saveButton().disabled).toBe(true)
+  })
+
+  it('a ui-state refetch while the form is open does not turn another session’s template into a removal (#2749)', async () => {
+    serve({ promptTemplates: [{ id: 'a', label: 'A', text: 'Do A.' }] })
+    const client = createQueryClient()
+    renderSection(client)
+    await waitFor(() => expect(rows()).toHaveLength(1))
+
+    // Session B saves `b`; this session's ui-state query then refetches (reconnect, another view's
+    // invalidation) while its form still holds the list it loaded.
+    stored = {
+      promptTemplates: [
+        { id: 'a', label: 'A', text: 'Do A.' },
+        { id: 'b', label: 'From session B', text: 'Do B.' },
+      ],
+    }
+    await act(() => client.refetchQueries({ queryKey: queryKeys.uiState }))
+
+    fireEvent.change(screen.getByLabelText('New template label'), { target: { value: 'From session A' } })
+    fireEvent.change(screen.getByLabelText('New template text'), { target: { value: 'Do A2.' } })
+    fireEvent.click(addButton())
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(putBody()).toBeDefined())
+    expect(patchBody()?.remove).toEqual([])
+    expect(putBody()?.promptTemplates?.map((t) => (t as PromptTemplate).label)).toEqual([
+      'A',
+      'From session B',
+      'From session A',
+    ])
+  })
+
+  it('direct Save of a new draft keeps another session’s template and clears the draft (#2742 + #2749)', async () => {
+    serve({ promptTemplates: [{ id: 'a', label: 'A', text: 'Do A.' }] })
+    renderSection()
+    await waitFor(() => expect(rows()).toHaveLength(1))
+
+    stored = {
+      promptTemplates: [
+        { id: 'a', label: 'A', text: 'Do A.' },
+        { id: 'b', label: 'From session B', text: 'Do B.' },
+      ],
+    }
+
+    fireEvent.change(screen.getByLabelText('New template label'), { target: { value: 'Direct from A' } })
+    fireEvent.change(screen.getByLabelText('New template text'), { target: { value: 'Direct A.' } })
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(putBody()).toBeDefined())
+    expect(patchBody()?.upsert).toHaveLength(1)
+    expect(patchBody()?.remove).toEqual([])
+    expect(putBody()?.promptTemplates?.map((t) => (t as PromptTemplate).label)).toEqual([
+      'A',
+      'From session B',
+      'Direct from A',
+    ])
+    await waitFor(() => expect(screen.getByDisplayValue('From session B')).toBeTruthy())
+    expect(screen.getByDisplayValue('Direct from A')).toBeTruthy()
+    expect(screen.getByLabelText('New template label')).toHaveProperty('value', '')
+    expect(screen.getByLabelText('New template text')).toHaveProperty('value', '')
+    await waitFor(() => expect(saveButton().disabled).toBe(true))
   })
 })

@@ -39,6 +39,12 @@ describe('diff comments', () => {
     expect(parseDiffComments(stored)).toEqual([A, B])
   })
 
+  it('keeps the GitHub source of a thread added to the chat, and drops a malformed one', () => {
+    const github = { ...A, id: 'g', github: { author: 'ada', url: 'https://github.com/o/r/pull/1#discussion_r1' } }
+    const broken = { ...B, github: { author: 3 } }
+    expect(parseDiffComments(JSON.stringify([github, broken]))).toEqual([github, B])
+  })
+
   it('reads an empty, non-JSON or non-array text as no comments', () => {
     expect(parseDiffComments('')).toEqual([])
     expect(parseDiffComments('not json')).toEqual([])
