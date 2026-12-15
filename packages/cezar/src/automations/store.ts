@@ -163,7 +163,7 @@ export class AutomationStore {
       if (this.state(id)) {
         const timingChanged = JSON.stringify(schedulesOf(current)) !== JSON.stringify(schedulesOf(definition));
         this.setState(id, (state) => ({ ...state, revision: definition.revision, pinnedCursor: undefined,
-          ...(timingChanged ? { nextRunAt: undefined } : {}),
+          ...(timingChanged ? { nextRunAt: undefined, previewHeldOccurrenceAt: undefined } : {}),
         }));
       }
       // Baseline and definition publish under one lease; readers snapshot under that lease too.

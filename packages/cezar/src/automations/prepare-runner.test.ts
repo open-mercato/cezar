@@ -65,6 +65,66 @@ describe('ScheduleRunner with a prepare script', () => {
     expect(store.state(definition.id)?.nextRunAt).toBe(new Date(FIRST_RUN + DAY).toISOString());
   });
 
+  it('catches up only the latest recurring round after restarting beyond a preview hold', async () => {
+    const { store, definition, runner, prepare, launch, clock } = await setup();
+    const at = new Date(FIRST_RUN).toISOString();
+    const lease = store.acquirePrepareLease(definition.id, { occurrenceAt: at, trigger: 'manual', preview: true })!;
+    try {
+      await expect(runner.fire(definition)).resolves.toMatchObject({ result: 'lease-held', occurrenceAt: at });
+    } finally { lease.release(); }
+
+    clock.set(FIRST_RUN + 3 * DAY + 1_000);
+    const reopened = AutomationStore.open(store.dataDir);
+    const restarted = new ScheduleRunner({ projectId: 'p', store: reopened, timeZone: 'UTC', now: clock.now, prepare, launch });
+    const newPreview = reopened.acquirePrepareLease(definition.id, {
+      occurrenceAt: new Date(clock.now()).toISOString(), trigger: 'manual', preview: true,
+    })!;
+    try {
+      await expect(restarted.fire(definition)).resolves.toMatchObject({ result: 'lease-held' });
+      expect(restarted.dueAt(definition)).toBe(FIRST_RUN);
+      expect(reopened.logs()).toEqual([]);
+    } finally { newPreview.release(); }
+
+    await expect(settle(await restarted.fire(definition))).resolves.toMatchObject({
+      result: 'catch-up', occurrenceAt: new Date(FIRST_RUN + 3 * DAY).toISOString(),
+    });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect([...reopened.latestReceipts().values()]).toHaveLength(1);
+    expect(reopened.logs()).toMatchObject([
+      { result: 'catch-up' },
+      { result: 'skipped', reason: 'Missed 3 older occurrences while cezar was not running; only the latest one caught up.' },
+    ]);
+    expect(restarted.dueAt(definition)).toBe(FIRST_RUN + 4 * DAY);
+    expect(reopened.state(definition.id)?.previewHeldOccurrenceAt).toBeUndefined();
+  });
+
+  it('counts an expired one-time preview hold as missed and retires it on restart', async () => {
+    const { store, definition, runner, prepare, launch, clock } = await setup({
+      schedule: { type: 'once', date: '2026-09-14', hour: 4, minute: 0 },
+    });
+    const at = new Date(FIRST_RUN).toISOString();
+    const lease = store.acquirePrepareLease(definition.id, { occurrenceAt: at, trigger: 'manual', preview: true })!;
+    try {
+      await expect(runner.fire(definition)).resolves.toMatchObject({ result: 'lease-held', occurrenceAt: at });
+    } finally { lease.release(); }
+
+    clock.set(FIRST_RUN + 2 * DAY);
+    const reopened = AutomationStore.open(store.dataDir);
+    const restarted = new ScheduleRunner({ projectId: 'p', store: reopened, timeZone: 'UTC', now: clock.now, prepare, launch });
+    const outcome = await restarted.fire(definition);
+    if (outcome.result === 'preparing') await outcome.done;
+    expect(outcome).toMatchObject({ result: 'skipped', occurrenceAt: at });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+    expect(reopened.latestReceipts().size).toBe(0);
+    expect(reopened.logs().map(row => row.reason)).toEqual([
+      ONCE_RETIRED_REASON, 'Missed 1 occurrence while cezar was not running; nothing was launched for them.',
+    ]);
+    expect(reopened.get(definition.id)?.enabled).toBe(false);
+    expect(reopened.state(definition.id)?.previewHeldOccurrenceAt).toBeUndefined();
+  });
+
   it.each(['pause', 'shutdown'] as const)('retires a stopped one-time schedule on %s and preserves only a shutdown retry', async (stop) => {
     const lifecycle = new PrepareLifecycle();
     const { store, definition, runner, launch } = await setup({

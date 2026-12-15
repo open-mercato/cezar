@@ -43,8 +43,9 @@ Schedule → Prepare script → (gate) → Agent task
   occurrence logs a skipped row, Run now and Retry answer 409. The script runs outside the poll
   lease and holds an automation-specific lease visible to other cockpits. The agent launch takes
   the poll lease afterwards. While Try it holds the lock, a scheduled occurrence stays due for
-  the next retry after the preview. Lease contention and shutdown leave the round retryable from
-  the log. A stopped one-time schedule uses up its automatic occurrence. After shutdown the
+  the next retry after the preview. A preview hold older than the 24-hour catch-up window follows
+  the normal missed-run rules. Lease contention and shutdown leave the round retryable from the
+  log. A stopped one-time schedule uses up its automatic occurrence. After shutdown the
   interrupted round can still be retried from the log. Pause and delete stop in-flight scripts.
   Deleting the automation removes its scratch directory. Renaming or relinking the automation
   preserves in-flight work.

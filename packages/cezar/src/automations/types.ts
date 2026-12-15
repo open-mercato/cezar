@@ -272,6 +272,8 @@ export const automationRuntimeStateSchema = z
     lastRunAt: z.string().datetime().optional(),
     /** A `once` occurrence held behind a still-running run: it launches when that run ends. */
     heldOccurrenceAt: z.string().datetime().optional(),
+    /** A scheduled occurrence deferred by a preview, subject to the normal catch-up cutoff. */
+    previewHeldOccurrenceAt: z.string().datetime().optional(),
     etags: z.record(z.string(), z.string()).optional(),
     backoffUntil: z.string().datetime().optional(),
     consecutiveFailures: z.number().int().nonnegative().optional(),

@@ -138,10 +138,13 @@ export class ScheduleRunner {
     const due = this.dueAt(definition);
     if (due === null) return { result: 'skipped' };
     const age = now - due;
-    // A held occurrence keeps its original instant rather than entering the age-based catch-up.
-    const held = this.handle.store.state(definition.id)?.heldOccurrenceAt === new Date(due).toISOString();
-    if (age <= SCHEDULE_GRACE_MS || held) {
-      return this.launch(definition, { at: new Date(due).toISOString(), trigger: 'schedule' }, now);
+    const at = new Date(due).toISOString();
+    const state = this.handle.store.state(definition.id);
+    // A one-time run waits for an earlier real run to settle. A preview hold expires with the catch-up window.
+    const waitingForRun = definition.schedule.type === 'once' && state?.heldOccurrenceAt === at;
+    const heldByPreview = state?.previewHeldOccurrenceAt === at && age <= SCHEDULE_CATCH_UP_MS;
+    if (age <= SCHEDULE_GRACE_MS || waitingForRun || heldByPreview) {
+      return this.launch(definition, { at, trigger: 'schedule' }, now);
     }
     // Late. Every occurrence from the due one up to now was missed; the newest may catch up.
     // #1818: scan only the latest recurrence window, never the first 1,000 of years of sleep.
@@ -231,9 +234,9 @@ export class ScheduleRunner {
       const inFlight = await this.inFlight(definition.id);
       if (inFlight && occurrence.trigger === 'manual') return this.busy(inFlight);
       if (inFlight?.status === 'previewing') {
-        const state = store.state(definition.id);
-        if (state?.heldOccurrenceAt !== occurrence.at) {
-          store.setState(definition.id, current => ({ ...current, revision: definition.revision, nextRunAt: occurrence.at, heldOccurrenceAt: occurrence.at }));
+        // Keep nextRunAt so a deferred catch-up still counts from the original missed round.
+        if (occurrence.trigger === 'schedule' && store.state(definition.id)?.previewHeldOccurrenceAt !== occurrence.at) {
+          store.setState(definition.id, current => ({ ...current, revision: definition.revision, previewHeldOccurrenceAt: occurrence.at }));
         }
         return { result: 'lease-held', occurrenceAt: occurrence.at, reason: 'Waiting for the script preview to finish.' };
       }
@@ -487,7 +490,7 @@ export class ScheduleRunner {
         // "Since the last run" moves only when work was handed to an agent that started.
         ...(prepared?.verdict === 'work' ? { lastWorkAt: occurrence.at } : {}),
         ...(options.advance && !prepared ? { nextRunAt: nextIso(definition, Math.max(Date.parse(occurrence.at), now), this.handle.timeZone) } : {}),
-        ...(options.advance ? { lastRunAt: occurrence.at, heldOccurrenceAt: undefined } : {}),
+        ...(options.advance ? { lastRunAt: occurrence.at, heldOccurrenceAt: undefined, previewHeldOccurrenceAt: undefined } : {}),
         lastSuccessAt: new Date(this.now()).toISOString(),
         consecutiveFailures: 0,
       }));
@@ -593,6 +596,7 @@ export class ScheduleRunner {
       revision: definition.revision,
       nextRunAt: nextIso(definition, Math.max(fromMs, now), this.handle.timeZone),
       heldOccurrenceAt: undefined,
+      previewHeldOccurrenceAt: undefined,
     }));
     this.handle.onChange?.(definition.id, definition.revision);
   }
