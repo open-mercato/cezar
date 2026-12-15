@@ -3,7 +3,7 @@ title: "Automation prepare scripts"
 description: "Run a script before a scheduled automation's agent, hand it the output, and skip the agent when there is nothing to do."
 related:
   links:
-    - features/git-and-github/automations
+    - features/workflows-and-skills/scheduled-automations
 sources:
   - label: "Implementation"
     path: packages/cezar/src/automations/prepare.ts
@@ -21,19 +21,31 @@ Automations → New automation → On a schedule → **What runs**
 
 ## How to use it
 
-1. Pick **Script → agent** and enter the command, for example `bash scripts/audit.sh`.
-2. Make the script print what the agent should act on, and print nothing when there is no work. A non-zero exit counts as failed.
-3. Choose when the agent starts: **when it prints something**, **when it prints something or fails**, or **only if it fails**.
-4. Put `{{script.output}}` in the prompt where the output belongs. Without it, the output is added at the end of the prompt.
-5. Select **Try it** to run the script now and see the prompt the agent would get. It starts no agent.
+1. Pick **Script → agent** and enter a command such as `bash scripts/audit.sh`. Print the findings for the agent to work on. An empty result skips the agent, and a non-zero exit counts as a failure.
+2. Choose when the agent starts. **When it prints something or fails** also starts it on a failure and includes the exit code and stderr tail. Put `{{script.output}}` where the output belongs in the prompt, or leave it to be appended.
+3. Use **Try it** to run the script and preview the prompt without starting an agent. Enable the automation to approve the command for scheduled runs, Run now, and Retry.
 
 **Script only** runs the script and logs the result without an agent. The log shows each round's output and exit code, and the **This week** strip counts the agent runs that were avoided.
 
-From the terminal:
+In **Details**, choose JSON output to skip empty arrays, objects and `null`. Use a placeholder such as `{{script.json.findings.0.title}}` to include a field.
+
+Run these commands from the terminal.
 
 ```bash title="Terminal"
 cez automation add --name "Nightly audit" --cron "0 4 * * *" --run "bash scripts/audit.sh" --prompt "Fix these: {{script.output}}"
 cez automation try <id>
 ```
 
-> **Good to know**: When you enable the automation, cezar records the content of each repository file the command names. If one of them changes, the automation pauses and the editor shows the new content. Enable it again to approve the change. Scripts can be written and enabled only in the local cockpit, and an agent cannot enable one. The default timeout is 300 seconds (at most 3600), and the agent gets at most 8 KB of output (up to 20 KB). Prepare scripts work on scheduled automations only.
+The equivalent JSON for `cez automation create --file <file>` is:
+
+```json
+{
+  "name": "Nightly audit",
+  "kind": "schedule",
+  "schedule": { "type": "daily", "hour": 4, "minute": 0 },
+  "prepare": { "run": "bash scripts/audit.sh" },
+  "task": { "prompt": "Fix these: {{script.output}}" }
+}
+```
+
+> **Good to know**: Enabling records the hashes of literal repository file arguments in the selected checkout. If one appears, changes or disappears, the automation pauses and the local editor shows what changed. Enable it again to approve the change. Shell expansions and files loaded by the script are outside this check. The default timeout is 300 seconds (maximum 3600). The default output cap is 8 KB (maximum 20 KB).

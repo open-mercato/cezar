@@ -37,18 +37,20 @@ Schedule → Prepare script → (gate) → Agent task
   `CEZ_STATE_DIR` (`.ai/cezar/automation-state/<id>`, kept between runs).
 - **Overlap.** While the script runs the automation is in flight under the #2860 guard: a due
   occurrence logs a skipped row, Run now and Retry answer 409. The script runs outside the poll
-  lease; the agent launch takes the lease afterwards.
+  lease and holds an automation-specific lease visible to other cockpits. The agent launch takes
+  the poll lease afterwards.
 - **Log and stats.** Rows carry a `script` summary; `nothing-to-do` and `script-ok` are new results.
   The stats strip shows agent runs avoided this week and script time.
 
 ## Safety
 
-- Scripts are written, enabled and tried only from the local cockpit (not hosted, not a phone).
-- An agent (`x-cez-agent`, sent by `cez automation` inside a task or manager turn) cannot enable a
-  script automation, and an agent changing an enabled script pauses it.
-- **Pins.** Repo files the command names are hashed when the user enables it. If one changes or
-  disappears, the next occurrence pauses the automation (`scriptChange`), logs why, and the
-  cockpit shows the new contents (`GET /automations/:id/script`) for re-approval.
+- The local cockpit and CLI can approve scripts. An agent (`x-cez-agent`, sent by `cez automation`
+  inside a task or manager turn) can save scripts paused. A user must approve a script before Run
+  now or Retry, and Try it is available to the user on the local cockpit and CLI.
+- **Pins.** Enabling hashes literal repository file arguments in the selected checkout. If a
+  named file appears, changes or disappears, the next run pauses the automation (`scriptChange`)
+  and logs why. The local editor shows the current contents for re-approval. Shell expansions
+  and files loaded by a script are outside the pin check.
 
 ## Downgrade
 
@@ -58,4 +60,4 @@ an older cezar dropped while rewriting `automations.json`. See BACKWARD_COMPATIB
 
 ## Later
 
-GitHub and tracker polls, an escalation hook, per-item fan-out.
+GitHub and tracker polls, per-item fan-out.

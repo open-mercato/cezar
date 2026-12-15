@@ -1,10 +1,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { prepareStartsAgent, prepareVerdict } from '@open-mercato/cezar-contract';
-import { changedPin, judgePrepare, pinPrepare, prepareFiles, prepareFilesNow, runPrepareProcess } from './prepare.ts';
+import { changedPin, createPrepareExecutor, judgePrepare, pinPrepare, prepareFilesNow, runPrepareProcess } from './prepare.ts';
 import { AutomationStore } from './store.ts';
 import { renderScheduleTask } from './task-template.ts';
 import { validateAutomationPrompt } from './task-template.ts';
@@ -92,18 +93,59 @@ describe('pins', () => {
     mkdirSync(join(root, 'scripts'));
     writeFileSync(join(root, 'scripts/new-prs.sh'), 'echo one\n');
     writeFileSync(join(root, 'scripts/filter.mjs'), 'console.log(1)\n');
-    expect(prepareFiles('npm audit --json | node scripts/filter.mjs && ./scripts/new-prs.sh --since "$X" /etc/hosts', root).sort()).toEqual(['scripts/filter.mjs', 'scripts/new-prs.sh']);
-    const pinned = pinPrepare({ run: './scripts/new-prs.sh' }, root);
+    const pipeline = await pinPrepare({ run: 'npm audit --json | node scripts/filter.mjs && ./scripts/new-prs.sh --since "$X"' }, root);
+    expect(pipeline.pins?.map(pin => pin.path).sort()).toEqual(['scripts/filter.mjs', 'scripts/new-prs.sh']);
+    const pinned = await pinPrepare({ run: './scripts/new-prs.sh' }, root);
     expect(pinned.pins).toEqual([{ path: 'scripts/new-prs.sh', sha256: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
     expect(changedPin(pinned, root)).toBeUndefined();
     writeFileSync(join(root, 'scripts/new-prs.sh'), 'echo two\n');
     expect(changedPin(pinned, root)).toMatchObject({ path: 'scripts/new-prs.sh', approvedSha256: pinned.pins![0]!.sha256, currentSha256: expect.any(String) });
-    expect(prepareFilesNow(pinned, root)).toEqual([expect.objectContaining({ path: 'scripts/new-prs.sh', content: 'echo two\n', changed: true })]);
+    expect(await prepareFilesNow(pinned, root)).toEqual([expect.objectContaining({ path: 'scripts/new-prs.sh', content: 'echo two\n', changed: true })]);
   });
 
   it('never pins a file outside the project', async () => {
     const root = await tempDir();
-    expect(prepareFiles('cat ../outside.sh ../../etc/passwd', root)).toEqual([]);
+    expect((await pinPrepare({ run: 'cat ../outside.sh' }, root)).pins).toEqual([]);
+  });
+
+  it('pins paths with spaces and detects a file that appears after approval', async () => {
+    const root = await tempDir();
+    writeFileSync(join(root, 'weekly report.sh'), 'echo one\n');
+    const command = 'bash "weekly report.sh" && ./later';
+    const pinned = await pinPrepare({ run: command }, root);
+    expect(pinned.pins?.map(pin => pin.path)).toEqual(['weekly report.sh']);
+    writeFileSync(join(root, 'later'), 'echo two\n');
+    expect(changedPin(pinned, root)).toMatchObject({ path: 'later', currentSha256: expect.any(String) });
+  });
+
+  it('approves, previews, and checks the base branch for worktree runs', async () => {
+    const root = await tempDir();
+    const dataDir = await tempDir();
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, timeout: 10_000, stdio: 'pipe' });
+    git('init', '-q');
+    mkdirSync(join(root, 'scripts'));
+    const script = join(root, 'scripts', 'report.sh');
+    const commit = (text: string) => {
+      git('add', 'scripts/report.sh');
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false', 'commit', '-qm', text);
+    };
+    writeFileSync(script, 'echo base\n');
+    commit('Add report script');
+    writeFileSync(script, 'echo local\n');
+    const prepare = await pinPrepare({ run: 'bash scripts/report.sh', cwd: 'worktree' }, root, 'HEAD');
+    expect(await prepareFilesNow(prepare, root, 'HEAD')).toEqual([expect.objectContaining({ content: 'echo base\n', changed: false })]);
+
+    const store = AutomationStore.open(dataDir);
+    const definition = store.create({
+      name: 'Report', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Write the report.' }, prepare,
+    }) as ScheduleAutomationDefinition;
+    const execute = createPrepareExecutor({ root, dataDir, baseRef: async () => 'HEAD' });
+    const occurrence = { at: '2026-09-14T05:00:00.000Z', trigger: 'schedule' as const };
+    await expect(execute(definition, occurrence, {})).resolves.toMatchObject({ kind: 'ran', outcome: { context: { output: 'base' } } });
+
+    commit('Update report script');
+    await expect(execute(definition, occurrence, {})).resolves.toMatchObject({ kind: 'changed', change: { path: 'scripts/report.sh' } });
+    expect(await prepareFilesNow(prepare, root, 'HEAD')).toEqual([expect.objectContaining({ content: 'echo local\n', changed: true })]);
   });
 });
 
@@ -176,6 +218,15 @@ describe('the prompt', () => {
     const prompt = renderScheduleTask({ ...definition, task: { prompt: 'Write the nightly update.' } } as ScheduleAutomationDefinition, { at: '2026-09-14T09:00:00.000Z', trigger: 'schedule', prepared: outcome.context }, { projectName: 'ledger', timeZone: 'UTC' });
     expect(prompt).toContain('The prepare script FAILED (exit code 7)');
     expect(prompt).toContain('metrics API timeout');
+  });
+
+  it('shares the byte cap across JSON fields and appended script output', () => {
+    const text = '界'.repeat(1_000);
+    const outcome = judgePrepare({ output: 'json', maxOutputKb: 1 }, proc(JSON.stringify({ value: text })));
+    const prompt = renderScheduleTask({ ...definition, task: { prompt: '{{script.json.value}}\n{{script.json.value}}' } } as ScheduleAutomationDefinition, { at: '2026-09-14T09:00:00.000Z', trigger: 'schedule', prepared: outcome.context }, { projectName: 'ledger', timeZone: 'UTC' });
+    const scriptData = prompt.match(/界/g)?.join('') ?? '';
+    expect(scriptData).not.toBe('');
+    expect(Buffer.byteLength(scriptData)).toBeLessThanOrEqual(1_024);
   });
 
   it('accepts script placeholders only on a prepare automation', () => {

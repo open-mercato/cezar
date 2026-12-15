@@ -28,36 +28,16 @@ export const PREPARE_AGENT_WHEN_LABELS: Record<PrepareAgentWhen, string> = {
   never: 'never (script only)',
 };
 
-// The shapes below are NAMED interfaces with their schemas cast to them: `AppType` sits at the
-// compiler's serialization limit (TS7056, #2474/#2491), and an interface serializes by name where
-// an inferred object type is spelled out at every route that returns a definition.
-
 /** A repo file the command runs, hashed when the automation was enabled. */
-export interface PreparePin {
-  path: string;
-  sha256: string;
-}
-export const preparePinSchema: z.ZodType<PreparePin, PreparePin> = z.object({
+export const preparePinSchema = z.object({
   path: z.string().min(1).max(1_000),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
 });
+export type PreparePin = z.infer<typeof preparePinSchema>;
 
 const envName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/, 'env names are letters, digits and "_"');
 
 /** The editable part of a prepare step. `pins` is server-owned and never read from a request. */
-export interface PrepareInput {
-  run: string;
-  cwd?: 'project' | 'worktree';
-  output?: 'text' | 'json';
-  timeoutSec?: number;
-  maxOutputKb?: number;
-  env?: Record<string, string>;
-  agentWhen?: PrepareAgentWhen;
-}
-export interface AutomationPrepare extends PrepareInput {
-  pins?: PreparePin[];
-}
-
 const prepareInputObject = z.object({
   /** Run with `bash -lc` in the project checkout (or a throwaway worktree). */
   run: z.string().trim().min(1).max(4_000),
@@ -69,16 +49,22 @@ const prepareInputObject = z.object({
   env: z.record(envName, z.string().max(4_000)).refine((env) => Object.keys(env).length <= 50, 'at most 50 env entries').optional(),
   agentWhen: prepareAgentWhenSchema.optional(),
 });
-export const prepareInputSchema: z.ZodType<PrepareInput, PrepareInput> = prepareInputObject;
+export type PrepareInput = z.infer<typeof prepareInputObject>;
+
+// Named schema carriers keep Hono's emitted declaration below the TS7056 limit.
+// The public types stay inferred from their structural schemas for wire parity.
+export interface PrepareInputFields extends PrepareInput {}
+export const prepareInputSchema: z.ZodType<PrepareInputFields, PrepareInputFields> = prepareInputObject;
 
 /** `pins`: repo files the command names, pinned when it was last enabled. A changed file pauses it. */
-export const automationPrepareSchema: z.ZodType<AutomationPrepare, AutomationPrepare> = prepareInputObject.extend({
+export const automationPrepareSchema = prepareInputObject.extend({
+  /** Present after approval, even when the command names no repository files. */
   pins: z.array(preparePinSchema).max(20).optional(),
 });
+export type AutomationPrepare = z.infer<typeof automationPrepareSchema>;
 /** The storage half: unknown keys a newer cezar wrote survive a round trip. */
-export const automationPrepareStoredSchema: z.ZodType<AutomationPrepare, AutomationPrepare> = prepareInputObject.extend({
-  pins: z.array(preparePinSchema).max(20).optional(),
-}).passthrough();
+export interface StoredAutomationPrepare extends AutomationPrepare {}
+export const automationPrepareStoredSchema: z.ZodType<StoredAutomationPrepare, StoredAutomationPrepare> = automationPrepareSchema.passthrough();
 
 export type PrepareVerdict = 'work' | 'nothing' | 'failed';
 
@@ -121,23 +107,14 @@ export function prepareJsonValue(data: unknown, path: string): string {
   for (const key of path.split('.')) {
     if (current === null || current === undefined) return '';
     if (Array.isArray(current) && key === 'length') { current = current.length; continue; }
-    current = typeof current === 'object' ? (current as Record<string, unknown>)[key] : undefined;
+    current = typeof current === 'object' && Object.hasOwn(current, key) ? (current as Record<string, unknown>)[key] : undefined;
   }
   if (current === undefined || current === null) return '';
   return typeof current === 'object' ? JSON.stringify(current) : String(current);
 }
 
 /** The log row's script summary: bounded tails, never the whole output. */
-export interface AutomationScriptSummary {
-  verdict: PrepareVerdict;
-  exitCode: number;
-  durationMs: number;
-  timedOut?: boolean;
-  stdoutTail?: string;
-  stderrTail?: string;
-  agentStarted?: boolean;
-}
-export const automationScriptSummarySchema: z.ZodType<AutomationScriptSummary, AutomationScriptSummary> = z.object({
+export const automationScriptSummarySchema = z.object({
   verdict: z.enum(['work', 'nothing', 'failed']),
   exitCode: z.number(),
   durationMs: z.number(),
@@ -147,21 +124,21 @@ export const automationScriptSummarySchema: z.ZodType<AutomationScriptSummary, A
   /** Whether the agent was started for this round. */
   agentStarted: z.boolean().optional(),
 });
+export type AutomationScriptSummary = z.infer<typeof automationScriptSummarySchema>;
+export interface StoredAutomationScriptSummary extends AutomationScriptSummary {}
+export const automationScriptSummaryStoredSchema: z.ZodType<StoredAutomationScriptSummary, StoredAutomationScriptSummary> = automationScriptSummarySchema;
 
 /** A pinned repo file changed after the automation was enabled: it is paused until re-approved. */
-export interface AutomationScriptChange {
-  path: string;
-  approvedSha256: string;
-  currentSha256?: string;
-  at: string;
-}
-export const automationScriptChangeSchema: z.ZodType<AutomationScriptChange, AutomationScriptChange> = z.object({
+export const automationScriptChangeSchema = z.object({
   path: z.string(),
-  approvedSha256: z.string(),
+  approvedSha256: z.string().optional(),
   /** Absent when the file is gone. */
   currentSha256: z.string().optional(),
   at: z.string(),
 });
+export type AutomationScriptChange = z.infer<typeof automationScriptChangeSchema>;
+export interface StoredAutomationScriptChange extends AutomationScriptChange {}
+export const automationScriptChangeStoredSchema: z.ZodType<StoredAutomationScriptChange, StoredAutomationScriptChange> = automationScriptChangeSchema;
 
 /** `GET /automations/:id/script` — the repo files the command runs, now, beside their pins. */
 export const automationScriptFilesResponseSchema = z.object({

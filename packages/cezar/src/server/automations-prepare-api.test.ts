@@ -109,11 +109,23 @@ describe('automation API — prepare scripts', () => {
   it('runs a script by hand in the background and logs nothing to do', async () => {
     const server = app();
     const created = await create(server, { ...scripted, prepare: { run: 'true' } });
+    const unapproved = await apiRequest(server, `/api/v1/automations/${created.id}/run`, { method: 'POST' });
+    expect(unapproved.status).toBe(409);
+    expect((await apiRequest(server, `/api/v1/automations/${created.id}/enable`, { method: 'POST' })).status).toBe(200);
+    expect((await apiRequest(server, `/api/v1/automations/${created.id}/pause`, { method: 'POST' })).status).toBe(200);
     const run = await apiRequest(server, `/api/v1/automations/${created.id}/run`, { method: 'POST' });
     expect(run.status).toBe(202);
     expect(await run.json()).toEqual({ preparing: true });
     const rows = await waitForLog(server, created.id);
     expect(rows[0]).toMatchObject({ result: 'nothing-to-do', script: { verdict: 'nothing', agentStarted: false } });
+  });
+
+  it('refuses to try a command from a task or manager', async () => {
+    const server = app();
+    for (const agent of ['task', 'manager']) {
+      const response = await apiRequest(server, '/api/v1/automations/prepare/try', json({ prepare: { run: 'true' } }, 'POST', { 'x-cez-agent': agent }));
+      expect(response.status).toBe(409);
+    }
   });
 
   it('tries a script and renders the prompt the agent would get', async () => {

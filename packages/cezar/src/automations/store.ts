@@ -9,11 +9,12 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import lockfile from 'proper-lockfile';
 import { renameSyncWithRetry } from '../fs-rename.ts';
 import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
 import { join } from 'node:path';
+import type { AutomationInFlightRun } from './paused-work.ts';
 import {
   automationDefinitionSchema,
   automationDefinitionsFileSchema,
@@ -410,6 +411,22 @@ export class AutomationStore {
     return this.acquireLease(10 * 60_000, MUTATION_LOCK);
   }
 
+  /** While a script runs the project poll lease is free, but its automation stays in flight. */
+  acquirePrepareLease(id: string, occurrence: { occurrenceAt: string; trigger: NonNullable<AutomationInFlightRun['trigger']> }): AutomationLease | undefined {
+    return this.tryAcquireLease(this.prepareLeasePath(id), GUARD_STALE_MS, occurrence);
+  }
+
+  preparingRun(id: string): AutomationInFlightRun | undefined {
+    const owner = readLeaseMetadata(this.prepareLeasePath(id));
+    if (!owner?.pid || !(this.options.processAlive ?? isProcessAlive)(owner.pid)) return undefined;
+    return { status: 'preparing', ...(owner.occurrenceAt ? { occurrenceAt: owner.occurrenceAt } : {}), ...(owner.trigger ? { trigger: owner.trigger } : {}) };
+  }
+
+  private prepareLeasePath(id: string): string {
+    const key = createHash('sha256').update(id).digest('hex');
+    return join(this.dataDir, `automation-prepare-${key}.lock`);
+  }
+
   /**
    * Take the project's poll lock, reclaiming one nobody is holding any more (#983). A cockpit
    * killed mid-poll leaves the lock behind with its own pid inside; consulting that pid makes the
@@ -421,9 +438,9 @@ export class AutomationStore {
     return this.tryAcquireLease(join(this.dataDir, filename), staleAfterMs);
   }
 
-  private tryAcquireLease(path: string, staleAfterMs: number): AutomationLease | undefined {
+  private tryAcquireLease(path: string, staleAfterMs: number, occurrence?: Pick<AutomationInFlightRun, 'occurrenceAt' | 'trigger'>): AutomationLease | undefined {
     try {
-      return this.createLease(path, staleAfterMs);
+      return this.createLease(path, staleAfterMs, occurrence);
     } catch {
       // A held, live, malformed, or unrecoverable guard reports busy. The lock primitive owns
       // stale recovery and performs it under its cross-platform atomic mkdir protocol (#998).
@@ -431,7 +448,7 @@ export class AutomationStore {
     }
   }
 
-  private createLease(path: string, staleAfterMs: number): AutomationLease {
+  private createLease(path: string, staleAfterMs: number, occurrence?: Pick<AutomationInFlightRun, 'occurrenceAt' | 'trigger'>): AutomationLease {
     let compromised = false;
     const releaseGuard = lockfile.lockSync(path, {
       lockfilePath: `${path}${GUARD_SUFFIX}`,
@@ -465,7 +482,7 @@ export class AutomationStore {
         }
       }
       this.options.beforeLeaseMetadataWrite?.(path);
-      writeLeaseMetadataExclusive(path, JSON.stringify({ pid: process.pid, token, startedAt: this.now().toISOString() }));
+      writeLeaseMetadataExclusive(path, JSON.stringify({ pid: process.pid, token, startedAt: this.now().toISOString(), ...occurrence }));
       return new AutomationLease(path, token, releaseGuard, () => !compromised);
     } catch (error) {
       try { releaseGuard(); } catch { /* guard was already recovered */ }
@@ -636,12 +653,14 @@ function writeLeaseMetadataExclusive(path: string, contents: string): void {
 }
 
 /** Metadata written by `acquireLease`, or an empty object for malformed state. */
-function readLeaseMetadata(path: string): { pid?: number; token?: string } | undefined {
+function readLeaseMetadata(path: string): { pid?: number; token?: string } & Pick<AutomationInFlightRun, 'occurrenceAt' | 'trigger'> | undefined {
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { pid?: unknown; token?: unknown } | null;
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
     return {
       pid: typeof parsed?.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed.pid : undefined,
       token: typeof parsed?.token === 'string' ? parsed.token : undefined,
+      ...(typeof parsed?.occurrenceAt === 'string' && Number.isFinite(Date.parse(parsed.occurrenceAt)) ? { occurrenceAt: parsed.occurrenceAt } : {}),
+      ...(parsed?.trigger === 'schedule' || parsed?.trigger === 'catch-up' || parsed?.trigger === 'manual' ? { trigger: parsed.trigger } : {}),
     };
   } catch {
     return {};

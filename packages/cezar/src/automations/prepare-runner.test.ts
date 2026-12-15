@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PrepareAgentWhen } from '@open-mercato/cezar-contract';
 import { AutomationStore } from './store.ts';
-import { ScheduleRunner, preparingRun, type PrepareExecutor, type PrepareRound } from './schedule-runner.ts';
+import { ScheduleRunner, type PrepareExecutor, type PrepareRound } from './schedule-runner.ts';
 import { judgePrepare } from './prepare.ts';
 import type { ScheduleAutomationDefinition } from './types.ts';
 
@@ -97,20 +97,25 @@ describe('ScheduleRunner with a prepare script', () => {
     }
   });
 
-  it('holds the automation in flight while the script runs: a due round is skipped and Run now refused', async () => {
+  it('shares the in-flight script across stores and refuses Run now and Retry', async () => {
     let release!: (round: PrepareRound) => void;
     const { store, definition, launch, runner, clock } = await setup({ round: () => new Promise((resolve) => { release = resolve; }) });
     const first = await runner.fire(definition);
     expect(first.result).toBe('preparing');
-    expect(preparingRun(store.dataDir, 'prs')).toMatchObject({ status: 'preparing', occurrenceAt: new Date(FIRST_RUN).toISOString() });
-    await expect(runner.runNow(definition)).resolves.toMatchObject({ result: 'already-running', reason: expect.stringContaining("run's script is still running") });
+    const peerStore = AutomationStore.open(store.dataDir);
+    const peer = new ScheduleRunner({ projectId: 'p', store: peerStore, timeZone: 'UTC', now: clock.now });
+    expect(peerStore.preparingRun('prs')).toMatchObject({ status: 'preparing', occurrenceAt: new Date(FIRST_RUN).toISOString() });
+    const reserved = [...store.latestReceipts().values()][0]!;
+    await expect(peer.runNow(definition)).resolves.toMatchObject({ result: 'already-running', reason: expect.stringContaining("run's script is still running") });
+    await expect(peer.retry(definition, reserved)).resolves.toMatchObject({ result: 'already-running' });
     clock.set(FIRST_RUN + DAY + 1_000);
     await expect(runner.fire(definition)).resolves.toMatchObject({ result: 'skipped', reason: expect.stringContaining("'s script was still running") });
     expect(store.logs({ automationId: 'prs' })[0]).toMatchObject({ result: 'skipped' });
     release(ran('[{"number": 1}]'));
     if (first.result === 'preparing') await first.done;
     expect(launch).toHaveBeenCalledTimes(1);
-    expect(preparingRun(store.dataDir, 'prs')).toBeUndefined();
+    expect(peerStore.preparingRun('prs')).toBeUndefined();
+    expect(store.state('prs')?.nextRunAt).toBe(new Date(FIRST_RUN + 2 * DAY).toISOString());
   });
 
   it('pauses the automation and runs nothing when a pinned script file changed', async () => {

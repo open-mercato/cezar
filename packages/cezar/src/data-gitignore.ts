@@ -59,6 +59,8 @@ export const DATA_GITIGNORE_ENTRIES = [
   'automation-log.ndjson.tmp',
   'automation-poll.lock',
   'automation-poll.lock.guard/',
+  'automation-prepare-*.lock',
+  'automation-prepare-*.lock.guard/',
   'automation-mutation.lock.guard/',
   'automation-mutation.lock',
 ] as const;

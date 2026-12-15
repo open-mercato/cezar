@@ -10,8 +10,8 @@ import {
   automationScheduleIssue,
   automationReportSchema,
   automationPrepareStoredSchema,
-  automationScriptChangeSchema,
-  automationScriptSummarySchema,
+  automationScriptChangeStoredSchema,
+  automationScriptSummaryStoredSchema,
   type AutomationSchedule,
 } from '@open-mercato/cezar-contract';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
@@ -276,7 +276,7 @@ export const automationRuntimeStateSchema = z
     backoffUntil: z.string().datetime().optional(),
     consecutiveFailures: z.number().int().nonnegative().optional(),
     lastWorkAt: z.string().datetime().optional(),
-    scriptChange: automationScriptChangeSchema.optional(),
+    scriptChange: automationScriptChangeStoredSchema.optional(),
   })
   .passthrough();
 
@@ -369,7 +369,7 @@ export const automationLogRecordSchema = z
     runId: z.string().optional(),
     /** A `skipped` round: the earlier run of this automation that was still in flight. */
     overlapRunId: z.string().optional(),
-    script: automationScriptSummarySchema.optional(),
+    script: automationScriptSummaryStoredSchema.optional(),
     githubNumber: z.number().int().positive().optional(),
     githubTitle: z.string().max(500).optional(),
     githubUrl: z.string().url().optional(),
