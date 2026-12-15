@@ -173,4 +173,33 @@ describe('goal completion proposal', () => {
     expect(await messages()).toEqual(expect.arrayContaining([expect.objectContaining({ id: actionId, status: 'dismissed' })]));
     expect((await settle(actionId, { decision: 'approve' })).status).toBe(409);
   });
+
+  it('marks a goal done anyway with more than 50 open checklist items named', async () => {
+    const open = Array.from({ length: 75 }, (_, i) => `Open item ${i}`);
+    expect((await api(path('/done'), { openChecklistItems: open })).status).toBe(200);
+    expect((await detail()).goal.status).toBe('done');
+    expect((await messages()).some((message) => 'text' in message && typeof message.text === 'string' && message.text.includes('75 items still open') && message.text.includes('Open item 74'))).toBe(true);
+  });
+
+  it('merging a goal via the merge route dismisses pending completion and split cards on the source', async () => {
+    const other = await createGoal('Target goal');
+    const token = await turn();
+    const completionId = await proposeFromTurn(token);
+    const splitRes = await api(`/workspace/managers/${workspace}/actions`, {
+      action: { type: 'split', goalId: goal, title: 'Separate work', text: 'Separate work' },
+      reason: 'belongs elsewhere',
+    }, token);
+    expect(splitRes.status).toBe(201);
+    const { actionId: splitId } = (await splitRes.json()) as { actionId: string };
+
+    const mergeRes = await api(path('/merge'), { targetGoalId: other });
+    expect(mergeRes.status).toBe(200);
+    expect(await messages()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: completionId, status: 'dismissed', result: 'Goal merged' }),
+    ]));
+    const wsMsgs = (await (await api(`/workspace/managers/${workspace}/messages`)).json()) as ManagerMessagesResponse;
+    expect(wsMsgs.messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: splitId, status: 'dismissed', result: 'Goal merged' }),
+    ]));
+  });
 });

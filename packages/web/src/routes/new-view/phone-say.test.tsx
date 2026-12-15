@@ -232,7 +232,7 @@ describe('PhoneSay', () => {
     expect(api.routeSay).not.toHaveBeenCalled()
     expect(api.createManager).toHaveBeenCalledOnce()
     expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('new-ws', 'Set up nightly builds', [], undefined, { propose: true })
-    expect(screen.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/new-ws')
+    expect(screen.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/new-ws/chat')
   })
 
   it('keeps the draft but resets the chosen destination when reopened', async () => {

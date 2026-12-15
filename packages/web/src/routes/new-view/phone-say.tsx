@@ -16,7 +16,7 @@ import { useKeyboardOpen } from '@/lib/keyboard-inset'
 import { cn } from '@/lib/utils'
 
 import { AddRepoMenu, wantsAddRepo } from './add-repo'
-import { workspacePath } from './paths'
+import { workspaceChatPath } from './paths'
 import { SayOptionsRow, sayOptionsSummary } from './say-options'
 import { SayAnswerCard, SayAskChoices, SayHeading, SaySuggestions } from './say-answer'
 import { deliverSay, NO_SAY_OPTIONS, routedSayReceipt, SayPausedError, sayTaskDefaults, type SayOptions, type SayReceipt } from './say-send'
@@ -123,7 +123,7 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
       const result = await sendManagerMessage(created.id, body, wire, undefined, { propose: true, taskDefaults: sayTaskDefaults(options) })
       return routedSayReceipt({
         request: body, headline: `Sent to ${created.name}`, text: `Sent to ${created.name}, your first workspace`,
-        to: workspacePath(created.id), workspaceId: created.id,
+        to: workspaceChatPath(created.id), workspaceId: created.id,
       }, result?.routing)
     }
     let receipt: SayReceipt

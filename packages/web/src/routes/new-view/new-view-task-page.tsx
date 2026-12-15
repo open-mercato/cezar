@@ -6,6 +6,7 @@ import { LoadingState } from '@/components/loading-state'
 
 import { useNewViewPhone } from './new-view-shell'
 import { GoalTaskView, type TaskView } from './goal/goal-task-view'
+import { TaskHandOffButton } from './task-hand-off'
 import { useWorkspaces } from './new-view-sidebar'
 import { backLabel, goalTaskPath, lastNewViewPage, NEW_VIEW_HOME, NEW_VIEW_TASKS, type TaskFrom } from './paths'
 
@@ -64,7 +65,7 @@ export function NewViewTaskRoute() {
   // shrink so long status lines and asset rows cannot widen the page.
   return (
     <div data-slot="new-view-task-page" data-fill-page="" className="flex h-full min-h-0 min-w-0 flex-col overflow-clip">
-      <GoalTaskView key={`${projectId}/${id}`} projectId={projectId} view={page ? VIEW_OF[page] : undefined} backTo={back} backText={backLabel(back)} workspace={goal ? workspaces.find((entry) => entry.id === goal.workspaceId) : undefined} />
+      <GoalTaskView key={`${projectId}/${id}`} projectId={projectId} view={page ? VIEW_OF[page] : undefined} backTo={back} backText={backLabel(back)} workspace={goal ? workspaces.find((entry) => entry.id === goal.workspaceId) : undefined} headerActions={<TaskHandOffButton projectId={projectId} runId={id} />} />
     </div>
   )
 }

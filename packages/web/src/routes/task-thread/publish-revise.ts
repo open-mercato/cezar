@@ -234,9 +234,13 @@ export const hasReviseNotes = (notes: Readonly<Record<string, string>>) => Objec
  * Continue the same review task at the current PR head. The new CEZ:ASK must reuse this card id
  * so the next preview is a version, not a second card. Default no --fresh.
  */
-export function rereviewRequest({ askId }: { askId: string }): string {
+export function rereviewRequest({ askId, staleComments }: { askId: string; staleComments?: readonly string[] }): string {
   return [
     REREVIEW_CONTINUE_PREFIX,
+    ...(staleComments?.length ? [
+      `These selected comments no longer match the pull request diff, so nothing was posted: ${staleComments.join(', ')}.`,
+      'Recheck each against the new changes: move one that still applies onto a line in the current diff, and drop one the changes made obsolete.',
+    ] : []),
     `Ask again with CEZ:ASK on the SAME card id "${askId}" with a new "preview". Do not post anything to GitHub.`,
     'Keep draft ids only if they still apply to the current head. Default to keeping the conversation (no --fresh).',
   ].join('\n')

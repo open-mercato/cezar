@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Goal, Manager } from '@open-mercato/cezar-contract';
-import { routineIdOf } from '@open-mercato/cezar-contract';
+import { isQuickTasksGoal, routineIdOf } from '@open-mercato/cezar-contract';
 import type { GoalsStore } from './goals-store.ts';
 import type { ManagerStore } from './store.ts';
 
@@ -144,4 +144,59 @@ export function attachWorkspaceRoutinesToGoals(
   }
 
   return moved;
+}
+
+/**
+ * Repair for jobs approved without a goal (an `add-job` from the workspace chat before `--goal`): link each
+ * loose job to the one active recurring goal with no routines yet that clearly fits it. Never creates a goal,
+ * never moves a linked job, and links at most one job per goal. `onlyJobId` limits it to one new job.
+ */
+export function linkLooseJobsToRoutineGoals(
+  managerStore: Pick<ManagerStore, 'get'>,
+  goalsStore: GoalsStore,
+  managerId: string,
+  at: string,
+  onlyJobId?: string,
+): Array<{ jobId: string; goalId: string }> {
+  const manager = managerStore.get(managerId);
+  if (!manager || manager.jobs.length === 0) return [];
+  const goals = goalsStore.list(managerId);
+  const linked = new Set(goals.flatMap((goal) => goal.routineRefs.map((ref) => routineIdOf(ref))));
+  let candidates = goals.filter((goal) =>
+    goal.kind === 'ongoing' && goal.status === 'active' && goal.routineRefs.length === 0 && !isQuickTasksGoal(goal));
+  const out: Array<{ jobId: string; goalId: string }> = [];
+  for (const job of manager.jobs) {
+    if (candidates.length === 0) break;
+    if (onlyJobId && job.id !== onlyJobId) continue;
+    if (linked.has(routineIdOf({ kind: 'manager-job', jobId: job.id }))) continue;
+    const fit = findFittingGoalForRoutine(candidates, job.name, job.prompt);
+    if (!fit) continue;
+    const updated = goalsStore.linkRoutine(managerId, fit.id, { kind: 'manager-job', jobId: job.id }, at);
+    if (!updated || 'error' in updated) continue;
+    goalsStore.appendQuietNote(managerId, fit.id, `“${job.name}” runs for this goal.`, at);
+    candidates = candidates.filter((goal) => goal.id !== fit.id);
+    out.push({ jobId: job.id, goalId: fit.id });
+  }
+  return out;
+}
+
+/** Workspace UI state key: set once the boot repair below has run, so it never runs again (#2761). */
+export const ROUTINE_JOB_REPAIR_KEY = 'routineJobRepairAt';
+
+/**
+ * The one-time boot repair for jobs approved without a goal before add-job carried one. Runs in the
+ * new view only and records itself, so a routine the user later moved out of its goal stays moved.
+ */
+export async function repairLooseJobsOnce(deps: {
+  readState: () => Promise<Record<string, unknown>>;
+  markDone: (at: string) => Promise<unknown>;
+  managerStore: Pick<ManagerStore, 'get' | 'list'>;
+  goalsStore: GoalsStore;
+  at: string;
+}): Promise<Array<{ jobId: string; goalId: string }> | undefined> {
+  const state = await deps.readState();
+  if (state.view !== 'new' || state[ROUTINE_JOB_REPAIR_KEY]) return undefined;
+  const linked = deps.managerStore.list().flatMap((manager) => linkLooseJobsToRoutineGoals(deps.managerStore, deps.goalsStore, manager.id, deps.at));
+  await deps.markDone(deps.at);
+  return linked;
 }

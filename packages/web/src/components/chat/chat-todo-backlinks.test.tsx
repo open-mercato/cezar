@@ -37,6 +37,22 @@ afterEach(() => {
 })
 
 describe('todoBacklinkIndex', () => {
+  it('links a message sent from an item’s menu to that item, with its live status', () => {
+    const goal = { ...goalWith('checkout', [item('a', 'Titles overlap', { done: true, doneBy: 'user' })]) }
+    goal.checklist = { ...goal.checklist, ticked: { 'gap:g1': true } }
+    const index = todoBacklinkIndex('delivery', [goal], { goalId: 'checkout', messages: [
+      { id: 'm1', kind: 'user', aboutItem: { id: 'a', title: 'Old title' } },
+      { id: 'm2', kind: 'user', aboutItem: { id: 'gap:g1', title: 'Write the doc' } },
+      { id: 'm3', kind: 'user', aboutItem: { id: 'gap:g2', title: 'Still open' } },
+      { id: 'm4', kind: 'assistant', aboutItem: { id: 'a', title: 'Titles overlap' } },
+      { id: 'm5', kind: 'user' },
+    ] })
+    expect([...index.keys()]).toEqual(['m1', 'm2', 'm3'])
+    expect(index.get('m1')).toEqual([{ workspaceId: 'delivery', goalId: 'checkout', itemId: 'a', title: 'Titles overlap', status: 'done', about: true }])
+    expect(index.get('m2')![0]).toMatchObject({ itemId: 'gap:g1', title: 'Write the doc', status: 'done' })
+    expect(index.get('m3')![0]).toMatchObject({ itemId: 'gap:g2', status: 'open' })
+  })
+
   it('maps each raising message to its items with their live status, across goals', () => {
     const index = todoBacklinkIndex('delivery', [
       goalWith('checkout', [

@@ -30,6 +30,15 @@ const canListen = (port) =>
     probe.listen(port, '127.0.0.1');
   });
 
+// Inside a cezar task worktree (a task's Preview runs `npm run dev` there), the user's own
+// cockpit is usually running from the same CEZ_HOME, and the singleton would hand this server
+// off to it: Preview then shows the installed release, not the branch. A per-worktree home
+// boots this checkout's own server; an explicit CEZ_HOME still wins.
+const devHome = !process.env.CEZ_HOME && repoRoot.split(path.sep).join('/').includes('/.ai/cezar/worktrees/')
+  ? path.join(repoRoot, '.ai', 'cezar', 'dev-home')
+  : undefined;
+if (devHome) console.log(`dev: task worktree — isolated cezar state in ${devHome}`);
+
 let apiPort = 4321;
 while (!(await canListen(apiPort))) apiPort++;
 if (apiPort !== 4321) console.log(`dev: port 4321 is taken (another cockpit?) — using ${apiPort}`);
@@ -41,7 +50,7 @@ const npmCli = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const devReviewSecret = randomBytes(32).toString('hex');
 const run = (script, extraArgs) => {
   const args = ['run', script, '--', ...extraArgs];
-  const env = { ...process.env, CEZ_API_PORT: String(apiPort), CEZ_DEV_REVIEW_SECRET: devReviewSecret };
+  const env = { ...process.env, ...(devHome ? { CEZ_HOME: devHome } : {}), CEZ_API_PORT: String(apiPort), CEZ_DEV_REVIEW_SECRET: devReviewSecret };
   return npmExecpath
     ? spawn(process.execPath, [npmExecpath, ...args], { cwd: repoRoot, stdio: 'inherit', env })
     : spawn(npmCli, args, { cwd: repoRoot, stdio: 'inherit', env, shell: process.platform === 'win32' });

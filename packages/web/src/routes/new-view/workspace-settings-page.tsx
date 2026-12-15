@@ -47,7 +47,7 @@ import {
 import { AddRepoMenu } from './add-repo'
 import { anchorTarget, useAnchorSeek } from './anchor-seek'
 import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
-import { NEW_VIEW_HOME, newWorkflowPath, workflowPath, workspaceMemoryPath, workspacePath, workspaceSettingsPath } from './paths'
+import { NEW_VIEW_HOME, newWorkflowPath, workflowPath, workspaceMemoryPath, workspaceChatPath, workspaceSettingsPath } from './paths'
 import {
   resolveWorkspaceProjects,
   useWorkspaceWorkflows,
@@ -86,11 +86,24 @@ export const NOTIFY_OPTIONS: ReadonlyArray<{ value: WorkspaceNotifyMode; label: 
   { value: 'off', label: 'Off' },
 ]
 
-/** "Propose merges" is on or off (F5 #2608): on stores `card`, and a stored `chip` reads as on. */
-export const MERGE_PROPOSAL_OPTIONS: ReadonlyArray<{ value: MergeProposalsMode; label: string }> = [
-  { value: 'card', label: 'On' },
+/** The Merges setting's three choices (#2608 kept `chip` storable: it reads as Ask first). */
+export const MERGE_MODE_OPTIONS: ReadonlyArray<{ value: Exclude<MergeProposalsMode, 'chip'>; label: string; hint: string }> = [
+  { value: 'off', label: 'Don’t propose', hint: 'Ready pull requests just show as ready.' },
+  { value: 'card', label: 'Ask first', hint: 'A merge card in the chat; it merges when you approve.' },
+  {
+    value: 'auto',
+    label: 'Merge automatically',
+    hint: 'Merges any pull request in your projects the manager is asked to merge, as you through GitHub. If GitHub blocks it, you get the merge card with the reason.',
+  },
+]
+/** The goal override's compact segments. */
+export const MERGE_PROPOSAL_OPTIONS: ReadonlyArray<{ value: Exclude<MergeProposalsMode, 'chip'>; label: string }> = [
+  { value: 'card', label: 'Ask first' },
+  { value: 'auto', label: 'Automatic' },
   { value: 'off', label: 'Off' },
 ]
+export const mergeModeOf = (mode: MergeProposalsMode | undefined): Exclude<MergeProposalsMode, 'chip'> =>
+  mode === undefined || mode === 'chip' ? 'card' : mode
 export const proposesMerges = (mode: MergeProposalsMode | undefined) => mode !== 'off'
 
 /** Calm two-column block matching the prototype's `.sblock`. */
@@ -294,7 +307,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
   return (
     <NewViewPage
       {...crumb}
-      back={{ to: workspacePath(workspace.id), label: workspace.name }}
+      back={{ to: workspaceChatPath(workspace.id), label: workspace.name }}
       slot="new-view-settings-page"
     >
       <div className="flex flex-col">
@@ -505,27 +518,70 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
           />
         </SettingsBlock>
 
-        {/* Propose merges (scenario merge-off) */}
+        {/* Merges (scenario merge-off) */}
         <SettingsBlock
           id="merges"
           highlighted={highlightedSection === 'merges'}
-          title="Propose merges"
-          description="When on, a goal asks in its chat before a ready pull request merges. When off, it doesn’t ask: the pull request just shows as ready. Each goal can override this."
+          title="Merges"
+          description="What happens when a pull request is ready. Each goal can override this."
         >
-          <label className="flex items-center justify-between gap-3 rounded-xl border border-border px-3 py-2.5 text-ui">
-            <span className="min-w-0 flex-1 font-medium text-foreground">{proposesMerges(mergeProposals) ? 'On' : 'Off'}</span>
-            <Switch
-              aria-label="Propose merges"
-              checked={proposesMerges(mergeProposals)}
-              disabled={update.isPending}
-              onCheckedChange={(on) =>
-                patchWorkspace(
-                  { mergeProposals: on ? 'card' : 'off' },
-                  on ? 'Goals will ask before merging.' : 'Goals won’t ask to merge; ready pull requests just show as ready.',
-                )
-              }
-            />
-          </label>
+          <div role="radiogroup" aria-label="Merges" className="overflow-hidden rounded-xl border border-border" data-slot="merge-mode">
+            {MERGE_MODE_OPTIONS.map((option) => {
+              const checked = mergeModeOf(mergeProposals) === option.value
+              return (
+                <label
+                  key={option.value}
+                  className={cn(
+                    'flex cursor-pointer gap-2.5 border-t border-border px-3 py-2.5 text-ui first:border-t-0',
+                    checked && 'bg-accent/40',
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="merge-mode"
+                    value={option.value}
+                    checked={checked}
+                    disabled={update.isPending}
+                    className="mt-0.5 size-4 shrink-0 accent-primary"
+                    onChange={() =>
+                      patchWorkspace(
+                        { mergeProposals: option.value },
+                        option.value === 'auto'
+                          ? 'Ready pull requests will merge automatically.'
+                          : option.value === 'card'
+                            ? 'Goals will ask before merging.'
+                            : 'Goals won’t ask to merge; ready pull requests just show as ready.',
+                      )
+                    }
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium text-foreground">
+                      {option.label}
+                      {option.value === 'card' && <span className="ml-1.5 text-label font-normal text-muted-foreground">default</span>}
+                    </span>
+                    <span className="block text-meta text-muted-foreground">{option.hint}</span>
+                  </span>
+                </label>
+              )
+            })}
+          </div>
+          {mergeModeOf(mergeProposals) === 'auto' && (
+            <label className="mt-2.5 flex cursor-pointer gap-2.5 text-ui" data-slot="merge-without-review">
+              <input
+                type="checkbox"
+                checked={workspace.mergeWithoutReview === true}
+                disabled={update.isPending}
+                className="mt-0.5 size-4 shrink-0 accent-primary"
+                onChange={(event) => patchWorkspace({ mergeWithoutReview: event.target.checked })}
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium text-foreground">Merge without a review approval</span>
+                <span className="block text-meta text-muted-foreground">
+                  Bypasses a missing review when your account may and every other branch rule is met. Off: a pull request waiting on a review keeps its merge card.
+                </span>
+              </span>
+            </label>
+          )}
         </SettingsBlock>
 
         {/* Workflows */}

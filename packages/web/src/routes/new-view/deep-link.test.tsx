@@ -65,17 +65,17 @@ describe('resolveNewViewDeepLink', () => {
   })
 
   it('(d) no question: the goal it belongs to, else the workspace', () => {
-    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, desktop([message]))).toBe('/ws/delivery')
+    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, desktop([message]))).toBe('/ws/delivery/chat')
     expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, desktop([{ ...message, goalId: 'ship-checkout' }])))
       .toBe('/ws/delivery/goals/ship-checkout')
-    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, phone([]))).toBe('/ws/delivery')
+    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, phone([]))).toBe('/ws/delivery/chat')
     expect(resolveNewViewDeepLink({ pathname: '/manager/delivery/goals/ship-checkout' }, desktop())).toBe('/ws/delivery/goals/ship-checkout')
   })
 
   it('ignores another workspace’s and settled items', () => {
     const other = item({ managerId: 'docs', questionKey: 'm:docs:msg-1', goalId: 'g' })
     const settled = { ...goalQuestion, settled: { why: 'work-ended', detail: 'answered elsewhere' } } as AttentionItem
-    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, desktop([other, settled]))).toBe('/ws/delivery')
+    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, desktop([other, settled]))).toBe('/ws/delivery/chat')
   })
 
   it('leaves new-view and shared pages alone', () => {

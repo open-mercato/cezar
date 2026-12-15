@@ -51,11 +51,12 @@ import {
 
 import { anchorTarget, useAnchorSeek } from './anchor-seek'
 import { useNewViewPhone } from './new-view-shell'
-import { goalMemoryPath, goalPath, workspacePath, workspaceSettingsPath } from './paths'
+import { goalMemoryPath, goalPath, workspaceHomePath, workspaceSettingsPath } from './paths'
 import { resolveWorkspaceProjects } from './use-workspace-workflows'
 import {
   AUTONOMY_OPTIONS,
   MERGE_PROPOSAL_OPTIONS,
+  mergeModeOf,
   NOTIFY_OPTIONS,
   SegmentedControl,
 } from './workspace-settings-page'
@@ -179,6 +180,7 @@ function GoalSettingsBody({
   onClose: () => void
 }) {
   const navigate = useNavigate()
+  const phone = useNewViewPhone()
   const { hash, state } = useLocation()
   const queryClient = useQueryClient()
   const detailQuery = useGoalDetail(workspace.id, open ? goalId : undefined)
@@ -236,7 +238,7 @@ function GoalSettingsBody({
       invalidate()
       setDeleteOpen(false)
       onClose()
-      void navigate(workspacePath(workspace.id), { replace: true })
+      void navigate(workspaceHomePath(workspace.id, phone), { replace: true })
     },
     onError: (error) => toast(errorMessage(error), { tone: 'danger' }),
   })
@@ -314,7 +316,7 @@ function GoalSettingsBody({
   const workspaceNotifyLabel =
     NOTIFY_OPTIONS.find((option) => option.value === workspaceNotify)?.label ?? workspaceNotify
   const workspaceMergeLabel =
-    MERGE_PROPOSAL_OPTIONS.find((option) => option.value === (workspaceMerges === 'chip' ? 'card' : workspaceMerges))?.label ?? workspaceMerges
+    MERGE_PROPOSAL_OPTIONS.find((option) => option.value === mergeModeOf(workspaceMerges))?.label ?? workspaceMerges
 
   const pausedWithGoalCount = goal.routineRefs.filter((ref) => ref.pausedWithGoal).length
 
@@ -436,11 +438,11 @@ function GoalSettingsBody({
       <PopoverSection
         id="merges"
         highlighted={highlightedSection === 'merges'}
-        title="Propose merges"
-        description="On: the goal asks in its chat before a ready pull request merges. Off: the pull request just shows as ready."
+        title="Merges"
+        description="Ask first: the goal asks in its chat before a ready pull request merges. Automatic: it merges as you, or asks when GitHub blocks it. Off: the pull request just shows as ready."
       >
         <SegmentedControl<GoalMergeProposalsSetting>
-          label="Goal propose merges"
+          label="Goal merges"
           value={mergeSetting}
           options={[
             { value: 'inherit', label: `Follow (${workspaceMergeLabel})` },

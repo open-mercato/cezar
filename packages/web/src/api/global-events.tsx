@@ -36,9 +36,10 @@ import {
   type UsageStore,
 } from './events'
 import { apiPath, getApiScope, queryScope } from '@open-mercato/cezar-api-client'
-import { queryKeys, useHealthSubscription, workspaceQueryKeys } from './queries'
+import { createAllTasksRefresher, queryKeys, useHealthSubscription, workspaceQueryKeys } from './queries'
 import { noteQuestionsMaybeChanged, questionKeys, useQuestionsSubscription } from './questions'
 import { attentionKeys, noteAttentionMaybeChanged } from './attention'
+import { attentionSkipKeys } from './attention-skips'
 import { ApiError, getHealth, getProjectRun } from './client'
 import { HIDDEN_STREAM_GRACE_MS, RUN_EVENT_BATCH_MS } from './run-events'
 import { hiddenTabAwaitsUiState, hiddenTabNeedsWorkspaceStream } from './hidden-stream'
@@ -158,6 +159,7 @@ function createRunsIndexRefresher(queryClient: QueryClient): {
   cancel: () => void
 } {
   let pending: ReturnType<typeof setTimeout> | undefined
+  const allTasks = createAllTasksRefresher(queryClient)
   const changed = new Map<string, Set<string>>()
   let unknownProject = false
   return {
@@ -172,6 +174,7 @@ function createRunsIndexRefresher(queryClient: QueryClient): {
       pending = setTimeout(() => {
         pending = undefined
         void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.runsIndex })
+        allTasks.poke()
         void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
         void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
         void queryClient.invalidateQueries({
@@ -192,6 +195,7 @@ function createRunsIndexRefresher(queryClient: QueryClient): {
     cancel() {
       clearTimeout(pending)
       pending = undefined
+      allTasks.cancel()
       changed.clear()
       unknownProject = false
     },
@@ -502,6 +506,7 @@ async function reconcile(queryClient: QueryClient): Promise<void> {
     // Events happened while we were disconnected, and the index is cross-project — nothing else
     // here covers it.
     workspaceQueryKeys.runsIndex,
+    workspaceQueryKeys.allTasks,
     newViewRunKeys.all,
     workspaceQueryKeys.dashboard,
     queryKeys.todos,
@@ -1006,6 +1011,9 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
         if (disposed || source !== current) return
         lastFrameAt = Date.now()
         noteAttentionMaybeChanged(queryClient)
+        if (queryClient.getQueryData(attentionSkipKeys.all) !== undefined) {
+          void queryClient.invalidateQueries({ queryKey: attentionSkipKeys.all })
+        }
       })
 
       current.addEventListener('provider-status', (event) => {

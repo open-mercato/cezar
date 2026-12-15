@@ -162,6 +162,7 @@ import type {
   ModelDiscoveryRunner,
   RunnerModelCatalogResponse,
   RunRecord,
+  RunsIndexQuery,
   RunsIndexResponse,
   StarCountPayload,
   DesignProxyRequest,
@@ -188,6 +189,7 @@ import type {
   StartTodoResponse,
   TodoItem,
   UiState,
+  PatchPromptTemplatesInput,
   WorkflowsResponse,
   WorkspaceConfigResponse,
   WorkspaceUiState,
@@ -756,7 +758,12 @@ export async function getProjectRuns(projectId: string, opts?: ReadOptions): Pro
  *  without knowing which project it lives in. Workspace-level like the registry, so it has no
  *  project-scoped spelling and never takes `queryScope()`. */
 export async function getRunsIndex(opts?: ReadOptions): Promise<RunsIndexResponse> {
-  return unwrap(await cez.api.v1.workspace['runs-index'].$get({}, init(opts)), '/workspace/runs-index')
+  return unwrap(await cez.api.v1.workspace['runs-index'].$get({ query: {} }, init(opts)), '/workspace/runs-index')
+}
+
+/** The All tasks view's page: filtered, cursor-paged and counted server-side (spec all-tasks Variant A). */
+export async function getRunsIndexPage(query: RunsIndexQuery, opts?: ReadOptions): Promise<RunsIndexResponse> {
+  return unwrap(await cez.api.v1.workspace['runs-index'].$get({ query: { paged: '1', ...query } }, init(opts)), '/workspace/runs-index')
 }
 
 export async function getRun(id: string, opts?: ReadOptions): Promise<ApiRun> {
@@ -1416,6 +1423,22 @@ export async function getGithubPrMergeState(
   )
 }
 
+/** A merge card's live head in its own project, with the commits since the head it pinned. */
+export async function getMergeCardHead(
+  projectId: string,
+  number: number,
+  since: string,
+  opts?: ReadOptions,
+): Promise<GithubPrMergeStateResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].github.prs[':number']['merge-state'].$get(
+      { param: { projectId, number: String(number) }, query: { since } },
+      init(opts),
+    ),
+    `/github/prs/${number}/merge-state`,
+  )
+}
+
 export async function mergeGithubPr(
   number: number,
   input: GithubMergeInput,
@@ -1928,12 +1951,19 @@ export async function archiveFinished(projectId: string = queryScope()): Promise
 export type BulkRunAction = 'cancel' | 'archive' | 'delete'
 
 /** The Tasks list's bulk Stop / Archive / Delete: one result per id (`ok`/`skipped`/`error`). */
-export async function bulkRunAction(action: BulkRunAction, ids: string[], projectId: string = queryScope()): Promise<BulkRunsResponse> {
+export async function bulkRunAction(
+  action: BulkRunAction,
+  ids: string[],
+  projectId: string = queryScope(),
+  // `keepalive` lets a tab-close flush (All tasks' pending Cancel) finish after the page is gone.
+  opts?: { keepalive?: boolean },
+): Promise<BulkRunsResponse> {
   const runs = cez.api.v1.p[':projectId'].runs
   const args = { param: { projectId }, json: { ids } }
-  const res = action === 'cancel' ? await runs['bulk-cancel'].$post(args)
-    : action === 'archive' ? await runs['bulk-archive'].$post(args)
-    : await runs['bulk-delete'].$post(args)
+  const init = opts?.keepalive ? { init: { keepalive: true } } : undefined
+  const res = action === 'cancel' ? await runs['bulk-cancel'].$post(args, init)
+    : action === 'archive' ? await runs['bulk-archive'].$post(args, init)
+    : await runs['bulk-delete'].$post(args, init)
   return unwrap(res, `/runs/bulk-${action}`)
 }
 
@@ -2836,6 +2866,20 @@ export async function putUiState(patch: UiState, projectId = queryScope()): Prom
       json: patch,
     }),
     '/ui-state',
+  )
+}
+
+/** Merge one session's prompt-template edits into the stored list (#2749). */
+export async function patchPromptTemplates(
+  patch: PatchPromptTemplatesInput,
+  projectId = queryScope(),
+): Promise<UiState> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['ui-state']['prompt-templates'].$patch({
+      param: { projectId },
+      json: patch,
+    }),
+    '/ui-state/prompt-templates',
   )
 }
 

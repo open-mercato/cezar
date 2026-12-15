@@ -43,10 +43,23 @@ export function attentionDecisionGoals(
         return goalsOf(managerId).find((goal) => goal.id === action.goalId)?.id;
       }
       if (action.type !== 'merge-pr') return undefined;
-      return matchingGoal(managerId, (_key, projectId, prNumber) =>
-        action.projectId === projectId && action.number === prNumber(),
-        (goal) => effectiveMergeProposals({ mergeProposals: mergeMode(managerId) }, goal) !== 'off',
-      );
+      const enabled = (goal: Goal) => effectiveMergeProposals({ mergeProposals: mergeMode(managerId) }, goal) !== 'off';
+      if (action.goalId) {
+        const direct = goalsOf(managerId).find((goal) => goal.id === action.goalId && enabled(goal));
+        return direct?.id;
+      }
+      const matched = goalsOf(managerId).filter((goal) => {
+        if (!enabled(goal)) return false;
+        if (goal.checklist?.mine?.some((item) =>
+          item.fixedIn?.goalPr?.projectId === action.projectId && item.fixedIn.goalPr.number === action.number)) {
+          return true;
+        }
+        return goalRunRefs(goal).some(({ projectId, runId }) => {
+          const run = runs.get(`${projectId}/${runId}`);
+          return run && action.projectId === projectId && action.number === goalTaskPr(run, prContext?.get(projectId))?.number;
+        });
+      });
+      return matched.length === 1 ? matched[0]?.id : undefined;
     },
   };
 }

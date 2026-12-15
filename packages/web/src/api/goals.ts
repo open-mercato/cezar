@@ -4,6 +4,7 @@ import {
   TASK_STATES,
   TASK_STATE_META,
   type AddGoalChecklistItemInput,
+  type ChatMessageLocation,
   type CreateGoalInput,
   type Goal,
   type GoalChecklist,
@@ -21,6 +22,8 @@ import {
   type GoalSummary,
   type GoalTaskEntry,
   type GoalTryVerdictInput,
+  type GoalItemDoneInput,
+  type GoalItemReopenResponse,
   type LinkGoalRoutineInput,
   type LinkGoalTaskInput,
   type ManagerMemoryResponse,
@@ -294,6 +297,22 @@ export async function updateGoalChecklistItem(
   )
 }
 
+/** A checklist row's Mark as done: ticked now; the server tells the manager after the Undo window. */
+export async function markGoalItemDone(managerId: string, goalId: string, itemId: string, input: GoalItemDoneInput): Promise<GoalResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].items[':itemId']['mark-done'].$post({ param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) }, json: input }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}/mark-done`),
+  )
+}
+
+/** Undo and Done's Reopen: cancels a notice still waiting, else tells the manager it is open again. */
+export async function reopenGoalItem(managerId: string, goalId: string, itemId: string, input: GoalItemDoneInput): Promise<GoalItemReopenResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].items[':itemId'].reopen.$post({ param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) }, json: input }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}/reopen`),
+  )
+}
+
 /** For you › Try it: Looks good / Not yet. Records the verdict; never ticks the item. */
 export async function sendGoalTryVerdict(
   managerId: string,
@@ -388,6 +407,35 @@ export async function deleteGoalMemory(
 }
 
 // ---- goal chat ------------------------------------------------------------------------------
+
+export function chatMessageLocationKey(managerId: string, messageId: string) {
+  return ['workspace', 'managers', managerId, 'chat-message', messageId] as const
+}
+
+/** Which thread holds this id: this goal, another goal, or the workspace chat. `404` when it is gone. */
+export async function locateChatMessage(
+  managerId: string,
+  messageId: string,
+  opts?: { signal?: AbortSignal },
+): Promise<ChatMessageLocation> {
+  return unwrap(
+    await managers()[':id']['chat-messages'][':messageId'].$get(
+      { param: { id: encodeURIComponent(managerId), messageId: encodeURIComponent(messageId) } },
+      { init: { signal: opts?.signal } },
+    ),
+    goalPath(managerId, `/chat-messages/${encodeURIComponent(messageId)}`),
+  )
+}
+
+export function useChatMessageLocation(managerId: string | undefined, messageId: string | undefined) {
+  return useQuery({
+    queryKey: managerId && messageId ? chatMessageLocationKey(managerId, messageId) : ['workspace', 'managers', 'none', 'chat-message'],
+    queryFn: ({ signal }) => locateChatMessage(managerId!, messageId!, { signal }),
+    enabled: Boolean(managerId && messageId),
+    retry: false,
+    staleTime: 30_000,
+  })
+}
 
 export async function getGoalMessages(
   managerId: string,

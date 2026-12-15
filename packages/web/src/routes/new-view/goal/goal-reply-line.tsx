@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { reviewReceiptError } from '@/api/review-receipts'
 import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-react'
-import { useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type TouchEvent } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject, type ReactNode, type TouchEvent } from 'react'
 import { Link } from 'react-router'
 
 import { updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
@@ -15,9 +15,10 @@ import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import { actionTitle, handoffQuestion, inlineReferenceText } from '@/lib/managers'
-import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, type DecideAction } from '@/routes/manager/manager-approval'
+import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, MovedHeadWarning, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm, otherAnswerText } from '@/routes/task-thread/ask-card'
+import { staleDraftsOf } from '@/routes/task-thread/ask-preview'
 import { AskStatusSlotContext } from '@/routes/task-thread/ask-revision'
 import { forgetAskPicks } from '@/routes/task-thread/ask-selections'
 import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
@@ -33,7 +34,7 @@ import type { Decision } from './goal-reply'
 import { useNewViewPhone } from '../new-view-shell'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
-import { useFoldSwipe, useQuestionFold } from './question-fold'
+import { noteQuestionMove, noteQuestionStep, settleQuestionMove, useFoldAnimation, useFoldSwipe, useQuestionEnter, useQuestionFold } from './question-fold'
 import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
 
@@ -56,6 +57,7 @@ export function replyLabel(decision: Decision): string {
   if (decision.action.type === 'split') return 'Belongs elsewhere?'
   if (decision.action.type === 'handoff') return 'Needs your call'
   if (decision.action.type === 'complete-goal') return 'Goal completion'
+  if (decision.action.type === 'cleanup-goals') return 'Clean up goals'
   return 'Needs your approval'
 }
 
@@ -66,6 +68,7 @@ export function replyPlaceholder(decision: Decision): string {
   if (decision.action.type === 'split') return 'Or say where it goes…'
   if (decision.action.type === 'handoff') return 'Or say what to do instead…'
   if (decision.action.type === 'complete-goal') return 'Or say what is still missing…'
+  if (decision.action.type === 'cleanup-goals') return 'Or say what to keep instead…'
   return 'Or say what you want instead…'
 }
 
@@ -144,8 +147,13 @@ function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = fals
 function MergeButtons({ decision, task, onDecide }: { decision: Action & { action: Extract<Action['action'], { type: 'merge-pr' }> }; task: GoalTask | undefined; onDecide: DecideAction }) {
   const [method, setMethod] = useState<NonNullable<typeof decision.action.method>>()
   const selectedMethod = method ?? decision.action.method
-  const [busy, setBusy] = useState<'approve' | 'reject' | false>(false)
-  const [error, setError] = useState<string>()
+  const [clicked, setBusy] = useState<'approve' | 'reject' | false>(false)
+  const [failed, setError] = useState<{ verdict: 'approve' | 'reject'; reason: string }>()
+  // Another tab (or a reload) mid-merge still shows it running.
+  const busy = clicked || (decision.status === 'running' ? 'approve' : false)
+  // GitHub's refusal is the server's: it wins over a local error, which only covers what the card never stored (#2763).
+  const error = decision.mergeError?.reason ?? (failed?.verdict === 'approve' ? failed.reason : undefined)
+  const rejectFailed = failed?.verdict === 'reject' ? failed.reason : undefined
   const inFlight = useRef(false)
   const decide = (verdict: 'approve' | 'reject') => {
     if (inFlight.current) return
@@ -156,7 +164,8 @@ function MergeButtons({ decision, task, onDecide }: { decision: Action & { actio
     void onDecide(decision.id, verdict, verdict === 'approve' && selectedMethod ? mergeChoice(decision.action, selectedMethod) : undefined)
       .catch((failure: unknown) => {
         const reason = errorText(failure)
-        setError(reason)
+        // "Already running": another tab started this merge, which may well succeed; it is no refusal.
+        if (!/already running/i.test(reason)) setError({ verdict, reason })
         toast(reason, { tone: 'danger' })
       })
       .finally(() => {
@@ -170,7 +179,7 @@ function MergeButtons({ decision, task, onDecide }: { decision: Action & { actio
         <MergeMethodSelect method={selectedMethod} onChange={setMethod} disabled={Boolean(busy)} className="max-md:w-full" />
         <Button size="sm" disabled={Boolean(busy) || !selectedMethod} data-slot="goal-merge-approve" className="max-md:w-full" onClick={() => decide('approve')}>
           <GitMergeIcon aria-hidden="true" />
-          {busy === 'approve' ? 'Merging…' : 'Approve and merge'}
+          {busy === 'approve' ? 'Merging…' : error ? 'Retry merge' : 'Approve and merge'}
         </Button>
         <Button size="sm" variant="outline" disabled={Boolean(busy)} data-slot="goal-merge-reject" className="max-md:w-full" onClick={() => decide('reject')}>Don’t merge</Button>
         {task?.prUrl ? (
@@ -179,8 +188,11 @@ function MergeButtons({ decision, task, onDecide }: { decision: Action & { actio
           </Button>
         ) : null}
       </div>
+      {decision.status === 'pending' ? <MovedHeadWarning action={decision.action} className="text-label" /> : null}
       {!selectedMethod ? <p data-slot="goal-merge-method-hint" className="text-meta text-muted-foreground">Choose a merge method first.</p> : null}
-      {error ? <p role="alert" data-slot="goal-merge-error" className="break-words text-label text-danger">{error}</p> : null}
+      {busy === 'approve' ? <p role="status" data-slot="goal-merge-running" className="text-meta text-muted-foreground">Merging on GitHub as you…</p>
+        : error ? <p role="alert" data-slot="goal-merge-error" className="break-words text-label text-danger">Not merged: {error}</p>
+          : rejectFailed ? <p role="alert" data-slot="goal-merge-reject-error" className="break-words text-label text-danger">Couldn’t close the card: {rejectFailed}</p> : null}
     </div>
   )
 }
@@ -387,7 +399,7 @@ type ShownCard = {
  * (the manager when none is named); its re-asked card with the new drafts
  * takes this one's place: answered there, it posts, and the decision closes with that answer.
  */
-function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, reviseAskId, onAnswerAsk, onAskManager, extraActions }: {
+function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, reviseAskId, onAnswerAsk, onAskManager, extraActions, staleDrafts }: {
   decision: Assistant
   ownerId: string
   /** What is shown until a revision lands: the decision's ask, a borrowed preview or the task's card. */
@@ -402,6 +414,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   onAskManager: (text: string) => Promise<unknown>
   /** The stack's Skip, in the card's own action bar. */
   extraActions?: ReactNode
+  staleDrafts?: ComponentProps<typeof AskForm>['staleDrafts']
 }) {
   const queryClient = useQueryClient()
   const scope = useContext(GoalScopeContext)
@@ -532,20 +545,55 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
         rereviewAskId={askId}
         newerCardHref={newerCardHref}
         extraActions={extraActions}
+        staleDrafts={staleDrafts}
       />
     </ManagerAskText>
   )
 }
 
+function NextQuestion({ onNext }: { onNext: () => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Button size="sm" variant="ghost" type="button" disabled={busy} data-slot="goal-receipt-next" className="shrink-0 whitespace-nowrap text-muted-foreground pointer-coarse:min-h-11"
+      onClick={() => {
+        setBusy(true)
+        void onNext().catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+      }}>
+      Next question →
+    </Button>
+  )
+}
+
 /** Receipts stay actionable in the transcript after Next, including failures that arrive later. */
-export function GoalReviewReceipt({ decision, showNext = false }: { decision: Assistant; showNext?: boolean }) {
+export function GoalReviewReceipt({ decision, showNext = false, onSkip }: {
+  decision: Assistant
+  showNext?: boolean
+  /** The stack's Skip; it joins the card's own action bar when the card is shown. */
+  onSkip?: ((decision: Assistant) => void | Promise<unknown>) | undefined
+}) {
   const scope = useContext(GoalScopeContext)
+  const queryClient = useQueryClient()
   const [editing, setEditing] = useState<string>()
   const receipt = decision.reviewPublishReceipt
   const ask = decision.ask
   if (!scope || !receipt) return null
   const editActive = receipt.status === 'failed' && receipt.retryable && editing === receipt.attemptId
   const reviewOnly = async () => { throw new Error(REVIEW_CHAT_REQUIRED) }
+  // Nothing posted, the comments went stale: the card itself warns and leads with Revise (#2818).
+  if (ask && receipt.status === 'failed' && receipt.retryable && receipt.staleComments?.length) {
+    const revise = async () => { await updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, { operation: 'redo', attemptId: receipt.attemptId }) }
+    // The stack's way on, as the receipt line offers it in every other state.
+    const next = showNext ? <NextQuestion onNext={() => {
+      noteQuestionMove(decision.id, 1)
+      return updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, { operation: 'next' })
+        .then((result) => { settleQuestionMove(decision.id, true); return result }, (error: unknown) => { settleQuestionMove(decision.id, false); throw error })
+    }} /> : null
+    return (
+      <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly}
+        staleDrafts={{ ...staleDraftsOf(receipt), onRevise: revise }}
+        extraActions={next || onSkip ? <>{next}{onSkip ? <SkipAsk decision={decision} onSkip={onSkip} /> : null}</> : undefined} />
+    )
+  }
   return (
     <div className="flex flex-col gap-2">
       <ReviewPublishReceiptLine id={decision.id} managerId={scope.workspaceId} goalId={scope.goalId} receipt={receipt} showNext={showNext}
@@ -584,10 +632,14 @@ function FoldedBar({ decision, label, onUnfold }: { decision: Decision; label: s
  * question and the manager's reason, its choices, and your own words in its input. Nothing is
  * stacked on it; the stream keeps a quiet "Asked you" marker where it was asked.
  */
-export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend, onPrev, onNext, draftKey, completion }: {
+export function GoalReplyLine({ decision, position, total, waiting, movable, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend, onPrev, onNext, draftKey, completion }: {
   decision: Decision
   position: number
   total: number
+  /** A merge being run is not counted (#2763): its line says how many cards still wait behind it instead. */
+  waiting?: number | undefined
+  /** Whether another card is there to move to; defaults to `total > 1`. */
+  movable?: boolean | undefined
   /** Move through the open questions (‹ ›, ←/→, a swipe); moving on keeps this one open. */
   onPrev?: (() => void) | undefined
   onNext?: (() => void) | undefined
@@ -607,16 +659,22 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
 }) {
   const scope = useContext(GoalScopeContext)
   const receipt = decision.kind === 'assistant' ? decision.reviewPublishReceipt : undefined
-  const label = `${replyLabel(decision)}${total > 1 ? ` · ${position} of ${total}` : ''}`
+  const label = `${replyLabel(decision)}${waiting !== undefined ? (waiting > 0 ? ` · ${waiting} more waiting` : '') : total > 1 ? ` · ${position} of ${total}` : ''}`
   const box = useRef<HTMLDivElement>(null)
-  const canMove = Boolean(onPrev && onNext) && total > 1
-  const prev = () => onPrev?.()
-  const next = () => onNext?.()
+  const canMove = Boolean(onPrev && onNext) && (movable ?? total > 1)
+  const prev = () => { if (!canMove) return; noteQuestionStep(decision.id, -1); onPrev?.() }
+  const next = () => { if (!canMove) return; noteQuestionStep(decision.id, 1); onNext?.() }
+  useQuestionEnter(box, decision.id)
   useQuestionKeys(box, canMove, prev, next)
   const swipe = useQuestionSwipe(canMove, prev, next)
-  // A phone folds the card to a slim bar so the chat behind it can be read first (item-f45f3b).
+  // The card folds to a slim bar so the chat behind it can be read first (item-f45f3b); a phone also swipes it.
   const phone = useNewViewPhone()
-  const [folded, setFolded] = useQuestionFold(decision.id, phone)
+  const [folded, setFoldedNow] = useQuestionFold(decision.id, true)
+  const captureFold = useFoldAnimation(box, folded)
+  const setFolded = (next: boolean) => {
+    if (next !== folded) captureFold()
+    setFoldedNow(next)
+  }
   const content = useRef<HTMLElement>(null)
   const foldSwipe = useFoldSwipe(phone, folded, setFolded, () => content.current)
   const draft = useChatDraft(draftKey)
@@ -647,7 +705,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
     freeSend = only ? (text) => send(otherAnswerText(only, text)) : send
     // A card asked before previews existed: never a lock, only its blind picks wait (#2616).
     if (receipt && scope) {
-      buttons = <GoalReviewReceipt decision={decision} showNext />
+      buttons = <GoalReviewReceipt decision={decision} showNext onSkip={onSkipAsk} />
       input = null
       freeSend = undefined
     } else if (publishesBlind(ask)) {
@@ -708,33 +766,31 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   const publish = Boolean(receipt) || (decision.kind === 'assistant' && hasPublishDrafts(decision.ask?.preview))
   const body = (
     <div ref={box} {...(phone ? touch : swipe)} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} data-folded={folded || undefined} className="flex min-h-0 w-full min-w-0 max-md:max-w-[100vw] flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card">
-      {phone ? (
-        folded ? (
-          <>
-            <FoldedBar decision={decision} label={label} onUnfold={() => setFolded(false)} />
-            {/* The reply line stays while folded: words typed here answer the card (item-42de31). */}
-            {freeSend ? (
-              <div data-slot="goal-reply-folded-input" className="px-3.5 pb-2.5">
-                <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={freeSend} locked={locked} />
-              </div>
-            ) : null}
-          </>
-        ) : (
-          <button type="button" data-slot="goal-reply-fold" aria-expanded="true" aria-label="Fold the question" title="Fold the question (or swipe down)" onClick={() => setFolded(true)} className="flex h-5 w-full shrink-0 items-end justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-6">
-            <span aria-hidden="true" className="h-1 w-9 rounded-full bg-[color-mix(in_srgb,var(--foreground)_28%,transparent)]" />
-          </button>
-        )
-      ) : null}
+      {folded ? (
+        <>
+          <FoldedBar decision={decision} label={label} onUnfold={() => setFolded(false)} />
+          {/* The reply line stays while folded: words typed here answer the card (item-42de31). */}
+          {freeSend ? (
+            <div data-slot="goal-reply-folded-input" className="px-3.5 pb-2.5">
+              <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={freeSend} locked={locked} />
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <button type="button" data-slot="goal-reply-fold" aria-expanded="true" aria-label="Fold the question" title={phone ? 'Fold the question (or swipe down)' : 'Fold the question'} onClick={() => setFolded(true)} className="flex h-5 w-full shrink-0 items-end justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-6">
+          <span aria-hidden="true" className="h-1 w-9 rounded-full bg-[color-mix(in_srgb,var(--foreground)_28%,transparent)]" />
+        </button>
+      )}
       {/* Hidden, not unmounted, while folded: picks and a half-typed answer survive the fold. */}
       {/* The pager stays put above the one scroller; a soft divider keeps scrolled drafts from bleeding under it. */}
-      <div hidden={folded} data-slot="goal-reply-head" className={cn('flex shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1 border-b border-border/60 px-4 pb-2.5', phone ? 'pt-1' : 'pt-3')}>
+      <div hidden={folded} data-slot="goal-reply-head" className="flex shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1 border-b border-border/60 px-4 pb-2.5 pt-1">
         <div className="flex min-w-0 items-center gap-1">
           <p data-slot="goal-reply-label" aria-live="polite" className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
           {canMove ? <QuestionNav onPrev={prev} onNext={next} /> : null}
         </div>
         {/* Top right, a quiet way to the switch, never a one-click off (user, 2 Dec); a phone shortens it. */}
         {scope && decision.kind === 'action' && decision.action.type === 'merge-pr' ? (
-          <Link to={`${workspaceSettingsPath(scope.workspaceId)}#merges`} aria-label="Stop proposing merges…" title="Stop proposing merges: workspace settings › Propose merges" data-slot="goal-reply-merge-settings" className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-label font-normal text-soft-foreground underline-offset-2 hover:text-foreground hover:underline">
+          <Link to={`${workspaceSettingsPath(scope.workspaceId)}#merges`} aria-label="Stop proposing merges…" title="Stop proposing merges: workspace settings › Merges" data-slot="goal-reply-merge-settings" className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-label font-normal text-soft-foreground underline-offset-2 hover:text-foreground hover:underline">
             <SettingsIcon aria-hidden="true" className="size-3" />
             <span>Stop proposing<span className="max-md:hidden"> merges…</span></span>
           </Link>

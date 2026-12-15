@@ -423,6 +423,14 @@ describe('the screen around the chat', () => {
 describe('parseInlineReferences', () => {
   const projects = [{ id: 'alpha', repoUrl: 'https://github.com/o/alpha' }, { id: 'beta' }]
 
+  it('still chips a number inside markdown link syntax, since card text is plain', () => {
+    expect(parseInlineReferences('See [PR #12](https://example.com/pull/12)', [{ id: 'alpha' }])).toEqual([
+      { kind: 'text', text: 'See [PR ' },
+      { kind: 'pr', projectId: 'alpha', number: 12 },
+      { kind: 'text', text: '](https://example.com/pull/12)' },
+    ])
+  })
+
   it('splits markers out of plain text', () => {
     expect(parseInlineReferences('Assess [[pr:alpha/2897]] for [[task:beta/run-1]].', projects)).toEqual([
       { kind: 'text', text: 'Assess ' },
