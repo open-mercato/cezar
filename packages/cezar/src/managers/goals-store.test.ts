@@ -244,6 +244,54 @@ describe('GoalsStore', () => {
     expect(page.messages[0]?.id).toBe(m1.id);
   });
 
+  it('parses an unchanged chat once and reads only an appended tail', () => {
+    const g = store.create('m1', { title: 'Cached chat' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'First note', '2026-12-01T10:01:00Z');
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const lines = () => parse.mock.calls.filter(([text]) => typeof text === 'string' && text.includes('"kind":"user"')).length;
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(lines()).toBe(1);
+
+      store.appendUserMessage('m1', g.id, 'Second note', '2026-12-01T10:02:00Z');
+      expect(store.allMessages('m1', g.id).map((m) => m.kind === 'user' && m.text)).toEqual(['First note', 'Second note']);
+      expect(lines()).toBe(2);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('rereads a chat restored in place, even one that grew past a line end it kept', () => {
+    const g = store.create('m1', { title: 'Restored chat' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'First note', '2026-12-01T10:01:00Z');
+    store.appendUserMessage('m1', g.id, 'Second note', '2026-12-01T10:02:00Z');
+    const two = store.snapshotGoalFiles('m1', g.id);
+    store.appendUserMessage('m1', g.id, 'Third note', '2026-12-01T10:03:00Z');
+    const three = store.snapshotGoalFiles('m1', g.id);
+
+    store.restoreGoalFiles('m1', g.id, two);
+    expect(store.allMessages('m1', g.id)).toHaveLength(2);
+    // Same length text, so the old end is still a newline: only the restore can say it changed.
+    store.restoreGoalFiles('m1', g.id, { chat: three.chat!.replace('First note', 'Fixed note') });
+    expect(store.allMessages('m1', g.id).map((m) => m.kind === 'user' && m.text)).toEqual(['Fixed note', 'Second note', 'Third note']);
+  });
+
+  it('never keeps a chat that ends mid-line', () => {
+    const g = store.create('m1', { title: 'Partial chat' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'Only note', '2026-12-01T10:01:00Z');
+    const path = join(store.goalDir('m1', g.id), 'chat.ndjson');
+    writeFileSync(path, readFileSync(path, 'utf8').trimEnd());
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(parse.mock.calls.filter(([text]) => typeof text === 'string' && text.includes('"kind":"user"'))).toHaveLength(2);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it('persists independent compaction refusals and retry tokens without touching existing rules', () => {
     const at = '2026-12-01T10:00:00Z';
     const a = store.create('m1', { title: 'Alpha guide' }, at);
@@ -334,6 +382,19 @@ describe('GoalsStore', () => {
     expect(again.id).toBe(g.id);
     expect(store.allMessages('m1', again.id)).toEqual([]);
     expect(store.session('m1', again.id)).toEqual({});
+  });
+
+  it('keeps a session\'s resume meta while the transcript is the same, and drops it with a new one', () => {
+    const g = store.create('m1', { title: 'Ship checkout' }, '2026-12-01T10:00:00Z');
+    store.saveSession('m1', g.id, 's1', 'claude|');
+    const meta = { startedAt: '2026-12-01T10:00:00Z', lastAt: '2026-12-01T10:05:00Z', turns: 1, contextTokens: 40_000, contextDigest: 'abc' };
+    store.saveSessionMeta('m1', g.id, 's1', meta);
+    store.saveSession('m1', g.id, 's1', 'claude|');
+    expect(store.session('m1', g.id).meta).toEqual(meta);
+    store.saveSessionMeta('m1', g.id, 'other', { ...meta, turns: 9 });
+    expect(store.session('m1', g.id).meta?.turns).toBe(1);
+    store.saveSession('m1', g.id, 's2', 'claude|');
+    expect(store.session('m1', g.id)).toEqual({ sessionId: 's2', sessionKey: 'claude|' });
   });
 
   it('merges a goal into another (moving tasks and routines and noting both chats) and persists checklist state', () => {
@@ -523,12 +584,18 @@ describe('GoalsStore', () => {
     expect(store.migrateRoutineChecklist(first, [], '2026-11-26T10:00:00.000Z').routineChecklistHistory).toEqual(first.routineChecklistHistory);
   });
 
-  it('refuses a checklist item past the cap instead of writing an unreadable goal', () => {
+  it('adds a 101st checklist item and more: a goal holds any number of items', () => {
     const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
-    store.update('m1', goal.id, { checklist: { mine: Array.from({ length: 100 }, (_, i) => ({ id: `mine:${i}`, title: `Item ${i}`, done: false })) } }, '2026-12-01T10:01:00Z');
-    const refused = store.addChecklistItem('m1', goal.id, { title: 'One more' }, '2026-12-01T10:02:00Z');
-    expect(refused).toMatchObject({ status: 409 });
-    expect(store.get('m1', goal.id)?.checklist?.mine).toHaveLength(100);
+    store.update('m1', goal.id, { checklist: { mine: Array.from({ length: 100 }, (_, i) => ({ id: `mine:${i}`, title: `Item ${i}`, done: i % 2 === 0 })) } }, '2026-12-01T10:01:00Z');
+    for (let i = 100; i < 250; i += 1) {
+      const added = store.addChecklistItem('m1', goal.id, { title: `Item ${i}` }, '2026-12-01T10:02:00Z');
+      expect(added).toMatchObject({ item: { title: `Item ${i}`, done: false } });
+    }
+    expect(store.get('m1', goal.id)?.checklist?.mine).toHaveLength(250);
+    // Survives a reload: the stored file still parses with every item.
+    const mine = new GoalsStore(() => {}).get('m1', goal.id)?.checklist?.mine ?? [];
+    expect(mine).toHaveLength(250);
+    expect(mine.at(-1)?.title).toBe('Item 249');
   });
 
   it('plain merge preserves source checklist metadata and leaves chat, memory and files on the done goal', () => {
@@ -622,16 +689,18 @@ describe('GoalsStore', () => {
     expect(fullMemResult?.unmovedMemory).toBe(1);
     expect(readMemory(store.goalDir('m1', fullMemTarget.id))?.pendingOverflow).toBeUndefined();
 
-    // When target is already at the checklist cap, overflow items stay on the source goal.
-    const fullTarget = store.create('m1', { title: 'Full target' }, at);
-    const overflowSource = store.create('m1', { title: 'Overflow source' }, at);
-    store.update('m1', fullTarget.id, {
+    // A target with 100+ items still takes every source item: there is no checklist cap.
+    const bigTarget = store.create('m1', { title: 'Big target' }, at);
+    const bigSource = store.create('m1', { title: 'Big source' }, at);
+    store.update('m1', bigTarget.id, {
       checklist: { mine: Array.from({ length: 100 }, (_, i) => ({ id: `t-${i}`, title: `T ${i}`, done: false })) },
     }, at);
-    store.addChecklistItem('m1', overflowSource.id, { title: 'Overflow item' }, at);
-    const capped = store.merge('m1', overflowSource.id, fullTarget.id, '2026-12-01T12:00:00.000Z');
-    expect(capped?.movedChecklistItems).toBe(0);
-    expect(capped?.merged.checklist?.mine?.map((item) => item.title)).toEqual(['Overflow item']);
+    store.addChecklistItem('m1', bigSource.id, { title: 'Extra item' }, at);
+    expect(store.canMergeAndDelete('m1', bigSource.id, bigTarget.id, at)).toEqual({ ok: true });
+    const moved = store.merge('m1', bigSource.id, bigTarget.id, '2026-12-01T12:00:00.000Z');
+    expect(moved?.movedChecklistItems).toBe(1);
+    expect(moved?.merged.checklist?.mine).toBeUndefined();
+    expect(store.get('m1', bigTarget.id)?.checklist?.mine).toHaveLength(101);
   });
 
   it('nonEmptyReasons detects chat history, memory, files, and finished or open checklist items while ignoring tmp/lock files', () => {

@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { access, link, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { access, link, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import {
-  githubReviewPrRef, hasReviewDraftBody, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, reviewPublishChoice, reviewPublishThreadsSchema, reviewRunPrPin,
+  githubReviewPrRef, hasReviewDraftBody, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, reviewPublishChoice, staleCommentsMessage, reviewPublishThreadsSchema, reviewRunPrPin,
   type GithubReviewThreads, type ReviewPublishFailure, type RunRecord,
 } from '@open-mercato/cezar-contract';
 import { ghEnv } from '../../core/gh-env.ts';
@@ -17,7 +17,7 @@ import { isReviewRun } from '../../managers/existing-work.ts';
 import { parsePrUrls, prRemoteMatch } from '../../workflows/pr-checkout.ts';
 import type { ApprovedReview, ReviewBinding, ReviewPostingOutcome, ReviewTargetHint } from '../../managers/review-publish-receipts.ts';
 import { fetchGithubReviewThreads, reviewThreadTarget } from './github-review-threads.ts';
-import { fetchPrFilePages } from './github.ts';
+import { fetchPrFilePages, GH_PR_DIFF_FILE_CAP } from './github.ts';
 import { readPublishedReview } from './review-publish-result.ts';
 
 type ForgeRequest = (host: string, method: 'GET' | 'POST', endpoint: string, body?: object) => Promise<string>;
@@ -47,11 +47,21 @@ const publishedReviewComment = z.object({
   pull_request_review_id: z.number(), path: z.string(), original_line: z.number(), side: z.enum(['LEFT', 'RIGHT']), body: z.string(),
 });
 const publishedComment = z.object({ id: z.number(), html_url: z.string(), body: z.string(), created_at: z.iso.datetime({ offset: true }) });
+const landedCommentSchema = publishedComment.extend({ user: z.object({ login: z.string() }).nullish() });
 const landedReviewSchema = z.object({
   id: z.number().int().positive(), state: z.string(), commit_id: z.string().nullish(),
   submitted_at: z.iso.datetime({ offset: true }).nullish(), user: z.object({ login: z.string() }).nullish(),
 });
 const LANDED_RECHECK_MS = 10 * 60_000;
+/**
+ * A claim this young with nothing written yet may belong to a copy still posting: it outlasts one
+ * attempt's longest write (two rate-limit waits of up to 2 min each, plus request timeouts).
+ */
+const CLAIM_BUSY_MS = 10 * 60_000;
+const CLAIM_CLOCK_SLACK_MS = 60_000;
+const CLAIM_BUSY = 'Another copy of this review is posting to this commit right now. Nothing more was sent. Wait a few seconds, then post again.';
+const NOT_POSTED = 'Nothing was posted: an earlier try on this commit never reached GitHub.';
+const REDONE = 'This review was replaced by a re-review of the new changes. Nothing was posted.';
 const threadReadbackQuery = `query($ids: [ID!]!) {
   nodes(ids: $ids) {
     ... on PullRequestReviewThread {
@@ -125,6 +135,46 @@ export class ReviewForgeNetworkError extends Error {}
 class ReviewPreflightRefusal extends Error {
   constructor(message: string, readonly failure: ReviewPublishFailure = 'unverified') { super(message); }
 }
+/** Selected comments that no longer resolve: the whole review stays unposted (task f3f1cd0b). */
+class StaleCommentsRefusal extends ReviewPreflightRefusal {
+  constructor(readonly stale: string[], readonly headMoved: boolean) {
+    super(staleCommentsMessage(stale, headMoved), 'refused');
+  }
+}
+
+export { staleCommentsMessage };
+
+/**
+ * `file:line` of each comment the diff does not resolve on its side. A file GitHub sent without a
+ * patch (too large, binary) is unknown, and so is one missing from a capped list: GitHub's 422 decides those.
+ */
+export function unresolvedReviewComments(
+  comments: readonly { path: string; line: number; side: 'LEFT' | 'RIGHT'; startLine?: number | undefined }[],
+  patches: ReadonlyMap<string, string | undefined>,
+  complete = true,
+): string[] {
+  return comments.filter(({ path, line, side, startLine }) => {
+    if (!patches.has(path)) return complete;
+    const patch = patches.get(path);
+    if (patch === undefined) return false;
+    return !hasPatchLine(patch, line, side) || (startLine !== undefined && !hasPatchLine(patch, startLine, side));
+  }).map(({ path, line }) => `${path}:${line}`);
+}
+
+/** The review task's continue text for stale comments: the cockpit's Re-review, naming what no longer matches. */
+export function reviseStaleCommentsRequest({ prUrl, headSha, staleComments, cardId }: {
+  prUrl: string; headSha: string; staleComments: readonly string[]; cardId?: string | undefined;
+}) {
+  return [
+    `Re-review this PR at the current head (${prUrl} at ${headSha}).`,
+    `These selected comments no longer match the pull request diff, so nothing was posted: ${staleComments.join(', ')}.`,
+    'Use the refreshed pull request checkout. Recheck each finding against the new changes: revise a comment that still applies onto a line in the current diff, and drop one the changes made obsolete.',
+    `Ask again with CEZ:ASK on the SAME card id${cardId ? ` "${cardId}"` : ''} with a new "preview". Keep draft ids only if they still apply to the current head.`,
+    'Keep the review read-only. Do not post anything to GitHub.',
+  ].join('\n');
+}
+
+const LINE_UNRESOLVED = /could not be resolved|pull_request_review_thread\.(?:line|start_line|path|position)|\bposition\b.*\binvalid\b/i;
 
 function rateLimit(error: unknown): error is ReviewForgeHttpError {
   return error instanceof ReviewForgeHttpError
@@ -264,8 +314,9 @@ function journalPath(project: ReviewPublishProject, receipt: Receipt) {
   return directory && join(directory, journalFilename(receipt));
 }
 
-async function hasLegacyClaim(project: ReviewPublishProject, receipt: Receipt) {
-  if (!receipt.projectId && !project.projectId) return false;
+/** The path of a pre-project-scoped claim for this PR and commit, if one exists. */
+async function hasLegacyClaim(project: ReviewPublishProject, receipt: Receipt): Promise<string | undefined> {
+  if (!receipt.projectId && !project.projectId) return undefined;
   const runs = join(project.dataDir, 'runs');
   const directories = await readdir(runs, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [];
@@ -275,14 +326,15 @@ async function hasLegacyClaim(project: ReviewPublishProject, receipt: Receipt) {
   // Journals from before project-scoped claims still block a duplicate for this PR and commit.
   for (const directory of directories) {
     if (!directory.isDirectory() || directory.name === '.review-publish' || !directory.name.endsWith('.review-publish')) continue;
+    const path = join(runs, directory.name, name);
     try {
-      await access(join(runs, directory.name, name));
-      return true;
+      await access(path);
+      return path;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
-  return false;
+  return undefined;
 }
 
 async function readJournal(path: string) {
@@ -409,14 +461,17 @@ export function createReviewPublishTask(
   }
 
   const reviewFile = z.object({ filename: z.string(), patch: z.string().optional() });
-  async function checkLocations(target: Target, comments: Draft['comments']) {
-    const files = z.array(reviewFile).parse(await fetchPrFilePages((page) => retry(() => request(target.host, 'GET',
-      `${pullEndpoint(target)}/files?per_page=100&page=${page}`), true)));
-    const patches = new Map(files.map(({ filename, patch }) => [filename, patch]));
-    const missing = comments.find(({ path, line, side }) => !hasPatchLine(patches.get(path), line, side));
-    if (missing) throw new ReviewPreflightRefusal(
-      `GitHub could not verify the selected comment at ${missing.path}:${missing.line} (${missing.side}) in the current diff. Deselect it or refresh the drafts.`, 'refused',
-    );
+  /** Selected comments the current PR diff does not resolve. An unreadable diff leaves GitHub's own 422 to decide. */
+  async function staleLocations(target: Target, comments: Draft['comments'], strict: boolean) {
+    let files: z.infer<typeof reviewFile>[];
+    try {
+      files = z.array(reviewFile).parse(await fetchPrFilePages((page) => retry(() => request(target.host, 'GET',
+        `${pullEndpoint(target)}/files?per_page=100&page=${page}`), true)));
+    } catch (error) {
+      if (strict) throw error;
+      return undefined;
+    }
+    return unresolvedReviewComments(comments, new Map(files.map(({ filename, patch }) => [filename, patch])), files.length < GH_PR_DIFF_FILE_CAP);
   }
 
   async function verify(receipt: Receipt, journal: Journal) {
@@ -478,7 +533,8 @@ export function createReviewPublishTask(
   // A failed post GitHub may have accepted anyway: the user's own review at that head settles it.
   // Logins and misses are cached so a chat read does not ask GitHub again (item-e188be).
   const logins = new Map<string, Promise<string | undefined>>();
-  const landedChecks = new Map<string, { at: number; result: Promise<ReviewPostingOutcome | undefined> }>();
+  type Landed = { reviewUrl: string; submittedAt?: string };
+  const landedChecks = new Map<string, { at: number; result: Promise<{ found?: Landed; failed?: true }> }>();
   function viewer(host: string) {
     let login = logins.get(host);
     if (!login) {
@@ -489,19 +545,23 @@ export function createReviewPublishTask(
     }
     return login;
   }
-  function landedReview(receipt: Receipt): Promise<ReviewPostingOutcome | undefined> {
+  function landedReview(receipt: Receipt, strict = false): Promise<Landed | undefined> {
+    return landedSearch(receipt, strict).then((answer) => answer.found);
+  }
+  /** A failed search is `failed`, never a miss: only a GitHub answer proves no review landed. */
+  function landedSearch(receipt: Receipt, strict = false): Promise<{ found?: Landed; failed?: true }> {
     const target = githubReviewPrRef(receipt.prUrl);
     if (receipt.status !== 'failed' || receipt.retryable || receipt.publication || !receipt.headSha || !target
       || (receipt.failure !== 'ambiguous' && receipt.forgeReviewId === undefined) || publishingDisabled()) {
-      return Promise.resolve(undefined);
+      return Promise.resolve({});
     }
-    const cached = landedChecks.get(receipt.attemptId);
+    const cached = strict ? undefined : landedChecks.get(receipt.attemptId);
     if (cached && Date.now() - cached.at < LANDED_RECHECK_MS) return cached.result;
     const head = receipt.headSha.toLowerCase();
     const earliest = Math.floor(Date.parse(receipt.startedAt) / 1000) * 1000;
-    const result = (async () => {
+    const search = (async () => {
       const login = await viewer(target.host);
-      if (!login) return undefined;
+      if (!login) throw new ReviewForgeNetworkError('GitHub did not name the signed-in account.');
       const found: z.infer<typeof landedReviewSchema>[] = [];
       for (let page = 1; page <= 3; page++) {
         const entries = z.array(landedReviewSchema).parse(JSON.parse(await retry(() => request(target.host, 'GET',
@@ -512,8 +572,10 @@ export function createReviewPublishTask(
         if (entries.length < 100) break;
       }
       const review = found.find((entry) => entry.id === receipt.forgeReviewId) ?? found[0];
-      return review ? { reviewUrl: `${target.url}#pullrequestreview-${review.id}`, ...(review.submitted_at ? { submittedAt: review.submitted_at } : {}) } : undefined;
-    })().catch(() => undefined);
+      return review ? { found: { reviewUrl: `${target.url}#pullrequestreview-${review.id}`, ...(review.submitted_at ? { submittedAt: review.submitted_at } : {}) } } : {};
+    })();
+    if (strict) return search;
+    const result = search.catch(() => ({ failed: true as const }));
     landedChecks.set(receipt.attemptId, { at: Date.now(), result });
     return result;
   }
@@ -525,7 +587,11 @@ export function createReviewPublishTask(
       const legacy = join(reviewPublishDir(project.dataDir, project.run.id), journalFilename(receipt));
       if (legacy !== path) journal = await readJournal(legacy);
     }
-    if (journal?.attemptId !== receipt.attemptId) return landedReview(receipt);
+    if (journal?.attemptId !== receipt.attemptId) {
+      const landed = await landedSearch(receipt);
+      // A search GitHub did not answer keeps the card uncertain rather than offering Post again.
+      return landed.found ?? (landed.failed ? undefined : neverWritten(project, receipt));
+    }
     const verified = await verify(receipt, journal).catch(() => undefined);
     if (!verified) return landedReview(receipt);
     if (journal.threads?.unconfirmed.length && journal.kind !== 'comment') {
@@ -534,6 +600,163 @@ export function createReviewPublishTask(
       journal.threads.unconfirmed = journal.threads.unconfirmed.filter((id) => !confirmed.includes(id));
     }
     return { ...verified, ...(journal.threads ? { threads: journal.threads } : {}) };
+  }
+
+  /**
+   * What an earlier attempt's claim on this PR and commit stands for (item-99a08a): the same review
+   * GitHub shows, one still being written, or one that never reached GitHub and no longer blocks.
+   */
+  async function priorClaim(receipt: Receipt, path: string, content: string | undefined): Promise<
+    { claim: 'posted'; outcome: { reviewUrl: string; submittedAt?: string } } | { claim: 'busy' | 'free' | 'pending' | 'redone' } | { claim: 'unknown'; reason: string }
+  > {
+    const [journal, age] = await Promise.all([
+      readJournal(path),
+      stat(path).then((info) => Date.now() - info.mtimeMs, () => undefined),
+    ]);
+    if (age === undefined) return { claim: 'free' };
+    if (!journal) return { claim: 'free' };
+    // A re-review continuing on a new head keeps this fence: the old review must not post, nor the task continue twice.
+    if (journal.kind === 'redo') return { claim: 'redone' };
+    const written = journal.reviewId ?? journal.pendingId ?? journal.commentId;
+    const sameKind = (journal.kind === 'comment') === (receipt.publication === 'pr-comment');
+    if (!written) {
+      if (age < CLAIM_BUSY_MS) return { claim: 'busy' };
+      // A different review or comment's claim: what it left on GitHub never makes this one posted.
+      if (!sameKind || (journal.content && content && journal.content !== content)) return { claim: 'free' };
+      // A write that died before its answer was saved: the user's own post since the claim settles it.
+      const since = new Date(Date.now() - age - CLAIM_CLOCK_SLACK_MS).toISOString();
+      try {
+        const found = receipt.publication ? await landedComment(receipt, since, journal.content)
+          : await landedReview({ ...receipt, status: 'failed', error: '', retryable: false, failure: 'ambiguous', startedAt: since }, true);
+        return found ? { claim: 'posted', outcome: found } : { claim: 'free' };
+      } catch (error) {
+        return { claim: 'unknown', reason: forgeReason(error) };
+      }
+    }
+    // A different review or comment already settled on this commit; it does not make this one posted.
+    if (!sameKind || (journal.content && content && journal.content !== content)) return { claim: 'free' };
+    try {
+      const verified = await verify({ ...receipt, status: 'failed', error: '', retryable: false, startedAt: new Date(0).toISOString() }, journal);
+      if (verified) return { claim: 'posted', outcome: verified };
+      const target = githubReviewPrRef(receipt.prUrl);
+      if (!target) return { claim: 'unknown', reason: 'The pull request address could not be read.' };
+      // Readback can fail on a post GitHub still has (edited, dismissed, many comments): that one is posted, never repeated.
+      if (journal.commentId) {
+        const left = publishedComment.parse(JSON.parse(await retry(() => request(target.host, 'GET',
+          `repos/${target.owner}/${target.repo}/issues/comments/${journal.commentId}`), true)));
+        return { claim: 'posted', outcome: { reviewUrl: left.html_url, submittedAt: left.created_at } };
+      }
+      const id = journal.reviewId ?? journal.pendingId;
+      const left = landedReviewSchema.parse(JSON.parse(await retry(() => request(target.host, 'GET',
+        `${pullEndpoint(target)}/reviews/${id}`), true)));
+      // GitHub keeps one pending review per author: a second one could never be created.
+      if (left.state === 'PENDING') return { claim: 'pending' };
+      return { claim: 'posted', outcome: { reviewUrl: `${target.url}#pullrequestreview-${id}`, ...(left.submitted_at ? { submittedAt: left.submitted_at } : {}) } };
+    } catch (error) {
+      if (error instanceof ReviewForgeHttpError && [404, 410].includes(error.status)) return { claim: 'free' };
+      return { claim: 'unknown', reason: forgeReason(error) };
+    }
+  }
+
+  /**
+   * An uncertain failure whose attempt left no claim never wrote to GitHub: every write follows the claim.
+   * Such a card, like one an earlier try's claim blocked, can post again (item-99a08a).
+   */
+  async function neverWritten(project: ReviewPublishProject, receipt: Receipt): Promise<ReviewPostingOutcome | undefined> {
+    const target = githubReviewPrRef(receipt.prUrl);
+    if (receipt.status !== 'failed' || receipt.retryable || (receipt.failure !== undefined && receipt.failure !== 'ambiguous')
+      || receipt.forgeReviewId !== undefined || receipt.forgeCommentId !== undefined || !target || !receipt.headSha || publishingDisabled()) {
+      return undefined;
+    }
+    const live = await livePullRequest(target).catch(() => undefined);
+    const state = live ? prState(live) : undefined;
+    if (state === 'merged') return fail('The pull request was merged. Nothing was posted from this card.', 'merged', false);
+    if (state === 'closed' && !receipt.publication) return fail('The pull request is closed. Nothing was posted.', 'closed');
+    if (live && state === 'open' && live.head.sha.toLowerCase() !== receipt.headSha.toLowerCase()) {
+      return {
+        ...fail('The pull request has new commits since this review. Nothing was posted. Re-review the new changes, or post this review on the commit it was written for.', 'moved'),
+        ...(project.run ? { redoHeadSha: live.head.sha } : {}),
+      };
+    }
+    return fail(NOT_POSTED, 'transient');
+  }
+
+  /** Claim this PR and commit, settling an earlier attempt's claim first. Answers the outcome when this attempt must not write. */
+  async function takeClaim(
+    project: ReviewPublishProject, receipt: Receipt, directory: string, path: string, journal: Journal, content: string | undefined,
+  ): Promise<ReviewPostingOutcome | undefined> {
+    for (let round = 0; ; round++) {
+      const legacy = await hasLegacyClaim(project, receipt);
+      if (!legacy) {
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        try {
+          await writeJournal(path, journal, true);
+          return undefined;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+      }
+      const held = legacy ?? path;
+      if (round) return fail(CLAIM_BUSY, 'transient');
+      const read = await readJournal(held);
+      // This attempt's own claim: it may have written, so only a readback settles it.
+      if (read?.attemptId === receipt.attemptId) {
+        return await reconcile(project, receipt) ?? fail('GitHub has not confirmed this attempt yet. Check status in a minute.', 'ambiguous', false);
+      }
+      const prior = await priorClaim(receipt, held, content);
+      if (prior.claim === 'posted') return prior.outcome;
+      if (prior.claim === 'busy') return fail(CLAIM_BUSY, 'transient');
+      if (prior.claim === 'redone') return fail(REDONE);
+      if (prior.claim === 'pending') {
+        return fail('An earlier try left a pending review on this pull request. Submit or delete it on GitHub, then post again.', 'transient');
+      }
+      if (prior.claim === 'unknown') {
+        return fail(`Could not check GitHub for an earlier try on this commit: ${prior.reason} Nothing was posted. Try again.`, 'transient');
+      }
+      if (!await releaseClaim(held, read)) {
+        return fail('The cockpit could not clear an earlier try on this commit. Check disk access and try again.', 'transient');
+      }
+    }
+  }
+
+  /** The viewer's own pull request comment with this content, created since the claim. */
+  async function landedComment(receipt: Receipt, since: string, content: string | undefined): Promise<Landed | undefined> {
+    const target = githubReviewPrRef(receipt.prUrl);
+    if (!target || !content) throw new ReviewForgeNetworkError('The earlier comment could not be identified.');
+    const login = await viewer(target.host);
+    if (!login) throw new ReviewForgeNetworkError('GitHub did not name the signed-in account.');
+    const endpoint = `repos/${target.owner}/${target.repo}/issues/${target.number}/comments?since=${encodeURIComponent(since)}&per_page=100`;
+    for (let page = 1; page <= 3; page++) {
+      const entries = z.array(landedCommentSchema).parse(JSON.parse(await retry(() => request(target.host, 'GET', `${endpoint}&page=${page}`), true)));
+      const found = entries.find((entry) => entry.user?.login.toLowerCase() === login.toLowerCase()
+        && Date.parse(entry.created_at) >= Date.parse(since) && digest(entry.body) === content);
+      if (found) return { reviewUrl: found.html_url, submittedAt: found.created_at };
+      if (entries.length < 100) return undefined;
+    }
+    throw new ReviewForgeNetworkError('Too many comments to check.');
+  }
+
+  /**
+   * Drop a claim only while it is still the one that was read. The rename is atomic, so of two copies
+   * releasing the same claim only one moves it, and a fresh claim moved by mistake is put back.
+   */
+  async function releaseClaim(path: string, read: Journal | undefined) {
+    const moved = `${path}.${randomUUID()}.release`;
+    try {
+      await rename(path, moved);
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+    const taken = await readJournal(moved);
+    try {
+      if (taken && read && taken.attemptId !== read.attemptId) {
+        await link(moved, path).catch(() => undefined);
+        return false;
+      }
+      return true;
+    } finally {
+      await rm(moved, { force: true }).catch(() => undefined);
+    }
   }
 
   async function bindLiveHead(target: Target): Promise<{ headSha: string; liveHead: true } | { error: string }> {
@@ -558,7 +781,7 @@ export function createReviewPublishTask(
     reconcile,
     async redo(
       task: ReviewTask, receipt: Failed, prepareWrite: PrepareReviewWrite,
-      continueTask: (head: { prUrl: string; headSha: string }) => { error: string } | undefined,
+      continueTask: (head: { prUrl: string; headSha: string; staleComments?: string[] }) => { error: string } | undefined,
     ): Promise<{ headSha: string } | { error: string }> {
       if (process.env.CEZ_DRY_RUN === '1') return { error: 'Review continuation is unavailable in dry-run mode.' };
       if (!receipt.redoHeadSha || !receipt.retryable) return { error: 'The new review commit could not be verified. Open the pull request.' };
@@ -571,31 +794,33 @@ export function createReviewPublishTask(
       const journal: Journal = { attemptId: receipt.attemptId, kind: 'redo' };
       let claimed = false;
       let continuing = false;
+      // A revise at the same head must not keep this commit's claim, or the revised drafts could never post.
+      let sameHead = false;
       try {
         const stillApproved = await prepareWrite();
         if (!stillApproved) return { error: 'This review approval expired. Open the latest card.' };
-        if (await hasLegacyClaim(task, receipt)) return { error: 'Check the existing review receipt before restarting.' };
-        await mkdir(directory, { recursive: true, mode: 0o700 });
-        await writeJournal(path, journal, true);
+        const held = await takeClaim(task, receipt, directory, path, journal, undefined);
+        if (held) return { error: 'reviewUrl' in held ? 'This review is already on GitHub for this commit. Check status to show it.' : held.error };
         claimed = true;
         const live = await livePullRequest(target);
-        if (prState(live) !== 'open' || live.head.sha.toLowerCase() === headSha.toLowerCase()) {
+        // Comments that no longer resolve are revised at the current head, moved or not.
+        const revise = (receipt.staleComments?.length ?? 0) > 0;
+        if (prState(live) !== 'open' || (!revise && live.head.sha.toLowerCase() === headSha.toLowerCase())) {
           return { error: 'GitHub did not verify an open pull request with a new head.' };
         }
         if (!stillApproved()) return { error: 'This review approval expired. Open the latest card.' };
+        sameHead = live.head.sha.toLowerCase() === headSha.toLowerCase();
         continuing = true;
-        const result = continueTask({ prUrl: target.url, headSha: live.head.sha });
+        const result = continueTask({ prUrl: target.url, headSha: live.head.sha, ...(revise ? { staleComments: receipt.staleComments! } : {}) });
         if (result) {
           continuing = false;
           return result;
         }
         return { headSha: live.head.sha };
       } catch (error) {
-        return { error: (error as NodeJS.ErrnoException).code === 'EEXIST'
-          ? 'A review is already recorded for this commit. Check the receipt or GitHub.'
-          : forgeReason(error) };
+        return { error: forgeReason(error) };
       } finally {
-        if (claimed && !continuing) await rm(path, { force: true }).catch(() => undefined);
+        if (claimed && (!continuing || sameHead)) await rm(path, { force: true }).catch(() => undefined);
       }
     },
     async run(project: ReviewPublishProject, approved: ApprovedReview, prepareWrite: PrepareReviewWrite): Promise<ReviewPostingOutcome> {
@@ -641,16 +866,11 @@ export function createReviewPublishTask(
         ...(selection ? { threads: { resolved: [], unconfirmed: selection.ids } } : {}),
       };
       try {
-        if (await hasLegacyClaim(project, receipt)) {
-          return fail('A review is already recorded for this commit. Check the receipt or GitHub.', 'ambiguous', false);
-        }
-        await mkdir(directory, { recursive: true, mode: 0o700 });
         // Claim before the first write. All cockpit processes and copies of the card share this fence.
-        await writeJournal(path, journal, true);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-          return await reconcile(project, receipt) ?? fail('A review is already recorded for this commit. Check the receipt or GitHub.', 'ambiguous', false);
-        }
+        const held = await takeClaim(project, receipt, directory, path, journal,
+          asComment ? digest(plainBody) : reviewDigest(payload.body, payload.comments));
+        if (held) return held;
+      } catch {
         return fail('The cockpit could not save a posting receipt. Check disk access and try again.');
       }
       const save = () => writeJournal(path, journal);
@@ -685,6 +905,9 @@ export function createReviewPublishTask(
           const { write, stillApproved } = await preflight(build, sameHead);
           // Keep the last synchronous authority check and dispatch in the same turn.
           if (!stillApproved()) throw new ReviewPreflightRefusal('This review approval expired. Open the latest card.', 'refused');
+          // Refresh the claim's age before each write, so a rate-limited try never reads as abandoned.
+          const now = new Date();
+          await utimes(path, now, now).catch(() => undefined);
           return request(target.host, 'POST', write.path, write.body);
         });
       };
@@ -711,9 +934,10 @@ export function createReviewPublishTask(
               else delete journal.content;
               await save();
             }
-            const checkLegacyLocations = receipt.liveHead && payload.comments.length > 0;
-            if (checkLegacyLocations) await checkLocations(target, payload.comments);
-            if (moved(pr) || selection || checkLegacyLocations) {
+            const stale = payload.comments.length ? await staleLocations(target, payload.comments, receipt.liveHead === true) : undefined;
+            if (stale?.length) throw new StaleCommentsRefusal(stale, moved(pr));
+            const checkLocations = stale !== undefined;
+            if (moved(pr) || selection || checkLocations) {
               live = await livePullRequest(target);
               const state = prState(live);
               if (state === 'closed') throw new ReviewPreflightRefusal('The pull request is closed.', 'closed');
@@ -747,7 +971,7 @@ export function createReviewPublishTask(
         // Only a proved preflight failure or explicit HTTP refusal can release a fresh claim.
         // An unknown write result or a known pending review is always readback-only.
         if ((error instanceof ReviewPreflightRefusal || refusedWrite(error)) && !journal.pendingId && !journal.reviewId && !journal.commentId) {
-          const released = await rm(path, { force: true }).then(() => true, () => false);
+          const released = await releaseClaim(path, journal);
           if (!released) return fail(detail, 'ambiguous', false);
           let failure = error instanceof ReviewPreflightRefusal ? error.failure : rateLimit(error) ? 'transient' : 'refused';
           if (error instanceof ReviewForgeHttpError && [404, 410, 422].includes(error.status)) {
@@ -757,6 +981,23 @@ export function createReviewPublishTask(
               else if (!asComment && live.state === 'closed' && live.merged === false) failure = 'closed';
               else if (live.state === 'open' && moved(live)) failure = 'moved';
             }
+          }
+          // GitHub names no comment in its 422, so every selected location is a suspect.
+          const unresolved = error instanceof StaleCommentsRefusal ? error.stale
+            : error instanceof ReviewForgeHttpError && error.status === 422 && !asComment && payload.comments.length
+              && LINE_UNRESOLVED.test(`${error.forgeReason ?? ''} ${error.message}`)
+              ? payload.comments.map(({ path, line }) => `${path}:${line}`) : undefined;
+          if (unresolved && failure !== 'closed' && failure !== 'merged') {
+            const headMoved = live ? moved(live) : false;
+            const message = error instanceof StaleCommentsRefusal ? detail
+              : `GitHub could not resolve the line of a selected comment (one of ${unresolved.join(', ')}).${headMoved ? ' The pull request changed since this review.' : ''} Nothing was posted.`;
+            return {
+              ...fail(message, failure),
+              staleComments: unresolved,
+              ...(headMoved ? { headMoved: true as const } : {}),
+              ...(error instanceof StaleCommentsRefusal ? {} : { staleUnsure: true as const }),
+              ...(run && live?.state === 'open' ? { redoHeadSha: live.head.sha } : {}),
+            };
           }
           return {
             ...fail(failure === 'closed' ? 'The pull request is closed.' : failure === 'merged' ? 'The pull request was merged.' : detail, failure, failure !== 'merged'),

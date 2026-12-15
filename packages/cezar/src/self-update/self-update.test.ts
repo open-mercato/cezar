@@ -149,6 +149,18 @@ describe('managed layout', () => {
     fakeInstall('0.15.1', '0.15.1', 'registry');
     expect(runsFromCheckout(versionEntry('0.15.1', env), env)).toBe(false);
   });
+
+  // Links are copies now: the manifest, not the realpath, says the code came from a checkout.
+  it('counts an installed copy of a linked checkout as running from a checkout, through `current` too', () => {
+    const id = '0.15.2+cez-def67890';
+    const entry = versionEntry(id, env);
+    mkdirSync(join(entry, '..'), { recursive: true });
+    writeFileSync(entry, '');
+    writeManifest(id, { version: '0.15.2', source: 'link', installedAt: '2026-09-25T10:00:00Z', checkout: '/x', branch: 'cez/def67890' }, env);
+    expect(runsFromCheckout(entry, env)).toBe(true);
+    activate(id, env);
+    expect(runsFromCheckout(currentEntry(env), env)).toBe(true);
+  });
 });
 
 describe('restart args', () => {

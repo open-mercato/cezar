@@ -285,6 +285,9 @@ export const worktreesResponseSchema = z.object({
   totalBytes: z.number().nullable(),
   keep: z.number(),
   idleDays: z.number(),
+  /** Present while a null `sizeBytes` is still being measured; absent once every size is known
+   *  or cannot be (no `du`, a failed one), so the panel knows when to stop polling. */
+  sizesPending: z.literal(true).optional(),
 });
 export type WorktreesResponse = z.infer<typeof worktreesResponseSchema>;
 

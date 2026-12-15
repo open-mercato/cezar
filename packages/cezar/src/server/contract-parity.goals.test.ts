@@ -76,6 +76,7 @@ describe('src/contract/goals.ts and routines.ts match the goals & routines route
     Assert<Mutual<z.infer<typeof goalChecklistItemResponseSchema>, InferResponseType<OneGoal['items'][':itemId']['try-verdict']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof goalResponseSchema>, InferResponseType<OneGoal['items'][':itemId']['mark-done']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof goalItemReopenResponseSchema>, InferResponseType<OneGoal['items'][':itemId']['reopen']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof goalResponseSchema>, InferResponseType<OneGoal['items'][':itemId']['tick']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof goalResponseSchema>, InferResponseType<OneGoal['checklist-order']['$patch'], 200>>>,
     Assert<Mutual<z.infer<typeof goalResponseSchema>, InferResponseType<OneGoal['items'][':itemId']['$delete'], 200>>>,
     Assert<Mutual<z.infer<typeof goalResponseSchema>, InferResponseType<OneGoal['routines']['$post'], 200>>>,

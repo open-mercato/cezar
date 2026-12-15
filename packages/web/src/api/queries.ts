@@ -1,4 +1,4 @@
-import { hashKey, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { hashKey, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { mergeProviderStatusResponse } from '@/lib/provider-status'
@@ -76,6 +76,7 @@ import {
   getRunHandoff,
   getRuns,
   getRunsIndex,
+  getRunsIndexPage,
   getImportableSkills,
   getImportableSkillsWhenReady,
   getSkills,
@@ -137,6 +138,7 @@ import { githubRepoBase } from '@/lib/tasks-table'
 import { normalizeTagsForDisplay } from '@/lib/project-tags'
 import type { ContinueOptions, RepoSyncAction } from './client'
 import type {
+  RunsIndexQuery,
   RunsIndexResponse,
   CheckoutProjectInput,
   ImpactSubjectInput,
@@ -494,6 +496,9 @@ export const workspaceQueryKeys = {
   /** The cross-project task index behind ⌘K. Workspace-led for the same reason the registry is:
    *  it answers for every project at once, so no scope owns it. */
   runsIndex: ['workspace', 'runs-index'] as const,
+  /** The All tasks view's pages and tab counts: their own prefix, so the run stream's ⌘K
+   *  invalidation never refetches every loaded page (see `refreshAllTasks`). */
+  allTasks: ['workspace', 'all-tasks'] as const,
   /** `~/.cezar/secrets/workspace.json` via `GET /api/v1/workspace/secrets` — metadata only. */
   secrets: ['workspace', 'secrets'] as const,
   /** `~/.cezar/ui-state.json` via `GET/PUT /api/workspace/ui-state` (step 2.7) — cross-project
@@ -1383,6 +1388,76 @@ export function useRuns<TData = ApiRun[]>(select?: (runs: ApiRun[]) => TData) {
  * open, and re-opening it seconds later should not re-ask the whole workspace. The active
  * project's rows come from `useRuns()` anyway, so the live half of the list is never this stale.
  */
+const allTasksPagesKey = [...workspaceQueryKeys.allTasks, 'pages'] as const
+/** The run stream refreshes All tasks at most this often; a click refreshes it at once. */
+export const ALL_TASKS_REFRESH_MS = 10_000
+
+/**
+ * The All tasks view's pages (spec all-tasks Variant A): newest activity first, filtered and
+ * counted on the server. `refreshAllTasks` keeps it fresh, throttled by `createAllTasksRefresher`.
+ */
+export function useRunsIndexPages(query: Omit<RunsIndexQuery, 'before' | 'paged'>, enabled = true) {
+  return useInfiniteQuery({
+    queryKey: [...allTasksPagesKey, query] as const,
+    queryFn: ({ pageParam, signal }) => getRunsIndexPage({
+      ...query,
+      ...(pageParam ? { before: pageParam } : {}),
+      ...(refreshSnapshot ? { snapshot: refreshSnapshot } : {}),
+    }, { signal }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => (page.hasMore && page.nextCursor ? page.nextCursor : undefined),
+    enabled,
+    staleTime: 30_000,
+  })
+}
+
+/** Set while a refresh refetches: every page it asks for names it, so the server scans once. */
+let refreshSnapshot: string | undefined
+let refreshCount = 0
+
+/**
+ * Refresh what All tasks shows now: every loaded page of each open list (tab counts ride on the
+ * first page). An infinite query refetches its pages in order, each from the fresh previous
+ * page's cursor, so a task that arrived at the top pushes rows down instead of dropping them off
+ * a page boundary, and no row shows twice. The run stream calls this through
+ * `createAllTasksRefresher` (at most every 10 s); lists nobody shows are only marked stale. Every
+ * page of one refresh, across the list and the Needs you strip, carries one `snapshot` id, so the
+ * server scans the workspace once for it.
+ */
+export async function refreshAllTasks(queryClient: QueryClient): Promise<void> {
+  refreshCount += 1
+  const id = `r${Date.now().toString(36)}${refreshCount.toString(36)}${Math.random().toString(36).slice(2, 8)}`
+  refreshSnapshot = id
+  try {
+    await queryClient.invalidateQueries({ queryKey: allTasksPagesKey })
+  } finally {
+    if (refreshSnapshot === id) refreshSnapshot = undefined
+  }
+}
+
+/** `refreshAllTasks` at most once per `ALL_TASKS_REFRESH_MS`, the last call trailing. */
+export function createAllTasksRefresher(queryClient: QueryClient, intervalMs = ALL_TASKS_REFRESH_MS, now = Date.now) {
+  let last = -Infinity
+  let trailing: ReturnType<typeof setTimeout> | undefined
+  const run = () => {
+    trailing = undefined
+    last = now()
+    void refreshAllTasks(queryClient)
+  }
+  return {
+    poke() {
+      if (trailing !== undefined) return
+      const wait = last + intervalMs - now()
+      if (wait <= 0) run()
+      else trailing = setTimeout(run, wait)
+    },
+    cancel() {
+      clearTimeout(trailing)
+      trailing = undefined
+    },
+  }
+}
+
 export function useRunsIndex(
   enabled = true,
   refetchIntervalMs?: number | ((data: RunsIndexResponse | undefined) => number | false),
@@ -1926,11 +2001,27 @@ export function useConfig() {
 /** The worktree management panel (#483). Invalidated by the global event stream when a run
  *  finishes or is reclaimed, so the on-disk list and total stay live while the panel is open. */
 export function useWorktrees() {
+  // Start of the current "sizes still measuring" episode; per mount, cleared when it ends.
+  const pendingSince = useRef<number | null>(null)
   return useQuery({
     queryKey: queryKeys.worktrees,
     queryFn: ({ signal }) => getWorktrees({ signal }),
+    // Focus refetch stays off (query-client defaults). Sizes come from the server's cached
+    // background `du`: poll only while it says one is still measuring, within a budget.
+    refetchInterval: (query) => {
+      if (!query.state.data?.sizesPending) {
+        pendingSince.current = null
+        return false
+      }
+      const now = Date.now()
+      pendingSince.current ??= now
+      return now - pendingSince.current < WORKTREE_SIZE_POLL_BUDGET_MS ? WORKTREE_SIZE_POLL_MS : false
+    },
   })
 }
+
+export const WORKTREE_SIZE_POLL_MS = 5_000
+const WORKTREE_SIZE_POLL_BUDGET_MS = 15 * 60_000
 
 export function useUiState() {
   return useQuery({
@@ -2224,11 +2315,13 @@ export function writePatchedRunToCaches(queryClient: QueryClient, updated: RunRe
  * keys on `projectId + id`, because a run id is only unique inside one project), and this
  * mutation knows a run only by id — deriving the project from the router would couple a data hook
  * to a `<Router>` that its own unit tests, and any non-routed caller, do not provide. Nothing is
- * observing the index while you are in a thread, so this costs no request: it simply means the
- * global page's next mount reads the truth instead of a stale snapshot.
+ * observing the index while you are in a thread, so this costs no request: the global page's
+ * next mount reads the truth instead of a stale snapshot. All tasks pages refetch only while
+ * the All tasks view is open.
  */
 function invalidateRunsIndex(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.runsIndex })
+  void refreshAllTasks(queryClient)
 }
 
 /**

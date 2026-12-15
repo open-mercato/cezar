@@ -5,7 +5,7 @@ import type { GoalChecklist } from '@/api/goals'
 import { Button } from '@/components/ui/button'
 import { taskStateText } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
-import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, isQuickTasksGoal, type GoalItemRemoval, type GoalChecklistFinalRole, type GoalItemWork, type GoalRoutineItem, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
+import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, isQuickTasksGoal, routineItemNeedsYou, type GoalItemRemoval, type GoalChecklistFinalRole, type GoalItemWork, type GoalRoutineItem, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
 
 import { goalDecisionPath, goalPath, goalTaskPath } from '../paths'
 import type { GoalSummary, GoalTask } from './goal-data'
@@ -181,11 +181,17 @@ export function deriveWhatsLeftItems(
   const tasksByKey = new Map(tasks.map((task) => [taskKey(task), task]))
 
   // Track which tasks and PRs are already represented by checklist items so derived PR/task rows
-  // never duplicate an existing item.
+  // never duplicate an existing item. Only an item whose linked run can implement the PR (not a
+  // review/verify run or a goal-pr child) takes over a `pr:<project>#<n>` row.
+  const reviewTitleRe = /^(re-?)?review\b/i
+  const isReviewTask = (task: Pick<GoalTask, 'workflow' | 'title'>) =>
+    /review|assess-impact/i.test(task.workflow) || reviewTitleRe.test(task.title.trim())
   const openMineByTask = new Map<string, string[]>()
   const openMineByPr = new Map<string, string[]>()
   const allMineTasks = new Set<string>()
-  const allMinePrs = new Set<string>()
+  const allEligibleMineTasks = new Set<string>()
+  const allEligibleMinePrs = new Set<string>()
+  const landedMinePrs = new Set<string>()
   const addId = (map: Map<string, string[]>, key: string, id: string) => {
     const list = map.get(key)
     if (list) list.push(id)
@@ -195,18 +201,26 @@ export function deriveWhatsLeftItems(
     if (dismissed[mine.id]) continue
     const work = goal.itemWork?.[mine.id]
     const linked = mine.task ? tasksByKey.get(taskKey(mine.task)) : undefined
+    if (mine.task) allMineTasks.add(taskKey(mine.task))
+    const gate = goalChecklistFinalRole(mine)
+    const canImplement = mine.task !== undefined && (
+      linked ? !isReviewTask(linked) : !work?.worker || !reviewTitleRe.test(work.worker.title.trim())
+    )
+    const eligible = gate !== 'review' && gate !== 'verify' && mine.doneBy !== 'goal-pr' && !mine.fixedIn && canImplement
+    if (!eligible) continue
+    const isDispatchedChild = Boolean(linked?.viaItem && linked.leadRunId)
     const minePrKeys = new Set<string>()
-    for (const pr of work?.prs ?? []) minePrKeys.add(prKey(pr))
-    if (linked?.prNumber !== undefined) minePrKeys.add(`${linked.projectId}#${linked.prNumber}`)
-    if (mine.fixedIn?.goalPr) minePrKeys.add(prKey(mine.fixedIn.goalPr))
-    if (mine.task) {
-      const key = taskKey(mine.task)
-      allMineTasks.add(key)
-      if (!mine.done) addId(openMineByTask, key, mine.id)
+    if (!isDispatchedChild) {
+      for (const pr of work?.prs ?? []) minePrKeys.add(prKey(pr))
+      if (linked?.prNumber !== undefined && !linked.viaItem) minePrKeys.add(`${linked.projectId}#${linked.prNumber}`)
     }
-    for (const key of minePrKeys) {
-      allMinePrs.add(key)
-      if (!mine.done) addId(openMineByPr, key, mine.id)
+    const key = taskKey(mine.task!)
+    allEligibleMineTasks.add(key)
+    if (!mine.done) addId(openMineByTask, key, mine.id)
+    for (const pr of minePrKeys) {
+      allEligibleMinePrs.add(pr)
+      if (!mine.done) addId(openMineByPr, pr, mine.id)
+      if (mine.done && mine.doneBy === 'landed') landedMinePrs.add(pr)
     }
   }
   const openRoutineTasks = new Set<string>()
@@ -234,14 +248,21 @@ export function deriveWhatsLeftItems(
   // 1. Pull requests (grouped by project#prNumber). A task reached only through an item is that item's line.
   // When an open item already links the task or carries the PR chip, attach the PR & merge-gate info
   // to that item instead of adding a duplicate `pr:<project>#<n>` row.
+  const mergedPrs = new Set<string>(landedMinePrs)
+  for (const task of tasks) {
+    if (task.prNumber !== undefined && task.prStatus === 'merged') mergedPrs.add(`${task.projectId}#${task.prNumber}`)
+  }
   const attachedPr = new Map<string, { pr: ItemPr; mergeLink?: string; sub?: string; linkedTaskState?: TaskState }>()
   const groups = groupCodeChanges(tasks.filter((task) => !task.viaItem && !task.viaRoutine), mergeLinks, prStatuses)
   for (const group of groups) {
     const id = `pr:${group.key}`
     if (dismissed[id]) continue
-    const forgeStatus = group.prStatus
+    const forgeStatus = group.prStatus ?? (mergedPrs.has(group.key) ? 'merged' : undefined)
     const ended = forgeStatus === 'merged' || forgeStatus === 'closed'
-    const endedAt = ended ? group.tasks.find((task) => task.prStatus === forgeStatus && task.prEndedAt)?.prEndedAt : undefined
+    const endedAt = ended
+      ? (group.tasks.find((task) => task.prStatus === forgeStatus && task.prEndedAt)?.prEndedAt
+        ?? tasks.find((task) => task.projectId === group.projectId && task.prNumber === group.prNumber && task.prStatus === forgeStatus && task.prEndedAt)?.prEndedAt)
+      : undefined
     // Closed PRs are history when verified. They never add an open checklist item.
     if (forgeStatus === 'closed' && (ticked[id] === false || (!endedAt && ticked[id] !== true))) continue
     const done = ticked[id] ?? ended
@@ -268,7 +289,7 @@ export function deriveWhatsLeftItems(
       continue
     }
     if (openRoutinePrs.has(group.key) || group.tasks.some((task) => openRoutineTasks.has(taskKey(task)))) continue
-    if (done && (allMinePrs.has(group.key) || group.tasks.some((task) => allMineTasks.has(taskKey(task))) || allRoutinePrs.has(group.key))) continue
+    if (done && (allEligibleMinePrs.has(group.key) || group.tasks.some((task) => allEligibleMineTasks.has(taskKey(task))) || allRoutinePrs.has(group.key))) continue
     items.push({
       id,
       title: goalPrChecklistTitle(goal.title, group.main, group.tasks),
@@ -357,7 +378,7 @@ export function deriveWhatsLeftItems(
       title: mine.title,
       done: mine.done,
       ...(doneAt ? { doneAt } : {}),
-      finalRole: goalChecklistFinalRole(mine),
+      finalRole: attached ? 'merge' : goalChecklistFinalRole(mine),
       ...(mine.doneBy ? { doneBy: mine.doneBy } : {}),
       ...(work ? { work } : {}),
       ...(attached ? {
@@ -398,10 +419,18 @@ export function deriveWhatsLeftItems(
     })
   }
 
+  // A PR row that only mirrors a PR another open item already carries adds nothing (item-4a914d).
+  // Only a routine's PR row: a goal task's PR row is the merge step (#2774), and a row waiting
+  // on the user's decision is its own work.
+  const isPrMirror = (item: WhatsLeftItem) => item.routine !== undefined && !item.done && item.id.startsWith('pr:') && item.pr !== undefined
+    && !item.decisionHref && !routineItemNeedsYou(item.routine) && item.routine.state !== 'failed'
+  const carriedPrs = new Set(items.flatMap((item) => item.done || isPrMirror(item)
+    ? []
+    : [...(item.pr ? [item.pr] : []), ...(item.work?.prs ?? [])].map(prKey)))
   const uniqueItems: WhatsLeftItem[] = []
   const seenIds = new Set<string>()
   for (const item of items) {
-    if (seenIds.has(item.id)) continue
+    if (seenIds.has(item.id) || (isPrMirror(item) && carriedPrs.has(prKey(item.pr!)))) continue
     seenIds.add(item.id)
     uniqueItems.push(item)
   }

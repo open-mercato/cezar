@@ -283,6 +283,8 @@ A new session starts from:
 
 The manager can read older messages with `cez-manager history` and a task's details with `cez-manager task`.
 
+A manager can also look at a task's work before it is pushed. `cez-manager task <run>` prints the task's worktree path, its head commit and its assets, such as an HTML page it published, each with a path the manager opens with Read. `cez-manager task files <run>` lists the files the task changed against its base, committed or not, and `cez-manager task log <run> --limit 20 --grep "<text>"` shows its recent messages, newest last. The manager can read task worktrees and assets of its connected projects, but never writes to them.
+
 Open the manager's gear menu and select **Memory…** to see, edit, add or delete entries. The manager saves an entry when you tell it something it should keep. Memory holds at most 40 entries and 6 KB. A Claude manager's earlier Claude Code memory is imported once, and Claude Code's own memory is then switched off for it, so there is one memory, the same on every agent.
 
 > **Good to know**: Memory is for lasting preferences and decisions, not task results. Tasks keep their own reports, and the manager looks them up when it needs them.

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -118,6 +119,7 @@ describe('ManagerEngine', () => {
       costVisible: () => true,
       runnerFor: () => backend.runner,
       retryDelayMs: 0,
+      followupCoalesceMs: 2_000,
       request: async (path, init) => {
         requests.push({ path, method: init?.method ?? 'GET', ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}) });
         if (path.includes('/merge-state')) {
@@ -2877,6 +2879,17 @@ describe('ManagerEngine', () => {
       expect(raised).toEqual([[store.get(id)!.name, 'Task blocked on you']]);
     });
 
+    it('points the notification at the chat that raised it', async () => {
+      const targets: unknown[] = [];
+      const engine = makeEngine({ notifySystem: (_title: string, _body: string, target?: string) => targets.push(target) });
+      const id = await create(engine, 0);
+      backend.scripts.push(say('MANAGER:IMPORTANT Synthetic headline\nSynthetic body.'));
+      engine.send(id, 'hi');
+      await settled(engine);
+      vi.advanceTimersByTime(3_000);
+      expect(targets).toEqual([`/manager/${id}`]);
+    });
+
     it('a turn started from a relay request reads the unscoped value, and its alert still fires', async () => {
       let scoped: boolean | undefined;
       let turnScoped: boolean | undefined;
@@ -3080,6 +3093,102 @@ describe('ManagerEngine', () => {
       expect(cold.userPrompt).toContain('You: On it.');
       expect(cold.userPrompt).toContain('cez-manager history');
       expect(store.state(id).sessions.chat).toMatchObject({ turns: 1 });
+    });
+
+    it('a goal thread follows the same rule: warm resumes, idle hour or 100k context starts over', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ now: () => clock, goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Ship the drafts view' }, '2026-11-21T07:00:00.000Z');
+      const goalTurn = async (text: string, answer: Script) => {
+        backend.scripts.push(answer);
+        engine.sendGoalMessage(id, goal.id, text);
+        await settled(engine);
+        return backend.specs.at(-1)!;
+      };
+      expect((await goalTurn('first', reply('One.'))).resume).toBeUndefined();
+      clock += 10 * 60_000;
+      expect((await goalTurn('second', reply('Two.', 120_000))).resume).toBe(true);
+      expect(goals.session(id, goal.id).meta).toMatchObject({ turns: 2, contextTokens: 120_000 });
+      clock += 60_000;
+      const big = await goalTurn('third', reply('Three.'));
+      expect(big.resume).toBeUndefined();
+      expect(big.userPrompt).toContain('This is a new session');
+      expect(goals.session(id, goal.id).meta).toMatchObject({ turns: 1, contextTokens: 30_000 });
+      clock += 56 * 60_000;
+      expect((await goalTurn('fourth', reply('Four.'))).resume).toBeUndefined();
+    });
+
+    it('a resumed goal turn drops the guidance it already saw and sends the goal context again only when it changed', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ now: () => clock, goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Ship the drafts view' }, '2026-11-21T07:00:00.000Z');
+      const goalTurn = async (text: string) => {
+        backend.scripts.push(reply('ok'));
+        engine.sendGoalMessage(id, goal.id, text);
+        await settled(engine);
+        clock += 60_000;
+        return backend.specs.at(-1)!.userPrompt ?? '';
+      };
+      const first = await goalTurn('first');
+      expect(first).toContain('When the user raises a new problem in this chat');
+      expect(first).toContain('Goal: Ship the drafts view (id: ');
+      const same = await goalTurn('second');
+      expect(same).not.toContain('When the user raises a new problem in this chat');
+      expect(same).toContain(`Goal: Ship the drafts view (id: ${goal.id}, unchanged since your previous turn`);
+      expect(same).toContain('second');
+      goals.addChecklistItem(id, goal.id, { title: 'Phone row' }, '2026-11-21T08:30:00.000Z');
+      const changed = await goalTurn('third');
+      expect(changed).toContain('(open) Phone row');
+      expect(changed).not.toContain('unchanged since your previous turn');
+      expect(changed).not.toContain('When the user raises a new problem in this chat');
+      expect(await goalTurn('fourth')).toContain('unchanged since your previous turn');
+    });
+
+    it('a goal turn that failed leaves the next resumed turn the changed context in full', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ now: () => clock, goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Ship the drafts view' }, '2026-11-21T07:00:00.000Z');
+      const goalTurn = async (text: string, answer: Script) => {
+        backend.scripts.push(answer);
+        engine.sendGoalMessage(id, goal.id, text);
+        await settled(engine);
+        clock += 60_000;
+        return backend.specs.at(-1)!.userPrompt ?? '';
+      };
+      await goalTurn('first', reply('ok'));
+      goals.addChecklistItem(id, goal.id, { title: 'Phone row' }, '2026-11-21T08:30:00.000Z');
+      expect(await goalTurn('second', { play: (emit) => { emit({ type: 'usage-status', status: { contextTokens: 31_000 } }); emit({ type: 'error', message: 'boom' }); } })).toContain('(open) Phone row');
+      const after = await goalTurn('third', reply('ok'));
+      expect(backend.specs.at(-1)?.resume).toBe(true);
+      expect(after).toContain('(open) Phone row');
+      expect(after).not.toContain('unchanged since your previous turn');
+    });
+
+    it('a session a goal routine started gets the goal guidance on the next chat or follow-up turn', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ now: () => clock, goalsStore: goals });
+      const id = await create(engine, 0);
+      await engine.update(id, { jobs: [{ id: 'j1', name: 'Sweep', prompt: 'Check the open drafts', everyMinutes: 1440, enabled: true }] });
+      const goal = goals.create(id, { title: 'Ship the drafts view' }, '2026-11-21T07:00:00.000Z');
+      goals.linkRoutine(id, goal.id, { kind: 'manager-job', jobId: 'j1' }, '2026-11-21T07:00:00.000Z');
+      backend.scripts.push(reply('Swept.'));
+      await engine.runJob(id, 'j1');
+      await settled(engine);
+      expect(backend.specs[0]?.userPrompt).not.toContain('When the user raises a new problem in this chat');
+      clock += 5 * 60_000;
+      backend.scripts.push(reply('ok'));
+      engine.sendGoalMessage(id, goal.id, 'and now?');
+      await settled(engine);
+      expect(backend.specs[1]?.resume).toBe(true);
+      expect(backend.specs[1]?.userPrompt).toContain('When the user raises a new problem in this chat');
+      clock += 60_000;
+      backend.scripts.push(reply('ok'));
+      engine.sendGoalMessage(id, goal.id, 'next?');
+      await settled(engine);
+      expect(backend.specs[2]?.userPrompt).not.toContain('When the user raises a new problem in this chat');
     });
 
     it('in a trial copy, never resumes a session that came with the copy, only one the trial started (TRY-ON-MY-DATA.md)', async () => {
@@ -3685,7 +3794,10 @@ describe('ManagerEngine', () => {
       expect(await engine.sendGoalUserMessage(id, goal.id, 'What’s the status of “Write the guide”?', undefined, [], false, false, undefined, aboutItem)).toHaveProperty('message');
       await vi.waitFor(() => expect(backend.open).toHaveLength(1));
       expect(goals.allMessages(id, goal.id).find((message) => message.kind === 'user')).toMatchObject({ text: 'What’s the status of “Write the guide”?', aboutItem });
-      expect(backend.specs[0]?.userPrompt).toContain('(Checklist item item-abc123.)');
+      // Ask for status runs in the item's own goal and names the command that ticks it.
+      expect(backend.specs[0]?.userPrompt).toContain('Checklist item item-abc123 of this goal');
+      expect(backend.specs[0]?.userPrompt).toContain('cez manager goal item done item-abc123');
+      expect(backend.specs[0]?.env?.CEZ_GOAL_ID).toBe(goal.id);
       backend.open[0]?.finish();
       await settled(engine);
       await engine.sendGoalUserMessage(id, goal.id, 'Own note', undefined, [], true, false, undefined, aboutItem);
@@ -4786,6 +4898,7 @@ describe('ManagerEngine', () => {
         const first = await engine.propose(id, { action: merge, reason: 'Green.' });
         const again = await engine.propose(id, { action: merge, reason: 'Still green.' });
         if ('error' in first || 'error' in again) throw first;
+        // A repeat that is not the user's turn reuses the card and keeps its words (#2780).
         expect(again).toEqual({ actionId: first.actionId, status: 'pending' });
         expect(store.message(id, first.actionId)).toMatchObject({ reason: 'Green.' });
         expect(actions(id)).toHaveLength(1);
@@ -7458,6 +7571,31 @@ describe('ManagerEngine', () => {
       expect(store.state(id).followups).toEqual([]);
     });
 
+    it('a goal task settling twice in the warm window: the second follow-up drops the guidance and says the context is unchanged', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = followedEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Ship the parser' }, '2026-12-01T10:00:00.000Z');
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Parse the header', goalId: goal.id })).toMatchObject({ goal: { id: goal.id } });
+      const settle = async (seconds: number, count: number) => {
+        finalMessage('new-run', `Pass ${count} is in.`);
+        const done = run({ id: 'new-run', title: 'Parse the header', status: 'review', finishedAt: later(seconds) });
+        runs = [done];
+        backend.scripts.push(say(`Noted pass ${count}.`));
+        engine.taskChanged('alpha', dataDir(), done, () => undefined);
+        await vi.waitFor(() => expect(backend.specs).toHaveLength(count), { timeout: 5_000 });
+        await settled(engine);
+      };
+      await settle(1, 1);
+      await settle(2, 2);
+      expect(prompts()[0]).toContain('Tasks linked to this goal changed state');
+      expect(prompts()[0]).toContain('When the user raises a new problem in this chat');
+      expect(backend.specs[1]?.resume).toBe(true);
+      expect(prompts()[1]).toContain('Tasks linked to this goal changed state');
+      expect(prompts()[1]).not.toContain('When the user raises a new problem in this chat');
+      expect(prompts()[1]).toContain(`Goal: Ship the parser (id: ${goal.id}, unchanged since your previous turn`);
+    });
+
     describe('a goal task reports in the goal chat (item-f3b833)', () => {
       const goalCards = (goals: GoalsStore, id: string, goalId: string) =>
         goals.allMessages(id, goalId).filter((message): message is Extract<ManagerMessage, { kind: 'assistant' }> => message.kind === 'assistant' && message.taskReport !== undefined);
@@ -7581,6 +7719,50 @@ describe('ManagerEngine', () => {
       engine.send(id, 'Approve: Need more info', [], first.id);
       await settled(engine);
       expect(assistants(id).at(-1)).toMatchObject({ ask, sourceTasks: [{ projectId: 'alpha', runId: 'new-run' }] });
+    });
+
+    it('a turn may Read task worktrees and assets kept outside the project root, after the roots', async () => {
+      const outside = mkdtempSync(join(tmpdir(), 'cez-manager-outside-'));
+      try {
+        const tree = join(outside, 'tree');
+        const data = join(outside, 'data');
+        mkdirSync(tree);
+        mkdirSync(join(data, 'artifacts'), { recursive: true });
+        runs.push(run({ id: 'outside-task', worktreePath: tree }));
+        const engine = makeEngine({ projects: async () => [{ ...connected, root, dataDir: data, runs: () => runs }] });
+        const id = await create(engine, 0);
+        engine.send(id, 'What did the task make?');
+        await settled(engine);
+        expect(backend.specs[0]?.additionalDirectories).toEqual([root, join(data, 'artifacts'), tree]);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+
+    it('task detail, files and log read a task\'s worktree, assets and messages', async () => {
+      const tree = join(root, '.ai', 'cezar', 'worktrees', 'tree-task');
+      mkdirSync(tree, { recursive: true });
+      const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: tree, encoding: 'utf8' });
+      git('init', '-q', '-b', 'main');
+      writeFileSync(join(tree, 'a.txt'), 'one\n');
+      git('add', '.');
+      git('commit', '-qm', 'base');
+      git('checkout', '-qb', 'cez/tree');
+      writeFileSync(join(tree, 'page.scenarios.tsx'), 'export const scenarios = [];\n');
+      const assets = join(dataDir(), 'artifacts', 'tree-task');
+      mkdirSync(assets, { recursive: true });
+      writeFileSync(join(assets, 'design.html'), '<title>Synthetic design</title>');
+      finalMessage('tree-task', 'Added the scenarios.');
+      runs.push(run({ id: 'tree-task', worktreePath: tree, branch: 'cez/tree', baseBranch: 'main' }), run({ id: 'gone-task', worktreePath: join(root, 'gone'), baseBranch: 'main' }));
+      const engine = followedEngine();
+      const id = await create(engine, 0);
+      const detail = await engine.taskDetail(id, 'alpha', 'tree-task');
+      expect(detail).toMatchObject({ worktreePath: tree, branch: 'cez/tree', head: expect.stringMatching(/^[0-9a-f]{40}$/), assets: [{ name: 'design.html', kind: 'html', title: 'Synthetic design', path: join(assets, 'design.html') }] });
+      expect(await engine.taskFiles(id, 'alpha', 'tree-task')).toMatchObject({ worktreePath: tree, files: [{ path: 'page.scenarios.tsx', status: '?', absolutePath: join(tree, 'page.scenarios.tsx') }] });
+      expect(await engine.taskFiles(id, 'alpha', 'gone-task')).toMatchObject({ status: 409 });
+      expect(await engine.taskFiles(id, 'beta', 'tree-task')).toMatchObject({ status: 403 });
+      expect(await engine.taskLog(id, 'alpha', 'tree-task', { grep: 'scenarios' })).toMatchObject({ messages: [{ role: 'assistant', text: expect.stringContaining('Added the scenarios.') }] });
+      expect(await engine.taskLog(id, 'alpha', 'missing', {})).toMatchObject({ status: 404 });
     });
 
     it('tracks a task discovered by a detail tool during an ordinary chat', async () => {

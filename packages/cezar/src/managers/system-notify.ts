@@ -67,7 +67,35 @@ export function systemNotifyCommand(title: string, body: string, platform: NodeJ
   return undefined;
 }
 
-export function sendSystemNotification(title: string, body: string): void {
+/** Prefix of the stdout line the macOS desktop shell turns into its own notification. */
+export const DESKTOP_NOTIFY_MARKER = '__CEZ_NOTIFY__ ';
+
+/** The cockpit page a click opens. The desktop shell validates it again before navigating. */
+export type NotifyTarget = `/manager/${string}`;
+
+export function managerNotifyTarget(managerId: string): NotifyTarget | undefined {
+  return /^[a-z0-9-]{1,64}$/.test(managerId) ? `/manager/${managerId}` : undefined;
+}
+
+/**
+ * The desktop shell sets `CEZ_DESKTOP_NOTIFY=1` when it can post as cezar itself: osascript's
+ * notification belongs to Script Editor, and clicking it opens Script Editor instead of cezar.
+ */
+export function desktopNotifyLine(title: string, body: string, target: NotifyTarget | undefined, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (env.CEZ_DESKTOP_NOTIFY !== '1') return undefined;
+  return `${DESKTOP_NOTIFY_MARKER}${JSON.stringify({ title, body, ...(target ? { path: target } : {}) })}\n`;
+}
+
+export function sendSystemNotification(title: string, body: string, target?: NotifyTarget): void {
+  const line = desktopNotifyLine(title, body, target);
+  if (line !== undefined) {
+    try {
+      process.stdout.write(line);
+    } catch {
+      // A closed pipe means the shell is gone, and nobody is there to notify.
+    }
+    return;
+  }
   const command = systemNotifyCommand(title, body);
   if (!command) return;
   const timeout = command.env ? TIMEOUT_MS * 3 : TIMEOUT_MS;

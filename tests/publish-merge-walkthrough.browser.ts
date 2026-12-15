@@ -125,12 +125,19 @@ let forge: {
   states: Record<number, 'open' | 'closed' | 'merged'>;
   failReads: Record<number, number>;
   failPost: Record<number, number>;
+  /** Per-PR patch overrides: a selected draft's line can fall outside the diff. */
+  patches: Record<number, Record<string, string>>;
   reviews: Array<{ pr: number; id: number; body: Record<string, unknown>; event?: string }>;
-} = { heads: {}, states: {}, failReads: {}, failPost: {}, reviews: [] };
+} = { heads: {}, states: {}, failReads: {}, failPost: {}, patches: {}, reviews: [] };
+/** Review tasks pinned to HEAD (a checkout output), so Revise can continue them. */
+const pinnedPrs = new Set<number>();
+const continued: Array<{ runId: string; text: string }> = [];
 let nextReview = 1;
 
 function resetFakes(prs: Record<number, PrState> = {}) {
-  forge = { heads: {}, states: {}, failReads: {}, failPost: {}, reviews: [] };
+  forge = { heads: {}, states: {}, failReads: {}, failPost: {}, patches: {}, reviews: [] };
+  pinnedPrs.clear();
+  continued.length = 0;
   writeFileSync(ghState, JSON.stringify(prs));
 }
 
@@ -149,7 +156,7 @@ const request = async (_host: string, method: 'GET' | 'POST', path: string, body
     return JSON.stringify({ html_url: url, state: state === 'merged' ? 'closed' : state, merged: state === 'merged', head: { sha: forge.heads[number] ?? HEAD }, base: { sha: 'b'.repeat(40) } });
   }
   if (method === 'GET' && rest.startsWith('/files')) {
-    return JSON.stringify(rest.endsWith('page=1') ? draftFiles.map((filename) => ({ filename, patch: CONTEXT_PATCH })) : []);
+    return JSON.stringify(rest.endsWith('page=1') ? draftFiles.map((filename) => ({ filename, patch: forge.patches[number]?.[filename] ?? CONTEXT_PATCH })) : []);
   }
   if (method === 'POST' && rest === '/reviews') {
     if (forge.failPost[number]) {
@@ -319,14 +326,18 @@ async function startServer() {
     const url = `https://github.com/${OWNER}/${OWNER}/pull/${pr}`;
     const merge = seeded.prRuns.includes(pr);
     const made = store.createRun({ id: runIdOf(pr), title: merge ? `Fix OpenAPI schema ${pr}` : `${pr}: review`, workflow: merge ? 'quick-task' : 'review-pr', task: merge ? `Fix ${pr}` : `Review ${url}`, steps: [] } as unknown as Parameters<RunStore['createRun']>[0]);
-    store.updateRun(made.id, { status: merge ? 'review' : 'waiting', referencedPullRequestUrl: url, prNumber: pr, ...(merge ? { prUrl: url } : {}), prRefs: [{ number: pr, url, origin: 'marker', at: '2026-12-04T14:00:00.000Z' }] } as Parameters<RunStore['updateRun']>[1]);
+    store.updateRun(made.id, { status: merge ? 'review' : 'waiting', referencedPullRequestUrl: url, prNumber: pr, ...(merge ? { prUrl: url } : {}),
+      ...(pinnedPrs.has(pr) ? { graphState: { loops: {}, taken: [], outputs: { checkout: { number: pr, head: HEAD } } } } : {}), prRefs: [{ number: pr, url, origin: 'marker', at: '2026-12-04T14:00:00.000Z' }] } as Parameters<RunStore['updateRun']>[1]);
   }
   store.flush();
   const disposers: Array<() => void> = [];
   const app = createApp({
     repoRoot: root, bootProjectId: OWNER, store, version: '0.0.0-walk',
     providerAuth: connectedProviderAuth(),
-    manager: { isActive: () => false, sendMessage: () => true, startRun: () => { throw new Error('no agent in the walkthrough'); } } as unknown as RunManager,
+    manager: {
+      isActive: () => false, sendMessage: () => true, startRun: () => { throw new Error('no agent in the walkthrough'); },
+      continueRun: (runId: string, input: { text: string }) => { continued.push({ runId, text: input.text }); return { ok: true }; },
+    } as unknown as RunManager,
     reviewPublishTask: createReviewPublishTask(request, async () => [], async () => undefined),
     onDispose: (dispose: () => void) => { disposers.push(dispose); },
   } as Parameters<typeof createApp>[0]);
@@ -856,6 +867,66 @@ const flows: Flow[] = [
       const stuck = await walk.page.locator('[role="alert"]').allInnerTexts();
       if (stuck.some((text) => /not found|no agent|failed to fetch/i.test(text))) throw new Error(`Redo review ended in “${stuck.join(' | ')}”`);
       expectNoReview(pr);
+    },
+  },
+  {
+    name: 'stale-comments-revise', title: 'A selected comment no longer matches the diff: nothing posts, Revise, then post the new drafts',
+    run: async (walk, pr) => {
+      const id = `card-${pr}`;
+      const stale = template.ask!.preview!.items![0]!;
+      // The diff at the current head ends above the draft's line, so the draft no longer resolves.
+      forge.patches[pr] = { [stale.file!]: `@@ -1,1 +1,1 @@\n-old\n+new` };
+      pinnedPrs.add(pr);
+      writeSeed(placeCard(walk.surface, reviewCard(id, pr)));
+      await startServer();
+      await open(walk);
+      const card = await cardOf(walk, id);
+      await walk.click(card.locator('[data-slot="ask-post-selected"]'), 'the post button');
+      const where = new RegExp(`${stale.file!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:${stale.line}`);
+      if (walk.surface === 'goal') {
+        // The goal's card itself says so: one warning, an obsolete note on the comment, Revise first; no receipt box.
+        const box = walk.page.locator(`[data-slot="goal-reply"][data-decision="${id}"]`);
+        const warning = await walk.need(box.locator('[data-slot="ask-preview-stale"]'), 'the stale warning in the card');
+        await walk.text(warning, /Nothing was posted/, 'nothing posted');
+        await walk.need(box.locator('[data-slot="ask-preview-item"][data-obsolete] [data-slot="ask-preview-item-obsolete"]'), 'the obsolete comment');
+        // The location is middle-truncated on screen, so its file name is what reads whole.
+        const named = new RegExp(`${stale.file!.split('/').pop()!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:${stale.line}`);
+        await walk.text(box.locator('[data-slot="ask-preview-item"][data-obsolete]'), named, 'the stale item named on the card');
+        if (await receiptOf(walk, id).count()) throw new Error('a separate receipt box is still shown');
+        if (await box.locator('[data-slot="ask-preview-item"][data-obsolete] input[type="checkbox"]').isChecked()) throw new Error('the obsolete comment is still ticked');
+        await walk.need(box.locator('[data-slot="goal-receipt-next"]'), 'Next question on the stale card');
+        await walk.shot('stale comments');
+        expectNoReview(pr);
+        await walk.click(box.locator('[data-slot="ask-revise-stale"]'), 'Revise comments for the new changes');
+        await walk.text(receiptOf(walk, id), /Review restarted at the current head/, 'the revise receipt');
+      } else {
+        const receipt = receiptOf(walk, id);
+        await walk.text(receipt, /Comments no longer match the pull request/, 'the stale-comments receipt');
+        await walk.text(receipt, where, 'the stale item named on the card');
+        await walk.text(receipt, /Nothing was posted/, 'nothing posted');
+        await walk.need(receipt.getByRole('button', { name: 'Edit choices' }), 'Edit choices as the secondary action');
+        await walk.shot('stale comments');
+        expectNoReview(pr);
+        await walk.click(receipt.getByRole('button', { name: 'Revise comments for the new changes' }), 'Revise comments for the new changes');
+        await walk.text(receipt, /Review restarted at the current head/, 'the revise receipt');
+      }
+      await walk.shot('revise asked');
+      const asked = continued.find((entry) => entry.runId === runIdOf(pr));
+      if (!asked || !asked.text.includes('SAME card id') || !asked.text.includes(`${stale.file}:${stale.line}`) || !asked.text.includes('Do not post anything')) {
+        throw new Error(`Revise did not continue the review task with the re-review request: ${asked?.text ?? 'nothing sent'}`);
+      }
+      expectNoReview(pr);
+      // The task re-asks on the same card id without the obsolete draft; it now posts.
+      delete forge.patches[pr];
+      const v2Id = `card-${pr}-v2`;
+      await appendRow(walk.surface === 'goal' ? 'goal' : 'manager', reviewCard(v2Id, pr, { preview: { items: template.ask!.preview!.items!.slice(1) } }));
+      await open(walk);
+      const fresh = await cardOf(walk, v2Id);
+      await walk.shot('revised card');
+      await walk.click(fresh.locator('[data-slot="ask-post-selected"]'), 'the post button on the revised card');
+      await walk.text(receiptOf(walk, v2Id), /Posted ✓/, 'the receipt');
+      await walk.shot('posted revised');
+      if (reviewsFor(pr).length !== 1 || reviewsFor(pr)[0]!.body.commit_id !== HEAD) throw new Error('the revised drafts did not post once at the reviewed head');
     },
   },
   ...mergeFlows(),

@@ -43,7 +43,7 @@ export function useGoalDetail(managerId: string, goalId: string) {
  *  the `manager-message`/`manager-delta` events that carry this goal's id (`applyManagerEvent`). */
 export function useGoalMessages(managerId: string, goalId: string, enabled: boolean) {
   const query = useGoalMessagesQuery(enabled ? managerId : undefined, enabled ? goalId : undefined)
-  return { ...query, data: query.data?.messages }
+  return { ...query, data: query.data?.messages, hasMore: query.data?.hasMore ?? false }
 }
 
 export function useSendGoalMessage(managerId: string, goalId: string) {

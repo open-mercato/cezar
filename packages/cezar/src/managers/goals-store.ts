@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -197,11 +197,13 @@ function planMemoryCarry(
 }
 
 /** The schema caps (`goalSchema`): a write past them would make the goal unreadable. */
+/** Id of a goal's server-seeded opening brief (Variant A, #2779). */
+export const openingBriefId = (): string => `opening-brief:${randomUUID()}`;
+export const isOpeningBriefId = (id: string): boolean => id.startsWith('opening-brief:');
+
 export const GOAL_TASK_REFS_MAX = 2000;
 export const GOAL_ROUTINE_REFS_MAX = 500;
 export const GOAL_LINKS_FULL = { error: 'goal link limit reached', status: 409 } as const;
-export const GOAL_CHECKLIST_ITEMS_MAX = 100;
-export const GOAL_CHECKLIST_FULL = { error: `a goal holds at most ${GOAL_CHECKLIST_ITEMS_MAX} checklist items: remove a finished one first`, status: 409 } as const;
 type ChecklistPlacementError = { error: string; status: 400 | 409 };
 type OpenChecklistRows = (goal: Goal) => ReadonlySet<string>;
 
@@ -289,6 +291,17 @@ function makeGoalId(title: string, existingIds: ReadonlySet<string>): string {
 const goalSessionSchema = z.object({
   sessionId: z.string().optional(),
   sessionKey: z.string().optional(),
+  /** The workspace chat's resume rule applies to a goal thread too (spec 2026-11-21 § 2.2). Absent: an older file, never resumed. */
+  meta: z.object({
+    startedAt: z.string(),
+    lastAt: z.string(),
+    turns: z.number().int().min(0),
+    contextTokens: z.number().int().min(0).optional(),
+    /** The goal context this transcript was last shown in full (`goalContextBlock`). */
+    contextDigest: z.string().optional(),
+    /** A goal chat or follow-up turn showed the goal guidance; a routine's turn never does. */
+    guidanceShown: z.boolean().optional(),
+  }).optional().catch(undefined),
 });
 export type GoalSessionState = z.infer<typeof goalSessionSchema>;
 
@@ -666,7 +679,8 @@ export class GoalsStore {
     if ((goal.handoffs ?? []).length > 0 || goal.handedFrom) reasons.push('handoffs');
     const messages = this.allMessages(managerId, goalId);
     const userCount = messages.filter((message) => message.kind === 'user').length;
-    const assistantCount = messages.filter((message) => message.kind === 'assistant').length;
+    // A seeded opening brief is the server's, not a conversation (#2779).
+    const assistantCount = messages.filter((message) => message.kind === 'assistant' && !isOpeningBriefId(message.id)).length;
     if (userCount > 1 || assistantCount > 0) reasons.push('chat history');
     return reasons;
   }
@@ -691,11 +705,6 @@ export class GoalsStore {
     const addedRoutines = from.routineRefs.filter((r) => !existingRoutines.has(routineIdOf(r))).length;
     if (into.routineRefs.length + addedRoutines > GOAL_ROUTINE_REFS_MAX) {
       return { ok: false, reason: 'target goal cannot fit all routines' };
-    }
-    const intoItems = into.checklist?.mine?.length ?? 0;
-    const fromItems = from.checklist?.mine?.length ?? 0;
-    if (intoItems + fromItems > GOAL_CHECKLIST_ITEMS_MAX) {
-      return { ok: false, reason: 'target goal cannot fit all checklist items' };
     }
     if ((from.handoffs ?? []).length > 0 || from.handedFrom) {
       return { ok: false, reason: `“${from.title}” is linked to another workspace by a handoff` };
@@ -840,15 +849,12 @@ export class GoalsStore {
       const fromItems = from.checklist?.mine ?? [];
       const existingChecklist = new Set(intoItems.map((item) => item.id));
       const nextChecklist = [...intoItems];
-      const leftChecklist: GoalChecklistUserItem[] = [];
       for (const item of fromItems) {
-        if (nextChecklist.length < GOAL_CHECKLIST_ITEMS_MAX) {
-          let nextId = item.id;
-          while (existingChecklist.has(nextId)) nextId = `item-${randomUUID().slice(0, 6)}`;
-          existingChecklist.add(nextId);
-          nextChecklist.push(nextId === item.id ? item : { ...item, id: nextId });
-          movedChecklistItems += 1;
-        } else leftChecklist.push(item);
+        let nextId = item.id;
+        while (existingChecklist.has(nextId)) nextId = `item-${randomUUID().slice(0, 6)}`;
+        existingChecklist.add(nextId);
+        nextChecklist.push(nextId === item.id ? item : { ...item, id: nextId });
+        movedChecklistItems += 1;
       }
       const nextProjects = [...new Set([...(into.projects ?? []), ...(from.projects ?? [])])];
       // Merge-and-delete deletes the source, so its ticks and dismissals on the moved rows come along (target's own win).
@@ -866,10 +872,7 @@ export class GoalsStore {
       let nextFromChecklist: GoalChecklist | undefined;
       if (from.checklist) {
         const { mine: _oldMine, ...restChecklist } = from.checklist;
-        const rebuilt: GoalChecklist = {
-          ...restChecklist,
-          ...(leftChecklist.length > 0 ? { mine: leftChecklist } : {}),
-        };
+        const rebuilt: GoalChecklist = restChecklist;
         if (Object.keys(rebuilt).length > 0) nextFromChecklist = rebuilt;
       }
       const { checklist: _discardChecklist, ...fromWithoutChecklist } = fromBase;
@@ -964,15 +967,15 @@ export class GoalsStore {
     return full ? GOAL_LINKS_FULL : target;
   }
 
-  /** Adds a checklist item (`checklist.mine`), the user's or the manager's; refused past the schema cap. */
+  /** Adds a checklist item (`checklist.mine`), the user's or the manager's. A goal holds any number of items. */
   addChecklistItem(
     managerId: string,
     goalId: string,
     input: Omit<AddGoalChecklistItemInput, 'placement'>,
     at: string,
     options?: { finalRole?: GoalChecklistFinalRole; placement?: { key: string; target: GoalChecklistPlacement; openRows: OpenChecklistRows } },
-  ): { goal: Goal; item: GoalChecklistUserItem } | ChecklistPlacementError | typeof GOAL_CHECKLIST_FULL | undefined {
-    let result: { goal: Goal; item: GoalChecklistUserItem } | ChecklistPlacementError | typeof GOAL_CHECKLIST_FULL | undefined;
+  ): { goal: Goal; item: GoalChecklistUserItem } | ChecklistPlacementError | undefined {
+    let result: { goal: Goal; item: GoalChecklistUserItem } | ChecklistPlacementError | undefined;
     this.mutate(managerId, (goals) =>
       goals.map((goal) => {
         if (goal.id !== goalId) return goal;
@@ -985,10 +988,6 @@ export class GoalsStore {
         }
         if (placement && goal.status === 'done') {
           result = { error: 'a done goal has no open checklist to reorder', status: 409 };
-          return goal;
-        }
-        if (mine.length >= GOAL_CHECKLIST_ITEMS_MAX) {
-          result = GOAL_CHECKLIST_FULL;
           return goal;
         }
         const taken = new Set(mine.map((item) => item.id));
@@ -1323,35 +1322,78 @@ export class GoalsStore {
     if (!this.get(managerId, goalId)) return;
     const dir = this.goalDir(managerId, goalId);
     this.ensureDir(dir);
-    atomicWriteJsonSync(this.sessionPath(managerId, goalId), { sessionId, sessionKey });
+    const prior = this.session(managerId, goalId);
+    // The same transcript keeps its meta; a new one starts without it until its turn settles.
+    const meta = prior.sessionId === sessionId && prior.sessionKey === sessionKey ? prior.meta : undefined;
+    atomicWriteJsonSync(this.sessionPath(managerId, goalId), { sessionId, sessionKey, ...(meta ? { meta } : {}) });
+  }
+
+  /** After a turn settles: what decides whether the next one resumes this transcript. */
+  saveSessionMeta(managerId: string, goalId: string, sessionId: string, meta: NonNullable<GoalSessionState['meta']>): void {
+    if (!this.get(managerId, goalId)) return;
+    const prior = this.session(managerId, goalId);
+    if (prior.sessionId !== sessionId) return;
+    atomicWriteJsonSync(this.sessionPath(managerId, goalId), { ...prior, meta });
   }
 
   // ---- goal chat (append-only NDJSON of ManagerMessage + in-memory live overlay) ------------
 
   allMessages(managerId: string, goalId: string): ManagerMessage[] {
-    const byId = new Map<string, ManagerMessage>();
-    const path = this.chatPath(managerId, goalId);
-    if (existsSync(path)) {
-      try {
-        const lines = readFileSync(path, 'utf8').split('\n');
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          try {
-            const parsed = managerMessageSchema.safeParse(JSON.parse(line));
-            if (parsed.success) byId.set(parsed.data.id, parsed.data);
-          } catch {
-            // skip unreadable line
-          }
-        }
-      } catch {
-        // return live messages if disk read fails
-      }
-    }
+    const byId = new Map(this.diskMessages(this.chatPath(managerId, goalId)));
     const prefix = this.livePrefix(managerId, goalId);
     for (const [key, live] of this.live) {
       if (key.startsWith(prefix)) byId.set(live.id, live);
     }
     return [...byId.values()].sort((a, b) => a.seq - b.seq);
+  }
+
+  /** Parsed chat lines per file, reused while the file is unchanged and extended by its appended
+   *  tail: attention builds read every open goal's chat many times a minute. */
+  private readonly chatCache = new Map<string, { ino: number; size: number; mtimeMs: number; byId: Map<string, ManagerMessage> }>();
+
+  private diskMessages(path: string): Map<string, ManagerMessage> {
+    // Identity and contents come from one descriptor, so they describe the same file.
+    let fd: number;
+    try { fd = openSync(path, 'r'); } catch { this.chatCache.delete(path); return new Map(); }
+    const hit = this.chatCache.get(path);
+    let stat;
+    let text: string | undefined;
+    let complete = true;
+    let byId = new Map<string, ManagerMessage>();
+    try {
+      stat = fstatSync(fd);
+      if (hit && hit.ino === stat.ino && hit.size === stat.size && hit.mtimeMs === stat.mtimeMs) return hit.byId;
+      if (hit && hit.ino === stat.ino && stat.size > hit.size && hit.size > 0) {
+        // The cached part must still end where it did: a rewrite in place reads whole.
+        const buf = Buffer.alloc(stat.size - hit.size + 1);
+        const read = readSync(fd, buf, 0, buf.length, hit.size - 1);
+        if (read === buf.length && buf[0] === 0x0a) { text = buf.subarray(1).toString('utf8'); byId = new Map(hit.byId); }
+      }
+      if (text === undefined) {
+        const whole = Buffer.alloc(stat.size);
+        const read = readSync(fd, whole, 0, whole.length, 0);
+        text = whole.subarray(0, read).toString('utf8');
+        complete = read === whole.length;
+      }
+    } catch {
+      this.chatCache.delete(path);
+      return new Map(); // live messages only when the disk read fails
+    } finally {
+      closeSync(fd);
+    }
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const parsed = managerMessageSchema.safeParse(JSON.parse(line));
+        if (parsed.success) byId.set(parsed.data.id, parsed.data);
+      } catch {
+        // skip unreadable line
+      }
+    }
+    // Only a file ending on a line boundary is safe to extend from its size later.
+    if (complete && (text.endsWith('\n') || text.length === 0)) this.chatCache.set(path, { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, byId });
+    else this.chatCache.delete(path);
+    return byId;
   }
 
   message(managerId: string, goalId: string, messageId: string): ManagerMessage | undefined {
@@ -1441,6 +1483,7 @@ export class GoalsStore {
 
   /** Restore raw goal chat & memory files on disk (used on move & undo). */
   restoreGoalFiles(managerId: string, goalId: string, files: { chat?: string; memory?: string }): void {
+    this.chatCache.delete(this.chatPath(managerId, goalId));
     const prefix = this.livePrefix(managerId, goalId);
     for (const key of this.live.keys()) {
       if (key.startsWith(prefix)) this.live.delete(key);

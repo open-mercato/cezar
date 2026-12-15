@@ -1,11 +1,14 @@
 import { useQueries } from '@tanstack/react-query'
+import { useState } from 'react'
 import { Navigate, useLocation, useParams } from 'react-router'
 
 import { getGoals, goalQueryKeys } from '@/api/goals'
 import { LoadingState } from '@/components/loading-state'
+import { useOpenFeedback } from '@/components/open-feedback'
 
 import { useNewViewPhone } from './new-view-shell'
 import { GoalTaskView, type TaskView } from './goal/goal-task-view'
+import { TaskHandOffButton } from './task-hand-off'
 import { useWorkspaces } from './new-view-sidebar'
 import { backLabel, goalTaskPath, lastNewViewPage, NEW_VIEW_HOME, NEW_VIEW_TASKS, type TaskFrom } from './paths'
 
@@ -50,7 +53,14 @@ export function NewViewTaskRoute() {
   const phone = useNewViewPhone()
   // A link that named no origin (a chat chip, a deep link) returns to the last new-view page shown.
   const from = phone ? undefined : (location.state as TaskFrom | null)?.from ?? lastNewViewPage() ?? undefined
-  const goal = useTaskGoal(projectId, id)
+  const lookup = useTaskGoal(projectId, id)
+  // Goal lists that never settle must not hide the task: past the wait it opens here without one,
+  // and stays here when they arrive later, so a late list never moves a reader away mid-task.
+  const { slow } = useOpenFeedback(lookup === undefined)
+  const taskKey = `${projectId}/${id}`
+  const [openedWithoutGoal, setOpenedWithoutGoal] = useState<string | undefined>(undefined)
+  if (slow && openedWithoutGoal !== taskKey) setOpenedWithoutGoal(taskKey)
+  const goal = slow || openedWithoutGoal === taskKey ? null : lookup
   const { workspaces } = useWorkspaces()
   if (goal === undefined) return <LoadingState label="Loading task…" />
   const page = sub ?? (location.pathname.includes('/commits/') ? 'commits' : location.pathname.includes('/assets/') ? 'assets' : undefined)
@@ -64,7 +74,7 @@ export function NewViewTaskRoute() {
   // shrink so long status lines and asset rows cannot widen the page.
   return (
     <div data-slot="new-view-task-page" data-fill-page="" className="flex h-full min-h-0 min-w-0 flex-col overflow-clip">
-      <GoalTaskView key={`${projectId}/${id}`} projectId={projectId} view={page ? VIEW_OF[page] : undefined} backTo={back} backText={backLabel(back)} workspace={goal ? workspaces.find((entry) => entry.id === goal.workspaceId) : undefined} />
+      <GoalTaskView key={`${projectId}/${id}`} projectId={projectId} view={page ? VIEW_OF[page] : undefined} backTo={back} backText={backLabel(back)} workspace={goal ? workspaces.find((entry) => entry.id === goal.workspaceId) : undefined} headerActions={<TaskHandOffButton projectId={projectId} runId={id} />} />
     </div>
   )
 }

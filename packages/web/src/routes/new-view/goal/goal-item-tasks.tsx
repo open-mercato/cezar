@@ -1,7 +1,10 @@
 import { Link } from 'react-router'
 
-import { goalPath } from '../paths'
+import { ApiError } from '@/api/client'
+import { useChatMessageLocation } from '@/api/goals'
+
 import type { GoalTask, TaskState } from './goal-data'
+import { chatMessageHref, seekChatMessage } from './chat-message-href'
 import type { GoalScope } from './goal-panel'
 import { goalPrKey } from './goal-tasks'
 import type { WhatsLeftItem } from './goal-whats-left'
@@ -56,10 +59,17 @@ export function itemTasks(item: WhatsLeftItem, tasks: readonly GoalTask[]): Goal
  * item-416b02): they stay behind See all tasks, the item's own Open link and the chat.
  */
 export function ItemRaisedInChat({ item, scope }: { item: WhatsLeftItem; scope?: GoalScope | null }) {
-  if (!item.fromMessageId || !scope) return null
+  const messageId = item.fromMessageId
+  const located = useChatMessageLocation(scope?.workspaceId, messageId)
+  if (!messageId || !scope) return null
+  const missing = located.isError && located.error instanceof ApiError && located.error.status === 404
+  if (missing) {
+    return <p data-slot="whats-left-item-message-missing" className="self-start text-label text-muted-foreground">That message is no longer in the chat.</p>
+  }
   return (
     <Link
-      to={`${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(item.fromMessageId)}`}
+      to={chatMessageHref(scope.workspaceId, located.data?.thread, messageId, scope.goalId)}
+      onClick={() => seekChatMessage(messageId)}
       data-slot="whats-left-item-message"
       className="self-start text-label text-soft-foreground underline-offset-2 hover:text-foreground hover:underline"
     >
