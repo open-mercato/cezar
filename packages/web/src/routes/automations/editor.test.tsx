@@ -138,6 +138,32 @@ function renderEditor(props: Partial<Parameters<typeof AutomationEditor>[0]> = {
 const sourcePill = () => screen.getByRole('button', { name: 'Choose a skill or workflow' })
 const saveButton = () => screen.getByRole('button', { name: /^Save/ })
 
+it('saves a new Classic script paused even if the agent draft was enabled', async () => {
+  const sent = stubFetch()
+  renderEditor({ initialKind: 'schedule' })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'Sample audit' } })
+  fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }))
+  const scriptMode = screen.getByRole('radio', { name: /Script only/ })
+  await waitFor(() => expect(scriptMode).toHaveProperty('disabled', false))
+  fireEvent.click(scriptMode)
+  fireEvent.change(screen.getByLabelText('Script command'), { target: { value: 'echo sample' } })
+  expect(screen.queryByRole('switch', { name: 'Enabled' })).toBeNull()
+  fireEvent.click(saveButton())
+  await waitFor(() => expect(sent.find(request => request.method === 'POST' && request.path === '/api/v1/automations')?.body)
+    .toMatchObject({ enable: false, prepare: { run: 'echo sample' } }))
+})
+
+it.each([true, false])('keeps an enabled Classic script running only if the script is unchanged (%s)', async unchanged => {
+  const sent = stubFetch()
+  renderEditor({ automation: { ...EXISTING, prepare: { run: 'echo sample', agentWhen: 'never', pins: [] } } })
+  const command = screen.getByLabelText('Script command')
+  await waitFor(() => expect(command.closest('fieldset')).toHaveProperty('disabled', false))
+  if (!unchanged) fireEvent.change(command, { target: { value: 'echo revised' } })
+  fireEvent.click(saveButton())
+  await waitFor(() => expect(sent.find(request => request.method === 'PUT')?.body)
+    .toMatchObject({ enabled: unchanged, prepare: { run: unchanged ? 'echo sample' : 'echo revised' } }))
+})
+
 it.each([null, { run: 'bash scripts/audit.sh' }])('locks script mode changes and Try it outside the local cockpit (%j)', async (prepare) => {
   const sent = stubFetch({ 'GET /api/v1/health': () => jsonResponse({ ...health(), capabilities: { ...health().capabilities, localHandoff: false } }) })
   renderEditor({ automation: { ...EXISTING, ...(prepare ? { prepare } : {}) } })
@@ -170,12 +196,12 @@ describe('AutomationEditor — new', () => {
     fireEvent.change(screen.getByLabelText('Time 2'), { target: { value: '16:00' } })
     fireEvent.click(screen.getByRole('button', { name: '+ time' }))
     fireEvent.click(screen.getByRole('button', { name: 'Remove 20:00' }))
-    expect(document.querySelector('[data-slot="schedule-sentence"]')?.textContent).toBe('Every day at 04:00 and 16:00')
+    expect(document.querySelector('[data-slot="schedule-sentence"]')?.textContent).toBe('Every day at 09:00 and 16:00')
     fireEvent.click(saveButton())
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
     const body = sent.find(request => request.method === 'POST')?.body
-    expect(body).toMatchObject({ name: 'Shared checks', schedule: { type: 'daily', hour: 4 },
-      schedules: [{ type: 'daily', hour: 4, minute: 0 }, { type: 'daily', hour: 16, minute: 0 }],
+    expect(body).toMatchObject({ name: 'Shared checks', schedule: { type: 'daily', hour: 9 },
+      schedules: [{ type: 'daily', hour: 9, minute: 0 }, { type: 'daily', hour: 16, minute: 0 }],
       task: { prompt: 'Check once per instant' } })
   })
 
@@ -193,7 +219,7 @@ describe('AutomationEditor — new', () => {
     expect(screen.getByRole('button', { name: 'Hide templates' })).not.toBeNull()
     expect(saveButton().textContent).toContain('Save paused')
     expect((saveButton() as HTMLButtonElement).disabled).toBe(true)
-    expect(screen.getByRole('button', { name: /Cron & time zone/ }).textContent).toContain('0 4 * * * · this machine')
+    expect(screen.getByRole('button', { name: /Cron & time zone/ }).textContent).toContain('0 9 * * * · this machine')
     expect(screen.getByText('Europe/Warsaw · this machine')).not.toBeNull()
     expect(document.querySelectorAll('[data-slot="schedule-run"]')).toHaveLength(5)
 
@@ -210,7 +236,7 @@ describe('AutomationEditor — new', () => {
     renderEditor()
     const summary = () => document.querySelector('[data-slot="editor-summary"]')?.textContent
     const rail = () => [...document.querySelectorAll('[data-slot="step-rail"] li')].map((step) => step.getAttribute('data-state'))
-    expect(summary()).toBe('Every day at 04:00: a quick task on the default agent, autonomous.')
+    expect(summary()).toBe('Every day at 09:00: a quick task on the default agent, autonomous.')
     expect(rail()).toEqual(['done', 'current', 'next'])
     fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Summarize' } })
     expect(rail()).toEqual(['done', 'done', 'current'])
@@ -242,7 +268,7 @@ describe('AutomationEditor — new', () => {
     const sent = stubFetch()
     const { onSaved } = renderEditor()
     fillRequired()
-    fireEvent.click(screen.getByRole('button', { name: 'Weekly' }))
+    fireEvent.click(screen.getByRole('button', { name: 'weekdays' }))
     for (const day of ['Monday', 'Tuesday', 'Wednesday', 'Thursday']) fireEvent.click(screen.getByRole('button', { name: day }))
     fireEvent.change(screen.getByLabelText('Time 1'), { target: { value: '16:00' } })
     fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }))
@@ -427,7 +453,7 @@ describe('AutomationEditor — new', () => {
     fillRequired()
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(
-      'cez automation add --name "Nightly bump" --cron "0 4 * * *" --workflow "quick-task" --autonomous --prompt "Bump the deps."',
+      'cez automation add --name "Nightly bump" --cron "0 9 * * *" --workflow "quick-task" --autonomous --prompt "Bump the deps."',
     ))
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(onBack).toHaveBeenCalledTimes(1)

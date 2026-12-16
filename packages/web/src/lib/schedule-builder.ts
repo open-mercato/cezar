@@ -8,19 +8,19 @@ import {
 } from '@open-mercato/cezar-api-client'
 
 /**
- * The schedule Builder's model (spec 2026-12-15-cron-schedules, prototype variant A): Daily ·
- * Weekly · Monthly · Every… · Once, compiled to cron lines and stored through `scheduleFromCron`,
+ * The schedule Builder's model: Daily · Monthly · Every…, plus one-time runs. Repeats compile
+ * to cron lines and are stored through `scheduleFromCron`,
  * so a schedule an older cezar can read keeps its legacy shape. `decompile` answers `null` for a
  * schedule the Builder cannot show; the editor then sends the user to the raw cron field.
  */
 
-export type BuilderMode = 'daily' | 'weekly' | 'monthly' | 'every' | 'once'
+export type BuilderMode = 'daily' | 'monthly' | 'every' | 'once'
 
 export interface BuilderState {
   mode: BuilderMode
-  /** Weekly: 0 = Sunday … 6 = Saturday. */
+  /** Selected days for Daily. 0 = Sunday … 6 = Saturday. */
   days: number[]
-  /** `HH:MM`, daily/weekly/monthly/once (once uses the first). */
+  /** `HH:MM`, daily/monthly/once (once uses the first). */
   times: string[]
   /** Monthly: days of the month, plus `lastDay` for cron's `L`. */
   doms: number[]
@@ -39,6 +39,8 @@ export interface BuilderState {
 
 export const EVERY_CHOICES = [5, 10, 15, 20, 30, 60, 120, 180, 240, 360, 480, 720] as const
 export const ALL_DAYS = [1, 2, 3, 4, 5, 6, 0] as const
+export const WEEKDAYS = [1, 2, 3, 4, 5] as const
+export const DEFAULT_BUILDER_SCHEDULE = { type: 'daily', hour: 9, minute: 0 } satisfies AutomationSchedule
 const ALL_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 
 export function everyLabel(minutes: number): string {
@@ -46,9 +48,10 @@ export function everyLabel(minutes: number): string {
   return minutes === 60 ? 'hour' : `${minutes / 60} hours`
 }
 
-/** The Builder's opening state: weekdays at 09:00, the most common real schedule. */
+/** The Builder opens with all seven days selected at 09:00. */
 export function defaultBuilder(): BuilderState {
-  return { mode: 'weekly', days: [1, 2, 3, 4, 5], times: ['09:00'], doms: [1], lastDay: false, months: [...ALL_MONTHS], every: 60, window: true, from: 9, to: 18, everyDays: [1, 2, 3, 4, 5], date: '' }
+  const { hour, minute } = DEFAULT_BUILDER_SCHEDULE
+  return { mode: 'daily', days: [...ALL_DAYS], times: [`${pad(hour)}:${pad(minute)}`], doms: [1], lastDay: false, months: [...ALL_MONTHS], every: 60, window: true, from: 9, to: 18, everyDays: [...WEEKDAYS], date: '' }
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')
@@ -82,10 +85,8 @@ function linesFromTimes(times: readonly string[], dom: string, month: string, we
 
 /** The cron lines a state stands for (none for `once`). */
 export function cronLinesOf(state: BuilderState): string[] {
-  const weekdays = (days: readonly number[]) => cronList(days.length ? days : [1], 7)
   switch (state.mode) {
-    case 'daily': return linesFromTimes(state.times, '*', '*', '*')
-    case 'weekly': return linesFromTimes(state.times, '*', '*', weekdays(state.days))
+    case 'daily': return linesFromTimes(state.times, '*', '*', cronList(state.days, 7))
     case 'monthly': {
       const doms = [cronList(state.doms), ...(state.lastDay ? ['L'] : [])].filter(Boolean).join(',') || '1'
       return linesFromTimes(state.times, doms, cronList(state.months.length ? state.months : [1], 12), '*')
@@ -168,20 +169,23 @@ export function decompile(schedules: readonly AutomationSchedule[]): BuilderStat
   if (crons.length === 1 && first.daysStar && first.months.length === 12) {
     const { minutes, hours, weekdays } = first
     const minuteStep = stepOf(minutes)
+    const hourField = first.expr.split(/\s+/)[1]
+    const hourStep = Number(hourField?.match(/\/(\d+)$/)?.[1]) || (hours.length >= 4 ? stepOf(hours) : null)
     let every: number | null = null
     if (minutes[0] === 0 && minuteStep !== null && minuteStep * minutes.length === 60) every = minuteStep
-    else if (minutes.length === 1 && minutes[0] === 0 && hours.length >= 4 && stepOf(hours) !== null) every = stepOf(hours)! * 60
+    else if (minutes.length === 1 && minutes[0] === 0 && hourStep !== null) every = hourStep * 60
     if (every !== null && (EVERY_CHOICES as readonly number[]).includes(every)) {
-      const all = hours.length === 24 || (every >= 60 && hours[0]! < every / 60 && hours[hours.length - 1]! + every / 60 > 23)
-      const state = fits({ ...base, mode: 'every', every, everyDays: [...weekdays], window: !all, from: all ? base.from : hours[0]!, to: all ? base.to : hours[hours.length - 1]! + 1 })
+      const endHour = hourField?.match(/^\d+-(\d+)(?:\/\d+)?$/)?.[1]
+      const all = hours.length === 24 || (endHour === undefined && every >= 60 && hours[0] === 0 && hours[hours.length - 1]! + every / 60 > 23)
+      const to = endHour === undefined ? hours[hours.length - 1]! + 1 : Number(endHour) + 1
+      const state = fits({ ...base, mode: 'every', every, everyDays: [...weekdays], window: !all, from: all ? base.from : hours[0]!, to: all ? base.to : to })
       if (state) return state
     }
   }
   const times = crons.flatMap((cron) => cron.hours.flatMap((h) => cron.minutes.map((m) => `${pad(h)}:${pad(m)}`)))
   if (times.length > 8) return null
   const unique = [...new Set(times)].sort()
-  if (crons.every((cron) => cron.daysStar && cron.months.length === 12 && cron.weekdays.length === 7)) return fits({ ...base, mode: 'daily', times: unique })
-  if (crons.every((cron) => cron.daysStar && cron.months.length === 12)) return fits({ ...base, mode: 'weekly', times: unique, days: [...first.weekdays] })
+  if (crons.every((cron) => cron.daysStar && cron.months.length === 12)) return fits({ ...base, times: unique, days: [...first.weekdays] })
   if (crons.every((cron) => !cron.daysStar && cron.weekdaysStar)) {
     return fits({ ...base, mode: 'monthly', times: unique, doms: [...first.days], lastDay: first.lastDay, months: [...first.months] })
   }
@@ -191,7 +195,6 @@ export function decompile(schedules: readonly AutomationSchedule[]): BuilderStat
 /** Switching the Repeat chip keeps what carries over (the times), and fills sensible defaults. */
 export function withMode(state: BuilderState, mode: BuilderMode, today: string): BuilderState {
   const next = { ...state, mode }
-  if (mode === 'weekly' && !next.days.length) next.days = [1, 2, 3, 4, 5]
   if (mode === 'once' && !next.date) next.date = today
   if (!next.times.length) next.times = ['09:00']
   if (mode === 'once') next.times = next.times.slice(0, 1)

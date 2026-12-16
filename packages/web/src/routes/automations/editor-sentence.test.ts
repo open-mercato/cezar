@@ -6,7 +6,7 @@ import { draftSentence, railSteps, triggerComplete } from './editor-sentence'
 /** The editor's readback line and its step rail (spec 2026-10-26-first-run-onboarding § Automations editor). */
 describe('draftSentence', () => {
   it('reads a fresh draft back in plain words', () => {
-    expect(draftSentence(newDraft(), true)).toBe('Every day at 04:00: a quick task on the default agent, autonomous.')
+    expect(draftSentence(newDraft(), true)).toBe('Every day at 09:00: a quick task on the default agent, autonomous.')
   })
 
   it('names the skill, the agent, the model, the pause mode and the subtasks when set', () => {

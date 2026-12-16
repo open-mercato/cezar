@@ -28,6 +28,7 @@ const brief = (extra: Partial<ReadModelRoutine> = {}) => routineFromReadModel({
 } as ReadModelRoutine, workspace, names)
 
 const actionsWith = (setReport = vi.fn(async () => {})) => ({ setReport, busy: false } as unknown as RoutineActions)
+const scriptTarget = (prepareMode: 'script' | 'script-agent' = 'script') => ({ kind: 'run-task' as const, projectId: 'notes', workflow: 'quick-task', prompt: 'Review samples', prepareMode })
 
 describe('routine line (#uc=goal-routines)', () => {
   afterEach(cleanup)
@@ -38,6 +39,14 @@ describe('routine line (#uc=goal-routines)', () => {
     expect(plainLine(brief())).toMatch(/→ summary$/)
     expect(plainLine(brief({ reportMode: 'failure' }))).toMatch(/→ failures only$/)
     expect(plainLine(brief({ reportMode: 'silent' }))).toMatch(/→ silent$/)
+  })
+
+  it('describes script-only and script-to-agent routines without promising chat reports for script-only', () => {
+    expect(plainLine(brief({ target: scriptTarget() }))).toMatch(/run a script in notes → log the result$/)
+    expect(plainLine(brief({ target: scriptTarget('script-agent') }))).toMatch(/script → agent in notes → summary$/)
+    render(<RoutineLine routine={brief({ target: scriptTarget() })} actions={actionsWith()} />)
+    expect(screen.getByText(/log the result$/)).toBeTruthy()
+    expect(screen.queryByRole('combobox')).toBeNull()
   })
 
   it('lets the row change an automation’s report mode in place', async () => {
@@ -92,5 +101,33 @@ describe('row Run now', () => {
   it('shows Running, disabled, while the routine has a queued run', () => {
     row(brief({ runs: [{ id: 'r1', at: '2026-12-01T10:00:00Z', outcome: 'queued', summary: '', destination: { kind: 'none', label: 'here' } }] }), false)
     expect((screen.getByRole('button', { name: 'Running' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('opens View runs and Review script without running or approving the script', () => {
+    const failed = brief({ enabled: false, target: { ...scriptTarget(), scriptApprovalRequired: true },
+      runs: [{ id: 'r1', at: '2026-12-01T10:00:00Z', outcome: 'failed', summary: 'Synthetic failure', destination: { kind: 'none', label: 'Script' } }],
+    })
+    const setOn = vi.fn(async () => {})
+    const runNow = vi.fn(async () => {})
+    const actions = { ...actionsWith(), setOn, runNow }
+    const onOpen = vi.fn()
+    const menu = routineMenuItems(failed, actions, onOpen, vi.fn())
+    menu.find(item => item.label === 'View runs')?.onSelect()
+    menu.find(item => item.label === 'Review script')?.onSelect()
+    expect(onOpen.mock.calls).toEqual([[], ['edit']])
+    expect(setOn).not.toHaveBeenCalled()
+    expect(runNow).not.toHaveBeenCalled()
+    row(failed, true, runNow)
+    expect(screen.getByRole('button', { name: 'View runs' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull()
+  })
+
+  it('offers Run now for a paused approved script and hides it when approval is required', () => {
+    const priorRun = { id: 'r1', at: '2026-12-01T10:00:00Z', outcome: 'done' as const, summary: 'Synthetic result', destination: { kind: 'none' as const, label: 'Script' } }
+    row(brief({ enabled: false, target: scriptTarget(), runs: [priorRun] }), false)
+    expect(screen.getByRole('button', { name: 'Run now' })).toBeTruthy()
+    cleanup()
+    row(brief({ enabled: false, target: { ...scriptTarget(), scriptApprovalRequired: true }, runs: [priorRun] }), false)
+    expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull()
   })
 })

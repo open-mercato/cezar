@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AutomationScriptFilesResponse } from '@open-mercato/cezar-contract';
 import { PrepareLifecycle, prepareStatePath } from '../automations/prepare-lifecycle.ts';
 import { AutomationStore } from '../automations/store.ts';
 import { RunStore } from '../runs/store.ts';
@@ -104,12 +105,71 @@ describe('automation API — prepare scripts', () => {
     expect(((await edited.json()) as any).automation).toMatchObject({ enabled: false });
   });
 
+  it('shows the files before approval and hides receipt Retry while an edited script awaits approval', async () => {
+    const server = app();
+    const saved = await create(server, { ...scripted, enable: true, prepare: { run: 'exit 2', agentWhen: 'never' } });
+    const route = `/api/v1/automations/${saved.id}`;
+    const logPath = `/api/v1/automation-log?automationId=${saved.id}`;
+    expect((await apiRequest(server, `${route}/run`, { method: 'POST' })).status).toBe(202);
+    const [run] = await waitForLog(server, saved.id);
+    expect(run).toMatchObject({ result: 'failed', receiptId: expect.any(String) });
+    const retry = `/api/v1/automation-log/${run.receiptId}/retry`;
+    expect(await (await apiRequest(server, logPath)).json()).toMatchObject({ retryableReceiptIds: [run.receiptId] });
+
+    expect((await apiRequest(server, route, json({ ...scripted, enabled: false, expectedRevision: saved.revision }, 'PUT'))).status).toBe(200);
+    expect(await (await apiRequest(server, `${route}/script`)).json()).toMatchObject({ files: [{ path: 'scripts/check.sh', content: 'echo found one\n', sha256: expect.any(String), changed: false }] });
+    expect((await apiRequest(server, `${route}/run`, { method: 'POST' })).status).toBe(409);
+    expect((await apiRequest(server, retry, { method: 'POST' })).status).toBe(409);
+    expect(await (await apiRequest(server, logPath)).json()).toMatchObject({ records: [expect.objectContaining({ receiptId: run.receiptId })], retryableReceiptIds: [] });
+
+    expect((await apiRequest(server, `${route}/enable`, { method: 'POST' })).status).toBe(200);
+    expect(await (await apiRequest(server, logPath)).json()).toMatchObject({ retryableReceiptIds: [run.receiptId] });
+  });
+
   it('shows the current script contents beside the approved hash', async () => {
     const server = app();
     const created = await create(server, { ...scripted, enable: true });
     writeFileSync(join(root, 'scripts/check.sh'), 'echo something else\n');
     const files = ((await (await apiRequest(server, `/api/v1/automations/${created.id}/script`)).json()) as any).files;
     expect(files[0]).toMatchObject({ path: 'scripts/check.sh', content: 'echo something else\n', changed: true });
+  });
+
+  it('rejects approval if a reviewed file changed and accepts the refreshed hashes', async () => {
+    const server = app();
+    const { id, revision } = await create(server);
+    const route = `/api/v1/automations/${id}`;
+    const review = async () => {
+      const { files } = (await (await apiRequest(server, `${route}/script`)).json()) as AutomationScriptFilesResponse;
+      return { revision, pins: files.map(({ path, sha256 }) => ({ path, sha256 })) };
+    };
+    const scriptReview = await review();
+    expect(scriptReview.pins).toEqual([{ path: 'scripts/check.sh', sha256: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
+    writeFileSync(join(root, 'scripts/check.sh'), 'echo revised sample\n');
+
+    const rejected = await apiRequest(server, `${route}/enable`, json({ scriptReview }));
+    expect(rejected.status).toBe(409);
+    expect(await rejected.json()).toMatchObject({ error: expect.stringMatching(/review the current script/i) });
+    const { automation } = await (await apiRequest(server, route)).json() as any;
+    expect(automation).toMatchObject({ revision, enabled: false });
+    expect(automation.prepare.pins).toBeUndefined();
+
+    const freshReview = await review();
+    expect(freshReview.pins).not.toEqual(scriptReview.pins);
+    const approved = await apiRequest(server, `${route}/enable`, json({ scriptReview: freshReview }));
+    expect(approved.status).toBe(200);
+    expect(await approved.json()).toMatchObject({ automation: { enabled: true, prepare: { pins: freshReview.pins } } });
+  });
+
+  it('refuses a stale Classic enable when an agent schedule was converted to a script', async () => {
+    const server = app();
+    const { id, revision } = await create(server, { ...scripted, prepare: undefined, task: { prompt: 'Summarize sample results.' } });
+    const route = `/api/v1/automations/${id}`;
+    const edited = await apiRequest(server, route, json({ ...scripted, enabled: false, expectedRevision: revision }, 'PUT'));
+    expect(edited.status).toBe(200);
+    const stale = await apiRequest(server, `${route}/enable`, json({ expectedRevision: revision }));
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: expect.stringMatching(/reload it before enabling/i) });
+    expect(await (await apiRequest(server, route)).json()).toMatchObject({ automation: { enabled: false, revision: revision + 1 } });
   });
 
   it('runs a script by hand in the background and logs nothing to do', async () => {

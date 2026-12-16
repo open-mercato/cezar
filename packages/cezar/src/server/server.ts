@@ -165,7 +165,7 @@ import {
   type AutomationDefinition,
   type AutomationRuntimeState,
 } from '../automations/types.ts';
-import { trackerAutomationOptionsSchema, trackerAutomationOptionsQuerySchema, schedulesOf, nextScheduleOccurrence, localTimeZone, scheduleZoneOf } from '@open-mercato/cezar-contract';
+import { automationEnableInputSchema, trackerAutomationOptionsSchema, trackerAutomationOptionsQuerySchema, schedulesOf, nextScheduleOccurrence, localTimeZone, scheduleZoneOf, scriptNeedsApproval, type AutomationEnableInput } from '@open-mercato/cezar-contract';
 import type { IncomingMessage } from 'node:http';
 import { access, constants as fsConstants, lstat, mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -5300,13 +5300,19 @@ export function createAppParts(deps: ServerDeps) {
 
   type AutomationToggle = { automation: AutomationDefinition } | { error: string; status: 400 | 404 | 409 };
   /** The one enable path: the enable route and goal resume both arm, re-check and re-time it. */
-  const enableAutomation = async (project: ProjectContext, id: string, options: { agent?: boolean; resume?: boolean } = {}): Promise<AutomationToggle> => {
+  const enableAutomation = async (project: ProjectContext, id: string, options: AutomationEnableInput & { agent?: boolean; resume?: boolean } = {}): Promise<AutomationToggle> => {
     const store = project.automationStore;
     const current = store.get(id);
     if (!current) return { error: 'not found', status: 404 };
     if (current.deferredStart) return { error: 'Use the scheduled task actions in Tasks.', status: 409 };
+    const review = options.scriptReview;
+    const reviewConflict = 'The script or its repository files changed. Review the current script before approving it again.';
+    if (review && (!current.prepare || review.revision !== current.revision)) return { error: reviewConflict, status: 409 };
+    if (options.expectedRevision !== undefined && options.expectedRevision !== current.revision) {
+      return { error: 'The automation changed. Reload it before enabling.', status: 409 };
+    }
     if (current.prepare) {
-      // Enabling approves the script as it is now (spec 2026-12-15-automation-prepare-scripts § Safety).
+      // The cockpit approves reviewed bytes; CLI and manager approval pin the current files.
       if (!scriptWritesAllowed()) return { error: SCRIPT_REMOTE_REFUSAL, status: 409 };
       if (options.agent) return { error: SCRIPT_AGENT_REFUSAL, status: 409 };
       if (options.resume) {
@@ -5337,9 +5343,17 @@ export function createAppParts(deps: ServerDeps) {
     if (passedIssue) return { error: passedIssue, status: 409 };
     let automation: AutomationDefinition;
     try {
+      const prepare = current.prepare && !options.resume ? await approveScript(project, current.prepare) : undefined;
+      if (review) {
+        const reviewedPins = new Map(review.pins.map(pin => [pin.path, pin.sha256]));
+        if (store.get(id)?.revision !== review.revision || !prepare?.pins || reviewedPins.size !== review.pins.length
+          || prepare.pins.length !== reviewedPins.size || prepare.pins.some(pin => reviewedPins.get(pin.path) !== pin.sha256)) {
+          return { error: reviewConflict, status: 409 };
+        }
+      }
       automation = store.update(
         current.id, current.revision,
-        { ...editableAutomation(current), enabled: true, ...(current.prepare && !options.resume ? { prepare: await approveScript(project, current.prepare) } : {}) },
+        { ...editableAutomation(current), enabled: true, ...(prepare ? { prepare } : {}) },
         definition => { armAutomation(store, definition); if (definition.prepare) clearScriptChange(store, definition.id); },
       );
     }
@@ -5810,9 +5824,11 @@ export function createAppParts(deps: ServerDeps) {
       return c.body(null, 204);
     })
 
-    .post('/automations/:id/enable', async (c) => {
+    .post('/automations/:id/enable', jsonZodValidator(automationEnableInputSchema, { absent: {}, malformed: null }), async (c) => {
       const wasEnabled = c.get('project').automationStore.get(c.req.param('id'))?.enabled;
-      const result = await enableAutomation(c.get('project'), c.req.param('id'), { agent: fromAgent(c.req.header(AGENT_HEADER)) });
+      const result = await enableAutomation(c.get('project'), c.req.param('id'), {
+        ...c.req.valid('json'), agent: fromAgent(c.req.header(AGENT_HEADER)),
+      });
       if ('error' in result) return c.json({ error: result.error }, result.status);
       if (wasEnabled === false) track('automation_toggled', { label: 'enabled' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
       return automationWriteReply(c, result.automation, 200);
@@ -5908,7 +5924,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!automation) return c.json({ error: 'not found' }, 404);
       if (automation.deferredStart && automation.revision !== c.req.valid('query').expectedRevision) return c.json({ error: 'The task changed. Refresh before running it.' }, 409);
       if (!isScheduleAutomation(automation)) return c.json({ error: 'a GitHub automation is run through check with mode execute' }, 409);
-      if (automation.prepare && !automation.prepare.pins) return c.json({ error: SCRIPT_APPROVAL_REQUIRED }, 409);
+      if (automation.prepare && scriptNeedsApproval(automation.prepare, store.state(automation.id)?.scriptChange)) return c.json({ error: SCRIPT_APPROVAL_REQUIRED }, 409);
       const runner = new ScheduleRunner(scheduleHandle(project));
       const outcome = await runner.runNow(automation);
       if (outcome.result === 'already-running') return c.json({ error: outcome.reason }, 409);
@@ -5939,8 +5955,17 @@ export function createAppParts(deps: ServerDeps) {
       let retryableReceiptIds: string[] | undefined;
       if (candidates.size) {
         try {
-          retryableReceiptIds = [...store.latestReceipts().values()].flatMap(receipt =>
-            receipt.status === 'launch-error' && !receipt.runId && candidates.has(receipt.receiptId) ? [receipt.receiptId] : []);
+          const definitions = new Map(store.list().map(definition => [definition.id, definition]));
+          const approvalRequired = new Map<string, boolean>();
+          retryableReceiptIds = [...store.latestReceipts().values()].flatMap(receipt => {
+            if (receipt.status !== 'launch-error' || receipt.runId || !candidates.has(receipt.receiptId)) return [];
+            const definition = definitions.get(receipt.automationId);
+            if (!definition || definition.deferredStart) return [];
+            if (definition.prepare && !approvalRequired.has(definition.id)) {
+              approvalRequired.set(definition.id, scriptNeedsApproval(definition.prepare, store.state(definition.id)?.scriptChange));
+            }
+            return approvalRequired.get(definition.id) ? [] : [receipt.receiptId];
+          });
         } catch { retryableReceiptIds = []; /* Unreadable receipts must not hide the log. */ }
       }
       return c.json({ records, runs: logRunsOf(project.store, records), ...(retryableReceiptIds ? { retryableReceiptIds } : {}) });
@@ -5957,7 +5982,7 @@ export function createAppParts(deps: ServerDeps) {
       const definition = store.get(receipt.automationId);
       if (!definition) return c.json({ error: 'automation not found' }, 404);
       if (definition.deferredStart) return c.json({ error: 'Use Retry in Tasks with the current revision.' }, 409);
-      if (definition.prepare && !definition.prepare.pins) return c.json({ error: SCRIPT_APPROVAL_REQUIRED }, 409);
+      if (definition.prepare && scriptNeedsApproval(definition.prepare, store.state(definition.id)?.scriptChange)) return c.json({ error: SCRIPT_APPROVAL_REQUIRED }, 409);
       // A schedule receipt retries as a by-hand launch of the same occurrence, under the same
       // receipt (spec 2026-09-14 § API).
       if (isScheduleAutomation(definition)) {

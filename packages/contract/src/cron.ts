@@ -259,9 +259,12 @@ function dayPart(cron: CronFields): { lead: string; tail: string } {
     return { lead: cap(text), tail: ` ${text}` };
   }
   const inMonths = allMonths ? '' : ` in ${monthsText(cron)}`;
-  if (!cron.weekdaysStar) {
+  if (!cron.weekdaysStar && cron.weekdays.length < 7) {
     const text = weekdaysText(cron.weekdays);
-    return { lead: `${cap(text)}${inMonths}`, tail: ` on ${text}${inMonths}` };
+    const compact = cron.weekdays.length > 1 && text !== 'weekdays' && text !== 'weekends'
+      ? [1, 2, 3, 4, 5, 6, 0].filter((day) => cron.weekdays.includes(day)).map((day) => DAY_LONG[day]!.slice(0, 3)).join(', ')
+      : cap(text);
+    return { lead: `${compact}${inMonths}`, tail: ` on ${text}${inMonths}` };
   }
   return { lead: `Every day${inMonths}`, tail: inMonths };
 }

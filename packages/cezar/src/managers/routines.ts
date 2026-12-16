@@ -31,6 +31,7 @@ import {
   type RoutineTrigger,
   type RoutineWeekStats,
   stripControlLines,
+  scriptNeedsApproval,
 } from '@open-mercato/cezar-contract';
 import {
   automationDefinitionsFileSchema,
@@ -358,7 +359,7 @@ function mapAutomationLogToRoutineRun(
   let outcome: RoutineOutcome;
   let summary: string;
 
-  if (log.result === 'no-match' || log.result === 'duplicate') {
+  if (log.result === 'no-match' || log.result === 'duplicate' || log.result === 'nothing-to-do') {
     outcome = 'nothing';
     // Older logs say "A durable receipt already exists…": internal words, never shown.
     summary = log.result === 'duplicate' ? 'Already handled' : log.reason ?? 'Nothing to do';
@@ -449,7 +450,7 @@ function mapAutomationLogToRoutineRun(
   } else {
     destination = {
       kind: 'none',
-      label: outcome === 'nothing' ? 'Nothing to do' : 'Nothing posted',
+      label: log.script ? 'Script' : outcome === 'nothing' ? 'Nothing to do' : 'Nothing posted',
     };
   }
 
@@ -673,6 +674,8 @@ export function buildWorkspaceRoutines(params: {
           projectId: project.projectId,
           workflow: def.task.workflow ?? 'quick-task',
           prompt: def.task.prompt,
+          ...(def.prepare ? { prepareMode: def.prepare.agentWhen === 'never' ? 'script' as const : 'script-agent' as const } : {}),
+          ...(scriptNeedsApproval(def.prepare, state?.scriptChange) ? { scriptApprovalRequired: true as const } : {}),
           ...(def.task.runner !== undefined ? { runner: def.task.runner } : {}),
           ...(def.task.model !== undefined ? { model: def.task.model } : {}),
         },

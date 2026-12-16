@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { PlayIcon, ShieldAlertIcon } from 'lucide-react'
-import { useState, type KeyboardEvent } from 'react'
+import { useId, useState, type KeyboardEvent } from 'react'
 
 import {
   PREPARE_AGENT_WHEN_LABELS,
@@ -43,17 +43,22 @@ export function withMode(prepare: PrepareInput | null, mode: PrepareMode, last: 
   const base = prepare ?? last ?? { run: '' }
   if (mode === 'script') return { ...base, agentWhen: 'never' }
   const { agentWhen, ...rest } = base
-  return agentWhen && agentWhen !== 'never' ? { ...rest, agentWhen } : rest
+  const gate = agentWhen === 'never' ? last?.agentWhen : agentWhen
+  return gate && gate !== 'never' ? { ...rest, agentWhen: gate } : rest
 }
 
-export function EditorPrepare({ prepare, prompt, onChange, automationId, scriptChange, canEdit = true }: {
+export function EditorPrepare({ prepare, prompt, onChange, automationId, projectId, scriptChange, canEdit = true, compact, scriptModesOnly }: {
   prepare: PrepareInput | null
   prompt: string
   onChange: (prepare: PrepareInput | null) => void
   automationId?: string
+  projectId?: string
   scriptChange?: AutomationScriptChange
   canEdit?: boolean
+  compact?: boolean
+  scriptModesOnly?: boolean
 }) {
+  const commandId = useId()
   const [last, setLast] = useState<PrepareInput | null>(prepare)
   const [trying, setTrying] = useState(false)
   const [tried, setTried] = useState<PrepareTryResponse | null>(null)
@@ -62,7 +67,7 @@ export function EditorPrepare({ prepare, prompt, onChange, automationId, scriptC
   const set = (next: Partial<PrepareInput>) => {
     if (!prepare) return
     const value = { ...prepare, ...next }
-    setLast(value)
+    setLast(value.agentWhen === 'never' ? { ...value, agentWhen: last?.agentWhen } : value)
     onChange(value)
   }
   const timeout = prepare?.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC
@@ -73,7 +78,8 @@ export function EditorPrepare({ prepare, prompt, onChange, automationId, scriptC
     setTrying(true)
     setTryError(null)
     try {
-      setTried(await tryPrepareScript({ prepare, ...(automationId ? { automationId } : {}), ...(prompt.trim() && mode === 'script-agent' ? { prompt } : {}) }))
+      const input = { prepare, ...(automationId ? { automationId } : {}), ...(prompt.trim() && mode === 'script-agent' ? { prompt } : {}) }
+      setTried(await (projectId ? tryPrepareScript(input, projectId) : tryPrepareScript(input)))
     } catch (error) {
       setTried(null)
       setTryError(error instanceof Error ? error.message : String(error))
@@ -94,9 +100,20 @@ export function EditorPrepare({ prepare, prompt, onChange, automationId, scriptC
 
   return (
     <div data-slot="editor-prepare" className="flex flex-col gap-4">
-      {canEdit && scriptChange && automationId ? <ScriptChangeBanner automationId={automationId} change={scriptChange} /> : null}
+      {canEdit && scriptChange && automationId ? <ScriptChangeBanner automationId={automationId} projectId={projectId} change={scriptChange} /> : null}
       {!canEdit ? <p className="text-label text-muted-foreground">Edit and try prepare scripts in the local cockpit.</p> : null}
-      <div role="radiogroup" aria-label="What runs" className="grid gap-2 sm:grid-cols-3">
+      {compact ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={mode} disabled={!canEdit} onValueChange={(value) => onChange(withMode(prepare, value as PrepareMode, last))}>
+            <SelectTrigger aria-label={scriptModesOnly ? 'After the script' : 'What runs'} className="h-8 w-auto"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {MODES.filter(option => !scriptModesOnly || option.value !== 'agent').map(option => (
+                <SelectItem key={option.value} value={option.value}>{option.title}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      ) : <div role="radiogroup" aria-label="What runs" className="grid gap-2 sm:grid-cols-3">
         {MODES.map((option, index) => (
           <button
             key={option.value}
@@ -120,21 +137,21 @@ export function EditorPrepare({ prepare, prompt, onChange, automationId, scriptC
             <span className="text-label text-muted-foreground">{option.description}</span>
           </button>
         ))}
-      </div>
+      </div>}
 
       {prepare ? (
         <fieldset disabled={!canEdit} className="flex min-w-0 flex-col gap-4">
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="prepare-run">Prepare script</Label>
+            <Label htmlFor={commandId}>{mode === 'script' ? 'Script command' : 'Prepare script'}</Label>
             <Input
-              id="prepare-run"
+              id={commandId}
               value={prepare.run}
               placeholder="bash scripts/check.sh"
               onChange={(event) => set({ run: event.target.value })}
               className="font-mono"
             />
             <p className="text-label text-muted-foreground">
-              Print what the agent should act on to stdout; print nothing when there is nothing to do. A non-zero exit counts as failed.
+              {mode === 'script-agent' ? 'Print what the agent should act on to stdout. ' : ''}Print nothing when there is nothing to do. A non-zero exit counts as failed.
             </p>
           </div>
 
@@ -250,8 +267,8 @@ function Output({ title, text, danger = false }: { title: string; text: string; 
 }
 
 /** A pinned file changed since the user enabled it: the automation paused; show what it runs now. */
-export function ScriptChangeBanner({ automationId, change }: { automationId: string; change: AutomationScriptChange }) {
-  const files = useQuery({ queryKey: ['automation-script', automationId, change.at], queryFn: () => getAutomationScript(automationId) })
+export function ScriptChangeBanner({ automationId, projectId, change }: { automationId: string; projectId?: string; change: AutomationScriptChange }) {
+  const files = useQuery({ queryKey: ['automation-script', ...(projectId ? [projectId] : []), automationId, change.at], queryFn: () => getAutomationScript(automationId, projectId) })
   const changed = files.data?.files.filter((file) => file.changed) ?? []
   return (
     <div role="alert" data-slot="prepare-script-change" className="flex flex-col gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-3 text-ui text-foreground">
@@ -260,6 +277,7 @@ export function ScriptChangeBanner({ automationId, change }: { automationId: str
         {change.currentSha256 ? `${change.path} changed since you enabled this automation.` : `${change.path} is gone.`}
       </p>
       <p className="text-label text-muted-foreground">It is paused. Read what it runs now, then enable it again to approve it.</p>
+      {files.isError ? <p className="text-label text-danger">{files.error.message}</p> : null}
       {changed.map((file) => (
         <div key={file.path}>
           <p className="font-mono text-meta text-muted-foreground">{file.path}{file.truncated ? ' (first 64 KB)' : ''}</p>

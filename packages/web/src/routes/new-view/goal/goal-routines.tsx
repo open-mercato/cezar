@@ -1,21 +1,22 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CalendarClockIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, RepeatIcon, Trash2Icon } from 'lucide-react'
-import { useState } from 'react'
+import { CalendarClockIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, RepeatIcon, TerminalIcon, Trash2Icon } from 'lucide-react'
+import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 
 import { goalQueryKeys } from '@/api/goals'
 import { decideManagerAction, getManagerActionResult, getPendingManagerActions, managerKeys } from '@/api/managers'
 import { Button } from '@/components/ui/button'
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { toast } from '@/components/ui/toaster'
 import { cn, isHttpUrl } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
-import { routinesPath, workspaceChatPath } from '../paths'
-import { ASK_EVERY, TASK_EVERY } from '../routines-model'
-import { PickSelect } from '../routines-page'
+import { useNewViewPhone } from '../new-view-shell'
+import { routinePath, workspaceChatPath } from '../paths'
+import type { When } from '../routines-model'
 import { RowMenu, type RowMenuItem } from '../row-menu'
 import { RunNowButton } from '../run-now-button'
-import { everyChoices } from '../routine-detail'
+import { RoutineWhen, whenText } from '../routine-detail'
 import { editableWhen, everyText, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type RoutineRun } from '../routines-source'
 import { goalJobProposals, goalRoutinePrimary, goalRoutineState, lastFinishedRun, liveRun, scheduleLine, shortTime, STATE_WORDS, type GoalRoutineState, type JobProposal } from './goal-routine-model'
 
@@ -35,8 +36,8 @@ const DOT: Record<GoalRoutineState, string> = {
 const BUTTON = 'inline-flex items-center gap-1 rounded-full border border-border bg-transparent px-2.5 py-0.5 text-xs text-foreground hover:bg-card disabled:opacity-50'
 
 /** This goal's routines and the jobs proposed for it that still wait for the user. */
-export function useGoalRoutines(manager: ManagerSummary, goalId: string): { routines: Routine[]; proposals: JobProposal[]; loading: boolean } {
-  const { routines, loading } = useWorkspaceRoutines(manager)
+export function useGoalRoutines(manager: ManagerSummary, goalId: string) {
+  const { routines, loading, projects, automationsOff } = useWorkspaceRoutines(manager)
   const pending = useQuery({
     queryKey: managerKeys.approvals(manager.id),
     queryFn: ({ signal }) => getPendingManagerActions(manager.id, signal),
@@ -46,6 +47,7 @@ export function useGoalRoutines(manager: ManagerSummary, goalId: string): { rout
     routines: routines.filter((routine) => routine.goalId === goalId),
     proposals: manager.pendingActions > 0 ? goalJobProposals(pending.data ?? [], goalId) : [],
     loading,
+    canAddProjectRoutine: !automationsOff && projects.length > 0,
   }
 }
 
@@ -184,16 +186,30 @@ function History({ routine }: { routine: Routine }) {
 
 function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; routine: Routine; actions: RoutineActions }) {
   const navigate = useNavigate()
+  const phone = useNewViewPhone()
+  const card = useRef<HTMLDivElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const [mode, setMode] = useState<'idle' | 'edit' | 'remove'>('idle')
   const inactive = Boolean(manager.inactive)
   const state = goalRoutineState(routine, inactive)
   const primary = goalRoutinePrimary(routine, inactive)
-  const open = `${routinesPath(manager.id)}?routine=${encodeURIComponent(routine.id)}`
+  const open = routinePath(manager.id, routine.id)
+  const editAction = `${open}&action=edit`
+  const script = routine.what.kind === 'task' ? routine.what.prepareMode : undefined
   const run = (work: () => Promise<unknown>, done: string, failed: string) => {
     work().then(() => toast(done), (error: unknown) => toast(error instanceof Error ? error.message : failed, { tone: 'danger' }))
   }
-  const every = routine.whenValue?.k === 'every' ? routine.whenValue.minutes : null
+  const when = editableWhen(routine) ? routine.whenValue : null
+  const source = routine.source
+  const saveSchedule = async (next: When) => {
+    try {
+      await actions.edit(routine, { when: next })
+      setMode((current) => current === 'edit' ? 'idle' : current)
+      toast(`Saved schedule for “${routine.title}”. ${whenText(next)}.`)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not change the schedule', { tone: 'danger' })
+    }
+  }
   // A user-paused job in an inactive workspace stays off after Resume until the workspace is on again.
   const onText = inactive && routine.source.kind === 'job'
     ? `“${routine.title}” is on. It runs once the workspace is active again.`
@@ -202,25 +218,41 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
   if (!routine.pending && !routine.pausedWithGoal && state !== 'inactive') {
     items.push(routine.on
       ? { key: 'pause', label: 'Pause', icon: PauseIcon, slot: 'goal-routine-menu-pause', disabled: actions.busy, onSelect: () => run(() => actions.setOn(routine, false), `“${routine.title}” is paused.`, 'Could not pause it') }
-      : { key: 'resume', label: 'Resume', icon: PlayIcon, slot: 'goal-routine-menu-resume', disabled: actions.busy, onSelect: () => run(() => actions.setOn(routine, true), onText, 'Could not turn it on') })
+      : { key: 'resume', label: script ? 'Review script' : 'Resume', icon: PlayIcon, slot: 'goal-routine-menu-resume', disabled: actions.busy, onSelect: () => script ? void navigate(editAction) : run(() => actions.setOn(routine, true), onText, 'Could not turn it on') })
   }
-  // Any other schedule kind (daily, weekly) has its picker in the routine sheet.
-  if (editableWhen(routine)) items.push({ key: 'edit', label: 'Edit schedule', icon: CalendarClockIcon, slot: 'goal-routine-menu-edit', onSelect: () => (every === null ? void navigate(open) : setMode('edit')) })
+  if (when) items.push({ key: 'edit', label: 'Edit schedule', icon: CalendarClockIcon, slot: 'goal-routine-menu-edit', disabled: actions.busy, onSelect: () => setMode('edit') })
+  if (source.kind === 'automation' && source.automationKind === 'schedule') {
+    items.push({ key: 'action', label: 'Edit what runs', icon: TerminalIcon, slot: 'goal-routine-menu-action', onSelect: () => void navigate(editAction) })
+  }
   items.push({ key: 'open', label: 'Open in Routines', icon: PanelRightOpenIcon, slot: 'goal-routine-menu-open', onSelect: () => void navigate(open) })
   items.push({ key: 'remove', label: 'Remove…', icon: Trash2Icon, slot: 'goal-routine-menu-remove', destructive: true, separated: true, onSelect: () => setMode('remove') })
   return (
-    <div data-slot="goal-panel-routine" data-state={state} className={cn('rounded-xl border px-3 py-2.5', state === 'pending' ? 'border-pending/40 bg-pending/10' : state === 'failed' ? 'border-danger/40' : 'border-border')}>
+    <div ref={card} data-slot="goal-panel-routine" data-state={state} className={cn('rounded-xl border px-3 py-2.5', state === 'pending' ? 'border-pending/40 bg-pending/10' : state === 'failed' ? 'border-danger/40' : 'border-border')}>
       <div className="flex min-w-0 items-center gap-2">
         <RepeatIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
         <Link to={open} className="min-w-0 flex-1 truncate text-ui font-medium hover:underline" title={routine.title}>{routine.title}</Link>
         <RowMenu label={`More for “${routine.title}”`} title={routine.title} items={items} open={menuOpen} onOpenChange={setMenuOpen} reveal="opacity-100" triggerSlot="goal-routine-menu" className="-my-1 size-6 text-soft-foreground" />
       </div>
       <div className="mt-1"><StateLabel state={state} /></div>
-      <p data-slot="goal-routine-schedule" className="mt-1 text-meta text-muted-foreground">{scheduleLine(routine, new Date(), inactive)}</p>
+      <p data-slot="goal-routine-schedule" className="mt-1 text-meta text-muted-foreground">{scheduleLine(routine, new Date(), inactive)}{script ? script === 'script' ? ' · Script only' : ' · Script → agent' : ''}</p>
       {state === 'inactive' ? <p data-slot="goal-routine-inactive" className="mt-1 text-xs text-muted-foreground">This workspace is inactive. Its routines run again once it is turned on.</p> : null}
       <LastRunLine routine={routine} />
-      {mode === 'edit' && every !== null ? (
-        <ScheduleEditor routine={routine} actions={actions} minutes={every} onDone={() => setMode('idle')} />
+      {when ? (
+        <Sheet open={mode === 'edit'} onOpenChange={(open) => { if (!open) setMode('idle') }}>
+          <SheetContent side={phone ? 'bottom' : 'right'} data-slot="goal-routine-edit" aria-describedby={undefined}
+            className={cn('gap-0 overflow-y-auto', phone ? 'max-h-[92dvh] rounded-t-2xl' : 'w-full sm:max-w-[520px]')}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault()
+              card.current?.querySelector<HTMLButtonElement>('[data-slot="goal-routine-menu"]')?.focus()
+            }}>
+            <SheetHeader className="px-5 pt-5 pb-3">
+              <SheetTitle className="text-lg">Schedule for {routine.title}</SheetTitle>
+            </SheetHeader>
+            <div className="px-5 pb-6">
+              <RoutineWhen value={when} ask={source.kind === 'job'} disabled={actions.busy} onSave={(next) => void saveSchedule(next)} />
+            </div>
+          </SheetContent>
+        </Sheet>
       ) : null}
       {mode === 'remove' ? (
         <div data-slot="goal-routine-remove" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-danger-strong">
@@ -231,7 +263,9 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
       ) : null}
       {mode === 'idle' && primary ? (
         <div data-slot="goal-routine-primary" className="mt-2 flex flex-wrap items-center gap-2">
-          {primary === 'approve' ? (
+          {script && (primary === 'approve' || primary === 'resume' || primary === 'run-again') ? (
+            <Link to={primary === 'run-again' ? open : editAction} className={BUTTON}>{primary === 'run-again' ? 'View runs' : 'Review script'}</Link>
+          ) : primary === 'approve' ? (
             <Button size="sm" disabled={actions.busy} onClick={() => run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on')}>Approve</Button>
           ) : primary === 'resume' ? (
             <button type="button" className={BUTTON} disabled={actions.busy} onClick={() => run(() => actions.setOn(routine, true), onText, 'Could not turn it on')}>
@@ -245,28 +279,6 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
         </div>
       ) : null}
       <History routine={routine} />
-    </div>
-  )
-}
-
-function ScheduleEditor({ routine, actions, minutes, onDone }: { routine: Routine; actions: RoutineActions; minutes: number; onDone: () => void }) {
-  const [value, setValue] = useState(String(minutes))
-  const offered = routine.source.kind === 'job' ? ASK_EVERY : TASK_EVERY
-  return (
-    <div data-slot="goal-routine-edit" className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-      <span className="text-muted-foreground">Runs</span>
-      <PickSelect label="How often it runs" value={value} onChange={setValue} slot="goal-routine-every"
-        options={everyChoices(offered, minutes).map((option) => ({ value: String(option), label: everyText(option) }))} />
-      <Button size="sm" disabled={actions.busy} onClick={() => {
-        const next = Number(value)
-        onDone()
-        if (next === minutes) return
-        actions.edit(routine, { when: { k: 'every', minutes: next } }).then(
-          () => toast(`Runs ${everyText(next).toLowerCase()} now.`),
-          (error: unknown) => toast(error instanceof Error ? error.message : 'Could not change the schedule', { tone: 'danger' }),
-        )
-      }}>Save</Button>
-      <Button size="sm" variant="ghost" onClick={onDone}>Cancel</Button>
     </div>
   )
 }

@@ -58,7 +58,7 @@ describe('JobsDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save jobs' }))
     expect(onSave).toHaveBeenCalledWith([
       { id: 'j1', name: 'Nightly', prompt: 'Summarize', everyMinutes: 1440, enabled: true },
-      { name: 'Weekly', prompt: 'Report', everyMinutes: 1440, schedules: [{ type: 'weekdays', hour: 9, minute: 0 }], enabled: true },
+      { name: 'Weekly', prompt: 'Report', everyMinutes: 1440, schedules: [{ type: 'daily', hour: 9, minute: 0 }], enabled: true },
     ])
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
   })
@@ -80,6 +80,9 @@ describe('JobsDialog', () => {
     const stepper = screen.getByLabelText('Job interval in minutes')
     fireEvent.change(stepper, { target: { value: '90' } })
     fireEvent.blur(stepper)
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }))
+    expect(screen.queryByRole('button', { name: 'Use an interval instead' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Cron & time zone/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Use an interval instead' }))
     expect(screen.getAllByLabelText('Job interval in minutes')).toHaveLength(2)
     fireEvent.click(screen.getByRole('button', { name: 'Save jobs' }))
@@ -108,8 +111,11 @@ describe('JobsDialog', () => {
     fireEvent.change(screen.getAllByLabelText('Job prompt')[1]!, { target: { value: 'Check the queue' } })
     expect(validate).toHaveBeenCalledTimes(2)
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'Use an interval instead' })[0]!)
-    expect(validate).toHaveBeenCalledTimes(3)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Change' })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: /Cron & time zone/ }))
+    validate.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Use an interval instead' }))
+    expect(validate).toHaveBeenCalledTimes(1)
   })
 
   it('removes a job', () => {
