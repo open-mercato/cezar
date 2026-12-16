@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -379,23 +379,30 @@ export class GoalsStore {
 
   private readRows(managerId: string): { file: Record<string, unknown>; rows: GoalRow[]; corrupt: boolean } {
     const path = this.goalsPath(managerId);
-    let signature: string;
+    // One descriptor for the signature and the content, so both describe the same file.
+    let fd: number;
     try {
-      const stat = statSync(path);
-      signature = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
-    } catch {
+      fd = openSync(path, 'r');
+    } catch (error) {
       this.rowsCache.delete(path);
-      return { file: { version: 1 }, rows: [], corrupt: false };
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { file: { version: 1 }, rows: [], corrupt: false };
+      this.warnOnce(`[cezar] ${path} is unreadable; goals start empty`);
+      return { file: { version: 1 }, rows: [], corrupt: true };
     }
-    const hit = this.rowsCache.get(path);
-    if (hit?.signature === signature) return hit.read;
-    this.rowsCache.delete(path);
+    let signature: string;
     let parsed: z.infer<typeof goalsFileSchema>;
     try {
-      parsed = goalsFileSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
+      const stat = fstatSync(fd);
+      signature = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+      const hit = this.rowsCache.get(path);
+      if (hit?.signature === signature) return hit.read;
+      this.rowsCache.delete(path);
+      parsed = goalsFileSchema.parse(JSON.parse(readFileSync(fd, 'utf8')));
     } catch {
       this.warnOnce(`[cezar] ${path} is unreadable; goals start empty`);
       return { file: { version: 1 }, rows: [], corrupt: true };
+    } finally {
+      closeSync(fd);
     }
     const { goals, ...file } = parsed;
     const rows = goals.flatMap((entry): GoalRow[] => {
