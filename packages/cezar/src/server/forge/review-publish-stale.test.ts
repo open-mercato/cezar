@@ -226,13 +226,26 @@ describe('stale review comments', () => {
     const receipt = { ...viaProject.receipt, commentCount: 1, ...stored, status: 'failed' as const, retryable: true };
     const resume = vi.fn((_head: { prUrl: string; headSha: string; staleComments?: string[] }) => undefined);
     await expect(posting.redo(task, receipt, authorized, resume)).resolves.toEqual({ headSha: newHead });
-    expect(resume).toHaveBeenCalledExactlyOnceWith({ prUrl, headSha: newHead, staleComments: ['src/kept.ts:40'] });
+    // Only the diff since the reviewed head is re-reviewed.
+    expect(resume).toHaveBeenCalledExactlyOnceWith({ prUrl, headSha: newHead, fromHeadSha: head, staleComments: ['src/kept.ts:40'] });
     expect(posts()).toEqual([]);
   });
 
   it('asks the task to re-ask on the same card with only still-valid drafts and to post nothing', () => {
-    const text = reviseStaleCommentsRequest({ prUrl, headSha: newHead, staleComments: ['src/kept.ts:40'], cardId: 'synthetic-card' });
+    const text = reviseStaleCommentsRequest({ prUrl, headSha: newHead, fromHeadSha: head, staleComments: ['src/kept.ts:40'], cardId: 'synthetic-card',
+      drafts: [{ id: 'kept', file: 'src/kept.ts', line: 40, body: 'Synthetic draft' }] });
     expect(text).toContain('src/kept.ts:40');
+    expect(text).toContain(`git diff ${head}..${newHead}`);
+    expect(text).toContain('[kept] src/kept.ts:40: Synthetic draft');
+    expect(text).toMatch(/drop one .* add new comments/);
+    // The exact one-line card shape: a continued session that wrote a code block re-asked nothing.
+    const line = text.split('\n').find((row) => row.startsWith('CEZ:ASK '))!;
+    expect(JSON.parse(line.slice('CEZ:ASK '.length))).toMatchObject({ id: 'synthetic-card', preview: { kind: 'review', prUrl, reviewHeadSha: newHead } });
+    // A new review task's objective reaches every step: only its final step asks, so no reviewer step parks on a card.
+    const objective = reviseStaleCommentsRequest({ prUrl, headSha: newHead, fromHeadSha: head, cardId: 'synthetic-card', workflowAsks: true });
+    expect(objective).not.toContain('CEZ:ASK');
+    expect(objective).not.toMatch(/\bask/i);
+    expect(objective).toContain('Each reviewer reports findings only.');
     expect(text).toContain('SAME card id "synthetic-card"');
     expect(text).toContain('Do not post anything to GitHub.');
   });

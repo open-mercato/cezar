@@ -47,6 +47,16 @@ describe('a review whose selected comments went stale', () => {
     await waitFor(() => expect(updateManagerReviewReceipt).toHaveBeenCalledWith(expect.anything(), 'manager', 'card', { operation: 'redo', attemptId: stale.attemptId }))
   })
 
+  it('offers Revise without a recorded new head, and shows the working state while it runs (item-c419f8)', () => {
+    const { unmount } = renderLine({ receipt: { ...stale, redoHeadSha: undefined } })
+    expect(screen.getByText('Revise comments for the new changes')).toBeTruthy()
+    unmount()
+    renderLine({ receipt: { ...stale, revising: { task: 'fixture-project/review-run', since: stale.startedAt, headSha: 'b'.repeat(40) } } })
+    expect(screen.getByText('Revising the comments for the new changes').className).toContain('shimmer')
+    expect(screen.queryByText('Revise comments for the new changes')).toBeNull()
+    expect(screen.queryByText('Edit choices')).toBeNull()
+  })
+
   it('leaves stale comments to the card on a task receipt', () => {
     renderLine({ managerId: undefined, taskOperation: vi.fn(async () => undefined) })
     expect(screen.queryByText('Revise comments for the new changes')).toBeNull()

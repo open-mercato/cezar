@@ -517,6 +517,8 @@ function AskFormBody({
     setRereviewError(undefined)
     void send(rereviewRequest({ askId, ...(staleComments ? { staleComments } : {}) }))
       .then(() => {
+        // A goal card's Revise is tracked on its receipt: the card stays in the stack, working (item-c419f8).
+        if (staleDrafts?.onRevise) return
         const keys = [...new Set([inboxQuestionKey, ...(inboxKeys ?? [])].filter((value): value is string => Boolean(value)))]
         writeRereviewMark(key, {
           at: new Date().toISOString(), from: fingerprint ?? '', askId, state: 'inflight', keys,

@@ -520,13 +520,74 @@ describe('review recovery actions', () => {
     const { deps } = fixture();
     const headSha = 'b'.repeat(40);
     const publish = vi.fn(async () => ({ error: 'Synthetic stale text.', failure: 'refused' as const, retryable: true, staleComments: ['src/a.ts:3'] }));
-    const redo = vi.fn<NonNullable<ReviewPublishDeps['redo']>>(async () => ({ headSha }))
+    const redo = vi.fn<NonNullable<ReviewPublishDeps['redo']>>(async () => ({ task: 'widget/run', headSha }));
     const service = createReviewPublishReceipts({ ...deps, publish, redo });
     const current = receiptFrom(await service.mutate(scope, preset, authorize));
     await vi.waitFor(() => expect(receiptFrom({ message: deps.goalMessage(scope)! })).toMatchObject({ status: 'failed' }));
     expect(receiptFrom(await service.mutate(scope, { operation: 'redo', attemptId: current.attemptId! }, authorize)))
-      .toMatchObject({ status: 'redone', newHeadSha: headSha });
+      .toMatchObject({ status: 'failed', staleComments: ['src/a.ts:3'], revising: { task: 'widget/run', headSha } });
     expect(redo).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('finds the review task a manager-asked card only quotes, and keeps the card in place while it revises (item-c419f8)', async () => {
+    const { deps } = fixture();
+    const headSha = 'b'.repeat(40);
+    const quoted = { ...asked, sourceTasks: [{ projectId: 'widget', runId: 'quoted-review' }], ask: { ...asked.ask!, id: 'pr-42-review' } };
+    const publish = vi.fn(async () => ({ error: 'Synthetic stale text.', failure: 'refused' as const, retryable: true, staleComments: ['src/a.ts:3'] }));
+    const redo = vi.fn<NonNullable<ReviewPublishDeps['redo']>>(async (_scope, _receipt, _exact, card) => {
+      expect(card.candidates).toEqual(['widget/run', 'widget/quoted-review']);
+      expect(card.projectIds).toEqual(['widget']);
+      expect(card.cardId).toBe(quoted.ask.id);
+      return { task: 'widget/quoted-review', headSha };
+    });
+    const service = createReviewPublishReceipts({ ...deps, publish, redo });
+    deps.persist(scope, managerMessageSchema.parse(quoted) as Parameters<ReviewPublishDeps['persist']>[1]);
+    const current = receiptFrom(await service.mutate(scope, preset, authorize));
+    await vi.waitFor(() => expect(receiptFrom({ message: deps.goalMessage(scope)! })).toMatchObject({ status: 'failed' }));
+    const op = { operation: 'redo', attemptId: current.attemptId! } as const;
+    const replies = await Promise.all([service.mutate(scope, op, authorize), service.mutate(scope, op, authorize)]);
+    expect(replies.map(receiptFrom)).toEqual([
+      expect.objectContaining({ revising: expect.objectContaining({ task: 'widget/quoted-review' }) }),
+      expect.objectContaining({ revising: expect.objectContaining({ task: 'widget/quoted-review' }) }),
+    ]);
+    expect(redo).toHaveBeenCalledTimes(1);
+    expect(deps.goalMessage(scope)).not.toHaveProperty('reviewPublishAdvanced');
+    // Posting the old drafts waits for the revision; moving on does not.
+    expect(await service.mutate(scope, { operation: 'retry', attemptId: current.attemptId! }, authorize)).toMatchObject({ status: 409 });
+    expect(await service.mutate(scope, { ...preset, replaceAttemptId: current.attemptId! }, authorize)).toMatchObject({ status: 409 });
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('puts the revised preview on the same card and reopens it, or says what failed and offers Revise again (item-c419f8)', async () => {
+    const { deps } = fixture();
+    const headSha = 'b'.repeat(40);
+    const publish = vi.fn(async () => ({ error: 'Synthetic stale text.', failure: 'refused' as const, retryable: true, staleComments: ['src/a.ts:3'] }));
+    const redo = vi.fn<NonNullable<ReviewPublishDeps['redo']>>(async () => ({ task: 'widget/run', headSha }));
+    let state: Awaited<ReturnType<NonNullable<ReviewPublishDeps['revision']>>>;
+    const revision = vi.fn<NonNullable<ReviewPublishDeps['revision']>>(async () => state);
+    const service = createReviewPublishReceipts({ ...deps, publish, redo, revision });
+    const current = receiptFrom(await service.mutate(scope, preset, authorize));
+    await vi.waitFor(() => expect(receiptFrom({ message: deps.goalMessage(scope)! })).toMatchObject({ status: 'failed' }));
+    const op = { operation: 'redo', attemptId: current.attemptId! } as const;
+    await service.mutate(scope, op, authorize);
+    state = undefined;
+    expect(receiptFrom(await service.refresh(scope))).toHaveProperty('revising');
+    state = { error: 'The review task failed: synthetic crash. Revise again to retry.' };
+    expect(receiptFrom(await service.refresh(scope))).toMatchObject({ status: 'failed', revisionError: state.error, staleComments: ['src/a.ts:3'] });
+    expect(receiptFrom(await service.refresh(scope))).not.toHaveProperty('revising');
+    expect(receiptFrom(await service.mutate(scope, op, authorize))).not.toHaveProperty('revisionError');
+    expect(redo).toHaveBeenCalledTimes(2);
+    state = { requestId: 'revised', preview: { kind: 'review', items: [{ id: 'first', file: 'src/a.ts', line: 9, body: 'Moved comment' }, { id: 'third', body: 'New comment' }] } };
+    const reopened = await service.refresh(scope);
+    if (!('message' in reopened) || reopened.message.kind !== 'assistant') throw new Error('no card');
+    expect(reopened.message).not.toHaveProperty('reviewPublishReceipt');
+    expect(reopened.message).not.toHaveProperty('askAnswer');
+    expect(reopened.message.id).toBe(scope.messageId);
+    expect(reopened.message.ask).toMatchObject({
+      about: [{ pr: 42 }, { task: 'widget/run', ask: 'revised' }],
+      preview: { report: 'widget/run', reviewHeadSha: headSha, prUrl, items: state.preview.items },
+    });
     expect(publish).toHaveBeenCalledTimes(1);
   });
 
@@ -537,7 +598,7 @@ describe('review recovery actions', () => {
     const redo = vi.fn<NonNullable<ReviewPublishDeps['redo']>>(async (_scope, receipt, exactApproval) => {
       expect(exactApproval()).toBe(true);
       expect(receipt).toMatchObject({ report: 'widget/run', taskQuestionKey: taskKey, prUrl, redoHeadSha: headSha });
-      return { headSha };
+      return { task: 'widget/run', headSha };
     });
     const service = createReviewPublishReceipts({ ...deps, publish, redo });
     const current = receiptFrom(await service.mutate(scope, preset, authorize));
@@ -546,11 +607,12 @@ describe('review recovery actions', () => {
     expect(await service.mutate(scope, op, async () => 'Synthetic approval refusal')).toMatchObject({ status: 409 });
     expect(redo).not.toHaveBeenCalled();
     const replies = await Promise.all([service.mutate(scope, op, authorize), service.mutate(scope, op, authorize)]);
-    expect(replies.map(receiptFrom)).toEqual([expect.objectContaining({ status: 'redone', newHeadSha: headSha }), expect.objectContaining({ status: 'redone' })]);
+    expect(replies.map(receiptFrom)).toEqual([
+      expect.objectContaining({ revising: expect.objectContaining({ headSha }) }), expect.objectContaining({ revising: expect.objectContaining({ headSha }) }),
+    ]);
     expect(redo).toHaveBeenCalledTimes(1);
     expect(publish).toHaveBeenCalledTimes(1);
     expect(closeTask).not.toHaveBeenCalled();
-    expect(deps.goalMessage(scope)).toMatchObject({ reviewPublishAdvanced: true });
   });
 
   it('re-approves the saved exact selection for the closed-PR comment and fences repeated clicks', async () => {
