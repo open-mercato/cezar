@@ -76,16 +76,18 @@ how it was signed (`build` outputs `windows`, `macos_aarch64`, `macos_x86_64`), 
 refuses, leaving the draft a draft, unless Windows is `trusted` (Authenticode status `Valid`,
 whatever the policy slug) and both macOS legs are `developer-id` (a `Developer ID Application`
 authority and Gatekeeper's `Notarized Developer ID`). The decisions are in
-`packages/desktop/scripts/desktop-release-gates.mjs`, which the tests run. The manual `allow_untrusted` input publishes such a build as a **prerelease
-only**: no `desktop-latest`, no `desktop-latest.json`, no cask. The
-`skip_untrusted_platforms` input, on by default and for tag pushes since desktop v0.1.18 (Windows
-was only ever `test-signing`-signed, so the all-or-nothing gate blocked every release), publishes
-the trusted platforms as the **stable** release when exactly one gated platform (Windows, or macOS
-as a whole) is untrusted; turned off, any untrusted platform blocks the release as before: `publish` deletes every
-asset of the untrusted one from the draft, writes `desktop-latest.json` without its entries (its
-installed shells find no update and stay put), and `desktop-latest` keeps that platform's previous
-installer; the cask is bumped only when macOS is in. Linux has no signing gate and always ships with
-a stable release. Only the exact,
+`packages/desktop/scripts/desktop-release-gates.mjs`, which the tests run. The manual
+`allow_untrusted` input publishes such a build as a **prerelease only**, with every platform on it:
+no `desktop-latest`, no `desktop-latest.json`, no cask. It takes priority over
+`skip_untrusted_platforms`, so a run that sets it never produces a stable release unless every
+installer is trusted. The `skip_untrusted_platforms` input, on by default and for tag pushes since
+desktop v0.1.18 (Windows was only ever `test-signing`-signed, so the all-or-nothing gate blocked
+every release), publishes the trusted platforms as the **stable** release when exactly one gated
+platform (Windows, or macOS as a whole) is untrusted: `publish` deletes every asset of the
+untrusted one from the draft, writes `desktop-latest.json` without its entries (its installed
+shells find no update and stay put), and `desktop-latest` keeps that platform's previous
+installer; the cask is bumped only when macOS is in. Turned off, any untrusted platform blocks
+the release as before. Linux has no signing gate and always ships with a stable release. Only the exact,
 case-sensitive `SIGNPATH_SIGNING_POLICY_SLUG` `test-signing` lets a failed SignPath request fall back to the
 unsigned installer; any other slug fails the leg. Untrusted builds are fine for a maintainer to
 test and NOT fit for a Download button (Gatekeeper asks the user to allow them; SmartScreen warns).

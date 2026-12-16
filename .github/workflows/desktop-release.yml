@@ -656,8 +656,8 @@ jobs:
       # Fails closed: a missing, test-signed, unsigned or ad-hoc outcome is untrusted. An
       # untrusted build is refused unless `allow_untrusted` publishes it as a prerelease that never
       # reaches desktop-latest, desktop-latest.json or the cask (it wins over the default), or
-      # `skip_untrusted_platforms` leaves the untrusted platform out of a stable release. `trusted` means "stable release";
-      # `excluded` names the platform left out of it.
+      # `skip_untrusted_platforms` leaves the untrusted platform out of a stable release.
+      # `trusted` means "stable release"; `excluded` names the platform left out of it.
       - name: Check how every installer was signed
         id: trust
         env:
