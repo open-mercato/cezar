@@ -1,8 +1,21 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { RunRecord, RunStatus } from './store.ts';
+
+// Recursive rmSync paths: a PR export is a whole repository, never deleted on the event loop.
+const fsHooks = vi.hoisted(() => ({ syncRmTrees: [] as string[] }));
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return {
+    ...fs,
+    rmSync: (path: import('node:fs').PathLike, opts?: import('node:fs').RmOptions) => {
+      if (opts?.recursive) fsHooks.syncRmTrees.push(String(path));
+      fs.rmSync(path, opts);
+    },
+  };
+});
 import { enforceWorktreeRetention, freePrCheckoutsOf, isReclaimable, rematerializeReclaimedWorktree, selectReclaimableWorktrees, reclaimIdlePrCheckouts, reclaimSelectedWorktrees, reclaimWorktrees } from './retention.ts';
 
 /**
@@ -164,8 +177,8 @@ describe('reclaimIdlePrCheckouts', () => {
       const store = { listRuns: () => records, updateRun: vi.fn(), prCheckoutDir: (id: string) => join(root, id) };
       // A Continue claims its run before reading it; its export must survive the pass.
       await rematerializeReclaimedWorktree(root, { getRun: (id) => records.find((r) => r.id === id), updateRun: vi.fn() }, 'claimed');
-      expect(reclaimIdlePrCheckouts(store, 0, { isLive: (id) => id === 'live', nowMs: () => nowMs })).toEqual([]);
-      expect(reclaimIdlePrCheckouts(store, 7, { isLive: (id) => id === 'live', nowMs: () => nowMs })).toEqual(['idle-done', 'idle-inplace']);
+      expect(await reclaimIdlePrCheckouts(store, 0, { isLive: (id) => id === 'live', nowMs: () => nowMs })).toEqual([]);
+      expect(await reclaimIdlePrCheckouts(store, 7, { isLive: (id) => id === 'live', nowMs: () => nowMs })).toEqual(['idle-done', 'idle-inplace']);
       for (const id of ['idle-done', 'idle-inplace']) {
         expect(existsSync(join(root, id, 'tree'))).toBe(false);
         expect(existsSync(join(root, id, 'pr-7.diff'))).toBe(true);
@@ -185,7 +198,7 @@ describe('reclaimIdlePrCheckouts', () => {
     writeFileSync(join(root, id, 'pr-7.json'), JSON.stringify({ number: 7, checkedOut: true, tree: join(root, id, 'tree') }), { mode: 0o444 });
   }
 
-  it("says so in pr-N.json once the tree is gone, and keeps it read-only", () => {
+  it("says so in pr-N.json once the tree is gone, and keeps it read-only", async () => {
     const root = mkdtempSync(join(tmpdir(), 'cez-pr-retention-'));
     try {
       exportFor(root, 'r1');
@@ -197,7 +210,7 @@ describe('reclaimIdlePrCheckouts', () => {
         listRuns: () => [run({ id: 'r1', status: 'done', finishedAt: '2026-07-01T00:00:00Z' })], updateRun: vi.fn(),
         prCheckoutDir: (id: string) => join(root, id), artifactsDir: (id: string) => join(root, 'artifacts', id),
       };
-      expect(reclaimIdlePrCheckouts(store, 7, { isLive: () => false, nowMs: () => Date.parse('2026-07-15T00:00:00Z') })).toEqual(['r1']);
+      expect(await reclaimIdlePrCheckouts(store, 7, { isLive: () => false, nowMs: () => Date.parse('2026-07-15T00:00:00Z') })).toEqual(['r1']);
       const meta = JSON.parse(readFileSync(join(root, 'r1', 'pr-7.json'), 'utf8'));
       expect(meta).toMatchObject({ number: 7, checkedOut: false });
       expect(meta.tree).toBeUndefined();
@@ -211,7 +224,7 @@ describe('reclaimIdlePrCheckouts', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it('never writes through a symlink planted at the artifacts copy of pr-N.json', () => {
+  it('never writes through a symlink planted at the artifacts copy of pr-N.json', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cez-pr-retention-'));
     try {
       exportFor(root, 'r1');
@@ -224,10 +237,46 @@ describe('reclaimIdlePrCheckouts', () => {
         listRuns: () => [run({ id: 'r1', status: 'done', finishedAt: '2026-07-01T00:00:00Z' })], updateRun: vi.fn(),
         prCheckoutDir: (id: string) => join(root, id), artifactsDir: (id: string) => join(root, 'artifacts', id),
       };
-      expect(reclaimIdlePrCheckouts(store, 7, { isLive: () => false, nowMs: () => Date.parse('2026-07-15T00:00:00Z') })).toEqual(['r1']);
+      expect(await reclaimIdlePrCheckouts(store, 7, { isLive: () => false, nowMs: () => Date.parse('2026-07-15T00:00:00Z') })).toEqual(['r1']);
       expect(readFileSync(victim, 'utf8')).toBe(JSON.stringify({ secret: true }));
       expect(lstatSync(join(artifacts, 'pr-7.json')).isSymbolicLink()).toBe(false);
       expect(statSync(join(artifacts, 'pr-7.json')).mode & 0o222).toBe(0);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('leaves no parked copy behind, and clears one a crashed pass left', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-pr-retention-'));
+    try {
+      const records = [run({ id: 'r1', status: 'done', worktreePath: null, finishedAt: '2026-07-01T00:00:00Z' })];
+      exportFor(root, 'r1');
+      const store = { listRuns: () => records, updateRun: vi.fn(), prCheckoutDir: (id: string) => join(root, id) };
+      fsHooks.syncRmTrees.length = 0;
+      expect(await freePrCheckoutsOf(store, ['r1'], () => false)).toEqual(['r1']);
+      expect(readdirSync(join(root, 'r1')).sort()).toEqual(['pr-7.diff', 'pr-7.json']);
+      // Renamed aside and removed async: no recursive sync delete of the tree or its parked copy.
+      expect(fsHooks.syncRmTrees.filter((path) => path.startsWith(root))).toEqual([]);
+      // A process that died between the rename and the delete.
+      mkdirSync(join(root, 'r1', '.tree-reclaimed-1-1', 'sub'), { recursive: true });
+      writeFileSync(join(root, 'r1', '.tree-reclaimed-1-1', 'sub', 'a.txt'), 'pr\n');
+      expect(await freePrCheckoutsOf(store, ['r1'], () => false)).toEqual([]);
+      expect(readdirSync(join(root, 'r1')).sort()).toEqual(['pr-7.diff', 'pr-7.json']);
+      expect(fsHooks.syncRmTrees.filter((path) => path.startsWith(root))).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('re-checks each run right before freeing it: one that goes live mid-pass keeps its export', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-pr-retention-'));
+    try {
+      const records = ['a', 'b'].map((id) => run({ id, status: 'done', worktreePath: null, finishedAt: '2026-07-01T00:00:00Z' }));
+      for (const r of records) exportFor(root, r.id);
+      const listRuns = vi.fn(() => records);
+      const store = { listRuns, getRun: (id: string) => records.find((r) => r.id === id), updateRun: vi.fn(), prCheckoutDir: (id: string) => join(root, id) };
+      const live = new Set<string>();
+      const pass = freePrCheckoutsOf(store, ['a', 'b'], (id) => live.has(id));
+      live.add('b'); // a Continue starts on b while a's tree is being deleted
+      expect(await pass).toEqual(['a']);
+      expect(existsSync(join(root, 'b', 'tree'))).toBe(true);
+      expect(listRuns).toHaveBeenCalledTimes(1); // one snapshot per pass, not one per run
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -244,7 +293,7 @@ describe('reclaimIdlePrCheckouts', () => {
       for (const r of records) exportFor(root, r.id);
       const store = { listRuns: () => records, updateRun: vi.fn(), prCheckoutDir: (id: string) => join(root, id) };
       const isLive = (id: string) => id === 'live';
-      expect(freePrCheckoutsOf(store, ['picked', 'live', 'pinned'], isLive)).toEqual(['picked']);
+      expect(await freePrCheckoutsOf(store, ['picked', 'live', 'pinned'], isLive)).toEqual(['picked']);
       exportFor(root, 'picked');
       // "Reclaim now" for chosen runs and archive both go through reclaimSelectedWorktrees.
       await reclaimSelectedWorktrees(root, store, ['picked'], { isLive });

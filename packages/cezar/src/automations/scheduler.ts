@@ -35,6 +35,7 @@ export interface ProjectAutomationHandle {
   validateDeferred?: import('./schedule-runner.ts').ScheduleRunnerHandle['validateDeferred'];
   deferredHoldUntil?: import('./schedule-runner.ts').ScheduleRunnerHandle['deferredHoldUntil'];
   deferredRunIds?: import('./schedule-runner.ts').ScheduleRunnerHandle['deferredRunIds'];
+  inFlightRun?: import('./schedule-runner.ts').ScheduleRunnerHandle['inFlightRun'];
   projectId: string;
   store: AutomationStore;
   /** The zone every schedule is evaluated in — the server's own. */
@@ -52,6 +53,9 @@ export interface ProjectAutomationHandle {
   tracker?: { getDriver: () => Promise<TrackerDriver | TrackerFailure>; poller: TrackerPoller };
   launch?: AutomationLauncher;
   launchSchedule?: ScheduleLauncher;
+  /** Runs a prepare automation's script (`prepare.ts`). */
+  prepareSchedule?: import('./schedule-runner.ts').PrepareExecutor;
+  prepareLifecycle?: import('./prepare-lifecycle.ts').PrepareLifecycle;
   launchTracker?: TrackerAutomationLauncher;
   onChange?: (automationId: string, revision: number) => void;
   now?: () => number;
@@ -417,7 +421,7 @@ export class WorkspaceAutomationScheduler {
           const retryAfterMs = Math.max(definition.intervalSeconds * 1_000, MIN_RETRY_MS);
           due.push({ key, at: this.notBefore(key, at, now, retryAfterMs), retryAfterMs, fire: () => scheduler.check(definition) });
         } else if (isScheduleAutomation(definition)) {
-          const runner = new ScheduleRunner({ ...handle, launch: handle.launchSchedule, now: this.options.now });
+          const runner = new ScheduleRunner({ ...handle, launch: handle.launchSchedule, prepare: handle.prepareSchedule, now: this.options.now });
           const at = runner.dueAt(definition);
           if (at === null) continue;
           due.push({ key, at: this.notBefore(key, at, now, MIN_RETRY_MS), retryAfterMs: MIN_RETRY_MS, fire: async () => {
@@ -425,6 +429,8 @@ export class WorkspaceAutomationScheduler {
             // Schedules retain their due instant on contention. Use the workspace's
             // existing retry floor so a busy project cannot starve every other due item.
             if (outcome.result === 'lease-held') throw new Error('Scheduled task lease is held');
+            // A held one-time occurrence stays due; retry it on the floor, not at its past instant.
+            if (outcome.result === 'held') throw new Error(outcome.reason);
             return outcome;
           } });
         } else if (isTrackerAutomation(definition)) {

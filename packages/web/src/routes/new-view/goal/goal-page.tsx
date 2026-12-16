@@ -37,7 +37,7 @@ import { useChatAway, useChatMyMessages } from '@/components/my-messages/use-cha
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import { isQuickTasksGoal, messageSkipCard, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { isQuickTasksGoal, messageSkipCard, OPENING_BRIEF_ID_PREFIX, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
@@ -339,6 +339,11 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   const hasStreamingAssistant = stream.some((message) => message.kind === 'assistant' && message.streaming)
   const hasAssistantReply = stream.some((message) => message.kind === 'assistant')
   const hasConversationMessages = stream.some((message) => message.kind === 'user' || message.kind === 'assistant' || message.kind === 'action')
+  // Goal opening variant B: the request opens the thread, the manager's reply summarizes it, so the purpose box steps aside.
+  // Hidden only once a summary exists: a lost kickoff leaves the request alone, so the purpose stays.
+  const opensWithRequest = stream.some((message) => message.kind === 'user' && Boolean(message.via))
+  const opensWithSummary = stream.some((message) => message.id.startsWith(OPENING_BRIEF_ID_PREFIX)) || (opensWithRequest && hasAssistantReply)
+  // Only while the manager has this goal queued or running: a kickoff lost to a restart must not plan forever.
   const showPlanning = !loading && goal.status !== 'done' && managerWorking && !hasStreamingAssistant && !hasAssistantReply
   // Running tasks are unknown until the detail lands: never offer starters over them.
   const showWaitingEmpty = !loading && !tasksLoading && !managerWorking && runningTaskCount === 0 && decisions.length === 0 && !hasConversationMessages
@@ -350,7 +355,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
     }} aria-label={`Conversation about ${goal.title}`} tabIndex={0} data-slot="goal-transcript" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain outline-none">
       <div className="mx-auto flex w-full min-w-0 max-w-[860px] flex-col gap-5 px-4 py-6 md:px-6">
         <HandedFromLine goal={goal} />
-        {goal.purpose ? <p className="rounded-xl bg-muted/50 px-4 py-3 text-ui text-muted-foreground">{goal.purpose}</p> : null}
+        {goal.purpose && !opensWithSummary ? <p data-slot="goal-purpose" className="rounded-xl bg-muted/50 px-4 py-3 text-ui text-muted-foreground">{goal.purpose}</p> : null}
         {loading && stream.length === 0 ? (
           <LoadingState label="Loading the conversation…" delayMs={0} data-slot="goal-chat-loading" className="flex flex-col gap-5">
             <LinesSkeleton lines={3} /><LinesSkeleton lines={2} className="ml-auto w-2/3" /><LinesSkeleton lines={4} />

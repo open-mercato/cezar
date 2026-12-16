@@ -29,7 +29,8 @@ import type {
 } from '@open-mercato/cezar-api-client'
 
 import { goalPath, newViewTaskPath, workspaceChatPath } from './paths'
-import { scheduleOf, whenOf, type When } from './routines-model'
+import { scheduleOf, schedulesOf, whenOf, type When } from './routines-model'
+import { fallbackEveryMinutes } from '@/lib/schedule-builder'
 
 // ---- the shape the page reads ------------------------------------------------------------------
 
@@ -252,8 +253,11 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
 
 function whenValueOf(trigger: ReadModelRoutine['trigger']): When | null {
   if (trigger.kind === 'interval') return { k: 'every', minutes: trigger.everyMinutes }
-  if (trigger.kind === 'schedule' && trigger.schedules.length === 1) return whenOf(trigger.schedules[0]!)
-  return null
+  if (trigger.kind !== 'schedule' || !trigger.schedules.length) return null
+  // An hours schedule still uses wall time. Only an interval trigger uses the last run as its base.
+  const [first] = trigger.schedules
+  const classic = first && first.type !== 'hours' && trigger.schedules.length === 1 && !trigger.timeZone ? whenOf(first) : null
+  return classic ?? { k: 'schedule', schedules: trigger.schedules, ...(trigger.timeZone ? { timeZone: trigger.timeZone } : {}) }
 }
 
 export function everyText(minutes: number): string {
@@ -312,7 +316,7 @@ export interface RoutineActions {
   setOn: (routine: Routine, on: boolean) => Promise<void>
   runNow: (routine: Routine) => Promise<RunNowResult | void>
   remove: (routine: Routine) => Promise<void>
-  createJob: (input: { name: string; prompt: string; everyMinutes: number }) => Promise<string>
+  createJob: (input: { name: string; prompt: string; everyMinutes: number } & Pick<ManagerJob, 'schedules' | 'timeZone'>) => Promise<string>
   createAutomation: (projectId: string, input: CreateAutomationInput) => Promise<string>
   /** Move a routine to the goal it serves, or back to the workspace itself (`null`). */
   setGoal: (routine: GoalLinkable, goalId: string | null) => Promise<void>
@@ -337,23 +341,35 @@ export interface RoutineChange {
 export function applyChange(draft: EditorDraft, change: RoutineChange): EditorDraft {
   return {
     ...draft,
-    // One schedule replaces the list: the sheet only offers the picker for a single schedule.
-    ...(change.when ? { schedule: scheduleOf(change.when), schedules: undefined } : {}),
+    // The Builder's list replaces the stored one, with its zone.
+    ...(change.when ? whenDraft(change.when) : {}),
     ...(change.workflow !== undefined ? pickSource(change.workflow === 'quick-task' ? null : { source: 'workflow', ref: change.workflow }) : {}),
     ...(change.prompt !== undefined ? { prompt: change.prompt } : {}),
   }
 }
 
-/** The job with `change` applied; a job only repeats every N minutes and has no workflow. */
+function whenDraft(when: When): Pick<EditorDraft, 'schedule' | 'schedules' | 'timeZone'> {
+  const { schedules, timeZone } = schedulesOf(when)
+  return { schedule: schedules[0] ?? scheduleOf(when), schedules: schedules.length > 1 ? schedules : undefined, timeZone }
+}
+
+/** The job with `change` applied: an interval, or the Builder's schedules (spec 2026-12-15-cron-schedules); a job has no workflow. */
 export function applyJobChange(job: ManagerJob, change: RoutineChange): ManagerJob {
+  const when = change.when
+  const { schedules: _schedules, timeZone: _timeZone, ...interval } = job
   return {
-    ...job,
-    ...(change.when?.k === 'every' ? { everyMinutes: change.when.minutes } : {}),
+    ...(when?.k === 'every' ? { ...interval, everyMinutes: when.minutes } : when ? { ...interval, ...jobSchedule(when) } : job),
     ...(change.prompt !== undefined ? { prompt: change.prompt } : {}),
   }
 }
 
-/** Whether the sheet can pick this routine's schedule: one daily/weekday/weekly/hourly schedule, or a job. */
+/** A job's stored schedule for a "when", with the interval an older cezar falls back to. */
+export function jobSchedule(when: When): Pick<ManagerJob, 'everyMinutes' | 'schedules' | 'timeZone'> {
+  const { schedules, timeZone } = schedulesOf(when)
+  return { everyMinutes: fallbackEveryMinutes(schedules), schedules, ...(timeZone ? { timeZone } : {}) }
+}
+
+/** Whether the sheet can pick this routine's schedule: any wall-clock schedule, or a job. */
 export function editableWhen(routine: Routine): boolean {
   if (routine.source.kind === 'job') return true
   return routine.source.automationKind === 'schedule' && routine.triggerKind === 'schedule' && routine.whenValue !== null
@@ -428,7 +444,7 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
     }),
     createJob: (input) => run(async () => {
       const id = `job-${Date.now().toString(36)}`
-      await saveJobs((jobs) => [...jobs, { id, name: input.name, prompt: input.prompt, everyMinutes: input.everyMinutes, enabled: false }])
+      await saveJobs((jobs) => [...jobs, { id, name: input.name, prompt: input.prompt, everyMinutes: input.everyMinutes, ...(input.schedules?.length ? { schedules: input.schedules } : {}), ...(input.timeZone ? { timeZone: input.timeZone } : {}), enabled: false }])
       await refresh()
       return `job:${id}`
     }),

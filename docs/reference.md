@@ -716,6 +716,9 @@ Useful environment variables:
 | `CEZ_AGENT_TMPDIR=0` | Stop giving each task its own temp directory and hand agents the host `TMPDIR` again (pre-#785 behavior). On by default: every run gets `TMPDIR`/`TEMP`/`TMP` pointing at `~/.cezar/tmp/agent/<project>/<task-id>` (or a shorter system temp root when `CEZ_HOME` is inside the checkout or the path would leave no room for a Unix socket), created and write-probed before the agent spawns and reaped when the run ends, so concurrent tasks stop sharing one directory and a task refuses to start rather than run against a temp directory that silently swallows its shell output (see Troubleshooting below). Only an exact `0` disables it, and it disables the whole thing — the pre-spawn check included, so this stays an escape hatch you can actually take. |
 | `CEZ_SECRETS_KEYCHAIN=0` | Keep the secret store's data key out of the OS keychain and use the `0600` key file `~/.cezar/secrets/.key` only. By default the key goes to the keychain (macOS Keychain, Linux Secret Service, Windows Credential Manager, via the optional `@napi-rs/keyring`) when one is usable, and to the file otherwise; Settings → Secrets and `cezar secrets list` say which. Only the exact value `0`. |
 | `CEZ_REDACT_SECRETS=0` | Disable ambient redaction of recognized token shapes and values from secret-named environment variables in run events and state. Ambient redaction is on by default. Managed agent API keys remain protected. |
+| `CEZ_AUTOMATION_ID`, `CEZ_AUTOMATION_NAME` | The scheduled automation's ID and name, supplied to its prepare script. |
+| `CEZ_OCCURRENCE_AT`, `CEZ_LAST_RUN_AT`, `CEZ_LAST_WORK_AT` | UTC ISO timestamps for the current occurrence, previous recorded run, and latest occurrence that handed work to an agent. The previous timestamps are empty until recorded. |
+| `CEZ_PROJECT_DIR`, `CEZ_STATE_DIR` | The project checkout and the automation's persistent scratch directory, supplied to its prepare script. |
 | `CEZ_TITLE_UPDATES=0` | Turn off the live task-title refresh (the namer renames a task once, at its first turn end, then the title stays put). The Settings → Tasks toggle overrides this default. |
 | `CEZ_CHECK_INSTRUCTIONS=0` | Run every workflow check step as written. By default, when Settings → Global instructions mention checks or tests, a vitest, jest or pytest check (direct, or a single-command npm script without `passWithNoTests`) costs one cheap, read-only namer-model call, memoised per command, instructions and changed files; the answer may only append existing test files or folders of that runner. Other runners, compound commands, a fork head's checks and landing gates run as written, and so does everything when the instructions never mention checks. Off under `CEZ_DRY_RUN=1` unless set to `1`. |
 | `CEZ_AUTONAME=0` | Disable ALL LLM task naming (creation + live) — titles stay heuristic (`437: /om-auto-review-pr`). Under `CEZ_DRY_RUN=1` naming is already off unless forced with `CEZ_AUTONAME=1`. |
@@ -1511,9 +1514,9 @@ npm run uninstall-as-command    # removes cezar / cez / cezar-cli / cezar-run (e
 ### Run the desktop app (or `cezar`) on a worktree
 
 The desktop app and the managed `cezar` launcher both run whatever `~/.cezar/versions/current`
-points at. A **linked checkout** puts a worktree there without copying it: the version entry is a
-symlink to the worktree's `packages/cezar`, so it runs straight off the worktree (and its own
-`node_modules`), and every rebuild is live on the next restart.
+points at. A **linked checkout** puts a worktree there as an installed copy of its built
+`packages/cezar`, with its own dependencies, so it keeps running after the worktree is deleted. A
+rebuild is not live: install it again to run the new code.
 
 A worktree has to be built to run. The cockpit does that for you; the desktop menu and the
 terminal need it done by hand (`npm install && npm run build` in the worktree). Pick one of:
@@ -1526,17 +1529,20 @@ terminal need it done by hand (`npm install && npm run build` in the worktree). 
   **needs rebuild** offers **Build & switch** / **Rebuild & switch** instead: cezar runs
   `npm install` (when its dependencies are missing or its lockfile changed) and the server and
   cockpit builds in the worktree, with the output in the dialog, then switches. Picking the
-  running worktree while it needs a rebuild offers **Rebuild & restart**. The **Pull requests** tab lists
+  running worktree while it needs a rebuild offers **Rebuild & restart**. A linked worktree built
+  again since it was installed is marked **rebuilt since install** and offers **Reinstall & switch**
+  (**Reinstall & restart** when it is the running one). The **Pull requests** tab lists
   cezar's open pull requests with the preview build CI published for them (npm dist-tag
   `pr-<N>`); pick one and choose **Install & restart**. A PR without a build (a fork, CI not green
   yet) is listed but cannot be picked. The development channel never offers updates on its own;
   switch back to **Stable** or **Nightly** to follow releases again.
 - **Desktop menu**: **Cezar ▸ Versions** lists linked worktrees by branch
-  (`cez/cb28888e — 0.13.0 (worktree)`). Clicking one switches and restarts.
+  (`cez/cb28888e — 0.13.0 (worktree)`). Clicking one switches to its installed copy and restarts;
+  it does not install a newer build.
 - **Terminal**:
 
   ```bash
-  cezar link [<dir>] --use   # link the checkout (default: cwd) and make it current
+  cezar link [<dir>] --use   # install the built checkout (default: cwd) and make it current
   cezar versions             # installs, links, and cezar worktrees not linked yet
   cezar use 0.13.0           # back to a published release
   cezar unlink <id>          # forget a link (the worktree is untouched)
@@ -1545,8 +1551,10 @@ terminal need it done by hand (`npm install && npm run build` in the worktree). 
   The desktop app picks up a terminal switch on its next start, and the Versions menu refreshes
   when the window regains focus.
 
-Links are hidden from the lists once their worktree is deleted. Switch away before you remove a
-worktree the app is running from. Cockpits in hosted mode never list worktrees and never link
+A linked worktree is installed as a copy, with its own dependencies, so the installed version keeps
+running after the worktree is deleted. After a rebuild, run `cezar link` again or pick it in the
+cockpit (**Reinstall & …**) to install the new code. Links made by older releases are symlinks into the worktree: the worktree stays protected while
+such a link is the selected version, and running `cezar link` in it again turns it into a copy. Cockpits in hosted mode never list worktrees and never link
 one. Releases older than this feature ignore links, but the desktop menu still switches from them.
 
 ### In-checkout scripts

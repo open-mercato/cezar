@@ -1,4 +1,6 @@
-import type { GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeStateResponse } from '@open-mercato/cezar-contract';
+import { deriveTaskState, localTimeZone } from '@open-mercato/cezar-contract';
+import { jobIsScheduled, jobScheduleIssue, scheduledJobBase, scheduledJobDueAt, scheduledJobRunsBetween, stampScheduledSince } from './job-schedule.ts';
+import type { GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeState, GithubPrMergeStateResponse, ManagerResolveConflicts, ManagerResolveConflictsInput, ManagerResolveConflictsResponse } from '@open-mercato/cezar-contract';
 import type { ForgeMergeResult } from '../server/forge/types.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
@@ -48,6 +50,8 @@ import {
   type ManagerSnapshot,
   type ManagerSummary,
   type ManagerTaskDetail,
+  type ManagerTaskFiles,
+  type ManagerTaskLog,
   type ManagerTaskAgent,
   type ManagerAgentRef,
   type ManagerAgentSwitchReason,
@@ -74,6 +78,7 @@ import {
   controlFreePreview,
   isQuickTasksGoal,
   type ManagerMessageLanding,
+  type GoalOpening,
 } from '@open-mercato/cezar-contract';
 import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, GoalChecklistPriorityItem, GoalMessageResponse, GoalTaskRef, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice, SayDecide } from '@open-mercato/cezar-contract';
 import { DEFAULT_AGENT_ACCOUNT_ID } from '../workspace/agent-accounts.ts';
@@ -202,6 +207,8 @@ import {
   type ManagerAskResult,
   type PrRef,
 } from './questions.ts';
+import { taskAssets, taskDataDir, taskMessages, taskReadDirs } from './task-reads.ts';
+import { commitsSince, committerEmail, worktreeFileChanges, worktreeHead } from '../git-worktree.ts';
 import { condenseRunText, finalAssistantText, resumeLabel, runAsksForAction } from './automation-reports.ts';
 import type { ManagerState, ManagerStore } from './store.ts';
 import { outsideRelayScope } from '../relay/scope.ts';
@@ -223,7 +230,7 @@ type MergePrRef = { projectId: string; number: number; goalId?: string };
 
 /** `POST /workspace/managers/:id/actions`'s answer (`managerProposeActionResponseSchema`). */
 type ProposeResult = {
-  actionId: string; status: ManagerActionStatus; replaced?: string[]; alsoWaitingIn?: string[]; updated?: true; surfaced?: true;
+  actionId: string; status: ManagerActionStatus; replaced?: string[]; alsoWaitingIn?: string[]; updated?: true; surfaced?: true; waitingOnChecks?: true;
   autoMerge?: { outcome: GithubMergeOutcome | 'fallback'; result: string };
 };
 
@@ -341,6 +348,15 @@ export interface GoalRoutineRunReport extends Omit<AutomationRunReport, 'outcome
 const REPORT_REASON_LIMIT = 300;
 /** A task's final message rides its card whole up to this; `cez-manager task` reads the rest. */
 const TASK_REPORT_TEXT_LIMIT = 8_000;
+type ManagerChecksHold = ManagerState['checksHolds'][number];
+const sameHoldPr = (held: ManagerActionRequest, action: Extract<ManagerActionRequest, { type: 'merge-pr' }>) =>
+  held.type === 'merge-pr' && held.projectId === action.projectId && held.number === action.number;
+
+/** Merges › Wait for checks: how often held PRs and waiting cards are re-read, and how long a hold lasts. */
+const CHECKS_POLL_MS = 60_000;
+const CHECKS_HOLD_MS = 6 * 60 * 60_000;
+const CHECKS_RUNNING_RESULT = 'Checks restarted: it comes back once they finish';
+
 /** Events closer than this share one follow-up turn: a tree settling, a burst of finishes. At 2 s,
  *  ~18% of goal-thread cards still landed 2-30 s after another and each bought its own turn. */
 const FOLLOWUP_COALESCE_MS = 15_000;
@@ -441,8 +457,14 @@ const connectedTo = (manager: Manager, projectId: string): boolean =>
 const floorAt = (manager: Manager, iso: string | undefined): number =>
   Math.max(msOf(iso ?? manager.createdAt), manager.activeSince ? msOf(manager.activeSince) : 0);
 
-/** A job that never ran is due at once, but a reactivation still holds it back one interval (spec 2026-11-19). */
-const jobDueAt = (manager: Manager, job: ManagerJob): number => {
+/**
+ * A job that never ran is due at once, but a reactivation still holds it back one interval (spec 2026-11-19).
+ * A scheduled job (spec 2026-12-15-cron-schedules) is due at its next occurrence after its last run, or its creation.
+ */
+const jobDueAt = (manager: Manager, job: ManagerJob, now: number): number => {
+  if (jobIsScheduled(job)) {
+    return scheduledJobDueAt(job, scheduledJobBase(job, manager), now, localTimeZone());
+  }
   const every = job.everyMinutes * 60_000;
   if (job.lastRunAt !== undefined) return floorAt(manager, job.lastRunAt) + every;
   return Math.max(msOf(manager.createdAt), manager.activeSince ? msOf(manager.activeSince) + every : 0);
@@ -467,12 +489,14 @@ type QueueItem =
   | { kind: 'resume' };
 
 interface ActiveTurn {
+  /** A held chat replayed after a usage limit: automatic, like a follow-up or a job. */
+  replay?: boolean;
   sourceTasks?: ReturnType<typeof taskSources>;
   jobStartedTasks?: ReturnType<typeof taskSources>;
   /** Tasks filed under `goalId` during this turn: attached to the assistant reply as live chips. */
   startedGoalTasks?: Array<{ projectId: string; runId: string; title?: string }>;
   /** Goals created during this turn, mapped to their opening brief message so tasks started in the same turn attach as chips. */
-  createdGoalBriefs?: Map<string, { messageId: string; seq: number; at: string; goalTitle: string; purpose?: string; tasks: Array<{ projectId: string; runId: string; title?: string }> }>;
+  createdGoalBriefs?: Map<string, { messageId: string; seq: number; at: string; goalTitle: string; purpose?: string; opening?: GoalOpening; tasks: Array<{ projectId: string; runId: string; title?: string }> }>;
   kind: ManagerTurnKind;
   publication: CredentialPublication;
   /** This turn's `CEZ_MANAGER_TURN_TOKEN`: the server tells its `cez-manager` calls from the cockpit's by it (#2616). */
@@ -802,6 +826,14 @@ const draftsSources = (sources: readonly ManagerProjectSource[]): DraftsSource[]
     return { projectId: source.id, dataDir: source.dataDir ?? join(source.root, '.ai', 'cezar'), runs: () => runs ??= source.runs() };
   });
 
+const TASK_FILES_MAX = 500;
+
+/** The directory a task works in, when it is on disk: its worktree, or the root for an in-place run. */
+function taskTreeOf(run: RunRecord, root: string): string | undefined {
+  const tree = run.worktreePath ?? (run.worktree === false ? root : undefined);
+  return tree && existsSync(tree) ? tree : undefined;
+}
+
 /** The end of a task's assistant text, off its event file. Best effort: a task may have none. */
 function lastAssistantText(root: string, runId: string): string | undefined {
   let fd: number;
@@ -844,6 +876,14 @@ export class ManagerEngine {
   private readonly autoMergeBlocked = new Map<string, string>();
   /** Automatic merges in flight, by manager, project and PR: a repeat call is refused, never run twice. */
   private readonly autoMerging = new Set<string>();
+  private checksTimer?: NodeJS.Timeout;
+  private checksTicking = false;
+  /** Merge cards whose Resolve conflicts is being checked now, and when each was last checked. */
+  private readonly resolveChecking = new Set<string>();
+  private readonly resolveCheckedAt = new Map<string, number>();
+  private readonly resolveEndedAgain = new Set<string>();
+  /** Merge cards whose Resolve conflicts is starting now: a second start is refused, never sent twice. */
+  private readonly resolveStarting = new Set<string>();
   private started = false;
   private disposed = false;
 
@@ -941,6 +981,7 @@ export class ManagerEngine {
     // A trial copy never arms timers or replays follow-ups left over from the real cockpit (TRY-ON-MY-DATA.md).
     if (trialMode()) return;
     this.reschedule();
+    this.armChecksTimer();
     // Events that happened while cezar was down: their cards, then the turns still owed.
     void this.reconcileFollows().catch((error) => console.warn(`[cezar] manager follows: ${error instanceof Error ? error.message : String(error)}`));
     for (const manager of this.deps.store.list()) {
@@ -1021,6 +1062,8 @@ export class ManagerEngine {
     for (const off of this.offRestartGate.splice(0)) off();
     if (this.timer) clearTimeout(this.timer);
     if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
+    if (this.checksTimer) clearTimeout(this.checksTimer);
+    this.checksTimer = undefined;
     for (const timer of this.alerts) clearTimeout(timer);
     this.alerts.clear();
     for (const timer of this.followupTimers.values()) clearTimeout(timer);
@@ -1324,6 +1367,7 @@ export class ManagerEngine {
       ...(input.connectors !== undefined ? { connectors: input.connectors } : {}),
       ...(input.mergeProposals !== undefined ? { mergeProposals: input.mergeProposals } : {}),
       ...(input.mergeWithoutReview !== undefined ? { mergeWithoutReview: input.mergeWithoutReview } : {}),
+      ...(input.mergeWaitForChecks !== undefined ? { mergeWaitForChecks: input.mergeWaitForChecks } : {}),
       ...(input.projectBranches !== undefined ? { projectBranches: input.projectBranches } : {}),
       ...(input.autonomy !== undefined ? { autonomy: input.autonomy } : {}),
       ...(input.notifyMode !== undefined ? { notifyMode: input.notifyMode, notify: input.notifyMode !== 'off' } : {}),
@@ -1366,6 +1410,8 @@ export class ManagerEngine {
     if (issue) return issue;
     const badPattern = input.bashAllow?.map(managerBashPatternIssue).find(Boolean);
     if (badPattern) return { error: badPattern, status: 400 };
+    const badJob = input.jobs?.map((job) => jobScheduleIssue(job)).find(Boolean);
+    if (badJob) return { error: badJob, status: 400 };
     const optional = <K extends 'runner' | 'taskRunner' | 'taskAgents' | 'model' | 'effort' | 'agentProfile' | 'failback' | 'taskBusyAt' | 'taskLimitSwitch'>(key: K): Partial<Pick<Manager, K>> => {
       const value = input[key];
       if (value === null) return {};
@@ -1393,6 +1439,7 @@ export class ManagerEngine {
       ...(input.followUp !== undefined ? { followUp: input.followUp } : {}),
       ...(input.mergeProposals !== undefined ? { mergeProposals: input.mergeProposals } : {}),
       ...(input.mergeWithoutReview !== undefined ? { mergeWithoutReview: input.mergeWithoutReview } : {}),
+      ...(input.mergeWaitForChecks !== undefined ? { mergeWaitForChecks: input.mergeWaitForChecks } : {}),
       ...(input.projectBranches !== undefined ? { projectBranches: input.projectBranches } : {}),
       ...(input.autonomy !== undefined ? { autonomy: input.autonomy } : {}),
       ...(input.notifyMode !== undefined ? { notifyMode: input.notifyMode } : {}),
@@ -1408,9 +1455,10 @@ export class ManagerEngine {
             jobs: input.jobs.map((job): ManagerJob => {
               const jobId = job.id ?? randomUUID();
               // `lastRunAt` is the engine's, never the form's: a saved job keeps it, a new one has none and runs on the next tick.
-              const { lastRunAt: _lastRunAt, ...input } = job as ManagerJob;
-              const lastRunAt = previousJobs.get(jobId)?.lastRunAt;
-              return { ...input, id: jobId, ...(lastRunAt !== undefined ? { lastRunAt } : {}) };
+              const { lastRunAt: _lastRunAt, scheduledSince: _since, ...input } = job as ManagerJob;
+              const previous = previousJobs.get(jobId);
+              const lastRunAt = previous?.lastRunAt;
+              return stampScheduledSince({ ...input, id: jobId, ...(lastRunAt !== undefined ? { lastRunAt } : {}) }, previous, this.iso());
             }),
           }
         : {}),
@@ -1437,6 +1485,7 @@ export class ManagerEngine {
     if ((current.agentProfile !== updated.agentProfile || current.runner !== updated.runner) && !updated.inactive) this.retryAuthFailedChat(id);
     for (const field of changedSettingFields(current, updated)) this.deps.telemetry?.track('manager_settings_changed', field, ctx);
     if (current.mergeProposals !== updated.mergeProposals) this.withdrawMergeProposals(id);
+    if (current.mergeWaitForChecks !== updated.mergeWaitForChecks) this.armChecksTimer();
     if (JSON.stringify(current.projects) !== JSON.stringify(updated.projects)) {
       const names = (await this.sources(updated)).map((source) => source.name);
       this.addNotice(id, names.length > 0 ? `Connected to ${names.join(', ')}` : 'No projects connected');
@@ -1499,7 +1548,9 @@ export class ManagerEngine {
       const automationReports = missed.filter((message) => message.kind === 'assistant' && message.automationReport).length;
       const span = Math.max(0, this.now() - after);
       const checksSkipped = current.cronMinutes > 0 ? Math.floor(span / (current.cronMinutes * 60_000)) : 0;
-      const jobRunsSkipped = current.jobs.filter((job) => job.enabled).reduce((sum, job) => sum + Math.floor(span / (job.everyMinutes * 60_000)), 0);
+      const jobRunsSkipped = current.jobs.filter((job) => job.enabled).reduce((sum, job) => sum + (jobIsScheduled(job)
+        ? scheduledJobRunsBetween(job, after, this.now(), localTimeZone())
+        : Math.floor(span / (job.everyMinutes * 60_000))), 0);
       const heard = [taskUpdates > 0 ? plural(taskUpdates, 'task update') : '', automationReports > 0 ? plural(automationReports, 'automation report') : ''].filter(Boolean);
       const skipped = [checksSkipped > 0 ? plural(checksSkipped, 'check') : '', jobRunsSkipped > 0 ? plural(jobRunsSkipped, 'job run') : ''].filter(Boolean);
       const meanwhile = [heard.join(', '), skipped.length > 0 ? `${skipped.join(' and ')} skipped` : ''].filter(Boolean).join('; ');
@@ -1730,7 +1781,7 @@ export class ManagerEngine {
     // A message typed while a limit holds carries the one waiting for it, and runs now.
     const pending = this.deps.store.state(id).resume?.chat;
     if (pending) {
-      this.clearResume(id, true);
+      this.clearResume(id, true, true);
       item.text = [pending.text, opts.reviewResultInstruction ? item.text : turnText].filter(Boolean).join('\n\n');
       item.paths = [...pending.paths, ...item.paths];
       item.messageIds = [...pending.messageIds, ...item.messageIds];
@@ -1744,7 +1795,7 @@ export class ManagerEngine {
    * goal as context. Neither the user message nor the manager's reply is written to the Classic
    * manager chat; live `manager-message` / `manager-delta` events carry `goalId`.
    */
-  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false, taskDefaults?: SayTaskDefaults, aboutItem?: GoalMessageAboutItem, seeded = false): ManagerMessage | ManagerRefusal {
+  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false, taskDefaults?: SayTaskDefaults, aboutItem?: GoalMessageAboutItem, seeded = false, via?: string): ManagerMessage | ManagerRefusal {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
     const goalsStore = this.deps.goalsStore;
@@ -1775,6 +1826,7 @@ export class ManagerEngine {
         ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
         ...(taskDefaults ? { taskDefaults } : {}),
         ...(aboutItem ? { aboutItem } : {}),
+        ...(via ? { via: via.slice(0, 200) } : {}),
       },
       true,
     );
@@ -1956,16 +2008,28 @@ export class ManagerEngine {
     return true;
   }
 
-  /** Drops the hints; `keepWindow` keeps watches and jobs waiting out the limit. */
-  private clearResume(id: string, keepWindow: boolean): void {
+  /**
+   * Drops the hints; `keepWindow` keeps watches and jobs waiting out the limit. `keepGoalHints`
+   * (a main-chat message carrying the held one) leaves goal replies' hints: their hold still applies.
+   */
+  private clearResume(id: string, keepWindow: boolean, keepGoalHints = false): void {
     const { store } = this.deps;
     const resume = store.state(id).resume;
     if (!resume) return;
-    store.updateState(id, (state) => ({ ...state, resume: keepWindow ? { at: resume.at, messageIds: [] } : undefined }));
+    const goalMessages = resume.goalMessages ?? [];
+    const kept = keepGoalHints && goalMessages.length > 0 ? { goalMessages } : {};
+    store.updateState(id, (state) => ({ ...state, resume: keepWindow ? { at: resume.at, messageIds: [], ...kept } : undefined }));
     for (const message of store.messages(id)) {
       if (message.kind !== 'assistant' || !resume.messageIds.includes(message.id) || !message.resumeAt) continue;
       const { resumeAt: _resumeAt, ...rest } = message;
       this.publish(id, rest, true);
+    }
+    if (keepGoalHints) return;
+    for (const { goalId, messageId } of goalMessages) {
+      const message = this.deps.goalsStore?.message(id, goalId, messageId);
+      if (message?.kind !== 'assistant' || !message.resumeAt) continue;
+      const { resumeAt: _resumeAt, ...rest } = message;
+      this.publishGoal(id, goalId, rest, true);
     }
   }
 
@@ -1977,8 +2041,29 @@ export class ManagerEngine {
     return (parseUsageLimit(result.error, now) ?? (quiet ? parseUsageLimit(result.text, now) : null))?.resetAt;
   }
 
+  /**
+   * The limit-only reply an automatic turn (replay, follow-up, job) may take the place of: still its
+   * thread's newest message, and, when it answered typed messages, only for the replay of those.
+   */
+  private limitReplyToReuse(id: string, goalId: string | undefined, turn: ActiveTurn, chat?: Extract<QueueItem, { kind: 'chat' }>): ManagerMessage | undefined {
+    if (chat && !turn.replay) return undefined;
+    const last = this.deps.store.state(id).lastLimit;
+    if (!last || last.goalId !== goalId) return undefined;
+    if (last.chat && !(turn.replay && chat && last.chat.every((messageId) => chat.messageIds.includes(messageId)))) return undefined;
+    const tail = (goalId ? this.deps.goalsStore?.allMessages(id, goalId) ?? [] : this.deps.store.messages(id)).at(-1);
+    return tail?.kind === 'assistant' && tail.id === last.messageId && !tail.streaming ? tail : undefined;
+  }
+
+  /** Ends a usage-limit hold early; the next tick runs what it held. */
+  private liftResume(id: string): void {
+    const resume = this.deps.store.state(id).resume;
+    if (!resume || msOf(resume.at) <= this.now()) return;
+    this.deps.store.updateState(id, (state) => (state.resume ? { ...state, resume: { ...state.resume, at: this.iso() } } : state));
+    this.reschedule();
+  }
+
   /** Holds every turn until `resetAt`, then replays the chat the limit cut off. */
-  private armResume(id: string, resetAt: Date, messageId: string, chat?: Extract<QueueItem, { kind: 'chat' }>): void {
+  private armResume(id: string, resetAt: Date, messageId: string, chat?: Extract<QueueItem, { kind: 'chat' }>, goalId?: string): void {
     this.deps.store.updateState(id, (state) => {
       const prior = state.resume;
       const at = prior && msOf(prior.at) > resetAt.getTime() ? prior.at : resetAt.toISOString();
@@ -1989,7 +2074,16 @@ export class ManagerEngine {
             messageIds: [...(prior?.chat?.messageIds ?? []), ...chat.messageIds],
           }
         : prior?.chat;
-      return { ...state, resume: { at, messageIds: [...new Set([...(prior?.messageIds ?? []), messageId])], ...(merged ? { chat: merged } : {}) } };
+      const goalMessages = [...(prior?.goalMessages ?? []).filter((entry) => entry.messageId !== messageId), ...(goalId ? [{ goalId, messageId }] : [])];
+      return {
+        ...state,
+        resume: {
+          at,
+          messageIds: goalId ? prior?.messageIds ?? [] : [...new Set([...(prior?.messageIds ?? []), messageId])],
+          ...(goalMessages.length > 0 ? { goalMessages } : {}),
+          ...(merged ? { chat: merged } : {}),
+        },
+      };
     });
   }
 
@@ -2213,6 +2307,7 @@ export class ManagerEngine {
       // Pasted images are not kept as blocks; their saved paths still reach the prompt.
       item = { kind: 'chat', ...resume.chat, images: [] };
       turn.messageIds = item.messageIds;
+      turn.replay = true;
     }
     if (item.kind === 'watch') {
       // Stamped first: a snapshot that throws must wait for the next tick, not retry in a loop.
@@ -2356,8 +2451,10 @@ export class ManagerEngine {
       : store.setLiveMessage(id, message, turn.publication);
     // Before the reply's slot: a switch notice reads above the answer it explains.
     const plan = await this.chainPlan(id, manager);
+    // An automatic turn after a limit-only reply takes that reply's place: hitting the limit again moves its hint, not a new post.
+    const repeat = this.limitReplyToReuse(id, goalId, turn, chat);
     let base = {
-      sourceTasks: turn.sourceTasks ?? [], id: randomUUID(), seq: nextSeq(), at: this.iso(), kind: 'assistant' as const, turn: kind,
+      sourceTasks: turn.sourceTasks ?? [], id: repeat?.id ?? randomUUID(), seq: repeat?.seq ?? nextSeq(), at: this.iso(), kind: 'assistant' as const, turn: kind,
       ...(jobName ? { jobName } : {}),
       ...(turn.jobId ? { jobId: turn.jobId } : {}),
       ...(turn.manual ? { manual: true } : {}),
@@ -2436,6 +2533,16 @@ export class ManagerEngine {
     if (!store.get(id)) return 'failed';
     this.addCost(id, result.costUsd);
     const resetAt = chain.exhaustedUntil ?? this.usageLimit(result, turn);
+    if (repeat && base.id === repeat.id) {
+      if (!resetAt && (result.error || turn.stopped)) {
+        // Neither the limit again nor an answer: the limit line stays, and this outcome posts below it.
+        publishTurnMessage(repeat, true);
+        base = { ...base, id: randomUUID(), seq: nextSeq() };
+      } else if (!resetAt) {
+        // An answer in the limit line's place is new to the reader: a fresh seq counts it unread.
+        base = { ...base, seq: nextSeq() };
+      }
+    }
     const cause = result.error ? failureCause(result.error, result.text) : undefined;
     const failed = cause && !turn.stopped && !resetAt ? this.recordFailure(id, kind, cause, result.runner) : undefined;
     // A rejected login renders the reconnect card, and a reconnect of that account re-runs the chat.
@@ -2469,6 +2576,10 @@ export class ManagerEngine {
     }, true);
     turn.replied = true;
     turn.replyMessage = undefined;
+    const limitOnly = resetAt && result.commands.length === 0
+      ? { messageId: final.id, ...(goalId ? { goalId } : {}), ...(chat ? { chat: chat.messageIds } : {}) }
+      : undefined;
+    if (limitOnly || store.state(id).lastLimit) store.updateState(id, (state) => ({ ...state, lastLimit: limitOnly }));
     // Each further card the reply stacked is its own message, right below it (PR 4242).
     const extras = judgement.moreAsks.map((ask) => publishTurnMessage({
       ...base, id: randomUUID(), seq: nextSeq(), at: this.iso(), text: '', ask, streaming: false, commands: [],
@@ -2483,7 +2594,13 @@ export class ManagerEngine {
       }
     } else {
       this.closeMarked(id, judgement.closes, final.id, goalId);
-      if (resetAt) return 'limited';
+      // The limit is the manager's, not the thread's: hold follow-ups, watches and jobs until the reset.
+      if (resetAt) {
+        this.armResume(id, resetAt, base.id, undefined, goalId);
+        return 'limited';
+      }
+      // A goal turn that got through proves the limit lifted: replay what the main chat was holding now.
+      if (!result.error && !turn.stopped) this.liftResume(id);
     }
     const body = alertBody(judgement);
     // `alert` gates on the Classic chat's read state; a goal thread's seq is its own counter.
@@ -3130,28 +3247,37 @@ export class ManagerEngine {
     });
   }
 
-  /** Calm opening brief copy for a goal seeded from workspace chat or a split proposal. */
+  /**
+   * A new goal's opening message, always one shape (goal opening variant B): the goal in a line, its plan,
+   * what the user will be asked, what done means, then what started and when it reports back. Empty parts drop out.
+   */
   private formatOpeningBriefText(
     goalTitle: string,
     purpose: string | undefined,
     tasks: ReadonlyArray<{ projectId: string; runId: string; title?: string }>,
-    options: { moved?: boolean; skipPurpose?: boolean } = {},
+    options: { moved?: boolean; skipPurpose?: boolean; opening?: GoalOpening } = {},
   ): string {
     const cleanPurpose = options.skipPurpose ? undefined : purpose?.trim().replace(/\s+/g, ' ');
-    const understood = cleanPurpose && cleanPurpose.toLowerCase() !== goalTitle.trim().toLowerCase()
-      ? `Understood — ${cleanPurpose.replace(/[.!?]+$/, '')}.`
-      : `Understood — I’ll track “${goalTitle}” here.`;
+    const line = (text: string) => text.trim().replace(/\s+/g, ' ');
+    const parts: string[] = [];
+    if (cleanPurpose && cleanPurpose.toLowerCase() !== goalTitle.trim().toLowerCase()) parts.push(`**Goal:** ${cleanPurpose}`);
+    const { steps = [], asks = [], done = [] } = options.opening ?? {};
+    if (steps.length > 0) parts.push(`**Plan**\n${steps.map((step, index) => `${index + 1}. ${line(step)}`).join('\n')}`);
+    if (asks.length > 0) parts.push(`**I’ll ask you to**\n${asks.map((ask) => `- ${line(ask)}`).join('\n')}`);
+    if (done.length > 0) parts.push(`**Done when**\n${done.map((item) => `- ${line(item)}`).join('\n')}`);
+    const name = (task: { runId: string; title?: string }) => `“${task.title ?? task.runId.slice(0, 8)}”`;
     const doing = tasks.length === 1
-      ? options.moved
-        ? `Moved “${tasks[0]!.title ?? tasks[0]!.runId.slice(0, 8)}” here.`
-        : `Started “${tasks[0]!.title ?? tasks[0]!.runId.slice(0, 8)}”.`
+      ? `${options.moved ? 'Moved' : 'Started'} ${name(tasks[0]!)}${options.moved ? ' here' : ''}.`
       : tasks.length > 1
-        ? options.moved ? `Moved ${tasks.length} tasks here.` : `Started ${tasks.length} tasks to move this forward.`
-        : 'I’ll track the work here and start tasks as needed.';
+        ? options.moved ? `Moved ${tasks.length} tasks here.` : `Started ${tasks.length} tasks.`
+        : '';
     const next = tasks.length > 0
-      ? `I’ll report back here once ${tasks.length === 1 ? 'it settles' : 'they settle'} or if a decision comes up.`
-      : 'Tell me what you’d like to kick off first, or interrupt anytime.';
-    return `${understood} ${doing}\n\n${next}`;
+      ? `I’ll report back here when ${tasks.length === 1 ? 'it settles' : 'they settle'}, or sooner if a decision comes up.`
+      : steps.length > 0
+        ? 'I’ll start on step 1 and report back here.'
+        : 'Tell me what you’d like to kick off first, or interrupt anytime.';
+    parts.push(doing ? `${doing} ${next}` : next);
+    return parts.join('\n\n');
   }
 
   /** Attaches a started/linked task to the active goal reply or the opening brief of a newly created goal. */
@@ -3176,7 +3302,7 @@ export class ManagerEngine {
       kind: 'assistant',
       turn: 'chat',
       sourceTasks: [],
-      text: this.formatOpeningBriefText(brief.goalTitle, brief.purpose, brief.tasks),
+      text: this.formatOpeningBriefText(brief.goalTitle, brief.purpose, brief.tasks, brief.opening ? { opening: brief.opening } : {}),
       streaming: false,
       commands: [],
       startedTasks: brief.tasks.slice(0, 20),
@@ -3230,18 +3356,33 @@ export class ManagerEngine {
    * `cez-manager goal create` from a turn (item-a7bf0f): the new goal says where it came from, and the
    * user's message in this chat links to it. Only the running chat or job turn's own token counts.
    */
-  goalCreatedByTurn(id: string, goal: Goal, token: string, fromMessage?: string): void {
+  goalCreatedByTurn(id: string, goal: Goal, token: string, fromMessage?: string, opening?: GoalOpening): void {
     const goals = this.deps.goalsStore;
     const active = this.runtimes.get(id)?.active;
     if (!goals || !active || active.token !== token) return;
     const from = active.goalId ? goals.get(id, active.goalId) : undefined;
     const origin = from ? `“${from.title}”` : active.kind === 'job' ? 'a saved job' : 'the workspace chat';
     const at = this.iso();
-    this.publishGoal(id, goal.id, { id: randomUUID(), seq: goals.nextSeq(id, goal.id), at, kind: 'notice', text: `Started from ${origin}.`.slice(0, 2_000) }, true);
+    // The thread opens with what the user asked, in their words, where they said it (variant B).
+    const request = this.openingRequest(id, active, fromMessage);
+    if (request) {
+      this.publishGoal(id, goal.id, {
+        id: randomUUID(),
+        seq: goals.nextSeq(id, goal.id),
+        at,
+        kind: 'user',
+        sourceTasks: taskSources(request.text),
+        text: request.text,
+        ...(request.attachments ? { attachments: request.attachments } : {}),
+        via: (from ? from.title : 'the workspace chat').slice(0, 200),
+      }, true);
+    } else {
+      this.publishGoal(id, goal.id, { id: randomUUID(), seq: goals.nextSeq(id, goal.id), at, kind: 'notice', text: `Started from ${origin}.`.slice(0, 2_000) }, true);
+    }
     const briefId = openingBriefId();
     const briefSeq = goals.nextSeq(id, goal.id);
     const briefAt = this.iso();
-    const brief = { messageId: briefId, seq: briefSeq, at: briefAt, goalTitle: goal.title, ...(goal.purpose ? { purpose: goal.purpose } : {}), tasks: [] };
+    const brief = { messageId: briefId, seq: briefSeq, at: briefAt, goalTitle: goal.title, ...(goal.purpose ? { purpose: goal.purpose } : {}), ...(opening ? { opening } : {}), tasks: [] };
     (active.createdGoalBriefs ??= new Map()).set(goal.id, brief);
     this.publishGoal(id, goal.id, {
       id: briefId,
@@ -3250,13 +3391,26 @@ export class ManagerEngine {
       kind: 'assistant',
       turn: 'chat',
       sourceTasks: [],
-      text: this.formatOpeningBriefText(goal.title, goal.purpose, []),
+      text: this.formatOpeningBriefText(goal.title, goal.purpose, [], opening ? { opening } : {}),
       streaming: false,
       commands: [],
     }, true);
     // A goal chat shows where its work went in the chat itself, linked.
     if (from) this.publishGoal(id, from.id, { id: randomUUID(), seq: goals.nextSeq(id, from.id), at: this.iso(), kind: 'notice', text: `New goal “${goal.title}”.`, goalLink: { workspaceId: id, goalId: goal.id } }, true);
     this.landTurnWork(id, token, goal, { created: true, ...(fromMessage ? { fromMessage } : {}) });
+  }
+
+  /** The user's message a chat turn created a goal for: `--from-message`, else the turn's last one. */
+  private openingRequest(
+    id: string,
+    active: { kind: string; goalId?: string; messageIds?: string[] },
+    fromMessage?: string,
+  ): { text: string; attachments?: Extract<ManagerMessage, { kind: 'user' }>['attachments'] } | undefined {
+    if (active.kind !== 'chat' || !active.messageIds?.length) return undefined;
+    const wanted = fromMessage && fromMessage !== 'last' ? fromMessage : active.messageIds.at(-1)!;
+    const message = active.goalId ? this.deps.goalsStore?.message(id, active.goalId, wanted) : this.deps.store.message(id, wanted);
+    if (message?.kind !== 'user' || (!message.text.trim() && !message.attachments?.length)) return undefined;
+    return { text: message.text, ...(message.attachments?.length ? { attachments: message.attachments } : {}) };
   }
 
   /**
@@ -3346,6 +3500,7 @@ export class ManagerEngine {
   /** A run in a project's store changed (the live listener): within seconds, no model call. */
   taskChanged(projectId: string, dataDir: string, run: RunRecord, getRun: (runId: string) => RunRecord | undefined): void {
     this.deliverFollowed(projectId, dataDir, [run], getRun);
+    if (resolveTaskEnded(run)) this.checkResolvesOf(projectId, run.id);
   }
 
   /** A project's whole run list, at attach and at boot: what happened while nobody listened. */
@@ -3852,8 +4007,10 @@ export class ManagerEngine {
       ...(runner === 'claude' ? { sandboxExcludedCommands: [...MANAGER_SANDBOX_EXCLUDED] } : {}),
       // Attachments stay readable: "that screenshot" can come a few turns later.
       additionalDirectories: [
+        // Roots and attachments first: a backend that caps the list (Gemini) drops task folders, never these.
         ...sources.filter((source) => source.available).map((source) => source.root),
         ...(existsSync(store.attachmentsDir(id)) ? [store.attachmentsDir(id)] : []),
+        ...sources.filter((source) => source.available).flatMap((source) => taskReadDirs(source)),
       ],
       ...(turn.images ? { images: turn.images } : {}),
       env: {
@@ -4079,10 +4236,23 @@ export class ManagerEngine {
   // ---- the timer ---------------------------------------------------------------------------
 
   private nextDue(manager: Manager, now: number): number | undefined {
-    if (manager.inactive) return undefined;
+    // A card resolving its conflicts is looked at again even with no watch or job (no model call).
+    const resolving = this.resolveDueAt(manager.id, now);
+    if (manager.inactive) return resolving;
+    const due = this.nextTurnDue(manager, now);
+    return due === undefined ? resolving : resolving === undefined ? due : Math.min(due, resolving);
+  }
+
+  private resolveDueAt(id: string, now: number): number | undefined {
+    const watched = this.deps.store.messages(id).filter((message) => message.kind === 'action' && resolveWatched(message));
+    if (watched.length === 0) return undefined;
+    return Math.max(now, Math.min(...watched.map((message) => (this.resolveCheckedAt.get(message.id) ?? 0) + RESOLVE_CHECK_MS)));
+  }
+
+  private nextTurnDue(manager: Manager, now: number): number | undefined {
     const resume = this.deps.store.state(manager.id).resume;
     if (resume) return Math.max(msOf(resume.at), now);
-    const dues = manager.jobs.filter((job) => job.enabled).map((job) => jobDueAt(manager, job));
+    const dues = manager.jobs.filter((job) => job.enabled).map((job) => jobDueAt(manager, job, now));
     if (this.watchTimerEnabled(manager)) dues.push(this.checkDueAt(manager, this.deps.store.state(manager.id)));
     return dues.length > 0 ? Math.max(Math.min(...dues), now) : undefined;
   }
@@ -4108,6 +4278,7 @@ export class ManagerEngine {
     // A trial copy runs no watch, job or held replay: only what the user does there.
     if (trialMode()) return;
     const now = this.now();
+    this.checkResolves(now);
     for (const manager of this.deps.store.list()) {
       if (manager.inactive) continue;
       const runtime = this.runtime(manager.id);
@@ -4125,7 +4296,7 @@ export class ManagerEngine {
         this.enqueue(manager.id, { kind: 'watch', forced: false });
       }
       for (const job of manager.jobs) {
-        if (!job.enabled || jobDueAt(manager, job) > now) continue;
+        if (!job.enabled || jobDueAt(manager, job, now) > now) continue;
         this.enqueue(manager.id, { kind: 'job', jobId: job.id });
       }
     }
@@ -4756,7 +4927,51 @@ export class ManagerEngine {
     if (!source || !rows) return { error: 'task not found', status: 404 };
     this.rememberTaskSource(id, projectId, rows.task.runId);
     const lastMessage = lastAssistantText(source.root, rows.task.runId);
-    return { ...rows, ...(lastMessage ? { lastMessage } : {}) };
+    const run = findRun(source.runs(), rows.task.runId);
+    const worktreePath = run ? taskTreeOf(run, source.root) : undefined;
+    const head = worktreePath ? await worktreeHead(worktreePath) : undefined;
+    const assets = await taskAssets(taskDataDir(source), rows.task.runId);
+    return {
+      ...rows,
+      ...(lastMessage ? { lastMessage } : {}),
+      ...(worktreePath ? { worktreePath } : {}),
+      ...(run?.branch ? { branch: run.branch } : {}),
+      ...(head ? { head } : {}),
+      ...(assets.length > 0 ? { assets } : {}),
+    };
+  }
+
+  /** What the task changed vs its base, committed or not, with absolute paths to Read. */
+  async taskFiles(id: string, projectId: string, runId: string): Promise<ManagerTaskFiles | ManagerRefusal> {
+    const scope = await this.toolScope(id, projectId, false);
+    if ('error' in scope) return scope;
+    const run = scope.source ? findRun(scope.source.runs(), runId) : undefined;
+    if (!scope.source || !run) return { error: 'task not found', status: 404 };
+    this.rememberTaskSource(id, projectId, run.id);
+    const worktreePath = taskTreeOf(run, scope.source.root);
+    if (!worktreePath) return { error: `task ${run.id} has no worktree on disk${run.branch ? `; its branch ${run.branch} is kept` : ''}`, status: 409 };
+    if (!run.baseBranch) return { error: `task ${run.id} records no base to compare with`, status: 409 };
+    const changes = await worktreeFileChanges(worktreePath, run.baseBranch, { ...(run.branch ? { taskBranch: run.branch } : {}), ...(run.startedAt ? { runStartedAt: run.startedAt } : {}) });
+    if (!changes) return { error: `git could not diff task ${run.id}`, status: 409 };
+    const files = changes.files.slice(0, TASK_FILES_MAX).map((file) => ({ ...file, absolutePath: join(worktreePath, file.path) }));
+    return {
+      runId: run.id,
+      worktreePath,
+      base: changes.base,
+      ...(changes.head ? { head: changes.head } : {}),
+      files,
+      ...(changes.files.length > files.length ? { truncated: true } : {}),
+    };
+  }
+
+  /** The task's messages, oldest first. */
+  async taskLog(id: string, projectId: string, runId: string, opts: { limit?: number; grep?: string }): Promise<ManagerTaskLog | ManagerRefusal> {
+    const scope = await this.toolScope(id, projectId, false);
+    if ('error' in scope) return scope;
+    const run = scope.source ? findRun(scope.source.runs(), runId) : undefined;
+    if (!scope.source || !run) return { error: 'task not found', status: 404 };
+    this.rememberTaskSource(id, projectId, run.id);
+    return taskMessages(taskDataDir(scope.source), run.id, opts);
   }
 
   /** The user's own chat message, read off the log: `fromMessage` copies it verbatim, attachments too. */
@@ -5975,9 +6190,9 @@ export class ManagerEngine {
         }
       }
       const made = goals.create(id, { title: action.title, kind: 'once', purpose: said }, at);
-      note(made.id, 'Started from the workspace chat.');
-      // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`).
-      if (!manager.inactive) this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options, undefined, true);
+      // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`); the request opens the thread.
+      if (manager.inactive) note(made.id, 'Started from the workspace chat.');
+      else this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options, undefined, true, 'the workspace chat');
       return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };
     }
     if (pick === 'pass-to-workspace') {
@@ -6028,7 +6243,11 @@ export class ManagerEngine {
     return { ok: true, result, action: { ...action, resultGoalId: goal.id } };
   }
 
-  async propose(id: string, input: ManagerProposeActionInput, turnToken?: string): Promise<ProposeResult | ManagerRefusal> {
+  /**
+   * `checksDone`: the checks of a held merge finished. `judgedHead` is the head the manager proposed;
+   * `unjudged` marks a held card whose new commits nobody judged.
+   */
+  async propose(id: string, input: ManagerProposeActionInput, turnToken?: string, options?: { checksDone?: { judgedHead?: string; unjudged?: true } }): Promise<ProposeResult | ManagerRefusal> {
     const scope = await this.toolScope(id, actionProject(input.action), true);
     if ('error' in scope) return scope;
     const refused = accessRefusal(scope.manager, input.action);
@@ -6047,14 +6266,21 @@ export class ManagerEngine {
       ? (() => { const { goalId: _unknown, ...rest } = stamped; return rest; })()
       : stamped;
     let fallback: { outcome: 'fallback'; result: string } | undefined;
+    // Commits pushed while a held merge waited: nobody judged them, so they get a card, never an automatic merge.
+    const unjudged = action.type === 'merge-pr' && (options?.checksDone?.unjudged === true
+      || (options?.checksDone?.judgedHead !== undefined && options.checksDone.judgedHead !== action.headSha));
     if (action.type === 'merge-pr') {
       const sources = this.actionSources(action, input.reason ?? '', scope.source?.runs() ?? []);
       const mode = this.mergeModeFor(scope.manager, sources, action);
       if (mode === 'off') {
         return { error: `merge proposals are off here: don't propose merging #${action.number}, the pull request shows as ready to merge`, status: 409 };
       }
+      if (!options?.checksDone && this.mergeWaitForChecksFor(scope.manager, sources, action)) {
+        const checks = await this.prChecks(action.projectId, action.number);
+        if (checks?.running) return this.holdForChecks(id, action, input.reason, sources, false);
+      }
       // Any open PR in a connected project, the user's own or a contributor's they review (#2755).
-      if (mode === 'auto') {
+      if (mode === 'auto' && !unjudged) {
         const auto = await this.autoMerge(id, action, input.reason, sources);
         if (!('fallback' in auto)) return auto;
         fallback = { outcome: 'fallback', result: auto.fallback };
@@ -6134,9 +6360,11 @@ export class ManagerEngine {
       action,
       ...(input.reason ? { reason: input.reason } : {}),
       status: 'pending',
+      ...(unjudged ? { autoMergeHeld: true as const } : {}),
     };
     this.publish(id, message, true);
     if (action.type === 'merge-pr') {
+      this.armChecksTimer();
       this.managerActed(id, { prs: [{ projectId: action.projectId, number: action.number }] }, `you proposed merging #${action.number} since`);
       const skipCard = messageSkipCard(id, message);
       if (skipCard) await this.deps.clearAttentionSkip?.(skipCard.key, id);
@@ -6260,6 +6488,14 @@ export class ManagerEngine {
     return goal?.settings?.mergeWithoutReview ?? manager.mergeWithoutReview ?? false;
   }
 
+  /** Whether merges wait for running checks: the goal's explicit setting, else the workspace's. */
+  private mergeWaitForChecksFor(manager: Manager | undefined, sources: readonly ManagerTaskSource[], pr?: MergePrRef): boolean {
+    if (!manager) return false;
+    const goalSetting = this.mergeSettingsGoal(manager.id, sources, pr)?.settings?.mergeWaitForChecks;
+    if (goalSetting === 'on' || goalSetting === 'off') return goalSetting === 'on';
+    return manager.mergeWaitForChecks === true;
+  }
+
   /** A merge's mode: its goal's setting, or the workspace's when no goal holds its task. */
   private mergeModeFor(manager: Manager, sources: readonly ManagerTaskSource[], pr?: MergePrRef): MergeProposalsMode {
     const goal = this.mergeSettingsGoal(manager.id, sources, pr);
@@ -6296,9 +6532,134 @@ export class ManagerEngine {
       this.settleAction(id, message, 'dismissed', MERGE_PROPOSALS_OFF_RESULT);
       withdrawn.push(message.id);
     }
+    this.armChecksTimer();
     // Merges just turned automatic: the cards already waiting merge now too, in the background.
     this.pendingAutoMerges = this.pendingAutoMerges.then(() => this.mergeWaitingCards(id)).catch(() => undefined);
     return withdrawn;
+  }
+
+  /** Whether an open PR's checks are still running. `undefined`: GitHub cannot tell, so nothing waits on it. */
+  private async prChecks(projectId: string, number: number): Promise<{ open: boolean; running: boolean } | undefined> {
+    try {
+      const response = await this.forward(`/p/${encodeURIComponent(projectId)}/github/prs/${number}/merge-state`);
+      if (!response.ok) return undefined;
+      const body = (await response.json()) as { available: boolean; mergeState?: { state: string; checks?: Array<{ state: string; required?: boolean | null }> } };
+      if (!body.available || !body.mergeState) return undefined;
+      const open = body.mergeState.state === 'open';
+      // A check GitHub does not require never holds a merge, as in the merge box (forge/github.ts).
+      return { open, running: open && (body.mergeState.checks ?? []).some((check) => check.state === 'pending' && check.required !== false) };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Holds a merge until its checks finish: no card meanwhile, and a card already shown steps back.
+   * `unjudged`: the card held new commits nobody judged (`autoMergeHeld`), so it must come back as a
+   * card; a deliberate proposal (`false`) judges the head and clears it. Kept in the manager's state.
+   */
+  private holdForChecks(id: string, action: Extract<ManagerActionRequest, { type: 'merge-pr' }>, reason: string | undefined, sources: ManagerTaskSource[], unjudged: boolean): ProposeResult {
+    const existing = this.deps.store.state(id).checksHolds.find((hold) => sameHoldPr(hold.action, action));
+    const kept = reason ?? existing?.reason;
+    const hold: ManagerChecksHold = {
+      id: existing?.id ?? randomUUID(),
+      action,
+      ...(kept ? { reason: kept } : {}),
+      sources,
+      since: existing?.since ?? this.now(),
+      ...(unjudged ? { unjudged: true as const } : {}),
+    };
+    this.deps.store.updateState(id, (state) => ({ ...state, checksHolds: [...state.checksHolds.filter((other) => !sameHoldPr(other.action, action)), hold] }));
+    for (const card of this.deps.store.messages(id)) {
+      if (card.kind === 'action' && card.status === 'pending' && cardSubject(card.action) === cardSubject(action)) this.settleAction(id, card, 'dismissed', CHECKS_RUNNING_RESULT);
+    }
+    this.armChecksTimer();
+    return { actionId: hold.id, status: 'pending', waitingOnChecks: true };
+  }
+
+  private dropHold(id: string, holdId: string): void {
+    if (!this.deps.store.get(id)) return;
+    this.deps.store.updateState(id, (state) => ({ ...state, checksHolds: state.checksHolds.filter((hold) => hold.id !== holdId) }));
+  }
+
+  /** Whether anything needs the checks poll: a held merge, or a waiting merge card under Wait for checks. */
+  private checksWanted(): boolean {
+    return this.deps.store.list().some((manager) => this.deps.store.state(manager.id).checksHolds.length > 0
+      || this.deps.store.messages(manager.id).some((message) =>
+        message.kind === 'action' && message.status === 'pending' && message.action.type === 'merge-pr'
+        && this.mergeWaitForChecksFor(manager, message.sourceTasks ?? [], message.action)));
+  }
+
+  private armChecksTimer(): void {
+    if (this.disposed || this.checksTimer || this.checksTicking || trialMode() || !this.checksWanted()) return;
+    this.checksTimer = setTimeout(() => {
+      this.checksTimer = undefined;
+      void this.checksTick().catch((error) => console.warn(`[cezar] merge checks: ${error instanceof Error ? error.message : String(error)}`));
+    }, CHECKS_POLL_MS);
+    this.checksTimer.unref?.();
+  }
+
+  /**
+   * One pass of Merges › Wait for checks: a waiting card whose checks restarted steps back, and a
+   * held merge whose checks finished (green or red) is proposed, or merged under Merge automatically.
+   */
+  async checksTick(): Promise<void> {
+    if (this.checksTicking || this.disposed) return;
+    this.checksTicking = true;
+    try {
+      for (const manager of this.deps.store.list()) {
+        const cards = this.deps.store.messages(manager.id).filter((message): message is Extract<ManagerMessage, { kind: 'action' }> =>
+          message.kind === 'action' && message.status === 'pending' && message.action.type === 'merge-pr');
+        for (const card of cards) {
+          if (card.action.type !== 'merge-pr') continue;
+          const sources = card.sourceTasks ?? [];
+          if (!this.mergeWaitForChecksFor(manager, sources, card.action) || this.mergeModeFor(manager, sources, card.action) === 'off') continue;
+          const checks = await this.prChecks(card.action.projectId, card.action.number);
+          const current = this.deps.store.message(manager.id, card.id);
+          if (checks?.running && current?.kind === 'action' && current.status === 'pending' && current.action.type === 'merge-pr') {
+            this.holdForChecks(manager.id, current.action, current.reason, current.sourceTasks ?? [], current.autoMergeHeld === true);
+          }
+        }
+      }
+      for (const manager of this.deps.store.list()) {
+        for (const hold of this.deps.store.state(manager.id).checksHolds) {
+          if (this.disposed) return;
+          const action = hold.action;
+          const fresh = this.deps.store.get(manager.id);
+          if (!fresh || action.type !== 'merge-pr') {
+            this.dropHold(manager.id, hold.id);
+            continue;
+          }
+          const waits = this.mergeWaitForChecksFor(fresh, hold.sources, action);
+          // Whatever the setting now says: a head judged more than 6 hours ago is never proposed or merged on its own.
+          if (this.now() - hold.since > CHECKS_HOLD_MS) {
+            this.dropHold(manager.id, hold.id);
+            this.addNotice(manager.id, `Stopped waiting for checks on #${action.number} after 6 hours: no merge proposed.`);
+            continue;
+          }
+          const checks = waits ? await this.prChecks(action.projectId, action.number) : { open: true, running: false };
+          const still = this.deps.store.get(manager.id) ? this.deps.store.state(manager.id).checksHolds.find((other) => other.id === hold.id) : undefined;
+          // Read again after the await: a repeat proposal may have re-judged the hold meanwhile.
+          if (!checks || checks.running || !still || still.action.type !== 'merge-pr') continue;
+          this.dropHold(manager.id, still.id);
+          if (!checks.open) continue;
+          const released = still.action;
+          const proposed = await this.propose(manager.id, { action: released, ...(still.reason ? { reason: still.reason } : {}) }, undefined,
+            { checksDone: { ...(released.headSha ? { judgedHead: released.headSha } : {}), ...(still.unjudged ? { unjudged: true as const } : {}) } });
+          if ('error' in proposed && proposed.status !== 409) {
+            // A transient failure keeps the hold, still bounded by the 6-hour limit: the manager was told not to propose again.
+            if (this.deps.store.get(manager.id)) {
+              this.deps.store.updateState(manager.id, (state) => state.checksHolds.some((other) => sameHoldPr(other.action, released))
+                ? state : { ...state, checksHolds: [...state.checksHolds, still] });
+            }
+            console.warn(`[cezar] merge after checks: ${proposed.error}`);
+          }
+        }
+      }
+    } finally {
+      this.checksTicking = false;
+      this.armChecksTimer();
+    }
   }
 
   /** Background merges of waiting cards; tests await it. */
@@ -6323,6 +6684,10 @@ export class ManagerEngine {
       if (!fresh || this.mergeModeFor(fresh, sources, current.action) !== 'auto') continue;
       // New commits nobody judged: only an approval or a deliberate merge call merges this card now.
       if (current.autoMergeHeld) continue;
+      if (this.mergeWaitForChecksFor(fresh, sources, current.action) && (await this.prChecks(current.action.projectId, current.action.number))?.running) {
+        this.holdForChecks(id, current.action, current.reason, sources, false);
+        continue;
+      }
       const action = current.action;
       const key = `${id}\0${action.projectId}\0${action.number}`;
       if (this.autoMerging.has(key)) continue;
@@ -6512,6 +6877,271 @@ export class ManagerEngine {
   }
 
   /**
+   * Resolve conflicts on a merge card: the PR's own task merges the newest base in and pushes, or a
+   * new task in the card's goal does. The card keeps the run, so every tab and the phone see it.
+   */
+  async resolveConflicts(id: string, actionId: string, input: ManagerResolveConflictsInput): Promise<ManagerResolveConflictsResponse | ManagerRefusal> {
+    const manager = this.deps.store.get(id);
+    if (!manager) return { error: 'manager not found', status: 404 };
+    const card = this.deps.store.message(id, actionId);
+    if (card?.kind !== 'action' || card.action.type !== 'merge-pr') return { error: 'merge card not found', status: 404 };
+    if (card.status !== 'pending') return { error: `this merge card is already ${card.status}`, status: 409 };
+    const action = card.action;
+    const current = card.resolveConflicts;
+    const options = (base: ManagerResolveConflicts): ManagerResolveConflicts => {
+      const { mergeWhenResolved: _on, method: _method, ...rest } = base;
+      const on = input.mergeWhenResolved ?? base.mergeWhenResolved === true;
+      const method = input.method ?? base.method;
+      return { ...rest, ...(on ? { mergeWhenResolved: true as const } : {}), ...(on && method ? { method } : {}) };
+    };
+    if (input.optionsOnly) {
+      if (!current || current.failed) return { error: 'Resolve conflicts is not running on this card.', status: 409 };
+      const resolveConflicts = options(current);
+      this.publish(id, { ...card, resolveConflicts }, true);
+      this.emitChange(id);
+      this.reschedule();
+      if (resolveConflicts.mergeWhenResolved && resolveConflicts.resolvedAt) void this.checkResolve(id, actionId, true);
+      return { resolveConflicts };
+    }
+    if (current && !current.failed && !current.resolvedAt) return { error: 'Conflicts are already being resolved.', status: 409 };
+    // Two tabs (or the phone) starting at once would both pass the check above across the awaits below.
+    if (this.resolveStarting.has(actionId)) return { error: 'Conflicts are already being resolved.', status: 409 };
+    this.resolveStarting.add(actionId);
+    try {
+      return await this.startResolve(id, actionId, manager, { ...card, action }, options);
+    } finally {
+      this.resolveStarting.delete(actionId);
+    }
+  }
+
+  private async startResolve(
+    id: string,
+    actionId: string,
+    manager: Manager,
+    card: Extract<ManagerMessage, { kind: 'action' }> & { action: Extract<Extract<ManagerMessage, { kind: 'action' }>['action'], { type: 'merge-pr' }> },
+    options: (base: ManagerResolveConflicts) => ManagerResolveConflicts,
+  ): Promise<ManagerResolveConflictsResponse | ManagerRefusal> {
+    const action = card.action;
+    const current = card.resolveConflicts;
+    const source = (await this.sources(manager)).find((candidate) => candidate.id === action.projectId && candidate.available);
+    if (!source) return { error: `This manager is no longer connected to ${action.projectId}.`, status: 409 };
+    if (accessRefusal(manager, action)) return { error: accessRefusal(manager, action)!, status: 403 };
+    const text = resolveConflictsTaskText(action.number);
+    const owner = resolveOwnerRun(source.runs(), action.number);
+    let task: { projectId: string; runId: string; continued: boolean; notice?: string } | undefined;
+    if (owner) {
+      const sent = await this.taskMessage(id, { projectId: action.projectId, runId: owner.id, text });
+      if ('error' in sent) return sent;
+      task = { projectId: action.projectId, runId: owner.id, continued: true };
+    } else {
+      const goal = this.mergeSettingsGoal(id, card.sourceTasks ?? [], action);
+      const created = await this.createTask(id, {
+        projectId: action.projectId,
+        task: `${text}\n\nFirst check out the pull request's branch (gh pr checkout ${action.number}).`,
+        title: `Resolve conflicts in #${action.number}`,
+        ...(goal ? { goalId: goal.id } : {}),
+      }, undefined, 'explicit');
+      if ('error' in created) return created;
+      task = { projectId: created.projectId, runId: created.runId, continued: false, ...(created.notice ? { notice: created.notice } : {}) };
+    }
+    // Re-read: the delivery awaited, and another tab may have decided the card meanwhile.
+    const fresh = this.deps.store.message(id, actionId);
+    if (fresh?.kind !== 'action' || fresh.status !== 'pending') return { error: 'this merge card was already decided', status: 409 };
+    const resolveConflicts = options({
+      projectId: task.projectId,
+      runId: task.runId,
+      startedAt: this.iso(),
+      ...(task.continued ? { continued: true as const } : {}),
+      ...(current?.mergeWhenResolved ? { mergeWhenResolved: true as const } : {}),
+      ...(current?.method ? { method: current.method } : {}),
+    });
+    // A fresh resolve: GitHub's last refusal and a hold on an older head no longer apply.
+    const { mergeError: _refusal, autoMergeHeld: _held, ...open } = fresh;
+    this.publish(id, { ...open, resolveConflicts }, true);
+    this.addNote(id, `${describeAction(action)}: the user asked to resolve its conflicts (task ${task.runId}).`);
+    this.emitChange(id);
+    this.reschedule();
+    return { resolveConflicts, ...(task.notice ? { notice: task.notice } : {}) };
+  }
+
+  /** A task that may be resolving a card's conflicts ended: look at its cards now. */
+  private checkResolvesOf(projectId: string, runId: string): void {
+    for (const manager of this.deps.store.list()) {
+      for (const message of this.deps.store.messages(manager.id)) {
+        if (message.kind !== 'action' || message.status !== 'pending' || !message.resolveConflicts) continue;
+        const { projectId: p, runId: r, failed } = message.resolveConflicts;
+        if (p === projectId && r === runId && !failed) void this.checkResolve(manager.id, message.id, true, true);
+      }
+    }
+  }
+
+  /**
+   * The head the resolving task ended on: `undefined` while it still works (or its project is
+   * unknown), `null` once it ended but its tree or its record is gone, or `rev-parse` failed.
+   */
+  private async endedHead(resolve: ManagerResolveConflicts): Promise<{ head: string; tree: string } | null | undefined> {
+    const source = (await this.deps.projects()).find((candidate) => candidate.id === resolve.projectId);
+    if (!source) return undefined;
+    const run = source.runs().find((candidate) => candidate.id === resolve.runId);
+    if (!run) return null;
+    if (!resolveEnded(run, resolve.startedAt)) return undefined;
+    const tree = taskTreeOf(run, source.root);
+    const head = tree ? await worktreeHead(tree) : undefined;
+    return tree && head ? { head, tree } : null;
+  }
+
+  /** Every resolving card, at most once a minute each: GitHub computes mergeability lazily. */
+  private checkResolves(now: number): void {
+    for (const manager of this.deps.store.list()) {
+      for (const message of this.deps.store.messages(manager.id)) {
+        if (message.kind !== 'action' || !resolveWatched(message)) continue;
+        if (now - (this.resolveCheckedAt.get(message.id) ?? 0) < RESOLVE_CHECK_MS) continue;
+        void this.checkResolve(manager.id, message.id, false);
+      }
+    }
+  }
+
+  /**
+   * Where a card's Resolve conflicts stands: mergeable again marks it resolved (and merges it, when
+   * the user asked to); still conflicting after its task ended marks it failed. Never throws.
+   */
+  async checkResolve(id: string, actionId: string, refresh: boolean, ended = false): Promise<void> {
+    if (this.resolveChecking.has(actionId)) {
+      // A task end must not be lost to a check already under way: it runs again after it.
+      if (ended) this.resolveEndedAgain.add(actionId);
+      return;
+    }
+    this.resolveChecking.add(actionId);
+    this.resolveCheckedAt.set(actionId, this.now());
+    try {
+      const card = this.deps.store.message(id, actionId);
+      if (card?.kind !== 'action' || card.action.type !== 'merge-pr' || card.status !== 'pending' || !card.resolveConflicts || card.resolveConflicts.failed) {
+        this.resolveCheckedAt.delete(actionId);
+        return;
+      }
+      const action = card.action;
+      // The task just ended: its head now is what it pushed. A later end (the same task continued) replaces it.
+      if (ended) await this.capturePushedHead(id, actionId);
+      const state = await this.mergeStateOf(action.projectId, action.number, refresh);
+      if (!state || state.state !== 'open') return;
+      const now = this.deps.store.message(id, actionId);
+      if (now?.kind !== 'action' || now.status !== 'pending' || !now.resolveConflicts || now.resolveConflicts.failed) return;
+      const resolve = now.resolveConflicts;
+      if (state.mergeable === 'conflicting') {
+        // The base moved again after it was resolved: the card asks to resolve again.
+        if (resolve.resolvedAt) {
+          const { resolveConflicts: _old, ...card } = now;
+          this.publish(id, card, true);
+          this.emitChange(id);
+          return;
+        }
+        const source = (await this.deps.projects()).find((candidate) => candidate.id === resolve.projectId);
+        const run = source?.runs().find((candidate) => candidate.id === resolve.runId);
+        const reason = resolveFailure(run, resolve.startedAt);
+        if (!reason) return;
+        this.publish(id, { ...now, resolveConflicts: { ...resolve, failed: { reason, at: this.iso() } } }, true);
+        this.addNote(id, `${describeAction(action)}: resolving its conflicts did not work (${reason}).`);
+        this.emitChange(id);
+        return;
+      }
+      if (state.mergeable !== 'mergeable') return;
+      // Captured when the task ended; read here only when that end was missed (a restart, say).
+      let pushedHead = resolve.pushedHead;
+      let unreadable = false;
+      if (!pushedHead) {
+        const ended = await this.endedHead(resolve);
+        if (ended === null) unreadable = true;
+        else pushedHead = ended?.head;
+      }
+      const latest = this.deps.store.message(id, actionId);
+      if (latest?.kind !== 'action' || latest.status !== 'pending' || latest.action.type !== 'merge-pr' || !latest.resolveConflicts || latest.resolveConflicts.failed) return;
+      // GitHub's head is not the one the task left: never follow it, hold the card as #2769 does.
+      const moved = pushedHead !== undefined && pushedHead !== state.headSha;
+      const { held: _held, ...open } = latest.resolveConflicts;
+      // No head to merge: Merge when resolved cannot happen, so it is switched off rather than watched forever.
+      const dropped = unreadable && open.mergeWhenResolved === true;
+      const { mergeWhenResolved: _on, method: _method, ...unboxed } = open;
+      const nextResolve = {
+        ...(dropped ? unboxed : open),
+        resolvedAt: latest.resolveConflicts.resolvedAt ?? this.iso(),
+        ...(pushedHead ? { pushedHead } : {}),
+        ...(moved && (!latest.autoMergeHeld || latest.resolveConflicts.held) ? { held: true as const } : {}),
+      };
+      const next: Extract<ManagerMessage, { kind: 'action' }> = {
+        ...latest,
+        action: pushedHead ? { ...latest.action, headSha: pushedHead } : latest.action,
+        resolveConflicts: nextResolve,
+      };
+      // A hold this resolve put on (`held`) ends once GitHub is back at the pushed head; any other hold stays.
+      const ownHoldEnds = !moved && latest.resolveConflicts.held === true;
+      if (moved || (latest.autoMergeHeld && !ownHoldEnds)) next.autoMergeHeld = true;
+      else delete next.autoMergeHeld;
+      if (JSON.stringify(next) !== JSON.stringify(latest)) {
+        this.publish(id, next, true);
+        if (moved && !latest.autoMergeHeld && latest.resolveConflicts.mergeWhenResolved) {
+          this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `#${action.number} has commits after the ones its conflict fix pushed, so it won’t merge by itself. Its card waits for your approval.` }, true);
+        }
+        if (dropped) {
+          this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `Couldn’t read the commit #${action.number}’s conflict fix left, so it won’t merge by itself. Its card waits for your approval.` }, true);
+        }
+        this.emitChange(id);
+      }
+      const merge = next.resolveConflicts;
+      // Once only: GitHub's refusal or a hold leaves the card for the user (no retry every minute).
+      if (!merge?.mergeWhenResolved || !pushedHead || moved || next.autoMergeHeld || next.mergeError || !state.canMerge) return;
+      await this.decide(id, actionId, 'approve', {}, false, undefined, undefined, merge.method ?? action.method ?? state.defaultMethod ?? undefined);
+      const after = this.deps.store.message(id, actionId);
+      if (after?.kind === 'action' && after.status === 'pending' && after.resolveConflicts?.mergeWhenResolved) {
+        const { mergeWhenResolved: _off, method: _method, ...rest } = after.resolveConflicts;
+        this.publish(id, { ...after, resolveConflicts: rest }, true);
+        this.emitChange(id);
+      }
+    } catch {
+      // The next tick or task change looks again.
+    } finally {
+      this.resolveChecking.delete(actionId);
+      if (this.resolveEndedAgain.delete(actionId)) void this.checkResolve(id, actionId, true, true);
+    }
+  }
+
+  /**
+   * Stores the head the resolving task ended on. A later end replaces it, lifting the hold this resolve
+   * put on the card, only when everything new is the task's own work (`ownCommitsSince`); otherwise the
+   * old head stays, so GitHub's newer head reads as moved and the card stays held (#2769).
+   */
+  private async capturePushedHead(id: string, actionId: string): Promise<void> {
+    const card = this.deps.store.message(id, actionId);
+    if (card?.kind !== 'action' || !card.resolveConflicts) return;
+    const ended = await this.endedHead(card.resolveConflicts);
+    if (!ended) return;
+    const before = card.resolveConflicts.pushedHead;
+    if (before && before !== ended.head && !(await ownCommitsSince(ended.tree, before, ended.head, card.resolveConflicts.startedAt))) return;
+    const latest = this.deps.store.message(id, actionId);
+    if (latest?.kind !== 'action' || latest.status !== 'pending' || latest.action.type !== 'merge-pr' || !latest.resolveConflicts || latest.resolveConflicts.failed) return;
+    if (latest.resolveConflicts.pushedHead === ended.head || latest.resolveConflicts.pushedHead !== before) return;
+    const { held, ...resolve } = latest.resolveConflicts;
+    const { autoMergeHeld: _hold, ...unheld } = latest;
+    this.publish(id, {
+      ...(held ? unheld : latest),
+      action: { ...latest.action, headSha: ended.head },
+      resolveConflicts: { ...(held ? resolve : latest.resolveConflicts), pushedHead: ended.head },
+    }, true);
+    this.emitChange(id);
+  }
+
+  /** The PR's merge state as the forge says now; `undefined` when unknown. */
+  private async mergeStateOf(projectId: string, number: number, refresh: boolean): Promise<GithubPrMergeState | undefined> {
+    try {
+      const response = await this.forward(`/p/${encodeURIComponent(projectId)}/github/prs/${number}/merge-state${refresh ? '?refresh=1' : ''}`);
+      if (!response.ok) return undefined;
+      const body = (await response.json()) as Partial<GithubPrMergeStateResponse>;
+      return body.available && body.mergeState ? body.mergeState : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * One short line in the chat for a merge the user decided, and a follow-up turn so the manager can act
    * on it: one entry per card (a retry replaces it), under the same hourly brake as a task's follow-ups.
    */
@@ -6664,7 +7294,7 @@ export class ManagerEngine {
     if (action.type === 'connector-call') return this.callConnector(id, action);
     if (action.type === 'add-job') {
       // Counted from now: an approved job must not fire seconds after the click.
-      const added = this.addJob(id, { name: action.name, prompt: action.prompt, everyMinutes: action.everyMinutes, enabled: true, lastRunAt: this.iso() });
+      const added = this.addJob(id, { name: action.name, prompt: action.prompt, everyMinutes: action.everyMinutes, ...(action.schedules ? { schedules: action.schedules } : {}), ...(action.timeZone ? { timeZone: action.timeZone } : {}), enabled: true, lastRunAt: this.iso() });
       if ('error' in added) return { ok: false, result: added.error };
       // The goal's page reads its routines from routineRefs; an unlinked job is invisible there.
       const goals = this.deps.goalsStore;
@@ -6755,7 +7385,9 @@ export class ManagerEngine {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
     if (manager.jobs.length >= 32) return { error: 'a manager holds at most 32 jobs', status: 409 };
-    const job: ManagerJob = { ...input, id: randomUUID() };
+    const scheduleIssue = jobScheduleIssue(input);
+    if (scheduleIssue) return { error: scheduleIssue, status: 400 };
+    const job: ManagerJob = stampScheduledSince({ ...input, id: randomUUID() }, undefined, this.iso());
     this.deps.store.update(id, (manager) => ({ ...manager, jobs: [...manager.jobs.filter((other) => other.id !== job.id), job], updatedAt: this.iso() }));
     this.reschedule();
     this.emitChange(id);
@@ -6880,7 +7512,7 @@ const actionKey = (action: ManagerActionRequest): string => {
   if (action.type === 'handoff') return `handoff:${action.goalId}:${action.workspaceId ?? ''}`;
   if (action.type === 'complete-goal') return `complete-goal:${action.goalTitle}`;
   if (action.type === 'cleanup-goals') return `cleanup-goals:${action.mode}:${action.targetGoalId ?? ''}:${[...action.goalIds].sort().join(',')}`;
-  return `job:${action.goalId ?? ''}:${action.name}:${action.everyMinutes}:${action.prompt}`;
+  return `job:${action.goalId ?? ''}:${action.name}:${action.everyMinutes}:${action.schedules ? `${JSON.stringify(action.schedules)}@${action.timeZone ?? ''}:` : ''}${action.prompt}`;
 };
 
 /** What one waiting card may exist for: a PR or an automation. Other kinds may repeat. */
@@ -6968,4 +7600,72 @@ function findExistingPrTask(
   });
   matches.sort(byLastActivityDesc);
   return matches[0];
+}
+
+/** How often a resolving merge card asks GitHub again. */
+const RESOLVE_CHECK_MS = 60_000;
+
+/** What the task resolving a merge card's conflicts is asked to do. */
+export function resolveConflictsTaskText(number: number): string {
+  return `Pull request #${number} has merge conflicts with its base branch. Fetch the newest base, merge it into the pull request's branch, resolve the conflicts, run the checks related to the files you touched, and push to the same branch. Do not open a new pull request. If a conflict needs a decision only the user can make, stop and say which.`;
+}
+
+/**
+ * The task that owns PR `number` and may push to it: the one that created it, else declared it, never a
+ * review, read-only, archived, failed or cancelled run (as `findExistingPrTask`); then the newest.
+ */
+export function resolveOwnerRun(runs: RunRecord[], number: number): RunRecord | undefined {
+  return runs
+    .filter((run) => !run.archived && run.status !== 'failed' && run.status !== 'cancelled' && !run.readOnly && !run.enforceReadOnly && !isReviewRun(run))
+    .map((run) => ({ run, tie: prTie(run, number) }))
+    .filter((entry): entry is { run: RunRecord; tie: 0 | 1 } => entry.tie === 0 || entry.tie === 1)
+    .sort((a, b) => a.tie - b.tie || (a.run.createdAt < b.run.createdAt ? 1 : a.run.createdAt > b.run.createdAt ? -1 : 0))[0]?.run;
+}
+
+/** A pending card whose resolve still needs looking at: running, or resolved with a merge still owed. */
+function resolveWatched(message: Extract<ManagerMessage, { kind: 'action' }>): boolean {
+  const resolve = message.resolveConflicts;
+  if (message.status !== 'pending' || !resolve || resolve.failed) return false;
+  if (!resolve.resolvedAt) return true;
+  return resolve.mergeWhenResolved === true && !message.autoMergeHeld && !message.mergeError;
+}
+
+/**
+ * `to` adds only the resolving task's own work on top of `from`: it descends from it, and every commit
+ * between is a non-merge commit its worktree's committer made after the resolve began. A merge, a
+ * rebase or a pull of anyone else's commits fails, so nothing unseen merges by itself (#2769).
+ */
+async function ownCommitsSince(tree: string, from: string, to: string, startedAt: string): Promise<boolean> {
+  const [commits, email] = await Promise.all([commitsSince(tree, from, to), committerEmail(tree)]);
+  if (!commits || commits.length === 0 || !email) return false;
+  const since = Math.floor(msOf(startedAt) / 1000) * 1000;
+  return commits.every((commit) => commit.parents === 1 && commit.committerEmail === email && commit.committedAt >= since);
+}
+
+/** The resolving task stopped after the resolve began, so its branch head is what it pushed. */
+function resolveEnded(run: RunRecord, startedAt: string): boolean {
+  if (!resolveTaskEnded(run)) return false;
+  const ended = run.status === 'waiting' ? run.waitingSince : run.finishedAt;
+  return ended !== undefined && ended >= startedAt;
+}
+
+/** A run that stopped working: it may have pushed, or given up. */
+function resolveTaskEnded(run: RunRecord): boolean {
+  const state = deriveTaskState(run);
+  return state !== 'in_progress' && state !== 'queued';
+}
+
+/**
+ * Why a resolve failed, once its task stopped after the resolve began with the PR still conflicting;
+ * `undefined` while it works (or has not taken the request yet).
+ */
+export function resolveFailure(run: RunRecord | undefined, startedAt: string): string | undefined {
+  if (!run) return 'its task is gone';
+  if (!resolveTaskEnded(run)) return undefined;
+  const ended = run.status === 'waiting' ? run.waitingSince : run.finishedAt;
+  if (!ended || ended < startedAt) return undefined;
+  if (run.status === 'failed') return 'the task failed';
+  if (run.status === 'cancelled') return 'the task was stopped';
+  if (run.status === 'waiting') return 'the task needs your answer';
+  return 'the task finished, but the pull request still has conflicts';
 }

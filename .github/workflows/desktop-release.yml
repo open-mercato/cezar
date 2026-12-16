@@ -20,6 +20,9 @@ name: Desktop release
 # release-signing SignPath signature (Windows) the legs still build, but `publish` refuses to
 # release them, and never touches `desktop-latest`, `desktop-latest.json` or the Homebrew cask.
 # `allow_untrusted` publishes such a build as a PRERELEASE only, for a maintainer to try.
+# `skip_untrusted_platforms` publishes the release-signed platforms as the STABLE release and
+# leaves an untrusted one (Windows, or macOS as a whole) out of it entirely: its assets come off
+# the release, it gets no updater entry, and desktop-latest keeps its previous installer.
 #
 # Manual runs start from `main` or a `desktop-v*` tag only, and the jobs that read signing
 # secrets run in the `desktop-release` environment (docs/code-signing-policy.md § Roles).
@@ -37,6 +40,11 @@ on:
         type: boolean
       allow_untrusted:
         description: 'Publish a test-signed, unsigned or ad-hoc-signed build as a prerelease only: no desktop-latest, no updater manifest, no Homebrew cask'
+        required: false
+        default: false
+        type: boolean
+      skip_untrusted_platforms:
+        description: 'Publish the release-signed platforms as the stable release and leave an untrusted one (Windows or macOS) out: none of its assets, no updater entry, desktop-latest keeps its previous installer'
         required: false
         default: false
         type: boolean
@@ -632,6 +640,7 @@ jobs:
     environment: desktop-release
     outputs:
       trusted: ${{ steps.trust.outputs.trusted }}
+      excluded: ${{ steps.trust.outputs.excluded }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -639,8 +648,10 @@ jobs:
           sparse-checkout: packages/desktop/scripts
 
       # Fails closed: a missing, test-signed, unsigned or ad-hoc outcome is untrusted. An
-      # untrusted build is refused unless `allow_untrusted` publishes it as a prerelease, and
-      # even then it never reaches desktop-latest, desktop-latest.json or the cask.
+      # untrusted build is refused unless `skip_untrusted_platforms` leaves the untrusted platform
+      # out of a stable release, or `allow_untrusted` publishes it as a prerelease that never
+      # reaches desktop-latest, desktop-latest.json or the cask. `trusted` means "stable release";
+      # `excluded` names the platform left out of it.
       - name: Check how every installer was signed
         id: trust
         env:
@@ -648,8 +659,15 @@ jobs:
           MACOS_AARCH64: ${{ needs.build.outputs.macos_aarch64 }}
           MACOS_X86_64: ${{ needs.build.outputs.macos_x86_64 }}
           ALLOW_UNTRUSTED: ${{ inputs.allow_untrusted }}
+          SKIP_UNTRUSTED: ${{ inputs.skip_untrusted_platforms }}
         run: |
-          TRUSTED=$(node packages/desktop/scripts/desktop-release-gates.mjs publish-trust "$WINDOWS" "$MACOS_AARCH64" "$MACOS_X86_64")
+          PLAN=$(node packages/desktop/scripts/desktop-release-gates.mjs publish-plan "$WINDOWS" "$MACOS_AARCH64" "$MACOS_X86_64" "$SKIP_UNTRUSTED")
+          EXCLUDED=""
+          case "$PLAN" in
+            stable) TRUSTED=true ;;
+            stable:*) TRUSTED=true; EXCLUDED=${PLAN#stable:} ;;
+            *) TRUSTED=false ;;
+          esac
           {
             echo "### Signing"
             echo ""
@@ -661,13 +679,30 @@ jobs:
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
           echo "trusted=$TRUSTED" >> "$GITHUB_OUTPUT"
-          if [ "$TRUSTED" = "true" ]; then
+          echo "excluded=$EXCLUDED" >> "$GITHUB_OUTPUT"
+          if [ "$PLAN" = "stable" ]; then
             echo "✅ Every installer is release-signed: Windows trusted by SmartScreen, macOS signed with a Developer ID and notarized." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$TRUSTED" = "true" ]; then
+            echo "::warning::publishing without $EXCLUDED (not release-signed: windows=${WINDOWS:-unknown}, macos=${MACOS_AARCH64:-unknown}/${MACOS_X86_64:-unknown}) — skip_untrusted_platforms"
+            {
+              echo "⚠️ Stable release WITHOUT **$EXCLUDED** (skip_untrusted_platforms): its installers are not release-signed, so none of its assets are on the release, desktop-latest.json has no entry for it (its installed shells stay on their version), and desktop-latest keeps its previous installer."
+              echo ""
+              echo "| Platform | Published |"
+              echo "|---|---|"
+              for p in macos windows; do
+                case " $EXCLUDED " in
+                  *" $p "*) echo "| $p | ⛔ left out — not release-signed |" ;;
+                  *) echo "| $p | ✅ release-signed |" ;;
+                esac
+              done
+              echo "| linux | ✅ no signing gate |"
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
           elif [ "$ALLOW_UNTRUSTED" = "true" ]; then
             echo "::warning::untrusted build (windows=${WINDOWS:-unknown}, macos=${MACOS_AARCH64:-unknown}/${MACOS_X86_64:-unknown}) — publishing as a PRERELEASE only"
             echo "⚠️ NOT release-signed. Published as a PRERELEASE only (allow_untrusted): desktop-latest, desktop-latest.json and the Homebrew cask were left untouched. Not fit for a landing page." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::error::refusing to publish an untrusted build (windows=${WINDOWS:-unknown}, macos=${MACOS_AARCH64:-unknown}/${MACOS_X86_64:-unknown}); the release stays a draft. Run again with allow_untrusted for a prerelease."
+            echo "::error::refusing to publish an untrusted build (windows=${WINDOWS:-unknown}, macos=${MACOS_AARCH64:-unknown}/${MACOS_X86_64:-unknown}); the release stays a draft. Run again with skip_untrusted_platforms to ship the signed platforms alone, or allow_untrusted for a prerelease."
             echo "⛔ NOT published: the installers are not release-signed. The release stays a draft; desktop-latest, desktop-latest.json and the Homebrew cask are untouched." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
@@ -680,9 +715,31 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           TRUSTED: ${{ steps.trust.outputs.trusted }}
+          EXCLUDED: ${{ steps.trust.outputs.excluded }}
         run: |
           # A draft that predates this job writing the manifest still carries tauri-action's.
           gh release delete-asset "$TAG" latest.json --yes --repo "$REPO" 2>/dev/null || true
+          # skip_untrusted_platforms: every asset of a left-out platform (installer, updater
+          # bundle, `.sig`, versionless copy, `.sha256`) comes off the draft before it is published.
+          # Each listing is captured first: under `bash -e` without pipefail, a failed
+          # `gh release view` at the head of a pipe would delete nothing and still publish.
+          # grep exits 1 for no match and 2 for an error: only the first may read as "none".
+          matching() { grep -E "$1" <<<"$2" || [ $? -eq 1 ]; }
+          for p in $EXCLUDED; do
+            PATTERN=$(node packages/desktop/scripts/desktop-release-gates.mjs platform-assets "$p")
+            ASSETS=$(gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name')
+            DOOMED=$(matching "$PATTERN" "$ASSETS")
+            for asset in $DOOMED; do
+              gh release delete-asset "$TAG" "$asset" --yes --repo "$REPO"
+              echo "removed $asset ($p is left out of this release)"
+            done
+            REMAINING=$(gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name')
+            LEFT=$(matching "$PATTERN" "$REMAINING")
+            if [ -n "$LEFT" ]; then
+              echo "::error::$p assets are still on $TAG after removal (${LEFT//$'\n'/ }); the release stays a draft"
+              exit 1
+            fi
+          done
           if [ "$TRUSTED" != "true" ]; then
             # allow_untrusted: no manifest, so no installed shell can adopt this build.
             gh release edit "$TAG" --draft=false --prerelease --latest=false --repo "$REPO"
@@ -696,7 +753,7 @@ jobs:
             mkdir sigs
             gh release download "$TAG" --repo "$REPO" --pattern '*.sig' --dir sigs
             node packages/desktop/scripts/build-updater-manifest.mjs desktop-latest.json sigs "$VERSION" \
-              "https://github.com/$REPO/releases/download/$TAG"
+              "https://github.com/$REPO/releases/download/$TAG" --omit "$EXCLUDED"
             gh release upload "$TAG" desktop-latest.json --clobber --repo "$REPO"
             echo "updater manifest published"
           else
@@ -714,6 +771,7 @@ jobs:
           REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          EXCLUDED: ${{ steps.trust.outputs.excluded }}
         run: |
           GATES=packages/desktop/scripts/desktop-release-gates.mjs
           TITLE=$(node "$GATES" rolling-title "$VERSION")
@@ -732,8 +790,9 @@ jobs:
           mkdir rolling
           # Every installer or none: `--clobber` replaces by name, so a file missing here would
           # leave the PREVIOUS release's asset under the same permanent URL — a download page
-          # that silently mixes versions.
-          for f in cezar-macos-aarch64.dmg cezar-macos-x86_64.dmg cezar-windows-x86_64-setup.exe cezar-linux-x86_64.AppImage cezar-linux-x86_64.deb cezar-linux-x86_64.pkg.tar.zst; do
+          # that silently mixes versions. The one deliberate exception is a platform
+          # skip_untrusted_platforms left out: it keeps its previous, release-signed installer.
+          for f in $(node "$GATES" rolling-assets "$EXCLUDED"); do
             if ! gh release download "$TAG" --repo "$REPO" --pattern "$f" --dir rolling; then
               echo "::error::$f is not on $TAG — desktop-latest left untouched"
               exit 1
@@ -763,6 +822,7 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           REPO: ${{ github.repository }}
           TRUSTED: ${{ steps.trust.outputs.trusted }}
+          EXCLUDED: ${{ steps.trust.outputs.excluded }}
           # The same condition the build legs sign under.
           HAS_APPLE: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' }}
           HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
@@ -776,9 +836,13 @@ jobs:
             if [ "$TRUSTED" = "true" ]; then
               echo "| Platform | Stable download |"
               echo "|---|---|"
-              for f in cezar-macos-aarch64.dmg cezar-macos-x86_64.dmg cezar-windows-x86_64-setup.exe cezar-linux-x86_64.AppImage cezar-linux-x86_64.deb cezar-linux-x86_64.pkg.tar.zst; do
+              for f in $(node packages/desktop/scripts/desktop-release-gates.mjs rolling-assets "$EXCLUDED"); do
                 echo "| \`$f\` | https://github.com/${REPO}/releases/download/desktop-latest/$f |"
               done
+              if [ -n "$EXCLUDED" ]; then
+                echo ""
+                echo "Left out of v${VERSION} (not release-signed, skip_untrusted_platforms): **${EXCLUDED}** — its desktop-latest download and installed shells stay on the previous release."
+              fi
             else
               echo "Prerelease only — the stable download links still point at the previous release."
             fi
@@ -793,8 +857,9 @@ jobs:
   homebrew-tap:
     name: Update Homebrew tap
     needs: [prepare, publish]
-    # Only a release-signed build reaches the cask; an `allow_untrusted` prerelease never does.
-    if: ${{ !inputs.dry_run && needs.publish.outputs.trusted == 'true' }}
+    # Only release-signed macOS builds reach the cask; an `allow_untrusted` prerelease never does,
+    # nor a stable release that skip_untrusted_platforms published without macOS.
+    if: ${{ !inputs.dry_run && needs.publish.outputs.trusted == 'true' && !contains(needs.publish.outputs.excluded, 'macos') }}
     runs-on: ubuntu-latest
     # Reads RELEASE_APP_PRIVATE_KEY.
     environment: desktop-release

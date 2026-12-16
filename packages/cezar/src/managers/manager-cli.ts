@@ -7,7 +7,9 @@ import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
-import type { GoalItemRemovalCompleteResponse, GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
+import type { GoalItemRemovalCompleteResponse, GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskFiles, ManagerTaskLog, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
+import { scheduleFromCron, type AutomationSchedule } from '@open-mercato/cezar-contract';
+import { jobScheduleIssue } from './job-schedule.ts';
 import { GOAL_CHECKLIST_ORDER_MAX, GOAL_COLORS, goalColorSchema, isGoalTryItTarget, type ManagerFailureCallResponse, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager, type ProposeGoalCompletionResponse } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
@@ -44,7 +46,11 @@ export interface ManagerCliIo {
 const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGERS=0 on the cockpit turns managers off)
 
   cez manager status | attention | tasks | prs   what is going on (add --json for data)
-  cez manager task <run> [--project <id>]        one task, its model, PR, last message and children
+  cez manager task <run> [--project <id>]        one task, its model, PR, last message, children, worktree
+                                                 path, head commit and assets (absolute paths to Read)
+  cez manager task files <run> [--project <id>]  files it changed vs its base, committed or not, to Read
+  cez manager task log <run> [--project <id>] [--limit n] [--grep text]
+                                                 its recent messages, newest last
   cez manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort e] [--dispatch] [--goal <id> | --no-goal] "<objective>"
                                                  in a goal chat the task joins that goal; work from the user's
                                                  message stays there (propose-split first, then --approved <card>)
@@ -75,7 +81,7 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  what it creates posts each run's result to this chat
                                                  (--report-mode failure-only|none, --no-report; change
                                                  it later with: report <id> --mode m | --unlink)
-  cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"
+  cez manager job add --name <name> (--every <minutes> | --cron "<expr>" [--tz <zone>]) [--goal <goal id>] "<prompt>"
                                                  proposes a job; the user approves it in the chat
   cez manager job list | job run <id> | job remove <id>
   cez manager propose-action --connector <key> --tool <tool> --args '<json>' [--reason "…"]
@@ -89,7 +95,7 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  in a goal chat: offers a fix in a project this workspace
                                                  cannot write to, to a workspace that can; nothing starts
                                                  there until the user approves the card
-  cez manager goal create --title "…" [--purpose "…"] [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]
+  cez manager goal create --title "…" [--purpose "…"] [--step "…"]… [--ask "…"]… [--done "…"]… [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]
                                                  start a new goal for the user's work and print its id;
                                                  then file the work there: task create --goal <id>
   cez manager goal list | goal link|unlink --goal <id> [--project <id>] [--approved <card>] <run>
@@ -163,10 +169,26 @@ const HELP: Record<string, string> = {
   tasks: SNAPSHOT_HELP('tasks', "Every connected project's tasks, the user's own included, with their model, effort and PR."),
   prs: SNAPSHOT_HELP('prs', 'Open pull requests and their status.'),
   task: `cez manager task <run> [--project <id>]
-cez manager task create|say|switch|cancel|retry|follow|unfollow|needs-you|retrying|clear-call …   (each takes --help)
+cez manager task files|log|create|say|switch|cancel|retry|follow|unfollow|needs-you|retrying|clear-call …   (each takes --help)
 
-One task as JSON: status, startedBy, runner, model, actualModel (what the agent reported running), effort, prNumber/prUrl, its last message and its children.
+One task as JSON: status, startedBy, runner, model, actualModel (what the agent reported running), effort, prNumber/prUrl, its last message and its children;
+also worktreePath (its unpushed work, readable with Read/Grep), branch, head (the commit it sits on) and assets
+(what it published for the user: name, kind, title, path to Read).
   --project <id>   the task's project; found from the snapshot when omitted`,
+  'task files': `cez manager task files <run> [--project <id>] [--json]
+
+The files the task changed vs its base, committed and uncommitted (untracked included), one per line:
+its status letter (A added, M modified, D deleted, ? untracked) and an absolute path to Read or Grep.
+Works on a running task's worktree before anything is pushed.
+  --project <id>   the task's project; found from the snapshot when omitted
+  --json           the data, as JSON`,
+  'task log': `cez manager task log <run> [--project <id>] [--limit n] [--grep text] [--json]
+
+The task's recent messages (what it was sent and what its agent said), newest last, each trimmed.
+  --limit <n>      the newest n messages that match (default 20, at most 200)
+  --grep <text>    only messages containing this text (case-insensitive)
+  --project <id>   the task's project; found from the snapshot when omitted
+  --json           the data, as JSON`,
   'task create': `cez manager task create --project <id> [flags] "<objective>"
 
 Starts a task.
@@ -257,11 +279,15 @@ change it later with: report <id> --mode m | --unlink). See cez automation schem
   job: `cez manager job add|list|run|remove   (each takes --help)
 
 Saved prompts this manager runs on a cadence.`,
-  'job add': `cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"
+  'job add': `cez manager job add --name <name> (--every <minutes> | --cron "<expr>"... [--tz <zone>]) [--goal <goal id>] "<prompt>"
 
 Proposes a saved job; the user approves it in the chat.
   --name <name>        its name
-  --every <minutes>    how often it runs (5 to 10080)
+  --every <minutes>    how often it runs (5 to 10080), counted from its last run
+  --cron "<expr>"      runs at wall-clock times instead: a standard five-field cron expression,
+                       e.g. "0 9 * * 1-5" (weekdays 09:00) or "0 8 L * *" (last day of the month);
+                       repeat it for several (at most 16). Runs at most every 5 minutes.
+  --tz <zone>          the IANA zone --cron runs in (default: this machine's)
   --goal <goal id>     the goal it serves; approving links it there so the goal's page shows it
                        (default: this goal chat's goal). From the workspace chat, always pass the
                        goal you created or picked for it.`,
@@ -333,13 +359,17 @@ lands (the task finishes, and its own pull request, if it opened one, merges).
 Tints the goal's icon in the cockpit, so the user tells goals apart at a glance. One of
 ${GOAL_COLORS.join(', ')}; default takes the tint off. The goal defaults to this goal chat's.`,
   'goal list': 'cez manager goal list [--json]\n\nEvery goal of this workspace: id, status, title and how many tasks it has.',
-  'goal create': `cez manager goal create --title "…" [--purpose "…"] [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]
+  'goal create': `cez manager goal create --title "…" [--purpose "…"] [--step "…"]… [--ask "…"]… [--done "…"]… [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]
 
 Starts a new goal in this workspace and prints its id: new multi-part work the user asked for gets
 its own goal, chat and tasks. Then file the work under it (task create --goal <id>, or goal link).
 The user's message shows a link to the new goal.
   --title "…"           the goal's short title, in the user's words (up to 160 characters)
-  --purpose "…"         what done looks like, in a sentence or two
+  --purpose "…"         what the goal achieves, one sentence
+  --step "…"            a first step of the plan (repeat, 2-5)
+  --ask "…"             a decision or review the user will be asked for (repeat)
+  --done "…"            a checkable outcome that means done (repeat)
+                        The thread opens with the user's request and a summary of these.
   --kind once|ongoing   once (default) ends when it is done; ongoing keeps going (a standing duty)
   --projects a,b        the projects it works in (default: all this workspace's projects)
   --from-message <id>   the user's message it comes from (default: the newest one this turn answers)`,
@@ -703,7 +733,11 @@ export async function runManagerCommand(
    */
   const propose = async (body: { action: Record<string, unknown>; reason?: string }, what: string) => {
     const before = await call<{ messages: Array<{ id: string; at: string }> }>('/messages?pending=1&limit=500');
-    const proposed = await call<{ actionId: string; replaced?: string[]; alsoWaitingIn?: string[]; surfaced?: true; autoMerge?: { outcome: string; result: string } }>('/actions', { method: 'POST', body });
+    const proposed = await call<{ actionId: string; replaced?: string[]; alsoWaitingIn?: string[]; surfaced?: true; waitingOnChecks?: true; autoMerge?: { outcome: string; result: string } }>('/actions', { method: 'POST', body });
+    if (proposed.waitingOnChecks) {
+      io.log(`waiting on checks: ${what} has CI still running, and merges wait for checks here, so no card yet. cezar proposes it in this chat (or merges it, when merges are automatic) once the checks finish. Tell the user CI is still running; do not propose it again.`);
+      return;
+    }
     if (proposed.autoMerge && proposed.autoMerge.outcome !== 'fallback') {
       io.log(`${proposed.autoMerge.result}: merges are automatic in this workspace, so no card was needed. cezar already posted the result in the chat.`);
       return;
@@ -839,6 +873,40 @@ export async function runManagerCommand(
             }
           }
           if (created.warning) io.log(`warning: ${created.warning}`);
+          return 0;
+        }
+        if (sub === 'files' || sub === 'log') {
+          const { values, positionals } = parse(`task ${sub}`, taskArgs, {
+            project: { type: 'string' }, json: { type: 'boolean' },
+            ...(sub === 'log' ? { limit: { type: 'string' }, grep: { type: 'string' } } : {}),
+          }, true);
+          const [runId, ...extra] = positionals;
+          if (!runId || extra.length > 0) fail(`usage: cez manager task ${sub} <run> [--project <id>]${sub === 'log' ? ' [--limit n] [--grep text]' : ''}`);
+          const projectId = await projectForRun(values.project, runId);
+          if (sub === 'files') {
+            const files = await call<ManagerTaskFiles>(`/task-files?${new URLSearchParams({ projectId, runId })}`);
+            if (values.json) {
+              printJson(files);
+              return 0;
+            }
+            io.log(`worktree ${files.worktreePath}${files.head ? ` at ${files.head.slice(0, 12)}` : ''}, compared with ${files.base.slice(0, 12)}`);
+            if (files.files.length === 0) io.log('no changed files');
+            for (const file of files.files) io.log(`${file.status}  ${file.absolutePath}`);
+            if (files.truncated) io.log(`(more files not listed: Glob or Grep under ${files.worktreePath})`);
+            return 0;
+          }
+          const { limit: rawLimit, grep } = values as { limit?: string; grep?: string };
+          const limit = rawLimit === undefined ? undefined : Number(rawLimit);
+          if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 200)) fail('--limit is a whole number from 1 to 200');
+          const query = new URLSearchParams({ projectId, runId, ...(limit ? { limit: String(limit) } : {}), ...(grep ? { grep } : {}) });
+          const log = await call<ManagerTaskLog>(`/task-log?${query}`);
+          if (values.json) {
+            printJson(log);
+            return 0;
+          }
+          if (log.messages.length === 0) io.log(grep ? `no message of ${runId} contains “${grep}”` : `${runId} has no messages yet`);
+          if (log.omitted) io.log(`(${log.omitted} older message${log.omitted === 1 ? '' : 's'} not shown: raise --limit or narrow with --grep)`);
+          for (const message of log.messages) io.log(`[${message.at ?? ''} ${message.role}] ${message.text}`);
           return 0;
         }
         if (sub === 'say') {
@@ -977,14 +1045,24 @@ export async function runManagerCommand(
         if (sub === 'create') {
           const { values, positionals } = parse('goal create', goalArgs, {
             title: { type: 'string' }, purpose: { type: 'string' }, kind: { type: 'string' }, projects: { type: 'string' }, 'from-message': { type: 'string' },
+            step: { type: 'string', multiple: true }, ask: { type: 'string', multiple: true }, done: { type: 'string', multiple: true },
           }, true);
           // A bare title works too: `goal create "Make search faster"`.
           const title = (values.title ?? positionals.join(' ')).trim();
-          if (!title || (values.title !== undefined && positionals.length > 0)) fail('usage: cez manager goal create --title "…" [--purpose "…"] [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]');
+          if (!title || (values.title !== undefined && positionals.length > 0)) fail('usage: cez manager goal create --title "…" [--purpose "…"] [--step "…"]… [--ask "…"]… [--done "…"]… [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]');
           if (title.length > 160) fail('--title is up to 160 characters: keep it short, put the rest in --purpose');
           if (values.kind !== undefined && values.kind !== 'once' && values.kind !== 'ongoing') fail('--kind is once or ongoing');
           if (env.CEZ_MANAGER_TURN === 'watch') fail('a watch check is read-only: ask the user instead');
           const projects = values.projects?.split(',').map((project) => project.trim()).filter(Boolean);
+          // The opening summary's lists (goal opening variant B): blank lines drop, each capped as the route caps it.
+          const lines = (flag: 'step' | 'ask' | 'done') => {
+            const kept = (values[flag] ?? []).map((line) => line.trim()).filter(Boolean);
+            if (kept.length > 10) fail(`--${flag} is up to 10 lines`);
+            if (kept.some((line) => line.length > 300)) fail(`each --${flag} is up to 300 characters`);
+            return kept;
+          };
+          const [steps, asks, done] = [lines('step'), lines('ask'), lines('done')];
+          const opening = { ...(steps.length ? { steps } : {}), ...(asks.length ? { asks } : {}), ...(done.length ? { done } : {}) };
           if (projects?.length) {
             const connected = (await snapshot()).projects.map((project) => project.projectId);
             const unknown = projects.filter((project) => !connected.includes(project));
@@ -998,6 +1076,7 @@ export async function runManagerCommand(
               ...(values.kind ? { kind: values.kind } : {}),
               ...(projects?.length ? { projects } : {}),
               ...(values['from-message'] ? { fromMessage: values['from-message'] } : {}),
+              ...(Object.keys(opening).length ? { opening } : {}),
             },
           });
           io.log(goal.id);
@@ -1299,13 +1378,24 @@ export async function runManagerCommand(
           return 0;
         }
         if (sub === 'add') {
-          const { values, positionals } = parse('job add', jobArgs, { name: { type: 'string' }, every: { type: 'string' }, goal: { type: 'string' } }, true);
+          const { values, positionals } = parse('job add', jobArgs, { name: { type: 'string' }, every: { type: 'string' }, cron: { type: 'string', multiple: true }, tz: { type: 'string' }, goal: { type: 'string' } }, true);
           const prompt = positionals.join(' ').trim();
-          const everyMinutes = Number(values.every);
-          if (!values.name || !prompt || !Number.isInteger(everyMinutes)) fail('usage: cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"');
+          const crons = values.cron ?? [];
+          if (crons.length && values.every) fail('give --every <minutes> OR --cron "<expr>", not both');
+          if (values.tz && !crons.length) fail('--tz applies to --cron only');
+          // A scheduled job still stores a daily interval, so an older cezar can read it.
+          const everyMinutes = crons.length ? 1440 : Number(values.every);
+          if (!values.name || !prompt || !Number.isInteger(everyMinutes)) fail('usage: cez manager job add --name <name> (--every <minutes> | --cron "<expr>" [--tz <zone>]) [--goal <goal id>] "<prompt>"');
+          const schedules = crons.map((expr) => {
+            const result = scheduleFromCron(expr);
+            if ('error' in result) fail(`--cron "${expr}": ${result.error}`);
+            return (result as { schedule: AutomationSchedule }).schedule;
+          });
+          const scheduleIssue = crons.length ? jobScheduleIssue({ schedules, ...(values.tz ? { timeZone: values.tz } : {}) }) : null;
+          if (scheduleIssue) fail(`--cron: ${scheduleIssue}`);
           // In a goal chat the job serves that goal; without one it stays a workspace job until linked.
           const goalId = values.goal?.trim() || env.CEZ_GOAL_ID;
-          await propose({ action: { type: 'add-job', name: values.name, prompt, everyMinutes, ...(goalId ? { goalId } : {}) } }, `the job ${values.name}`);
+          await propose({ action: { type: 'add-job', name: values.name, prompt, everyMinutes, ...(schedules.length ? { schedules } : {}), ...(values.tz ? { timeZone: values.tz } : {}), ...(goalId ? { goalId } : {}) } }, `the job ${values.name}`);
           if (!goalId) io.log('no goal named: approval links it only to a recurring goal with no routines that clearly fits it. Pass --goal <goal id> to choose the goal it serves');
           return 0;
         }

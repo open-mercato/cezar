@@ -77,7 +77,13 @@ refuses, leaving the draft a draft, unless Windows is `trusted` (Authenticode st
 whatever the policy slug) and both macOS legs are `developer-id` (a `Developer ID Application`
 authority and Gatekeeper's `Notarized Developer ID`). The decisions are in
 `packages/desktop/scripts/desktop-release-gates.mjs`, which the tests run. The manual `allow_untrusted` input publishes such a build as a **prerelease
-only**: no `desktop-latest`, no `desktop-latest.json`, no cask. Only the exact,
+only**: no `desktop-latest`, no `desktop-latest.json`, no cask. The manual
+`skip_untrusted_platforms` input instead publishes the trusted platforms as the **stable** release
+when exactly one gated platform (Windows, or macOS as a whole) is untrusted: `publish` deletes every
+asset of the untrusted one from the draft, writes `desktop-latest.json` without its entries (its
+installed shells find no update and stay put), and `desktop-latest` keeps that platform's previous
+installer; the cask is bumped only when macOS is in. Linux has no signing gate and always ships with
+a stable release. Only the exact,
 case-sensitive `SIGNPATH_SIGNING_POLICY_SLUG` `test-signing` lets a failed SignPath request fall back to the
 unsigned installer; any other slug fails the leg. Untrusted builds are fine for a maintainer to
 test and NOT fit for a Download button (Gatekeeper asks the user to allow them; SmartScreen warns).

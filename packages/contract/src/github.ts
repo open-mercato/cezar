@@ -455,6 +455,8 @@ export const githubPrMergeStateSchema = z.object({
   blockers: z.array(z.object({ code: z.string(), message: z.string() })),
   canMerge: z.boolean(),
   canOverride: z.boolean(),
+  /** The user's gh can push to the head branch: its own repo, or a fork maintainers may edit. Absent: unknown. */
+  pushable: z.boolean().optional(),
 });
 export type GithubPrMergeState = z.infer<typeof githubPrMergeStateSchema>;
 

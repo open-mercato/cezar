@@ -47,6 +47,9 @@ import type {
   AutomationResponse,
   AutomationRetryResponse,
   AutomationRunResponse,
+  AutomationScriptFilesResponse,
+  PrepareTryInput,
+  PrepareTryResponse,
   AutomationWork,
   AutomationCancelQueuedResponse,
   AutomationTemplatesResponse,
@@ -1423,6 +1426,17 @@ export async function getGithubPrMergeState(
   )
 }
 
+/** A merge card's PR in its own project, as GitHub says now: mergeability and push access. */
+export async function getMergeCardState(projectId: string, number: number, opts?: ReadOptions): Promise<GithubPrMergeStateResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].github.prs[':number']['merge-state'].$get(
+      { param: { projectId, number: String(number) }, query: {} },
+      init(opts),
+    ),
+    `/github/prs/${number}/merge-state`,
+  )
+}
+
 /** A merge card's live head in its own project, with the commits since the head it pinned. */
 export async function getMergeCardHead(
   projectId: string,
@@ -2725,6 +2739,22 @@ export async function runAutomationNow(id: string, expectedRevision?: number): P
       query: expectedRevision ? { expectedRevision: String(expectedRevision) } : {},
     }),
     `/automations/${encodeURIComponent(id)}/run`,
+  )
+}
+
+/** "Try it" (spec 2026-12-15-automation-prepare-scripts): run a prepare command now, launch nothing. */
+export async function tryPrepareScript(body: PrepareTryInput): Promise<PrepareTryResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations.prepare.try.$post({ param: { projectId: queryScope() }, json: body }),
+    '/automations/prepare/try',
+  )
+}
+
+/** The repo files a prepare command runs, now, beside the hashes approved on enable. */
+export async function getAutomationScript(id: string): Promise<AutomationScriptFilesResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].script.$get({ param: { projectId: queryScope(), id: encodeURIComponent(id) } }),
+    `/automations/${encodeURIComponent(id)}/script`,
   )
 }
 

@@ -217,6 +217,18 @@ describe('normalizeMergeState', () => {
     expect(state.checks[0]).toMatchObject({ name: 'test', state: 'passing', required: true });
   });
 
+  it('says whether the user can push a conflict fix to the head branch', () => {
+    const policy = (push?: boolean) => ({ allow_squash_merge: true, ...(push === undefined ? {} : { permissions: { push } }) });
+    const pushable = (pr: object, push?: boolean) => normalizeMergeState({ ...ready, ...pr }, policy(push)).pushable;
+    expect(pushable({ isCrossRepository: false }, true)).toBe(true);
+    expect(pushable({ isCrossRepository: true, maintainerCanModify: true }, true)).toBe(true);
+    expect(pushable({ isCrossRepository: true, maintainerCanModify: false }, true)).toBe(false);
+    expect(pushable({ isCrossRepository: false }, false)).toBe(false);
+    // Unknown stays absent: the card still offers the button.
+    expect(pushable({}, true)).toBeUndefined();
+    expect('pushable' in normalizeMergeState(ready, policy())).toBe(false);
+  });
+
   it('never presents unknown rules or a changed review decision as ready', () => {
     const unknown = normalizeMergeState({ ...ready, mergeStateStatus: 'UNKNOWN' }, {
       allow_merge_commit: true,
@@ -2584,6 +2596,10 @@ describe('fetchRefStatuses', () => {
     expect(runGraphql).toHaveBeenCalledTimes(1);
     expect(sent).toContain('issueOrPullRequest');
     expect(sent).toContain('... on PullRequest { title url state');
+    // #2855's idle back-off fields are gone with it (#2859): nothing reads them.
+    expect(sent).not.toMatch(/updatedAt|latestReview/);
+    // `createdAt` stays only where the review-request date needs it.
+    expect(sent.match(/createdAt/g)?.length).toBe(sent.match(/createdAt requestedReviewer/g)?.length);
     expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'mergeable', checks: 'passing', title: 'Retry checkout after a timeout', url: 'https://github.com/o/n/pull/7' });
     expect(out[12]).toEqual({ kind: 'pr', status: 'merged', checks: 'passing' });
     expect(out[3]).toEqual({ kind: 'issue', status: 'not-planned' });
@@ -3128,7 +3144,7 @@ describe('fetchGithubRefStatus', () => {
 
     stubGh(pr('OPEN', 'PENDING'));
     const live = await fetchGithubRefStatus('/repo/recheck-live', { prs: [7] });
-    expect(live.recheckAfterMs).toBe(60_000); // checks running — ask again in a minute
+    expect(live.recheckAfterMs).toBe(15_000); // checks running — ask again in seconds
 
     stubGh(pr('MERGED', null));
     const merged = await fetchGithubRefStatus('/repo/recheck-merged', { prs: [8] });
@@ -3137,7 +3153,7 @@ describe('fetchGithubRefStatus', () => {
 
     stubGh(pr('CLOSED', null));
     const closed = await fetchGithubRefStatus('/repo/recheck-closed', { prs: [9] });
-    expect(closed.recheckAfterMs).toBe(10 * 60_000); // reopenable, so long rather than never
+    expect(closed.recheckAfterMs).toBe(3 * 60_000); // reopenable: every few minutes, never stopped
   });
 
   it('paces the whole batch by its most changeable reference', () => {
@@ -3154,8 +3170,80 @@ describe('fetchGithubRefStatus', () => {
       }),
     );
     return fetchGithubRefStatus('/repo/recheck-mixed', { prs: [7, 8] }).then((out) => {
-      expect(out.recheckAfterMs).toBe(60_000);
+      expect(out.recheckAfterMs).toBe(15_000);
     });
+  });
+
+  const openPr = (committedAt: string, rollup = 'SUCCESS') =>
+    JSON.stringify({ data: { repository: { r0: {
+      __typename: 'PullRequest', state: 'OPEN', isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE',
+      commits: { nodes: [{ commit: { committedDate: committedAt, statusCheckRollup: { state: rollup } } }] },
+      reviews: { nodes: [] },
+    } } } });
+  const weeksAgo = new Date(Date.now() - 30 * 86_400_000).toISOString();
+
+  it.each([
+    ['an open PR untouched for weeks', openPr(weeksAgo)],
+    ['an open PR with checks running', openPr(weeksAgo, 'PENDING')],
+    ['an open issue', JSON.stringify({ data: { repository: { r0: { __typename: 'Issue', state: 'OPEN', stateReason: null } } } })],
+  ])('re-reads %s within seconds, so its chip changes colour soon after GitHub does', async (label, reply) => {
+    const root = `/repo/recheck-live-${label.replace(/\W+/g, '-')}`;
+    stubGh(reply);
+    const first = await fetchGithubRefStatus(root, { prs: [7] });
+    expect(first.recheckAfterMs).toBe(15_000);
+    const calls = execFileMock.mock.calls.length;
+    vi.setSystemTime(new Date(Date.now() + 10_000));
+    await fetchGithubRefStatus(root, { prs: [7] }); // a second surface inside the window shares it
+    expect(execFileMock.mock.calls.length).toBe(calls);
+    vi.setSystemTime(new Date(Date.now() + 6_000));
+    await fetchGithubRefStatus(root, { prs: [7] });
+    expect(execFileMock.mock.calls.length).toBeGreaterThan(calls);
+  });
+
+  it('re-reads a closed PR every few minutes so a reopen shows, and never a merged one', async () => {
+    const reply = (state: string) => JSON.stringify({ data: { repository: { r0: {
+      __typename: 'PullRequest', state, isDraft: false, reviewDecision: null, commits: { nodes: [] }, reviews: { nodes: [] },
+    } } } });
+    stubGh(reply('CLOSED'));
+    await fetchGithubRefStatus('/repo/recheck-reopen', { prs: [7] });
+    stubGh(reply('MERGED'));
+    await fetchGithubRefStatus('/repo/recheck-merged-final', { prs: [7] });
+    const calls = execFileMock.mock.calls.length;
+    vi.setSystemTime(new Date(Date.now() + 2 * 60_000));
+    await fetchGithubRefStatus('/repo/recheck-reopen', { prs: [7] });
+    expect(execFileMock.mock.calls.length).toBe(calls);
+    vi.setSystemTime(new Date(Date.now() + 61_000));
+    stubGh(reply('OPEN'));
+    const reopened = await fetchGithubRefStatus('/repo/recheck-reopen', { prs: [7] });
+    expect(reopened.available && reopened.prs[7]).toBe('ready');
+    const merged = await fetchGithubRefStatus('/repo/recheck-merged-final', { prs: [7] });
+    expect(merged.available && merged.prs[7]).toBe('merged');
+    expect(merged.recheckAfterMs).toBeNull();
+  });
+
+  it('re-asks only the batch\'s non-final numbers when a live chip polls', async () => {
+    stubGh(JSON.stringify({ data: { repository: {
+      r0: { __typename: 'PullRequest', state: 'MERGED', isDraft: false, reviewDecision: null, commits: { nodes: [] }, reviews: { nodes: [] } },
+      r1: { __typename: 'Issue', state: 'CLOSED', stateReason: 'COMPLETED' },
+      r2: { __typename: 'PullRequest', state: 'OPEN', isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE', commits: { nodes: [] }, reviews: { nodes: [] } },
+    } } }));
+    const first = await fetchGithubRefStatus('/repo/recheck-final', { prs: [7, 8, 9] });
+    expect(first.recheckAfterMs).toBe(15_000);
+    vi.setSystemTime(new Date(Date.now() + 16_000));
+    stubGh(JSON.stringify({ data: { repository: {
+      r0: { __typename: 'PullRequest', state: 'MERGED', isDraft: false, reviewDecision: null, commits: { nodes: [] }, reviews: { nodes: [] } },
+    } } }));
+    execFileMock.mockClear();
+    const second = await fetchGithubRefStatus('/repo/recheck-final', { prs: [7, 8, 9] });
+    const graphql = execFileMock.mock.calls.filter(([, argv]) => (argv as string[])[1] === 'graphql');
+    expect(graphql).toHaveLength(1);
+    const query = (graphql[0]![1] as string[]).find((arg) => arg.startsWith('query='))!;
+    expect(query).toContain('issueOrPullRequest(number: 9)');
+    expect(query).not.toContain('issueOrPullRequest(number: 7)');
+    expect(query).not.toContain('issueOrPullRequest(number: 8)');
+    // #9 merged meanwhile: only the closed issue still moves, so the batch drops to its slow cadence.
+    expect(second.available && second.prs).toEqual({ 7: 'merged', 9: 'merged' });
+    expect(second.recheckAfterMs).toBe(3 * 60_000);
   });
 
   // The reported regression, and the reason mergeability is a tri-state rather than a boolean:
@@ -3206,7 +3294,7 @@ describe('fetchGithubRefStatus', () => {
     expect(execFileMock.mock.calls.length).toBeGreaterThan(calls);
     expect(second.available && second.conflicts).toEqual([7]);
     // Answered now, so back to the ordinary cadence.
-    expect(second.available && second.recheckAfterMs).toBe(60_000);
+    expect(second.available && second.recheckAfterMs).toBe(15_000);
   });
 
   it('gives up the fast cadence for a forge that never answers, instead of polling forever', async () => {
@@ -3220,7 +3308,7 @@ describe('fetchGithubRefStatus', () => {
     vi.advanceTimersByTime(61_000);
     const later = await fetchGithubRefStatus('/repo/mergeability-stuck', { prs: [7] });
 
-    expect(later.available && later.recheckAfterMs).toBe(60_000);
+    expect(later.available && later.recheckAfterMs).toBe(15_000);
   });
 
   it('asks the cockpit to back off rather than hammer a forge that is not there', async () => {
@@ -3579,6 +3667,109 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
     await fetchPrMergeState('/repo/no-wasted-call', repoRef, 353);
 
     expect(calls.some((c) => c.startsWith('api graphql') && c.includes('statusCheckRollup'))).toBe(false);
+  });
+
+  describe('sharing reads', () => {
+    const detail = () => ({ statusCheckRollup: [{ name: 'ci', conclusion: 'SUCCESS' }] });
+    const readable = {
+      detail,
+      protection: () => { throw notProtected('Branch not protected'); },
+      reviews: () => { throw notProtected('Branch not protected'); },
+    };
+    const policyReads = (calls: string[]) => calls.filter((c) => c.startsWith('api repos/') && !c.includes('/pulls') && !c.includes('/rules/branches/'));
+    const rulesetReads = (calls: string[]) => calls.filter((c) => c.includes('/rules/branches/'));
+
+    it('runs one read for concurrent requests about the same PR', async () => {
+      const calls = routeGh({ detail });
+      const [a, b, c] = await Promise.all([1, 2, 3].map(() => fetchPrMergeState('/repo/concurrent', repoRef, 353)));
+      expect(a).toBe(b);
+      expect(b).toBe(c);
+      expect(calls.filter((call) => call.includes(CORE_FIELDS))).toHaveLength(1);
+    });
+
+    it('reuses branch protection and merge policy for five minutes after the PR cache expires', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const calls = routeGh(readable);
+        await fetchPrMergeState('/repo/policy-cache', repoRef, 353);
+        const policy = policyReads(calls).length;
+        expect(policy).toBe(3); // repo, two classic protection reads
+
+        vi.setSystemTime(new Date(Date.now() + 16_000));
+        await fetchPrMergeState('/repo/policy-cache', repoRef, 353);
+        expect(calls.filter((call) => call.includes(CORE_FIELDS))).toHaveLength(2); // the PR is read again
+        expect(policyReads(calls)).toHaveLength(policy); // classic protection and merge methods are not
+        expect(rulesetReads(calls)).toHaveLength(2); // rulesets carry merge-queue evidence: always live
+
+        vi.setSystemTime(new Date(Date.now() + 5 * 60_000));
+        await fetchPrMergeState('/repo/policy-cache', repoRef, 353);
+        expect(policyReads(calls).length).toBeGreaterThan(policy);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('reads the rules live on an explicit refresh', async () => {
+      const calls = routeGh(readable);
+      await fetchPrMergeState('/repo/policy-refresh', repoRef, 353);
+      const policy = policyReads(calls).length;
+      await fetchPrMergeState('/repo/policy-refresh', repoRef, 353, true);
+      expect(policyReads(calls)).toHaveLength(2 * policy);
+    });
+
+    it('does not cache rules it could not read', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const calls = routeGh({ detail, protection: () => { throw notAccessible('gh api …/protection/required_status_checks'); } });
+        await fetchPrMergeState('/repo/policy-unreadable', repoRef, 353);
+        const protection = () => calls.filter((call) => call.includes('/protection/required_status_checks')).length;
+        expect(protection()).toBe(1);
+        vi.setSystemTime(new Date(Date.now() + 16_000));
+        await fetchPrMergeState('/repo/policy-unreadable', repoRef, 353);
+        expect(protection()).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not join or cache a read that was in flight when cezar pushed or merged', async () => {
+      routeGh({ detail });
+      const core = () => execFileMock.mock.calls.filter(([, argv]) => (argv as string[]).join(' ').includes(CORE_FIELDS)).length;
+      // Hold the first core read so the stale read finishes LAST, after the fresh one is cached.
+      const route = execFileMock.getMockImplementation()!;
+      let release: () => void = () => {};
+      let held = false;
+      execFileMock.mockImplementation((...args: unknown[]) => {
+        if (!held && (args[1] as string[]).join(' ').includes(CORE_FIELDS)) {
+          held = true;
+          release = () => route(...args);
+          return;
+        }
+        return route(...args);
+      });
+      const before = fetchPrMergeState('/repo/policy-inflight', repoRef, 353);
+      forgetRefStatus('/repo/policy-inflight', 353);
+      const after = fetchPrMergeState('/repo/policy-inflight', repoRef, 353);
+      // Its own read, not the held one: a joined read would wait on `release` forever.
+      await vi.waitFor(() => expect(core()).toBe(2), { timeout: 500 });
+      const fresh = await after;
+      release();
+      const stale = await before;
+      expect(fresh).not.toBe(stale);
+      // Only the read started after the action is cached.
+      expect(await fetchPrMergeState('/repo/policy-inflight', repoRef, 353)).toBe(fresh);
+      expect(core()).toBe(2);
+    });
+
+    it('drops the cached merge state of a PR cezar just pushed to or merged', async () => {
+      const calls = routeGh({ detail });
+      await fetchPrMergeState('/repo/policy-forget', repoRef, 353);
+      await fetchPrMergeState('/repo/policy-forget', repoRef, 353);
+      expect(calls.filter((call) => call.includes(CORE_FIELDS))).toHaveLength(1);
+      forgetRefStatus('/repo/policy-forget', 353);
+      await fetchPrMergeState('/repo/policy-forget', repoRef, 353);
+      expect(calls.filter((call) => call.includes(CORE_FIELDS))).toHaveLength(2);
+    });
   });
 
   describe('reading the base branch rules', () => {

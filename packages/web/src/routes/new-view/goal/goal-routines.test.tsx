@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -154,30 +154,52 @@ describe('GoalRoutines (variant C)', () => {
     expect(state.setOn).toHaveBeenCalledWith(expect.objectContaining({ id: 'job:j1' }), false)
   })
 
-  it('Edit schedule saves a new interval inline and an unchanged one does nothing', async () => {
+  it('Edit schedule saves a legacy interval on the goal and disables saving until it changes', async () => {
     state.routines = [routine()]
     renderSection()
     await openMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Edit schedule' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
+    const save = await screen.findByRole<HTMLButtonElement>('button', { name: 'Save schedule' })
+    expect(save.disabled).toBe(true)
+    fireEvent.click(save)
     expect(state.edit).not.toHaveBeenCalled()
-    expect(document.querySelector('[data-slot="goal-routine-edit"]')).toBeNull()
-
-    await openMenu()
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit schedule' }))
-    fireEvent.click(await screen.findByRole('combobox', { name: 'How often it runs' }))
-    fireEvent.click(await screen.findByRole('option', { name: 'Every 2 hours' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    fireEvent.click(await screen.findByRole('combobox', { name: 'How often' }))
+    fireEvent.click(await screen.findByRole('option', { name: '2 hours' }))
+    fireEvent.click(save)
     expect(state.edit).toHaveBeenCalledWith(expect.objectContaining({ id: 'job:j1' }), { when: { k: 'every', minutes: 120 } })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save schedule' })).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'More for “Dependency updates”' })))
   })
 
-  it('Edit schedule on a daily or weekly routine opens its sheet in Routines instead', async () => {
-    state.routines = [routine({ whenValue: { k: 'daily', at: '09:00' }, when: 'Every day at 09:00' })]
+  it('edits a saved weekday schedule in Daily directly on the goal, and retries a refused save there', async () => {
+    state.edit.mockRejectedValueOnce(new Error('Schedule conflict'))
+    state.routines = [routine({ whenValue: { k: 'weekdays', at: '09:00' }, when: 'Weekdays at 09:00' })]
     renderSection()
     await openMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Edit schedule' }))
-    expect(state.navigate).toHaveBeenCalledWith('/ws/m1/routines?routine=job%3Aj1')
-    expect(document.querySelector('[data-slot="goal-routine-edit"]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Daily', pressed: true })).toBeTruthy()
+    const days = within(screen.getByRole('group', { name: 'Days of the week' }))
+    expect(days.getAllByRole('button', { pressed: true })).toHaveLength(5)
+    fireEvent.click(days.getByRole('button', { name: 'Saturday' }))
+    fireEvent.click(days.getByRole('button', { name: 'Sunday' }))
+    expect(state.edit).not.toHaveBeenCalled()
+    const save = screen.getByRole('button', { name: 'Save schedule' })
+    fireEvent.click(save)
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith('Schedule conflict', { tone: 'danger' }))
+    expect(days.getAllByRole('button', { pressed: true })).toHaveLength(7)
+    fireEvent.click(save)
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save schedule' })).toBeNull())
+    expect(state.edit).toHaveBeenCalledTimes(2)
+    expect(state.edit).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'job:j1' }), { when: { k: 'schedule', schedules: [{ type: 'daily', hour: 9, minute: 0 }] } })
+    expect(state.navigate).not.toHaveBeenCalled()
+  })
+
+  it('offers script and agent settings for a task-backed goal routine', async () => {
+    state.routines = [routine({ source: { kind: 'automation', projectId: 'sample', projectName: 'Sample', automationId: 'a1', automationKind: 'schedule' }, whenValue: { k: 'daily', at: '09:00' } })]
+    renderSection()
+    await openMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Script and agent settings' }))
+    expect(state.navigate).toHaveBeenCalledWith('/p/sample/automations/a1')
   })
 
   it('Remove… asks first: Keep leaves it, Remove removes it', async () => {
