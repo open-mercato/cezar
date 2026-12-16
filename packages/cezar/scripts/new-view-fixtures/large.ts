@@ -144,6 +144,5 @@ export function seedLarge(projects: FixtureProject[]): LargeSummary {
     appendFileSync(join(dir, 'chat.ndjson'), `${messages.map((m) => JSON.stringify(m)).join('\n')}\n`, { mode: 0o600 });
   }
   lines.push(`${managerId}: ${goals} goals × ${perGoal} tasks, ${chat}-message threads (goal and workspace)`);
-  void H;
   return { managerId, goalIds, lines };
 }
