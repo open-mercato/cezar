@@ -130,10 +130,11 @@ export function phoneGoals(goals: readonly GoalSummary[], cards: readonly PhoneQ
     const left = (checklist?.mine?.filter((item) => !item.done && !checklist.dismissed?.[item.id]).length ?? 0)
       + (checklist?.gaps?.filter((gap) => !checklist.ticked?.[`gap:${gap.id}`] && !checklist.dismissed?.[`gap:${gap.id}`]).length ?? 0)
       + (goal.routineItems?.filter((item) => item.state !== 'done' && !checklist?.ticked?.[item.id]).length ?? 0)
-    const working = goal.activeTaskCount > 0 || goal.waitingTaskCount > 0
+    // Running or waiting tasks keep a goal listed; the row's shimmer reads goalIsWorking instead.
+    const busy = goal.activeTaskCount > 0 || goal.waitingTaskCount > 0
     const hasQuestion = withQuestions.has(goal.id)
-    return all || hasQuestion || working || left || Date.parse(goal.updatedAt) >= now - RECENT_MS
-      ? [{ goal, left, working, hasQuestion }]
+    return all || hasQuestion || busy || left || Date.parse(goal.updatedAt) >= now - RECENT_MS
+      ? [{ goal, left, hasQuestion }]
       : []
   }).sort((a, b) => Number(b.hasQuestion) - Number(a.hasQuestion)
     || b.goal.updatedAt.localeCompare(a.goal.updatedAt)).slice(0, all ? undefined : 5)
