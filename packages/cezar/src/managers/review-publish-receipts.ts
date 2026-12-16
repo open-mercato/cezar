@@ -528,9 +528,8 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (receipt.status !== 'failed' || !receipt.retryable || existing.askAnswer === undefined) return { message: existing };
     if (input.operation === 'redo') {
       const preview = existing.ask?.preview;
-      if (!authorize || !deps.redo || !receipt.redoHeadSha || !preview) {
-        return { error: 'The new commit could not be verified. Open the pull request to check its status.', status: 409 };
-      }
+      if (!authorize || !deps.redo) return { error: 'Revising needs the cockpit that holds the review task. Open the card there.', status: 409 };
+      if (!preview) return { error: 'This card lost its review drafts. Open the latest card.', status: 409 };
       const saved = JSON.stringify(existing);
       const exactApproval = () => JSON.stringify(receiptOf(stored(scope))) === saved;
       const refusal = await authorize({ receipt, answer: existing.askAnswer, preview });
