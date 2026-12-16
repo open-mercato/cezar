@@ -27,9 +27,11 @@ Ensure that a turn's opening `user-message` event is never dropped when `turn.st
 
 ## Progress
 
+PR: #2890
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Preserve `user-message` across turn boundaries
 
-- [ ] 1.1 Update boundary selection in `event-history.ts`
-- [ ] 1.2 Add regression tests and run validation gate
+- [x] 1.1 Update boundary selection in `event-history.ts` — 13e5c6149
+- [x] 1.2 Add regression tests and run validation gate — 13e5c6149
