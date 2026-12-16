@@ -105,7 +105,8 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
   const [startFromNow, setStartFromNow] = useState(true)
   const across = !!routine.projectIds && routine.projectIds.length > 1
   // § 6.5: the routines Combine replaced can be deleted from here for 30 days.
-  const originals = data.routines.filter((other) => other.replacedBy === routine.id)
+  // Only originals still paused: one the user turned back on is theirs again, never deleted from here.
+  const originals = data.routines.filter((other) => other.replacedBy === routine.id && !other.on)
   const canDeleteOriginals = originals.length > 0 && !!routine.createdAt && Date.now() - Date.parse(routine.createdAt) < 30 * 24 * 60 * 60 * 1_000
   const { goals } = useWorkspaceGoals(workspace.id)
   const queryClient = useQueryClient()
@@ -216,7 +217,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
         {review && files.isError ? <p role="alert" className="text-meta text-danger">{files.error.message} <button type="button" className="underline" onClick={() => void files.refetch()}>Reload files</button></p> : null}
         {scriptMode && !routine.on && !data.canEditScripts ? <p className="text-meta text-muted-foreground">Approve this script in the local cockpit.</p> : null}
         {scriptMode && script.isError ? <p role="alert" className="text-meta text-danger">{script.error.message} <button type="button" className="underline" onClick={() => void script.refetch()}>Reload script</button></p> : null}
-        {routine.replacedBy ? <p data-slot="routine-replaced" className="text-meta text-muted-foreground">Replaced: Combine folded it into <Link className="text-foreground underline underline-offset-2" to={routinePath(workspace.id, routine.replacedBy)}>one routine across projects</Link>. It stays paused and keeps its history.</p> : null}
+        {routine.replacedBy ? <p data-slot="routine-replaced" className="text-meta text-muted-foreground">Replaced: Combine folded it into <Link className="text-foreground underline underline-offset-2" to={routinePath(workspace.id, routine.replacedBy)}>one routine across projects</Link>. {routine.on ? 'It was turned back on, so both run.' : 'It stays paused and keeps its history.'}</p> : null}
         {routine.projectIds && routine.projectIds.length > 1 ? <p data-slot="routine-projects" className="text-meta text-muted-foreground">Runs in {routine.what.kind === 'task' ? routine.what.project : routine.projectIds.join(', ')}. The script runs in each; every task starts in its own project and shows in this goal.</p> : null}
         {canDeleteOriginals ? (
           <p data-slot="routine-delete-originals" className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">

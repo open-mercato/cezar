@@ -574,6 +574,26 @@ describe('goal routine scripts', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Press again to delete them' }))
       await waitFor(() => expect(actions.remove).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:site:old' })))
     })
+
+    it('never offers to delete an original the user turned back on', () => {
+      const routine = across()
+      const original = brief({ id: 'automation:site:old', source: { kind: 'automation', projectId: 'site', automationId: 'old', automationKind: 'schedule' }, enabled: true, replacedBy: routine.id })
+      const data: WorkspaceRoutines = { routines: [routine, original], loading: false, automationsOff: false, canEditScripts: true, projects: [{ id: 'notes', name: 'notes' }, { id: 'site', name: 'site' }] }
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <MemoryRouter>
+            <RoutineSheet workspace={workspace} data={data} actions={mockActions()} selected={routine.id} goalId={null} attention={null} onClose={() => {}} onOpen={() => {}} onShowOverlap={() => {}} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      expect(screen.queryByRole('button', { name: 'Delete the originals' })).toBeNull()
+    })
+
+    it('says an original turned back on runs again', () => {
+      const original = brief({ id: 'automation:site:old', source: { kind: 'automation', projectId: 'site', automationId: 'old', automationKind: 'schedule' }, enabled: true, replacedBy: 'automation:notes:a1' })
+      open(original)
+      expect(document.querySelector('[data-slot="routine-replaced"]')?.textContent).toContain('It was turned back on, so both run.')
+    })
   })
 
   it('keeps the original gate and ignores property order after switching through script only', async () => {

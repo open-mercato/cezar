@@ -7,7 +7,7 @@ import { pruneOrphans } from '../git-worktree.ts';
 import { restartHandoff } from '../core/task-processes.ts';
 import { armRepoHandle } from '../runs/arm-repo-handle.ts';
 import { enforceWorktreeRetention } from '../runs/retention.ts';
-import { RunStore } from '../runs/store.ts';
+import { listPersistedRunsIn, RunStore } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager } from '../workflows/run.ts';
 import { outsideRelayScope } from '../relay/scope.ts';
@@ -311,8 +311,15 @@ export class ProjectContexts {
     const store = RunStore.open(dataDir, { keepLive: true });
     const automationStore = this.deps.automationStore?.(project.id, project.root)
       ?? AutomationStore.open(dataDir);
-    // A fan-out item's task may live in another open project (spec 2026-12-16 § 5).
-    reconcileAutomationReceipts(automationStore, store, { projectId: project.id, itemRuns: (id) => this.peek(id)?.store.listPersistedRuns() ?? this.deps.itemRuns?.(id) });
+    // A fan-out item's task may live in another project (spec 2026-12-16 § 5), open or not: an unopened
+    // one is read from disk, so an item a crash left reserved is settled rather than counted as seen.
+    const registry = await this.deps.listProjects().catch(() => [] as readonly ProjectContextSource[]);
+    reconcileAutomationReceipts(automationStore, store, { projectId: project.id, itemRuns: (id) => {
+      const open = this.peek(id)?.store.listPersistedRuns() ?? this.deps.itemRuns?.(id);
+      if (open) return open;
+      const root = registry.find((entry) => entry.id === id && entry.status !== 'missing')?.root;
+      return root ? listPersistedRunsIn(join(root, '.ai/cezar')) : undefined;
+    } });
     this.notifyStoreCreated(store);
     const manager = new RunManager(store, project.root, { semaphore: this.semaphore, projectId: project.id, ...(this.deps.hosted ? { hosted: this.deps.hosted } : {}) });
     let context: ProjectContext | undefined;

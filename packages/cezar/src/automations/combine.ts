@@ -150,20 +150,27 @@ export async function combineRoutines(routineIds: readonly string[], script: 'te
   const home = originals[0]!;
   // Pause first: if any original cannot be paused, nothing else changes, so two routines never do the same work.
   const paused: typeof originals = [];
-  const undo = async () => { for (const original of paused) await deps.resume(original.project, original.definition.id).catch(() => false); };
+  // Names the originals that could not be turned back on (e.g. a pin changed): they stay paused.
+  const undo = async (): Promise<string> => {
+    const stuck: string[] = [];
+    for (const original of paused) {
+      if (!await deps.resume(original.project, original.definition.id).catch(() => false)) stuck.push(`“${original.definition.name}” in ${original.projectId}`);
+    }
+    return stuck.length ? ` ${stuck.join(' and ')} stayed paused: turn ${stuck.length === 1 ? 'it' : 'them'} back on from the routine.` : '';
+  };
   for (const original of originals) {
     if (!original.definition.enabled) continue;
     if (!deps.pause(original.project, original.definition.id)) {
-      await undo();
-      return { error: `Could not pause “${original.definition.name}” in ${original.projectId}; nothing was combined.`, status: 409 };
+      const stuck = await undo();
+      return { error: `Could not pause “${original.definition.name}” in ${original.projectId}; nothing was combined.${stuck}`, status: 409 };
     }
     paused.push(original);
   }
   let created: AutomationDefinition;
   try { created = home.project.store.create(combinedDefinition(originals, script)); }
   catch (error) {
-    await undo();
-    return { error: error instanceof Error ? error.message : String(error), status: 409 };
+    const stuck = await undo();
+    return { error: `${error instanceof Error ? error.message : String(error)}${stuck}`, status: 409 };
   }
   let seen = 0;
   for (const original of originals) {

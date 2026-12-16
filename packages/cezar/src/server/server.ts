@@ -340,7 +340,7 @@ import { appendHandoffHeartbeat, handoffProgressExcerpt } from '../handoff.ts';
 import { markStarted, onTodosChanged, readTodos, removeTodo, todoTaskText, type TodoItem } from '../todos.ts';
 import { publicRunRecord, type RunEvent, type RunRecord, type RunStatus, type RunStore } from '../runs/store.ts';
 import { runAccountBinding } from '../runs/agent-selection.ts';
-import { artifactsDir, authParkForAccount, isIdleParked } from '../runs/store.ts';
+import { artifactsDir, authParkForAccount, isIdleParked, listPersistedRunsIn } from '../runs/store.ts';
 import { artifactsCdnEnabled, existingVersionDir, findArtifact, scanArtifacts } from '../runs/artifacts.ts';
 import {
   appendToStream,
@@ -1965,11 +1965,15 @@ export function createAppParts(deps: ServerDeps) {
       ...(manager.taskBusyAt !== undefined ? { maxRunning: manager.taskBusyAt } : {}),
     };
   });
+  // Last-known project roots, so a fan-out item receipt can be checked against a project not open yet.
+  const knownRoots = new Map<string, string>();
   const contextProjects = async () => {
     const selector = capabilities().singleProject
       ? { projectId: await resolveBootProject() }
       : undefined;
-    return listProjects(selector);
+    const listed = await listProjects(selector);
+    for (const entry of listed) if (entry.status !== 'missing') knownRoots.set(entry.id, entry.root);
+    return listed;
   };
   const contexts = deps.contexts ?? new ProjectContexts({
     listProjects: contextProjects,
@@ -1978,7 +1982,12 @@ export function createAppParts(deps: ServerDeps) {
     hosted: () => !capabilities().localHandoff,
   });
   /** An open project's runs, for reconciling a fan-out item receipt stored in another project. */
-  const itemRunsOf = (id: string) => (id === bootContext.id ? bootContext : contexts.peek(id))?.store.listPersistedRuns();
+  const itemRunsOf = (id: string) => {
+    const open = (id === bootContext.id ? bootContext : contexts.peek(id))?.store.listPersistedRuns();
+    if (open) return open;
+    const root = knownRoots.get(id);
+    return root ? listPersistedRunsIn(join(root, '.ai/cezar')) : undefined;
+  };
   // The disk guard (spec 2026-11-19-worktree-disk-usage, decision 3): health and its status route
   // read it here; `startServer` arms its timer. Every registered project, since the disk is shared.
   const diskGuard = new DiskGuard(
@@ -5796,6 +5805,8 @@ export function createAppParts(deps: ServerDeps) {
           { ...input, kind, enabled: input.enabled },
           definition => {
             if (approving || prepareChanged) clearScriptChange(automationStore, definition.id);
+            // "Start from now" (spec 2026-12-16 § 5) on every path that turns a routine across projects on.
+            if (definition.prepare?.fanOut && definition.enabled && !current.enabled) automationStore.setState(definition.id, state => ({ ...state, itemsBaseline: 'pending' }));
             // Publish the new baseline and definition under the same mutation lease.
             if (kind === 'tracker' && definition.enabled && (!current.enabled || trackerSourceChanged || staleMigration)) armAutomation(automationStore, definition);
             else if (trackerSourceChanged) {
@@ -12284,7 +12295,13 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
           ? deps.store
           : sharedContexts.peek(project.id)?.store;
         if (automationStore && runStore) {
-          reconcileAutomationReceipts(automationStore, runStore, { projectId: project.id, itemRuns: (id) => (id === (deps.bootProjectId ?? 'default') ? deps.store : sharedContexts.peek(id)?.store)?.listPersistedRuns() });
+          // Unopened projects are read from disk: a reserved item receipt is never mistaken for seen.
+          reconcileAutomationReceipts(automationStore, runStore, { projectId: project.id, itemRuns: (id) => {
+            const open = (id === (deps.bootProjectId ?? 'default') ? deps.store : sharedContexts.peek(id)?.store)?.listPersistedRuns();
+            if (open) return open;
+            const root = all.find((entry) => entry.id === id)?.root;
+            return root ? listPersistedRunsIn(join(root, '.ai/cezar')) : undefined;
+          } });
         }
         if (automationStore) rebaselineIdleAutomations(automationStore, (automationId, revision) => workspaceEvents.emit('automation-change', { project: project.id, automationId, revision }));
       }))).then(() => { if (!shutdownPromise) automationScheduler.start(); }).catch(() => undefined);

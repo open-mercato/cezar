@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
   registered: [] as Array<{ id: string; name: string; status: string }>,
   outside: {} as Record<string, Array<{ id: string; name: string }>>,
   connect: vi.fn(async () => ({})),
+  pendingConnect: false,
 }))
 vi.mock('../routines-source', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../routines-source')>()),
@@ -39,7 +40,7 @@ vi.mock('@/api/managers', async (importOriginal) => ({
   getPendingManagerActions: async () => state.pending,
   decideManagerAction: state.decide,
   getManagerActionResult: async () => ({ kind: 'action', ...state.settled }),
-  useUpdateManager: () => ({ mutateAsync: state.connect }),
+  useUpdateManager: () => ({ mutateAsync: state.connect, isPending: state.pendingConnect }),
 }))
 vi.mock('@/api/queries', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/api/queries')>()), useProjects: () => ({ data: { projects: state.registered } }) }))
 vi.mock('@/api/client', async (importOriginal) => ({
@@ -72,6 +73,7 @@ describe('GoalRoutines (variant C)', () => {
     workspace = { id: 'm1', name: 'Synthetic', jobs: [], pendingActions: 1 } as unknown as ManagerSummary
     state.registered = []
     state.outside = {}
+    state.pendingConnect = false
     vi.clearAllMocks()
   })
   afterEach(cleanup)
@@ -405,6 +407,36 @@ describe('GoalRoutines (variant C)', () => {
       expect(row.closest('[data-slot="goal-routine-attach-outside"]')?.textContent).toContain('acme/mobile is not in this workspace')
       fireEvent.click(within(dialog).getByRole('button', { name: 'Connect it' }))
       await waitFor(() => expect(state.connect).toHaveBeenCalledWith({ projects: ['web', 'mobile'] }))
+    })
+
+    it('says when more outside projects exist than it read', async () => {
+      workspace = { ...workspace, pendingActions: 0, projects: ['web'] } as unknown as ManagerSummary
+      state.routines = []
+      state.registered = [{ id: 'web', name: 'web', status: 'ok' }, ...Array.from({ length: 10 }, (_, index) => ({ id: `p${index}`, name: `acme/p${index}`, status: 'ok' }))]
+      renderAttach()
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByText(/2 more projects outside this workspace are not listed/)).toBeTruthy()
+    })
+
+    it('disables Connect it while a connect is saving', async () => {
+      workspace = { ...workspace, pendingActions: 0, projects: ['web'] } as unknown as ManagerSummary
+      state.routines = []
+      state.pendingConnect = true
+      state.registered = [{ id: 'web', name: 'web', status: 'ok' }, { id: 'mobile', name: 'acme/mobile', status: 'ok' }]
+      state.outside = { mobile: [{ id: 'm1', name: 'Nightly smoke test' }] }
+      renderAttach()
+      const dialog = await screen.findByRole('dialog')
+      await within(dialog).findByText('Nightly smoke test')
+      expect(within(dialog).getByRole('button', { name: 'Connect it' }).hasAttribute('disabled')).toBe(true)
+    })
+
+    it('offers "Add an existing routine" when every routine here is in a goal but the workspace is not on every project', async () => {
+      workspace = { ...workspace, pendingActions: 0, projects: ['web'] } as unknown as ManagerSummary
+      state.routines = [script('a', 'web', { goalId: 'deps' })]
+      renderGoal()
+      fireEvent.pointerDown(await screen.findByRole('button', { name: /Routine/ }))
+      const item = await screen.findByRole('menuitem', { name: /Add an existing routine/ })
+      expect(item.getAttribute('aria-disabled')).not.toBe('true')
     })
   })
 })

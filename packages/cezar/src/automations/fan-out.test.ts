@@ -7,6 +7,7 @@ import { prepareItems, SELF_REVIEW_PREPARE_COMMAND } from '@open-mercato/cezar-c
 import { AutomationStore, itemEventId } from './store.ts';
 import { ScheduleRunner, type PrepareExecutor, type PrepareLeg, type ScheduleItemLauncher } from './schedule-runner.ts';
 import { judgePrepare } from './prepare.ts';
+import { renderScheduleTask } from './task-template.ts';
 import { combinedDefinition, combineIssue, combineRoutines, routinePrs, seenEventIds, type CombineProject } from './combine.ts';
 import type { AutomationDefinition, ScheduleAutomationDefinition } from './types.ts';
 import type { RunRecord } from '../runs/store.ts';
@@ -25,7 +26,7 @@ const leg = (projectId: string, items: unknown): PrepareLeg => ({
 });
 const pr = (repo: string, number: number) => ({ key: `https://example.test/${repo}/pull/${number}`, pr: number, url: `https://example.test/${repo}/pull/${number}`, title: `Self-review #${number}` });
 
-async function setup(legs: () => PrepareLeg[], maxItemsPerRound = 2, launchImpl?: ScheduleItemLauncher) {
+async function setup(legs: () => PrepareLeg[], maxItemsPerRound = 2, launchImpl?: ScheduleItemLauncher, inFlightRun?: () => { runId: string; status: 'running' }) {
   const dir = await mkdtemp(join(tmpdir(), 'cezar-fan-out-'));
   dirs.push(dir);
   let now = T0;
@@ -41,7 +42,7 @@ async function setup(legs: () => PrepareLeg[], maxItemsPerRound = 2, launchImpl?
   const launchItem = vi.fn<ScheduleItemLauncher>(launchImpl ?? (async () => ({ runId: `run-${++launched}` })));
   const launch = vi.fn(async () => ({ runId: 'never' }));
   const prepare = vi.fn<PrepareExecutor>(async () => ({ kind: 'items', legs: legs() }));
-  const runner = new ScheduleRunner({ projectId: 'web', store, timeZone: 'UTC', launch, launchItem, prepare, now: clock.now });
+  const runner = new ScheduleRunner({ projectId: 'web', store, timeZone: 'UTC', launch, launchItem, prepare, now: clock.now, ...(inFlightRun ? { inFlightRun } : {}) });
   runner.dueAt(definition);
   clock.set(FIRST_RUN + 1_000);
   const fire = async () => {
@@ -145,6 +146,69 @@ describe('fan-out rounds', () => {
     ]));
     clock.set(FIRST_RUN + DAY + 1_000);
     await expect(fire()).resolves.toMatchObject({ result: 'nothing-to-do' });
+  });
+
+  it('keeps "start from now" open for a project whose script failed, so its backlog never launches', async () => {
+    let webFails = true;
+    const { store, launchItem, fire, clock } = await setup(() => [
+      webFails ? { projectId: 'web', error: 'gh: not signed in' } : leg('web', [pr('web', 1), pr('web', 2)]),
+      leg('api', [pr('api', 3)]),
+    ]);
+    store.setState('self-review', (current) => ({ ...current, itemsBaseline: 'pending' }));
+    await fire();
+    expect(launchItem).not.toHaveBeenCalled();
+    expect(store.state('self-review')?.itemsBaseline).toEqual(['web']);
+    webFails = false;
+    clock.set(FIRST_RUN + DAY + 1_000);
+    await fire();
+    // web's first good round marks its backlog as seen; nothing starts.
+    expect(launchItem).not.toHaveBeenCalled();
+    expect(store.state('self-review')?.itemsBaseline).toBeUndefined();
+    expect(store.receiptFor('self-review', itemEventId('web', pr('web', 2).key))).toBeDefined();
+  });
+
+  it('Retry starts only the failed item, not the other new ones', async () => {
+    let fail = true;
+    let items = [pr('web', 1)];
+    const { launchItem, fire, retry, clock } = await setup(() => [leg('web', items), leg('api', [])], 2,
+      async () => { if (fail) throw new Error('worktree busy'); return { runId: 'run-ok' }; });
+    await fire();
+    fail = false;
+    items = [pr('web', 1), pr('web', 2)];
+    clock.set(FIRST_RUN + 1_000 + 60_000);
+    await retry(itemEventId('web', pr('web', 1).key));
+    expect(launchItem.mock.calls.map((call) => (call[1].prepared?.item as { key?: string } | undefined)?.key)).toEqual([pr('web', 1).key, pr('web', 1).key]);
+  });
+
+  it('logs a failed round when every project\'s script fails, and starts nothing', async () => {
+    const { store, launchItem, fire } = await setup(() => [{ projectId: 'web', error: 'gh: not signed in' }, { projectId: 'api', error: 'gh: not signed in' }]);
+    await fire();
+    expect(launchItem).not.toHaveBeenCalled();
+    const receipts = store.receipts().filter((row) => !row.eventId.startsWith('item:'));
+    expect(receipts.at(-1)).toMatchObject({ status: 'launch-error', error: 'The script failed in every project.' });
+    expect(store.logs({ automationId: 'self-review' }).filter((row) => row.result === 'failed').map((row) => row.projectId).sort()).toEqual(['api', 'web']);
+  });
+
+  it('runs a round while earlier item tasks are still running', async () => {
+    const { launchItem, fire } = await setup(() => [leg('web', [pr('web', 1)]), leg('api', [])], 2, undefined, () => ({ runId: 'still-going', status: 'running' }));
+    await fire();
+    expect(launchItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('pauses the whole routine when a pinned file changed in one project, naming that project', async () => {
+    const { store, launchItem, fire } = await setup(() => [leg('web', [pr('web', 1)]), { projectId: 'api', change: { path: 'scripts/ready-prs.sh', approvedSha256: 'a'.repeat(64), currentSha256: 'b'.repeat(64) } }]);
+    await expect(fire()).resolves.toMatchObject({ result: 'failed', reason: expect.stringContaining('Paused: api: scripts/ready-prs.sh changed') });
+    expect(launchItem).not.toHaveBeenCalled();
+    expect(store.get('self-review')?.enabled).toBe(false);
+    expect(store.state('self-review')?.scriptChange).toMatchObject({ path: 'api: scripts/ready-prs.sh' });
+  });
+
+  it('renders the task prompt from the item through {{item.*}}', async () => {
+    const { store, launchItem, fire } = await setup(() => [leg('web', [pr('web', 7)]), leg('api', [])]);
+    await fire();
+    const occurrence = launchItem.mock.calls[0]![1];
+    expect(renderScheduleTask(store.get('self-review') as ScheduleAutomationDefinition, occurrence, { projectName: 'web', timeZone: 'UTC' }))
+      .toContain(`Review ${pr('web', 7).url}`);
   });
 
   it('refreshes a re-printed item so its 90 days start over, and compaction keeps it', async () => {
@@ -273,6 +337,12 @@ describe('combineRoutines', () => {
     const result = await combineRoutines(ids, 'template', { ...deps, pause: (project, id) => project.projectId === 'web' ? deps.pause(project, id) : false });
     expect(result).toMatchObject({ status: 409, error: expect.stringMatching(/nothing was combined/) });
     for (const project of projects) expect(project.store.list()).toEqual([expect.objectContaining({ enabled: true })]);
+  });
+
+  it('names an original it could not turn back on after a failed Combine', async () => {
+    const { deps, ids } = await originals();
+    const result = await combineRoutines(ids, 'template', { ...deps, pause: (project, id) => project.projectId === 'web' ? deps.pause(project, id) : false, resume: async () => false });
+    expect(result).toMatchObject({ status: 409, error: expect.stringMatching(/nothing was combined\. “Review next ready PR” in web stayed paused/) });
   });
 
   it('refuses a project this manager cannot write to', async () => {

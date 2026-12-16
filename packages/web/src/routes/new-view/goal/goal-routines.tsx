@@ -77,10 +77,10 @@ export function GoalAttachExisting({ manager, goalId, goalTitle }: { manager: Ma
   const location = useLocation()
   const [params, setParams] = useSearchParams()
   const open = params.get(ATTACH_ROUTINE_PARAM) === 'existing'
-  const outside = useOutsideRoutines(manager, open)
+  const { routines: outside, more } = useOutsideRoutines(manager, open)
   const update = useUpdateManager(manager.id)
   const connect = (projectId: string) => {
-    if (manager.projects === 'all' || manager.projects.includes(projectId)) return
+    if (update.isPending || manager.projects === 'all' || manager.projects.includes(projectId)) return
     void update.mutateAsync({ projects: [...manager.projects, projectId] }).then(
       () => toast('Connected. Its routines can join this goal now.'),
       (error: unknown) => toast(error instanceof Error ? error.message : 'Could not connect the project', { tone: 'danger' }),
@@ -88,15 +88,17 @@ export function GoalAttachExisting({ manager, goalId, goalTitle }: { manager: Ma
   }
   const close = () => setParams((current) => { const next = new URLSearchParams(current); next.delete(ATTACH_ROUTINE_PARAM); return next }, { replace: true, state: location.state })
   if (!open) return null
-  return <AttachRoutinesDialog open onOpenChange={(next) => { if (!next) close() }} goalId={goalId} goalTitle={goalTitle} routines={unlinked} suggested={false} actions={actions} outside={outside} onConnect={connect} />
+  return <AttachRoutinesDialog open onOpenChange={(next) => { if (!next) close() }} goalId={goalId} goalTitle={goalTitle} routines={unlinked} suggested={false} actions={actions} outside={outside} outsideMore={more} connecting={update.isPending} onConnect={connect} />
 }
 
+const OUTSIDE_PROJECTS_READ = 8
+
 /** Routines of registered projects this workspace is not connected to (spec § 3.5), read only while the dialog is open. */
-function useOutsideRoutines(manager: ManagerSummary, enabled: boolean): OutsideRoutine[] {
+function useOutsideRoutines(manager: ManagerSummary, enabled: boolean): { routines: OutsideRoutine[]; more: number } {
   const registered = useProjects().data?.projects
-  const elsewhere = useMemo(() => manager.projects === 'all' ? [] : (registered ?? [])
-    .filter((project) => project.status !== 'missing' && !manager.projects.includes(project.id))
-    .slice(0, 8), [manager.projects, registered])
+  const candidates = useMemo(() => manager.projects === 'all' ? [] : (registered ?? [])
+    .filter((project) => project.status !== 'missing' && !manager.projects.includes(project.id)), [manager.projects, registered])
+  const elsewhere = candidates.slice(0, OUTSIDE_PROJECTS_READ)
   const reads = useQueries({
     queries: elsewhere.map((project) => ({
       queryKey: [project.id, 'automations', 'outside-workspace'],
@@ -105,9 +107,12 @@ function useOutsideRoutines(manager: ManagerSummary, enabled: boolean): OutsideR
       staleTime: 30_000,
     })),
   })
-  return elsewhere.flatMap((project, index) => (reads[index]?.data?.automations ?? [])
-    .filter((automation) => !automation.deferredStart && !automation.replacedBy)
-    .map((automation) => ({ key: `${project.id}/${automation.id}`, title: automation.name, projectId: project.id, project: project.name })))
+  return {
+    routines: elsewhere.flatMap((project, index) => (reads[index]?.data?.automations ?? [])
+      .filter((automation) => !automation.deferredStart && !automation.replacedBy)
+      .map((automation) => ({ key: `${project.id}/${automation.id}`, title: automation.name, projectId: project.id, project: project.name }))),
+    more: candidates.length - elsewhere.length,
+  }
 }
 
 export function GoalRoutines({ manager, goalId, goal }: { manager: ManagerSummary; goalId: string; goal?: { title: string; purpose?: string | undefined; status?: string } }) {
@@ -132,7 +137,9 @@ export function GoalRoutines({ manager, goalId, goal }: { manager: ManagerSummar
     </>
   )
   if (count === 0 && suggestions.length === 0) return null
-  const canAdd = !done && (canAddProjectRoutine || unlinked.length > 0)
+  // A workspace not on every project may have routines elsewhere to connect (spec § 3.5), even with none unlinked here.
+  const canAttach = unlinked.length > 0 || Array.isArray(manager.projects)
+  const canAdd = !done && (canAddProjectRoutine || canAttach)
   return (
     <section id={GOAL_ROUTINES_ID} tabIndex={-1} aria-labelledby="goal-routines-heading" data-slot="goal-panel-routines" className="flex scroll-mt-3 flex-col gap-1.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring">
       <div className="flex items-center gap-1.5 px-2 pt-1">
@@ -150,7 +157,7 @@ export function GoalRoutines({ manager, goalId, goal }: { manager: ManagerSummar
               {canAddProjectRoutine ? (
                 <DropdownMenuItem data-slot="goal-routine-add-new" onSelect={() => void navigate(newRoutinePath(manager.id, goalId))}>New routine</DropdownMenuItem>
               ) : null}
-              <DropdownMenuItem data-slot="goal-routine-add-existing" disabled={unlinked.length === 0} onSelect={() => setParams((current) => { const next = new URLSearchParams(current); next.set(ATTACH_ROUTINE_PARAM, 'existing'); return next }, { state: location.state })}>
+              <DropdownMenuItem data-slot="goal-routine-add-existing" disabled={!canAttach} onSelect={() => setParams((current) => { const next = new URLSearchParams(current); next.set(ATTACH_ROUTINE_PARAM, 'existing'); return next }, { state: location.state })}>
                 Add an existing routine…{unlinked.length ? <span className="ml-auto pl-3 text-xs text-muted-foreground tabular-nums">{unlinked.length}</span> : null}
               </DropdownMenuItem>
             </DropdownMenuContent>

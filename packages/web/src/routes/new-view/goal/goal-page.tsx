@@ -1070,7 +1070,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               Add routine
             </DropdownMenuItem>
           ) : null}
-          {!done && goalRoutines.unlinked.length > 0 ? (
+          {!done && (goalRoutines.unlinked.length > 0 || Array.isArray(manager.projects)) ? (
             <DropdownMenuItem data-slot="goal-menu-attach-routine" onSelect={() => {
               const next = new URLSearchParams(location.search)
               next.set(ATTACH_ROUTINE_PARAM, 'existing')

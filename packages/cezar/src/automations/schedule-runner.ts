@@ -462,6 +462,7 @@ export class ScheduleRunner {
     let seen = 0;
     let failedLegs = 0;
     let found = 0;
+    const ranLegs = new Set<string>();
     for (const leg of legs) {
       const mine: typeof perLeg[number] = [];
       perLeg.push(mine);
@@ -474,6 +475,7 @@ export class ScheduleRunner {
         });
         continue;
       }
+      ranLegs.add(leg.projectId);
       if (leg.outcome.verdict !== 'work') continue;
       for (const item of prepareItems(leg.outcome.context.json)) {
         found++;
@@ -492,22 +494,29 @@ export class ScheduleRunner {
       store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'nothing-to-do', receiptId: receipt.receiptId,
         reason: 'Nothing to retry: the script no longer prints that item.' });
     }
-    // "Start from now": the first round after turning on marks what exists as seen and starts nothing.
-    if (store.state(definition.id)?.itemsBaseline === 'pending' && failedLegs < legs.length) {
-      const backlog = perLeg.flat().filter((entry) => !store.receiptFor(definition.id, entry.eventId));
+    // "Start from now" (spec § 5): each project's first successful round marks what exists as seen and
+    // starts nothing there; a project whose script failed stays waiting, so its backlog never launches.
+    const baseline = store.state(definition.id)?.itemsBaseline;
+    const waitingFor = new Set(baseline === 'pending' ? legs.map((leg) => leg.projectId) : baseline ?? []);
+    const marking = [...waitingFor].filter((projectId) => ranLegs.has(projectId));
+    if (marking.length) {
+      const backlog = perLeg.flat().filter((entry) => marking.includes(entry.projectId) && !store.receiptFor(definition.id, entry.eventId));
       store.seedReceipts(definition.id, definition.revision, backlog.map((entry) => entry.eventId));
-      store.setState(definition.id, (current) => ({ ...current, itemsBaseline: undefined }));
+      const still = [...waitingFor].filter((projectId) => !ranLegs.has(projectId));
+      store.setState(definition.id, (current) => ({ ...current, itemsBaseline: still.length ? still : undefined }));
+      const later = still.length ? ` ${still.join(', ')} ${still.length === 1 ? 'is' : 'are'} marked when ${still.length === 1 ? 'its' : 'their'} script runs.` : '';
       store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'baseline', receiptId: receipt.receiptId,
-        reason: backlog.length ? `Started from now: ${backlog.length === 1 ? '1 item' : `${backlog.length} items`} found are marked as seen. Only new ones start a task.` : 'Started from now: nothing to mark as seen.' });
-      for (const list of perLeg) list.length = 0;
+        reason: (backlog.length ? `Started from now: ${backlog.length === 1 ? '1 item' : `${backlog.length} items`} found are marked as seen. Only new ones start a task.` : 'Started from now: nothing to mark as seen.') + later });
+      for (const list of perLeg) if (list[0] && marking.includes(list[0].projectId)) list.length = 0;
     }
     // Round-robin across projects, so one project never takes every slot of the round.
     const fresh: typeof perLeg[number] = forced ? [forced] : [];
     for (let index = 0; perLeg.some((list) => index < list.length); index++) {
       for (const list of perLeg) if (index < list.length) fresh.push(list[index]!);
     }
-    const picked = fresh.slice(0, Math.max(cap, forced ? 1 : 0));
-    const waiting = fresh.length - picked.length;
+    // Retry on one item's log row starts that item only.
+    const picked = options.forceItem ? (forced ? [forced] : []) : fresh.slice(0, cap);
+    const waiting = options.forceItem ? 0 : fresh.length - picked.length;
     const launched: string[] = [];
     let launchFailures = 0;
     const lease = picked.length ? await this.waitForLease(signal) : undefined;

@@ -292,7 +292,8 @@ export const automationRuntimeStateSchema = z
     consecutiveFailures: z.number().int().nonnegative().optional(),
     lastWorkAt: z.string().datetime().optional(),
     /** A fan-out routine turned on with "Start from now": its next round only marks items seen (spec 2026-12-16 § 5). */
-    itemsBaseline: z.literal('pending').optional(),
+    /** "Start from now": 'pending' for every covered project, or the projects whose script has not run yet. */
+    itemsBaseline: z.union([z.literal('pending'), z.array(z.string().min(1).max(200)).max(50)]).optional().catch(undefined),
     scriptChange: automationScriptChangeStoredSchema.optional(),
   })
   .passthrough();
