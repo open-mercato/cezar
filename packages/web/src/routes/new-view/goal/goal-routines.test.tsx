@@ -409,6 +409,20 @@ describe('GoalRoutines (variant C)', () => {
       await waitFor(() => expect(state.connect).toHaveBeenCalledWith({ projects: ['web', 'mobile'] }))
     })
 
+    it('says every routine here is in a goal and keeps an outside project with no routines connectable', async () => {
+      workspace = { ...workspace, pendingActions: 0, projects: ['web'] } as unknown as ManagerSummary
+      state.routines = [script('a', 'web', { goalId: 'deps' })]
+      state.registered = [{ id: 'web', name: 'web', status: 'ok' }, { id: 'mobile', name: 'acme/mobile', status: 'ok' }]
+      state.outside = { mobile: [] }
+      renderAttach()
+      const dialog = await screen.findByRole('dialog')
+      expect(await within(dialog).findByText('Every routine here is already in a goal. Connecting a project below lets you add its routines.')).toBeTruthy()
+      const row = (await within(dialog).findByText('acme/mobile')).closest('[data-slot="goal-routine-attach-outside-project"]') as HTMLElement
+      expect(row.textContent).toContain('Not in this workspace, no routines yet')
+      fireEvent.click(within(row).getByRole('button', { name: 'Connect it' }))
+      await waitFor(() => expect(state.connect).toHaveBeenCalledWith({ projects: ['web', 'mobile'] }))
+    })
+
     it('says when more outside projects exist than it read', async () => {
       workspace = { ...workspace, pendingActions: 0, projects: ['web'] } as unknown as ManagerSummary
       state.routines = []

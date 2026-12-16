@@ -22,8 +22,10 @@ function projectsOf(routine: Routine): string {
  */
 /** A routine in a project outside the workspace (spec § 3.5): shown, not pickable, until its project is connected. */
 export type OutsideRoutine = { key: string; title: string; projectId: string; project: string }
+/** A project outside the workspace with no routines to list: connecting it is the only step. */
+export type OutsideProject = { projectId: string; project: string }
 
-export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, suggested, actions, goalId, onDismiss, outside = [], outsideMore = 0, connecting = false, onConnect }: {
+export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, suggested, actions, goalId, onDismiss, outside = [], outsideEmpty = [], outsideMore = 0, connecting = false, onConnect }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   goalId: string
@@ -33,6 +35,7 @@ export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, 
   actions: RoutineActions
   onDismiss?: (ids: readonly string[]) => void
   outside?: readonly OutsideRoutine[]
+  outsideEmpty?: readonly OutsideProject[]
   /** Projects outside the workspace not read for this list. */
   outsideMore?: number
   connecting?: boolean
@@ -41,6 +44,7 @@ export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, 
   // A suggestion opens with every routine picked; the manual list starts empty (review of #2888).
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(suggested ? routines.map((routine) => routine.id) : []))
   const picked = routines.filter((routine) => chosen.has(routine.id))
+  const hasOutside = outside.length > 0 || outsideEmpty.length > 0 || outsideMore > 0
   const toggle = (id: string) => setChosen((current) => {
     const next = new Set(current)
     if (next.has(id)) next.delete(id)
@@ -64,7 +68,12 @@ export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, 
           <DialogDescription>To “{goalTitle}”. The tasks it starts show in this goal.</DialogDescription>
         </DialogHeader>
         <div className="flex max-h-[50dvh] flex-col gap-1.5 overflow-y-auto">
-          {routines.length === 0 && outside.length === 0 && outsideMore === 0 ? <p className="text-meta text-muted-foreground">Every routine is in a goal.</p> : routines.map((routine) => {
+          {routines.length === 0 ? (
+            <p data-slot="goal-routine-attach-empty" className="text-meta text-muted-foreground">
+              Every routine here is already in a goal.{hasOutside ? ' Connecting a project below lets you add its routines.' : ''}
+            </p>
+          ) : null}
+          {routines.map((routine) => {
             const on = chosen.has(routine.id)
             return (
               <button key={routine.id} type="button" role="checkbox" aria-checked={on} data-slot="goal-routine-attach-row" onClick={() => toggle(routine.id)} className={cn(ROW, on && 'border-primary/50')}>
@@ -83,6 +92,17 @@ export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, 
                 <span className="block truncate text-ui font-medium">{routine.title}</span>
                 <span className="block text-meta text-muted-foreground">
                   {routine.project} is not in this workspace{onConnect ? <> · <button type="button" data-slot="goal-routine-attach-connect" disabled={actions.busy || connecting} onClick={() => onConnect(routine.projectId)} className="font-medium text-primary hover:underline">Connect it</button></> : null}
+                </span>
+              </span>
+            </div>
+          ))}
+          {outsideEmpty.map((project) => (
+            <div key={project.projectId} aria-disabled="true" data-slot="goal-routine-attach-outside-project" className={cn(ROW, 'cursor-default opacity-70 hover:bg-transparent')}>
+              <span aria-hidden="true" className="mt-0.5 text-sm text-muted-foreground">☐</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-ui font-medium">{project.project}</span>
+                <span className="block text-meta text-muted-foreground">
+                  Not in this workspace, no routines yet{onConnect ? <> · <button type="button" data-slot="goal-routine-attach-connect" disabled={actions.busy || connecting} onClick={() => onConnect(project.projectId)} className="font-medium text-primary hover:underline">Connect it</button></> : null}
                 </span>
               </span>
             </div>

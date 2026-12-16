@@ -22,7 +22,7 @@ import { RunNowButton } from '../run-now-button'
 import { RoutineWhen, whenText } from '../routine-detail'
 import { editableWhen, everyText, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type RoutineRun } from '../routines-source'
 import { attachSuggestions, combineCandidates, readDismissed, unlinkedRoutines, writeDismissed } from './goal-routine-attach'
-import { AttachRoutinesDialog, CombineRoutinesDialog, type OutsideRoutine } from './goal-routine-dialogs'
+import { AttachRoutinesDialog, CombineRoutinesDialog, type OutsideProject, type OutsideRoutine } from './goal-routine-dialogs'
 import { goalJobProposals, goalRoutinePrimary, goalRoutineState, lastFinishedRun, liveRun, scheduleLine, shortTime, STATE_WORDS, type GoalRoutineState, type JobProposal } from './goal-routine-model'
 
 /** The section's anchor: the header's loop icon scrolls here. */
@@ -77,7 +77,7 @@ export function GoalAttachExisting({ manager, goalId, goalTitle }: { manager: Ma
   const location = useLocation()
   const [params, setParams] = useSearchParams()
   const open = params.get(ATTACH_ROUTINE_PARAM) === 'existing'
-  const { routines: outside, more } = useOutsideRoutines(manager, open)
+  const { routines: outside, empty, more } = useOutsideRoutines(manager, open)
   const update = useUpdateManager(manager.id)
   const connect = (projectId: string) => {
     if (update.isPending || manager.projects === 'all' || manager.projects.includes(projectId)) return
@@ -88,7 +88,7 @@ export function GoalAttachExisting({ manager, goalId, goalTitle }: { manager: Ma
   }
   const close = () => setParams((current) => { const next = new URLSearchParams(current); next.delete(ATTACH_ROUTINE_PARAM); return next }, { replace: true, state: location.state })
   if (!open) return null
-  return <AttachRoutinesDialog open onOpenChange={(next) => { if (!next) close() }} goalId={goalId} goalTitle={goalTitle} routines={unlinked} suggested={false} actions={actions} outside={outside} outsideMore={more} connecting={update.isPending} onConnect={connect} />
+  return <AttachRoutinesDialog open onOpenChange={(next) => { if (!next) close() }} goalId={goalId} goalTitle={goalTitle} routines={unlinked} suggested={false} actions={actions} outside={outside} outsideEmpty={empty} outsideMore={more} connecting={update.isPending} onConnect={connect} />
 }
 
 const OUTSIDE_PROJECTS_READ = 8
@@ -101,7 +101,7 @@ export function useOutsideProjects(manager: ManagerSummary) {
 }
 
 /** Routines of registered projects this workspace is not connected to (spec § 3.5), read only while the dialog is open. */
-function useOutsideRoutines(manager: ManagerSummary, enabled: boolean): { routines: OutsideRoutine[]; more: number } {
+function useOutsideRoutines(manager: ManagerSummary, enabled: boolean): { routines: OutsideRoutine[]; empty: OutsideProject[]; more: number } {
   const candidates = useOutsideProjects(manager)
   const elsewhere = candidates.slice(0, OUTSIDE_PROJECTS_READ)
   const reads = useQueries({
@@ -112,10 +112,16 @@ function useOutsideRoutines(manager: ManagerSummary, enabled: boolean): { routin
       staleTime: 30_000,
     })),
   })
+  const listed = elsewhere.map((project, index) => ({
+    project,
+    read: reads[index]?.data,
+    routines: (reads[index]?.data?.automations ?? []).filter((automation) => !automation.deferredStart && !automation.replacedBy),
+  }))
   return {
-    routines: elsewhere.flatMap((project, index) => (reads[index]?.data?.automations ?? [])
-      .filter((automation) => !automation.deferredStart && !automation.replacedBy)
+    routines: listed.flatMap(({ project, routines }) => routines
       .map((automation) => ({ key: `${project.id}/${automation.id}`, title: automation.name, projectId: project.id, project: project.name }))),
+    // Read and found nothing to add: still connectable, so the dialog keeps them (review of #2888).
+    empty: listed.filter(({ read, routines }) => read && routines.length === 0).map(({ project }) => ({ projectId: project.id, project: project.name })),
     more: candidates.length - elsewhere.length,
   }
 }
