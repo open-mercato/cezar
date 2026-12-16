@@ -306,6 +306,9 @@ const RESTART_SENSITIVE: ReadonlySet<RunRecord['status']> = new Set<RunRecord['s
 const GRAPH_TAKEN_CAP = 500;
 /** The dim thread line for an idle close (spec 2026-11-04-idle-closed-attention-state): not a failure. */
 const IDLE_CLOSED_LIFECYCLE = 'run closed after inactivity — nobody replied; Continue to resume it';
+/** The error a run stopped by the memory guard settles with: a stop, never a finish. */
+const memoryStopError = (usedMb: number, limitMb: number): string =>
+  `stopped by the memory limit (${usedMb} MiB > ${limitMb} MiB) — continue to resume it`;
 
 /** Tail of an agent node's last turn kept as `{{nodes.<id>.summary}}`. */
 const NODE_SUMMARY_CAP = 4_000;
@@ -1943,9 +1946,10 @@ export class RunManager {
   /** `.ai/cezar` — where the per-task handoff files and todos.json live. */
   private readonly dataDir: string;
 
-  /** Runs currently being paused by the memory guard — dedupes the ~2 s samples so one breach
-   *  triggers one pause, not a burst. Cleared in dropActive when the run leaves the registry. */
-  private readonly memoryPausing = new Set<string>();
+  /** Runs currently being paused by the memory guard, with the error they settle with — dedupes
+   *  the ~2 s samples so one breach triggers one pause, not a burst. Cleared in dropActive when the
+   *  run leaves the registry. */
+  private readonly memoryPausing = new Map<string, string>();
 
   /** Unsubscribe handle for the constructor's `onUsage` subscription — released
    *  by dispose() so a torn-down manager stops receiving sampler ticks. */
@@ -2238,8 +2242,8 @@ export class RunManager {
       if (this.memoryPausing.has(runId)) continue;
       const state = this.active.get(runId);
       if (!state?.session?.open || state.cancelled) continue;
-      this.memoryPausing.add(runId);
       const usedMb = Math.round(usage.rssBytes / (1024 * 1024));
+      this.memoryPausing.set(runId, memoryStopError(usedMb, limitMb));
       this.store.appendEvent(runId, {
         type: 'note',
         message: `⚠ memory limit exceeded — this task's process tree is using ${usedMb} MiB (limit ${limitMb} MiB). Pausing it and letting the next queued task run; resume it with Continue.`,
@@ -2248,8 +2252,8 @@ export class RunManager {
         type: 'lifecycle',
         message: `paused — memory limit exceeded (${usedMb} MiB > ${limitMb} MiB)`,
       });
-      // Closing the session frees the tree and lets the normal exit path settle the run and
-      // pump the queue. Suppress autonomous auto-continue so the pause actually holds.
+      // Closing the session frees the tree; the exit path settles the run as failed with the error
+      // above (never `done`) and pumps the queue. Suppress autonomous auto-continue so the pause holds.
       state.autonomous = false;
       this.clearIdleTimer(state);
       state.session.end();
@@ -8399,6 +8403,9 @@ export class RunManager {
         });
         if (sessionError) throw new Error(sessionError);
       }
+      // The memory guard closed this session: settle it through the failure path, not as a finish.
+      const memoryStop = this.memoryPausing.get(runId);
+      if (memoryStop && !state.cancelled) throw new Error(memoryStop);
       // Before any branch below publishes a terminal status: the finally's autosave comes after it.
       state.turnSettled = true;
       sink.sessionEnded(state.cancelled ? 'cancelled' : 'end_turn');
@@ -9300,6 +9307,12 @@ export class RunManager {
         if (state.askPark) {
           if (state.askPark === 'abandoned') this.finishStep(runId, node.id, 'done', undefined, emit);
           return null;
+        }
+        // A memory-guard stop ends the walk: a failure port would start the next agent at once.
+        const memoryStop = this.memoryPausing.get(runId);
+        if (memoryStop) {
+          this.finishStep(runId, node.id, 'failed', memoryStop, emit);
+          return memoryStop;
         }
         // Inactivity is not evidence that the task completed: the park stays as it was, and
         // `execute` settles it as an idle park. A dispatched child still settles below.
@@ -11113,6 +11126,9 @@ export class RunManager {
         });
         if (sessionError) throw new Error(sessionError);
       }
+      // The memory guard closed this session: a stop, not an end of turn.
+      const memoryStop = this.memoryPausing.get(runId);
+      if (memoryStop && !state.cancelled) throw new Error(memoryStop);
       // v2 counterpart of v1's `done` (spec: the mappers leave session-close
       // events to the RunManager — only it knows how the session settled).
       sink.sessionEnded(state.cancelled ? 'cancelled' : 'end_turn');
