@@ -35,6 +35,17 @@ describe('sidebar goal rows', () => {
     expect(container.querySelectorAll('a')).toHaveLength(1)
   })
 
+  it('shimmers the title only while the goal is working', () => {
+    const row = (working: boolean) => <MemoryRouter><GoalRow goal={{ ...goal, working }} workspaceId="w1" to="/goal" current={false} dense={false} /></MemoryRouter>
+    const { container, rerender } = render(row(true))
+    const link = container.querySelector<HTMLAnchorElement>('[data-slot="new-view-goal"]')!
+    expect(link.getAttribute('data-working')).toBe('true')
+    expect(link.querySelector('.shimmer.checklist-shimmer')?.textContent).toBe('Ship the widget')
+    rerender(row(false))
+    expect(link.hasAttribute('data-working')).toBe(false)
+    expect(link.querySelector('.shimmer')).toBeNull()
+  })
+
   it('keeps Done and Routines rows one link with the icon inside, dense or not', () => {
     const { container } = render(
       <MemoryRouter><SubRow to="/done" current={false} icon={<svg data-testid="icon" />} label="Done" count={2} dense /></MemoryRouter>,
