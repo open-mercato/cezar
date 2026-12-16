@@ -193,7 +193,7 @@ function ApproveScriptDialog({ automation, actions, onClose }: { automation: Aut
     if (!files.isSuccess || files.isFetching || actions.busy) return
     setError(undefined)
     try {
-      await actions.toggleEnabled(automation, scriptReviewOf(automation.revision, files.data.files))
+      await actions.toggleEnabled(automation, scriptReviewOf(automation.revision, files.data.files, files.data.projects))
       onClose()
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure))
@@ -207,7 +207,7 @@ function ApproveScriptDialog({ automation, actions, onClose }: { automation: Aut
           <AlertDialogTitle>Enable “{automation.name}”?</AlertDialogTitle>
           <AlertDialogDescription>Review the saved command and its repository files before enabling.</AlertDialogDescription>
         </AlertDialogHeader>
-        {files.data && automation.prepare ? <ScriptReview command={automation.prepare.run} files={files.data.files} /> : null}
+        {files.data && automation.prepare ? <ScriptReview command={automation.prepare.run} files={files.data.files} {...(files.data.projects ? { projects: files.data.projects } : {})} /> : null}
         {files.isPending ? <p className="text-meta text-muted-foreground">Reading repository files…</p> : null}
         {files.isError ? <p role="alert" className="text-meta text-danger">{files.error.message} <button type="button" className="underline" onClick={() => void files.refetch()}>Reload files</button></p> : null}
         {error ? <p role="alert" className="text-meta text-danger">{error}</p> : null}

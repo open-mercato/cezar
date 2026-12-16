@@ -1973,9 +1973,12 @@ export function createAppParts(deps: ServerDeps) {
   };
   const contexts = deps.contexts ?? new ProjectContexts({
     listProjects: contextProjects,
+    itemRuns: (id) => (id === bootContext.id ? bootContext.store.listPersistedRuns() : undefined),
     semaphore: deps.semaphore,
     hosted: () => !capabilities().localHandoff,
   });
+  /** An open project's runs, for reconciling a fan-out item receipt stored in another project. */
+  const itemRunsOf = (id: string) => (id === bootContext.id ? bootContext : contexts.peek(id))?.store.listPersistedRuns();
   // The disk guard (spec 2026-11-19-worktree-disk-usage, decision 3): health and its status route
   // read it here; `startServer` arms its timer. Every registered project, since the disk is shared.
   const diskGuard = new DiskGuard(
@@ -5323,9 +5326,19 @@ export function createAppParts(deps: ServerDeps) {
         const prepare = current.prepare;
         if (!prepare.pins || store.state(id)?.scriptChange) return { error: SCRIPT_APPROVAL_REQUIRED, status: 409 };
         try {
-          const change = prepare.cwd === 'worktree'
-            ? (await prepareFilesNow(prepare, project.root, await scriptBaseRef(project))).find(file => file.changed)
-            : changedPin(prepare, project.root);
+          const changeIn = async (target: ProjectContext, leg: typeof prepare) => leg.cwd === 'worktree'
+            ? (await prepareFilesNow(leg, target.root, await scriptBaseRef(target))).find(file => file.changed)
+            : changedPin(leg, target.root);
+          let change = await changeIn(project, prepare);
+          // A routine across projects re-checks every covered project's pins before it runs again.
+          for (const other of (current.projects ?? []).filter(other => other !== project.id)) {
+            if (change) break;
+            const target = await automationContextById(other);
+            const pins = prepare.pinsByProject?.[other];
+            if (!target || !pins) return { error: SCRIPT_APPROVAL_REQUIRED, status: 409 };
+            const found = await changeIn(target, { ...prepare, pins });
+            if (found) change = { ...found, path: `${other}: ${found.path}` };
+          }
           if (store.get(id)?.revision !== current.revision) return { error: 'The automation changed while checking its script.', status: 409 };
           if (change) {
             const { path, approvedSha256 } = change;
@@ -5349,16 +5362,27 @@ export function createAppParts(deps: ServerDeps) {
     try {
       const prepare = current.prepare && !options.resume ? await approveScriptAcross(project, current.prepare, current.projects) : undefined;
       if (review) {
-        const reviewedPins = new Map(review.pins.map(pin => [pin.path, pin.sha256]));
-        if (store.get(id)?.revision !== review.revision || !prepare?.pins || reviewedPins.size !== review.pins.length
-          || prepare.pins.length !== reviewedPins.size || prepare.pins.some(pin => reviewedPins.get(pin.path) !== pin.sha256)) {
+        const samePins = (approved: readonly { path: string; sha256: string }[] | undefined, reviewed: readonly { path: string; sha256: string }[] | undefined) => {
+          if (!approved || !reviewed) return false;
+          const seen = new Map(reviewed.map(pin => [pin.path, pin.sha256]));
+          return seen.size === reviewed.length && approved.length === seen.size && approved.every(pin => seen.get(pin.path) === pin.sha256);
+        };
+        // A routine across projects: every other project's files must be the ones the user saw (spec 2026-12-16 § 5).
+        const others = (current.projects ?? []).filter(other => other !== project.id);
+        if (store.get(id)?.revision !== review.revision || !samePins(prepare?.pins, review.pins)
+          || others.some(other => !samePins(prepare?.pinsByProject?.[other], review.pinsByProject?.[other]))) {
           return { error: reviewConflict, status: 409 };
         }
       }
       automation = store.update(
         current.id, current.revision,
         { ...editableAutomation(current), enabled: true, ...(prepare ? { prepare } : {}) },
-        definition => { armAutomation(store, definition); if (definition.prepare) clearScriptChange(store, definition.id); },
+        definition => {
+          armAutomation(store, definition);
+          if (definition.prepare) clearScriptChange(store, definition.id);
+          // "Start from now" (spec 2026-12-16 § 5): turning on never launches the backlog the script already sees.
+          if (definition.prepare?.fanOut && !options.resume && options.startFromNow !== false) store.setState(definition.id, state => ({ ...state, itemsBaseline: 'pending' }));
+        },
       );
     }
     catch (error) { return { error: error instanceof Error ? error.message : String(error), status: 409 }; }
@@ -6013,7 +6037,7 @@ export function createAppParts(deps: ServerDeps) {
     .post('/automation-log/:receiptId/retry', async (c) => {
       const project = c.get('project');
       const store = project.automationStore;
-      try { reconcileAutomationReceipts(store, project.store, { strict: true }); }
+      try { reconcileAutomationReceipts(store, project.store, { strict: true, projectId: project.id, itemRuns: itemRunsOf }); }
       catch { return c.json({ error: 'Cannot safely reconcile automation receipts; try again.' }, 409); }
       const receipt = [...store.latestReceipts().values()].find((row) => row.receiptId === c.req.param('receiptId'));
       if (!receipt) return c.json({ error: 'not found' }, 404);
@@ -6047,7 +6071,7 @@ export function createAppParts(deps: ServerDeps) {
         if (!mutation) { lease.release(); return c.json({ error: 'automation mutation conflict' }, 409); }
         try {
           if (store.get(definition.id)?.revision !== definition.revision) return c.json({ error: 'automation revision conflict' }, 409);
-          try { reconcileAutomationReceipts(store, project.store, { strict: true }); }
+          try { reconcileAutomationReceipts(store, project.store, { strict: true, projectId: project.id, itemRuns: itemRunsOf }); }
           catch { return c.json({ error: 'Cannot safely reconcile automation receipts; try again.' }, 409); }
           if (!store.reserveRetry(receipt.receiptId)) return c.json({ error: 'receipt is not retryable' }, 409);
           const launched = await launchTrackerAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition,
@@ -6065,7 +6089,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!lease) return c.json({ error: 'automation polling lease is held by another process' }, 409);
       const mutation = store.acquireMutationLease();
       if (!mutation) { lease.release(); return c.json({ error: 'automation mutation conflict' }, 409); }
-      try { reconcileAutomationReceipts(store, project.store, { strict: true }); }
+      try { reconcileAutomationReceipts(store, project.store, { strict: true, projectId: project.id, itemRuns: itemRunsOf }); }
       catch {
         mutation.release();
         lease.release();
@@ -11246,6 +11270,18 @@ export function createAppParts(deps: ServerDeps) {
     return !('error' in result);
   };
 
+  /** Filing a routine under a goal makes the goal's chat its report target, unless it already has one (spec § 3.4). */
+  const reportRoutineToGoal = async (managerId: string, projectId: string, automationId: string): Promise<void> => {
+    const ctx = await automationContextById(projectId);
+    const definition = ctx?.automationStore.get(automationId);
+    if (!ctx || !definition || definition.report) return;
+    try {
+      const updated = ctx.automationStore.setReport(automationId, { managerId, mode: 'notify-on-failure' });
+      emitAutomationChange(ctx, updated.id, updated.revision);
+      automationsChanged();
+    } catch { /* The link stands; the report stays as it was. */ }
+  };
+
   /** Combine (spec 2026-12-16-multi-project-automations § 6): one routine for the goal, the originals paused, never deleted. */
   const combineGoalRoutines = async (managerId: string, goalId: string, input: CombineGoalRoutinesInput): Promise<CombineGoalRoutinesResponse | { error: string; status: 400 | 403 | 404 | 409 }> => {
     const manager = managerStore.get(managerId);
@@ -11256,7 +11292,8 @@ export function createAppParts(deps: ServerDeps) {
     const contextsById = new Map<string, ProjectContext>();
     const result = await combineRoutines(input.routineIds, input.script, {
       refs: goal.routineRefs.flatMap((ref) => ref.kind === 'automation' ? [{ routineId: routineIdOf(ref), projectId: ref.projectId, automationId: ref.automationId }] : []),
-      inScope: (projectId) => manager.projects === 'all' || manager.projects.includes(projectId),
+      // Combine pauses and rewrites automations: like every manager write, it needs write access there.
+      inScope: (projectId) => (manager.projects === 'all' || manager.projects.includes(projectId)) && managerAccessOf(manager, projectId) === 'write',
       project: async (projectId) => {
         const ctx = await automationContextById(projectId);
         if (!ctx) return undefined;
@@ -11270,13 +11307,17 @@ export function createAppParts(deps: ServerDeps) {
           },
         };
       },
-      pause: (project, id) => { const ctx = contextsById.get(project.projectId); if (ctx) pauseAutomation(ctx, id); },
+      pause: (project, id) => { const ctx = contextsById.get(project.projectId); return !!ctx && !('error' in pauseAutomation(ctx, id)); },
+      resume: async (project, id) => { const ctx = contextsById.get(project.projectId); return !!ctx && !('error' in await enableAutomation(ctx, id, { resume: true })); },
       editable: editableAutomation,
       unlink: (routineId) => { goalsStore.unlinkRoutine(managerId, goalId, routineId, new Date().toISOString()); },
       link: (ref) => { goalsStore.linkRoutine(managerId, goalId, { kind: 'automation', ...ref }, new Date().toISOString()); },
       changed: (project, id, revision) => { const ctx = contextsById.get(project.projectId); if (ctx) emitAutomationChange(ctx, id, revision); },
     });
-    if (!('error' in result)) automationsChanged();
+    if (!('error' in result)) {
+      automationsChanged();
+      await reportRoutineToGoal(managerId, result.projectId, result.automationId);
+    }
     return result;
   };
 
@@ -11682,6 +11723,7 @@ export function createAppParts(deps: ServerDeps) {
     routineChecklist,
     setAutomationEnabled: setGoalAutomationEnabled,
     combineRoutines: combineGoalRoutines,
+    routineLinked: reportRoutineToGoal,
     onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
     goalWriteRefusal: (managerId, token) => managerEngine.goalWriteRefusal(managerId, token),
     goalCreatedByTurn: (managerId, goal, token, fromMessage, opening) => managerEngine.goalCreatedByTurn(managerId, goal, token, fromMessage, opening),
@@ -11969,7 +12011,7 @@ export function createAppParts(deps: ServerDeps) {
     app,
     v1,
     workspaceV1,
-    prepareV1: prepareAutomationRoutes(scriptWritesAllowed, scriptBaseRef, prepareLifecycle),
+    prepareV1: prepareAutomationRoutes(scriptWritesAllowed, scriptBaseRef, prepareLifecycle, automationContextById),
     finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {
       // ---- SPA catch-all -------------------------------------------------------
       // Last, so every route above still wins. Any other GET gets the cockpit shell:
@@ -12241,7 +12283,9 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
         const runStore = project.id === (deps.bootProjectId ?? 'default')
           ? deps.store
           : sharedContexts.peek(project.id)?.store;
-        if (automationStore && runStore) reconcileAutomationReceipts(automationStore, runStore);
+        if (automationStore && runStore) {
+          reconcileAutomationReceipts(automationStore, runStore, { projectId: project.id, itemRuns: (id) => (id === (deps.bootProjectId ?? 'default') ? deps.store : sharedContexts.peek(id)?.store)?.listPersistedRuns() });
+        }
         if (automationStore) rebaselineIdleAutomations(automationStore, (automationId, revision) => workspaceEvents.emit('automation-change', { project: project.id, automationId, revision }));
       }))).then(() => { if (!shutdownPromise) automationScheduler.start(); }).catch(() => undefined);
     }).catch(() => undefined);

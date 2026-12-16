@@ -23,7 +23,7 @@ import { scheduleSentence, scheduleTimingIssue, scriptNeedsApproval, type Create
 import { fromDefinition } from '@/routes/automations/editor-draft'
 import { EditorPrepare, prepareModeOf } from '@/routes/automations/editor-prepare'
 import { ScriptOutput } from '@/routes/automations/automation-run-details'
-import { ScriptReview, scriptReviewOf } from '@/routes/automations/script-review'
+import { ScriptReview, scriptReviewBlocked, scriptReviewOf } from '@/routes/automations/script-review'
 
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
@@ -100,7 +100,13 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
   onMoved: (id: string) => void
   onShowOverlap: () => void
 }) {
-  const [armed, setArmed] = useState<'enable' | 'delete' | null>(null)
+  const [armed, setArmed] = useState<'enable' | 'delete' | 'delete-originals' | null>(null)
+  // "Start from now" (spec 2026-12-16 § 5): a routine across projects marks today's items as seen when turned on.
+  const [startFromNow, setStartFromNow] = useState(true)
+  const across = !!routine.projectIds && routine.projectIds.length > 1
+  // § 6.5: the routines Combine replaced can be deleted from here for 30 days.
+  const originals = data.routines.filter((other) => other.replacedBy === routine.id)
+  const canDeleteOriginals = originals.length > 0 && !!routine.createdAt && Date.now() - Date.parse(routine.createdAt) < 30 * 24 * 60 * 60 * 1_000
   const { goals } = useWorkspaceGoals(workspace.id)
   const queryClient = useQueryClient()
   const script = useRoutineScript(routine)
@@ -111,7 +117,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
   const scriptChange = script.data?.state?.scriptChange
   const review = !!scriptMode && !routine.on && !routine.pausedWithGoal && data.canEditScripts === true
   const files = useRoutineScriptFiles(projectAutomation?.projectId, projectAutomation?.automationId, scriptRevision, scriptChange?.at, review && !!savedScript)
-  const canApprove = !scriptMode || review && !!savedScript && !script.isError && !script.isFetching && files.isSuccess && !files.isFetching
+  const canApprove = !scriptMode || review && !!savedScript && !script.isError && !script.isFetching && files.isSuccess && !files.isFetching && !scriptReviewBlocked(files.data?.projects)
   const canRun = routine.canRunNow && (!scriptMode || !!savedScript && !scriptNeedsApproval(savedScript, scriptChange))
   useEffect(() => {
     setArmed(current => current === 'enable' ? null : current)
@@ -133,7 +139,8 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
     if (!scriptMode) return actions.setOn(routine, true)
     if (!canApprove || !files.data || scriptRevision === undefined) throw new Error('Review the current script before approving it again.')
     try {
-      await actions.setOn(routine, true, scriptReviewOf(scriptRevision, files.data.files))
+      const review = scriptReviewOf(scriptRevision, files.data.files, files.data.projects)
+      await (across ? actions.setOn(routine, true, review, { startFromNow }) : actions.setOn(routine, true, review))
     } catch (error) {
       void script.refetch()
       void files.refetch()
@@ -204,13 +211,23 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
       </SheetHeader>
       <div className="flex flex-col gap-3 px-5 pt-3 pb-6">
         {review && scriptChange ? <p role="alert" className="text-meta text-warning">{scriptChange.currentSha256 ? `${scriptChange.path} changed since approval.` : `${scriptChange.path} is missing.`}</p> : null}
-        {review && savedScript && files.data ? <ScriptReview command={savedScript.run} files={files.data.files} /> : null}
+        {review && savedScript && files.data ? <ScriptReview command={savedScript.run} files={files.data.files} {...(files.data.projects ? { projects: files.data.projects } : {})} {...(projectAutomation ? { home: projectAutomation.projectId } : {})} /> : null}
         {review && !files.data && !files.isError && !script.isError ? <p className="text-meta text-muted-foreground">Reading the command and repository files…</p> : null}
         {review && files.isError ? <p role="alert" className="text-meta text-danger">{files.error.message} <button type="button" className="underline" onClick={() => void files.refetch()}>Reload files</button></p> : null}
         {scriptMode && !routine.on && !data.canEditScripts ? <p className="text-meta text-muted-foreground">Approve this script in the local cockpit.</p> : null}
         {scriptMode && script.isError ? <p role="alert" className="text-meta text-danger">{script.error.message} <button type="button" className="underline" onClick={() => void script.refetch()}>Reload script</button></p> : null}
         {routine.replacedBy ? <p data-slot="routine-replaced" className="text-meta text-muted-foreground">Replaced: Combine folded it into <Link className="text-foreground underline underline-offset-2" to={routinePath(workspace.id, routine.replacedBy)}>one routine across projects</Link>. It stays paused and keeps its history.</p> : null}
         {routine.projectIds && routine.projectIds.length > 1 ? <p data-slot="routine-projects" className="text-meta text-muted-foreground">Runs in {routine.what.kind === 'task' ? routine.what.project : routine.projectIds.join(', ')}. The script runs in each; every task starts in its own project and shows in this goal.</p> : null}
+        {canDeleteOriginals ? (
+          <p data-slot="routine-delete-originals" className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
+            <span className="flex-1">It replaced {originals.length === 1 ? '1 routine' : `${originals.length} routines`}, paused and kept.</span>
+            <Button size="sm" variant={armed === 'delete-originals' ? 'destructive' : 'ghost'} disabled={actions.busy} onClick={() => {
+              if (armed !== 'delete-originals') return setArmed('delete-originals')
+              setArmed(null)
+              void act(async () => { for (const original of originals) await actions.remove(original) }, originals.length === 1 ? 'Deleted the original routine.' : `Deleted the ${originals.length} original routines.`)
+            }}>{armed === 'delete-originals' ? 'Press again to delete them' : 'Delete the originals'}</Button>
+          </p>
+        ) : null}
         {routine.pausedWithGoal ? <p className="text-meta text-muted-foreground">Paused with its goal. Reopening the goal offers to resume it.</p> : routine.pending || scriptMode && !routine.on ? (
           <p className="flex flex-wrap items-center gap-2 text-ui">
             {routine.pending ? 'Off until you say yes.' : 'Paused.'}
@@ -221,6 +238,12 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             }} data-slot="routine-enable">
               {armed === 'enable' ? 'Press again to turn it on' : scriptMode ? 'Approve script' : 'Turn on'}
             </Button>
+            {across ? (
+              <label data-slot="routine-start-from-now" className="flex basis-full items-center gap-1.5 text-meta text-muted-foreground">
+                <input type="checkbox" checked={startFromNow} onChange={(event) => setStartFromNow(event.target.checked)} />
+                Start from now: the first round marks what the script finds as seen, so only new items start a task.
+              </label>
+            ) : null}
           </p>
         ) : <p className="text-meta text-muted-foreground">{status}</p>}
         {attention && attention.tone !== 'ask' ? (
@@ -397,6 +420,8 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
                     renderWorkflow={(value, onChange, disabled) => <WorkflowPicker projectId={automation.projectId} value={value} onChange={onChange} disabled={disabled} />} />
                 )
             ) : <WorkflowPicker projectId={automation.projectId} value={what.workflow} disabled={actions.busy} onChange={saveWorkflow} />
+          ) : part === 'proj' && automation && routine.projectIds && routine.projectIds.length > 1 ? (
+            <p data-slot="routine-projects-fixed" className="text-meta text-muted-foreground">It runs in {what.kind === 'task' ? what.project : routine.projectIds.join(', ')} and keeps its seen items there. Combine set these projects; it does not move.</p>
           ) : part === 'proj' && automation ? (
             <>
               <ProjectPicker projects={data.projects} value={automation.projectId} disabled={actions.busy} onChange={saveProject} />

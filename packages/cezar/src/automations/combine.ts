@@ -15,8 +15,25 @@ export interface CombineOriginal {
   definition: AutomationDefinition;
 }
 
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** Why "Keep my script" cannot serve these routines, or undefined (spec § 6.1). */
+export function keepScriptIssue(originals: readonly CombineOriginal[]): string | undefined {
+  const first = originals[0]?.definition.prepare;
+  if (!first) return undefined;
+  if (first.output !== 'json') return 'Their script prints text, not JSON items: use the self-review template.';
+  for (const { definition } of originals.slice(1)) {
+    const prepare = definition.prepare;
+    if (!prepare || prepare.run.trim() !== first.run.trim() || (prepare.cwd ?? 'project') !== (first.cwd ?? 'project') || !sameJson(prepare.env, first.env)
+      || prepare.output !== first.output) {
+      return 'Their scripts differ (command, folder or environment): use the self-review template.';
+    }
+  }
+  return undefined;
+}
+
 /** Why these routines cannot be combined, or undefined. */
-export function combineIssue(originals: readonly CombineOriginal[]): string | undefined {
+export function combineIssue(originals: readonly CombineOriginal[], script: 'template' | 'keep' = 'template'): string | undefined {
   if (originals.length < 2) return 'Pick at least two routines to combine.';
   const projects = new Set(originals.map((original) => original.projectId));
   if (projects.size !== originals.length) return 'Each routine to combine must run in a different project.';
@@ -26,34 +43,30 @@ export function combineIssue(originals: readonly CombineOriginal[]): string | un
     if (definition.replacedBy) return `“${definition.name}” was already combined into another routine.`;
     if (definition.projects && definition.projects.length > 1) return `“${definition.name}” already covers several projects.`;
   }
-  return undefined;
+  return script === 'keep' ? keepScriptIssue(originals) : undefined;
 }
 
 /** The new routine, stored in the first routine's project, paused until its script is approved. */
 export function combinedDefinition(originals: readonly CombineOriginal[], script: 'template' | 'keep'): Omit<AutomationDefinition, 'id' | 'revision' | 'createdAt' | 'updatedAt'> {
   const first = originals[0]!.definition;
   const prepare = first.prepare!;
-  const schedules = new Map<string, NonNullable<AutomationDefinition['schedule']>>();
-  for (const { definition } of originals) {
-    for (const schedule of definition.schedules ?? (definition.schedule ? [definition.schedule] : [])) {
-      if (schedule.type !== 'once') schedules.set(JSON.stringify(schedule), schedule);
-    }
-  }
-  const union = [...schedules.values()];
-  const { pins: _pins, pinsByProject: _byProject, agentWhen: _when, ...kept } = prepare;
+  // The first routine's own schedule: a union of offset schedules (:00 and :10) would double the rounds.
+  const own = (first.schedules ?? (first.schedule ? [first.schedule] : [])).filter((schedule) => schedule.type !== 'once');
+  const { pins: _pins, pinsByProject: _byProject, agentWhen: _when, env, ...kept } = prepare;
   return {
     name: first.name,
     ...(first.description ? { description: first.description } : {}),
     enabled: false,
     kind: 'schedule',
-    ...(union.length > 1 ? { schedules: union } : {}),
-    schedule: union[0] ?? first.schedule,
+    ...(own.length > 1 ? { schedules: own } : {}),
+    schedule: own[0] ?? first.schedule,
     ...(first.timeZone ? { timeZone: first.timeZone } : {}),
     // The prompt stays as it was: `{{script.json.*}}` reads the item now, and `{{item.*}}` works too.
     task: first.task,
     prepare: {
       ...kept,
-      ...(script === 'template' ? { run: SELF_REVIEW_PREPARE_COMMAND, cwd: 'project' as const } : {}),
+      // The template needs none of the old script's folder or environment.
+      ...(script === 'template' ? { run: SELF_REVIEW_PREPARE_COMMAND, cwd: 'project' as const } : env ? { env } : {}),
       output: 'json',
       fanOut: 'items',
       // No faster than before: each original started at most one task per round.
@@ -106,7 +119,10 @@ export interface CombineDeps {
   refs: ReadonlyArray<{ routineId: string; projectId: string; automationId: string }>;
   inScope: (projectId: string) => boolean;
   project: (projectId: string) => Promise<CombineProject | undefined>;
-  pause: (project: CombineProject, automationId: string) => void;
+  /** False when the original could not be paused: Combine then stops and changes nothing. */
+  pause: (project: CombineProject, automationId: string) => boolean;
+  /** Turns an original paused by a stopped Combine back on. */
+  resume: (project: CombineProject, automationId: string) => Promise<boolean>;
   editable: (definition: AutomationDefinition) => Omit<AutomationDefinition, 'id' | 'revision' | 'createdAt' | 'updatedAt'>;
   unlink: (routineId: string) => void;
   link: (ref: { projectId: string; automationId: string; projectIds: string[] }) => void;
@@ -114,7 +130,7 @@ export interface CombineDeps {
 }
 
 export type CombineResult =
-  | { routineId: string; projectId: string; automationId: string; seen: number }
+  | { routineId: string; projectId: string; automationId: string; seen: number; warnings?: string[] }
   | { error: string; status: 400 | 403 | 404 | 409 };
 
 /** Combine routines of one goal: create the new one paused, seed what was seen, pause and point the originals at it, relink the goal. */
@@ -123,18 +139,32 @@ export async function combineRoutines(routineIds: readonly string[], script: 'te
   for (const routineId of routineIds) {
     const ref = deps.refs.find((candidate) => candidate.routineId === routineId);
     if (!ref) return { error: `${routineId} is not a project routine of this goal.`, status: 400 };
-    if (!deps.inScope(ref.projectId)) return { error: `this manager is not connected to project ${ref.projectId}`, status: 403 };
+    if (!deps.inScope(ref.projectId)) return { error: `this manager cannot write to project ${ref.projectId}`, status: 403 };
     const project = await deps.project(ref.projectId);
     const definition = project?.store.get(ref.automationId);
     if (!project || !definition) return { error: `${routineId} no longer exists.`, status: 404 };
     originals.push({ project, routineId, projectId: ref.projectId, definition });
   }
-  const issue = combineIssue(originals);
+  const issue = combineIssue(originals, script);
   if (issue) return { error: issue, status: 400 };
   const home = originals[0]!;
+  // Pause first: if any original cannot be paused, nothing else changes, so two routines never do the same work.
+  const paused: typeof originals = [];
+  const undo = async () => { for (const original of paused) await deps.resume(original.project, original.definition.id).catch(() => false); };
+  for (const original of originals) {
+    if (!original.definition.enabled) continue;
+    if (!deps.pause(original.project, original.definition.id)) {
+      await undo();
+      return { error: `Could not pause “${original.definition.name}” in ${original.projectId}; nothing was combined.`, status: 409 };
+    }
+    paused.push(original);
+  }
   let created: AutomationDefinition;
   try { created = home.project.store.create(combinedDefinition(originals, script)); }
-  catch (error) { return { error: error instanceof Error ? error.message : String(error), status: 409 }; }
+  catch (error) {
+    await undo();
+    return { error: error instanceof Error ? error.message : String(error), status: 409 };
+  }
   let seen = 0;
   for (const original of originals) {
     const prs = routinePrs(original.project.runs(), original.definition.id);
@@ -147,18 +177,30 @@ export async function combineRoutines(routineIds: readonly string[], script: 'te
       try { cpSync(from, prepareStatePath(original.project.dataDir, created.id), { recursive: true }); } catch { /* the script starts fresh */ }
     }
   }
+  const warnings: string[] = [];
   for (const original of originals) {
-    if (original.definition.enabled) deps.pause(original.project, original.definition.id);
-    const current = original.project.store.get(original.definition.id);
-    if (current) {
-      try {
-        const updated = original.project.store.update(current.id, current.revision, { ...deps.editable(current), replacedBy: { projectId: home.projectId, automationId: created.id } });
-        deps.changed(original.project, updated.id, updated.revision);
-      } catch { /* the original stays paused; it only lacks the pointer */ }
-    }
+    const marked = markReplaced(original.project.store, original.definition.id, { projectId: home.projectId, automationId: created.id }, deps.editable);
+    if (marked) deps.changed(original.project, marked.id, marked.revision);
+    else warnings.push(`“${original.definition.name}” in ${original.projectId} is paused but not marked as replaced.`);
     deps.unlink(original.routineId);
   }
   deps.link({ projectId: home.projectId, automationId: created.id, projectIds: created.projects ?? [home.projectId] });
   deps.changed(home.project, created.id, created.revision);
-  return { routineId: `automation:${home.projectId}:${created.id}`, projectId: home.projectId, automationId: created.id, seen };
+  return { routineId: `automation:${home.projectId}:${created.id}`, projectId: home.projectId, automationId: created.id, seen, ...(warnings.length ? { warnings } : {}) };
+}
+
+/** Point an original at the routine that replaced it; one retry on a revision race. */
+function markReplaced(
+  store: AutomationStore,
+  id: string,
+  replacedBy: { projectId: string; automationId: string },
+  editable: CombineDeps['editable'],
+): AutomationDefinition | undefined {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const current = store.get(id);
+    if (!current) return undefined;
+    try { return store.update(current.id, current.revision, { ...editable(current), enabled: false, replacedBy }); }
+    catch { /* re-read and try once more */ }
+  }
+  return undefined;
 }

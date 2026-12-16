@@ -2609,6 +2609,14 @@ export async function getAutomations(opts?: ReadOptions): Promise<AutomationsRes
   )
 }
 
+/** One named project's automations: "Add an existing routine…" lists those of projects outside the workspace. */
+export async function getProjectAutomations(projectId: string, opts?: ReadOptions): Promise<AutomationsResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations.$get({ param: { projectId } }, init(opts)),
+    `/p/${encodeURIComponent(projectId)}/automations`,
+  )
+}
+
 /** Create a definition. Always created PAUSED unless `enable` asks for a current-time baseline. */
 export async function createAutomation(input: CreateAutomationInput): Promise<AutomationResponse> {
   return unwrap(

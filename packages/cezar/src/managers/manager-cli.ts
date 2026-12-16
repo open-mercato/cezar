@@ -1144,11 +1144,12 @@ export async function runManagerCommand(
           return 0;
         }
         if (sub === 'routine') {
-          const [action, ...routineArgs] = goalArgs;
           const usage = 'usage: cez manager goal routine link|unlink [--goal <id>] <routine>   (or: goal routine --list)';
-          const { values, positionals } = parse('goal routine', action === 'link' || action === 'unlink' ? routineArgs : goalArgs, { goal: { type: 'string' }, list: { type: 'boolean' } }, true);
+          // Options may come before the action: `goal routine --goal g link r`.
+          const { values, positionals: words } = parse('goal routine', goalArgs, { goal: { type: 'string' }, list: { type: 'boolean' } }, true);
+          const [action, ...positionals] = words;
           const { routines } = await call<RoutinesResponse>('/routines');
-          if (values.list || action === '--list') {
+          if (values.list) {
             if (routines.length === 0) io.log('This workspace has no routines.');
             for (const routine of routines) io.log(`${routine.id}  ${routine.enabled ? 'on    ' : 'paused'}  ${routine.name}  (${routine.goalId ? `goal ${routine.goalId}` : 'no goal'})`);
             return 0;

@@ -515,6 +515,67 @@ describe('goal routine scripts', () => {
     }
   })
 
+  describe('a routine across projects (spec 2026-12-16-multi-project-automations)', () => {
+    const fanOut = { run: 'bash scripts/items.sh', output: 'json' as const, fanOut: 'items' as const, maxItemsPerRound: 2 }
+    const across = (extra: Partial<ReadModelRoutine> = {}) => brief({
+      enabled: false, createdAt: new Date().toISOString(),
+      target: { kind: 'run-task', projectId: 'notes', projectIds: ['notes', 'site'], workflow: 'quick-task', prompt: 'Do {{item.key}}', prepareMode: 'script-agent', scriptApprovalRequired: true },
+      ...extra,
+    })
+
+    it('shows each project’s files and approves them all, starting from now unless unticked', async () => {
+      const home = 'a'.repeat(64)
+      const other = 'b'.repeat(64)
+      vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition(fanOut, 'Do {{item.key}}', false))
+      vi.mocked(getAutomationScript).mockResolvedValueOnce({
+        files: [{ path: 'scripts/items.sh', sha256: home, content: 'echo notes', changed: false }],
+        projects: [{ projectId: 'site', files: [{ path: 'scripts/items.sh', sha256: other, content: 'echo site', changed: false }] }],
+      })
+      const { actions } = open(across())
+      expect(await screen.findByText('echo site')).toBeTruthy()
+      expect(screen.getByText('Repository files in site')).toBeTruthy()
+      fireEvent.click(within(document.querySelector('[data-slot="routine-start-from-now"]') as HTMLElement).getByRole('checkbox'))
+      fireEvent.click(screen.getByRole('button', { name: 'Approve script' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Press again to turn it on' }))
+      await waitFor(() => expect(actions.setOn).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), true, {
+        revision: 1, pins: [{ path: 'scripts/items.sh', sha256: home }], pinsByProject: { site: [{ path: 'scripts/items.sh', sha256: other }] },
+      }, { startFromNow: false }))
+    })
+
+    it('waits to approve while another project’s files cannot be read', async () => {
+      vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition(fanOut, 'Do {{item.key}}', false))
+      vi.mocked(getAutomationScript).mockResolvedValueOnce({ files: [], projects: [{ projectId: 'site', files: [], error: 'site is not available on this computer.' }] })
+      open(across())
+      expect(await screen.findByRole('alert')).toBeTruthy()
+      expect((screen.getByRole('button', { name: 'Approve script' }) as HTMLButtonElement).disabled).toBe(true)
+    })
+
+    it('does not move to another project', () => {
+      const { chip } = open(across())
+      fireEvent.click(chip('routine-chip-project'))
+      expect(document.querySelector('[data-slot="routine-projects-fixed"]')).toBeTruthy()
+      expect(screen.queryByLabelText('Project')).toBeNull()
+    })
+
+    it('offers to delete the originals it replaced, after a second press', async () => {
+      const routine = across()
+      const original = brief({ id: 'automation:site:old', source: { kind: 'automation', projectId: 'site', automationId: 'old', automationKind: 'schedule' }, enabled: false, replacedBy: routine.id })
+      const actions = mockActions()
+      const data: WorkspaceRoutines = { routines: [routine, original], loading: false, automationsOff: false, canEditScripts: true, projects: [{ id: 'notes', name: 'notes' }, { id: 'site', name: 'site' }] }
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <MemoryRouter>
+            <RoutineSheet workspace={workspace} data={data} actions={actions} selected={routine.id} goalId={null} attention={null} onClose={() => {}} onOpen={() => {}} onShowOverlap={() => {}} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Delete the originals' }))
+      expect(actions.remove).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Press again to delete them' }))
+      await waitFor(() => expect(actions.remove).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:site:old' })))
+    })
+  })
+
   it('keeps the original gate and ignores property order after switching through script only', async () => {
     const run = 'bash scripts/collect.sh'
     vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ agentWhen: 'always', run }, 'Review the samples'))

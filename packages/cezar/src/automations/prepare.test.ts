@@ -214,15 +214,21 @@ describe('fan-out legs (spec 2026-12-16 § 5)', () => {
     const store = AutomationStore.open(web.dataDir);
     const definition = store.create({
       name: 'Items', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Do {{item.key}}' },
-      prepare: { ...run, pins: homePins, pinsByProject: { api: apiPins } }, projects: ['web', 'api', 'gone'],
+      // 'gone' is approved, so its leg reaches resolveProject; 'unpinned' never was.
+      prepare: { ...run, pins: homePins, pinsByProject: { api: apiPins, gone: apiPins } }, projects: ['web', 'api', 'gone', 'unpinned'],
     }) as ScheduleAutomationDefinition;
-    const execute = createPrepareExecutor({ ...web, projectId: 'web', resolveProject: async (id) => (id === 'api' ? api : undefined) });
+    const asked: string[] = [];
+    const execute = createPrepareExecutor({ ...web, projectId: 'web', resolveProject: async (id) => { asked.push(id); return id === 'api' ? api : undefined; } });
     const round = await execute(definition, { at: '2026-09-14T05:00:00.000Z', trigger: 'schedule' }, {});
     expect(round.kind).toBe('items');
     if (round.kind !== 'items') return;
-    expect(round.legs.map((leg) => [leg.projectId, leg.outcome?.context.json, Boolean(leg.error)])).toEqual([
-      ['web', [{ key: 'w1' }], false], ['api', [{ key: 'a1' }], false], ['gone', undefined, true],
+    expect(round.legs.map((leg) => [leg.projectId, leg.outcome?.context.json, leg.error])).toEqual([
+      ['web', [{ key: 'w1' }], undefined],
+      ['api', [{ key: 'a1' }], undefined],
+      ['gone', undefined, 'This project is not available on this computer.'],
+      ['unpinned', undefined, 'Approve the script for this project before it runs here.'],
     ]);
+    expect(asked).toEqual(['api', 'gone']);
   });
 });
 

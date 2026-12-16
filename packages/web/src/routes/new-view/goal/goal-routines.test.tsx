@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import type { Routine, RoutineRun } from '../routines-source'
-import { approvalOutcome, GoalRoutines } from './goal-routines'
+import { approvalOutcome, GoalAttachExisting, GoalRoutines } from './goal-routines'
 
 const state = vi.hoisted(() => ({
   routines: [] as Routine[],
@@ -22,6 +22,9 @@ const state = vi.hoisted(() => ({
   combine: vi.fn(async () => ({ routineId: 'automation:web:new', projectId: 'web', automationId: 'new', seen: 3 })),
   navigate: vi.fn(),
   toast: vi.fn(),
+  registered: [] as Array<{ id: string; name: string; status: string }>,
+  outside: {} as Record<string, Array<{ id: string; name: string }>>,
+  connect: vi.fn(async () => ({})),
 }))
 vi.mock('../routines-source', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../routines-source')>()),
@@ -36,6 +39,12 @@ vi.mock('@/api/managers', async (importOriginal) => ({
   getPendingManagerActions: async () => state.pending,
   decideManagerAction: state.decide,
   getManagerActionResult: async () => ({ kind: 'action', ...state.settled }),
+  useUpdateManager: () => ({ mutateAsync: state.connect }),
+}))
+vi.mock('@/api/queries', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/api/queries')>()), useProjects: () => ({ data: { projects: state.registered } }) }))
+vi.mock('@/api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/client')>()),
+  getProjectAutomations: async (projectId: string) => ({ automations: state.outside[projectId] ?? [] }),
 }))
 
 // jsdom has no scrollIntoView; the Radix Select calls it.
@@ -61,6 +70,8 @@ describe('GoalRoutines (variant C)', () => {
     state.pending = []
     state.settled = { status: 'done', result: 'Added job Nightly digest to Dependency updates' }
     workspace = { id: 'm1', name: 'Synthetic', jobs: [], pendingActions: 1 } as unknown as ManagerSummary
+    state.registered = []
+    state.outside = {}
     vi.clearAllMocks()
   })
   afterEach(cleanup)
@@ -338,6 +349,62 @@ describe('GoalRoutines (variant C)', () => {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Combine' }))
       await waitFor(() => expect(state.combine).toHaveBeenCalledWith('m1', 'deps', { routineIds: ['automation:web:a', 'automation:api:b'], script: 'template' }))
       await waitFor(() => expect(state.toast).toHaveBeenCalledWith(expect.stringContaining('3 PRs that already had a task')))
+    })
+
+    it('offers "Keep my script" only for the same JSON script, and shows what Combine did not finish', async () => {
+      workspace = { ...workspace, pendingActions: 0 } as ManagerSummary
+      state.routines = [script('a', 'web', { goalId: 'deps' }), script('b', 'api', { goalId: 'deps' })]
+      state.combine.mockResolvedValueOnce({ routineId: 'automation:web:new', projectId: 'web', automationId: 'new', seen: 0, warnings: ['“Review next ready PR” in api is paused but not marked as replaced.'] } as never)
+      renderGoal()
+      fireEvent.click(await screen.findByRole('button', { name: /These two do the same thing/ }))
+      const dialog = await screen.findByRole('dialog')
+      const keep = within(dialog).getByRole('radio', { name: /Keep my script/ })
+      expect(keep.hasAttribute('disabled')).toBe(true)
+      expect(keep.textContent).toContain('prints text, not JSON items')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Combine' }))
+      await waitFor(() => expect(state.toast).toHaveBeenCalledWith(expect.stringContaining('paused but not marked as replaced'), { tone: 'danger' }))
+    })
+
+    it('enables "Keep my script" when every original prints JSON from the same command', async () => {
+      workspace = { ...workspace, pendingActions: 0 } as ManagerSummary
+      state.routines = [script('a', 'web', { goalId: 'deps', prepareJson: true }), script('b', 'api', { goalId: 'deps', prepareJson: true })]
+      renderGoal()
+      fireEvent.click(await screen.findByRole('button', { name: /These two do the same thing/ }))
+      const keep = within(await screen.findByRole('dialog')).getByRole('radio', { name: /Keep my script/ })
+      expect(keep.hasAttribute('disabled')).toBe(false)
+    })
+
+    const renderAttach = () => render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={['/goal?addRoutine=existing']}><GoalAttachExisting manager={workspace} goalId="deps" goalTitle="Review ready PRs" /></MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    it('opens "Add an existing routine" from the page with nothing picked', async () => {
+      workspace = { ...workspace, pendingActions: 0, projects: ['web'] } as unknown as ManagerSummary
+      state.routines = [script('a', 'web')]
+      renderAttach()
+      const dialog = await screen.findByRole('dialog')
+      const row = within(dialog).getByRole('checkbox', { name: /Review next ready PR/ })
+      expect(row.getAttribute('aria-checked')).toBe('false')
+      const add = within(dialog).getByRole('button', { name: 'Add to this goal' })
+      expect(add.hasAttribute('disabled')).toBe(true)
+      fireEvent.click(row)
+      fireEvent.click(add)
+      await waitFor(() => expect(state.setGoal).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:web:a' }), 'deps'))
+    })
+
+    it('lists a routine of a project outside the workspace as not pickable, with Connect it', async () => {
+      workspace = { ...workspace, pendingActions: 0, projects: ['web'] } as unknown as ManagerSummary
+      state.routines = []
+      state.registered = [{ id: 'web', name: 'web', status: 'ok' }, { id: 'mobile', name: 'acme/mobile', status: 'ok' }]
+      state.outside = { mobile: [{ id: 'm1', name: 'Nightly smoke test' }] }
+      renderAttach()
+      const dialog = await screen.findByRole('dialog')
+      const row = await within(dialog).findByText('Nightly smoke test')
+      expect(row.closest('[data-slot="goal-routine-attach-outside"]')?.textContent).toContain('acme/mobile is not in this workspace')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Connect it' }))
+      await waitFor(() => expect(state.connect).toHaveBeenCalledWith({ projects: ['web', 'mobile'] }))
     })
   })
 })

@@ -45,7 +45,11 @@ export const automationEnableInputSchema = z.object({
   scriptReview: z.object({
     revision: z.number().int().positive(),
     pins: z.array(preparePinSchema).max(20),
+    /** A routine across projects: the files reviewed in each other covered project (spec 2026-12-16 § 5). */
+    pinsByProject: z.record(z.string().min(1).max(200), z.array(preparePinSchema).max(20)).optional(),
   }).optional(),
+  /** A routine that starts a task per item: its first round only marks what it finds as seen. On by default. */
+  startFromNow: z.boolean().optional(),
 });
 export type AutomationEnableInput = z.infer<typeof automationEnableInputSchema>;
 
@@ -171,7 +175,7 @@ export function prepareItems(json: unknown): PrepareItem[] {
  * The self-review template (spec § 6): every open, non-draft PR by the signed-in user whose
  * checks all passed, one item each, keyed by its URL. `gh`'s own `--jq`, so no `jq` is needed.
  */
-export const SELF_REVIEW_PREPARE_COMMAND = String.raw`gh pr list --author @me --state open --limit 100 --json number,title,url,isDraft,statusCheckRollup --jq '[.[] | select(.isDraft | not) | select([.statusCheckRollup[]? | (.conclusion // .state)] | all(. == "SUCCESS" or . == "SKIPPED" or . == "NEUTRAL")) | {key: .url, pr: .number, number: .number, url: .url, title: ("Self-review #\(.number): \(.title)")}]'`;
+export const SELF_REVIEW_PREPARE_COMMAND = String.raw`gh pr list --author @me --state open --limit 100 --json number,title,url,isDraft,statusCheckRollup --jq '[.[] | select(.isDraft | not) | select([.statusCheckRollup[]? | (.conclusion // .state)] | (length > 0) and all(. == "SUCCESS" or . == "SKIPPED" or . == "NEUTRAL")) | {key: .url, pr: .number, number: .number, url: .url, title: ("Self-review #\(.number): \(.title)")}]'`;
 
 /** `{{script.json.items.0.url}}`: walk the parsed stdout; `length` of an array is its size. */
 export function prepareJsonValue(data: unknown, path: string): string {
@@ -213,16 +217,24 @@ export interface StoredAutomationScriptChange extends AutomationScriptChange {}
 export const automationScriptChangeStoredSchema: z.ZodType<StoredAutomationScriptChange, StoredAutomationScriptChange> = automationScriptChangeSchema;
 
 /** `GET /automations/:id/script` — the repo files the command runs, now, beside their pins. */
+const automationScriptFileSchema = z.object({
+  path: z.string(),
+  /** Capped at 64 KB; `truncated` says so. Absent when the file is gone. */
+  content: z.string().optional(),
+  truncated: z.boolean().optional(),
+  sha256: z.string().optional(),
+  approvedSha256: z.string().optional(),
+  changed: z.boolean(),
+});
 export const automationScriptFilesResponseSchema = z.object({
-  files: z.array(z.object({
-    path: z.string(),
-    /** Capped at 64 KB; `truncated` says so. Absent when the file is gone. */
-    content: z.string().optional(),
-    truncated: z.boolean().optional(),
-    sha256: z.string().optional(),
-    approvedSha256: z.string().optional(),
-    changed: z.boolean(),
-  })),
+  files: z.array(automationScriptFileSchema),
+  /** A routine across projects: the same files in each other covered project, reviewed before approval. */
+  projects: z.array(z.object({
+    projectId: z.string(),
+    files: z.array(automationScriptFileSchema),
+    /** The project could not be read (gone, or not registered here); approval is refused until it can. */
+    error: z.string().optional(),
+  })).optional(),
 });
 export type AutomationScriptFilesResponse = z.infer<typeof automationScriptFilesResponseSchema>;
 

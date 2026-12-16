@@ -86,6 +86,8 @@ export const routineTargetSchema = z.discriminatedUnion('kind', [
     projectIds: z.array(z.string()).optional(),
     /** The prepare command: Combine offers to merge routines that run the same one. */
     prepareRun: z.string().optional(),
+    /** Its script prints JSON: only then can Combine keep it (spec § 6.1). */
+    prepareJson: z.literal(true).optional(),
     scriptApprovalRequired: z.literal(true).optional(),
     runner: z.string().optional(),
     model: z.string().optional(),
@@ -168,6 +170,8 @@ export const routineSchema = z.object({
   pausedWithGoal: z.boolean(),
   /** Paused because Combine folded it into this routine (its read-model id). */
   replacedBy: z.string().optional(),
+  /** An automation's creation time. */
+  createdAt: z.string().optional(),
   trigger: routineTriggerSchema,
   target: routineTargetSchema,
   reportMode: routineReportModeSchema,
@@ -214,5 +218,7 @@ export const combineGoalRoutinesResponseSchema = z.object({
   automationId: z.string(),
   /** PRs the originals already started a task for: never started again. */
   seen: z.number(),
+  /** What Combine did not finish, e.g. an original paused but not marked as replaced. */
+  warnings: z.array(z.string()).optional(),
 });
 export type CombineGoalRoutinesResponse = z.infer<typeof combineGoalRoutinesResponseSchema>;

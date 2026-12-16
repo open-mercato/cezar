@@ -1,10 +1,12 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CalendarClockIcon, CombineIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, PlusIcon, RepeatIcon, TerminalIcon, Trash2Icon } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 
 import { goalQueryKeys } from '@/api/goals'
-import { decideManagerAction, getManagerActionResult, getPendingManagerActions, managerKeys } from '@/api/managers'
+import { getProjectAutomations } from '@/api/client'
+import { useProjects } from '@/api/queries'
+import { decideManagerAction, getManagerActionResult, getPendingManagerActions, managerKeys, useUpdateManager } from '@/api/managers'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
@@ -20,7 +22,7 @@ import { RunNowButton } from '../run-now-button'
 import { RoutineWhen, whenText } from '../routine-detail'
 import { editableWhen, everyText, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type RoutineRun } from '../routines-source'
 import { attachSuggestions, combineCandidates, readDismissed, unlinkedRoutines, writeDismissed } from './goal-routine-attach'
-import { AttachRoutinesDialog, CombineRoutinesDialog } from './goal-routine-dialogs'
+import { AttachRoutinesDialog, CombineRoutinesDialog, type OutsideRoutine } from './goal-routine-dialogs'
 import { goalJobProposals, goalRoutinePrimary, goalRoutineState, lastFinishedRun, liveRun, scheduleLine, shortTime, STATE_WORDS, type GoalRoutineState, type JobProposal } from './goal-routine-model'
 
 /** The section's anchor: the header's loop icon scrolls here. */
@@ -65,30 +67,71 @@ export function useGoalRoutines(manager: ManagerSummary, goalId: string) {
 /** The search param the goal ⋯ menu sets to open "Add an existing routine…" here. */
 export const ATTACH_ROUTINE_PARAM = 'addRoutine'
 
+/**
+ * "Add an existing routine…", opened by ATTACH_ROUTINE_PARAM. The goal page hosts it, so the
+ * goal ⋯ menu opens it with the side panel hidden or on a phone too.
+ */
+export function GoalAttachExisting({ manager, goalId, goalTitle }: { manager: ManagerSummary; goalId: string; goalTitle: string }) {
+  const { unlinked } = useGoalRoutines(manager, goalId)
+  const actions = useRoutineActions(manager)
+  const location = useLocation()
+  const [params, setParams] = useSearchParams()
+  const open = params.get(ATTACH_ROUTINE_PARAM) === 'existing'
+  const outside = useOutsideRoutines(manager, open)
+  const update = useUpdateManager(manager.id)
+  const connect = (projectId: string) => {
+    if (manager.projects === 'all' || manager.projects.includes(projectId)) return
+    void update.mutateAsync({ projects: [...manager.projects, projectId] }).then(
+      () => toast('Connected. Its routines can join this goal now.'),
+      (error: unknown) => toast(error instanceof Error ? error.message : 'Could not connect the project', { tone: 'danger' }),
+    )
+  }
+  const close = () => setParams((current) => { const next = new URLSearchParams(current); next.delete(ATTACH_ROUTINE_PARAM); return next }, { replace: true, state: location.state })
+  if (!open) return null
+  return <AttachRoutinesDialog open onOpenChange={(next) => { if (!next) close() }} goalId={goalId} goalTitle={goalTitle} routines={unlinked} suggested={false} actions={actions} outside={outside} onConnect={connect} />
+}
+
+/** Routines of registered projects this workspace is not connected to (spec § 3.5), read only while the dialog is open. */
+function useOutsideRoutines(manager: ManagerSummary, enabled: boolean): OutsideRoutine[] {
+  const registered = useProjects().data?.projects
+  const elsewhere = useMemo(() => manager.projects === 'all' ? [] : (registered ?? [])
+    .filter((project) => project.status !== 'missing' && !manager.projects.includes(project.id))
+    .slice(0, 8), [manager.projects, registered])
+  const reads = useQueries({
+    queries: elsewhere.map((project) => ({
+      queryKey: [project.id, 'automations', 'outside-workspace'],
+      queryFn: ({ signal }: { signal: AbortSignal }) => getProjectAutomations(project.id, { signal }),
+      enabled,
+      staleTime: 30_000,
+    })),
+  })
+  return elsewhere.flatMap((project, index) => (reads[index]?.data?.automations ?? [])
+    .filter((automation) => !automation.deferredStart && !automation.replacedBy)
+    .map((automation) => ({ key: `${project.id}/${automation.id}`, title: automation.name, projectId: project.id, project: project.name })))
+}
+
 export function GoalRoutines({ manager, goalId, goal }: { manager: ManagerSummary; goalId: string; goal?: { title: string; purpose?: string | undefined; status?: string } }) {
   const { routines, proposals, loading, unlinked, all, canAddProjectRoutine } = useGoalRoutines(manager, goalId)
   const actions = useRoutineActions(manager)
   const navigate = useNavigate()
-  const [params, setParams] = useSearchParams()
+  const location = useLocation()
+  const [, setParams] = useSearchParams()
   const [dismissed, setDismissed] = useState(() => readDismissed(goalId))
   const [dialog, setDialog] = useState<'suggested' | 'combine' | null>(null)
   const done = goal?.status === 'done'
   const suggestions = useMemo(() => (goal && !done ? attachSuggestions(all, { id: goalId, title: goal.title, purpose: goal.purpose }, dismissed) : []), [all, goal, goalId, done, dismissed])
   const combine = useMemo(() => (done ? [] : combineCandidates(routines)), [routines, done])
-  const attachAll = params.get(ATTACH_ROUTINE_PARAM) === 'existing'
-  const closeAttachAll = () => setParams((current) => { const next = new URLSearchParams(current); next.delete(ATTACH_ROUTINE_PARAM); return next }, { replace: true })
   if (loading && proposals.length === 0) return null
   const count = routines.length + proposals.length
   const title = goal?.title ?? 'this goal'
   const dialogs = (
     <>
-      <AttachRoutinesDialog key={`all-${String(attachAll)}`} open={attachAll} onOpenChange={(open) => { if (!open) closeAttachAll() }} goalId={goalId} goalTitle={title} routines={unlinked} suggested={false} actions={actions} />
       <AttachRoutinesDialog key={`sug-${String(dialog === 'suggested')}`} open={dialog === 'suggested'} onOpenChange={(open) => { if (!open) setDialog(null) }} goalId={goalId} goalTitle={title} routines={suggestions} suggested actions={actions}
         onDismiss={(ids) => { const next = new Set([...dismissed, ...ids]); setDismissed(next); writeDismissed(goalId, next) }} />
       {combine.length >= 2 ? <CombineRoutinesDialog open={dialog === 'combine'} onOpenChange={(open) => { if (!open) setDialog(null) }} manager={manager} goalId={goalId} goalTitle={title} routines={combine} /> : null}
     </>
   )
-  if (count === 0 && suggestions.length === 0) return attachAll ? dialogs : null
+  if (count === 0 && suggestions.length === 0) return null
   const canAdd = !done && (canAddProjectRoutine || unlinked.length > 0)
   return (
     <section id={GOAL_ROUTINES_ID} tabIndex={-1} aria-labelledby="goal-routines-heading" data-slot="goal-panel-routines" className="flex scroll-mt-3 flex-col gap-1.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring">
@@ -107,7 +150,7 @@ export function GoalRoutines({ manager, goalId, goal }: { manager: ManagerSummar
               {canAddProjectRoutine ? (
                 <DropdownMenuItem data-slot="goal-routine-add-new" onSelect={() => void navigate(newRoutinePath(manager.id, goalId))}>New routine</DropdownMenuItem>
               ) : null}
-              <DropdownMenuItem data-slot="goal-routine-add-existing" disabled={unlinked.length === 0} onSelect={() => setParams((current) => { const next = new URLSearchParams(current); next.set(ATTACH_ROUTINE_PARAM, 'existing'); return next })}>
+              <DropdownMenuItem data-slot="goal-routine-add-existing" disabled={unlinked.length === 0} onSelect={() => setParams((current) => { const next = new URLSearchParams(current); next.set(ATTACH_ROUTINE_PARAM, 'existing'); return next }, { state: location.state })}>
                 Add an existing routine…{unlinked.length ? <span className="ml-auto pl-3 text-xs text-muted-foreground tabular-nums">{unlinked.length}</span> : null}
               </DropdownMenuItem>
             </DropdownMenuContent>

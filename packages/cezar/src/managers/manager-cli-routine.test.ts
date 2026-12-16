@@ -53,6 +53,12 @@ describe('cez manager goal routine', () => {
     expect(logs.at(-1)).toContain('filed routine “Self-review my PRs”');
   });
 
+  it('accepts its options before the action', async () => {
+    const { run, calls } = harness();
+    expect(await run('goal', 'routine', '--goal', 'g1', 'link', 'aaa111')).toBe(0);
+    expect(calls.at(-1)).toMatchObject({ url: 'http://x/api/v1/workspace/managers/m1/goals/g1/routines', method: 'POST' });
+  });
+
   it('defaults to the goal chat it runs in, and unlinks only a routine of that goal', async () => {
     const { run, calls } = harness({ CEZ_GOAL_ID: 'g1' });
     expect(await run('goal', 'routine', 'unlink', 'ccc333')).toBe(0);

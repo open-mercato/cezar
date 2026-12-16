@@ -393,6 +393,11 @@ export class AutomationStore {
     return added;
   }
 
+  /** Fan-out items printed again: their receipts' 90 days start over (spec 2026-12-16 § 5). */
+  touchReceipts(receipts: readonly AutomationReceipt[], seenAt: string): void {
+    for (const receipt of receipts) this.appendReceipt({ ...receipt, seenAt });
+  }
+
   /** Called under both polling and mutation leases, after run reconciliation. */
   reserveRetry(receiptId: string): AutomationReceipt | undefined {
     const current = [...this.latestReceipts().values()].find(row => row.receiptId === receiptId);
@@ -464,8 +469,11 @@ export class AutomationStore {
   compact(): void {
     const cutoff = this.now().getTime() - RETENTION_MS;
     const latest = [...this.latestReceipts().values()].filter(
-      // A fan-out item's receipt is its "already has a task" memory: dropping it would relaunch it.
-      (row) => Date.parse(row.updatedAt) >= cutoff || (this.get(row.automationId)?.kind === 'tracker') || row.eventId.startsWith(ITEM_EVENT_PREFIX),
+      // A fan-out item's receipt is its "already has a task" memory: it lives 90 days past the
+      // last round that printed its key, however old its launch is.
+      (row) => row.eventId.startsWith(ITEM_EVENT_PREFIX)
+        ? Date.parse(row.seenAt ?? row.updatedAt) >= cutoff
+        : Date.parse(row.updatedAt) >= cutoff || (this.get(row.automationId)?.kind === 'tracker'),
     );
     this.rewriteNdjson(RECEIPTS, latest);
     const logs = this.logRows();

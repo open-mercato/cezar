@@ -20,7 +20,10 @@ function projectsOf(routine: Routine): string {
  * Attach (spec 2026-12-16-multi-project-automations § 3): file routines in no goal under this one.
  * `suggested` opens on the routines that look like this goal's work, the menu on every one.
  */
-export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, suggested, actions, goalId, onDismiss }: {
+/** A routine in a project outside the workspace (spec § 3.5): shown, not pickable, until its project is connected. */
+export type OutsideRoutine = { key: string; title: string; projectId: string; project: string }
+
+export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, suggested, actions, goalId, onDismiss, outside = [], onConnect }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   goalId: string
@@ -29,10 +32,13 @@ export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, 
   suggested: boolean
   actions: RoutineActions
   onDismiss?: (ids: readonly string[]) => void
+  outside?: readonly OutsideRoutine[]
+  onConnect?: (projectId: string) => void
 }) {
-  const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set())
-  const picked = routines.filter((routine) => !skipped.has(routine.id))
-  const toggle = (id: string) => setSkipped((current) => {
+  // A suggestion opens with every routine picked; the manual list starts empty (review of #2888).
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(suggested ? routines.map((routine) => routine.id) : []))
+  const picked = routines.filter((routine) => chosen.has(routine.id))
+  const toggle = (id: string) => setChosen((current) => {
     const next = new Set(current)
     if (next.has(id)) next.delete(id)
     else next.add(id)
@@ -55,8 +61,8 @@ export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, 
           <DialogDescription>To “{goalTitle}”. The tasks it starts show in this goal.</DialogDescription>
         </DialogHeader>
         <div className="flex max-h-[50dvh] flex-col gap-1.5 overflow-y-auto">
-          {routines.length === 0 ? <p className="text-meta text-muted-foreground">Every routine is in a goal.</p> : routines.map((routine) => {
-            const on = !skipped.has(routine.id)
+          {routines.length === 0 && outside.length === 0 ? <p className="text-meta text-muted-foreground">Every routine is in a goal.</p> : routines.map((routine) => {
+            const on = chosen.has(routine.id)
             return (
               <button key={routine.id} type="button" role="checkbox" aria-checked={on} data-slot="goal-routine-attach-row" onClick={() => toggle(routine.id)} className={cn(ROW, on && 'border-primary/50')}>
                 <span aria-hidden="true" className="mt-0.5 text-sm">{on ? '☑' : '☐'}</span>
@@ -67,6 +73,17 @@ export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, 
               </button>
             )
           })}
+          {outside.map((routine) => (
+            <div key={routine.key} aria-disabled="true" data-slot="goal-routine-attach-outside" className={cn(ROW, 'cursor-default opacity-70 hover:bg-transparent')}>
+              <span aria-hidden="true" className="mt-0.5 text-sm text-muted-foreground">☐</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-ui font-medium">{routine.title}</span>
+                <span className="block text-meta text-muted-foreground">
+                  {routine.project} is not in this workspace{onConnect ? <> · <button type="button" data-slot="goal-routine-attach-connect" disabled={actions.busy} onClick={() => onConnect(routine.projectId)} className="font-medium text-primary hover:underline">Connect it</button></> : null}
+                </span>
+              </span>
+            </div>
+          ))}
         </div>
         <DialogFooter className="gap-2 sm:justify-between">
           {suggested && onDismiss ? (
@@ -86,6 +103,14 @@ export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, 
  * Combine (spec § 6): routines doing the same work in different projects become one routine
  * across those projects, added switched off; the originals are paused and marked replaced.
  */
+/** Why "Keep my script" cannot work for these routines (spec § 6.1), or undefined. The server also checks folder and environment. */
+export function keepScriptBlocked(routines: readonly Routine[]): string | undefined {
+  if (routines.some((routine) => !routine.prepareJson)) return 'Their script prints text, not JSON items, so only the template works.'
+  const run = routines[0]?.prepareRun?.trim()
+  if (routines.some((routine) => routine.prepareRun?.trim() !== run)) return 'Their scripts differ, so only the template works.'
+  return undefined
+}
+
 export function CombineRoutinesDialog({ open, onOpenChange, manager, goalId, goalTitle, routines }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -96,6 +121,7 @@ export function CombineRoutinesDialog({ open, onOpenChange, manager, goalId, goa
 }) {
   const client = useQueryClient()
   const [script, setScript] = useState<'template' | 'keep'>('template')
+  const keepBlocked = keepScriptBlocked(routines)
   const [busy, setBusy] = useState(false)
   const first = routines[0]
   const projects = routines.map(projectsOf).join(' and ')
@@ -104,6 +130,7 @@ export function CombineRoutinesDialog({ open, onOpenChange, manager, goalId, goa
     try {
       const done = await combineGoalRoutines(manager.id, goalId, { routineIds: routines.map((routine) => routine.id), script })
       toast(`One routine now covers ${projects}. Review its script to turn it on.${done.seen ? ` ${done.seen === 1 ? 'One PR that already had a task' : `${done.seen} PRs that already had a task`} won’t start another.` : ''}`)
+      for (const warning of done.warnings ?? []) toast(warning, { tone: 'danger' })
       onOpenChange(false)
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not combine them', { tone: 'danger' })
@@ -113,8 +140,8 @@ export function CombineRoutinesDialog({ open, onOpenChange, manager, goalId, goa
       void client.invalidateQueries({ queryKey: goalQueryKeys.list(manager.id) })
     }
   }
-  const option = (value: 'template' | 'keep', title: string, detail: string) => (
-    <button type="button" role="radio" aria-checked={script === value} data-slot={`goal-routine-combine-${value}`} onClick={() => setScript(value)} className={cn(ROW, script === value && 'border-primary/50 bg-card')}>
+  const option = (value: 'template' | 'keep', title: string, detail: string, disabled = false) => (
+    <button type="button" role="radio" aria-checked={script === value} disabled={disabled} data-slot={`goal-routine-combine-${value}`} onClick={() => setScript(value)} className={cn(ROW, script === value && 'border-primary/50 bg-card', disabled && 'cursor-not-allowed opacity-60 hover:bg-transparent')}>
       <span aria-hidden="true" className="mt-0.5 text-sm">{script === value ? '◉' : '○'}</span>
       <span className="min-w-0 flex-1">
         <span className="block text-ui font-medium">{title}</span>
@@ -140,7 +167,7 @@ export function CombineRoutinesDialog({ open, onOpenChange, manager, goalId, goa
             <div className="mt-1 flex flex-col gap-1.5">
               <span>One routine starts a task for every item its script prints, in the project it came from.</span>
               {option('template', 'Use the self-review template (recommended)', 'Prints every PR of yours that is open, not a draft and green, as an item. You review it before it runs.')}
-              {option('keep', 'Keep my script', 'Its JSON output is one item per run, as before.')}
+              {option('keep', 'Keep my script', keepBlocked ?? 'Its JSON output is one item per run, as before.', Boolean(keepBlocked))}
               <pre className="max-h-24 overflow-auto rounded-md bg-muted px-2 py-1 text-xs whitespace-pre-wrap break-all">{script === 'template' ? SELF_REVIEW_PREPARE_COMMAND : (first?.prepareRun ?? '')}</pre>
             </div>
           ))}

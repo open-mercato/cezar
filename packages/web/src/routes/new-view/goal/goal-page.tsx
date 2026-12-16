@@ -67,7 +67,7 @@ import {
   type GoalTask,
 } from './goal-data'
 import { AllTasksView, GoalPanel, GoalScopeContext, GoalTaskListOriginContext, type GoalTaskListOrigin, type PhoneGoalList } from './goal-panel'
-import { ATTACH_ROUTINE_PARAM, GOAL_ROUTINES_ID, GoalRoutines, useGoalRoutines } from './goal-routines'
+import { ATTACH_ROUTINE_PARAM, GOAL_ROUTINES_ID, GoalAttachExisting, GoalRoutines, useGoalRoutines } from './goal-routines'
 import { goalRoutineStatus, scheduleLine } from './goal-routine-model'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { SkippedCardsLink, skippedRows, useSkippedDecisions, type SkippedRow } from './skipped-cards'
@@ -1074,7 +1074,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             <DropdownMenuItem data-slot="goal-menu-attach-routine" onSelect={() => {
               const next = new URLSearchParams(location.search)
               next.set(ATTACH_ROUTINE_PARAM, 'existing')
-              void navigate({ pathname: location.pathname, search: `?${next}` })
+              void navigate({ pathname: location.pathname, search: `?${next}` }, { state: location.state })
             }}>
               <RepeatIcon aria-hidden="true" />
               Add an existing routine…
@@ -1440,6 +1440,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       </ManagerProjectsContext.Provider>
       </ChatOriginContext.Provider>
       {phone ? goalSettings : null}
+      <GoalAttachExisting manager={manager} goalId={goalId} goalTitle={goal.title} />
       <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
         <DialogContent data-slot="goal-rename-dialog" className="max-w-md">
           <DialogHeader>

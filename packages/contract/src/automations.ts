@@ -237,6 +237,8 @@ export const automationRuntimeStateSchema = z.object({
   consecutiveFailures: z.number().optional(),
   /** Prepare scripts: the last occurrence whose script found work and started the agent. */
   lastWorkAt: z.string().optional(),
+  /** A fan-out routine's next round only marks the items it finds as seen ("Start from now"). */
+  itemsBaseline: z.literal('pending').optional(),
   /** Prepare scripts: a pinned file changed, so the automation was paused until re-approved. */
   scriptChange: automationScriptChangeSchema.optional(),
 });

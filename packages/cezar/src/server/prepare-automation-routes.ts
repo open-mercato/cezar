@@ -23,7 +23,13 @@ export const AGENT_HEADER = 'x-cez-agent';
 export const fromAgent = (value: string | undefined) => Boolean(value?.trim());
 
 /** Project scope and the automations gate are mounted ahead of this family in server.ts. */
-export function prepareAutomationRoutes(scriptWritesAllowed: () => boolean, scriptBaseRef: (project: ProjectContext) => Promise<string>, lifecycle: PrepareLifecycle) {
+export function prepareAutomationRoutes(
+  scriptWritesAllowed: () => boolean,
+  scriptBaseRef: (project: ProjectContext) => Promise<string>,
+  lifecycle: PrepareLifecycle,
+  /** Another covered project's context, for a routine across projects (spec 2026-12-16 § 5). */
+  otherProject: (projectId: string) => Promise<ProjectContext | undefined> = async () => undefined,
+) {
   return new Hono<{ Variables: { project: ProjectContext } }>()
     // "Try it" (spec 2026-12-15-automation-prepare-scripts): run a prepare command now, show the
     // verdict and the prompt the agent would get, launch nothing. Local cockpit only.
@@ -87,7 +93,21 @@ export function prepareAutomationRoutes(scriptWritesAllowed: () => boolean, scri
       try {
         const prepare = automation.prepare;
         const ref = prepare?.cwd === 'worktree' ? await scriptBaseRef(project) : undefined;
-        return c.json({ files: prepare ? await prepareFilesNow(prepare, project.root, ref) : [] });
+        const files = prepare ? await prepareFilesNow(prepare, project.root, ref) : [];
+        const others = prepare ? (automation.projects ?? []).filter((id) => id !== project.id) : [];
+        if (!others.length) return c.json({ files });
+        // Every covered project's files are shown before one approval pins them all.
+        const projects = await Promise.all(others.map(async (projectId) => {
+          const target = await otherProject(projectId).catch(() => undefined);
+          if (!target) return { projectId, files: [], error: `${projectId} is not available in this cockpit.` };
+          try {
+            const leg = { ...prepare!, pins: prepare!.pinsByProject?.[projectId] };
+            return { projectId, files: await prepareFilesNow(leg, target.root, prepare!.cwd === 'worktree' ? await scriptBaseRef(target) : undefined) };
+          } catch {
+            return { projectId, files: [], error: `Could not read the files in ${projectId}.` };
+          }
+        }));
+        return c.json({ files, projects });
       } catch {
         return c.json({ error: 'Could not read the repository files for this prepare script.' }, 409);
       }

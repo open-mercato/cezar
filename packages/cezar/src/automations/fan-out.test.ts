@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,7 +25,7 @@ const leg = (projectId: string, items: unknown): PrepareLeg => ({
 });
 const pr = (repo: string, number: number) => ({ key: `https://example.test/${repo}/pull/${number}`, pr: number, url: `https://example.test/${repo}/pull/${number}`, title: `Self-review #${number}` });
 
-async function setup(legs: () => PrepareLeg[], maxItemsPerRound = 2) {
+async function setup(legs: () => PrepareLeg[], maxItemsPerRound = 2, launchImpl?: ScheduleItemLauncher) {
   const dir = await mkdtemp(join(tmpdir(), 'cezar-fan-out-'));
   dirs.push(dir);
   let now = T0;
@@ -37,7 +38,7 @@ async function setup(legs: () => PrepareLeg[], maxItemsPerRound = 2) {
     projects: ['web', 'api'],
   }, 'self-review') as ScheduleAutomationDefinition;
   let launched = 0;
-  const launchItem = vi.fn<ScheduleItemLauncher>(async () => ({ runId: `run-${++launched}` }));
+  const launchItem = vi.fn<ScheduleItemLauncher>(launchImpl ?? (async () => ({ runId: `run-${++launched}` })));
   const launch = vi.fn(async () => ({ runId: 'never' }));
   const prepare = vi.fn<PrepareExecutor>(async () => ({ kind: 'items', legs: legs() }));
   const runner = new ScheduleRunner({ projectId: 'web', store, timeZone: 'UTC', launch, launchItem, prepare, now: clock.now });
@@ -47,7 +48,12 @@ async function setup(legs: () => PrepareLeg[], maxItemsPerRound = 2) {
     const outcome = await runner.fire(store.get('self-review') as ScheduleAutomationDefinition);
     return outcome.result === 'preparing' ? outcome.done : outcome;
   };
-  return { store, definition, launch, launchItem, fire, clock };
+  const retry = async (eventId: string) => {
+    const receipt = store.receiptFor('self-review', eventId)!;
+    const outcome = await runner.retry(store.get('self-review') as ScheduleAutomationDefinition, receipt);
+    return outcome.result === 'preparing' ? outcome.done : outcome;
+  };
+  return { store, definition, launch, launchItem, fire, retry, clock };
 }
 
 describe('fan-out rounds', () => {
@@ -55,14 +61,16 @@ describe('fan-out rounds', () => {
     const { store, launch, launchItem, fire, clock } = await setup(() => [leg('web', [pr('web', 1), pr('web', 2)]), leg('api', [pr('api', 3)])]);
     await expect(fire()).resolves.toMatchObject({ result: 'launched', runId: 'run-1' });
     expect(launch).not.toHaveBeenCalled();
-    expect(launchItem.mock.calls.map((call) => call[3])).toEqual(['web', 'web']);
+    // Round-robin: one project never takes every slot of the round.
+    expect(launchItem.mock.calls.map((call) => call[3])).toEqual(['web', 'api']);
     expect(store.logs({ automationId: 'self-review' })).toEqual(expect.arrayContaining([
       expect.objectContaining({ result: 'launched', projectId: 'web', itemKey: pr('web', 1).key }),
+      expect.objectContaining({ result: 'script-ok', reason: '2 started, 1 left for the next round.' }),
     ]));
     // The next round starts what the cap left; the items already started are seen.
     clock.set(FIRST_RUN + DAY + 1_000);
     await fire();
-    expect(launchItem.mock.calls.map((call) => call[3])).toEqual(['web', 'web', 'api']);
+    expect(launchItem.mock.calls.map((call) => call[3])).toEqual(['web', 'api', 'web']);
     clock.set(FIRST_RUN + 2 * DAY + 1_000);
     await expect(fire()).resolves.toMatchObject({ result: 'nothing-to-do' });
     expect(launchItem).toHaveBeenCalledTimes(3);
@@ -82,7 +90,91 @@ describe('fan-out rounds', () => {
     store.seedReceipts(definition.id, definition.revision, [itemEventId('web', pr('web', 1).key)]);
     await fire();
     expect(launchItem).toHaveBeenCalledTimes(1);
-    expect(launchItem.mock.calls[0]![1]).toBeDefined();
+    expect((launchItem.mock.calls[0]![1].prepared?.item as { key?: string } | undefined)?.key).toBe(pr('web', 2).key);
+  });
+
+  it('gives up on an item after three failed launches, and Retry starts it again', async () => {
+    let fail = true;
+    const { store, launchItem, fire, retry, clock } = await setup(() => [leg('web', [pr('web', 1)]), leg('api', [])], 2,
+      async () => { if (fail) throw new Error('worktree busy'); return { runId: 'run-ok' }; });
+    const eventId = itemEventId('web', pr('web', 1).key);
+    for (let round = 0; round < 4; round++) {
+      clock.set(FIRST_RUN + round * DAY + 1_000);
+      await fire();
+    }
+    expect(launchItem).toHaveBeenCalledTimes(3);
+    expect(store.receiptFor('self-review', eventId)).toMatchObject({ status: 'launch-error', attempts: 3 });
+    expect(store.logs({ automationId: 'self-review' }).some((row) => /Stopped after 3 tries/.test(row.reason ?? ''))).toBe(true);
+    fail = false;
+    await expect(retry(eventId)).resolves.toMatchObject({ result: 'manual', runId: 'run-ok' });
+    expect(store.receiptFor('self-review', eventId)).toMatchObject({ status: 'launched', runId: 'run-ok' });
+  });
+
+  it('retries nothing when the script no longer prints the item', async () => {
+    let items = [pr('web', 1)];
+    const { store, launchItem, fire, retry, clock } = await setup(() => [leg('web', items), leg('api', [])], 2,
+      async () => { throw new Error('worktree busy'); });
+    await fire();
+    items = [];
+    clock.set(FIRST_RUN + DAY + 1_000);
+    await retry(itemEventId('web', pr('web', 1).key));
+    expect(launchItem).toHaveBeenCalledTimes(1);
+    expect(store.logs({ automationId: 'self-review' })).toEqual(expect.arrayContaining([
+      expect.objectContaining({ reason: 'Nothing to retry: the script no longer prints that item.' }),
+    ]));
+  });
+
+  it('keeps a launched receipt when the item URL is not one the log accepts', async () => {
+    const odd = { key: 'odd', url: 'http://exa mple', title: 'Odd item' };
+    const { store, fire } = await setup(() => [leg('web', [odd]), leg('api', [])]);
+    await fire();
+    expect(store.receiptFor('self-review', itemEventId('web', 'odd'))).toMatchObject({ status: 'launched', runId: 'run-1' });
+    expect(store.logs({ automationId: 'self-review' })).toEqual(expect.arrayContaining([
+      expect.objectContaining({ result: 'launched', itemKey: 'odd' }),
+    ]));
+  });
+
+  it('starts from now: the first round only marks the current items as seen', async () => {
+    const { store, launchItem, fire, clock } = await setup(() => [leg('web', [pr('web', 1)]), leg('api', [pr('api', 2)])]);
+    store.setState('self-review', (current) => ({ ...current, itemsBaseline: 'pending' }));
+    await fire();
+    expect(launchItem).not.toHaveBeenCalled();
+    expect(store.state('self-review')?.itemsBaseline).toBeUndefined();
+    expect(store.logs({ automationId: 'self-review' })).toEqual(expect.arrayContaining([
+      expect.objectContaining({ result: 'baseline', reason: expect.stringMatching(/^Started from now: 2 items/) }),
+    ]));
+    clock.set(FIRST_RUN + DAY + 1_000);
+    await expect(fire()).resolves.toMatchObject({ result: 'nothing-to-do' });
+  });
+
+  it('refreshes a re-printed item so its 90 days start over, and compaction keeps it', async () => {
+    const { store, fire, clock } = await setup(() => [leg('web', [pr('web', 1)]), leg('api', [])]);
+    await fire();
+    const eventId = itemEventId('web', pr('web', 1).key);
+    clock.set(FIRST_RUN + 80 * DAY);
+    await fire();
+    clock.set(FIRST_RUN + 120 * DAY);
+    store.compact();
+    expect(store.receiptFor('self-review', eventId)).toMatchObject({ status: 'launched' });
+    clock.set(FIRST_RUN + 171 * DAY);
+    store.compact();
+    expect(store.receiptFor('self-review', eventId)).toBeUndefined();
+  });
+});
+
+const hasJq = (() => { try { execFileSync('jq', ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+
+describe('the self-review template', () => {
+  it.skipIf(!hasJq)('prints green, non-draft PRs only, and never a PR with no checks', () => {
+    const filter = /--jq '(.*)'$/.exec(SELF_REVIEW_PREPARE_COMMAND)![1]!;
+    const prs = [
+      { number: 1, title: 'No checks', url: 'https://example.test/o/web/pull/1', isDraft: false, statusCheckRollup: [] },
+      { number: 2, title: 'Green', url: 'https://example.test/o/web/pull/2', isDraft: false, statusCheckRollup: [{ conclusion: 'SUCCESS' }, { conclusion: 'SKIPPED' }] },
+      { number: 3, title: 'Pending', url: 'https://example.test/o/web/pull/3', isDraft: false, statusCheckRollup: [{ state: 'PENDING' }] },
+      { number: 4, title: 'Draft', url: 'https://example.test/o/web/pull/4', isDraft: true, statusCheckRollup: [{ conclusion: 'SUCCESS' }] },
+    ];
+    const out = JSON.parse(execFileSync('jq', ['-c', filter], { input: JSON.stringify(prs), encoding: 'utf8' }));
+    expect(out).toEqual([{ key: 'https://example.test/o/web/pull/2', pr: 2, number: 2, url: 'https://example.test/o/web/pull/2', title: 'Self-review #2: Green' }]);
   });
 });
 
@@ -103,7 +195,7 @@ describe('combine', () => {
     task: { prompt: 'Review {{script.json.pr}}' }, prepare: { run: 'scripts/next-ready-pr.sh', output: 'json' }, ...extra,
   } as AutomationDefinition);
 
-  it('builds one paused routine across the projects with the template, a union of schedules and the old pace', () => {
+  it('builds one paused routine across the projects with the template, the first schedule and the old pace', () => {
     const originals = [
       { projectId: 'web', definition: base('a') },
       { projectId: 'api', definition: base('b', { schedule: { type: 'daily', hour: 15, minute: 0 } }) },
@@ -114,7 +206,9 @@ describe('combine', () => {
       enabled: false, projects: ['web', 'api'], task: { prompt: 'Review {{script.json.pr}}' },
       prepare: { run: SELF_REVIEW_PREPARE_COMMAND, output: 'json', fanOut: 'items', maxItemsPerRound: 2 },
     });
-    expect(combined.schedules).toHaveLength(2);
+    // Not a union: offset schedules (:00 and :10) would double the rounds.
+    expect(combined.schedules).toBeUndefined();
+    expect(combined.schedule).toEqual({ type: 'daily', hour: 9, minute: 0 });
     expect(combinedDefinition(originals, 'keep')).toMatchObject({ prepare: { run: 'scripts/next-ready-pr.sh' } });
   });
 
@@ -122,6 +216,15 @@ describe('combine', () => {
     expect(combineIssue([{ projectId: 'web', definition: base('a') }, { projectId: 'web', definition: base('b') }])).toMatch(/different project/);
     expect(combineIssue([{ projectId: 'web', definition: base('a', { prepare: undefined }) }, { projectId: 'api', definition: base('b') }])).toMatch(/with a script/);
     expect(combineIssue([{ projectId: 'web', definition: base('a', { replacedBy: { projectId: 'api', automationId: 'x' } }) }, { projectId: 'api', definition: base('b') }])).toMatch(/already combined/);
+  });
+
+  it('keeps a script only when it prints JSON and every original runs the same one', () => {
+    const text = base('a', { prepare: { run: 'scripts/next-ready-pr.sh', output: 'text' } } as Partial<AutomationDefinition>);
+    expect(combineIssue([{ projectId: 'web', definition: text }, { projectId: 'api', definition: base('b', { prepare: text.prepare }) }], 'keep')).toMatch(/prints text/);
+    expect(combineIssue([{ projectId: 'web', definition: text }, { projectId: 'api', definition: base('b', { prepare: text.prepare }) }], 'template')).toBeUndefined();
+    const other = base('b', { prepare: { run: 'scripts/next-ready-pr.sh', output: 'json', env: { LIMIT: '3' } } } as Partial<AutomationDefinition>);
+    expect(combineIssue([{ projectId: 'web', definition: base('a') }, { projectId: 'api', definition: other }], 'keep')).toMatch(/scripts differ/);
+    expect(combineIssue([{ projectId: 'web', definition: base('a') }, { projectId: 'api', definition: base('b') }], 'keep')).toBeUndefined();
   });
 
   it('marks the PRs the originals already handled under both key shapes', () => {
@@ -140,6 +243,57 @@ describe('combine', () => {
 });
 
 describe('combineRoutines', () => {
+  async function originals() {
+    const projects: CombineProject[] = [];
+    for (const projectId of ['web', 'api']) {
+      const dir = await mkdtemp(join(tmpdir(), `cezar-combine-${projectId}-`));
+      dirs.push(dir);
+      const store = AutomationStore.open(dir);
+      store.create({
+        name: 'Review next ready PR', enabled: true, kind: 'schedule', schedule: { type: 'daily', hour: 9, minute: 0 },
+        task: { prompt: 'Review {{script.json.pr}}' }, prepare: { run: 'scripts/next-ready-pr.sh', output: 'json' },
+      }, `orig-${projectId}`);
+      projects.push({ projectId, dataDir: dir, store, runs: () => [], repoUrl: async () => undefined });
+    }
+    const pause = (project: CombineProject, id: string) => { const current = project.store.get(id)!; project.store.update(id, current.revision, { ...current, enabled: false }); return true; };
+    const deps = {
+      refs: projects.map((project) => ({ routineId: `automation:${project.projectId}:orig-${project.projectId}`, projectId: project.projectId, automationId: `orig-${project.projectId}` })),
+      inScope: () => true,
+      project: async (id: string) => projects.find((project) => project.projectId === id),
+      pause,
+      resume: async (project: CombineProject, id: string) => { const current = project.store.get(id)!; project.store.update(id, current.revision, { ...current, enabled: true }); return true; },
+      editable: ({ id: _id, revision: _revision, createdAt: _createdAt, updatedAt: _updatedAt, ...rest }: AutomationDefinition) => rest,
+      unlink: () => {}, link: () => {}, changed: () => {},
+    };
+    return { projects, deps, ids: ['automation:web:orig-web', 'automation:api:orig-api'] };
+  }
+
+  it('stops and turns the paused originals back on when one cannot be paused', async () => {
+    const { projects, deps, ids } = await originals();
+    const result = await combineRoutines(ids, 'template', { ...deps, pause: (project, id) => project.projectId === 'web' ? deps.pause(project, id) : false });
+    expect(result).toMatchObject({ status: 409, error: expect.stringMatching(/nothing was combined/) });
+    for (const project of projects) expect(project.store.list()).toEqual([expect.objectContaining({ enabled: true })]);
+  });
+
+  it('refuses a project this manager cannot write to', async () => {
+    const { projects, deps, ids } = await originals();
+    const result = await combineRoutines(ids, 'template', { ...deps, inScope: (id) => id === 'web' });
+    expect(result).toMatchObject({ status: 403 });
+    expect(projects[0]!.store.list()).toHaveLength(1);
+  });
+
+  it('reports an original it could not mark as replaced', async () => {
+    const { projects, deps, ids } = await originals();
+    const api = projects[1]!;
+    const update = api.store.update.bind(api.store);
+    let calls = 0;
+    // The pause succeeds; the replacedBy write fails both attempts.
+    api.store.update = ((...args: Parameters<typeof update>) => { if (++calls > 1) throw new Error('disk full'); return update(...args); }) as typeof update;
+    const result = await combineRoutines(ids, 'template', deps);
+    if ('error' in result) throw new Error(result.error);
+    expect(result.warnings).toEqual([expect.stringMatching(/in api is paused but not marked as replaced/)]);
+  });
+
   it('creates one paused routine in the first project, seeds seen PRs, pauses the originals and relinks the goal', async () => {
     const projects: CombineProject[] = [];
     for (const projectId of ['web', 'api']) {
@@ -159,7 +313,8 @@ describe('combineRoutines', () => {
       refs: projects.map((project) => ({ routineId: `automation:${project.projectId}:orig-${project.projectId}`, projectId: project.projectId, automationId: `orig-${project.projectId}` })),
       inScope: () => true,
       project: async (id) => projects.find((project) => project.projectId === id),
-      pause: (project, id) => { const current = project.store.get(id)!; project.store.update(id, current.revision, { ...current, enabled: false }); },
+      pause: (project, id) => { const current = project.store.get(id)!; project.store.update(id, current.revision, { ...current, enabled: false }); return true; },
+      resume: async () => true,
       editable: ({ id: _id, revision: _revision, createdAt: _createdAt, updatedAt: _updatedAt, ...rest }) => rest,
       unlink: (id) => { unlinked.push(id); },
       link: (ref) => { linked.push(ref); },
@@ -180,7 +335,7 @@ describe('combineRoutines', () => {
 
   it('refuses a routine that is not this goal\'s', async () => {
     const result = await combineRoutines(['automation:web:x', 'automation:api:y'], 'keep', {
-      refs: [], inScope: () => true, project: async () => undefined, pause: () => {}, editable: (d) => d, unlink: () => {}, link: () => {}, changed: () => {},
+      refs: [], inScope: () => true, project: async () => undefined, pause: () => true, resume: async () => true, editable: (d) => d, unlink: () => {}, link: () => {}, changed: () => {},
     });
     expect(result).toMatchObject({ status: 400 });
   });

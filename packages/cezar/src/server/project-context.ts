@@ -61,6 +61,8 @@ export interface ProjectContextSource {
 export interface ProjectContextDeps {
   /** Registry lookup — the workspace `listProjects()` in production. */
   listProjects: () => Promise<readonly ProjectContextSource[]>;
+  /** Runs of a project this registry does not hold (the boot project), for fan-out receipt reconciliation. */
+  itemRuns?: (projectId: string) => readonly import('../runs/store.ts').RunRecord[] | undefined;
   /** Resolve the one automation store owned by this project. Production
    *  injects the workspace automation coordinator's cached store so API
    *  mutations and scheduler reads share the same in-memory state. */
@@ -309,7 +311,8 @@ export class ProjectContexts {
     const store = RunStore.open(dataDir, { keepLive: true });
     const automationStore = this.deps.automationStore?.(project.id, project.root)
       ?? AutomationStore.open(dataDir);
-    reconcileAutomationReceipts(automationStore, store);
+    // A fan-out item's task may live in another open project (spec 2026-12-16 § 5).
+    reconcileAutomationReceipts(automationStore, store, { projectId: project.id, itemRuns: (id) => this.peek(id)?.store.listPersistedRuns() ?? this.deps.itemRuns?.(id) });
     this.notifyStoreCreated(store);
     const manager = new RunManager(store, project.root, { semaphore: this.semaphore, projectId: project.id, ...(this.deps.hosted ? { hosted: this.deps.hosted } : {}) });
     let context: ProjectContext | undefined;
