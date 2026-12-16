@@ -675,7 +675,7 @@ export function createReviewPublishTask(
     if (live && state === 'open' && live.head.sha.toLowerCase() !== receipt.headSha.toLowerCase()) {
       return {
         ...fail('The pull request has new commits since this review. Nothing was posted. Re-review the new changes, or post this review on the commit it was written for.', 'moved'),
-        ...(project.run ? { redoHeadSha: live.head.sha } : {}),
+        ...(project.run || receipt.report || receipt.reviewer ? { redoHeadSha: live.head.sha } : {}),
       };
     }
     return fail(NOT_POSTED, 'transient');
@@ -784,7 +784,8 @@ export function createReviewPublishTask(
       continueTask: (head: { prUrl: string; headSha: string; staleComments?: string[] }) => { error: string } | undefined,
     ): Promise<{ headSha: string } | { error: string }> {
       if (process.env.CEZ_DRY_RUN === '1') return { error: 'Review continuation is unavailable in dry-run mode.' };
-      if (!receipt.redoHeadSha || !receipt.retryable) return { error: 'The new review commit could not be verified. Open the pull request.' };
+      // The live read below verifies the new head; a project-path failure never recorded one (item-c419f8).
+      if (!receipt.retryable) return { error: 'This review can no longer be revised. Open the latest card.' };
       const resolved = await resolveReviewPublishTarget(task, receipt.prNumber, receipt.prUrl);
       if ('error' in resolved) return resolved;
       const { target, headSha } = resolved;
@@ -856,6 +857,8 @@ export function createReviewPublishTask(
       }
 
       const asComment = receipt.publication === 'pr-comment';
+      // A card the project path posts still names its review task, which a redo continues (item-c419f8).
+      const redoable = Boolean(run || receipt.report || receipt.reviewer);
       const plainBody = bodyWithComments(payload.body, payload.comments);
       if (asComment && !plainBody.trim()) return fail('Select text before posting a pull request comment.');
       const path = journalPath(project, receipt)!;
@@ -996,12 +999,12 @@ export function createReviewPublishTask(
               staleComments: unresolved,
               ...(headMoved ? { headMoved: true as const } : {}),
               ...(error instanceof StaleCommentsRefusal ? {} : { staleUnsure: true as const }),
-              ...(run && live?.state === 'open' ? { redoHeadSha: live.head.sha } : {}),
+              ...(redoable && live?.state === 'open' ? { redoHeadSha: live.head.sha } : {}),
             };
           }
           return {
             ...fail(failure === 'closed' ? 'The pull request is closed.' : failure === 'merged' ? 'The pull request was merged.' : detail, failure, failure !== 'merged'),
-            ...(run && ['moved', 'unverified', 'transient'].includes(failure) && live?.state === 'open' && moved(live) ? { redoHeadSha: live.head.sha } : {}),
+            ...(redoable && ['moved', 'unverified', 'transient'].includes(failure) && live?.state === 'open' && moved(live) ? { redoHeadSha: live.head.sha } : {}),
             ...(failure === 'closed' && !asComment && plainBody.trim() ? { canPostComment: true } : {}),
           };
         }
