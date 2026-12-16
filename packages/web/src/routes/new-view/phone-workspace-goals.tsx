@@ -65,7 +65,7 @@ export function PhoneWorkspaceGoals({ workspace }: { workspace: ManagerSummary }
         <h2 id="phone-open-goals" className="mb-1 text-label font-medium text-muted-foreground">Open goals</h2>
         {open.length === 0 ? <p data-slot="phone-workspace-goals-empty" className="py-2 text-ui text-muted-foreground">No open goals.</p> : null}
         <ul className="divide-y divide-border">
-          {open.map(({ goal, left, working, hasQuestion }) => {
+          {open.map(({ goal, left, hasQuestion }) => {
             const active = goalIsWorking(goal, workspace.workingGoalIds)
             return (
               <li key={goal.id}>
@@ -74,7 +74,7 @@ export function PhoneWorkspaceGoals({ workspace }: { workspace: ManagerSummary }
                   <span className="min-w-0 flex-1">
                     <span className={cn('block', hasQuestion ? 'font-[650]' : 'font-medium', active && 'shimmer checklist-shimmer')}>{goal.title}</span>
                     <span className="block text-label text-muted-foreground">
-                      {left ? 'Checklist open' : working ? 'Work in progress' : <>Updated <RelativeAge at={goal.updatedAt} /></>}
+                      {left ? 'Checklist open' : active ? 'Work in progress' : goal.waitingTaskCount > 0 ? 'Waiting on you' : <>Updated <RelativeAge at={goal.updatedAt} /></>}
                     </span>
                   </span>
                   <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

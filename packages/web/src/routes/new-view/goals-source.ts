@@ -28,7 +28,7 @@ export interface ShellGoal {
  *  Waiting-on-you tasks do not count; a done goal never works. */
 export function goalIsWorking(goal: Pick<GoalSummary, 'id' | 'status' | 'activeTaskCount'>, workingGoalIds: readonly string[] | undefined): boolean {
   if (goal.status === 'done') return false
-  return (goal.activeTaskCount ?? 0) > 0 || Boolean(workingGoalIds?.includes(goal.id))
+  return goal.activeTaskCount > 0 || Boolean(workingGoalIds?.includes(goal.id))
 }
 
 export interface WorkspaceGoals {

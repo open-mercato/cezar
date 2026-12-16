@@ -278,7 +278,7 @@ export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: {
         >
           <GoalIcon kind={goal.kind} color={goal.color} className="size-3" tone="text-soft-foreground" label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className={cn('truncate', goal.working && 'shimmer checklist-shimmer')}>{goal.title}</span>
+            <span className={cn('truncate', goal.working && 'shimmer checklist-shimmer', goal.working && goal.hasOpenCard && 'shimmer-emphasis')}>{goal.title}</span>
             {goal.unread || (!goal.hasOpenCard && goal.attentionReason) ? <GoalAttentionDot unread={goal.unread} /> : null}
           </span>
         </Link>

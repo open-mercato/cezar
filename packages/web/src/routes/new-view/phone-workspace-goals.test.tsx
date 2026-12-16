@@ -87,6 +87,13 @@ describe('PhoneWorkspaceGoals', () => {
     expect(screen.getByText('Check links').classList.contains('shimmer')).toBe(false)
   })
 
+  it('says Work in progress for a chat turn alone and Waiting on you for waiting-only tasks', () => {
+    source.value.goals = [goal('g2', 'Tidy docs'), { ...goal('g3', 'Check links'), waitingTaskCount: 1 }]
+    const { container } = renderPage({ ...workspace, workingGoalIds: ['g2'] } as Workspace)
+    const subtitles = [...container.querySelectorAll('[data-slot="phone-workspace-goal"]')].map((row) => row.querySelector('.text-label')?.textContent)
+    expect(subtitles).toEqual(['Work in progress', 'Waiting on you'])
+  })
+
   it('says so when no goal is open', () => {
     source.value.goals = [goal('g2', 'Old one', 'done')]
     renderPage()
