@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Skill } from './skills.ts';
 import { mentionsSkill, provisionSkills, provisionedLinkTargets, skillClosure } from './skills-provision.ts';
 import { reportError } from './telemetry.ts';
+import { ignoredUserFiles } from './worktree-removal.ts';
 
 vi.mock('./telemetry.ts', () => ({ reportError: vi.fn() }));
 
@@ -166,6 +167,33 @@ describe('provisionSkills', () => {
     expect(existsSync(join(cwd, '.claude/escape'))).toBe(false);
     expect(existsSync(join(root, 'escape'))).toBe(false);
   });
+
+  // #2750: SKILL.md counts towards both bounds.
+  it.each([
+    { name: 'at the file-count bound', files: 999, bytes: 0, manifest: true },
+    { name: 'over the file-count bound', files: 1_000, bytes: 0, manifest: false },
+    { name: 'under the total-size bound', files: 1, bytes: 1024, manifest: true },
+    { name: 'over the total-size bound', files: 1, bytes: 32 * 1024 * 1024, manifest: false },
+  ])('a skill copy $name provisions, with a manifest: $manifest', async ({ files, bytes, manifest }) => {
+    const pkg = join(root, 'pkg/skills/heavy');
+    mkdirSync(join(pkg, 'assets'), { recursive: true });
+    writeFileSync(join(pkg, 'SKILL.md'), 'Body');
+    for (let i = 0; i < files; i++) {
+      writeFileSync(join(pkg, 'assets', `${i}`), '');
+      if (bytes) truncateSync(join(pkg, 'assets', `${i}`), bytes);
+    }
+    const heavy = skill('heavy', 'Body', { path: join(pkg, 'SKILL.md'), source: 'builtin' });
+    expect(await provisionSkills(cwd, [heavy], [heavy])).toEqual(['heavy']);
+    for (const dir of ['.claude/skills', '.agents/skills']) {
+      expect(existsSync(join(cwd, dir, 'heavy', 'SKILL.md'))).toBe(true);
+      expect(existsSync(join(cwd, dir, 'heavy', '.cezar-files'))).toBe(manifest);
+    }
+    // The verdict's own walk limit would decide the thousand-file cases.
+    if (!bytes) return;
+    const kept = await ignoredUserFiles(cwd, root);
+    if (manifest) expect(kept).toEqual([]);
+    else expect(kept).toEqual(expect.arrayContaining([expect.stringContaining('heavy')]));
+  }, 60_000);
 
   it('copies a bundled built-in skill directory (references/ included) and never links into the package', async () => {
     const pkg = join(root, 'pkg/skills/change-impact');

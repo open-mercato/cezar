@@ -103,18 +103,32 @@ async function ignoreProvisioned(cwd: string, skillsDir: string, name: string): 
   await writeFile(file, [...lines, `/${name}`].join('\n') + '\n', 'utf8');
 }
 
+/** Past either bound a copy gets no manifest, so its tree is kept (#2750). */
+const MANIFEST_MAX_FILES = 1_000;
+const MANIFEST_MAX_BYTES = 32 * 1024 * 1024;
+
 /** Record what a fresh copy holds, so the removal verdict can tell it from later edits and additions. */
 async function writeCopyManifest(dest: string): Promise<void> {
-  const lines: string[] = [];
-  const walk = async (rel: string): Promise<void> => {
+  const files: string[] = [];
+  let bytes = 0;
+  // Sizes come from lstat first, so nothing is read for a copy that is over a bound.
+  const walk = async (rel: string): Promise<boolean> => {
     for (const entry of await readdir(join(dest, rel), { withFileTypes: true })) {
       const path = rel ? `${rel}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) await walk(path);
-      else if (entry.isFile()) lines.push(`${createHash('sha256').update(await readFile(join(dest, path))).digest('hex')}  ${path}`);
+      if (entry.isDirectory()) {
+        if (!(await walk(path))) return false;
+      } else if (entry.isFile()) {
+        files.push(path);
+        bytes += (await lstat(join(dest, path))).size;
+        if (files.length > MANIFEST_MAX_FILES || bytes > MANIFEST_MAX_BYTES) return false;
+      }
     }
+    return true;
   };
-  await walk('');
-  if (lines.length) await writeFile(join(dest, SKILL_COPY_MANIFEST), `${lines.join('\n')}\n`, 'utf8');
+  if (!(await walk('')) || !files.length) return;
+  const lines: string[] = [];
+  for (const path of files) lines.push(`${createHash('sha256').update(await readFile(join(dest, path))).digest('hex')}  ${path}`);
+  await writeFile(join(dest, SKILL_COPY_MANIFEST), `${lines.join('\n')}\n`, 'utf8');
 }
 
 /** One skill into one skills dir. An existing entry (tracked, or the user's own) is never touched. */
