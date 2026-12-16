@@ -7,7 +7,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
-import type { GoalItemRemovalCompleteResponse, GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskFiles, ManagerTaskLog, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
+import type { GoalItemRemovalCompleteResponse, GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskFiles, ManagerTaskLog, ManagerTaskMessageResponse, Routine, RoutinesResponse } from '@open-mercato/cezar-contract';
 import { scheduleFromCron, type AutomationSchedule } from '@open-mercato/cezar-contract';
 import { jobScheduleIssue } from './job-schedule.ts';
 import { GOAL_CHECKLIST_ORDER_MAX, GOAL_COLORS, goalColorSchema, isGoalTryItTarget, type ManagerFailureCallResponse, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager, type ProposeGoalCompletionResponse } from '@open-mercato/cezar-contract';
@@ -102,6 +102,9 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  the workspace's goals; file an existing task under a
                                                  goal (moving it from another) or take it out of one;
                                                  a task of the user's goal chat stays there unless approved
+  cez manager goal routine link|unlink [--goal <id>] <routine>
+                                                 file an existing routine (automation or job) under a
+                                                 goal, so the tasks it starts show there
   cez manager goal item add|move|link|done|remove|list|complete-removal [--goal <id>] …
                                                  the goal's checklist: one item per problem the user
                                                  raises, linked to its task; ticks when the work lands
@@ -124,6 +127,18 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
 const READ_ONLY_AUTOMATION = new Set(['list', 'show', 'schema', 'check']);
 /** Each of these starts or destroys work no card ever showed the user. */
 const REFUSED_AUTOMATION = new Set(['run', 'delete']);
+
+/** A routine named by id, `<project>/<automation>`, a unique id prefix or its exact name. */
+export function pickRoutine(routines: readonly Routine[], wanted: string): Routine | { error: string } {
+  const sourceId = (routine: Routine) => (routine.source.kind === 'automation' ? routine.source.automationId : routine.source.jobId);
+  const exact = routines.filter((routine) => routine.id === wanted
+    || (routine.source.kind === 'automation' && `${routine.source.projectId}/${routine.source.automationId}` === wanted));
+  const byPrefix = exact.length ? exact : routines.filter((routine) => sourceId(routine).startsWith(wanted));
+  const matches = byPrefix.length ? byPrefix : routines.filter((routine) => routine.name.trim().toLowerCase() === wanted.trim().toLowerCase());
+  if (matches.length === 1) return matches[0]!;
+  if (matches.length === 0) return { error: `no routine ${wanted} in this workspace. List them: cez manager goal routine --list` };
+  return { error: `${wanted} matches ${matches.length} routines: ${matches.map((routine) => routine.id).join(', ')}. Give its full id` };
+}
 
 function fail(message: string): never {
   throw new Error(message);
@@ -399,6 +414,15 @@ Takes a task out of a goal; the task itself is untouched.
   --project <id>     the task's project; found from the snapshot when omitted
   --approved <id>    in a goal chat on the user's message, the approved split card or answered
                      question that takes a task out of this goal; refused without it`,
+  'goal routine': `cez manager goal routine link|unlink [--goal <id>] <routine>
+
+Files an existing routine under a goal, or takes it out; the routine itself is untouched.
+A routine serves one goal: linking it here moves it out of any other goal of this workspace,
+and the tasks it starts from now on show in this goal.
+  --goal <id>        the goal (cez manager goal list); defaults to this goal chat's
+  <routine>          the routine's id (automation:<project>:<id> or job:<id>), <project>/<automation id>,
+                     a unique prefix of the automation or job id, or its exact name
+  --list             print the routines with their ids and the goal each serves`,
   rename: 'cez manager rename "<role>"\n\nA short role the user recognizes this manager by, e.g. "Coding Manager".',
   memory: `cez manager memory list|show|compact|set|remove [--goal <id> | --workspace] …   (each takes --help)
 
@@ -1117,6 +1141,43 @@ export async function runManagerCommand(
           } else {
             io.log(`took ${runId} out of goal “${goal.title}” (${goal.id})`);
           }
+          return 0;
+        }
+        if (sub === 'routine') {
+          const usage = 'usage: cez manager goal routine link|unlink [--goal <id>] <routine>   (or: goal routine --list)';
+          // Options may come before the action: `goal routine --goal g link r`.
+          const { values, positionals: words } = parse('goal routine', goalArgs, { goal: { type: 'string' }, list: { type: 'boolean' } }, true);
+          const [action, ...positionals] = words;
+          const { routines } = await call<RoutinesResponse>('/routines');
+          if (values.list) {
+            if (routines.length === 0) io.log('This workspace has no routines.');
+            for (const routine of routines) io.log(`${routine.id}  ${routine.enabled ? 'on    ' : 'paused'}  ${routine.name}  (${routine.goalId ? `goal ${routine.goalId}` : 'no goal'})`);
+            return 0;
+          }
+          if (action !== 'link' && action !== 'unlink') fail(usage);
+          const [wanted, ...extra] = positionals;
+          if (!wanted || extra.length > 0) fail(usage);
+          if (env.CEZ_MANAGER_TURN === 'watch') fail('a watch check is read-only: ask the user instead');
+          const goalId = values.goal ?? env.CEZ_GOAL_ID;
+          if (!goalId) fail(`name the goal with --goal: this turn is not in a goal chat. ${usage}`);
+          const list = await goals();
+          const goal = list.find((candidate) => candidate.id === goalId);
+          if (!goal) fail(`no goal ${goalId} in this workspace. Its goals: ${list.map((other) => `${other.id} (${other.title})`).join(', ') || 'none'}`);
+          const routine = pickRoutine(routines, wanted);
+          if ('error' in routine) fail(routine.error);
+          if (action === 'unlink') {
+            if (routine.goalId !== goal.id) fail(`${routine.name} (${routine.id}) is not in goal “${goal.title}”`);
+            await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}/routines/${encodeURIComponent(routine.id)}`, { method: 'DELETE' });
+            io.log(`took routine “${routine.name}” (${routine.id}) out of goal “${goal.title}” (${goal.id}); it still runs`);
+            return 0;
+          }
+          const source = routine.source;
+          const projectIds = routine.target.kind === 'run-task' ? routine.target.projectIds : undefined;
+          const body = source.kind === 'automation'
+            ? { kind: 'automation', projectId: source.projectId, automationId: source.automationId, ...(projectIds?.length ? { projectIds } : {}) }
+            : { kind: 'manager-job', jobId: source.jobId };
+          await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}/routines`, { method: 'POST', body });
+          io.log(`filed routine “${routine.name}” (${routine.id}) under goal “${goal.title}” (${goal.id}); the tasks it starts show there${routine.goalId && routine.goalId !== goal.id ? `, and it left goal ${routine.goalId}` : ''}`);
           return 0;
         }
         if (sub === 'item') {

@@ -1205,8 +1205,12 @@ export class GoalsStore {
         const newRef: GoalRoutineRef =
           input.kind === 'manager-job'
             ? { kind: 'manager-job', jobId: input.jobId, linkedAt: at }
-            : { kind: 'automation', projectId: input.projectId, automationId: input.automationId, linkedAt: at };
-        const routineRefs = existing ? goal.routineRefs : [...filtered, newRef];
+            : { kind: 'automation', projectId: input.projectId, automationId: input.automationId, ...(input.projectIds?.length ? { projectIds: input.projectIds } : {}), linkedAt: at };
+        // Re-linking a routine that now covers more projects refreshes the projects its tasks start in.
+        const refreshed = existing && newRef.kind === 'automation' && newRef.projectIds
+          ? goal.routineRefs.map((ref) => (routineIdOf(ref) === rid ? { ...ref, projectIds: newRef.projectIds } : ref))
+          : undefined;
+        const routineRefs = refreshed ?? (existing ? goal.routineRefs : [...filtered, newRef]);
         target = { ...goal, routineRefs, updatedAt: at };
         return target;
       });

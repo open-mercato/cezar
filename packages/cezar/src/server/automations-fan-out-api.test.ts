@@ -1,0 +1,185 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { AutomationScriptFilesResponse } from '@open-mercato/cezar-contract';
+import { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
+import { AutomationStore } from '../automations/store.ts';
+import { GoalsStore } from '../managers/goals-store.ts';
+import { ManagerStore } from '../managers/store.ts';
+import { RunStore } from '../runs/store.ts';
+import type { RunManager } from '../workflows/run.ts';
+import { listProjects, registerProject } from '../workspace/projects.ts';
+import { apiRequest } from './loopback-request.testkit.ts';
+import { ProjectContexts } from './project-context.ts';
+import { createApp } from './server.ts';
+
+// A routine across projects through the real routes (spec 2026-12-16-multi-project-automations § 5, § 6).
+describe('automation API: a routine across projects', () => {
+  const dirs: string[] = [];
+  const cleanups: Array<() => Promise<void> | void> = [];
+  const saved = { home: process.env.CEZ_HOME, automations: process.env.CEZ_AUTOMATIONS, remote: process.env.CEZ_REMOTE, dryRun: process.env.CEZ_DRY_RUN };
+  let web: string;
+  let api: string;
+  let webId: string;
+  let apiId: string;
+  let store: RunStore;
+  let lifecycle: PrepareLifecycle;
+
+  const temp = (prefix: string) => { const dir = mkdtempSync(join(tmpdir(), prefix)); dirs.push(dir); return dir; };
+  const project = (dir: string, script: string) => {
+    mkdirSync(join(dir, '.ai/cezar'), { recursive: true });
+    mkdirSync(join(dir, 'scripts'), { recursive: true });
+    writeFileSync(join(dir, 'scripts/items.sh'), script);
+  };
+
+  beforeEach(async () => {
+    process.env.CEZ_HOME = temp('cezar-fan-out-home-');
+    delete process.env.CEZ_AUTOMATIONS;
+    delete process.env.CEZ_REMOTE;
+    // A launched item task must never reach a real agent CLI.
+    process.env.CEZ_DRY_RUN = '1';
+    web = temp('cezar-fan-out-web-');
+    api = temp('cezar-fan-out-api-');
+    project(web, 'echo \'[{"key":"w1"}]\'\n');
+    project(api, 'echo \'[{"key":"a1"}]\'\n');
+    webId = (await registerProject(web)).id;
+    apiId = (await registerProject(api)).id;
+    store = RunStore.open(join(web, '.ai/cezar'));
+    lifecycle = new PrepareLifecycle();
+  });
+  afterEach(async () => {
+    await lifecycle.shutdown();
+    // Drains every task a test started before its folders go (a dry-run item task may still be writing).
+    for (const cleanup of cleanups.splice(0)) await cleanup();
+    store.flush();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    for (const [key, name] of [['home', 'CEZ_HOME'], ['automations', 'CEZ_AUTOMATIONS'], ['remote', 'CEZ_REMOTE'], ['dryRun', 'CEZ_DRY_RUN']] as const) {
+      if (saved[key] === undefined) delete process.env[name];
+      else process.env[name] = saved[key];
+    }
+  });
+
+  /** One routine across both projects, stored in the first, paused until its script is approved. */
+  const routine = () => AutomationStore.open(join(web, '.ai/cezar')).create({
+    name: 'Self-review', enabled: false, kind: 'schedule', schedule: { type: 'daily', hour: 4, minute: 0 },
+    task: { prompt: 'Review {{item.key}}' },
+    prepare: { run: 'bash scripts/items.sh', output: 'json', fanOut: 'items', maxItemsPerRound: 2 },
+    projects: [webId, apiId],
+  }, 'self-review');
+  let contexts: ProjectContexts;
+  const app = () => {
+    contexts = new ProjectContexts({ listProjects });
+    const built = contexts;
+    cleanups.push(() => built.shutdownAll());
+    return createApp({ repoRoot: web, bootProjectId: webId, store, manager: {} as RunManager, version: 'test', contexts, prepareLifecycle: lifecycle });
+  };
+  const json = (body: unknown, method = 'POST'): RequestInit => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const read = async (server: ReturnType<typeof app>, path: string, init?: RequestInit) => {
+    const res = await apiRequest(server, path, init);
+    return { status: res.status, body: (await res.json()) as any };
+  };
+
+  it('shows each project\'s files, approves only what was shown, and starts from now', async () => {
+    routine();
+    const server = app();
+    const files = (await read(server, '/api/v1/automations/self-review/script')).body as AutomationScriptFilesResponse;
+    expect(files.files.map((file) => file.path)).toEqual(['scripts/items.sh']);
+    expect(files.projects).toEqual([expect.objectContaining({ projectId: apiId, files: [expect.objectContaining({ path: 'scripts/items.sh', content: 'echo \'[{"key":"a1"}]\'\n' })] })]);
+    const pins = (list: AutomationScriptFilesResponse['files']) => list.map(({ path, sha256 }) => ({ path, sha256 }));
+    const review = { revision: 1, pins: pins(files.files), pinsByProject: { [apiId]: pins(files.projects![0]!.files) } };
+
+    // The other project's file changed after it was shown: approval is refused.
+    writeFileSync(join(api, 'scripts/items.sh'), 'echo \'[{"key":"a2"}]\'\n');
+    const stale = await read(server, '/api/v1/automations/self-review/enable', json({ scriptReview: review }));
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toContain('Review the current script');
+
+    const fresh = (await read(server, '/api/v1/automations/self-review/script')).body as AutomationScriptFilesResponse;
+    const approved = await read(server, '/api/v1/automations/self-review/enable', json({
+      scriptReview: { revision: 1, pins: pins(fresh.files), pinsByProject: { [apiId]: pins(fresh.projects![0]!.files) } },
+    }));
+    expect(approved.status).toBe(200);
+    expect(approved.body.automation.prepare.pinsByProject[apiId]).toEqual(pins(fresh.projects![0]!.files));
+    const detail = await read(server, '/api/v1/automations/self-review');
+    expect(detail.body.state.itemsBaseline).toBe('pending');
+  });
+
+  it('keeps the per-item tasks through an edit that omits them, and starts from now when the edit turns it on', async () => {
+    routine();
+    const server = app();
+    const current = (await read(server, '/api/v1/automations/self-review')).body.automation;
+    const edited = await read(server, '/api/v1/automations/self-review', json({
+      expectedRevision: current.revision, name: 'Self-review my PRs', enabled: true, kind: 'schedule', schedule: current.schedule,
+      task: current.task, prepare: { run: 'bash scripts/items.sh' },
+    }, 'PUT'));
+    expect(edited.status).toBe(200);
+    expect(edited.body.automation.prepare).toMatchObject({ fanOut: 'items', output: 'json', maxItemsPerRound: 2, pinsByProject: { [apiId]: [expect.objectContaining({ path: 'scripts/items.sh' })] } });
+    expect((await read(server, '/api/v1/automations/self-review')).body.state.itemsBaseline).toBe('pending');
+  });
+
+  it('lets an edit that turns it on start with the backlog when asked', async () => {
+    routine();
+    const server = app();
+    const current = (await read(server, '/api/v1/automations/self-review')).body.automation;
+    const edited = await read(server, '/api/v1/automations/self-review', json({
+      expectedRevision: current.revision, name: current.name, enabled: true, kind: 'schedule', schedule: current.schedule,
+      task: current.task, prepare: { run: 'bash scripts/items.sh' }, startFromNow: false,
+    }, 'PUT'));
+    expect(edited.status).toBe(200);
+    expect(edited.body.automation).not.toHaveProperty('startFromNow');
+    expect((await read(server, '/api/v1/automations/self-review')).body.state?.itemsBaseline).toBeUndefined();
+  });
+
+  it('starts each item\'s task in the project that printed it', async () => {
+    routine();
+    const server = app();
+    const files = (await read(server, '/api/v1/automations/self-review/script')).body as AutomationScriptFilesResponse;
+    const pins = (list: AutomationScriptFilesResponse['files']) => list.map(({ path, sha256 }) => ({ path, sha256 }));
+    expect((await read(server, '/api/v1/automations/self-review/enable', json({
+      scriptReview: { revision: 1, pins: pins(files.files), pinsByProject: { [apiId]: pins(files.projects![0]!.files) } }, startFromNow: false,
+    }))).status).toBe(200);
+    expect((await read(server, '/api/v1/automations/self-review/run', { method: 'POST' })).status).toBe(202);
+    let launched: { runId?: string } | undefined;
+    for (let i = 0; i < 200 && !launched; i += 1) {
+      const rows = (await read(server, '/api/v1/automation-log?automationId=self-review')).body.records as Array<{ projectId?: string; runId?: string; itemKey?: string }>;
+      launched = rows.find((row) => row.projectId === apiId && row.itemKey === 'a1' && row.runId);
+      if (!launched) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(launched?.runId).toBeDefined();
+    // The task belongs to the api project's own store, not the one that stores the routine.
+    expect(contexts.peek(apiId)?.store.getRun(launched!.runId!)).toBeDefined();
+    expect(store.getRun(launched!.runId!)).toBeUndefined();
+    // Settle the dry-run task before afterEach removes its project folder.
+    expect(await contexts.peek(apiId)!.manager.cancelAndWait(launched!.runId!)).toBe(true);
+  }, 20_000);
+
+  it('settles a crash-left item receipt from the runs of a project that is not open yet', async () => {
+    routine();
+    // api's task for the item exists on its disk only; no context for api is ever built here.
+    writeFileSync(join(api, '.ai/cezar/runs.json'), JSON.stringify([{
+      id: 'api-run', title: 'Self-review', task: 'Review a1', workflow: 'quick-task', status: 'done', steps: [], tokensUsed: 0,
+      createdAt: '2026-12-01T04:00:00.000Z', automationTrigger: { automationId: 'self-review', automationRevision: 1, receiptId: 'in-api', occurrenceAt: '2026-12-01T04:00:00.000Z', trigger: 'schedule' },
+    }]));
+    const eventId = `item:${apiId}:a1`;
+    AutomationStore.open(join(web, '.ai/cezar')).appendReceipt({ receiptId: 'in-api', receiptKey: `self-review:${eventId}`, eventId, automationId: 'self-review', revision: 1, status: 'reserved', observedAt: '2026-12-01T04:00:00.000Z', updatedAt: '2026-12-01T04:00:00.000Z' });
+    const server = app();
+    await read(server, '/api/v1/automation-log/in-api/retry', { method: 'POST' });
+    expect(contexts.peek(apiId)).toBeUndefined();
+    expect(AutomationStore.open(join(web, '.ai/cezar')).receiptFor('self-review', eventId)).toMatchObject({ status: 'launched', runId: 'api-run' });
+  });
+
+  it('refuses Combine from a hosted cockpit, where scripts cannot be written', async () => {
+    const managers = new ManagerStore(() => {});
+    managers.mutate(() => [{
+      id: 'm1', name: 'Sample workspace', instructions: '', avatar: 0, projects: [webId, apiId], cronMinutes: 0, mergeProposals: 'chip', jobs: [],
+      createdAt: '2026-12-01T08:00:00.000Z', updatedAt: '2026-12-01T08:00:00.000Z',
+    }]);
+    const goal = new GoalsStore(() => {}).create('m1', { title: 'Review ready PRs' }, '2026-12-01T09:00:00.000Z');
+    const server = app();
+    process.env.CEZ_REMOTE = '1';
+    const refused = await read(server, `/api/v1/workspace/managers/m1/goals/${goal.id}/routines/combine`, json({ routineIds: [`automation:${webId}:a`, `automation:${apiId}:b`], script: 'template' }));
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toContain('local cockpit');
+  });
+});

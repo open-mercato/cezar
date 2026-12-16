@@ -38,7 +38,7 @@ import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { useNavigate } from '@/lib/project-router'
 
 import { hasPendingWork, PendingWorkDialog } from './pending-work-dialog'
-import { ScriptReview, scriptReviewOf } from './script-review'
+import { ScriptReview, scriptReviewBlocked, scriptReviewOf } from './script-review'
 import type { AutomationActions } from './use-automations'
 
 /**
@@ -189,11 +189,13 @@ function ApproveScriptDialog({ automation, actions, onClose }: { automation: Aut
     queryFn: () => getAutomationScript(automation.id, projectId),
     refetchOnMount: 'always',
   })
+  // A project of a routine across projects that could not be read: approval waits, as in the routine sheet.
+  const blocked = scriptReviewBlocked(files.data?.projects)
   const approve = async () => {
-    if (!files.isSuccess || files.isFetching || actions.busy) return
+    if (!files.isSuccess || files.isFetching || actions.busy || blocked) return
     setError(undefined)
     try {
-      await actions.toggleEnabled(automation, scriptReviewOf(automation.revision, files.data.files))
+      await actions.toggleEnabled(automation, scriptReviewOf(automation.revision, files.data.files, files.data.projects))
       onClose()
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure))
@@ -207,13 +209,13 @@ function ApproveScriptDialog({ automation, actions, onClose }: { automation: Aut
           <AlertDialogTitle>Enable “{automation.name}”?</AlertDialogTitle>
           <AlertDialogDescription>Review the saved command and its repository files before enabling.</AlertDialogDescription>
         </AlertDialogHeader>
-        {files.data && automation.prepare ? <ScriptReview command={automation.prepare.run} files={files.data.files} /> : null}
+        {files.data && automation.prepare ? <ScriptReview command={automation.prepare.run} files={files.data.files} {...(files.data.projects ? { projects: files.data.projects } : {})} /> : null}
         {files.isPending ? <p className="text-meta text-muted-foreground">Reading repository files…</p> : null}
         {files.isError ? <p role="alert" className="text-meta text-danger">{files.error.message} <button type="button" className="underline" onClick={() => void files.refetch()}>Reload files</button></p> : null}
         {error ? <p role="alert" className="text-meta text-danger">{error}</p> : null}
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <Button type="button" disabled={!files.isSuccess || files.isFetching || actions.busy} onClick={() => void approve()}>Approve script</Button>
+          <Button type="button" disabled={!files.isSuccess || files.isFetching || actions.busy || Boolean(blocked)} onClick={() => void approve()}>Approve script</Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

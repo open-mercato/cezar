@@ -290,6 +290,23 @@ describe('goal routine checklist', () => {
     expect(summary.checklist?.mine).toEqual(goal.checklist.mine);
   });
 
+  it('shows a combined routine’s task that started in another covered project (spec 2026-12-16 § 5)', () => {
+    const other = 'second';
+    const wide = { ...manager, projects: [projectId, other] } satisfies Manager;
+    const current = { ...goal, routineRefs: [{ kind: 'automation', projectId, automationId: 'auto-1', projectIds: [projectId, other], linkedAt: opened }] } satisfies Goal;
+    const item = run('item-task', { automationTrigger: { automationId: 'auto-1', automationRevision: 1, receiptId: 'rc-1', trigger: 'schedule', occurrenceAt: opened } } as Partial<RunRecord>);
+    const stray = run('stray-task');
+    const logs = [
+      { seq: 1, ts: opened, automationId: 'auto-1', revision: 1, result: 'launched', runId: item.id, receiptId: 'rc-1', projectId: other, itemKey: prUrl },
+      { seq: 2, ts: opened, automationId: 'auto-1', revision: 1, result: 'launched', runId: stray.id, projectId: other, itemKey: 'k' },
+    ] satisfies AutomationLogRecord[];
+    const input = goalRoutineInput(wide, current, []);
+    expect([...input.projectIds]).toEqual(expect.arrayContaining([projectId, other]));
+    const runs = new Map([[projectId, new Map<string, RunRecord>()], [other, new Map([[item.id, item], [stray.id, stray]])]]);
+    const matches = goalRoutineTasks(wide, input, runs, new Map([[projectId, logs]]));
+    expect(matches.map((match) => match.ref)).toEqual([{ projectId: other, runId: item.id }]);
+  });
+
   it('updates repeated concrete evidence and resolves only an explicitly verified action from the same routine', () => {
     const action = { state: 'action', key: 'library-renewal', title: 'Renew the community library card', evidence: 'The card expires Friday.' } as const;
     const occurred = (minutes: number) => new Date(Date.parse(opened) + minutes * 60_000).toISOString();

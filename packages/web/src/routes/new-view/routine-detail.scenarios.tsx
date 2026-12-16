@@ -59,13 +59,23 @@ const log: AutomationLogResponse = {
   retryableReceiptIds: ['audit-2'], runs: {},
 }
 const project = { id: PROJECT, name: 'Widget kit' }
+const OTHER = 'gadget-kit'
+const otherProject = { id: OTHER, name: 'Gadget kit' }
+// Attach and Combine (spec 2026-12-16-multi-project-automations): the same script routine in two projects.
+const review = (id: string, projectId: string, goalId: string | null): ReadModelRoutine => ({
+  ...task, id: `automation:${projectId}:${id}`, goalId, name: 'Review next ready PR', reportMode: 'failure',
+  source: { kind: 'automation', projectId, automationId: id, automationKind: 'schedule' },
+  trigger: { kind: 'schedule', schedules: [{ type: 'daily', hour: 9, minute: 0 }], label: 'every day at 09:00' },
+  target: { kind: 'run-task', projectId, workflow: 'quick-task', prompt: 'Self-review {{script.json.url}}', prepareMode: 'script-agent', prepareRun: 'bash scripts/next-ready-pr.sh' },
+})
+const READY_GOAL = { title: 'Review ready PRs', purpose: 'Every ready PR gets a self-review first.' }
 const actions: RoutineActions = {
   busy: false, setOn: async () => {}, runNow: async () => {}, remove: async () => {},
   createJob: async () => job.id, createAutomation: async () => task.id, setGoal: async () => {},
   setReport: async () => {}, edit: async () => {}, moveToProject: async () => task.id,
 }
 
-function Preview({ selected, editAction = false, demo = 'edit' }: { selected?: string; editAction?: boolean; demo?: 'edit' | 'new' | 'preview' | 'log' | 'approval' }) {
+function Preview({ selected, editAction = false, demo = 'edit', goal }: { selected?: string; editAction?: boolean; demo?: 'edit' | 'new' | 'preview' | 'log' | 'approval' | 'combine'; goal?: { title: string; purpose?: string } }) {
   const phone = useMediaQuery(PHONE_QUERY)
   const [actionOpen, setActionOpen] = useState(editAction)
   const data: WorkspaceRoutines = {
@@ -75,7 +85,9 @@ function Preview({ selected, editAction = false, demo = 'edit' }: { selected?: s
   useEffect(() => {
     if (demo === 'edit' || demo === 'approval') return
     const frame = requestAnimationFrame(() => {
-      if (demo === 'new') {
+      if (demo === 'combine') {
+        document.querySelector<HTMLButtonElement>('[data-slot="goal-routine-combine-hint"]')?.click()
+      } else if (demo === 'new') {
         Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="routine-sentence"] button'))
           .find(button => button.textContent === 'ask the manager')?.click()
       } else if (demo === 'preview') {
@@ -90,8 +102,8 @@ function Preview({ selected, editAction = false, demo = 'edit' }: { selected?: s
   return (
     <NewViewPhoneProvider value={phone}>
         <main className="mx-auto min-h-[720px] max-w-3xl p-4 sm:p-8">
-          <h1 className="mb-4 text-xl font-semibold">Keep dependencies current</h1>
-          <GoalRoutines manager={WORKSPACE} goalId={GOAL} />
+          <h1 className="mb-4 text-xl font-semibold">{goal?.title ?? 'Keep dependencies current'}</h1>
+          <GoalRoutines manager={WORKSPACE} goalId={GOAL} {...(goal ? { goal } : {})} />
         </main>
         {selected ? <RoutineSheet workspace={WORKSPACE} data={data} actions={actions} selected={selected} editAction={actionOpen} onCloseAction={() => setActionOpen(false)} goalId={GOAL} attention={null} onOpen={() => {}} onClose={() => {}} onShowOverlap={() => {}} /> : null}
     </NewViewPhoneProvider>
@@ -118,8 +130,8 @@ export default defineScenarios({
       return { receiptId: 'audit-2', preparing: true }
     }
     if (path === '/workflows') return { workflows: [{ name: 'quick-task', description: 'Review the findings in a project worktree.', steps: [{ id: 'review', kind: 'agent', name: 'Review findings' }], capabilities: {} }], issues: [] }
-    if (path === '/projects') return { projects: [project] }
-    if (path.endsWith('/routines')) return { routines: [script, job] }
+    if (path === '/projects') return { projects: [project, otherProject] }
+    if (path.endsWith('/routines')) return queryClient.getQueryData(goalQueryKeys.routines(WORKSPACE.id)) ?? { routines: [script, job] }
     if (path.endsWith('/goals')) return { goals: [] }
     return undefined
   },
@@ -128,6 +140,14 @@ export default defineScenarios({
       client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [script, job] })
       client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })
     }, render: () => <Preview /> },
+    { id: 'attach', label: 'A routine in no goal that does this goal’s work', group: 'Goal', seed: client => {
+      client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [review('web', PROJECT, GOAL), review('api', OTHER, null)] })
+      client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })
+    }, render: () => <Preview goal={READY_GOAL} /> },
+    { id: 'combine', label: 'Combine two per-project routines', group: 'Goal', seed: client => {
+      client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [review('web', PROJECT, GOAL), review('api', OTHER, GOAL)] })
+      client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })
+    }, render: () => <Preview goal={READY_GOAL} demo="combine" /> },
     { id: 'new', label: 'Choose what a new routine runs', group: 'Editor', render: () => <Preview selected="new" demo="new" /> },
     { id: 'edit', label: 'Edit and preview an existing script', group: 'Editor', seed: client => {
       client.setQueryData([PROJECT, 'routine-automation', 'audit'], automation)

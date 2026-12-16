@@ -64,6 +64,7 @@ export * from './goal-item-removal.ts';
 export * from './goal-checklist-order.ts';
 export * from './goal-checklist-title.ts';
 export * from './routines.ts';
+export * from './routine-goal-fit.ts';
 export * from './new-view-setup.ts';
 export * from './migration-sort.ts';
 export * from './native-shell.ts';

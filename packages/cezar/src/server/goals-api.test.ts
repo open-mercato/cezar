@@ -26,6 +26,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
   let goalsStore: GoalsStore;
   let automationEnabled: Record<string, boolean>;
   let app: ReturnType<typeof goalsRoutinesRoutes>;
+  let baseDeps: GoalsRoutesDeps;
   const goalWriteRefusal = vi.fn<GoalsRoutesDeps['goalWriteRefusal']>();
   const projectSources = vi.fn<GoalsRoutesDeps['projectSources']>();
   const deliverReview = vi.fn<NonNullable<ReviewPublishDeps['deliver']>>();
@@ -94,7 +95,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     deliverReview.mockReset().mockResolvedValue(undefined);
     reviewEvidence.mockReset().mockResolvedValue({});
     projectSources.mockReset().mockResolvedValue([{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }]);
-    app = goalsRoutinesRoutes({
+    baseDeps = {
       requireManagers: async (_c, next) => {
         await next();
       },
@@ -126,6 +127,30 @@ describe('goalsRoutinesRoutes HTTP API', () => {
         verify: async (_receipt, url) => url,
       }),
       now: () => new Date('2026-12-01T12:00:00.000Z'),
+    };
+    app = goalsRoutinesRoutes(baseDeps);
+  });
+
+  describe('routines across projects (spec 2026-12-16-multi-project-automations)', () => {
+    it('refuses Combine in a read-only watch turn before combining anything', async () => {
+      const combineRoutines = vi.fn<NonNullable<GoalsRoutesDeps['combineRoutines']>>();
+      app = goalsRoutinesRoutes({ ...baseDeps, combineRoutines });
+      const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+      goalWriteRefusal.mockReturnValueOnce({ error: 'a watch check is read-only', status: 409 });
+      const refused = await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines/combine`, { method: 'POST', body: { routineIds: ['automation:p1:a1', 'automation:p2:b1'], script: 'template' }, token: 'watch-token' });
+      expect(refused).toEqual({ status: 409, body: { error: 'a watch check is read-only' } });
+      expect(combineRoutines).not.toHaveBeenCalled();
+    });
+
+    it('makes the goal the report target when a project routine is filed under it', async () => {
+      const routineLinked = vi.fn<NonNullable<GoalsRoutesDeps['routineLinked']>>(async () => {});
+      app = goalsRoutinesRoutes({ ...baseDeps, routineLinked });
+      const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+      const linked = await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines`, { method: 'POST', body: { kind: 'automation', projectId: 'p1', automationId: 'a1' } });
+      expect(linked.status).toBe(200);
+      expect(routineLinked).toHaveBeenCalledWith('m1', 'p1', 'a1');
+      await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines`, { method: 'POST', body: { kind: 'manager-job', jobId: 'j1' } });
+      expect(routineLinked).toHaveBeenCalledTimes(1);
     });
   });
 

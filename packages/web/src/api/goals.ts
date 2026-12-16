@@ -24,6 +24,8 @@ import {
   type GoalTryVerdictInput,
   type GoalItemDoneInput,
   type GoalItemReopenResponse,
+  type CombineGoalRoutinesInput,
+  type CombineGoalRoutinesResponse,
   type LinkGoalRoutineInput,
   type LinkGoalTaskInput,
   type ManagerMemoryResponse,
@@ -343,6 +345,18 @@ export async function linkRoutineToGoal(
   return unwrap(
     await managers()[':id'].goals[':goalId'].routines.$post({ param: goalParam(managerId, goalId), json: input }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/routines`),
+  )
+}
+
+/** Combine per-project script routines of this goal into one routine across projects (spec 2026-12-16 § 6). */
+export async function combineGoalRoutines(
+  managerId: string,
+  goalId: string,
+  input: CombineGoalRoutinesInput,
+): Promise<CombineGoalRoutinesResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].routines.combine.$post({ param: goalParam(managerId, goalId), json: input }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/routines/combine`),
   )
 }
 
