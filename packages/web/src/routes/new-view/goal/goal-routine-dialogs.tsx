@@ -51,13 +51,19 @@ export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, 
     else next.add(id)
     return next
   })
+  // The loop has gaps between moves, so one flag holds every button until the whole attach settles.
+  const [saving, setSaving] = useState(false)
   const attach = async () => {
+    if (saving) return
+    setSaving(true)
     try {
       for (const routine of picked) await actions.setGoal(routine, goalId)
       toast(picked.length === 1 ? `“${picked[0]!.title}” is in “${goalTitle}”.` : `${picked.length} routines are in “${goalTitle}”.`)
       onOpenChange(false)
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not add the routines', { tone: 'danger' })
+    } finally {
+      setSaving(false)
     }
   }
   return (
@@ -91,7 +97,7 @@ export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, 
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-ui font-medium">{routine.title}</span>
                 <span className="block text-meta text-muted-foreground">
-                  {routine.project} is not in this workspace{onConnect ? <> · <button type="button" data-slot="goal-routine-attach-connect" disabled={actions.busy || connecting} onClick={() => onConnect(routine.projectId)} className="font-medium text-primary hover:underline">Connect it</button></> : null}
+                  {routine.project} is not in this workspace{onConnect ? <> · <button type="button" data-slot="goal-routine-attach-connect" disabled={actions.busy || saving || connecting} onClick={() => onConnect(routine.projectId)} className="font-medium text-primary hover:underline">Connect it</button></> : null}
                 </span>
               </span>
             </div>
@@ -102,7 +108,7 @@ export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, 
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-ui font-medium">{project.project}</span>
                 <span className="block text-meta text-muted-foreground">
-                  Not in this workspace, no routines yet{onConnect ? <> · <button type="button" data-slot="goal-routine-attach-connect" disabled={actions.busy || connecting} onClick={() => onConnect(project.projectId)} className="font-medium text-primary hover:underline">Connect it</button></> : null}
+                  Not in this workspace, no routines yet{onConnect ? <> · <button type="button" data-slot="goal-routine-attach-connect" disabled={actions.busy || saving || connecting} onClick={() => onConnect(project.projectId)} className="font-medium text-primary hover:underline">Connect it</button></> : null}
                 </span>
               </span>
             </div>
@@ -121,7 +127,7 @@ export function AttachRoutinesDialog({ open, onOpenChange, goalTitle, routines, 
           ) : <span />}
           <div className="flex gap-2">
             <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button size="sm" data-slot="goal-routine-attach-confirm" disabled={actions.busy || picked.length === 0} onClick={() => void attach()}>Add to this goal</Button>
+            <Button size="sm" data-slot="goal-routine-attach-confirm" disabled={actions.busy || saving || picked.length === 0} onClick={() => void attach()}>Add to this goal</Button>
           </div>
         </DialogFooter>
       </DialogContent>

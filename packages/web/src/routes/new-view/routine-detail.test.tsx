@@ -390,6 +390,58 @@ describe('new routine', () => {
     expect(validate).toHaveBeenCalledWith({ schedules: [{ type: 'daily', hour: 10 }], timeZone: 'Asia/Tokyo' }, 'Asia/Tokyo')
   })
 
+  it('ignores a second Serves pick while the first one saves (item-86662e)', async () => {
+    const actions = mockActions()
+    let finish!: () => void
+    vi.mocked(actions.setGoal).mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve }))
+    open(brief(), actions)
+    await pick('The goal it serves', 'The workspace itself')
+    await waitFor(() => expect(actions.setGoal).toHaveBeenCalledTimes(1))
+    const picker = screen.getByLabelText('The goal it serves')
+    expect(picker.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(picker)
+    expect(screen.queryAllByRole('option')).toHaveLength(0)
+    expect(actions.setGoal).toHaveBeenCalledTimes(1)
+    await act(async () => finish())
+    await waitFor(() => expect(screen.getByLabelText('The goal it serves').hasAttribute('disabled')).toBe(false))
+  })
+
+  it('creates one recurring goal however often the pick repeats while it saves (item-86662e)', async () => {
+    const actions = mockActions()
+    let made!: (value: Awaited<ReturnType<typeof createGoal>>) => void
+    vi.mocked(createGoal).mockClear()
+    vi.mocked(createGoal).mockImplementationOnce(() => new Promise((resolve) => { made = resolve }))
+    open(brief(), actions)
+    await pick('The goal it serves', 'A new recurring goal for it')
+    expect(screen.getByLabelText('The goal it serves').hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByLabelText('The goal it serves'))
+    expect(screen.queryAllByRole('option')).toHaveLength(0)
+    await act(async () => made({ goal: { id: 'g-new', title: 'New' } } as Awaited<ReturnType<typeof createGoal>>))
+    await waitFor(() => expect(actions.setGoal).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), 'g-new'))
+    expect(createGoal).toHaveBeenCalledTimes(1)
+    expect(actions.setGoal).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps Add the routine off from create to link, so a second click adds nothing (item-86662e)', async () => {
+    const actions = mockActions()
+    let linked!: () => void
+    vi.mocked(actions.setGoal).mockImplementationOnce(() => new Promise<void>((resolve) => { linked = resolve }))
+    vi.mocked(createGoal).mockClear()
+    const onOpen = vi.fn()
+    open(brief(), actions, onOpen, 'new')
+    fireEvent.change(screen.getByLabelText('What should the manager do each time?'), { target: { value: 'check my PRs' } })
+    const add = document.querySelector('[data-slot="routine-create"]') as HTMLButtonElement
+    fireEvent.click(add)
+    await waitFor(() => expect(actions.setGoal).toHaveBeenCalledTimes(1))
+    expect(add.disabled).toBe(true)
+    fireEvent.click(add)
+    await act(async () => linked())
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith('job:x'))
+    expect(actions.createJob).toHaveBeenCalledTimes(1)
+    expect(createGoal).toHaveBeenCalledTimes(1)
+    expect(actions.setGoal).toHaveBeenCalledTimes(1)
+  })
+
   it('retries only the filing after a failed link, never adding the routine twice', async () => {
     const actions = mockActions()
     vi.mocked(actions.setGoal).mockRejectedValueOnce(new Error('Goal link failed.'))
