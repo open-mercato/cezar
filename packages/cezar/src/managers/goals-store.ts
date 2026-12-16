@@ -77,6 +77,14 @@ interface GoalRow {
   goal?: Goal;
 }
 
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
+
 function mergeGoalRow(row: GoalRow): Record<string, unknown> {
   if (!row.goal) return row.raw;
   const extras = Object.fromEntries(Object.entries(row.raw).filter(([key]) => !(key in goalSchema.shape)));
@@ -363,15 +371,38 @@ export class GoalsStore {
     }
   }
 
+  /** Parsed goals.json per workspace, reused while the file is unchanged: a goal page, the goal
+   *  list and every followed task's change read it many times a second. Writes replace the file
+   *  (tmp + rename), so its identity changes with every save. Callers never mutate a goal in place
+   *  (`mutate` and `sameGoal` already rely on that); tests freeze the cached rows to keep it so. */
+  private readonly rowsCache = new Map<string, { signature: string; read: { file: Record<string, unknown>; rows: GoalRow[]; corrupt: false } }>();
+
   private readRows(managerId: string): { file: Record<string, unknown>; rows: GoalRow[]; corrupt: boolean } {
     const path = this.goalsPath(managerId);
-    if (!existsSync(path)) return { file: { version: 1 }, rows: [], corrupt: false };
+    // One descriptor for the signature and the content, so both describe the same file.
+    let fd: number;
+    try {
+      fd = openSync(path, 'r');
+    } catch (error) {
+      this.rowsCache.delete(path);
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { file: { version: 1 }, rows: [], corrupt: false };
+      this.warnOnce(`[cezar] ${path} is unreadable; goals start empty`);
+      return { file: { version: 1 }, rows: [], corrupt: true };
+    }
+    let signature: string;
     let parsed: z.infer<typeof goalsFileSchema>;
     try {
-      parsed = goalsFileSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
+      const stat = fstatSync(fd);
+      signature = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+      const hit = this.rowsCache.get(path);
+      if (hit?.signature === signature) return hit.read;
+      this.rowsCache.delete(path);
+      parsed = goalsFileSchema.parse(JSON.parse(readFileSync(fd, 'utf8')));
     } catch {
       this.warnOnce(`[cezar] ${path} is unreadable; goals start empty`);
       return { file: { version: 1 }, rows: [], corrupt: true };
+    } finally {
+      closeSync(fd);
     }
     const { goals, ...file } = parsed;
     const rows = goals.flatMap((entry): GoalRow[] => {
@@ -380,7 +411,9 @@ export class GoalsStore {
       if (!result.success) this.warnOnce(`[cezar] ${path}: skipped an invalid goal entry`);
       return [{ raw: entry as Record<string, unknown>, ...(result.success ? { goal: dedupeGoalChecklist(result.data) } : {}) }];
     });
-    return { file: { version: 1, ...file }, rows, corrupt: false };
+    const read = { file: { version: 1, ...file }, rows, corrupt: false as const };
+    this.rowsCache.set(path, { signature, read: process.env.VITEST ? deepFreeze(read) : read });
+    return read;
   }
 
   list(managerId: string): Goal[] {
