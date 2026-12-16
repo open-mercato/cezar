@@ -542,7 +542,7 @@ describe('review recovery actions', () => {
       return { task: 'widget/quoted-review', headSha };
     });
     const service = createReviewPublishReceipts({ ...deps, publish, redo });
-    deps.persist(scope, managerMessageSchema.parse(quoted));
+    deps.persist(scope, managerMessageSchema.parse(quoted) as Parameters<ReviewPublishDeps['persist']>[1]);
     const current = receiptFrom(await service.mutate(scope, preset, authorize));
     await vi.waitFor(() => expect(receiptFrom({ message: deps.goalMessage(scope)! })).toMatchObject({ status: 'failed' }));
     const op = { operation: 'redo', attemptId: current.attemptId! } as const;

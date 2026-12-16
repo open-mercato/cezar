@@ -164,9 +164,11 @@ export function unresolvedReviewComments(
 export type ReviseDraft = { id?: string | undefined; file?: string | undefined; line?: number | undefined; body: string };
 
 /** Revise (item-c419f8): a quick re-review of only the diff since the reviewed head, re-asked on the same card. */
-export function reviseStaleCommentsRequest({ prUrl, headSha, fromHeadSha, staleComments, cardId, drafts }: {
+export function reviseStaleCommentsRequest({ prUrl, headSha, fromHeadSha, staleComments, cardId, drafts, workflowAsks }: {
   prUrl: string; headSha: string; fromHeadSha?: string | undefined; staleComments?: readonly string[] | undefined;
   cardId?: string | undefined; drafts?: readonly ReviseDraft[] | undefined;
+  /** A new review task's objective: every step reads it, so it never mentions asking; the judge asks on its own. */
+  workflowAsks?: true;
 }) {
   const range = fromHeadSha && fromHeadSha.toLowerCase() !== headSha.toLowerCase();
   return [
@@ -177,8 +179,36 @@ export function reviseStaleCommentsRequest({ prUrl, headSha, fromHeadSha, staleC
     ...(staleComments?.length ? [`These selected comments no longer match the pull request diff, so nothing was posted: ${staleComments.join(', ')}.`] : []),
     ...(drafts?.length ? ['The card\'s current drafts:', ...drafts.map((draft) => `- ${draft.id ? `[${draft.id}] ` : ''}${draft.file ? `${draft.file}${draft.line ? `:${draft.line}` : ''}: ` : ''}${draft.body.replace(/\s+/g, ' ').slice(0, 240)}`)] : []),
     'Keep each comment that still applies, with its draft id. Move or edit one whose code changed, drop one the changes made obsolete, and add new comments only for problems in the new changes. Update the review body to match.',
-    `Ask again with CEZ:ASK on the SAME card id${cardId ? ` "${cardId}"` : ''} with a new "preview" holding the updated comments and body, and "reviewHeadSha": "${headSha}".`,
+    ...(workflowAsks ? [
+      'Each reviewer reports findings only. The final verdict step writes the draft comments.',
+      'Keep the review read-only. Do not post anything to GitHub.',
+    ] : []),
+  ].concat(workflowAsks ? [] : [
+    `Then ask again on the SAME card id${cardId ? ` "${cardId}"` : ''}: end your reply with ONE line, outside any code block, of exactly this shape:`,
+    ...reviewAskShape(prUrl, headSha, cardId),
+  ]).join('\n');
+}
+
+function reviewAskShape(prUrl: string, headSha: string, cardId: string | undefined) {
+  return [
+    `CEZ:ASK ${JSON.stringify({
+      ...(cardId ? { id: cardId } : {}),
+      questions: [{ header: 'Review', question: `Post the revised review of ${prUrl}?`, multiSelect: false,
+        options: [{ label: 'Post selected', description: 'Post the checked comments and body.' }, { label: 'Don’t post', description: 'Keep the drafts local.' }] }],
+      preview: { kind: 'review', prUrl, reviewHeadSha: headSha, summary: '<one line>', recommendation: { state: 'comment', reason: '<why>' },
+        body: '<review body>', items: [{ id: '<draft id>', file: '<path>', line: 1, side: 'RIGHT', body: '<comment>' }] },
+    })}`,
+    'Fill in the placeholders, pick the recommendation state (comment, approve or request-changes), and list every comment you keep or add in "items".',
     'Keep the review read-only. Do not post anything to GitHub.',
+  ];
+}
+
+/** A Revise review that finished without asking: one turn to put its verdict's drafts on the card (item-c419f8). */
+export function reviewDraftsAskRequest({ prUrl, headSha, cardId }: { prUrl: string; headSha: string; cardId?: string | undefined }) {
+  return [
+    `Put the draft comments from your verdict on ${prUrl} on the review card now. Do not review again.`,
+    'End your reply with ONE line, outside any code block, of exactly this shape:',
+    ...reviewAskShape(prUrl, headSha, cardId),
   ].join('\n');
 }
 

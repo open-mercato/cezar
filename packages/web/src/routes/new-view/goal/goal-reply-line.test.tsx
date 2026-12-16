@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   closed: [] as unknown[],
   goalMessages: [] as unknown[],
   answer: vi.fn(async (key: string) => ({ key, closed: { reason: 'answered' } })),
+  markAnswering: vi.fn(),
   goalReceipt: vi.fn(async (_client: unknown, _workspaceId: string, _goalId: string, messageId: string) => ({
     message: { id: messageId, seq: 1, at: '2026-12-04T00:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [] },
   })),
@@ -34,6 +35,7 @@ vi.mock('@/api/questions', async (load) => ({
   useQuestions: () => ({ data: { open: api.open, closed: api.closed, counts: { live: 0, older: 0 }, olderAfterDays: 7 } }),
   answerQuestion: api.answer,
   settleQuestion: vi.fn(),
+  markAnswering: api.markAnswering,
 }))
 vi.mock('@/api/goals', async (load) => ({
   ...(await load<object>()),
@@ -910,6 +912,7 @@ describe('a publish refused for stale comments (#2818)', () => {
   } as unknown as Decision
 
   it('warns in the card, marks the obsolete comment and leads with Revise, with no separate receipt box', async () => {
+    api.markAnswering.mockClear()
     renderLine(stale)
     expect(document.querySelector('[data-slot="goal-review-receipt"]')).toBeNull()
     const warning = document.querySelector('[data-slot="ask-preview-stale"]')!.textContent
@@ -922,6 +925,9 @@ describe('a publish refused for stale comments (#2818)', () => {
     expect(buttons).not.toContain('ask-rereview')
     fireEvent.click(screen.getByRole('button', { name: 'Revise comments for the new changes' }))
     await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'redo', attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e' }))
+    // The card stays in the stack to show its working state (item-c419f8).
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Revise comments for the new changes' }).hasAttribute('disabled')).toBe(false))
+    expect(api.markAnswering).not.toHaveBeenCalledWith(expect.anything(), true)
   })
 
   it('starts the obsolete comment unticked and keeps the rest', () => {
