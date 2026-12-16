@@ -354,6 +354,40 @@ esac
     })
   })
 
+  it('lets an explicit allow_untrusted win over the per-platform default: a prerelease, never stable', () => {
+    const trust = step(workflow().jobs.publish.steps, 'Check how every installer was signed')
+    const override = trust.run.indexOf('if [ "$PLAN" != "stable" ] && [ "$ALLOW_UNTRUSTED" = "true" ]; then PLAN=untrusted; fi')
+    expect(override).toBeGreaterThan(trust.run.indexOf('PLAN=$(node'))
+    expect(override).toBeLessThan(trust.run.indexOf('case "$PLAN" in'))
+
+    const run = (allowUntrusted, windows = 'test-signed') => {
+      const dir = mkdtempSync(path.join(tmpdir(), 'desktop-trust-'))
+      try {
+        const outputs = path.join(dir, 'outputs')
+        const script = path.join(dir, 'step.sh')
+        writeFileSync(script, trust.run)
+        const result = spawnSync('bash', ['-e', script], {
+          cwd: root,
+          encoding: 'utf8',
+          env: {
+            PATH: process.env.PATH, GITHUB_OUTPUT: outputs, GITHUB_STEP_SUMMARY: path.join(dir, 'summary'),
+            WINDOWS: windows, MACOS_AARCH64: 'developer-id', MACOS_X86_64: 'developer-id',
+            ALLOW_UNTRUSTED: allowUntrusted, SKIP_UNTRUSTED: 'true',
+          },
+        })
+        return { status: result.status, outputs: readFileSync(outputs, 'utf8') }
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+    // allow_untrusted with the default skip_untrusted_platforms: a prerelease that keeps every platform.
+    expect(run('true')).toEqual({ status: 0, outputs: 'trusted=false\nexcluded=\n' })
+    // Without it, the default ships the trusted platforms as the stable release.
+    expect(run('false')).toEqual({ status: 0, outputs: 'trusted=true\nexcluded=windows\n' })
+    // A fully trusted build stays stable whatever allow_untrusted says.
+    expect(run('true', 'trusted')).toEqual({ status: 0, outputs: 'trusted=true\nexcluded=\n' })
+  })
+
   it('never re-releases a published version in place', () => {
     const create = step(workflow().jobs.prepare.steps, 'Create the draft release').run
 
