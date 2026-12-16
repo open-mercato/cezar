@@ -260,7 +260,12 @@ import { discoverClaudeModels } from '../core/claude-model-catalog.ts';
 import { discoverCodexModels } from '../core/codex-model-catalog.ts';
 import { discoverCursorModels } from '../core/cursor-model-catalog.ts';
 import { discoverAntigravityModels } from '../core/antigravity-model-catalog.ts';
-import { discoverOpencodeModels } from '../core/opencode-model-catalog.ts';
+import { discoverOpencodeModels, resolveOpencodeExecutable } from '../core/opencode-model-catalog.ts';
+import { resolveClaudeExecutable } from '../core/claude-cli-runner.ts';
+import { resolveCodexExecutable } from '../core/codex-app-server-transport.ts';
+import { resolveJunieExecutable } from '../core/junie-acp-transport.ts';
+import { resolveKimiExecutable } from '../core/kimi-runner.ts';
+import { isMacOsQuarantined, macOsQuarantineHint } from '../core/macos-quarantine.ts';
 import { discoverJunieModels } from '../core/junie-model-catalog.ts';
 import { discoverKimiModels } from '../core/kimi-model-catalog.ts';
 import {
@@ -1706,15 +1711,20 @@ export function createAppParts(deps: ServerDeps) {
   };
   const bootRootIdentity = projectFilesystemIdentity(bootRoot);
   const bootDataDir = join(bootRoot, '.ai/cezar');
+  // Page loads request catalogs unasked, so they get the probes' quarantine guard (#2801).
+  const quarantineBlock = (executable: () => string) => (): string | null => {
+    const bin = executable();
+    return isMacOsQuarantined(bin) ? macOsQuarantineHint(bin) : null;
+  };
   const modelCatalog = deps.modelCatalog ?? new RunnerModelCatalog({
     adapters: {
-      claude: { discover: () => discoverClaudeModels({ cwd: bootRoot }) },
-      codex: { discover: () => discoverCodexModels({ cwd: bootRoot }) },
-      opencode: { discover: () => discoverOpencodeModels({ cwd: bootRoot }) },
-      junie: { discover: () => discoverJunieModels({ cwd: bootRoot }) },
-      cursor: { discover: () => discoverCursorModels() },
-      antigravity: { discover: () => discoverAntigravityModels() },
-      kimi: { discover: () => discoverKimiModels() },
+      claude: { discover: () => discoverClaudeModels({ cwd: bootRoot }), blocked: quarantineBlock(() => resolveClaudeExecutable()) },
+      codex: { discover: () => discoverCodexModels({ cwd: bootRoot }), blocked: quarantineBlock(() => resolveCodexExecutable()) },
+      opencode: { discover: () => discoverOpencodeModels({ cwd: bootRoot }), blocked: quarantineBlock(() => resolveOpencodeExecutable()) },
+      junie: { discover: () => discoverJunieModels({ cwd: bootRoot }), blocked: quarantineBlock(() => resolveJunieExecutable()) },
+      cursor: { discover: () => discoverCursorModels(), blocked: quarantineBlock(() => resolveCursorAgentBin()) },
+      antigravity: { discover: () => discoverAntigravityModels(), blocked: quarantineBlock(() => resolveAntigravityBin()) },
+      kimi: { discover: () => discoverKimiModels(), blocked: quarantineBlock(() => resolveKimiExecutable()) },
     },
   });
   // Bookkeeping calls pick their cheap model from the same discovery (#2012).
