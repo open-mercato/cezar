@@ -67,6 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  localStorage.removeItem('cez-last-merge-method')
 })
 
 /** The user's "466 POST" card: publishes drafts it does not carry. */
@@ -825,6 +826,20 @@ describe('merge proposal card (#2616 item-168879)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
     expect((await screen.findByRole('alert')).textContent).toContain('Pull request is not mergeable')
     expect(screen.getByRole('button', { name: 'Retry merge' })).toBeTruthy()
+  })
+
+  it('preselects the remembered merge method on a card with none, so Approve and merge is enabled', () => {
+    localStorage.setItem('cez-last-merge-method', 'rebase')
+    try {
+      const onDecide = vi.fn(() => Promise.resolve())
+      renderLine({ ...merge, action: { type: 'merge-pr', projectId: 'p', number: 42, title: 'Fix overflow' } } as unknown as Decision, onDecide)
+      expect(screen.getByRole('combobox', { name: 'Merge method' }).textContent).toBe('Rebase and merge')
+      expect(screen.queryByText('Choose a merge method first.')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
+      expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'rebase' }))
+    } finally {
+      localStorage.removeItem('cez-last-merge-method')
+    }
   })
 
   it('a stored refusal stays on the card with Retry; a running merge shows it is merging (#2760)', () => {

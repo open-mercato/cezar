@@ -64,6 +64,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  localStorage.removeItem('cez-last-merge-method')
 })
 
 describe('ActionCard', () => {
@@ -207,6 +208,51 @@ describe('ActionCard', () => {
     expect((screen.getByRole('button', { name: /^Merge$/ }) as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByRole('combobox', { name: 'Merge method' }).textContent).toBe('Choose merge method')
     expect(screen.getByText('Choose a merge method first.')).toBeTruthy()
+  })
+
+  describe('the remembered merge method', () => {
+    const open = { type: 'merge-pr', projectId: 'alpha', number: 12, title: 'Fix the thing' } as ManagerActionRequest
+    const remembered = (method: 'merge' | 'squash' | 'rebase') => (client: QueryClient) => client.setQueryData(workspaceQueryKeys.uiState, { lastMergeMethod: method })
+    const allowing = (methods: string[]) => (client: QueryClient) => client.setQueryData(['merge-card-state', 'alpha', 12], {
+      available: true,
+      mergeState: { state: 'open', methods, defaultMethod: methods[0] ?? null },
+    })
+
+    it('preselects it on a card with no method, so Merge is enabled at once', () => {
+      const { onDecide } = renderCard(actionMessage(1, { action: open }), undefined, undefined, undefined, remembered('rebase'))
+      expect(screen.getByRole('combobox', { name: 'Merge method' }).textContent).toBe('Rebase and merge')
+      expect(screen.queryByText('Choose a merge method first.')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: /^Merge$/ }))
+      expect(onDecide).toHaveBeenCalledWith('a1', 'approve', { mergeMethod: 'rebase' })
+    })
+
+    it('lets the proposal’s own method win', () => {
+      renderCard(actionMessage(1, { action: merge }), undefined, undefined, undefined, remembered('rebase'))
+      expect(screen.getByRole('combobox', { name: 'Merge method' }).textContent).toBe('Squash and merge')
+    })
+
+    it('falls back to the first allowed method when the repository disallows it', () => {
+      renderCard(actionMessage(1, { action: open }), undefined, undefined, undefined, (client) => {
+        remembered('squash')(client)
+        allowing(['merge', 'rebase'])(client)
+      })
+      expect(screen.getByRole('combobox', { name: 'Merge method' }).textContent).toBe('Create a merge commit')
+    })
+
+    it('reads the localStorage mirror before the server answers', () => {
+      localStorage.setItem('cez-last-merge-method', 'merge')
+      renderCard(actionMessage(1, { action: open }))
+      expect(screen.getByRole('combobox', { name: 'Merge method' }).textContent).toBe('Create a merge commit')
+    })
+
+    it('remembers a merge approved with the proposal’s method', () => {
+      const fetch = vi.fn(() => new Promise(() => {}))
+      vi.stubGlobal('fetch', fetch)
+      renderCard(actionMessage(1, { action: merge }))
+      fireEvent.click(screen.getByRole('button', { name: /^Merge$/ }))
+      expect(localStorage.getItem('cez-last-merge-method')).toBe('squash')
+      expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/v1/workspace/ui-state'), expect.objectContaining({ method: 'PUT', body: JSON.stringify({ lastMergeMethod: 'squash' }) }))
+    })
   })
 
   it('restates an automation: name, revision and the whole summary', () => {

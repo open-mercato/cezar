@@ -14,6 +14,7 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
+import { preselectMergeMethod, useRememberedMergeMethod } from '@/lib/merge-method-memory'
 import { actionTitle, handoffQuestion, inlineReferenceText } from '@/lib/managers'
 import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, MovedHeadWarning, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
@@ -148,7 +149,12 @@ function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = fals
 function MergeButtons({ decision, task, tasks, managerId, onDecide, skip }: { decision: Action & { action: Extract<Action['action'], { type: 'merge-pr' }> }; task: GoalTask | undefined; tasks: readonly GoalTask[]; managerId: string; onDecide: DecideAction; skip?: ReactNode }) {
   const [method, setMethod] = useState<NonNullable<typeof decision.action.method>>()
   const conflicts = useConflictPhase(decision)
-  const selectedMethod = method ?? decision.action.method
+  const [remembered, remember] = useRememberedMergeMethod()
+  const selectedMethod = method ?? preselectMergeMethod({ proposed: decision.action.method, remembered, allowed: conflicts.methods })
+  const pick = (next: NonNullable<typeof method>) => {
+    setMethod(next)
+    remember(next)
+  }
   const [clicked, setBusy] = useState<'approve' | 'reject' | false>(false)
   const [failed, setError] = useState<{ verdict: 'approve' | 'reject'; reason: string }>()
   // Another tab (or a reload) mid-merge still shows it running.
@@ -160,6 +166,7 @@ function MergeButtons({ decision, task, tasks, managerId, onDecide, skip }: { de
   const decide = (verdict: 'approve' | 'reject') => {
     if (inFlight.current) return
     if (verdict === 'approve' && !selectedMethod) return
+    if (verdict === 'approve' && selectedMethod && selectedMethod !== remembered) remember(selectedMethod)
     inFlight.current = true
     setBusy(verdict)
     setError(undefined)
@@ -191,7 +198,7 @@ function MergeButtons({ decision, task, tasks, managerId, onDecide, skip }: { de
     <div data-slot="goal-merge-actions" className="flex min-w-0 max-w-full flex-col gap-2">
       {conflicts.phase === 'resolved' ? <ConflictsResolvedNote /> : null}
       <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
-        <MergeMethodSelect method={selectedMethod} onChange={setMethod} disabled={Boolean(busy)} className="max-md:w-full" />
+        <MergeMethodSelect method={selectedMethod} onChange={pick} disabled={Boolean(busy)} className="max-md:w-full" />
         <Button size="sm" disabled={Boolean(busy) || !selectedMethod} data-slot="goal-merge-approve" className="max-md:w-full" onClick={() => decide('approve')}>
           <GitMergeIcon aria-hidden="true" />
           {busy === 'approve' ? 'Merging…' : error ? 'Retry merge' : 'Approve and merge'}

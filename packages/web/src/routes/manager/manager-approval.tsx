@@ -2,7 +2,7 @@ import { CircleAlertIcon, CircleCheckIcon, ClockIcon, ExternalLinkIcon, GitMerge
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { useMergeCardHead, useProjects, useWorkspaceUiState, type ReferenceStatusRequest } from '@/api/queries'
+import { useMergeCardHead, useMergeCardState, useProjects, useWorkspaceUiState, type ReferenceStatusRequest } from '@/api/queries'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext } from '@/components/chat/chat-reference-scope'
 import { chipClass } from '@/components/chip'
@@ -18,6 +18,7 @@ import { deriveAttention } from '@/lib/attention'
 import { actionConfirms, actionTitle, jobCadenceLabel, managerConfirmOf, type ManagerOrigin } from '@/lib/managers'
 import { runTitle } from '@/lib/task-groups'
 import { cn } from '@/lib/utils'
+import { preselectMergeMethod, useRememberedMergeMethod } from '@/lib/merge-method-memory'
 import type { GithubMergeMethod, ManagerActionDecisionInput, ManagerActionRequest, ManagerActionStatus, ManagerMessage, RunRecord } from '@open-mercato/cezar-api-client'
 
 import { useReferenceRows } from './reference-rows'
@@ -499,7 +500,16 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
   const detail = actionPreview(action)
   const isMerge = action.type === 'merge-pr'
   const [mergeMethod, setMergeMethod] = useState<GithubMergeMethod>()
-  const selectedMethod = mergeMethod ?? (isMerge ? action.method : undefined)
+  const [remembered, remember] = useRememberedMergeMethod()
+  // Read only to check a remembered method against the repository's allowed ones.
+  const needsAllowed = isMerge && message.status === 'pending' && !action.method && remembered !== undefined
+  const mergeState = useMergeCardState(isMerge ? action.projectId : '', isMerge ? action.number : 0, false, needsAllowed).data
+  const allowed = mergeState?.available && mergeState.mergeState.state === 'open' ? mergeState.mergeState.methods : undefined
+  const selectedMethod = mergeMethod ?? (isMerge ? preselectMergeMethod({ proposed: action.method, remembered, allowed }) : undefined)
+  const pickMethod = (method: GithubMergeMethod) => {
+    setMergeMethod(method)
+    remember(method)
+  }
   const own = useManagers().data?.managers.find((entry) => entry.id === managerId)?.confirm
   const setting = managerConfirmOf(own, useWorkspaceUiState().data?.managerConfirm)
   const projectId = 'projectId' in action ? action.projectId : undefined
@@ -536,6 +546,7 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
     setRefusal(undefined)
     try {
       if (isMerge && decision === 'approve' && selectedMethod) {
+        if (selectedMethod !== remembered) remember(selectedMethod)
         await onDecide(message.id, decision, mergeChoice(action, selectedMethod))
       } else {
         await onDecide(message.id, decision)
@@ -571,7 +582,7 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
       className="min-w-0 max-md:max-w-[100vw]"
       actions={message.status === 'pending' ? (
         <div data-slot="manager-action-buttons" className="flex min-w-0 w-full flex-col gap-2">
-          {isMerge ? <MergeMethodSelect method={selectedMethod} onChange={setMergeMethod} disabled={Boolean(deciding)} className="max-md:w-full" /> : null}
+          {isMerge ? <MergeMethodSelect method={selectedMethod} onChange={pickMethod} disabled={Boolean(deciding)} className="max-md:w-full" /> : null}
           <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
             <Button
               ref={approveButton}
