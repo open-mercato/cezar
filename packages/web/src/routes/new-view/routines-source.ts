@@ -454,18 +454,30 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
   const run = <T,>(work: () => Promise<T>) => mutation.mutateAsync(work) as Promise<T>
   const goalMove = useMutation({
     mutationKey: goalMoveKey(workspace.id),
+    // Offline must fail and put the row back, not pause as pending with every control greyed out.
+    networkMode: 'always',
     mutationFn: async ({ routine, goalId }: GoalMove) => {
+      // This row's goal only, so another row's pending move or a fresher refetch stays as it is.
+      const settle = (to: string | null) => queryClient.setQueriesData<RoutinesResponse>({ queryKey: goalQueryKeys.routines(workspace.id).slice(0, 4) }, (data) => data && {
+        ...data,
+        routines: data.routines.map((entry) => (entry.id === routine.id ? { ...entry, goalId: to } : entry)),
+      })
       if (routine.goalId) await unlinkRoutineFromGoal(workspace.id, routine.goalId, routine.id)
       if (goalId) {
-        await linkRoutineToGoal(workspace.id, goalId, routine.source.kind === 'job'
-          ? { kind: 'manager-job', jobId: routine.source.job.id }
-          : { kind: 'automation', projectId: routine.source.projectId, automationId: routine.source.automationId, ...(routine.projectIds?.length ? { projectIds: routine.projectIds } : {}) })
+        try {
+          await linkRoutineToGoal(workspace.id, goalId, routine.source.kind === 'job'
+            ? { kind: 'manager-job', jobId: routine.source.job.id }
+            : { kind: 'automation', projectId: routine.source.projectId, automationId: routine.source.automationId, ...(routine.projectIds?.length ? { projectIds: routine.projectIds } : {}) })
+        } catch (error) {
+          if (!routine.goalId) throw error
+          // It already left its old goal: say so, and show it where the server has it, in no goal.
+          settle(null)
+          const left = queryClient.getQueryData<{ goals?: Array<{ id: string; title: string }> }>(goalQueryKeys.list(workspace.id))?.goals?.find((goal) => goal.id === routine.goalId)?.title
+          const why = error instanceof Error ? error.message : 'the link failed'
+          throw new Error(`It left ${left ? `“${left}”` : 'its goal'} but could not join the new one, so it is in no goal now: ${why}`)
+        }
       }
-      // Saved: this row's goal only, so another row's pending move or a fresher refetch stays as it is.
-      queryClient.setQueriesData<RoutinesResponse>({ queryKey: goalQueryKeys.routines(workspace.id).slice(0, 4) }, (data) => data && {
-        ...data,
-        routines: data.routines.map((entry) => (entry.id === routine.id ? { ...entry, goalId } : entry)),
-      })
+      settle(goalId)
     },
   })
   const moves = useGoalMoves(workspace.id)
