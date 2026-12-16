@@ -36,6 +36,7 @@ describe('new view is marked experimental', () => {
     )
     const item = screen.getByRole('menuitem', { name: /Try new view/ })
     expect(item.querySelector('[data-slot="experimental-tag"]')?.textContent).toBe('Experimental')
-    expect(item.textContent).toContain('Workspaces and goals · experimental')
+    expect(item.textContent).toContain('Workspaces and goals')
+    expect(item.textContent?.match(/experimental/gi)).toHaveLength(1)
   })
 })

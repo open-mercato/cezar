@@ -9,6 +9,9 @@ import { cn } from '@/lib/utils'
 import { openPrepModal, useApplyAndSwitch, usePrepState } from './prep-new-view'
 import { useSwitchView } from './view-preference'
 
+// One violet tint for every "experimental" marker, so the pill and the tag cannot drift.
+const EXPERIMENTAL_TINT = 'border-[color-mix(in_srgb,var(--violet)_50%,var(--border))] bg-violet/12 text-foreground'
+
 /** "New view · experimental" (prototype `vpill`): says where you are, and is the way back to Classic. */
 export function NewViewPill({ className }: { className?: string }) {
   const switchView = useSwitchView()
@@ -21,7 +24,8 @@ export function NewViewPill({ className }: { className?: string }) {
           title="You are trying the experimental new view"
           className={cn(
             // Prototype `.vpill`.
-            'inline-flex shrink-0 items-center rounded-full border border-[color-mix(in_srgb,var(--violet)_50%,var(--border))] bg-violet/12 px-[9px] py-[3px] text-meta leading-normal text-foreground outline-none transition-colors hover:bg-violet/20 focus-visible:ring-[3px] focus-visible:ring-ring/50',
+            EXPERIMENTAL_TINT,
+            'inline-flex shrink-0 items-center rounded-full border px-[9px] py-[3px] text-meta leading-normal outline-none transition-colors hover:bg-violet/20 focus-visible:ring-[3px] focus-visible:ring-ring/50',
             className,
           )}
         >
@@ -54,7 +58,7 @@ function useTryNewViewAction() {
         ? 'Ready to switch'
         : prep.status === 'failed'
           ? 'Stopped · open to try again'
-          : 'Workspaces and goals · experimental'
+          : 'Workspaces and goals'
 
   function activate() {
     onNavigate?.()
@@ -86,15 +90,18 @@ export function TryNewViewMenuItem() {
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-1.5">
           <span className="font-medium text-foreground">Try new view</span>
-          <span
-            data-slot="experimental-tag"
-            className="rounded-full border border-[color-mix(in_srgb,var(--violet)_50%,var(--border))] bg-violet/12 px-1.5 text-meta leading-normal text-foreground"
-          >
-            Experimental
-          </span>
+          <ExperimentalTag />
         </span>
         <span className="block truncate text-meta text-muted-foreground">{subtitle}</span>
       </span>
     </DropdownMenuItem>
+  )
+}
+
+function ExperimentalTag() {
+  return (
+    <span data-slot="experimental-tag" className={cn(EXPERIMENTAL_TINT, 'rounded-full border px-1.5 text-meta leading-normal')}>
+      Experimental
+    </span>
   )
 }
