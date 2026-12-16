@@ -10,6 +10,7 @@ import { approvalOutcome, GoalRoutines } from './goal-routines'
 
 const state = vi.hoisted(() => ({
   routines: [] as Routine[],
+  projects: [] as Array<{ id: string; name: string }>,
   pending: [] as ManagerMessage[],
   decide: vi.fn(async () => ({})),
   settled: { status: 'done', result: 'Added job Nightly digest to Dependency updates' } as { status: string; result?: string },
@@ -22,7 +23,7 @@ const state = vi.hoisted(() => ({
 }))
 vi.mock('../routines-source', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../routines-source')>()),
-  useWorkspaceRoutines: () => ({ routines: state.routines, loading: false, automationsOff: false, projects: [] }),
+  useWorkspaceRoutines: () => ({ routines: state.routines, loading: false, automationsOff: false, projects: state.projects }),
   useRoutineActions: () => ({ busy: false, setOn: state.setOn, runNow: state.runNow, remove: state.remove, edit: state.edit }),
 }))
 vi.mock('react-router', async (importOriginal) => ({ ...(await importOriginal<typeof import('react-router')>()), useNavigate: () => state.navigate }))
@@ -53,6 +54,7 @@ const renderSection = () => render(
 describe('GoalRoutines (variant C)', () => {
   beforeEach(() => {
     state.routines = []
+    state.projects = []
     state.pending = []
     state.settled = { status: 'done', result: 'Added job Nightly digest to Dependency updates' }
     workspace = { id: 'm1', name: 'Synthetic', jobs: [], pendingActions: 1 } as unknown as ManagerSummary
@@ -61,9 +63,26 @@ describe('GoalRoutines (variant C)', () => {
   afterEach(cleanup)
 
   it('renders nothing for a goal without routines or proposals', () => {
+    state.projects = [{ id: 'samples', name: 'Samples' }]
     state.routines = [routine({ goalId: 'other' })]
     renderSection()
     expect(document.querySelector('[data-slot="goal-panel-routines"]')).toBeNull()
+  })
+
+  it('opens the same project action editor from both goal review links', async () => {
+    state.projects = [{ id: 'samples', name: 'Samples' }]
+    state.routines = [routine({
+      id: 'automation:samples:sample', source: { kind: 'automation', projectId: 'samples', projectName: 'Samples', automationId: 'sample', automationKind: 'schedule' },
+      what: { kind: 'task', project: 'Samples', workflow: 'quick-task', prompt: '', prepareMode: 'script' }, pending: false, on: false,
+    })]
+    renderSection()
+    const edit = '/ws/m1/routines?routine=automation%3Asamples%3Asample&action=edit'
+    expect(screen.getByRole('link', { name: 'Review script' }).getAttribute('href')).toBe(edit)
+    expect(screen.getByText(/Script only/)).toBeTruthy()
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More for “Dependency updates”' }), { button: 0, pointerType: 'mouse' })
+    expect((await screen.findByRole('menuitem', { name: 'Edit what runs' })).getAttribute('data-slot')).toBe('goal-routine-menu-action')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Review script' }))
+    expect(state.navigate).toHaveBeenCalledWith(edit)
   })
 
   it('shows schedule, last result linked to its task, state, Run now and the rest under ⋯', () => {
@@ -194,12 +213,13 @@ describe('GoalRoutines (variant C)', () => {
     expect(state.navigate).not.toHaveBeenCalled()
   })
 
-  it('offers script and agent settings for a task-backed goal routine', async () => {
+  it('edits what runs in the routine sheet without a duplicate Classic menu entry', async () => {
     state.routines = [routine({ source: { kind: 'automation', projectId: 'sample', projectName: 'Sample', automationId: 'a1', automationKind: 'schedule' }, whenValue: { k: 'daily', at: '09:00' } })]
     renderSection()
     await openMenu()
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Script and agent settings' }))
-    expect(state.navigate).toHaveBeenCalledWith('/p/sample/automations/a1')
+    expect(screen.queryByRole('menuitem', { name: 'Script and agent settings' })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit what runs' }))
+    expect(state.navigate).toHaveBeenCalledWith(expect.stringMatching(/routine=.*&action=edit$/))
   })
 
   it('Remove… asks first: Keep leaves it, Remove removes it', async () => {

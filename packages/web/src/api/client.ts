@@ -43,6 +43,7 @@ import type {
   AutomationsResponse,
   AutomationCheck,
   AutomationCheckQueuedResponse,
+  AutomationEnableInput,
   AutomationLogResponse,
   AutomationResponse,
   AutomationRetryResponse,
@@ -2648,12 +2649,12 @@ export async function updateAutomation(
 
 /** Enable (from a current-time baseline — existing records never launch) or pause. Two routes,
  *  because they are two acts: only one of them establishes a baseline. */
-export async function setAutomationEnabled(id: string, enabled: boolean): Promise<AutomationResponse> {
+export async function setAutomationEnabled(id: string, enabled: boolean, input: AutomationEnableInput): Promise<AutomationResponse> {
   const param = { projectId: queryScope(), id: encodeURIComponent(id) }
   const label = `/automations/${encodeURIComponent(id)}/${enabled ? 'enable' : 'pause'}`
   return unwrap(
     enabled
-      ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param })
+      ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param, json: input })
       : await cez.api.v1.p[':projectId'].automations[':id'].pause.$post({ param }),
     label,
   )
@@ -2708,10 +2709,11 @@ export async function getAutomationCheck(id: string, opts?: ReadOptions): Promis
 export async function getAutomationLog(
   id: string,
   opts?: ReadOptions,
+  projectId = queryScope(),
 ): Promise<AutomationLogResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId']['automation-log'].$get(
-      { param: { projectId: queryScope() }, query: { automationId: id } },
+      { param: { projectId }, query: { automationId: id } },
       init(opts),
     ),
     `/automation-log?automationId=${encodeURIComponent(id)}`,
@@ -2721,10 +2723,10 @@ export async function getAutomationLog(
 /** Relaunch a receipt stuck in `launch-error` (spec 2026-09-14 § API, kind-aware): a schedule
  *  receipt fires its occurrence again as `manual`, a GitHub one relaunches its candidate. 409 with
  *  the server's reason when the receipt is not retryable. */
-export async function retryAutomationReceipt(receiptId: string): Promise<AutomationRetryResponse> {
+export async function retryAutomationReceipt(receiptId: string, projectId = queryScope()): Promise<AutomationRetryResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId']['automation-log'][':receiptId'].retry.$post({
-      param: { projectId: queryScope(), receiptId: encodeURIComponent(receiptId) },
+      param: { projectId, receiptId: encodeURIComponent(receiptId) },
     }),
     `/automation-log/${encodeURIComponent(receiptId)}/retry`,
   )
@@ -2743,17 +2745,17 @@ export async function runAutomationNow(id: string, expectedRevision?: number): P
 }
 
 /** "Try it" (spec 2026-12-15-automation-prepare-scripts): run a prepare command now, launch nothing. */
-export async function tryPrepareScript(body: PrepareTryInput): Promise<PrepareTryResponse> {
+export async function tryPrepareScript(body: PrepareTryInput, projectId = queryScope()): Promise<PrepareTryResponse> {
   return unwrap(
-    await cez.api.v1.p[':projectId'].automations.prepare.try.$post({ param: { projectId: queryScope() }, json: body }),
+    await cez.api.v1.p[':projectId'].automations.prepare.try.$post({ param: { projectId }, json: body }),
     '/automations/prepare/try',
   )
 }
 
 /** The repo files a prepare command runs, now, beside the hashes approved on enable. */
-export async function getAutomationScript(id: string): Promise<AutomationScriptFilesResponse> {
+export async function getAutomationScript(id: string, projectId = queryScope()): Promise<AutomationScriptFilesResponse> {
   return unwrap(
-    await cez.api.v1.p[':projectId'].automations[':id'].script.$get({ param: { projectId: queryScope(), id: encodeURIComponent(id) } }),
+    await cez.api.v1.p[':projectId'].automations[':id'].script.$get({ param: { projectId, id: encodeURIComponent(id) } }),
     `/automations/${encodeURIComponent(id)}/script`,
   )
 }

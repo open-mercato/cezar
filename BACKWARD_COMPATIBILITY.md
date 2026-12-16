@@ -897,6 +897,11 @@ command before its agent; the agent starts only when the command found work or f
   state into a temporary directory.
   Writing, enabling or trying a script is refused (`409`) outside the local cockpit, and enabling
   one is refused when the request carries `x-cez-agent`.
+- **Script approval**: `POST /api/v1/automations/:id/enable` accepts an optional
+  `scriptReview: {revision, pins: [{path, sha256}]}` in its JSON body. When supplied, a different
+  revision or a different set of file hashes returns `409` and asks the user to review again.
+  A request can also send `expectedRevision` to refuse a stale definition even when it has no
+  script. Existing clients can still enable without a body.
 - **Stored shape (downgrade)**: a row with a prepare script is written as `{…, action: {prepare,
   task}}` with no top-level `task`, so an older cezar fails to parse it and ignores it instead of
   running its agent every time. Because that older cezar rewrites `automations.json` without the

@@ -138,6 +138,32 @@ function renderEditor(props: Partial<Parameters<typeof AutomationEditor>[0]> = {
 const sourcePill = () => screen.getByRole('button', { name: 'Choose a skill or workflow' })
 const saveButton = () => screen.getByRole('button', { name: /^Save/ })
 
+it('saves a new Classic script paused even if the agent draft was enabled', async () => {
+  const sent = stubFetch()
+  renderEditor({ initialKind: 'schedule' })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'Sample audit' } })
+  fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }))
+  const scriptMode = screen.getByRole('radio', { name: /Script only/ })
+  await waitFor(() => expect(scriptMode).toHaveProperty('disabled', false))
+  fireEvent.click(scriptMode)
+  fireEvent.change(screen.getByLabelText('Script command'), { target: { value: 'echo sample' } })
+  expect(screen.queryByRole('switch', { name: 'Enabled' })).toBeNull()
+  fireEvent.click(saveButton())
+  await waitFor(() => expect(sent.find(request => request.method === 'POST' && request.path === '/api/v1/automations')?.body)
+    .toMatchObject({ enable: false, prepare: { run: 'echo sample' } }))
+})
+
+it.each([true, false])('keeps an enabled Classic script running only if the script is unchanged (%s)', async unchanged => {
+  const sent = stubFetch()
+  renderEditor({ automation: { ...EXISTING, prepare: { run: 'echo sample', agentWhen: 'never', pins: [] } } })
+  const command = screen.getByLabelText('Script command')
+  await waitFor(() => expect(command.closest('fieldset')).toHaveProperty('disabled', false))
+  if (!unchanged) fireEvent.change(command, { target: { value: 'echo revised' } })
+  fireEvent.click(saveButton())
+  await waitFor(() => expect(sent.find(request => request.method === 'PUT')?.body)
+    .toMatchObject({ enabled: unchanged, prepare: { run: unchanged ? 'echo sample' : 'echo revised' } }))
+})
+
 it.each([null, { run: 'bash scripts/audit.sh' }])('locks script mode changes and Try it outside the local cockpit (%j)', async (prepare) => {
   const sent = stubFetch({ 'GET /api/v1/health': () => jsonResponse({ ...health(), capabilities: { ...health().capabilities, localHandoff: false } }) })
   renderEditor({ automation: { ...EXISTING, ...(prepare ? { prepare } : {}) } })

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CalendarClockIcon, FileCodeIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, RepeatIcon, Trash2Icon } from 'lucide-react'
+import { CalendarClockIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, RepeatIcon, TerminalIcon, Trash2Icon } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 
@@ -12,7 +12,7 @@ import { cn, isHttpUrl } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from '../new-view-shell'
-import { automationSettingsPath, routinesPath, workspaceChatPath } from '../paths'
+import { routinePath, workspaceChatPath } from '../paths'
 import type { When } from '../routines-model'
 import { RowMenu, type RowMenuItem } from '../row-menu'
 import { RunNowButton } from '../run-now-button'
@@ -36,8 +36,8 @@ const DOT: Record<GoalRoutineState, string> = {
 const BUTTON = 'inline-flex items-center gap-1 rounded-full border border-border bg-transparent px-2.5 py-0.5 text-xs text-foreground hover:bg-card disabled:opacity-50'
 
 /** This goal's routines and the jobs proposed for it that still wait for the user. */
-export function useGoalRoutines(manager: ManagerSummary, goalId: string): { routines: Routine[]; proposals: JobProposal[]; loading: boolean } {
-  const { routines, loading } = useWorkspaceRoutines(manager)
+export function useGoalRoutines(manager: ManagerSummary, goalId: string) {
+  const { routines, loading, projects, automationsOff } = useWorkspaceRoutines(manager)
   const pending = useQuery({
     queryKey: managerKeys.approvals(manager.id),
     queryFn: ({ signal }) => getPendingManagerActions(manager.id, signal),
@@ -47,6 +47,7 @@ export function useGoalRoutines(manager: ManagerSummary, goalId: string): { rout
     routines: routines.filter((routine) => routine.goalId === goalId),
     proposals: manager.pendingActions > 0 ? goalJobProposals(pending.data ?? [], goalId) : [],
     loading,
+    canAddProjectRoutine: !automationsOff && projects.length > 0,
   }
 }
 
@@ -192,7 +193,9 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
   const inactive = Boolean(manager.inactive)
   const state = goalRoutineState(routine, inactive)
   const primary = goalRoutinePrimary(routine, inactive)
-  const open = `${routinesPath(manager.id)}?routine=${encodeURIComponent(routine.id)}`
+  const open = routinePath(manager.id, routine.id)
+  const editAction = `${open}&action=edit`
+  const script = routine.what.kind === 'task' ? routine.what.prepareMode : undefined
   const run = (work: () => Promise<unknown>, done: string, failed: string) => {
     work().then(() => toast(done), (error: unknown) => toast(error instanceof Error ? error.message : failed, { tone: 'danger' }))
   }
@@ -215,11 +218,11 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
   if (!routine.pending && !routine.pausedWithGoal && state !== 'inactive') {
     items.push(routine.on
       ? { key: 'pause', label: 'Pause', icon: PauseIcon, slot: 'goal-routine-menu-pause', disabled: actions.busy, onSelect: () => run(() => actions.setOn(routine, false), `“${routine.title}” is paused.`, 'Could not pause it') }
-      : { key: 'resume', label: 'Resume', icon: PlayIcon, slot: 'goal-routine-menu-resume', disabled: actions.busy, onSelect: () => run(() => actions.setOn(routine, true), onText, 'Could not turn it on') })
+      : { key: 'resume', label: script ? 'Review script' : 'Resume', icon: PlayIcon, slot: 'goal-routine-menu-resume', disabled: actions.busy, onSelect: () => script ? void navigate(editAction) : run(() => actions.setOn(routine, true), onText, 'Could not turn it on') })
   }
   if (when) items.push({ key: 'edit', label: 'Edit schedule', icon: CalendarClockIcon, slot: 'goal-routine-menu-edit', disabled: actions.busy, onSelect: () => setMode('edit') })
   if (source.kind === 'automation' && source.automationKind === 'schedule') {
-    items.push({ key: 'script', label: 'Script and agent settings', icon: FileCodeIcon, onSelect: () => void navigate(automationSettingsPath(source.projectId, source.automationId)) })
+    items.push({ key: 'action', label: 'Edit what runs', icon: TerminalIcon, slot: 'goal-routine-menu-action', onSelect: () => void navigate(editAction) })
   }
   items.push({ key: 'open', label: 'Open in Routines', icon: PanelRightOpenIcon, slot: 'goal-routine-menu-open', onSelect: () => void navigate(open) })
   items.push({ key: 'remove', label: 'Remove…', icon: Trash2Icon, slot: 'goal-routine-menu-remove', destructive: true, separated: true, onSelect: () => setMode('remove') })
@@ -231,7 +234,7 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
         <RowMenu label={`More for “${routine.title}”`} title={routine.title} items={items} open={menuOpen} onOpenChange={setMenuOpen} reveal="opacity-100" triggerSlot="goal-routine-menu" className="-my-1 size-6 text-soft-foreground" />
       </div>
       <div className="mt-1"><StateLabel state={state} /></div>
-      <p data-slot="goal-routine-schedule" className="mt-1 text-meta text-muted-foreground">{scheduleLine(routine, new Date(), inactive)}</p>
+      <p data-slot="goal-routine-schedule" className="mt-1 text-meta text-muted-foreground">{scheduleLine(routine, new Date(), inactive)}{script ? script === 'script' ? ' · Script only' : ' · Script → agent' : ''}</p>
       {state === 'inactive' ? <p data-slot="goal-routine-inactive" className="mt-1 text-xs text-muted-foreground">This workspace is inactive. Its routines run again once it is turned on.</p> : null}
       <LastRunLine routine={routine} />
       {when ? (
@@ -260,7 +263,9 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
       ) : null}
       {mode === 'idle' && primary ? (
         <div data-slot="goal-routine-primary" className="mt-2 flex flex-wrap items-center gap-2">
-          {primary === 'approve' ? (
+          {script && (primary === 'approve' || primary === 'resume' || primary === 'run-again') ? (
+            <Link to={primary === 'run-again' ? open : editAction} className={BUTTON}>{primary === 'run-again' ? 'View runs' : 'Review script'}</Link>
+          ) : primary === 'approve' ? (
             <Button size="sm" disabled={actions.busy} onClick={() => run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on')}>Approve</Button>
           ) : primary === 'resume' ? (
             <button type="button" className={BUTTON} disabled={actions.busy} onClick={() => run(() => actions.setOn(routine, true), onText, 'Could not turn it on')}>

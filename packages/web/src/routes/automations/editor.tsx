@@ -1,5 +1,5 @@
 import { EditorTrackerFields } from './editor-tracker-fields'
-import { useQueryClient } from '@tanstack/react-query'
+import { hashKey, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeftIcon, FileTextIcon, LayoutTemplateIcon, Settings2Icon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
@@ -141,7 +141,10 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
   const skillList = useMemo(() => orderSkillsByUsage(skillsData ?? [], skillUsage), [skillsData, skillUsage])
   const sourcesReady = skills.data !== undefined && workflows.data !== undefined && !uiState.isPending
   const baseBranch = repo.data?.baseBranch ?? repo.data?.info?.branch ?? undefined
-  const cli = useMemo(() => cliDefinitionOf(draft), [draft])
+  const savedPrepare = automation ? fromDefinition(automation).prepare : null
+  const needsScriptReview = !!draft.prepare && (!automation?.enabled || hashKey([draft.prepare]) !== hashKey([savedPrepare]))
+  const enabled = draft.enabled && !needsScriptReview
+  const cli = useMemo(() => cliDefinitionOf({ ...draft, enabled }), [draft, enabled])
   const unenforcedLogins = useMemo(() => unenforcedPromptLogins(draft), [draft])
   const loginsFor = (field: 'authors' | 'reviewers') => unenforcedLogins.filter((entry) => entry.field === field).map((entry) => entry.login)
   const prepareMode = draft.kind === 'schedule' ? prepareModeOf(draft.prepare) : 'agent'
@@ -188,9 +191,9 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
     try {
       const body = toBody(draft)
       if (automation) {
-        await updateAutomation(automation.id, { ...body, enabled: draft.enabled, expectedRevision: automation.revision })
+        await updateAutomation(automation.id, { ...body, enabled, expectedRevision: automation.revision })
       } else {
-        await createAutomation({ ...body, enable: draft.enabled })
+        await createAutomation({ ...body, enable: enabled })
       }
       await queryClient.invalidateQueries({ queryKey: automationsQueryKey() })
       onSaved()
@@ -224,7 +227,7 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
       setLinking(false)
     }
   }
-  const saveLabel = automation ? 'Save changes' : draft.enabled ? 'Save and enable' : 'Save paused'
+  const saveLabel = automation ? 'Save changes' : enabled ? 'Save and enable' : 'Save paused'
   const kindLocked = 'Change the kind by creating a new automation'
   const editing = !!automation
   const setKind = (kind: EditorDraft['kind']) => {
@@ -475,19 +478,21 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
             <p data-slot="editor-summary" className="m-0 rounded-xl border border-violet/40 bg-violet/10 px-4 py-3 text-body text-foreground">
               {sentence}
             </p>
-            <Label className="mt-4 flex items-start gap-3 text-ui font-normal">
-              <Switch aria-label="Enabled" checked={draft.enabled} disabled={!!draft.prepare && !canEditScript && !automation?.enabled} onCheckedChange={(enabled) => patch({ enabled })} className="mt-0.5" />
+            {needsScriptReview ? (
+              <p className="mt-4 text-label text-muted-foreground">Saving leaves this automation paused. Review the saved script from the list to enable it.</p>
+            ) : <Label className="mt-4 flex items-start gap-3 text-ui font-normal">
+              <Switch aria-label="Enabled" checked={enabled} onCheckedChange={(enabled) => patch({ enabled })} className="mt-0.5" />
               <span className="flex flex-col gap-0.5">
                 <span className="text-body text-foreground">Enabled</span>
                 <span className="text-label text-muted-foreground">
                   {draft.kind !== 'schedule'
                     ? 'Counts from a current-time baseline; existing matches will not launch.'
-                    : draft.enabled
+                    : enabled
                       ? 'Runs at the next time listed above.'
                       : 'Saved paused. Enable it from the list, or Run now to try it once.'}
                 </span>
               </span>
-            </Label>
+            </Label>}
             <div className="mt-6 flex flex-col gap-3">
               <CopyAsCliCard definition={cli} />
               {automation && automation.kind !== 'schedule' && actions ? (
