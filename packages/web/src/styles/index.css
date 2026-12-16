@@ -595,6 +595,12 @@
 .light .checklist-shimmer {
   --shimmer-highlight: color-mix(in oklab, var(--muted-foreground) 70%, var(--background));
 }
+/* A working title that must still stand out (a sidebar goal with an open card): the text keeps
+ * the foreground and a dimmer band sweeps it; reduced motion shows the plain foreground title. */
+.checklist-shimmer.shimmer-emphasis {
+  --muted-foreground: var(--foreground);
+  --shimmer-highlight: color-mix(in oklab, var(--foreground) 45%, var(--background));
+}
 /* A reference chip is its own positioned layer the text-clipped fill does not reach: it takes the
  * same muted gray as the title around it, so the title reads as one piece while work runs. */
 .checklist-shimmer [data-slot='manager-inline-reference'] {
