@@ -69,6 +69,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input)
     const method = (input instanceof Request ? input.method : init?.method) ?? 'GET'
+    if (offline && method !== 'GET') throw new TypeError('Failed to fetch')
     if (method === 'DELETE') return json({ goal: {} })
     if (method === 'POST' && url.includes('/goals/')) {
       if (offline) throw new TypeError('Failed to fetch')
@@ -179,8 +180,25 @@ describe('Goal moves that cannot finish (item-86662e)', () => {
     await waitFor(() => expect(links.has('a1')).toBe(true))
     holdReads = true
     await act(async () => links.get('a1')!.resolve(json({ error: 'goal is archived' }, 409)))
-    expect(String(await moved)).toMatch(/left “Old goal” but could not join the new one.*goal is archived/)
+    const failure = await moved
+    expect(String(failure)).toMatch(/left “Old goal” but could not join the new one.*goal is archived/)
+    expect((failure as Error).cause).toBeInstanceOf(Error)
     await waitFor(() => expect(row('a1').textContent).toContain('Nightly gate: none'))
+  })
+
+  it('fails a pause fast offline, so busy does not stay on', async () => {
+    view()
+    await waitFor(() => expect(row('a1').textContent).toContain('Nightly gate: none'))
+    act(() => onlineManager.setOnline(false))
+    offline = true
+    try {
+      let paused!: Promise<unknown>
+      act(() => { paused = listActions.setOn(routineFromReadModel(served[0]!, workspace, new Map()), false).then(() => null, (error: unknown) => error) })
+      expect(await paused).toBeInstanceOf(Error)
+      await waitFor(() => expect(listActions.busy).toBe(false))
+    } finally {
+      act(() => onlineManager.setOnline(true))
+    }
   })
 
   it('reads Moving…, not Adding, while a routine leaves its goal, and keeps the picker off', () => {
