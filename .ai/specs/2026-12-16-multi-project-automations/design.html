@@ -3,582 +3,615 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Automations across projects · design</title>
+<title>Routines across projects, owned by a goal · design</title>
 <style>
-:root{--bg:#0b0b0d;--panel:#131316;--panel2:#18181c;--line:#26262b;--line2:#34343b;--text:#e4e4e7;--muted:#a1a1aa;--dim:#71717a;--accent:#818cf8;--accentbg:#1e1b4b;--ok:#34d399;--bad:#f87171;--warn:#fbbf24;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+:root{--bg:#0a0a0b;--side:#0e0e10;--panel:#131316;--card:#17171a;--line:#232327;--line2:#313137;--text:#e7e7ea;--muted:#a1a1aa;--dim:#71717a;--accent:#818cf8;--violet:#6366f1;--ok:#34d399;--bad:#f87171;--warn:#fbbf24;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif}
-button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
-input,select,textarea{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line2);border-radius:8px;padding:7px 10px;width:100%}
-textarea{min-height:64px;resize:vertical}
+body{margin:0;background:#050506;color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0;text-align:left}
+input,select,textarea{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line2);border-radius:8px;padding:7px 10px;width:100%}
+textarea{min-height:60px;resize:vertical}
 code,.mono{font-family:var(--mono);font-size:12.5px}
-a{color:var(--accent)}
-.top{display:flex;align-items:center;gap:16px;padding:12px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5}
-.top h1{font-size:14px;margin:0;font-weight:600}
-.top .sp{flex:1}
-.seg{display:flex;border:1px solid var(--line2);border-radius:9px;overflow:hidden}
-.seg button{padding:5px 12px;color:var(--muted);border-right:1px solid var(--line2)}
-.seg button:last-child{border-right:0}
-.seg button.on{background:var(--accentbg);color:var(--text)}
+.design{display:grid;grid-template-columns:240px 1fr;min-height:100vh}
+.rail{padding:14px 12px;border-right:1px solid var(--line);background:#08080a;font-size:13px}
+.rail h3{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:14px 4px 6px;font-weight:600}
+.seg{display:flex;flex-direction:column;gap:3px}
+.seg button,.case{padding:7px 9px;border-radius:8px;color:var(--muted);width:100%}
+.seg button.on,.case.on{background:var(--panel);color:var(--text);box-shadow:inset 0 0 0 1px var(--line2)}
+.case b{display:block;font-weight:500;color:var(--text);font-size:13px}
+.case small{font-size:11.5px}
 .star{color:var(--warn);font-size:11px;margin-left:4px}
-.link{color:var(--muted);font-size:12.5px}
-.link:hover{color:var(--text)}
-.wrap{display:grid;grid-template-columns:230px 1fr;min-height:calc(100vh - 53px)}
-.cases{border-right:1px solid var(--line);padding:16px 12px}
-.cases h3,.sec h3{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);margin:0 0 8px;font-weight:600}
-.case{display:block;width:100%;text-align:left;padding:9px 10px;border-radius:8px;margin-bottom:4px;color:var(--muted)}
-.case b{display:block;color:var(--text);font-weight:500;font-size:13.5px}
-.case small{font-size:12px}
-.case.on{background:var(--panel2);box-shadow:inset 0 0 0 1px var(--line2)}
-.vnote{margin-top:18px;padding:10px;border:1px solid var(--line);border-radius:10px;color:var(--muted);font-size:12.5px}
-.vnote b{color:var(--text)}
-.main{display:grid;grid-template-columns:360px 1fr;min-width:0}
-.main.full{grid-template-columns:1fr}
-.list{border-right:1px solid var(--line);padding:18px 16px;min-width:0}
-.ed{padding:22px 32px;max-width:860px;min-width:0}
-.ctx{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap;align-items:center;color:var(--dim);font-size:12.5px}
-.pill{border:1px solid var(--line2);border-radius:999px;padding:2px 10px;font-size:12.5px;color:var(--muted)}
-.pill.on{border-color:var(--accent);color:var(--text);background:#1e1b4b66}
-.row{display:flex;gap:10px;align-items:flex-start;width:100%;text-align:left;padding:11px 10px;border-radius:10px;margin-bottom:2px}
-.row:hover{background:var(--panel)}
-.row.sel{background:var(--panel2);box-shadow:inset 0 0 0 1px var(--line2)}
-.row .nm{font-weight:500}
-.row .sub{color:var(--muted);font-size:12.5px}
-.chips{display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}
-.tag{font-size:11.5px;border:1px solid var(--line2);border-radius:6px;padding:0 6px;color:var(--muted)}
-.tag.goal{border-color:#3b3570;color:#c7d2fe}
+.note{margin-top:12px;padding:9px 10px;border:1px solid var(--line);border-radius:10px;color:var(--muted);font-size:12px}
+.note b{color:var(--text)}
+.app{display:grid;grid-template-columns:250px 1fr;height:100vh;overflow:hidden;background:var(--bg)}
+.sb{background:var(--side);border-right:1px solid var(--line);padding:14px 10px;display:flex;flex-direction:column;gap:2px;overflow:auto}
+.brand{display:flex;align-items:center;gap:8px;font-weight:600;margin:0 4px 12px}
+.logo{width:16px;height:16px;border-radius:4px;background:linear-gradient(135deg,#a3e635,#facc15)}
+.ws{display:flex;gap:10px;align-items:center;padding:8px;border-radius:10px;background:var(--panel)}
+.av{width:26px;height:26px;border-radius:50%;background:var(--violet);display:grid;place-items:center;font-size:12px;font-weight:600}
+.ws small{display:block;color:var(--muted);font-size:12px}
+.goals{margin:4px 0 8px 18px;border-left:1px solid var(--line);padding-left:8px;display:flex;flex-direction:column;gap:1px}
+.gl{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:7px;color:var(--muted);width:100%;font-size:13.5px}
+.gl:hover{background:var(--panel)}
+.gl.on{background:var(--panel);color:var(--text)}
+.sq{width:10px;height:10px;border-radius:3px;flex:none}
+.gl .n{margin-left:auto;font-size:11.5px;color:var(--dim)}
+.gl.sub{padding-left:26px;font-size:12.5px}
+.ydot{width:6px;height:6px;border-radius:50%;background:var(--warn);margin-left:auto}
+.main{display:flex;flex-direction:column;min-width:0;overflow:hidden;position:relative}
+.hdr{display:flex;align-items:center;gap:10px;padding:12px 20px;border-bottom:1px solid var(--line);min-height:50px}
+.hdr .t{font-weight:600}
+.hdr .sp{flex:1}
+.crumb{color:var(--muted)}
+.body{display:grid;grid-template-columns:1fr 360px;flex:1;min-height:0}
+.body.one{grid-template-columns:1fr}
+.chat{padding:22px 32px;overflow:auto;display:flex;flex-direction:column;gap:14px}
+.msg{max-width:640px;color:var(--muted)}
+.msg b{color:var(--text);font-weight:500}
+.msg.me{align-self:flex-end;background:var(--panel);border:1px solid var(--line);padding:8px 12px;border-radius:12px;color:var(--text)}
+.reply{margin-top:auto;border:1px solid var(--line2);border-radius:12px;padding:12px;color:var(--dim)}
+.panel{border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0;background:var(--side)}
+.pscroll{flex:1;overflow:auto;padding:14px 14px 8px}
+.pdock{border-top:1px solid var(--line);padding:10px 14px;max-height:52%;overflow:auto}
+.lab{font-size:12px;font-weight:600;color:var(--muted);margin:2px 2px 8px;display:flex;align-items:center;gap:6px}
+.lab .sp{flex:1}
+.ci{display:flex;gap:9px;align-items:flex-start;padding:6px 4px;font-size:13px;border-radius:7px}
+.ci .box{width:14px;height:14px;border:1px solid var(--line2);border-radius:4px;flex:none;margin-top:3px}
+.ci .box.done{background:#065f46;border-color:#065f46}
+.ci .box.work{border-color:var(--accent)}
+.ci small{display:block;color:var(--dim);font-size:11.5px}
+.ci .ref{font-family:var(--mono);font-size:11.5px;color:var(--muted)}
+.rc{border:1px solid var(--line);border-radius:10px;padding:9px 10px;margin-bottom:6px;background:var(--panel);width:100%;display:block}
+.rc:hover{border-color:var(--line2)}
+.rc .l1{display:flex;align-items:center;gap:7px}
+.rc .nm{font-weight:500;font-size:13.5px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rc .l2{color:var(--muted);font-size:12px;margin-top:2px}
+.st{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--muted);flex:none}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--dim);display:inline-block;flex:none}
+.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}.dot.warn{background:var(--warn)}.dot.run{background:var(--accent)}
+.pill{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line2);border-radius:999px;padding:1px 9px;font-size:12px;color:var(--text)}
+.pill:hover{background:var(--card)}
+.pill.pri{background:var(--violet);border-color:var(--violet);color:#fff}
+.tag{font-size:11px;border:1px solid var(--line2);border-radius:6px;padding:0 6px;color:var(--muted);white-space:nowrap}
 .tag.warn{border-color:#5c4513;color:var(--warn)}
 .tag.auto{border-color:#24433a;color:var(--ok)}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--dim);display:inline-block;flex:none;margin-top:6px}
-.dot.on{background:var(--ok)}.dot.bad{background:var(--bad)}.dot.warn{background:var(--warn)}
-.tog{width:34px;height:20px;border-radius:999px;background:#3f3f46;position:relative;flex:none;margin-top:1px}
-.tog::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#fff;transition:.15s}
-.tog.on{background:#6366f1}.tog.on::after{left:17px}
-.banner{border:1px solid #3b3570;background:#1e1b4b44;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:13px}
-.banner.warn{border-color:#5c4513;background:#42200633}
-.banner .acts{display:flex;gap:12px;margin-top:8px}
-.btn{border:1px solid var(--line2);border-radius:8px;padding:5px 12px;background:var(--panel2)}
-.btn.pri{background:#4f46e5;border-color:#6366f1;color:#fff}
-.btn.pri[disabled]{opacity:.45;cursor:default}
-.btn.sm{padding:3px 9px;font-size:12.5px}
-.kicker{font-size:11px;letter-spacing:.08em;color:var(--dim);text-transform:uppercase;font-weight:600}
-h2{font-size:20px;margin:4px 0 10px;font-weight:600}
-.sent{display:flex;flex-wrap:wrap;align-items:center;gap:7px;font-size:16px;color:var(--muted);margin:14px 0 14px}
-.chip{border:1px solid var(--line2);border-radius:9px;padding:3px 10px;color:var(--text);background:var(--panel)}
+.hint{color:var(--muted);font-size:12.5px;margin:6px 0 8px}
+.sugg{display:block;width:100%;font-size:12.5px;color:var(--muted);padding:7px 9px;border:1px dashed var(--line2);border-radius:9px;margin:4px 0 8px}
+.sugg b{color:var(--text);font-weight:500}
+.lnk{color:var(--accent)}
+.lnk:hover{text-decoration:underline}
+.menu{position:absolute;background:var(--card);border:1px solid var(--line2);border-radius:10px;padding:4px;z-index:15;min-width:230px;box-shadow:0 10px 30px #000a}
+.menu button{display:block;width:100%;padding:7px 10px;border-radius:7px;font-size:13px}
+.menu button:hover{background:var(--panel)}
+.menu small{display:block;color:var(--dim);font-size:11.5px}
+.sheet{position:absolute;top:0;right:0;bottom:0;width:640px;background:var(--panel);border-left:1px solid var(--line2);box-shadow:-20px 0 40px #0008;overflow:auto;padding:20px 24px;z-index:10}
+.kick{font-size:10.5px;letter-spacing:.08em;color:var(--dim);text-transform:uppercase;font-weight:600}
+h2{font-size:19px;margin:3px 0 8px;font-weight:600}
+.x{position:absolute;right:18px;top:16px;color:var(--muted);font-size:18px}
+.serves{display:flex;gap:8px;align-items:center;font-size:12.5px;color:var(--dim);margin-bottom:6px}
+.serves select{width:auto;padding:3px 8px;font-size:12.5px}
+.sent{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:15.5px;color:var(--muted);margin:12px 0}
+.chip{border:1px solid var(--line2);border-radius:9px;padding:2px 10px;color:var(--text);background:var(--card)}
 .chip:hover{border-color:#52525b}
 .chip.on{border-color:var(--accent);background:#1e1b4b88}
 .chip.q{font-style:italic}
-.card{border:1px solid var(--line);background:var(--panel);border-radius:14px;padding:16px;margin-bottom:16px}
-.card .hd{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.card{border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:14px;margin-bottom:14px}
+.card .hd{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
 .card .hd b{font-weight:600}
-.opt{display:flex;gap:10px;align-items:flex-start;padding:9px 11px;border:1px solid var(--line);border-radius:10px;margin-bottom:6px;width:100%;text-align:left}
+.opt{display:flex;gap:9px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line);border-radius:9px;margin-bottom:5px;width:100%}
 .opt.on{border-color:var(--accent);background:#1e1b4b55}
 .opt.dis{opacity:.5;cursor:not-allowed}
 .opt small{display:block;color:var(--muted);font-size:12px}
-.hint{color:var(--muted);font-size:12.5px;margin:6px 0 10px}
-.lbl{font-size:12.5px;color:var(--muted);margin:10px 0 4px;display:block}
-details{margin:8px 0}
-summary{cursor:pointer;color:var(--muted);font-size:13px}
-.res{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:10px;background:var(--bg)}
-.res .lg{display:flex;justify-content:space-between;font-size:13px;margin:6px 0 4px}
-.item{display:flex;gap:8px;align-items:center;font-size:12.5px;padding:3px 0}
-.item .k{font-family:var(--mono);color:var(--muted)}
-pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;overflow:auto;font-size:12px;margin:6px 0;white-space:pre-wrap}
-.bar{display:flex;align-items:center;gap:18px;margin:6px 0 20px}
+details{margin:6px 0}
+summary{cursor:pointer;color:var(--muted);font-size:12.5px}
+.res{border:1px solid var(--line);border-radius:9px;padding:9px 11px;margin-top:9px}
+.lg{display:flex;justify-content:space-between;font-size:12.5px;margin:6px 0 3px}
+.it{display:flex;gap:8px;align-items:center;font-size:12.5px;padding:2px 0}
+.it .k{font-family:var(--mono);color:var(--muted);font-size:12px}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;overflow:auto;font-size:12px;margin:6px 0;white-space:pre-wrap}
+.bar{display:flex;align-items:center;gap:16px;margin:4px 0 18px;font-size:13.5px}
 .bar .sp{flex:1}
-.runs .hd{display:flex;align-items:center;gap:10px;margin-bottom:4px}
-.runs .hd b{font-size:15px}
-.round{border-top:1px solid var(--line);padding:10px 0}
-.round .t{display:flex;gap:10px;align-items:baseline}
-.round .when{color:var(--muted);width:110px;flex:none;font-size:13px}
-.leg{margin:4px 0 0 120px;font-size:12.5px;color:var(--muted);display:flex;gap:8px;align-items:center}
-.spark{display:flex;gap:2px;align-items:flex-end;height:22px;margin:6px 0 10px}
-.spark i{width:5px;background:#3f3f46;border-radius:2px}
-.spark i.t{background:var(--accent)}.spark i.f{background:var(--bad)}
-.stat{color:var(--muted);font-size:13px}
-.stat abbr{text-decoration:underline dotted;cursor:help}
-.mtx{width:100%;border-collapse:collapse;font-size:13px}
-.mtx th{color:var(--dim);font-weight:500;text-align:left;padding:8px;border-bottom:1px solid var(--line);font-size:12px}
-.mtx td{padding:10px 8px;border-bottom:1px solid var(--line)}
-.mtx tr:hover td{background:var(--panel);cursor:pointer}
-.mtx tr.sel td{background:var(--panel2)}
-.legs .lgrow{display:grid;grid-template-columns:110px 1fr 140px 110px;gap:10px;padding:8px 0;border-top:1px solid var(--line);font-size:13px;align-items:center}
-.tabs{display:flex;gap:6px;margin:8px 0 12px}
-.overlay{position:fixed;inset:0;background:#000a;display:flex;align-items:flex-start;justify-content:center;padding-top:60px;z-index:20}
-.dlg{width:600px;max-height:calc(100vh - 100px);overflow:auto;background:var(--panel);border:1px solid var(--line2);border-radius:16px;padding:20px 22px}
-.dlg h4{margin:0 0 2px;font-size:17px}
-.step{display:grid;grid-template-columns:22px 1fr;gap:8px;margin:14px 0}
+.tog{width:32px;height:19px;border-radius:999px;background:#3f3f46;position:relative;flex:none}
+.tog::after{content:"";position:absolute;top:3px;left:3px;width:13px;height:13px;border-radius:50%;background:#fff;transition:.15s}
+.tog.on{background:var(--violet)}.tog.on::after{left:16px}
+.banner{border:1px solid #3b3570;background:#1e1b4b44;border-radius:10px;padding:9px 12px;margin:0 0 12px;font-size:13px}
+.banner.warn{border-color:#5c4513;background:#42200633}
+.acts{display:flex;gap:12px;margin-top:8px;align-items:center}
+.btn{border:1px solid var(--line2);border-radius:8px;padding:5px 12px;background:var(--card)}
+.btn.pri{background:#4f46e5;border-color:var(--violet);color:#fff}
+.btn.sm{padding:3px 10px;font-size:12.5px}
+.runs .h{display:flex;align-items:center;gap:8px}
+.round{border-top:1px solid var(--line);padding:9px 0}
+.round .t{display:flex;gap:10px;align-items:baseline;font-size:13px}
+.round .w{color:var(--muted);width:120px;flex:none}
+.leg{margin:3px 0 0 130px;font-size:12.5px;color:var(--muted);display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.stat{color:var(--muted);font-size:12.5px}
+abbr{text-decoration:underline dotted;cursor:help}
+.overlay{position:absolute;inset:0;background:#000a;display:flex;justify-content:center;align-items:flex-start;padding-top:50px;z-index:20}
+.dlg{width:580px;max-height:calc(100% - 80px);overflow:auto;background:var(--panel);border:1px solid var(--line2);border-radius:14px;padding:18px 20px}
+.dlg h4{margin:0 0 2px;font-size:16px}
+.step{display:grid;grid-template-columns:22px 1fr;gap:8px;margin:12px 0}
 .step .n{width:20px;height:20px;border-radius:50%;border:1px solid var(--line2);font-size:11px;display:grid;place-items:center;color:var(--muted)}
-.foot{display:flex;justify-content:flex-end;gap:10px;margin-top:16px}
-.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#27272a;border:1px solid var(--line2);padding:8px 14px;border-radius:10px;font-size:13px;z-index:30}
-.goalpage{padding:24px 36px;max-width:920px}
-.gsec{margin-top:22px}
-.gtask{display:flex;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--line);font-size:13.5px}
-.gtask .sp{flex:1}
-.why{font-size:12.5px;color:var(--muted);border-left:2px solid var(--line2);padding-left:10px;margin:10px 0}
-.empty{color:var(--dim);font-size:13px;padding:20px 4px}
+.foot{display:flex;justify-content:flex-end;gap:10px;margin-top:14px;align-items:center}
+.foot .sp{flex:1}
+.page{padding:22px 32px;overflow:auto}
+.grp{border:1px solid var(--line);border-radius:12px;margin-bottom:12px;background:var(--side)}
+.grp .gh{display:flex;align-items:center;gap:9px;padding:10px 14px;border-bottom:1px solid var(--line)}
+.grp .gh b{font-weight:600}
+.row{display:flex;align-items:center;gap:10px;padding:9px 14px;border-top:1px solid var(--line);font-size:13px;width:100%}
+.row:first-of-type{border-top:0}
+.row:hover{background:var(--panel)}
+.row .sp{flex:1}
+.lanes{display:grid;gap:10px;margin:10px 0 16px}
+.lane{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--side)}
+.lane .h{display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:4px}
+.tabs{display:flex;gap:4px;padding:0 20px;border-bottom:1px solid var(--line)}
+.tabs button{padding:9px 12px;color:var(--muted);border-bottom:2px solid transparent}
+.tabs button.on{color:var(--text);border-color:var(--accent)}
+.toast{position:fixed;bottom:18px;left:55%;transform:translateX(-50%);background:#27272a;border:1px solid var(--line2);padding:8px 14px;border-radius:10px;font-size:13px;z-index:40}
+.empty{color:var(--dim);font-size:13px;padding:10px 2px}
+.why{font-size:12px;color:var(--muted);border-left:2px solid var(--line2);padding-left:10px;margin:10px 0}
 </style>
 </head>
 <body>
 <div id="app"></div>
 <script>
-const KEY = 'cez-design:multi-project-automations:v2';
-const PROJECTS = [
-  { id: 'acme-web', repo: 'acme/web' },
-  { id: 'acme-api', repo: 'acme/api' },
-  { id: 'acme-docs', repo: 'acme/docs' },
-];
+const KEY = 'cez-design:goal-routines-across-projects:v3';
+const PROJECTS = [{ id: 'acme-web', repo: 'acme/web' }, { id: 'acme-api', repo: 'acme/api' }, { id: 'acme-docs', repo: 'acme/docs' }];
 const GOALS = [
-  { id: 'g1', title: 'Keep my PRs moving', projects: ['acme-web', 'acme-api'] },
-  { id: 'g2', title: 'Healthy dependencies', projects: ['acme-web', 'acme-api', 'acme-docs'] },
+  { id: 'g1', title: 'Keep my PRs moving', color: '#a78bfa', purpose: 'Every PR I open gets a self-review before I ask anyone.' },
+  { id: 'g2', title: 'Healthy dependencies', color: '#60a5fa', purpose: 'No major version falls more than a month behind.' },
+  { id: 'g3', title: 'Checkout redesign', color: '#2dd4bf', purpose: 'Ship the new checkout flow.' },
+  { id: 'g4', title: 'Quick tasks', color: '#f472b6', purpose: '' },
 ];
-const SCHEDULES = [
-  { label: 'Every 20 min on weekdays, 08–19', cron: '*/20 8-19 * * 1-5' },
-  { label: 'Every 30 min', cron: '*/30 * * * *' },
-  { label: 'Every day at 03:00', cron: '0 3 * * *' },
-  { label: 'Every Monday at 09:00', cron: '0 9 * * 1' },
+const SCHED = [
+  { label: 'Every 20 min on weekdays, 08–19', short: 'Every 20 min, weekdays', cron: '*/20 8-19 * * 1-5' },
+  { label: 'Every 30 min', short: 'Every 30 min', cron: '*/30 * * * *' },
+  { label: 'Every day at 03:00', short: 'Daily 03:00', cron: '0 3 * * *' },
+  { label: 'Every Monday at 09:00', short: 'Mondays 09:00', cron: '0 9 * * 1' },
 ];
 const REPORTS = { failures: 'failures only', all: 'every result', none: 'nothing' };
-const START = {
-  items: 'a task for each new item',
-  whole: 'one task with the output',
-  failure: 'a task only if it fails',
-  never: 'no task (script only)',
-};
+const START = { items: 'a task for each new item', whole: 'one task with the output', failure: 'a task only if it fails', never: 'no task (script only)' };
 const repo = (id) => (PROJECTS.find((p) => p.id === id) || { repo: id }).repo;
-const goal = (id) => GOALS.find((g) => g.id === id);
-
-function selfReviewRounds() {
-  return [
-    { when: 'Today 10:20', kind: 'tasks', head: 'Started 2 tasks', legs: [
-      { p: 'acme-web', text: '2 ready PRs · 1 new', items: [{ key: 'acme/web#42', title: 'Self-review acme/web#42: Add invoice export', st: 'running' }, { key: 'acme/web#38', seen: true }] },
-      { p: 'acme-api', text: '1 ready PR · 1 new', items: [{ key: 'acme/api#7', title: 'Self-review acme/api#7: Paginate orders', st: 'review' }] },
-    ] },
-    { when: 'Today 10:00', kind: 'quiet', head: 'Nothing to do in 2 projects', legs: [] },
-    { when: 'Today 09:40', kind: 'quiet', head: 'The one ready PR already has a task', legs: [] },
-    { when: 'Yesterday 16:40', kind: 'failed', head: 'acme/api: the script failed with exit 1', legs: [
-      { p: 'acme-api', text: 'gh: HTTP 502 from api.github.com', err: true },
-      { p: 'acme-web', text: 'nothing to do' },
-    ] },
-    { when: 'Yesterday 11:20', kind: 'tasks', head: 'Started 1 task', legs: [
-      { p: 'acme-web', text: '1 new', items: [{ key: 'acme/web#38', title: 'Self-review acme/web#38: Fix tax rounding', st: 'done' }] },
-    ] },
-  ];
-}
-function depsRounds() {
-  return [
-    { when: 'Today 03:00', kind: 'tasks', head: 'Started 3 tasks', legs: [
-      { p: 'acme-web', text: '1 major bump', items: [{ key: 'acme/web:react@19', title: 'Upgrade react to 19', st: 'review' }] },
-      { p: 'acme-api', text: '2 major bumps', items: [{ key: 'acme/api:zod@4', title: 'Upgrade zod to 4', st: 'done' }, { key: 'acme/api:pino@10', title: 'Upgrade pino to 10', st: 'failed' }] },
-      { p: 'acme-docs', text: 'nothing to do' },
-    ] },
-    { when: 'Yesterday 03:00', kind: 'quiet', head: 'Nothing to do in 3 projects', legs: [] },
-  ];
-}
+const G = (id) => GOALS.find((g) => g.id === id);
+const PIN = { 'acme-web': '3f9c', 'acme-api': '7a10', 'acme-docs': 'c41e' };
 
 function initial() {
   return {
-    variant: 'A', useCase: 'self', view: 'automations', ctx: 'acme-web', sel: 'a-self', card: null,
-    showQuiet: false, logProject: 'all', dialog: null, tried: null, toast: null, combineDismissed: false,
-    combine: { script: 'template', goal: 'g1' }, enableConfirm: null,
-    autos: [
-      { id: 'a-self', name: 'Self-review my PRs', enabled: true, approved: true, projects: ['acme-web', 'acme-api'],
-        sched: 0, script: { run: 'bash .ai/scripts/my-ready-prs.sh', start: 'items', runsIn: 'each', cap: 5 },
-        task: { prompt: '/om-auto-review-pr {{item.pr}}', workflow: 'quick-task', prHead: true },
-        goal: 'g1', report: 'failures', rounds: selfReviewRounds(), week: { tasks: 9, split: { 'acme-web': 6, 'acme-api': 3 }, quiet: 41, script: '3m 12s' } },
-      { id: 'a-deps', name: 'Nightly dependency check', enabled: true, approved: true, projects: ['acme-web', 'acme-api', 'acme-docs'],
-        sched: 2, script: { run: 'bash .ai/scripts/outdated-majors.sh', start: 'items', runsIn: 'each', cap: 5 },
-        task: { prompt: 'Upgrade {{item.vars.package}} to {{item.vars.latest}} and fix what breaks.', workflow: 'quick-task', prHead: false },
-        goal: 'g2', report: 'all', rounds: depsRounds(), week: { tasks: 3, split: { 'acme-web': 1, 'acme-api': 2, 'acme-docs': 0 }, quiet: 6, script: '1m 40s' } },
-      { id: 'a-lint', name: 'Weekly lint sweep', enabled: true, approved: true, projects: ['acme-web'], sched: 3, script: null,
-        task: { prompt: 'Fix new lint warnings on main.', workflow: 'quick-task', prHead: false }, goal: null, report: 'failures',
-        rounds: [{ when: 'Mon 09:00', kind: 'tasks', head: 'Started a task', legs: [] }], week: { tasks: 1, split: { 'acme-web': 1 }, quiet: 0, script: '' } },
-      { id: 'o-web', name: 'Review next ready PR', enabled: true, approved: true, projects: ['acme-web'], sched: 1, legacy: true,
-        script: { run: 'bash .ai/scripts/next-ready-pr.sh', start: 'whole', runsIn: 'each', cap: 1 },
-        task: { prompt: '/om-auto-review-pr {{script.json.pr}}', workflow: 'quick-task', prHead: false }, goal: 'g1', report: 'failures',
-        rounds: [{ when: 'Today 10:00', kind: 'tasks', head: 'Started a task · acme/web#42', legs: [] }], week: { tasks: 4, split: { 'acme-web': 4 }, quiet: 30, script: '1m 05s' } },
-      { id: 'o-api', name: 'Review next ready PR', enabled: true, approved: true, projects: ['acme-api'], sched: 1, legacy: true,
-        script: { run: 'bash .ai/scripts/next-ready-pr.sh', start: 'whole', runsIn: 'each', cap: 1 },
-        task: { prompt: '/om-auto-review-pr {{script.json.pr}}', workflow: 'quick-task', prHead: false }, goal: null, report: 'failures',
-        rounds: [{ when: 'Today 09:30', kind: 'tasks', head: 'Started a task · acme/api#7', legs: [] }], week: { tasks: 2, split: { 'acme-api': 2 }, quiet: 31, script: '58s' } },
+    variant: 'A', useCase: 'attach', view: 'goal', goal: 'g1', sheet: null, card: null, menu: null, dialog: null,
+    tab: 'chat', tried: null, showQuiet: false, logP: 'all', enableAsk: null, toast: null, suggDismissed: {}, attachPick: {},
+    combine: { script: 'template' }, draft: null, classicProject: 'acme-web',
+    rs: [
+      { id: 'r-web', name: 'Review next ready PR', goal: null, projects: ['acme-web'], sched: 1, enabled: true, approved: true,
+        script: { run: 'bash .ai/scripts/next-ready-pr.sh', start: 'whole', runsIn: 'each', cap: 1 }, prompt: '/om-auto-review-pr {{script.json.pr}}', report: 'none',
+        rounds: [
+          { w: 'Today 10:00', k: 'tasks', head: 'Started a task', legs: [{ p: 'acme-web', items: [{ key: 'acme/web#42', title: 'Self-review acme/web#42: Add invoice export', st: 'working' }] }] },
+          { w: 'Yesterday 11:30', k: 'tasks', head: 'Started a task', legs: [{ p: 'acme-web', items: [{ key: 'acme/web#38', title: 'Self-review acme/web#38: Fix tax rounding', st: 'done' }] }] },
+          { w: 'Today 10:30', k: 'quiet', head: 'Nothing to do', legs: [] }],
+        week: { tasks: 4, split: { 'acme-web': 4 }, quiet: 30, script: '1m 05s' } },
+      { id: 'r-api', name: 'Review next ready PR', goal: null, projects: ['acme-api'], sched: 1, enabled: true, approved: true,
+        script: { run: 'bash .ai/scripts/next-ready-pr.sh', start: 'whole', runsIn: 'each', cap: 1 }, prompt: '/om-auto-review-pr {{script.json.pr}}', report: 'none',
+        rounds: [{ w: 'Today 09:30', k: 'tasks', head: 'Started a task', legs: [{ p: 'acme-api', items: [{ key: 'acme/api#7', title: 'Self-review acme/api#7: Paginate orders', st: 'review' }] }] },
+          { w: 'Today 10:30', k: 'quiet', head: 'Nothing to do', legs: [] }],
+        week: { tasks: 2, split: { 'acme-api': 2 }, quiet: 31, script: '58s' } },
+      { id: 'r-deps', name: 'Nightly dependency check', goal: 'g2', projects: ['acme-web', 'acme-api', 'acme-docs'], sched: 2, enabled: true, approved: true, legReview: null,
+        script: { run: 'bash .ai/scripts/outdated-majors.sh', start: 'items', runsIn: 'each', cap: 5 }, prompt: 'Upgrade {{item.vars.package}} to {{item.vars.latest}} and fix what breaks.', report: 'all',
+        rounds: [
+          { w: 'Today 03:00', k: 'tasks', head: 'Started 3 tasks', legs: [
+            { p: 'acme-web', text: '1 major bump', items: [{ key: 'acme/web:react@19', title: 'Upgrade react to 19', st: 'review' }] },
+            { p: 'acme-api', text: '2 major bumps', items: [{ key: 'acme/api:zod@4', title: 'Upgrade zod to 4', st: 'done' }, { key: 'acme/api:pino@10', title: 'Upgrade pino to 10', st: 'failed' }] },
+            { p: 'acme-docs', text: 'nothing to do' }] },
+          { w: 'Yesterday 03:00', k: 'quiet', head: 'Nothing to do in 3 projects', legs: [] }],
+        week: { tasks: 3, split: { 'acme-web': 1, 'acme-api': 2, 'acme-docs': 0 }, quiet: 6, script: '1m 40s' } },
+      { id: 'r-lint', name: 'Weekly lint sweep', goal: 'g3', projects: ['acme-web'], sched: 3, enabled: true, approved: true, script: null,
+        prompt: 'Fix new lint warnings on main.', report: 'failures',
+        rounds: [{ w: 'Mon 09:00', k: 'tasks', head: 'Started a task', legs: [{ p: 'acme-web', items: [{ key: 'run', title: 'Fix new lint warnings', st: 'done' }] }] }],
+        week: { tasks: 1, split: { 'acme-web': 1 }, quiet: 0, script: '' } },
+      { id: 'r-job', name: 'Monday summary', goal: null, job: true, projects: [], sched: 3, enabled: true, approved: true, script: null,
+        prompt: 'Summarise what landed last week.', report: 'all', rounds: [{ w: 'Mon 09:00', k: 'tasks', head: 'Answered in the workspace chat', legs: [] }], week: { tasks: 0, split: {}, quiet: 0, script: '' } },
     ],
   };
 }
-
 let S;
 try { S = JSON.parse(localStorage.getItem(KEY)) || initial(); } catch { S = initial(); }
-function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} }
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const A = (id) => S.autos.find((a) => a.id === id);
-let toastTimer;
-function toast(msg) { S.toast = msg; clearTimeout(toastTimer); toastTimer = setTimeout(() => { S.toast = null; render(); }, 2600); }
+const R = (id) => S.rs.find((r) => r.id === id);
+const live = () => S.rs.filter((r) => !r.deleted);
+let tt;
+const toast = (m) => { S.toast = m; clearTimeout(tt); tt = setTimeout(() => { S.toast = null; render(); }, 2600); };
 
+// ---------- use cases ----------
 const CASES = [
-  { id: 'self', t: 'Self-review across two repos', d: 'One automation, a task per ready PR, in its own repo.' },
-  { id: 'deps', t: 'Nightly dependency check', d: 'Three repos, one task per major bump.' },
-  { id: 'single', t: 'Single-project, unchanged', d: 'Looks exactly like today.' },
-  { id: 'combine', t: 'Combine two script-gated automations', d: 'One per repo today → one.' },
-  { id: 'goal', t: 'On the goal page', d: 'The automation and its tasks, in the goal.' },
+  { id: 'attach', t: 'Put existing routines in their goal', d: 'The two self-review routines are in no goal yet.' },
+  { id: 'combine', t: 'Make them one routine', d: 'One per repo today → one for both.' },
+  { id: 'new', t: 'New routine from a goal', d: 'Self-review across two repos, from scratch.' },
+  { id: 'deps', t: 'Nightly dependency check', d: 'Three repos, a task per major bump.' },
+  { id: 'review', t: 'Script changed in one repo', d: 'Only that repo waits for your review.' },
+  { id: 'single', t: 'Single-project routine', d: 'Unchanged.' },
+  { id: 'page', t: 'Routines page', d: 'The whole workspace, grouped by goal.' },
+  { id: 'classic', t: 'Classic Automations page', d: 'The raw per-project list that stays.' },
 ];
-function pickCase(id) {
-  S.useCase = id; S.card = null; S.tried = null; S.dialog = null; S.logProject = 'all'; S.enableConfirm = null;
-  if (id === 'self') Object.assign(S, { view: 'automations', ctx: 'acme-web', sel: 'a-self' });
-  if (id === 'deps') Object.assign(S, { view: 'automations', ctx: 'acme-api', sel: 'a-deps' });
-  if (id === 'single') Object.assign(S, { view: 'automations', ctx: 'acme-web', sel: 'a-lint' });
-  if (id === 'combine') { const c = S.autos.find((a) => a.combined); Object.assign(S, { view: 'automations', ctx: 'acme-web', sel: c ? c.id : 'o-web', combineDismissed: false }); }
-  if (id === 'goal') Object.assign(S, { view: 'goal' });
+function attachSelfReview() { for (const id of ['r-web', 'r-api']) if (R(id) && !R(id).goal) R(id).goal = 'g1'; }
+function pick(id) {
+  Object.assign(S, { useCase: id, sheet: null, card: null, menu: null, dialog: null, tried: null, enableAsk: null, logP: 'all', tab: 'chat', draft: null });
+  if (id === 'attach') Object.assign(S, { view: 'goal', goal: 'g1' });
+  if (id === 'combine') { attachSelfReview(); Object.assign(S, { view: 'goal', goal: 'g1' }); }
+  if (id === 'new') Object.assign(S, { view: 'goal', goal: 'g1', menu: 'add' });
+  if (id === 'deps') Object.assign(S, { view: 'goal', goal: 'g2', sheet: 'r-deps' });
+  if (id === 'review') { const r = R('r-deps'); r.legReview = 'acme-api'; Object.assign(S, { view: 'goal', goal: 'g2' }); }
+  if (id === 'single') Object.assign(S, { view: 'goal', goal: 'g3', sheet: 'r-lint' });
+  if (id === 'page') Object.assign(S, { view: 'routines' });
+  if (id === 'classic') Object.assign(S, { view: 'classic', classicProject: 'acme-web' });
+  if (S.variant === 'B' && S.sheet && S.view === 'goal') S.tab = 'routines';
 }
 
-// ---------- shared pieces ----------
-function sentenceSummary(a) {
-  const s = SCHEDULES[a.sched].label;
-  const what = a.script ? (a.script.start === 'items' ? 'script → task per item' : 'script → agent') : 'agent task';
-  return `${s} → ${what}`;
+// ---------- model helpers ----------
+const goalRoutines = (g) => live().filter((r) => r.goal === g && !r.replacedBy);
+const unlinked = () => live().filter((r) => !r.goal && !r.job && !r.replacedBy);
+function fits(r, g) { return g === 'g1' && /review/i.test(r.name + r.prompt); }
+function suggestions(g) { return S.suggDismissed[g] ? [] : unlinked().filter((r) => fits(r, g)); }
+function stateOf(r) {
+  if (r.replacedBy) return ['', 'replaced'];
+  if (r.script && !r.approved) return ['warn', 'needs your review'];
+  if (r.legReview) return ['warn', `${repo(r.legReview)} needs your review`];
+  if (!r.enabled) return ['', 'paused'];
+  if (r.rounds.some((x) => x.legs.some((l) => (l.items || []).some((i) => i.st === 'working')))) return ['run', 'working'];
+  return ['ok', 'active'];
 }
-function projectChips(a, ctx) {
-  if (a.projects.length < 2) return '';
-  const others = a.projects.filter((p) => p !== ctx).length;
-  return `<span class="tag" title="${esc(a.projects.map(repo).join(', '))}">+${others} project${others > 1 ? 's' : ''}</span>`;
+function what(r) {
+  if (r.job) return 'ask the manager';
+  if (!r.script) return 'start a task';
+  return r.script.start === 'items' ? 'run a script → a task per item' : r.script.start === 'never' ? 'run a script' : 'run a script → agent';
 }
-function statusChips(a) {
-  let h = '';
-  if (a.goal) h += `<span class="tag goal">◎ ${esc(goal(a.goal).title)}</span>`;
-  if (a.replacedBy) h += `<span class="tag">replaced by ${esc(A(a.replacedBy)?.name || '…')}</span>`;
-  if (a.script && !a.approved) h += `<span class="tag warn">script needs review</span>`;
-  return h;
-}
-function startsTasks(a) { return a.script ? a.script.start : 'whole'; }
-
-function sentence(a) {
-  const c = (id, label, cls = '') => `<button class="chip ${cls} ${S.card === id ? 'on' : ''}" data-act="card" data-v="${id}">${esc(label)}</button>`;
-  const ar = '<span>→</span>';
-  const what = a.script ? (a.script.start === 'items' ? 'run a script → a task per item' : a.script.start === 'never' ? 'run a script' : 'run a script → agent') : 'start a task';
-  const proj = a.projects.length === 1 ? repo(a.projects[0]) : a.projects.map(repo).join(', ');
-  let h = `<div class="sent">${c('sched', SCHEDULES[a.sched].label)}${ar}${c('script', what)}<span>in</span>${c('projects', proj)}`;
-  if (!a.script || a.script.start !== 'never') h += `${c('task', '“' + (a.task.prompt.length > 34 ? a.task.prompt.slice(0, 33) + '…' : a.task.prompt) + '”', 'q')}`;
-  h += `<span>for</span>${c('goal', a.goal ? goal(a.goal).title : 'no goal')}${ar}<span>tell me</span>${c('report', REPORTS[a.report])}</div>`;
-  return h;
+const projText = (r) => (r.job ? 'the workspace' : r.projects.map(repo).join(', '));
+function lastLine(r) { const x = r.rounds.find((y) => y.k !== 'quiet'); return x ? `${x.w} · ${x.head}` : 'Not run yet'; }
+function goalTasks(g) {
+  const out = [];
+  for (const r of goalRoutines(g)) for (const x of r.rounds) for (const l of x.legs) for (const i of l.items || []) out.push({ ...i, p: l.p, r });
+  return out;
 }
 
-function cardBody(a) {
-  if (!S.card) return '';
-  const close = `<button class="link" data-act="card" data-v="">Done</button>`;
-  if (S.card === 'sched') {
-    return `<div class="card"><div class="hd"><b>When</b>${close}</div>${SCHEDULES.map((s, i) => `<button class="opt ${a.sched === i ? 'on' : ''}" data-act="sched" data-v="${i}"><div>${esc(s.label)}<small class="mono">${esc(s.cron)}</small></div></button>`).join('')}<p class="hint">Same Builder and cron editor as today. Time zone: this machine’s.</p></div>`;
-  }
-  if (S.card === 'projects') {
-    const g = a.goal && goal(a.goal);
-    const opts = PROJECTS.map((p) => {
-      const on = a.projects.includes(p.id);
-      const outOfGoal = g && !g.projects.includes(p.id);
-      const dis = outOfGoal && !on;
-      return `<button class="opt ${on ? 'on' : ''} ${dis ? 'dis' : ''}" data-act="${dis ? 'noop' : 'proj'}" data-v="${p.id}"><span>${on ? '☑' : '☐'}</span><div>${esc(p.repo)}<small>${dis ? `Not in the goal “${esc(g.title)}”. Pick another goal to add it.` : p.id === S.ctx ? 'This project' : 'Workspace project'}</small></div></button>`;
-    }).join('');
-    let note = '';
-    if (a.projects.length > 1) note = `<p class="hint">One automation for all of them: it shows in each project’s list and runs ${a.script ? 'the script once in each project' : 'once in each project'}. Each task starts in its own project.</p>`;
-    else note = `<p class="hint">Add a project to run the same automation there too. It stays one automation.</p>`;
-    if (a.newLeg) note += `<div class="banner warn">${esc(repo(a.newLeg))} will run the script only after you review it there.</div>`;
-    return `<div class="card"><div class="hd"><b>Projects</b>${close}</div>${opts}${note}</div>`;
-  }
-  if (S.card === 'goal') {
-    const opts = [{ id: null, title: 'No goal', projects: PROJECTS.map((p) => p.id) }, ...GOALS].map((g) => {
-      const fits = a.projects.every((p) => g.projects.includes(p));
-      const on = (a.goal || null) === g.id;
-      return `<button class="opt ${on ? 'on' : ''} ${fits ? '' : 'dis'}" data-act="${fits ? 'goal' : 'noop'}" data-v="${g.id || ''}"><div>${esc(g.title)}<small>${g.id ? (fits ? 'Shows on the goal’s page with every task it starts.' : `Its workspace has no ${esc(a.projects.filter((p) => !g.projects.includes(p)).map(repo).join(', '))}.`) : 'Lives only in the Automations lists.'}</small></div></button>`;
-    }).join('');
-    return `<div class="card"><div class="hd"><b>For which goal</b>${close}</div>${opts}</div>`;
-  }
-  if (S.card === 'report') {
-    return `<div class="card"><div class="hd"><b>Tell me</b>${close}</div>${Object.entries(REPORTS).map(([k, v]) => `<button class="opt ${a.report === k ? 'on' : ''}" data-act="report" data-v="${k}"><div>${esc(v)}<small>${k === 'all' ? 'One message per round in the goal’s chat, then each task’s result.' : k === 'failures' ? 'A failed script or task posts to the goal’s chat.' : 'Results stay in the log.'}</small></div></button>`).join('')}</div>`;
-  }
-  if (S.card === 'task') {
-    return `<div class="card"><div class="hd"><b>The task</b>${close}</div>
-      <label class="lbl">Workflow</label><select data-act="wf"><option>quick-task</option><option>review</option></select>
-      <label class="lbl">Agent instructions</label><textarea data-act="prompt">${esc(a.task.prompt)}</textarea>
-      <p class="hint">${a.script && a.script.start === 'items' ? 'Each item fills <code>{{item.pr}}</code>, <code>{{item.title}}</code>, <code>{{item.url}}</code>, <code>{{item.vars.*}}</code>. The task starts in the item’s project with that project’s skills.' : 'Use <code>{{script.output}}</code> to place the script’s output.'}</p>
-      ${a.script && a.script.start === 'items' ? `<button class="opt ${a.task.prHead ? 'on' : ''}" data-act="prhead"><span>${a.task.prHead ? '☑' : '☐'}</span><div>Work on the PR’s branch<small>For items that carry a <code>pr</code>.</small></div></button>` : ''}
-    </div>`;
-  }
-  if (S.card === 'script') return scriptCard(a, close);
-  return '';
-}
-
-function scriptCard(a, close) {
-  if (!a.script) {
-    return `<div class="card"><div class="hd"><b>What runs</b>${close}</div>
-      <button class="opt on"><div>Start an agent task<small>Every time it is due.</small></div></button>
-      <button class="opt" data-act="addscript"><div>Run a script first<small>A cheap check decides whether an agent starts.</small></div></button></div>`;
-  }
-  const s = a.script;
-  const multi = a.projects.length > 1;
-  const starts = Object.entries(START).filter(([k]) => !(multi && k === 'whole'));
-  let tried = '';
-  if (S.tried === a.id) {
-    const legs = a.id === 'a-deps'
-      ? [['acme-web', [['acme/web:react@19', 'Upgrade react to 19', true]]], ['acme-api', [['acme/api:zod@4', '', true], ['acme/api:pino@10', '', true]]], ['acme-docs', []]]
-      : [['acme-web', [['acme/web#42', 'Self-review acme/web#42: Add invoice export', true], ['acme/web#45', 'Self-review acme/web#45: Remove old flags', false]]], ['acme-api', [['acme/api#7', 'Self-review acme/api#7: Paginate orders', true]]]];
-    const shown = legs.filter(([p]) => a.projects.includes(p));
-    const fresh = shown.reduce((n, [, it]) => n + it.filter((i) => !i[2]).length, 0);
-    tried = `<div class="res"><b>${fresh ? `Found ${fresh} new item${fresh > 1 ? 's' : ''} — ${fresh} task${fresh > 1 ? 's' : ''} would start.` : 'Nothing new — no agent would start.'}</b>
-      ${shown.map(([p, it]) => `<div class="lg"><span>${esc(repo(p))}</span><span class="stat">${it.length ? `${it.length} item${it.length > 1 ? 's' : ''} · 1.${p.length % 9} s` : 'nothing to do · 0.8 s'}</span></div>${it.map(([k, t, seen]) => `<div class="item"><span class="dot ${seen ? '' : 'on'}"></span><span class="k">${esc(k)}</span><span>${seen ? '<span class="stat">already has a task</span>' : esc(t || k)}</span></div>`).join('')}`).join('')}
-      ${fresh ? `<span class="lbl">PROMPT THE FIRST TASK WOULD GET</span><pre>${esc(a.task.prompt.replace('{{item.pr}}', '45') + '\n\n<item untrusted>{"key":"acme/web#45","pr":45,…}</item>')}</pre>` : ''}</div>`;
-  }
-  return `<div class="card"><div class="hd"><b>Prepare script</b>${close}</div>
-    <input class="mono" data-act="run" value="${esc(s.run)}">
-    <p class="hint">${s.start === 'items' ? 'Print a JSON list of items, one per piece of work, each with a <code>key</code>. Print <code>[]</code> when there is nothing to do.' : 'Print what the agent should act on. Print nothing when there is nothing to do.'} A non-zero exit counts as failed.</p>
-    <div style="display:flex;gap:10px;align-items:center"><span class="stat">Start</span><select data-act="start" style="width:auto">${starts.map(([k, v]) => `<option value="${k}" ${s.start === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
-    <details><summary>Details · ${multi ? (s.runsIn === 'each' ? 'runs in each project' : 'runs once') : 'runs in the project'} · 300 s timeout${s.start === 'items' ? ` · at most ${s.cap} tasks a round` : ''}</summary>
-      ${multi ? `<label class="lbl">Where it runs</label>
-      <button class="opt ${s.runsIn === 'each' ? 'on' : ''}" data-act="runsIn" data-v="each"><div>In each project’s checkout<small>Gets <code>CEZ_REPO</code>, <code>CEZ_PROJECT_ID</code>, <code>CEZ_SEEN_KEYS_FILE</code>. Items go to the project that printed them.</small></div></button>
-      <button class="opt ${s.runsIn === 'once' ? 'on' : ''}" data-act="runsIn" data-v="once"><div>Once, in ${esc(repo(a.projects[0]))}<small>Gets <code>CEZ_PROJECTS_JSON</code>. Each item must name its <code>repo</code>.</small></div></button>` : ''}
-      ${s.start === 'items' ? `<label class="lbl">Tasks a round, at most</label><select data-act="cap" style="width:120px">${[1, 2, 3, 5, 10, 25].map((n) => `<option ${n === s.cap ? 'selected' : ''}>${n}</option>`).join('')}</select>
-      <p class="hint">Over the limit waits for the next round. An item whose key already has a task — running or finished — never starts again.</p>
-      <label class="lbl">Item format</label><pre>{"items":[{"key":"acme/web#42","title":"…","pr":42,"url":"…"}]}</pre>` : ''}
-    </details>
-    <div style="display:flex;gap:10px;align-items:center;margin-top:6px"><button class="btn sm" data-act="try">▷ Try it</button><span class="stat">Runs the script${multi ? ' in each project' : ''} now. Starts no agent.</span></div>
-    ${tried}</div>`;
-}
-
-function runsCard(a) {
-  const multi = a.projects.length > 1;
-  const rounds = a.rounds.filter((r) => (S.showQuiet || r.kind !== 'quiet') && (S.logProject === 'all' || r.legs.length === 0 || r.legs.some((l) => l.p === S.logProject)));
-  const quiet = a.rounds.filter((r) => r.kind === 'quiet').length;
-  const split = Object.entries(a.week.split).map(([p, n]) => `${repo(p)} ${n}`).join(' · ');
-  let h = `<div class="runs"><div class="hd"><b>Runs</b><span class="sp" style="flex:1"></span><button class="link" data-act="quiet">${S.showQuiet ? 'Hide' : 'Show'} quiet checks</button></div>
-    <div class="stat">This week: <abbr title="${esc(split)}">${a.week.tasks} task${a.week.tasks === 1 ? '' : 's'}</abbr>${a.week.quiet ? ` · ${a.week.quiet} quiet checks, ${a.week.quiet} agent runs avoided` : ''}${a.week.script ? ` · script time ${a.week.script}` : ''}</div>
-    <div class="spark">${Array.from({ length: 24 }, (_, i) => `<i class="${i === 20 ? 'f' : i % 5 === 1 ? 't' : ''}" style="height:${i % 5 === 1 || i === 20 ? 16 : 5}px"></i>`).join('')}</div>`;
-  if (multi) h += `<div class="ctx">${['all', ...a.projects].map((p) => `<button class="pill ${S.logProject === p ? 'on' : ''}" data-act="logp" data-v="${p}">${p === 'all' ? 'All projects' : esc(repo(p))}</button>`).join('')}</div>`;
-  if (!rounds.length) h += `<div class="empty">No runs to show.${quiet && !S.showQuiet ? ` ${quiet} quiet checks hidden.` : ''}</div>`;
-  for (const r of rounds) {
-    h += `<div class="round"><div class="t"><span class="when"><span class="dot ${r.kind === 'failed' ? 'bad' : r.kind === 'tasks' ? 'on' : ''}"></span> ${esc(r.when)}</span><span style="flex:1">${esc(r.head)}</span>${r.kind === 'failed' ? '<button class="btn sm" data-act="retry">Retry</button>' : ''}</div>`;
-    for (const l of r.legs.filter((l) => S.logProject === 'all' || l.p === S.logProject)) {
-      h += `<div class="leg"><span class="tag">${esc(repo(l.p))}</span><span style="${l.err ? 'color:var(--bad)' : ''}">${esc(l.text)}</span></div>`;
-      for (const it of l.items || []) {
-        if (it.seen) continue;
-        h += `<div class="leg"><span style="width:${repo(l.p).length * 7 + 14}px"></span>→ <a href="#" data-act="noop">${esc(it.title)}</a><span class="tag ${it.st === 'failed' ? 'warn' : ''}">${esc(it.st)}</span>${it.st === 'failed' ? '<button class="link" data-act="retry">Retry</button>' : ''}</div>`;
-      }
-    }
-    h += '</div>';
-  }
-  if (quiet && !S.showQuiet && rounds.length) h += `<div class="round stat"><span class="dot"></span> ${quiet} quiet check${quiet > 1 ? 's' : ''} · last ${esc(a.rounds.find((r) => r.kind === 'quiet').when)}</div>`;
-  return h + '</div>';
-}
-
-function moreSettings(a) {
-  const ws = a.projects.length > 1;
-  return `<details><summary>More settings</summary><div class="card" style="margin-top:8px">
-    <div class="stat">Stored ${ws ? 'in the workspace (<code>~/.cezar/automations</code>) · listed in ' + a.projects.map(repo).join(' and ') : 'in ' + repo(a.projects[0]) + ' (<code>.ai/cezar/automations.json</code>)'}</div>
-    ${a.script ? `<div class="stat" style="margin-top:6px">Script files pinned on enable: <code>${esc(a.script.run.split(' ').pop())}</code> ${a.projects.map((p, i) => `${esc(repo(p))} <code>${['3f9c', '7a10', 'c41e'][i]}…</code>`).join(', ')}. A change pauses only that project until you review it.</div>` : ''}
-    <div class="stat" style="margin-top:6px">Copy as CLI: <code>cez automation create ${a.projects.map((p) => '--project ' + p).join(' ')} …</code></div>
-    ${a.combined ? `<div class="stat" style="margin-top:6px">Replaces 2 paused automations. <button class="link" data-act="delorig"><u>Delete the originals</u></button></div>` : ''}
-  </div></details>`;
-}
-
-function editorA(a) {
-  if (!a) return '<div class="empty">Pick an automation.</div>';
-  let h = `<div class="kicker">Automation</div><h2>${esc(a.name)}</h2>`;
-  if (a.replacedBy) h += `<div class="banner">Paused and replaced by <button class="link" data-act="sel" data-v="${a.replacedBy}"><u>${esc(A(a.replacedBy).name)}</u></button>, which covers acme/web and acme/api.</div>`;
-  if (a.script && !a.approved) {
-    h += `<div class="banner warn"><b>Review the script before it runs.</b><pre>${esc(a.script.run)}</pre><div class="stat">${a.projects.map((p, i) => `${esc(repo(p))}: <code>${esc(a.script.run.split(' ').pop())}</code> <code>${['3f9c', '7a10', 'c41e'][i]}…</code>`).join(' · ')}</div><div class="acts"><button class="btn pri sm" data-act="approve">Approve script</button><button class="link" data-act="card" data-v="script">Open the script</button></div></div>`;
-  }
-  h += sentence(a) + cardBody(a);
-  h += `<div class="bar"><button class="tog ${a.enabled ? 'on' : ''}" data-act="toggle"></button><span>${a.enabled ? 'On' : 'Off'}</span><span class="sp"></span><button data-act="runnow" ${a.script && !a.approved ? 'disabled style="opacity:.4"' : ''}>▷ Run now</button><button data-act="delete">Delete</button></div>`;
-  if (S.enableConfirm === a.id) {
-    h += `<div class="banner"><b>Turn on ${esc(a.name)}?</b><p class="hint">The first round runs the script and marks what it finds as seen, so nothing already open starts a task. Only new items do.</p>
-      <label class="stat"><input type="checkbox" id="fromnow" checked style="width:auto"> Start from now (3 current items are marked seen)</label>
-      <div class="acts"><button class="btn pri sm" data-act="enableyes">Turn on</button><button class="link" data-act="enableno">Cancel</button></div></div>`;
-  }
-  h += runsCard(a) + moreSettings(a);
-  return h;
-}
-
-function combineCandidates() {
-  const w = A('o-web'), p = A('o-api');
-  return w && p && !w.replacedBy && !p.replacedBy ? [w, p] : null;
-}
-
-function listA() {
-  const rows = S.autos.filter((a) => a.projects.includes(S.ctx) && !a.deleted);
-  let h = `<div class="ctx">Project ${PROJECTS.map((p) => `<button class="pill ${S.ctx === p.id ? 'on' : ''}" data-act="ctx" data-v="${p.id}">${esc(p.repo)}</button>`).join('')}</div>`;
-  const cand = combineCandidates();
-  if (cand && !S.combineDismissed && cand.some((a) => a.projects.includes(S.ctx))) {
-    h += `<div class="banner"><b>“Review next ready PR” runs in acme/web and acme/api</b> with the same script and prompt. Make it one automation?<div class="acts"><button class="btn pri sm" data-act="opencombine">Combine…</button><button class="link" data-act="dismiss">Not now</button></div></div>`;
-  }
-  h += `<div class="kicker" style="margin:6px 0">Automations · ${rows.length}</div>`;
-  for (const a of rows) {
-    h += `<button class="row ${S.sel === a.id ? 'sel' : ''}" data-act="sel" data-v="${a.id}"><span class="dot ${a.enabled ? (a.script && !a.approved ? 'warn' : 'on') : ''}"></span><div style="min-width:0;flex:1"><div class="nm">${esc(a.name)}</div><div class="sub">${esc(sentenceSummary(a))}</div><div class="chips">${projectChips(a, S.ctx)}${statusChips(a)}</div></div></button>`;
-  }
-  return h;
-}
-
-// ---------- variant B: workspace page ----------
-function variantB() {
-  const rows = S.autos.filter((a) => !a.deleted);
-  const a = A(S.sel);
-  let h = `<div class="ed" style="max-width:1100px"><div class="kicker">Workspace</div><h2>Automations</h2>
-    <table class="mtx"><tr><th>Name</th>${PROJECTS.map((p) => `<th>${esc(p.repo)}</th>`).join('')}<th>Goal</th><th>On</th></tr>
-    ${rows.map((r) => `<tr class="${S.sel === r.id ? 'sel' : ''}" data-act="sel" data-v="${r.id}"><td>${esc(r.name)}<div class="sub stat">${esc(sentenceSummary(r))}</div></td>${PROJECTS.map((p) => `<td>${r.projects.includes(p.id) ? `<span class="dot ${p.id === 'acme-api' && r.id === 'a-self' ? 'bad' : 'on'}"></span> <span class="stat">${r.week.split[p.id] ?? 0} task${(r.week.split[p.id] ?? 0) === 1 ? "" : "s"}</span>` : '<span class="stat">—</span>'}</td>`).join('')}<td>${r.goal ? esc(goal(r.goal).title) : '<span class="stat">—</span>'}</td><td>${r.enabled ? 'On' : 'Off'}</td></tr>`).join('')}
-    </table>`;
-  if (a) {
-    h += `<div style="margin-top:26px"><div class="kicker">Automation</div><h2>${esc(a.name)}</h2>
-      <div class="card legs"><div class="hd"><b>Projects</b><button class="link" data-act="card" data-v="projects">Edit</button></div>
-      <div class="lgrow stat"><span>Project</span><span>Last round</span><span>Script pin</span><span>This week</span></div>
-      ${a.projects.map((p, i) => `<div class="lgrow"><span>${esc(repo(p))}</span><span class="stat">${p === 'acme-api' && a.id === 'a-self' ? '<span style="color:var(--bad)">failed · exit 1</span>' : 'nothing to do'}</span><span class="mono stat">${a.script ? ['3f9c', '7a10', 'c41e'][i] + '… ✓' : '—'}</span><span class="stat">${a.week.split[p] ?? 0} tasks</span></div>`).join('')}</div>
-      ${S.card === 'projects' ? cardBody(a) : ''}
-      <div class="card"><div class="hd"><b>Schedule</b></div>${esc(SCHEDULES[a.sched].label)} <span class="mono stat">${esc(SCHEDULES[a.sched].cron)}</span></div>
-      ${a.script ? scriptCard(a, '') : ''}
-      <div class="card"><div class="hd"><b>Task</b></div><span class="mono">${esc(a.task.prompt)}</span></div>
-      <div class="card"><div class="hd"><b>Goal and report</b></div>${a.goal ? esc(goal(a.goal).title) : 'No goal'} · tell me ${esc(REPORTS[a.report])}</div>
-      ${runsCard(a)}</div>`;
-  }
-  return h + '</div>';
-}
-
-// ---------- variant C: linked copies ----------
-function variantC() {
-  const rows = S.autos.filter((a) => a.projects.includes(S.ctx) && !a.deleted);
-  const a = A(S.sel);
-  let list = `<div class="ctx">Project ${PROJECTS.map((p) => `<button class="pill ${S.ctx === p.id ? 'on' : ''}" data-act="ctx" data-v="${p.id}">${esc(p.repo)}</button>`).join('')}</div>`;
-  for (const r of rows) list += `<button class="row ${S.sel === r.id ? 'sel' : ''}" data-act="sel" data-v="${r.id}"><span class="dot ${r.enabled ? 'on' : ''}"></span><div style="flex:1"><div class="nm">${esc(r.name)}</div><div class="sub">${esc(sentenceSummary(r))}</div><div class="chips">${r.projects.length > 1 ? `<span class="tag">🔗 linked ×${r.projects.length}</span>` : ''}${r.goal ? `<span class="tag goal">◎ ${esc(goal(r.goal).title)}</span>` : ''}</div></div></button>`;
-  let ed = '<div class="empty">Pick an automation.</div>';
-  if (a) {
-    const copy = a.projects.includes(S.ctx) ? S.ctx : a.projects[0];
-    ed = `<div class="kicker">Automation in ${esc(repo(copy))}</div><h2>${esc(a.name)}</h2>
-      ${a.projects.length > 1 ? `<div class="banner">Linked copy · edits apply to ${a.projects.map(repo).join(', ')}.<div class="tabs">${a.projects.map((p) => `<button class="pill ${p === copy ? 'on' : ''}" data-act="ctx" data-v="${p}">${esc(repo(p))}</button>`).join('')}</div></div>` : ''}
-      <div class="sent"><span class="chip">${esc(SCHEDULES[a.sched].label)}</span>→<span class="chip">${a.script ? 'run a script → a task per item' : 'start a task'}</span>in<span class="chip">${esc(repo(copy))}</span>for<span class="chip">${a.goal ? esc(goal(a.goal).title) : 'no goal'}</span></div>
-      <div class="bar"><button class="tog ${a.enabled ? 'on' : ''}" data-act="toggle"></button><span>${a.enabled ? 'On' : 'Off'} <span class="stat">(all copies)</span></span></div>
-      ${runsCard({ ...a, projects: [copy], rounds: a.rounds.map((r) => ({ ...r, legs: r.legs.filter((l) => l.p === copy) })), week: { ...a.week, tasks: a.week.split[copy] ?? 0 } })}
-      <div class="why">Each copy keeps its own log, counts and script approval. Simple to build on today’s storage, but the goal shows two routines, and a copy can drift when one project’s pin changes.</div>`;
-  }
-  return `<div class="main"><div class="list">${list}</div><div class="ed">${ed}</div></div>`;
+// ---------- sidebar ----------
+function sidebar() {
+  const nRoutines = live().filter((r) => !r.replacedBy).length;
+  const needs = live().some((r) => (r.script && !r.approved) || r.legReview);
+  let goalsHtml = GOALS.map((g) => {
+    const on = S.view === 'goal' && S.goal === g.id;
+    const dot = goalRoutines(g.id).some((r) => (r.script && !r.approved) || r.legReview);
+    let h = `<button class="gl ${on ? 'on' : ''}" data-a="goal" data-v="${g.id}"><span class="sq" style="background:${g.color}"></span>${esc(g.title)}${dot ? '<span class="ydot"></span>' : ''}</button>`;
+    if (S.variant === 'B') for (const r of goalRoutines(g.id)) h += `<button class="gl sub ${S.view === 'goal' && S.sheet === r.id ? 'on' : ''}" data-a="openb" data-v="${r.id}">↻ ${esc(r.name)}</button>`;
+    return h;
+  }).join('');
+  return `<div class="sb"><div class="brand"><span class="logo"></span>cezar</div>
+    <div class="ws"><span class="av">A</span><div><b style="font-weight:500">Acme</b><small>acme/web · acme/api · acme/docs</small></div></div>
+    <div class="goals">${goalsHtml}
+    <button class="gl ${S.view === 'routines' ? 'on' : ''}" data-a="view" data-v="routines">↻ Routines <span class="n">${nRoutines}</span>${needs ? '<span class="ydot" style="margin-left:6px"></span>' : ''}</button></div>
+    <div style="margin-top:auto;color:var(--dim);font-size:12px;padding:4px"><span class="dot ok"></span> Claude · Codex ready</div></div>`;
 }
 
 // ---------- goal page ----------
+function chat(g) {
+  const msgs = {
+    g1: ['<b>Manager</b> · I’ll keep an eye on your open PRs and start a self-review when one is ready.', null, '<b>Manager</b> · acme/web#38 is reviewed: two small fixes, both pushed.'],
+    g2: ['<b>Manager</b> · Last night’s check found 3 major bumps. zod 4 is done; pino 10 failed on a type change.'],
+    g3: ['<b>Manager</b> · The lint sweep is clean this week.'],
+    g4: ['<b>Manager</b> · Nothing open.'],
+  }[g.id];
+  return `<div class="chat">${msgs.map((m) => (m ? `<div class="msg">${m}</div>` : `<div class="msg me">Can you also cover acme/api?</div>`)).join('')}<div class="reply">Reply to ${esc(g.title)}…</div></div>`;
+}
+function checklist(g) {
+  const tasks = goalTasks(g.id);
+  const manual = { g1: [['Self-review template agreed', 'done']], g2: [['Pin Node 22 in CI', 'done']], g3: [['New address form', 'work'], ['Payment step', '']], g4: [] }[g.id];
+  let h = `<div class="lab">Checklist <span class="stat" style="font-weight:400">${manual.length + tasks.length}</span></div>`;
+  for (const [t, s] of manual) h += `<div class="ci"><span class="box ${s === 'done' ? 'done' : s}"></span><div>${esc(t)}</div></div>`;
+  for (const t of tasks) h += `<div class="ci"><span class="box ${t.st === 'done' ? 'done' : t.st === 'working' ? 'work' : ''}"></span><div>${esc(t.title)}<small><span class="tag auto">routine</span> ${esc(repo(t.p))} · ${esc(t.st === 'review' ? 'awaiting you' : t.st)}</small></div></div>`;
+  if (!tasks.length && g.id === 'g1') h += `<div class="empty">No routine work here yet.</div>`;
+  return h;
+}
+function routineCard(r) {
+  const [d, w] = stateOf(r);
+  const action = r.script && !r.approved ? `<button class="pill pri" data-a="open" data-v="${r.id}" data-card="review">Review</button>` : r.legReview ? `<button class="pill" data-a="open" data-v="${r.id}" data-card="review">Review</button>` : '';
+  return `<div class="rc" data-a="open" data-v="${r.id}" role="button"><div class="l1"><span class="nm">${esc(r.name)}</span><span class="st"><span class="dot ${d}"></span>${esc(w)}</span></div>
+    <div class="l2">${esc(SCHED[r.sched].short)} · ${esc(projText(r))}</div><div class="l2">${esc(lastLine(r))}</div>${action ? `<div style="margin-top:6px">${action}</div>` : ''}</div>`;
+}
+function dock(g) {
+  const rs = goalRoutines(g.id);
+  const sug = suggestions(g.id);
+  const dup = rs.filter((r) => r.id === 'r-web' || r.id === 'r-api');
+  let h = `<div class="lab">${rs.length === 1 ? 'Routine' : rs.length ? `Routines <span class="stat" style="font-weight:400">${rs.length}</span>` : 'Routines'}<span class="sp"></span><button class="pill" data-a="menu" data-v="add">+ Routine</button></div>`;
+  if (dup.length === 2) h += `<button class="sugg" data-a="dlg" data-v="combine"><b>These two do the same thing in acme/web and acme/api.</b> Make them one routine · <span class="lnk">Combine…</span></button>`;
+  h += rs.map(routineCard).join('');
+  if (sug.length) h += `<button class="sugg" data-a="dlg" data-v="attach"><b>${sug.length} routine${sug.length > 1 ? 's' : ''} in this workspace look${sug.length > 1 ? '' : 's'} like this goal’s work.</b> <span class="lnk">Review</span></button>`;
+  if (!rs.length && !sug.length) h += `<div class="empty">No routines. <button class="lnk" data-a="menu" data-v="add">Add one</button></div>`;
+  if (S.menu === 'add') h += `<div class="menu" style="right:14px;bottom:60px"><button data-a="newr"><b style="font-weight:500">New routine</b><small>Ask the manager, run a task, or run a script.</small></button><button data-a="dlg" data-v="attach-all"><b style="font-weight:500">Add an existing routine…</b><small>${unlinked().length} in this workspace are in no goal.</small></button></div>`;
+  return h + `<div style="margin-top:6px"><button class="lnk stat" data-a="noop">See all tasks →</button></div>`;
+}
 function goalPage() {
-  const g = GOALS[0];
-  const linked = S.autos.filter((a) => a.goal === g.id && !a.deleted && !a.replacedBy);
-  const tasks = [];
-  for (const a of linked) for (const r of a.rounds) for (const l of r.legs) for (const it of l.items || []) if (!it.seen) tasks.push({ ...it, p: l.p, a });
-  return `<div class="goalpage"><div class="kicker">Goal</div><h2>${esc(g.title)}</h2><div class="stat">Workspace: ${g.projects.map(repo).join(', ')}</div>
-    <div class="gsec"><h3 class="kicker">Routines · ${linked.length}</h3>
-    ${linked.map((a) => `<div class="gtask"><span class="dot ${a.enabled ? 'on' : ''}"></span><b style="font-weight:500">${esc(a.name)}</b><span class="stat">${esc(sentenceSummary(a))} · ${a.projects.map(repo).join(', ')}</span><span class="sp"></span><button class="link" data-act="openauto" data-v="${a.id}">Open</button></div>`).join('') || '<div class="empty">No routines.</div>'}</div>
-    <div class="gsec"><h3 class="kicker">Tasks · ${tasks.length}</h3>
-    ${tasks.map((t) => `<div class="gtask"><span class="tag auto">auto</span><span>${esc(t.title)}</span><span class="tag">${esc(repo(t.p))}</span><span class="sp"></span><span class="stat">${esc(t.st)}</span></div>`).join('') || '<div class="empty">No tasks yet.</div>'}</div>
-    <div class="why">Today a goal lists an automation only when someone links it from the goal, and never its tasks. Here the editor’s “for [goal]” chip links it, and every task it starts, in any project, is added to the goal.</div></div>`;
+  const g = G(S.goal);
+  if (S.variant === 'B') return goalPageB(g);
+  const hdr = `<div class="hdr"><span class="sq" style="background:${g.color}"></span><span class="t">${esc(g.title)}</span><span class="stat">${esc(g.purpose)}</span><span class="sp"></span>${goalRoutines(g.id).length ? `<span class="stat">↻ ${goalRoutines(g.id).length}</span>` : ''}</div>`;
+  let panel;
+  if (S.variant === 'C') {
+    const rs = goalRoutines(g.id);
+    const sug = suggestions(g.id);
+    panel = `<div class="panel"><div class="pscroll">${checklist(g)}</div><div class="pdock"><div class="lab">Routines</div>
+      <div class="stat">${rs.length ? `${rs.length} routine${rs.length > 1 ? 's' : ''} · ${esc(rs.map((r) => r.name).join(', '))}` : 'None yet.'}${sug.length ? ` · ${sug.length} could join` : ''}</div>
+      <button class="lnk stat" data-a="view" data-v="routines">Manage on the Routines page →</button></div></div>`;
+  } else panel = `<div class="panel"><div class="pscroll">${checklist(g)}</div><div class="pdock" style="position:relative">${dock(g)}</div></div>`;
+  return `${hdr}<div class="body">${chat(g)}${panel}</div>${S.sheet ? sheet(R(S.sheet)) : ''}`;
 }
 
-// ---------- combine dialog ----------
-function combineDialog() {
+// ---------- variant B: routines as pages under the goal ----------
+function goalPageB(g) {
+  const rs = goalRoutines(g.id);
+  const r = S.sheet && R(S.sheet);
+  const tabs = `<div class="tabs">${['chat', 'checklist', 'routines'].map((t) => `<button class="${S.tab === t ? 'on' : ''}" data-a="tab" data-v="${t}">${t === 'routines' ? `Routines ${rs.length}` : t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div>`;
+  const hdr = `<div class="hdr"><span class="sq" style="background:${g.color}"></span><span class="t">${esc(g.title)}</span>${r ? `<span class="crumb">› ${esc(r.name)}</span>` : ''}<span class="sp"></span></div>`;
+  let body;
+  if (r) body = `<div class="page" style="max-width:900px">${routineBody(r, true)}</div>`;
+  else if (S.tab === 'chat') body = chat(g);
+  else if (S.tab === 'checklist') body = `<div class="page" style="max-width:700px">${checklist(g)}</div>`;
+  else {
+    const sug = suggestions(g.id);
+    const dup = rs.filter((x) => x.id === 'r-web' || x.id === 'r-api');
+    body = `<div class="page" style="max-width:760px"><div class="lab">Routines<span class="sp"></span><button class="pill" data-a="newr">+ New</button><button class="pill" data-a="dlg" data-v="attach-all">Add existing</button></div>
+      ${dup.length === 2 ? `<button class="sugg" data-a="dlg" data-v="combine"><b>These two do the same thing.</b> <span class="lnk">Combine…</span></button>` : ''}
+      ${rs.map((x) => `<button class="row" data-a="openb" data-v="${x.id}"><span class="dot ${stateOf(x)[0]}"></span><b style="font-weight:500">${esc(x.name)}</b><span class="stat">${esc(SCHED[x.sched].short)} · ${esc(projText(x))}</span><span class="sp"></span><span class="stat">${esc(stateOf(x)[1])}</span></button>`).join('') || '<div class="empty">No routines.</div>'}
+      ${sug.length ? `<button class="sugg" data-a="dlg" data-v="attach"><b>${sug.length} routines look like this goal’s work.</b> <span class="lnk">Review</span></button>` : ''}</div>`;
+  }
+  return `${hdr}${r ? '' : tabs}<div class="body one" style="overflow:auto">${body}</div>`;
+}
+
+// ---------- routine sheet ----------
+function sentence(r) {
+  const c = (id, label, cls = '') => `<button class="chip ${cls} ${S.card === id ? 'on' : ''}" data-a="card" data-v="${id}">${esc(label)}</button>`;
+  let h = `<div class="sent">${c('sched', SCHED[r.sched].label)}<span>→</span>${c('script', what(r))}<span>in</span>${c('projects', projText(r))}`;
+  if (!r.script || r.script.start !== 'never') h += c('task', '“' + (r.prompt.length > 36 ? r.prompt.slice(0, 35) + '…' : r.prompt) + '”', 'q');
+  return h + `<span>→ tell me</span>${c('report', REPORTS[r.report])}</div>`;
+}
+function cards(r) {
+  const close = `<button class="lnk stat" data-a="card" data-v="">Done</button>`;
+  if (S.card === 'sched') return `<div class="card"><div class="hd"><b>When</b>${close}</div>${SCHED.map((s, i) => `<button class="opt ${r.sched === i ? 'on' : ''}" data-a="sched" data-v="${i}"><div>${esc(s.label)}<small class="mono">${esc(s.cron)}</small></div></button>`).join('')}<div class="hint">The same Builder and cron editor as today.</div></div>`;
+  if (S.card === 'projects') {
+    return `<div class="card"><div class="hd"><b>Projects</b>${close}</div>${PROJECTS.map((p) => {
+      const on = r.projects.includes(p.id);
+      return `<button class="opt ${on ? 'on' : ''}" data-a="proj" data-v="${p.id}"><span>${on ? '☑' : '☐'}</span><div>${esc(p.repo)}<small>${on && r.newLeg === p.id ? 'Runs after you review the script here.' : 'In this workspace'}</small></div></button>`;
+    }).join('')}<div class="hint">${r.projects.length > 1 ? 'One routine for all of them. The script runs in each; every task starts in its own project and shows in this goal.' : 'Pick more to run the same routine there. It stays one routine.'}</div></div>`;
+  }
+  if (S.card === 'report') return `<div class="card"><div class="hd"><b>Tell me</b>${close}</div>${Object.entries(REPORTS).map(([k, v]) => `<button class="opt ${r.report === k ? 'on' : ''}" data-a="report" data-v="${k}"><div>${v}<small>${k === 'all' ? 'A message in this goal’s chat for each round that started tasks.' : k === 'failures' ? 'Only a failed script or task posts to this goal’s chat.' : 'Results stay in the runs list.'}</small></div></button>`).join('')}</div>`;
+  if (S.card === 'task') return `<div class="card"><div class="hd"><b>The task</b>${close}</div><span class="stat">Workflow</span><select style="margin:4px 0 8px"><option>quick-task</option></select><span class="stat">Agent instructions</span><textarea data-c="prompt">${esc(r.prompt)}</textarea>
+    <div class="hint">${r.script && r.script.start === 'items' ? 'Each item fills <code>{{item.pr}}</code>, <code>{{item.title}}</code>, <code>{{item.vars.*}}</code>. The task starts in the item’s project, with its skills.' : 'Use <code>{{script.output}}</code> to place the output.'}</div></div>`;
+  if (S.card === 'script' || S.card === 'review') return scriptCard(r, close);
+  return '';
+}
+function scriptCard(r, close) {
+  if (r.job) return `<div class="card"><div class="hd"><b>What runs</b>${close}</div><div class="hint">The manager answers in the workspace chat. No project.</div></div>`;
+  if (!r.script) return `<div class="card"><div class="hd"><b>What runs</b>${close}</div><button class="opt on"><div>Run an agent task<small>Every time it is due.</small></div></button><button class="opt" data-a="addscript"><div>Run a script first<small>A cheap check decides whether a task starts.</small></div></button></div>`;
+  const s = r.script, multi = r.projects.length > 1;
+  const legs = r.id === 'r-deps'
+    ? [['acme-web', [['acme/web:react@19', 'Upgrade react to 19', 1]]], ['acme-api', [['acme/api:zod@4', '', 1], ['acme/api:pino@10', '', 1], ['acme/api:undici@7', 'Upgrade undici to 7', 0]]], ['acme-docs', []]]
+    : [['acme-web', [['acme/web#42', '', 1], ['acme/web#45', 'Self-review acme/web#45: Remove old flags', 0]]], ['acme-api', [['acme/api#7', '', 1]]]];
+  const shown = legs.filter(([p]) => r.projects.includes(p));
+  const fresh = shown.reduce((n, [, it]) => n + it.filter((i) => !i[2]).length, 0);
+  const review = (!r.approved || r.legReview) ? `<div class="banner warn"><b>${r.legReview ? `The script changed in ${esc(repo(r.legReview))}.` : 'Review the script before it runs.'}</b> ${r.legReview ? 'Only that project waits; the others keep running.' : ''}
+      <pre>${esc(s.run)}</pre><div class="stat">${(r.legReview ? [r.legReview] : r.projects).map((p) => `${esc(repo(p))}: <code>${esc(s.run.split(' ').pop())}</code> <code>${PIN[p]}…</code>${r.legReview ? ' (changed: +3 −1)' : ''}`).join(' · ')}</div>
+      <div class="acts"><button class="btn pri sm" data-a="approve">Approve</button></div></div>` : '';
+  const tried = S.tried === r.id ? `<div class="res"><b>${fresh ? `Found ${fresh} new item${fresh > 1 ? 's' : ''}: ${fresh} task${fresh > 1 ? 's' : ''} would start.` : 'Nothing new. No task would start.'}</b>
+      ${shown.map(([p, it]) => `<div class="lg"><span>${esc(repo(p))}</span><span class="stat">${it.length ? `${it.length} item${it.length > 1 ? 's' : ''}` : 'nothing to do'}</span></div>${it.map(([k, t, seen]) => `<div class="it"><span class="dot ${seen ? '' : 'ok'}"></span><span class="k">${esc(k)}</span>${seen ? '<span class="stat">already has a task</span>' : esc(t)}</div>`).join('')}`).join('')}</div>` : '';
+  return `<div class="card"><div class="hd"><b>Prepare script</b>${close}</div>${review}
+    <input class="mono" data-c="run" value="${esc(s.run)}">
+    <div class="hint">${s.start === 'items' ? 'Print a JSON list of items, each with a <code>key</code>. Print <code>[]</code> when there is nothing to do.' : 'Print what the agent should act on; print nothing when there is nothing to do.'} A non-zero exit counts as failed.</div>
+    <div style="display:flex;gap:10px;align-items:center"><span class="stat">Start</span><select data-c="start" style="width:auto">${Object.entries(START).filter(([k]) => !(multi && k === 'whole')).map(([k, v]) => `<option value="${k}" ${s.start === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+    <details><summary>Details · ${multi ? 'runs in each project' : 'runs in the project'} · 300 s timeout${s.start === 'items' ? ` · at most ${s.cap} tasks a round` : ''}</summary>
+      ${multi ? `<button class="opt ${s.runsIn === 'each' ? 'on' : ''}" data-a="runsIn" data-v="each"><div>In each project’s checkout<small>Gets <code>CEZ_REPO</code>, <code>CEZ_PROJECT_ID</code>, <code>CEZ_SEEN_KEYS_FILE</code>.</small></div></button><button class="opt ${s.runsIn === 'once' ? 'on' : ''}" data-a="runsIn" data-v="once"><div>Once, in ${esc(repo(r.projects[0]))}<small>Gets <code>CEZ_PROJECTS_JSON</code>; each item names its <code>repo</code>.</small></div></button>` : ''}
+      ${s.start === 'items' ? `<span class="stat">Tasks a round, at most</span> <select data-c="cap" style="width:90px">${[1, 2, 3, 5, 10, 25].map((n) => `<option ${n === s.cap ? 'selected' : ''}>${n}</option>`).join('')}</select><div class="hint">More waits for the next round. A key that already has a task, running or finished, never starts again.</div><pre>{"items":[{"key":"acme/web#42","pr":42,"title":"…"}]}</pre>` : ''}
+    </details>
+    <div style="display:flex;gap:10px;align-items:center"><button class="btn sm" data-a="try">▷ Try it</button><span class="stat">Runs the script${multi ? ' in each project' : ''} now. Starts no task.</span></div>${tried}</div>`;
+}
+function runs(r) {
+  const multi = r.projects.length > 1;
+  const quiet = r.rounds.filter((x) => x.k === 'quiet');
+  const rows = r.rounds.filter((x) => (S.showQuiet || x.k !== 'quiet') && (S.logP === 'all' || x.legs.some((l) => l.p === S.logP)));
+  const split = Object.entries(r.week.split).map(([p, n]) => `${repo(p)} ${n}`).join(' · ');
+  let h = `<div class="runs"><div class="h"><b>Runs</b><span style="flex:1"></span><button class="lnk stat" data-a="quiet">${S.showQuiet ? 'Hide' : 'Show'} quiet checks</button></div>
+    <div class="stat">This week: <abbr title="${esc(split)}">${r.week.tasks} task${r.week.tasks === 1 ? '' : 's'}</abbr>${r.week.quiet ? ` · ${r.week.quiet} quiet checks (no agent)` : ''}${r.week.script ? ` · script ${r.week.script}` : ''}</div>`;
+  if (multi) h += `<div style="display:flex;gap:6px;margin:8px 0">${['all', ...r.projects].map((p) => `<button class="pill" style="${S.logP === p ? 'border-color:var(--accent)' : ''}" data-a="logp" data-v="${p}">${p === 'all' ? 'All projects' : esc(repo(p))}</button>`).join('')}</div>`;
+  if (!rows.length) h += `<div class="empty">No runs yet.</div>`;
+  for (const x of rows) {
+    h += `<div class="round"><div class="t"><span class="w"><span class="dot ${x.k === 'tasks' ? 'ok' : x.k === 'failed' ? 'bad' : ''}"></span> ${esc(x.w)}</span><span>${esc(x.head)}</span></div>`;
+    for (const l of x.legs.filter((l) => S.logP === 'all' || l.p === S.logP)) {
+      if (multi && l.text) h += `<div class="leg"><span class="tag">${esc(repo(l.p))}</span>${esc(l.text)}</div>`;
+      for (const i of l.items || []) h += `<div class="leg">→ <span class="lnk">${esc(i.title)}</span>${multi && !l.text ? `<span class="tag">${esc(repo(l.p))}</span>` : ''}<span class="tag ${i.st === 'failed' ? 'warn' : ''}">${esc(i.st)}</span>${i.st === 'failed' ? '<button class="lnk stat" data-a="retry">Retry</button>' : ''}</div>`;
+    }
+    h += '</div>';
+  }
+  if (quiet.length && !S.showQuiet) h += `<div class="round stat"><span class="dot"></span> ${quiet.length} quiet check${quiet.length > 1 ? 's' : ''} hidden</div>`;
+  return h + '</div>';
+}
+function routineBody(r, page) {
+  if (!r) return '';
+  const goalSel = `<div class="serves">Serves <select data-c="goal"><option value="">No goal yet</option>${GOALS.map((g) => `<option value="${g.id}" ${r.goal === g.id ? 'selected' : ''}>${esc(g.title)}</option>`).join('')}</select>${r.projects.length > 1 ? `<span>· ${r.projects.length} projects · one routine</span>` : r.job ? '' : `<span>· in ${esc(repo(r.projects[0]))}</span>`}</div>`;
+  let h = `<div class="kick">Routine</div><h2>${esc(r.name)}</h2>${goalSel}`;
+  if (r.replacedBy) h += `<div class="banner">Paused, replaced by <button class="lnk" data-a="open" data-v="${r.replacedBy}">${esc(R(r.replacedBy).name)}</button>.</div>`;
+  if (page && r.projects.length > 1) {
+    h += `<div class="lanes" style="grid-template-columns:repeat(${r.projects.length},1fr)">${r.projects.map((p) => {
+      const leg = r.rounds[0]?.legs.find((l) => l.p === p);
+      return `<div class="lane"><div class="h"><b style="font-weight:500">${esc(repo(p))}</b><span class="sp" style="flex:1"></span><span class="dot ${r.legReview === p ? 'warn' : 'ok'}"></span></div><div class="stat">${r.legReview === p ? 'Script changed · waits for review' : esc(leg ? (leg.text || `${(leg.items || []).length} new`) : 'nothing to do')}</div><div class="stat mono">pin ${PIN[p]}… · ${r.week.split[p] ?? 0} tasks this week</div></div>`;
+    }).join('')}</div>`;
+  }
+  h += sentence(r) + cards(r);
+  h += `<div class="bar"><button class="tog ${r.enabled ? 'on' : ''}" data-a="toggle"></button><span>${r.enabled ? 'On' : 'Off'}</span><span class="sp"></span><button data-a="runnow">▷ Run now</button><button data-a="del">Delete</button></div>`;
+  if (S.enableAsk === r.id) h += `<div class="banner"><b>Turn on ${esc(r.name)}?</b><div class="hint">The first round marks what the script finds as seen, so PRs already reviewed or already open start nothing. Only new ones do.</div><label class="stat"><input type="checkbox" checked style="width:auto"> Start from now</label><div class="acts"><button class="btn pri sm" data-a="enableyes">Turn on</button><button class="lnk stat" data-a="enableno">Cancel</button></div></div>`;
+  h += runs(r);
+  h += `<details style="margin-top:14px"><summary>More settings</summary><div class="card" style="margin-top:8px"><div class="stat">Stored ${r.projects.length > 1 ? 'with the workspace (<code>~/.cezar/managers/…/automations</code>)' : r.job ? 'as a manager job' : `in ${esc(repo(r.projects[0]))} (<code>.ai/cezar/automations.json</code>)`}.</div>
+    ${r.job ? '' : `<div class="stat" style="margin-top:6px"><button class="lnk" data-a="classic" data-v="${r.projects[0]}">Open in project automations</button> · raw definition, log and CLI.</div>`}
+    ${r.combined ? `<div class="stat" style="margin-top:6px">Replaces 2 paused routines. <button class="lnk" data-a="delorig">Delete them</button></div>` : ''}</div></details>`;
+  return h;
+}
+function sheet(r) { return r ? `<div class="sheet"><button class="x" data-a="close">×</button>${routineBody(r, false)}</div>` : ''; }
+
+// ---------- routines page (workspace) ----------
+function routinesPage() {
+  const groups = [];
+  for (const g of GOALS) { const rs = goalRoutines(g.id); if (rs.length) groups.push({ t: g.title, color: g.color, rs, goal: g.id }); }
+  const un = unlinked();
+  const jobs = live().filter((r) => r.job && !r.goal);
+  const replaced = live().filter((r) => r.replacedBy);
+  const total = live().filter((r) => !r.replacedBy).reduce((n, r) => n + r.week.tasks, 0);
+  let h = `<div class="hdr"><span class="t">Routines</span><span class="stat">This week, ${total} tasks across ${groups.length} goals</span><span class="sp"></span><button class="pill" data-a="newr">+ Routine</button></div><div class="page" style="max-width:920px">`;
+  if (S.variant === 'C') h += `<div class="why">Variant C: everything happens here. The goal panel only shows a summary line.</div>`;
+  if (un.length) {
+    h += `<div class="grp" style="border-color:#3b3570"><div class="gh"><b>Not in a goal yet</b><span class="stat">${un.length}</span><span style="flex:1"></span><span class="stat">They run, but no goal shows them or their tasks.</span></div>`;
+    h += un.map((r) => `<div class="row"><span class="dot ${stateOf(r)[0]}"></span><button data-a="open" data-v="${r.id}"><b style="font-weight:500">${esc(r.name)}</b></button><span class="stat">${esc(SCHED[r.sched].short)} · ${esc(projText(r))}</span><span class="sp"></span>${fits(r, 'g1') ? '<span class="stat">fits “Keep my PRs moving”</span>' : ''}<select data-c="addto" data-id="${r.id}" style="width:auto;padding:2px 8px;font-size:12.5px"><option value="">Add to goal…</option>${GOALS.map((g) => `<option value="${g.id}">${esc(g.title)}</option>`).join('')}</select></div>`).join('') + '</div>';
+  }
+  for (const g of groups) h += `<div class="grp"><div class="gh"><span class="sq" style="background:${g.color}"></span><b>${esc(g.t)}</b><span class="stat">${g.rs.length}</span></div>${g.rs.map((r) => `<button class="row" data-a="open" data-v="${r.id}"><span class="dot ${stateOf(r)[0]}"></span><b style="font-weight:500">${esc(r.name)}</b><span class="stat">${esc(SCHED[r.sched].short)} · ${esc(projText(r))}</span><span class="sp"></span><span class="stat">${esc(stateOf(r)[1])}</span></button>`).join('')}</div>`;
+  if (jobs.length) h += `<div class="grp"><div class="gh"><b>The workspace itself</b></div>${jobs.map((r) => `<button class="row" data-a="open" data-v="${r.id}"><span class="dot ok"></span><b style="font-weight:500">${esc(r.name)}</b><span class="stat">${esc(SCHED[r.sched].short)} · asks the manager</span></button>`).join('')}</div>`;
+  if (replaced.length) h += `<details><summary>${replaced.length} replaced routines, paused</summary>${replaced.map((r) => `<div class="row stat">${esc(r.name)} · ${esc(projText(r))}</div>`).join('')}</details>`;
+  return h + `</div>${S.sheet ? sheet(R(S.sheet)) : ''}`;
+}
+
+// ---------- classic page ----------
+function classicPage() {
+  const p = S.classicProject;
+  const rows = live().filter((r) => r.projects.includes(p));
+  return `<div class="hdr"><span class="crumb">Classic cockpit ›</span><span class="t">${esc(repo(p))} · Automations</span><span class="sp"></span>${PROJECTS.map((x) => `<button class="pill" style="${x.id === p ? 'border-color:var(--accent)' : ''}" data-a="cproj" data-v="${x.id}">${esc(x.repo)}</button>`).join('')}</div>
+  <div class="page" style="max-width:820px"><div class="why">Stays as the raw list of one project: definitions, logs, GitHub and tracker polls. Routines that cover several projects, or belong to a goal, are edited in the goal.</div>
+  ${rows.map((r) => `<div class="row"><span class="dot ${r.enabled && !r.replacedBy ? 'ok' : ''}"></span><b style="font-weight:500">${esc(r.name)}</b><span class="stat">${esc(SCHED[r.sched].short)}</span><span class="sp"></span>${r.projects.length > 1 ? `<span class="tag">+${r.projects.length - 1} projects</span>` : ''}${r.goal ? `<button class="lnk stat" data-a="goal" data-v="${r.goal}">Edited in “${esc(G(r.goal).title)}” →</button>` : r.replacedBy ? '<span class="stat">replaced</span>' : '<span class="stat">no goal</span>'}</div>`).join('') || '<div class="empty">No automations.</div>'}</div>`;
+}
+
+// ---------- dialogs ----------
+function attachDlg(all) {
+  const list = all ? unlinked() : suggestions(S.goal);
+  const g = G(S.goal);
+  return `<div class="overlay"><div class="dlg"><h4>${all ? 'Add an existing routine' : 'These look like this goal’s work'}</h4><div class="stat">To “${esc(g.title)}”. Its tasks from the last 30 days come with it.</div>
+    <div style="margin-top:12px">${list.map((r) => { const on = S.attachPick[r.id] !== false; return `<button class="opt ${on ? 'on' : ''}" data-a="apick" data-v="${r.id}"><span>${on ? '☑' : '☐'}</span><div>${esc(r.name)}<small>${esc(SCHED[r.sched].short)} · ${esc(projText(r))} · ${r.week.tasks} tasks this week</small></div></button>`; }).join('') || '<div class="empty">Every routine is in a goal.</div>'}
+    <button class="opt dis" data-a="noop"><span>☐</span><div>Docs link check<small>acme/mobile is not in this workspace · <span class="lnk">Connect it</span></small></div></button></div>
+    <div class="foot">${all ? '' : `<button class="lnk stat" data-a="sdismiss">Not this goal’s work</button>`}<span class="sp"></span><button class="btn" data-a="closedlg">Cancel</button><button class="btn pri" data-a="doattach">Add to this goal</button></div></div></div>`;
+}
+function combineDlg() {
   const c = S.combine;
-  const opt = (k, v, t, d) => `<button class="opt ${c[k] === v ? 'on' : ''}" data-act="cset" data-k="${k}" data-v="${v}"><div>${t}<small>${d}</small></div></button>`;
-  return `<div class="overlay"><div class="dlg"><h4>Combine into one automation</h4><div class="stat">“Review next ready PR” in acme/web and acme/api</div>
-    <div class="step"><span class="n">1</span><div><b>Script</b><div class="hint">Today each script prints one ready PR. One automation starts a task for each ready PR in either repo.</div>
-      ${opt('script', 'template', 'Use the self-review template <span class="star">recommended</span>', 'Prints every ready PR (open, not a draft, CI green) as an item. You review it before it runs.')}
-      ${opt('script', 'keep', 'Keep my script', 'It prints JSON with <code>pr</code>, so each run becomes one item.')}
-      <pre>${c.script === 'template' ? 'bash .ai/scripts/my-ready-prs.sh   # from the template' : 'bash .ai/scripts/next-ready-pr.sh'}</pre></div></div>
-    <div class="step"><span class="n">2</span><div><b>Already reviewed</b><div class="hint">6 PRs already have a review task. They are not reviewed again.</div></div></div>
-    <div class="step"><span class="n">3</span><div><b>Pace</b><div class="hint">At most 2 tasks a round, as before (one per repo). Change it later in Details.</div></div></div>
-    <div class="step"><span class="n">4</span><div><b>Goal</b><div class="hint">The acme/web one served “Keep my PRs moving”; the acme/api one served none.</div>
-      ${opt('goal', 'g1', 'Keep my PRs moving', 'One routine on the goal page instead of one per repo.')}${opt('goal', '', 'No goal', '')}</div></div>
-    <div class="step"><span class="n">5</span><div><b>The two originals</b><div class="hint">Paused and marked replaced, not deleted. Delete them later from the new automation.</div></div></div>
-    <div class="foot"><button class="btn" data-act="closedlg">Cancel</button><button class="btn pri" data-act="docombine">Combine</button></div>
-    <div class="stat" style="margin-top:8px;text-align:right">It is added switched off and waits for your review.</div></div></div>`;
+  const o = (v, t, d) => `<button class="opt ${c.script === v ? 'on' : ''}" data-a="cscript" data-v="${v}"><div>${t}<small>${d}</small></div></button>`;
+  return `<div class="overlay"><div class="dlg"><h4>Make them one routine</h4><div class="stat">“Review next ready PR” in acme/web and acme/api, in “Keep my PRs moving”</div>
+    <div class="step"><span class="n">1</span><div><b>Script</b><div class="hint">Each script picks one ready PR per run. One routine starts a task for every ready PR in either repo.</div>
+      ${o('template', 'Use the self-review template <span class="star">recommended</span>', 'Prints every PR that is open, not a draft and green, as an item. You review it before it runs.')}${o('keep', 'Keep my script', 'It prints JSON with <code>pr</code>, so each run gives one item.')}
+      <pre>${c.script === 'template' ? 'bash .ai/scripts/my-ready-prs.sh' : 'bash .ai/scripts/next-ready-pr.sh'}</pre></div></div>
+    <div class="step"><span class="n">2</span><div><b>Already reviewed</b><div class="hint">6 PRs already had a review task. They are not reviewed again.</div></div></div>
+    <div class="step"><span class="n">3</span><div><b>Pace</b><div class="hint">At most 2 tasks a round, as before. Change it later in Details.</div></div></div>
+    <div class="step"><span class="n">4</span><div><b>The two routines</b><div class="hint">Paused and marked replaced, not deleted. The goal shows one routine.</div></div></div>
+    <div class="foot"><span class="stat">Added switched off until you review the script.</span><span class="sp"></span><button class="btn" data-a="closedlg">Cancel</button><button class="btn pri" data-a="docombine">Combine</button></div></div></div>`;
 }
-
-function doCombine() {
-  const id = 'a-comb';
-  S.autos.push({ id, name: 'Review my ready PRs', enabled: false, approved: false, combined: true, projects: ['acme-web', 'acme-api'], sched: 1,
-    script: { run: S.combine.script === 'template' ? 'bash .ai/scripts/my-ready-prs.sh' : 'bash .ai/scripts/next-ready-pr.sh', start: 'items', runsIn: 'each', cap: 2 },
-    task: { prompt: '/om-auto-review-pr {{item.pr}}', workflow: 'quick-task', prHead: true }, goal: S.combine.goal || null, report: 'failures',
-    rounds: [], week: { tasks: 0, split: { 'acme-web': 0, 'acme-api': 0 }, quiet: 0, script: '' } });
-  for (const o of ['o-web', 'o-api']) Object.assign(A(o), { enabled: false, replacedBy: id, goal: null });
-  S.dialog = null; S.sel = id; S.card = null;
-  toast('Combined. Review the script, then turn it on.');
+function newDraft() {
+  const id = 'r-new' + Date.now() % 10000;
+  S.rs.push({ id, name: 'Self-review my PRs', goal: S.goal, projects: ['acme-web', 'acme-api'], sched: 0, enabled: false, approved: false, fresh: true,
+    script: { run: 'bash .ai/scripts/my-ready-prs.sh', start: 'items', runsIn: 'each', cap: 5 }, prompt: '/om-auto-review-pr {{item.pr}}', report: 'failures', rounds: [], week: { tasks: 0, split: { 'acme-web': 0, 'acme-api': 0 }, quiet: 0, script: '' } });
+  return id;
 }
 
 // ---------- render ----------
-const VNOTES = {
-  A: '<b>A · Projects in the sentence</b> <span class="star">★ recommended</span><br>Same list and editor as today. “in [acme/web, acme/api]” is one more chip; per-project machinery sits in Details and the log filter.',
-  B: '<b>B · Workspace page</b><br>A matrix of automations × projects and a form with per-project legs. Everything visible at once: useful for many repos, busier for the common case.',
-  C: '<b>C · Linked copies</b><br>Each project keeps its own automation; a link keeps them in sync. Least new storage, but two of everything: logs, approvals, goal routines.',
+const VN = {
+  A: '<b>A · Routine in the goal panel</b><span class="star">★ recommended</span><br>Routines live in the goal’s side panel, under the checklist. A routine opens in the sheet you know. Suggestions and Combine appear right there.',
+  B: '<b>B · Routines as pages under the goal</b><br>A Routines tab on each goal; a routine is a full page with one lane per project. The sidebar nests routines under goals. Roomier, but another level to navigate.',
+  C: '<b>C · Routines page first</b><br>Goals show a one-line summary; all editing and attaching happens on the workspace Routines page. Closest to today, but the goal is not where you act.',
 };
 function render() {
   save();
-  const a = A(S.sel);
   let main;
-  if (S.view === 'goal') main = `<div class="main full">${goalPage()}</div>`;
-  else if (S.variant === 'B') main = `<div class="main full">${variantB()}</div>`;
-  else if (S.variant === 'C') main = variantC();
-  else main = `<div class="main"><div class="list">${listA()}</div><div class="ed">${editorA(a && a.projects.includes(S.ctx) ? a : a)}</div></div>`;
-  document.getElementById('app').innerHTML = `
-    <div class="top"><h1>Automations across projects</h1><span class="stat">design · desktop</span><span class="sp"></span>
-      <div class="seg">${['A', 'B', 'C'].map((v) => `<button class="${S.variant === v ? 'on' : ''}" data-act="variant" data-v="${v}">${v === 'A' ? 'A · Sentence<span class="star">★</span>' : v === 'B' ? 'B · Workspace page' : 'C · Linked copies'}</button>`).join('')}</div>
-      <button class="link" data-act="reset">Reset demo</button></div>
-    <div class="wrap"><div class="cases"><h3>Use cases</h3>${CASES.map((c) => `<button class="case ${S.useCase === c.id ? 'on' : ''}" data-act="case" data-v="${c.id}"><b>${esc(c.t)}</b><small>${esc(c.d)}</small></button>`).join('')}
-      <div class="vnote">${VNOTES[S.variant]}</div>
-      <div class="vnote">Everything is clickable: sentence chips, Try it, the switch, the log filter, Combine. Your changes are kept in this browser.</div></div>
-      ${main}</div>
-    ${S.dialog === 'combine' ? combineDialog() : ''}
-    ${S.toast ? `<div class="toast">${esc(S.toast)}</div>` : ''}`;
+  if (S.view === 'routines') main = routinesPage();
+  else if (S.view === 'classic') main = classicPage();
+  else main = goalPage();
+  const dlg = S.dialog === 'attach' ? attachDlg(false) : S.dialog === 'attach-all' ? attachDlg(true) : S.dialog === 'combine' ? combineDlg() : '';
+  document.getElementById('app').innerHTML = `<div class="design"><div class="rail">
+    <div style="font-weight:600;margin:2px 4px 2px">Routines across projects</div><div class="stat" style="margin:0 4px">design · desktop · rev. 2</div>
+    <h3>Variant</h3><div class="seg">${['A', 'B', 'C'].map((v) => `<button class="${S.variant === v ? 'on' : ''}" data-a="variant" data-v="${v}">${v === 'A' ? 'A · Goal panel<span class="star">★</span>' : v === 'B' ? 'B · Routine pages' : 'C · Routines page first'}</button>`).join('')}</div>
+    <div class="note">${VN[S.variant]}</div>
+    <h3>Use cases</h3>${CASES.map((c) => `<button class="case ${S.useCase === c.id ? 'on' : ''}" data-a="case" data-v="${c.id}"><b>${esc(c.t)}</b><small>${esc(c.d)}</small></button>`).join('')}
+    <div class="note">Everything is clickable and kept in this browser. <button class="lnk" data-a="reset">Reset demo</button></div></div>
+    <div class="app">${sidebar()}<div class="main">${main}${dlg}</div></div></div>${S.toast ? `<div class="toast">${esc(S.toast)}</div>` : ''}`;
 }
 
 document.addEventListener('click', (e) => {
-  const el = e.target.closest('[data-act]');
-  if (!el || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return;
-  e.preventDefault();
-  const act = el.dataset.act, v = el.dataset.v, a = A(S.sel);
-  switch (act) {
-    case 'variant': S.variant = v; if (S.view === 'goal') S.view = 'automations'; S.card = null; break;
-    case 'case': pickCase(v); break;
+  const el = e.target.closest('[data-a]');
+  if (!el || ['SELECT', 'INPUT', 'TEXTAREA'].includes(el.tagName)) return;
+  e.preventDefault(); e.stopPropagation();
+  const a = el.dataset.a, v = el.dataset.v, r = R(S.sheet);
+  if (a !== 'menu' && a !== 'newr') S.menu = null;
+  switch (a) {
+    case 'variant': S.variant = v; S.sheet = S.view === 'goal' && v === 'B' ? null : S.sheet; S.tab = 'chat'; break;
+    case 'case': pick(v); break;
     case 'reset': S = initial(); toast('Demo reset'); break;
-    case 'ctx': S.ctx = v; if (a && !a.projects.includes(v)) S.sel = (S.autos.find((x) => x.projects.includes(v) && !x.deleted) || {}).id; S.logProject = 'all'; break;
-    case 'sel': S.sel = v; S.card = null; S.tried = null; S.enableConfirm = null; S.logProject = 'all'; if (!A(v).projects.includes(S.ctx)) S.ctx = A(v).projects[0]; break;
+    case 'goal': Object.assign(S, { view: 'goal', goal: v, sheet: null, card: null, tab: 'chat' }); break;
+    case 'view': Object.assign(S, { view: v, sheet: null, card: null }); break;
+    case 'tab': S.tab = v; break;
+    case 'menu': S.menu = S.menu === v ? null : v; break;
+    case 'open': S.sheet = v; S.card = el.dataset.card || null; S.tried = null; S.logP = 'all'; S.enableAsk = null; if (S.variant === 'B' && S.view === 'goal') { /* page */ } break;
+    case 'openb': S.view = 'goal'; S.goal = R(v).goal || S.goal; S.sheet = v; S.card = null; S.tab = 'routines'; break;
+    case 'close': S.sheet = null; S.card = null; break;
     case 'card': S.card = S.card === v ? null : v || null; break;
-    case 'sched': a.sched = +v; break;
-    case 'proj': {
-      if (a.projects.includes(v)) { if (a.projects.length === 1) { toast('An automation needs at least one project'); break; } a.projects = a.projects.filter((p) => p !== v); if (a.newLeg === v) a.newLeg = null; if (S.ctx === v) S.ctx = a.projects[0]; }
-      else { a.projects = [...a.projects, v]; a.week.split[v] = 0; if (a.script) a.newLeg = v; if (a.script && a.script.start === 'whole') a.script.start = 'items'; if (a.projects.length === 2) toast('Now one automation for 2 projects. Saved to the workspace.'); }
+    case 'sched': r.sched = +v; break;
+    case 'proj':
+      if (r.projects.includes(v)) { if (r.projects.length > 1) r.projects = r.projects.filter((p) => p !== v); else toast('A routine needs one project'); }
+      else { r.projects = [...r.projects, v]; r.week.split[v] = 0; if (r.script) { r.newLeg = v; if (r.script.start === 'whole') r.script.start = 'items'; } toast(`One routine for ${r.projects.length} projects`); }
+      break;
+    case 'report': r.report = v; break;
+    case 'runsIn': r.script.runsIn = v; break;
+    case 'addscript': r.script = { run: 'bash .ai/scripts/check.sh', start: 'whole', runsIn: 'each', cap: 5 }; r.approved = false; break;
+    case 'try': S.tried = r.id; break;
+    case 'approve': r.approved = true; r.legReview = null; r.newLeg = null; toast(`Approved · files pinned in ${r.projects.map(repo).join(', ')}`); break;
+    case 'toggle': if (r.enabled) { r.enabled = false; toast('Paused in every project'); } else if (r.script && (!r.approved || r.legReview)) { S.card = 'review'; toast('Review the script first'); } else S.enableAsk = r.id; break;
+    case 'enableyes': r.enabled = true; S.enableAsk = null; r.rounds.unshift({ w: 'Just now', k: 'quiet', head: 'Started from now · 4 open PRs marked seen', legs: [] }); S.showQuiet = true; toast('On · new PRs start tasks from the next round'); break;
+    case 'enableno': S.enableAsk = null; break;
+    case 'runnow': toast(r.script ? `Running the script in ${r.projects.length} project${r.projects.length > 1 ? 's' : ''}…` : 'Started'); break;
+    case 'del': if (confirm(`Delete “${r.name}”?`)) { r.deleted = true; S.sheet = null; } break;
+    case 'quiet': S.showQuiet = !S.showQuiet; break;
+    case 'logp': S.logP = v; break;
+    case 'retry': toast('Retrying that item in its project'); break;
+    case 'dlg': S.dialog = v; S.attachPick = {}; break;
+    case 'closedlg': S.dialog = null; break;
+    case 'apick': S.attachPick[v] = S.attachPick[v] === false; break;
+    case 'doattach': {
+      const list = S.dialog === 'attach' ? suggestions(S.goal) : unlinked();
+      const picked = list.filter((x) => S.attachPick[x.id] !== false);
+      for (const x of picked) { x.goal = S.goal; if (x.report === 'none') x.report = 'failures'; }
+      S.dialog = null; toast(picked.length ? `${picked.length} routine${picked.length > 1 ? 's' : ''} added; their tasks show in the checklist` : 'Nothing added');
+      if (S.variant === 'B') S.tab = 'routines';
       break;
     }
-    case 'goal': a.goal = v || null; toast(v ? `Shows on “${goal(v).title}” with its tasks` : 'Not linked to a goal'); break;
-    case 'report': a.report = v; break;
-    case 'prhead': a.task.prHead = !a.task.prHead; break;
-    case 'addscript': a.script = { run: 'bash .ai/scripts/check.sh', start: a.projects.length > 1 ? 'items' : 'whole', runsIn: 'each', cap: 5 }; a.approved = false; break;
-    case 'runsIn': a.script.runsIn = v; break;
-    case 'try': if (a.script && a.script.run.includes('check.sh')) toast('Try it ran: nothing to do'); else S.tried = a.id; break;
-    case 'approve': a.approved = true; a.newLeg = null; toast('Script approved · files pinned in ' + a.projects.map(repo).join(' and ')); break;
-    case 'toggle':
-      if (a.enabled) { a.enabled = false; toast('Off in every project'); }
-      else if (a.script && !a.approved) toast('Review the script first');
-      else S.enableConfirm = a.id;
+    case 'sdismiss': S.suggDismissed[S.goal] = true; S.dialog = null; break;
+    case 'cscript': S.combine.script = v; break;
+    case 'docombine': {
+      const id = 'r-comb';
+      S.rs.push({ id, name: 'Review my ready PRs', goal: 'g1', projects: ['acme-web', 'acme-api'], sched: 1, enabled: false, approved: false, combined: true,
+        script: { run: S.combine.script === 'template' ? 'bash .ai/scripts/my-ready-prs.sh' : 'bash .ai/scripts/next-ready-pr.sh', start: 'items', runsIn: 'each', cap: 2 },
+        prompt: '/om-auto-review-pr {{item.pr}}', report: 'failures',
+        rounds: [R('r-web').rounds[0], R('r-api').rounds[0], R('r-web').rounds[1]].filter((x) => x && x.k === 'tasks'),
+        week: { tasks: 6, split: { 'acme-web': 4, 'acme-api': 2 }, quiet: 0, script: '' } });
+      for (const o of ['r-web', 'r-api']) Object.assign(R(o), { enabled: false, replacedBy: id });
+      Object.assign(S, { dialog: null, sheet: id, card: 'review' });
+      if (S.variant === 'B') S.tab = 'routines';
+      toast('One routine now. Review the script, then turn it on.');
       break;
-    case 'enableyes': a.enabled = true; S.enableConfirm = null; a.rounds.unshift({ when: 'Just now', kind: 'quiet', head: 'Started from now · 3 items marked seen', legs: [] }); a.week.quiet++; S.showQuiet = true; toast('On · new items start tasks from the next round'); break;
-    case 'enableno': S.enableConfirm = null; break;
-    case 'runnow': toast(a.script ? `Running the script in ${a.projects.length} project${a.projects.length > 1 ? 's' : ''}…` : 'Started a task'); break;
-    case 'delete': if (confirm(`Delete “${a.name}”? Its log and seen items go too.`)) { a.deleted = true; S.sel = (S.autos.find((x) => x.projects.includes(S.ctx) && !x.deleted) || {}).id; } break;
-    case 'quiet': S.showQuiet = !S.showQuiet; break;
-    case 'logp': S.logProject = v; break;
-    case 'retry': toast('Retrying that item in its project'); break;
-    case 'opencombine': S.dialog = 'combine'; break;
-    case 'dismiss': S.combineDismissed = true; break;
-    case 'cset': S.combine[el.dataset.k] = v; break;
-    case 'closedlg': S.dialog = null; break;
-    case 'docombine': doCombine(); break;
-    case 'delorig': for (const o of ['o-web', 'o-api']) if (A(o)) A(o).deleted = true; a.combined = false; toast('Originals deleted'); break;
-    case 'openauto': S.view = 'automations'; S.variant = 'A'; S.useCase = 'self'; S.sel = v; S.ctx = A(v).projects[0]; break;
-    case 'noop': break;
+    }
+    case 'delorig': for (const o of ['r-web', 'r-api']) if (R(o)) R(o).deleted = true; r.combined = false; toast('The two old routines are deleted'); break;
+    case 'newr': { const id = newDraft(); S.menu = null; S.sheet = id; S.card = 'projects'; if (S.view !== 'goal') { S.view = 'goal'; } if (S.variant === 'B') S.tab = 'routines'; toast('New routine in this goal, switched off'); break; }
+    case 'classic': Object.assign(S, { view: 'classic', classicProject: v, sheet: null }); break;
+    case 'cproj': S.classicProject = v; break;
   }
   render();
 });
 document.addEventListener('change', (e) => {
-  const el = e.target, a = A(S.sel);
-  if (!a || !el.dataset.act) return;
-  if (el.dataset.act === 'start') a.script.start = el.value;
-  if (el.dataset.act === 'cap') a.script.cap = +el.value;
-  if (el.dataset.act === 'run') { a.script.run = el.value; a.approved = false; }
-  if (el.dataset.act === 'prompt') a.task.prompt = el.value;
+  const el = e.target, c = el.dataset.c;
+  if (!c) return;
+  const r = R(S.sheet);
+  if (c === 'goal') { r.goal = el.value || null; toast(el.value ? `Now in “${G(el.value).title}”` : 'In no goal'); }
+  if (c === 'run') { r.script.run = el.value; r.approved = false; }
+  if (c === 'start') r.script.start = el.value;
+  if (c === 'cap') r.script.cap = +el.value;
+  if (c === 'prompt') r.prompt = el.value;
+  if (c === 'addto' && el.value) { const x = R(el.dataset.id); x.goal = el.value; if (x.report === 'none') x.report = 'failures'; toast(`Added to “${G(el.value).title}”`); }
   render();
 });
+document.addEventListener('mousedown', (e) => { if (S.menu && !e.target.closest('.menu') && !e.target.closest('[data-a=menu]')) { S.menu = null; render(); } });
 render();
 </script>
 </body>
