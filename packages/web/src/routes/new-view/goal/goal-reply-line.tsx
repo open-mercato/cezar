@@ -604,10 +604,35 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip }: {
       return updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, { operation: 'next' })
         .then((result) => { settleQuestionMove(decision.id, true); return result }, (error: unknown) => { settleQuestionMove(decision.id, false); throw error })
     }} /> : null
+    const moveOn = next || onSkip ? <>{next}{onSkip ? <SkipAsk decision={decision} onSkip={onSkip} /> : null}</> : undefined
+    // Revise runs: the card waits calmly in place; the way on stays open (item-c419f8).
+    if (receipt.revising) {
+      return (
+        <div data-slot="goal-review-revising" className="flex min-w-0 flex-col gap-3">
+          <div role="status" className="flex min-w-0 flex-col gap-1 rounded-xl border bg-card px-3.5 py-3">
+            <strong className="shimmer text-ui font-semibold">Revising the comments for the new changes</strong>
+            <span className="text-label text-muted-foreground">
+              The review agent is re-reviewing only what changed. You can move on to the next question; this card comes back here with the revised comments when they are ready.
+            </span>
+          </div>
+          <fieldset disabled aria-label="Review drafts, locked while revising" className="min-w-0 opacity-60">
+            <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly} />
+          </fieldset>
+          {moveOn ? <div className="flex flex-wrap items-center justify-end gap-2">{moveOn}</div> : null}
+        </div>
+      )
+    }
     return (
-      <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly}
-        staleDrafts={{ ...staleDraftsOf(receipt), onRevise: revise }}
-        extraActions={next || onSkip ? <>{next}{onSkip ? <SkipAsk decision={decision} onSkip={onSkip} /> : null}</> : undefined} />
+      <div className="flex min-w-0 flex-col gap-2">
+        {receipt.revisionError ? (
+          <p role="alert" data-slot="goal-review-revision-error" className="text-label text-destructive">
+            Revising failed: {receipt.revisionError} Nothing was posted.
+          </p>
+        ) : null}
+        <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly}
+          staleDrafts={{ ...staleDraftsOf(receipt), onRevise: revise }}
+          extraActions={moveOn} />
+      </div>
     )
   }
   return (

@@ -69,7 +69,8 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
   }
   const stale = receipt.status === 'failed' && receipt.staleComments?.length ? receipt.staleComments : undefined
   // A task card and a goal card show stale comments in the card itself; a workspace chat's receipt keeps the redo here.
-  const canRevise = stale && receipt.status === 'failed' && receipt.retryable && receipt.redoHeadSha !== undefined && !taskOperation
+  const revising = receipt.status === 'failed' && receipt.revising !== undefined
+  const canRevise = stale && receipt.status === 'failed' && receipt.retryable && !revising && !taskOperation
   const includes = receipt.status === 'discarded' ? [] : [
     ...(receipt.includesBody ? ['summary'] : []),
     ...(receipt.commentCount ? [`${receipt.commentCount} ${receipt.commentCount === 1 ? 'comment' : 'comments'}`] : []),
@@ -82,7 +83,7 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
         : `Posting: ${ACTION[receipt.action]}${includes.length ? ` with ${includes.join(' and ')}` : ''}…`
         : receipt.status === 'posted' ? receipt.publication ? `Posted ✓ Commented on closed PR ${receipt.prNumber}`
           : `Posted ✓ ${POSTED[receipt.action]} on PR ${receipt.prNumber}${includes.length ? ` · ${includes.join(' + ')}` : ''}`
-          : stale ? 'Comments no longer match the pull request' : failedTitle(receipt)
+          : revising ? 'Revising the comments for the new changes' : stale ? 'Comments no longer match the pull request' : failedTitle(receipt)
   // The check answered and the card stayed as it was: say so instead of looking like nothing happened.
   const checkedNote = checked && receipt.status === 'failed' && checked.before === JSON.stringify(receipt)
     ? `Checked GitHub at ${new Date(checked.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}: this review is not on the pull request yet. Open the pull request to look, or check again in a minute.`
@@ -92,8 +93,10 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
     <div id={`decision-${id}`} data-slot="goal-review-receipt" data-message-id={id} data-status={receipt.status} className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 overflow-x-hidden wrap-anywhere rounded-xl border bg-card px-3 py-2 text-ui">
       <div role={receipt.status === 'failed' ? 'alert' : 'status'} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         {receipt.status === 'posting' ? <LoaderCircleIcon aria-hidden="true" className="size-4 shrink-0 animate-spin" /> : null}
-        <strong className="font-semibold">{status}</strong>
-        {receipt.status === 'failed' && stale ? (
+        <strong className={revising ? 'shimmer font-semibold' : 'font-semibold'}>{status}</strong>
+        {revising ? (
+          <span className="basis-full break-words text-muted-foreground">You can move on; this card comes back here with the revised comments when they are ready.</span>
+        ) : receipt.status === 'failed' && stale ? (
           <span data-slot="review-stale-comments" className="basis-full break-words text-muted-foreground">
             {receipt.headMoved ? 'The pull request changed since this review. ' : ''}
             {stale.length === 1 ? 'This selected comment no longer matches the diff' : 'These selected comments no longer match the diff'}
@@ -101,6 +104,9 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
             {' '}Nothing was posted.
           </span>
         ) : receipt.status === 'failed' ? <span className="basis-full break-words text-muted-foreground">{receipt.error}</span> : null}
+        {receipt.status === 'failed' && receipt.revisionError && !revising ? (
+          <span className="basis-full break-words text-destructive">Revising failed: {receipt.revisionError}</span>
+        ) : null}
       </div>
       {receipt.status === 'posted' ? (
         <a href={receipt.reviewUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline underline-offset-2">
@@ -124,7 +130,7 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
         <Button size="sm" variant="outline" type="button" disabled={busy}
           onClick={() => void operation({ operation: 'check', attemptId: closureAttempt })}>Check linked question closure</Button>
       ) : null}
-      {receipt.status === 'failed' ? (
+      {receipt.status === 'failed' && !revising ? (
         <>
           {canRevise ? <Button size="sm" type="button" disabled={busy}
             onClick={() => void operation({ operation: 'redo', attemptId: receipt.attemptId })}>Revise comments for the new changes</Button> : null}
