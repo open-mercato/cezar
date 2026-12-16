@@ -6,7 +6,8 @@ import { dispatchIntentSchema, isPreparePlaceholder, zonedParts } from '@open-me
 import { preparePrompt } from './prepare.ts';
 import { loadWorkflows } from '../workflows/load.ts';
 import { stepsIssue, type WorkflowDef } from '../workflows/types.ts';
-import type { RunStore } from '../runs/store.ts';
+import type { RunRecord, RunStore } from '../runs/store.ts';
+import { ITEM_EVENT_PREFIX } from './store.ts';
 import { VARIANT_HINTS, type RunManager, type StartRunInput } from '../workflows/run.ts';
 import type { GithubCandidate } from './github-poller.ts';
 import type { ScheduleOccurrence } from './schedule-runner.ts';
@@ -400,7 +401,17 @@ export async function launchTrackerAutomationRun(options: {
 }
 
 /** A persisted run wins over a lost launch response, including one recorded as an error. */
-export function reconcileAutomationReceipts(automationStore: import('./store.js').AutomationStore, runStore: RunStore, options: { strict?: boolean } = {}): number {
+export function reconcileAutomationReceipts(
+  automationStore: import('./store.js').AutomationStore,
+  runStore: RunStore,
+  options: {
+    strict?: boolean;
+    /** This store's project: a fan-out item from another project is reconciled against that project's runs. */
+    projectId?: string;
+    /** Another project's runs, or undefined when they cannot be read now (the receipt is left as it is). */
+    itemRuns?: (projectId: string) => readonly RunRecord[] | undefined;
+  } = {},
+): number {
   let persisted: ReturnType<RunStore['listPersistedRuns']>;
   try { persisted = runStore.listPersistedRuns(); }
   catch (error) {
@@ -408,16 +419,30 @@ export function reconcileAutomationReceipts(automationStore: import('./store.js'
     return 0; // Boot remains available; explicit retry requires readable durable evidence.
   }
   let reconciled = 0;
-  const byReceipt = new Map([...persisted, ...runStore.listRuns()].flatMap((run) => {
+  const receiptRuns = (runs: Iterable<RunRecord>) => new Map([...runs].flatMap((run) => {
     const receiptId = run.automation?.receiptId ?? run.automationTrigger?.receiptId ?? run.automationTracker?.receiptId;
     return receiptId ? [[receiptId, run.id] as const] : [];
   }));
+  const byReceipt = receiptRuns([...persisted, ...runStore.listRuns()]);
+  const elsewhere = new Map<string, Map<string, string> | undefined>();
   for (const receipt of automationStore.latestReceipts().values()) {
     if (receipt.status !== 'reserved' && receipt.status !== 'launch-error') continue;
     // A prepare script still running holds its receipt reserved; it settles the receipt itself.
     const preparing = receipt.status === 'reserved' ? automationStore.preparingRun(receipt.automationId) : undefined;
-    if (preparing?.status === 'preparing' && preparing.occurrenceAt === receipt.occurrenceAt) continue;
-    const runId = byReceipt.get(receipt.receiptId);
+    if (preparing?.status === 'preparing' && (preparing.occurrenceAt === receipt.occurrenceAt || receipt.eventId.startsWith(ITEM_EVENT_PREFIX))) continue;
+    let runId = byReceipt.get(receipt.receiptId);
+    const itemProject = itemProjectOf(receipt.eventId);
+    if (!runId && itemProject && options.projectId && itemProject !== options.projectId) {
+      // A fan-out item's task runs in the project that printed it (spec 2026-12-16 § 5).
+      if (!elsewhere.has(itemProject)) {
+        let runs: readonly RunRecord[] | undefined;
+        try { runs = options.itemRuns?.(itemProject); } catch { runs = undefined; }
+        elsewhere.set(itemProject, runs ? receiptRuns(runs) : undefined);
+      }
+      const other = elsewhere.get(itemProject);
+      if (!other) continue;
+      runId = other.get(receipt.receiptId);
+    }
     if (receipt.status === 'launch-error' && !runId) continue;
     automationStore.appendReceipt({
       ...receipt,
@@ -429,6 +454,13 @@ export function reconcileAutomationReceipts(automationStore: import('./store.js'
     reconciled++;
   }
   return reconciled;
+}
+
+/** `item:<projectId>:<key>` → the project; undefined for any other event. */
+function itemProjectOf(eventId: string): string | undefined {
+  if (!eventId.startsWith(ITEM_EVENT_PREFIX)) return undefined;
+  const end = eventId.indexOf(':', ITEM_EVENT_PREFIX.length);
+  return end > ITEM_EVENT_PREFIX.length ? eventId.slice(ITEM_EVENT_PREFIX.length, end) : undefined;
 }
 
 function bounded(value: string, max: number): string {

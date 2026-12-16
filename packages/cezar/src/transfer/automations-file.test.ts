@@ -71,6 +71,19 @@ describe('automations file', () => {
     expect(b.list()[0]?.timeZone).toBe('Asia/Tokyo');
   });
 
+  it('drops every project\'s script approval from an export, a combined routine\'s included', () => {
+    const a = storeIn();
+    const pin = { path: 'scripts/list.sh', sha256: 'a'.repeat(64) };
+    a.create({
+      ...schedule,
+      prepare: { run: 'bash scripts/list.sh', output: 'json', fanOut: 'items', pins: [pin], pinsByProject: { other: [pin] } },
+      projects: ['home', 'other'],
+    });
+    const [row] = exportAutomations(a.list()).automations;
+    expect(row?.prepare).toEqual({ run: 'bash scripts/list.sh', output: 'json', fanOut: 'items' });
+    expect(JSON.stringify(row)).not.toContain('sha256');
+  });
+
   it('exports only the selected ids and never a composer start', () => {
     const a = storeIn();
     const one = a.create(poll);

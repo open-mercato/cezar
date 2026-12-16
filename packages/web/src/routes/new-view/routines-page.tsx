@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronUpIcon, CopyIcon, ExternalLinkIcon, FolderIcon, HomeIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, PlusIcon, RepeatIcon, RotateCwIcon, TargetIcon } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 
 import { CenteredState } from '@/components/centered-state'
@@ -82,19 +82,19 @@ const TONE_TEXT = { ask: 'text-pending-strong', warn: 'text-pending-strong', bad
 function leadLine(routine: Routine): string {
   const what = routine.what.kind === 'ask'
     ? `the manager checks in: “${cut(routine.what.prompt, 48)}”`
-    : `${routine.what.workflow} in ${routine.what.project}`
+    : `${routine.what.prepareMode === 'script' ? 'run a script' : routine.what.prepareMode === 'script-agent' ? 'script → agent' : routine.what.workflow} in ${routine.what.project}`
   return `${routine.when} → ${what}`
 }
 
 /** The plain sentence of a routine: when → what → how it reports (prototype `plainLine`). */
 export function plainLine(routine: Routine): string {
-  return `${leadLine(routine)} → ${reportWords(routine.report)}`
+  return `${leadLine(routine)} → ${routine.what.kind === 'task' && routine.what.prepareMode === 'script' ? 'log the result' : reportWords(routine.report)}`
 }
 
 /** The row's sentence; an automation's last words are its report choice, changeable in place (#uc=goal-routines). */
 export function RoutineLine({ routine, actions }: { routine: Routine; actions: RoutineActions }) {
   // A manager job's answers always post: nothing to choose.
-  if (routine.source.kind !== 'automation') return <span className="block truncate text-meta text-muted-foreground">{plainLine(routine)}</span>
+  if (routine.source.kind !== 'automation' || routine.what.kind === 'task' && routine.what.prepareMode === 'script') return <span className="block truncate text-meta text-muted-foreground">{plainLine(routine)}</span>
   return (
     <span data-slot="routine-line" className="flex min-w-0 items-center gap-1 text-meta text-muted-foreground" title={plainLine(routine)}>
       <span className="min-w-0 truncate">{leadLine(routine)} →</span>
@@ -161,6 +161,11 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
   const { goals } = useWorkspaceGoals(workspace.id)
   const actions = useRoutineActions(workspace)
   const [params, setParams] = useSearchParams()
+  const currentParams = useRef<URLSearchParams | null>(null)
+  useEffect(() => {
+    currentParams.current = params
+    return () => { currentParams.current = null }
+  }, [params])
   const phone = useNewViewPhone()
   const [keptApart, setKeptApart] = useState(readKeptApart)
   // Unfolded on open (prototype 8fb7ba877); a click folds a goal for this visit.
@@ -171,13 +176,23 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
   const groups = useMemo(() => groupRoutines(data.routines, goals), [data.routines, goals])
 
   const selected = params.get('routine')
-  const openRoutine = (id: string | null, goal?: string) => {
+  const openRoutine = (id: string | null, goal?: string, action?: 'edit') => {
     const next = new URLSearchParams(params)
     if (id) next.set('routine', id)
     else next.delete('routine')
     if (goal) next.set('goal', goal)
     else next.delete('goal')
-    setParams(next, { replace: id === null })
+    if (action) next.set('action', action)
+    else next.delete('action')
+    setParams(next, { replace: id === null || id === selected })
+  }
+  const closeActionEditor = () => {
+    // Saving is async. A save from an old sheet must not change the current location.
+    const current = currentParams.current
+    if (!current || current.get('routine') !== selected || current.get('action') !== 'edit') return
+    const next = new URLSearchParams(current)
+    next.delete('action')
+    setParams(next, { replace: true })
   }
   const showOverlap = (routine: Routine) => {
     const group = groups.find((candidate) => candidate.routines.some((r) => r.id === routine.id))
@@ -215,6 +230,7 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
               key={group.key}
               workspaceId={workspace.id}
               group={group}
+              goals={goals}
               open={!folded[group.key]}
               onToggle={() => setFolded((was) => ({ ...was, [group.key]: !was[group.key] }))}
               attention={attention}
@@ -222,7 +238,7 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
               all={data.routines}
               actions={actions}
               phone={phone}
-              onOpen={(id) => openRoutine(id)}
+              onOpen={(id, action) => openRoutine(id, undefined, action)}
               onAdd={() => openRoutine('new', group.goalId ?? undefined)}
               onMerge={async (overlap) => {
                 const others = overlap.ids.filter((id) => id !== overlap.into)
@@ -255,6 +271,9 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
         actions={actions}
         selected={selected}
         goalId={params.get('goal')}
+        editAction={params.get('action') === 'edit'}
+        onCloseAction={closeActionEditor}
+        startWithScript={params.get('action') === 'script'}
         attention={selected ? attention.get(selected) ?? null : null}
         onClose={() => openRoutine(null)}
         onOpen={(id) => openRoutine(id)}
@@ -289,9 +308,37 @@ function Verdict({ data, needs, groups }: { data: WorkspaceRoutines; needs: numb
   )
 }
 
+/** A routine in no goal: file it under one, so the goal shows it and the tasks it starts. */
+export function AddToGoal({ routine, goals, actions }: { routine: Routine; goals: ReadonlyArray<{ id: string; title: string; done: boolean }>; actions: RoutineActions }) {
+  const open = goals.filter((goal) => !goal.done)
+  if (!open.length) return null
+  return (
+    <Select
+      value=""
+      {...(actions.busy ? { disabled: true } : {})}
+      onValueChange={(goalId) => {
+        const goal = open.find((candidate) => candidate.id === goalId)
+        if (!goal) return
+        actions.setGoal(routine, goal.id).then(
+          () => toast(`“${routine.title}” is in “${goal.title}”. The tasks it starts show there.`),
+          (error: unknown) => toast(error instanceof Error ? error.message : 'Could not add it to the goal', { tone: 'danger' }),
+        )
+      }}
+    >
+      <SelectTrigger size="sm" aria-label={`Add “${routine.title}” to a goal`} data-slot="routine-add-to-goal" className="max-w-[11rem] shrink-0 text-xs">
+        <SelectValue placeholder="Add to goal…" />
+      </SelectTrigger>
+      <SelectContent>
+        {open.map((goal) => <SelectItem key={goal.id} value={goal.id}>{goal.title}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  )
+}
+
 function GoalLine({
   workspaceId,
   group,
+  goals,
   open,
   onToggle,
   attention,
@@ -306,6 +353,7 @@ function GoalLine({
 }: {
   workspaceId: string
   group: RoutineGroup
+  goals: ReadonlyArray<{ id: string; title: string; done: boolean }>
   open: boolean
   onToggle: () => void
   attention: Map<string, Attention | null>
@@ -313,12 +361,12 @@ function GoalLine({
   all: readonly Routine[]
   actions: RoutineActions
   phone: boolean
-  onOpen: (id: string) => void
+  onOpen: (id: string, action?: 'edit') => void
   onAdd: () => void
   onMerge: (overlap: Overlap) => Promise<void>
   onKeepApart: (overlap: Overlap) => void
 }) {
-  const Icon = group.kind === 'goal' ? TargetIcon : group.kind === 'project' ? FolderIcon : HomeIcon
+  const Icon = group.kind === 'goal' ? TargetIcon : group.kind === 'project' || group.kind === 'unlinked' ? FolderIcon : HomeIcon
   const flags = [
     ...group.routines.flatMap((routine) => {
       const flag = attention.get(routine.id)
@@ -365,7 +413,13 @@ function GoalLine({
             ) : null}
           </div> : null}
           {overlaps.map((overlap) => <OverlapCard key={overlap.id} overlap={overlap} routines={all} onMerge={onMerge} onKeepApart={onKeepApart} />)}
-          {group.routines.map((routine) => <RoutineRow key={routine.id} routine={routine} attention={attention.get(routine.id) ?? null} actions={actions} phone={phone} onOpen={() => onOpen(routine.id)} />)}
+          {group.kind === 'unlinked' ? <p data-slot="routine-unlinked-note" className="mb-1.5 text-xs text-muted-foreground">They run, but no goal shows them or their tasks.</p> : null}
+          {group.routines.map((routine) => group.kind === 'unlinked' ? (
+            <div key={routine.id} data-slot="routine-unlinked-row" className="flex min-w-0 items-center gap-2">
+              <div className="min-w-0 flex-1"><RoutineRow routine={routine} attention={attention.get(routine.id) ?? null} actions={actions} phone={phone} onOpen={(action) => onOpen(routine.id, action)} /></div>
+              {routine.replacedBy ? <span className="shrink-0 text-meta text-muted-foreground">Replaced</span> : <AddToGoal routine={routine} goals={goals} actions={actions} />}
+            </div>
+          ) : <RoutineRow key={routine.id} routine={routine} attention={attention.get(routine.id) ?? null} actions={actions} phone={phone} onOpen={(action) => onOpen(routine.id, action)} />)}
           <Button variant="ghost" size="sm" className="mt-1.5" onClick={onAdd}>
             <PlusIcon aria-hidden="true" />Add a routine{group.kind === 'workspace' ? ' to the workspace' : ''}
           </Button>
@@ -376,20 +430,23 @@ function GoalLine({
 }
 
 /** A routine row's menu (Routines page, goal rail): the row's own actions, plus pause/resume from its sheet. */
-export function routineMenuItems(routine: Routine, actions: RoutineActions, onOpen: () => void, navigate: (to: string) => void): RowMenuItem[] {
+export function routineMenuItems(routine: Routine, actions: RoutineActions, onOpen: (action?: 'edit') => void, navigate: (to: string) => void): RowMenuItem[] {
   const acts = rowActions(routine, false)
+  const script = routine.what.kind === 'task' && !!routine.what.prepareMode
   const run = (work: () => Promise<unknown>, done: string, failed: string) => () => {
     work().then(
       (result) => toast(result && typeof result === 'object' && 'queued' in result && result.queued ? 'Queued: it runs when the manager’s current turn ends.' : done),
       (error: unknown) => toast(error instanceof Error ? error.message : failed, { tone: 'danger' }),
     )
   }
-  const items: RowMenuItem[] = [{ key: 'open', label: 'Open routine', icon: PanelRightOpenIcon, slot: 'routine-menu-open', onSelect: onOpen }]
+  const items: RowMenuItem[] = [{ key: 'open', label: 'Open routine', icon: PanelRightOpenIcon, slot: 'routine-menu-open', onSelect: () => onOpen() }]
   const openRun = acts?.failed ? acts.openRun : null
   if (openRun?.to) items.push({ key: 'run', label: 'Open failed run', icon: ExternalLinkIcon, slot: 'routine-menu-failed-run', onSelect: () => navigate(openRun.to!) })
   else if (openRun?.href) items.push({ key: 'run', label: 'Open failed run', icon: ExternalLinkIcon, slot: 'routine-menu-failed-run', onSelect: () => window.open(openRun.href, '_blank', 'noreferrer') })
   const firstRun = !routine.pending && routine.canRunNow && routine.runs.length === 0
-  if (firstRun || acts?.rerun) {
+  if (script && acts?.failed) {
+    items.push({ key: 'runs', label: 'View runs', icon: PanelRightOpenIcon, slot: 'routine-menu-runs', onSelect: () => onOpen() })
+  } else if (firstRun || acts?.rerun) {
     items.push({
       key: 'rerun',
       label: firstRun ? 'Run now' : acts?.failed ? 'Rerun' : 'Run again',
@@ -399,22 +456,22 @@ export function routineMenuItems(routine: Routine, actions: RoutineActions, onOp
       onSelect: run(() => actions.runNow(routine), `Running “${routine.title}”${firstRun ? '' : ' again'}. It reports as it is set to.`, 'Could not start a run'),
     })
   }
-  if (!routine.pending && !routine.pausedWithGoal) {
+  if ((!routine.pending || script) && !routine.pausedWithGoal) {
     items.push(routine.on
       ? { key: 'pause', label: 'Pause', icon: PauseIcon, slot: 'routine-menu-pause', disabled: actions.busy, separated: true, onSelect: run(() => actions.setOn(routine, false), `“${routine.title}” is paused.`, 'Could not pause it') }
-      : { key: 'resume', label: 'Turn on', icon: PlayIcon, slot: 'routine-menu-resume', disabled: actions.busy, separated: true, onSelect: run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on') })
+      : { key: 'resume', label: script ? 'Review script' : 'Turn on', icon: PlayIcon, slot: 'routine-menu-resume', disabled: actions.busy, separated: true, onSelect: script ? () => onOpen('edit') : run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on') })
   }
   return items
 }
 
-function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: Routine; attention: Attention | null; actions: RoutineActions; phone: boolean; onOpen: () => void }) {
+function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: Routine; attention: Attention | null; actions: RoutineActions; phone: boolean; onOpen: (action?: 'edit') => void }) {
   const runs = routine.runs.slice(0, 14).reverse()
   const menu = useRowMenu()
   const navigate = useNavigate()
   // The open button stretches behind the row, so its report picker and buttons stay siblings, not nested.
   return (
     <div {...menu.press} data-slot="routine-row" className={cn('group/row relative flex w-full items-start gap-2.5 border-t border-border px-1 py-2.5 text-left hover:bg-muted', menu.press.className)}>
-      <button type="button" onClick={onOpen} aria-label={`Open “${routine.title}”`} data-slot="routine-row-open" className="absolute inset-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+      <button type="button" onClick={() => onOpen()} aria-label={`Open “${routine.title}”`} data-slot="routine-row-open" className="absolute inset-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring" />
       <RoutineDot tone={stateDot(routine, attention)} />
       <span className="pointer-events-none relative min-w-0 flex-1 [&_a]:pointer-events-auto [&_button]:pointer-events-auto">
         <span className="block text-ui font-medium">
@@ -445,6 +502,7 @@ export function RowButtons({ routine, actions, phone, onOpen, hoverGroup = 'grou
   if (routine.pending) return null
   const acts = rowActions(routine, phone)
   const failed = !!acts?.failed
+  const scriptFailed = failed && routine.what.kind === 'task' && !!routine.what.prepareMode
   const label = (text: string) => <span className={phone ? 'sr-only' : undefined}>{text}</span>
   const open = acts?.openRun
   return (
@@ -454,7 +512,7 @@ export function RowButtons({ routine, actions, phone, onOpen, hoverGroup = 'grou
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()}
     >
-      {failed ? (
+      {scriptFailed ? <button type="button" className={ROW_BUTTON} onClick={onOpen}>View runs</button> : failed ? (
         open?.href ? (
           <a className={cn(ROW_BUTTON, phone && 'px-2 py-1')} href={open.href} target="_blank" rel="noreferrer" aria-label="Open the failed run" title="Open the failed run">
             <ExternalLinkIcon className="size-3" aria-hidden="true" />{label('Open failed run')}
@@ -465,7 +523,7 @@ export function RowButtons({ routine, actions, phone, onOpen, hoverGroup = 'grou
           </button>
         )
       ) : null}
-      {routine.canRunNow ? <RunNowButton routine={routine} actions={actions} /> : null}
+      {routine.canRunNow && !scriptFailed ? <RunNowButton routine={routine} actions={actions} /> : null}
     </span>
   )
 }

@@ -17,11 +17,13 @@ import { useHealth, useProjects } from '@/api/queries'
 import { inlineReferenceText } from '@/lib/managers'
 import { fromDefinition, pickSource, toBody, type EditorDraft } from '@/routes/automations/editor-draft'
 import type {
-  AutomationDefinition,
+  AutomationEnableInput,
   AutomationKind,
+  AutomationDetailResponse,
   CreateAutomationInput,
   ManagerJob,
   ManagerSummary,
+  PrepareInput,
   Routine as ReadModelRoutine,
   RoutineResult,
   RoutineRunDestination,
@@ -72,6 +74,7 @@ export interface RoutineRun {
   handled?: boolean
   /** Started by hand (Run now), not by its schedule or events. */
   manual?: boolean
+  retryReceiptId?: string
 }
 
 /** How a run reports: after every run, only on failure, or never (prototype `JREP`). */
@@ -95,7 +98,7 @@ export interface Routine {
   pending: boolean
   /** The sentence's three parts: when → what → how it reports. */
   when: string
-  what: { kind: 'ask'; prompt: string } | { kind: 'task'; workflow: string; project: string; prompt: string }
+  what: { kind: 'ask'; prompt: string } | { kind: 'task'; workflow: string; project: string; prompt: string; prepareMode?: 'script' | 'script-agent' }
   report: RoutineReport
   /** The "when" as the sheet's picker reads it; `null` when it is not one pickable schedule. */
   whenValue: When | null
@@ -111,6 +114,16 @@ export interface Routine {
   /** Newest first. */
   runs: RoutineRun[]
   canRunNow: boolean
+  /** A routine across projects (spec 2026-12-16-multi-project-automations): every project it covers. */
+  projectIds?: string[]
+  /** The script it runs, so Combine can offer routines that run the same one. */
+  prepareRun?: string
+  /** Its script prints JSON items, so Combine may keep it. */
+  prepareJson?: boolean
+  /** Paused because Combine folded it into this routine (its id). */
+  replacedBy?: string
+  /** When the automation was created: Combine's "Delete the originals" lasts 30 days. */
+  createdAt?: string
 }
 
 export interface WorkspaceRoutines {
@@ -118,6 +131,7 @@ export interface WorkspaceRoutines {
   loading: boolean
   /** Automations are off on this cockpit: only manager jobs show, and none can be added. */
   automationsOff: boolean
+  canEditScripts?: boolean
   /** The projects a new automation may go to. */
   projects: Array<{ id: string; name: string }>
   /** The read model failed: the page says so instead of drawing an empty workspace. */
@@ -133,6 +147,7 @@ export async function projectWorkflows(projectId: string, signal?: AbortSignal):
 
 export const routineKeys = {
   workflows: (projectId: string) => ['new-view', 'routines', projectId, 'workflows'] as const,
+  automation: (projectId: string, id: string) => [projectId, 'routine-automation', id] as const,
 }
 
 // ---- adapter -----------------------------------------------------------------------------------
@@ -209,7 +224,8 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     when: label.charAt(0).toUpperCase() + label.slice(1),
     what: target.kind === 'ask-manager'
       ? { kind: 'ask', prompt: target.prompt }
-      : { kind: 'task', workflow: target.workflow, project: projectNames.get(target.projectId) ?? target.projectId, prompt: target.prompt },
+      : { kind: 'task', workflow: target.workflow, project: (target.projectIds?.length ? target.projectIds : [target.projectId]).map((id) => projectNames.get(id) ?? id).join(', '), prompt: target.prompt,
+          ...(target.prepareMode ? { prepareMode: target.prepareMode } : {}) },
     report: REPORT[routine.reportMode],
     whenValue: whenValueOf(routine.trigger),
     raw,
@@ -220,7 +236,12 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     ...(routine.week.results?.length ? { results: routine.week.results } : {}),
     runs: routine.runs.map((run) => runOf(run, workspace.id)),
     // Jobs run through the manager, schedules launch, event automations check now (Classic's Run now).
-    canRunNow: true,
+    canRunNow: target.kind === 'ask-manager' || target.scriptApprovalRequired !== true,
+    ...(target.kind === 'run-task' && target.projectIds && target.projectIds.length > 1 ? { projectIds: target.projectIds } : {}),
+    ...(target.kind === 'run-task' && target.prepareRun ? { prepareRun: target.prepareRun } : {}),
+    ...(target.kind === 'run-task' && target.prepareJson ? { prepareJson: true } : {}),
+    ...(routine.replacedBy ? { replacedBy: routine.replacedBy } : {}),
+    ...(routine.createdAt ? { createdAt: routine.createdAt } : {}),
   }
 }
 
@@ -254,8 +275,9 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
 function whenValueOf(trigger: ReadModelRoutine['trigger']): When | null {
   if (trigger.kind === 'interval') return { k: 'every', minutes: trigger.everyMinutes }
   if (trigger.kind !== 'schedule' || !trigger.schedules.length) return null
-  // One classic schedule on the machine's clock keeps its short form; anything else is the Builder's.
-  const classic = trigger.schedules.length === 1 && !trigger.timeZone ? whenOf(trigger.schedules[0]!) : null
+  // An hours schedule still uses wall time. Only an interval trigger uses the last run as its base.
+  const [first] = trigger.schedules
+  const classic = first && first.type !== 'hours' && trigger.schedules.length === 1 && !trigger.timeZone ? whenOf(first) : null
   return classic ?? { k: 'schedule', schedules: trigger.schedules, ...(trigger.timeZone ? { timeZone: trigger.timeZone } : {}) }
 }
 
@@ -287,7 +309,10 @@ export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): Wor
   useEffect(() => onWorkspaceEvent((name, payload) => {
     if (name !== 'automation-change') return
     const project = (payload as { project?: unknown }).project
-    if (workspaceId && typeof project === 'string' && projectIds.includes(project)) void queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(workspaceId) })
+    if (workspaceId && typeof project === 'string' && projectIds.includes(project)) {
+      void queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(workspaceId) })
+      void queryClient.invalidateQueries({ queryKey: [project, 'routine-automation'] })
+    }
   }), [projectIds, queryClient, workspaceId])
   const routines = useMemo(
     () => (workspace ? (query.data?.routines ?? []).map((routine) => routineFromReadModel(routine, workspace, names)) : []),
@@ -297,6 +322,7 @@ export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): Wor
     routines,
     loading: !!workspace && query.isPending,
     automationsOff,
+    canEditScripts: health.data?.capabilities?.localHandoff === true,
     projects: projectIds.map((id) => ({ id, name: names.get(id) ?? id })),
     error: query.error,
     refetch: () => void query.refetch(),
@@ -306,13 +332,13 @@ export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): Wor
 // ---- writes ------------------------------------------------------------------------------------
 
 /** What moving a routine between goals reads: a just-created routine has no other fields yet. */
-export type GoalLinkable = Pick<Routine, 'id' | 'goalId'> & { source: { kind: 'job'; job: { id: string } } | { kind: 'automation'; projectId: string; automationId: string } }
+export type GoalLinkable = Pick<Routine, 'id' | 'goalId'> & Partial<Pick<Routine, 'projectIds'>> & { source: { kind: 'job'; job: { id: string } } | { kind: 'automation'; projectId: string; automationId: string } }
 
 /** Run now's answer: `queued`, a job waits behind the manager's current turn (#2616). */
 export interface RunNowResult { queued?: boolean }
 
 export interface RoutineActions {
-  setOn: (routine: Routine, on: boolean) => Promise<void>
+  setOn: (routine: Routine, on: boolean, scriptReview?: AutomationEnableInput['scriptReview'], options?: Pick<AutomationEnableInput, 'startFromNow'>) => Promise<void>
   runNow: (routine: Routine) => Promise<RunNowResult | void>
   remove: (routine: Routine) => Promise<void>
   createJob: (input: { name: string; prompt: string; everyMinutes: number } & Pick<ManagerJob, 'schedules' | 'timeZone'>) => Promise<string>
@@ -334,6 +360,7 @@ export interface RoutineChange {
   /** `quick-task` = the default, no workflow key. */
   workflow?: string
   prompt?: string
+  prepare?: PrepareInput | null
 }
 
 /** The Classic editor's draft with `change` applied (exported for tests). */
@@ -344,6 +371,7 @@ export function applyChange(draft: EditorDraft, change: RoutineChange): EditorDr
     ...(change.when ? whenDraft(change.when) : {}),
     ...(change.workflow !== undefined ? pickSource(change.workflow === 'quick-task' ? null : { source: 'workflow', ref: change.workflow }) : {}),
     ...(change.prompt !== undefined ? { prompt: change.prompt } : {}),
+    ...(change.prepare !== undefined ? { prepare: change.prepare } : {}),
   }
 }
 
@@ -374,9 +402,9 @@ export function editableWhen(routine: Routine): boolean {
   return routine.source.automationKind === 'schedule' && routine.triggerKind === 'schedule' && routine.whenValue !== null
 }
 
-async function readAutomation(projectId: string, automationId: string): Promise<AutomationDefinition> {
-  const res = await cez.api.v1.p[':projectId'].automations[':id'].$get({ param: { projectId, id: encodeURIComponent(automationId) } })
-  return (await unwrap(res, '/automations/:id')).automation
+export async function readRoutineAutomation(projectId: string, automationId: string, signal?: AbortSignal): Promise<AutomationDetailResponse> {
+  const res = await cez.api.v1.p[':projectId'].automations[':id'].$get({ param: { projectId, id: encodeURIComponent(automationId) } }, { init: { signal } })
+  return unwrap(res, '/automations/:id')
 }
 
 export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
@@ -387,6 +415,7 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
     // Jobs live on the manager list; its chats and other managers' data are not routines'.
     await queryClient.invalidateQueries({ queryKey: managerKeys.list, exact: true })
   }
+  const refreshAutomation = (projectId: string, id: string) => queryClient.invalidateQueries({ queryKey: routineKeys.automation(projectId, id) })
   // Writes replace the whole list: each builds on the last one sent, so a merge pausing several jobs
   // in a row does not undo its own earlier pauses from a render-time `workspace.jobs`.
   const jobsRef = useRef(workspace.jobs)
@@ -404,14 +433,17 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
 
   return {
     busy: mutation.isPending,
-    setOn: (routine, on) => run(async () => {
+    setOn: (routine, on, scriptReview, options) => run(async () => {
       if (routine.source.kind === 'job') {
         const id = routine.source.job.id
         await saveJobs((jobs) => jobs.map((job) => (job.id === id ? { ...job, enabled: on } : job)))
       } else {
         const { projectId, automationId } = routine.source
         const p = { projectId, id: encodeURIComponent(automationId) }
-        await unwrap(on ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param: p }) : await cez.api.v1.p[':projectId'].automations[':id'].pause.$post({ param: p }), '/automations/:id')
+        await unwrap(on
+          ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param: p, json: { scriptReview, ...options } })
+          : await cez.api.v1.p[':projectId'].automations[':id'].pause.$post({ param: p }), '/automations/:id')
+        await refreshAutomation(projectId, automationId)
       }
       await refresh()
     }),
@@ -468,25 +500,29 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
         await saveJobs((jobs) => jobs.map((job) => (job.id === id ? applyJobChange(job, change) : job)))
       } else {
         const { projectId, automationId } = routine.source
-        const definition = await readAutomation(projectId, automationId)
+        const { automation: definition } = await readRoutineAutomation(projectId, automationId)
         // The Classic editor's round trip: what the sheet does not touch is saved as it was.
         const body = toBody(applyChange(fromDefinition(definition), change))
         await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].$put({
           param: { projectId, id: encodeURIComponent(automationId) },
-          json: { ...body, enabled: definition.enabled, expectedRevision: definition.revision },
+          // A changed script waits for an explicit approval, even when the routine was already on.
+          json: { ...body, enabled: definition.enabled && !change.prepare, expectedRevision: definition.revision },
         }), '/automations/:id')
+        await refreshAutomation(projectId, automationId)
       }
       await refresh()
     }),
     moveToProject: (routine, projectId) => run(async () => {
-      if (routine.source.kind !== 'automation') throw new Error('Only a task routine runs in a project.')
+      if (routine.source.kind !== 'automation') throw new Error('Only a project routine can move to another project.')
+      // Moving re-creates it: a routine across projects would lose its projects and its seen items.
+      if (routine.projectIds && routine.projectIds.length > 1) throw new Error('A routine across projects does not move: it already runs in each of them.')
       const from = routine.source
       if (from.projectId === projectId) return routine.id
-      const definition = await readAutomation(from.projectId, from.automationId)
+      const { automation: definition } = await readRoutineAutomation(from.projectId, from.automationId)
       // Create the copy first: a failure after it leaves two routines, never none.
       const created = await unwrap(await cez.api.v1.p[':projectId'].automations.$post({
         param: { projectId },
-        json: { ...toBody(fromDefinition(definition)), enable: definition.enabled, ...(definition.report ? { report: definition.report } : {}) },
+        json: { ...toBody(fromDefinition(definition)), enable: definition.enabled && !definition.prepare, ...(definition.report ? { report: definition.report } : {}) },
       }), '/automations')
       const id = `automation:${projectId}:${created.automation.id}`
       if (routine.goalId) {
@@ -504,7 +540,7 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
       if (goalId) {
         await linkRoutineToGoal(workspace.id, goalId, routine.source.kind === 'job'
           ? { kind: 'manager-job', jobId: routine.source.job.id }
-          : { kind: 'automation', projectId: routine.source.projectId, automationId: routine.source.automationId })
+          : { kind: 'automation', projectId: routine.source.projectId, automationId: routine.source.automationId, ...(routine.projectIds?.length ? { projectIds: routine.projectIds } : {}) })
       }
       await refresh()
     }),

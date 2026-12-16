@@ -1616,12 +1616,7 @@ export class RunStore extends EventEmitter {
 
   /** Fresh durable evidence for receipt reconciliation; never replaces live in-memory runs. */
   listPersistedRuns(): RunRecord[] {
-    try {
-      return z.array(runRecordSchema).parse(JSON.parse(readFileSync(join(this.dataDir, 'runs.json'), 'utf8')));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw new Error('Could not read persisted runs to verify automation delivery.');
-    }
+    return listPersistedRunsIn(this.dataDir);
   }
 
   getRun(id: string): RunRecord | undefined {
@@ -3047,5 +3042,15 @@ export class RunStore extends EventEmitter {
     return entries
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))
       .map((entry) => entry.value);
+  }
+}
+
+/** The durable runs of a project's data dir, read without opening its store (fan-out receipt reconcile, spec 2026-12-16 § 5). */
+export function listPersistedRunsIn(dataDir: string): RunRecord[] {
+  try {
+    return z.array(runRecordSchema).parse(JSON.parse(readFileSync(join(dataDir, 'runs.json'), 'utf8')));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw new Error('Could not read persisted runs to verify automation delivery.');
   }
 }

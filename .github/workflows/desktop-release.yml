@@ -19,10 +19,13 @@ name: Desktop release
 # Signing is secret-gated, and publishing fails closed: without a Developer ID (macOS) or a
 # release-signing SignPath signature (Windows) the legs still build, but `publish` refuses to
 # release them, and never touches `desktop-latest`, `desktop-latest.json` or the Homebrew cask.
-# `allow_untrusted` publishes such a build as a PRERELEASE only, for a maintainer to try.
-# `skip_untrusted_platforms` publishes the release-signed platforms as the STABLE release and
-# leaves an untrusted one (Windows, or macOS as a whole) out of it entirely: its assets come off
-# the release, it gets no updater entry, and desktop-latest keeps its previous installer.
+# `allow_untrusted` publishes such a build as a PRERELEASE only, for a maintainer to try, and
+# takes precedence over `skip_untrusted_platforms` below.
+# The gate is per platform by default (`skip_untrusted_platforms`, on for a tag push too): when
+# one gated platform (Windows, or macOS as a whole) is untrusted, the others still ship as the
+# STABLE release and it is left out entirely: its assets come off the release, it gets no updater
+# entry, desktop-latest keeps its previous installer, and the cask moves only with macOS. Turning
+# the input off restores all-or-nothing. Nothing gated trusted still fails closed.
 #
 # Manual runs start from `main` or a `desktop-v*` tag only, and the jobs that read signing
 # secrets run in the `desktop-release` environment (docs/code-signing-policy.md § Roles).
@@ -39,14 +42,14 @@ on:
         default: false
         type: boolean
       allow_untrusted:
-        description: 'Publish a test-signed, unsigned or ad-hoc-signed build as a prerelease only: no desktop-latest, no updater manifest, no Homebrew cask'
+        description: 'Publish a test-signed, unsigned or ad-hoc-signed build as a prerelease only: no desktop-latest, no updater manifest, no Homebrew cask. Wins over skip_untrusted_platforms'
         required: false
         default: false
         type: boolean
       skip_untrusted_platforms:
-        description: 'Publish the release-signed platforms as the stable release and leave an untrusted one (Windows or macOS) out: none of its assets, no updater entry, desktop-latest keeps its previous installer'
+        description: 'Publish the release-signed platforms as the stable release and leave an untrusted one (Windows or macOS) out: none of its assets, no updater entry, desktop-latest keeps its previous installer. Off: any untrusted platform blocks the release'
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
@@ -115,7 +118,10 @@ jobs:
             echo "::error::release $TAG is already published — bump the version in tauri.conf.json instead of re-releasing it"
             exit 1
           elif [ "$IS_DRAFT" = "true" ]; then
-            echo "draft release $TAG already exists — its assets will be replaced"
+            # A draft makes its tag only when published, at its target: point it at the commit
+            # this run builds, not the one an earlier, unpublished run started from.
+            gh release edit "$TAG" --target "$GITHUB_SHA"
+            echo "draft release $TAG already exists — retargeted to $GITHUB_SHA, its assets will be replaced"
           else
             gh release create "$TAG" --draft --title "cezar desktop v$VERSION" --target "$GITHUB_SHA" \
               --notes "Desktop shell v$VERSION. Installers below; the shell installs and updates cezar itself from the cockpit."
@@ -648,10 +654,10 @@ jobs:
           sparse-checkout: packages/desktop/scripts
 
       # Fails closed: a missing, test-signed, unsigned or ad-hoc outcome is untrusted. An
-      # untrusted build is refused unless `skip_untrusted_platforms` leaves the untrusted platform
-      # out of a stable release, or `allow_untrusted` publishes it as a prerelease that never
-      # reaches desktop-latest, desktop-latest.json or the cask. `trusted` means "stable release";
-      # `excluded` names the platform left out of it.
+      # untrusted build is refused unless `allow_untrusted` publishes it as a prerelease that never
+      # reaches desktop-latest, desktop-latest.json or the cask (it wins over the default), or
+      # `skip_untrusted_platforms` leaves the untrusted platform out of a stable release.
+      # `trusted` means "stable release"; `excluded` names the platform left out of it.
       - name: Check how every installer was signed
         id: trust
         env:
@@ -659,9 +665,13 @@ jobs:
           MACOS_AARCH64: ${{ needs.build.outputs.macos_aarch64 }}
           MACOS_X86_64: ${{ needs.build.outputs.macos_x86_64 }}
           ALLOW_UNTRUSTED: ${{ inputs.allow_untrusted }}
-          SKIP_UNTRUSTED: ${{ inputs.skip_untrusted_platforms }}
+          # A tag push has no inputs; it gets the same per-platform default as a dispatch.
+          SKIP_UNTRUSTED: ${{ github.event_name == 'push' || inputs.skip_untrusted_platforms }}
         run: |
           PLAN=$(node packages/desktop/scripts/desktop-release-gates.mjs publish-plan "$WINDOWS" "$MACOS_AARCH64" "$MACOS_X86_64" "$SKIP_UNTRUSTED")
+          # The explicit allow_untrusted opt-in wins over the per-platform default: an untrusted
+          # build it lets through is a prerelease, never a stable release without that platform.
+          if [ "$PLAN" != "stable" ] && [ "$ALLOW_UNTRUSTED" = "true" ]; then PLAN=untrusted; fi
           EXCLUDED=""
           case "$PLAN" in
             stable) TRUSTED=true ;;

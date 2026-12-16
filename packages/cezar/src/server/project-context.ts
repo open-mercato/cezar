@@ -7,7 +7,7 @@ import { pruneOrphans } from '../git-worktree.ts';
 import { restartHandoff } from '../core/task-processes.ts';
 import { armRepoHandle } from '../runs/arm-repo-handle.ts';
 import { enforceWorktreeRetention } from '../runs/retention.ts';
-import { RunStore } from '../runs/store.ts';
+import { listPersistedRunsIn, RunStore } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager } from '../workflows/run.ts';
 import { outsideRelayScope } from '../relay/scope.ts';
@@ -61,6 +61,8 @@ export interface ProjectContextSource {
 export interface ProjectContextDeps {
   /** Registry lookup — the workspace `listProjects()` in production. */
   listProjects: () => Promise<readonly ProjectContextSource[]>;
+  /** Runs of a project this registry does not hold (the boot project), for fan-out receipt reconciliation. */
+  itemRuns?: (projectId: string) => readonly import('../runs/store.ts').RunRecord[] | undefined;
   /** Resolve the one automation store owned by this project. Production
    *  injects the workspace automation coordinator's cached store so API
    *  mutations and scheduler reads share the same in-memory state. */
@@ -295,7 +297,7 @@ export class ProjectContexts {
     }
     if (lock.kind === 'owned') this.dataLocks.set(projectId, lock.release);
     try {
-      return await this.open(project, dataDir);
+      return await this.open(project, dataDir, projects);
     } catch (err) {
       // Whatever failed after the claim — store, manager, recovery — must not strand the lock.
       this.releaseDataLock(projectId);
@@ -303,13 +305,21 @@ export class ProjectContexts {
     }
   }
 
-  private async open(project: ProjectContextSource, dataDir: string): Promise<ProjectContext> {
+  private async open(project: ProjectContextSource, dataDir: string, registry: readonly ProjectContextSource[]): Promise<ProjectContext> {
     // keepLive + recover() (#367), same as serveCommand: runs that were live
     // when this project's context last existed are re-queued or resumed.
     const store = RunStore.open(dataDir, { keepLive: true });
     const automationStore = this.deps.automationStore?.(project.id, project.root)
       ?? AutomationStore.open(dataDir);
-    reconcileAutomationReceipts(automationStore, store);
+    // A fan-out item's task may live in another project (spec 2026-12-16 § 5), open or not: an unopened
+    // one is read from disk, so an item a crash left reserved is settled rather than counted as seen.
+    // The registry build() already read: a second listProjects() here could stall a build (and shutdown) on a slow registry.
+    reconcileAutomationReceipts(automationStore, store, { projectId: project.id, itemRuns: (id) => {
+      const open = this.peek(id)?.store.listPersistedRuns() ?? this.deps.itemRuns?.(id);
+      if (open) return open;
+      const root = registry.find((entry) => entry.id === id && entry.status !== 'missing')?.root;
+      return root ? listPersistedRunsIn(join(root, '.ai/cezar')) : undefined;
+    } });
     this.notifyStoreCreated(store);
     const manager = new RunManager(store, project.root, { semaphore: this.semaphore, projectId: project.id, ...(this.deps.hosted ? { hosted: this.deps.hosted } : {}) });
     let context: ProjectContext | undefined;

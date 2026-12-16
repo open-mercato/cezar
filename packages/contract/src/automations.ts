@@ -205,6 +205,11 @@ export const automationDefinitionSchema = z.object({
   prepare: automationPrepareSchema.optional(),
   /** Absent = reports nowhere, as before. Edited only by `PUT /automations/:id/report`. */
   report: automationReportSchema.optional(),
+  /** A routine across projects (spec 2026-12-16-multi-project-automations): every project it
+   *  covers, this one first. Absent = this project only. Set by Combine, never by a body. */
+  projects: z.array(z.string()).optional(),
+  /** Paused because Combine folded it into another routine; kept, not deleted. */
+  replacedBy: z.object({ projectId: z.string(), automationId: z.string() }).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -245,6 +250,8 @@ export const automationRuntimeStateSchema = z.object({
   consecutiveFailures: z.number().optional(),
   /** Prepare scripts: the last occurrence whose script found work and started the agent. */
   lastWorkAt: z.string().optional(),
+  /** A fan-out routine's next round only marks the items it finds as seen ("Start from now"). */
+  itemsBaseline: z.union([z.literal('pending'), z.array(z.string())]).optional(),
   /** Prepare scripts: a pinned file changed, so the automation was paused until re-approved. */
   scriptChange: automationScriptChangeSchema.optional(),
 });
@@ -288,6 +295,9 @@ export const automationLogRecordSchema = z.object({
   overlapRunId: z.string().optional(),
   /** A prepare script's round: verdict, exit code and bounded output tails. */
   script: automationScriptSummarySchema.optional(),
+  /** A fan-out row (spec 2026-12-16-multi-project-automations): its project and item key. */
+  projectId: z.string().optional(),
+  itemKey: z.string().optional(),
   trackerKey: z.string().optional(),
   trackerTitle: z.string().optional(),
   trackerUrl: z.string().optional(),
@@ -535,7 +545,7 @@ export type AutomationTemplatesResponse = z.infer<typeof automationTemplatesResp
  * `enable: true` asks the route to enable it AND establish a current-time baseline in one step.
  */
 export const createAutomationInputSchema = automationDefinitionSchema
-  .omit({ id: true, revision: true, createdAt: true, updatedAt: true, enabled: true, kind: true, deferredStart: true })
+  .omit({ id: true, revision: true, createdAt: true, updatedAt: true, enabled: true, kind: true, deferredStart: true, projects: true, replacedBy: true })
   .extend({
     task: automationTaskSchema,
     prepare: prepareInputSchema.optional(),
@@ -555,6 +565,8 @@ export const updateAutomationInputSchema = createAutomationInputSchema
   .extend({
     enabled: z.boolean().optional(),
     expectedRevision: z.number(),
+    /** A routine across projects turned on by this edit: false starts its backlog too (spec 2026-12-16 § 5). */
+    startFromNow: z.boolean().optional(),
   });
 export type UpdateAutomationInput = z.input<typeof updateAutomationInputSchema>;
 

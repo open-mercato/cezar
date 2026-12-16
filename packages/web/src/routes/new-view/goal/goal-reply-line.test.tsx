@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   closed: [] as unknown[],
   goalMessages: [] as unknown[],
   answer: vi.fn(async (key: string) => ({ key, closed: { reason: 'answered' } })),
+  markAnswering: vi.fn(),
   goalReceipt: vi.fn(async (_client: unknown, _workspaceId: string, _goalId: string, messageId: string) => ({
     message: { id: messageId, seq: 1, at: '2026-12-04T00:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [] },
   })),
@@ -34,6 +35,7 @@ vi.mock('@/api/questions', async (load) => ({
   useQuestions: () => ({ data: { open: api.open, closed: api.closed, counts: { live: 0, older: 0 }, olderAfterDays: 7 } }),
   answerQuestion: api.answer,
   settleQuestion: vi.fn(),
+  markAnswering: api.markAnswering,
 }))
 vi.mock('@/api/goals', async (load) => ({
   ...(await load<object>()),
@@ -910,6 +912,7 @@ describe('a publish refused for stale comments (#2818)', () => {
   } as unknown as Decision
 
   it('warns in the card, marks the obsolete comment and leads with Revise, with no separate receipt box', async () => {
+    api.markAnswering.mockClear()
     renderLine(stale)
     expect(document.querySelector('[data-slot="goal-review-receipt"]')).toBeNull()
     const warning = document.querySelector('[data-slot="ask-preview-stale"]')!.textContent
@@ -922,6 +925,9 @@ describe('a publish refused for stale comments (#2818)', () => {
     expect(buttons).not.toContain('ask-rereview')
     fireEvent.click(screen.getByRole('button', { name: 'Revise comments for the new changes' }))
     await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'redo', attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e' }))
+    // The card stays in the stack to show its working state (item-c419f8).
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Revise comments for the new changes' }).hasAttribute('disabled')).toBe(false))
+    expect(api.markAnswering).not.toHaveBeenCalledWith(expect.anything(), true)
   })
 
   it('starts the obsolete comment unticked and keeps the rest', () => {
@@ -937,5 +943,31 @@ describe('a publish refused for stale comments (#2818)', () => {
     await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'next' }))
     fireEvent.click(document.querySelector('[data-slot="goal-ask-skip"]')!)
     await waitFor(() => expect(onSkipAsk).toHaveBeenCalledTimes(1))
+  })
+
+  const revising = { ...stale, reviewPublishReceipt: { ...(stale as { reviewPublishReceipt: object }).reviewPublishReceipt,
+    revising: { task: 'fixture-project/review-run', since: '2026-12-03T10:02:00.000Z', headSha: 'b'.repeat(40) } } } as unknown as Decision
+
+  it('shows a calm working state while Revise runs, locks posting and keeps Next and Skip (item-c419f8)', async () => {
+    const { onSkipAsk } = renderLine(revising)
+    const status = document.querySelector('[data-slot="goal-review-revising"] [role="status"]')!
+    expect(status.querySelector('.shimmer')?.textContent).toBe('Revising the comments for the new changes')
+    expect(status.textContent).toContain('this card comes back here with the revised comments when they are ready')
+    expect(screen.queryByRole('button', { name: 'Revise comments for the new changes' })).toBeNull()
+    const locked = document.querySelector('[data-slot="goal-review-revising"] fieldset')!
+    expect(locked.hasAttribute('disabled')).toBe(true)
+    expect(locked.querySelector('[data-slot="ask-publish-buttons"]')).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Next question →' }))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'next' }))
+    fireEvent.click(document.querySelector('[data-slot="goal-ask-skip"]')!)
+    await waitFor(() => expect(onSkipAsk).toHaveBeenCalledTimes(1))
+  })
+
+  it('says what failed and offers Revise again (item-c419f8)', () => {
+    renderLine({ ...stale, reviewPublishReceipt: { ...(stale as { reviewPublishReceipt: object }).reviewPublishReceipt,
+      revisionError: 'The review task failed: synthetic crash. Revise again to retry.' } } as unknown as Decision)
+    expect(document.querySelector('[data-slot="goal-review-revision-error"]')?.textContent)
+      .toBe('Revising failed: The review task failed: synthetic crash. Revise again to retry. Nothing was posted.')
+    expect(screen.getByRole('button', { name: 'Revise comments for the new changes' })).toBeTruthy()
   })
 })

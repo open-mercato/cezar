@@ -68,7 +68,9 @@ function GoalRows({ dense }: { dense: boolean }) {
   const rows: Array<{ goal: ShellGoal; current?: boolean }> = [
     { goal: shell('plain', 'Ship one-page checkout') },
     { goal: shell('current', 'Faster product search'), current: true },
+    { goal: shell('working', 'Resize product images', { working: true }) },
     { goal: shell('card', 'Pick a payment provider', { hasOpenCard: true, attentionReason: '1 question' }) },
+    { goal: shell('card-working', 'Pick a shipping partner', { hasOpenCard: true, attentionReason: '1 question', working: true }) },
     { goal: shell('unread', 'Image CDN rollout', { unread: true }) },
     { goal: shell('ready', 'Fix flaky cart tests', { attentionReason: 'PR #24821 ready to merge' }) },
     { goal: shell('recurring', 'Nightly dependency check', { kind: 'recurring', color: 'violet' }) },
@@ -104,7 +106,7 @@ export default defineScenarios({
       group: 'Workspaces',
       render: () => <Workspaces current={null} pathname="/" />,
     },
-    { id: 'goal-rows', label: 'Goal rows: current, open card, unread, ready', group: 'Goal rows', render: () => <GoalRows dense={false} /> },
+    { id: 'goal-rows', label: 'Goal rows: current, working, open card, unread, ready', group: 'Goal rows', render: () => <GoalRows dense={false} /> },
     { id: 'goal-rows-dense', label: 'Dense goal rows', group: 'Goal rows', render: () => <GoalRows dense /> },
     {
       id: 'goals-loading',

@@ -59,9 +59,13 @@ Schedule → Prepare script → (gate) → Agent task
   now or Retry, and Try it is available to the user on the local cockpit and CLI.
 - **Pins.** Enabling hashes literal repository file arguments in the selected checkout. If a
   named file appears, changes or disappears, the next run pauses the automation (`scriptChange`)
-  and logs why. The local editor shows the current contents for re-approval. Shell expansions
-  and files loaded by a script are outside the pin check.
-  Goal resume verifies existing pins without approving new contents.
+  and logs why. Both cockpit views show the saved command and files before approval, and send
+  the reviewed definition revision and file hashes. If either changed, the server refuses
+  approval and asks the user to review again. In Classic, save a new or changed script paused
+  and review it from the automations list.
+- `cez automation enable` and an approved manager enable card pin the files as they are when
+  enabled. The manager card also checks the automation revision from the proposal. Goal resume
+  checks the existing pins. Shell expansions and files loaded by a script are outside the pin check.
 
 ## Downgrade
 

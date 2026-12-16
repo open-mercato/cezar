@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AutomationDefinition, Goal, GoalChecklistUserItem, GoalRoutineItem, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
+import { AutomationStore } from '../automations/store.ts';
 import { automationReportMode, buildWorkspaceRoutines, effectiveMergeProposals, mergeRoutineChecklistHistory, resolveGoalTasks, summarizeGoal, taskWorkLandedAt, withLandedChecklist } from './routines.ts';
 
 function makeManager(over: Partial<Manager> = {}): Manager {
@@ -145,6 +146,44 @@ describe('routine read model & goal projections', () => {
 
   afterEach(() => {
     rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('projects goal-linked script actions and counts empty output as nothing to do', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    const prepare = { run: 'bash scripts/sample-audit.sh' };
+    store.create({ name: 'Sample audit', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: '' }, prepare: { ...prepare, agentWhen: 'never' } }, 'audit');
+    store.create({ name: 'Review samples', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Review {{script.output}}' }, prepare: { ...prepare, pins: [] } }, 'review');
+    store.appendLog({ automationId: 'audit', revision: 1, result: 'nothing-to-do', reason: 'Nothing to do: the script printed nothing.',
+      script: { verdict: 'nothing', durationMs: 200, exitCode: 0, agentStarted: false } });
+
+    const goal = makeGoal({ routineRefs: [{ kind: 'automation', projectId: 'p1', automationId: 'audit', linkedAt: now.toISOString() }] });
+    const routines = buildWorkspaceRoutines({ manager: makeManager(), goals: [goal], messages: [], projects: [{ projectId: 'p1', dataDir, runs: [] }], now });
+    expect(routines.find(routine => routine.id === 'automation:p1:audit')).toMatchObject({
+      goalId: goal.id, target: { prepareMode: 'script', scriptApprovalRequired: true }, week: { done: 0, nothing: 1 },
+      runs: [{ outcome: 'nothing', destination: { label: 'Script' } }],
+    });
+    expect(routines.find(routine => routine.id === 'automation:p1:review')?.target).toMatchObject({ prepareMode: 'script-agent' });
+    expect(routines.find(routine => routine.id === 'automation:p1:review')?.target).not.toHaveProperty('scriptApprovalRequired');
+  });
+
+  it('reads a combined routine across projects: its projects, its script, a replaced original and item runs elsewhere', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Self-review my PRs', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Review {{item.url}}' },
+      prepare: { run: 'scripts/ready-prs.sh', output: 'json', fanOut: 'items' }, projects: ['p1', 'p2'] }, 'wide');
+    store.create({ name: 'Review next ready PR', kind: 'schedule', enabled: false, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Review' },
+      prepare: { run: 'scripts/next.sh' }, replacedBy: { projectId: 'p1', automationId: 'wide' } }, 'old');
+    store.appendLog({ automationId: 'wide', revision: 1, result: 'launched', runId: 'item-run', projectId: 'p2', itemKey: 'https://example.test/o/r/pull/3', reason: 'Started a task' });
+    const itemRun = makeRun({ id: 'item-run', title: 'Self-review #3', automationTrigger: { automationId: 'wide', automationRevision: 1, receiptId: 'x', trigger: 'schedule', occurrenceAt: now.toISOString() } } as Partial<RunRecord>);
+    const routines = buildWorkspaceRoutines({
+      manager: makeManager({ projects: ['p1', 'p2'] }), goals: [], messages: [],
+      projects: [{ projectId: 'p1', dataDir, runs: [] }, { projectId: 'p2', dataDir: join(dataDir, 'none'), runs: [itemRun] }], now,
+    });
+    const wide = routines.find((routine) => routine.id === 'automation:p1:wide');
+    expect(wide?.target).toMatchObject({ projectIds: ['p1', 'p2'], prepareRun: 'scripts/ready-prs.sh' });
+    expect(wide?.runs[0]?.destination).toMatchObject({ kind: 'task', projectId: 'p2', runId: 'item-run' });
+    expect(routines.find((routine) => routine.id === 'automation:p1:old')).toMatchObject({ replacedBy: 'automation:p1:wide' });
   });
 
   it('counts unique recorded results within the week across both routine sources, beyond the visible history', () => {

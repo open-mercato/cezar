@@ -7786,6 +7786,33 @@ describe('ManagerEngine', () => {
       }
     });
 
+    it('a task question a revising review card waits for gets no extra card and no follow-up turn (item-c419f8)', async () => {
+      const engine = followedEngine();
+      const id = await started(engine);
+      store.persistMessage(id, {
+        id: 'review-card', seq: 1, at: later(0), kind: 'assistant', turn: 'chat', text: 'Synthetic review card.', streaming: false, commands: [],
+        ask: { id: 'pr-7-review', questions: [{ header: 'Review', question: 'Post it?', options: [{ label: 'Post' }, { label: 'Skip' }] }] },
+        askAnswer: 'Post',
+        reviewPublishReceipt: {
+          status: 'failed', action: 'comment', prNumber: 7, commentCount: 1, attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e', startedAt: later(0),
+          error: 'Synthetic stale.', retryable: true, staleComments: ['src/a.ts:3'],
+          revising: { task: 'alpha/new-run', since: later(0), headSha: 'b'.repeat(40) },
+        },
+      });
+      finalMessage('new-run', 'Revised drafts are on the card.');
+      const asking = run({ id: 'new-run', title: 'Review PR 7', status: 'waiting', waitingSince: later(1),
+        asks: [{ requestId: 'req-1', askedAt: later(1), cardId: 'pr-7-review', questions: [] }] } as Partial<RunRecord> & { id: string });
+      runs = [asking];
+      engine.taskChanged('alpha', dataDir(), asking, () => undefined);
+      // Nor does it finishing: the card says what came of it.
+      const finished = run({ id: 'new-run', title: 'Review PR 7', status: 'review', finishedAt: later(2) });
+      runs = [finished];
+      engine.taskChanged('alpha', dataDir(), finished, () => undefined);
+      expect(cards(id)).toEqual([]);
+      expect(store.state(id).followups).toEqual([]);
+      expect(backend.specs).toEqual([]);
+    });
+
     it('posts the result card at once, then the manager follows it up in its own turn', async () => {
       const engine = followedEngine();
       const id = await started(engine);

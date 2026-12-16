@@ -3559,6 +3559,18 @@ export class ManagerEngine {
     }
   }
 
+  /** A review card revising through this task, or an open card already asking its question: that card shows it (item-c419f8). */
+  private cardHoldsTaskAsk(id: string, task: string, askId: string | undefined): boolean {
+    const goals = this.deps.goalsStore?.list(id) ?? [];
+    const chats = [this.deps.store.messages(id), ...goals.map((goal) => this.deps.goalsStore!.allMessages(id, goal.id))];
+    return chats.some((messages) => messages.some((message) => {
+      if (message.kind !== 'assistant') return false;
+      const receipt = message.reviewPublishReceipt;
+      if (receipt?.status === 'failed' && receipt.revising?.task === task) return true;
+      return askId !== undefined && openAsk(message) && !!message.ask.about?.some((ref) => 'task' in ref && ref.task === task && ref.ask === askId);
+    }));
+  }
+
   /** The card at once; then one follow-up turn per burst of events, unless the manager turned them off. */
   private postTaskEvent(manager: Manager, projectId: string, dataDir: string, run: RunRecord, event: TaskEvent, follow: string, root?: Pick<RunRecord, 'id'> & Partial<RunRecord>): boolean {
     const { store } = this.deps;
@@ -3567,6 +3579,10 @@ export class ManagerEngine {
     const goalId = this.goalOfTask(id, projectId, [run.id, run.dispatch?.parentRunId, root?.id].filter((runId): runId is string => runId !== undefined));
     const goal = goalId ? this.deps.goalsStore?.get(id, goalId) : undefined;
     if (store.message(id, messageId) || (goal && this.deps.goalsStore?.message(id, goal.id, messageId))) return false;
+    if (this.cardHoldsTaskAsk(id, `${projectId}/${run.id}`, event.state === 'needs-you' ? openTaskAskId(run) : undefined)) {
+      this.markReported(id, event.attentionKeys);
+      return false;
+    }
     const title = run.titleSummary ?? run.title;
     const card = `[[task:${projectId}/${run.id}]]`;
     const detail = firstLine(event.detail, REPORT_REASON_LIMIT);

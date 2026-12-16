@@ -23,6 +23,7 @@ import {
   type ApiRun,
 } from '@open-mercato/cezar-api-client'
 
+import { retryableAutomationRows, ScriptOutput } from './automation-run-details'
 import { PageState } from './automations-route'
 import { runAttention } from './automation-state'
 
@@ -76,14 +77,7 @@ export function AutomationLog({ automationId, automation, timeZone, onBack }: {
   const liveStatuses = useRuns(selectOverlapStatuses)
 
   const zone = timeZone ?? 'UTC'
-  const retryableIds = useMemo(() => query.data?.retryableReceiptIds && new Set(query.data.retryableReceiptIds), [query.data?.retryableReceiptIds])
-  const latestReceiptRows = useMemo(() => {
-    const latest = new Map<string, AutomationLogRecord>()
-    for (const record of query.data?.records ?? []) {
-      if (record.receiptId && !latest.has(record.receiptId)) latest.set(record.receiptId, record)
-    }
-    return latest
-  }, [query.data?.records])
+  const retryBySequence = useMemo(() => retryableAutomationRows(query.data), [query.data])
   const records = useMemo(() => {
     const rows = query.data?.records.filter((record) =>
       (result === 'all' || record.result === result) && (event === 'all' || record.event === event))
@@ -143,7 +137,7 @@ export function AutomationLog({ automationId, automation, timeZone, onBack }: {
                   : liveStatuses.data?.[record.overlapRunId] ?? query.data?.runs[record.overlapRunId]?.status}
                 last={index === records.length - 1}
                 timeZone={zone}
-                retryable={record.receiptId && latestReceiptRows.get(record.receiptId) === record ? retryReceipt(record, retryableIds) : undefined}
+                retryable={retryBySequence.get(record.seq)}
                 retrying={retry.isPending && retry.variables === record.receiptId}
                 onRetry={(receiptId) => retry.mutate(receiptId)}
               />
@@ -186,13 +180,6 @@ export function overlapLinkLabel(status: AutomationLogRun['status'] | undefined)
   if (status === 'running') return 'Open running task'
   if (status === 'queued') return 'Open queued task'
   return 'Open task'
-}
-
-/** Older servers only offered retry for failed launches. New servers identify eligible receipts. */
-function retryReceipt(record: AutomationLogRecord, eligible: ReadonlySet<string> | undefined): string | undefined {
-  if (!record.receiptId || record.runId !== undefined) return undefined
-  if (record.result !== 'failed' && record.result !== 'skipped') return undefined
-  return (eligible?.has(record.receiptId) ?? record.result === 'failed') ? record.receiptId : undefined
 }
 
 /** One log row — kit values 1:1: grid `90px 110px 1fr auto auto`, `12px 16px`, 13px, gaps 8/12. */
@@ -249,7 +236,7 @@ function LogRow({ record, count = 1, run, overlapStatus, last, timeZone, retryab
       ) : (
         <span className="hidden sm:block" />
       )}
-      {record.script && (record.script.stdoutTail || record.script.stderrTail) ? <ScriptOutput script={record.script} /> : null}
+      {record.script && (record.script.stdoutTail || record.script.stderrTail) ? <ScriptOutput script={record.script} className="col-span-full pl-3.5" /> : null}
       {children.length > 0 ? (
         <div className="col-span-full flex flex-col gap-1 pl-3.5">
           {children.map((child) => {
@@ -275,19 +262,5 @@ function LogRow({ record, count = 1, run, overlapStatus, last, timeZone, retryab
         </div>
       ) : null}
     </div>
-  )
-}
-
-/** The prepare script's output tails (spec 2026-12-15-automation-prepare-scripts), folded by default. */
-function ScriptOutput({ script }: { script: NonNullable<AutomationLogRecord['script']> }) {
-  const seconds = (script.durationMs / 1000).toFixed(1)
-  return (
-    <details data-slot="log-script" className="col-span-full pl-3.5 text-label text-muted-foreground">
-      <summary className="cursor-pointer select-none">
-        Script output · exit {script.exitCode} · {seconds} s{script.agentStarted ? ' · agent started' : ''}
-      </summary>
-      {script.stderrTail ? <pre className={`mt-1.5 max-h-48 overflow-auto rounded-md bg-muted px-2.5 py-2 font-mono text-meta whitespace-pre-wrap ${script.verdict === 'failed' ? 'text-danger' : 'text-muted-foreground'}`}>{script.stderrTail}</pre> : null}
-      {script.stdoutTail ? <pre className="mt-1.5 max-h-48 overflow-auto rounded-md bg-muted px-2.5 py-2 font-mono text-meta whitespace-pre-wrap">{script.stdoutTail}</pre> : null}
-    </details>
   )
 }
