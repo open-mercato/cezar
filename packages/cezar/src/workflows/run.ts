@@ -3604,7 +3604,6 @@ export class RunManager {
     // A continuation already owns the run: its session's open flushes the buffer.
     if (this.active.has(runId) || this.starting.has(runId)) return;
     const pending = this.deferredMessages.get(runId);
-    const fromUser = this.deferredFromUser.has(runId);
     this.setDeferred(runId, undefined);
     if (!pending?.length) return;
     const undelivered = (reason: string, count = pending.length): void => {
@@ -3653,7 +3652,6 @@ export class RunManager {
       }
       return;
     }
-    this.deferredFromUser.delete(runId);
     if (!this.deferredMessages.delete(runId)) return;
     this.previewDeferred(runId, []);
     try {
