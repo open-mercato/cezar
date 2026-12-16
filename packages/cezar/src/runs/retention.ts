@@ -933,6 +933,13 @@ function slimmable(run: RunRecord, isLive: (runId: string) => boolean): boolean 
   return isIdleReclaimable(run) && !isLive(run.id) && !claimedForResume(run.id) && !reclaimsInFlight.has(run.id);
 }
 
+/** Count and distinct names only: a monorepo has hundreds of these paths, and this is a thread line. */
+function slimNote(removed: string[]): string {
+  const names = [...new Set(removed.map((path) => path.slice(path.lastIndexOf('/') + 1)))].sort();
+  const [noun, them] = removed.length === 1 ? ['directory', 'it'] : ['directories', 'them'];
+  return `worktree slimmed: removed ${removed.length} regenerable ${noun} (${names.join(', ')}) — a rebuild restores ${them}`;
+}
+
 async function slimSettledWorktrees(store: RetentionStore, opts: BacklogSweepOptions): Promise<{ runId: string; removed: string[] }[]> {
   const now = (opts.nowMs ?? Date.now)();
   const idleMs = opts.slimIdleMs ?? SLIM_IDLE_MS;
@@ -955,7 +962,7 @@ async function slimSettledWorktrees(store: RetentionStore, opts: BacklogSweepOpt
       const removed = await slim(run.worktreePath, { canRecloneNodeModules: opts.canRecloneNodeModules }).catch(() => [] as string[]);
       if (removed.length > 0) {
         out.push({ runId: run.id, removed });
-        store.appendEvent?.(run.id, { type: 'note', message: `worktree slimmed: removed regenerable ignored output (${removed.join(', ')}) — a rebuild restores it` });
+        store.appendEvent?.(run.id, { type: 'note', message: slimNote(removed) });
       }
       slimmedAt.set(run.id, activity(run));
     } finally {
