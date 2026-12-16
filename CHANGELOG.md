@@ -1,7 +1,11 @@
-# Unreleased
+# 0.21.0 (2026-12-17)
+
+## Highlights
+Managers do more on their own: backup agents, switching a task's agent in place, a Questions page and richer approval cards, and merges they can carry through, waiting for CI and handing conflicts back to the task. Phones join through the new Android and iOS apps, paired by QR code over a built-in relay. Agent CLIs install, update and sign in from the cockpit, API keys included, and task worktrees no longer fill the disk. Automations, routines and manager jobs get cron schedules with time zones and prepare scripts, and an experimental new view organises work as workspaces of goals. The server spends far less idle CPU; the rest is fixes and patched dependencies.
 
 ## ⚠️ Breaking
 - ⚠️ Archiving now deletes, later: an archived task is deleted 90 days after archiving, with its files, worktree and branch. A branch with an open PR or with commits that are neither merged nor pushed is kept. Set `archivedTaskDeleteDays` (per repo) or `resources.archivedTaskDeleteDaysDefault` to 0 to keep archived tasks forever. (#2329) *(@patzick)*
+- ⚠️ Workflow check steps no longer see credential-shaped host variables (`*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_KEY`, …); the rest of the host environment still reaches them. A check that needs one sets `CEZ_ENV_PASSTHROUGH=NPM_TOKEN`, and `CEZ_AGENT_ENV_FULL=1` keeps them all. (#1182) *(@lbajsarowicz)*
 
 ## ✨ Features
 - ✨ Task worktrees no longer fill the disk. The worktree of any task that is not running (review, waiting, done, failed or cancelled) is reclaimed after 7 idle days, and Archive reclaims it at once. The branch is kept: Continue restores the tree, and Changes, Commits and the PR route restore it on demand. A disk guard reclaims the oldest idle trees when free space runs low and otherwise warns "Disk almost full". `cez worktrees list|reclaim|prune|remove` and `cez versions prune` do it by hand, old cezar versions are pruned to the running one plus two, and Settings → Resources → Worktrees sets every limit (0 turns each off). (#2329, #2338) *(@patzick)*
@@ -61,11 +65,32 @@
 - ✨ Jira and Linear credentials can be reused across projects: untick **Visible only for this project** when saving them, then pick the shared connection under **Use a shared connection** in another project's Settings; **Share with other projects** promotes an existing project connection, and `cez tracker-connections list|remove` covers shared records. A project only uses a shared connection after you pick it. (#2311) *(@pelkamarcin)*
 - ✨ Tasks started by automations keep their own history: the newest 300 settled hand-started tasks and the newest 300 automation tasks are kept separately, so a busy automation no longer deletes the tasks you started. Settings → Behaviour → Task history sets both sizes (`CEZ_RUNS_KEEP` / `CEZ_AUTOMATION_RUNS_KEEP`). (#2479) *(@pat-lewczuk)*
 - ✨ `CEZ:ASK` option labels can be up to 120 characters instead of 60. (#2691) *(@pat-lewczuk)*
+- ✨ An experimental new view: **Try new view** in Classic opens workspaces of goals, each with its own chat, tasks grouped one row per PR, a checklist of what's left and its routines. Classic stays the default. (#2616, #2756, #2758, #2759, #2760, #2761, #2762, #2764, #2766, #2767, #2768, #2770, #2794, #2808, #2895) *(@patzick)*
+- ✨ A new goal opens with your request in your own words and a fixed-shape summary (Goal, Plan), and its title shimmers in the sidebar while work runs on it. (#2779, #2786, #2861, #2882) *(@patzick)*
+- ✨ Goal checklists: items that share one open PR group into one row, a row links back to the chat message that raised it, Ask for status can tick routine and derived rows, and the 100-item cap is gone. (#2774, #2783, #2784, #2791, #2799, #2809) *(@patzick)*
+- ✨ **Merges › Merge automatically** lets a manager merge a ready PR right away, using `--admin` only when a missing review you can bypass is the only blocker. (#2755, #2763, #2769) *(@patzick)*
+- ✨ Merge cards: **Wait for checks to finish** holds a card until CI is done, a conflicting PR offers **Resolve conflicts**, the last merge method is remembered, and a pending card follows the goal that owns its PR. (#2780, #2788, #2857, #2870, #2894) *(@patzick)*
+- ✨ A manager can read a task's worktree, changed files, assets and messages through `cez manager task files` and `task log`. (#2845) *(@patzick)*
+- ✨ Cron schedules for automations, routines and manager jobs, with a Builder editor and a per-automation time zone; Daily and Weekly are one editor. (#2864, #2875) *(@patzick)*
+- ✨ Scheduled automations can run a prepare script first, pass its output to the agent, or skip the agent when there is nothing to do (fixes #2869). (#2866, #2876) *(@patzick)*
+- ✨ Routines can be filed under a goal, and per-project copies of one script routine can be combined into one routine across projects. (#2888, #2889, #2891, #2893) *(@patzick)*
+- ✨ An All tasks view lists every task in the workspace, paged and filtered, reached from a goal's task list. (#2789, #2819) *(@patzick)*
+- ✨ Reference chips (`#1234`) keep their last known status across tabs and restarts and refresh within seconds while they can still change. (#2859, #2863) *(@patzick)*
+- ✨ The Changes tab shows the task PR's GitHub inline review comments on their lines. (#2486) *(@martaradziszewska)*
+- ✨ The branch list filters by location and tracking status and sorts by name or latest commit. (#2628) *(@camilla007)*
+- ✨ `POST /api/v1/runs` takes an optional `baseBranch`, so one task can fork from a chosen branch (fixes #2660). (#2688) *(@pat-lewczuk)*
+- ✨ `npm run design -- <Component>` renders cockpit components across scenarios, themes and widths for development, with scenarios for the shared components; clicking a composer attachment now previews it. (#2793, #2822, #2834) *(@patzick)*
 
 ## ⚡ Performance
 - ⚡ Large graph workflows load and start in milliseconds instead of minutes. A ~600-node workflow took about 50 s on every workflow-catalog load and over a minute to start a run, because each edge lookup rescanned every edge and node. (#2445) *(@msuchy96)*
 - ⚡ The Changes tab stays responsive on large tasks: syntax highlighting now runs line by line in short slices. Before, a single file could block the page for up to 12 s. (#2631) *(@patzick)*
 - ⚡ The cockpit opens about 0.6–0.9 s sooner on a warm start, and the desktop start screen no longer shows the entry path. (#2635) *(@patzick)*
+- ⚡ The Changes tab of an in-place task and the Git page list files about 4× faster on a large repository (fixes #2696). (#2697) *(@anismagdouli19)*
+- ⚡ The server's idle CPU drops: agent CLI probes are cached instead of spawned every 5 s, `runs.json` saves skip a full re-read, large deletes leave the event loop, and idle PR status reads back off. (#2849, #2852, #2854, #2855) *(@patzick)*
+- ⚡ Task state changes no longer block goal and task pages, and a big goal opens without a long spinner. (#2790, #2892) *(@patzick)*
+- ⚡ Worktree sizes come from one cached `du`, which is killed when the server exits. (#2839, #2841) *(@patzick)*
+- ⚡ Goal-thread manager sessions rotate and stop resending goal context, the largest cut to manager plan usage. (#2785) *(@patzick)*
+- ⚡ A dropped run-event stream reopens with exponential backoff, capped at 30 s, instead of every 1.5 s forever. (#2885) *(@acrosion)*
 
 ## 🔒 Security
 - 🔒 Codex enforces per-step read-only capabilities: a restricted step runs in an isolated profile with an empty environment, native approvals denied, and every read checked by a cezar broker, so writes, pushes, PR changes, unrestricted shell and private MCP calls stay blocked. Unknown versions or grants fail closed before a model turn. (#2330) *(@patzick)*
@@ -76,6 +101,9 @@
 - 🔒 An automation launched with Dispatch off cannot dispatch child tasks, on any path: the engine and `POST …/runs/:id/dispatch` refuse before anything is created, and its sessions get no dispatch instructions (fixes #2382). (#2675) *(@pat-lewczuk)*
 - 🔒 A run's event history reads its size from the file it opened, so a file swapped in between cannot be read with another file's size (fixes #2005). (#2673) *(@pat-lewczuk)*
 - 🔒 `ws` is upgraded to 8.23.0 (fixes #2693) and `@hono/node-server` to 2.1.6, which rejects raw backslash paths before routing. (#2699, #2204)
+- 🔒 Patched dependencies: Hono 4.13.23 in the cockpit (fixes #2722), `smol-toml` 1.9.0 (fixes #2846), and the desktop app's ZIP crates and `cookie` 0.18.3 (fixes #2836, #2744). (#2724, #2848, #2837, #2746)
+- 🔒 Patched docs and mobile toolchain dependencies: Next.js, DOMPurify, `cross-spawn`, `glob`, `minimatch` and `tar` (fixes #2694, #2721, #2835). (#2364, #2698, #2723, #2734, #2737)
+- 🔒 KaTeX is gone from the cockpit: Streamdown 2.6.0 drops its built-in Mermaid, and TeX stays plain Markdown text (fixes #2745). (#2747)
 
 ## 🐛 Fixes
 - 🐛 A worktree you switch to (`cezar link`, Cezar ▸ Versions, the development channel) is installed as a self-contained copy instead of a symlink into the task worktree, so the installed server no longer loads its code and native modules (the keyring) from a worktree that retention may reclaim. *(@patzick)*
@@ -163,20 +191,53 @@
 - 🐛 PR and issue chips known only by number link to GitHub on the Tasks page instead of opening the task (fixes #2678). (#2690) *(@pat-lewczuk)*
 - 🐛 The automations stats strip counts time from a run's start, not its queue wait, keeps the runs of removed automations, and says "elapsed" (fixes #1957, #1988). (#2714) *(@HusnainMaroof, via @pat-lewczuk)*
 - 🐛 A reply that withdraws a question with `CEZ:ASK-CLOSE` renders once, without the protocol line. (#2648) *(@kmrosiek)*
+- 🐛 A slow disk no longer freezes the cockpit: task temp folders are deleted in the background and identical git status reads share one call. (#1702) *(@lilivin)*
+- 🐛 A repository with no commit yet shows its Git page instead of "Not a git repository" (fixes #2685). (#2686) *(@anismagdouli19)*
+- 🐛 A queued task on an account out of usage limits moves to another allowed account with capacity. (#2787) *(@patzick)*
+- 🐛 A switched or limit-fallback task's record stays in step with the agent that actually starts. (#2847) *(@patzick)*
+- 🐛 A scheduled automation skips a round while its previous run is still running, and only a user Continue of a settled run releases the schedule. (#2860, #2862) *(@patzick)*
+- 🐛 A rate-limited manager chat resumes at the reported reset instead of a one-hour guess. (#2872) *(@patzick)*
+- 🐛 A declared PR keeps its link past the referenced-URL cap, and a PR known only by number gets Open PR (fixes #2773, #2772). (#2775, #2776) *(@kmrosiek)*
+- 🐛 Archiving a parent task archives its dispatched subtasks too. (#2729) *(@kmrosiek)*
+- 🐛 The phone Tasks tab shows the New task button with Manager on. (#2731) *(@kmrosiek)*
+- 🐛 Session-closing notes stay short instead of listing every slimmed directory. (#2832) *(@kmrosiek)*
+- 🐛 macOS no longer pops Gatekeeper dialogs for a quarantined agent CLI during background probes (fixes #2801). (#2802) *(@kmrosiek)*
+- 🐛 Claude losing an OAuth refresh race to another task is no longer recorded as a sign-out. (#2829) *(@patzick)*
+- 🐛 Codex restricted steps run again on Codex 0.174+, where `daemon_updates` can no longer be turned off. (#2826) *(@patzick)*
+- 🐛 OpenCode waits for the session-tree drain before every terminate, so interrupted subagents are aborted (fixes #2765). (#2796) *(@pat-lewczuk)*
+- 🐛 Review cards: a comment outside the current diff is not posted, an earlier try's claim no longer dead-ends a publish, and Revise re-reviews the new diff on the same card. (#2818, #2844, #2881, #2883) *(@patzick)*
+- 🐛 Prompt templates Save merges into the stored list, so two sessions no longer erase each other's templates (fixes #2749). (#2797) *(@pat-lewczuk)*
+- 🐛 Markdown links whose text names a PR number render whole. (#2827) *(@patzick)*
+- 🐛 Commenting on an HTML asset works from a phone. (#2806) *(@patzick)*
+- 🐛 Swift `.build` and Xcode `DerivedData` count as regenerable worktree output (fixes #842). (#2815) *(@pat-lewczuk)*
+- 🐛 A linked development checkout installs as a self-contained copy, so a reclaimed worktree no longer breaks the next start. (#2851) *(@patzick)*
+- 🐛 `CEZ_BIN` runs under plain `node` from a source checkout (fixes #2057). (#2838) *(@pat-lewczuk)*
+- 🐛 Desktop: a released shell update applies in one restart, a clicked macOS notification opens cezar instead of Script Editor, and releases ship again while Windows is test-signed. (#2820, #2823, #2880) *(@patzick)*
+- 🐛 Preview of a cezar task in this repository runs the task's branch, not the installed cockpit. (#2757) *(@martaradziszewska)*
+- 🐛 Copilot ends a turn on a streamed `CEZ:DONE` instead of nudging it again until the continue cap. (#2812) *(@nomed)*
+- 🐛 A task stopped by the memory limit settles as failed, not done. (#2878) *(@AHKSammich)*
+- 🐛 Cursor's model list is read from the CLI's unified format again (fixes #2805). (#2811) *(@fuleinist)*
+- 🐛 Kimi skips additional directories that do not exist instead of refusing the session (fixes #2800). (#2803) *(@pcbeingused33)*
 
 ## 👥 Contributors
 
+- @acrosion
+- @AHKSammich
 - @anismagdouli19
+- @camilla007
 - @dominikpalatynski
 - @fuleinist
 - @glothriel
 - @HusnainMaroof
 - @kmrosiek
 - @lbajsarowicz
+- @lilivin
 - @martaradziszewska
 - @msuchy96
+- @nomed
 - @pat-lewczuk
 - @patzick
+- @pcbeingused33
 - @pelkamarcin
 - @wojciechszyjka
 - @wppoland
