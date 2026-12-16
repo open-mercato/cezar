@@ -46,7 +46,7 @@ export function useConflictPhase(decision: MergeCard) {
   useEffect(() => { if (resolve?.resolvedAt) void refetch() }, [resolve?.resolvedAt, refetch])
   const state = query.data?.available && query.data.mergeState.state === 'open' ? query.data.mergeState : undefined
   const live = state ? { conflicting: state.mergeable === 'conflicting', mergeable: state.mergeable === 'mergeable', pushable: state.pushable, at: query.dataUpdatedAt } : undefined
-  return { phase: conflictPhase(resolve, live), base: state?.baseRef, defaultMethod: state?.defaultMethod ?? undefined }
+  return { phase: conflictPhase(resolve, live), base: state?.baseRef, defaultMethod: state?.defaultMethod ?? undefined, methods: state?.methods, statePending: query.isPending }
 }
 
 const METHOD_WORD: Record<GithubMergeMethod, string> = { squash: 'squash', merge: 'merge commit', rebase: 'rebase' }

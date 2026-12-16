@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { worktreeLifecycleConfigSchema } from './worktree-lifecycle.ts';
 import { type Runner, runnerSchema, perRunner } from './runners.ts';
 import { managerConfirmSchema } from './managers.ts';
+import { githubMergeMethodSchema } from './github.ts';
 import { MAX_SAVED_WORKSPACE_LAYOUTS, savedWorkspaceLayoutSchema } from './workspace-layouts.ts';
 
 /** Settings → Global instructions → Response style: `short` (default) or the agent's `native` verbosity. */
@@ -391,6 +392,8 @@ export const workspaceUiStateSchema = z.looseObject({
   questions: z.looseObject({ olderAfterDays: z.number().int().min(0).max(365).optional() }).optional(),
   /** Which approval types ask for confirmation; one value per server (mobile spec, Q13). */
   managerConfirm: managerConfirmSchema.optional(),
+  /** The merge method last picked on a merge card; new cards preselect it. */
+  lastMergeMethod: githubMergeMethodSchema.optional().catch(undefined),
   /** Classic cockpit or the new workspaces-and-goals view (spec 2026-11-26-manager-workspace).
    *  Absent = classic; an unknown value from a newer cockpit reads as absent. */
   view: z.enum(['classic', 'new']).optional().catch(undefined),
@@ -458,6 +461,7 @@ export const setWorkspaceUiStateInputSchema = z
     importedSkills: z.array(z.string().min(1).max(200)).max(WORKSPACE_UI_STATE_MAX_KEYS).optional(),
     savedLayouts: z.array(savedWorkspaceLayoutSchema).max(MAX_SAVED_WORKSPACE_LAYOUTS).optional(),
     managerConfirm: managerConfirmSchema.strict().optional(),
+    lastMergeMethod: githubMergeMethodSchema.optional(),
     keybindings: z
       .record(z.string().min(1).max(120), z.string().min(1).max(40).nullable())
       .refine((map) => Object.keys(map).length <= WORKSPACE_UI_STATE_MAX_KEYS, {

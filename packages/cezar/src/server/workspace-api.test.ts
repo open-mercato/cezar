@@ -639,6 +639,14 @@ describe('the workspace settings API (step 2.7)', () => {
     expect(await (await getUiState()).json()).not.toHaveProperty('view');
   });
 
+  it('keeps the last merge method picked on a merge card, and refuses an unknown one', async () => {
+    expect((await putUiState({ lastMergeMethod: 'rebase' })).status).toBe(200);
+    expect(rawUiState().lastMergeMethod).toBe('rebase');
+    expect(await (await getUiState()).json()).toMatchObject({ lastMergeMethod: 'rebase' });
+    expect((await putUiState({ lastMergeMethod: 'fast-forward' })).status).toBe(400);
+    expect(rawUiState().lastMergeMethod).toBe('rebase');
+  });
+
   it('GET answers {} when no file exists yet', async () => {
     const res = await getUiState();
     expect(res.status).toBe(200);
