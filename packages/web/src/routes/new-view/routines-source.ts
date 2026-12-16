@@ -449,6 +449,8 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
   }
 
   const mutation = useMutation({
+    // Offline must fail with a toast, not pause as pending with `busy` stuck on (as the goal move).
+    networkMode: 'always',
     mutationFn: async (work: () => Promise<unknown>) => work(),
   })
   const run = <T,>(work: () => Promise<T>) => mutation.mutateAsync(work) as Promise<T>
@@ -474,7 +476,7 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
           settle(null)
           const left = queryClient.getQueryData<{ goals?: Array<{ id: string; title: string }> }>(goalQueryKeys.list(workspace.id))?.goals?.find((goal) => goal.id === routine.goalId)?.title
           const why = error instanceof Error ? error.message : 'the link failed'
-          throw new Error(`It left ${left ? `“${left}”` : 'its goal'} but could not join the new one, so it is in no goal now: ${why}`)
+          throw new Error(`It left ${left ? `“${left}”` : 'its goal'} but could not join the new one, so it is in no goal now: ${why}`, { cause: error })
         }
       }
       settle(goalId)
