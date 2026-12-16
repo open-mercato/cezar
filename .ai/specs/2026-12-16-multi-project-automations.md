@@ -1,8 +1,9 @@
 # Routines across projects, owned by a goal
 
 Date: 2026-12-16 · Status: draft design, for approval (revision 2) · Builds on
-`2026-12-15-automation-prepare-scripts.md`, `2026-12-15-cron-schedules`,
-`2026-11-26-manager-workspace` (goals, routines) and `2026-10-31-managers` (reports).
+`.ai/specs/2026-12-15-automation-prepare-scripts.md`, `.ai/specs/2026-12-15-cron-schedules.md`,
+`.ai/specs/2026-11-26-manager-workspace/` (goals, routines) and
+`.ai/specs/implemented/2026-10-31-managers.md` (reports).
 
 Design page: `2026-12-16-multi-project-automations/design.html` (task asset:
 `multi-project-automations-design.html`). Revision 1 targeted the per-project Automations page;
@@ -99,6 +100,8 @@ model already reads.
 4. **On attach.** Write the ref. Runs from the last 30 days come in through the existing
    projection, so the goal's checklist fills with the PRs the routine already reviewed. The
    routine's report target becomes the goal's chat (`notify-on-failure`) unless it already had one.
+   The list says so beside each routine ("Reports go to this goal's chat"), so the change is never
+   silent.
 5. **Projects not connected.** When the routine's project is not connected to the workspace, the
    list shows it disabled with "acme/api is not in this workspace · Connect it" (the workspace's
    own connect flow). Connecting makes it attachable.
@@ -118,6 +121,20 @@ Every 20 min on weekdays → run a script → a task for each ready PR in [acme/
   id, revision + 1; state, log and receipts copied with `projectId`), the project row is
   tombstoned and the goal's ref is rewritten to `workspace-automation`. Removing projects down to
   one moves it back. Nothing in flight is stopped.
+- **Promotion is crash-safe.** It spans three files in two homes, so it runs in a fixed order,
+  under the routine's workspace lease (§ 5, Overlap), and the moving row carries
+  `movingFrom: {store, at}` until the last step:
+  1. Write the workspace row **disabled**, with `movingFrom`.
+  2. Copy state, log and receipts (idempotent: a receipt already present is kept).
+  3. Rewrite the goal's ref.
+  4. Tombstone the project row (the store's existing deletion tombstone).
+  5. Arm the workspace row with the original row's enabled state and clear `movingFrom`.
+
+  Until step 5 the project row stays the live one, so a crash never leaves the routine armed
+  twice or armed nowhere. At boot, and before any round, a row with `movingFrom` is finished
+  forward from the first step not done; the same id live in both stores without `movingFrom`
+  resolves to the workspace row, and the project row is tombstoned. Demotion (back to one
+  project) runs the same steps in the other direction.
 - A project removed from the workspace becomes a skipped leg ("acme/api: not in this workspace"),
   shown on the routine's state line.
 
@@ -187,7 +204,22 @@ event-based: `pull_request.opened` fires while a PR is often a draft or CI is re
 marked ready later is missed. Recommendation: the scheduled script with per-item tasks for
 self-review; polls over several projects later (phase 5), editable from the routine sheet then.
 
-## 9. What changed from revision 1
+## 9. Backward compatibility
+
+Every change is additive (`BACKWARD_COMPATIBILITY.md`, manager goals and routines; stored data).
+
+| Surface | Change | Older cezar reading it |
+| --- | --- | --- |
+| `goals.json` `routineRefs` | New kind `workspace-automation` (phase 2) | Today `goalRoutineRefSchema` is a closed union and `GoalsStore.readRows` drops a goal that fails to parse, so the **whole goal would vanish**. Phase 1 therefore makes the read tolerant first: an unknown ref kind is skipped (kept in the raw row, written back untouched), the goal stays. Phase 2 writes the new kind only once that tolerant read has shipped in a release; the previous release before it hides the routine, never the goal. |
+| `goals.json` `taskRefs[]` | Optional `automation: {id, itemKey}` (phase 3) | Ignored; the ref still links the task. |
+| `~/.cezar/managers/<id>/automations/` | New store (phase 2) | Not read. The routine does not run there; its project rows are tombstoned, so it does not run twice either. |
+| Project `automations.json` | A promoted row is tombstoned with the existing deletion tombstone; a row may carry `movingFrom` (§ 4) | Reads the tombstone as a deletion, as today. |
+| `GET …/managers/:id/routines` | `routineSourceSchema` gains a `workspace-automation` source with `projectIds` (phase 2) | No older reader: the cockpit ships with the server that answers it. `contract-parity` tests cover the new member. |
+| Automation definition | Optional `fanOut`, `runsIn`, `maxItemsPerRound`, `pinsByProject` (phase 3) | Unknown keys pass through; such a routine lives only in the workspace store. |
+
+Breaking, and out of scope: removing the `automation` ref kind, moving a one-project routine out of its project store, or reading routines from anywhere but `routineRefs`.
+
+## 10. What changed from revision 1
 
 | Revision 1 | Revision 2 |
 | --- | --- |
@@ -198,13 +230,27 @@ self-review; polls over several projects later (phase 5), editable from the rout
 | Classic page edits everything | Classic page stays as the raw per-project list; new features edit in the goal view |
 | Kept | Script items, seen-PR memory, pace limit, start-from-now, per-project approval, GitHub poll comparison |
 
-## 10. Phases
+## 11. Phases
+
+Each phase ships on its own PR; its acceptance checks are the tests that PR adds.
 
 1. **Attach** (§ 3): "Not in a goal yet" group, goal suggestions, "Add an existing routine",
-   automation goal-fit. No storage change.
+   automation goal-fit, and the tolerant `routineRefs` read (§ 9). No storage change.
+   Done when: an attached automation's runs from the last 30 days appear as routine items on the
+   goal's checklist; a dismissed suggestion stays hidden for that goal; an automation in a project
+   the workspace does not connect is listed disabled with Connect; a goal holding an unknown ref
+   kind still lists, and a write leaves that ref untouched.
 2. Workspace routines: several projects, promotion, workspace store, `workspace-automation` ref.
+   Done when: promoting and demoting keep the id, receipts and goal link; a crash injected after
+   each promotion step (§ 4) recovers at boot to exactly one armed row; a project removed from the
+   workspace shows as a skipped leg.
 3. Script items, routing, seen-PR receipts, per-project pins and runs.
+   Done when: a key with a launched task never launches again; a round launches at most
+   `maxItemsPerRound`; the baseline round launches nothing; an item routed to another project's
+   leg is refused; a pin change pauses only that project's leg.
 4. Combine into one (§ 6), self-review and dependency templates.
+   Done when: PRs either original started become seen keys, the originals are paused (not
+   deleted), and the goal holds one ref instead of two.
 5. GitHub polls over several projects; revisit the classic page (D1).
 6. Phone layout.
 
