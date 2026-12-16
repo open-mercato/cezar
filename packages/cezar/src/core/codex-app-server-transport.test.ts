@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { parse } from 'smol-toml';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EOF_KILL_GRACE_MS, EOF_TERM_GRACE_MS } from './claude-cli-runner.js';
+import { EOF_KILL_GRACE_MS, EOF_TERM_GRACE_MS } from './claude-cli-runner.ts';
 import { ENDPOINT_KEY, ENDPOINT_URL } from './api-key-endpoint.ts';
 import { prepareRestrictedCodexHome } from './codex-restricted-home.ts';
 import { verifyRestrictedCodexConfig } from './codex-restricted-preflight.ts';

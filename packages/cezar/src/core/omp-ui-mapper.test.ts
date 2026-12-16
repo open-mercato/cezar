@@ -2,14 +2,14 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import type { UiEvent, UiToolItem } from './ui-events.js';
+import type { UiEvent, UiToolItem } from './ui-events.ts';
 import {
   createOmpUiState,
   mapOmpRpcMessage,
   ompTurnStarted,
   type OmpUiMapperState,
   type OmpUiMapping,
-} from './omp-ui-mapper.js';
+} from './omp-ui-mapper.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(HERE, '__fixtures__', 'omp');

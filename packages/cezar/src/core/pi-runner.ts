@@ -13,13 +13,13 @@ import type {
   AgentToolCallRecord,
   ContentBlock,
   SessionOptions,
-} from './agent-runner.js';
-import { assertReasoningEffortSupported, isSignalTerminationExit, trackChildExit } from './agent-runner.js';
+} from './agent-runner.ts';
+import { assertReasoningEffortSupported, isSignalTerminationExit, trackChildExit } from './agent-runner.ts';
 import { holdForOwnShutdown, ownShutdownExitMessage, ownSignalBehindExit } from './process-signals.ts';
-import { buildChildEnv } from './agent-env.js';
-import { readNdjson } from './ndjson.js';
-import { createPiUiState, mapPiRpcMessage, piTurnStarted } from './pi-ui-mapper.js';
-import { V1TextCoalescer } from './v1-text-coalescer.js';
+import { buildChildEnv } from './agent-env.ts';
+import { readNdjson } from './ndjson.ts';
+import { createPiUiState, mapPiRpcMessage, piTurnStarted } from './pi-ui-mapper.ts';
+import { V1TextCoalescer } from './v1-text-coalescer.ts';
 import { armInactivityDeadline, inactivityTimeoutMessage } from './inactivity-deadline.ts';
 
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;

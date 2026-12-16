@@ -40,7 +40,7 @@ vi.mock('node:fs', async (importOriginal) => {
     },
   };
 });
-import { ensureLaunchKey } from './launch-key.js';
+import { ensureLaunchKey } from './launch-key.ts';
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(join(tmpdir(), 'cez-launch-key-')); });

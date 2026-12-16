@@ -6,11 +6,11 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 
-import type { AgentEvent } from './agent-runner.js';
-import { buildChildEnv } from './agent-env.js';
-import { detectEnvironment } from './backend-detect.js';
-import { createRunner } from './runner-factory.js';
-import { buildPiArgs, piSupportsSessionId, PiRunner } from './pi-runner.js';
+import type { AgentEvent } from './agent-runner.ts';
+import { buildChildEnv } from './agent-env.ts';
+import { detectEnvironment } from './backend-detect.ts';
+import { createRunner } from './runner-factory.ts';
+import { buildPiArgs, piSupportsSessionId, PiRunner } from './pi-runner.ts';
 
 /**
  * The `pi` runner (#387): a new AgentBackend slotted into the runner seam as

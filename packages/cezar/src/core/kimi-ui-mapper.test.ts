@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import type { UiEvent } from './ui-events.js';
+import type { UiEvent } from './ui-events.ts';
 import {
   abortKimiTurn,
   createKimiUiState,
@@ -11,7 +11,7 @@ import {
   mapKimiMessage,
   type KimiUiMapperState,
   type KimiUiMapping,
-} from './kimi-ui-mapper.js';
+} from './kimi-ui-mapper.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(HERE, '__fixtures__', 'kimi');
