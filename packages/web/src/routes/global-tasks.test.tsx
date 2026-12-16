@@ -1229,9 +1229,9 @@ describe('global tasks page', () => {
     renderPage()
     await screen.findByText('Bump the runner')
 
-    // `i1` is done; `a1` is running, so it has no archive button at all.
+    // `a1` is running, so its archive button is offered with its live status in the accessible label.
     const row = document.querySelector('[data-slot="global-task-row"][data-run-id="a1"]')!
-    expect(row.querySelector('[data-action="archive-run"]')).toBeNull()
+    expect(row.querySelector('[data-action="archive-run"]')?.getAttribute('aria-label')).toBe('Archive Add checkout endpoint (running)')
 
     fireEvent.click(
       document

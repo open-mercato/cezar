@@ -3,7 +3,8 @@ import { ArchiveIcon, ArchiveRestoreIcon, EyeIcon, EyeOffIcon, ListChecksIcon } 
 import type { RunRecord } from '@open-mercato/cezar-api-client'
 import { Button } from '@/components/ui/button'
 import { BulkTagButton, RunTagQuickAction } from '@/components/run-tags'
-import { canBeUnread, isDoneItem, isUnread } from '@/lib/read-state'
+import { activeArchiveStatus } from '@/lib/archive-copy'
+import { canBeUnread, isUnread } from '@/lib/read-state'
 import { runTitle } from '@/lib/task-groups'
 import { TasksBulkActions } from './tasks-bulk-actions'
 
@@ -15,7 +16,7 @@ const labels = { archive: 'Archive', restore: 'Restore', read: 'Mark read', unre
 /** Same eligibility as All Tasks and the shared read-state decider (#1599). */
 export function taskActionEligible(run: RunRecord, action: TasksOverviewAction): boolean {
   if (action === 'restore') return Boolean(run.archived)
-  if (action === 'archive') return !run.archived && isDoneItem(run.status)
+  if (action === 'archive') return !run.archived
   return canBeUnread(run) && isUnread(run) === (action === 'read')
 }
 
@@ -137,7 +138,9 @@ export function TaskQuickActions({ run, busy, onAction }: {
   return <span className="inline-flex shrink-0 items-center gap-1">
     {actions.filter((action) => taskActionEligible(run, action)).map((action) => {
       const Icon = icons[action]
-      const label = `${labels[action]}: ${runTitle(run)}`
+      const activeStatus = action === 'archive' ? activeArchiveStatus(run) : undefined
+      const actionLabel = activeStatus ? `Archive (${activeStatus})` : labels[action]
+      const label = `${actionLabel}: ${runTitle(run)}`
       return <Button key={action} type="button" variant="ghost" size="icon-sm" title={label} aria-label={label}
         disabled={busy} onClick={() => void onAction(action, [run])}><Icon className="size-3.5" aria-hidden="true" /></Button>
     })}
