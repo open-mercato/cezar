@@ -1,7 +1,7 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cachedProbe, detectEnvironment, FOUND_PROBE_TTL_MS, invalidateEnvironment, MISSING_PROBE_TTL_MS, sharedRound } from './backend-detect.ts';
 
 function deferred<T>() {
@@ -126,14 +126,25 @@ describe('cachedProbe', () => {
   });
 });
 
-describe('detectEnvironment probe cache (production wiring)', () => {
-  let dir: string | undefined;
+describe('detectEnvironment', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cez-detect-'));
+    vi.stubEnv('PATH', dir);
+    vi.stubEnv('CEZ_DRY_RUN', '');
+    // Product-path tests may clear VITEST. Pin every override to the fixture dir first,
+    // including CLIs whose resolvers fall back to install locations outside PATH.
+    for (const name of ['CLAUDE', 'CODEX', 'OPENCODE', 'CURSOR_AGENT', 'PI', 'JUNIE', 'AGY', 'COPILOT', 'OMP', 'GEMINI', 'KIMI']) {
+      vi.stubEnv(`CEZ_${name}_BIN`, join(dir, 'missing'));
+    }
+    invalidateEnvironment();
+  });
+
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
     invalidateEnvironment();
-    if (dir) rmSync(dir, { recursive: true, force: true });
-    dir = undefined;
+    rmSync(dir, { recursive: true, force: true });
   });
 
   const script = (path: string, body: string) => {
@@ -142,12 +153,24 @@ describe('detectEnvironment probe cache (production wiring)', () => {
   };
   const find = async (name: string) => (await detectEnvironment()).find((check) => check.name === name)!;
 
+  it.skipIf(process.platform === 'win32')('does not execute host agent CLIs under Vitest', async () => {
+    const body = `echo ran > "$0.ran"\necho '1.0.0'`;
+    script(join(dir, 'agy'), body);
+    script(join(dir, 'codex-fixture'), body);
+    vi.stubEnv('CEZ_AGY_BIN', undefined);
+    vi.stubEnv('CEZ_CODEX_BIN', join(dir, 'codex-fixture'));
+    const checks = await detectEnvironment();
+    expect(readdirSync(dir).filter((file) => file.endsWith('.ran')), 'agent CLIs were executed').toEqual([]);
+    expect(checks).toEqual(expect.arrayContaining([
+      { name: 'antigravity', available: false, hint: expect.stringContaining('agy') },
+      { name: 'codex', available: false, hint: expect.stringContaining('codex') },
+    ]));
+  });
+
   it.skipIf(process.platform === 'win32')('reports a CLI installed after a miss once invalidateEnvironment() runs', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'cez-detect-'));
     const codex = join(dir, 'codex-fixture');
-    vi.stubEnv('CEZ_DRY_RUN', '');
+    vi.stubEnv('VITEST', undefined);
     vi.stubEnv('CEZ_CODEX_BIN', codex);
-    invalidateEnvironment();
     expect((await find('codex')).available).toBe(false);
     script(codex, 'echo "codex-cli 0.0.1-fixture"');
     expect((await find('codex')).available).toBe(false); // cached miss, within its minute
@@ -155,13 +178,20 @@ describe('detectEnvironment probe cache (production wiring)', () => {
     expect(await find('codex')).toMatchObject({ available: true, version: 'codex-cli 0.0.1-fixture' });
   });
 
+  it('reports absent agent CLIs with install and sign-in hints', async () => {
+    vi.stubEnv('VITEST', undefined);
+    const checks = await detectEnvironment();
+    expect(checks).toEqual(expect.arrayContaining([
+      { name: 'pi', available: false, hint: expect.stringContaining('pi') },
+      { name: 'omp', available: false, hint: expect.stringContaining('omp') },
+      { name: 'kimi', available: false, hint: expect.stringContaining('kimi login') },
+      { name: 'gemini', available: false, hint: expect.stringMatching(/npm install -g @google\/gemini-cli.*API key/) },
+    ]));
+  });
+
   it.skipIf(process.platform === 'win32')('shows a gh logout within a minute', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    dir = mkdtempSync(join(tmpdir(), 'cez-detect-'));
     script(join(dir, 'gh'), 'echo fixture-token');
-    vi.stubEnv('CEZ_DRY_RUN', '');
-    vi.stubEnv('PATH', dir);
-    invalidateEnvironment();
     expect((await find('gh')).available).toBe(true);
     script(join(dir, 'gh'), 'exit 1');
     vi.setSystemTime(Date.now() + 30_000);

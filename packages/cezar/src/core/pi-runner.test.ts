@@ -8,16 +8,12 @@ import { PassThrough } from 'node:stream';
 
 import type { AgentEvent } from './agent-runner.js';
 import { buildChildEnv } from './agent-env.js';
-import { detectEnvironment } from './backend-detect.js';
 import { createRunner } from './runner-factory.js';
 import { buildPiArgs, piSupportsSessionId, PiRunner } from './pi-runner.js';
 
 /**
- * The `pi` runner (#387): a new AgentBackend slotted into the runner seam as
- * ONE class. These lock the three seam-level guarantees the issue asks for —
- * the factory hands back a pi runner, detection degrades gracefully when the
- * pi CLI is absent, and the documented RPC protocol emits the normalized
- * streams every backend shares.
+ * The factory hands back a `pi` runner (#387), and its RPC protocol emits
+ * the normalized event streams every backend shares.
  */
 
 describe('createRunner returns the pi runner', () => {
@@ -26,31 +22,6 @@ describe('createRunner returns the pi runner', () => {
     expect(runner).toBeInstanceOf(PiRunner);
     expect(runner.backend).toBe('pi');
   });
-});
-
-describe('backend-detect handles an absent pi CLI', () => {
-  const saved = { bin: process.env.CEZ_PI_BIN, dry: process.env.CEZ_DRY_RUN };
-
-  beforeEach(() => {
-    delete process.env.CEZ_DRY_RUN; // real probe, not the mock short-circuit
-    process.env.CEZ_PI_BIN = join(tmpdir(), 'cez-pi-does-not-exist-xyz');
-  });
-  afterEach(() => {
-    if (saved.bin === undefined) delete process.env.CEZ_PI_BIN;
-    else process.env.CEZ_PI_BIN = saved.bin;
-    if (saved.dry === undefined) delete process.env.CEZ_DRY_RUN;
-    else process.env.CEZ_DRY_RUN = saved.dry;
-  });
-
-  it('reports pi as unavailable with a hint, and never rejects (no boot failure)', async () => {
-    const checks = await detectEnvironment();
-    const pi = checks.find((c) => c.name === 'pi');
-    expect(pi).toBeDefined();
-    expect(pi!.available).toBe(false);
-    expect(pi!.hint).toContain('pi');
-    // The probe also runs `--version` on every agent CLI the host really has, which can take
-    // longer than the default timeout — and this PR adds omp to that set.
-  }, 30_000);
 });
 
 describe('a dry-run pi session emits normalized AgentEvents', () => {

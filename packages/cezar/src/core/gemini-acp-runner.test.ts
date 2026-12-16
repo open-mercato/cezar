@@ -239,27 +239,16 @@ describe('GeminiAcpRunner — failures', () => {
 });
 
 describe('the gemini runner behind the seam (Step 2.5)', () => {
-  const saved = { bin: process.env.CEZ_GEMINI_BIN, dry: process.env.CEZ_DRY_RUN };
+  const savedDryRun = process.env.CEZ_DRY_RUN;
   afterEach(() => {
-    if (saved.bin === undefined) delete process.env.CEZ_GEMINI_BIN;
-    else process.env.CEZ_GEMINI_BIN = saved.bin;
-    if (saved.dry === undefined) delete process.env.CEZ_DRY_RUN;
-    else process.env.CEZ_DRY_RUN = saved.dry;
+    if (savedDryRun === undefined) delete process.env.CEZ_DRY_RUN;
+    else process.env.CEZ_DRY_RUN = savedDryRun;
   });
 
   it('createRunner maps "gemini" to the ACP runner', () => {
     const runner = createRunner('gemini');
     expect(runner).toBeInstanceOf(GeminiAcpRunner);
     expect(runner.backend).toBe('gemini');
-  });
-
-  it('detection reports an absent Gemini CLI as unavailable with the install and API-key hint — never a boot failure', async () => {
-    delete process.env.CEZ_DRY_RUN;
-    process.env.CEZ_GEMINI_BIN = join(tmpdir(), 'cez-gemini-does-not-exist-xyz');
-    const gemini = (await detectEnvironment()).find((check) => check.name === 'gemini');
-    expect(gemini).toMatchObject({ available: false });
-    expect(gemini!.hint).toContain('npm install -g @google/gemini-cli');
-    expect(gemini!.hint).toContain('API key');
   });
 
   it('detection answers for the mock under CEZ_DRY_RUN=1', async () => {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const execFileMock = vi.fn();
 const isMacOsQuarantinedMock = vi.fn<(executable: string) => boolean>(() => false);
@@ -23,10 +23,23 @@ vi.mock('./macos-quarantine.ts', async (importOriginal) => {
   };
 });
 
-import { detectEnvironment, invalidateEnvironment } from './backend-detect.ts';
+import { detectEnvironment, invalidateEnvironment, MISSING_PROBE_TTL_MS } from './backend-detect.ts';
 
 describe('backend-detect macOS Gatekeeper quarantine guard (#2801)', () => {
+  beforeEach(() => {
+    // Exercise the product path with the mocked launcher and quarantine check.
+    vi.stubEnv('VITEST', undefined);
+    vi.stubEnv('PATH', '');
+    vi.stubEnv('CEZ_DRY_RUN', '');
+    vi.stubEnv('CEZ_CODEX_BIN', 'codex');
+    vi.stubEnv('CEZ_CLAUDE_BIN', 'claude');
+    vi.stubEnv('CEZ_CURSOR_AGENT_BIN', 'cursor-agent');
+    vi.stubEnv('CEZ_KIMI_BIN', 'kimi');
+  });
+
   afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
     execFileMock.mockReset();
     isMacOsQuarantinedMock.mockReset();
     isMacOsQuarantinedMock.mockReturnValue(false);
@@ -55,6 +68,7 @@ describe('backend-detect macOS Gatekeeper quarantine guard (#2801)', () => {
   });
 
   it('resumes probing codex once quarantine is cleared', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     let quarantined = true;
     isMacOsQuarantinedMock.mockImplementation((executable) => quarantined && executable === 'codex');
     execFileMock.mockImplementation(async (file: string) => {
@@ -67,6 +81,7 @@ describe('backend-detect macOS Gatekeeper quarantine guard (#2801)', () => {
     expect(execFileMock.mock.calls.some(([file]) => file === 'codex')).toBe(false);
 
     quarantined = false;
+    vi.setSystemTime(Date.now() + MISSING_PROBE_TTL_MS);
     const second = await detectEnvironment();
     expect(second.find((check) => check.name === 'codex')).toMatchObject({
       name: 'codex',
