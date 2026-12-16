@@ -516,6 +516,20 @@ describe('review recovery actions', () => {
     }
   });
 
+  it('revises stale comments a failure saved without a new head, instead of a generic refusal (item-c419f8)', async () => {
+    const { deps } = fixture();
+    const headSha = 'b'.repeat(40);
+    const publish = vi.fn(async () => ({ error: 'Synthetic stale text.', failure: 'refused' as const, retryable: true, staleComments: ['src/a.ts:3'] }));
+    const redo = vi.fn<NonNullable<ReviewPublishDeps['redo']>>(async () => ({ headSha }))
+    const service = createReviewPublishReceipts({ ...deps, publish, redo });
+    const current = receiptFrom(await service.mutate(scope, preset, authorize));
+    await vi.waitFor(() => expect(receiptFrom({ message: deps.goalMessage(scope)! })).toMatchObject({ status: 'failed' }));
+    expect(receiptFrom(await service.mutate(scope, { operation: 'redo', attemptId: current.attemptId! }, authorize)))
+      .toMatchObject({ status: 'redone', newHeadSha: headSha });
+    expect(redo).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
   it('only continues the exact existing task after a proven moved head and current approval', async () => {
     const { deps, closeTask } = fixture();
     const headSha = 'b'.repeat(40);

@@ -11389,8 +11389,13 @@ export function createAppParts(deps: ServerDeps) {
     },
     redo: async (scope, receipt, exactApproval) => {
       const task = await reviewTask(scope.managerId, receipt.report ?? receipt.reviewer);
-      if (!task || !exactApproval() || !reviewScopeAccess(scope, task.projectId)) {
-        return { error: 'The review task is unavailable. Open the pull request to review the new commit.' };
+      if (!task) {
+        return { error: receipt.report ?? receipt.reviewer
+          ? 'The review task behind this card is gone. Start a new review of the pull request.'
+          : 'This card has no review task to revise. Untick the comments that no longer match and post the rest, or start a new review.' };
+      }
+      if (!exactApproval() || !reviewScopeAccess(scope, task.projectId)) {
+        return { error: 'The review task’s project is unavailable or read-only in this chat.' };
       }
       const guard = prepareReviewWrite(scope, task, receipt, exactApproval);
       if ('error' in guard) return guard;
