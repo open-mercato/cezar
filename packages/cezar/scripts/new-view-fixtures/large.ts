@@ -17,7 +17,9 @@ const num = (name: string, fallback: number) => {
 // About 5% live, as in a long-lived workspace; the rest settled.
 const SETTLED: TaskVariant[] = ['done', 'done', 'done', 'done', 'review', 'failed', 'cancelled'];
 const LIVE: TaskVariant[] = ['running', 'waiting-answer', 'queued'];
-const variantOf = (n: number): TaskVariant => (n % 20 === 7 ? LIVE[(n / 20 | 0) % LIVE.length]! : SETTLED[n % SETTLED.length]!);
+// A heavy user often has an account in a usage-limit hold: a few tasks wait on its reset.
+const variantOf = (n: number): TaskVariant =>
+  n % 400 === 13 ? 'usage-limit' : n % 20 === 7 ? LIVE[(n / 20 | 0) % LIVE.length]! : SETTLED[n % SETTLED.length]!;
 const WORDS = ['parser', 'cache', 'checkout', 'search', 'export', 'billing', 'session', 'upload', 'report', 'sync', 'queue', 'index'];
 const word = (i: number) => WORDS[i % WORDS.length]!;
 const sentence = (i: number) =>
