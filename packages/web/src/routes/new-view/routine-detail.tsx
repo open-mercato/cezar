@@ -148,7 +148,16 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
       throw error
     }
   }
+  // One Serves change at a time: a second pick would unlink from a stale goal or create a second goal.
+  const serving = useRef(false)
+  const [servingNow, setServingNow] = useState(false)
   const changeServesGoal = async (nextValue: string) => {
+    if (serving.current) return
+    serving.current = true
+    setServingNow(true)
+    try { await changeServesGoalOnce(nextValue) } finally { serving.current = false; setServingNow(false) }
+  }
+  const changeServesGoalOnce = async (nextValue: string) => {
     if (nextValue === NEW_RECURRING_GOAL) {
       const { goal } = await createGoal(workspace.id, {
         title: routine.title,
@@ -201,7 +210,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
                 label="The goal it serves"
                 slot="routine-serves-select"
                 value={routine.goalId ?? WORKSPACE_ITSELF}
-                disabled={actions.busy}
+                disabled={actions.busy || servingNow || !!routine.goalMove}
                 options={servesOptions}
                 onChange={(next) => void act(() => changeServesGoal(next))}
               />
@@ -682,7 +691,16 @@ function RoutineEditor({ workspace, data, actions, goalId, startWithScript, onCr
     if (next !== 'ask' && when.k === 'every') setWhen({ k: 'every', minutes: taskEvery(when.minutes) })
     if (next === 'ask') setReport('every')
   }
+  // Covers create → goal → link as one step: between them `actions.busy` drops (item-86662e).
+  const creating = useRef(false)
+  const [creatingNow, setCreatingNow] = useState(false)
   const create = async () => {
+    if (creating.current) return
+    creating.current = true
+    setCreatingNow(true)
+    try { await createOnce() } finally { creating.current = false; setCreatingNow(false) }
+  }
+  const createOnce = async () => {
     if (kind === 'script' && (!data.canEditScripts || !prepare.run.trim())) {
       setPart('what')
       setError(data.canEditScripts ? 'Write the command this routine should run.' : 'Set up the script in the local cockpit.')
@@ -824,7 +842,7 @@ function RoutineEditor({ workspace, data, actions, goalId, startWithScript, onCr
         </label>
         <p className="text-meta text-muted-foreground">It is added switched off and waits for your yes on its page.</p>
         <div className="flex gap-2">
-          <Button size="sm" disabled={actions.busy} onClick={() => void create()} data-slot="routine-create">Add the routine</Button>
+          <Button size="sm" disabled={actions.busy || creatingNow} onClick={() => void create()} data-slot="routine-create">Add the routine</Button>
           <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
         </div>
       </div>

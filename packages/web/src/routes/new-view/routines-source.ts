@@ -6,7 +6,7 @@
  * that model to what the page renders and owns the writes, which still go to the jobs and
  * automations routes the read model is built over.
  */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef } from 'react'
 
 import { cez, runManagerJobNow, unwrap } from '@/api/client'
@@ -92,6 +92,8 @@ export interface Routine {
   source: RoutineSource
   /** The goal it serves; null = the workspace itself. */
   goalId: string | null
+  /** Set while a move to `goalId` is saving: the row shows it and offers no second move. */
+  goalMove?: { goalId: string | null }
   on: boolean
   /** Paused because its goal is done; reopening the goal offers to resume it. */
   pausedWithGoal: boolean
@@ -290,6 +292,20 @@ export function everyText(minutes: number): string {
 
 // ---- the hook ----------------------------------------------------------------------------------
 
+interface GoalMove { routine: GoalLinkable; goalId: string | null }
+const goalMoveKey = (workspaceId: string | undefined) => ['routine-goal-move', workspaceId ?? 'none'] as const
+const NO_MOVES: ReadonlyMap<string, string | null> = new Map()
+
+/** Routine id → the goal it is moving to, while that save is in flight (any reader of this workspace). */
+export function useGoalMoves(workspaceId: string | undefined): ReadonlyMap<string, string | null> {
+  const pending = useMutationState({
+    filters: { mutationKey: goalMoveKey(workspaceId), status: 'pending' },
+    select: (mutation) => mutation.state.variables as GoalMove | undefined,
+  })
+  const signature = pending.map((move) => (move ? `${move.routine.id}\u0000${move.goalId ?? ''}` : '')).join('\u0001')
+  return useMemo(() => (pending.length ? new Map(pending.flatMap((move) => (move ? [[move.routine.id, move.goalId] as const] : []))) : NO_MOVES), [signature])
+}
+
 const NO_PROJECTS: readonly string[] = []
 
 /** `undefined` while the sidebar has not resolved the workspace yet: reads nothing. */
@@ -315,9 +331,14 @@ export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): Wor
       void queryClient.invalidateQueries({ queryKey: [project, 'routine-automation'] })
     }
   }), [projectIds, queryClient, workspaceId])
+  const moves = useGoalMoves(workspaceId)
   const routines = useMemo(
-    () => (workspace ? (query.data?.routines ?? []).map((routine) => routineFromReadModel(routine, workspace, names)) : []),
-    [query.data, workspace, names],
+    () => (workspace ? (query.data?.routines ?? []).map((routine) => {
+      const read = routineFromReadModel(routine, workspace, names)
+      // A move still saving wins over any refetch, so the row cannot come back with an open picker.
+      return moves.has(routine.id) ? { ...read, goalId: moves.get(routine.id)!, goalMove: { goalId: moves.get(routine.id)! } } : read
+    }) : []),
+    [query.data, workspace, names, moves],
   )
   return {
     routines,
@@ -431,9 +452,26 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
     mutationFn: async (work: () => Promise<unknown>) => work(),
   })
   const run = <T,>(work: () => Promise<T>) => mutation.mutateAsync(work) as Promise<T>
+  const goalMove = useMutation({
+    mutationKey: goalMoveKey(workspace.id),
+    mutationFn: async ({ routine, goalId }: GoalMove) => {
+      if (routine.goalId) await unlinkRoutineFromGoal(workspace.id, routine.goalId, routine.id)
+      if (goalId) {
+        await linkRoutineToGoal(workspace.id, goalId, routine.source.kind === 'job'
+          ? { kind: 'manager-job', jobId: routine.source.job.id }
+          : { kind: 'automation', projectId: routine.source.projectId, automationId: routine.source.automationId, ...(routine.projectIds?.length ? { projectIds: routine.projectIds } : {}) })
+      }
+      // Saved: this row's goal only, so another row's pending move or a fresher refetch stays as it is.
+      queryClient.setQueriesData<RoutinesResponse>({ queryKey: goalQueryKeys.routines(workspace.id).slice(0, 4) }, (data) => data && {
+        ...data,
+        routines: data.routines.map((entry) => (entry.id === routine.id ? { ...entry, goalId } : entry)),
+      })
+    },
+  })
+  const moves = useGoalMoves(workspace.id)
 
   return {
-    busy: mutation.isPending,
+    busy: mutation.isPending || moves.size > 0,
     setOn: (routine, on, scriptReview, options) => run(async () => {
       if (routine.source.kind === 'job') {
         const id = routine.source.job.id
@@ -535,30 +573,17 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
       await refresh()
       return id
     }),
-    // Outside `run`: one row's move must not disable every other control. The row moves in the
-    // cache at once and rolls back on failure; the goal reads behind `refresh` (git and PR state
-    // per goal) settle in the background instead of holding the answer (item-86662e).
+    // One move per routine at a time (item-86662e): the goal page and the sheet read `busy`, the
+    // list overlays the pending move, and only this row's own goalId is written back.
     setGoal: async (routine, goalId) => {
       if (routine.goalId === goalId) return
-      const routinesKey = goalQueryKeys.routines(workspace.id).slice(0, 4)
-      await queryClient.cancelQueries({ queryKey: routinesKey })
-      const snapshot = queryClient.getQueriesData<RoutinesResponse>({ queryKey: routinesKey })
-      queryClient.setQueriesData<RoutinesResponse>({ queryKey: routinesKey }, (data) => data && {
-        ...data,
-        routines: data.routines.map((entry) => (entry.id === routine.id ? { ...entry, goalId } : entry)),
-      })
+      const moving = queryClient.getMutationCache().findAll({ mutationKey: goalMoveKey(workspace.id), status: 'pending' })
+        .some((pending) => (pending.state.variables as GoalMove | undefined)?.routine.id === routine.id)
+      if (moving) throw new Error(`“${'title' in routine ? routine.title : 'This routine'}” is still moving to its goal.`)
       try {
-        if (routine.goalId) await unlinkRoutineFromGoal(workspace.id, routine.goalId, routine.id)
-        if (goalId) {
-          await linkRoutineToGoal(workspace.id, goalId, routine.source.kind === 'job'
-            ? { kind: 'manager-job', jobId: routine.source.job.id }
-            : { kind: 'automation', projectId: routine.source.projectId, automationId: routine.source.automationId, ...(routine.projectIds?.length ? { projectIds: routine.projectIds } : {}) })
-        }
-      } catch (error) {
-        for (const [key, data] of snapshot) queryClient.setQueryData(key, data)
-        throw error
+        await goalMove.mutateAsync({ routine, goalId })
       } finally {
-        void refresh()
+        void refresh().catch(() => undefined)
       }
     },
   }
