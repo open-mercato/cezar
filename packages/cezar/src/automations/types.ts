@@ -143,6 +143,11 @@ export const automationDefinitionObjectSchema = z
     /** A manager's chat the server posts each run to. A link this version cannot read is dropped,
      *  never the definition: losing a report beats losing an automation. */
     report: automationReportSchema.optional().catch(undefined),
+    /** A routine across projects (spec 2026-12-16-multi-project-automations): every covered
+     *  project id, the storing project first. Only with a fan-out prepare script. */
+    projects: z.array(z.string().min(1).max(200)).min(1).max(20).optional(),
+    /** Paused because Combine folded it into another routine. */
+    replacedBy: z.object({ projectId: z.string().min(1).max(200), automationId: z.string().min(1).max(100) }).passthrough().optional().catch(undefined),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
   })
@@ -154,6 +159,12 @@ export const automationDefinitionObjectSchema = z
     }
     if (definition.prepare && (definition.kind !== 'schedule' || definition.deferredStart)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['prepare'], message: 'a prepare script is available on scheduled automations only' });
+    }
+    if (definition.prepare?.fanOut && definition.prepare.output !== 'json') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['prepare', 'fanOut'], message: 'a task per item needs JSON output' });
+    }
+    if (definition.projects && definition.projects.length > 1 && !definition.prepare?.fanOut) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['projects'], message: 'a routine across projects needs a script that starts a task per item' });
     }
     const scheduleIssue = automationScheduleIssue(definition, definition.kind);
     if (scheduleIssue) ctx.addIssue({ code: 'custom', path: ['schedules'], message: scheduleIssue });
@@ -374,6 +385,9 @@ export const automationLogRecordSchema = z
     /** A `skipped` round: the earlier run of this automation that was still in flight. */
     overlapRunId: z.string().optional(),
     script: automationScriptSummaryStoredSchema.optional(),
+    /** A fan-out row: the project its leg or task ran in, and the item it started. */
+    projectId: z.string().max(200).optional(),
+    itemKey: z.string().max(200).optional(),
     githubNumber: z.number().int().positive().optional(),
     githubTitle: z.string().max(500).optional(),
     githubUrl: z.string().url().optional(),

@@ -1,23 +1,26 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CalendarClockIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, RepeatIcon, TerminalIcon, Trash2Icon } from 'lucide-react'
-import { useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { CalendarClockIcon, CombineIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, PlusIcon, RepeatIcon, TerminalIcon, Trash2Icon } from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router'
 
 import { goalQueryKeys } from '@/api/goals'
 import { decideManagerAction, getManagerActionResult, getPendingManagerActions, managerKeys } from '@/api/managers'
 import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { toast } from '@/components/ui/toaster'
 import { cn, isHttpUrl } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from '../new-view-shell'
-import { routinePath, workspaceChatPath } from '../paths'
+import { newRoutinePath, routinePath, workspaceChatPath } from '../paths'
 import type { When } from '../routines-model'
 import { RowMenu, type RowMenuItem } from '../row-menu'
 import { RunNowButton } from '../run-now-button'
 import { RoutineWhen, whenText } from '../routine-detail'
 import { editableWhen, everyText, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type RoutineRun } from '../routines-source'
+import { attachSuggestions, combineCandidates, readDismissed, unlinkedRoutines, writeDismissed } from './goal-routine-attach'
+import { AttachRoutinesDialog, CombineRoutinesDialog } from './goal-routine-dialogs'
 import { goalJobProposals, goalRoutinePrimary, goalRoutineState, lastFinishedRun, liveRun, scheduleLine, shortTime, STATE_WORDS, type GoalRoutineState, type JobProposal } from './goal-routine-model'
 
 /** The section's anchor: the header's loop icon scrolls here. */
@@ -45,6 +48,9 @@ export function useGoalRoutines(manager: ManagerSummary, goalId: string) {
   })
   return {
     routines: routines.filter((routine) => routine.goalId === goalId),
+    /** Routines in no goal: what "Add an existing routine…" offers. */
+    unlinked: unlinkedRoutines(routines),
+    all: routines,
     proposals: manager.pendingActions > 0 ? goalJobProposals(pending.data ?? [], goalId) : [],
     loading,
     canAddProjectRoutine: !automationsOff && projects.length > 0,
@@ -56,19 +62,73 @@ export function useGoalRoutines(manager: ManagerSummary, goalId: string) {
  * schedule, next run, last result and state, the one action that state needs, the rest under ⋯.
  * A job proposed for this goal waits here with Approve and Not now.
  */
-export function GoalRoutines({ manager, goalId }: { manager: ManagerSummary; goalId: string }) {
-  const { routines, proposals, loading } = useGoalRoutines(manager, goalId)
+/** The search param the goal ⋯ menu sets to open "Add an existing routine…" here. */
+export const ATTACH_ROUTINE_PARAM = 'addRoutine'
+
+export function GoalRoutines({ manager, goalId, goal }: { manager: ManagerSummary; goalId: string; goal?: { title: string; purpose?: string | undefined; status?: string } }) {
+  const { routines, proposals, loading, unlinked, all, canAddProjectRoutine } = useGoalRoutines(manager, goalId)
   const actions = useRoutineActions(manager)
+  const navigate = useNavigate()
+  const [params, setParams] = useSearchParams()
+  const [dismissed, setDismissed] = useState(() => readDismissed(goalId))
+  const [dialog, setDialog] = useState<'suggested' | 'combine' | null>(null)
+  const done = goal?.status === 'done'
+  const suggestions = useMemo(() => (goal && !done ? attachSuggestions(all, { id: goalId, title: goal.title, purpose: goal.purpose }, dismissed) : []), [all, goal, goalId, done, dismissed])
+  const combine = useMemo(() => (done ? [] : combineCandidates(routines)), [routines, done])
+  const attachAll = params.get(ATTACH_ROUTINE_PARAM) === 'existing'
+  const closeAttachAll = () => setParams((current) => { const next = new URLSearchParams(current); next.delete(ATTACH_ROUTINE_PARAM); return next }, { replace: true })
   if (loading && proposals.length === 0) return null
   const count = routines.length + proposals.length
-  if (count === 0) return null
+  const title = goal?.title ?? 'this goal'
+  const dialogs = (
+    <>
+      <AttachRoutinesDialog key={`all-${String(attachAll)}`} open={attachAll} onOpenChange={(open) => { if (!open) closeAttachAll() }} goalId={goalId} goalTitle={title} routines={unlinked} suggested={false} actions={actions} />
+      <AttachRoutinesDialog key={`sug-${String(dialog === 'suggested')}`} open={dialog === 'suggested'} onOpenChange={(open) => { if (!open) setDialog(null) }} goalId={goalId} goalTitle={title} routines={suggestions} suggested actions={actions}
+        onDismiss={(ids) => { const next = new Set([...dismissed, ...ids]); setDismissed(next); writeDismissed(goalId, next) }} />
+      {combine.length >= 2 ? <CombineRoutinesDialog open={dialog === 'combine'} onOpenChange={(open) => { if (!open) setDialog(null) }} manager={manager} goalId={goalId} goalTitle={title} routines={combine} /> : null}
+    </>
+  )
+  if (count === 0 && suggestions.length === 0) return attachAll ? dialogs : null
+  const canAdd = !done && (canAddProjectRoutine || unlinked.length > 0)
   return (
     <section id={GOAL_ROUTINES_ID} tabIndex={-1} aria-labelledby="goal-routines-heading" data-slot="goal-panel-routines" className="flex scroll-mt-3 flex-col gap-1.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring">
-      <h3 id="goal-routines-heading" className="flex items-center gap-1.5 px-2 pt-1 text-meta font-semibold text-muted-foreground">
-        {count === 1 ? 'Routine' : <>Routines <span className="font-normal tabular-nums">{count}</span></>}
-      </h3>
+      <div className="flex items-center gap-1.5 px-2 pt-1">
+        <h3 id="goal-routines-heading" className="flex flex-1 items-center gap-1.5 text-meta font-semibold text-muted-foreground">
+          {count === 0 ? 'Routines' : count === 1 ? 'Routine' : <>Routines <span className="font-normal tabular-nums">{count}</span></>}
+        </h3>
+        {canAdd ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" data-slot="goal-routine-add" className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-card hover:text-foreground">
+                <PlusIcon aria-hidden="true" className="size-3" />Routine
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {canAddProjectRoutine ? (
+                <DropdownMenuItem data-slot="goal-routine-add-new" onSelect={() => void navigate(newRoutinePath(manager.id, goalId))}>New routine</DropdownMenuItem>
+              ) : null}
+              <DropdownMenuItem data-slot="goal-routine-add-existing" disabled={unlinked.length === 0} onSelect={() => setParams((current) => { const next = new URLSearchParams(current); next.set(ATTACH_ROUTINE_PARAM, 'existing'); return next })}>
+                Add an existing routine…{unlinked.length ? <span className="ml-auto pl-3 text-xs text-muted-foreground tabular-nums">{unlinked.length}</span> : null}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+      </div>
+      {combine.length >= 2 ? (
+        <button type="button" data-slot="goal-routine-combine-hint" onClick={() => setDialog('combine')} className="flex items-start gap-2 rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-left text-xs hover:bg-primary/10">
+          <CombineIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-primary" />
+          <span className="min-w-0 flex-1">{combine.length === 2 ? 'These two do the same thing' : `These ${combine.length} do the same thing`} in {combine.map((routine) => routine.what.kind === 'task' ? routine.what.project : '').join(' and ')}. <b className="font-medium text-primary">Make them one routine · Combine…</b></span>
+        </button>
+      ) : null}
       {proposals.map((proposal) => <ProposalCard key={proposal.id} manager={manager} proposal={proposal} />)}
       {routines.map((routine) => <RoutineCard key={routine.id} manager={manager} routine={routine} actions={actions} />)}
+      {suggestions.length ? (
+        <button type="button" data-slot="goal-routine-suggestion" onClick={() => setDialog('suggested')} className="flex items-start gap-2 rounded-xl border border-dashed border-border px-3 py-2 text-left text-xs text-muted-foreground hover:bg-card">
+          <RepeatIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1"><b className="font-medium text-foreground">{suggestions.length} routine{suggestions.length === 1 ? '' : 's'} in this workspace look{suggestions.length === 1 ? 's' : ''} like this goal’s work.</b> <span className="text-primary">Review</span></span>
+        </button>
+      ) : null}
+      {dialogs}
     </section>
   )
 }

@@ -195,6 +195,37 @@ describe('pins', () => {
   });
 });
 
+describe('fan-out legs (spec 2026-12-16 § 5)', () => {
+  it('runs the script in every covered project with its own pins and reports a project it cannot reach', async () => {
+    const place = async (text: string) => {
+      const root = await tempDir();
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      mkdirSync(join(root, 'scripts'));
+      writeFileSync(join(root, 'scripts', 'items.sh'), `echo '${text}'\n`);
+      execFileSync('git', ['add', '.'], { cwd: root });
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'Add items'], { cwd: root });
+      return { root, dataDir: await tempDir(), baseRef: async () => 'HEAD' };
+    };
+    const web = await place('[{"key":"w1"}]');
+    const api = await place('[{"key":"a1"}]');
+    const run = { run: 'bash scripts/items.sh', output: 'json' as const, fanOut: 'items' as const };
+    const homePins = (await pinPrepare(run, web.root, 'HEAD')).pins;
+    const apiPins = (await pinPrepare(run, api.root, 'HEAD')).pins ?? [];
+    const store = AutomationStore.open(web.dataDir);
+    const definition = store.create({
+      name: 'Items', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Do {{item.key}}' },
+      prepare: { ...run, pins: homePins, pinsByProject: { api: apiPins } }, projects: ['web', 'api', 'gone'],
+    }) as ScheduleAutomationDefinition;
+    const execute = createPrepareExecutor({ ...web, projectId: 'web', resolveProject: async (id) => (id === 'api' ? api : undefined) });
+    const round = await execute(definition, { at: '2026-09-14T05:00:00.000Z', trigger: 'schedule' }, {});
+    expect(round.kind).toBe('items');
+    if (round.kind !== 'items') return;
+    expect(round.legs.map((leg) => [leg.projectId, leg.outcome?.context.json, Boolean(leg.error)])).toEqual([
+      ['web', [{ key: 'w1' }], false], ['api', [{ key: 'a1' }], false], ['gone', undefined, true],
+    ]);
+  });
+});
+
 describe('downgrade-safe storage', () => {
   const input = {
     name: 'Nightly report', enabled: false, kind: 'schedule' as const, schedule: { type: 'daily' as const, hour: 22, minute: 0 },

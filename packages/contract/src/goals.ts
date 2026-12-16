@@ -84,6 +84,8 @@ export const goalRoutineRefSchema = z.discriminatedUnion('kind', [
     kind: z.literal('automation'),
     projectId: boundedId,
     automationId: boundedId,
+    /** A routine across projects: every project its tasks start in (spec 2026-12-16 § 2). */
+    projectIds: z.array(boundedId).max(20).optional(),
     pausedWithGoal: z.boolean().optional(),
     linkedAt: z.string(),
   }),
@@ -695,6 +697,8 @@ export const linkGoalRoutineInputSchema = z.discriminatedUnion('kind', [
     kind: z.literal('automation'),
     projectId: boundedId,
     automationId: boundedId,
+    /** A routine across projects: the projects its tasks start in, so the goal reads their runs. */
+    projectIds: z.array(boundedId).max(20).optional(),
   }),
 ]);
 export type LinkGoalRoutineInput = z.infer<typeof linkGoalRoutineInputSchema>;

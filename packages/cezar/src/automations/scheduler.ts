@@ -2,7 +2,7 @@ import { appendDuplicateOnce, runEventPollCycle, launchEventCandidate } from './
 import type { AutomationCoordinator } from './coordinator.ts';
 import { POLL_RECORD_CEILING } from './github-poller.ts';
 import type { GithubCandidate, GithubPoller, GithubPollResult } from './github-poller.ts';
-import { ScheduleRunner, type ScheduleLauncher } from './schedule-runner.ts';
+import { ScheduleRunner, type ScheduleLauncher, type ScheduleItemLauncher } from './schedule-runner.ts';
 import type { AutomationStore } from './store.ts';
 import type { TrackerDriver } from '../server/tracker/types.ts';
 import type { TrackerFailure } from '@open-mercato/cezar-contract';
@@ -53,6 +53,8 @@ export interface ProjectAutomationHandle {
   tracker?: { getDriver: () => Promise<TrackerDriver | TrackerFailure>; poller: TrackerPoller };
   launch?: AutomationLauncher;
   launchSchedule?: ScheduleLauncher;
+  /** A fan-out routine's item, launched in the project that printed it. */
+  launchScheduleItem?: ScheduleItemLauncher;
   /** Runs a prepare automation's script (`prepare.ts`). */
   prepareSchedule?: import('./schedule-runner.ts').PrepareExecutor;
   prepareLifecycle?: import('./prepare-lifecycle.ts').PrepareLifecycle;
@@ -421,7 +423,7 @@ export class WorkspaceAutomationScheduler {
           const retryAfterMs = Math.max(definition.intervalSeconds * 1_000, MIN_RETRY_MS);
           due.push({ key, at: this.notBefore(key, at, now, retryAfterMs), retryAfterMs, fire: () => scheduler.check(definition) });
         } else if (isScheduleAutomation(definition)) {
-          const runner = new ScheduleRunner({ ...handle, launch: handle.launchSchedule, prepare: handle.prepareSchedule, now: this.options.now });
+          const runner = new ScheduleRunner({ ...handle, launch: handle.launchSchedule, ...(handle.launchScheduleItem ? { launchItem: handle.launchScheduleItem } : {}), prepare: handle.prepareSchedule, now: this.options.now });
           const at = runner.dueAt(definition);
           if (at === null) continue;
           due.push({ key, at: this.notBefore(key, at, now, MIN_RETRY_MS), retryAfterMs: MIN_RETRY_MS, fire: async () => {

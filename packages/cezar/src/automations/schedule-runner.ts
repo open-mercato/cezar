@@ -3,10 +3,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { PREPARE_SHUTDOWN, PrepareLifecycle, samePrepareRun } from './prepare-lifecycle.ts';
 import { nextScheduleOccurrence, scheduleOccurrencesBetween, scheduleZoneOf } from '@open-mercato/cezar-contract';
 import type { AutomationInFlightRun } from './paused-work.ts';
-import type { AutomationLease, AutomationStore } from './store.ts';
+import { itemEventId, type AutomationLease, type AutomationStore } from './store.ts';
 import { isScheduleAutomation, type AutomationLogRecord, type AutomationReceipt, type AutomationRuntimeState, type ScheduleAutomationDefinition } from './types.ts';
-import type { AutomationScriptChange } from '@open-mercato/cezar-contract';
-import type { PrepareContext, PrepareOutcome } from './prepare.ts';
+import { PREPARE_ITEMS_DEFAULT_PER_ROUND, prepareItems, type AutomationScriptChange, type PrepareItem } from '@open-mercato/cezar-contract';
+import { itemContext, type PrepareContext, type PrepareOutcome } from './prepare.ts';
 
 /**
  * The schedule kind's evaluator (spec 2026-09-14-automations-redesign § Lifecycle): what fires
@@ -50,7 +50,17 @@ export interface ScheduleOccurrence {
 /** One prepare round: the script ran, or a pinned file changed and nothing ran. */
 export type PrepareRound =
   | { kind: 'ran'; outcome: PrepareOutcome }
-  | { kind: 'changed'; change: Omit<AutomationScriptChange, 'at'> };
+  | { kind: 'changed'; change: Omit<AutomationScriptChange, 'at'> }
+  /** A fan-out script (spec 2026-12-16-multi-project-automations § 5): one leg per covered project. */
+  | { kind: 'items'; legs: PrepareLeg[] };
+
+/** One project's run of a fan-out script: its outcome, why it could not run, or a changed pin. */
+export interface PrepareLeg {
+  projectId: string;
+  outcome?: PrepareOutcome;
+  error?: string;
+  change?: Omit<AutomationScriptChange, 'at'>;
+}
 
 export type PrepareExecutor = (
   definition: ScheduleAutomationDefinition,
@@ -68,6 +78,14 @@ export type ScheduleLauncher = (
   receiptId: string,
 ) => Promise<{ runId: string }>;
 
+/** Start one fan-out item's task in the project that printed it. */
+export type ScheduleItemLauncher = (
+  definition: ScheduleAutomationDefinition,
+  occurrence: ScheduleOccurrence,
+  receiptId: string,
+  projectId: string,
+) => Promise<{ runId: string }>;
+
 export interface ScheduleRunnerHandle {
   projectId: string;
   store: AutomationStore;
@@ -75,6 +93,8 @@ export interface ScheduleRunnerHandle {
   timeZone: string;
   /** Absent = detection only (tests, or a cockpit that cannot launch): nothing is launched. */
   launch?: ScheduleLauncher;
+  /** A fan-out item's launch, in any covered project. Absent = items are detected, not launched. */
+  launchItem?: ScheduleItemLauncher;
   onChange?: (automationId: string, revision: number) => void;
   /** The earlier run of this automation still queued or running, if any: a due round skips behind
    *  it and a by-hand run refuses, so runs never pile up (#2094). Independent of the schedule type. */
@@ -242,7 +262,8 @@ export class ScheduleRunner {
       // Never pile up (#2094): checked under the lease for every trigger, so a by-hand run and a
       // timer fire cannot both pass. A due round is skipped, not queued, with a warning row.
       // A prepare script still running counts too: its task may not exist yet.
-      const inFlight = await this.inFlight(definition.id);
+      // A fan-out routine's tasks never block its next round: dedupe, not overlap, stops a relaunch.
+      const inFlight = definition.prepare?.fanOut ? store.preparingRun(definition.id) : await this.inFlight(definition.id);
       if (inFlight && occurrence.trigger === 'manual') return this.busy(definition, inFlight);
       if (inFlight?.status === 'previewing') {
         // Keep nextRunAt so a deferred catch-up still counts from the original missed round.
@@ -347,6 +368,11 @@ export class ScheduleRunner {
       return { result: 'failed', occurrenceAt: occurrence.at, reason: message };
     }
     if (round.kind === 'changed') return this.pauseForChange(definition, receipt, round.change);
+    if (round.kind === 'items') {
+      const changed = round.legs.find((leg) => leg.change);
+      if (changed?.change) return this.pauseForChange(definition, receipt, { ...changed.change, path: `${changed.projectId}: ${changed.change.path}` });
+      return this.launchItems(definition, occurrence, receipt, now, options, round.legs, signal);
+    }
     const { outcome } = round;
     if (!outcome.agentStarts) {
       const result = outcome.verdict === 'failed' ? 'failed' as const : outcome.verdict === 'nothing' ? 'nothing-to-do' as const : 'script-ok' as const;
@@ -394,6 +420,125 @@ export class ScheduleRunner {
     } finally {
       lease?.release();
     }
+  }
+
+  /**
+   * A fan-out round (spec 2026-12-16-multi-project-automations § 5): every new item starts its own
+   * task in its project, up to the per-round cap. An item key that already has a receipt (a task,
+   * a seeded "already reviewed", or one being launched) never starts again; a failed launch is
+   * retried next round. A failed leg is logged and the other legs still launch.
+   */
+  private async launchItems(
+    definition: ScheduleAutomationDefinition,
+    occurrence: ScheduleOccurrence,
+    receipt: AutomationReceipt,
+    now: number,
+    options: { advance: boolean },
+    legs: PrepareLeg[],
+    signal: AbortSignal,
+  ): Promise<ScheduleFireOutcome> {
+    const { store } = this.handle;
+    const cap = definition.prepare?.maxItemsPerRound ?? PREPARE_ITEMS_DEFAULT_PER_ROUND;
+    const fresh: Array<{ projectId: string; item: PrepareItem; outcome: PrepareOutcome }> = [];
+    let seen = 0;
+    let failedLegs = 0;
+    let found = 0;
+    for (const leg of legs) {
+      if (leg.error || !leg.outcome || leg.outcome.verdict === 'failed') {
+        failedLegs++;
+        const reason = `${leg.projectId}: ${leg.error ?? scriptReason(leg.outcome!)}`;
+        store.appendLog({
+          automationId: definition.id, revision: definition.revision, result: 'failed', reason: reason.slice(0, 2_000), receiptId: receipt.receiptId,
+          projectId: leg.projectId, ...(leg.outcome ? { script: { ...leg.outcome.logSummary, agentStarted: false }, durationMs: leg.outcome.process.durationMs } : {}),
+        });
+        continue;
+      }
+      if (leg.outcome.verdict !== 'work') continue;
+      for (const item of prepareItems(leg.outcome.context.json)) {
+        found++;
+        const prior = store.receiptFor(definition.id, itemEventId(leg.projectId, item.key));
+        if (prior && prior.status !== 'launch-error') { seen++; continue; }
+        fresh.push({ projectId: leg.projectId, item, outcome: leg.outcome });
+      }
+    }
+    const picked = fresh.slice(0, cap);
+    const waiting = fresh.length - picked.length;
+    const launched: string[] = [];
+    let launchFailures = 0;
+    const lease = picked.length ? await this.waitForLease(signal) : undefined;
+    try {
+      if (picked.length && signal.aborted) return this.stopPrepared(definition, receipt, signal, options.advance);
+      if (picked.length && (!lease || !this.handle.launchItem)) {
+        const why = !this.handle.launchItem ? 'This cockpit cannot launch tasks.' : 'Another launch held the automation lease after the script finished. Retry it from the log.';
+        return this.skipPrepared(definition, receipt, why, { result: 'lease-held' });
+      }
+      const result: AutomationLogRecord['result'] = occurrence.trigger === 'schedule' ? 'launched' : occurrence.trigger;
+      for (const { projectId, item, outcome } of picked) {
+        const eventId = itemEventId(projectId, item.key);
+        const prior = store.receiptFor(definition.id, eventId);
+        const reserved = prior?.status === 'launch-error' ? store.reserveRetry(prior.receiptId) : store.reserveReceipt({ automationId: definition.id, revision: definition.revision, eventId, occurrenceAt: occurrence.at });
+        if (!reserved) continue;
+        const label = item.title ?? item.key;
+        try {
+          if (!lease!.isValid()) throw new Error('automation schedule lease was lost');
+          const started = await this.handle.launchItem!(definition, { ...occurrence, prepared: itemContext(outcome.context, item.data) }, reserved.receiptId, projectId);
+          store.appendReceipt({ ...reserved, status: 'launched', runId: started.runId, updatedAt: new Date(this.now()).toISOString() });
+          store.appendLog({
+            automationId: definition.id, revision: definition.revision, result, reason: `${projectId}: ${label}`.slice(0, 2_000),
+            receiptId: reserved.receiptId, runId: started.runId, projectId, itemKey: item.key.slice(0, 200),
+            ...(item.url && /^https?:\/\//.test(item.url) ? { githubUrl: item.url } : {}), ...(item.pr ? { githubNumber: item.pr } : {}),
+            githubTitle: label.slice(0, 500),
+          });
+          launched.push(started.runId);
+        } catch (error) {
+          launchFailures++;
+          const message = error instanceof Error ? error.message : String(error);
+          store.appendReceipt({ ...reserved, status: 'launch-error', error: message.slice(0, 2_000), updatedAt: new Date(this.now()).toISOString() });
+          store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'failed', reason: `${projectId}: ${label}: ${message}`.slice(0, 2_000), receiptId: reserved.receiptId, projectId, itemKey: item.key.slice(0, 200) });
+        }
+      }
+    } finally {
+      lease?.release();
+    }
+    const projects = legs.length;
+    const quiet = launched.length === 0 && launchFailures === 0;
+    if (quiet) {
+      const reason = found === 0
+        ? `Nothing to do in ${projects === 1 ? 'the project' : `${projects} projects`}.`
+        : `All ${found === 1 ? 'the item' : `${found} items`} already ${found === 1 ? 'has' : 'have'} a task.`;
+      if (failedLegs < projects) {
+        store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'nothing-to-do', reason, receiptId: receipt.receiptId });
+      }
+    } else if (waiting > 0) {
+      store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'script-ok', reason: `${launched.length} started, ${waiting} left for the next round.`, receiptId: receipt.receiptId });
+    }
+    const allFailed = failedLegs === projects;
+    store.appendReceipt({
+      ...receipt,
+      status: allFailed ? 'launch-error' : 'skipped',
+      ...(allFailed ? { error: 'The script failed in every project.' } : {}),
+      updatedAt: new Date(this.now()).toISOString(),
+    });
+    if (allFailed) {
+      this.recordFailure(definition, occurrence, now, false);
+    } else {
+      store.setState(definition.id, (current) => ({
+        ...current,
+        revision: definition.revision,
+        ...(launched.length ? { lastWorkAt: occurrence.at } : {}),
+        ...(occurrence.trigger !== 'manual' ? { lastRunAt: occurrence.at } : {}),
+        lastSuccessAt: new Date(this.now()).toISOString(),
+        consecutiveFailures: 0,
+      }));
+      this.handle.onChange?.(definition.id, definition.revision);
+    }
+    if (options.advance) this.retireOnce(definition);
+    if (launched.length) {
+      const result = occurrence.trigger === 'schedule' ? 'launched' as const : occurrence.trigger;
+      return { result, runId: launched[0]!, occurrenceAt: occurrence.at };
+    }
+    if (allFailed) return { result: 'failed', occurrenceAt: occurrence.at, reason: 'The script failed in every project.' };
+    return { result: 'nothing-to-do', occurrenceAt: occurrence.at, ...(seen ? { reason: `${seen} already had a task` } : {}) };
   }
 
   private currentPrepareDefinition(definition: ScheduleAutomationDefinition): ScheduleAutomationDefinition | undefined {

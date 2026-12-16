@@ -18,16 +18,19 @@ const state = vi.hoisted(() => ({
   runNow: vi.fn(async () => ({})),
   edit: vi.fn(async () => {}),
   remove: vi.fn(async () => {}),
+  setGoal: vi.fn(async () => {}),
+  combine: vi.fn(async () => ({ routineId: 'automation:web:new', projectId: 'web', automationId: 'new', seen: 3 })),
   navigate: vi.fn(),
   toast: vi.fn(),
 }))
 vi.mock('../routines-source', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../routines-source')>()),
   useWorkspaceRoutines: () => ({ routines: state.routines, loading: false, automationsOff: false, projects: state.projects }),
-  useRoutineActions: () => ({ busy: false, setOn: state.setOn, runNow: state.runNow, remove: state.remove, edit: state.edit }),
+  useRoutineActions: () => ({ busy: false, setOn: state.setOn, runNow: state.runNow, remove: state.remove, edit: state.edit, setGoal: state.setGoal }),
 }))
 vi.mock('react-router', async (importOriginal) => ({ ...(await importOriginal<typeof import('react-router')>()), useNavigate: () => state.navigate }))
 vi.mock('@/components/ui/toaster', () => ({ toast: state.toast }))
+vi.mock('@/api/goals', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/api/goals')>()), combineGoalRoutines: state.combine }))
 vi.mock('@/api/managers', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/managers')>()),
   getPendingManagerActions: async () => state.pending,
@@ -297,5 +300,44 @@ describe('GoalRoutines (variant C)', () => {
     renderSection()
     expect(document.querySelector('[data-slot="goal-routine-run-link"]')).toBeNull()
     expect(document.querySelector('a[href^="javascript:"]')).toBeNull()
+  })
+
+  describe('attach and combine (spec 2026-12-16-multi-project-automations)', () => {
+    const script = (id: string, project: string, over: Partial<Routine> = {}) => routine({
+      id: `automation:${project}:${id}`, title: 'Review next ready PR', goalId: null,
+      source: { kind: 'automation', projectId: project, projectName: project, automationId: id, automationKind: 'schedule' },
+      what: { kind: 'task', project, workflow: 'quick-task', prompt: 'Review {{script.json.pr}}', prepareMode: 'script-agent' },
+      prepareRun: 'scripts/next-ready-pr.sh', ...over,
+    })
+    const renderGoal = () => render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter><GoalRoutines manager={workspace} goalId="deps" goal={{ title: 'Review ready PRs', purpose: 'Every ready PR gets a review.' }} /></MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    it('suggests routines in no goal that look like its work, and files the picked ones under the goal', async () => {
+      workspace = { ...workspace, pendingActions: 0 } as ManagerSummary
+      state.projects = [{ id: 'web', name: 'web' }]
+      state.routines = [script('a', 'web'), script('b', 'api', { title: 'Dependency audit', prepareRun: 'scripts/audit.sh', what: { kind: 'task', project: 'api', workflow: 'quick-task', prompt: 'Audit', prepareMode: 'script-agent' } })]
+      renderGoal()
+      fireEvent.click(await screen.findByRole('button', { name: /1 routine in this workspace looks like this goal’s work/ }))
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByText('Review next ready PR')).toBeTruthy()
+      expect(within(dialog).queryByText('Dependency audit')).toBeNull()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Add to this goal' }))
+      await waitFor(() => expect(state.setGoal).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:web:a' }), 'deps'))
+    })
+
+    it('offers Combine for two routines of the goal doing the same work in two projects', async () => {
+      workspace = { ...workspace, pendingActions: 0 } as ManagerSummary
+      state.routines = [script('a', 'web', { goalId: 'deps' }), script('b', 'api', { goalId: 'deps' })]
+      renderGoal()
+      fireEvent.click(await screen.findByRole('button', { name: /These two do the same thing in web and api/ }))
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByText('At most 2 tasks a round, as before.')).toBeTruthy()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Combine' }))
+      await waitFor(() => expect(state.combine).toHaveBeenCalledWith('m1', 'deps', { routineIds: ['automation:web:a', 'automation:api:b'], script: 'template' }))
+      await waitFor(() => expect(state.toast).toHaveBeenCalledWith(expect.stringContaining('3 PRs that already had a task')))
+    })
   })
 })

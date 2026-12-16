@@ -33,6 +33,9 @@ import type { TrackerAutomationCandidate } from './tracker-poller.ts';
 export const AUTOMATION_DEFINITIONS = 'automations.json';
 /** Prepare-script definitions, mirrored (spec 2026-12-15-automation-prepare-scripts § Downgrade). */
 export const AUTOMATION_ACTIONS = 'automations-actions.json';
+/** A fan-out item's receipt event: `item:<projectId>:<key>` (spec 2026-12-16-multi-project-automations § 5). */
+export const ITEM_EVENT_PREFIX = 'item:';
+export const itemEventId = (projectId: string, key: string): string => `${ITEM_EVENT_PREFIX}${projectId}:${key}`;
 const DEFINITIONS = AUTOMATION_DEFINITIONS;
 const ACTIONS = AUTOMATION_ACTIONS;
 const STATE = 'automation-state.json';
@@ -369,6 +372,27 @@ export class AutomationStore {
     return receipt;
   }
 
+  /** The latest receipt for one event of one automation (a fan-out item's dedupe key). */
+  receiptFor(automationId: string, eventId: string): AutomationReceipt | undefined {
+    return this.latestReceipts().get(receiptKeyFor(automationId, eventId));
+  }
+
+  /** Record events as already handled, launching nothing: Combine's seen PRs (spec 2026-12-16 § 6). */
+  seedReceipts(automationId: string, revision: number, eventIds: readonly string[]): number {
+    const latest = this.latestReceipts();
+    const now = this.now().toISOString();
+    let added = 0;
+    for (const eventId of new Set(eventIds)) {
+      const receiptKey = receiptKeyFor(automationId, eventId);
+      if (latest.has(receiptKey)) continue;
+      this.appendReceipt(automationReceiptSchema.parse({
+        receiptId: randomUUID(), receiptKey, eventId, automationId, revision, status: 'skipped', observedAt: now, updatedAt: now,
+      }));
+      added++;
+    }
+    return added;
+  }
+
   /** Called under both polling and mutation leases, after run reconciliation. */
   reserveRetry(receiptId: string): AutomationReceipt | undefined {
     const current = [...this.latestReceipts().values()].find(row => row.receiptId === receiptId);
@@ -440,7 +464,8 @@ export class AutomationStore {
   compact(): void {
     const cutoff = this.now().getTime() - RETENTION_MS;
     const latest = [...this.latestReceipts().values()].filter(
-      (row) => Date.parse(row.updatedAt) >= cutoff || (this.get(row.automationId)?.kind === 'tracker'),
+      // A fan-out item's receipt is its "already has a task" memory: dropping it would relaunch it.
+      (row) => Date.parse(row.updatedAt) >= cutoff || (this.get(row.automationId)?.kind === 'tracker') || row.eventId.startsWith(ITEM_EVENT_PREFIX),
     );
     this.rewriteNdjson(RECEIPTS, latest);
     const logs = this.logRows();

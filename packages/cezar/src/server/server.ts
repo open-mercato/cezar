@@ -154,6 +154,8 @@ import { automationTemplatesOf } from '../automations/templates.ts';
 import { canonicalJson, exportAutomations, planAutomationImport } from '../transfer/automations-file.ts';
 import { changedPin, createPrepareExecutor, pinPrepare, prepareBaseRef, prepareFilesNow, sweepPrepareWorktrees } from '../automations/prepare.ts';
 import { PrepareLifecycle, samePrepareRun, sweepPreparePreviews } from '../automations/prepare-lifecycle.ts';
+import { combineRoutines } from '../automations/combine.ts';
+import { routineIdOf, type CombineGoalRoutinesInput, type CombineGoalRoutinesResponse } from '@open-mercato/cezar-contract';
 import { AGENT_HEADER, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { applyConfigBundle, buildConfigBundle, planConfigBundle, projectRemote, type BundleEnv } from '../transfer/config-bundle.ts';
 import { automationEditableSchema, automationInputIssue, automationKindIssue, oncePassedIssue, prepareIssue, type AutomationEditableBody } from '../automations/validate-input.ts';
@@ -903,7 +905,7 @@ function launchFailedMessage(outcome: { reason?: string }): string {
 
 const SCRIPT_AGENT_REFUSAL = 'An agent cannot enable an automation that runs a script: it stays paused until you enable it in the cockpit.';
 const SCRIPT_APPROVAL_REQUIRED = 'Enable this automation in the local cockpit to approve its script before running it.';
-const withoutPins = <T extends { pins?: unknown }>(prepare: T): Omit<T, 'pins'> => { const { pins: _pins, ...rest } = prepare; return rest; };
+const withoutPins = <T extends { pins?: unknown; pinsByProject?: unknown }>(prepare: T): Omit<T, 'pins' | 'pinsByProject'> => { const { pins: _pins, pinsByProject: _byProject, ...rest } = prepare; return rest; };
 function clearScriptChange(store: ProjectContext['automationStore'], id: string): void {
   if (store.state(id)?.scriptChange) store.setState(id, (state) => ({ ...state, scriptChange: undefined }));
 }
@@ -5345,7 +5347,7 @@ export function createAppParts(deps: ServerDeps) {
     if (passedIssue) return { error: passedIssue, status: 409 };
     let automation: AutomationDefinition;
     try {
-      const prepare = current.prepare && !options.resume ? await approveScript(project, current.prepare) : undefined;
+      const prepare = current.prepare && !options.resume ? await approveScriptAcross(project, current.prepare, current.projects) : undefined;
       if (review) {
         const reviewedPins = new Map(review.pins.map(pin => [pin.path, pin.sha256]));
         if (store.get(id)?.revision !== review.revision || !prepare?.pins || reviewedPins.size !== review.pins.length
@@ -5378,6 +5380,24 @@ export function createAppParts(deps: ServerDeps) {
     return { automation };
   };
 
+  /** Approve a script in every project the routine covers: the storing project's pins, and each other's. */
+  const approveScriptAcross = async (project: ProjectContext, prepare: Parameters<typeof pinPrepare>[0], projects: readonly string[] | undefined) => {
+    const pinned = await approveScript(project, prepare);
+    const others = (projects ?? []).filter((id) => id !== project.id);
+    if (!others.length) return pinned;
+    const pinsByProject: Record<string, NonNullable<typeof pinned.pins>> = {};
+    for (const id of others) {
+      const target = await automationContextById(id);
+      if (!target) throw new Error(`Project ${id} is not available to approve the script there.`);
+      pinsByProject[id] = (await approveScript(target, prepare)).pins ?? [];
+    }
+    return { ...pinned, pinsByProject };
+  };
+  /** Another project of the workspace, for a routine across projects (spec 2026-12-16-multi-project-automations). */
+  const automationContextById = async (projectId: string): Promise<ProjectContext | undefined> => {
+    const bootId = await resolveBootProject();
+    return projectId === bootId ? bootContext : await contexts.context(projectId).catch(() => undefined);
+  };
   /** The schedule runner's view of a project: the store, the zone, and a launcher onto its RunManager. */
   const scheduleHandle = (project: Parameters<typeof emitAutomationChange>[0]) => ({
     deferredHoldUntil,
@@ -5390,7 +5410,19 @@ export function createAppParts(deps: ServerDeps) {
       launchScheduledRun({ root: project.root, manager: project.manager, store: project.store, definition, occurrence, receiptId, projectName: basename(project.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled: capabilities().dispatch }),
     onChange: (automationId: string, revision: number) => emitAutomationChange(project, automationId, revision),
     inFlightRun: (automationId: string) => automationInFlightRun(project.store.listRuns(), automationId),
-    prepare: createPrepareExecutor({ root: project.root, dataDir: project.automationStore.dataDir, baseRef: () => scriptBaseRef(project) }),
+    // A fan-out item's task starts in the project whose script printed it, with that project's skills.
+    launchItem: async (definition: Parameters<typeof launchScheduledRun>[0]['definition'], occurrence: Parameters<typeof launchScheduledRun>[0]['occurrence'], receiptId: string, projectId: string) => {
+      const target = projectId === project.id ? project : await automationContextById(projectId);
+      if (!target) throw new Error(`project ${projectId} is not available`);
+      return launchScheduledRun({ root: target.root, manager: target.manager, store: target.store, definition, occurrence, receiptId, projectName: basename(target.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled: capabilities().dispatch });
+    },
+    prepare: createPrepareExecutor({
+      root: project.root, dataDir: project.automationStore.dataDir, baseRef: () => scriptBaseRef(project), projectId: project.id,
+      resolveProject: async (projectId: string) => {
+        const target = await automationContextById(projectId);
+        return target && { root: target.root, dataDir: target.automationStore.dataDir, baseRef: () => scriptBaseRef(target) };
+      },
+    }),
     prepareLifecycle,
   });
 
@@ -5698,7 +5730,12 @@ export function createAppParts(deps: ServerDeps) {
       if (promptIssue) return c.json({ error: promptIssue }, 400);
       const accountIssue = await automationAccountIssue(c.get('project').root, parsed.data.task);
       if (accountIssue) return c.json({ error: accountIssue }, 400);
-      const { expectedRevision, ...body } = parsed.data;
+      const { expectedRevision, ...sent } = parsed.data;
+      // A routine across projects keeps its per-item tasks through an editor that does not know them (spec 2026-12-16).
+      const fanOut = current.prepare?.fanOut;
+      const body = sent.prepare && fanOut && sent.prepare.fanOut === undefined
+        ? { ...sent, prepare: { ...sent.prepare, fanOut, output: 'json' as const, ...(current.prepare?.maxItemsPerRound ? { maxItemsPerRound: current.prepare.maxItemsPerRound } : {}) } }
+        : sent;
       // Prepare scripts (spec 2026-12-15-automation-prepare-scripts § Safety): only the local cockpit
       // writes one; enabling or changing an enabled one approves it as it is now, pinning its files.
       const prepareChanged = canonicalJson(body.prepare ?? null) !== canonicalJson(current.prepare ? withoutPins(current.prepare) : null);
@@ -5713,8 +5750,8 @@ export function createAppParts(deps: ServerDeps) {
       const approving = Boolean(body.prepare) && enabledAfter && (enabling || prepareChanged);
       try {
         const prepare = !body.prepare ? undefined
-          : approving ? await approveScript(c.get('project'), body.prepare)
-            : !prepareChanged && current.prepare?.pins ? { ...body.prepare, pins: current.prepare.pins }
+          : approving ? await approveScriptAcross(c.get('project'), body.prepare, current.projects)
+            : !prepareChanged && current.prepare?.pins ? { ...body.prepare, pins: current.prepare.pins, ...(current.prepare.pinsByProject ? { pinsByProject: current.prepare.pinsByProject } : {}) }
               : body.prepare;
         const input = { ...body, prepare, enabled: enabledAfter };
         // Match the scanner's checkpoint identity: association and effective event selection.
@@ -11209,6 +11246,40 @@ export function createAppParts(deps: ServerDeps) {
     return !('error' in result);
   };
 
+  /** Combine (spec 2026-12-16-multi-project-automations § 6): one routine for the goal, the originals paused, never deleted. */
+  const combineGoalRoutines = async (managerId: string, goalId: string, input: CombineGoalRoutinesInput): Promise<CombineGoalRoutinesResponse | { error: string; status: 400 | 403 | 404 | 409 }> => {
+    const manager = managerStore.get(managerId);
+    if (!manager) return { error: 'manager not found', status: 404 };
+    const goal = goalsStore.get(managerId, goalId);
+    if (!goal) return { error: 'goal not found', status: 404 };
+    if (!scriptWritesAllowed()) return { error: SCRIPT_REMOTE_REFUSAL, status: 409 };
+    const contextsById = new Map<string, ProjectContext>();
+    const result = await combineRoutines(input.routineIds, input.script, {
+      refs: goal.routineRefs.flatMap((ref) => ref.kind === 'automation' ? [{ routineId: routineIdOf(ref), projectId: ref.projectId, automationId: ref.automationId }] : []),
+      inScope: (projectId) => manager.projects === 'all' || manager.projects.includes(projectId),
+      project: async (projectId) => {
+        const ctx = await automationContextById(projectId);
+        if (!ctx) return undefined;
+        contextsById.set(projectId, ctx);
+        return {
+          projectId, dataDir: ctx.dataDir, store: ctx.automationStore,
+          runs: () => ctx.store.listPersistedRuns(),
+          repoUrl: async () => {
+            const remote = parseRemote((await getRepoInfo(ctx.root))?.remote ?? '');
+            return remote ? `https://${remote.host}/${remote.owner}/${remote.repo}` : undefined;
+          },
+        };
+      },
+      pause: (project, id) => { const ctx = contextsById.get(project.projectId); if (ctx) pauseAutomation(ctx, id); },
+      editable: editableAutomation,
+      unlink: (routineId) => { goalsStore.unlinkRoutine(managerId, goalId, routineId, new Date().toISOString()); },
+      link: (ref) => { goalsStore.linkRoutine(managerId, goalId, { kind: 'automation', ...ref }, new Date().toISOString()); },
+      changed: (project, id, revision) => { const ctx = contextsById.get(project.projectId); if (ctx) emitAutomationChange(ctx, id, revision); },
+    });
+    if (!('error' in result)) automationsChanged();
+    return result;
+  };
+
   const reviewTaskQuestions = deps.questionProviders?.task ?? taskQuestions;
   const reviewPostingTask = deps.reviewPublishTask ?? createReviewPublishTask(
     undefined, undefined, undefined, () => isLocalReviewTrial() && /^[a-f0-9]{64}$/.test(deps.devReviewSecret ?? ''),
@@ -11610,6 +11681,7 @@ export function createAppParts(deps: ServerDeps) {
     projectSources: goalProjectSources,
     routineChecklist,
     setAutomationEnabled: setGoalAutomationEnabled,
+    combineRoutines: combineGoalRoutines,
     onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
     goalWriteRefusal: (managerId, token) => managerEngine.goalWriteRefusal(managerId, token),
     goalCreatedByTurn: (managerId, goal, token, fromMessage, opening) => managerEngine.goalCreatedByTurn(managerId, goal, token, fromMessage, opening),
@@ -12058,12 +12130,13 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
     handle: (projectId, store): ProjectAutomationHandle | undefined => {
       const project = automationProjects.get(projectId);
       if (!project) return undefined;
-      const contextOf = async () => {
+      const sharedContextOf = async (id: string) => {
         const bootId = deps.bootProjectId ?? 'default';
-        return projectId === bootId
+        return id === bootId
           ? { root: deps.repoRoot, manager: deps.manager, store: deps.store }
-          : await sharedContexts.context(projectId);
+          : await sharedContexts.context(id);
       };
+      const contextOf = () => sharedContextOf(projectId);
       const dispatchEnabled = resolveCapabilities(process.env, deps.bindHost).dispatch;
       return {
         projectId,
@@ -12097,7 +12170,17 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
           const context = await contextOf();
           return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled });
         },
-        prepareSchedule: createPrepareExecutor({ root: project.root, dataDir: join(project.root, '.ai/cezar'), baseRef: async () => prepareBaseRef(project.root, (await loadConfig(project.root)).baseBranch) }),
+        launchScheduleItem: async (definition, occurrence, receiptId, targetId) => {
+          const context = targetId === projectId ? await contextOf() : await sharedContextOf(targetId);
+          return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled });
+        },
+        prepareSchedule: createPrepareExecutor({
+          root: project.root, dataDir: join(project.root, '.ai/cezar'), baseRef: async () => prepareBaseRef(project.root, (await loadConfig(project.root)).baseBranch), projectId,
+          resolveProject: async (targetId) => {
+            const root = targetId === (deps.bootProjectId ?? 'default') ? deps.repoRoot : automationCoordinator.root(targetId);
+            return root === undefined ? undefined : { root, dataDir: join(root, '.ai/cezar'), baseRef: async () => prepareBaseRef(root, (await loadConfig(root)).baseBranch) };
+          },
+        }),
         prepareLifecycle,
         launchTracker: async (definition, candidate, receiptId) => {
           const context = await contextOf();

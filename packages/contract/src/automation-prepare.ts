@@ -15,6 +15,10 @@ export const PREPARE_TIMEOUT_MIN_SEC = 5;
 export const PREPARE_OUTPUT_DEFAULT_KB = 8;
 export const PREPARE_OUTPUT_MAX_KB = 20;
 
+/** Fan-out (spec 2026-12-16-multi-project-automations § 5): tasks per round, default and ceiling. */
+export const PREPARE_ITEMS_DEFAULT_PER_ROUND = 5;
+export const PREPARE_ITEMS_MAX_PER_ROUND = 25;
+
 /** When the agent starts after the script. `never` is a script-only automation. */
 export const PREPARE_AGENT_WHEN = ['output', 'failure', 'always', 'never'] as const;
 export const prepareAgentWhenSchema = z.enum(PREPARE_AGENT_WHEN);
@@ -58,6 +62,11 @@ const prepareInputObject = z.object({
   /** Plain values only: secrets never go in a definition. */
   env: z.record(envName, z.string().max(4_000)).refine((env) => Object.keys(env).length <= 50, 'at most 50 env entries').optional(),
   agentWhen: prepareAgentWhenSchema.optional(),
+  /** `items`: the JSON stdout is a list of items, and each new item starts its own task in its
+   *  own project (spec 2026-12-16-multi-project-automations § 5). Needs `output: 'json'`. */
+  fanOut: z.enum(['items']).optional(),
+  /** With `fanOut`: at most this many tasks start per round, across projects; the rest wait. */
+  maxItemsPerRound: z.number().int().min(1).max(PREPARE_ITEMS_MAX_PER_ROUND).optional(),
 });
 export type PrepareInput = z.infer<typeof prepareInputObject>;
 
@@ -70,6 +79,8 @@ export const prepareInputSchema: z.ZodType<PrepareInputFields, PrepareInputField
 export const automationPrepareSchema = prepareInputObject.extend({
   /** Present after approval, even when the command names no repository files. */
   pins: z.array(preparePinSchema).max(20).optional(),
+  /** A routine across projects: the pins of every covered project but the one that stores it. */
+  pinsByProject: z.record(z.string().min(1).max(200), z.array(preparePinSchema).max(20)).optional(),
 });
 export type AutomationPrepare = z.infer<typeof automationPrepareSchema>;
 /** An empty pins array also records approval for a command without named repository files. */
@@ -110,10 +121,57 @@ export function prepareStartsAgent(verdict: PrepareVerdict, when: PrepareAgentWh
 /** The placeholders a prepare automation's prompt may name, on top of the schedule ones. */
 export const PREPARE_PLACEHOLDERS = ['script.output', 'script.exitCode', 'script.summary', 'script.durationSec'] as const;
 export const PREPARE_JSON_PLACEHOLDER_RE = /^script\.json\.[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$/;
+/** `{{item.pr}}`, `{{item.vars.package}}`: one fan-out item's own fields. */
+export const PREPARE_ITEM_PLACEHOLDER_RE = /^item\.[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$/;
 
 export function isPreparePlaceholder(key: string): boolean {
-  return (PREPARE_PLACEHOLDERS as readonly string[]).includes(key) || PREPARE_JSON_PLACEHOLDER_RE.test(key);
+  return (PREPARE_PLACEHOLDERS as readonly string[]).includes(key) || PREPARE_JSON_PLACEHOLDER_RE.test(key) || PREPARE_ITEM_PLACEHOLDER_RE.test(key);
 }
+
+/** One fan-out item, as the script printed it, with the key that dedupes it. */
+export interface PrepareItem {
+  key: string;
+  title?: string;
+  url?: string;
+  pr?: number;
+  data: Record<string, unknown>;
+}
+
+const ITEM_KEY_MAX = 200;
+const ITEMS_MAX = 100;
+
+/**
+ * Read a fan-out script's JSON: a list, or `{items: [...]}`; a single object is a one-item list.
+ * The key is the item's `key`, else its `url`, else `#<pr>` (or `#<number>`). An item without
+ * any of them is dropped: it cannot be deduped, so it would start a task every round.
+ */
+export function prepareItems(json: unknown): PrepareItem[] {
+  const list = Array.isArray(json) ? json
+    : json && typeof json === 'object' && Array.isArray((json as { items?: unknown }).items) ? (json as { items: unknown[] }).items
+      : json && typeof json === 'object' ? [json] : [];
+  const out: PrepareItem[] = [];
+  const seen = new Set<string>();
+  for (const raw of list.slice(0, ITEMS_MAX)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const data = raw as Record<string, unknown>;
+    const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
+    const number = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : undefined);
+    const pr = number(data.pr) ?? number(data.number);
+    const url = text(data.url);
+    const key = (text(data.key) ?? (typeof data.key === 'number' ? String(data.key) : undefined) ?? url ?? (pr !== undefined ? `#${pr}` : undefined))?.slice(0, ITEM_KEY_MAX);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const title = text(data.title);
+    out.push({ key, ...(title ? { title: title.slice(0, 300) } : {}), ...(url ? { url } : {}), ...(pr !== undefined ? { pr } : {}), data });
+  }
+  return out;
+}
+
+/**
+ * The self-review template (spec § 6): every open, non-draft PR by the signed-in user whose
+ * checks all passed, one item each, keyed by its URL. `gh`'s own `--jq`, so no `jq` is needed.
+ */
+export const SELF_REVIEW_PREPARE_COMMAND = String.raw`gh pr list --author @me --state open --limit 100 --json number,title,url,isDraft,statusCheckRollup --jq '[.[] | select(.isDraft | not) | select([.statusCheckRollup[]? | (.conclusion // .state)] | all(. == "SUCCESS" or . == "SKIPPED" or . == "NEUTRAL")) | {key: .url, pr: .number, number: .number, url: .url, title: ("Self-review #\(.number): \(.title)")}]'`;
 
 /** `{{script.json.items.0.url}}`: walk the parsed stdout; `length` of an array is its size. */
 export function prepareJsonValue(data: unknown, path: string): string {
