@@ -125,12 +125,12 @@ describe('configuration bundle', () => {
   it('round-trips into a project matched by remote, landing automations paused', async () => {
     process.env.CEZ_HOME = homeA;
     const a = project();
-    writeJson(join(a.root, '.ai/cezar/config.json'), { defaultRunner: 'codex', branchNaming: 'feat/<slug>', landing: 'auto', worktreeLifecycle: { afterCreate: [], beforeRemove: [] } });
+    writeJson(join(a.root, '.ai/cezar/config.json'), { defaultRunner: 'codex', agentTimeoutMs: 5_400_000, branchNaming: 'feat/<slug>', landing: 'auto', worktreeLifecycle: { afterCreate: [], beforeRemove: [] } });
     writeJson(join(a.root, '.ai/cezar/ui-state.json'), { promptTemplates: [{ id: 't1', label: 'Fix', text: 'Fix it' }], unrelated: true });
     AutomationStore.open(join(a.root, '.ai/cezar')).create({ name: 'Nightly', enabled: true, kind: 'schedule', schedule: { type: 'daily', hour: 4 }, task: { prompt: 'tidy' } });
     writeJson(join(homeA, 'config.json'), { systemPrompt: 'Be brief' });
     const bundle = configBundleSchema.parse(JSON.parse(JSON.stringify(await buildConfigBundle([a], envFor(homeA)))));
-    expect(bundle.projects[0]!.config).toEqual({ defaultRunner: 'codex', branchNaming: 'feat/<slug>' });
+    expect(bundle.projects[0]!.config).toEqual({ defaultRunner: 'codex', agentTimeoutMs: 5_400_000, branchNaming: 'feat/<slug>' });
 
     process.env.CEZ_HOME = homeB;
     const b = project('mine');
@@ -142,7 +142,7 @@ describe('configuration bundle', () => {
     const applied = await applyConfigBundle(plan);
     expect(applied).toHaveLength(4);
     expect(readJson(join(homeB, 'config.json')).systemPrompt).toBe('Be brief');
-    expect(readJson(join(b.root, '.ai/cezar/config.json'))).toEqual({ defaultRunner: 'codex', branchNaming: 'feat/<slug>' });
+    expect(readJson(join(b.root, '.ai/cezar/config.json'))).toEqual({ defaultRunner: 'codex', agentTimeoutMs: 5_400_000, branchNaming: 'feat/<slug>' });
     expect(readJson(join(b.root, '.ai/cezar/ui-state.json')).promptTemplates).toEqual([{ id: 't1', label: 'Fix', text: 'Fix it' }]);
     const imported = AutomationStore.open(join(b.root, '.ai/cezar')).list();
     expect(imported).toEqual([expect.objectContaining({ name: 'Nightly', enabled: false })]);

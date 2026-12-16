@@ -4,6 +4,13 @@ import { runnerSchema } from './health.ts';
 import { stepSecretsSchema } from './secrets.ts';
 
 /**
+ * Upper bound for an agent step's `timeoutMs` (24 h). Mirrors `AGENT_TIMEOUT_MAX_MS`
+ * in packages/cezar/src/core/agent-runner.ts - the contract stays Node-free, so it
+ * cannot import it. Change both together.
+ */
+const AGENT_STEP_TIMEOUT_MAX_MS = 24 * 60 * 60_000;
+
+/**
  * The WORKFLOWS family: the chain catalog, the save/parse routes, and the planner.
  *
  * This file must NOT import `./runs.ts`: the run record embeds a workflow definition
@@ -25,6 +32,14 @@ export const workflowStepDefSchema = z
   .object({
     id: z.string().min(1),
     name: z.string().optional(),
+    /** Time limit in ms, on either kind of step; the per-kind bounds are refined below.
+     *  - agent step (#880): a window without any output; `0` disables it, at most 24 h. Wins over
+     *    the repo's `agentTimeoutMs`, which wins over the runner's built-in 30 minutes. The final
+     *    interactive step has no time limit at all (the idle timer rules), so it ignores this.
+     *  - check step (#1182): kill the check's whole process tree and fail the step after this long
+     *    (default 30 min). Capped at the largest delay `setTimeout` honours; above it Node fires
+     *    after 1 ms. */
+    timeoutMs: z.number().int().min(0).max(2_147_483_647).optional(),
     // agent step
     prompt: z.string().optional(),
     skill: z.string().optional(),
@@ -37,9 +52,6 @@ export const workflowStepDefSchema = z
     bashAllowlist: z.array(z.string()).optional(),
     // check step
     command: z.string().optional(),
-    /** Kill the check's whole process tree and fail the step after this long (default 30 min).
-     *  Capped at the largest delay `setTimeout` honours; above it Node fires after 1 ms. */
-    timeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
     onFail: z
       .object({
         retry: z.string().min(1),
@@ -55,8 +67,11 @@ export const workflowStepDefSchema = z
   .refine((s) => Boolean(s.command) !== Boolean(s.prompt ?? s.skill), {
     message: 'a step is either an agent step (prompt/skill) or a check step (command), not both',
   })
-  .refine((s) => s.timeoutMs === undefined || Boolean(s.command), {
-    message: 'timeoutMs applies only to a check step (command)',
+  .refine((s) => !s.command || s.timeoutMs !== 0, {
+    message: 'timeoutMs on a check step must be positive (0, no limit, is for agent steps only)',
+  })
+  .refine((s) => Boolean(s.command) || (s.timeoutMs ?? 0) <= AGENT_STEP_TIMEOUT_MAX_MS, {
+    message: 'timeoutMs on an agent step is at most 24 h (86400000)',
   })
   .refine((s) => !s.secrets || Boolean(s.command), {
     message: 'secrets: is for check steps only — an agent step never receives a secret',
@@ -112,6 +127,7 @@ export const workflowGraphNodeSchema = z.discriminatedUnion('type', [
     runner: runnerSchema.optional(),
     allowedTools: z.array(z.string()).optional(),
     bashAllowlist: z.array(z.string()).optional(),
+    timeoutMs: z.number().int().min(0).max(AGENT_STEP_TIMEOUT_MAX_MS).optional(),
     verdicts: z.array(verdictName).min(1).optional(),
     session: z.object({ continue: nodeId }).optional(),
     review: z.boolean().optional(),

@@ -221,6 +221,7 @@ import { UiEventSink } from '../runs/ui-event-sink.ts';
 import { outsideRelayScope } from '../relay/scope.ts';
 import type { UiEvent } from '../core/ui-events.ts';
 import {
+  agentStepTimeoutMs,
   chainStepNote,
   DEFAULT_ALLOWED_TOOLS,
   retryableExit,
@@ -8836,6 +8837,7 @@ export class RunManager {
       emit,
       taskBackend,
       extraSystemPrompt,
+      agentTimeoutMs: config.agentTimeoutMs,
       startImages,
       startAttachments,
       // #1300: a usage-limit resume re-enters the interrupted agent or its repair checkpoint.
@@ -8951,6 +8953,8 @@ export class RunManager {
       emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void;
       taskBackend: RunnerId;
       extraSystemPrompt: string | undefined;
+      /** The repo's `agentTimeoutMs` (#880), the fallback for an agent node without its own. */
+      agentTimeoutMs: number | undefined;
       startImages: ContentBlock[] | undefined;
       startAttachments: PersistedAttachment[];
       /** The walk so far, when this run is being RESUMED after a restart (`graphState.cursor`). */
@@ -8959,7 +8963,7 @@ export class RunManager {
       usageLimitResume?: StepState;
     },
   ): Promise<string | null> {
-    const { input, skills, emit, taskBackend, extraSystemPrompt } = ctx;
+    const { input, skills, emit, taskBackend, extraSystemPrompt, agentTimeoutMs } = ctx;
     let { startImages } = ctx;
     const { startAttachments } = ctx;
     // Resume only onto a node this graph still has; anything else starts the walk afresh.
@@ -9096,7 +9100,7 @@ export class RunManager {
         allowedTools: toolsStep?.allowedTools,
         bashAllowlist: toolsStep?.bashAllowlist,
         prompt: `Continue by fixing the failed check "${label}" in this worktree before verification runs again.\n\n{{task}}`,
-      }, input, skills, this.store.redactRunText(runId, output), false, emit, startImages, taskBackend, extraSystemPrompt, undefined, startAttachments, {
+      }, input, skills, this.store.redactRunText(runId, output), false, emit, startImages, taskBackend, extraSystemPrompt, agentStepTimeoutMs(toolsStep ?? {}, agentTimeoutMs, false), undefined, startAttachments, {
         resumeSessionId,
         usageLimitResume: interrupted,
         savedTools,
@@ -9209,7 +9213,7 @@ export class RunManager {
           persistWalk();
           this.store.flush();
           const applied = await this.applyGateInstructions(graph, runId, state, node, instructions, outputs, {
-            input, skills, emit, taskBackend, extraSystemPrompt,
+            input, skills, emit, taskBackend, extraSystemPrompt, agentTimeoutMs,
           });
           if (state.cancelled) return null;
           if (applied === 'finished') {
@@ -9277,6 +9281,7 @@ export class RunManager {
           startImages,
           taskBackend,
           extraSystemPrompt,
+          agentStepTimeoutMs(rendered, agentTimeoutMs, isTerminalAgent(graph, node.id)),
           stepIdx >= 0 ? chainStepNote(workflow.steps, stepIdx) : undefined,
           startAttachments,
           { ...session, lastTurn, portableContext, workflowAgent: agent },
@@ -9318,6 +9323,7 @@ export class RunManager {
               undefined,
               taskBackend,
               extraSystemPrompt,
+              agentStepTimeoutMs(rendered, agentTimeoutMs, false),
               undefined,
               [],
               { resumeSessionId: own, lastTurn, workflowAgent: agent },
@@ -10252,9 +10258,10 @@ export class RunManager {
       emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void;
       taskBackend: RunnerId;
       extraSystemPrompt: string | undefined;
+      agentTimeoutMs: number | undefined;
     },
   ): Promise<null | 'finished' | 'declined' | { failed: string }> {
-    const { input, skills, emit, taskBackend, extraSystemPrompt } = ctx;
+    const { input, skills, emit, taskBackend, extraSystemPrompt, agentTimeoutMs } = ctx;
     const steps = this.store.getRun(runId)?.steps ?? [];
     const worker = graph.nodes.find(
       (n): n is Extract<GraphNode, { type: 'agent' }> =>
@@ -10289,7 +10296,8 @@ export class RunManager {
     const lastTurn = { text: '' };
     const failure = await this.runAgentStep(
       runId, state, step, agent ? { ...input, model: undefined, reasoningEffort: undefined } : input,
-      skills, null, false, emit, undefined, taskBackend, extraSystemPrompt, undefined, [],
+      skills, null, false, emit, undefined, taskBackend, extraSystemPrompt,
+      agentStepTimeoutMs(step, agentTimeoutMs, false), undefined, [],
       { resumeSessionId, lastTurn, workflowAgent: agent },
     );
     if (state.cancelled || state.finishRequested || state.askPark === 'abandoned') return 'finished';
@@ -10468,6 +10476,9 @@ export class RunManager {
     images: ContentBlock[] | undefined,
     taskBackend: RunnerId,
     extraSystemPrompt: string | undefined,
+    /** The step's resolved time limit (`agentStepTimeoutMs`, #880): `0` for the
+     *  interactive step, `undefined` to keep the runner's built-in default. */
+    timeoutMs: number | undefined,
     /** The chain-boundary note for this step (#410), or undefined when the
      *  workflow has a single agent step and there is no boundary to explain. */
     chainNote: string | undefined,
@@ -11021,17 +11032,18 @@ export class RunManager {
           resume,
           // Interactive sessions have no runner timeout — the idle timer rules.
           //
-          // A non-final step keeps the runner's timeout (`DEFAULT_RUN_TIMEOUT_MS`
-          // of silence, with a hard ceiling behind it — cf2191f1) even though it
-          // may now park on a `CEZ:ASK` and sit open waiting for an answer (#917).
-          // Dropping it for every intermediate step is the
+          // A non-final step keeps the runner's timeout - the step's `timeoutMs`,
+          // else the repo's `agentTimeoutMs`, else `DEFAULT_RUN_TIMEOUT_MS` (#880),
+          // as a window of silence with a hard ceiling behind it (cf2191f1) -
+          // even though it may now park on a `CEZ:ASK` and sit open waiting for
+          // an answer (#917). Dropping it for every intermediate step is the
           // wrong trade: it would leave a runaway step with nothing to stop it,
           // to buy a park that is bounded by the 15-minute idle timer first in
           // all but the longest steps. What matters is that neither expiry can
           // strand the run — both close the session, and a park whose session
           // closed unanswered settles as `failed` with a Continue button (see
           // the `askPark` branch in `execute`), never as a run stuck `waiting`.
-          timeoutMs: interactive ? 0 : undefined,
+          timeoutMs,
         },
         (event) => { noteAgentOutput(state, event); planUsage?.event(event); onEvent(event); },
         {

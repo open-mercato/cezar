@@ -151,11 +151,26 @@ describe('request validation bounds (#429)', () => {
     expect(saved?.steps[0]?.timeoutMs).toBe(600_000);
   });
 
-  it('rejects a timeoutMs on an agent step with a 400', async () => {
+  it('round-trips an agent step’s timeoutMs, including 0 for no limit (#880)', async () => {
     const res = await postJson('/api/v1/workflows', {
-      name: 'bad-step',
-      steps: [{ id: 'work', prompt: '{{task}}', timeoutMs: 600_000 }],
+      name: 'long-agent',
+      steps: [
+        { id: 'work', prompt: '{{task}}', timeoutMs: 5_400_000 },
+        { id: 'review', prompt: 'review {{task}}', timeoutMs: 0 },
+      ],
     });
+    expect(res.status).toBe(201);
+    const listed = await apiRequest(app, '/api/v1/workflows');
+    const body = (await listed.json()) as { workflows: WorkflowDef[] };
+    const saved = body.workflows.find((w) => w.name === 'long-agent');
+    expect(saved?.steps.map((s) => s.timeoutMs)).toEqual([5_400_000, 0]);
+  });
+
+  it.each([
+    ['an agent step above 24 h', { id: 'work', prompt: '{{task}}', timeoutMs: 86_400_001 }],
+    ['a check step set to 0', { id: 'verify', command: 'npm test', timeoutMs: 0 }],
+  ])('rejects a timeoutMs on %s with a 400', async (_label, step) => {
+    const res = await postJson('/api/v1/workflows', { name: 'bad-step', steps: [step] });
     expect(res.status).toBe(400);
     expect(((await res.json()) as { error: string }).error).toContain('timeoutMs');
   });
