@@ -27,6 +27,7 @@ import type {
   Routine as ReadModelRoutine,
   RoutineResult,
   RoutineRunDestination,
+  RoutinesResponse,
   WorkflowsResponse,
 } from '@open-mercato/cezar-api-client'
 
@@ -534,16 +535,32 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
       await refresh()
       return id
     }),
-    setGoal: (routine, goalId) => run(async () => {
+    // Outside `run`: one row's move must not disable every other control. The row moves in the
+    // cache at once and rolls back on failure; the goal reads behind `refresh` (git and PR state
+    // per goal) settle in the background instead of holding the answer (item-86662e).
+    setGoal: async (routine, goalId) => {
       if (routine.goalId === goalId) return
-      if (routine.goalId) await unlinkRoutineFromGoal(workspace.id, routine.goalId, routine.id)
-      if (goalId) {
-        await linkRoutineToGoal(workspace.id, goalId, routine.source.kind === 'job'
-          ? { kind: 'manager-job', jobId: routine.source.job.id }
-          : { kind: 'automation', projectId: routine.source.projectId, automationId: routine.source.automationId, ...(routine.projectIds?.length ? { projectIds: routine.projectIds } : {}) })
+      const routinesKey = goalQueryKeys.routines(workspace.id).slice(0, 4)
+      await queryClient.cancelQueries({ queryKey: routinesKey })
+      const snapshot = queryClient.getQueriesData<RoutinesResponse>({ queryKey: routinesKey })
+      queryClient.setQueriesData<RoutinesResponse>({ queryKey: routinesKey }, (data) => data && {
+        ...data,
+        routines: data.routines.map((entry) => (entry.id === routine.id ? { ...entry, goalId } : entry)),
+      })
+      try {
+        if (routine.goalId) await unlinkRoutineFromGoal(workspace.id, routine.goalId, routine.id)
+        if (goalId) {
+          await linkRoutineToGoal(workspace.id, goalId, routine.source.kind === 'job'
+            ? { kind: 'manager-job', jobId: routine.source.job.id }
+            : { kind: 'automation', projectId: routine.source.projectId, automationId: routine.source.automationId, ...(routine.projectIds?.length ? { projectIds: routine.projectIds } : {}) })
+        }
+      } catch (error) {
+        for (const [key, data] of snapshot) queryClient.setQueryData(key, data)
+        throw error
+      } finally {
+        void refresh()
       }
-      await refresh()
-    }),
+    },
   }
 }
 

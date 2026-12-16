@@ -310,23 +310,26 @@ function Verdict({ data, needs, groups }: { data: WorkspaceRoutines; needs: numb
 
 /** A routine in no goal: file it under one, so the goal shows it and the tasks it starts. */
 export function AddToGoal({ routine, goals, actions }: { routine: Routine; goals: ReadonlyArray<{ id: string; title: string; done: boolean }>; actions: RoutineActions }) {
+  // This row's save only: the row moves at once (optimistic), and the picker says where it is going meanwhile.
+  const [adding, setAdding] = useState<{ id: string; title: string } | null>(null)
   const open = goals.filter((goal) => !goal.done)
   if (!open.length) return null
   return (
     <Select
       value=""
-      {...(actions.busy ? { disabled: true } : {})}
+      {...(adding ? { disabled: true } : {})}
       onValueChange={(goalId) => {
         const goal = open.find((candidate) => candidate.id === goalId)
         if (!goal) return
+        setAdding(goal)
         actions.setGoal(routine, goal.id).then(
           () => toast(`“${routine.title}” is in “${goal.title}”. The tasks it starts show there.`),
           (error: unknown) => toast(error instanceof Error ? error.message : 'Could not add it to the goal', { tone: 'danger' }),
-        )
+        ).finally(() => setAdding(null))
       }}
     >
-      <SelectTrigger size="sm" aria-label={`Add “${routine.title}” to a goal`} data-slot="routine-add-to-goal" className="max-w-[11rem] shrink-0 text-xs">
-        <SelectValue placeholder="Add to goal…" />
+      <SelectTrigger size="sm" aria-label={`Add “${routine.title}” to a goal`} aria-busy={adding ? true : undefined} data-slot="routine-add-to-goal" className="max-w-[11rem] shrink-0 text-xs">
+        {adding ? <span className="truncate">Adding to {adding.title}…</span> : <SelectValue placeholder="Add to goal…" />}
       </SelectTrigger>
       <SelectContent>
         {open.map((goal) => <SelectItem key={goal.id} value={goal.id}>{goal.title}</SelectItem>)}
