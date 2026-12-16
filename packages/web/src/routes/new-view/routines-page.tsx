@@ -310,23 +310,29 @@ function Verdict({ data, needs, groups }: { data: WorkspaceRoutines; needs: numb
 
 /** A routine in no goal: file it under one, so the goal shows it and the tasks it starts. */
 export function AddToGoal({ routine, goals, actions }: { routine: Routine; goals: ReadonlyArray<{ id: string; title: string; done: boolean }>; actions: RoutineActions }) {
+  // This row's save only (item-86662e). The list moves the row at once and keeps the move through
+  // refetches (`goalMove`); the local pick covers the moment before the list re-renders.
+  const [picked, setPicked] = useState<string | null>(null)
   const open = goals.filter((goal) => !goal.done)
+  const pendingId = routine.goalMove ? routine.goalMove.goalId : picked
+  const adding = routine.goalMove || picked ? { title: goals.find((goal) => goal.id === pendingId)?.title ?? 'its goal' } : null
   if (!open.length) return null
   return (
     <Select
       value=""
-      {...(actions.busy ? { disabled: true } : {})}
+      {...(adding ? { disabled: true } : {})}
       onValueChange={(goalId) => {
         const goal = open.find((candidate) => candidate.id === goalId)
         if (!goal) return
+        setPicked(goal.id)
         actions.setGoal(routine, goal.id).then(
           () => toast(`“${routine.title}” is in “${goal.title}”. The tasks it starts show there.`),
           (error: unknown) => toast(error instanceof Error ? error.message : 'Could not add it to the goal', { tone: 'danger' }),
-        )
+        ).finally(() => setPicked(null))
       }}
     >
-      <SelectTrigger size="sm" aria-label={`Add “${routine.title}” to a goal`} data-slot="routine-add-to-goal" className="max-w-[11rem] shrink-0 text-xs">
-        <SelectValue placeholder="Add to goal…" />
+      <SelectTrigger size="sm" aria-label={`Add “${routine.title}” to a goal`} aria-busy={adding ? true : undefined} data-slot="routine-add-to-goal" className="max-w-[11rem] shrink-0 text-xs">
+        {adding ? <span className="truncate">Adding to {adding.title}…</span> : <SelectValue placeholder="Add to goal…" />}
       </SelectTrigger>
       <SelectContent>
         {open.map((goal) => <SelectItem key={goal.id} value={goal.id}>{goal.title}</SelectItem>)}
@@ -477,6 +483,7 @@ function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: R
         <span className="block text-ui font-medium">
           {routine.title}
           {!routine.on && !routine.pending ? <span className="text-muted-foreground"> · paused</span> : null}
+          {routine.goalMove ? <span data-slot="routine-goal-moving" role="status" className="text-xs font-normal text-muted-foreground"> · {routine.goalMove.goalId ? 'adding to this goal…' : 'moving…'}</span> : null}
         </span>
         <RoutineLine routine={routine} actions={actions} />
         {attention ? <span className={cn('mt-0.5 inline-block text-xs', TONE_TEXT[attention.tone])}>{attention.short}</span> : null}
