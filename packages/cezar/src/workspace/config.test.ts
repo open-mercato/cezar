@@ -146,6 +146,21 @@ describe('workspace config', () => {
     expect(config.projectsDir).toBe('/tmp/projects');
   });
 
+  it('keeps agentDefaults.claudePermissionMode optional with no default, and degrades a bad value per key', async () => {
+    expect(defaultWorkspaceConfig().agentDefaults.claudePermissionMode).toBeUndefined();
+    for (const mode of ['manual', 'acceptEdits'] as const) {
+      write({ agentDefaults: { claudePermissionMode: mode, runner: 'codex' } });
+      expect((await loadWorkspaceConfig()).agentDefaults).toMatchObject({ claudePermissionMode: mode, runner: 'codex' });
+    }
+    // 'off' is a PROJECT-only word: globally it would mean "no default", which is simply absence.
+    for (const bad of ['off', 'auto', 7, null]) {
+      write({ agentDefaults: { claudePermissionMode: bad, runner: 'codex' } });
+      const config = await loadWorkspaceConfig();
+      expect(config.agentDefaults.claudePermissionMode).toBeUndefined();
+      expect(config.agentDefaults.runner).toBe('codex');
+    }
+  });
+
   it('takes zero-config roots from the environment while explicit stored values win', async () => {
     process.env.CEZ_BROWSE_ROOT = '~/source';
     process.env.CEZ_PROJECTS_DIR = '~/checkouts';

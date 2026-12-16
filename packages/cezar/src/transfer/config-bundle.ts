@@ -24,7 +24,7 @@ import { parseRemote } from '../git-remotes.ts';
 import { workspaceConfigPath } from '../paths.ts';
 import { readTrackerAssociation } from '../tracker-association.ts';
 import { uiStatePath } from '../ui-state.ts';
-import { atomicWriteJson, mergeWriteWorkspaceConfig, workspaceConfigSchema } from '../workspace/config.ts';
+import { atomicWriteJson, mergeWriteWorkspaceConfig, workspaceConfigSchema, type WorkspaceConfig } from '../workspace/config.ts';
 import { readLifecycleConfigRaw, withLifecycleConfigLock } from '../worktree-lifecycle/config.ts';
 import { atomicLifecycleWrite } from '../worktree-lifecycle/store.ts';
 import { canonicalJson, digestOf, exportAutomations, planAutomationImport, type AutomationImportPlan } from './automations-file.ts';
@@ -59,6 +59,7 @@ export const PROJECT_EXCLUDED: Record<string, string> = {
   memoryLimitMb: 'workspace-wide now (resources)',
   landing: 'auto-landing is a grant made on the machine that pushes',
   bypassPermissions: 'skipping permission prompts is a grant made on the machine that runs the agent',
+  claudePermissionMode: 'a permission posture is decided on the machine that runs the agent',
 };
 
 /** `host/owner/repo` — never the URL, which may carry `user:token@`. */
@@ -139,6 +140,26 @@ function portableRepoList(value: Json): Json {
 
 const REPO_LIST_KEYS = new Set(['skillsRepos', 'orgSkillsRepos']);
 
+/**
+ * `agentDefaults` keys a bundle never carries in either direction: a permission posture is decided on
+ * the machine that runs the agent (the same reason `PROJECT_EXCLUDED.claudePermissionMode` gives).
+ */
+const MACHINE_ONLY_AGENT_DEFAULTS = ['claudePermissionMode'] as const;
+
+/** `workspace` with the machine-only `agentDefaults` keys removed; an `agentDefaults` left empty by that goes too. */
+function withoutMachineOnlyDefaults<T extends Record<string, Json>>(workspace: T): T {
+  const defaults = workspace.agentDefaults;
+  if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) return workspace;
+  const kept: Record<string, Json> = { ...(defaults as Record<string, Json>) };
+  const hadAny = MACHINE_ONLY_AGENT_DEFAULTS.some((key) => key in kept);
+  for (const key of MACHINE_ONLY_AGENT_DEFAULTS) delete kept[key];
+  if (!hadAny) return workspace;
+  const out: Record<string, Json> = { ...workspace };
+  if (Object.keys(kept).length) out.agentDefaults = kept;
+  else delete out.agentDefaults;
+  return out as T;
+}
+
 /** The keys an export carries: portable repo lists, then the allowlist and owning-schema checks. */
 function exportable<K extends string>(raw: Record<string, Json>, keys: readonly K[], valid: (key: string, value: unknown) => boolean) {
   const portableRaw = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key, REPO_LIST_KEYS.has(key) ? portableRepoList(value) : value]));
@@ -185,7 +206,9 @@ export async function buildConfigBundle(
 ): Promise<ConfigBundle> {
   const now = options.now ?? new Date();
   const remoteOf = env.remoteOf ?? projectRemote;
-  const workspace = exportable(await readJsonObject(workspaceConfigPath()), WORKSPACE_KEYS, validWorkspaceValue);
+  // Strip the machine-only keys BEFORE validation: an invalid machine value must not make the whole
+  // `agentDefaults` fail its schema check and drop the portable keys beside it out of the export.
+  const workspace = exportable(withoutMachineOnlyDefaults(await readJsonObject(workspaceConfigPath())), WORKSPACE_KEYS, validWorkspaceValue);
   const bundleProjects = [];
   for (const project of projects) {
     const config = exportable(await readJsonObject(join(dataDirOf(project.root), 'config.json')), PROJECT_CONFIG_KEYS, validProjectValue);
@@ -281,8 +304,10 @@ export async function planConfigBundle(
     explicit ? explicit.has(id) : applicable && !runsCommands;
 
   if (bundle.workspace) {
-    const current = pick(await readJsonObject(workspaceConfigPath()), WORKSPACE_KEYS, () => true);
-    const { changes, set, issues } = keyChanges(bundle.workspace, current, input.resolutions?.workspace, validWorkspaceValue);
+    // Neither side's machine-only keys take part: not diffed, not fingerprinted, never set or cleared.
+    const current = withoutMachineOnlyDefaults(pick(await readJsonObject(workspaceConfigPath()), WORKSPACE_KEYS, () => true));
+    const incoming = withoutMachineOnlyDefaults(bundle.workspace as Record<string, Json>);
+    const { changes, set, issues } = keyChanges(incoming, current, input.resolutions?.workspace, validWorkspaceValue);
     const selected = choose('workspace', true, false);
     fingerprint.push(['workspace', current]);
     sections.push({ id: 'workspace', kind: 'workspace', selected, changes, runsCommands: false, issues });
@@ -463,7 +488,16 @@ export async function applyConfigBundle(plan: BundlePlan, hooks: ApplyHooks = {}
         const result = AutomationStore.open(dataDirOf(op.project.root)).importMany({ creates: op.plan.creates, replaces: op.plan.replaces });
         hooks.onAutomations?.(op.project.id, [...result.created, ...result.replaced]);
       } else {
-        await mergeWriteWorkspaceConfig((config) => { Object.assign(config, op.set); });
+        await mergeWriteWorkspaceConfig((config) => {
+          // `agentDefaults` is taken whole, minus what only this machine decides: the target's own stays.
+          const kept = Object.fromEntries(MACHINE_ONLY_AGENT_DEFAULTS.flatMap((key) => (
+            config.agentDefaults[key] === undefined ? [] : [[key, config.agentDefaults[key]]]
+          )));
+          Object.assign(config, op.set);
+          if (op.set.agentDefaults !== undefined) {
+            config.agentDefaults = { ...(op.set.agentDefaults as WorkspaceConfig['agentDefaults']), ...kept };
+          }
+        });
       }
       written += imagesOf(op);
       applied.push(op.sectionId);

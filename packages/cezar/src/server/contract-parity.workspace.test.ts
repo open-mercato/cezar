@@ -2,7 +2,13 @@ import type { InferRequestType, InferResponseType } from 'hono/client';
 import { hc } from 'hono/client';
 import type { JSONParsed, JSONValue } from 'hono/utils/types';
 import { describe, expect, it } from 'vitest';
-import { runnerSchema, workspaceConfigResponseSchema as workspaceConfigResponseValue } from '@open-mercato/cezar-contract';
+import {
+  configResponseSchema as configResponseValue,
+  runnerSchema,
+  setConfigInputSchema as setConfigInputValue,
+  setWorkspaceConfigInputSchema as setWorkspaceConfigInputValue,
+  workspaceConfigResponseSchema as workspaceConfigResponseValue,
+} from '@open-mercato/cezar-contract';
 import type { z } from 'zod';
 import type { brandingLogoUploadSchema } from './server.ts';
 import type {
@@ -383,6 +389,31 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
       'schema-is-wider',
       'route-is-wider',
     ]);
+  });
+
+  it('pins the Claude permission-mode vocabulary: machine = manual | acceptEdits, project adds off (input only)', () => {
+    // Machine default: optional on the wire (absent = no opinion); PUT may clear it with null, never with 'off'.
+    const response = workspaceConfigResponseValue.shape.agentDefaults;
+    expect(response.safeParse({}).success).toBe(true);
+    expect(response.safeParse({ claudePermissionMode: 'manual' }).success).toBe(true);
+    expect(response.safeParse({ claudePermissionMode: 'off' }).success).toBe(false);
+    for (const ok of ['manual', 'acceptEdits', null]) {
+      expect(setWorkspaceConfigInputValue.safeParse({ agentDefaults: { claudePermissionMode: ok } }).success, String(ok)).toBe(true);
+    }
+    for (const bad of ['off', 'auto']) {
+      expect(setWorkspaceConfigInputValue.safeParse({ agentDefaults: { claudePermissionMode: bad } }).success, bad).toBe(false);
+    }
+    // Project PUT: 'off' is the explicit opt-out; null deletes the key.
+    for (const ok of ['manual', 'acceptEdits', 'off', null]) {
+      expect(setConfigInputValue.safeParse({ claudePermissionMode: ok }).success, String(ok)).toBe(true);
+    }
+    expect(setConfigInputValue.safeParse({ claudePermissionMode: 'auto' }).success).toBe(false);
+    // Project GET: the EFFECTIVE mode (never 'off') plus whether the repo file holds an own key.
+    const shape = configResponseValue.shape;
+    expect(shape.claudePermissionMode.safeParse('off').success).toBe(false);
+    expect(shape.claudePermissionMode.safeParse(null).success).toBe(true);
+    expect(shape.claudePermissionModeOwn.safeParse(true).success).toBe(true);
+    expect(shape.claudePermissionModeOwn.safeParse(null).success).toBe(false);
   });
 
   it('names a default-model key for every runner', () => {

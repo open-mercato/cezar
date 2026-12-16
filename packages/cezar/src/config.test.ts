@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { RUNNER_IDS } from './core/agent-runner.ts';
+import { buildClaudeArgs } from './core/claude-cli-runner.ts';
 import { DEFAULT_SKILLS_REPOS, gatedSkillsRepos, loadConfig, resolveWorktreeRetention } from './config.ts';
 
 /**
@@ -385,6 +387,60 @@ describe('loadConfig machine-wide agent defaults', () => {
   it('degrades to the built-in default when the machine file is corrupt', async () => {
     writeFileSync(join(cezHome, 'config.json'), '{not json', 'utf8');
     expect((await loadConfig(repoRoot)).defaultRunner).toBe('claude');
+  });
+
+  describe('claudePermissionMode (global default, project override)', () => {
+    type Mode = 'manual' | 'acceptEdits' | undefined;
+    const modeOf = async () => (await loadConfig(repoRoot)).claudePermissionMode;
+
+    // [machine, repo file (undefined = no file), effective]
+    const matrix: Array<[string, unknown, unknown, Mode]> = [
+      ['neither side has an opinion', undefined, undefined, undefined],
+      ['machine manual, no repo file', 'manual', undefined, 'manual'],
+      ['machine acceptEdits, repo silent', 'acceptEdits', {}, 'acceptEdits'],
+      ['machine manual, repo acceptEdits: the repo wins', 'manual', { claudePermissionMode: 'acceptEdits' }, 'acceptEdits'],
+      ['project manual, machine silent', undefined, { claudePermissionMode: 'manual' }, 'manual'],
+      ['project off + machine manual: the explicit opt-out resolves to no mode', 'manual', { claudePermissionMode: 'off' }, undefined],
+      ['project off, machine silent', undefined, { claudePermissionMode: 'off' }, undefined],
+      ['invalid own value + machine manual: no opinion, the machine answers', 'manual', { claudePermissionMode: 'auto' }, 'manual'],
+      ['non-string own value + machine acceptEdits', 'acceptEdits', { claudePermissionMode: 7 }, 'acceptEdits'],
+      ['an invalid machine value is no opinion', 'auto', {}, undefined],
+    ];
+    it.each(matrix)('%s', async (_name, machineMode, repo, expected) => {
+      if (machineMode !== undefined) writeMachine({ claudePermissionMode: machineMode });
+      if (repo !== undefined) writeRepo(repo);
+      expect(await modeOf()).toBe(expected);
+    });
+
+    it('never lets "off" reach the parsed config: the type stays manual | acceptEdits | undefined', async () => {
+      writeMachine({ claudePermissionMode: 'manual' });
+      writeRepo({ claudePermissionMode: 'off', systemPrompt: 'be brief' });
+      const config = await loadConfig(repoRoot);
+      expect(config.claudePermissionMode).toBeUndefined();
+      expect(config).not.toHaveProperty('claudePermissionMode');
+      expect(config.systemPrompt).toBe('be brief');
+    });
+
+    it('GUARD: project off + global manual + CEZ_APPROVAL_GATE=1 keeps today\'s env-gate argv: acceptEdits, no prompt tool', async () => {
+      writeMachine({ claudePermissionMode: 'manual' });
+      writeRepo({ claudePermissionMode: 'off' });
+      const { claudePermissionMode } = await loadConfig(repoRoot);
+      const args = buildClaudeArgs({ userPrompt: 'go', cwd: '/tmp', claudePermissionMode }, { CEZ_APPROVAL_GATE: '1' });
+      expect(args[args.indexOf('--permission-mode') + 1]).toBe('acceptEdits');
+      expect(args).not.toContain('--permission-prompt-tool');
+    });
+
+    it('a repo file that fails to parse as JSON still inherits the machine default', async () => {
+      writeMachine({ claudePermissionMode: 'manual' });
+      writeFileSync(join(repoRoot, '.ai/cezar', 'config.json'), '{not json', 'utf8');
+      expect(await modeOf()).toBe('manual');
+    });
+
+    it('an older cezar (scope-1 enum) reading "off" degrades to the default instead of failing the load', () => {
+      const scopeOne = z.object({ claudePermissionMode: z.enum(['manual', 'acceptEdits']).optional().catch(undefined) });
+      expect(scopeOne.parse({ claudePermissionMode: 'off' })).toEqual({ claudePermissionMode: undefined });
+      expect(scopeOne.parse({ claudePermissionMode: 'manual' })).toEqual({ claudePermissionMode: 'manual' });
+    });
   });
 
   it('ignores a machine runner the schema refuses, rather than failing the load', async () => {

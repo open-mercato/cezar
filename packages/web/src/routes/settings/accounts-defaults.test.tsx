@@ -73,10 +73,13 @@ function serve({
   agentDefaults = {},
   accounts = ACCOUNTS,
   checks = [],
+  profilesFail = false,
 }: {
   agentDefaults?: WorkspaceConfigResponse['agentDefaults']
   accounts?: AgentProfilesResponse
   checks?: Array<{ name: string; available: boolean }>
+  /** The agent-profiles query answers 500 (a real state: the accounts pane shows its error card). */
+  profilesFail?: boolean
 } = {}) {
   requests = []
   const state: WorkspaceConfigResponse = {
@@ -120,14 +123,22 @@ function serve({
       requests.push({ method, url, body })
       if (url === '/api/v1/workspace/config' && method === 'GET') return json(state)
       if (url === '/api/v1/workspace/config' && method === 'PUT') {
-        const patch = (body?.agentDefaults ?? {}) as { runner?: string; models?: Record<string, string | null> }
+        const patch = (body?.agentDefaults ?? {}) as {
+          runner?: string
+          models?: Record<string, string | null>
+          claudePermissionMode?: 'manual' | 'acceptEdits' | null
+        }
+        if (patch.claudePermissionMode === null) delete state.agentDefaults.claudePermissionMode
+        else if (patch.claudePermissionMode !== undefined) state.agentDefaults.claudePermissionMode = patch.claudePermissionMode
         if (patch.runner !== undefined) state.agentDefaults.runner = patch.runner as never
         if (patch.models) {
           state.agentDefaults.models = { ...state.agentDefaults.models, ...patch.models } as never
         }
         return json(state)
       }
-      if (url === '/api/v1/workspace/agent-profiles' && method === 'GET') return json(accountState)
+      if (url === '/api/v1/workspace/agent-profiles' && method === 'GET') {
+        return profilesFail ? json({ error: 'profiles unavailable' }, 500) : json(accountState)
+      }
       if (url === '/api/v1/workspace/agent-profiles/selection' && method === 'PUT') {
         const { provider, profileId } = body as { provider: string; profileId: string | null }
         const defaults = { ...accountState.defaults }
@@ -385,5 +396,113 @@ describe('Agent accounts → Defaults for new projects', () => {
     const pane = defaults()
     expect(pane?.textContent).toContain('has not chosen for itself')
     expect(pane?.textContent).toContain('keeps its own')
+  })
+})
+
+describe('Agent accounts → Claude permission prompts (all projects)', () => {
+  const select = () =>
+    document.querySelector<HTMLButtonElement>('[data-slot="accounts-claude-permission-mode"]')
+  const open = async () => {
+    Element.prototype.scrollIntoView = vi.fn()
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    await waitFor(() => expect(select()).not.toBeNull())
+  }
+  const pick = async (name: string) => {
+    fireEvent.keyDown(select()!, { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('option', { name }))
+  }
+
+  it('defaults to denying anything not allowed and says a repository config wins', async () => {
+    serve()
+    renderAccounts()
+    await open()
+
+    expect(select()!.getAttribute('aria-label')).toBe('Claude permission prompts (all projects)')
+    expect(select()!.getAttribute('data-value')).toBe('default')
+    expect(select()!.textContent).toBe('Deny anything not allowed (default)')
+    const row = document.querySelector('[data-slot="accounts-claude-permission-mode-row"]')!
+    expect(row.textContent).toMatch(/does not set its own/)
+    expect(row.textContent).toMatch(/repository's own config wins/)
+  })
+
+  it('offers the three modes and shows the saved one', async () => {
+    serve({ agentDefaults: { claudePermissionMode: 'acceptEdits' } })
+    renderAccounts()
+    await open()
+
+    expect(select()!.getAttribute('data-value')).toBe('acceptEdits')
+    expect(select()!.textContent).toBe('Ask me; accept file edits automatically')
+    fireEvent.keyDown(select()!, { key: 'ArrowDown' })
+    const listbox = await screen.findByRole('listbox')
+    expect([...listbox.querySelectorAll('[role="option"]')].map((o) => o.textContent)).toEqual([
+      'Deny anything not allowed (default)',
+      'Ask me in the cockpit',
+      'Ask me; accept file edits automatically',
+    ])
+  })
+
+  it('saves manual, acceptEdits and (default) null to the WORKSPACE config only', async () => {
+    serve()
+    renderAccounts()
+    await open()
+
+    await pick('Ask me in the cockpit')
+    await waitFor(() => expect(configPuts()).toHaveLength(1))
+    expect(configPuts()[0]?.body).toEqual({ agentDefaults: { claudePermissionMode: 'manual' } })
+    await waitFor(() => expect(select()!.getAttribute('data-value')).toBe('manual'))
+
+    await pick('Ask me; accept file edits automatically')
+    await waitFor(() => expect(configPuts()).toHaveLength(2))
+    expect(configPuts()[1]?.body).toEqual({ agentDefaults: { claudePermissionMode: 'acceptEdits' } })
+    await waitFor(() => expect(select()!.getAttribute('data-value')).toBe('acceptEdits'))
+
+    await pick('Deny anything not allowed (default)')
+    await waitFor(() => expect(configPuts()).toHaveLength(3))
+    expect(configPuts()[2]?.body).toEqual({ agentDefaults: { claudePermissionMode: null } })
+    expect(repoConfigWrites()).toHaveLength(0)
+  })
+
+  it('stays usable when the agent accounts fail to load: the machine default does not depend on them', async () => {
+    serve({ profilesFail: true, agentDefaults: { claudePermissionMode: 'manual' } })
+    renderAccounts()
+    await open()
+
+    await waitFor(() => expect(screen.getByText('Agent accounts did not load')).toBeTruthy())
+    expect(select()).not.toBeNull()
+    expect(select()!.getAttribute('data-value')).toBe('manual')
+  })
+
+  it('is there while the agent accounts are still loading', async () => {
+    serve()
+    const fetchMock = vi.mocked(fetch)
+    const base = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (input, init) =>
+      String(input) === '/api/v1/workspace/agent-profiles' ? new Promise<never>(() => {}) : base(input, init),
+    )
+    renderAccounts()
+    await open()
+    expect(document.querySelector('[data-slot="accounts-loading"]')).not.toBeNull()
+    expect(select()).not.toBeNull()
+  })
+
+  it('refreshes the project config queries after a save, so "Inherit global (…)" follows', async () => {
+    serve()
+    const client = createQueryClient()
+    client.setQueryData(queryKeys.config, { claudePermissionMode: null })
+    client.setQueryData(queryKeys.health, { bootProject: 'boot' })
+    client.setQueryData(workspaceQueryKeys.projects, { projects: [], bootProject: 'boot', projectsDir: '~/cezar/projects' })
+    render(
+      <QueryClientProvider client={client}>
+        <ThemeProvider>
+          <MemoryRouter initialEntries={['/settings/global/agents']}>
+            <AppRoutes />
+          </MemoryRouter>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    )
+    await open()
+    await pick('Ask me in the cockpit')
+    await waitFor(() => expect(configPuts()).toHaveLength(1))
+    await waitFor(() => expect(client.getQueryState(queryKeys.config)?.isInvalidated).toBe(true))
   })
 })
