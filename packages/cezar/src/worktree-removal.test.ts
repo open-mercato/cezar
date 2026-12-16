@@ -42,6 +42,16 @@ describe('worktreeRemovalVerdict', () => {
     expect(await verdict(wt.path, wt.branch)).toEqual({ remove: true, reasons: [], details: [] });
   });
 
+  it('removes a tree whose only ignored files are macOS AppleDouble sidecars (exFAT)', async () => {
+    writeFileSync(join(repo, '.gitignore'), 'dist/\nnode_modules/\n.env\n.DS_Store\nnotes/\n.ai/cezar/\n._*\n');
+    await exec('git', ['add', '-A'], { cwd: repo });
+    await exec('git', [...GIT_ID, 'commit', '-q', '-m', 'ignore AppleDouble'], { cwd: repo });
+    const wt = await tree();
+    writeFileSync(join(wt.path, '._base.txt'), 'macOS metadata');
+    writeFileSync(join(wt.path, '._.gitignore'), 'macOS metadata');
+    expect((await verdict(wt.path, wt.branch)).remove).toBe(true);
+  });
+
   it('keeps tracked changes and untracked files', async () => {
     const wt = await tree();
     writeFileSync(join(wt.path, 'base.txt'), 'edited\n');
@@ -162,6 +172,8 @@ describe('the regenerable allowlist', () => {
     expect(isRegenerablePath('.env')).toBe(false);
     expect(isRegenerablePath('.env.local')).toBe(false);
     expect(isRegenerablePath('notes/todo.md')).toBe(false);
+    expect(isRegenerablePath('media/._clip.mp4')).toBe(true);
+    expect(isRegenerablePath('._')).toBe(false);
   });
 });
 

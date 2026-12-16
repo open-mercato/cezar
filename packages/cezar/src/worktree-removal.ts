@@ -27,6 +27,10 @@ export const DEPENDENCY_DIRS: ReadonlySet<string> = new Set(['node_modules', '.v
 const REGENERABLE_FILES: readonly RegExp[] = [
   /^\.DS_Store$/, /^Thumbs\.db$/, /\.tsbuildinfo$/, /^\.eslintcache$/, /^\.stylelintcache$/, /\.py[co]$/,
   /^\.metadata_never_index$/, /^(npm|yarn|pnpm)-(debug|error)\.log/, /^next-env\.d\.ts$/, /^\.coverage$/,
+  // AppleDouble sidecars macOS writes beside every file with metadata on exFAT/FAT/SMB volumes. On a
+  // media repo on an external exFAT disk every checked-out file gets one, and counting them as the
+  // user's files kept every task tree forever (disk guard freed 0 bytes with 250 GB of trees).
+  /^\._./,
 ];
 
 /** A team skill cezar copied into the tree (`skills-remote.ts` `materializeSkillDir`). */
