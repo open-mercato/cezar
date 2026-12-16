@@ -297,7 +297,7 @@ export class ProjectContexts {
     }
     if (lock.kind === 'owned') this.dataLocks.set(projectId, lock.release);
     try {
-      return await this.open(project, dataDir);
+      return await this.open(project, dataDir, projects);
     } catch (err) {
       // Whatever failed after the claim — store, manager, recovery — must not strand the lock.
       this.releaseDataLock(projectId);
@@ -305,7 +305,7 @@ export class ProjectContexts {
     }
   }
 
-  private async open(project: ProjectContextSource, dataDir: string): Promise<ProjectContext> {
+  private async open(project: ProjectContextSource, dataDir: string, registry: readonly ProjectContextSource[]): Promise<ProjectContext> {
     // keepLive + recover() (#367), same as serveCommand: runs that were live
     // when this project's context last existed are re-queued or resumed.
     const store = RunStore.open(dataDir, { keepLive: true });
@@ -313,7 +313,7 @@ export class ProjectContexts {
       ?? AutomationStore.open(dataDir);
     // A fan-out item's task may live in another project (spec 2026-12-16 § 5), open or not: an unopened
     // one is read from disk, so an item a crash left reserved is settled rather than counted as seen.
-    const registry = await this.deps.listProjects().catch(() => [] as readonly ProjectContextSource[]);
+    // The registry build() already read: a second listProjects() here could stall a build (and shutdown) on a slow registry.
     reconcileAutomationReceipts(automationStore, store, { projectId: project.id, itemRuns: (id) => {
       const open = this.peek(id)?.store.listPersistedRuns() ?? this.deps.itemRuns?.(id);
       if (open) return open;
