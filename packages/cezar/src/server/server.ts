@@ -98,14 +98,16 @@ import { describeAction, ManagerEngine, MANAGER_INACTIVE, type ManagerEngineDeps
 import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
+import { isReviewRun } from '../managers/existing-work.ts';
+import { REVIEW_WORKFLOW } from '../managers/pr-review.ts';
 import { routeSay } from '../managers/say-route.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
 import { goalRunRefs, resolveGoalTasks } from '../managers/routines.ts';
 import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewApprovalError, REVIEW_COCKPIT_ERROR } from './review-approval.ts';
-import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ApprovedReview, type ReviewReceiptScope } from '../managers/review-publish-receipts.ts';
+import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ApprovedReview, type ReviewReceiptScope, type ReviseCard, type RevisionStart } from '../managers/review-publish-receipts.ts';
 import {
   createReviewPublishTask, hasReviewPublishRemote, matchingReviewers, matchesReviewPublishState,
-  resolveReviewPublishTarget, reviewRemoteTargets, reviseStaleCommentsRequest, type PrepareReviewWrite,
+  resolveReviewPublishTarget, reviewRemoteTargets, reviewRunsForPr, reviseStaleCommentsRequest, type PrepareReviewWrite, type ReviseDraft,
 } from './forge/review-publish-task.ts';
 import { createTaskReviewReceipts } from './forge/task-review-receipts.ts';
 import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
@@ -11273,6 +11275,56 @@ export function createAppParts(deps: ServerDeps) {
       };
     } };
   };
+  // A revision's task asking or settling refreshes its card at once (item-c419f8).
+  const revisionWatches = new Map<string, () => void>();
+  const watchRevision = (scope: ReviewReceiptScope, ctx: ProjectContext, runId: string) => {
+    const key = JSON.stringify([scope.managerId, scope.goalId, scope.messageId]);
+    if (revisionWatches.has(key)) return;
+    let timer: NodeJS.Timeout | undefined;
+    const stop = () => { ctx.store.off('run', onRun); if (timer) clearTimeout(timer); revisionWatches.delete(key); };
+    const onRun = (run: RunRecord) => {
+      if (run.id !== runId || timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void reviewReceipts.refresh(scope).then((reply) => {
+          const receipt = 'message' in reply && reply.message.kind === 'assistant' ? reply.message.reviewPublishReceipt : undefined;
+          if (!(receipt?.status === 'failed' && receipt.revising)) stop();
+        }, () => undefined);
+      }, 250);
+    };
+    ctx.store.on('run', onRun);
+    revisionWatches.set(key, stop);
+  };
+  deps.onDispose?.(() => { for (const stop of [...revisionWatches.values()]) stop(); });
+  const startRevisionReview = async (
+    scope: ReviewReceiptScope, receipt: { headSha?: string | undefined; projectId?: string | undefined; staleComments?: string[] | undefined },
+    target: NonNullable<ReturnType<typeof githubReviewPrRef>>,
+    card: ReviseCard, drafts: ReviseDraft[],
+  ): Promise<RevisionStart> => {
+    const sources = (await workspaceProjectSources()).filter((source) => source.available
+      && (card.projectIds.length ? card.projectIds.includes(source.id) : true) && reviewScopeAccess(scope, source.id));
+    const holders = (await Promise.all(sources.map(async (source) => await hasReviewPublishRemote(source.root, target) ? source : undefined)))
+      .filter((source) => source !== undefined);
+    const home = holders.find((source) => source.id === receipt.projectId) ?? holders[0]
+      ?? sources.find((source) => source.id === receipt.projectId) ?? (sources.length === 1 ? sources[0] : undefined);
+    if (!home) return { error: 'No writable project in this chat holds this pull request, so a new review cannot start. Open the pull request.' };
+    const live = await reviewPostingTask.bindLiveHead(target);
+    if ('error' in live) return live;
+    const fromHeadSha = receipt.headSha && receipt.headSha.toLowerCase() !== live.headSha.toLowerCase() ? receipt.headSha : undefined;
+    const created = await managerEngine.createTask(scope.managerId, {
+      projectId: home.id,
+      title: `Revise review of PR ${target.number}`,
+      workflow: REVIEW_WORKFLOW,
+      task: [target.url, '', reviseStaleCommentsRequest({
+        prUrl: target.url, headSha: live.headSha, fromHeadSha, staleComments: receipt.staleComments, cardId: card.cardId, drafts,
+      })].join('\n'),
+      ...(scope.goalId ? { goalId: scope.goalId } : {}),
+    }, undefined, scope.goalId ? 'explicit' : false);
+    if ('error' in created) return { error: `A new review could not start: ${created.error}`.slice(0, 600) };
+    const ctx = created.projectId === (bootProjectCache ?? bootProjectFallback) ? bootContext : contexts.peek(created.projectId);
+    if (ctx) watchRevision(scope, ctx, created.runId);
+    return { task: `${created.projectId}/${created.runId}`, headSha: live.headSha, started: true };
+  };
   const reviewReceipts = createReviewPublishReceipts({
     goalMessage: ({ managerId, goalId, messageId }) => goalsStore.message(managerId, goalId, messageId),
     workspaceMessage: ({ managerId, messageId }) => managerStore.message(managerId, messageId),
@@ -11387,42 +11439,72 @@ export function createAppParts(deps: ServerDeps) {
           && reviewScopeAccess(scope, projectId);
       });
     },
-    redo: async (scope, receipt, exactApproval) => {
-      const task = await reviewTask(scope.managerId, receipt.report ?? receipt.reviewer);
+    redo: async (scope, receipt, exactApproval, card) => {
+      // Revise (item-c419f8): the card's own review task, else the newest review of this PR, else a new review.
+      const target = githubReviewPrRef(receipt.prUrl);
+      if (!target) return { error: 'This card does not name a GitHub pull request to revise.' };
+      const drafts = (card.preview.items ?? []).map(({ id, file, line, body }) => ({ id, file, line, body }));
+      const named = (await Promise.all(card.candidates.map((ref) => reviewTask(scope.managerId, ref)))).filter((task) => task !== undefined);
+      let task = named.find((candidate) => isReviewRun(candidate.run) && reviewRunsForPr([candidate.run], target).length > 0)
+        ?? named.find((candidate) => isReviewRun(candidate.run));
       if (!task) {
-        return { error: receipt.report ?? receipt.reviewer
-          ? 'The review task behind this card is gone. Start a new review of the pull request.'
-          : 'This card has no review task to revise. Untick the comments that no longer match and post the rest, or start a new review.' };
+        const sources = (await workspaceProjectSources()).filter((source) => source.available && card.projectIds.includes(source.id));
+        const found = sources.flatMap((source) => reviewRunsForPr(source.runs(), target).slice(0, 1).map((run) => ({ source, run })))
+          .sort((a, b) => b.run.createdAt.localeCompare(a.run.createdAt))[0];
+        task = found ? await reviewTask(scope.managerId, `${found.source.id}/${found.run.id}`) : undefined;
       }
-      if (!exactApproval() || !reviewScopeAccess(scope, task.projectId)) {
-        return { error: 'The review task’s project is unavailable or read-only in this chat.' };
-      }
-      const guard = prepareReviewWrite(scope, task, receipt, exactApproval);
-      if ('error' in guard) return guard;
+      if (!exactApproval()) return { error: 'This card changed. Open the latest card.' };
+      if (!task) return startRevisionReview(scope, receipt, target, card, drafts);
+      if (!reviewScopeAccess(scope, task.projectId)) return { error: 'The review task’s project is unavailable or read-only in this chat.' };
       const bootId = await resolveBootProject();
       if (capabilities().singleProject && task.projectId !== bootId) return { error: 'The review’s project is unavailable in this cockpit.' };
       const project = task.projectId === bootId ? bootContext : await contexts.context(task.projectId).catch(() => undefined);
       const live = project?.store.getRun(task.run.id);
       if (!project || !live || project.root !== task.root || project.dataDir !== task.dataDir || live.createdAt !== task.run.createdAt) {
-        return { error: 'The review task is unavailable. Open the pull request to review the new commit.' };
+        return { error: 'The review task could not be loaded. Revise again to start a new review.' };
       }
       const blocked = await providerActionError([providerForExistingRun(live)], {
         repoRoot: project.root,
         profileFor: (runner) => recordedProfileFor(live, runner),
       });
-      if (blocked) return { error: 'The review agent is unavailable. Check its account in Settings.' };
-      return reviewPostingTask.redo(task, receipt, guard.prepareWrite, ({ prUrl, headSha, staleComments }) => {
-        const cardId = live.asks?.find((row) => row.requestId === guard.requestId)?.cardId ?? guard.requestId;
-        const result = project.manager.continueRun(task.run.id, {
-          text: staleComments ? reviseStaleCommentsRequest({ prUrl, headSha, staleComments, cardId }) : [
-            `Redo the review of ${prUrl} for the current PR head ${headSha}.`,
-            'Use the refreshed pull request checkout. Recheck the original findings and put the new findings in a fresh review preview.',
-            'Keep the review read-only and ask before publishing.',
-          ].join('\n'),
-          ...(guard.requestId ? { reply: { askRequestId: guard.requestId } } : {}),
+      if (blocked) return { error: `The review agent is unavailable: ${blocked} Check its account in Settings.`.slice(0, 600) };
+      const key = receipt.taskQuestionKey ? parseQuestionKey(receipt.taskQuestionKey) : undefined;
+      const requestId = key?.kind === 'task' && `${key.projectId}/${key.runId}` === `${task.projectId}/${task.run.id}` ? key.requestId : undefined;
+      const owned = task;
+      const prepareWrite: PrepareReviewWrite = async () => exactApproval()
+        ? () => exactApproval() && reviewScopeAccess(scope, owned.projectId) : undefined;
+      const started = await reviewPostingTask.redo(task, receipt, prepareWrite, ({ prUrl, headSha, fromHeadSha, staleComments }) => {
+        const cardId = live.asks?.find((row) => row.requestId === requestId)?.cardId ?? requestId ?? card.cardId;
+        const result = project.manager.continueRun(owned.run.id, {
+          text: reviseStaleCommentsRequest({ prUrl, headSha, fromHeadSha, staleComments, cardId, drafts }),
+          ...(requestId ? { reply: { askRequestId: requestId } } : {}),
         });
-        return result.ok ? undefined : { error: 'The review task could not restart. Open the task to check its status.' };
+        return result.ok ? undefined : { error: `The review task could not restart: ${result.error ?? 'unknown reason'}.`.slice(0, 600) };
       });
+      if ('error' in started) return started;
+      watchRevision(scope, project, owned.run.id);
+      return { task: `${owned.projectId}/${owned.run.id}`, headSha: started.headSha };
+    },
+    revision: async (scope, receipt) => {
+      const { task: ref, since } = receipt.revising;
+      const task = await reviewTask(scope.managerId, ref, false);
+      if (!task) return { error: 'The review task doing the revision is gone. Revise again to start a new review.' };
+      const views = task.currentRuns();
+      const run = views[1] ?? views[0] ?? task.run;
+      const asked = (run.asks ?? []).filter((row) => !row.closed && row.preview?.kind === 'review'
+        && Date.parse(row.askedAt) >= Date.parse(since)).at(-1);
+      if (asked?.preview) return { preview: asked.preview, requestId: asked.requestId };
+      if (['queued', 'running', 'pending'].includes(run.status)) {
+        const ctx = task.projectId === (bootProjectCache ?? bootProjectFallback) ? bootContext : contexts.peek(task.projectId);
+        if (ctx) watchRevision(scope, ctx, run.id);
+        return undefined;
+      }
+      if (run.status === 'failed') return { error: `The review task failed${run.error ? `: ${run.error}` : ''}. Revise again to retry.`.slice(0, 600) };
+      if (run.status === 'cancelled') return { error: 'The review task was stopped before it finished. Revise again to retry.' };
+      if (Date.parse(run.finishedAt ?? '') >= Date.parse(since) || (run.status === 'waiting' && Date.parse(run.waitingSince ?? '') >= Date.parse(since))) {
+        return { error: 'The review task finished without new comments for this card. Revise again, or post the current comments.' };
+      }
+      return undefined;
     },
     reconcile: async (scope, receipt) => {
       const project = receipt.projectId ? await reviewProject(scope, receipt.projectId, false)

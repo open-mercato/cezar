@@ -226,13 +226,18 @@ describe('stale review comments', () => {
     const receipt = { ...viaProject.receipt, commentCount: 1, ...stored, status: 'failed' as const, retryable: true };
     const resume = vi.fn((_head: { prUrl: string; headSha: string; staleComments?: string[] }) => undefined);
     await expect(posting.redo(task, receipt, authorized, resume)).resolves.toEqual({ headSha: newHead });
-    expect(resume).toHaveBeenCalledExactlyOnceWith({ prUrl, headSha: newHead, staleComments: ['src/kept.ts:40'] });
+    // Only the diff since the reviewed head is re-reviewed.
+    expect(resume).toHaveBeenCalledExactlyOnceWith({ prUrl, headSha: newHead, fromHeadSha: head, staleComments: ['src/kept.ts:40'] });
     expect(posts()).toEqual([]);
   });
 
   it('asks the task to re-ask on the same card with only still-valid drafts and to post nothing', () => {
-    const text = reviseStaleCommentsRequest({ prUrl, headSha: newHead, staleComments: ['src/kept.ts:40'], cardId: 'synthetic-card' });
+    const text = reviseStaleCommentsRequest({ prUrl, headSha: newHead, fromHeadSha: head, staleComments: ['src/kept.ts:40'], cardId: 'synthetic-card',
+      drafts: [{ id: 'kept', file: 'src/kept.ts', line: 40, body: 'Synthetic draft' }] });
     expect(text).toContain('src/kept.ts:40');
+    expect(text).toContain(`git diff ${head}..${newHead}`);
+    expect(text).toContain('[kept] src/kept.ts:40: Synthetic draft');
+    expect(text).toMatch(/drop one .* add new comments/);
     expect(text).toContain('SAME card id "synthetic-card"');
     expect(text).toContain('Do not post anything to GitHub.');
   });

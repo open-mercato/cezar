@@ -938,4 +938,30 @@ describe('a publish refused for stale comments (#2818)', () => {
     fireEvent.click(document.querySelector('[data-slot="goal-ask-skip"]')!)
     await waitFor(() => expect(onSkipAsk).toHaveBeenCalledTimes(1))
   })
+
+  const revising = { ...stale, reviewPublishReceipt: { ...(stale as { reviewPublishReceipt: object }).reviewPublishReceipt,
+    revising: { task: 'fixture-project/review-run', since: '2026-12-03T10:02:00.000Z', headSha: 'b'.repeat(40) } } } as unknown as Decision
+
+  it('shows a calm working state while Revise runs, locks posting and keeps Next and Skip (item-c419f8)', async () => {
+    const { onSkipAsk } = renderLine(revising)
+    const status = document.querySelector('[data-slot="goal-review-revising"] [role="status"]')!
+    expect(status.querySelector('.shimmer')?.textContent).toBe('Revising the comments for the new changes')
+    expect(status.textContent).toContain('this card comes back here with the revised comments when they are ready')
+    expect(screen.queryByRole('button', { name: 'Revise comments for the new changes' })).toBeNull()
+    const locked = document.querySelector('[data-slot="goal-review-revising"] fieldset')!
+    expect(locked.hasAttribute('disabled')).toBe(true)
+    expect(locked.querySelector('[data-slot="ask-publish-buttons"]')).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Next question →' }))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'next' }))
+    fireEvent.click(document.querySelector('[data-slot="goal-ask-skip"]')!)
+    await waitFor(() => expect(onSkipAsk).toHaveBeenCalledTimes(1))
+  })
+
+  it('says what failed and offers Revise again (item-c419f8)', () => {
+    renderLine({ ...stale, reviewPublishReceipt: { ...(stale as { reviewPublishReceipt: object }).reviewPublishReceipt,
+      revisionError: 'The review task failed: synthetic crash. Revise again to retry.' } } as unknown as Decision)
+    expect(document.querySelector('[data-slot="goal-review-revision-error"]')?.textContent)
+      .toBe('Revising failed: The review task failed: synthetic crash. Revise again to retry. Nothing was posted.')
+    expect(screen.getByRole('button', { name: 'Revise comments for the new changes' })).toBeTruthy()
+  })
 })
