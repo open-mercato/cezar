@@ -670,9 +670,12 @@ describe('TaskQuickList', () => {
       expect(onToggleArchive.mock.calls[0]?.[1]).toBe(false)
     })
 
-    it('is not offered on a run the engine still owns', () => {
-      renderList({ runs: [run({ id: 'live', status: 'running' })], onTogglePin: vi.fn(), onToggleArchive: vi.fn() })
-      expect(row('live')?.querySelector('[data-slot="archive-toggle"]')).toBeNull()
+    it('is offered on a running task with its live status in the label', () => {
+      const onToggleArchive = vi.fn()
+      renderList({ runs: [run({ id: 'live', status: 'running' })], onTogglePin: vi.fn(), onToggleArchive })
+      const button = within(row('live') as HTMLElement).getByRole('button', { name: 'Archive task (running)' })
+      fireEvent.click(button)
+      expect(onToggleArchive.mock.calls[0]?.[1]).toBe(true)
       expect(row('live')?.querySelector('[data-slot="pin-toggle"]')).not.toBeNull()
     })
 

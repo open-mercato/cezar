@@ -105,6 +105,8 @@ describe('the config API', () => {
       teamSkills: true,
       bypassPermissions: false,
       bypassPermissionsBlocked: null,
+      worktreeDiscardLocalChanges: false,
+      worktreeDiscardLocalChangesBlocked: null,
     });
   });
 
@@ -313,7 +315,28 @@ describe('the config API', () => {
       teamSkills: true,
       bypassPermissions: false,
       bypassPermissionsBlocked: null,
+      worktreeDiscardLocalChanges: false,
+      worktreeDiscardLocalChangesBlocked: null,
     });
+  });
+
+  it('PUT worktreeDiscardLocalChanges stores only true, and a git-tracked config.json cannot grant it', async () => {
+    // Fails closed when git cannot answer (here: not a repository yet), rather than reading "untracked".
+    const unknown = (await (await put({ worktreeDiscardLocalChanges: true })).json()) as Record<string, unknown>;
+    expect(unknown.worktreeDiscardLocalChangesBlocked).toMatch(/could not tell/);
+
+    execFileSync('git', ['init', '-q'], { cwd: repoRoot });
+    const on = (await (await put({ worktreeDiscardLocalChanges: true })).json()) as Record<string, unknown>;
+    expect(on).toMatchObject({ worktreeDiscardLocalChanges: true, worktreeDiscardLocalChangesBlocked: null });
+    expect(rawFile().worktreeDiscardLocalChanges).toBe(true);
+    expect(retentionPasses).toBeGreaterThan(0);
+
+    execFileSync('git', ['add', '-f', '.ai/cezar/config.json'], { cwd: repoRoot });
+    const tracked = (await (await apiRequest(app, '/api/v1/config')).json()) as Record<string, unknown>;
+    expect(tracked.worktreeDiscardLocalChangesBlocked).toMatch(/tracked by git/);
+
+    await put({ worktreeDiscardLocalChanges: false });
+    expect('worktreeDiscardLocalChanges' in rawFile()).toBe(false);
   });
 
   it('PUT worktreeRetention persists, keeps 0 (unlimited), and null clears back to the default', async () => {

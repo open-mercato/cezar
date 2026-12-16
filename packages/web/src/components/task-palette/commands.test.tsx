@@ -80,11 +80,23 @@ function workspace(overrides: Partial<TaskWorkspaceBridge> = {}): TaskWorkspaceB
 }
 
 describe('the actions follow the header’s own rules (runActionFlags)', () => {
-  it.each(['queued', 'running', 'waiting'] as RunStatus[])('%s: Stop offered; Archive and Delete greyed with the reason', (status) => {
+  it.each([
+    ['queued', 'Archive (queued)'],
+    ['running', 'Archive (running)'],
+    ['waiting', 'Archive (needs you)'],
+  ] as Array<[RunStatus, string]>)('%s: Stop offered; Archive available with live status; Delete greyed with the reason', (status, label) => {
     const { byId } = build(run(status))
     expect(byId.get('stop')).toBeDefined()
-    expect(byId.get('archive')?.unavailable).toBe('Stop the task first')
+    expect(byId.get('archive')?.unavailable).toBeUndefined()
+    expect(byId.get('archive')?.label).toBe(label)
+    expect(byId.get('archive')?.detail?.text).toBe('Keeps running in the background; frees its worktree once finished')
     expect(byId.get('delete')?.unavailable).toBe('Stop the task first')
+  })
+
+  it('running + monitoring shows Archive (monitoring)', () => {
+    const { byId } = build(run('running', { activity: 'monitoring' }))
+    expect(byId.get('archive')?.label).toBe('Archive (monitoring)')
+    expect(byId.get('archive')?.unavailable).toBeUndefined()
   })
 
   it.each(['review', 'done', 'failed', 'cancelled'] as RunStatus[])('%s: no Stop; Archive and Delete available', (status) => {

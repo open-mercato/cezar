@@ -75,7 +75,10 @@ export function PlanDock({
       data-slot="plan-dock"
       data-state={open ? 'open' : 'collapsed'}
       data-settled={settled ? 'true' : undefined}
-      className="min-w-0 overflow-hidden rounded-lg border border-border bg-card shadow-xs"
+      className={cn(
+        'min-w-0 overflow-hidden rounded-lg border border-border bg-card shadow-xs',
+        open ? 'flex min-h-[4.5rem] flex-col' : 'shrink-0',
+      )}
     >
       {/* The mockup's `.grad-edge` — the brand gradient as a hairline top edge. */}
       <div aria-hidden data-slot="grad-edge" className="h-0.5 md:h-[3px]" style={{ background: 'var(--grad)' }} />
@@ -83,7 +86,7 @@ export function PlanDock({
         type="button"
         onClick={toggle}
         aria-expanded={open}
-        className={cn('flex w-full items-center gap-2 px-3.5 text-left text-ui', open ? 'pt-2 pb-1.5' : 'py-2')}
+        className={cn('flex w-full shrink-0 items-center gap-2 px-3.5 text-left text-ui', open ? 'pt-2 pb-1.5' : 'py-2')}
       >
         <span className="shrink-0 font-semibold">Plan</span>
         <span data-slot="plan-count" className="shrink-0 text-muted-foreground tabular-nums">
@@ -105,7 +108,7 @@ export function PlanDock({
         />
       </button>
       {open ? (
-        <ul data-slot="plan-list" className="flex flex-col gap-[7px] px-3.5 pb-3">
+        <ul data-slot="plan-list" className="flex min-h-0 flex-col gap-[7px] overflow-y-auto overscroll-contain px-3.5 pb-3">
           {entries.map((entry, index) => (
             <PlanRow key={`${index}:${entry.content}`} entry={entry} settled={settled} />
           ))}

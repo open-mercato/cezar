@@ -118,6 +118,23 @@ describe('JunieRunner against the mock ACP process', () => {
       events.some((e) => e.type === 'note' && e.message.includes('terminated by cezar (code 143)')),
     ).toBe(true);
   }, 15_000);
+  it('takes no message while handshaking or mid-turn, and takes one again at turn-end', async () => {
+    const seen: Array<[string, boolean]> = [];
+    const session = new JunieRunner({ bin: mockBin, timeoutMs: 0 }).startSession(
+      { userPrompt: 'check the working tree', cwd: process.cwd() },
+      (event) => {
+        if (event.type !== 'session' && event.type !== 'turn-end') return;
+        seen.push([event.type, session.acceptsMessages!]);
+        if (event.type !== 'turn-end') return;
+        if (seen.filter(([type]) => type === 'turn-end').length === 2) return session.end();
+        session.sendMessage([{ type: 'text', text: 'again' }]);
+        seen.push(['sent', session.acceptsMessages!]);
+      },
+    );
+    expect(session.acceptsMessages).toBe(false);
+    await session.result;
+    expect(seen).toEqual([['session', false], ['turn-end', true], ['sent', false], ['turn-end', true]]);
+  }, 15_000);
 });
 
 /**

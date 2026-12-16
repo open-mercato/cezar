@@ -224,6 +224,11 @@ export const runRecordSchema = z.object({
    *  deliberately NOT in `redactPatch`'s field list — scrubbing it would corrupt
    *  the run the same way scrubbing `task` would. */
   queuedMessages: z.array(queuedMessageSchema).optional(),
+  /** Redacted preview of the messages `RunManager` holds for a busy turn. The buffer itself is
+   *  in memory, so startup clears this. */
+  deferredMessages: z
+    .array(z.object({ id: z.string(), text: z.string(), imageCount: z.number().int().min(0), createdAt: z.string() }))
+    .optional(),
   /** URLs of images attached to the initial task prompt, for the thread's first bubble
    *  (#image-display) — persisted like agent screenshots, served from `/images/`. */
   taskImages: z.array(z.string()).optional(),
@@ -287,6 +292,8 @@ export const runRecordSchema = z.object({
    *  group-pick winner-park read it). Additive-safe: absent = falsy = not
    *  autonomous. Set at creation from `WorkflowInput.autonomous`. */
   autonomous: z.boolean().optional(),
+  /** Autonomy was switched off mid-run: the agent's next prompt says so once. */
+  autonomyOffNotice: z.boolean().optional(),
   /** Optional provenance for tasks launched by a project GitHub automation. */
   automation: z
     .object({

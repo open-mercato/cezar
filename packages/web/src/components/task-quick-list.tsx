@@ -20,7 +20,7 @@ import { toast } from '@/components/ui/toaster'
 import { UnreadMarker } from '@/components/unread-marker'
 import { shortAge } from '@/lib/format'
 import { isReadDoneItem, isUnread } from '@/lib/read-state'
-import { isRunActive } from '@/lib/run-status'
+import { activeArchiveStatus } from '@/lib/archive-copy'
 import { directionalUsageText } from '@/components/directional-usage'
 import {
   groupRuns,
@@ -442,8 +442,9 @@ const RunRow = React.memo(function RunRow({
   onToggleArchive?: (run: RunRecord, archived: boolean) => void
 }) {
   // The header's rule (`runActionFlags`): a run the engine still owns is not archivable.
-  const canArchive = Boolean(onToggleArchive) && (Boolean(run.archived) || !isRunActive(run.status))
+  const canArchive = Boolean(onToggleArchive)
   const hasActions = Boolean(onTogglePin) || canArchive
+  const activeStatus = activeArchiveStatus(run)
   const statusId = React.useId()
   const isActive = run.id === currentRunId
   // The strongest tracker reference the run knows about — the PR once one exists, else the issue
@@ -641,6 +642,7 @@ const RunRow = React.memo(function RunRow({
           {canArchive && onToggleArchive ? (
             <ArchiveToggle
               archived={Boolean(run.archived)}
+              activeStatus={activeStatus}
               onToggle={(archived) => onToggleArchive(run, archived)}
               className={ROW_ACTION_BUTTON_CLASS}
             />

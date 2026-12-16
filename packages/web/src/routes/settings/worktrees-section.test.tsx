@@ -37,7 +37,7 @@ function serve(config: Partial<ConfigResponse> = {}) {
     worktreeRetention: 10, worktreeIdleDays: 7, worktreeIdleDaysOwn: false, archivedTaskDeleteDays: 90, archivedTaskDeleteDaysOwn: false,
     liveTitleUpdates: null,
     reviewGate: null,
-    profile: null, taskWorkspace: null, landing: null, landingBlocked: null, requiredChecks: [], defaultSkill: null, askSkill: null, teamSkills: true, bypassPermissions: false, bypassPermissionsBlocked: null,
+    profile: null, taskWorkspace: null, landing: null, landingBlocked: null, requiredChecks: [], defaultSkill: null, askSkill: null, teamSkills: true, bypassPermissions: false, bypassPermissionsBlocked: null, worktreeDiscardLocalChanges: false, worktreeDiscardLocalChangesBlocked: null,
     ...config,
   }
   const json = (payload: unknown, status = 200) =>
@@ -63,6 +63,9 @@ function serve(config: Partial<ConfigResponse> = {}) {
           // null clears back to the workspace default (90 in this stub).
           state.archivedTaskDeleteDaysOwn = body.archivedTaskDeleteDays !== null
           state.archivedTaskDeleteDays = (body.archivedTaskDeleteDays as number | null) ?? 90
+        }
+        if (body?.worktreeDiscardLocalChanges !== undefined) {
+          state.worktreeDiscardLocalChanges = body.worktreeDiscardLocalChanges === true
         }
         return json(state)
       }
@@ -265,5 +268,33 @@ describe('Project settings → Worktrees: archived-task lifetime (spec 2026-11-1
     await waitFor(() => expect(deletePuts()).toHaveLength(1))
     expect(deletePuts()[0]?.body).toEqual({ archivedTaskDeleteDays: null })
     await waitFor(() => expect(days()).toBeNull())
+  })
+})
+
+describe('Project settings → Worktrees: discard local changes', () => {
+  it('is off by default and saves the opt-in only after the confirm', async () => {
+    serve()
+    renderAt('/settings/worktrees')
+    const toggle = await screen.findByRole('switch', { name: /discard local changes/i })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
+    const confirm = await screen.findByRole('button', { name: 'Discard local changes' })
+    expect(requests.some((r) => r.method === 'PUT')).toBe(false)
+    fireEvent.click(confirm)
+    await waitFor(() => expect(requests.find((r) => r.method === 'PUT')?.body).toEqual({ worktreeDiscardLocalChanges: true }))
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+  })
+
+  it('cancelling the confirm saves nothing', async () => {
+    serve()
+    renderAt('/settings/worktrees')
+    const toggle = await screen.findByRole('switch', { name: /discard local changes/i })
+    fireEvent.click(toggle)
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Discard local changes' })).toBeNull())
+    expect(requests.some((r) => r.method === 'PUT')).toBe(false)
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    // Keyboard users land back on the switch, not on the page body.
+    await waitFor(() => expect(document.activeElement).toBe(toggle))
   })
 })

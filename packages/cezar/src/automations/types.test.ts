@@ -64,6 +64,22 @@ describe('automation schemas', () => {
     expect(parsed.success, JSON.stringify(parsed.success ? null : parsed.error.issues)).toBe(true);
   });
 
+  it('accepts pull_request.ready_for_review (including with pr-head) and 3-state filters.drafts', () => {
+    for (const drafts of ['include', 'exclude', 'only'] as const) {
+      const parsed = automationDefinitionSchema.safeParse({
+        ...definition,
+        events: ['pull_request.opened', 'pull_request.ready_for_review'],
+        filters: { lookbackDays: 7, maxRecords: 25, drafts },
+        task: { ...definition.task, checkout: 'pr-head' },
+      });
+      expect(parsed.success, JSON.stringify(parsed.success ? null : parsed.error.issues)).toBe(true);
+    }
+    expect(automationDefinitionSchema.safeParse({
+      ...definition,
+      filters: { lookbackDays: 7, maxRecords: 25, drafts: 'invalid' },
+    }).success).toBe(false);
+  });
+
   it('preserves unknown fields at every persisted object layer', () => {
     const parsed = automationDefinitionSchema.parse({
       ...definition,

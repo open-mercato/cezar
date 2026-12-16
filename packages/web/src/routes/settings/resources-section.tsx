@@ -332,7 +332,7 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
         <FormRow
           saved={savedFor('worktreeRemoveGraceHours')}
           label="Keep a finished task's worktree for"
-          description={`No automatic cleanup removes a task's worktree until this long after the task last did anything, and never while it holds uncommitted, unpushed or other unsaved work. Build output may still be slimmed sooner. 0 = remove as soon as it is safe. ${removeGraceHours === 0 ? 'Immediate.' : `Currently ${removeGraceHours} hour${removeGraceHours === 1 ? '' : 's'}.`}`}
+          description={`No automatic cleanup removes a task's worktree until this long after the task last did anything, and never while it holds uncommitted, unpushed or other unsaved work (unless a project discards local changes). Build output may still be slimmed sooner. 0 = remove as soon as it is safe. ${removeGraceHours === 0 ? 'Immediate.' : `Currently ${removeGraceHours} hour${removeGraceHours === 1 ? '' : 's'}.`}`}
         >
           <IntegerStepper
             aria-label="Keep a finished task's worktree for hours"

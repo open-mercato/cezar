@@ -2,6 +2,7 @@ import { deferredStartStateSchema } from '@open-mercato/cezar-contract';
 import { z } from 'zod';
 import {
   DISPATCH_MAX_SUBTASKS,
+  automationDraftFilterSchema,
   trackerTriggerSchema,
   trackerAutomationEventSchema,
   trackerAssociationSchema,
@@ -9,6 +10,8 @@ import {
   automationSchedulesSchema,
   automationScheduleIssue,
   automationReportSchema,
+  automationTaskTagSchema,
+  RUN_TAGS_MAX,
   automationPrepareStoredSchema,
   automationScriptChangeStoredSchema,
   automationScriptSummaryStoredSchema,
@@ -19,6 +22,7 @@ import { workflowStepSchema } from '../workflows/types.ts';
 
 export const automationEventSchema = z.enum([
   'pull_request.opened',
+  'pull_request.ready_for_review',
   'issue.opened',
   'issue.labeled',
   'issue.unlabeled',
@@ -45,6 +49,7 @@ export const automationFiltersSchema = z
     excludeLabels: stringList,
     changedLabels: stringList,
     reviewers: stringList,
+    drafts: automationDraftFilterSchema.optional(),
     lookbackDays: z.number().int().min(1).max(90).default(7),
     maxRecords: z.number().int().min(1).max(100).default(25),
     /** Tracker kind only: the vendor workflow status a matching item must currently be in
@@ -72,6 +77,8 @@ export const automationTaskSchema = z
     generateFollowups: z.boolean().optional(),
     autonomous: z.boolean().optional(),
     systemPrompt: z.string().max(100_000).optional(),
+    /** Task tags for every launched run (spec 2026-11-23-automation-task-tags). */
+    tags: z.array(automationTaskTagSchema).max(RUN_TAGS_MAX).optional(),
     /**
      * Where the launched run's worktree forks from (spec 2026-10-06-agentic-e2e-checks Phase 3):
      * omitted or `'base'` is the configured base branch, exactly as before; `'pr-head'` is the
@@ -93,12 +100,14 @@ export const automationTaskSchema = z
   .passthrough()
   .refine((task) => !(task.workflow && task.steps), {
     message: 'task selects either a named workflow or inline steps, not both',
-  })
-  // `.passthrough()` would keep it and the launch would apply it: tagging an automation's tasks is
-  // a later, separate decision (spec 2026-11-23-task-tags § 5).
-  .refine((task) => !Object.prototype.hasOwnProperty.call(task, 'tags'), {
-    message: 'automation tasks cannot carry task tags',
   });
+
+function dropInvalidTaskTags(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !('tags' in raw)) return raw;
+  if (z.array(automationTaskTagSchema).max(RUN_TAGS_MAX).safeParse((raw as { tags: unknown }).tags).success) return raw;
+  const { tags: _tags, ...rest } = raw as Record<string, unknown>;
+  return rest;
+}
 
 /**
  * A poll's two defaulted keys are filled BEFORE parsing, and only for a poll kind (`github` or
@@ -127,7 +136,7 @@ export const automationDefinitionObjectSchema = z
     enabled: z.boolean().default(false),
     /** A definition written before schedules (spec 2026-09-14) has no `kind`: it is a poll. */
     kind: z.enum(['github', 'schedule', 'tracker']).default('github'),
-    events: z.array(automationEventSchema).min(1).max(11).optional(),
+    events: z.array(automationEventSchema).min(1).max(12).optional(),
     intervalSeconds: z.number().int().min(60).max(86_400).optional(),
     filters: automationFiltersSchema.optional(),
     trackerTrigger: trackerTriggerSchema.optional(),
@@ -135,7 +144,8 @@ export const automationDefinitionObjectSchema = z
     schedules: automationSchedulesSchema.optional(),
     /** IANA zone the schedules run in (spec 2026-12-15-cron-schedules); absent = the machine's. */
     timeZone: z.string().max(100).optional().catch(undefined),
-    task: automationTaskSchema,
+    // A malformed `tags` drops the tags, never the definition (spec 2026-11-23-automation-task-tags).
+    task: z.preprocess(dropInvalidTaskTags, automationTaskSchema),
     deferredStart: deferredStartStateSchema.optional(),
     /** A script that runs before the agent (spec 2026-12-15-automation-prepare-scripts). Stored
      *  under `action` on disk so an older cezar never runs the agent without it (`store.ts`). */

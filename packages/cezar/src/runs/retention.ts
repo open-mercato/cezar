@@ -18,6 +18,7 @@ import { prunePrHeadRefs } from '../automations/pr-head.ts';
 import { holderOf, worktreeHolders, type WorktreeHolder } from '../worktree-in-use.ts';
 import type { RunRecord, RunStatus } from './store.ts';
 import { DEFAULT_WORKTREE_RETENTION, resolveWorktreeIdleDays, resolveWorktreeRemoveGraceMs, resolveWorktreeRetention } from '../config.ts';
+import { worktreeDiscardsLocalChanges } from '../worktree-discard.ts';
 import { DEFAULT_WORKTREE_REMOVE_GRACE_HOURS } from '../workspace/config.ts';
 
 /** The "finished" status set — mirrors `RunStore.archiveFinished`. A run at the
@@ -174,7 +175,8 @@ export interface ReclaimOptions {
   /** Wall clock — injectable for tests. */
   nowMs?: () => number;
   /** The user asked for exactly this now (`cez worktrees reclaim`, Reclaim now): no grace period and
-   *  allowed under never-reclaim. Every content and in-use check still applies. */
+   *  allowed under never-reclaim. Content checks (unless the project discards local changes) and
+   *  the in-use check still apply. */
   explicit?: boolean;
 }
 
@@ -330,6 +332,7 @@ export async function reclaimRunWorktrees(
     : opts.graceMs ?? await resolveWorktreeRemoveGraceMs().catch(() => DEFAULT_WORKTREE_REMOVE_GRACE_HOURS * 3_600_000);
   const activity = opts.activity ?? storeActivity(store);
   const verdictOf = opts.verdict ?? worktreeRemovalVerdict;
+  const discards = await worktreeDiscardsLocalChanges(repoRoot);
   const reclaimed: string[] = [];
   for (const id of ids) {
     // A snapshot taken by the caller is seconds old by now; a run Continued since must keep its tree.
@@ -343,7 +346,9 @@ export async function reclaimRunWorktrees(
     try {
       // Retention keeps the branch, which restores only committed work (#2215); the verdict also
       // keeps a tree in its grace period, in use, or holding stashes, user files or commits off its branch.
-      if (opts.hasUnpreservedWork && await opts.hasUnpreservedWork(run.worktreePath)) continue;
+      // Finished tasks only: a `review` diff nobody has seen yet is never discarded.
+      const discard = discards && FINISHED.has(run.status);
+      if (!discard && opts.hasUnpreservedWork && await opts.hasUnpreservedWork(run.worktreePath)) continue;
       const parent = run.dispatch?.parentRunId ? runs.find((r) => r.id === run.dispatch!.parentRunId) : undefined;
       const verdict = await verdictOf(run.worktreePath, {
         repoRoot,
@@ -351,6 +356,7 @@ export async function reclaimRunWorktrees(
         branchKept: true, // `remove` keeps the branch, so commits on it survive the directory
         into: [parent?.branch, run.baseBranch ?? 'HEAD'],
         remotes: true,
+        discardLocalChanges: discard,
         lastActivityMs: Date.parse(activity(run)),
         graceMs,
         ...(opts.nowMs ? { nowMs: opts.nowMs() } : {}),
@@ -365,7 +371,7 @@ export async function reclaimRunWorktrees(
       await remove(repoRoot, run.worktreePath);
       if (existsSync(run.worktreePath)) continue; // reclaim failed; retry next pass
       store.updateRun(id, { worktreeReclaimedAt: now(), ...(run.worktreeKeptReason ? { worktreeKeptReason: undefined } : {}) });
-      store.appendEvent?.(id, { type: 'note', message: `worktree removed to free disk — branch ${branch} keeps its commits; Continue recreates the tree from it` });
+      store.appendEvent?.(id, { type: 'note', message: `worktree removed to free disk — branch ${branch} keeps its commits; Continue recreates the tree from it${discard ? '; uncommitted, untracked and ignored files were discarded (project setting)' : ''}` });
       reclaimed.push(id);
     } catch {
       // best-effort: never let retention crash a terminal transition or startup.
@@ -607,12 +613,17 @@ export async function reclaimLandedWorktrees(
     const inUse = await worktreesInUse(candidates, opts.holders);
     const landing = opts.landing ?? worktreeLanding;
     const ids: string[] = [];
+    const discards = await worktreeDiscardsLocalChanges(repoRoot);
     for (const run of candidates) {
       if (inUse.has(run.id)) continue;
       const parent = run.dispatch?.parentRunId ? byId.get(run.dispatch.parentRunId) : undefined;
       const ended = FINISHED.has(run.status);
       const into = ended ? [parent?.branch, run.baseBranch] : [parent?.branch ?? run.baseBranch];
-      const verdict = await landing(repoRoot, run, into, { remotes: ended, hasUnpreservedWork: opts.hasUnpreservedWork });
+      const verdict = await landing(repoRoot, run, into, {
+        remotes: ended,
+        // Dirty files do not keep an ended tree when the project discards them.
+        hasUnpreservedWork: discards && ended ? async () => false : opts.hasUnpreservedWork,
+      });
       if (verdict.safe) { ids.push(run.id); continue; }
       if (!ended || !verdict.reason || run.worktreeKeptReason === verdict.reason) continue;
       store.updateRun(run.id, { worktreeKeptReason: verdict.reason });
@@ -731,11 +742,17 @@ export async function previewConfiguredReclaim(
   // Landed: pushed or merged work (as `reclaimLandedWorktrees`, minus its kept flags).
   const landing = opts.landing ?? worktreeLanding;
   const landed: string[] = [];
+  const discards = await worktreeDiscardsLocalChanges(repoRoot);
   for (const run of runs.filter((r) => landedCandidate(r, isLive) && existsSync(r.worktreePath!))) {
     const parent = run.dispatch?.parentRunId ? byId.get(run.dispatch.parentRunId) : undefined;
     const ended = FINISHED.has(run.status);
     const into = ended ? [parent?.branch, run.baseBranch] : [parent?.branch ?? run.baseBranch];
-    if ((await landing(repoRoot, run, into, { remotes: ended }).catch(() => ({ safe: false }))).safe) landed.push(run.id);
+    // The same discard override as the real landed pass, or the dry run understates it.
+    const verdict = await landing(repoRoot, run, into, {
+      remotes: ended,
+      ...(discards && ended ? { hasUnpreservedWork: async () => false } : {}),
+    }).catch(() => ({ safe: false }));
+    if (verdict.safe) landed.push(run.id);
   }
   await take(landed);
   // Count: a tree the landed pass removed (not merely handed to a hook) no longer counts toward `keep`.
@@ -784,6 +801,7 @@ async function previewRemovable(
   const graceMs = opts.explicit ? 0
     : opts.graceMs ?? await resolveWorktreeRemoveGraceMs().catch(() => DEFAULT_WORKTREE_REMOVE_GRACE_HOURS * 3_600_000);
   const activity = storeActivity(store);
+  const discards = await worktreeDiscardsLocalChanges(repoRoot);
   const runs = store.listRuns();
   const out: string[] = [];
   for (const id of candidates) {
@@ -797,6 +815,7 @@ async function previewRemovable(
       branchKept: true,
       into: [parent?.branch, run.baseBranch ?? 'HEAD'],
       remotes: true, // the verdict's default too; spelled out as the real pass does
+      discardLocalChanges: discards && FINISHED.has(run.status),
       lastActivityMs: Date.parse(activity(run)),
       graceMs,
       ...(opts.nowMs ? { nowMs: opts.nowMs() } : {}),
@@ -933,6 +952,13 @@ function slimmable(run: RunRecord, isLive: (runId: string) => boolean): boolean 
   return isIdleReclaimable(run) && !isLive(run.id) && !claimedForResume(run.id) && !reclaimsInFlight.has(run.id);
 }
 
+/** Count and distinct names only: a monorepo has hundreds of these paths, and this is a thread line. */
+function slimNote(removed: string[]): string {
+  const names = [...new Set(removed.map((path) => path.slice(path.lastIndexOf('/') + 1)))].sort();
+  const [noun, them] = removed.length === 1 ? ['directory', 'it'] : ['directories', 'them'];
+  return `worktree slimmed: removed ${removed.length} regenerable ${noun} (${names.join(', ')}) — a rebuild restores ${them}`;
+}
+
 async function slimSettledWorktrees(store: RetentionStore, opts: BacklogSweepOptions): Promise<{ runId: string; removed: string[] }[]> {
   const now = (opts.nowMs ?? Date.now)();
   const idleMs = opts.slimIdleMs ?? SLIM_IDLE_MS;
@@ -955,7 +981,7 @@ async function slimSettledWorktrees(store: RetentionStore, opts: BacklogSweepOpt
       const removed = await slim(run.worktreePath, { canRecloneNodeModules: opts.canRecloneNodeModules }).catch(() => [] as string[]);
       if (removed.length > 0) {
         out.push({ runId: run.id, removed });
-        store.appendEvent?.(run.id, { type: 'note', message: `worktree slimmed: removed regenerable ignored output (${removed.join(', ')}) — a rebuild restores it` });
+        store.appendEvent?.(run.id, { type: 'note', message: slimNote(removed) });
       }
       slimmedAt.set(run.id, activity(run));
     } finally {

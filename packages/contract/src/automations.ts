@@ -8,6 +8,7 @@ import { trackerAssociationSchema, trackerAutomationEventSchema, trackerFailureS
 import { createRunInputBaseSchema, runStatusSchema } from './runs.ts';
 import { DISPATCH_MAX_SUBTASKS, dispatchKindSchema, dispatchIntentSchema } from './dispatch.ts';
 import { automationScheduleSchema, automationSchedulesSchema } from './automation-schedule.ts';
+import { RUN_TAGS_MAX, automationTaskTagSchema } from './task-tags.ts';
 import { automationPrepareSchema, automationScriptChangeSchema, automationScriptSummarySchema, prepareInputSchema } from './automation-prepare.ts';
 
 /**
@@ -31,9 +32,10 @@ import { automationPrepareSchema, automationScriptChangeSchema, automationScript
 
 // ---- the definition ------------------------------------------------------------------------
 
-/** The GitHub activity an automation reacts to. Eleven events, all bounded polls — never a webhook. */
+/** The GitHub activity an automation reacts to. Twelve events, all bounded polls — never a webhook. */
 export const automationEventSchema = z.enum([
   'pull_request.opened',
+  'pull_request.ready_for_review',
   'issue.opened',
   'issue.labeled',
   'issue.unlabeled',
@@ -46,6 +48,10 @@ export const automationEventSchema = z.enum([
   'pull_request.merged',
 ]);
 export type AutomationEvent = z.infer<typeof automationEventSchema>;
+
+/** How draft pull requests are handled by a GitHub automation's filter. */
+export const automationDraftFilterSchema = z.enum(['include', 'exclude', 'only']);
+export type AutomationDraftFilter = z.infer<typeof automationDraftFilterSchema>;
 
 export const trackerTriggerSchema = z.object({
   access: trackerAccessSchema.optional(),
@@ -86,6 +92,10 @@ export const automationFiltersSchema = z.object({
    *  requested reviewer for the two `review_requested` events. Optional: an empty filter means
    *  "any reviewer". */
   reviewers: z.array(z.string()).optional(),
+  /** How draft pull requests are matched: `'include'` (default / omitted) matches both drafts and
+   *  ready PRs, `'exclude'` skips draft PRs, `'only'` matches only draft PRs. Ignored for issue
+   *  events. */
+  drafts: automationDraftFilterSchema.optional(),
   status: z.string().optional(),
   lookbackDays: z.number(),
   maxRecords: z.number(),
@@ -137,6 +147,9 @@ export const automationTaskSchema = createRunInputBaseSchema
     prompt: z.string(),
     variants: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
     systemPrompt: z.string().optional(),
+    /** Task tags every launched run gets (spec 2026-11-23-automation-task-tags): `{id, name}`, resolved
+     *  at launch by id, then by name; a tag that resolves neither way is dropped, never created. */
+    tags: z.array(automationTaskTagSchema).max(RUN_TAGS_MAX).optional(),
     dispatch: automationDispatchSchema.optional(),
     /** Where the launched run's worktree forks from (spec 2026-10-06-agentic-e2e-checks Phase 3):
      *  omitted/`'base'` = the configured base; `'pr-head'` = the matched pull request's head.
@@ -509,6 +522,8 @@ export const automationTemplateSchema = z.object({
     dispatch: automationDispatchSchema.optional(),
     checkout: automationTaskSchema.shape.checkout,
     allowForkHeads: automationTaskSchema.shape.allowForkHeads,
+    /** Names only: a tag id is the source project's, and the copy resolves the name in its own. */
+    tags: automationTaskSchema.shape.tags,
   }),
 });
 export type AutomationTemplate = z.infer<typeof automationTemplateSchema>;

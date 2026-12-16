@@ -335,4 +335,24 @@ const t = setInterval(() => {
       { id: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)', description: '' },
     ]);
   });
+  it('takes no message while a turn is in flight, and a turn-end follow-up survives auto-end', async () => {
+    const bin = await script(echoAgy());
+    const seen: boolean[] = [];
+    let turns = 0;
+    const session = new AntigravityRunner({ bin }).startSession(
+      { cwd: tmpdir(), userPrompt: 'one' },
+      (event) => {
+        if (event.type !== 'turn-end') return;
+        seen.push(session.acceptsMessages!);
+        if (++turns === 1) {
+          session.sendMessage([{ type: 'text', text: 'two' }]);
+          seen.push(session.acceptsMessages!);
+        }
+      },
+      { autoEndAfterFirstTurn: true },
+    );
+    expect(session.acceptsMessages).toBe(false);
+    await expect(session.result).resolves.toMatchObject({ text: 'one\ntwo' });
+    expect(seen).toEqual([true, false, true]);
+  });
 });

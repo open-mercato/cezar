@@ -29,6 +29,11 @@ Customer report: `<project>/.ai/cezar/worktrees` grew to 17 GB on a VPS while th
    - Same reclaim as #483: the directory goes, the branch stays, `worktreeReclaimedAt` is stamped,
      and Continue restores the tree (`rematerializeReclaimedWorktree`). A tree with uncommitted
      work is never reclaimed (#2215).
+   - Files cezar wrote do not count as work: the skills `.gitignore` and untouched skill copies
+     (`.cezar-files` hashes). `.yarn/install-state.gz` is regenerable.
+   - Per-project opt-in `worktreeDiscardLocalChanges` (default off, ignored from a git-tracked
+     config): done, failed and cancelled trees also lose uncommitted, untracked and ignored files.
+     Commits, grace, in-use, `worktreeRetention: 0` and review/waiting tasks are unaffected.
    - Runs at boot, after terminal transitions (`scheduleRetention`), hourly
      (`RETENTION_SWEEP_MS`), and on "Reclaim now". All go through `enforceWorktreeRetention`
      (landed since #2657, then count, then age, then archived).

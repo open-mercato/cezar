@@ -2,10 +2,12 @@ import {
   normalizeSchedule,
   runnerSchema,
   type AutomationDefinition,
+  type AutomationDraftFilter,
   type AutomationEvent,
   type AutomationFilters,
   type AutomationKind,
   type AutomationSchedule,
+  type AutomationTaskTag,
   type AutomationTemplate,
   type CreateAutomationInput,
   type PrepareInput,
@@ -40,6 +42,8 @@ export interface DraftFilters {
   changedLabels: string
   /** GitHub logins the three review events narrow to — the reviewer, or the requested one. */
   reviewers: string
+  /** Three-state draft PR filter (`include` is omitted on the wire for compatibility). */
+  drafts: AutomationDraftFilter
   lookbackDays: number
   maxRecords: number
 }
@@ -78,6 +82,8 @@ export interface EditorDraft {
   dispatch: boolean
   maxSubtasks: number
   reviewChild: boolean
+  /** `task.tags`: `{id, name}`, resolved at launch by id, then name (spec 2026-11-23-automation-task-tags). */
+  tags: AutomationTaskTag[]
   enabled: boolean
   /** The prepare script (spec 2026-12-15-automation-prepare-scripts); `null` = agent only.
    *  Schedules only; `pins` are the server's and never travel back. */
@@ -89,9 +95,10 @@ export interface EditorDraft {
   allowForkHeads?: boolean
 }
 
-/** The eleven events the poller reconstructs (Q6: nothing else is offered). */
+/** The twelve events the poller reconstructs (Q6: nothing else is offered). */
 export const GITHUB_EVENTS: readonly AutomationEvent[] = [
   'pull_request.opened',
+  'pull_request.ready_for_review',
   'issue.opened',
   'issue.labeled',
   'issue.unlabeled',
@@ -140,6 +147,7 @@ export const DEFAULT_FILTERS: DraftFilters = {
   excludeLabels: '',
   changedLabels: '',
   reviewers: '',
+  drafts: 'include',
   lookbackDays: 7,
   maxRecords: 25,
 }
@@ -165,6 +173,7 @@ export function newDraft(): EditorDraft {
     dispatch: false,
     maxSubtasks: 4,
     reviewChild: true,
+    tags: [],
     enabled: false,
     prepare: null,
   }
@@ -186,6 +195,7 @@ function draftFiltersOf(filters: AutomationFilters): DraftFilters {
     excludeLabels: joinList(filters.excludeLabels),
     changedLabels: joinList(filters.changedLabels),
     reviewers: joinList(filters.reviewers),
+    drafts: filters.drafts ?? 'include',
     lookbackDays: filters.lookbackDays,
     maxRecords: filters.maxRecords,
   }
@@ -223,6 +233,7 @@ export function fromDefinition(definition: AutomationDefinition): EditorDraft {
     dispatch: task.dispatch !== undefined,
     maxSubtasks: task.dispatch?.maxSubtasks ?? base.maxSubtasks,
     reviewChild: task.dispatch?.reviewChild ?? base.reviewChild,
+    tags: task.tags?.map((tag) => ({ ...tag })) ?? [],
     enabled: definition.enabled,
     prepare: definition.prepare ? withoutPins(definition.prepare) : null,
     ...(task.checkout !== undefined ? { checkout: task.checkout } : {}),
@@ -242,6 +253,7 @@ export type TemplatePick = Pick<AutomationTemplateDraft, 'name' | 'kind' | 'sche
   autonomous?: boolean
   checkout?: 'base' | 'pr-head'
   allowForkHeads?: boolean
+  tags?: AutomationTaskTag[]
 }
 
 export function templatePick(template: AutomationTemplate): TemplatePick {
@@ -264,6 +276,7 @@ export function templatePick(template: AutomationTemplate): TemplatePick {
     ...(template.task.dispatch ? { dispatch: template.task.dispatch } : {}),
     ...(template.task.checkout ? { checkout: template.task.checkout } : {}),
     ...(template.task.allowForkHeads !== undefined ? { allowForkHeads: template.task.allowForkHeads } : {}),
+    ...(template.task.tags?.length ? { tags: template.task.tags } : {}),
   }
 }
 
@@ -300,6 +313,7 @@ export function applyTemplate(draft: EditorDraft, template: TemplatePick): Edito
     dispatch: template.dispatch !== undefined,
     maxSubtasks: template.dispatch?.maxSubtasks ?? draft.maxSubtasks,
     reviewChild: template.dispatch?.reviewChild ?? draft.reviewChild,
+    tags: template.tags?.map((tag) => ({ ...tag })) ?? draft.tags,
   }
 }
 
@@ -332,6 +346,7 @@ export function toBody(draft: EditorDraft): AutomationBody {
     ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
     autonomous: draft.autonomous,
     ...(draft.dispatch ? { dispatch: { maxSubtasks: draft.maxSubtasks, reviewChild: draft.reviewChild } } : {}),
+    ...(draft.tags.length > 0 ? { tags: draft.tags.map((tag) => ({ ...tag })) } : {}),
   }
   if (draft.kind === 'schedule') {
     return { name: draft.name.trim(), kind: 'schedule', schedule: scheduleBody(draft.schedule),
@@ -361,6 +376,7 @@ export function toBody(draft: EditorDraft): AutomationBody {
       ...list(f.excludeLabels, 'excludeLabels'),
       ...list(f.changedLabels, 'changedLabels'),
       ...list(f.reviewers, 'reviewers'),
+      ...(f.drafts !== 'include' ? { drafts: f.drafts } : {}),
       lookbackDays: clamp(f.lookbackDays, 1, 90),
       maxRecords: clamp(f.maxRecords, 1, 100),
     },

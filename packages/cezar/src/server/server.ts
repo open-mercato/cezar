@@ -168,6 +168,7 @@ import {
   isTrackerAutomation,
   isScheduleAutomation,
   type AutomationDefinition,
+  type AutomationLogRecord,
   type AutomationRuntimeState,
 } from '../automations/types.ts';
 import { automationEnableInputSchema, trackerAutomationOptionsSchema, trackerAutomationOptionsQuerySchema, schedulesOf, nextScheduleOccurrence, localTimeZone, scheduleZoneOf, scriptNeedsApproval, type AutomationEnableInput } from '@open-mercato/cezar-contract';
@@ -176,7 +177,7 @@ import { access, constants as fsConstants, lstat, mkdir, readFile, realpath, sta
 import { homedir } from 'node:os';
 import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Hono, type Context } from 'hono';
+import { Hono, type Context, type Env, type MiddlewareHandler } from 'hono';
 import type { HonoBase } from 'hono/hono-base';
 import type { BlankEnv, MergeSchemaPath, Next, Schema, TypedResponse } from 'hono/types';
 import { serve, type ServerType } from '@hono/node-server';
@@ -199,6 +200,7 @@ import {
   type GroupVariant,
   type PickVariantResponse,
   type RunIndexEntry,
+  type AutomationTaskTag,
   type RunTag,
   type RunsIndexResponse,
   runsIndexQuerySchema,
@@ -245,7 +247,7 @@ import {
   updateProjectInputSchema,
 } from '@open-mercato/cezar-contract';
 import { dispatchInputSchema, dispatchReportSchema } from '@open-mercato/cezar-contract';
-import { dispatchCredentialRefusal } from '../dispatch/engine.ts';
+import { childrenOf, dispatchCredentialRefusal } from '../dispatch/engine.ts';
 import { phoneDeviceParamSchema, phonePairingParamSchema, renamePhoneInputSchema, setComputerNameInputSchema, setPhonePushGrantInputSchema, setRelayAccountInputSchema, setRelayAddressInputSchema, setRelayKeepAwakeInputSchema, testRelayAddressInputSchema, type PhonePairingEvent, type PhonePushState, type PhoneSignalEvent, type RelayAccountError } from '@open-mercato/cezar-contract';
 import { detectEnvironment, invalidateGithubProbe } from '../core/backend-detect.ts';
 import { LatestVersions } from '../core/agent-cli-versions.ts';
@@ -260,7 +262,12 @@ import { discoverClaudeModels } from '../core/claude-model-catalog.ts';
 import { discoverCodexModels } from '../core/codex-model-catalog.ts';
 import { discoverCursorModels } from '../core/cursor-model-catalog.ts';
 import { discoverAntigravityModels } from '../core/antigravity-model-catalog.ts';
-import { discoverOpencodeModels } from '../core/opencode-model-catalog.ts';
+import { discoverOpencodeModels, resolveOpencodeExecutable } from '../core/opencode-model-catalog.ts';
+import { resolveClaudeExecutable } from '../core/claude-cli-runner.ts';
+import { resolveCodexExecutable } from '../core/codex-app-server-transport.ts';
+import { resolveJunieExecutable } from '../core/junie-acp-transport.ts';
+import { resolveKimiExecutable } from '../core/kimi-runner.ts';
+import { isMacOsQuarantined, macOsQuarantineHint } from '../core/macos-quarantine.ts';
 import { discoverJunieModels } from '../core/junie-model-catalog.ts';
 import { discoverKimiModels } from '../core/kimi-model-catalog.ts';
 import {
@@ -419,7 +426,7 @@ import { enforceWorktreeRetention, isIdleReclaimable, previewConfiguredReclaim, 
 import { inUseRefusal, worktreeInUse, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { worktreeLifecycleRoutes, lifecycleError } from './worktree-lifecycle.ts';
 import { runTagsRoutes, taskTagError, taskTagsWorkspaceRoutes } from './task-tags.ts';
-import { resolveTagRefs, TaskTagError } from '../workspace/task-tags.ts';
+import { automationTagsForSave, resolveTagRefs, TaskTagError } from '../workspace/task-tags.ts';
 import { readLifecycleConfigOrDefault, readLifecycleConfigRaw, lifecycleConfigFromRaw, withLifecycleConfigLock, applyLifecycleConfigUpdate, isLifecycleConfigTracked, LifecycleConfigError, TRACKED_CONFIG_ERROR } from '../worktree-lifecycle/config.ts';
 import { atomicLifecycleWrite, LifecycleStoreError } from '../worktree-lifecycle/store.ts';
 import { validateLifecycleCommand } from '../worktree-lifecycle/templates.ts';
@@ -446,6 +453,7 @@ import {
 import { gatedSkillsRepos, loadConfig, resolveArchivedTaskDeleteDays, resolveWorktreeIdleDays, resolveWorktreeRetention, type CezConfig } from '../config.ts';
 import { DEFAULT_RESPONSE_STYLE, DEFAULT_WORK_STYLE } from '../core/global-instructions.ts';
 import { BYPASS_PERMISSIONS_HOSTED, bypassPermissionsBlocked } from '../bypass-permissions.ts';
+import { worktreeDiscardBlocked } from '../worktree-discard.ts';
 import { findConfigFile } from '../agent-config/catalog.ts';
 import { readConfigFile, statConfigPath, writeConfigFile } from '../agent-config/files.ts';
 import { type AgentModelDefaults, readAgentModelDefaults } from '../agent-config/models.ts';
@@ -890,6 +898,11 @@ const automationLogQuerySchema = z.object({
   // never needed.
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
+// Name the log query payload so `createAppParts`'s declaration stays under `TS7056`.
+type AutomationLogQueryInput = z.input<typeof automationLogQuerySchema>;
+type AutomationLogQueryOutput = z.output<typeof automationLogQuerySchema>;
+const automationLogQueryValidator: MiddlewareHandler<Env, string, { in: { query: AutomationLogQueryInput }; out: { query: AutomationLogQueryOutput } }> =
+  queryZodValidator(automationLogQuerySchema);
 
 /** A failed run the cockpit still flags: Now's "Needs you" `failed` row (web `now-model.ts`
  *  `needsYouReason`) — not archived, not scheduled to resume, not an idle close or open question. */
@@ -937,6 +950,89 @@ type AutomationWriteBody = ReturnType<typeof automationWriteBody>;
 /** Reuse the inferred body name across write routes to keep AppType's declaration bounded. */
 function automationWriteReply<Status extends 200 | 201>(c: Context, automation: AutomationDefinition, status: Status): Response & TypedResponse<AutomationWriteBody, Status, 'json'> {
   return c.json(automationWriteBody(automation), status);
+}
+
+const automationDetailBody = (
+  automation: AutomationDefinition,
+  state: AutomationRuntimeState | undefined,
+  latestLog: AutomationLogRecord | undefined,
+) => ({
+  automation,
+  ...(state ? { state } : {}),
+  ...(latestLog ? { latestLog } : {}),
+});
+type AutomationDetailBody = ReturnType<typeof automationDetailBody>;
+
+/** Name the inferred detail body so `createAppParts`'s declaration stays under TS7056. */
+function automationDetailReply(
+  c: Context,
+  automation: AutomationDefinition,
+  state: AutomationRuntimeState | undefined,
+  latestLog: AutomationLogRecord | undefined,
+): Response & TypedResponse<AutomationDetailBody, 200, 'json'> {
+  return c.json(automationDetailBody(automation, state, latestLog), 200);
+}
+
+const automationListItem = (
+  automation: AutomationDefinition,
+  state: AutomationRuntimeState | undefined,
+  logs: AutomationLogRecord[],
+  row: ReturnType<typeof automationStats>['rows'] extends Map<string, infer R> ? R | undefined : never,
+  nextRunAt: string | undefined,
+) => {
+  const latestLog = logs[0];
+  return {
+    ...automation,
+    // Spread conditionally, never `state: maybeUndefined`: the latter types the key as
+    // always-present while `JSON.stringify` drops it from the wire, so the contract would
+    // have to describe a key consumers never receive.
+    ...(state ? { state } : {}),
+    ...(latestLog ? { latestLog } : {}),
+    counts: {
+      matches: logs.filter((entry) => entry.result === 'launched' || entry.result === 'duplicate').length,
+      launched: logs.filter((entry) => entry.result === 'launched' || entry.result === 'manual' || entry.result === 'catch-up').length,
+      duplicates: logs.filter((entry) => entry.result === 'duplicate').length,
+      errors: logs.filter((entry) => entry.result === 'error' || entry.result === 'rate-limited' || entry.result === 'failed').length,
+    },
+    ...(nextRunAt ? { nextRunAt } : {}),
+    ...(row?.lastRun ? { lastRun: row.lastRun } : {}),
+    runs7d: row?.runs7d ?? 0,
+    ...(row?.costUsd7d !== undefined ? { costUsd7d: row.costUsd7d } : {}),
+    ...(row?.checks7d !== undefined ? { checks7d: row.checks7d } : {}),
+  };
+};
+type AutomationListItem = ReturnType<typeof automationListItem>;
+const automationListBody = (
+  availability: ForgeAvailability,
+  automations: AutomationListItem[],
+  timeZone: string,
+  stats: ReturnType<typeof automationStats>['week'],
+) => {
+  const nextDue = automations.map((item) => item.nextRunAt).filter(Boolean).sort()[0];
+  return {
+    ...availability,
+    scheduler: {
+      // `as const` on both arms: in an object literal a conditional of two string literals
+      // widens to `string`, which would erase the two states this key can hold.
+      state: automations.some((item) => item.enabled) ? ('scheduled' as const) : ('idle' as const),
+      ...(nextDue ? { nextDue } : {}),
+    },
+    timeZone,
+    stats,
+    automations,
+  };
+};
+type AutomationListBody = ReturnType<typeof automationListBody>;
+
+/** Name the inferred list body so `createAppParts`'s declaration stays under TS7056. */
+function automationListReply(
+  c: Context,
+  availability: ForgeAvailability,
+  automations: AutomationListItem[],
+  timeZone: string,
+  stats: ReturnType<typeof automationStats>['week'],
+): Response & TypedResponse<AutomationListBody, 200, 'json'> {
+  return c.json(automationListBody(availability, automations, timeZone, stats), 200);
 }
 
 /** One row of the mirrored project-route table. */
@@ -1278,6 +1374,7 @@ const uiStateSchema = z
 const patchRunSchema = z.object({
   title: z.string().trim().min(1).max(300).optional(),
   task: z.string().trim().min(1).max(100_000).optional(),
+  autonomous: z.boolean().optional(),
 });
 
 // `POST /runs/:id/pr`: `draft` defaults to true — a bodyless POST still opens the draft PR every
@@ -1706,15 +1803,20 @@ export function createAppParts(deps: ServerDeps) {
   };
   const bootRootIdentity = projectFilesystemIdentity(bootRoot);
   const bootDataDir = join(bootRoot, '.ai/cezar');
+  // Page loads request catalogs unasked, so they get the probes' quarantine guard (#2801).
+  const quarantineBlock = (executable: () => string) => (): string | null => {
+    const bin = executable();
+    return isMacOsQuarantined(bin) ? macOsQuarantineHint(bin) : null;
+  };
   const modelCatalog = deps.modelCatalog ?? new RunnerModelCatalog({
     adapters: {
-      claude: { discover: () => discoverClaudeModels({ cwd: bootRoot }) },
-      codex: { discover: () => discoverCodexModels({ cwd: bootRoot }) },
-      opencode: { discover: () => discoverOpencodeModels({ cwd: bootRoot }) },
-      junie: { discover: () => discoverJunieModels({ cwd: bootRoot }) },
-      cursor: { discover: () => discoverCursorModels() },
-      antigravity: { discover: () => discoverAntigravityModels() },
-      kimi: { discover: () => discoverKimiModels() },
+      claude: { discover: () => discoverClaudeModels({ cwd: bootRoot }), blocked: quarantineBlock(() => resolveClaudeExecutable()) },
+      codex: { discover: () => discoverCodexModels({ cwd: bootRoot }), blocked: quarantineBlock(() => resolveCodexExecutable()) },
+      opencode: { discover: () => discoverOpencodeModels({ cwd: bootRoot }), blocked: quarantineBlock(() => resolveOpencodeExecutable()) },
+      junie: { discover: () => discoverJunieModels({ cwd: bootRoot }), blocked: quarantineBlock(() => resolveJunieExecutable()) },
+      cursor: { discover: () => discoverCursorModels(), blocked: quarantineBlock(() => resolveCursorAgentBin()) },
+      antigravity: { discover: () => discoverAntigravityModels(), blocked: quarantineBlock(() => resolveAntigravityBin()) },
+      kimi: { discover: () => discoverKimiModels(), blocked: quarantineBlock(() => resolveKimiExecutable()) },
     },
   });
   // Bookkeeping calls pick their cheap model from the same discovery (#2012).
@@ -5494,6 +5596,12 @@ export function createAppParts(deps: ServerDeps) {
     return runs;
   };
 
+  // A definition stores `{id, name}`, resolved while the user saves (spec 2026-11-23-automation-task-tags).
+  const withSavedAutomationTags = async <T extends { tags?: AutomationTaskTag[] }>(task: T, root: string): Promise<T> => {
+    const { tags: refs, ...rest } = task;
+    const tags = await automationTagsForSave(refs, root);
+    return (tags ? { ...rest, tags } : rest) as T;
+  };
   /** An account named on save is checked like `POST /runs` checks one: the user just picked it, so
    *  a stale id is a 400. At launch a since-deleted id falls back to the default, as any stored
    *  reference does. */
@@ -5553,13 +5661,21 @@ export function createAppParts(deps: ServerDeps) {
         if (!resolved.preview.available) return c.json({ error: resolved.preview.message }, 400);
         if (resolved.preview.previewRevision !== input.previewRevision || !lease.isValid()) return c.json({ error: 'Settings or reset time changed. Check the preview again.' }, 409);
         if ((input.task.variants ?? 1) > 1 && !await getRepoInfo(project.root)) return c.json({ error: 'Parallel variants need a git repository.' }, 400);
-        // Task tags stay off automation definitions (spec 2026-11-23-task-tags § 5), so a scheduled
-        // start does not carry them; tag the task once it runs.
-        const { task, images: _images, todoId: _todoId, variants, tags: _tags, ...fields } = input.task;
+        const { task, images: _images, todoId: _todoId, variants, tags: tagRefs, ...fields } = input.task;
+        // Resolved now, while the user is here; the launch then resolves `{id, name}` fail-open
+        // like any automation's (spec 2026-11-23-automation-task-tags).
+        let tags: AutomationTaskTag[] = [];
+        if (tagRefs && tagRefs.length > 0) {
+          try {
+            tags = (await resolveTagRefs(tagRefs, project.root)).tags.map((tag) => ({ id: tag.id, name: tag.name }));
+          } catch (error) {
+            return taskTagError(c, error);
+          }
+        }
         const automation = store.create({
           name: task.trim().replace(/\s+/g, ' ').slice(0, 100), kind: 'schedule', enabled: true,
           schedule: resolved.schedule!,
-          task: { ...fields, prompt: task, variants: (variants ?? 1) as 1 | 2 | 3 },
+          task: { ...fields, prompt: task, variants: (variants ?? 1) as 1 | 2 | 3, ...(tags.length > 0 ? { tags } : {}) },
           deferredStart: { origin: 'composer', reason: input.start.kind, notBefore: resolved.preview.notBefore,
             timeZone: resolved.preview.timeZone, binding: resolved.binding!, creationKey: input.idempotencyKey,
             requestDigest, status: 'pending', runIds: [] },
@@ -5601,42 +5717,11 @@ export function createAppParts(deps: ServerDeps) {
       const automations = definitions.map((automation) => {
         const logs = logsById.get(automation.id) ?? [];
         const state = automationStore.state(automation.id);
-        const latestLog = logs[0];
         const row = stats.rows.get(automation.id);
         const nextRunAt = automation.enabled ? (automation.kind === 'schedule' ? state?.nextRunAt : state?.nextCheckAt) : undefined;
-        return {
-          ...automation,
-          // Spread conditionally, never `state: maybeUndefined`: the latter types the key as
-          // always-present while `JSON.stringify` drops it from the wire, so the contract would
-          // have to describe a key consumers never receive.
-          ...(state ? { state } : {}),
-          ...(latestLog ? { latestLog } : {}),
-          counts: {
-            matches: logs.filter((row) => row.result === 'launched' || row.result === 'duplicate').length,
-            launched: logs.filter((row) => row.result === 'launched' || row.result === 'manual' || row.result === 'catch-up').length,
-            duplicates: logs.filter((row) => row.result === 'duplicate').length,
-            errors: logs.filter((row) => row.result === 'error' || row.result === 'rate-limited' || row.result === 'failed').length,
-          },
-          ...(nextRunAt ? { nextRunAt } : {}),
-          ...(row?.lastRun ? { lastRun: row.lastRun } : {}),
-          runs7d: row?.runs7d ?? 0,
-          ...(row?.costUsd7d !== undefined ? { costUsd7d: row.costUsd7d } : {}),
-          ...(row?.checks7d !== undefined ? { checks7d: row.checks7d } : {}),
-        };
+        return automationListItem(automation, state, logs, row, nextRunAt);
       });
-      const nextDue = automations.map((item) => item.nextRunAt).filter(Boolean).sort()[0];
-      return c.json({
-        ...availability,
-        scheduler: {
-          // `as const` on both arms: in an object literal a conditional of two string literals
-          // widens to `string`, which would erase the two states this key can hold.
-          state: automations.some((item) => item.enabled) ? ('scheduled' as const) : ('idle' as const),
-          ...(nextDue ? { nextDue } : {}),
-        },
-        timeZone,
-        stats: stats.week,
-        automations,
-      });
+      return automationListReply(c, availability, automations, timeZone, stats.week);
     })
 
     // Export / import (spec 2026-11-04-automations-and-config-export-import). Registered ahead of
@@ -5694,6 +5779,11 @@ export function createAppParts(deps: ServerDeps) {
         if (enable && fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
       }
       try {
+        input.task = await withSavedAutomationTags(input.task, c.get('project').root);
+      } catch (error) {
+        return taskTagError(c, error);
+      }
+      try {
         const prepare = input.prepare && enable ? await approveScript(c.get('project'), input.prepare) : input.prepare;
         const automation = automationStore.create(
           { ...input, ...(prepare ? { prepare } : {}), kind, enabled: enable === true },
@@ -5715,11 +5805,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!automation) return c.json({ error: 'not found' }, 404);
       const state = automationStore.state(automation.id);
       const latestLog = automationStore.logs({ automationId: automation.id, limit: 1 })[0];
-      return c.json({
-        automation,
-        ...(state ? { state } : {}),
-        ...(latestLog ? { latestLog } : {}),
-      });
+      return automationDetailReply(c, automation, state, latestLog);
     })
 
     .put('/automations/:id', jsonZodValidator(automationUpdateBodySchema), async (c) => {
@@ -5787,12 +5873,18 @@ export function createAppParts(deps: ServerDeps) {
       const pausedByAgent = Boolean(body.prepare) && agent && prepareChanged && body.enabled === true;
       const enabledAfter = pausedByAgent ? false : body.enabled ?? false;
       const approving = Boolean(body.prepare) && enabledAfter && (enabling || prepareChanged);
+      let savedTask: typeof body.task;
+      try {
+        savedTask = await withSavedAutomationTags(body.task, c.get('project').root);
+      } catch (error) {
+        return taskTagError(c, error);
+      }
       try {
         const prepare = !body.prepare ? undefined
           : approving ? await approveScriptAcross(c.get('project'), body.prepare, current.projects)
             : !prepareChanged && current.prepare?.pins ? { ...body.prepare, pins: current.prepare.pins, ...(current.prepare.pinsByProject ? { pinsByProject: current.prepare.pinsByProject } : {}) }
               : body.prepare;
-        const input = { ...body, prepare, enabled: enabledAfter };
+        const input = { ...body, task: savedTask, prepare, enabled: enabledAfter };
         // Match the scanner's checkpoint identity: association and effective event selection.
         // Prompt and eligibility-filter edits keep progress so events since the last poll survive.
         const trackerScanIdentity = (trigger: AutomationEditableBody['trackerTrigger']) => JSON.stringify([
@@ -6026,7 +6118,7 @@ export function createAppParts(deps: ServerDeps) {
       return c.json({ runId: outcome.runId }, 202);
     })
 
-    .get('/automation-log', queryZodValidator(automationLogQuerySchema), (c) => {
+    .get('/automation-log', automationLogQueryValidator, (c) => {
       const project = c.get('project');
       const store = project.automationStore;
       const records = store.logs(c.req.valid('query'));
@@ -6275,17 +6367,52 @@ export function createAppParts(deps: ServerDeps) {
     return c.body(body, 200, artifactHeaders(artifact, artifactsCdnEnabled(), artifactsBaseUrl(c.req.url)));
   };
 
-  /** Archive one run (the single route's `archived: true` path, and bulk archive's). */
+  /** Archive one run and any unarchived dispatched descendants (the single route's `archived: true` path, and bulk archive's). */
   const archiveRun = (project: ProjectContext, id: string): RunRecord | undefined => {
     const { store, manager } = project;
-    // Archiving also retires any pending usage-limit resume, but that rule belongs to `setArchived`.
-    const retiresQuestion = store.getRun(id)?.awaitingAnswerSince !== undefined;
-    const run = store.setArchived(id, true);
-    if (!run) return undefined;
-    stopTaskProcesses(id);
-    manager.reclaimWorktreesOf([id]);
-    if (retiresQuestion) manager.notifyQuestionRetired?.(id);
-    return run;
+    if (!store.getRun(id)) return undefined;
+
+    // Collect unarchived descendants deepest-first with a cycle guard before mutating,
+    // so archiving a parent never leaves orphaned subtasks to pop up as top-level rows.
+    const runs = store.listRuns();
+    const descendantIds: string[] = [];
+    const seen = new Set<string>([id]);
+    const collectDescendants = (parentId: string) => {
+      for (const child of childrenOf(runs, parentId)) {
+        if (seen.has(child.id)) continue;
+        seen.add(child.id);
+        collectDescendants(child.id);
+        if (!child.archived) descendantIds.push(child.id);
+      }
+    };
+    collectDescendants(id);
+
+    const archiveOne = (targetId: string): { run: RunRecord; retiredQuestion: boolean } | undefined => {
+      // Archiving also retires any pending usage-limit resume, but that rule belongs to `setArchived`.
+      const retiredQuestion = store.getRun(targetId)?.awaitingAnswerSince !== undefined;
+      const run = store.setArchived(targetId, true);
+      if (!run) return undefined;
+      if (!manager.isActive?.(targetId)) stopTaskProcesses(targetId);
+      return { run, retiredQuestion };
+    };
+
+    const reclaimedIds: string[] = [];
+    const retiredQuestionIds: string[] = [];
+    for (const childId of descendantIds) {
+      const outcome = archiveOne(childId);
+      if (!outcome) continue;
+      reclaimedIds.push(childId);
+      if (outcome.retiredQuestion) retiredQuestionIds.push(childId);
+    }
+
+    const rootOutcome = archiveOne(id);
+    if (!rootOutcome) return undefined;
+    reclaimedIds.unshift(id);
+    if (rootOutcome.retiredQuestion) retiredQuestionIds.unshift(id);
+
+    manager.reclaimWorktreesOf?.(reclaimedIds);
+    for (const qId of retiredQuestionIds) manager.notifyQuestionRetired?.(qId);
+    return rootOutcome.run;
   };
 
   /** `DELETE /runs/:id` without the HTTP: refuses an active or unknown run; throws a lifecycle error. */
@@ -6702,6 +6829,10 @@ export function createAppParts(deps: ServerDeps) {
       const id = c.req.param('id');
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       const parsed = { data: c.req.valid('json') };
+      // Refused before any write; applied after the prompt edit, which can refuse too.
+      if (parsed.data.autonomous !== undefined && store.getRun(id)?.dispatch?.parentRunId) {
+        return c.json({ error: 'a dispatched subtask always runs autonomously' }, 409);
+      }
       // The prompt is editable only while the run is still queued (#472). Checked
       // BEFORE the title write so a rejected PATCH is a no-op rather than a partial
       // one. `title` itself keeps working on any status — no regression to #389.
@@ -6719,6 +6850,7 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: 'run already started' }, 409);
         }
       }
+      if (parsed.data.autonomous !== undefined) manager.setAutonomous(id, parsed.data.autonomous);
       if (parsed.data.title !== undefined) {
         // titleOrigin 'user' permanently stops the namer's live updates for this run
         // (spec 2026-07-17-task-auto-naming).
@@ -8112,7 +8244,8 @@ export function createAppParts(deps: ServerDeps) {
           : await previewReclaim(repoRoot, store, targets, { explicit: true, lifecycle: manager.lifecycle });
         return c.json({ reclaimed, dryRun: true });
       }
-      // "Reclaim now" is the user's own ask: no grace period; never-reclaim and content checks hold.
+      // "Reclaim now" is the user's own ask: no grace period; never-reclaim holds, and content checks
+      // hold unless the project discards local changes (finished trees only).
       const reclaimed = targets === null
         ? await enforceWorktreeRetention(repoRoot, store, { ...opts, graceMs: 0 })
         : await reclaimSelectedWorktrees(repoRoot, store, targets, { ...opts, explicit: true });
@@ -9402,6 +9535,8 @@ export function createAppParts(deps: ServerDeps) {
       worktreeRetention: config.worktreeRetention,
       worktreeIdleDays: await resolveWorktreeIdleDays(repoRoot),
       worktreeIdleDaysOwn: config.worktreeIdleDays !== undefined,
+      worktreeDiscardLocalChanges: config.worktreeDiscardLocalChanges === true,
+      worktreeDiscardLocalChangesBlocked: await worktreeDiscardBlocked(repoRoot, config),
       archivedTaskDeleteDays: await resolveArchivedTaskDeleteDays(repoRoot),
       archivedTaskDeleteDaysOwn: config.archivedTaskDeleteDays !== undefined,
       ...(lifecycle.configured ? { worktreeLifecycle: lifecycle.config, worktreeLifecycleRevision: lifecycle.revision! } : {}),
@@ -9507,6 +9642,10 @@ export function createAppParts(deps: ServerDeps) {
             if (parsed.data.worktreeIdleDays === null) delete raw.worktreeIdleDays;
             else raw.worktreeIdleDays = parsed.data.worktreeIdleDays;
           }
+          if (parsed.data.worktreeDiscardLocalChanges !== undefined) {
+            if (parsed.data.worktreeDiscardLocalChanges) raw.worktreeDiscardLocalChanges = true;
+            else delete raw.worktreeDiscardLocalChanges;
+          }
           if (parsed.data.archivedTaskDeleteDays !== undefined) {
             if (parsed.data.archivedTaskDeleteDays === null) delete raw.archivedTaskDeleteDays;
             else raw.archivedTaskDeleteDays = parsed.data.archivedTaskDeleteDays;
@@ -9591,7 +9730,7 @@ export function createAppParts(deps: ServerDeps) {
           await save(false);
         }
         // A new keep-limit applies now, not at the next finished task (#2003).
-        if (parsed.data.worktreeRetention !== undefined || parsed.data.worktreeIdleDays !== undefined || parsed.data.archivedTaskDeleteDays !== undefined) c.get('project').manager.scheduleRetention();
+        if (parsed.data.worktreeRetention !== undefined || parsed.data.worktreeIdleDays !== undefined || parsed.data.archivedTaskDeleteDays !== undefined || parsed.data.worktreeDiscardLocalChanges !== undefined) c.get('project').manager.scheduleRetention();
         return c.json(await configAnswer(repoRoot, await loadConfig(repoRoot)));
       } catch (error) { return lifecycleError(c, error); }
     });
