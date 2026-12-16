@@ -77,9 +77,11 @@ refuses, leaving the draft a draft, unless Windows is `trusted` (Authenticode st
 whatever the policy slug) and both macOS legs are `developer-id` (a `Developer ID Application`
 authority and Gatekeeper's `Notarized Developer ID`). The decisions are in
 `packages/desktop/scripts/desktop-release-gates.mjs`, which the tests run. The manual `allow_untrusted` input publishes such a build as a **prerelease
-only**: no `desktop-latest`, no `desktop-latest.json`, no cask. The manual
-`skip_untrusted_platforms` input instead publishes the trusted platforms as the **stable** release
-when exactly one gated platform (Windows, or macOS as a whole) is untrusted: `publish` deletes every
+only**: no `desktop-latest`, no `desktop-latest.json`, no cask. The
+`skip_untrusted_platforms` input, on by default and for tag pushes since desktop v0.1.18 (Windows
+was only ever `test-signing`-signed, so the all-or-nothing gate blocked every release), publishes
+the trusted platforms as the **stable** release when exactly one gated platform (Windows, or macOS
+as a whole) is untrusted; turned off, any untrusted platform blocks the release as before: `publish` deletes every
 asset of the untrusted one from the draft, writes `desktop-latest.json` without its entries (its
 installed shells find no update and stay put), and `desktop-latest` keeps that platform's previous
 installer; the cask is bumped only when macOS is in. Linux has no signing gate and always ships with

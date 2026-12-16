@@ -220,7 +220,7 @@ describe('desktop release workflow signing path', () => {
     const rolling = step(publish.steps, 'Refresh the rolling desktop-latest release')
 
     expect(doc.on.workflow_dispatch.inputs.allow_untrusted).toMatchObject({ type: 'boolean', default: false })
-    expect(doc.on.workflow_dispatch.inputs.skip_untrusted_platforms).toMatchObject({ type: 'boolean', default: false })
+    expect(doc.on.workflow_dispatch.inputs.skip_untrusted_platforms).toMatchObject({ type: 'boolean', default: true })
     expect(publish.outputs.trusted).toBe('${{ steps.trust.outputs.trusted }}')
     expect(publish.outputs.excluded).toBe('${{ steps.trust.outputs.excluded }}')
     expect(publish.steps.indexOf(trust)).toBe(1)
@@ -229,7 +229,7 @@ describe('desktop release workflow signing path', () => {
       MACOS_AARCH64: '${{ needs.build.outputs.macos_aarch64 }}',
       MACOS_X86_64: '${{ needs.build.outputs.macos_x86_64 }}',
       ALLOW_UNTRUSTED: '${{ inputs.allow_untrusted }}',
-      SKIP_UNTRUSTED: '${{ inputs.skip_untrusted_platforms }}',
+      SKIP_UNTRUSTED: "${{ github.event_name == 'push' || inputs.skip_untrusted_platforms }}",
     })
     expect(trust.run).toContain('PLAN=$(node packages/desktop/scripts/desktop-release-gates.mjs publish-plan "$WINDOWS" "$MACOS_AARCH64" "$MACOS_X86_64" "$SKIP_UNTRUSTED")')
     // Only the gate's two stable answers mean a stable release; anything else is untrusted.
@@ -362,6 +362,9 @@ esac
     expect(refuse).toBeGreaterThanOrEqual(0)
     expect(create.slice(refuse, create.indexOf('elif'))).toContain('exit 1')
     expect(refuse).toBeLessThan(create.indexOf('gh release create'))
+    // A reused draft is published at the commit this run built, not an earlier run's.
+    const reuse = create.indexOf('elif [ "$IS_DRAFT" = "true" ]; then')
+    expect(create.slice(reuse, create.indexOf('else', reuse + 5))).toContain('gh release edit "$TAG" --target "$GITHUB_SHA"')
   })
 
   it('starts a manual run only from main or a desktop tag, and keeps signing secrets in the desktop-release environment', () => {

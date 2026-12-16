@@ -20,9 +20,11 @@ name: Desktop release
 # release-signing SignPath signature (Windows) the legs still build, but `publish` refuses to
 # release them, and never touches `desktop-latest`, `desktop-latest.json` or the Homebrew cask.
 # `allow_untrusted` publishes such a build as a PRERELEASE only, for a maintainer to try.
-# `skip_untrusted_platforms` publishes the release-signed platforms as the STABLE release and
-# leaves an untrusted one (Windows, or macOS as a whole) out of it entirely: its assets come off
-# the release, it gets no updater entry, and desktop-latest keeps its previous installer.
+# The gate is per platform by default (`skip_untrusted_platforms`, on for a tag push too): when
+# one gated platform (Windows, or macOS as a whole) is untrusted, the others still ship as the
+# STABLE release and it is left out entirely: its assets come off the release, it gets no updater
+# entry, desktop-latest keeps its previous installer, and the cask moves only with macOS. Turning
+# the input off restores all-or-nothing. Nothing gated trusted still fails closed.
 #
 # Manual runs start from `main` or a `desktop-v*` tag only, and the jobs that read signing
 # secrets run in the `desktop-release` environment (docs/code-signing-policy.md § Roles).
@@ -44,9 +46,9 @@ on:
         default: false
         type: boolean
       skip_untrusted_platforms:
-        description: 'Publish the release-signed platforms as the stable release and leave an untrusted one (Windows or macOS) out: none of its assets, no updater entry, desktop-latest keeps its previous installer'
+        description: 'Publish the release-signed platforms as the stable release and leave an untrusted one (Windows or macOS) out: none of its assets, no updater entry, desktop-latest keeps its previous installer. Off: any untrusted platform blocks the release'
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
@@ -115,7 +117,10 @@ jobs:
             echo "::error::release $TAG is already published — bump the version in tauri.conf.json instead of re-releasing it"
             exit 1
           elif [ "$IS_DRAFT" = "true" ]; then
-            echo "draft release $TAG already exists — its assets will be replaced"
+            # A draft makes its tag only when published, at its target: point it at the commit
+            # this run builds, not the one an earlier, unpublished run started from.
+            gh release edit "$TAG" --target "$GITHUB_SHA"
+            echo "draft release $TAG already exists — retargeted to $GITHUB_SHA, its assets will be replaced"
           else
             gh release create "$TAG" --draft --title "cezar desktop v$VERSION" --target "$GITHUB_SHA" \
               --notes "Desktop shell v$VERSION. Installers below; the shell installs and updates cezar itself from the cockpit."
@@ -659,7 +664,8 @@ jobs:
           MACOS_AARCH64: ${{ needs.build.outputs.macos_aarch64 }}
           MACOS_X86_64: ${{ needs.build.outputs.macos_x86_64 }}
           ALLOW_UNTRUSTED: ${{ inputs.allow_untrusted }}
-          SKIP_UNTRUSTED: ${{ inputs.skip_untrusted_platforms }}
+          # A tag push has no inputs; it gets the same per-platform default as a dispatch.
+          SKIP_UNTRUSTED: ${{ github.event_name == 'push' || inputs.skip_untrusted_platforms }}
         run: |
           PLAN=$(node packages/desktop/scripts/desktop-release-gates.mjs publish-plan "$WINDOWS" "$MACOS_AARCH64" "$MACOS_X86_64" "$SKIP_UNTRUSTED")
           EXCLUDED=""
