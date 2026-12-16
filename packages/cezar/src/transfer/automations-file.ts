@@ -39,7 +39,7 @@ function portable(definition: AutomationDefinition): PortableAutomation {
     timeZone: definition.timeZone,
     task: definition.task,
     // Pins are this machine's approval: an imported script is approved again where it lands.
-    prepare: definition.prepare ? (({ pins: _pins, ...rest }) => rest)(definition.prepare) : undefined,
+    prepare: definition.prepare ? (({ pins: _pins, pinsByProject: _byProject, ...rest }) => rest)(definition.prepare) : undefined,
   };
   for (const key of Object.keys(row)) if (row[key] === undefined) delete row[key];
   return JSON.parse(JSON.stringify(row)) as PortableAutomation;

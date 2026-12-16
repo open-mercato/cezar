@@ -309,28 +309,29 @@ function Verdict({ data, needs, groups }: { data: WorkspaceRoutines; needs: numb
 }
 
 /** A routine in no goal: file it under one, so the goal shows it and the tasks it starts. */
-function AddToGoal({ routine, goals, actions }: { routine: Routine; goals: ReadonlyArray<{ id: string; title: string; done: boolean }>; actions: RoutineActions }) {
+export function AddToGoal({ routine, goals, actions }: { routine: Routine; goals: ReadonlyArray<{ id: string; title: string; done: boolean }>; actions: RoutineActions }) {
   const open = goals.filter((goal) => !goal.done)
   if (!open.length) return null
   return (
-    <select
-      aria-label={`Add “${routine.title}” to a goal`}
-      data-slot="routine-add-to-goal"
+    <Select
       value=""
-      disabled={actions.busy}
-      onChange={(event) => {
-        const goal = open.find((candidate) => candidate.id === event.target.value)
+      {...(actions.busy ? { disabled: true } : {})}
+      onValueChange={(goalId) => {
+        const goal = open.find((candidate) => candidate.id === goalId)
         if (!goal) return
         actions.setGoal(routine, goal.id).then(
           () => toast(`“${routine.title}” is in “${goal.title}”. The tasks it starts show there.`),
           (error: unknown) => toast(error instanceof Error ? error.message : 'Could not add it to the goal', { tone: 'danger' }),
         )
       }}
-      className="h-7 max-w-[11rem] shrink-0 rounded-md border border-border bg-transparent px-1.5 text-xs text-foreground"
     >
-      <option value="">Add to goal…</option>
-      {open.map((goal) => <option key={goal.id} value={goal.id}>{goal.title}</option>)}
-    </select>
+      <SelectTrigger size="sm" aria-label={`Add “${routine.title}” to a goal`} data-slot="routine-add-to-goal" className="max-w-[11rem] shrink-0 text-xs">
+        <SelectValue placeholder="Add to goal…" />
+      </SelectTrigger>
+      <SelectContent>
+        {open.map((goal) => <SelectItem key={goal.id} value={goal.id}>{goal.title}</SelectItem>)}
+      </SelectContent>
+    </Select>
   )
 }
 
