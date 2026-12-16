@@ -647,6 +647,8 @@ interface SendMessageOptions {
   replyNoted?: boolean;
   /** Typed by the user: a buffered message flags open cards replied-in-chat; an engine one never does. */
   userReply?: boolean;
+  /** Engine-authored (a child's report): a settled run it resumes keeps holding its schedule. */
+  fromEngine?: boolean;
 }
 
 interface ContinueRunOptions {
@@ -3602,6 +3604,7 @@ export class RunManager {
     // A continuation already owns the run: its session's open flushes the buffer.
     if (this.active.has(runId) || this.starting.has(runId)) return;
     const pending = this.deferredMessages.get(runId);
+    const fromUser = this.deferredFromUser.has(runId);
     this.setDeferred(runId, undefined);
     if (!pending?.length) return;
     const undelivered = (reason: string, count = pending.length): void => {
@@ -3624,7 +3627,9 @@ export class RunManager {
     const text = pending.map((message) => messageText(message.content)).filter((t) => t.trim()).join('\n\n');
     const refusal = continuePromptRefusal(text, blocks);
     if (refusal) return undelivered(refusal);
-    const resumed = this.continueRun(runId, { text, images: blocks.filter((b) => b.type !== 'text') });
+    // Only engine messages (a child's report) resume like the other automatic paths: queued, unmarked.
+    const fromUser = pending.some((message) => !message.engine);
+    const resumed = this.continueRun(runId, { text, images: blocks.filter((b) => b.type !== 'text') }, !fromUser);
     if (!resumed.ok) return undelivered(resumed.error ?? 'continue could not start');
     // Acked before the continuation builds its opening prompt, which would otherwise repeat a report.
     for (const message of pending) message.engine?.onDelivered?.();
@@ -3648,6 +3653,7 @@ export class RunManager {
       }
       return;
     }
+    this.deferredFromUser.delete(runId);
     if (!this.deferredMessages.delete(runId)) return;
     this.previewDeferred(runId, []);
     try {
@@ -7230,9 +7236,13 @@ export class RunManager {
     defaultRunner?: RunnerId,
     /** The stall watchdog's restart reuses this handoff with its own opening and lifecycle line. */
     handoff?: { prompt: string; summary: string },
+    /** The user asked for it (the switch route). Off for the watchdog, limits and routing moves. */
+    origin: { byUser?: boolean } = {},
   ): { summary: string } | { error: string } {
     const run = this.store.getRun(runId);
     if (!run) return { error: 'task not found' };
+    // Read before the switch requeues the run: a user switch on a settled run is a Continue.
+    const settledBefore = ['review', 'done', 'failed', 'cancelled'].includes(run.status);
     if (input.agentProfileAddedAt === undefined && input.agentProfileIncarnation === undefined) {
       const binding = this.bindApiKeySelection(input.runner, input.agentProfile);
       if (binding) input = { ...input, ...binding };
@@ -7352,6 +7362,10 @@ export class RunManager {
     const keptAccount = current.runner === input.runner
       && (current.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID) === (input.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID);
     if (!keptAccount && this.store.getRun(runId)?.accountPinnedByUser) this.store.updateRun(runId, { accountPinnedByUser: undefined });
+    // Like a Continue from a settled state, it resumes old work: it stops holding its schedule.
+    if (origin.byUser && settledBefore && !this.store.getRun(runId)?.continuedFromSettledAt) {
+      this.store.updateRun(runId, { continuedFromSettledAt: new Date().toISOString() });
+    }
     this.store.appendEvent(runId, { type: 'lifecycle', tone: 'info', message: summary });
     this.store.flush();
     void this.pump();
@@ -7575,6 +7589,12 @@ export class RunManager {
     // human got there first — and then the counter starts over, because the cap only exists to
     // bound UNATTENDED resumes.
     this.clearAutoResume(runId);
+    // A Continue of a settled run resumes old work, so it stops holding its automation's schedule.
+    // Automatic resumes (usage limit, restart, reconnect, a child's report) defer for capacity
+    // and keep the run what it was.
+    if (!deferForCapacity && !agentSwitch && ['review', 'done', 'failed', 'cancelled'].includes(run.status) && !run.continuedFromSettledAt) {
+      this.store.updateRun(runId, { continuedFromSettledAt: new Date().toISOString() });
+    }
     // A human turn resets attempted candidates; the policy snapshot and account holds remain.
     if ((!deferForCapacity || agentSwitch) && run.fallbackEpisode) this.store.updateRun(runId, { fallbackEpisode: undefined });
 

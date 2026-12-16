@@ -12,6 +12,8 @@ export type When =
   | { k: 'every'; minutes: number }
   | { k: 'daily' | 'weekdays'; at: string }
   | { k: 'weekly'; day: number; at: string }
+  /** Any schedule list from the Builder (spec 2026-12-15-cron-schedules), with its pinned zone. */
+  | { k: 'schedule'; schedules: AutomationSchedule[]; timeZone?: string }
 
 /** Manager jobs run every N minutes; automations every 1–12 hours (`automationScheduleSchema.every`). */
 export const ASK_EVERY = [15, 30, 60, 120, 240, 360, 720, 1440]
@@ -31,9 +33,16 @@ export function askEvery(minutes: number): number {
 }
 
 export function scheduleOf(when: When): AutomationSchedule {
+  if (when.k === 'schedule') return when.schedules[0] ?? { type: 'daily', hour: 9, minute: 0 }
   if (when.k === 'every') return { type: 'hours', every: (taskEvery(when.minutes) / 60) as AutomationSchedule['every'] }
   const [hour = 9, minute = 0] = when.at.split(':').map(Number)
   return when.k === 'weekly' ? { type: 'weekly', day: when.day, hour, minute } : { type: when.k, hour, minute }
+}
+
+/** The schedules a "when" stores, and its pinned zone: what the Builder edits. */
+export function schedulesOf(when: When): { schedules: AutomationSchedule[]; timeZone?: string } {
+  if (when.k === 'schedule') return { schedules: when.schedules, ...(when.timeZone ? { timeZone: when.timeZone } : {}) }
+  return { schedules: [scheduleOf(when)] }
 }
 
 const pad = (n: number | undefined, fallback: number) => String(n ?? fallback).padStart(2, '0')

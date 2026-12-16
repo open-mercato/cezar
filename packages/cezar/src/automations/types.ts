@@ -2,6 +2,7 @@ import { deferredStartStateSchema } from '@open-mercato/cezar-contract';
 import { z } from 'zod';
 import {
   DISPATCH_MAX_SUBTASKS,
+  automationDraftFilterSchema,
   trackerTriggerSchema,
   trackerAutomationEventSchema,
   trackerAssociationSchema,
@@ -11,6 +12,9 @@ import {
   automationReportSchema,
   automationTaskTagSchema,
   RUN_TAGS_MAX,
+  automationPrepareStoredSchema,
+  automationScriptChangeStoredSchema,
+  automationScriptSummaryStoredSchema,
   type AutomationSchedule,
 } from '@open-mercato/cezar-contract';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
@@ -18,6 +22,7 @@ import { workflowStepSchema } from '../workflows/types.ts';
 
 export const automationEventSchema = z.enum([
   'pull_request.opened',
+  'pull_request.ready_for_review',
   'issue.opened',
   'issue.labeled',
   'issue.unlabeled',
@@ -44,6 +49,7 @@ export const automationFiltersSchema = z
     excludeLabels: stringList,
     changedLabels: stringList,
     reviewers: stringList,
+    drafts: automationDraftFilterSchema.optional(),
     lookbackDays: z.number().int().min(1).max(90).default(7),
     maxRecords: z.number().int().min(1).max(100).default(25),
     /** Tracker kind only: the vendor workflow status a matching item must currently be in
@@ -54,7 +60,9 @@ export const automationFiltersSchema = z
 
 export const automationTaskSchema = z
   .object({
-    prompt: z.string().min(1).max(100_000),
+    // Empty only for a script-only automation (`prepare.agentWhen: 'never'`); the definition
+    // refinement below enforces it.
+    prompt: z.string().max(100_000),
     workflow: z.string().trim().min(1).max(200).optional(),
     steps: z.array(workflowStepSchema).min(1).max(100).optional(),
     runner: z.enum(RUNNER_IDS).optional(),
@@ -128,15 +136,20 @@ export const automationDefinitionObjectSchema = z
     enabled: z.boolean().default(false),
     /** A definition written before schedules (spec 2026-09-14) has no `kind`: it is a poll. */
     kind: z.enum(['github', 'schedule', 'tracker']).default('github'),
-    events: z.array(automationEventSchema).min(1).max(11).optional(),
+    events: z.array(automationEventSchema).min(1).max(12).optional(),
     intervalSeconds: z.number().int().min(60).max(86_400).optional(),
     filters: automationFiltersSchema.optional(),
     trackerTrigger: trackerTriggerSchema.optional(),
     schedule: automationScheduleSchema.optional(),
     schedules: automationSchedulesSchema.optional(),
+    /** IANA zone the schedules run in (spec 2026-12-15-cron-schedules); absent = the machine's. */
+    timeZone: z.string().max(100).optional().catch(undefined),
     // A malformed `tags` drops the tags, never the definition (spec 2026-11-23-automation-task-tags).
     task: z.preprocess(dropInvalidTaskTags, automationTaskSchema),
     deferredStart: deferredStartStateSchema.optional(),
+    /** A script that runs before the agent (spec 2026-12-15-automation-prepare-scripts). Stored
+     *  under `action` on disk so an older cezar never runs the agent without it (`store.ts`). */
+    prepare: automationPrepareStoredSchema.optional(),
     /** A manager's chat the server posts each run to. A link this version cannot read is dropped,
      *  never the definition: losing a report beats losing an automation. */
     report: automationReportSchema.optional().catch(undefined),
@@ -145,6 +158,13 @@ export const automationDefinitionObjectSchema = z
   })
   .passthrough()
   .superRefine((definition, ctx) => {
+    const scriptOnly = definition.prepare?.agentWhen === 'never';
+    if (!scriptOnly && !definition.task.prompt.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['task', 'prompt'], message: 'the task needs a prompt' });
+    }
+    if (definition.prepare && (definition.kind !== 'schedule' || definition.deferredStart)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['prepare'], message: 'a prepare script is available on scheduled automations only' });
+    }
     const scheduleIssue = automationScheduleIssue(definition, definition.kind);
     if (scheduleIssue) ctx.addIssue({ code: 'custom', path: ['schedules'], message: scheduleIssue });
     // `checkout`/`allowForkHeads` (spec 2026-10-06-agentic-e2e-checks Phase 3) name a pull
@@ -264,9 +284,13 @@ export const automationRuntimeStateSchema = z
     lastRunAt: z.string().datetime().optional(),
     /** A `once` occurrence held behind a still-running run: it launches when that run ends. */
     heldOccurrenceAt: z.string().datetime().optional(),
+    /** A scheduled occurrence deferred by a preview, subject to the normal catch-up cutoff. */
+    previewHeldOccurrenceAt: z.string().datetime().optional(),
     etags: z.record(z.string(), z.string()).optional(),
     backoffUntil: z.string().datetime().optional(),
     consecutiveFailures: z.number().int().nonnegative().optional(),
+    lastWorkAt: z.string().datetime().optional(),
+    scriptChange: automationScriptChangeStoredSchema.optional(),
   })
   .passthrough();
 
@@ -341,6 +365,8 @@ export const automationLogResultSchema = z.enum([
   'catch-up',
   'skipped',
   'failed',
+  'nothing-to-do',
+  'script-ok',
 ]);
 
 export const automationLogRecordSchema = z
@@ -357,6 +383,7 @@ export const automationLogRecordSchema = z
     runId: z.string().optional(),
     /** A `skipped` round: the earlier run of this automation that was still in flight. */
     overlapRunId: z.string().optional(),
+    script: automationScriptSummaryStoredSchema.optional(),
     githubNumber: z.number().int().positive().optional(),
     githubTitle: z.string().max(500).optional(),
     githubUrl: z.string().url().optional(),

@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { toast } from '@/components/ui/toaster'
 import { useManagers } from '@/api/managers'
 import { deriveAttention } from '@/lib/attention'
-import { actionConfirms, actionTitle, managerConfirmOf, type ManagerOrigin } from '@/lib/managers'
+import { actionConfirms, actionTitle, jobCadenceLabel, managerConfirmOf, type ManagerOrigin } from '@/lib/managers'
 import { runTitle } from '@/lib/task-groups'
 import { cn } from '@/lib/utils'
 import type { GithubMergeMethod, ManagerActionDecisionInput, ManagerActionRequest, ManagerActionStatus, ManagerMessage, RunRecord } from '@open-mercato/cezar-api-client'
@@ -195,7 +195,7 @@ function CardFacts({ action, projectName, origin, observedMerge }: { action: Man
     return (
       <>
         <Fact label="Name">{action.name}</Fact>
-        <Fact label="Interval">Every {action.everyMinutes} min</Fact>
+        <Fact label={action.schedules?.length ? 'Schedule' : 'Interval'}>{action.schedules?.length ? capitalizeFirst(jobCadenceLabel(action)) : `Every ${action.everyMinutes} min`}</Fact>
       </>
     )
   }
@@ -359,6 +359,8 @@ function MergeFacts({ action }: { action: Extract<ManagerActionRequest, { type: 
 }
 
 /** What the user reads before approving: the pinned facts, by type (mobile spec, Approval cards). */
+const capitalizeFirst = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+
 function ActionFacts({ action }: { action: ManagerActionRequest }) {
   switch (action.type) {
     case 'merge-pr': return <MergeFacts action={action} />
@@ -366,7 +368,7 @@ function ActionFacts({ action }: { action: ManagerActionRequest }) {
       return (
         <>
           <Fact label="Name">{action.name}</Fact>
-          <Fact label="Interval">Every {action.everyMinutes} min</Fact>
+          <Fact label={action.schedules?.length ? 'Schedule' : 'Interval'}>{action.schedules?.length ? capitalizeFirst(jobCadenceLabel(action)) : `Every ${action.everyMinutes} min`}</Fact>
         </>
       )
     case 'enable-automation':

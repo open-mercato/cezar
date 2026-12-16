@@ -624,6 +624,19 @@ describe('cez manager', () => {
     expect(logs).toHaveLength(autoMerge.outcome === 'fallback' ? 2 : 1);
   });
 
+  it('says CI is still running when the merge waits on checks', async () => {
+    actionsReply = { actionId: 'h1', status: 'pending', waitingOnChecks: true };
+    const { run, logs } = harness();
+    try {
+      expect(await run('merge', '--project', 'alpha', '4')).toBe(0);
+    } finally {
+      actionsReply = undefined;
+    }
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatch(/^waiting on checks: merging #4 has CI still running/);
+    expect(logs[0]).toContain('Tell the user CI is still running');
+  });
+
   it('says so when the proposal is already waiting, instead of claiming a new card', async () => {
     const { run, logs } = harness({}, {}, [{ id: 'a1', at: '2026-11-10T02:00:00.000Z' }]);
     expect(await run('merge', '--project', 'alpha', '4')).toBe(0);
@@ -734,6 +747,18 @@ describe('cez manager', () => {
     expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { action: { type: 'add-job', name: 'Digest', everyMinutes: 60, prompt: 'Summarize' } } });
     expect(logs.join()).toContain('approval');
     expect(logs.join()).toContain('Pass --goal <goal id>');
+  });
+
+  it('job add --cron proposes wall-clock schedules, and refuses a bad one before any request', async () => {
+    const { run, calls } = harness();
+    expect(await run('job', 'add', '--name', 'Report', '--cron', '0 18 L * *', '--cron', '0 9 * * 1-5', '--tz', 'Europe/Warsaw', 'Summarize')).toBe(0);
+    expect(calls.at(-1)?.body).toMatchObject({ action: { type: 'add-job', everyMinutes: 1440, timeZone: 'Europe/Warsaw',
+      schedules: [{ type: 'cron', expr: '0 18 L * *' }, { type: 'weekdays', hour: 9, minute: 0 }] } });
+    const bad = harness();
+    expect(await bad.run('job', 'add', '--name', 'R', '--cron', '* * * * *', 'x')).toBe(1);
+    expect(await bad.run('job', 'add', '--name', 'R', '--cron', '0 9 * * 1', '--every', '60', 'x')).toBe(1);
+    expect(bad.errors.join('\n')).toMatch(/every 5 minutes[\s\S]*not both/);
+    expect(bad.calls.filter((call) => call.method === 'POST')).toEqual([]);
   });
 
   it('job add carries the goal it serves: --goal, else this goal chat', async () => {

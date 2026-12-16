@@ -143,6 +143,7 @@ describe('fromDefinition / toBody', () => {
     const draft = fromDefinition(GITHUB_DEF)
     expect(draft.filters.authors).toBe('alice, bob')
     expect(draft.filters.changedLabels).toBe('bug')
+    expect(draft.filters.drafts).toBe('include')
     expect(draft.filters.lookbackDays).toBe(14)
     expect(toBody(draft)).toEqual({
       name: 'Triage',
@@ -152,6 +153,25 @@ describe('fromDefinition / toBody', () => {
       filters: { authors: ['alice', 'bob'], changedLabels: ['bug'], lookbackDays: 14, maxRecords: 50 },
       task: { prompt: 'Read {{github.url}}', workflow: 'quick-task', autonomous: false },
     })
+  })
+
+  it('round-trips pull_request.ready_for_review and 3-state filters.drafts, omitting include', () => {
+    for (const drafts of ['exclude', 'only'] as const) {
+      const def: AutomationDefinition = {
+        ...GITHUB_DEF,
+        events: ['pull_request.opened', 'pull_request.ready_for_review'],
+        filters: { drafts, lookbackDays: 7, maxRecords: 25 },
+      }
+      const draft = fromDefinition(def)
+      expect(draft.filters.drafts).toBe(drafts)
+      expect(toBody(draft).filters).toEqual({ drafts, lookbackDays: 7, maxRecords: 25 })
+    }
+    const includeDef: AutomationDefinition = {
+      ...GITHUB_DEF,
+      events: ['pull_request.opened'],
+      filters: { drafts: 'include', lookbackDays: 7, maxRecords: 25 },
+    }
+    expect(toBody(fromDefinition(includeDef)).filters).toEqual({ lookbackDays: 7, maxRecords: 25 })
   })
 
   it('keeps a PR-head verifier verifying the PR head when it is saved from the editor', () => {
@@ -368,5 +388,24 @@ describe('tracker event draft', () => {
     const draft = fromDefinition({ ...GITHUB_DEF, kind: 'tracker' })
     expect(draft.kind).toBe('tracker')
     expect(draft.trackerTrigger).toBeUndefined()
+  })
+})
+
+describe('prepare scripts', () => {
+  it('round-trips a pinned cron and its prepare block without the server-owned pins', () => {
+    const draft = fromDefinition({
+      ...SCHEDULE_DEF,
+      schedule: { type: 'cron', expr: '0 18 L * *' },
+      timeZone: 'Asia/Tokyo',
+      prepare: { run: 'bash scripts/audit.sh', agentWhen: 'always', pins: [{ path: 'scripts/audit.sh', sha256: 'a'.repeat(64) }] },
+    })
+    expect(draft.prepare).toEqual({ run: 'bash scripts/audit.sh', agentWhen: 'always' })
+    expect(toBody(draft)).toMatchObject({
+      schedule: { type: 'cron', expr: '0 18 L * *' },
+      timeZone: 'Asia/Tokyo',
+      prepare: { run: 'bash scripts/audit.sh', agentWhen: 'always' },
+    })
+    expect(toBody({ ...draft, kind: 'github' })).not.toHaveProperty('prepare')
+    expect(toBody(fromDefinition(SCHEDULE_DEF))).not.toHaveProperty('prepare')
   })
 })

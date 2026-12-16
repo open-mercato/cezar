@@ -30,7 +30,30 @@ const OVERLAP: AutomationLogResponse = {
 
 const SINGLE: AutomationLogResponse = { records: OVERLAP.records.filter((record) => record.seq !== 4 && record.seq !== 5), runs: OVERLAP.runs }
 
-const LOGS: Record<string, AutomationLogResponse> = { [ID]: OVERLAP, 'auto-single': SINGLE }
+/** A nightly audit with quiet rounds, findings, and two attempts for one receipt. */
+const SCRIPTED: AutomationLogResponse = {
+  records: [
+    row(5, '2026-09-17T04:01:07.000Z', 'skipped', { reason: 'Another launch held the automation lease after the script finished. Retry it from the log.', receiptId: 'rcpt-s', script: { verdict: 'work', exitCode: 0, durationMs: 7_000, agentStarted: false } }),
+    row(4, '2026-09-16T04:00:09.000Z', 'nothing-to-do', { reason: 'Nothing to do: the script printed nothing.', script: { verdict: 'nothing', exitCode: 0, durationMs: 8_400, agentStarted: false } }),
+    row(3, '2026-09-15T04:00:31.000Z', 'launched', { reason: 'Scheduled run at Tue 04:00. The script found work: 2 advisories.', runId: 'run-s', script: { verdict: 'work', exitCode: 0, durationMs: 30_200, agentStarted: true, stdoutTail: 'widget-core 2.1.0 → 2.1.4 (moderate)\nsample-lib 0.9.2 → 0.9.3 (low)' } }),
+    row(2, '2026-09-14T04:00:05.000Z', 'failed', { reason: 'The script failed with exit code 2: registry unreachable.', receiptId: 'rcpt-s', script: { verdict: 'failed', exitCode: 2, durationMs: 5_100, agentStarted: false, stderrTail: 'error: registry unreachable' } }),
+    row(1, '2026-09-13T04:00:07.000Z', 'nothing-to-do', { reason: 'Nothing to do: the script printed nothing.', script: { verdict: 'nothing', exitCode: 0, durationMs: 7_000, agentStarted: false } }),
+  ],
+  retryableReceiptIds: ['rcpt-s'],
+  runs: { 'run-s': { title: 'Bump two advisories', status: 'done', children: [] } },
+}
+
+/** The overlapped run is still going: its link reads "Open running task". */
+const RUNNING: AutomationLogResponse = {
+  records: [
+    row(3, '2026-09-16T13:00:01.000Z', 'skipped', { reason: 'Skipped the 13:00 run: the 11:00 run was still running.', overlapRunId: 'run-c' }),
+    row(2, '2026-09-16T12:00:01.000Z', 'skipped', { reason: 'Skipped the 12:00 run: the 11:00 run was still running.', overlapRunId: 'run-c' }),
+    row(1, '2026-09-16T11:00:02.000Z', 'launched', { reason: 'Scheduled run at Wed 11:00.', runId: 'run-c' }),
+  ],
+  runs: { 'run-c': { title: 'Sync widgets', status: 'running', children: [] } },
+}
+
+const LOGS: Record<string, AutomationLogResponse> = { [ID]: OVERLAP, 'auto-single': SINGLE, 'auto-running': RUNNING, 'auto-scripted': SCRIPTED }
 
 function api(request: DesignApiRequest): unknown {
   if (request.path === '/automation-log') return LOGS[request.query.get('automationId') ?? ''] ?? { records: [], runs: {} }
@@ -52,11 +75,25 @@ export default defineScenarios({
       render: () => <AutomationLog automationId={ID} automation={AUTOMATION} timeZone="UTC" onBack={() => undefined} />,
     },
     {
+      id: 'still-running',
+      label: 'Skipped behind a run still going',
+      group: 'Overlap',
+      seed: (queryClient: QueryClient) => queryClient.setQueryData([queryScope(), 'automation-log', 'auto-running'], RUNNING),
+      render: () => <AutomationLog automationId="auto-running" automation={AUTOMATION} timeZone="UTC" onBack={() => undefined} />,
+    },
+    {
       id: 'single-skip',
       label: 'One round skipped',
       group: 'Overlap',
       seed: (queryClient: QueryClient) => queryClient.setQueryData([queryScope(), 'automation-log', 'auto-single'], SINGLE),
       render: () => <AutomationLog automationId="auto-single" automation={AUTOMATION} timeZone="UTC" onBack={() => undefined} />,
+    },
+    {
+      id: 'prepare-script',
+      label: 'Prepare script rounds',
+      group: 'Prepare script',
+      seed: (queryClient: QueryClient) => queryClient.setQueryData([queryScope(), 'automation-log', 'auto-scripted'], SCRIPTED),
+      render: () => <AutomationLog automationId="auto-scripted" automation={{ id: 'auto-scripted', name: 'Nightly dependency audit' } as AutomationListEntry} timeZone="UTC" onBack={() => undefined} />,
     },
   ],
 })

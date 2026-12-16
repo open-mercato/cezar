@@ -18,7 +18,7 @@ sources:
     line: 123
     commit: 5bc829f9c
 ---
-Choose GitHub events, the polling interval, and filters for authors, assignees, labels, or reviewers. When an event matches, the rule creates a normal task with the saved prompt, workflow, and agent.
+Choose GitHub events, the polling interval, and filters for authors, assignees, labels, reviewers, or draft pull requests. When an event matches, the rule creates a normal task with the saved prompt, workflow, and agent.
 
 ## Where to find it
 
@@ -33,6 +33,8 @@ Automations → New automation → When GitHub changes
 Label events fire for issues (`issue.labeled`, `issue.unlabeled`) and for pull requests (`pull_request.labeled`, `pull_request.unlabeled`). Each needs the label whose change fires it (`changedLabels`), and each add or removal starts its own task. A pull-request-only rule can check out the PR head (`checkout: "pr-head"`), for example to rebase when a `rebase` label is added.
 
 To label every task a rule launches, use **Tag each run** in the editor. See [Task tags](/docs/features/tasks-and-sessions/task-tags#automations-and-scheduled-starts).
+
+Use `pull_request.ready_for_review` to start a task when a draft pull request is marked ready for review, and set **Draft pull requests** (`filters.drafts`: `include`, `exclude`, or `only`) to control whether draft PRs match pull-request events (for example, `pull_request.opened` + `pull_request.ready_for_review` with `drafts: "exclude"` runs once per PR when it becomes ready).
 
 > **Good to know**: The feature has been available by default since the interface redesign. `CEZ_AUTOMATIONS=0` disables it. A rule starts working after the user enables it and does not create tasks for earlier matches.
 

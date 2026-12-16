@@ -39,6 +39,9 @@ export type GoalMergeProposalsSetting = z.infer<typeof goalMergeProposalsSetting
 export const goalAutonomySettingSchema = z.union([z.literal('inherit'), workspaceAutonomySchema]);
 export type GoalAutonomySetting = z.infer<typeof goalAutonomySettingSchema>;
 
+export const goalMergeWaitForChecksSettingSchema = z.enum(['inherit', 'on', 'off']);
+export type GoalMergeWaitForChecksSetting = z.infer<typeof goalMergeWaitForChecksSettingSchema>;
+
 export const goalNotifyModeSettingSchema = z.union([z.literal('inherit'), workspaceNotifyModeSchema]);
 export type GoalNotifyModeSetting = z.infer<typeof goalNotifyModeSettingSchema>;
 
@@ -51,6 +54,8 @@ export const goalSettingsSchema = z.object({
   mergeProposals: goalMergeProposalsSettingSchema.optional(),
   /** Overrides the workspace's `mergeWithoutReview` for this goal's merges. Absent = inherit. */
   mergeWithoutReview: z.boolean().optional(),
+  /** Overrides the workspace's `mergeWaitForChecks` for this goal's merges. Absent = `inherit`. */
+  mergeWaitForChecks: goalMergeWaitForChecksSettingSchema.optional(),
   autonomy: goalAutonomySettingSchema.optional(),
   notifyMode: goalNotifyModeSettingSchema.optional(),
 });

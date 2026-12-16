@@ -176,7 +176,7 @@ describe('AutomationsTable', () => {
   it('drops the cost column when the server reports no costs at all', () => {
     renderTable(
       response({
-        stats: { runs: 1, failed: 0, agentSeconds: 60 },
+        stats: { runs: 1, failed: 0, agentSeconds: 60, agentRunsAvoided: 0, scriptSeconds: 0 },
         automations: AUTOMATIONS.map((automation) => ({ ...automation, costUsd7d: undefined })),
       }),
     )

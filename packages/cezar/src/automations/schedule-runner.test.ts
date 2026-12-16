@@ -17,13 +17,13 @@ const HOUR = 3_600_000;
 const T0 = Date.parse('2026-09-14T03:59:30Z');
 const FIRST_RUN = Date.parse('2026-09-14T04:00:00Z');
 
-async function setup(schedule: ScheduleAutomationDefinition['schedule'] = { type: 'daily', hour: 4, minute: 0 }) {
+async function setup(schedule: ScheduleAutomationDefinition['schedule'] = { type: 'daily', hour: 4, minute: 0 }, extra: { timeZone?: string } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'cezar-schedule-runner-'));
   dirs.push(dir);
   let now = T0;
   const clock = { now: () => now, set: (ms: number) => { now = ms; } };
   const store = AutomationStore.open(dir, { now: () => new Date(now) });
-  const definition = store.create({ name: 'Nightly', enabled: true, kind: 'schedule', schedule, task: { prompt: 'Bump deps' } }, 'nightly') as ScheduleAutomationDefinition;
+  const definition = store.create({ name: 'Nightly', enabled: true, kind: 'schedule', schedule, ...extra, task: { prompt: 'Bump deps' } }, 'nightly') as ScheduleAutomationDefinition;
   const launch = vi.fn(async () => ({ runId: `run-${launch.mock.calls.length}` }));
   const changes: string[] = [];
   const runner = new ScheduleRunner({ projectId: 'p', store, timeZone: 'UTC', launch, now: clock.now, onChange: (id) => changes.push(id) });
@@ -436,3 +436,70 @@ describe('ScheduleRunner — a one-time run due behind an in-flight run', () => 
   });
 });
 
+describe('ScheduleRunner — cron schedules (spec 2026-12-15-cron-schedules)', () => {
+  const MONTHLY = { type: 'cron', expr: '0 4 14 * *' } as const;
+
+  it('a monthly cron asleep for weeks skips its one missed occurrence and arms next month', async () => {
+    const { store, definition, runner, launch, clock } = await setup(MONTHLY);
+    expect(runner.dueAt(definition)).toBe(FIRST_RUN);
+    clock.set(FIRST_RUN + 20 * DAY);
+    expect((await runner.fire(definition)).result).toBe('skipped');
+    expect(launch).not.toHaveBeenCalled();
+    expect(store.logs({ automationId: 'nightly' }).map((row) => row.reason)).toContainEqual(expect.stringContaining('Missed 1 occurrence '));
+    expect(store.state('nightly')?.nextRunAt).toBe('2026-10-14T04:00:00.000Z');
+  });
+
+  it('a monthly cron asleep for three months counts every missed occurrence, with no "omitted" row', async () => {
+    const { store, definition, runner, launch, clock } = await setup(MONTHLY);
+    runner.dueAt(definition);
+    // 14 Sep, 14 Oct, 14 Nov, 14 Dec missed; woken on 20 Dec.
+    clock.set(Date.parse('2026-12-20T12:00:00Z'));
+    expect((await runner.fire(definition)).result).toBe('skipped');
+    expect(launch).not.toHaveBeenCalled();
+    expect(store.logs({ automationId: 'nightly' }).map((row) => [row.result, row.reason])).toEqual([
+      ['skipped', 'Missed 4 occurrences while cezar was not running; nothing was launched for them.'],
+    ]);
+    expect(store.state('nightly')?.nextRunAt).toBe('2027-01-14T04:00:00.000Z');
+  });
+
+  it.each([
+    [4_000, 'Missed 3999 older occurrences while cezar was not running; only the latest one caught up.'],
+    [4_001, 'Missed 4000 older occurrences while cezar was not running; only the latest one caught up.'],
+    [4_002, 'Missed at least 4000 older occurrences while cezar was not running; only the latest one caught up. Older missed occurrences omitted.'],
+  ])('reports whether the missed-occurrence count was truncated at %i runs', async (count, reason) => {
+    const { store, definition, runner, clock } = await setup({ type: 'cron', expr: '*/5 * * * *' });
+    const first = runner.dueAt(definition)!;
+    clock.set(first + (count - 1) * 5 * 60_000 + 2 * 60_000);
+    expect((await runner.fire(definition)).result).toBe('catch-up');
+    const skipped = store.logs({ automationId: 'nightly' }).filter((row) => row.result === 'skipped');
+    expect(skipped.map((row) => row.reason)).toEqual([reason]);
+  });
+
+  it('a monthly cron missed by an hour still catches up once', async () => {
+    const { definition, runner, launch, clock } = await setup(MONTHLY);
+    runner.dueAt(definition);
+    clock.set(FIRST_RUN + HOUR);
+    expect(await runner.fire(definition)).toMatchObject({ result: 'catch-up', occurrenceAt: new Date(FIRST_RUN).toISOString() });
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs on the automation\'s pinned zone, not the server\'s', async () => {
+    const { store, definition, runner, clock } = await setup({ type: 'daily', hour: 4, minute: 0 }, { timeZone: 'Asia/Tokyo' });
+    // 04:00 in Tokyo is 19:00 UTC the day before.
+    expect(runner.dueAt(definition)).toBe(Date.parse('2026-09-14T19:00:00Z'));
+    clock.set(Date.parse('2026-09-14T19:00:01Z'));
+    await runner.fire(definition);
+    expect(store.state('nightly')?.nextRunAt).toBe('2026-09-15T19:00:00.000Z');
+  });
+
+  it('keeps the overlap guard (#2860): a cron round due behind a running run is skipped', async () => {
+    const { store, definition, launch, clock } = await setup({ type: 'cron', expr: '*/30 * * * *' });
+    const inFlight: AutomationInFlightRun = { runId: 'earlier', status: 'running', occurrenceAt: new Date(T0).toISOString(), trigger: 'schedule' };
+    const runner = new ScheduleRunner({ projectId: 'p', store, timeZone: 'UTC', launch, now: clock.now, inFlightRun: async () => inFlight });
+    const due = runner.dueAt(definition)!;
+    clock.set(due + 1_000);
+    expect(await runner.fire(definition)).toMatchObject({ result: 'skipped' });
+    expect(launch).not.toHaveBeenCalled();
+    expect(store.logs({ automationId: 'nightly' }).some((row) => row.overlapRunId === 'earlier')).toBe(true);
+  });
+});

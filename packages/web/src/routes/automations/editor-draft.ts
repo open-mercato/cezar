@@ -2,6 +2,7 @@ import {
   normalizeSchedule,
   runnerSchema,
   type AutomationDefinition,
+  type AutomationDraftFilter,
   type AutomationEvent,
   type AutomationFilters,
   type AutomationKind,
@@ -9,6 +10,7 @@ import {
   type AutomationTaskTag,
   type AutomationTemplate,
   type CreateAutomationInput,
+  type PrepareInput,
   type Runner,
   type ScheduleEvery,
 } from '@open-mercato/cezar-api-client'
@@ -39,6 +41,8 @@ export interface DraftFilters {
   changedLabels: string
   /** GitHub logins the three review events narrow to — the reviewer, or the requested one. */
   reviewers: string
+  /** Three-state draft PR filter (`include` is omitted on the wire for compatibility). */
+  drafts: AutomationDraftFilter
   lookbackDays: number
   maxRecords: number
 }
@@ -53,6 +57,8 @@ export interface EditorDraft {
   schedule: AutomationSchedule
   /** Additional triggers; the first retains the legacy draft field. */
   schedules?: AutomationSchedule[]
+  /** A pinned IANA zone; absent = the machine's clock (spec 2026-12-15-cron-schedules). */
+  timeZone?: string
   events: AutomationEvent[]
   intervalSeconds: number
   filters: DraftFilters
@@ -78,6 +84,9 @@ export interface EditorDraft {
   /** `task.tags`: `{id, name}`, resolved at launch by id, then name (spec 2026-11-23-automation-task-tags). */
   tags: AutomationTaskTag[]
   enabled: boolean
+  /** The prepare script (spec 2026-12-15-automation-prepare-scripts); `null` = agent only.
+   *  Schedules only; `pins` are the server's and never travel back. */
+  prepare: PrepareInput | null
   /** `task.checkout`/`task.allowForkHeads` (spec 2026-10-06-agentic-e2e-checks Phase 3). The editor
    *  has no control for them yet; they are carried so saving a PR-head verifier from the cockpit
    *  never silently turns it back into a base-branch one. */
@@ -85,9 +94,10 @@ export interface EditorDraft {
   allowForkHeads?: boolean
 }
 
-/** The eleven events the poller reconstructs (Q6: nothing else is offered). */
+/** The twelve events the poller reconstructs (Q6: nothing else is offered). */
 export const GITHUB_EVENTS: readonly AutomationEvent[] = [
   'pull_request.opened',
+  'pull_request.ready_for_review',
   'issue.opened',
   'issue.labeled',
   'issue.unlabeled',
@@ -136,6 +146,7 @@ export const DEFAULT_FILTERS: DraftFilters = {
   excludeLabels: '',
   changedLabels: '',
   reviewers: '',
+  drafts: 'include',
   lookbackDays: 7,
   maxRecords: 25,
 }
@@ -165,6 +176,7 @@ export function newDraft(): EditorDraft {
     reviewChild: true,
     tags: [],
     enabled: false,
+    prepare: null,
   }
 }
 
@@ -184,9 +196,15 @@ function draftFiltersOf(filters: AutomationFilters): DraftFilters {
     excludeLabels: joinList(filters.excludeLabels),
     changedLabels: joinList(filters.changedLabels),
     reviewers: joinList(filters.reviewers),
+    drafts: filters.drafts ?? 'include',
     lookbackDays: filters.lookbackDays,
     maxRecords: filters.maxRecords,
   }
+}
+
+function withoutPins(prepare: NonNullable<AutomationDefinition['prepare']>): PrepareInput {
+  const { pins: _, ...rest } = prepare
+  return rest
 }
 
 export function fromDefinition(definition: AutomationDefinition): EditorDraft {
@@ -200,6 +218,7 @@ export function fromDefinition(definition: AutomationDefinition): EditorDraft {
     trackerTrigger: definition.trackerTrigger,
     schedule: definition.schedule ? { ...definition.schedule } : base.schedule,
     schedules: definition.schedules?.map(schedule => ({ ...schedule })),
+    ...(definition.timeZone ? { timeZone: definition.timeZone } : {}),
     events: definition.events?.length ? [...definition.events] : base.events,
     intervalSeconds: definition.intervalSeconds ?? base.intervalSeconds,
     filters: filters ? draftFiltersOf(filters) : base.filters,
@@ -217,6 +236,7 @@ export function fromDefinition(definition: AutomationDefinition): EditorDraft {
     reviewChild: task.dispatch?.reviewChild ?? base.reviewChild,
     tags: task.tags?.map((tag) => ({ ...tag })) ?? [],
     enabled: definition.enabled,
+    prepare: definition.prepare ? withoutPins(definition.prepare) : null,
     ...(task.checkout !== undefined ? { checkout: task.checkout } : {}),
     ...(task.allowForkHeads !== undefined ? { allowForkHeads: task.allowForkHeads } : {}),
   }
@@ -225,6 +245,7 @@ export function fromDefinition(definition: AutomationDefinition): EditorDraft {
 /** What the palette hands over: a built-in template or another project's automation. */
 export type TemplatePick = Pick<AutomationTemplateDraft, 'name' | 'kind' | 'schedule' | 'events' | 'intervalSeconds' | 'prompt' | 'workflow' | 'dispatch'> & {
   schedules?: AutomationSchedule[]
+  timeZone?: string
   filters?: AutomationFilters
   steps?: TaskSteps
   runner?: string
@@ -242,6 +263,7 @@ export function templatePick(template: AutomationTemplate): TemplatePick {
     kind: template.kind,
     ...(template.schedule ? { schedule: template.schedule } : {}),
     ...(template.schedules ? { schedules: template.schedules } : {}),
+    ...(template.timeZone ? { timeZone: template.timeZone } : {}),
     ...(template.events ? { events: template.events } : {}),
     ...(template.intervalSeconds !== undefined ? { intervalSeconds: template.intervalSeconds } : {}),
     ...(template.filters ? { filters: template.filters } : {}),
@@ -271,6 +293,7 @@ export function applyTemplate(draft: EditorDraft, template: TemplatePick): Edito
     kind: template.kind,
     schedule: template.schedule ? { ...template.schedule } : draft.schedule,
     schedules: template.schedules?.map(schedule => ({ ...schedule })),
+    timeZone: template.timeZone,
     events: template.events?.length ? [...template.events] : draft.events,
     intervalSeconds: template.intervalSeconds ?? draft.intervalSeconds,
     // The trigger and the task source are the template's, or the default: a second pick must never
@@ -299,6 +322,7 @@ export function applyTemplate(draft: EditorDraft, template: TemplatePick): Edito
 export function scheduleBody(schedule: AutomationSchedule): AutomationSchedule {
   const s = normalizeSchedule(schedule)
   switch (s.type) {
+    case 'cron': return { type: 'cron', expr: schedule.expr?.trim() ?? '' }
     case 'hours': return { type: 'hours', every: s.every }
     case 'weekly': return { type: 'weekly', hour: s.hour, minute: s.minute, day: s.day }
     case 'once': return { type: 'once', hour: s.hour, minute: s.minute, ...(s.date ? { date: s.date } : {}) }
@@ -327,7 +351,9 @@ export function toBody(draft: EditorDraft): AutomationBody {
   }
   if (draft.kind === 'schedule') {
     return { name: draft.name.trim(), kind: 'schedule', schedule: scheduleBody(draft.schedule),
-      ...(draft.schedules ? { schedules: [draft.schedule, ...draft.schedules.slice(1)].map(scheduleBody) } : {}), task }
+      ...(draft.schedules ? { schedules: [draft.schedule, ...draft.schedules.slice(1)].map(scheduleBody) } : {}),
+      ...(draft.timeZone ? { timeZone: draft.timeZone } : {}),
+      ...(draft.prepare ? { prepare: draft.prepare } : {}), task }
   }
   if (draft.kind === 'tracker') {
     return { name: draft.name.trim(), kind: 'tracker', trackerTrigger: draft.trackerTrigger,
@@ -351,6 +377,7 @@ export function toBody(draft: EditorDraft): AutomationBody {
       ...list(f.excludeLabels, 'excludeLabels'),
       ...list(f.changedLabels, 'changedLabels'),
       ...list(f.reviewers, 'reviewers'),
+      ...(f.drafts !== 'include' ? { drafts: f.drafts } : {}),
       lookbackDays: clamp(f.lookbackDays, 1, 90),
       maxRecords: clamp(f.maxRecords, 1, 100),
     },
@@ -378,9 +405,11 @@ export function cliDefinitionOf(draft: EditorDraft): CliDefinition {
     ...(body.trackerTrigger ? { trackerTrigger: body.trackerTrigger } : {}),
     ...(body.schedule ? { schedule: body.schedule } : {}),
     ...(body.schedules ? { schedules: body.schedules } : {}),
+    ...(body.timeZone ? { timeZone: body.timeZone } : {}),
     ...(body.events ? { events: body.events } : {}),
     ...(body.intervalSeconds !== undefined ? { intervalSeconds: body.intervalSeconds } : {}),
     ...(body.filters ? { filters: body.filters } : {}),
+    ...(body.prepare ? { prepare: body.prepare } : {}),
     task: body.task,
     ...(draft.enabled ? { enable: true } : {}),
   }
