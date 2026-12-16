@@ -315,12 +315,15 @@ export function AddToGoal({ routine, goals, actions }: { routine: Routine; goals
   const [picked, setPicked] = useState<string | null>(null)
   const open = goals.filter((goal) => !goal.done)
   const pendingId = routine.goalMove ? routine.goalMove.goalId : picked
-  const adding = routine.goalMove || picked ? { title: goals.find((goal) => goal.id === pendingId)?.title ?? 'its goal' } : null
+  // Leaving a goal (the sheet's "The workspace itself") also lands the row here meanwhile.
+  const label = routine.goalMove || picked
+    ? pendingId === null ? 'Moving…' : `Adding to ${goals.find((goal) => goal.id === pendingId)?.title ?? 'its goal'}…`
+    : null
   if (!open.length) return null
   return (
     <Select
       value=""
-      {...(adding ? { disabled: true } : {})}
+      {...(label ? { disabled: true } : {})}
       onValueChange={(goalId) => {
         const goal = open.find((candidate) => candidate.id === goalId)
         if (!goal) return
@@ -331,8 +334,8 @@ export function AddToGoal({ routine, goals, actions }: { routine: Routine; goals
         ).finally(() => setPicked(null))
       }}
     >
-      <SelectTrigger size="sm" aria-label={`Add “${routine.title}” to a goal`} aria-busy={adding ? true : undefined} data-slot="routine-add-to-goal" className="max-w-[11rem] shrink-0 text-xs">
-        {adding ? <span className="truncate">Adding to {adding.title}…</span> : <SelectValue placeholder="Add to goal…" />}
+      <SelectTrigger size="sm" aria-label={`Add “${routine.title}” to a goal`} aria-busy={label ? true : undefined} data-slot="routine-add-to-goal" className="max-w-[11rem] shrink-0 text-xs">
+        {label ? <span className="truncate">{label}</span> : <SelectValue placeholder="Add to goal…" />}
       </SelectTrigger>
       <SelectContent>
         {open.map((goal) => <SelectItem key={goal.id} value={goal.id}>{goal.title}</SelectItem>)}

@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -35,9 +35,11 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
  * The real list's shape: a routine in no goal shows the picker, one in a goal (or moving into
  * one) does not, so the optimistic move unmounts `AddToGoal` as the page does.
  */
+let listActions: RoutineActions
 function List() {
   const data = useWorkspaceRoutines(workspace)
   const actions = useRoutineActions(workspace)
+  listActions = actions
   return (
     <ul>
       {data.routines.map((routine) => (
@@ -55,17 +57,21 @@ let served: ReadModelRoutine[]
 let links: Map<string, { resolve: (response: Response) => void }>
 let routineReads: number
 let holdReads: boolean
+let offline: boolean
 beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })
 beforeEach(() => {
   toasts.length = 0
   links = new Map()
   routineReads = 0
   holdReads = false
+  offline = false
   served = [automation('a1', 'Nightly gate'), automation('a2', 'Weekly sweep')]
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input)
     const method = (input instanceof Request ? input.method : init?.method) ?? 'GET'
+    if (method === 'DELETE') return json({ goal: {} })
     if (method === 'POST' && url.includes('/goals/')) {
+      if (offline) throw new TypeError('Failed to fetch')
       const body = JSON.parse(String(input instanceof Request ? await input.text() : init?.body)) as { automationId: string }
       return new Promise<Response>((resolve) => links.set(body.automationId, { resolve }))
     }
@@ -78,7 +84,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 function view() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(goalQueryKeys.list(workspace.id), { goals: [] })
+  client.setQueryData(goalQueryKeys.list(workspace.id), { goals: [{ id: 'g0', title: 'Old goal' }] })
   render(<QueryClientProvider client={client}><List /></QueryClientProvider>)
   return client
 }
@@ -144,6 +150,45 @@ describe('Add to goal for a project automation (item-86662e)', () => {
     await succeed('a1')
     await waitFor(() => expect(row('a1').textContent).toBe('Nightly gate: g1'))
     expect(links.size).toBe(1)
+  })
+})
+
+describe('Goal moves that cannot finish (item-86662e)', () => {
+  it('fails fast offline instead of pausing: the row comes back with a toast', async () => {
+    view()
+    const picker = await within(await screen.findByTestId('automation:alpha:a1')).findByRole('combobox', { name: 'Add “Nightly gate” to a goal' })
+    act(() => onlineManager.setOnline(false))
+    offline = true
+    try {
+      fireEvent.click(picker)
+      fireEvent.click(await screen.findByRole('option', { name: 'Synthetic goal' }))
+      await waitFor(() => expect(toasts).toEqual([{ message: expect.any(String), tone: 'danger' }]))
+      expect(row('a1').textContent).toContain('Nightly gate: none')
+      expect(within(row('a1')).getByRole('combobox').hasAttribute('disabled')).toBe(false)
+    } finally {
+      act(() => onlineManager.setOnline(true))
+    }
+  })
+
+  it('shows a routine that left its goal but could not join the next one in no goal, and says so', async () => {
+    served = [automation('a1', 'Nightly gate', 'g0')]
+    view()
+    await waitFor(() => expect(row('a1').textContent).toBe('Nightly gate: g0'))
+    let moved!: Promise<unknown>
+    act(() => { moved = listActions.setGoal(routineFromReadModel(served[0]!, workspace, new Map()), 'g1').then(() => null, (error: unknown) => error) })
+    await waitFor(() => expect(links.has('a1')).toBe(true))
+    holdReads = true
+    await act(async () => links.get('a1')!.resolve(json({ error: 'goal is archived' }, 409)))
+    expect(String(await moved)).toMatch(/left “Old goal” but could not join the new one.*goal is archived/)
+    await waitFor(() => expect(row('a1').textContent).toContain('Nightly gate: none'))
+  })
+
+  it('reads Moving…, not Adding, while a routine leaves its goal, and keeps the picker off', () => {
+    const leaving = { ...routineFromReadModel(automation('a1', 'Nightly gate'), workspace, new Map()), goalMove: { goalId: null } }
+    render(<AddToGoal routine={leaving} goals={goals} actions={{ busy: false, setGoal: vi.fn() } as unknown as RoutineActions} />)
+    const picker = screen.getByRole('combobox', { name: 'Add “Nightly gate” to a goal' })
+    expect(picker.textContent).toBe('Moving…')
+    expect(picker.hasAttribute('disabled')).toBe(true)
   })
 })
 
