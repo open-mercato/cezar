@@ -91,9 +91,11 @@ model already reads.
    routines, a quiet line when unlinked routines look like this goal's work: "2 routines in this
    workspace look like this goal's work · Review". Review opens a small list with a checkbox per
    routine (name, schedule, project) and **Add to this goal**. The match reuses
-   `findFittingGoalForRoutine` (name and prompt against the goal title and purpose), extended to
-   automations. It also matches the goal's own checklist and tasks: a routine whose recent tasks
-   carry the same skill or PRs as the goal's tasks counts as a fit. Dismissing hides it for that
+   `findFittingGoalForRoutine` (name and prompt against the goal title and purpose; today jobs
+   only), called for automations too. It also matches the goal's own checklist and tasks: a routine whose recent tasks
+   carry the same skill or PRs as the goal's tasks counts as a fit. That signal is a new input:
+   the helper gains an optional `recentWork` (skills and PR keys of the routine's last runs and of
+   the goal's tasks) and adds to its score when they overlap; the threshold stays 5. Dismissing hides it for that
    goal.
 3. **Add existing routine.** The dock's **+ Routine** menu gets a second entry: "Add an existing
    routine…", the same list without the suggestion filter.
@@ -122,19 +124,28 @@ Every 20 min on weekdays → run a script → a task for each ready PR in [acme/
   tombstoned and the goal's ref is rewritten to `workspace-automation`. Removing projects down to
   one moves it back. Nothing in flight is stopped.
 - **Promotion is crash-safe.** It spans three files in two homes, so it runs in a fixed order,
-  under the routine's workspace lease (§ 5, Overlap), and the moving row carries
-  `movingFrom: {store, at}` until the last step:
+  under the routine's workspace lease (§ 5, Overlap). Only the **workspace row** carries the
+  marker, `movingFrom: {projectId, enabled, at}`, where `enabled` is the project row's state
+  saved before anything changes (deleting the project row drops its definition):
   1. Write the workspace row **disabled**, with `movingFrom`.
   2. Copy state, log and receipts (idempotent: a receipt already present is kept).
   3. Rewrite the goal's ref.
-  4. Tombstone the project row (the store's existing deletion tombstone).
-  5. Arm the workspace row with the original row's enabled state and clear `movingFrom`.
+  4. Arm the workspace row with `movingFrom.enabled`.
+  5. Tombstone the project row (the store's existing deletion tombstone), then clear
+     `movingFrom`.
 
-  Until step 5 the project row stays the live one, so a crash never leaves the routine armed
-  twice or armed nowhere. At boot, and before any round, a row with `movingFrom` is finished
-  forward from the first step not done; the same id live in both stores without `movingFrom`
-  resolves to the workspace row, and the project row is tombstoned. Demotion (back to one
-  project) runs the same steps in the other direction.
+  The routine is armed in at least one store at every step. Between steps 4 and 5 both rows can
+  be armed; the reconcile rule below settles that before any round runs, and the workspace lease
+  plus the per-item receipts (§ 5) keep one PR from starting twice meanwhile. At boot, and before
+  any round, a workspace row with `movingFrom` is finished forward from the first step not done;
+  the same id live in both stores resolves to the workspace row, and the project row is
+  tombstoned.
+- **Same id both ways.** The project store refuses a tombstoned id for 90 days
+  (`automations/store.ts`, `RETENTION_MS`). Demotion (back to one project) and a later
+  re-promotion keep the id, so the store gains one internal operation, `restore(id, definition)`,
+  that clears that id's tombstone and writes the row in one mutation, used only by
+  demotion. Demotion runs the same five steps in the other direction, with the marker on the
+  workspace row until it is tombstoned last.
 - A project removed from the workspace becomes a skipped leg ("acme/api: not in this workspace"),
   shown on the routine's state line.
 
@@ -210,11 +221,11 @@ Every change is additive (`BACKWARD_COMPATIBILITY.md`, manager goals and routine
 
 | Surface | Change | Older cezar reading it |
 | --- | --- | --- |
-| `goals.json` `routineRefs` | New kind `workspace-automation` (phase 2) | Today `goalRoutineRefSchema` is a closed union and `GoalsStore.readRows` drops a goal that fails to parse, so the **whole goal would vanish**. Phase 1 therefore makes the read tolerant first: an unknown ref kind is skipped (kept in the raw row, written back untouched), the goal stays. Phase 2 writes the new kind only once that tolerant read has shipped in a release; the previous release before it hides the routine, never the goal. |
-| `goals.json` `taskRefs[]` | Optional `automation: {id, itemKey}` (phase 3) | Ignored; the ref still links the task. |
+| `goals.json` `routineRefs` | New kind `workspace-automation` (phase 2) | `goalRoutineRefSchema` is a closed union, and `GoalsStore.readRows` keeps a goal that fails to parse only as a raw row: it is written back, but the **whole goal is hidden** from lists and pages. Phase 1 makes both refs arrays tolerant first. The read parses each ref on its own: a ref of an unknown kind is left out of the parsed goal and kept, verbatim and in place, in a per-goal `unknownRefs` carry (`{field, index, raw}`). `mergeGoalRow`, which today keeps only unknown top-level keys, re-inserts those raw refs on write. The goal stays visible, and a write never loses the unknown ref. Phase 2 writes the new kind only once that tolerant read has shipped in a release. The release before it still hides the goal until upgraded, which the release notes say. |
+| `goals.json` `taskRefs[]` | Optional `automation: {id, itemKey}` (phase 3) | `goalTaskRefSchema` is a plain `z.object`, and `mergeGoalRow` writes the parsed goal over the raw row, so an older cezar's next write **strips** the field. The task stays linked, and only its item tag is lost. Phase 1 makes `goalTaskRefSchema` `.passthrough()`, a release before phase 3 writes the field. A stripped tag is rebuilt from the run record's own `automation` provenance and the routine's receipt for that run. |
 | `~/.cezar/managers/<id>/automations/` | New store (phase 2) | Not read. The routine does not run there; its project rows are tombstoned, so it does not run twice either. |
-| Project `automations.json` | A promoted row is tombstoned with the existing deletion tombstone; a row may carry `movingFrom` (§ 4) | Reads the tombstone as a deletion, as today. |
-| `GET …/managers/:id/routines` | `routineSourceSchema` gains a `workspace-automation` source with `projectIds` (phase 2) | No older reader: the cockpit ships with the server that answers it. `contract-parity` tests cover the new member. |
+| Project `automations.json` | A promoted row is tombstoned with the existing deletion tombstone; demotion clears it through `restore` (§ 4) | Reads the tombstone as a deletion, as today. |
+| `GET …/managers/:id/routines` | `routineSourceSchema` gains a `workspace-automation` source with `projectIds` (phase 2) | `routineSourceSchema` is a closed union too. The cockpit ships with the server, so only a stale tab or a paired phone app on an older build sees the new member. Their routine list must skip a row it cannot parse, not fail; phase 1 makes that change too. `contract-parity` tests cover the new member. |
 | Automation definition | Optional `fanOut`, `runsIn`, `maxItemsPerRound`, `pinsByProject` (phase 3) | Unknown keys pass through; such a routine lives only in the workspace store. |
 
 Breaking, and out of scope: removing the `automation` ref kind, moving a one-project routine out of its project store, or reading routines from anywhere but `routineRefs`.
@@ -239,9 +250,11 @@ Each phase ships on its own PR; its acceptance checks are the tests that PR adds
    Done when: an attached automation's runs from the last 30 days appear as routine items on the
    goal's checklist; a dismissed suggestion stays hidden for that goal; an automation in a project
    the workspace does not connect is listed disabled with Connect; a goal holding an unknown ref
-   kind still lists, and a write leaves that ref untouched.
+   kind still lists, and a write leaves that ref in place (the `unknownRefs` carry, § 9); a
+   `taskRefs` entry's unknown field survives a write; a routine list skips an unparsable row.
 2. Workspace routines: several projects, promotion, workspace store, `workspace-automation` ref.
-   Done when: promoting and demoting keep the id, receipts and goal link; a crash injected after
+   Done when: promoting, demoting and promoting again keep the id, receipts and goal link (demotion
+   through `restore`); a crash injected after
    each promotion step (§ 4) recovers at boot to exactly one armed row; a project removed from the
    workspace shows as a skipped leg.
 3. Script items, routing, seen-PR receipts, per-project pins and runs.
@@ -249,8 +262,9 @@ Each phase ships on its own PR; its acceptance checks are the tests that PR adds
    `maxItemsPerRound`; the baseline round launches nothing; an item routed to another project's
    leg is refused; a pin change pauses only that project's leg.
 4. Combine into one (§ 6), self-review and dependency templates.
-   Done when: PRs either original started become seen keys, the originals are paused (not
-   deleted), and the goal holds one ref instead of two.
+   Done when: PRs either original started become seen keys; each original's scratch dir is
+   copied to the new routine's leg in its project; `maxItemsPerRound` equals the number of
+   originals; the originals are paused (not deleted); the goal holds one ref instead of two.
 5. GitHub polls over several projects; revisit the classic page (D1).
 6. Phone layout.
 
