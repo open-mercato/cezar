@@ -114,6 +114,16 @@ export interface Routine {
   /** Newest first. */
   runs: RoutineRun[]
   canRunNow: boolean
+  /** A routine across projects (spec 2026-12-16-multi-project-automations): every project it covers. */
+  projectIds?: string[]
+  /** The script it runs, so Combine can offer routines that run the same one. */
+  prepareRun?: string
+  /** Its script prints JSON items, so Combine may keep it. */
+  prepareJson?: boolean
+  /** Paused because Combine folded it into this routine (its id). */
+  replacedBy?: string
+  /** When the automation was created: Combine's "Delete the originals" lasts 30 days. */
+  createdAt?: string
 }
 
 export interface WorkspaceRoutines {
@@ -214,7 +224,7 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     when: label.charAt(0).toUpperCase() + label.slice(1),
     what: target.kind === 'ask-manager'
       ? { kind: 'ask', prompt: target.prompt }
-      : { kind: 'task', workflow: target.workflow, project: projectNames.get(target.projectId) ?? target.projectId, prompt: target.prompt,
+      : { kind: 'task', workflow: target.workflow, project: (target.projectIds?.length ? target.projectIds : [target.projectId]).map((id) => projectNames.get(id) ?? id).join(', '), prompt: target.prompt,
           ...(target.prepareMode ? { prepareMode: target.prepareMode } : {}) },
     report: REPORT[routine.reportMode],
     whenValue: whenValueOf(routine.trigger),
@@ -227,6 +237,11 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     runs: routine.runs.map((run) => runOf(run, workspace.id)),
     // Jobs run through the manager, schedules launch, event automations check now (Classic's Run now).
     canRunNow: target.kind === 'ask-manager' || target.scriptApprovalRequired !== true,
+    ...(target.kind === 'run-task' && target.projectIds && target.projectIds.length > 1 ? { projectIds: target.projectIds } : {}),
+    ...(target.kind === 'run-task' && target.prepareRun ? { prepareRun: target.prepareRun } : {}),
+    ...(target.kind === 'run-task' && target.prepareJson ? { prepareJson: true } : {}),
+    ...(routine.replacedBy ? { replacedBy: routine.replacedBy } : {}),
+    ...(routine.createdAt ? { createdAt: routine.createdAt } : {}),
   }
 }
 
@@ -317,13 +332,13 @@ export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): Wor
 // ---- writes ------------------------------------------------------------------------------------
 
 /** What moving a routine between goals reads: a just-created routine has no other fields yet. */
-export type GoalLinkable = Pick<Routine, 'id' | 'goalId'> & { source: { kind: 'job'; job: { id: string } } | { kind: 'automation'; projectId: string; automationId: string } }
+export type GoalLinkable = Pick<Routine, 'id' | 'goalId'> & Partial<Pick<Routine, 'projectIds'>> & { source: { kind: 'job'; job: { id: string } } | { kind: 'automation'; projectId: string; automationId: string } }
 
 /** Run now's answer: `queued`, a job waits behind the manager's current turn (#2616). */
 export interface RunNowResult { queued?: boolean }
 
 export interface RoutineActions {
-  setOn: (routine: Routine, on: boolean, scriptReview?: AutomationEnableInput['scriptReview']) => Promise<void>
+  setOn: (routine: Routine, on: boolean, scriptReview?: AutomationEnableInput['scriptReview'], options?: Pick<AutomationEnableInput, 'startFromNow'>) => Promise<void>
   runNow: (routine: Routine) => Promise<RunNowResult | void>
   remove: (routine: Routine) => Promise<void>
   createJob: (input: { name: string; prompt: string; everyMinutes: number } & Pick<ManagerJob, 'schedules' | 'timeZone'>) => Promise<string>
@@ -418,7 +433,7 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
 
   return {
     busy: mutation.isPending,
-    setOn: (routine, on, scriptReview) => run(async () => {
+    setOn: (routine, on, scriptReview, options) => run(async () => {
       if (routine.source.kind === 'job') {
         const id = routine.source.job.id
         await saveJobs((jobs) => jobs.map((job) => (job.id === id ? { ...job, enabled: on } : job)))
@@ -426,7 +441,7 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
         const { projectId, automationId } = routine.source
         const p = { projectId, id: encodeURIComponent(automationId) }
         await unwrap(on
-          ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param: p, json: { scriptReview } })
+          ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param: p, json: { scriptReview, ...options } })
           : await cez.api.v1.p[':projectId'].automations[':id'].pause.$post({ param: p }), '/automations/:id')
         await refreshAutomation(projectId, automationId)
       }
@@ -499,6 +514,8 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
     }),
     moveToProject: (routine, projectId) => run(async () => {
       if (routine.source.kind !== 'automation') throw new Error('Only a project routine can move to another project.')
+      // Moving re-creates it: a routine across projects would lose its projects and its seen items.
+      if (routine.projectIds && routine.projectIds.length > 1) throw new Error('A routine across projects does not move: it already runs in each of them.')
       const from = routine.source
       if (from.projectId === projectId) return routine.id
       const { automation: definition } = await readRoutineAutomation(from.projectId, from.automationId)
@@ -523,7 +540,7 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
       if (goalId) {
         await linkRoutineToGoal(workspace.id, goalId, routine.source.kind === 'job'
           ? { kind: 'manager-job', jobId: routine.source.job.id }
-          : { kind: 'automation', projectId: routine.source.projectId, automationId: routine.source.automationId })
+          : { kind: 'automation', projectId: routine.source.projectId, automationId: routine.source.automationId, ...(routine.projectIds?.length ? { projectIds: routine.projectIds } : {}) })
       }
       await refresh()
     }),

@@ -67,7 +67,7 @@ import {
   type GoalTask,
 } from './goal-data'
 import { AllTasksView, GoalPanel, GoalScopeContext, GoalTaskListOriginContext, type GoalTaskListOrigin, type PhoneGoalList } from './goal-panel'
-import { GOAL_ROUTINES_ID, GoalRoutines, useGoalRoutines } from './goal-routines'
+import { ATTACH_ROUTINE_PARAM, GOAL_ROUTINES_ID, GoalAttachExisting, GoalRoutines, useGoalRoutines, useOutsideProjects } from './goal-routines'
 import { goalRoutineStatus, scheduleLine } from './goal-routine-model'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { SkippedCardsLink, skippedRows, useSkippedDecisions, type SkippedRow } from './skipped-cards'
@@ -629,6 +629,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const [colorOpen, setColorOpen] = useState(false)
   const colorAfterMenu = useRef(false)
   const goalRoutines = useGoalRoutines(manager, goalId)
+  const outsideProjects = useOutsideProjects(manager)
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameValue, setRenameValue] = useState('')
   const [mergeTarget, setMergeTarget] = useState<{ id: string; title: string } | null>(null)
@@ -1070,6 +1071,16 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               Add routine
             </DropdownMenuItem>
           ) : null}
+          {!done && (goalRoutines.unlinked.length > 0 || outsideProjects.length > 0) ? (
+            <DropdownMenuItem data-slot="goal-menu-attach-routine" onSelect={() => {
+              const next = new URLSearchParams(location.search)
+              next.set(ATTACH_ROUTINE_PARAM, 'existing')
+              void navigate({ pathname: location.pathname, search: `?${next}` }, { state: location.state })
+            }}>
+              <RepeatIcon aria-hidden="true" />
+              Add an existing routine…
+            </DropdownMenuItem>
+          ) : null}
           {routineJump ? (
             <DropdownMenuItem data-slot="goal-menu-color" onSelect={() => { colorAfterMenu.current = true }}>
               <PaletteIcon aria-hidden="true" />
@@ -1217,7 +1228,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       allOpen={activeList?.kind === 'tasks'}
       onToggleAll={toggleAllTasks}
       onHide={phone ? undefined : () => setPanel(false)}
-      routines={<GoalRoutines manager={manager} goalId={goalId} />}
+      routines={<GoalRoutines manager={manager} goalId={goalId} goal={goal} />}
       checklist={detailLoading ? <GoalChecklistSkeleton /> : (
         <GoalChecklistSection
           {...checklistProps}
@@ -1430,6 +1441,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       </ManagerProjectsContext.Provider>
       </ChatOriginContext.Provider>
       {phone ? goalSettings : null}
+      <GoalAttachExisting manager={manager} goalId={goalId} goalTitle={goal.title} />
       <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
         <DialogContent data-slot="goal-rename-dialog" className="max-w-md">
           <DialogHeader>

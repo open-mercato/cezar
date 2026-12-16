@@ -230,6 +230,7 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
               key={group.key}
               workspaceId={workspace.id}
               group={group}
+              goals={goals}
               open={!folded[group.key]}
               onToggle={() => setFolded((was) => ({ ...was, [group.key]: !was[group.key] }))}
               attention={attention}
@@ -307,9 +308,37 @@ function Verdict({ data, needs, groups }: { data: WorkspaceRoutines; needs: numb
   )
 }
 
+/** A routine in no goal: file it under one, so the goal shows it and the tasks it starts. */
+export function AddToGoal({ routine, goals, actions }: { routine: Routine; goals: ReadonlyArray<{ id: string; title: string; done: boolean }>; actions: RoutineActions }) {
+  const open = goals.filter((goal) => !goal.done)
+  if (!open.length) return null
+  return (
+    <Select
+      value=""
+      {...(actions.busy ? { disabled: true } : {})}
+      onValueChange={(goalId) => {
+        const goal = open.find((candidate) => candidate.id === goalId)
+        if (!goal) return
+        actions.setGoal(routine, goal.id).then(
+          () => toast(`“${routine.title}” is in “${goal.title}”. The tasks it starts show there.`),
+          (error: unknown) => toast(error instanceof Error ? error.message : 'Could not add it to the goal', { tone: 'danger' }),
+        )
+      }}
+    >
+      <SelectTrigger size="sm" aria-label={`Add “${routine.title}” to a goal`} data-slot="routine-add-to-goal" className="max-w-[11rem] shrink-0 text-xs">
+        <SelectValue placeholder="Add to goal…" />
+      </SelectTrigger>
+      <SelectContent>
+        {open.map((goal) => <SelectItem key={goal.id} value={goal.id}>{goal.title}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  )
+}
+
 function GoalLine({
   workspaceId,
   group,
+  goals,
   open,
   onToggle,
   attention,
@@ -324,6 +353,7 @@ function GoalLine({
 }: {
   workspaceId: string
   group: RoutineGroup
+  goals: ReadonlyArray<{ id: string; title: string; done: boolean }>
   open: boolean
   onToggle: () => void
   attention: Map<string, Attention | null>
@@ -336,7 +366,7 @@ function GoalLine({
   onMerge: (overlap: Overlap) => Promise<void>
   onKeepApart: (overlap: Overlap) => void
 }) {
-  const Icon = group.kind === 'goal' ? TargetIcon : group.kind === 'project' ? FolderIcon : HomeIcon
+  const Icon = group.kind === 'goal' ? TargetIcon : group.kind === 'project' || group.kind === 'unlinked' ? FolderIcon : HomeIcon
   const flags = [
     ...group.routines.flatMap((routine) => {
       const flag = attention.get(routine.id)
@@ -383,7 +413,13 @@ function GoalLine({
             ) : null}
           </div> : null}
           {overlaps.map((overlap) => <OverlapCard key={overlap.id} overlap={overlap} routines={all} onMerge={onMerge} onKeepApart={onKeepApart} />)}
-          {group.routines.map((routine) => <RoutineRow key={routine.id} routine={routine} attention={attention.get(routine.id) ?? null} actions={actions} phone={phone} onOpen={(action) => onOpen(routine.id, action)} />)}
+          {group.kind === 'unlinked' ? <p data-slot="routine-unlinked-note" className="mb-1.5 text-xs text-muted-foreground">They run, but no goal shows them or their tasks.</p> : null}
+          {group.routines.map((routine) => group.kind === 'unlinked' ? (
+            <div key={routine.id} data-slot="routine-unlinked-row" className="flex min-w-0 items-center gap-2">
+              <div className="min-w-0 flex-1"><RoutineRow routine={routine} attention={attention.get(routine.id) ?? null} actions={actions} phone={phone} onOpen={(action) => onOpen(routine.id, action)} /></div>
+              {routine.replacedBy ? <span className="shrink-0 text-meta text-muted-foreground">Replaced</span> : <AddToGoal routine={routine} goals={goals} actions={actions} />}
+            </div>
+          ) : <RoutineRow key={routine.id} routine={routine} attention={attention.get(routine.id) ?? null} actions={actions} phone={phone} onOpen={(action) => onOpen(routine.id, action)} />)}
           <Button variant="ghost" size="sm" className="mt-1.5" onClick={onAdd}>
             <PlusIcon aria-hidden="true" />Add a routine{group.kind === 'workspace' ? ' to the workspace' : ''}
           </Button>

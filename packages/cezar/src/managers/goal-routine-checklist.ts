@@ -106,12 +106,15 @@ export function goalRoutineInput(
   const jobNames = new Map(manager.jobs.map((job) => [job.id, job.name]));
   const jobs = new Set(goal.routineRefs.flatMap((ref) => ref.kind === 'manager-job' && jobNames.has(ref.jobId) ? [ref.jobId] : []));
   const sources = new Map<string, Set<string>>();
+  /** Projects a routine across projects starts tasks in besides the one storing it. */
+  const covered = new Set<string>();
   const candidates = new Map<string, Candidate>();
   for (const ref of goal.routineRefs) {
     if (ref.kind !== 'automation' || !scoped(manager, goal, ref.projectId)) continue;
     const ids = sources.get(ref.projectId) ?? new Set<string>();
     ids.add(ref.automationId);
     sources.set(ref.projectId, ids);
+    for (const other of ref.projectIds ?? []) if (other !== ref.projectId && scoped(manager, goal, other)) covered.add(other);
   }
   for (const ref of goal.taskRefs) {
     // A job that has since been paused, unlinked or removed still started this goal's task.
@@ -152,7 +155,7 @@ export function goalRoutineInput(
     if (!candidates.has(key)) candidates.set(key, { ref: report, requestedAt: '', routineId, automationId: report.automationId });
   }
   return {
-    projectIds: new Set([...sources.keys(), ...goal.taskRefs.filter((ref) => scoped(manager, goal, ref.projectId)).map((ref) => ref.projectId), ...[...candidates.values()].map(({ ref }) => ref.projectId)]),
+    projectIds: new Set([...sources.keys(), ...covered, ...goal.taskRefs.filter((ref) => scoped(manager, goal, ref.projectId)).map((ref) => ref.projectId), ...[...candidates.values()].map(({ ref }) => ref.projectId)]),
     sources,
     candidates,
     goalMessages,
@@ -219,11 +222,15 @@ export function goalRoutineTasks(
     }
     for (const log of logsByProject?.get(projectId) ?? []) {
       if (!log.runId || !automationIds.has(log.automationId) || !['launched', 'manual', 'catch-up'].includes(log.result)) continue;
-      const run = projectRuns?.get(log.runId);
+      // A fan-out item's task runs in the project that printed it (spec 2026-12-16 § 5).
+      const runProject = log.projectId && log.projectId !== projectId ? log.projectId : projectId;
+      if (runProject !== projectId && !scoped(manager, input.goal, runProject)) continue;
+      const run = (runProject === projectId ? projectRuns : runs.get(runProject))?.get(log.runId);
       if (!run) continue;
       const origin = run.automation ?? run.automationTracker ?? run.automationTrigger;
       if (origin && (origin.automationId !== log.automationId || (log.receiptId && origin.receiptId !== log.receiptId))) continue;
-      const ref = { projectId, runId: run.id };
+      if (runProject !== projectId && !origin) continue;
+      const ref = { projectId: runProject, runId: run.id };
       const key = keyOf(ref);
       if (!matches.has(key)) add({ ref, requestedAt: run.createdAt, routineId: routineIdOf({ kind: 'automation', projectId, automationId: log.automationId }) }, run);
       const entry = matches.get(key)!;

@@ -202,6 +202,14 @@ export interface PrepareContext {
   durationSec: number;
   maxOutputBytes: number;
   json?: unknown;
+  /** A fan-out task's own item: `{{item.*}}`, and the JSON its prompt gets. */
+  item?: unknown;
+}
+
+/** The context one fan-out item's task gets: its own item as the output and as `script.json`. */
+export function itemContext(base: PrepareContext, item: Record<string, unknown>): PrepareContext {
+  const output = bounded(JSON.stringify(item, null, 2), Math.max(1, Math.floor(base.maxOutputBytes / 1024)));
+  return { ...base, verdict: 'work', output, json: item, item };
 }
 
 /** Judge a finished process: the gate, the agent decision and the prompt context. */
@@ -261,6 +269,7 @@ function scriptPlaceholderValue(key: string, context: PrepareContext): string | 
     case 'script.durationSec': return String(context.durationSec);
   }
   if (key.startsWith('script.json.')) return context.json === undefined ? '' : prepareJsonValue(context.json, key.slice('script.json.'.length));
+  if (key.startsWith('item.') && context.item !== undefined) return prepareJsonValue(context.item, key.slice('item.'.length));
   return undefined;
 }
 
@@ -491,41 +500,95 @@ export async function prepareFilesNow(prepare: AutomationPrepare, root: string, 
 
 
 
+/** Where one leg of a routine across projects runs: that project's checkout and data dir. */
+export interface PrepareProjectPlace {
+  root: string;
+  dataDir: string;
+  baseRef: () => Promise<string>;
+}
+
 /**
  * The server's `PrepareExecutor`: check the pins, place the script, run it, judge it. Pins are
- * checked before anything runs, so a changed file never executes unapproved.
+ * checked before anything runs, so a changed file never executes unapproved. A fan-out routine
+ * runs once in each project it covers (spec 2026-12-16-multi-project-automations § 5), one after
+ * another; a leg that cannot run is reported, the others still run.
  */
-export function createPrepareExecutor(options: { root: string; dataDir: string; baseRef: () => Promise<string> }): import('./schedule-runner.ts').PrepareExecutor {
+export function createPrepareExecutor(options: {
+  root: string;
+  dataDir: string;
+  baseRef: () => Promise<string>;
+  /** The storing project's id: the first leg. */
+  projectId?: string;
+  /** Another covered project's place; undefined when it is gone or not registered. */
+  resolveProject?: (projectId: string) => Promise<PrepareProjectPlace | undefined>;
+}): import('./schedule-runner.ts').PrepareExecutor {
+  const runLeg = async (
+    definition: Parameters<import('./schedule-runner.ts').PrepareExecutor>[0],
+    occurrence: Parameters<import('./schedule-runner.ts').PrepareExecutor>[1],
+    state: Parameters<import('./schedule-runner.ts').PrepareExecutor>[2],
+    place: PrepareProjectPlace,
+    pins: AutomationPrepare['pins'],
+    projectId: string | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<import('./schedule-runner.ts').PrepareRound> => {
+    const prepare = { ...definition.prepare!, pins };
+    const placed = await preparePlace(place.root, place.dataDir, prepare.cwd, place.baseRef);
+    try {
+      signal?.throwIfAborted();
+      const change = changedPin(prepare, placed.dir, place.root);
+      if (change) return { kind: 'changed', change };
+      const result = await runPrepareProcess({
+        command: prepare.run,
+        cwd: placed.dir,
+        timeoutSec: prepare.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC,
+        signal,
+        env: {
+          ...prepareEnv({
+            prepare,
+            automationId: definition.id,
+            automationName: definition.name,
+            occurrenceAt: occurrence.at,
+            ...(state.lastRunAt ? { lastRunAt: state.lastRunAt } : {}),
+            ...(state.lastWorkAt ? { lastWorkAt: state.lastWorkAt } : {}),
+            projectDir: place.root,
+            stateDir: prepareStateDir(place.dataDir, definition.id),
+          }),
+          ...(projectId ? { CEZ_PROJECT_ID: projectId } : {}),
+        },
+      });
+      return { kind: 'ran', outcome: judgePrepare(prepare, result) };
+    } finally {
+      await placed.cleanup();
+    }
+  };
   return async (definition, occurrence, state, signal) => {
     const prepare = definition.prepare;
     if (!prepare) throw new Error('this automation has no prepare script');
     if (!prepare.pins) throw new Error('Enable this automation in the local cockpit to approve its script before running it.');
     signal?.throwIfAborted();
-    const place = await preparePlace(options.root, options.dataDir, prepare.cwd, options.baseRef);
-    try {
+    const home: PrepareProjectPlace = { root: options.root, dataDir: options.dataDir, baseRef: options.baseRef };
+    if (!prepare.fanOut) return runLeg(definition, occurrence, state, home, prepare.pins, undefined, signal);
+    const homeId = options.projectId ?? definition.projects?.[0] ?? '';
+    const projects = definition.projects?.length ? definition.projects : [homeId];
+    const legs: import('./schedule-runner.ts').PrepareLeg[] = [];
+    for (const projectId of projects) {
       signal?.throwIfAborted();
-      const change = changedPin(prepare, place.dir, options.root);
-      if (change) return { kind: 'changed', change };
-      const result = await runPrepareProcess({
-        command: prepare.run,
-        cwd: place.dir,
-        timeoutSec: prepare.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC,
-        signal,
-        env: prepareEnv({
-          prepare,
-          automationId: definition.id,
-          automationName: definition.name,
-          occurrenceAt: occurrence.at,
-          ...(state.lastRunAt ? { lastRunAt: state.lastRunAt } : {}),
-          ...(state.lastWorkAt ? { lastWorkAt: state.lastWorkAt } : {}),
-          projectDir: options.root,
-          stateDir: prepareStateDir(options.dataDir, definition.id),
-        }),
-      });
-      return { kind: 'ran', outcome: judgePrepare(prepare, result) };
-    } finally {
-      await place.cleanup();
+      const own = projectId === homeId;
+      const pins = own ? prepare.pins : prepare.pinsByProject?.[projectId];
+      if (!pins) { legs.push({ projectId, error: 'Approve the script for this project before it runs here.' }); continue; }
+      let place: PrepareProjectPlace | undefined;
+      try { place = own ? home : await options.resolveProject?.(projectId); }
+      catch { place = undefined; }
+      if (!place) { legs.push({ projectId, error: 'This project is not available on this computer.' }); continue; }
+      try {
+        const round = await runLeg(definition, occurrence, state, place, pins, projectId, signal);
+        legs.push(round.kind === 'ran' ? { projectId, outcome: round.outcome } : round.kind === 'changed' ? { projectId, change: round.change } : { projectId, error: 'unexpected script result' });
+      } catch (error) {
+        signal?.throwIfAborted();
+        legs.push({ projectId, error: error instanceof Error ? error.message : String(error) });
+      }
     }
+    return { kind: 'items', legs };
   };
 }
 

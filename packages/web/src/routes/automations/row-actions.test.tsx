@@ -101,6 +101,30 @@ describe('RowActions', () => {
     expect(posts[1]).toEqual({ scriptReview: { revision: automation.revision, pins: [{ path, sha256: after }] } })
   })
 
+  it('waits to approve a routine across projects while one project\'s files cannot be read', async () => {
+    const automation = { ...NIGHTLY, enabled: false, prepare: { run: 'bash scripts/sample.sh' } }
+    const posts: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      if (String(input).endsWith('/script')) {
+        return Response.json({ files: [{ path: 'scripts/sample.sh', sha256: 'a'.repeat(64), content: 'echo sample', changed: false }], projects: [{ projectId: 'api', files: [], error: 'api is not available on this computer.' }] })
+      }
+      if (String(input).endsWith('/enable')) posts.push(JSON.parse(String(init.body)))
+      return Response.json({ error: 'Unexpected request' }, { status: 404 })
+    }))
+    function LiveActions() {
+      const actions = useAutomationActions(undefined)
+      return <RowActions automation={automation} actions={actions} />
+    }
+    render(<QueryClientProvider client={createQueryClient()}><MemoryRouter><LiveActions /></MemoryRouter></QueryClientProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Review script' }))
+    const dialog = screen.getByRole('alertdialog')
+    expect(await within(dialog).findByText('api is not available on this computer.')).toBeTruthy()
+    const approve = within(dialog).getByRole('button', { name: 'Approve script' })
+    expect(approve).toHaveProperty('disabled', true)
+    fireEvent.click(approve)
+    expect(posts).toHaveLength(0)
+  })
+
   const WORK = {
     queued: [
       { id: 'q1', title: 'fresh', status: 'queued' as const, kind: 'never-started' as const },

@@ -601,9 +601,21 @@ export function buildWorkspaceRoutines(params: {
   }
 
   // 2. Project automations across connected projects
+  // Built once per project: a fan-out log row reads another project's runs.
+  const fallbackRuns = new Map<string, ReadonlyMap<string, RunRecord>>();
+  const runsOf = (projectId: string): ReadonlyMap<string, RunRecord> => {
+    const given = runsByProject?.get(projectId);
+    if (given) return given;
+    let built = fallbackRuns.get(projectId);
+    if (!built) {
+      built = new Map(projects.find((other) => other.projectId === projectId)?.runs.map((row) => [row.id, row]) ?? []);
+      fallbackRuns.set(projectId, built);
+    }
+    return built;
+  };
   for (const project of projects) {
     const snap = readProjectAutomationsFromDisk(project.dataDir);
-    const runById = runsByProject?.get(project.projectId) ?? new Map(project.runs.map((run) => [run.id, run]));
+    const runById = runsOf(project.projectId);
     const logsByAuto = new Map<string, AutomationLogRecord[]>();
     for (const log of snap.logs) {
       const list = logsByAuto.get(log.automationId);
@@ -629,13 +641,16 @@ export function buildWorkspaceRoutines(params: {
       const results = new Map<string, RoutineResult>();
       const seenTasks = new Set<string>();
       for (const log of rawLogs) {
-        const run = log.runId ? runById.get(log.runId) : undefined;
+        // A fan-out item's task runs in the project that printed it (spec 2026-12-16 § 5).
+        const elsewhere = log.projectId && log.projectId !== project.projectId ? log.projectId : undefined;
+        const ownRuns = elsewhere ? runsOf(elsewhere) : runById;
+        const run = log.runId ? ownRuns.get(log.runId) : undefined;
         const origin = run?.automation ?? run?.automationTracker ?? run?.automationTrigger;
         if (findAutomationRun && origin && (origin.automationId !== def.id || (log.receiptId && origin.receiptId !== log.receiptId))) continue;
-        const external = !run && log.runId && log.receiptId ? findAutomationRun?.(project.projectId, log) : undefined;
+        const external = !run && !elsewhere && log.runId && log.receiptId ? findAutomationRun?.(project.projectId, log) : undefined;
         const mapped = mapAutomationLogToRoutineRun(
           log,
-          external?.projectId ?? project.projectId,
+          external?.projectId ?? elsewhere ?? project.projectId,
           run ?? external?.run,
           reportMapForProject,
           manager.id,
@@ -648,7 +663,7 @@ export function buildWorkspaceRoutines(params: {
         if (!log.runId || seenTasks.has(log.runId) || !['launched', 'manual', 'catch-up'].includes(log.result)) continue;
         if (origin && (origin.automationId !== def.id || (log.receiptId && origin.receiptId !== log.receiptId))) continue;
         seenTasks.add(log.runId);
-        addWeeklyResults(results, runById, log.runId, nowMs);
+        addWeeklyResults(results, ownRuns, log.runId, nowMs);
       }
 
       const nextRunAt = def.enabled ? (state?.nextRunAt ?? state?.nextCheckAt) : undefined;
@@ -668,13 +683,16 @@ export function buildWorkspaceRoutines(params: {
         ...(def.description !== undefined ? { description: def.description } : {}),
         enabled: def.enabled,
         pausedWithGoal: link?.pausedWithGoal ?? false,
+        createdAt: def.createdAt,
+        ...(def.replacedBy ? { replacedBy: routineIdOf({ kind: 'automation', projectId: def.replacedBy.projectId, automationId: def.replacedBy.automationId }) } : {}),
         trigger: formatAutomationTrigger(def),
         target: {
           kind: 'run-task',
           projectId: project.projectId,
           workflow: def.task.workflow ?? 'quick-task',
           prompt: def.task.prompt,
-          ...(def.prepare ? { prepareMode: def.prepare.agentWhen === 'never' ? 'script' as const : 'script-agent' as const } : {}),
+          ...(def.prepare ? { prepareMode: def.prepare.agentWhen === 'never' ? 'script' as const : 'script-agent' as const, prepareRun: def.prepare.run, ...(def.prepare.output === 'json' ? { prepareJson: true as const } : {}) } : {}),
+          ...(def.projects && def.projects.length > 1 ? { projectIds: [project.projectId, ...def.projects.filter((other) => other !== project.projectId)] } : {}),
           ...(scriptNeedsApproval(def.prepare, state?.scriptChange) ? { scriptApprovalRequired: true as const } : {}),
           ...(def.task.runner !== undefined ? { runner: def.task.runner } : {}),
           ...(def.task.model !== undefined ? { model: def.task.model } : {}),

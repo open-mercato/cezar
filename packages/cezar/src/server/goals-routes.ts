@@ -43,6 +43,9 @@ import {
   legacyGoalChecklistPrNumber,
   MANAGER_TURN_TOKEN_HEADER,
   linkGoalRoutineInputSchema,
+  combineGoalRoutinesInputSchema,
+  type CombineGoalRoutinesInput,
+  type CombineGoalRoutinesResponse,
   linkGoalTaskInputSchema,
   managerIdParamSchema,
   managerMessagesQuerySchema,
@@ -120,6 +123,10 @@ export interface GoalsRoutesDeps {
   projectSources: (manager: Manager, projectIds?: ReadonlySet<string>) => Promise<ProjectRoutineSource[]>;
   /** Pause or enable a linked project automation; returns true if its state actually changed. */
   setAutomationEnabled: (projectId: string, automationId: string, enabled: boolean) => Promise<boolean>;
+  /** A project routine was filed under a goal: its reports go to that manager unless it already reports somewhere (spec § 3.4). */
+  routineLinked?: (managerId: string, projectId: string, automationId: string) => Promise<void>;
+  /** Combine per-project script routines into one routine across projects (spec 2026-12-16-multi-project-automations). */
+  combineRoutines?: (managerId: string, goalId: string, input: CombineGoalRoutinesInput) => Promise<CombineGoalRoutinesResponse | { error: string; status: 400 | 403 | 404 | 409 }>;
   goalWriteRefusal: ManagerEngine['goalWriteRefusal'];
   /** A manager turn created a goal (`cez-manager goal create`): the engine files the user's message under it. */
   goalCreatedByTurn?: ManagerEngine['goalCreatedByTurn'];
@@ -1132,10 +1139,26 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const updated = deps.goalsStore.linkRoutine(id, goalId, input, iso());
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         if ('error' in updated) return c.json({ error: updated.error }, updated.status);
+        if (input.kind === 'automation') await deps.routineLinked?.(id, input.projectId, input.automationId);
         const body: GoalResponse = {
           goal: summarize(manager, updated, sources),
         };
         return c.json(body);
+      },
+    )
+    .post(
+      '/workspace/managers/:id/goals/:goalId/routines/combine',
+      paramZodValidator(goalParamSchema),
+      jsonZodValidator(combineGoalRoutinesInputSchema),
+      async (c) => {
+        const { id, goalId } = c.req.valid('param');
+        if (!deps.combineRoutines) return c.json({ error: 'Combining routines is unavailable.' }, 409);
+        const refusal = refuseGoalWrite(c, id);
+        if (refusal) return refusal;
+        const result = await deps.combineRoutines(id, goalId, c.req.valid('json'));
+        if ('error' in result) return c.json({ error: result.error }, result.status);
+        const body: CombineGoalRoutinesResponse = result;
+        return c.json(body, 200);
       },
     )
     .delete(

@@ -245,12 +245,18 @@ describe('kept-apart storage', () => {
 })
 
 describe('groups', () => {
-  it('puts goals first in goal order, then projects, then the workspace', () => {
+  it('puts goals first in goal order, then the routines in no goal yet, then the workspace', () => {
     const groups = groupRoutines(
       [job('w', 'p'), automation('loose'), automation('g2', { goalId: 'g2' }), automation('g1', { goalId: 'g1' })],
       [{ id: 'g1', title: 'First', done: false }, { id: 'g2', title: 'Second', done: false }],
     )
-    expect(groups.map((group) => group.key)).toEqual(['goal:g1', 'goal:g2', 'project:p1', 'workspace'])
+    expect(groups.map((group) => group.key)).toEqual(['goal:g1', 'goal:g2', 'unlinked', 'workspace'])
+    expect(groups[2]).toMatchObject({ title: 'Not in a goal yet', kind: 'unlinked' })
+  })
+
+  it('keeps one line per project while the workspace has no open goal', () => {
+    const groups = groupRoutines([automation('loose')], [{ id: 'g1', title: 'Finished', done: true }])
+    expect(groups.map((group) => group.key)).toEqual(['project:p1'])
   })
 
   it('treats a link to an unknown goal as unlinked', () => {

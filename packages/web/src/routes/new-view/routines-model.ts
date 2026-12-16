@@ -319,7 +319,8 @@ export function subscribeKeptApart(listener: () => void): () => void {
 export interface RoutineGroup {
   key: string
   title: string
-  kind: 'goal' | 'workspace' | 'project'
+  /** `unlinked`: project routines in no goal, once the workspace has goals (spec 2026-12-16 § 3). */
+  kind: 'goal' | 'workspace' | 'project' | 'unlinked'
   goalId: string | null
   routines: Routine[]
 }
@@ -339,12 +340,14 @@ export function groupRoutines(routines: readonly Routine[], goals: ReadonlyArray
   for (const routine of routines) {
     const goal = routine.goalId ? goals.find((candidate) => candidate.id === routine.goalId) : undefined
     if (goal) add(`goal:${goal.id}`, () => ({ key: `goal:${goal.id}`, title: goal.title, kind: 'goal', goalId: goal.id }), routine)
-    else if (routine.source.kind === 'automation') {
+    else if (routine.source.kind === 'automation' && goals.some((candidate) => !candidate.done)) {
+      add('unlinked', () => ({ key: 'unlinked', title: 'Not in a goal yet', kind: 'unlinked', goalId: null }), routine)
+    } else if (routine.source.kind === 'automation') {
       const { projectId, projectName } = routine.source
       add(`project:${projectId}`, () => ({ key: `project:${projectId}`, title: `${projectName}`, kind: 'project', goalId: null }), routine)
     } else add('workspace', () => ({ key: 'workspace', title: 'The workspace itself', kind: 'workspace', goalId: null }), routine)
   }
-  const order = (group: RoutineGroup) => (group.kind === 'goal' ? goals.findIndex((goal) => goal.id === group.goalId) : group.kind === 'project' ? 1000 : 2000)
+  const order = (group: RoutineGroup) => (group.kind === 'goal' ? goals.findIndex((goal) => goal.id === group.goalId) : group.kind === 'unlinked' ? 900 : group.kind === 'project' ? 1000 : 2000)
   return [...groups.values()].sort((a, b) => order(a) - order(b) || a.title.localeCompare(b.title))
 }
 

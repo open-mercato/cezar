@@ -598,7 +598,7 @@ export async function runAutomationCommand(
           if (!response.ok) throw new Error(`no such automation — ${await readError(response)}`);
           const { automation } = (await response.json()) as AutomationResponse;
           if (!automation.prepare) throw new Error(`${automation.id} has no prepare script`);
-          const { pins: _pins, ...rest } = automation.prepare;
+          const { pins: _pins, pinsByProject: _byProject, ...rest } = automation.prepare;
           prepare = rest;
           prompt ??= automation.task.prompt;
         } else {
@@ -649,7 +649,7 @@ export async function runAutomationCommand(
         if (clearZone) delete body.timeZone;
         // `"prepare": null` removes the script; the stored pins are the cockpit's, never sent back.
         if (body.prepare === null) delete body.prepare;
-        else if (isRecord(body.prepare)) { const { pins: _pins, ...rest } = body.prepare; body.prepare = rest; }
+        else if (isRecord(body.prepare)) { const { pins: _pins, pinsByProject: _byProject, ...rest } = body.prepare; body.prepare = rest; }
         // A PUT restates `enabled` (an edit may not silently pause a running automation) and
         // echoes the revision it read, so a concurrent edit in the cockpit is a 409, not a clobber.
         withTrackerAccess(body, automation);

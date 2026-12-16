@@ -218,6 +218,15 @@ describe('GoalsStore', () => {
     expect(store.get('m1', g2.id)?.routineRefs).toHaveLength(0);
   });
 
+  it('re-linking a routine that now covers more projects refreshes its projects and keeps its link time', () => {
+    const goal = store.create('m1', { title: 'Goal A' }, '2026-12-01T10:00:00Z');
+    store.linkRoutine('m1', goal.id, { kind: 'automation', projectId: 'web', automationId: 'a1' }, '2026-12-01T10:01:00Z');
+    store.linkRoutine('m1', goal.id, { kind: 'automation', projectId: 'web', automationId: 'a1', projectIds: ['web', 'api'] }, '2026-12-01T10:02:00Z');
+    expect(store.get('m1', goal.id)?.routineRefs).toEqual([
+      { kind: 'automation', projectId: 'web', automationId: 'a1', projectIds: ['web', 'api'], linkedAt: '2026-12-01T10:01:00Z' },
+    ]);
+  });
+
   it('persists goal memory and goal chat messages', () => {
     const g = store.create('m1', { title: 'Keep main green' }, '2026-12-01T10:00:00Z');
     const setRes = store.setMemory(

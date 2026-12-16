@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { ManagerSummary, Routine as ReadModelRoutine } from '@open-mercato/cezar-api-client'
 
-import { plainLine, RoutineLine, routineMenuItems, RowButtons } from './routines-page'
+import { AddToGoal, plainLine, RoutineLine, routineMenuItems, RowButtons } from './routines-page'
 import { routineFromReadModel, type RoutineActions } from './routines-source'
 
 const workspace = { id: 'm1', name: 'Personal', jobs: [], connectedProjectIds: ['notes'] } as unknown as ManagerSummary
@@ -66,6 +66,29 @@ describe('routine line (#uc=goal-routines)', () => {
     render(<RoutineLine routine={job} actions={actionsWith()} />)
     expect(screen.queryByRole('combobox')).toBeNull()
     expect(screen.getByText(/→ summary$/)).toBeTruthy()
+  })
+})
+
+describe('Add to goal picker', () => {
+  afterEach(cleanup)
+  beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })
+  const goals = [{ id: 'g1', title: 'Ship notes', done: false }, { id: 'g2', title: 'Old work', done: true }]
+
+  it('files the routine under an open goal through the cockpit Select', async () => {
+    const setGoal = vi.fn(async () => {})
+    render(<AddToGoal routine={brief({ goalId: null })} goals={goals} actions={{ setGoal, busy: false } as unknown as RoutineActions} />)
+    const picker = screen.getByRole('combobox', { name: 'Add “Daily notes brief” to a goal' })
+    expect(picker.textContent).toContain('Add to goal…')
+    fireEvent.click(picker)
+    const options = await screen.findAllByRole('option')
+    expect(options.map((option) => option.textContent)).toEqual(['Ship notes'])
+    fireEvent.click(screen.getByRole('option', { name: 'Ship notes' }))
+    await waitFor(() => expect(setGoal).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), 'g1'))
+  })
+
+  it('renders nothing when every goal is done', () => {
+    render(<AddToGoal routine={brief({ goalId: null })} goals={[goals[1]!]} actions={actionsWith()} />)
+    expect(screen.queryByRole('combobox')).toBeNull()
   })
 })
 
