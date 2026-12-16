@@ -93,11 +93,16 @@ export function GoalAttachExisting({ manager, goalId, goalTitle }: { manager: Ma
 
 const OUTSIDE_PROJECTS_READ = 8
 
+/** Registered projects this workspace is not connected to: what "Connect it" can add (spec § 3.5). */
+export function useOutsideProjects(manager: ManagerSummary) {
+  const registered = useProjects().data?.projects
+  return useMemo(() => !Array.isArray(manager.projects) ? [] : (registered ?? [])
+    .filter((project) => project.status !== 'missing' && !manager.projects.includes(project.id)), [manager.projects, registered])
+}
+
 /** Routines of registered projects this workspace is not connected to (spec § 3.5), read only while the dialog is open. */
 function useOutsideRoutines(manager: ManagerSummary, enabled: boolean): { routines: OutsideRoutine[]; more: number } {
-  const registered = useProjects().data?.projects
-  const candidates = useMemo(() => manager.projects === 'all' ? [] : (registered ?? [])
-    .filter((project) => project.status !== 'missing' && !manager.projects.includes(project.id)), [manager.projects, registered])
+  const candidates = useOutsideProjects(manager)
   const elsewhere = candidates.slice(0, OUTSIDE_PROJECTS_READ)
   const reads = useQueries({
     queries: elsewhere.map((project) => ({
@@ -126,6 +131,7 @@ export function GoalRoutines({ manager, goalId, goal }: { manager: ManagerSummar
   const done = goal?.status === 'done'
   const suggestions = useMemo(() => (goal && !done ? attachSuggestions(all, { id: goalId, title: goal.title, purpose: goal.purpose }, dismissed) : []), [all, goal, goalId, done, dismissed])
   const combine = useMemo(() => (done ? [] : combineCandidates(routines)), [routines, done])
+  const outsideProjects = useOutsideProjects(manager)
   if (loading && proposals.length === 0) return null
   const count = routines.length + proposals.length
   const title = goal?.title ?? 'this goal'
@@ -138,7 +144,7 @@ export function GoalRoutines({ manager, goalId, goal }: { manager: ManagerSummar
   )
   if (count === 0 && suggestions.length === 0) return null
   // A workspace not on every project may have routines elsewhere to connect (spec § 3.5), even with none unlinked here.
-  const canAttach = unlinked.length > 0 || Array.isArray(manager.projects)
+  const canAttach = unlinked.length > 0 || outsideProjects.length > 0
   const canAdd = !done && (canAddProjectRoutine || canAttach)
   return (
     <section id={GOAL_ROUTINES_ID} tabIndex={-1} aria-labelledby="goal-routines-heading" data-slot="goal-panel-routines" className="flex scroll-mt-3 flex-col gap-1.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring">

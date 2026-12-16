@@ -550,6 +550,8 @@ export const updateAutomationInputSchema = createAutomationInputSchema
   .extend({
     enabled: z.boolean().optional(),
     expectedRevision: z.number(),
+    /** A routine across projects turned on by this edit: false starts its backlog too (spec 2026-12-16 § 5). */
+    startFromNow: z.boolean().optional(),
   });
 export type UpdateAutomationInput = z.input<typeof updateAutomationInputSchema>;
 

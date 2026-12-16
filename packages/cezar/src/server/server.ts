@@ -152,6 +152,7 @@ import { automationStats } from '../automations/stats.ts';
 import { automationInFlightRun, automationWork, pauseHoldsDispatch, queuedToCancel } from '../automations/paused-work.ts';
 import { automationTemplatesOf } from '../automations/templates.ts';
 import { canonicalJson, exportAutomations, planAutomationImport } from '../transfer/automations-file.ts';
+import { fanOutHandles } from './fan-out-handles.ts';
 import { changedPin, createPrepareExecutor, pinPrepare, prepareBaseRef, prepareFilesNow, sweepPrepareWorktrees } from '../automations/prepare.ts';
 import { PrepareLifecycle, samePrepareRun, sweepPreparePreviews } from '../automations/prepare-lifecycle.ts';
 import { combineRoutines } from '../automations/combine.ts';
@@ -869,7 +870,7 @@ const providerRetrySchema = z.object({
 }).strict();
 
 const automationCreateSchema = automationEditableSchema.extend({ enable: z.boolean().optional(), report: automationReportSchema.optional() });
-const automationUpdateSchema = automationEditableSchema.extend({ expectedRevision: z.number().int().positive() });
+const automationUpdateSchema = automationEditableSchema.extend({ expectedRevision: z.number().int().positive(), startFromNow: z.boolean().optional() });
 // Keep the full schema-derived inputs named in Hono's emitted route table (TS7056).
 interface AutomationCreateBody extends z.input<typeof automationCreateSchema> {}
 interface AutomationUpdateBody extends z.input<typeof automationUpdateSchema> {}
@@ -1974,6 +1975,10 @@ export function createAppParts(deps: ServerDeps) {
     const listed = await listProjects(selector);
     for (const entry of listed) if (entry.status !== 'missing') knownRoots.set(entry.id, entry.root);
     return listed;
+  };
+  /** Reads the registry itself, so a retry before any context list still reaches unopened projects. */
+  const learnProjectRoots = async () => {
+    for (const entry of await listProjects().catch(() => [])) if (entry.status !== 'missing') knownRoots.set(entry.id, entry.root);
   };
   const contexts = deps.contexts ?? new ProjectContexts({
     listProjects: contextProjects,
@@ -5432,7 +5437,14 @@ export function createAppParts(deps: ServerDeps) {
     return projectId === bootId ? bootContext : await contexts.context(projectId).catch(() => undefined);
   };
   /** The schedule runner's view of a project: the store, the zone, and a launcher onto its RunManager. */
-  const scheduleHandle = (project: Parameters<typeof emitAutomationChange>[0]) => ({
+  const scheduleHandle = (project: Parameters<typeof emitAutomationChange>[0]) => {
+    const fanOut = fanOutHandles({
+      project: async (projectId) => projectId === project.id ? project : await automationContextById(projectId),
+      root: async (projectId) => (projectId === project.id ? project : await automationContextById(projectId))?.root,
+      timeZone: localTimeZone,
+      dispatchEnabled: () => capabilities().dispatch,
+    });
+    return {
     deferredHoldUntil,
     validateDeferred: (definition: Parameters<typeof validateDeferredBinding>[1]) => validateDeferredBinding(project.root, definition),
     deferredRunIds: async (id: string, ids: string[]) => project.store.listPersistedRuns().filter(r => ids.includes(r.id) && r.automationTrigger?.automationId === id).map(r => r.id),
@@ -5444,20 +5456,14 @@ export function createAppParts(deps: ServerDeps) {
     onChange: (automationId: string, revision: number) => emitAutomationChange(project, automationId, revision),
     inFlightRun: (automationId: string) => automationInFlightRun(project.store.listRuns(), automationId),
     // A fan-out item's task starts in the project whose script printed it, with that project's skills.
-    launchItem: async (definition: Parameters<typeof launchScheduledRun>[0]['definition'], occurrence: Parameters<typeof launchScheduledRun>[0]['occurrence'], receiptId: string, projectId: string) => {
-      const target = projectId === project.id ? project : await automationContextById(projectId);
-      if (!target) throw new Error(`project ${projectId} is not available`);
-      return launchScheduledRun({ root: target.root, manager: target.manager, store: target.store, definition, occurrence, receiptId, projectName: basename(target.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled: capabilities().dispatch });
-    },
+    launchItem: fanOut.launchItem,
     prepare: createPrepareExecutor({
       root: project.root, dataDir: project.automationStore.dataDir, baseRef: () => scriptBaseRef(project), projectId: project.id,
-      resolveProject: async (projectId: string) => {
-        const target = await automationContextById(projectId);
-        return target && { root: target.root, dataDir: target.automationStore.dataDir, baseRef: () => scriptBaseRef(target) };
-      },
+      resolveProject: fanOut.resolveProject,
     }),
     prepareLifecycle,
-  });
+  };
+  };
 
   /** The runs the log rows name, with their dispatch children (spec 2026-09-14 § API). */
   const logRunsOf = (runStore: RunStore, records: ReadonlyArray<{ runId?: string; overlapRunId?: string }>) => {
@@ -5763,7 +5769,7 @@ export function createAppParts(deps: ServerDeps) {
       if (promptIssue) return c.json({ error: promptIssue }, 400);
       const accountIssue = await automationAccountIssue(c.get('project').root, parsed.data.task);
       if (accountIssue) return c.json({ error: accountIssue }, 400);
-      const { expectedRevision, ...sent } = parsed.data;
+      const { expectedRevision, startFromNow, ...sent } = parsed.data;
       // A routine across projects keeps its per-item tasks through an editor that does not know them (spec 2026-12-16).
       const fanOut = current.prepare?.fanOut;
       const body = sent.prepare && fanOut && sent.prepare.fanOut === undefined
@@ -5806,7 +5812,7 @@ export function createAppParts(deps: ServerDeps) {
           definition => {
             if (approving || prepareChanged) clearScriptChange(automationStore, definition.id);
             // "Start from now" (spec 2026-12-16 § 5) on every path that turns a routine across projects on.
-            if (definition.prepare?.fanOut && definition.enabled && !current.enabled) automationStore.setState(definition.id, state => ({ ...state, itemsBaseline: 'pending' }));
+            if (definition.prepare?.fanOut && definition.enabled && !current.enabled && startFromNow !== false) automationStore.setState(definition.id, state => ({ ...state, itemsBaseline: 'pending' }));
             // Publish the new baseline and definition under the same mutation lease.
             if (kind === 'tracker' && definition.enabled && (!current.enabled || trackerSourceChanged || staleMigration)) armAutomation(automationStore, definition);
             else if (trackerSourceChanged) {
@@ -6048,6 +6054,7 @@ export function createAppParts(deps: ServerDeps) {
     .post('/automation-log/:receiptId/retry', async (c) => {
       const project = c.get('project');
       const store = project.automationStore;
+      await learnProjectRoots();
       try { reconcileAutomationReceipts(store, project.store, { strict: true, projectId: project.id, itemRuns: itemRunsOf }); }
       catch { return c.json({ error: 'Cannot safely reconcile automation receipts; try again.' }, 409); }
       const receipt = [...store.latestReceipts().values()].find((row) => row.receiptId === c.req.param('receiptId'));
@@ -12191,6 +12198,12 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
       };
       const contextOf = () => sharedContextOf(projectId);
       const dispatchEnabled = resolveCapabilities(process.env, deps.bindHost).dispatch;
+      const fanOut = fanOutHandles({
+        project: sharedContextOf,
+        root: async (id) => id === (deps.bootProjectId ?? 'default') ? deps.repoRoot : automationCoordinator.root(id),
+        timeZone: localTimeZone,
+        dispatchEnabled: () => dispatchEnabled,
+      });
       return {
         projectId,
         store,
@@ -12223,16 +12236,10 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
           const context = await contextOf();
           return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled });
         },
-        launchScheduleItem: async (definition, occurrence, receiptId, targetId) => {
-          const context = targetId === projectId ? await contextOf() : await sharedContextOf(targetId);
-          return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled });
-        },
+        launchScheduleItem: fanOut.launchItem,
         prepareSchedule: createPrepareExecutor({
           root: project.root, dataDir: join(project.root, '.ai/cezar'), baseRef: async () => prepareBaseRef(project.root, (await loadConfig(project.root)).baseBranch), projectId,
-          resolveProject: async (targetId) => {
-            const root = targetId === (deps.bootProjectId ?? 'default') ? deps.repoRoot : automationCoordinator.root(targetId);
-            return root === undefined ? undefined : { root, dataDir: join(root, '.ai/cezar'), baseRef: async () => prepareBaseRef(root, (await loadConfig(root)).baseBranch) };
-          },
+          resolveProject: fanOut.resolveProject,
         }),
         prepareLifecycle,
         launchTracker: async (definition, candidate, receiptId) => {

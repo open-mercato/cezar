@@ -430,13 +430,24 @@ describe('GoalRoutines (variant C)', () => {
       expect(within(dialog).getByRole('button', { name: 'Connect it' }).hasAttribute('disabled')).toBe(true)
     })
 
-    it('offers "Add an existing routine" when every routine here is in a goal but the workspace is not on every project', async () => {
+    it('offers "Add an existing routine" when every routine here is in a goal but a project outside the workspace exists', async () => {
       workspace = { ...workspace, pendingActions: 0, projects: ['web'] } as unknown as ManagerSummary
       state.routines = [script('a', 'web', { goalId: 'deps' })]
+      state.registered = [{ id: 'web', name: 'web', status: 'ok' }, { id: 'mobile', name: 'acme/mobile', status: 'ok' }]
       renderGoal()
       fireEvent.pointerDown(await screen.findByRole('button', { name: /Routine/ }))
       const item = await screen.findByRole('menuitem', { name: /Add an existing routine/ })
       expect(item.getAttribute('aria-disabled')).not.toBe('true')
+    })
+
+    it('does not offer "Add an existing routine" with nothing to add or connect', async () => {
+      workspace = { ...workspace, pendingActions: 0, projects: ['web'] } as unknown as ManagerSummary
+      state.routines = [script('a', 'web', { goalId: 'deps' })]
+      state.registered = [{ id: 'web', name: 'web', status: 'ok' }, { id: 'gone', name: 'acme/gone', status: 'missing' }]
+      renderGoal()
+      await screen.findByText('Review next ready PR')
+      // No new routine to make here either, so the + Routine menu is not shown at all.
+      expect(document.querySelector('[data-slot="goal-routine-add"]')).toBeNull()
     })
   })
 })
