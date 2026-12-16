@@ -103,6 +103,7 @@ Managers do more on their own: backup agents, switching a task's agent in place,
 - 🔒 `ws` is upgraded to 8.23.0 (fixes #2693) and `@hono/node-server` to 2.1.6, which rejects raw backslash paths before routing. (#2699, #2204)
 - 🔒 Patched dependencies: Hono 4.13.23 in the cockpit (fixes #2722), `smol-toml` 1.9.0 (fixes #2846), and the desktop app's ZIP crates and `cookie` 0.18.3 (fixes #2836, #2744). (#2724, #2848, #2837, #2746)
 - 🔒 Patched docs and mobile toolchain dependencies: Next.js, DOMPurify, `cross-spawn`, `glob`, `minimatch` and `tar` (fixes #2694, #2721, #2835). (#2364, #2698, #2723, #2734, #2737)
+- 🔒 KaTeX is gone from the cockpit: Streamdown 2.6.0 drops its built-in Mermaid, and TeX stays plain Markdown text (fixes #2745). (#2747)
 
 ## 🐛 Fixes
 - 🐛 A worktree you switch to (`cezar link`, Cezar ▸ Versions, the development channel) is installed as a self-contained copy instead of a symlink into the task worktree, so the installed server no longer loads its code and native modules (the keyring) from a worktree that retention may reclaim. *(@patzick)*
@@ -216,6 +217,7 @@ Managers do more on their own: backup agents, switching a task's agent in place,
 - 🐛 Copilot ends a turn on a streamed `CEZ:DONE` instead of nudging it again until the continue cap. (#2812) *(@nomed)*
 - 🐛 A task stopped by the memory limit settles as failed, not done. (#2878) *(@AHKSammich)*
 - 🐛 Cursor's model list is read from the CLI's unified format again (fixes #2805). (#2811) *(@fuleinist)*
+- 🐛 Kimi skips additional directories that do not exist instead of refusing the session (fixes #2800). (#2803) *(@pcbeingused33)*
 
 ## 👥 Contributors
 
@@ -235,6 +237,7 @@ Managers do more on their own: backup agents, switching a task's agent in place,
 - @nomed
 - @pat-lewczuk
 - @patzick
+- @pcbeingused33
 - @pelkamarcin
 - @wojciechszyjka
 - @wppoland
