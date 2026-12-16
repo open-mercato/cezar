@@ -299,11 +299,13 @@ async function reverseEventsUntil(
       }
       const chronological = [...reversed].reverse();
       canonical = canonicalSessionItems(chronological);
-      if (
-        canonical.length >= wantedItems + 1 &&
-        chronological.some((event) => event.type === 'user-message' || event.type === 'turn.started')
-      ) {
-        break;
+      if (canonical.length >= wantedItems + 1) {
+        const selected = canonical.slice(-wantedItems);
+        const firstSeq = selected[0]?.firstSeq;
+        const start = firstSeq === undefined ? -1 : chronological.findIndex((event) => event.seq >= firstSeq);
+        if (start >= 0 && leadingTurnBoundaries(chronological, start).complete) {
+          break;
+        }
       }
     }
     if (position === 0) {
@@ -380,21 +382,41 @@ async function readFileTail(filePath: string): Promise<{ fileSize: number; fileH
 
 const TURN_END_TYPES = new Set(['turn.completed', 'session.ended', 'session.error']);
 
-function leadingTurnBoundaries(events: readonly RunHistoryEvent[], beforeIndex: number): RunHistoryEvent[] {
+function leadingTurnBoundaries(
+  events: readonly RunHistoryEvent[],
+  beforeIndex: number,
+): { boundaries: RunHistoryEvent[]; complete: boolean } {
+  if (events[beforeIndex]?.type === 'user-message') {
+    return { boundaries: [], complete: true };
+  }
   let turnStarted: RunHistoryEvent | undefined;
   for (let index = beforeIndex - 1; index >= 0; index -= 1) {
-    const event = events[index]!;
+    const event = events[index];
+    if (!event) continue;
     if (event.type === 'user-message') {
-      return turnStarted === undefined ? [event] : [event, turnStarted];
+      return {
+        boundaries: turnStarted === undefined ? [event] : [event, turnStarted],
+        complete: true,
+      };
     }
     if (event.type === 'turn.started') {
-      if (turnStarted !== undefined) break;
+      if (turnStarted !== undefined) {
+        return { boundaries: [turnStarted], complete: true };
+      }
       turnStarted = event;
       continue;
     }
-    if (TURN_END_TYPES.has(event.type)) break;
+    if (TURN_END_TYPES.has(event.type)) {
+      return {
+        boundaries: turnStarted === undefined ? [] : [turnStarted],
+        complete: true,
+      };
+    }
   }
-  return turnStarted === undefined ? [] : [turnStarted];
+  return {
+    boundaries: turnStarted === undefined ? [] : [turnStarted],
+    complete: false,
+  };
 }
 
 async function forwardEventsUntil(
@@ -426,15 +448,18 @@ async function forwardEventsUntil(
         if (event.type === 'user-message') {
           previousBoundaries = [event];
         } else if (event.type === 'turn.started') {
-          previousBoundaries = previousBoundaries.length === 1 && previousBoundaries[0]!.type === 'user-message'
-            ? [previousBoundaries[0]!, event]
+          const first = previousBoundaries[0];
+          previousBoundaries = previousBoundaries.length === 1 && first?.type === 'user-message'
+            ? [first, event]
             : [event];
         } else if (TURN_END_TYPES.has(event.type)) {
           previousBoundaries = [];
         }
         continue;
       }
-      if (events.length === 0 && previousBoundaries.length > 0) events.push(...previousBoundaries);
+      if (events.length === 0 && event.type !== 'user-message' && previousBoundaries.length > 0) {
+        events.push(...previousBoundaries);
+      }
       events.push(event);
       endOffsets.set(event.seq, offset);
       canonical = canonicalSessionItems(events);
@@ -462,7 +487,7 @@ function pageEventSlice(events: RunHistoryEvent[], selected: CanonicalItem[]): R
   if (firstSeq === undefined) return [];
   const start = events.findIndex((event) => event.seq >= firstSeq);
   if (start < 0) return [];
-  const boundaries = leadingTurnBoundaries(events, start);
+  const { boundaries } = leadingTurnBoundaries(events, start);
   const pageEvents = events.slice(start);
   return boundaries.length === 0 ? pageEvents : [...boundaries, ...pageEvents];
 }

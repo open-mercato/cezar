@@ -732,4 +732,73 @@ describe('user-message boundary preservation', () => {
       [6, 'turn.started'],
     ]);
   });
+
+  it('keeps user-message when a 64KB reverse-read chunk boundary falls between user-message and turn.started', async () => {
+    const events: Array<Partial<RunEvent> & Pick<RunEvent, 'seq' | 'type'>> = [
+      { seq: 1, type: 'user-message', text: 'first' },
+      { seq: 2, type: 'turn.started', turnId: 't1' },
+      { seq: 3, type: 'turn.completed', turnId: 't1' },
+      { seq: 4, type: 'user-message', text: 'follow-up before chunk boundary' },
+      { seq: 5, type: 'session.started', sessionId: 's1', model: 'm'.repeat(1200) },
+      { seq: 6, type: 'turn.started', turnId: 't2' },
+    ];
+    // Size the tail (seq 6 + 105 items) just under 64 KB so chunk 1 includes turn.started and
+    // all 105 items while seq 4 (user-message) sits strictly in the preceding 64 KB chunk.
+    const pad = 'x'.repeat(490);
+    for (let i = 0; i < 105; i += 1) {
+      events.push({
+        seq: 7 + i,
+        type: 'item.completed',
+        item: { kind: 'message', id: `msg-${i}`, text: `${pad}-${i}` },
+      });
+    }
+    const file = fixture(events);
+    const totalSize = statSync(file).size;
+    const tailFromTurnStarted =
+      events
+        .slice(5)
+        .map((event) => JSON.stringify({ ts: '2026-07-30T00:00:00.000Z', ...event }))
+        .join('\n').length + 1;
+    expect(totalSize).toBeGreaterThan(64 * 1024);
+    expect(tailFromTurnStarted).toBeLessThan(64 * 1024);
+
+    const page = await readRunHistoryPage(file);
+    expect(page.hasOlder).toBe(true);
+    expect(page.events.slice(0, 2).map((e) => [e.seq, e.type])).toEqual([
+      [4, 'user-message'],
+      [6, 'turn.started'],
+    ]);
+  });
+
+  it('does not prepend a prior turn boundary when a page starts cleanly at a user-message without prior turn.completed', async () => {
+    const events: Array<Partial<RunEvent> & Pick<RunEvent, 'seq' | 'type'>> = [
+      { seq: 1, type: 'user-message', text: 'first' },
+      { seq: 2, type: 'turn.started', turnId: 't1' },
+      { seq: 3, type: 'item.completed', item: { kind: 'message', id: 'm0', text: 'interrupted' } },
+      { seq: 4, type: 'user-message', text: 'second' },
+      { seq: 5, type: 'turn.started', turnId: 't2' },
+    ];
+    for (let i = 0; i < 99; i += 1) {
+      events.push({
+        seq: 6 + i,
+        type: 'item.completed',
+        item: { kind: 'message', id: `msg-${i}`, text: `reply ${i}` },
+      });
+    }
+    const file = fixture(events);
+
+    const newest = await readRunHistoryPage(file);
+    expect(newest.hasOlder).toBe(true);
+    expect(newest.events.slice(0, 2).map((e) => [e.seq, e.type])).toEqual([
+      [4, 'user-message'],
+      [5, 'turn.started'],
+    ]);
+
+    const older = await readRunHistoryPage(file, newest.olderCursor);
+    const forward = await readRunHistoryPage(file, older.newerCursor);
+    expect(forward.events.slice(0, 2).map((e) => [e.seq, e.type])).toEqual([
+      [4, 'user-message'],
+      [5, 'turn.started'],
+    ]);
+  });
 });
