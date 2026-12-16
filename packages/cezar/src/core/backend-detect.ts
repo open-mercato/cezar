@@ -11,7 +11,13 @@ import { geminiHasCredentials } from './gemini-credentials.ts';
 import { GEMINI_AUTH_HINT } from './gemini-ui-mapper.ts';
 import { resolveKimiExecutable } from './kimi-runner.ts';
 import { ghEnv } from './gh-env.ts';
+import { isMacOsQuarantined, macOsQuarantineHint } from './macos-quarantine.ts';
 import { spawnableCommand } from './windows-shim.ts';
+
+function quarantinedCheck(name: RunnerId, bin: string): BackendCheck | null {
+  if (!isMacOsQuarantined(bin)) return null;
+  return { name, available: false, hint: macOsQuarantineHint(bin) };
+}
 
 const execAsync = promisify(execFile);
 /** Every probe goes through `spawnableCommand`, so a Windows `.cmd` override is detected too. */
@@ -139,6 +145,8 @@ async function probeClaude(): Promise<BackendCheck> {
   // path or in `~/.local/bin` off this process's PATH — which drops claude from the
   // composer and the installer's dependency step even though runs would have worked fine.
   const bin = resolveClaudeBin();
+  const quarantined = quarantinedCheck('claude', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     const version = stdout.trim();
@@ -174,6 +182,8 @@ async function probeCodex(): Promise<BackendCheck> {
     return { name: 'codex', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = process.env.CEZ_CODEX_BIN ?? 'codex';
+  const quarantined = quarantinedCheck('codex', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     return {
@@ -196,6 +206,8 @@ async function probeOpencode(): Promise<BackendCheck> {
     return { name: 'opencode', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = process.env.CEZ_OPENCODE_BIN ?? 'opencode';
+  const quarantined = quarantinedCheck('opencode', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     return {
@@ -218,6 +230,8 @@ async function probeCursor(): Promise<BackendCheck> {
     return { name: 'cursor', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = resolveCursorAgentBin();
+  const quarantined = quarantinedCheck('cursor', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     // Cursor absent, another `agent` on PATH (telemetry 8d304c50) — don't offer a runner that can't run.
@@ -249,6 +263,8 @@ async function probePi(): Promise<BackendCheck> {
     return { name: 'pi', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = process.env.CEZ_PI_BIN ?? 'pi';
+  const quarantined = quarantinedCheck('pi', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     return {
@@ -274,6 +290,8 @@ async function probeJunie(): Promise<BackendCheck> {
     return { name: 'junie', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = process.env.CEZ_JUNIE_BIN ?? 'junie';
+  const quarantined = quarantinedCheck('junie', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     const version = stdout.trim();
@@ -305,6 +323,8 @@ async function probeAntigravity(): Promise<BackendCheck> {
     return { name: 'antigravity', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = resolveAntigravityBin();
+  const quarantined = quarantinedCheck('antigravity', bin);
+  if (quarantined) return quarantined;
   try {
     // `--version` needs no login and no network — the auth state is provider-auth.ts's job.
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
@@ -339,6 +359,8 @@ async function probeCopilot(): Promise<BackendCheck> {
     return { name: 'copilot', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = process.env.CEZ_COPILOT_BIN ?? 'copilot';
+  const quarantined = quarantinedCheck('copilot', bin);
+  if (quarantined) return quarantined;
   try {
     // `--version` needs no login and no network — the auth state is the provider descriptor's
     // job (`provider-auth.ts`), never detection's (AGENT_PROTOCOL.md §9 step 3).
@@ -365,6 +387,8 @@ async function probeOmp(): Promise<BackendCheck> {
     return { name: 'omp', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = process.env.CEZ_OMP_BIN ?? 'omp';
+  const quarantined = quarantinedCheck('omp', bin);
+  if (quarantined) return quarantined;
   try {
     // `omp --version` answers `omp/18.4.2` (an oclif banner), so accept any
     // non-empty banner — same tolerance pi gets.
@@ -392,6 +416,8 @@ async function probeGemini(): Promise<BackendCheck> {
     return { name: 'gemini', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = process.env.CEZ_GEMINI_BIN ?? 'gemini';
+  const quarantined = quarantinedCheck('gemini', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     return {
@@ -415,6 +441,8 @@ async function probeKimi(): Promise<BackendCheck> {
     return { name: 'kimi', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = resolveKimiExecutable();
+  const quarantined = quarantinedCheck('kimi', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     return {
