@@ -13,8 +13,10 @@ describe('preselectMergeMethod', () => {
     expect(preselectMergeMethod({ proposed: undefined, remembered: 'rebase', allowed: [] })).toBe('rebase')
   })
 
-  it('falls back to the first allowed method when the repository disallows the remembered one', () => {
-    expect(preselectMergeMethod({ proposed: undefined, remembered: 'squash', allowed: ['rebase', 'merge'] })).toBe('rebase')
+  it('falls back to the repository default when allowed, else the first allowed method', () => {
+    expect(preselectMergeMethod({ proposed: undefined, remembered: 'squash', allowed: ['rebase', 'merge'], defaultMethod: 'merge' })).toBe('merge')
+    expect(preselectMergeMethod({ proposed: undefined, remembered: 'squash', allowed: ['rebase', 'merge'], defaultMethod: 'squash' })).toBe('rebase')
+    expect(preselectMergeMethod({ proposed: undefined, remembered: 'squash', allowed: ['rebase', 'merge'], defaultMethod: null })).toBe('rebase')
   })
 
   it('leaves the card empty when nothing was ever picked', () => {

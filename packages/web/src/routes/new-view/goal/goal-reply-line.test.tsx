@@ -92,12 +92,13 @@ const blind = {
   },
 } as unknown as Decision
 
-function renderLine(decision: Decision = blind, onDecide = vi.fn(() => Promise.resolve())) {
+function renderLine(decision: Decision = blind, onDecide = vi.fn(() => Promise.resolve()), seed?: (client: ReturnType<typeof createQueryClient>) => void) {
   const onAnswerAsk = vi.fn(() => Promise.resolve())
   const onSkipAsk = vi.fn(() => Promise.resolve())
   const onSend = vi.fn(() => Promise.resolve())
   const elsewhere = vi.fn()
   const client = createQueryClient()
+  seed?.(client)
   const element = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -828,18 +829,61 @@ describe('merge proposal card (#2616 item-168879)', () => {
     expect(screen.getByRole('button', { name: 'Retry merge' })).toBeTruthy()
   })
 
-  it('preselects the remembered merge method on a card with none, so Approve and merge is enabled', () => {
-    localStorage.setItem('cez-last-merge-method', 'rebase')
-    try {
+  describe('the remembered merge method', () => {
+    // jsdom has no scrollIntoView; the Select calls it on open.
+    beforeEach(() => { Element.prototype.scrollIntoView = vi.fn() })
+    const open = { ...merge, action: { type: 'merge-pr', projectId: 'p', number: 42, title: 'Fix overflow' } } as unknown as Decision
+    const allowing = (methods: string[], defaultMethod: string | null = methods[0] ?? null) => (client: ReturnType<typeof createQueryClient>) =>
+      client.setQueryData(['merge-card-state', 'p', 42], { available: true, mergeState: { state: 'open', mergeable: 'mergeable', methods, defaultMethod } })
+    const approve = () => screen.getByRole('button', { name: 'Approve and merge' }) as HTMLButtonElement
+    const method = () => screen.getByRole('combobox', { name: 'Merge method' }).textContent
+
+    it('preselects it on a card with none, so Approve and merge is enabled', () => {
+      localStorage.setItem('cez-last-merge-method', 'rebase')
       const onDecide = vi.fn(() => Promise.resolve())
-      renderLine({ ...merge, action: { type: 'merge-pr', projectId: 'p', number: 42, title: 'Fix overflow' } } as unknown as Decision, onDecide)
-      expect(screen.getByRole('combobox', { name: 'Merge method' }).textContent).toBe('Rebase and merge')
+      renderLine(open, onDecide, allowing(['merge', 'squash', 'rebase']))
+      expect(method()).toBe('Rebase and merge')
       expect(screen.queryByText('Choose a merge method first.')).toBeNull()
-      fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
+      fireEvent.click(approve())
       expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'rebase' }))
-    } finally {
-      localStorage.removeItem('cez-last-merge-method')
-    }
+    })
+
+    it('keeps Approve and merge disabled while the remembered method is being checked', () => {
+      localStorage.setItem('cez-last-merge-method', 'rebase')
+      renderLine(open)
+      expect(method()).toBe('Rebase and merge')
+      expect(approve().disabled).toBe(true)
+    })
+
+    it('falls back to the repository default when it disallows the remembered one, and keeps the preference', () => {
+      localStorage.setItem('cez-last-merge-method', 'squash')
+      const onDecide = vi.fn(() => Promise.resolve())
+      renderLine(open, onDecide, allowing(['merge', 'rebase'], 'rebase'))
+      expect(method()).toBe('Rebase and merge')
+      fireEvent.click(approve())
+      expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'rebase' }))
+      expect(localStorage.getItem('cez-last-merge-method')).toBe('squash')
+    })
+
+    it('remembers a method picked from the select, and merges with it', async () => {
+      const fetch = vi.fn(() => new Promise<never>(() => {}))
+      vi.stubGlobal('fetch', fetch)
+      const onDecide = vi.fn(() => Promise.resolve())
+      renderLine(merge, onDecide, allowing(['merge', 'squash', 'rebase']))
+      fireEvent.click(screen.getByRole('combobox', { name: 'Merge method' }))
+      fireEvent.click(await screen.findByRole('option', { name: 'Create a merge commit' }))
+      expect(localStorage.getItem('cez-last-merge-method')).toBe('merge')
+      expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/v1/workspace/ui-state'), expect.objectContaining({ method: 'PUT', body: JSON.stringify({ lastMergeMethod: 'merge' }) }))
+      fireEvent.click(approve())
+      expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'merge' }))
+      expect(localStorage.getItem('cez-last-merge-method')).toBe('merge')
+    })
+
+    it('does not remember a proposal’s method approved as is', () => {
+      renderLine(merge)
+      fireEvent.click(approve())
+      expect(localStorage.getItem('cez-last-merge-method')).toBeNull()
+    })
   })
 
   it('a stored refusal stays on the card with Retry; a running merge shows it is merging (#2760)', () => {

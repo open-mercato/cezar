@@ -503,9 +503,11 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
   const [remembered, remember] = useRememberedMergeMethod()
   // Read only to check a remembered method against the repository's allowed ones.
   const needsAllowed = isMerge && message.status === 'pending' && !action.method && remembered !== undefined
-  const mergeState = useMergeCardState(isMerge ? action.projectId : '', isMerge ? action.number : 0, false, needsAllowed).data
-  const allowed = mergeState?.available && mergeState.mergeState.state === 'open' ? mergeState.mergeState.methods : undefined
-  const selectedMethod = mergeMethod ?? (isMerge ? preselectMergeMethod({ proposed: action.method, remembered, allowed }) : undefined)
+  const mergeQuery = useMergeCardState(isMerge ? action.projectId : '', isMerge ? action.number : 0, false, needsAllowed)
+  const open = mergeQuery.data?.available && mergeQuery.data.mergeState.state === 'open' ? mergeQuery.data.mergeState : undefined
+  const selectedMethod = mergeMethod ?? (isMerge ? preselectMergeMethod({ proposed: action.method, remembered, allowed: open?.methods, defaultMethod: open?.defaultMethod }) : undefined)
+  // A remembered method waits for the allowed ones (or their failure) before it can merge.
+  const checking = !mergeMethod && needsAllowed && mergeQuery.isPending
   const pickMethod = (method: GithubMergeMethod) => {
     setMergeMethod(method)
     remember(method)
@@ -540,13 +542,14 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
 
   const decide = async (decision: 'approve' | 'reject' | 'dismiss') => {
     if (inFlight.current) return
-    if (isMerge && decision === 'approve' && !selectedMethod) return
+    if (isMerge && decision === 'approve' && (!selectedMethod || checking)) return
     inFlight.current = true
     setDeciding(decision)
     setRefusal(undefined)
     try {
       if (isMerge && decision === 'approve' && selectedMethod) {
-        if (selectedMethod !== remembered) remember(selectedMethod)
+        // Only the user's own pick is a preference: a proposal's method or a fallback is not.
+        if (mergeMethod && mergeMethod !== remembered) remember(mergeMethod)
         await onDecide(message.id, decision, mergeChoice(action, selectedMethod))
       } else {
         await onDecide(message.id, decision)
@@ -587,7 +590,7 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
             <Button
               ref={approveButton}
               className="max-md:h-10 max-md:w-full max-md:justify-start"
-              disabled={Boolean(deciding) || (isMerge && !selectedMethod)}
+              disabled={Boolean(deciding) || (isMerge && (!selectedMethod || checking))}
               onClick={() => (!isMerge && actionConfirms(setting, action.type) ? openSheet() : void decide('approve'))}
             >
               {isMerge ? (deciding === 'approve' ? 'Merging…' : message.mergeError ? 'Retry merge' : 'Merge') : 'Approve'}

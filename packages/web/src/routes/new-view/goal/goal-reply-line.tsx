@@ -150,7 +150,9 @@ function MergeButtons({ decision, task, tasks, managerId, onDecide, skip }: { de
   const [method, setMethod] = useState<NonNullable<typeof decision.action.method>>()
   const conflicts = useConflictPhase(decision)
   const [remembered, remember] = useRememberedMergeMethod()
-  const selectedMethod = method ?? preselectMergeMethod({ proposed: decision.action.method, remembered, allowed: conflicts.methods })
+  const selectedMethod = method ?? preselectMergeMethod({ proposed: decision.action.method, remembered, allowed: conflicts.methods, defaultMethod: conflicts.defaultMethod })
+  // A remembered method is checked against the repository's allowed ones before it can merge.
+  const checking = !method && !decision.action.method && remembered !== undefined && conflicts.statePending
   const pick = (next: NonNullable<typeof method>) => {
     setMethod(next)
     remember(next)
@@ -165,8 +167,9 @@ function MergeButtons({ decision, task, tasks, managerId, onDecide, skip }: { de
   const inFlight = useRef(false)
   const decide = (verdict: 'approve' | 'reject') => {
     if (inFlight.current) return
-    if (verdict === 'approve' && !selectedMethod) return
-    if (verdict === 'approve' && selectedMethod && selectedMethod !== remembered) remember(selectedMethod)
+    if (verdict === 'approve' && (!selectedMethod || checking)) return
+    // Only the user's own pick is a preference: a proposal's method or a fallback is not.
+    if (verdict === 'approve' && method && method !== remembered) remember(method)
     inFlight.current = true
     setBusy(verdict)
     setError(undefined)
@@ -199,7 +202,7 @@ function MergeButtons({ decision, task, tasks, managerId, onDecide, skip }: { de
       {conflicts.phase === 'resolved' ? <ConflictsResolvedNote /> : null}
       <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
         <MergeMethodSelect method={selectedMethod} onChange={pick} disabled={Boolean(busy)} className="max-md:w-full" />
-        <Button size="sm" disabled={Boolean(busy) || !selectedMethod} data-slot="goal-merge-approve" className="max-md:w-full" onClick={() => decide('approve')}>
+        <Button size="sm" disabled={Boolean(busy) || !selectedMethod || checking} data-slot="goal-merge-approve" className="max-md:w-full" onClick={() => decide('approve')}>
           <GitMergeIcon aria-hidden="true" />
           {busy === 'approve' ? 'Merging…' : error ? 'Retry merge' : 'Approve and merge'}
         </Button>

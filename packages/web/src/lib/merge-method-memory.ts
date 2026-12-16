@@ -46,16 +46,17 @@ export function useRememberedMergeMethod(): readonly [GithubMergeMethod | undefi
 
 /**
  * The method a merge card starts on: the proposal's own, then the remembered one when the
- * repository allows it, else the repository's first allowed method. Nothing remembered: none.
- * `allowed` empty or absent means not known yet, so the remembered method stands.
+ * repository allows it, else the repository's default when allowed, else its first allowed method.
+ * Nothing remembered: none. `allowed` empty or absent means not known yet, so the remembered one stands.
  */
-export function preselectMergeMethod({ proposed, remembered, allowed }: {
+export function preselectMergeMethod({ proposed, remembered, allowed, defaultMethod }: {
   proposed: GithubMergeMethod | undefined
   remembered: GithubMergeMethod | undefined
   allowed: readonly GithubMergeMethod[] | undefined
+  defaultMethod?: GithubMergeMethod | null | undefined
 }): GithubMergeMethod | undefined {
   if (proposed) return proposed
   if (!remembered) return undefined
   if (!allowed?.length || allowed.includes(remembered)) return remembered
-  return allowed[0]
+  return defaultMethod && allowed.includes(defaultMethod) ? defaultMethod : allowed[0]
 }
