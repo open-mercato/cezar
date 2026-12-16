@@ -1168,7 +1168,11 @@ export function runAccountKey(
     : run.agentProfile;
   // A named account keeps its own key (a stale id is still its own budget to the user).
   if (explicit !== undefined) return `${runner}:${explicit}`;
-  return `${runner}:${resolveAccountId(accounts.store, { provider: runner, repoRoot: accounts.repoRoot })}`;
+  const known = accounts.resolved?.get(runner);
+  if (known !== undefined) return `${runner}:${known}`;
+  const id = resolveAccountId(accounts.store, { provider: runner, repoRoot: accounts.repoRoot });
+  accounts.resolved?.set(runner, id);
+  return `${runner}:${id}`;
 }
 
 /** What `runAccountKey` needs to resolve an absent `agentProfile` to the account that really runs (#1722). */
@@ -1177,6 +1181,8 @@ export interface AccountResolution {
   repoRoot: string;
   /** True when keying a run that holds the account (reads its recorded step), false when it asks to start. */
   holding?: boolean;
+  /** One sweep's resolved default account per runner: the same for every run of the repo. */
+  resolved?: Map<RunnerId, string>;
 }
 
 /**
@@ -5559,7 +5565,14 @@ export class RunManager {
 
   private applyQueueReasons(defaultRunner: RunnerId): void {
     const holds = this.semaphore.accountHolds();
-    for (const run of this.store.listRuns()) this.applyQueueReason(run, holds, defaultRunner);
+    const asking = this.askingAccounts();
+    const accounts = asking && { ...asking, resolved: new Map<RunnerId, string>() };
+    for (const run of this.store.listRuns()) {
+      // Only a queued run gets a reason, and only one that has a reason can lose it: the rest
+      // would each pay an account lookup to change nothing (projects × runs per settle).
+      if (run.status !== 'queued' && run.queueWaitReason === undefined) continue;
+      this.applyQueueReason(run, holds, defaultRunner, accounts);
+    }
     // An account just ran out, or another reopened: a queued task on a closed account may move now.
     if (this.accountStore && holds.deadline.size > 0 && this.queue.some((id) => {
       const run = this.store.getRun(id);
@@ -5569,8 +5582,8 @@ export class RunManager {
     })) void this.pump();
   }
 
-  private applyQueueReason(run: RunRecord, holds: AccountHolds, defaultRunner: RunnerId): void {
-    const key = runAccountKey(run, defaultRunner, this.askingAccounts());
+  private applyQueueReason(run: RunRecord, holds: AccountHolds, defaultRunner: RunnerId, accounts = this.askingAccounts()): void {
+    const key = runAccountKey(run, defaultRunner, accounts);
     let until = holds.deadlines?.get(key);
     // Allowed accounts it may move to: the task resumes on whichever reopens first.
     const plan = until !== undefined && this.accountStore

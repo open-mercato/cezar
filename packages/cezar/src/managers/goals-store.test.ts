@@ -75,6 +75,21 @@ describe('GoalsStore', () => {
     });
   });
 
+  it('reuses the parsed goals while goals.json is unchanged, and reads every write, its own or another process\'s', () => {
+    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    const first = store.get('m1', goal.id);
+    expect(store.get('m1', goal.id)).toBe(first);
+    // Another store (the CLI, another cezar) writes the same file.
+    new GoalsStore(() => {}).update('m1', goal.id, { title: 'Ship it now' }, '2026-12-01T10:01:00Z');
+    expect(store.get('m1', goal.id)?.title).toBe('Ship it now');
+    store.linkTask('m1', goal.id, { projectId: 'p1', runId: 'r1' }, '2026-12-01T10:02:00Z');
+    expect(store.get('m1', goal.id)?.taskRefs.map((ref) => ref.runId)).toEqual(['r1']);
+    // A goal handed out is never written through: it is frozen while tests run.
+    expect(() => { (store.get('m1', goal.id) as { title: string }).title = 'changed'; }).toThrow(TypeError);
+    rmSync(join(home, 'managers', 'm1', 'goals.json'));
+    expect(store.list('m1')).toEqual([]);
+  });
+
   it('records saved ticks, unticks, verified landings and relinks without duplicate entries', () => {
     const at = '2026-12-01T10:00:00Z';
     const goal = store.create('m1', { title: 'Ship it' }, at);

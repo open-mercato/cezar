@@ -118,3 +118,29 @@ it('releases the account-resume hold once the resumed run observes the window op
     expect(store.getRun(queued.id)?.queueWaitReason).toMatchObject({ kind: 'usage-reset', until });
   } finally { manager.dispose(); store.flush(); rmSync(root, { recursive: true, force: true }); }
 });
+
+it('a run that leaves the queue loses its reason, while settled runs are not re-keyed on every hold change', () => {
+  const root = mkdtempSync(join(tmpdir(), 'deferred-settled-'));
+  const semaphore = new WorkspaceSemaphore();
+  const a = RunStore.open(join(root, 'a'));
+  const b = RunStore.open(join(root, 'b'));
+  const managers = [new RunManager(a, root, { semaphore }), new RunManager(b, root, { semaphore })];
+  try {
+    const queued = a.createRun({ title: 'Waiting', steps: [], task: 'Waiting', workflow: 'quick-task', runner: 'claude' });
+    const settled = Array.from({ length: 3 }, (_, i) => {
+      const run = a.createRun({ title: `Old ${i}`, steps: [], task: 'Old', workflow: 'quick-task', runner: 'claude' });
+      a.updateRun(run.id, { status: 'done' });
+      return run;
+    });
+    const holder = b.createRun({ title: 'Blocked', steps: [], task: 'Blocked', workflow: 'quick-task', runner: 'claude' });
+    const until = new Date(Date.now() + 60_000).toISOString();
+    const update = vi.spyOn(a, 'updateRun');
+    b.updateRun(holder.id, { status: 'failed', autoResumeAt: until });
+    expect(a.getRun(queued.id)?.queueWaitReason).toMatchObject({ kind: 'usage-reset', until });
+    for (const run of settled) expect(a.getRun(run.id)?.queueWaitReason).toBeUndefined();
+    expect(update.mock.calls.map(([id]) => id)).toEqual([queued.id]);
+    // Cancelled while it waited: the stale reason goes with it.
+    a.updateRun(queued.id, { status: 'cancelled' });
+    expect(a.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+  } finally { for (const manager of managers) manager.dispose(); a.flush(); b.flush(); rmSync(root, { recursive: true, force: true }); }
+});

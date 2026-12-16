@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -75,6 +75,14 @@ const goalsFileSchema = z
 interface GoalRow {
   raw: Record<string, unknown>;
   goal?: Goal;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
 }
 
 function mergeGoalRow(row: GoalRow): Record<string, unknown> {
@@ -363,9 +371,25 @@ export class GoalsStore {
     }
   }
 
+  /** Parsed goals.json per workspace, reused while the file is unchanged: a goal page, the goal
+   *  list and every followed task's change read it many times a second. Writes replace the file
+   *  (tmp + rename), so its identity changes with every save. Callers never mutate a goal in place
+   *  (`mutate` and `sameGoal` already rely on that); tests freeze the cached rows to keep it so. */
+  private readonly rowsCache = new Map<string, { signature: string; read: { file: Record<string, unknown>; rows: GoalRow[]; corrupt: false } }>();
+
   private readRows(managerId: string): { file: Record<string, unknown>; rows: GoalRow[]; corrupt: boolean } {
     const path = this.goalsPath(managerId);
-    if (!existsSync(path)) return { file: { version: 1 }, rows: [], corrupt: false };
+    let signature: string;
+    try {
+      const stat = statSync(path);
+      signature = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    } catch {
+      this.rowsCache.delete(path);
+      return { file: { version: 1 }, rows: [], corrupt: false };
+    }
+    const hit = this.rowsCache.get(path);
+    if (hit?.signature === signature) return hit.read;
+    this.rowsCache.delete(path);
     let parsed: z.infer<typeof goalsFileSchema>;
     try {
       parsed = goalsFileSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
@@ -380,7 +404,9 @@ export class GoalsStore {
       if (!result.success) this.warnOnce(`[cezar] ${path}: skipped an invalid goal entry`);
       return [{ raw: entry as Record<string, unknown>, ...(result.success ? { goal: dedupeGoalChecklist(result.data) } : {}) }];
     });
-    return { file: { version: 1, ...file }, rows, corrupt: false };
+    const read = { file: { version: 1, ...file }, rows, corrupt: false as const };
+    this.rowsCache.set(path, { signature, read: process.env.VITEST ? deepFreeze(read) : read });
+    return read;
   }
 
   list(managerId: string): Goal[] {
