@@ -108,6 +108,8 @@ export class ProjectContextError extends Error {
  */
 export class ProjectContexts {
   private readonly contexts = new Map<string, ProjectContext>();
+  /** Contexts torn down since they were built: a background startup sweep stops touching them. */
+  private readonly disposed = new WeakSet<ProjectContext>();
   private readonly preparationListeners = new Set<(context: ProjectContext) => Promise<void | (() => void)>>();
   private readonly preparationCleanup = new WeakMap<ProjectContext, (() => void)[]>();
   private shutdownPromise?: Promise<void>;
@@ -223,6 +225,7 @@ export class ProjectContexts {
   dispose(projectId: string): boolean {
     const ctx = this.contexts.get(projectId);
     if (!ctx) return false;
+    this.disposed.add(ctx);
     this.contexts.delete(projectId);
     this.cleanupPreparation(ctx);
     teardown(ctx);
@@ -327,14 +330,25 @@ export class ProjectContexts {
       // root actually being a git repo.
       // Task files whose task is gone (spec 2026-11-19-worktree-disk-usage); never blocks the build.
       setImmediate(() => { store.sweepOrphanTaskFiles().catch(() => { /* best effort */ }); });
-      if (await getRepoInfo(project.root)) {
-        await pruneOrphans(project.root, new Set(store.listRuns().map((r) => r.id)), id => manager.lifecycle.allowOrphanPrune(id)).catch(
-          () => [] as string[],
-        );
-        await enforceWorktreeRetention(project.root, store, {lifecycle: manager.lifecycle, isLive: (id) => manager.isActive(id)});
-      }
+      const isRepo = !!(await getRepoInfo(project.root));
       // Every project the predecessor served shares its verified handoff, not just the boot one.
       await manager.recover(await restartHandoff());
+      // The two sweeps run OFF the build, after recovery, like the boot project's `reconcileWorktrees`:
+      // each tree costs a `git status` and a removal, and on a slow disk with dozens of trees the
+      // awaited version kept the whole project (task list, Continue, resumed runs) unreachable for
+      // many minutes after every restart. Retention only takes finished, non-live runs, and a
+      // Continue racing it is claimed first (`rematerializeReclaimedWorktree`).
+      if (isRepo) {
+        const built = context;
+        setImmediate(() => void (async () => {
+          if (this.disposed.has(built)) return;
+          await pruneOrphans(project.root, new Set(store.listRuns().map((r) => r.id)), id => manager.lifecycle.allowOrphanPrune(id)).catch(
+            () => [] as string[],
+          );
+          if (this.disposed.has(built)) return;
+          await enforceWorktreeRetention(project.root, store, {lifecycle: manager.lifecycle, isLive: (id) => manager.isActive(id)}).catch(() => [] as string[]);
+        })());
+      }
       // Archived-task deletion may ask `gh` per task: queued off the build, after recovery.
       manager.scheduleRetention();
       // Which repository this project IS (#945), so the referenced tier stops adopting another
