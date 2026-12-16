@@ -81,8 +81,8 @@ export class RunnerModelCatalog {
       return Promise.resolve({ runner, models: cached.models, source: 'cache', stale: false });
     }
 
-    // Only `reprobe` (the user's own click) may launch a blocked CLI. Not cached: an approval
-    // is picked up by the next request.
+    // A catalog request never launches a blocked CLI. Not cached: an approval is picked up by
+    // the next request.
     const blocked = this.#adapters[runner]?.blocked?.();
     if (blocked) {
       const models = cached?.models ?? [];

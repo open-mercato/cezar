@@ -6,31 +6,18 @@ const models: ModelOption[] = [
 ];
 
 describe('RunnerModelCatalog', () => {
-<<<<<<< HEAD
-=======
-  it('rechecks models immediately after login, bypassing cached failure and old-account models', async () => {
-    const discover = vi.fn().mockRejectedValueOnce(new Error('signed out')).mockResolvedValueOnce(models)
-      .mockResolvedValueOnce([{ id: 'composer', label: 'Composer', description: '' }]);
-    const catalog = new RunnerModelCatalog({ adapters: { cursor: { discover } } });
-    await expect(catalog.get('cursor')).resolves.toMatchObject({ source: 'unavailable' });
-    await expect(catalog.refresh('cursor')).resolves.toMatchObject({ source: 'live', models });
-    await expect(catalog.refresh('cursor')).resolves.toMatchObject({ models: [{ id: 'composer' }] });
-    expect(discover).toHaveBeenCalledTimes(3);
-  });
-
-  // #2801: a page load must not pop a Gatekeeper dialog; the user's refresh may.
+  // #2801: a page load must not pop a Gatekeeper dialog.
   it('does not launch a blocked CLI unasked, and resumes once unblocked', async () => {
     let blocked: string | null = 'quarantined';
     const discover = vi.fn().mockResolvedValue(models);
     const catalog = new RunnerModelCatalog({ adapters: { codex: { discover, blocked: () => blocked } } });
     await expect(catalog.get('codex')).resolves.toMatchObject({ source: 'unavailable', models: [], reason: 'quarantined' });
-    await expect(catalog.refresh('codex')).resolves.toMatchObject({ source: 'unavailable' });
     expect(discover).not.toHaveBeenCalled();
     blocked = null;
     await expect(catalog.get('codex')).resolves.toMatchObject({ source: 'live', models });
   });
 
-  it('keeps a stale list instead of refreshing a newly blocked CLI, but reprobe still runs it', async () => {
+  it('keeps a stale list instead of refreshing a newly blocked CLI', async () => {
     let now = 0;
     let blocked: string | null = null;
     const discover = vi.fn().mockResolvedValue(models);
@@ -40,55 +27,8 @@ describe('RunnerModelCatalog', () => {
     now = 6 * 60 * 1_000;
     await expect(catalog.get('codex')).resolves.toMatchObject({ source: 'cache', stale: true, models });
     expect(discover).toHaveBeenCalledTimes(1);
-    await expect(catalog.reprobe('codex')).resolves.toMatchObject({ source: 'live' });
-    expect(discover).toHaveBeenCalledTimes(2);
   });
 
-  it('reprobe re-discovers now but keeps the last good list when the probe fails', async () => {
-    const discover = vi.fn().mockResolvedValueOnce(models).mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce([{ id: 'composer', label: 'Composer', description: '' }]);
-    const catalog = new RunnerModelCatalog({ adapters: { cursor: { discover } } });
-    await expect(catalog.get('cursor')).resolves.toMatchObject({ source: 'live', models });
-    await expect(catalog.reprobe('cursor')).resolves.toMatchObject({ source: 'cache', stale: true, models });
-    await expect(catalog.get('cursor')).resolves.toMatchObject({ models });
-    await expect(catalog.reprobe('cursor')).resolves.toMatchObject({ source: 'live', models: [{ id: 'composer' }] });
-    expect(discover).toHaveBeenCalledTimes(3);
-  });
-
-  it('reprobe after an unavailable discovery stays unavailable when it fails again', async () => {
-    const discover = vi.fn().mockRejectedValue(new Error('offline'));
-    const catalog = new RunnerModelCatalog({ adapters: { cursor: { discover } } });
-    await expect(catalog.get('cursor')).resolves.toMatchObject({ source: 'unavailable' });
-    await expect(catalog.reprobe('cursor')).resolves.toMatchObject({ source: 'unavailable', stale: false, models: [] });
-  });
-
-  it('coalesces a reprobe into a discovery already in flight', async () => {
-    let finish!: (value: ModelOption[]) => void;
-    const discover = vi.fn().mockImplementationOnce(() => new Promise<ModelOption[]>((resolve) => { finish = resolve; }));
-    const catalog = new RunnerModelCatalog({ adapters: { cursor: { discover } } });
-    const first = catalog.reprobe('cursor');
-    const second = catalog.reprobe('cursor');
-    finish(models);
-    await expect(first).resolves.toMatchObject({ models });
-    await expect(second).resolves.toMatchObject({ models });
-    expect(discover).toHaveBeenCalledTimes(1);
-  });
-
-  it('waits out a pre-login discovery before refreshing the signed-in account', async () => {
-    let finish!: (value: ModelOption[]) => void;
-    const discover = vi.fn().mockImplementationOnce(() => new Promise<ModelOption[]>((resolve) => { finish = resolve; }))
-      .mockResolvedValueOnce(models);
-    const catalog = new RunnerModelCatalog({ adapters: { cursor: { discover } } });
-    const beforeLogin = catalog.get('cursor');
-    const afterLogin = catalog.refresh('cursor');
-    finish([{ id: 'old', label: 'Old', description: '' }]);
-    await beforeLogin;
-    await expect(afterLogin).resolves.toMatchObject({ models });
-    await expect(catalog.get('cursor')).resolves.toMatchObject({ models });
-    expect(discover).toHaveBeenCalledTimes(2);
-  });
-
->>>>>>> f310eba (fix(provider-auth): skip macOS-quarantined agent CLIs in background probes (#2801) (#2802))
   it('returns a live discovery, then a cached value for five minutes', async () => {
     let now = 1_000;
     const discover = vi.fn(async () => models);

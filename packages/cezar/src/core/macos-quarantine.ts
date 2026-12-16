@@ -9,7 +9,7 @@
 import { realpathSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { isMachO, resolveProgram } from './disclaim-spawn.ts';
-import { execFileSync } from './process-launch.ts';
+import { execFileSync } from 'node:child_process';
 
 /** macOS LaunchServices quarantine bit set once the user approves the binary in Gatekeeper. */
 const QUARANTINE_APPROVED_FLAG = 0x0040;

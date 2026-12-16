@@ -1048,11 +1048,7 @@ export class ProviderAuthService {
   /** The last probe that answered connected, keyed by provider (default login) or `profileCacheKey`;
    *  only {@link bridgeTimeout} reads it. */
   private readonly lastConnected = new Map<string, { status: ProviderStatus; at: number; configDir: string | null }>();
-<<<<<<< HEAD
-=======
-  private readonly locateCli: (executable: string, platform: NodeJS.Platform) => InstalledCli;
   private readonly isQuarantined: (executable: string) => boolean;
->>>>>>> f310eba (fix(provider-auth): skip macOS-quarantined agent CLIs in background probes (#2801) (#2802))
 
   constructor(options?: {
     runCommand?: RunProviderCommand;
@@ -1070,14 +1066,8 @@ export class ProviderAuthService {
     env?: NodeJS.ProcessEnv;
     /** Told when a CLI probe ends `unknown`, at most once per provider/reason/account kind. */
     onInconclusive?: (probe: InconclusiveProbe) => void;
-<<<<<<< HEAD
-=======
-    /** Where an agent's binary is and how it was installed; injected so an update test does not
-     *  read the developer's own PATH. */
-    locateCli?: (executable: string, platform: NodeJS.Platform) => InstalledCli;
     /** Whether `executable` is blocked by unapproved macOS Gatekeeper quarantine (#2801). */
     isQuarantined?: (executable: string) => boolean;
->>>>>>> f310eba (fix(provider-auth): skip macOS-quarantined agent CLIs in background probes (#2801) (#2802))
   }) {
     this.onInconclusive = options?.onInconclusive;
     this.runCommand = options?.runCommand ?? defaultRunProviderCommand;

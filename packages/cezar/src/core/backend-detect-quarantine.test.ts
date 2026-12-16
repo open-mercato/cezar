@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const execFileMock = vi.fn();
 const isMacOsQuarantinedMock = vi.fn<(executable: string) => boolean>(() => false);
 
-vi.mock('./process-launch.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./process-launch.ts')>();
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
   const { promisify } = await import('node:util');
   const fake = Object.assign(
     (...args: unknown[]) => execFileMock(...args),

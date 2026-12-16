@@ -8,7 +8,7 @@ import {
   isUnapprovedQuarantineValue,
   macOsQuarantineHint,
 } from './macos-quarantine.ts';
-import { execFileSync } from './process-launch.ts';
+import { execFileSync } from 'node:child_process';
 
 /** Minimal 64-bit little-endian Mach-O magic header (`0xcffaedfe`, MH_MAGIC_64). */
 const MACHO_64_HEADER = Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x00, 0x00, 0x00, 0x00]);
