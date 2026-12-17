@@ -1948,6 +1948,18 @@ describe('ManagerEngine', () => {
       expect(goals.list(id).find((entry) => entry.title === 'Example goal')?.taskRefs.map((ref) => ref.runId)).toEqual(['new-run']);
     });
 
+    it('a goal created this turn does not let a task already in the goal leave without a card (#2616)', async () => {
+      const { goals, engine, id, goal, refs, inGoalTurn } = await setup();
+      goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'theirs' }, at);
+      await inGoalTurn(async () => {
+        const token = backend.specs.at(-1)!.env!.CEZ_MANAGER_TURN_TOKEN!;
+        const created = goals.create(id, { title: 'Example goal' }, at);
+        engine.goalCreatedByTurn(id, created, token);
+        expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'theirs', goalId: created.id })).toMatchObject({ status: 403 });
+      });
+      expect(refs(goal.id)).toEqual(['alpha/theirs']);
+    });
+
     it('approving "Make it its own goal" after goal create in the same turn reuses that goal instead of creating a twin', async () => {
       const { goals, engine, id, goal } = await setup();
       backend.scripts.push({ hold: true });

@@ -3209,7 +3209,9 @@ export class ManagerEngine {
     if (!here || !active?.messageIds?.length) return undefined;
     if (!input.noGoal && (input.goalId === undefined || input.goalId === here)) return undefined;
     // A goal this turn created for the user's message is where they asked the work to go: no split card too.
-    if (!input.noGoal && input.goalId !== undefined && active.createdGoalBriefs?.has(input.goalId)) return undefined;
+    // Only for work this turn started; a task already in the goal still needs the card (#2616).
+    const startedNow = !input.task || Boolean(active.startedGoalTasks?.some((t) => t.projectId === input.task!.projectId && t.runId === input.task!.runId));
+    if (!input.noGoal && input.goalId !== undefined && startedNow && active.createdGoalBriefs?.has(input.goalId)) return undefined;
     if (input.approved !== undefined) {
       if (this.approvesMove(id, here, active.messageIds, { ...input, approved: input.approved })) return undefined;
       return { error: `--approved ${input.approved} is not a split card the user approved for this move, or a question they answered in this turn`, status: 403 };
