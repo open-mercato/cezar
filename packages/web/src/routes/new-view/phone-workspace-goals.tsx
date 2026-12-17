@@ -16,12 +16,13 @@ import { NewViewPage } from './new-view-shell'
 import { doneGoalsPath, goalPath, newGoalPath, routinesPath, workspaceChatPath } from './paths'
 import { NEW_VIEW_WORKSPACES, type PhoneQuestionState } from './phone-navigation'
 import { phoneGoals, usePhoneQuestions } from './phone-questions'
+import { needYouLabel } from './goal-branch-needs'
 
 const ROW = 'flex min-h-14 items-center gap-3 rounded-md py-2 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-primary'
 
 /** A workspace on the phone (prototype B `scrWs`, #2794): questions, open goals and New goal, then the chat, done goals and routines. */
 export function PhoneWorkspaceGoals({ workspace }: { workspace: ManagerSummary }) {
-  const { goals, cards, loading, error, retry } = usePhoneQuestions(workspace)
+  const { goals, tasks, cards, loading, error, retry } = usePhoneQuestions(workspace)
   const closed = Boolean(workspace.closed)
   const page = (children: ReactNode) => (
     <NewViewPage
@@ -46,7 +47,7 @@ export function PhoneWorkspaceGoals({ workspace }: { workspace: ManagerSummary }
       />,
     )
   }
-  const open = phoneGoals(goals, cards, Date.now(), true)
+  const open = phoneGoals(goals, cards, Date.now(), true, tasks)
   const done = goals.filter((goal) => goal.status === 'done').length
   return page(
     <>
@@ -65,7 +66,7 @@ export function PhoneWorkspaceGoals({ workspace }: { workspace: ManagerSummary }
         <h2 id="phone-open-goals" className="mb-1 text-label font-medium text-muted-foreground">Open goals</h2>
         {open.length === 0 ? <p data-slot="phone-workspace-goals-empty" className="py-2 text-ui text-muted-foreground">No open goals.</p> : null}
         <ul className="divide-y divide-border">
-          {open.map(({ goal, left, hasQuestion }) => {
+          {open.map(({ goal, needYou, hasQuestion }) => {
             const active = goalIsWorking(goal, workspace.workingGoalIds)
             return (
               <li key={goal.id}>
@@ -74,7 +75,7 @@ export function PhoneWorkspaceGoals({ workspace }: { workspace: ManagerSummary }
                   <span className="min-w-0 flex-1">
                     <span className={cn('block', hasQuestion ? 'font-[650]' : 'font-medium', active && 'shimmer checklist-shimmer')}>{goal.title}</span>
                     <span className="block text-label text-muted-foreground">
-                      {left ? 'Checklist open' : active ? 'Work in progress' : goal.waitingTaskCount > 0 ? 'Waiting on you' : <>Updated <RelativeAge at={goal.updatedAt} /></>}
+                      {needYou ? needYouLabel(needYou) : active ? 'Work in progress' : goal.waitingTaskCount > 0 ? 'Waiting on you' : <>Updated <RelativeAge at={goal.updatedAt} /></>}
                     </span>
                   </span>
                   <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

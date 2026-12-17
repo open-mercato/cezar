@@ -1,4 +1,4 @@
-import type { GoalSummary, ManagerSummary, RunsIndexResponse } from '@open-mercato/cezar-api-client'
+import type { GoalSummary, GoalTaskEntry, ManagerSummary, RunsIndexResponse } from '@open-mercato/cezar-api-client'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { z } from 'zod'
@@ -23,14 +23,14 @@ const dataSchema = z.object({
   page: z.enum(['for-you', 'tasks', 'workspaces', 'workspace', 'goal']),
   /** Tasks running across the workspace: the Tasks count. */
   running: z.number().int().nonnegative(),
-  /** Open checklist items of the goal: the Checklist count inside a goal. */
-  open: z.number().int().nonnegative(),
+  /** The goal's branches: the Branches count inside a goal. */
+  branches: z.number().int().nonnegative(),
   workspaceName: z.string(),
   goalTitle: z.string(),
 })
 type Data = z.infer<typeof dataSchema>
 
-const base: Data = { page: 'for-you', running: 2, open: 3, workspaceName: 'Widget storefront', goalTitle: 'Ship the checkout redesign' }
+const base: Data = { page: 'for-you', running: 2, branches: 3, workspaceName: 'Widget storefront', goalTitle: 'Ship the checkout redesign' }
 
 const PATHS: Record<Data['page'], string> = {
   'for-you': NEW_VIEW_FOR_YOU,
@@ -47,10 +47,12 @@ function indexOf(data: Data): WorkspaceIndex {
   } as unknown as ManagerSummary
   const goal = {
     id: GOAL, managerId: WS, title: data.goalTitle, kind: 'once', status: 'active', taskRefs: [], routineRefs: [], createdAt: ago(9000), updatedAt: ago(30),
-    checklist: { mine: Array.from({ length: data.open }, (_, n) => ({ id: `item-${n}`, title: `Step ${n + 1}`, done: false })) },
     taskCount: 0, activeTaskCount: 0, waitingTaskCount: 0, routineCount: 0, memoryCount: 0, effectiveMergeProposals: 'off',
   } as unknown as GoalSummary
-  return { workspaces: [workspace], goals: new Map([[WS, [goal]]]), routines: new Map(), checklistTasks: new Map([[WS, {}]]), loading: false, confirmedEmpty: false }
+  return { workspaces: [workspace], goals: new Map([[WS, [goal]]]), routines: new Map(), checklistTasks: new Map([[WS, { [GOAL]: Array.from({ length: data.branches }, (_, n): GoalTaskEntry => ({
+    projectId: 'acme-widget', runId: `branch-${n}`, linkedAt: ago(60), title: `Branch ${n + 1}`, status: 'review', taskState: 'done',
+    workflow: 'quick-task', branch: `cez/design-${n}`, hasBranchChanges: true, lastActivityAt: ago(20), createdAt: ago(60),
+  })) }]]), loading: false, confirmedEmpty: false }
 }
 
 function runsOf(data: Data): RunsIndexResponse {
@@ -94,8 +96,8 @@ export default defineScenarios<Data>({
     { id: 'tasks', label: 'Tasks current', group: 'Tabs', data: { ...base, page: 'tasks' } },
     { id: 'workspaces', label: 'Workspaces current', group: 'Tabs', data: { ...base, page: 'workspaces', running: 0 } },
     { id: 'in-workspace', label: 'In a workspace (Workspaces leads up)', group: 'In context', data: { ...base, page: 'workspace' } },
-    { id: 'in-goal', label: 'In a goal · Checklist 3', group: 'In context', data: { ...base, page: 'goal' } },
-    { id: 'in-goal-long', label: 'In a goal · long names truncate', group: 'In context', data: { ...base, page: 'goal', open: 12, goalTitle: 'Rework the catalogue import so partner feeds share one queue' } },
+    { id: 'in-goal', label: 'In a goal · Branches 3', group: 'In context', data: { ...base, page: 'goal' } },
+    { id: 'in-goal-long', label: 'In a goal · long names truncate', group: 'In context', data: { ...base, page: 'goal', branches: 12, goalTitle: 'Rework the catalogue import so partner feeds share one queue' } },
   ],
   // Running tasks are seeded; For you's attention stays pending (no badge).
   api: () => undefined,

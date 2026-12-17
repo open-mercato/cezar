@@ -1,9 +1,15 @@
-import type { AttentionItem, GoalSummary, QuestionItem } from '@open-mercato/cezar-api-client'
+import type { AttentionItem, GoalSummary, GoalTaskEntry, QuestionItem } from '@open-mercato/cezar-api-client'
 import { describe, expect, it } from 'vitest'
 
+import { needYouLabel } from './goal-branch-needs'
 import { phoneGoals, phoneQuestions } from './phone-questions'
 
 const at = '2026-12-03T11:00:00Z'
+/** A synthetic settled branch, no PR yet. */
+const task = (runId: string, patch: Partial<GoalTaskEntry> = {}): GoalTaskEntry => ({
+  projectId: 'p', runId, linkedAt: at, title: `Branch ${runId}`, status: 'review', taskState: 'done', workflow: 'quick-task',
+  branch: `cez/${runId}`, lastActivityAt: at, createdAt: at, ...patch,
+})
 const workspace = { id: 'm', followedTasks: [] }
 const goal = (id: string, patch: Partial<GoalSummary> = {}): GoalSummary => ({
   id, managerId: workspace.id, title: id, kind: 'once', status: 'active', createdAt: at, updatedAt: at,
@@ -72,10 +78,32 @@ describe('phone Questions', () => {
 
 describe('phone home goals', () => {
   it('puts questions first, then sorts by activity, including older work that remains open', () => {
-    const current = [goal('recent'), goal('open-work', { updatedAt: '2025-01-01', checklist: { gaps: [{ id: 'proof', title: 'Proof' }] } }),
+    const current = [goal('recent'), goal('open-work', { updatedAt: '2025-01-01' }),
       goal('question', { updatedAt: '2025-01-01' }), goal('old', { updatedAt: '2025-01-01' }), goal('done', { status: 'done' })]
-    expect(phoneGoals(current, [{ id: 'ask', href: '/x', goalId: 'question' }], Date.parse(at)).map(({ goal }) => goal.id))
+    const tasks = { 'open-work': [task('r1', { taskState: 'waiting_on_you' })] }
+    expect(phoneGoals(current, [{ id: 'ask', href: '/x', goalId: 'question' }], Date.parse(at), false, tasks).map(({ goal }) => goal.id))
       .toEqual(['question', 'recent', 'open-work'])
     expect(phoneGoals(current, [], Date.parse(at), true).map(({ goal }) => goal.id)).toContain('old')
+  })
+})
+
+describe('"N need you"', () => {
+  const needYou = (tasks: GoalTaskEntry[]) => phoneGoals([goal('g')], [], Date.parse(at), true, { g: tasks })[0]!.needYou
+
+  it('counts the branches whose next step is the user\'s', () => {
+    expect(needYou([
+      task('waiting', { taskState: 'waiting_on_you' }),
+      task('failing', { prNumber: 4, prStatus: 'checks-failing' }),
+      task('no-pr'),
+      task('working', { status: 'running', taskState: 'in_progress' }),
+      task('merged', { prNumber: 5, prStatus: 'merged' }),
+    ])).toBe(3)
+    expect(needYouLabel(3)).toBe('3 need you')
+    expect(needYouLabel(1)).toBe('1 needs you')
+  })
+
+  it('says nothing when no branch needs the user, or a branch is known empty', () => {
+    expect(needYou([task('working', { status: 'running', taskState: 'in_progress' }), task('empty', { hasBranchChanges: false })])).toBe(0)
+    expect(needYouLabel(0)).toBeUndefined()
   })
 })

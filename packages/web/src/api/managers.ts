@@ -535,7 +535,7 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
     }
     const routineUpdate = message.kind === 'assistant' &&
       ((goalId && (message.jobStartedTasks || message.automationReport || message.taskReport)) || message.reviewPublishReceipt)
-    if (goalDecision || workspaceGoalDecision || routineUpdate || (goalId && message.kind === 'user' && message.checklistRemoval)) {
+    if (goalDecision || workspaceGoalDecision || routineUpdate) {
       applyGoalChange(queryClient, JSON.stringify({ managerId }))
     }
     if (message.kind === 'assistant') {

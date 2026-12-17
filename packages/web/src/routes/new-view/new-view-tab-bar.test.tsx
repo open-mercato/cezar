@@ -57,17 +57,11 @@ vi.mock('./new-view-sidebar', () => ({
   NewViewSidebarFooter: () => null,
   useWorkspaces: () => ({ workspaces: [{ id: 'm1', name: 'cezar' }], loading: false }),
 }))
-const goal = { id: 'g1', title: 'New view on phones', status: 'active' }
 vi.mock('./workspace-index', () => ({
   useWorkspaceIndex: () => mocks.index,
   // Task p1/r1 belongs to goal g1 in workspace m1.
   placeTasks: (runs: { projectId: string; id: string }[]) => new Map(runs.filter((run) => run.projectId === 'p1' && run.id === 'r1')
     .map((run) => [`${run.projectId}/${run.id}`, { workspace: { id: 'm1' }, goal: { id: 'g1' } }])),
-}))
-vi.mock('./todos-model', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  openTodoGroups: () => [{ workspace: { id: 'm1' }, open: 8, done: 1, goals: [{ goal, open: 4, done: 1, rows: [{ needsYou: true }] }] }],
-  goalTodoItems: () => [{ done: false }, { done: false }, { done: false }, { done: false }, { done: true }],
 }))
 
 import { NewViewPage, NewViewShell } from './new-view-shell'
@@ -186,7 +180,7 @@ describe('NewViewTabBar', () => {
     expect(tab('workspaces').getAttribute('aria-current')).toBeNull()
   })
 
-  it('opening the Checklist pushes, so Back or closing the sheet returns to the goal, not past it', () => {
+  it('opening the Branches sheet pushes, so Back or closing the sheet returns to the goal, not past it', () => {
     render(createElement(MemoryRouter, { initialEntries: ['/ws/m1/chat', '/ws/m1/goals/g1'], initialIndex: 1 }, createElement(NewViewShell, null, createElement(Page))))
     tap(tab('tasks'))
     expect(tab('tasks').getAttribute('aria-current')).toBe('page')

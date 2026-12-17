@@ -2,10 +2,10 @@ import { useQueryClient } from '@tanstack/react-query'
 import type { AttentionItem, ManagerSummary } from '@open-mercato/cezar-api-client'
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, ExternalLinkIcon, GitMergeIcon, InboxIcon, TargetIcon } from 'lucide-react'
 import * as React from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link } from 'react-router'
 
 import { useAttention } from '@/api/attention'
-import { goalQueryKeys, sendGoalTryVerdict } from '@/api/goals'
+import { goalQueryKeys, sendGoalTaskTryVerdict } from '@/api/goals'
 import { useRunsIndex } from '@/api/queries'
 import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
@@ -23,15 +23,16 @@ import { OptionChips } from '@/routes/now/option-chips'
 import { useNeedsYouActions } from '@/routes/now/use-needs-you-actions'
 
 import { usePendingQuestionKeys, useForYou } from './for-you'
+import { branchTitle } from './goal/goal-branch-list'
 import {
+  branchHref,
   digestRows,
   handledRows,
   handledSummary,
-  isExternalTarget,
-  tryGoalHref,
+  tryHref,
   word,
+  type DecideBranch,
   type DecideCard,
-  type DecideItem,
   type DecideRow,
   type DigestRow,
   type HandledRow,
@@ -185,7 +186,7 @@ function More({ more, workspaceId, goal }: { more: number; workspaceId: string |
 }
 
 function DecideRowView({ row, actions }: { row: DecideRow; actions: AttentionActions }) {
-  return row.kind === 'card' ? <DecideCardRow row={row} actions={actions} /> : <DecideItemRow row={row} />
+  return row.kind === 'card' ? <DecideCardRow row={row} actions={actions} /> : <DecideBranchRow row={row} />
 }
 
 function DecideCardRow({ row, actions }: { row: DecideCard; actions: AttentionActions }) {
@@ -261,26 +262,39 @@ function DecideCardRow({ row, actions }: { row: DecideCard; actions: AttentionAc
   )
 }
 
-function DecideItemRow({ row: { row, more } }: { row: DecideItem }) {
-  const state = { phoneQuestions: row.workspace.id } satisfies PhoneQuestionState
+const BRANCH_TAG: Record<DecideBranch['need'], string> = {
+  waiting: 'Your call',
+  'resolve-conflicts': 'Resolve conflicts',
+  'fix-checks': 'Fix CI',
+  'create-pr': 'Create PR',
+}
+
+/** A goal's branch whose next step is the user's; it opens the branch beside the goal chat. */
+function DecideBranchRow({ row }: { row: DecideBranch }) {
+  const href = branchHref(row)
+  const title = inlineReferenceText(branchTitle(row.task))
   return (
     <Row
       slot="for-you-decide-row"
-      to={row.href}
-      state={state}
-      label={inlineReferenceText(row.item.title)}
+      to={href}
+      label={title}
       workspace={row.workspace}
-      kicker={<><b>{inlineReferenceText(row.goal.title)}</b> · {row.workspace.name}<Tag>Your call</Tag><More more={more} workspaceId={row.workspace.id} goal={row.goal} /></>}
-      title={inlineReferenceText(row.item.title)}
+      kicker={(
+        <>
+          <b>{inlineReferenceText(row.goal.title)}</b> · {row.workspace.name}
+          <Tag>{BRANCH_TAG[row.need]}</Tag>
+          <More more={row.more} workspaceId={row.workspace.id} goal={row.goal} />
+        </>
+      )}
+      title={title}
     >
-      <Button asChild size="sm"><Link to={row.href} state={state} data-slot="for-you-open">Open</Link></Button>
+      <Button asChild size="sm"><Link to={href} data-slot="for-you-open">Open</Link></Button>
     </Row>
   )
 }
 
 function TryRowView({ row }: { row: TryRow }) {
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
   const [noting, setNoting] = React.useState(false)
   const [note, setNote] = React.useState('')
   const [busy, setBusy] = React.useState(false)
@@ -291,7 +305,7 @@ function TryRowView({ row }: { row: TryRow }) {
     if (busy) return
     setBusy(true)
     const text = note.trim()
-    void sendGoalTryVerdict(row.workspace.id, row.goal.id, row.item.id, { verdict, ...(verdict === 'not-yet' && text ? { note: text } : {}) })
+    void sendGoalTaskTryVerdict(row.workspace.id, row.goal.id, { projectId: row.task.projectId, runId: row.task.runId }, { verdict, ...(verdict === 'not-yet' && text ? { note: text } : {}) })
       .then(() => {
         updateForYou((current) => ({ verdicts: { ...current.verdicts, [row.key]: { verdict, tryAt: tryIt.at } } }))
         toast(verdict === 'good' ? `Thanks. ${row.workspace.name} carries on with it.` : 'Sent back. It comes back here when it is ready again.')
@@ -302,12 +316,14 @@ function TryRowView({ row }: { row: TryRow }) {
       })
   }
   const label = tryIt.label ?? 'Open'
-  const external = isExternalTarget(tryIt.target)
+  const target = tryHref(row)
+  const title = inlineReferenceText(branchTitle(row.task))
   return (
     <Row
       slot="for-you-try-row"
-      to={tryGoalHref(row)}
-      label={inlineReferenceText(row.item.title)}
+      // An external target opens from its button; the row itself opens the branch.
+      to={target.external ? branchHref(row) : target.to}
+      label={title}
       workspace={row.workspace}
       kicker={(
         <>
@@ -316,16 +332,16 @@ function TryRowView({ row }: { row: TryRow }) {
           <span className="ml-auto text-soft-foreground tabular-nums"><RelativeAge at={tryIt.at} /></span>
         </>
       )}
-      title={inlineReferenceText(row.item.title)}
+      title={title}
       why={tryIt.note ? inlineReferenceText(tryIt.note) : undefined}
     >
-      {external ? (
+      {target.external ? (
         <Button asChild size="sm">
-          <a href={tryIt.target} target="_blank" rel="noreferrer" data-slot="for-you-try-open"><ExternalLinkIcon className="size-3.5" aria-hidden="true" />{label}</a>
+          <a href={target.to} target="_blank" rel="noreferrer" data-slot="for-you-try-open"><ExternalLinkIcon className="size-3.5" aria-hidden="true" />{label}</a>
         </Button>
       ) : (
-        <Button size="sm" data-slot="for-you-try-open" onClick={() => void navigate(tryIt.target)}>
-          <ExternalLinkIcon className="size-3.5" aria-hidden="true" />{label}
+        <Button asChild size="sm">
+          <Link to={target.to} data-slot="for-you-try-open"><ExternalLinkIcon className="size-3.5" aria-hidden="true" />{label}</Link>
         </Button>
       )}
       <Button size="sm" variant="outline" disabled={busy} data-slot="for-you-good" onClick={() => send('good')}>Looks good</Button>

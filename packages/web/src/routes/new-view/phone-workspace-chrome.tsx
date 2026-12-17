@@ -17,7 +17,7 @@ import { emptyPhoneTabs, phoneGoalContext, type PhoneMoreState, phonePlaceTab, p
 import { usePhoneQuestions, type PhoneQuestion } from './phone-questions'
 import { SAY_SOMETHING_LABEL } from './say-something'
 import { useForYou } from './for-you'
-import { checklistTasksOf } from './todos-model'
+import { goalTasksOf } from './goal-branch-needs'
 import { placeTasks, type WorkspaceIndex } from './workspace-index'
 
 export const PhoneWorkspacesContext = createContext<{
@@ -102,7 +102,7 @@ const TAB =
 
 /**
  * The phone bottom bar (spec 2026-12-04-phone-bottom-nav, Variant B): For you · Tasks · Workspaces,
- * then Do something as a fixed + at the end. Inside a goal, Tasks becomes that goal's "Checklist N"
+ * then Do something as a fixed + at the end. Inside a goal, Tasks becomes that goal's "Branches N"
  * and Workspaces carries the goal's name; each tab keeps its own back stack.
  */
 export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: () => void }) {
@@ -118,8 +118,8 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
   const workspaceId = goalAt?.workspaceId ?? phoneWorkspaceContext(tabs)
   const workspace = workspaceId ? index.workspaces.find((candidate) => candidate.id === workspaceId) : undefined
   const goal = goalAt ? index.goals.get(goalAt.workspaceId)?.find((candidate) => candidate.id === goalAt.goalId) : undefined
-  // The goal's branches (item-879fef): the checklist is the manager's, not a phone tab.
-  const goalOpen = goal && workspace ? checklistTasksOf(index, workspace.id, goal.id).filter((task) => task.branch).length : 0
+  // The goal's branches (item-879fef).
+  const goalOpen = goal && workspace ? goalTasksOf(index, workspace.id, goal.id).filter((task) => task.branch).length : 0
   const running = runs?.filter((run) => taskState(run) === 'in_progress').length ?? 0
   const place = phonePlaceTab(tabs, url, {
     workspace: (id) => index.workspaces.find((candidate) => candidate.id === id)?.name,
@@ -128,15 +128,15 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
     const found = placeTasks([{ projectId, id: runId }], index).get(`${projectId}/${runId}`)
     return found?.workspace ? { workspaceId: found.workspace.id, ...(found.goal ? { goalId: found.goal.id } : {}) } : undefined
   })
-  // The goal's checklist sheet is open: the Checklist slot is where you are, not the page under it.
-  const checklistOpen = (location.state as { phoneGoalList?: PhoneGoalList | null } | null)?.phoneGoalList?.kind === 'rail'
+  // The goal's branches sheet is open: the Branches slot is where you are, not the page under it.
+  const branchesOpen = (location.state as { phoneGoalList?: PhoneGoalList | null } | null)?.phoneGoalList?.kind === 'rail'
   const item = (id: PhoneTabId, label: string, Icon: typeof ClockIcon, count: number, opts: { strong?: boolean; context?: boolean; unit: string; to?: string; state?: object; current?: boolean }) => {
-    const current = opts.current ?? (tabs.tab === id && !(checklistOpen && goalAt))
+    const current = opts.current ?? (tabs.tab === id && !(branchesOpen && goalAt))
     return (
       <Link
         to={opts.to ?? phoneTabHref(id, tabs, url)}
         state={opts.state ?? ({ phoneTab: true } satisfies PhoneTabTapState)}
-        // A Link to the current URL replaces by default; the Checklist sheet must push, or closing it
+        // A Link to the current URL replaces by default; the Branches sheet must push, or closing it
         // (navigate(-1)) or Back skips the goal page under it.
         {...(opts.state ? { replace: false } : {})}
         aria-current={current ? 'page' : undefined}
@@ -156,12 +156,11 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
     <nav aria-label="App" data-slot="new-view-tab-bar" className="relative z-50 flex border-t border-border bg-background/95 px-1 backdrop-blur select-none [-webkit-touch-callout:none]">
       {item('todos', 'For you', CircleDotIcon, forYou, { strong: forYou > 0, unit: forYou === 1 ? 'thing needs you' : 'things need you' })}
       {goalAt
-        // In a goal the Tasks slot is that goal's Checklist (it replaced the header's Checklist button, item-0f5839).
-        // It opens the goal's checklist sheet (with its ⋯ menu and See all tasks), as the header button did.
+        // In a goal the Tasks slot is that goal's Branches (item-0f5839): it opens the goal's branches sheet.
         ? item('tasks', 'Branches', GitBranchIcon, goalOpen, {
-            context: true, unit: goalOpen === 1 ? 'branch in this goal' : 'branches in this goal', current: checklistOpen,
+            context: true, unit: goalOpen === 1 ? 'branch in this goal' : 'branches in this goal', current: branchesOpen,
             to: goalPath(goalAt.workspaceId, goalAt.goalId),
-            state: { phoneGoalList: { kind: 'rail' } satisfies PhoneGoalList, phoneChecklistFrom: true },
+            state: { phoneGoalList: { kind: 'rail' } satisfies PhoneGoalList, phoneBranchesFrom: true },
           })
         : item('tasks', 'Tasks', ClockIcon, running, { unit: 'running' })}
       {/* Names where a tap goes, one level up from here (item-4beeca); one icon on every screen. */}

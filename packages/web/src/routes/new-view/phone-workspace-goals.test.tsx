@@ -9,7 +9,7 @@ const now = new Date().toISOString()
 const goal = (id: string, title: string, status = 'active') => ({ id, title, status, kind: 'one-off', updatedAt: now, activeTaskCount: 0, waitingTaskCount: 0 })
 
 const source = vi.hoisted(() => ({
-  value: {} as { goals: unknown[]; cards: PhoneQuestion[]; loading: boolean; error: Error | null; retry: () => void },
+  value: {} as { goals: unknown[]; tasks: Record<string, unknown[]>; cards: PhoneQuestion[]; loading: boolean; error: Error | null; retry: () => void },
 }))
 
 vi.mock('./new-view-shell', () => ({
@@ -30,7 +30,7 @@ type Workspace = Parameters<typeof PhoneWorkspaceGoals>[0]['workspace']
 const workspace = { id: 'ws-1', name: 'Sample Workspace', avatar: 1 } as Workspace
 
 beforeEach(() => {
-  source.value = { goals: [goal('g1', 'Ship login'), goal('g2', 'Old one', 'done')], cards: [], loading: false, error: null, retry: vi.fn() }
+  source.value = { goals: [goal('g1', 'Ship login'), goal('g2', 'Old one', 'done')], tasks: {}, cards: [], loading: false, error: null, retry: vi.fn() }
 })
 afterEach(cleanup)
 
@@ -92,6 +92,19 @@ describe('PhoneWorkspaceGoals', () => {
     const { container } = renderPage({ ...workspace, workingGoalIds: ['g2'] } as Workspace)
     const subtitles = [...container.querySelectorAll('[data-slot="phone-workspace-goal"]')].map((row) => row.querySelector('.text-label')?.textContent)
     expect(subtitles).toEqual(['Work in progress', 'Waiting on you'])
+  })
+
+  it('says how many of a goal\'s branches need you, ahead of its work line', () => {
+    const branch = (runId: string, taskState: string) => ({
+      projectId: 'p', runId, linkedAt: now, title: runId, status: 'review', taskState, workflow: 'quick-task',
+      branch: `cez/${runId}`, hasBranchChanges: true, lastActivityAt: now, createdAt: now,
+    })
+    source.value.goals = [{ ...goal('g1', 'Ship login'), activeTaskCount: 1 }, goal('g3', 'Check links')]
+    source.value.tasks = { g1: [branch('r1', 'waiting_on_you'), branch('r2', 'waiting_on_you')], g3: [] }
+    const { container } = renderPage()
+    const subtitles = [...container.querySelectorAll('[data-slot="phone-workspace-goal"]')].map((row) => row.querySelector('.text-label')?.textContent)
+    expect(subtitles[0]).toBe('2 need you')
+    expect(subtitles[1]).toMatch(/^Updated/)
   })
 
   it('says so when no goal is open', () => {

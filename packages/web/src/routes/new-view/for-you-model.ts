@@ -3,12 +3,10 @@
  * (work ready to check) and Since you looked (a read-only digest). The badge is Decide + Try it.
  */
 import {
-  parseQuestionKey,
   type AttentionItem,
   type AttentionOverride,
-  type GoalChecklistTryIt,
-  type GoalChecklistUserItem,
   type GoalSummary,
+  type GoalTaskEntry,
   type ManagerSummary,
   type RunIndexEntry,
 } from '@open-mercato/cezar-api-client'
@@ -16,8 +14,9 @@ import {
 import { taskState } from '@/lib/task-state'
 import { isHidden, itemTarget } from '@/routes/now/now-triage-model'
 
-import { goalPath, newViewTaskPath } from './paths'
-import { openTodoGroups, type TodoRow } from './todos-model'
+import type { BranchNeed } from './goal/goal-branch-action'
+import { branchesNeedingYou, goalTasksOf } from './goal-branch-needs'
+import { goalTaskPath, newViewTaskPath } from './paths'
 import { placeOf, placeTasks, type TaskPlace, type WorkspaceIndex } from './workspace-index'
 
 type Index = Pick<WorkspaceIndex, 'workspaces' | 'goals' | 'checklistTasks'>
@@ -32,21 +31,29 @@ export interface DecideCard {
   more: number
 }
 
-export interface DecideItem {
-  kind: 'item'
+/** A branch of a goal whose next step is the user's (`branchNeed`, or a task waiting on them). */
+export interface DecideBranch {
+  kind: 'branch'
   key: string
-  row: TodoRow
+  workspace: ManagerSummary
+  goal: GoalSummary
+  /** The task the row opens: a review waiting on the user, else the branch's own task. */
+  task: GoalTaskEntry
+  need: BranchNeed | 'waiting'
   more: number
 }
 
-export type DecideRow = DecideCard | DecideItem
+export type DecideRow = DecideCard | DecideBranch
 
+export type GoalTryIt = NonNullable<GoalTaskEntry['tryIt']>
+
+/** A goal task the manager asked the user to try (R3: `taskRefs[].tryIt`). */
 export interface TryRow {
   key: string
   workspace: ManagerSummary
   goal: GoalSummary
-  item: GoalChecklistUserItem
-  tryIt: GoalChecklistTryIt
+  task: GoalTaskEntry
+  tryIt: GoalTryIt
 }
 
 export interface HandledRow {
@@ -85,31 +92,18 @@ export function isDecideItem(item: AttentionItem): boolean {
   return true
 }
 
-/** The message a card stands for, so a checklist item raised from it is not listed twice. */
-function cardMessageId(item: AttentionItem): string | undefined {
-  if (item.actionId) return item.actionId
-  const source = item.questionKey ? parseQuestionKey(item.questionKey) : null
-  return source?.kind === 'manager' ? source.messageId : undefined
-}
-
-const itemAddedAt = (row: TodoRow) => row.goal.checklist?.mine?.find((entry) => entry.id === row.item.id)?.addedAt ?? ''
-const rowTime = (row: DecideRow) => (row.kind === 'card' ? row.item.since : itemAddedAt(row.row))
+const branchTime = (task: GoalTaskEntry) => task.awaitingAnswerSince ?? task.lastActivityAt
+const rowTime = (row: DecideRow) => (row.kind === 'card' ? row.item.since : branchTime(row.task))
 
 function visible(attention: Attention, pendingQuestions: ReadonlySet<string>): AttentionItem[] {
   return (attention?.items ?? []).filter((item) => !isHidden(itemTarget(item), attention?.overrides, pendingQuestions))
 }
 
-interface DecideAll {
-  rows: DecideRow[]
-  messages: Set<string>
-  runs: Set<string>
-}
-
 const runKey = (projectId: string, runId: string) => `${projectId}/${runId}`
 
 /**
- * Routine tasks the goal's own rows speak for (item-e188be): every row settled, or a row that waits on
- * the user with no card of its own (a failed post). Their task-level card would repeat or contradict it.
+ * Routine tasks whose goal rows are all settled (item-e188be): their task-level card would contradict
+ * them. A row still waiting (a failed post) keeps the task's card, now that no checklist row shows it.
  */
 function routineSpokenRuns(index: Index): Set<string> {
   const rows = new Map<string, NonNullable<GoalSummary['routineItems']>>()
@@ -123,11 +117,11 @@ function routineSpokenRuns(index: Index): Set<string> {
       }
     }
   }
-  return new Set([...rows].flatMap(([key, items]) =>
-    items.every((item) => item.state === 'done') || items.some((item) => item.needsYou && item.state !== 'done') ? [key] : []))
+  return new Set([...rows].flatMap(([key, items]) => (items.every((item) => item.state === 'done') ? [key] : [])))
 }
 
-function decideAll(index: Index, attention: Attention, pendingQuestions: ReadonlySet<string>): DecideAll {
+/** Decide's cards, and the runs they already ask about. */
+function decideCards(index: Index, attention: Attention, pendingQuestions: ReadonlySet<string>): { cards: DecideCard[]; runs: Set<string> } {
   const spoken = routineSpokenRuns(index)
   const items = visible(attention, pendingQuestions).filter(isDecideItem)
     .filter((item) => item.managerId || !item.projectId || !item.runId || !spoken.has(runKey(item.projectId, item.runId)))
@@ -141,28 +135,28 @@ function decideAll(index: Index, attention: Attention, pendingQuestions: Readonl
     const place = item.projectId && item.runId ? placeOf(places, item.projectId, item.runId) : { workspace: undefined, goal: undefined }
     return { kind: 'card', key: item.key, item, place, more: 0 }
   })
-  const messages = new Set(items.flatMap((item) => cardMessageId(item) ?? []))
-  const runs = new Set(items.flatMap((item) => (item.runId ? [item.runId] : [])))
-  const covered = ({ item }: TodoRow) => {
-    if (item.fromMessageId && messages.has(item.fromMessageId)) return true
-    const run = item.work?.worker?.runId ?? item.task?.runId
-    return run !== undefined && runs.has(run)
-  }
-  const rows = openTodoGroups(index)
-    .flatMap((group) => group.goals.flatMap((goal) => goal.rows))
-    .filter((row) => row.needsYou && !covered(row))
-    .map((row): DecideItem => ({ kind: 'item', key: row.key, row, more: 0 }))
-  for (const row of rows) {
-    if (row.row.item.fromMessageId) messages.add(row.row.item.fromMessageId)
-    const run = row.row.item.work?.worker?.runId ?? row.row.item.task?.runId
-    if (run) runs.add(run)
-  }
-  // Oldest first, so the goal's first open ask leads its row; a row with no time keeps its place on top.
-  return { rows: [...cards, ...rows].sort((a, b) => rowTime(a).localeCompare(rowTime(b))), messages, runs }
+  return { cards, runs: new Set(items.flatMap((item) => (item.runId ? [item.runId] : []))) }
+}
+
+/**
+ * The goals' branches that need the user. A run a card or a Try it row already asks about stays
+ * out: its question, approval, review or try is the one ask.
+ */
+function decideBranches(index: Index, asked: ReadonlySet<string>): DecideBranch[] {
+  return index.workspaces.flatMap((workspace) => (index.goals.get(workspace.id) ?? []).flatMap((goal) => {
+    if (goal.status === 'done') return []
+    return branchesNeedingYou(goalTasksOf(index, workspace.id, goal.id))
+      .filter(({ row, task }) => !asked.has(task.runId) && !asked.has(row.task.runId))
+      // A branch the manager asked the user to try is the manager's to carry on, PR included.
+      .filter(({ task, need }) => !(need === 'create-pr' && task.tryIt))
+      .map(({ task, need }): DecideBranch => ({
+        kind: 'branch', key: `${workspace.id}/${goal.id}/${task.projectId}/${task.runId}`, workspace, goal, task, need, more: 0,
+      }))
+  }))
 }
 
 const goalKey = (row: DecideRow): string | undefined => {
-  if (row.kind === 'item') return `${row.row.workspace.id}/${row.row.goal.id}`
+  if (row.kind === 'branch') return `${row.workspace.id}/${row.goal.id}`
   return row.place.workspace && row.place.goal ? `${row.place.workspace.id}/${row.place.goal.id}` : undefined
 }
 
@@ -187,28 +181,25 @@ export function capPerGoal(rows: readonly DecideRow[]): DecideRow[] {
   return out
 }
 
-export const tryVerdictKey = (workspaceId: string, goalId: string, itemId: string) => `${workspaceId}/${goalId}/${itemId}`
+export const tryVerdictKey = (workspaceId: string, goalId: string, projectId: string, runId: string) => `${workspaceId}/${goalId}/${projectId}/${runId}`
 
 /** Answered when the server or this browser holds a verdict on the CURRENT `tryIt`. */
-function answered(item: GoalChecklistUserItem, tryIt: GoalChecklistTryIt, local: LocalVerdict | undefined): boolean {
-  if (item.tryVerdict && item.tryVerdict.at >= tryIt.at) return true
+function answered(task: GoalTaskEntry, tryIt: GoalTryIt, local: LocalVerdict | undefined): boolean {
+  if (task.tryVerdict && task.tryVerdict.at >= tryIt.at) return true
   return local !== undefined && local.tryAt === tryIt.at
 }
 
-function tryRows(index: Index, decide: DecideAll, local: Readonly<Record<string, LocalVerdict>>): TryRow[] {
-  const decided = new Set(decide.rows.flatMap((row) => (row.kind === 'item' ? [row.key] : [])))
+function tryRows(index: Index, carded: ReadonlySet<string>, local: Readonly<Record<string, LocalVerdict>>): TryRow[] {
   return index.workspaces.flatMap((workspace) => (index.goals.get(workspace.id) ?? []).flatMap((goal) => {
     if (goal.status === 'done') return []
-    return (goal.checklist?.mine ?? []).flatMap((item): TryRow[] => {
-      const tryIt = item.tryIt
-      if (!tryIt || item.done) return []
-      const key = tryVerdictKey(workspace.id, goal.id, item.id)
-      if (answered(item, tryIt, local[key])) return []
-      // Never twice: a Decide card or row that covers it keeps it out while it is open.
-      if (decided.has(key)) return []
-      if (item.fromMessageId && decide.messages.has(item.fromMessageId)) return []
-      if (item.task?.runId && decide.runs.has(item.task.runId)) return []
-      return [{ key, workspace, goal, item, tryIt }]
+    return goalTasksOf(index, workspace.id, goal.id).flatMap((task): TryRow[] => {
+      const tryIt = task.tryIt
+      if (!tryIt || task.archived) return []
+      const key = tryVerdictKey(workspace.id, goal.id, task.projectId, task.runId)
+      if (answered(task, tryIt, local[key])) return []
+      // Never twice: a Decide card on the same task keeps it out while it is open.
+      if (carded.has(task.runId)) return []
+      return [{ key, workspace, goal, task, tryIt }]
     })
   })).sort((a, b) => a.tryIt.at.localeCompare(b.tryIt.at))
 }
@@ -225,8 +216,12 @@ export function forYouRows(
   pendingQuestions: ReadonlySet<string> = new Set(),
   local: Readonly<Record<string, LocalVerdict>> = {},
 ): ForYouRows {
-  const all = decideAll(index, attention, pendingQuestions)
-  return { decide: capPerGoal(all.rows), tryIt: tryRows(index, all, local) }
+  const { cards, runs } = decideCards(index, attention, pendingQuestions)
+  const tryIt = tryRows(index, runs, local)
+  const branches = decideBranches(index, new Set([...runs, ...tryIt.map((row) => row.task.runId)]))
+  // Oldest first, so the goal's first open ask leads its row.
+  const decide = [...cards, ...branches].sort((a, b) => rowTime(a).localeCompare(rowTime(b)))
+  return { decide: capPerGoal(decide), tryIt }
 }
 
 export const forYouCount = (rows: ForYouRows): number => rows.decide.length + rows.tryIt.length
@@ -273,7 +268,6 @@ const after = (at: string | undefined, since: string): at is string => Boolean(a
 export function digestRows(index: Index, runs: readonly RunIndexEntry[], since: string): DigestRow[] {
   const out: DigestRow[] = []
   const places = placeTasks(runs, index)
-  const seenRuns = new Set<string>()
   for (const run of runs) {
     const { workspace, goal } = placeOf(places, run.projectId, run.id)
     if (!workspace) continue
@@ -283,29 +277,31 @@ export function digestRows(index: Index, runs: readonly RunIndexEntry[], since: 
     } else if (taskState(run) === 'done' && after(run.finishedAt, since)) {
       out.push({ key: `run:${run.projectId}/${run.id}`, kind: 'done', title, at: run.finishedAt, workspace, ref: goal?.title })
     } else continue
-    seenRuns.add(run.id)
   }
   for (const workspace of index.workspaces) {
     for (const goal of index.goals.get(workspace.id) ?? []) {
       if (goal.status === 'done' && after(goal.doneAt, since)) {
         out.push({ key: `goal:${workspace.id}/${goal.id}`, kind: 'goal', title: `Goal done: ${goal.title}`, at: goal.doneAt, workspace, ref: undefined })
       }
-      for (const item of goal.checklist?.mine ?? []) {
-        if (!item.done || !after(item.doneAt, since)) continue
-        // A task's own finish already says it.
-        if (item.task?.runId && seenRuns.has(item.task.runId)) continue
-        out.push({ key: `item:${workspace.id}/${goal.id}/${item.id}`, kind: 'done', title: item.title, at: item.doneAt, workspace, ref: goal.title })
-      }
     }
   }
   return out.sort((a, b) => b.at.localeCompare(a.at))
 }
 
-/** The goal with the Try it item selected, as its checklist row opens. */
-export const tryGoalHref = (row: TryRow) => `${goalPath(row.workspace.id, row.goal.id)}?item=${encodeURIComponent(row.item.id)}`
-
-/** The one button's target: an http(s) URL opens in a new tab, anything else is an in-app path. */
+/** The one button's target: an http(s) URL opens in a new tab. */
 export const isExternalTarget = (target: string) => /^https?:\/\//i.test(target)
+
+/** The branch beside its goal's chat: on its Preview tab for anything but an external URL (R3). */
+export function tryHref(row: Pick<TryRow, 'workspace' | 'goal' | 'task' | 'tryIt'>): { external: boolean; to: string } {
+  const { workspace, goal, task, tryIt } = row
+  return isExternalTarget(tryIt.target)
+    ? { external: true, to: tryIt.target }
+    : { external: false, to: goalTaskPath(workspace.id, goal.id, task.projectId, task.runId, 'preview') }
+}
+
+/** Where a Decide branch row opens: the task beside its goal's chat. */
+export const branchHref = (row: Pick<DecideBranch, 'workspace' | 'goal' | 'task'>) =>
+  goalTaskPath(row.workspace.id, row.goal.id, row.task.projectId, row.task.runId)
 
 const WORDS = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve']
 /** The prototype's `word()`: numbers up to twelve read as words. */
