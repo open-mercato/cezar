@@ -593,6 +593,8 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     /** Stamped by the server at proposal: the titles the card shows. */
     goalTitle: z.string().max(160).optional(),
     targetTitle: z.string().max(160).optional(),
+    /** Stamped by the server: the goal the proposing turn created under this title; own-goal reuses it. */
+    turnGoalId: splitGoalId.optional(),
   }),
   /**
    * A goal manager's handoff (#uc=handoff, OPEN-QUESTIONS nv-handoff-card): a fix in a project its own
