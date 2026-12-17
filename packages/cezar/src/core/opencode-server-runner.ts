@@ -340,6 +340,7 @@ class OpencodeSession implements AgentSession {
     if (!text) return true;
     const permission = this.pendingPermissions.shift();
     if (permission) {
+      this.deadline.resume();
       // The next card waits for the reply: raised inside this send(), its park would be
       // overwritten by the caller's own "resumed" write that follows the send.
       void this.replyPermission(permission.id, permission.props, permissionAnswer(text)).then(() => this.askNextPermission());
@@ -348,6 +349,7 @@ class OpencodeSession implements AgentSession {
     if (this.pendingQuestion) {
       const pending = this.pendingQuestion;
       this.pendingQuestion = undefined;
+      this.deadline.resume();
       void this.replyQuestion(pending, text);
       return true;
     }
@@ -800,6 +802,7 @@ class OpencodeSession implements AgentSession {
       this.autoEndTimer = undefined;
     }
     this.turnInFlight = true;
+    this.deadline.resume();
     this.turnPostSettled = false;
     this.turnDropped = undefined;
     const turnEnded = new Promise<void>((resolve) => {
@@ -882,6 +885,8 @@ class OpencodeSession implements AgentSession {
       this.emitUi((state) => mapOpencodeEvent({ type: 'session.idle', properties: { sessionID: this.sessionId } }, state));
     }
     this.turnInFlight = false;
+    // A session held open between turns (a parked step) is silent by design.
+    this.deadline.pause();
     if (this.turnGraceTimer) {
       clearTimeout(this.turnGraceTimer);
       this.turnGraceTimer = undefined;
@@ -990,6 +995,8 @@ class OpencodeSession implements AgentSession {
       this.absorbUsage(info);
       this.armTurnGrace();
     } else if (type === 'message.part.updated' || type === 'message.part.created') {
+      // Parts outside a prompted turn: the session picked up work by itself.
+      if (!this.turnInFlight) this.deadline.resume();
       this.handlePart((props.part as Record<string, unknown>) ?? props);
       this.armTurnGrace();
     } else if (type === 'permission.asked' || type === 'permission.updated') {
@@ -1051,6 +1058,7 @@ class OpencodeSession implements AgentSession {
   private askNextPermission(): void {
     const head = this.pendingPermissions[0];
     if (!head || !this.serverOpen) return;
+    this.deadline.pause();
     this.opts.onUiEvent?.({
       type: 'ask.requested',
       requestId: `opencode-permission-${head.id}`,
@@ -1112,6 +1120,8 @@ class OpencodeSession implements AgentSession {
       return;
     }
     this.pendingQuestion = { id, questions };
+    // Only for a run someone can answer: otherwise the deadline is this park's one exit (#2296).
+    if (this.opts.canAskPermission?.() === true) this.deadline.pause();
     this.opts.onUiEvent?.({ type: 'ask.requested', requestId: `opencode-${id}`, questions });
   }
 
