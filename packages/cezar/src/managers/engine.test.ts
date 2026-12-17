@@ -1885,6 +1885,27 @@ describe('ManagerEngine', () => {
       expect(summary).toMatchObject({ taskCount: 1, activeTaskCount: 1 });
     });
 
+    it('R1: tasks a goal chat turn starts link the user message it answers, once per message', async () => {
+      const { goals, engine, id, goal, inGoalTurn } = await setup();
+      await inGoalTurn(async () => {
+        await engine.createTask(id, { projectId: 'alpha', task: 'Build the shell' });
+        await engine.followTask(id, { projectId: 'alpha', runId: 'theirs' });
+      });
+      const asked = goals.allMessages(id, goal.id).find((message) => message.kind === 'user' && message.text === 'Start it');
+      const fromOf = (runId: string) => goals.get(id, goal.id)?.taskRefs.find((ref) => ref.runId === runId)?.fromMessageIds;
+      expect(fromOf('new-run')).toEqual([asked?.id]);
+      expect(fromOf('theirs')).toEqual([asked?.id]);
+      // A second turn on the same task adds its message once.
+      backend.scripts.push({ hold: true });
+      engine.sendGoalMessage(id, goal.id, 'Start it');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(2));
+      await engine.createTask(id, { projectId: 'alpha', task: 'More of the same' });
+      backend.open[1]?.finish();
+      await settled(engine);
+      const again = goals.allMessages(id, goal.id).filter((message) => message.kind === 'user' && message.text === 'Start it').at(-1);
+      expect(fromOf('new-run')).toEqual([asked?.id, again?.id]);
+    });
+
     it('outside a goal turn a task joins no goal', async () => {
       const { engine, id, goal, other, refs } = await setup();
       const created = await engine.createTask(id, { projectId: 'alpha', task: 'Build the shell' });
@@ -2056,6 +2077,20 @@ describe('ManagerEngine', () => {
       expect([refs(goal.id), refs(other.id)]).toEqual([[], ['alpha/new-run']]);
     });
 
+    it('the goal chat prompt lists the goal\'s branches, needs-you first, and the newest-request rule', async () => {
+      const { goals, runs, engine, id, goal } = await setup();
+      runs.push({ ...runRecord('waiting'), title: 'Phone row', status: 'waiting', waitingSince: at } as RunRecord);
+      goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'theirs' }, at);
+      goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'waiting' }, at);
+      backend.scripts.push(say('ok'));
+      engine.sendGoalMessage(id, goal.id, 'Where are we?');
+      await settled(engine);
+      const prompt = backend.specs[0]?.userPrompt ?? '';
+      expect(prompt).toContain('Branches (needs you first, then newest activity):\n- Phone row [[task:alpha/waiting]] no PR, waiting on you; needs: needs you\n- theirs [[task:alpha/theirs]]');
+      expect(prompt).toContain('take their newest request first; when two requests compete, ask which comes first');
+      expect(prompt).not.toMatch(/checklist/i);
+    });
+
     it('following a task in a goal turn files it there too; unfollowing keeps the link', async () => {
       const { engine, id, goal, other, refs, inGoalTurn } = await setup();
       await inGoalTurn(async () => {
@@ -2068,39 +2103,6 @@ describe('ManagerEngine', () => {
       expect(refs(goal.id)).toEqual(['alpha/theirs']);
     });
 
-    it('the goal chat prompt reads an item done once its linked task landed, as the item list does', async () => {
-      const { goals, runs, engine, id, goal } = await setup();
-      runs.push({
-        ...runRecord('landed'),
-        status: 'done',
-        finishedAt: at,
-        landing: { status: 'landed', at, branch: 'main', sha: 'a'.repeat(40), pushed: false, files: ['src/drafts.ts'] },
-      } as RunRecord);
-      const added = goals.addChecklistItem(id, goal.id, { title: 'Drafts card', task: { projectId: 'alpha', runId: 'landed' } }, at);
-      const open = goals.addChecklistItem(id, goal.id, { title: 'Phone row', task: { projectId: 'alpha', runId: 'theirs' } }, at);
-      if (!added || 'error' in added || !open || 'error' in open) throw new Error('item not added');
-      backend.scripts.push(say('ok'));
-      engine.sendGoalMessage(id, goal.id, 'Where are we?');
-      await settled(engine);
-      expect(backend.specs[0]?.userPrompt).toContain(`${open.item.id} (open) Phone row [[task:alpha/theirs]]; ${added.item.id} (done, work landed) Drafts card [[task:alpha/landed]]`);
-    });
-
-    it('passes the user’s checklist priority order into the goal chat prompt', async () => {
-      const { goals, engine, id, goal } = await setup();
-      const first = goals.addChecklistItem(id, goal.id, { title: 'Tidy labels' }, at);
-      const next = goals.addChecklistItem(id, goal.id, { title: 'Restore checkout' }, at);
-      if (!first || 'error' in first || !next || 'error' in next) throw new Error('item not added');
-      const order = [next.item.id, first.item.id];
-      goals.reorderChecklist(id, goal.id, order, () => new Set(order), at);
-      goals.addChecklistItem(id, goal.id, { title: 'Document the fix' }, at);
-      backend.scripts.push(say('ok'));
-      engine.sendGoalMessage(id, goal.id, 'What is next?');
-      await settled(engine);
-      const prompt = backend.specs[0]?.userPrompt ?? '';
-      expect(prompt).toContain('Checklist (open items in priority order, highest first)');
-      expect(prompt).toMatch(/Restore checkout; [^;]*Tidy labels; [^.]*Document the fix/);
-      expect(prompt).toContain('take the highest-priority open item first and work down the list');
-    });
   });
 
   describe('forwarding a user message', () => {
@@ -3357,17 +3359,17 @@ describe('ManagerEngine', () => {
         return backend.specs.at(-1)!.userPrompt ?? '';
       };
       const first = await goalTurn('first');
-      expect(first).toContain('When the user raises a new problem in this chat');
+      expect(first).toContain('Start one task per independent problem the user raises');
       expect(first).toContain('Goal: Ship the drafts view (id: ');
       const same = await goalTurn('second');
-      expect(same).not.toContain('When the user raises a new problem in this chat');
+      expect(same).not.toContain('Start one task per independent problem the user raises');
       expect(same).toContain(`Goal: Ship the drafts view (id: ${goal.id}, unchanged since your previous turn`);
       expect(same).toContain('second');
-      goals.addChecklistItem(id, goal.id, { title: 'Phone row' }, '2026-11-21T08:30:00.000Z');
+      goals.update(id, goal.id, { purpose: 'Phone row' }, '2026-11-21T08:30:00.000Z');
       const changed = await goalTurn('third');
-      expect(changed).toContain('(open) Phone row');
+      expect(changed).toContain('Phone row');
       expect(changed).not.toContain('unchanged since your previous turn');
-      expect(changed).not.toContain('When the user raises a new problem in this chat');
+      expect(changed).not.toContain('Start one task per independent problem the user raises');
       expect(await goalTurn('fourth')).toContain('unchanged since your previous turn');
     });
 
@@ -3384,11 +3386,11 @@ describe('ManagerEngine', () => {
         return backend.specs.at(-1)!.userPrompt ?? '';
       };
       await goalTurn('first', reply('ok'));
-      goals.addChecklistItem(id, goal.id, { title: 'Phone row' }, '2026-11-21T08:30:00.000Z');
-      expect(await goalTurn('second', { play: (emit) => { emit({ type: 'usage-status', status: { contextTokens: 31_000 } }); emit({ type: 'error', message: 'boom' }); } })).toContain('(open) Phone row');
+      goals.update(id, goal.id, { purpose: 'Phone row' }, '2026-11-21T08:30:00.000Z');
+      expect(await goalTurn('second', { play: (emit) => { emit({ type: 'usage-status', status: { contextTokens: 31_000 } }); emit({ type: 'error', message: 'boom' }); } })).toContain('Phone row');
       const after = await goalTurn('third', reply('ok'));
       expect(backend.specs.at(-1)?.resume).toBe(true);
-      expect(after).toContain('(open) Phone row');
+      expect(after).toContain('Phone row');
       expect(after).not.toContain('unchanged since your previous turn');
     });
 
@@ -3402,18 +3404,18 @@ describe('ManagerEngine', () => {
       backend.scripts.push(reply('Swept.'));
       await engine.runJob(id, 'j1');
       await settled(engine);
-      expect(backend.specs[0]?.userPrompt).not.toContain('When the user raises a new problem in this chat');
+      expect(backend.specs[0]?.userPrompt).not.toContain('Start one task per independent problem the user raises');
       clock += 5 * 60_000;
       backend.scripts.push(reply('ok'));
       engine.sendGoalMessage(id, goal.id, 'and now?');
       await settled(engine);
       expect(backend.specs[1]?.resume).toBe(true);
-      expect(backend.specs[1]?.userPrompt).toContain('When the user raises a new problem in this chat');
+      expect(backend.specs[1]?.userPrompt).toContain('Start one task per independent problem the user raises');
       clock += 60_000;
       backend.scripts.push(reply('ok'));
       engine.sendGoalMessage(id, goal.id, 'next?');
       await settled(engine);
-      expect(backend.specs[2]?.userPrompt).not.toContain('When the user raises a new problem in this chat');
+      expect(backend.specs[2]?.userPrompt).not.toContain('Start one task per independent problem the user raises');
     });
 
     it('in a trial copy, never resumes a session that came with the copy, only one the trial started (TRY-ON-MY-DATA.md)', async () => {
@@ -3598,17 +3600,15 @@ describe('ManagerEngine', () => {
       }
     });
 
-    it('compares goal memory with only the selected goal scope, checklist and priority', async () => {
+    it('compares goal memory with only the selected goal scope and task guidance', async () => {
       const goals = new GoalsStore(() => {});
       const engine = makeEngine({ goalsStore: goals });
       const id = await create(engine, 0);
       const at = new Date(clock).toISOString();
       const scope = 'Document fixture support hours';
-      const item = 'Add a sample intake form';
-      const priority = 'Take the highest-priority open item first and work down the list';
+      const branchRule = 'Start one task per independent problem the user raises.';
       const goal = goals.create(id, { title: 'Help guide', purpose: scope }, at);
-      goals.addChecklistItem(id, goal.id, { title: item }, at);
-      for (const [key, text] of [['scope-rule', scope], ['checklist-rule', item], ['priority-rule', priority]] as const) {
+      for (const [key, text] of [['scope-rule', scope], ['branch-rule', branchRule]] as const) {
         await engine.setMemory(id, key, { kind: 'preference', text, source: 'user' });
         goals.setMemory(id, goal.id, key, { kind: 'preference', text, source: 'user' }, at);
       }
@@ -3618,8 +3618,7 @@ describe('ManagerEngine', () => {
       const compact = goals.compactMemory(id, goal.id, await engine.memoryInstructions(store.get(id)!, currentGoal));
       expect(compact.duplicates).toEqual(expect.arrayContaining([
         { source: 'goal scope', keys: ['scope-rule'] },
-        { source: 'goal checklist', keys: ['checklist-rule'] },
-        expect.objectContaining({ source: 'goal priority', keys: expect.arrayContaining(['priority-rule']) }),
+        expect.objectContaining({ source: 'goal tasks', keys: expect.arrayContaining(['branch-rule']) }),
       ]));
       const sibling = goals.create(id, { title: 'Release notes' }, at);
       goals.setMemory(id, sibling.id, 'scope-rule', { kind: 'preference', text: scope, source: 'user' }, at);
@@ -4004,29 +4003,6 @@ describe('ManagerEngine', () => {
       await vi.waitFor(() => expect(backend.open).toHaveLength(1));
       expect(store.messages(id).find((message) => message.kind === 'user')).not.toHaveProperty('taskDefaults');
       backend.open[0]?.finish();
-      await settled(engine);
-    });
-  });
-
-  describe('a goal message about a checklist item', () => {
-    it('stores the item on the message and gives the turn its id, never from the manager itself', async () => {
-      const goals = new GoalsStore(() => {});
-      const engine = makeEngine({ goalsStore: goals });
-      const id = await create(engine, 0);
-      const goal = goals.create(id, { title: 'Docs' }, '2026-12-01T10:00:00.000Z');
-      backend.scripts.push({ hold: true });
-      const aboutItem = { id: 'item-abc123', title: 'Write the guide' };
-      expect(await engine.sendGoalUserMessage(id, goal.id, 'What’s the status of “Write the guide”?', undefined, [], false, false, undefined, aboutItem)).toHaveProperty('message');
-      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
-      expect(goals.allMessages(id, goal.id).find((message) => message.kind === 'user')).toMatchObject({ text: 'What’s the status of “Write the guide”?', aboutItem });
-      // Ask for status runs in the item's own goal and names the command that ticks it.
-      expect(backend.specs[0]?.userPrompt).toContain('Checklist item item-abc123 of this goal');
-      expect(backend.specs[0]?.userPrompt).toContain('cez manager goal item done item-abc123');
-      expect(backend.specs[0]?.env?.CEZ_GOAL_ID).toBe(goal.id);
-      backend.open[0]?.finish();
-      await settled(engine);
-      await engine.sendGoalUserMessage(id, goal.id, 'Own note', undefined, [], true, false, undefined, aboutItem);
-      expect(goals.allMessages(id, goal.id).find((message) => message.kind === 'user' && message.text === 'Own note')).not.toHaveProperty('aboutItem');
       await settled(engine);
     });
   });
@@ -4778,10 +4754,10 @@ describe('ManagerEngine', () => {
         const g2 = goals.create(id, { title: 'Goal two' }, '2026-12-11T08:34:02.820Z');
         const g3 = goals.create(id, { title: 'Goal three' }, '2026-12-11T08:34:02.830Z');
         backend.scripts.push({ hold: true }, say('Workspace reply'), say('Goal two reply'), say('Goal three reply'));
-        engine.sendGoalMessage(id, g1.id, 'Seeded goal 1', undefined, [], undefined, false, undefined, undefined, true);
+        engine.sendGoalMessage(id, g1.id, 'Seeded goal 1', undefined, [], undefined, false, undefined, true);
         await vi.waitFor(() => expect(backend.open).toHaveLength(1));
-        engine.sendGoalMessage(id, g2.id, 'Seeded goal 2', undefined, [], undefined, false, undefined, undefined, true);
-        engine.sendGoalMessage(id, g3.id, 'Seeded goal 3', undefined, [], undefined, false, undefined, undefined, true);
+        engine.sendGoalMessage(id, g2.id, 'Seeded goal 2', undefined, [], undefined, false, undefined, true);
+        engine.sendGoalMessage(id, g3.id, 'Seeded goal 3', undefined, [], undefined, false, undefined, true);
         // User writes directly in workspace chat while seeded goal kickoffs are queued.
         engine.send(id, 'Clean up those goals');
         backend.open[0]?.finish();
@@ -4809,14 +4785,13 @@ describe('ManagerEngine', () => {
         });
       });
 
-      it('proposes and executes goal cleanup (merge tasks & checklist items, delete empty duplicates) only after user approval', async () => {
+      it('proposes and executes goal cleanup (merge tasks, delete empty duplicates) only after user approval', async () => {
         const { goals, engine, id } = await setup();
         const at = '2026-12-11T09:00:00.000Z';
         const keep = goals.create(id, { title: 'Example goal A' }, at);
         const dup1 = goals.create(id, { title: 'Example goal B' }, at);
         const dup2 = goals.create(id, { title: 'Example goal C' }, at);
         goals.linkTask(id, dup1.id, { projectId: 'alpha', runId: 'run-1' }, at);
-        goals.addChecklistItem(id, dup1.id, { title: 'Checklist item from B' }, at);
         // Refuses deleting a non-empty goal directly without merging.
         expect(await engine.propose(id, {
           action: { type: 'cleanup-goals', mode: 'delete', goalIds: [dup1.id], goalId: keep.id },
@@ -4838,7 +4813,6 @@ describe('ManagerEngine', () => {
         expect(goals.get(id, dup2.id)).toBeUndefined();
         const kept = goals.get(id, keep.id)!;
         expect(kept.taskRefs).toMatchObject([{ projectId: 'alpha', runId: 'run-1' }]);
-        expect(kept.checklist?.mine?.map((item) => item.title)).toEqual(['Checklist item from B']);
         expect(store.message(id, actionId)).toMatchObject({
           status: 'done',
           result: expect.stringContaining('Merged 2 goals into “Example goal A”'),
@@ -4862,13 +4836,6 @@ describe('ManagerEngine', () => {
         await engine.decide(id, plainActionId, 'approve');
         expect(goals.get(id, plainDup.id)).toMatchObject({ status: 'done' });
         expect(goals.memory(id, keep.id).entries.some((entry) => entry.text === 'Stays on E')).toBe(false);
-
-        // Direct delete also refuses a goal with finished checklist items so their history isn't dropped.
-        const withFinishedItem = goals.create(id, { title: 'Example goal F' }, at);
-        goals.update(id, withFinishedItem.id, { checklist: { mine: [{ id: 'fin-1', title: 'Done item', done: true, doneAt: at }] } }, at);
-        expect(await engine.propose(id, {
-          action: { type: 'cleanup-goals', mode: 'delete', goalIds: [withFinishedItem.id], goalId: keep.id },
-        })).toMatchObject({ status: 409, error: expect.stringContaining('checklist items') });
 
         // Merge-and-delete dry-run refuses when target memory is full, leaving target & source byte-identical;
         // freeing space and retrying succeeds with exactly one copy of chat, memory, and files.
@@ -4972,7 +4939,7 @@ describe('ManagerEngine', () => {
         backend.scripts.push({ hold: true }, say('Should never run for deleted goal'));
         engine.send(id, 'Unrelated active workspace turn');
         await vi.waitFor(() => expect(backend.open).toHaveLength(openBefore + 1));
-        engine.sendGoalMessage(id, queuedSource.id, 'Queued kickoff for deleted goal', undefined, [], undefined, false, undefined, undefined, true);
+        engine.sendGoalMessage(id, queuedSource.id, 'Queued kickoff for deleted goal', undefined, [], undefined, false, undefined, true);
         const dropQueued = await engine.propose(id, {
           action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [queuedSource.id], targetGoalId: keep.id, goalId: keep.id },
         });
@@ -7903,10 +7870,10 @@ describe('ManagerEngine', () => {
       await settle(1, 1);
       await settle(2, 2);
       expect(prompts()[0]).toContain('Tasks linked to this goal changed state');
-      expect(prompts()[0]).toContain('When the user raises a new problem in this chat');
+      expect(prompts()[0]).toContain('Start one task per independent problem the user raises');
       expect(backend.specs[1]?.resume).toBe(true);
       expect(prompts()[1]).toContain('Tasks linked to this goal changed state');
-      expect(prompts()[1]).not.toContain('When the user raises a new problem in this chat');
+      expect(prompts()[1]).not.toContain('Start one task per independent problem the user raises');
       expect(prompts()[1]).toContain(`Goal: Ship the parser (id: ${goal.id}, unchanged since your previous turn`);
     });
 
@@ -7978,25 +7945,6 @@ describe('ManagerEngine', () => {
         expect(cards(id)).toEqual([expect.objectContaining({ taskReport: expect.objectContaining({ runId: 'child', goal: { id: goal.id, title: 'Ship the parser' } }) })]);
       });
 
-      it('a task a checklist item links reports in that goal chat from its next change on', async () => {
-        const { goals, engine, id, goal } = await goalSetup();
-        await engine.update(id, { followUp: false });
-        // Settled before anything linked it: history, never reported.
-        const old = run({ id: 'old-run', status: 'review', finishedAt: later(-60) });
-        goals.addChecklistItem(id, goal.id, { title: 'Old work', task: { projectId: 'alpha', runId: 'old-run' } }, '2026-12-01T10:00:00.000Z');
-        goals.addChecklistItem(id, goal.id, { title: 'Fix the lexer', task: { projectId: 'alpha', runId: 'linked' } }, '2026-12-01T10:00:00.000Z');
-        const working = run({ id: 'linked', title: 'Fix the lexer' });
-        runs = [old, working];
-        engine.reconcileProject('alpha', dataDir(), runs);
-        expect(store.state(id).follows['alpha/linked']).toBeDefined();
-        expect(store.state(id).follows['alpha/old-run']).toBeUndefined();
-
-        const done = run({ id: 'linked', title: 'Fix the lexer', status: 'review', finishedAt: later(1) });
-        runs = [old, done];
-        engine.taskChanged('alpha', dataDir(), done, () => undefined);
-        expect(goalCards(goals, id, goal.id)).toEqual([expect.objectContaining({ taskReport: { projectId: 'alpha', runId: 'linked', state: 'review', title: 'Fix the lexer' } })]);
-        expect(assistants(id)).toEqual([]);
-      });
     });
 
     it('hands a waiting task\'s own words to the follow-up, which asks them on a question card', async () => {

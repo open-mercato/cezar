@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Manager, ManagerAttentionItem, ManagerSnapshot } from '@open-mercato/cezar-contract';
 import { goalChatPrompt, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, MANAGER_QUIET, managerSystemPrompt, watchPrompt } from './prompts.ts';
-import type { Goal } from '@open-mercato/cezar-contract';
+import type { Goal, GoalTaskEntry } from '@open-mercato/cezar-contract';
 
 const manager = (instructions: string): Manager => ({
   id: 'm', name: 'Self-assessment Manager', instructions, avatar: 0, projects: 'all', cronMinutes: 15, jobs: [],
@@ -173,25 +173,25 @@ describe('managerSystemPrompt and publishing questions', () => {
   });
 });
 
-describe('goal checklist items', () => {
-  it('lists the item commands and tells a goal chat to add an item per problem the user raises', () => {
+describe('goal branches (spec 2026-12-17-goal-checklist-removal)', () => {
+  const at = '2026-12-01T00:00:00.000Z';
+  const goal: Goal = {
+    id: 'g1', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [], createdAt: at, updatedAt: at,
+  };
+  const task = (runId: string, extra: Partial<GoalTaskEntry> = {}) => ({
+    projectId: 'p1', runId, title: `Task ${runId}`, linkedAt: at, lastActivityAt: at, status: 'running', taskState: 'in_progress', ...extra,
+  }) as GoalTaskEntry;
+
+  it('teaches one task per problem, one branch per fix and answering under the message, with no checklist left', () => {
     const system = managerSystemPrompt(manager(''), []);
-    expect(system).toContain('cez-manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>] [--before <item> | --after <item> | --top | --position <n>]');
-    expect(system).toContain('cez-manager goal item move [--goal <id>] (--before <item> | --after <item> | --top | --position <n> | --bottom)');
-    const goal: Goal = {
-      id: 'g1', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
-      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
-      checklist: { mine: [{ id: 'item-a', title: 'Drafts card', done: false, task: { projectId: 'p1', runId: 'r1' } }] },
-    };
-    const prompt = goalChatPrompt(goal, 'The phone row is too small', ['msg-9']);
-    expect(prompt).toContain('When the user raises a new problem in this chat');
-    expect(prompt).toContain('cez-manager goal item add --from-message <message id>');
-    expect(prompt).toContain('above the final verify (including audit), review and merge gates');
-    expect(prompt).toContain('urgent or emphatic requests ("totally unacceptable", "now", "first") at or near the top');
-    expect(prompt).toContain('Put review follow-ups just before the final gates with --before <item>');
-    expect(prompt).toContain('Briefly say where you placed the item in your reply');
-    expect(prompt).toContain('dispatch each child with --goal-item <goalId>/<itemId>');
-    expect(prompt).toContain('Checklist: item-a (open) Drafts card [[task:p1/r1]]');
+    expect(system).toContain('cez-manager goal tasks');
+    expect(system).toContain('cez-manager goal task try');
+    expect(system).not.toContain('goal item');
+    const prompt = goalChatPrompt(goal, 'The phone row is too small', ['msg-9'], undefined, [], []);
+    expect(prompt).toContain('Start one task per independent problem the user raises.');
+    expect(prompt).toContain('A fix lives on one branch');
+    expect(prompt).toContain("Answer under the user's message with what you started");
+    expect(prompt).not.toMatch(/checklist|--goal-item|Goal-Item/i);
     expect(prompt).toContain('(message id: msg-9)');
     // The user's work stays here; a move is asked with propose-split first.
     expect(prompt).toContain('stays in this goal');
@@ -199,6 +199,20 @@ describe('goal checklist items', () => {
     expect(prompt).toContain('--approved <that card\'s id>');
     expect(goalChatPrompt(goal, '[cezar] routine failed')).not.toContain('stays in this goal');
     expect(managerSystemPrompt(manager(''), [])).toContain('ask with cez-manager propose-split first');
+  });
+
+  it('lists branches needs-you first, then newest activity, and folds dispatched children', () => {
+    const prompt = goalChatPrompt(goal, 'How far along?', [], undefined, [], [
+      task('old', { lastActivityAt: '2026-11-30T00:00:00.000Z', branch: 'cez/old', prNumber: 7, prStatus: 'merged', taskState: 'done', landed: true }),
+      task('new', { lastActivityAt: '2026-12-01T05:00:00.000Z' }),
+      task('stuck', { taskState: 'waiting_on_you' }),
+      task('kid', { leadRunId: 'new' }),
+    ]);
+    const branches = prompt.slice(prompt.indexOf('Branches'));
+    expect(branches.indexOf('[[task:p1/stuck]]')).toBeLessThan(branches.indexOf('[[task:p1/new]]'));
+    expect(branches.indexOf('[[task:p1/new]]')).toBeLessThan(branches.indexOf('[[task:p1/old]]'));
+    expect(prompt).not.toContain('[[task:p1/kid]]');
+    expect(prompt).toContain('take their newest request first; when two requests compete, ask which comes first');
   });
 
   it('lists only the newest linked tasks and counts the older ones', () => {
@@ -211,19 +225,6 @@ describe('goal checklist items', () => {
     expect(prompt).toContain('Linked tasks (the newest 20; 5 older ones: cez-manager tasks): [[task:p1/r5]]');
     expect(prompt).toContain('[[task:p1/r24]]');
     expect(prompt).not.toContain('[[task:p1/r4]]');
-  });
-
-  it('says an item ticked because its task landed is done', () => {
-    const goal: Goal = {
-      id: 'g1', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
-      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
-      checklist: { mine: [
-        { id: 'item-a', title: 'Drafts card', done: true, doneBy: 'landed', doneAt: '2026-12-01T01:00:00.000Z', task: { projectId: 'p1', runId: 'r1' } },
-        { id: 'item-b', title: 'Phone row', done: true, doneBy: 'user', doneAt: '2026-12-01T01:00:00.000Z' },
-      ] },
-    };
-    const prompt = goalChatPrompt(goal, 'How far along?');
-    expect(prompt).toContain('item-a (done, work landed) Drafts card [[task:p1/r1]]; item-b (done) Phone row');
   });
 });
 

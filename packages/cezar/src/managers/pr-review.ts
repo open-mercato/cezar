@@ -129,15 +129,12 @@ export async function prReviewProject(
 }
 
 const routable = (goal: Goal) => goal.status === 'active' && goal.title !== QUICK_TASKS_GOAL.title;
-const mentionsPr = (text: string, pr: PrReview) =>
-  new RegExp(`(?:^|[^\\w/])#${pr.number}(?!\\d)|/pull/${pr.number}(?!\\d)`).test(text) || Boolean(pr.url && text.includes(pr.url));
 
-/** The goal whose tasks in that project, or checklist (a goal of that project), reference the PR; newest first. */
+/** The goal whose tasks in that project reference the PR; newest first. */
 export function prOwnerGoal(goals: readonly Goal[], pr: PrReview, projectId: string, runs: readonly RunRecord[]): Goal | undefined {
   const byId = new Map(runs.map((candidate) => [candidate.id, candidate]));
   return [...goals].filter(routable).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).find((goal) =>
-    goal.taskRefs.some((ref) => ref.projectId === projectId && (() => { const found = byId.get(ref.runId); return found ? tied(found, pr.number) : false; })())
-    || ((!goal.projects?.length || goal.projects.includes(projectId)) && (goal.checklist?.mine ?? []).some((item) => mentionsPr(item.title, pr))));
+    goal.taskRefs.some((ref) => ref.projectId === projectId && (() => { const found = byId.get(ref.runId); return found ? tied(found, pr.number) : false; })()));
 }
 
 /** The workspace's goal for reviews: "Keep pull requests reviewed", "PR reviews". */
