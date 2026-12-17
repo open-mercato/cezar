@@ -3,7 +3,10 @@
  * Seeds a throwaway CEZ_HOME for clicking through the new workspaces-and-goals view offline
  * (`.ai/specs/2026-11-26-manager-workspace/FIXTURES.md`):
  *
- *   tsx packages/cezar/scripts/new-view-fixtures.ts --home <dir> --scenario full|existing|first [--force]
+ *   tsx packages/cezar/scripts/new-view-fixtures.ts --home <dir> --scenario full|existing|first|large [--force]
+ *
+ * `large` sizes a workspace like a long-lived real one (many goals, hundreds of tasks each, long
+ * threads) for timing goal and task loads; see `new-view-fixtures/large.ts`.
  *
  * Never writes the real ~/.cezar; `--force` only wipes a directory this script seeded before.
  */
@@ -13,7 +16,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const MARKER = '.new-view-fixtures';
-const SCENARIOS = ['full', 'existing', 'first'] as const;
+const SCENARIOS = ['full', 'existing', 'first', 'large'] as const;
 type Scenario = (typeof SCENARIOS)[number];
 
 function fail(message: string): never {
@@ -60,7 +63,14 @@ const { BOOT_PROJECT, PROJECT_NAMES, buildAutomations, buildGoals, buildManagers
 const projectsDir = join(home, 'projects');
 const summary: string[] = [];
 
-if (scenario === 'first') {
+if (scenario === 'large') {
+  const { seedLarge } = await import('./new-view-fixtures/large.ts');
+  const repos = [];
+  for (let i = 1; i <= 8; i += 1) repos.push(await createRepo(projectsDir, `project-${i}`, true));
+  const seeded = seedLarge(repos);
+  summary.push(...seeded.lines, `first goal: /api/v1/workspace/managers/${seeded.managerId}/goals/${seeded.goalIds[0]}`);
+  finish(repos.at(-1)!.root);
+} else if (scenario === 'first') {
   // An empty home: the dev server registers the one repo it boots in, like a first `cezar` run.
   const repo = await createRepo(projectsDir, 'my-app', false);
   summary.push(`repo ${repo.root} (unregistered; the server registers it on boot)`);

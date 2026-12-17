@@ -178,7 +178,7 @@ function cloneFile(from: string, to: string): void {
 
 const MACHO_MAGIC = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca]);
 
-function isMachO(path: string): boolean {
+export function isMachO(path: string): boolean {
   const head = readHead(path, 4);
   return head.length === 4 && MACHO_MAGIC.has(head.readUInt32BE(0));
 }

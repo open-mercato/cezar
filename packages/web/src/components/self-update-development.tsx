@@ -85,12 +85,16 @@ export function DevelopmentPanel({
   // An unbuilt or stale worktree is built on the server before the switch — even the one that is
   // running, which is how "rebuild what I am on" is spelled.
   const needsBuild = !!pickedCheckout && (!pickedCheckout.built || pickedCheckout.stale)
-  const targetIsActive = !!target && target === active?.id && !needsBuild
+  // A link is an installed copy: a worktree rebuilt since then installs again, even when current.
+  const needsInstall = !!pickedCheckout && !needsBuild && pickedCheckout.outdated
+  const targetIsActive = !!target && target === active?.id && !needsBuild && !needsInstall
   const actionLabel = pickedPull && !pickedPull.installed
     ? 'Install & restart'
     : needsBuild
       ? `${pickedCheckout!.built ? 'Rebuild' : 'Build'} & ${pickedCheckout!.id === active?.id ? 'restart' : 'switch'}`
-      : 'Switch & restart'
+      : needsInstall
+        ? `Reinstall & ${pickedCheckout!.id === active?.id ? 'restart' : 'switch'}`
+        : 'Switch & restart'
 
   return (
     <div data-slot="self-update-development" className="flex min-w-0 flex-col gap-2">
@@ -291,6 +295,8 @@ function CheckoutRow({
           <Badge variant="outline">not built</Badge>
         ) : checkout.stale ? (
           <Badge variant="outline">needs rebuild</Badge>
+        ) : checkout.outdated ? (
+          <Badge variant="outline">rebuilt since install</Badge>
         ) : null}
       </div>
       <div className="flex min-w-0 items-center gap-1.5 text-meta text-muted-foreground">

@@ -1,10 +1,11 @@
 import { ArrowLeftIcon, FolderInputIcon } from 'lucide-react'
-import { lazy, Suspense, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { ProjectScopeProvider } from '@/api/project-scope-context'
 import { useProjects } from '@/api/queries'
 import { LoadingState } from '@/components/loading-state'
+import { useOpenFeedback } from '@/components/open-feedback'
 import { Button } from '@/components/ui/button'
 import { DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from '@/components/ui/dropdown-menu'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -48,6 +49,7 @@ export function GoalTaskView({
   goal,
   trail,
   branch,
+  headerActions,
 }: {
   projectId: string
   view: TaskView | 'notes' | undefined
@@ -66,12 +68,19 @@ export function GoalTaskView({
   trail?: ReactNode
   /** Show the task as its branch beside the goal chat: no task chat (item-879fef). */
   branch?: BranchMode | undefined
+  /** Extra header buttons beside "Move to…" (the task's Hand off). */
+  headerActions?: ReactNode
 }) {
   const projects = useProjects()
+  // The project list only decides the API scope; past the wait the scoped spelling serves any project.
+  const { slow: slowProjects } = useOpenFeedback(!projects.data && !projects.isError)
+  // Latched: a project list arriving later must not re-scope (and remount) the open task.
+  const [scopedFallback, setScopedFallback] = useState(false)
+  if (slowProjects && !scopedFallback) setScopedFallback(true)
   const phone = useNewViewPhone()
   const phoneBack = usePhoneBack(backTo)
   // The boot project mounts unscoped, as `ProjectScopeRoute` does: its API calls stay `/api/v1/…`.
-  const scopeId = projects.data?.bootProject === projectId ? null : projectId
+  const scopeId = !scopedFallback && projects.data?.bootProject === projectId ? null : projectId
   const backContents = <><ArrowLeftIcon aria-hidden="true" className="size-3.5" />{phone && !onBack ? phoneBack.label : backText}</>
   const goBack = onBack ?? (phone ? phoneBack.action : undefined)
   // Desktop folds the Back bar into the task header (one row: goal › task); a phone, and the
@@ -92,7 +101,8 @@ export function GoalTaskView({
         {goal?.menu}
       </span>
     ),
-    trail,
+    // The bar's extra buttons (the task's Hand off) ride the header's end on desktop.
+    trail: headerActions && !branch ? <>{headerActions}{trail}</> : trail,
     menu: canMove ? (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger data-slot="goal-task-move" disabled={moving}>
@@ -124,6 +134,7 @@ export function GoalTaskView({
           </Link>
         )}
         <span className="flex-1" />
+        {headerActions}
         {otherGoals && otherGoals.length > 0 && onMoveToGoal ? (
           <Select value="" disabled={moving} onValueChange={onMoveToGoal}>
             <SelectTrigger size="sm" aria-label="Move to another goal" data-slot="goal-task-move" className="max-w-[200px] text-meta text-muted-foreground">
@@ -138,7 +149,7 @@ export function GoalTaskView({
         ) : null}
         {phone ? <PhoneWorkspaceMenu /> : null}
       </div> : null}
-      {!projects.data && !projects.isError ? <LoadingState label="Loading task…" /> : (
+      {!projects.data && !projects.isError && !slowProjects && !scopedFallback ? <LoadingState label="Loading task…" /> : (
         // overflow-clip, not overflow-y-auto: pairing would make this a page-wide horizontal
         // scroller. The workspace columns own vertical scroll.
         <div className="min-h-0 min-w-0 flex-1 overflow-clip">

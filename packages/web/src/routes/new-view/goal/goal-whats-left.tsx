@@ -5,7 +5,7 @@ import type { GoalChecklist } from '@/api/goals'
 import { Button } from '@/components/ui/button'
 import { taskStateText } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
-import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, isQuickTasksGoal, type GoalItemRemoval, type GoalChecklistFinalRole, type GoalItemWork, type GoalRoutineItem, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
+import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, isQuickTasksGoal, routineItemNeedsYou, type GoalItemRemoval, type GoalChecklistFinalRole, type GoalItemWork, type GoalRoutineItem, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
 
 import { goalDecisionPath, goalPath, goalTaskPath } from '../paths'
 import type { GoalSummary, GoalTask } from './goal-data'
@@ -419,10 +419,18 @@ export function deriveWhatsLeftItems(
     })
   }
 
+  // A PR row that only mirrors a PR another open item already carries adds nothing (item-4a914d).
+  // Only a routine's PR row: a goal task's PR row is the merge step (#2774), and a row waiting
+  // on the user's decision is its own work.
+  const isPrMirror = (item: WhatsLeftItem) => item.routine !== undefined && !item.done && item.id.startsWith('pr:') && item.pr !== undefined
+    && !item.decisionHref && !routineItemNeedsYou(item.routine) && item.routine.state !== 'failed'
+  const carriedPrs = new Set(items.flatMap((item) => item.done || isPrMirror(item)
+    ? []
+    : [...(item.pr ? [item.pr] : []), ...(item.work?.prs ?? [])].map(prKey)))
   const uniqueItems: WhatsLeftItem[] = []
   const seenIds = new Set<string>()
   for (const item of items) {
-    if (seenIds.has(item.id)) continue
+    if (seenIds.has(item.id) || (isPrMirror(item) && carriedPrs.has(prKey(item.pr!)))) continue
     seenIds.add(item.id)
     uniqueItems.push(item)
   }

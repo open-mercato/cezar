@@ -44,6 +44,18 @@ describe('working checklist title shimmer', () => {
     expect(share).toBeGreaterThanOrEqual(60)
   })
 
+  it('keeps an emphasized working title in the foreground with a dimmer band, variables only', () => {
+    const emphasis = shimmerRules('.checklist-shimmer.shimmer-emphasis')
+    expect(emphasis.reduced).toHaveLength(0)
+    const rule = emphasis.motion.join(';')
+    // The base and the reduced-motion color both read --muted-foreground: point it at the foreground.
+    expect(rule).toMatch(/--muted-foreground:\s*var\(--foreground\)/)
+    expect(rule).toMatch(/--shimmer-highlight:\s*color-mix\(in oklab, var\(--foreground\) \d+%, var\(--background\)\)/)
+    expect(rule).not.toMatch(/linear-gradient|animation:|background-clip/)
+    // Declared after the light-mode highlight, which has the same specificity, so it wins there too.
+    expect(css.indexOf('.checklist-shimmer.shimmer-emphasis')).toBeGreaterThan(css.indexOf('.light .checklist-shimmer'))
+  })
+
   it('mutes reference chips inside a working title to the same gray', () => {
     const chip = ".checklist-shimmer [data-slot='manager-inline-reference']"
     expect(shimmerRules(chip).motion.join(';')).toMatch(/filter:\s*grayscale\(1\)/)

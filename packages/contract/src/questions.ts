@@ -151,11 +151,32 @@ export const reviewPublishReceiptSchema = z.discriminatedUnion('status', [
     failure: reviewPublishFailureSchema.optional(),
     redoHeadSha: z.string().regex(/^[a-f0-9]{40}$/i).optional(),
     canPostComment: z.literal(true).optional(),
+    /** Selected inline comments (`file:line`) the PR diff no longer resolves. Nothing was posted. */
+    staleComments: z.array(z.string().max(520)).max(QUESTION_PREVIEW_ITEMS_MAX).optional(),
+    /** The PR head moved past the reviewed commit. */
+    headMoved: z.literal(true).optional(),
+    /** GitHub refused the review (422) without naming the comment: each of `staleComments` is only a suspect. */
+    staleUnsure: z.literal(true).optional(),
+    /** Revise is running: this review task re-reviews the diff since the reviewed head; its new preview replaces the card (item-c419f8). */
+    revising: z.object({
+      task: z.string().min(3).max(300),
+      since: z.string(),
+      headSha: z.string().regex(/^[a-f0-9]{40}$/i),
+      started: z.literal(true).optional(),
+    }).optional(),
+    /** The last Revise failed; the card offers it again. */
+    revisionError: z.string().max(600).optional(),
     /** True only when it is safe to show the draft for a new explicit approval. */
     retryable: z.boolean(),
   }),
 ]);
 export type ReviewPublishReceipt = z.infer<typeof reviewPublishReceiptSchema>;
+
+/** The failed receipt's text when selected comments no longer match the PR diff (PR #2818). */
+export function staleCommentsMessage(stale: readonly string[], headMoved: boolean): string {
+  const count = stale.length === 1 ? 'A selected comment no longer matches' : `${stale.length} selected comments no longer match`;
+  return `${count} the pull request diff: ${stale.join(', ')}.${headMoved ? ' The pull request changed since this review.' : ''} Nothing was posted.`;
+}
 
 export const REVIEW_DISCARD_ANSWER = 'Don’t post. Publish nothing; keep the drafts local.';
 export const REVIEW_DRAFT_EDITS_PREFIX = 'Review draft edits: ';

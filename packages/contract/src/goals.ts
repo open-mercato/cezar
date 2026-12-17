@@ -39,6 +39,9 @@ export type GoalMergeProposalsSetting = z.infer<typeof goalMergeProposalsSetting
 export const goalAutonomySettingSchema = z.union([z.literal('inherit'), workspaceAutonomySchema]);
 export type GoalAutonomySetting = z.infer<typeof goalAutonomySettingSchema>;
 
+export const goalMergeWaitForChecksSettingSchema = z.enum(['inherit', 'on', 'off']);
+export type GoalMergeWaitForChecksSetting = z.infer<typeof goalMergeWaitForChecksSettingSchema>;
+
 export const goalNotifyModeSettingSchema = z.union([z.literal('inherit'), workspaceNotifyModeSchema]);
 export type GoalNotifyModeSetting = z.infer<typeof goalNotifyModeSettingSchema>;
 
@@ -51,6 +54,8 @@ export const goalSettingsSchema = z.object({
   mergeProposals: goalMergeProposalsSettingSchema.optional(),
   /** Overrides the workspace's `mergeWithoutReview` for this goal's merges. Absent = inherit. */
   mergeWithoutReview: z.boolean().optional(),
+  /** Overrides the workspace's `mergeWaitForChecks` for this goal's merges. Absent = `inherit`. */
+  mergeWaitForChecks: goalMergeWaitForChecksSettingSchema.optional(),
   autonomy: goalAutonomySettingSchema.optional(),
   notifyMode: goalNotifyModeSettingSchema.optional(),
 });
@@ -79,6 +84,8 @@ export const goalRoutineRefSchema = z.discriminatedUnion('kind', [
     kind: z.literal('automation'),
     projectId: boundedId,
     automationId: boundedId,
+    /** A routine across projects: every project its tasks start in (spec 2026-12-16 § 2). */
+    projectIds: z.array(boundedId).max(20).optional(),
     pausedWithGoal: z.boolean().optional(),
     linkedAt: z.string(),
   }),
@@ -582,6 +589,14 @@ export const goalRoutineLinkParamSchema = z.object({
   routineId: z.string().min(1).max(500),
 });
 
+const openingLines = z.array(z.string().trim().min(1).max(300)).max(10).optional();
+/** A new goal's opening summary: its first steps, what the user will be asked, what done means. */
+export const goalOpeningSchema = z.object({ steps: openingLines, asks: openingLines, done: openingLines });
+export type GoalOpening = z.infer<typeof goalOpeningSchema>;
+
+/** Id prefix of a goal's server-written opening message (#2779). */
+export const OPENING_BRIEF_ID_PREFIX = 'opening-brief:';
+
 export const createGoalInputSchema = z.object({
   title: z.string().trim().min(1).max(160),
   purpose: z.string().trim().max(2000).optional(),
@@ -590,6 +605,8 @@ export const createGoalInputSchema = z.object({
   settings: goalSettingsSchema.optional(),
   /** A manager turn's `cez-manager goal create --from-message`: the user's message the goal files (item-a7bf0f). */
   fromMessage: z.string().trim().min(1).max(200).optional(),
+  /** A manager turn's `--step/--ask/--done`: the goal's opening message, in one fixed shape. */
+  opening: goalOpeningSchema.optional(),
 });
 export type CreateGoalInput = z.infer<typeof createGoalInputSchema>;
 
@@ -682,6 +699,8 @@ export const linkGoalRoutineInputSchema = z.discriminatedUnion('kind', [
     kind: z.literal('automation'),
     projectId: boundedId,
     automationId: boundedId,
+    /** A routine across projects: the projects its tasks start in, so the goal reads their runs. */
+    projectIds: z.array(boundedId).max(20).optional(),
   }),
 ]);
 export type LinkGoalRoutineInput = z.infer<typeof linkGoalRoutineInputSchema>;
@@ -746,6 +765,16 @@ export const goalMessageResponseSchema = z.object({
   routing: managerMessageSchema.optional(),
 });
 export type GoalMessageResponse = z.infer<typeof goalMessageResponseSchema>;
+
+/** `GET …/managers/:id/chat-messages/:messageId`: where a checklist item's `fromMessageId` lives. */
+export const chatMessageLocationSchema = z.object({
+  message: managerMessageSchema,
+  thread: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('workspace') }),
+    z.object({ kind: z.literal('goal'), goalId: goalIdSchema }),
+  ]),
+});
+export type ChatMessageLocation = z.infer<typeof chatMessageLocationSchema>;
 
 // ---- a task's own goal items (`cez task items`, `cez task item link`, `cez task create --goal-item`) ----
 

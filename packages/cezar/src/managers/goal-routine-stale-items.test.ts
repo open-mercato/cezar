@@ -132,6 +132,109 @@ describe('routine checklist: stale rows settle themselves (item-226b11)', () => 
       expect(open(project([], [message]).routine.items).map((item) => item.title)).toEqual(['Post the approval on 22426']);
     });
 
+    it('keeps real work worded like a card action', () => {
+      const message = job('j4', asked, { routineFollowUps: [
+        declare('answer-review-401', 'Answer the reviewer\'s questions on #401', 401),
+        declare('confirm-402', 'Confirm the merge conflict fix on #402', 402),
+      ] });
+      expect(open(project([], [message]).routine.items).map((item) => item.title).sort())
+        .toEqual(['Answer the reviewer\'s questions on #401', 'Confirm the merge conflict fix on #402']);
+    });
+
+    it('keeps different items apart when they share a verb and a date, or a verb and a PR in one pass', () => {
+      const plain = (key: string, title: string) => ({ key, state: 'action' as const, title, evidence: 'noted' });
+      const dates = job('j10', asked, { routineFollowUps: [
+        plain('invoice-acme', 'Send invoice to Acme by 2026-12-15'),
+        plain('deck-bob', 'Send deck to Bob by 2026-12-15'),
+      ] });
+      expect(open(project([], [dates]).routine.items)).toHaveLength(2);
+      const samePr = job('j11', asked, { routineFollowUps: [
+        declare('lint-403', 'Fix lint on #403', 403),
+        declare('flaky-403', 'Fix flaky test on #403', 403),
+      ] });
+      const rows = open(project([], [samePr]).routine.items);
+      expect(rows.map((item) => item.title).sort()).toEqual(['Fix flaky test on #403', 'Fix lint on #403']);
+      const reply = assistant('r11', later, { text: 'CEZ:ROUTINE-FOLLOW-UP {"state":"resolved","key":"lint-403","evidence":"lint is green"}' });
+      expect(open(project([], [samePr, reply]).routine.items).map((item) => item.title)).toEqual(['Fix flaky test on #403']);
+    });
+
+    it('keeps an action a routine task declared when a newer job pass leaves it out', () => {
+      const first = job('j14', asked, { routineFollowUps: [declare('fix-701', 'Fix the build on #701', 701)] });
+      const task = review('t14', 701, { status: 'done', createdAt: parked, finishedAt: parked, routineFollowUps: [declare('fix-701', 'Fix the build on #701', 701)] });
+      const second = job('j15', later, { routineFollowUps: [] });
+      expect(open(project([task], []).routine.items).map((item) => item.title)).toEqual(['Fix the build on #701']);
+      expect(open(project([task], [first, second]).routine.items).map((item) => item.title)).toEqual(['Fix the build on #701']);
+    });
+
+    it('keeps a re-keyed row a newer job pass re-listed after a chat turn resolved the task key', () => {
+      const task = review('t20', 701, { status: 'done', createdAt: parked, finishedAt: parked, routineFollowUps: [declare('task-701', 'Fix the build on #701', 701)] });
+      const reply = assistant('r20', answered, { text: 'CEZ:ROUTINE-FOLLOW-UP {"state":"resolved","key":"task-701","evidence":"fixed"}' });
+      const relisted = job('j20', later, { routineFollowUps: [declare('job-701', 'Fix the build on #701', 701)] });
+      expect(open(project([task], [reply, relisted]).routine.items)).toHaveLength(1);
+    });
+
+    it('never lets two rows sharing a signature trade ids when a later pass re-keys both', () => {
+      const first = job('j14', asked, { routineFollowUps: [
+        declare('lint-403', 'Fix lint on PR 403', 403),
+        declare('flaky-403', 'Fix flaky test on PR 403', 403),
+      ] });
+      const second = job('j15', later, { routineFollowUps: [
+        declare('flaky-403-b', 'Fix flaky test on PR 403 again', 403),
+        declare('lint-403-b', 'Fix lint on PR 403 again', 403),
+      ] });
+      const firstIds = new Set(open(project([], [first]).routine.items).map((item) => item.id));
+      const rows = open(project([], [first, second]).routine.items);
+      expect(rows).toHaveLength(2);
+      expect(rows.some((item) => firstIds.has(item.id))).toBe(false);
+      const reply = assistant('r15', '2026-12-08T09:00:00.000Z', { text: 'CEZ:ROUTINE-FOLLOW-UP {"state":"resolved","key":"lint-403","evidence":"lint is green"}' });
+      expect(open(project([], [first, second, reply]).routine.items).map((item) => item.title).sort())
+        .toEqual(['Fix flaky test on PR 403 again', 'Fix lint on PR 403 again']);
+    });
+
+    it('reads PR references, never a bare #N that may be an issue', () => {
+      const plain = (key: string, title: string) => ({ key, state: 'action' as const, title, evidence: 'noted' });
+      const id = (messages: ManagerMessage[]) => open(project([], messages).routine.items).map((item) => item.id);
+      const issue1 = job('j16', asked, { routineFollowUps: [plain('crash-77', 'Fix the crash in #77')] });
+      const issue2 = job('j17', later, { routineFollowUps: [plain('crash-77-b', 'Fix the crash in #77')] });
+      expect(id([issue1, issue2])).not.toEqual(id([issue1]));
+      const pr1 = job('j16', asked, { routineFollowUps: [plain('rebase-78', 'Rebase pull request #78')] });
+      const pr2 = job('j17', later, { routineFollowUps: [plain('rebase-78-b', 'Rebase PR 78 on main')] });
+      expect(id([pr1, pr2])).toEqual(id([pr1]));
+    });
+
+    it('closes a re-keyed item when a chat turn resolves its first key', () => {
+      const first = job('j12', asked, { routineFollowUps: [declare('cla-601', 'Get the agreement signed on #601', 601)] });
+      const second = job('j13', later, { routineFollowUps: [declare('agreement-601', 'Get agreement signed: #601', 601)] });
+      expect(open(project([], [first, second]).routine.items)).toHaveLength(1);
+      const reply = assistant('r13', '2026-12-08T09:00:00.000Z', { text: 'CEZ:ROUTINE-FOLLOW-UP {"state":"resolved","key":"cla-601","evidence":"signed"}' });
+      expect(open(project([], [first, second, reply]).routine.items)).toEqual([]);
+    });
+
+    it('keeps one row for the same work when later passes reword or re-key it', () => {
+      const first = job('j5', asked, { routineFollowUps: [
+        declare('sign-401', 'Get the contributor agreement signed on #401 and #402', 401),
+        declare('fix-403', 'Fix the lint failure on 403', 403),
+      ] });
+      const second = job('j6', later, { routineFollowUps: [
+        declare('agreement-401-402', 'Get agreement signed: #401, #402', 401),
+        declare('fix-403', 'Fix lint on 403 (rebased)', 403),
+      ] });
+      const rows = open(project([], [first, second]).routine.items);
+      expect(rows.map((item) => item.title).sort()).toEqual(['Fix lint on 403 (rebased)', 'Get agreement signed: #401, #402']);
+      const firstRows = open(project([], [first]).routine.items);
+      expect(rows.map((item) => item.id).sort()).toEqual(firstRows.map((item) => item.id).sort());
+    });
+
+    it('drops an action the newest pass no longer lists, even with no markers at all', () => {
+      const first = job('j7', asked, { routineFollowUps: [declare('fix-501', 'Fix the build on 501', 501), declare('fix-502', 'Fix the build on 502', 502)] });
+      const second = job('j8', later, { routineFollowUps: [declare('fix-502', 'Fix the build on 502', 502)] });
+      expect(open(project([], [first, second]).routine.items).map((item) => item.title)).toEqual(['Fix the build on 502']);
+      const quiet = job('j9', '2026-12-08T09:00:00.000Z', {});
+      expect(open(project([], [first, second, quiet]).routine.items)).toEqual([]);
+      const failed = job('j9', '2026-12-08T09:00:00.000Z', { error: 'boom' });
+      expect(open(project([], [first, second, failed]).routine.items).map((item) => item.title)).toContain('Fix the build on 502');
+    });
+
     it('reads which PRs a dismissive answer settles', () => {
       const questions = [{ header: 'Fix', question: 'Fix [[pr:acme/12]] and #13?' }];
       expect([...dismissedPrs(questions, 'Fix: Leave it')]).toEqual([12, 13]);

@@ -59,6 +59,8 @@ export function useGoalChecklistOrder<T extends OpenRow>(
   goalId: string,
   rows: readonly T[],
   savedOrder?: readonly string[],
+  /** A row standing for several items (a PR group) saves all of them together, in this order. */
+  expand?: (id: string) => readonly string[] | undefined,
 ) {
   const write = useReorderGoalChecklist(managerId, goalId)
   const writing = useRef(false)
@@ -77,7 +79,7 @@ export function useGoalChecklistOrder<T extends OpenRow>(
     writing.current = true
     setAnnouncement('')
     try {
-      const { goal } = await write.mutateAsync({ order: arrayMove(ids, from, to) })
+      const { goal } = await write.mutateAsync({ order: arrayMove(ids, from, to).flatMap((rowId) => expand?.(rowId) ?? [rowId]) })
       const position = sortGoalChecklistItems(items, goal.checklistOrder).findIndex((row) => row.id === id)
       setAnnouncement(position === from ? 'Checklist order refreshed.' : `${item.title} moved to position ${position + 1} of ${ids.length}.`)
     } catch {
@@ -91,18 +93,19 @@ export function useGoalChecklistOrder<T extends OpenRow>(
 }
 
 /** The open list hands each row its reorder control; the row decides where it sits. */
-export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, items, savedOrder, className, touch = false, reordering = false, isRunning, renderRow }: {
+export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, items, savedOrder, expand, className, touch = false, reordering = false, isRunning, renderRow }: {
   managerId: string
   goalId: string
   items: readonly T[]
   savedOrder?: readonly string[] | undefined
+  expand?: ((id: string) => readonly string[] | undefined) | undefined
   className?: string | undefined
   touch?: boolean
   reordering?: boolean
   isRunning: (item: T) => boolean
   renderRow: (item: T, control: ReactNode, running: boolean) => ReactNode
 }) {
-  const order = useGoalChecklistOrder(managerId, goalId, items, savedOrder)
+  const order = useGoalChecklistOrder(managerId, goalId, items, savedOrder, expand)
   const id = useId()
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),

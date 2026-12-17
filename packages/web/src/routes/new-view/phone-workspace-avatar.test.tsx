@@ -48,12 +48,18 @@ describe('manager avatars on the phone (item-bc3e83)', () => {
     expect(rows.map((row) => row.firstElementChild?.getAttribute('data-avatar'))).toEqual(['3', '7'])
   })
 
+  it('opens a workspace on its goals list, not its chat', () => {
+    const { container } = inRouter(createElement(PhoneWorkspaces))
+    const row = container.querySelector('[data-slot="phone-workspace-row"]')!
+    expect(row.getAttribute('href')).toMatch(/^\/ws\/[^/]+\/goals$/)
+  })
+
 
   it.each([false, true])('heads the workspace chat with the manager’s avatar left of its name, actions as handed (phone: %s)', (phone) => {
     shell.phone = phone
     const workspace = { id: 'ws-sample', name: 'Sample Workspace', avatar: 5 } as Parameters<typeof WorkspaceChatRoute>[0]['workspace']
     const actions = phone ? undefined : createElement('button', { type: 'button' }, 'Sample action')
-    const { container } = inRouter(createElement(WorkspaceChatRoute, { workspace, back: { to: '/w', label: 'Workspaces' }, actions }))
+    const { container } = inRouter(createElement(WorkspaceChatRoute, { workspace, actions }))
     const header = container.querySelector('[data-page="new-view-workspace-chat-page"] header')!
     expect(header.firstElementChild?.getAttribute('data-avatar')).toBe('5')
     expect(header.querySelector('h1')?.textContent).toBe('Sample Workspace')

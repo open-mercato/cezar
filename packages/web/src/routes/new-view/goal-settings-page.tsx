@@ -45,13 +45,14 @@ import {
   type GoalAutonomySetting,
   type GoalKind,
   type GoalMergeProposalsSetting,
+  type GoalMergeWaitForChecksSetting,
   type GoalNotifyModeSetting,
   type ManagerSummary,
 } from '@open-mercato/cezar-api-client'
 
 import { anchorTarget, useAnchorSeek } from './anchor-seek'
 import { useNewViewPhone } from './new-view-shell'
-import { goalMemoryPath, goalPath, workspaceChatPath, workspaceSettingsPath } from './paths'
+import { goalMemoryPath, goalPath, workspaceHomePath, workspaceSettingsPath } from './paths'
 import { resolveWorkspaceProjects } from './use-workspace-workflows'
 import {
   AUTONOMY_OPTIONS,
@@ -180,6 +181,7 @@ function GoalSettingsBody({
   onClose: () => void
 }) {
   const navigate = useNavigate()
+  const phone = useNewViewPhone()
   const { hash, state } = useLocation()
   const queryClient = useQueryClient()
   const detailQuery = useGoalDetail(workspace.id, open ? goalId : undefined)
@@ -237,7 +239,7 @@ function GoalSettingsBody({
       invalidate()
       setDeleteOpen(false)
       onClose()
-      void navigate(workspaceChatPath(workspace.id), { replace: true })
+      void navigate(workspaceHomePath(workspace.id, phone), { replace: true })
     },
     onError: (error) => toast(errorMessage(error), { tone: 'danger' }),
   })
@@ -263,6 +265,8 @@ function GoalSettingsBody({
   // On/off only (F5 #2608): an older `chip` override reads as on.
   const storedMerge = goal.settings?.mergeProposals ?? 'inherit'
   const mergeSetting: GoalMergeProposalsSetting = storedMerge === 'chip' ? 'card' : storedMerge
+  const waitSetting: GoalMergeWaitForChecksSetting = goal.settings?.mergeWaitForChecks ?? 'inherit'
+  const goalMergesOff = mergeSetting === 'off' || (mergeSetting === 'inherit' && mergeModeOf(workspaceMerges) === 'off')
 
   const dirtyIdentity = title.trim() !== goal.title || purpose.trim() !== (goal.purpose ?? '').trim()
 
@@ -450,6 +454,22 @@ function GoalSettingsBody({
           disabled={updateMutation.isPending}
           onChange={(mergeProposals) => patchSettings({ mergeProposals })}
         />
+        {!goalMergesOff && (
+          <div className="mt-3" data-slot="goal-merge-wait-for-checks">
+            <div className="mb-1.5 text-meta text-muted-foreground">Wait for checks to finish</div>
+            <SegmentedControl<GoalMergeWaitForChecksSetting>
+              label="Goal wait for checks"
+              value={waitSetting}
+              options={[
+                { value: 'inherit', label: `Follow (${workspace.mergeWaitForChecks === true ? 'On' : 'Off'})` },
+                { value: 'on', label: 'On' },
+                { value: 'off', label: 'Off' },
+              ]}
+              disabled={updateMutation.isPending}
+              onChange={(mergeWaitForChecks) => patchSettings({ mergeWaitForChecks })}
+            />
+          </div>
+        )}
       </PopoverSection>
 
       {/* Notifications override */}

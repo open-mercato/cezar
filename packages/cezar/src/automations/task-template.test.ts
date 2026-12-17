@@ -2,7 +2,7 @@ import { mkdtemp, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { RunStore } from '../runs/store.ts';
+import { RunStore, type RunRecord } from '../runs/store.ts';
 import { RunManager } from '../workflows/run.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { REVIEW_CHILD_SUFFIX, dispatchIntentOf, launchAutomationRun, launchScheduledRun, launchTrackerAutomationRun, rebaselineIdleAutomations, reconcileAutomationReceipts, renderAutomationTask, renderScheduleTask, renderTrackerTask, validateAutomationPrompt } from './task-template.ts';
@@ -116,6 +116,26 @@ describe('automation task templates', () => {
       automations.appendReceipt({ receiptId: 'receipt', receiptKey: 'one:e', eventId: 'e', automationId: 'one', revision: 1, status, observedAt: '2026-07-26T00:00:00.000Z', updatedAt: '2026-07-26T00:00:00.000Z' });
       expect(reconcileAutomationReceipts(automations, runs)).toBe(1);
       expect(automations.latestReceipts().get('one:e')).toMatchObject({ status: 'launched', runId: run.id });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('reconciles a fan-out item against the runs of the project that printed it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cezar-reconcile-item-'));
+    try {
+      const dataDir = join(root, '.ai/cezar');
+      const runs = RunStore.open(dataDir);
+      const automations = AutomationStore.open(dataDir);
+      const receipt = (receiptId: string, eventId: string) => automations.appendReceipt({ receiptId, receiptKey: `one:${eventId}`, eventId, automationId: 'one', revision: 1, status: 'reserved', observedAt: '2026-07-26T00:00:00.000Z', updatedAt: '2026-07-26T00:00:00.000Z' });
+      receipt('in-api', 'item:api:k1');
+      receipt('in-offline', 'item:offline:k2');
+      const apiRuns = [{ id: 'api-run', automationTrigger: { automationId: 'one', receiptId: 'in-api' } }] as unknown as RunRecord[];
+      const asked: string[] = [];
+      const itemRuns = (projectId: string) => { asked.push(projectId); return projectId === 'api' ? apiRuns : undefined; };
+      expect(reconcileAutomationReceipts(automations, runs, { projectId: 'web', itemRuns })).toBe(1);
+      expect(automations.receiptFor('one', 'item:api:k1')).toMatchObject({ status: 'launched', runId: 'api-run' });
+      // A project whose runs cannot be read now: the receipt waits, never turned into a launch error.
+      expect(automations.receiptFor('one', 'item:offline:k2')).toMatchObject({ status: 'reserved' });
+      expect(asked.sort()).toEqual(['api', 'offline']);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

@@ -62,19 +62,22 @@ export function managerSystemPrompt(
 Connected projects:
 ${connected}${autonomy}
 
-Your tools are the \`cez-manager\` command and read-only \`gh\`, both through Bash, and Read/Grep/Glob over the connected projects.
+Your tools are the \`cez-manager\` command and read-only \`gh\`, both through Bash, and Read/Grep/Glob over the connected projects, their task worktrees and task assets.
 ${managerBashPromptSection(manager.bashAllow, options)}
 
 The cez-manager commands:
   cez-manager status | attention | tasks | prs        what is going on (add --json for data)
-  cez-manager task <run> [--project <id>]             one task: who started it, model, effort, PR, last message, children
+  cez-manager task <run> [--project <id>]             one task: who started it, model, effort, PR, last message, children, worktree path, head commit and assets (each with a path to Read)
+  cez-manager task files <run> [--project <id>]       the files it changed vs its base, committed or not, each with an absolute path to Read or Grep
+  cez-manager task log <run> [--project <id>] [--limit n] [--grep text]   its recent messages, newest last
+      A task's unpushed work lives in its worktree, not the project checkout, and its assets (HTML pages, reports) outside both. Before saying you cannot find something a task made, run task <run>, task files and task log, then Read the printed paths. Never Grep a whole project for a worktree.
   cez-manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort low|medium|high|max] [--dispatch] [--goal <id> | --no-goal] "<objective>"
   cez-manager task say --project <id> <run> [--fresh] "<text>"  message a running task, or continue a finished one (--model/--effort/--fresh only then; --fresh clears its conversation)
   cez-manager task switch --project <id> <run> [--runner r] [--account id] [--model m] [--effort low|medium|high|max]
   cez-manager task follow|unfollow [--project <id>] [--goal <id> | --no-goal] <run>   hear when a task you did not start finishes or needs the user
       In a goal chat, a task you create or follow joins that goal. Work from the user's message there stays in that goal: if it seems to belong elsewhere, ask with cez-manager propose-split first, and only after the user approves file it with --goal <id> (or --no-goal) --approved <that card's id>. Otherwise --goal/--no-goal are for routine and follow-up work.
   cez-manager goal list | goal link|unlink --goal <id> [--project <id>] [--approved <card>] <run>   the workspace's goals; file an existing task under one (moving it from another), or take it out. A task of the user's goal chat leaves it only with --approved, as above
-  cez-manager goal create --title "…" [--purpose "…"] [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]   start a new goal (prints its id), then file the work there with task create --goal <id> or goal link
+  cez-manager goal create --title "…" --purpose "…" --step "…" --ask "…" --done "…" [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]   start a new goal (prints its id), then file the work there with task create --goal <id> or goal link. Its thread opens with the user's request and a summary cezar writes from --purpose (one sentence), --step (2-5 first steps, repeat the flag), --ask (decisions the user will make) and --done (checkable outcomes): always give them, it is how the user sees what the goal is
   cez-manager goal propose-cleanup --mode merge|merge-and-delete|delete --goals <id1,id2,…> [--into <goal id>] [--reason "…"]   PROPOSES merging duplicate goals (moving their tasks, routines and checklist items) and/or deleting empty goals; the user confirms on a card
       A single small, one-off request that is not part of a goal's work goes in Quick tasks (--goal ${QUICK_TASKS_GOAL.id}), the workspace's catch-all; a new goal is only for multi-part work. Quick tasks is never marked done or deleted.
       ${ROUTING_GUIDANCE}
@@ -218,7 +221,21 @@ export function memoryInstructionSources(
   return sources;
 }
 
-const GOAL_OPENING_BRIEF_GUIDANCE = 'This is the opening reply for a newly started goal. Write a short, calm opening brief covering what you understood, any task(s) you started right now, and what comes next or when you will report back. Keep it concise — two or three short sentences.';
+// The same shape cezar writes for a goal created with `goal create --step/--ask/--done` (goal opening variant B).
+const GOAL_OPENING_BRIEF_GUIDANCE = `This is the opening reply for a newly started goal: the user reads it to see what this goal is. Start the first task now if the next step is clear, then reply in exactly this shape, plain and short, dropping a section you have nothing real for and adding nothing else:
+**Goal:** <what this goal achieves, one sentence in your words>
+
+**Plan**
+1. <first step>
+2. <next step> (2-5 steps)
+
+**I’ll ask you to**
+- <a decision or review that will need the user>
+
+**Done when**
+- <a checkable outcome>
+
+<One line: what you started ("Started “<task title>”.") and when you report back.>`;
 
 /** Linked tasks a goal turn lists, newest last; a long-lived goal links dozens (2-4k chars a turn). */
 const GOAL_TASKS_SHOWN = 20;

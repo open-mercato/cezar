@@ -75,6 +75,21 @@ describe('GoalsStore', () => {
     });
   });
 
+  it('reuses the parsed goals while goals.json is unchanged, and reads every write, its own or another process\'s', () => {
+    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    const first = store.get('m1', goal.id);
+    expect(store.get('m1', goal.id)).toBe(first);
+    // Another store (the CLI, another cezar) writes the same file.
+    new GoalsStore(() => {}).update('m1', goal.id, { title: 'Ship it now' }, '2026-12-01T10:01:00Z');
+    expect(store.get('m1', goal.id)?.title).toBe('Ship it now');
+    store.linkTask('m1', goal.id, { projectId: 'p1', runId: 'r1' }, '2026-12-01T10:02:00Z');
+    expect(store.get('m1', goal.id)?.taskRefs.map((ref) => ref.runId)).toEqual(['r1']);
+    // A goal handed out is never written through: it is frozen while tests run.
+    expect(() => { (store.get('m1', goal.id) as { title: string }).title = 'changed'; }).toThrow(TypeError);
+    rmSync(join(home, 'managers', 'm1', 'goals.json'));
+    expect(store.list('m1')).toEqual([]);
+  });
+
   it('records saved ticks, unticks, verified landings and relinks without duplicate entries', () => {
     const at = '2026-12-01T10:00:00Z';
     const goal = store.create('m1', { title: 'Ship it' }, at);
@@ -218,6 +233,15 @@ describe('GoalsStore', () => {
     expect(store.get('m1', g2.id)?.routineRefs).toHaveLength(0);
   });
 
+  it('re-linking a routine that now covers more projects refreshes its projects and keeps its link time', () => {
+    const goal = store.create('m1', { title: 'Goal A' }, '2026-12-01T10:00:00Z');
+    store.linkRoutine('m1', goal.id, { kind: 'automation', projectId: 'web', automationId: 'a1' }, '2026-12-01T10:01:00Z');
+    store.linkRoutine('m1', goal.id, { kind: 'automation', projectId: 'web', automationId: 'a1', projectIds: ['web', 'api'] }, '2026-12-01T10:02:00Z');
+    expect(store.get('m1', goal.id)?.routineRefs).toEqual([
+      { kind: 'automation', projectId: 'web', automationId: 'a1', projectIds: ['web', 'api'], linkedAt: '2026-12-01T10:01:00Z' },
+    ]);
+  });
+
   it('persists goal memory and goal chat messages', () => {
     const g = store.create('m1', { title: 'Keep main green' }, '2026-12-01T10:00:00Z');
     const setRes = store.setMemory(
@@ -242,6 +266,54 @@ describe('GoalsStore', () => {
     expect(page.hasMore).toBe(true);
     expect(page.messages).toHaveLength(1);
     expect(page.messages[0]?.id).toBe(m1.id);
+  });
+
+  it('parses an unchanged chat once and reads only an appended tail', () => {
+    const g = store.create('m1', { title: 'Cached chat' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'First note', '2026-12-01T10:01:00Z');
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const lines = () => parse.mock.calls.filter(([text]) => typeof text === 'string' && text.includes('"kind":"user"')).length;
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(lines()).toBe(1);
+
+      store.appendUserMessage('m1', g.id, 'Second note', '2026-12-01T10:02:00Z');
+      expect(store.allMessages('m1', g.id).map((m) => m.kind === 'user' && m.text)).toEqual(['First note', 'Second note']);
+      expect(lines()).toBe(2);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('rereads a chat restored in place, even one that grew past a line end it kept', () => {
+    const g = store.create('m1', { title: 'Restored chat' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'First note', '2026-12-01T10:01:00Z');
+    store.appendUserMessage('m1', g.id, 'Second note', '2026-12-01T10:02:00Z');
+    const two = store.snapshotGoalFiles('m1', g.id);
+    store.appendUserMessage('m1', g.id, 'Third note', '2026-12-01T10:03:00Z');
+    const three = store.snapshotGoalFiles('m1', g.id);
+
+    store.restoreGoalFiles('m1', g.id, two);
+    expect(store.allMessages('m1', g.id)).toHaveLength(2);
+    // Same length text, so the old end is still a newline: only the restore can say it changed.
+    store.restoreGoalFiles('m1', g.id, { chat: three.chat!.replace('First note', 'Fixed note') });
+    expect(store.allMessages('m1', g.id).map((m) => m.kind === 'user' && m.text)).toEqual(['Fixed note', 'Second note', 'Third note']);
+  });
+
+  it('never keeps a chat that ends mid-line', () => {
+    const g = store.create('m1', { title: 'Partial chat' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'Only note', '2026-12-01T10:01:00Z');
+    const path = join(store.goalDir('m1', g.id), 'chat.ndjson');
+    writeFileSync(path, readFileSync(path, 'utf8').trimEnd());
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(parse.mock.calls.filter(([text]) => typeof text === 'string' && text.includes('"kind":"user"'))).toHaveLength(2);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('persists independent compaction refusals and retry tokens without touching existing rules', () => {

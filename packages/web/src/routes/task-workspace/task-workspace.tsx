@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import {
   LayoutGridIcon,
   LoaderCircleIcon,
@@ -13,10 +14,11 @@ import { useLocation, useNavigationType, useParams } from 'react-router'
 
 import { ManagerBackLink } from '@/routes/manager/manager-back-link'
 import { ApiError } from '@/api/client'
-import { useHealth, useMarkRunSeen, useRun, useRunArtifacts } from '@/api/queries'
+import { queryKeys, useHealth, useMarkRunSeen, useRun, useRunArtifacts } from '@/api/queries'
 import { useRunHistory } from '@/api/run-history'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
+import { StillLoading, useOpenFeedback } from '@/components/open-feedback'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -108,6 +110,10 @@ export type TaskArrangement = ComponentType<{ run: ApiRun; deepLinkView?: ViewId
 export function TaskWorkspaceRoute({ view, arrangement: Arrangement }: { view?: ViewId; arrangement?: TaskArrangement }) {
   const { id } = useParams<{ id: string }>()
   const run = useRun(id)
+  const queryClient = useQueryClient()
+  // A refetch joins a first load still in flight; a reset drops it and asks again.
+  const resetRun = useCallback(() => queryClient.resetQueries({ queryKey: queryKeys.runs.detail(id ?? '') }), [queryClient, id])
+  const { slow: slowRun, retry: retryRun } = useOpenFeedback(run.isPending, resetRun)
 
   // The read receipt, moved here from the Session route (#unread-done-items, #775): visiting the
   // task marks it read even when no Chat column is showing.
@@ -133,6 +139,15 @@ export function TaskWorkspaceRoute({ view, arrangement: Arrangement }: { view?: 
     id,
   ])
 
+  // A record that never arrives must not hold the page on a skeleton (a task mid-start or mid-switch).
+  if (run.isPending && slowRun) {
+    return (
+      <div data-route="task-workspace" className="flex min-h-full flex-col">
+        <div className="px-4"><ManagerBackLink runId={id ?? ''} /></div>
+        <StillLoading onRetry={retryRun} message="Still loading this task — it may be starting or switching agents." className="flex-1 px-4" />
+      </div>
+    )
+  }
   if (run.isPending) return <DeepLinkLoading view={view} />
 
   if (run.isError) {
@@ -993,7 +1008,11 @@ export function ConversationColumn({
     [history.currentEvents, run.status, run.runner, run.asks],
   )
   useRunRecordReconcile(run, history.visibleEvents)
+  const { slow: slowHistory, retry: retryHistory } = useOpenFeedback(history.isPending, history.jumpToLatest)
 
+  if (history.isPending && slowHistory) {
+    return <StillLoading onRetry={retryHistory} message={`Still loading this task's transcript — the task is ${run.status}.`} className="h-full px-4" />
+  }
   if (history.isPending) return <ThreadLoading />
 
   // Inline code naming a task file or commit opens beside the chat; classified on first hover and

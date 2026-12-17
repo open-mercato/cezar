@@ -117,6 +117,44 @@ describe('WorkspaceSemaphore', () => {
     expect([...sem.accountHolds().deadline]).toEqual(['codex:work'])
   })
 
+  it('a hold-change pass sums the holds once for every participant, and reads live again after it', () => {
+    const sem = new WorkspaceSemaphore();
+    let asked = 0;
+    let holding = ['claude:default'];
+    const seen: string[][] = [];
+    for (let i = 0; i < 4; i += 1) {
+      sem.register({
+        ...participant(0),
+        accountHolds: () => { asked += 1; return { deadline: new Set(holding), inFlight: new Set<string>() }; },
+        refreshQueueReasons: () => { seen.push([...sem.accountHolds().deadline]); seen.push([...sem.accountHolds().deadline]); },
+      });
+    }
+    sem.notifyAccountHoldsChanged();
+    // Once per participant for the pass, not once per participant per read (4 × 8 before).
+    expect(asked).toBe(4);
+    expect(seen).toHaveLength(8);
+    expect(seen.every((keys) => keys.join() === 'claude:default')).toBe(true);
+    holding = ['codex:work'];
+    expect([...sem.accountHolds().deadline]).toEqual(['codex:work']);
+  })
+
+  it('a hold that changes mid-pass is read live by the rest of that pass', () => {
+    const sem = new WorkspaceSemaphore();
+    let holding = ['claude:default'];
+    const seen: string[] = [];
+    sem.register({
+      ...participant(0),
+      accountHolds: () => ({ deadline: new Set(holding), inFlight: new Set<string>() }),
+      refreshQueueReasons: () => {
+        seen.push([...sem.accountHolds().deadline].join());
+        if (holding[0] === 'claude:default') { holding = ['codex:work']; sem.notifyAccountHoldsChanged(); }
+      },
+    });
+    sem.register({ ...participant(0), refreshQueueReasons: () => { seen.push([...sem.accountHolds().deadline].join()); } });
+    sem.notifyAccountHoldsChanged();
+    expect(seen).toEqual(['claude:default', 'codex:work']);
+  })
+
 
   it('busy() sums every registered participant; unregister stops counting', () => {
     const sem = new WorkspaceSemaphore();

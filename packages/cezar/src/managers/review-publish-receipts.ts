@@ -34,6 +34,7 @@ import { openAsk } from './questions.ts';
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>;
 type Attempt = Exclude<ReviewPublishReceipt, { status: 'discarded' | 'redone' }>;
 type Failed = Extract<Attempt, { status: 'failed' }>;
+export type Revising = Failed & { revising: NonNullable<Failed['revising']> };
 type SettledReview = Extract<ReviewPublishReceipt, { status: 'posted' | 'discarded' }>;
 export type ReviewReceiptScope = { managerId: string; goalId?: string; messageId: string };
 type Scope = ReviewReceiptScope;
@@ -48,12 +49,18 @@ export type ReviewPostingOutcome = { reviewUrl: string; submittedAt?: string; th
   forgeCommentId?: number;
   redoHeadSha?: string;
   canPostComment?: true;
+  staleComments?: string[];
+  headMoved?: true;
+  staleUnsure?: true;
 };
 export type ApprovedReview = { receipt: Attempt; answer: string; preview: QuestionPreview; requireCurrentHead?: true };
 /** Approves just this saved draft and answer. A string is a refusal shown on the receipt. */
 export type AuthorizeReview = ((approved: ApprovedReview) => Promise<string | undefined>) & { queued?: true };
 export const REVIEW_SESSION_UNAVAILABLE = 'Your computer is unavailable to publish this review. Your selection is still on this card.';
 export type ReviewTargetHint = { number?: number | undefined; url?: string | undefined; headSha?: string | undefined };
+export type ReviseCard = { candidates: string[]; preview: QuestionPreview; cardId?: string | undefined; projectIds: string[] };
+export type RevisionStart = { task: string; headSha: string; started?: true } | { error: string };
+export type RevisionState = { preview: QuestionPreview; requestId?: string } | { error: string } | undefined;
 export type ReviewBinding = { prUrl: string; headSha: string; projectId?: string | undefined; reviewer?: string; liveHead?: true };
 
 export interface ReviewPublishDeps {
@@ -73,7 +80,10 @@ export interface ReviewPublishDeps {
   locate?(scope: Scope, hint: ReviewTargetHint, projectHint?: string): Promise<ReviewBinding | { error: string }>;
   publish?(scope: Scope, approved: ApprovedReview, exactApproval: () => boolean): Promise<ReviewPostingOutcome>;
   reconcile?(scope: Scope, receipt: Attempt): Promise<ReviewPostingOutcome | undefined>;
-  redo?(scope: Scope, receipt: Failed, exactApproval: () => boolean): Promise<{ headSha: string } | { error: string }>;
+  /** Revise (item-c419f8): continue the card's review task, or start one, at the PR's current head. */
+  redo?(scope: Scope, receipt: Failed, exactApproval: () => boolean, card: ReviseCard): Promise<RevisionStart>;
+  /** The running revision: its review task's new preview, a failure, or undefined while it works. */
+  revision?(scope: Scope, receipt: Revising): Promise<RevisionState>;
   deliver?(scope: Scope, receipt: Attempt, answer: string, instructions: string): Promise<{ refused: string } | undefined>;
   evidence?(scope: Scope, receipt: Attempt): Promise<Evidence>;
   verify?(receipt: Attempt, url: string): Promise<string | undefined>;
@@ -84,6 +94,7 @@ export interface ReviewPublishDeps {
 const RESULT_LIMIT_MS = 15 * 60_000;
 const UNCERTAIN = 'The posting result could not be confirmed. Check GitHub before posting again.';
 const QUESTION_CLOSED = { error: 'This review card is closed. Open the latest card.', status: 409 } as const;
+const REVISING = { error: 'The comments are being revised for the new changes. This card comes back here when they are ready.', status: 409 } as const;
 const TASK_STOPPED_ASKING = 'The task is no longer asking about these drafts. Redo the review to post again.';
 type DraftSource = { from: 'workspace' | 'task' | 'card'; preview: QuestionPreview };
 
@@ -122,6 +133,19 @@ function exactDraft(a: QuestionPreview, b: QuestionPreview) {
     previewItemIds(preview), preview.items?.map(({ file, line, side, body }) => [file, line, side, body]) ?? [],
   ]);
   return identity(a) === identity(b);
+}
+
+/** Every review task the card names, most specific first: the receipt's, the preview's, the card's links, the turn's quoted tasks. */
+export function reviseCandidates(message: Assistant): string[] {
+  const receipt = message.reviewPublishReceipt;
+  const named = [
+    receipt && 'report' in receipt ? receipt.report : undefined,
+    receipt && 'reviewer' in receipt ? receipt.reviewer : undefined,
+    message.ask?.preview?.report,
+    ...(message.ask?.about ?? []).flatMap((ref) => 'task' in ref ? [ref.task] : []),
+    ...(message.sourceTasks ?? []).map((ref) => `${ref.projectId}/${ref.runId}`),
+  ];
+  return [...new Set(named.filter((ref): ref is string => !!ref && /^[^/\s]+\/[^/\s]+$/.test(ref)))];
 }
 
 function receiptOf(message: ManagerMessage | undefined) {
@@ -512,6 +536,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (!(await belongsToGoal(scope))) return { error: 'Review question not found in this goal.', status: 404 };
     const existing = receiptOf(stored(scope));
     if (input.operation === 'submit') {
+      if (existing?.reviewPublishReceipt.status === 'failed' && existing.reviewPublishReceipt.revising) return REVISING;
       if (existing && input.replaceAttemptId === undefined) {
         return existing.askAnswer === input.answer ? { message: existing } : settledAttempt(existing.reviewPublishReceipt);
       }
@@ -524,19 +549,27 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (input.operation === 'check') return refresh(scope, true);
     if (receipt.status !== 'failed' || !receipt.retryable || existing.askAnswer === undefined) return { message: existing };
     if (input.operation === 'redo') {
+      if (receipt.revising) return { message: existing };
       const preview = existing.ask?.preview;
-      if (!authorize || !deps.redo || !receipt.redoHeadSha || !preview) {
-        return { error: 'The new commit could not be verified. Open the pull request to check its status.', status: 409 };
-      }
+      if (!authorize || !deps.redo) return { error: 'Revising needs the cockpit that holds the review task. Open the card there.', status: 409 };
+      if (!preview) return { error: 'This card lost its review drafts. Open the latest card.', status: 409 };
       const saved = JSON.stringify(existing);
       const exactApproval = () => JSON.stringify(receiptOf(stored(scope))) === saved;
       const refusal = await authorize({ receipt, answer: existing.askAnswer, preview });
       if (refusal) return { error: refusal, status: 409 };
       if (!exactApproval()) return QUESTION_CLOSED;
-      const result = await deps.redo(scope, receipt, exactApproval);
-      if ('error' in result) return { error: result.error, status: 409 };
-      return update(scope, receipt.attemptId, () => ({ ...attemptBase(receipt), status: 'redone', newHeadSha: result.headSha }));
+      const projectIds = [...new Set([receipt.projectId, ...reviseCandidates(existing).map((ref) => ref.split('/')[0]!)]
+        .filter((id): id is string => !!id))];
+      const result = await deps.redo(scope, receipt, exactApproval, {
+        candidates: reviseCandidates(existing), preview, cardId: existing.ask?.id, projectIds,
+      }).catch((error: unknown) => ({ error: `Revise failed: ${error instanceof Error ? error.message : String(error)}` }));
+      const { revisionError: _previous, ...rest } = receipt;
+      if ('error' in result) return update(scope, receipt.attemptId, () => ({ ...rest, revisionError: result.error.slice(0, 600) }));
+      return update(scope, receipt.attemptId, () => ({ ...rest, revising: {
+        task: result.task, since: new Date(now()).toISOString(), headSha: result.headSha, ...(result.started ? { started: true as const } : {}),
+      } }));
     }
+    if (receipt.revising) return REVISING;
     if (input.operation === 'post-comment') {
       if (!authorize || !deps.publish || receipt.failure !== 'closed' || !receipt.canPostComment || !existing.ask?.preview) {
         return { error: 'This selection cannot be posted as a comment. Open the pull request.', status: 409 };
@@ -563,6 +596,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       return receipt.attemptId && receipt.taskQuestionKey && !receipt.taskQuestionSettled
         ? settleLinkedAsk(scope, receipt) : { message: existing };
     }
+    if (receipt.status === 'failed' && receipt.revising) return revision(scope, existing, receipt as Revising);
     if (receipt.status === 'failed' && receipt.retryable) return { message: existing };
     if (receipt.status === 'posted' && (!explicitly || (!receipt.threads?.unconfirmed.length && receipt.submittedAt))) {
       return receipt.taskQuestionKey && !receipt.taskQuestionSettled ? settleLinkedAsk(scope, receipt) : { message: existing };
@@ -591,6 +625,24 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       ?? error ?? (result || now() - Date.parse(receipt.startedAt) >= RESULT_LIMIT_MS ? UNCERTAIN : undefined);
     if (!failure || (receipt.status === 'failed' && receipt.error === failure.slice(0, 600))) return { message: existing };
     return update(scope, receipt.attemptId, () => ({ ...receipt, status: 'failed', error: failure.slice(0, 600), retryable: false }));
+  }
+
+  /** A landed revision replaces the card's drafts in place and reopens it; a failed one offers Revise again (item-c419f8). */
+  async function revision(scope: Scope, existing: Assistant & { reviewPublishReceipt: ReviewPublishReceipt }, receipt: Revising): Promise<Reply> {
+    const state = await deps.revision?.(scope, receipt)
+      .catch((error: unknown) => ({ error: `The revision could not be read: ${error instanceof Error ? error.message : String(error)}` }));
+    if (!state) return { message: existing };
+    const current = receiptOf(stored(scope));
+    if (!current || JSON.stringify(current.reviewPublishReceipt) !== JSON.stringify(receipt)) return current ? { message: current } : QUESTION_CLOSED;
+    const { revising: _revising, ...rest } = receipt;
+    if ('error' in state) return update(scope, receipt.attemptId, () => ({ ...rest, revisionError: state.error.slice(0, 600) }));
+    if (!current.ask) return QUESTION_CLOSED;
+    const { askAnswer: _answer, reviewPublishReceipt: _receipt, reviewPublishAdvanced: _advanced, askClosed: _closed, askStale: _stale, ...card } = current;
+    const task = receipt.revising.task;
+    const about = [...(current.ask.about ?? []).filter((ref) => !('task' in ref)), { task, ...(state.requestId ? { ask: state.requestId } : {}) }];
+    const preview = { ...state.preview, report: task, reviewHeadSha: state.preview.reviewHeadSha ?? receipt.revising.headSha,
+      ...(state.preview.prUrl ?? current.ask.preview?.prUrl ? { prUrl: state.preview.prUrl ?? current.ask.preview?.prUrl } : {}) };
+    return { message: deps.persist(scope, { ...card, ask: { ...current.ask, about, preview } }) };
   }
 
   async function refresh(scope: Scope, explicitly = false): Promise<Reply> {
@@ -630,12 +682,13 @@ export function unconfirmedReviewReceiptIds(messages: readonly ManagerMessage[])
     if (message.kind === 'assistant' && message.reviewPublishReceipt) latest.set(message.id, message.reviewPublishReceipt);
   }
   return [...latest].flatMap(([id, receipt]) =>
-    receipt.status === 'posting' || (receipt.status === 'failed' && !receipt.retryable) ? [id] : []);
+    receipt.status === 'posting' || (receipt.status === 'failed' && (!receipt.retryable || receipt.revising)) ? [id] : []);
 }
 
 function attemptBase(attempt: Exclude<Attempt, { status: 'posted' }>) {
   if (attempt.status === 'posting') return attempt;
   const { error: _error, retryable: _retryable, forgeReviewId: _review, forgeCommentId: _comment, failure: _failure,
-    redoHeadSha: _head, canPostComment: _commentAllowed, ...base } = attempt;
+    redoHeadSha: _head, canPostComment: _commentAllowed, staleComments: _stale, headMoved: _moved, staleUnsure: _unsure,
+    revising: _revising, revisionError: _revisionError, ...base } = attempt;
   return base;
 }

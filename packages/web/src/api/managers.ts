@@ -9,6 +9,7 @@ import {
   type GoalReviewReceiptResponse,
   type ManagerDeltaEvent,
   type ManagerActionDecisionInput,
+  type ManagerResolveConflictsInput,
   type ManagerConnectorsResponse,
   type ManagerMemoryResponse,
   type PutManagerMemoryInput,
@@ -277,6 +278,17 @@ export async function decideManagerAction(id: string, actionId: string, decision
     }, decision === 'approve' && opts?.mergeMethod ? desktopForgeOptions()
       : decision !== 'approve' && !opts?.onlyIfStale ? relayForgeOptions() : undefined),
     managerPath(id, `/actions/${encodeURIComponent(actionId)}/decision`),
+  )
+}
+
+/** A merge card's Resolve conflicts: start it, retry it, or change Merge when resolved. */
+export async function resolveManagerConflicts(id: string, actionId: string, input: ManagerResolveConflictsInput) {
+  return unwrap(
+    await managers()[':id'].actions[':actionId']['resolve-conflicts'].$post({
+      param: { ...managerParam(id), actionId: encodeURIComponent(actionId) },
+      json: input,
+    }, input.mergeWhenResolved ? desktopForgeOptions() : undefined),
+    managerPath(id, `/actions/${encodeURIComponent(actionId)}/resolve-conflicts`),
   )
 }
 

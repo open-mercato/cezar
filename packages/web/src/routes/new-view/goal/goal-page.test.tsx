@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { actionMessage, assistantMessage, managerFixture, userMessage } from '@/routes/manager/manager-fixtures'
 import { ApiError } from '@/api/client'
-import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+import { scrollWithin } from '@/lib/scroll-within'
+import { getApiScope, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import type { GoalSummary, GoalTask } from './goal-data'
 import type { Decision } from './goal-reply'
@@ -23,12 +24,15 @@ const mocks = vi.hoisted(() => ({
   tasks: null as GoalTask[] | null,
   send: vi.fn(async (): Promise<unknown> => ({})),
   detailError: null as ApiError | null,
+  detailPending: false,
+  listGoals: undefined as GoalSummary[] | undefined,
   refetch: vi.fn(),
   skipped: [] as unknown[],
   messagesPending: false,
   refetchMessages: vi.fn(async () => ({})),
   routine: false,
   goalRoutine: false,
+  goalProjects: [] as Array<{ id: string; name: string }>,
   goalRoutineWhen: 'Every hour',
   markDone: vi.fn(),
 }))
@@ -40,14 +44,18 @@ const tasks: GoalTask[] = [{
   lastActivityAt: '2026-11-10T10:00:00.000Z', createdAt: '2026-11-01T10:00:00.000Z',
 }]
 
+vi.mock('@/lib/scroll-within', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/scroll-within')>()
+  return { ...actual, scrollWithin: vi.fn(actual.scrollWithin) }
+})
 vi.mock('../new-view-shell', () => ({
   useNewViewPhone: () => mocks.phone,
   NewViewPage: ({ title, subtitle, leading, actions, children, hideHeader }: { title?: ReactNode; subtitle?: ReactNode; leading?: ReactNode; actions?: ReactNode; children?: ReactNode; hideHeader?: boolean }) => <div>{hideHeader ? null : <><span data-slot="page-leading">{leading}</span><h1>{title}</h1>{subtitle}{actions}</>}{children}</div>,
 }))
 vi.mock('./goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useGoalList: () => ({ goals: [goal, otherGoal], available: true, loading: false, error: null }),
-  useGoalDetail: () => ({
+  useGoalList: () => ({ goals: mocks.listGoals ?? [goal, otherGoal], available: true, loading: false, error: null }),
+  useGoalDetail: () => mocks.detailPending ? { isPending: true, isError: false, error: null, isFetching: true, refetch: mocks.refetch, data: undefined } : ({
     isPending: false,
     isError: Boolean(mocks.detailError),
     error: mocks.detailError,
@@ -109,6 +117,23 @@ vi.mock('./goal-task-view', () => ({
     </div>
   ),
 }))
+// The real GoalTaskView's project-list wait (below): a list held by the test, and a workspace stub
+// that says which API scope it was mounted under.
+const projectList = vi.hoisted(() => ({ held: false, data: undefined as undefined | { projects: unknown[]; bootProject: string } }))
+vi.mock('@/api/queries', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/queries')>()
+  return {
+    ...actual,
+    useProjects: (...args: Parameters<typeof actual.useProjects>) => {
+      const real = actual.useProjects(...args)
+      return projectList.held ? { ...real, data: projectList.data, isError: false } : real
+    },
+  }
+})
+vi.mock('@/routes/task-workspace/task-workspace', async () => {
+  const { useProjectScope } = await import('@/api/project-scope-context')
+  return { TaskWorkspaceRoute: () => <div data-testid="scoped-task" data-scope={useProjectScope().projectId ?? 'unscoped'} /> }
+})
 vi.mock('@/routes/manager/manager-avatar', () => ({
   ManagerAvatar: ({ avatar }: { avatar: number }) => <span data-slot="manager-avatar" data-avatar={avatar} />,
 }))
@@ -129,7 +154,7 @@ vi.mock('@/api/attention-skips', async (importOriginal) => {
 // A routine filed under g1 when mocks.goalRoutine is set; nothing otherwise.
 vi.mock('../routines-source', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useWorkspaceRoutines: () => ({ loading: false, routines: mocks.goalRoutine ? [{
+  useWorkspaceRoutines: () => ({ loading: false, automationsOff: false, projects: mocks.goalProjects, routines: mocks.goalRoutine ? [{
     id: 'job:j1', title: 'Nightly sweep', source: { kind: 'job', managerId: 'ws', job: { id: 'j1', name: 'Nightly sweep', prompt: 'p', everyMinutes: 60, enabled: true } },
     goalId: 'g1', on: true, pausedWithGoal: false, pending: false, when: mocks.goalRoutineWhen, what: { kind: 'ask', prompt: 'p' }, report: 'every',
     whenValue: { k: 'every', minutes: 60 }, raw: 'every 60m', triggerKind: 'schedule', runs7d: 0, runs: [], canRunNow: true,
@@ -148,9 +173,12 @@ afterEach(() => {
   mocks.decisions = []
   mocks.messages = []
   mocks.detailError = null
+  mocks.detailPending = false
+  mocks.listGoals = undefined
   mocks.skipped = []
   mocks.messagesPending = false
   mocks.goalRoutine = false
+  mocks.goalProjects = []
   mocks.goalRoutineWhen = 'Every hour'
   mocks.refetchMessages.mockClear()
   mocks.refetch.mockReset()
@@ -237,6 +265,98 @@ describe('GoalPage layout (item-937413)', () => {
     // Clipped, never a hidden scroll box that scrollIntoView could move (item-fd376e).
     expect(layout.className).toContain('overflow-clip')
     expect(layout.className).not.toContain('overflow-hidden')
+  })
+})
+
+describe('GoalPage while its detail still loads', () => {
+  afterEach(() => { mocks.tasks = null })
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+  const tree = () => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+        <Routes>
+          <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+  const page = () => render(tree())
+
+  it('draws the header and chat from the workspace list, with the checklist as a skeleton', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    page()
+    expect(screen.getByRole('heading', { name: 'Ship it' })).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-composer"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-checklist-loading"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-checklist"]')).toBeNull()
+    expect(screen.queryByRole('status', { name: 'Loading goal…' })).toBeNull()
+  })
+
+  it('offers no starter prompts and shows placeholders until it knows which tasks run, then offers them', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    mocks.tasks = []
+    const view = page()
+    expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-starter-chip"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-tasks-loading"]')).toBeTruthy()
+    // The detail lands with nothing running: the same page now offers the starters.
+    mocks.detailPending = false
+    view.rerender(tree())
+    expect(document.querySelector('[data-slot="goal-tasks-loading"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeTruthy()
+    expect(document.querySelectorAll('[data-slot="goal-starter-chip"]').length).toBeGreaterThan(0)
+  })
+
+  it('does not save the panel choice as if the goal had no tasks', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    page()
+    const toggle = document.querySelector('[data-slot="goal-panel-toggle"]') as HTMLElement
+    fireEvent.click(toggle)
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(sessionStorage.getItem('cez-goal-panel:ws:g1')).toBeNull()
+  })
+
+  it('holds the goal-completion answer until it knows which items are still open', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    mocks.decisions = [actionMessage(9, { action: { type: 'complete-goal', goalTitle: 'Ship it', evidence: 'All shipped.' } })]
+    page()
+    expect((screen.getByRole('button', { name: 'Mark done' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Keep open' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('says the completion buttons wait on the goal, and drops the hint once it loads', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    mocks.decisions = [actionMessage(9, { action: { type: 'complete-goal', goalTitle: 'Ship it', evidence: 'All shipped.' } })]
+    // The list's copy still lists an open item the detail may settle: no warning from it.
+    mocks.listGoals = [{ ...goal, checklist: { mine: [{ id: 'todo-open', title: 'Write the synthetic note', done: false }] } } as unknown as GoalSummary]
+    const view = page()
+    const buttons = document.querySelector('[data-slot="goal-completion-buttons"]') as HTMLElement
+    expect(buttons.getAttribute('aria-busy')).toBe('true')
+    expect(within(buttons).getByText('Loading…')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-completion-warning"]')).toBeNull()
+    expect(within(buttons).getAllByRole('button').map((button) => button.textContent)).toEqual(['Mark done', 'Keep open'])
+    mocks.detailPending = false
+    view.rerender(tree())
+    const loaded = document.querySelector('[data-slot="goal-completion-buttons"]') as HTMLElement
+    expect(loaded.hasAttribute('aria-busy')).toBe(false)
+    expect(document.querySelector('[data-slot="goal-completion-loading"]')).toBeNull()
+    expect((screen.getByRole('button', { name: /Mark done/ }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('sketches the whole page, never a lone spinner, before the list knows the goal', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    mocks.listGoals = []
+    page()
+    expect(document.querySelector('[data-slot="goal-page-skeleton"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-checklist-loading"]')).toBeTruthy()
   })
 })
 
@@ -360,6 +480,26 @@ describe('GoalPage on a phone', () => {
     rerender(view())
     expect(screen.getByRole('heading', { name: 'This goal is gone' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
+  it('offers Add routine from the goal menu without adding an empty Routines section', async () => {
+    mocks.goalProjects = [{ id: 'sample', name: 'Sample project' }]
+    function Location() {
+      const { pathname, search } = useLocation()
+      return <output>{pathname}{search}</output>
+    }
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+      <MemoryRouter initialEntries={[{ pathname: '/ws/ws/goals/g1', state: { phoneGoalList: { kind: 'rail' }, phoneChecklistFrom: true } }]}>
+        <Routes>
+          <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+          <Route path="/ws/:workspaceId/routines" element={<Location />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>)
+    expect(document.querySelector('[data-slot="goal-panel-routines"]')).toBeNull()
+    fireEvent.pointerDown(document.querySelector('[data-slot="goal-more-menu"]')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Add routine' }))
+    expect(screen.getByRole('status').textContent).toBe('/ws/ws/routines?routine=new&goal=g1')
   })
 
   it('offers Rename and Merge into… from the goal more menu', async () => {
@@ -523,7 +663,7 @@ describe('GoalPage on a phone', () => {
     await waitFor(() => expect(document.querySelector('[data-slot="goal-done-checklist"] [data-slot="whats-left-item-todo-1"]')!.className).toContain('ring-2'))
   })
 
-  it.each([false, true])('a direct task entry goes back to the phone workspace or desktop goal chat (phone: %s)', (phone) => {
+  it.each([false, true])('a direct task entry goes back to the phone goals list or desktop goal chat (phone: %s)', (phone) => {
     mocks.phone = phone
     const manager = managerFixture({ id: 'ws' })
     const page = <GoalPage manager={manager} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
@@ -531,7 +671,7 @@ describe('GoalPage on a phone', () => {
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
         <MemoryRouter initialEntries={['/ws/ws/goals/g1/tasks/alpha/r1']}>
           <Routes>
-            <Route path="/ws/:workspaceId/chat" element={<p>Workspace chat</p>} />
+            <Route path="/ws/:workspaceId/goals" element={<p>Workspace goals</p>} />
             <Route path="/ws/:workspaceId/goals/:goalId" element={page} />
             <Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={page} />
           </Routes>
@@ -542,12 +682,13 @@ describe('GoalPage on a phone', () => {
     // Desktop keeps the goal chat beside the open branch (item-879fef); a phone gives the branch the screen.
     expect(Boolean(document.querySelector('[data-slot="goal-header"]'))).toBe(!phone)
     expect(Boolean(document.querySelector('[data-slot="goal-chat-side"]:not(.hidden) [data-slot="goal-transcript"]'))).toBe(!phone)
-    const title = screen.getByRole('link', { name: 'Back to the goal’s chat' })
+    // The Back link names where it goes: the goals list on a phone, the goal's chat on desktop.
+    const title = screen.getByRole('link', { name: phone ? 'Back to goals' : 'Back to the goal’s chat' })
     expect(document.querySelector('[data-slot="new-view-header"]')).toBeNull()
-    expect(title.getAttribute('href')).toBe(phone ? '/ws/ws/chat' : '/ws/ws/goals/g1')
+    expect(title.getAttribute('href')).toBe(phone ? '/ws/ws/goals' : '/ws/ws/goals/g1')
     fireEvent.click(title)
     expect(screen.queryByText('The task view')).toBeNull()
-    if (phone) expect(screen.getByText('Workspace chat')).toBeTruthy()
+    if (phone) expect(screen.getByText('Workspace goals')).toBeTruthy()
     else expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
   })
 
@@ -976,9 +1117,21 @@ describe('goal decision links', () => {
   it('scrolls only the transcript to a linked chat message, never the page around it (item-fd376e)', () => {
     mocks.messages = [{ id: 'u1', seq: 1, at: '2026-12-03T08:00:00.000Z', kind: 'user', text: 'A synthetic question.' }]
     render(page('#message-u1'))
-    expect(document.querySelector('[data-message-id="u1"]')).toBeTruthy()
+    const row = document.querySelector('[data-message-id="u1"]')!
+    expect(row).toBeTruthy()
+    expect(row.className).toContain('ring-2')
     // scrollIntoView also scrolls the shell's clipped boxes, which shifted the whole app.
     expect(HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled()
+  })
+
+  it('lands on a linked chat message once, then a new message does not pull the reader back to it', () => {
+    vi.mocked(scrollWithin).mockClear()
+    mocks.messages = [{ id: 'u1', seq: 1, at: '2026-12-03T08:00:00.000Z', kind: 'user', text: 'A synthetic question.' }]
+    const view = render(page('#message-u1'))
+    expect(scrollWithin).toHaveBeenCalledTimes(1)
+    mocks.messages = [...mocks.messages, { id: 'u2', seq: 2, at: '2026-12-03T08:01:00.000Z', kind: 'user', text: 'A follow-up.' }]
+    view.rerender(page('#message-u1'))
+    expect(scrollWithin).toHaveBeenCalledTimes(1)
   })
 
   it('waits for a late card and advances normally when that card closes', () => {
@@ -1356,6 +1509,41 @@ describe('GoalPage — new goal start Variant A', () => {
     expect(document.querySelector('[data-slot="goal-working-footer"]')).toBeTruthy()
   })
 
+  it('opens with the request where it was said and a calm planning line, without the purpose box (variant B)', () => {
+    const shown = goal as unknown as { purpose?: string }
+    shown.purpose = 'Leads get a short Monday digest.'
+    try {
+      const view = renderGoalPage()
+      expect(document.querySelector('[data-slot="goal-purpose"]')?.textContent).toBe('Leads get a short Monday digest.')
+      view.unmount()
+
+      mocks.messages = [{ id: 'req-1', seq: 1, at: '2026-10-31T10:00:00Z', kind: 'user', sourceTasks: [], text: 'Send leads a weekly digest', via: 'the workspace chat' }]
+      const queued = renderGoalPage({ workingGoalIds: ['g1'] })
+      expect(document.querySelector('[data-slot="manager-user-via"]')?.textContent).toBe('You, in the workspace chat')
+      expect(document.querySelector('[data-slot="goal-planning"]')?.textContent).toContain('Planning the first step')
+      // No summary yet: the purpose still says what the goal is.
+      expect(document.querySelector('[data-slot="goal-purpose"]')).toBeTruthy()
+      queued.unmount()
+
+      // A kickoff lost to a restart: nothing claims to be planning, and the purpose stays.
+      const lost = renderGoalPage()
+      expect(document.querySelector('[data-slot="manager-user-via"]')?.textContent).toBe('You, in the workspace chat')
+      expect(document.querySelector('[data-slot="goal-planning"]')).toBeNull()
+      expect(document.querySelector('[data-slot="goal-purpose"]')?.textContent).toBe('Leads get a short Monday digest.')
+      lost.unmount()
+
+      // The summary arrived: it carries the goal, so the purpose box steps aside.
+      mocks.messages = [
+        ...mocks.messages,
+        { id: 'reply-1', seq: 2, at: '2026-10-31T10:01:00Z', kind: 'assistant', turn: 'chat', sourceTasks: [], text: '**Goal:** Leads get a short Monday digest.', streaming: false, commands: [] },
+      ]
+      renderGoalPage()
+      expect(document.querySelector('[data-slot="goal-purpose"]')).toBeNull()
+    } finally {
+      delete shown.purpose
+    }
+  })
+
   it('renders opening brief startedTasks as live clickable chips, and a working line with no View task (item-879fef)', () => {
     mocks.tasks = [
       { projectId: 'proj-a', runId: 'r-start-1', linkedAt: 't', title: 'Build CSV export route', status: 'running', taskState: 'in_progress', workflow: 'quick-task', lastActivityAt: '2026-10-31T10:01:00Z', createdAt: '2026-10-31T10:01:00Z' },
@@ -1426,5 +1614,44 @@ describe('GoalPage — new goal start Variant A', () => {
     expect(starter).toBeTruthy()
     fireEvent.click(starter)
     await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ text: starter.textContent }))
+  })
+})
+
+describe('a goal task opened while the project list does not load', () => {
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    projectList.held = false
+    projectList.data = undefined
+  })
+
+  async function renderRealTaskView() {
+    const { GoalTaskView } = await vi.importActual<typeof import('./goal-task-view')>('./goal-task-view')
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = () => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1/tasks/proj-a/r-1']}>
+          <GoalTaskView projectId="proj-a" view={undefined} backTo="/ws/ws/goals/g1" />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    const view = render(tree())
+    return { rerender: () => view.rerender(tree()) }
+  }
+
+  it('opens the task scoped to its project after the wait, and keeps that scope when the list arrives late', async () => {
+    projectList.held = true
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const view = await renderRealTaskView()
+    expect(screen.getByText('Loading task…')).toBeTruthy()
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_000) })
+    const task = await screen.findByTestId('scoped-task')
+    expect(task.getAttribute('data-scope')).toBe('proj-a')
+    // The list arrives naming this as the boot project: the open task is not re-scoped under the reader.
+    projectList.data = { projects: [], bootProject: 'proj-a' }
+    act(() => view.rerender())
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    expect(screen.getByTestId('scoped-task')).toBe(task)
+    expect(getApiScope()).toBe('proj-a')
   })
 })

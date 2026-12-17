@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -33,6 +33,7 @@ import {
   type PutManagerMemoryInput,
   type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
+  OPENING_BRIEF_ID_PREFIX,
 } from '@open-mercato/cezar-contract';
 import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
@@ -74,6 +75,14 @@ const goalsFileSchema = z
 interface GoalRow {
   raw: Record<string, unknown>;
   goal?: Goal;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
 }
 
 function mergeGoalRow(row: GoalRow): Record<string, unknown> {
@@ -198,8 +207,8 @@ function planMemoryCarry(
 
 /** The schema caps (`goalSchema`): a write past them would make the goal unreadable. */
 /** Id of a goal's server-seeded opening brief (Variant A, #2779). */
-export const openingBriefId = (): string => `opening-brief:${randomUUID()}`;
-export const isOpeningBriefId = (id: string): boolean => id.startsWith('opening-brief:');
+export const openingBriefId = (): string => `${OPENING_BRIEF_ID_PREFIX}${randomUUID()}`;
+export const isOpeningBriefId = (id: string): boolean => id.startsWith(OPENING_BRIEF_ID_PREFIX);
 
 export const GOAL_TASK_REFS_MAX = 2000;
 export const GOAL_ROUTINE_REFS_MAX = 500;
@@ -362,15 +371,38 @@ export class GoalsStore {
     }
   }
 
+  /** Parsed goals.json per workspace, reused while the file is unchanged: a goal page, the goal
+   *  list and every followed task's change read it many times a second. Writes replace the file
+   *  (tmp + rename), so its identity changes with every save. Callers never mutate a goal in place
+   *  (`mutate` and `sameGoal` already rely on that); tests freeze the cached rows to keep it so. */
+  private readonly rowsCache = new Map<string, { signature: string; read: { file: Record<string, unknown>; rows: GoalRow[]; corrupt: false } }>();
+
   private readRows(managerId: string): { file: Record<string, unknown>; rows: GoalRow[]; corrupt: boolean } {
     const path = this.goalsPath(managerId);
-    if (!existsSync(path)) return { file: { version: 1 }, rows: [], corrupt: false };
+    // One descriptor for the signature and the content, so both describe the same file.
+    let fd: number;
+    try {
+      fd = openSync(path, 'r');
+    } catch (error) {
+      this.rowsCache.delete(path);
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { file: { version: 1 }, rows: [], corrupt: false };
+      this.warnOnce(`[cezar] ${path} is unreadable; goals start empty`);
+      return { file: { version: 1 }, rows: [], corrupt: true };
+    }
+    let signature: string;
     let parsed: z.infer<typeof goalsFileSchema>;
     try {
-      parsed = goalsFileSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
+      const stat = fstatSync(fd);
+      signature = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+      const hit = this.rowsCache.get(path);
+      if (hit?.signature === signature) return hit.read;
+      this.rowsCache.delete(path);
+      parsed = goalsFileSchema.parse(JSON.parse(readFileSync(fd, 'utf8')));
     } catch {
       this.warnOnce(`[cezar] ${path} is unreadable; goals start empty`);
       return { file: { version: 1 }, rows: [], corrupt: true };
+    } finally {
+      closeSync(fd);
     }
     const { goals, ...file } = parsed;
     const rows = goals.flatMap((entry): GoalRow[] => {
@@ -379,7 +411,9 @@ export class GoalsStore {
       if (!result.success) this.warnOnce(`[cezar] ${path}: skipped an invalid goal entry`);
       return [{ raw: entry as Record<string, unknown>, ...(result.success ? { goal: dedupeGoalChecklist(result.data) } : {}) }];
     });
-    return { file: { version: 1, ...file }, rows, corrupt: false };
+    const read = { file: { version: 1, ...file }, rows, corrupt: false as const };
+    this.rowsCache.set(path, { signature, read: process.env.VITEST ? deepFreeze(read) : read });
+    return read;
   }
 
   list(managerId: string): Goal[] {
@@ -1204,8 +1238,12 @@ export class GoalsStore {
         const newRef: GoalRoutineRef =
           input.kind === 'manager-job'
             ? { kind: 'manager-job', jobId: input.jobId, linkedAt: at }
-            : { kind: 'automation', projectId: input.projectId, automationId: input.automationId, linkedAt: at };
-        const routineRefs = existing ? goal.routineRefs : [...filtered, newRef];
+            : { kind: 'automation', projectId: input.projectId, automationId: input.automationId, ...(input.projectIds?.length ? { projectIds: input.projectIds } : {}), linkedAt: at };
+        // Re-linking a routine that now covers more projects refreshes the projects its tasks start in.
+        const refreshed = existing && newRef.kind === 'automation' && newRef.projectIds
+          ? goal.routineRefs.map((ref) => (routineIdOf(ref) === rid ? { ...ref, projectIds: newRef.projectIds } : ref))
+          : undefined;
+        const routineRefs = refreshed ?? (existing ? goal.routineRefs : [...filtered, newRef]);
         target = { ...goal, routineRefs, updatedAt: at };
         return target;
       });
@@ -1339,29 +1377,61 @@ export class GoalsStore {
   // ---- goal chat (append-only NDJSON of ManagerMessage + in-memory live overlay) ------------
 
   allMessages(managerId: string, goalId: string): ManagerMessage[] {
-    const byId = new Map<string, ManagerMessage>();
-    const path = this.chatPath(managerId, goalId);
-    if (existsSync(path)) {
-      try {
-        const lines = readFileSync(path, 'utf8').split('\n');
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          try {
-            const parsed = managerMessageSchema.safeParse(JSON.parse(line));
-            if (parsed.success) byId.set(parsed.data.id, parsed.data);
-          } catch {
-            // skip unreadable line
-          }
-        }
-      } catch {
-        // return live messages if disk read fails
-      }
-    }
+    const byId = new Map(this.diskMessages(this.chatPath(managerId, goalId)));
     const prefix = this.livePrefix(managerId, goalId);
     for (const [key, live] of this.live) {
       if (key.startsWith(prefix)) byId.set(live.id, live);
     }
     return [...byId.values()].sort((a, b) => a.seq - b.seq);
+  }
+
+  /** Parsed chat lines per file, reused while the file is unchanged and extended by its appended
+   *  tail: attention builds read every open goal's chat many times a minute. */
+  private readonly chatCache = new Map<string, { ino: number; size: number; mtimeMs: number; byId: Map<string, ManagerMessage> }>();
+
+  private diskMessages(path: string): Map<string, ManagerMessage> {
+    // Identity and contents come from one descriptor, so they describe the same file.
+    let fd: number;
+    try { fd = openSync(path, 'r'); } catch { this.chatCache.delete(path); return new Map(); }
+    const hit = this.chatCache.get(path);
+    let stat;
+    let text: string | undefined;
+    let complete = true;
+    let byId = new Map<string, ManagerMessage>();
+    try {
+      stat = fstatSync(fd);
+      if (hit && hit.ino === stat.ino && hit.size === stat.size && hit.mtimeMs === stat.mtimeMs) return hit.byId;
+      if (hit && hit.ino === stat.ino && stat.size > hit.size && hit.size > 0) {
+        // The cached part must still end where it did: a rewrite in place reads whole.
+        const buf = Buffer.alloc(stat.size - hit.size + 1);
+        const read = readSync(fd, buf, 0, buf.length, hit.size - 1);
+        if (read === buf.length && buf[0] === 0x0a) { text = buf.subarray(1).toString('utf8'); byId = new Map(hit.byId); }
+      }
+      if (text === undefined) {
+        const whole = Buffer.alloc(stat.size);
+        const read = readSync(fd, whole, 0, whole.length, 0);
+        text = whole.subarray(0, read).toString('utf8');
+        complete = read === whole.length;
+      }
+    } catch {
+      this.chatCache.delete(path);
+      return new Map(); // live messages only when the disk read fails
+    } finally {
+      closeSync(fd);
+    }
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const parsed = managerMessageSchema.safeParse(JSON.parse(line));
+        if (parsed.success) byId.set(parsed.data.id, parsed.data);
+      } catch {
+        // skip unreadable line
+      }
+    }
+    // Only a file ending on a line boundary is safe to extend from its size later.
+    if (complete && (text.endsWith('\n') || text.length === 0)) this.chatCache.set(path, { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, byId });
+    else this.chatCache.delete(path);
+    return byId;
   }
 
   message(managerId: string, goalId: string, messageId: string): ManagerMessage | undefined {
@@ -1451,6 +1521,7 @@ export class GoalsStore {
 
   /** Restore raw goal chat & memory files on disk (used on move & undo). */
   restoreGoalFiles(managerId: string, goalId: string, files: { chat?: string; memory?: string }): void {
+    this.chatCache.delete(this.chatPath(managerId, goalId));
     const prefix = this.livePrefix(managerId, goalId);
     for (const key of this.live.keys()) {
       if (key.startsWith(prefix)) this.live.delete(key);

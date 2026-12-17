@@ -300,6 +300,9 @@ export const runRecordSchema = z.object({
   /** Account/workflow confirmed for a composer-scheduled start (#1340); checked at launch. */
   deferredBinding: deferredBindingSchema.optional(),
   queueWaitReason: queueWaitReasonSchema.optional(),
+  /** Set when the user Continued this run from a settled state (review, done, failed,
+   *  cancelled): it resumes old work, so it no longer holds its automation's schedule. */
+  continuedFromSettledAt: z.string().optional(),
   /** Provenance for a task a scheduled automation launched (spec 2026-09-14). Its own key so a
    *  pre-schedule cezar strips it instead of failing the whole index on a missing `githubUrl`. */
   automationTrigger: z
@@ -681,6 +684,25 @@ export interface RunEvent {
 const ORPHAN_LAYOUT_GRACE_MS = 10 * 60_000;
 /** Every save rewrites the whole index, and a live run touches its record at event rate. */
 const SAVE_DEBOUNCE_MS = 1_000;
+
+/** One runs.json entry as written: its sort key and its serialized record. */
+interface IndexRow { createdAt: string; json: string }
+
+/** Which file runs.json is right now: a rename by any writer changes the inode. */
+function indexStamp(path: string): string | undefined {
+  try {
+    const stat = statSync(path);
+    return `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Byte-identical to `JSON.stringify` of the sorted records, from their serialized rows. */
+function serializeIndexRows(rows: Map<string, IndexRow>): string {
+  const sorted = [...rows].sort(([aId, a], [bId, b]) => b.createdAt.localeCompare(a.createdAt) || aId.localeCompare(bId));
+  return `[${sorted.map(([, row]) => row.json).join(',')}]`;
+}
 /** Statuses the run manager still acts on — a record in one of them must outlive pruning. */
 const LIVE_STATUSES: ReadonlySet<string> = new Set<RunStatus>(['queued', 'running', 'waiting']);
 
@@ -1430,6 +1452,9 @@ export class RunStore extends EventEmitter {
   private prOverflow = new Map<string, Set<string>>();
   /** Local snapshot at open/last successful save, for merging only our subsequent changes. */
   private persisted = new Map<string, string>();
+  /** The index exactly as this process last wrote it (rows serialized, file identity stamped).
+   *  While runs.json is still that write, a save skips re-reading and re-validating it. */
+  private lastWrite: { stamp: string; rows: Map<string, IndexRow> } | undefined;
   /** Records preserved unread — see `SalvagedRecord`. Keyed like `runs`; an id is in one or the other. */
   private readonly salvaged = new Map<string, SalvagedRecord>();
   /** Ids this process removed on purpose — see `forget`, which is the only thing that writes it. */
@@ -1584,12 +1609,7 @@ export class RunStore extends EventEmitter {
 
   /** Fresh durable evidence for receipt reconciliation; never replaces live in-memory runs. */
   listPersistedRuns(): RunRecord[] {
-    try {
-      return z.array(runRecordSchema).parse(JSON.parse(readFileSync(join(this.dataDir, 'runs.json'), 'utf8')));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw new Error('Could not read persisted runs to verify automation delivery.');
-    }
+    return listPersistedRunsIn(this.dataDir);
   }
 
   getRun(id: string): RunRecord | undefined {
@@ -2834,7 +2854,7 @@ export class RunStore extends EventEmitter {
 
   /** Startup sweep: artifacts and dispatch trees whose task is gone (spec
    *  2026-11-19-worktree-disk-usage). Never throws. */
-  sweepOrphanTaskFiles(): ReturnType<typeof sweepOrphanTaskFiles> {
+  async sweepOrphanTaskFiles(): ReturnType<typeof sweepOrphanTaskFiles> {
     // Behind an index that did not load in full (or is empty), every task looks gone: sweep nothing,
     // the same guard as the layout prune.
     const health = this.getIndexReadHealth();
@@ -2851,14 +2871,14 @@ export class RunStore extends EventEmitter {
       // A dispatch tree outlives its root while a member remains (they share CEZ_TREE_DIR).
       const tree = root ?? id;
       if (![...this.runs.values()].some((run) => run.id === tree || run.dispatch?.rootRunId === tree)) {
-        rmSync(join(this.dataDir, 'dispatch', tree), { recursive: true, force: true });
+        this.removeTreeInBackground(join(this.dataDir, 'dispatch', tree));
       }
       rmSync(this.eventsPath(id), { force: true });
-      rmSync(reviewPublishDir(this.dataDir, id), { recursive: true, force: true });
+      this.removeTreeInBackground(reviewPublishDir(this.dataDir, id));
       rmSync(this.handoffPath(id), { force: true }); // spec 007: the journal goes with the task
       this.removeTreeInBackground(this.imagesDir(id)); // agent screenshots
       this.removeTreeInBackground(artifactsDir(this.dataDir, id));
-      rmSync(prCheckoutDir(this.dataDir, id), { recursive: true, force: true });
+      this.removeTreeInBackground(prCheckoutDir(this.dataDir, id)); // a full repository copy
       // Unsent drafts go with the task (#939): a draft for a run that no longer exists is
       // unreachable by definition, and it may be holding megabytes of pasted screenshots.
       deleteRunDrafts(this.dataDir, id);
@@ -2890,13 +2910,36 @@ export class RunStore extends EventEmitter {
       // lock BEFORE reading. A unique temp protects payload identity but cannot prevent a
       // later rename from overwriting another writer's acknowledged additions.
       release = lockRunIndex(this.dataDir);
-      const merged = this.mergeWithIndexOnDisk(indexPath);
-      writeFileSync(tmpPath, JSON.stringify(merged, null, pretty ? 2 : undefined), 'utf8');
+      // Serialized once per save and reused for `persisted`: a usage checkpoint flushes per turn.
+      const own = new Map<string, string>();
+      const ownJson = (run: RunRecord): string => {
+        let json = own.get(run.id);
+        if (json === undefined) own.set(run.id, json = JSON.stringify(run));
+        return json;
+      };
+      let rows: Map<string, IndexRow> | undefined;
+      if (pretty) {
+        writeFileSync(tmpPath, JSON.stringify(this.mergeWithIndexOnDisk(indexPath), null, 2), 'utf8');
+      } else {
+        // runs.json unchanged since our own write: merge against what we wrote, not a re-read
+        // (an 11 MB index made every per-turn checkpoint parse and validate it all, #perf).
+        rows = this.lastWrite && indexStamp(indexPath) === this.lastWrite.stamp
+          ? this.mergeWithOwnWrite(this.lastWrite.rows, ownJson)
+          : new Map(this.mergeWithIndexOnDisk(indexPath).map((value) => {
+            const row = value as { id: string; createdAt: string };
+            const json = this.runs.get(row.id) === value ? ownJson(value as RunRecord) : JSON.stringify(value);
+            return [row.id, { createdAt: row.createdAt, json }];
+          }));
+        writeFileSync(tmpPath, serializeIndexRows(rows), 'utf8');
+      }
       renameSyncWithRetry(tmpPath, indexPath);
+      const stamp = rows && indexStamp(indexPath);
+      this.lastWrite = rows && stamp ? { stamp, rows } : undefined;
       // Do not reconcile/adopt foreign state into live manager-owned records. Remember our
       // local snapshot so future unchanged fields still defer to the latest persisted value.
-      for (const [id, run] of this.runs) this.persisted.set(id, JSON.stringify(run));
+      for (const [id, run] of this.runs) this.persisted.set(id, ownJson(run));
     } catch (err) {
+      this.lastWrite = undefined;
       if (throwOnError) throw new Error('Could not persist automation run provenance; the launch was not confirmed.');
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[cez] failed to save runs.json: ${message}`);
@@ -2907,6 +2950,40 @@ export class RunStore extends EventEmitter {
       try { rmSync(tmpPath, { force: true }); } catch { /* best effort */ }
       try { release?.(); } catch { /* best effort */ }
     }
+  }
+
+  /** `mergeWithIndexOnDisk` when the disk still holds our last write (`rows`): a run with no local
+   *  change keeps its written row; a changed one merges against that row as it would against the
+   *  re-read file. */
+  private mergeWithOwnWrite(written: Map<string, IndexRow>, ownJson: (run: RunRecord) => string): Map<string, IndexRow> {
+    const rows = new Map<string, IndexRow>();
+    for (const [id, row] of written) if (!this.forgotten.has(id)) rows.set(id, row);
+    for (const mine of this.runs.values()) {
+      const json = ownJson(mine);
+      const before = this.persisted.get(mine.id);
+      const row = rows.get(mine.id);
+      if (row && before === json) continue;
+      const disk = row && before ? JSON.parse(row.json) as RunRecord : undefined;
+      const value = disk && disk.createdAt === mine.createdAt ? this.mergeLocalChanges(mine, before!, disk) : mine;
+      rows.set(mine.id, { createdAt: mine.createdAt, json: value === mine ? json : JSON.stringify(value) });
+    }
+    return rows;
+  }
+
+  /** Apply only the fields this process changed since `before` onto the `disk` record. */
+  private mergeLocalChanges(mine: RunRecord, before: string, disk: RunRecord): RunRecord {
+    const baseline = JSON.parse(before) as Record<string, unknown>;
+    const local = mine as unknown as Record<string, unknown>;
+    const combined = { ...disk } as unknown as Record<string, unknown>;
+    for (const key of new Set([...Object.keys(baseline), ...Object.keys(local)])) {
+      if (JSON.stringify(local[key]) === JSON.stringify(baseline[key])) continue;
+      if (key === 'asks') {
+        const previous = (baseline.asks ?? []) as TaskAskRecord[];
+        combined.asks = mergeTaskAskRecords(previous, mine.asks ?? [], disk.asks ?? []);
+      } else if (key in local) combined[key] = local[key];
+      else delete combined[key];
+    }
+    return combined as unknown as RunRecord;
   }
 
   /** Must run under lockRunIndex. Carry unknown runs through without recovery reconciliation,
@@ -2949,18 +3026,7 @@ export class RunStore extends EventEmitter {
         merged.set(mine.id, mine);
         continue;
       }
-      const baseline = JSON.parse(before) as Record<string, unknown>;
-      const local = mine as unknown as Record<string, unknown>;
-      const combined = { ...disk } as unknown as Record<string, unknown>;
-      for (const key of new Set([...Object.keys(baseline), ...Object.keys(local)])) {
-        if (JSON.stringify(local[key]) === JSON.stringify(baseline[key])) continue;
-        if (key === 'asks') {
-          const previous = (baseline.asks ?? []) as TaskAskRecord[];
-          combined.asks = mergeTaskAskRecords(previous, mine.asks ?? [], disk.asks ?? []);
-        } else if (key in local) combined[key] = local[key];
-        else delete combined[key];
-      }
-      merged.set(mine.id, combined as RunRecord);
+      merged.set(mine.id, this.mergeLocalChanges(mine, before, disk));
     }
     const entries: Array<{ id: string; createdAt: string; value: unknown }> = [
       ...[...merged.values()].map((run) => ({ id: run.id, createdAt: run.createdAt, value: run as unknown })),
@@ -2969,5 +3035,15 @@ export class RunStore extends EventEmitter {
     return entries
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))
       .map((entry) => entry.value);
+  }
+}
+
+/** The durable runs of a project's data dir, read without opening its store (fan-out receipt reconcile, spec 2026-12-16 § 5). */
+export function listPersistedRunsIn(dataDir: string): RunRecord[] {
+  try {
+    return z.array(runRecordSchema).parse(JSON.parse(readFileSync(join(dataDir, 'runs.json'), 'utf8')));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw new Error('Could not read persisted runs to verify automation delivery.');
   }
 }

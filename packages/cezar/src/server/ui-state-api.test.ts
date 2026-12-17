@@ -215,3 +215,56 @@ describe('the ui-state API — skillUsage (#408)', () => {
     });
   });
 });
+
+describe('PATCH /api/v1/ui-state/prompt-templates (#2749)', () => {
+  let repoRoot: string;
+  let store: RunStore;
+  let app: Hono;
+
+  beforeEach(() => {
+    repoRoot = mkdtempSync(join(tmpdir(), 'cez-uistate-patch-'));
+    mkdirSync(join(repoRoot, '.ai/cezar'), { recursive: true });
+    store = RunStore.open(join(repoRoot, '.ai/cezar'));
+    app = createApp({ repoRoot, store, manager: {} as RunManager, version: '0.0.0-test' });
+  });
+  afterEach(() => {
+    store.flush();
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  const send = (method: string, body: unknown) =>
+    apiRequest(app, '/api/v1/ui-state/prompt-templates', {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const stored = async () =>
+    ((await (await apiRequest(app, '/api/v1/ui-state')).json()) as { promptTemplates?: Array<{ id: string }> })
+      .promptTemplates?.map((t) => t.id);
+  const tpl = (id: string) => ({ id, label: id, text: `text ${id}` });
+
+  it('two stale writers both keep their templates (last write no longer wins)', async () => {
+    const seed = [tpl('a')];
+    // Both sessions loaded [a]; each adds its own template.
+    expect((await send('PATCH', { upsert: [tpl('b')], seed })).status).toBe(200);
+    expect((await send('PATCH', { upsert: [tpl('c')], seed })).status).toBe(200);
+    expect(await stored()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('applies removals and in-place edits against the current list', async () => {
+    await send('PATCH', { upsert: [tpl('b')], seed: [tpl('a')] });
+    const res = await send('PATCH', { upsert: [{ ...tpl('a'), label: 'Renamed' }], remove: ['b', 'gone'] });
+    const body = (await res.json()) as { promptTemplates: Array<{ id: string; label: string }> };
+    expect(body.promptTemplates).toEqual([{ id: 'a', label: 'Renamed', text: 'text a' }]);
+  });
+
+  it('serializes concurrent patches', async () => {
+    await Promise.all(['x', 'y', 'z'].map((id) => send('PATCH', { upsert: [tpl(id)], seed: [] })));
+    expect((await stored())?.slice().sort()).toEqual(['x', 'y', 'z']);
+  });
+
+  it('rejects an invalid template without writing', async () => {
+    expect((await send('PATCH', { upsert: [{ id: 'a', label: '', text: 't' }] })).status).toBe(400);
+    expect(await stored()).toBeUndefined();
+  });
+});

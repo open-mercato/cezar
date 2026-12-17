@@ -13,6 +13,10 @@ export const NEW_VIEW_FOR_YOU = '/w/for-you'
 export const DESKTOP_FOR_YOU = false
 export const NOW_SCOPE_PARAM = 'ws'
 export const NEW_VIEW_TASKS = '/w/tasks'
+/** All tasks' `?from=<workspaceId>~<goalId>`: the goal it was widened from (This goal / All goals switch). */
+export const ALL_TASKS_FROM_PARAM = 'from'
+export const allGoalsHref = (workspaceId: string, goalId: string) =>
+  `${NEW_VIEW_TASKS}?${ALL_TASKS_FROM_PARAM}=${encodeURIComponent(`${workspaceId}~${goalId}`)}&ws=${encodeURIComponent(workspaceId)}`
 export const NEW_VIEW_MORE = '/w/more'
 export const NEW_VIEW_CHAT = '/w/chat'
 /** F7: the first run and the first-visit review (and its undo). */
@@ -35,12 +39,20 @@ export const goalDecisionPath = (workspaceId: string, goalId: string, messageId:
 export const goalSettingsPath = (workspaceId: string, goalId: string) => `${goalPath(workspaceId, goalId)}/settings`
 export const goalMemoryPath = (workspaceId: string, goalId: string) => `${goalSettingsPath(workspaceId, goalId)}?memory=edit`
 export const newGoalPath = (workspaceId: string) => `${workspacePath(workspaceId)}/goals/new`
+
+export const automationSettingsPath = (projectId: string, automationId: string) => `/p/${seg(projectId)}/automations/${seg(automationId)}`
 export interface NewGoalDraftState {
   goalDraft: { title: string; kind: 'once' | 'ongoing'; purpose: string }
 }
 export const routinesPath = (workspaceId: string) => `${workspacePath(workspaceId)}/routines`
 export const routinePath = (workspaceId: string, routineId: string) => `${routinesPath(workspaceId)}?routine=${seg(routineId)}`
+export const newRoutinePath = (workspaceId: string, goalId: string | null, script = false) =>
+  `${routinePath(workspaceId, 'new')}${goalId ? `&goal=${seg(goalId)}` : ''}${script ? '&action=script' : ''}`
 export const workspaceChatPath = (workspaceId: string) => `${workspacePath(workspaceId)}/chat`
+/** The phone's page for a workspace: its goals list (desktop shows them in the sidebar). */
+export const workspaceGoalsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/goals`
+/** A workspace's own page: its goals list on a phone, its chat on desktop (#2794). */
+export const workspaceHomePath = (workspaceId: string, phone: boolean) => (phone ? workspaceGoalsPath(workspaceId) : workspaceChatPath(workspaceId))
 export const workspaceDecisionPath = (workspaceId: string, messageId: string) =>
   `${workspaceChatPath(workspaceId)}#decision-${seg(messageId)}`
 export const doneGoalsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/done`

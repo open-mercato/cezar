@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
 import { NewViewPage } from './new-view-shell'
-import { NEW_VIEW_WELCOME, workspaceChatPath } from './paths'
+import { NEW_VIEW_WELCOME, workspaceGoalsPath } from './paths'
 import { PhoneServerSwitcher } from './phone-servers'
 import { openTodoGroups } from './todos-model'
 import { useWorkspaceIndex } from './workspace-index'
@@ -33,7 +33,7 @@ export function PhoneWorkspaces() {
           const line = [plural(goals.length, 'goal'), plural(group?.open ?? 0, 'open item'), ...(running ? [`${running} running`] : [])].join(' · ')
           return (
             <li key={workspace.id}>
-              <Link to={workspaceChatPath(workspace.id)} className={ROW} data-slot="phone-workspace-row">
+              <Link to={workspaceGoalsPath(workspace.id)} className={ROW} data-slot="phone-workspace-row">
                 <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} inactive={Boolean(workspace.closed)} className="size-8 shrink-0" sizes="32px" />
                 <span className="min-w-0 flex-1">
                   <span className={cn('block truncate', needsYou ? 'font-[650] text-foreground' : 'font-medium')}>

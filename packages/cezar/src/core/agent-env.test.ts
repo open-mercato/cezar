@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BACKEND_ALLOW_PREFIXES, buildCheckEnv, buildChildEnv, isClaudeBackend, looksSecret } from './agent-env.ts';
+import { BACKEND_ALLOW_PREFIXES, buildCheckEnv, buildChildEnv, isClaudeBackend, looksSecret, parentOnlyEnv } from './agent-env.ts';
 
 /**
  * #427: the spawned backend must NOT inherit the full host environment. It
@@ -485,6 +485,14 @@ it.each(['0', '1', 'true', 'yes'])('drops inherited tracker capabilities but adm
   expect(bound.CEZ_TRACKER_CAPABILITY).toBe('new-launch-grant');
   expect(bound.cez_tracker_capability).toBeUndefined();
   expect(source.CEZ_TRACKER_CAPABILITY).toBe('parent-grant');
+});
+
+it.each(['0', '1'])('keeps the desktop shell notify switch out of agents and checks (FULL=%s)', full => {
+  const source = { CEZ_AGENT_ENV_FULL: full, PATH: '/usr/bin', CEZ_DESKTOP_NOTIFY: '1', CEZ_API_URL: 'http://127.0.0.1:3456' };
+  expect(buildChildEnv({ backend: 'codex', source }).CEZ_DESKTOP_NOTIFY).toBeUndefined();
+  expect(buildChildEnv({ backend: 'codex', source }).CEZ_API_URL).toBe(source.CEZ_API_URL);
+  expect(buildCheckEnv(source).CEZ_DESKTOP_NOTIFY).toBeUndefined();
+  expect(parentOnlyEnv('cez_desktop_notify')).toBe(true);
 });
 
 describe('buildChildEnv — gemini (#581)', () => {

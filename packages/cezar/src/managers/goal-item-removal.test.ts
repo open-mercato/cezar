@@ -272,6 +272,17 @@ describe('goal checklist removal intake and scoped manager turn', () => {
     expect(await sent.json()).toMatchObject({ request: { kind: 'pr', tasks: [{ projectId: 'demo', runId: lead.id }] } });
   });
 
+  it('refuses a pull-request row that an open checklist item already carries', async () => {
+    const fixture = await setup();
+    const prUrl = 'https://github.com/example/demo/pull/43';
+    const owned = target('owned', { title: 'Fix the callback', pullRequestUrl: prUrl });
+    fixture.runs.push(owned);
+    fixture.goals.linkTask(fixture.id, fixture.goal.id, { projectId: 'demo', runId: owned.id }, at);
+    fixture.goals.addChecklistItem(fixture.id, fixture.goal.id, { title: 'Fix the callback', task: { projectId: 'demo', runId: owned.id }, addedBy: 'user' }, at);
+    expect((await fixture.request('pr:demo#43')).status).toBe(404);
+    expect(fixture.turns).toEqual([]);
+  });
+
   it('marks a queued removal failed if the manager is deactivated before waking', async () => {
     const fixture = await setup();
     fixture.manager.sendGoalMessage(fixture.id, fixture.goal.id, 'Hold the current turn');

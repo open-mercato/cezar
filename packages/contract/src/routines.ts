@@ -52,6 +52,8 @@ export const routineTriggerSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('schedule'),
     schedules: z.array(automationScheduleSchema),
+    /** The pinned IANA zone (spec 2026-12-15-cron-schedules); absent = the machine's own. */
+    timeZone: z.string().optional(),
     label: z.string(),
   }),
   z.object({
@@ -79,6 +81,14 @@ export const routineTargetSchema = z.discriminatedUnion('kind', [
     projectId: z.string(),
     workflow: z.string(),
     prompt: z.string(),
+    prepareMode: z.enum(['script', 'script-agent']).optional(),
+    /** A routine across projects: every project it covers, `projectId` first. */
+    projectIds: z.array(z.string()).optional(),
+    /** The prepare command: Combine offers to merge routines that run the same one. */
+    prepareRun: z.string().optional(),
+    /** Its script prints JSON: only then can Combine keep it (spec § 6.1). */
+    prepareJson: z.literal(true).optional(),
+    scriptApprovalRequired: z.literal(true).optional(),
     runner: z.string().optional(),
     model: z.string().optional(),
   }),
@@ -158,6 +168,10 @@ export const routineSchema = z.object({
   description: z.string().optional(),
   enabled: z.boolean(),
   pausedWithGoal: z.boolean(),
+  /** Paused because Combine folded it into this routine (its read-model id). */
+  replacedBy: z.string().optional(),
+  /** An automation's creation time. */
+  createdAt: z.string().optional(),
   trigger: routineTriggerSchema,
   target: routineTargetSchema,
   reportMode: routineReportModeSchema,
@@ -187,3 +201,24 @@ export const goalDetailResponseSchema = z.object({
   checklistPriorities: z.array(goalChecklistPriorityItemSchema),
 });
 export type GoalDetailResponse = z.infer<typeof goalDetailResponseSchema>;
+
+/** `POST /workspace/managers/:id/goals/:goalId/routines/combine` (spec 2026-12-16 § 6): two or
+ *  more scheduled script routines of this goal, one per project, become one routine. */
+export const combineGoalRoutinesInputSchema = z.object({
+  routineIds: z.array(z.string().min(1).max(400)).min(2).max(10),
+  /** `template`: the self-review script; `keep`: the first routine's own command. */
+  script: z.enum(['template', 'keep']),
+});
+export type CombineGoalRoutinesInput = z.infer<typeof combineGoalRoutinesInputSchema>;
+
+export const combineGoalRoutinesResponseSchema = z.object({
+  /** The new routine's read-model id, `automation:<projectId>:<automationId>`. */
+  routineId: z.string(),
+  projectId: z.string(),
+  automationId: z.string(),
+  /** PRs the originals already started a task for: never started again. */
+  seen: z.number(),
+  /** What Combine did not finish, e.g. an original paused but not marked as replaced. */
+  warnings: z.array(z.string()).optional(),
+});
+export type CombineGoalRoutinesResponse = z.infer<typeof combineGoalRoutinesResponseSchema>;

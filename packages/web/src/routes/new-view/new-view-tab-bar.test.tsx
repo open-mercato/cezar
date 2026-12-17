@@ -118,7 +118,7 @@ describe('NewViewTabBar', () => {
     expect([...nav.querySelectorAll('a')].map((link) => link.textContent)).toEqual(['For you8', 'Tasks3', 'Workspaces'])
     expect(within(nav).getByRole('button', { name: 'Do something' })).not.toBeNull()
     expect(tab('todos').getAttribute('href')).toBe('/w/for-you')
-    expect(tab('tasks').getAttribute('href')).toBe('/w/running')
+    expect(tab('tasks').getAttribute('href')).toBe('/w/tasks')
     expect(tab('workspaces').getAttribute('href')).toBe('/w/workspaces')
     expect(tab('todos').getAttribute('aria-current')).toBe('page')
     expect(tab('todos').getAttribute('aria-label')).toBe('For you, 8 things need you')
@@ -151,15 +151,20 @@ describe('NewViewTabBar', () => {
     expect(tab('workspaces').textContent).toBe('Workspaces')
     cleanup()
     sessionStorage.clear()
-    renderShell('/ws/m1/chat')
+    renderShell('/ws/m1/goals')
     expect(tab('workspaces').textContent).toBe('Workspaces')
     expect(tab('workspaces').getAttribute('href')).toBe('/w/workspaces')
+    cleanup()
+    sessionStorage.clear()
+    renderShell('/ws/m1/chat')
+    expect(tab('workspaces').textContent).toBe('cezar')
+    expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1/goals')
     expect(tab('tasks').textContent).toBe('Tasks3')
     cleanup()
     sessionStorage.clear()
     renderShell('/ws/m1/goals/g1')
     expect(tab('workspaces').textContent).toBe('cezar')
-    expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1/chat')
+    expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1/goals')
     // A goal's tab counts its branches (item-879fef); the fixture's tasks have none.
     expect(tab('tasks').textContent).toBe('Branches')
     expect(tab('tasks').getAttribute('href')).toBe('/ws/m1/goals/g1')
@@ -205,7 +210,7 @@ describe('NewViewTabBar', () => {
   it('goes up one level when the Workspaces tab is tapped again', () => {
     renderShell('/ws/m1/goals/g1')
     tap(tab('workspaces'))
-    expect(at()).toBe('/ws/m1/chat')
+    expect(at()).toBe('/ws/m1/goals')
     tap(tab('workspaces'))
     expect(at()).toBe('/w/workspaces')
     expect(tab('workspaces').textContent).toBe('Workspaces')
@@ -254,7 +259,7 @@ describe('NewViewTabBar', () => {
 
   it.each([
     ['For you', '/w/for-you', false],
-    ['Tasks', '/w/running', false],
+    ['Tasks', '/w/tasks', false],
     ['a goal', '/ws/m1/goals/g1', true],
     ['a task', '/w/tasks/p1/r1', false],
     ['a goal’s task', '/ws/m1/goals/g1/tasks/p1/r1', true],
@@ -267,7 +272,7 @@ describe('NewViewTabBar', () => {
     // The ⋯ does not link More to itself.
     expect(within(document.querySelector('[data-slot="new-view-header"]')!).queryByRole('link', { name: 'More' })).toBeNull()
     const rows = [...document.querySelectorAll('[data-slot="new-view-body"] a, [data-slot="new-view-body"] button')].map((row) => row.textContent)
-    const full = ['Switch to Classic viewYou can come back any time', 'All tasks', 'Agents and accounts', 'Search everything', 'Settings for cezar', 'Add a repo to cezar', 'Global settings', 'New workspace']
+    const full = ['Switch to Classic viewYou can come back any time', 'Agents and accounts', 'Search everything', 'Settings for cezar', 'Add a repo to cezar', 'Global settings', 'New workspace']
     expect(rows).toEqual(inWorkspace ? ['Workspace chat', 'Done goals', 'Routines', ...full] : full)
     expect(document.querySelector('[data-slot="more-screen-actions"]')?.textContent?.startsWith('This workspace · cezar') ?? false).toBe(inWorkspace)
     tap(document.querySelector('[data-slot="new-view-back"]')!)
@@ -288,7 +293,8 @@ describe('NewViewTabBar', () => {
     expect(href('Workspace chat')).toBe('/ws/m1/chat')
     expect(href('Done goals')).toBe('/ws/m1/done')
     expect(href('Routines')).toBe('/ws/m1/routines')
-    expect(href('All tasks')).toBe('/w/tasks')
+    // All tasks opens from a goal's task list and the Tasks tab, never from More.
+    expect(href('All tasks')).toBeUndefined()
     expect(href('Agents and accounts')).toBe('/settings/global/agents')
     expect(href('Settings for cezar')).toBe('/ws/m1/settings')
     expect(href('Global settings')).toBe('/settings/global')
