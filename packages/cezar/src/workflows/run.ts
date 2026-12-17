@@ -6274,9 +6274,9 @@ export class RunManager {
    * would be a cost brake that stops the one run that was only supervising. The answer is still
    * this run's own — a cascade that cancelled nothing must not make `cancel` claim it did.
    */
-  cancel(runId: string, { onlyRun = false } = {}): boolean {
+  cancel(runId: string): boolean {
     if (!this.active.get(runId)?.switchingAgent && this.lifecycle.isBlocked(runId)) return false;
-    if (!onlyRun) this.cancelDescendants(runId, new Set([runId]));
+    this.cancelDescendants(runId, new Set([runId]));
     return this.cancelOne(runId);
   }
 
