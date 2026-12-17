@@ -112,6 +112,7 @@ import {
   modelsForRunner,
   modelCatalogStatus,
   pushRecentSource,
+  defaultReasoningEffortForModel,
   reasoningEffortsForModel,
   resolveReasoningEffort,
   resolveModel,
@@ -368,6 +369,9 @@ export function NewTaskRoute() {
   const reasoningEfforts = runner === null
     ? []
     : reasoningEffortsForModel(runner, model, runnerCatalog)
+  const defaultReasoningEffort = runner === null
+    ? ''
+    : defaultReasoningEffortForModel(runner, model, runnerCatalog)
   const selectedChoice = accounts.find((choice) => choice.provider === displayRunner && choice.id === selectedAccount)
   const unavailablePick = agentProfile !== null && agentProfile !== DEFAULT_AGENT_ACCOUNT_ID && profilesVisible && !selectedChoice
   const accountChoices = unavailablePick
@@ -933,7 +937,8 @@ export function NewTaskRoute() {
               options={reasoningEfforts}
               disabled={!providersReady}
               modelsLocked={modelsLocked}
-              onPick={(next) => update({ reasoningEffort: next || null })}
+              includeDefault={!defaultReasoningEffort}
+              onPick={(next) => update({ reasoningEffort: next })}
               bare
             />
           ),

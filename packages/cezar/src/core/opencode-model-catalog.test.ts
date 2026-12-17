@@ -213,6 +213,21 @@ describe('parseOpencodeModels', () => {
     ]);
   });
 
+  it('offers High and Max (High by default) for the DeepSeek V4.1 Flash 1214 OpenCode model', () => {
+    expect(parseOpencodeModels('vercel/deepseek/deepseek-v4.1-flash-1214\n')).toEqual([
+      {
+        id: 'vercel/deepseek/deepseek-v4.1-flash-1214',
+        label: 'vercel/deepseek/deepseek-v4.1-flash-1214',
+        description: 'via vercel',
+        reasoningEfforts: [
+          { id: 'high', description: 'High reasoning effort' },
+          { id: 'max', description: 'Maximum reasoning effort' },
+        ],
+        defaultReasoningEffort: 'high',
+      },
+    ]);
+  });
+
   it('keeps namespaced provider ids such as `github-copilot/gpt-5.4`', () => {
     expect(parseOpencodeModels('github-copilot/gpt-5.4\nopenrouter/anthropic/claude-sonnet-5\n')).toEqual([
       { id: 'github-copilot/gpt-5.4', label: 'github-copilot/gpt-5.4', description: 'via github-copilot' },

@@ -10,6 +10,7 @@ import {
   modelConflictsWithRunner,
   modelsForRunner,
   modelCatalogStatus,
+  defaultReasoningEffortForModel,
   reasoningEffortsForModel,
   resolveReasoningEffort,
   resolveModel,
@@ -329,6 +330,7 @@ export function EnginePills({
         options={reasoningEfforts}
         disabled={unavailable}
         modelsLocked={modelsLocked}
+        includeDefault={!defaultReasoningEffortForModel(runner, model, catalog.data)}
         onPick={(next) => onChange({ ...pick, reasoningEffort: next || null })}
       />
     </>

@@ -299,6 +299,21 @@ function serve(overrides: {
       // One catalog per discovering runner — the composer reads the selected runner's, so a
       // single shared answer would let a codex-only fixture stand in for claude's picker.
       if (url === '/api/v1/models?runner=claude') return json({ runner: 'claude', models: [{ id: 'opus', label: 'opus', description: 'Opus 5', reasoningEfforts: [{ id: 'high', description: '' }, { id: 'max', description: '' }] }, { id: 'sonnet', label: 'sonnet', description: 'Sonnet 5' }], source: 'live', stale: false })
+      if (url === '/api/v1/models?runner=opencode') return json({
+        runner: 'opencode',
+        models: [{
+          id: 'vercel/deepseek/deepseek-v4.1-flash-1214',
+          label: 'vercel/deepseek/deepseek-v4.1-flash-1214',
+          description: 'via vercel',
+          reasoningEfforts: [
+            { id: 'high', description: 'High reasoning effort' },
+            { id: 'max', description: 'Maximum reasoning effort' },
+          ],
+          defaultReasoningEffort: 'high',
+        }],
+        source: 'live',
+        stale: false,
+      })
       if (url === '/api/v1/models?runner=cursor') return json({ runner: 'cursor', models: [{ id: 'composer-2.5', label: 'Composer 2.5', description: '' }], source: 'live', stale: false })
       if (url === '/api/v1/skills') {
         if (data.skillsStatus === 'pending') return new Promise<never>(() => {})
@@ -597,6 +612,91 @@ describe('picker data flows', () => {
       runner: 'codex',
       model: 'gpt-future',
       reasoningEffort: 'high',
+    })
+  })
+
+  it('offers High and Max for OpenCode DeepSeek V4.1 Flash 1214, sending High by default', async () => {
+    serve({
+      health: HEALTH_ALL,
+      providerStatus: {
+        providers: [
+          { provider: 'claude', status: 'connected', enabled: true },
+          { provider: 'codex', status: 'connected', enabled: true },
+          { provider: 'opencode', status: 'connected', enabled: true },
+          { provider: 'cursor', status: 'not-installed', enabled: true },
+        ],
+      },
+    })
+    renderNewTask()
+    await pillReady()
+    fireEvent.pointerDown(document.querySelector('[data-slot="runner-pill"]') as HTMLElement)
+    const runners = await screen.findAllByRole('menuitemradio')
+    fireEvent.click(runners.find((option) => option.textContent?.includes('OpenCode')) as HTMLElement)
+    await waitFor(() => expect(document.querySelector('[data-slot="runner-pill"]')?.textContent).toContain('opencode'))
+    await openOptions()
+    fireEvent.pointerDown(inPanel('Model'))
+    let target: HTMLElement | undefined
+    await waitFor(() => {
+      target = screen.getAllByRole('menuitemradio').find((option) => option.textContent?.includes('vercel/deepseek/deepseek-v4.1-flash-1214'))
+      expect(target).toBeDefined()
+    })
+    fireEvent.click(target as HTMLElement)
+    await waitFor(() => expect(document.querySelector('[data-slot="effort-pill"]')?.textContent).toBe('high'))
+    fireEvent.pointerDown(document.querySelector('[data-slot="effort-pill"]') as HTMLElement)
+    const efforts = await screen.findAllByRole('menuitemradio')
+    expect(efforts.map((option) => option.textContent)).toEqual([
+      expect.stringContaining('high'),
+      expect.stringContaining('max'),
+    ])
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    fireEvent.change(textarea(), { target: { value: 'Think deeply' } })
+    await startTask()
+    expect(postedBody()).toMatchObject({
+      task: 'Think deeply',
+      runner: 'opencode',
+      model: 'vercel/deepseek/deepseek-v4.1-flash-1214',
+      reasoningEffort: 'high',
+    })
+  })
+
+  it('sends Max when the OpenCode effort selector is changed to Max', async () => {
+    serve({
+      health: HEALTH_ALL,
+      providerStatus: {
+        providers: [
+          { provider: 'claude', status: 'connected', enabled: true },
+          { provider: 'codex', status: 'connected', enabled: true },
+          { provider: 'opencode', status: 'connected', enabled: true },
+          { provider: 'cursor', status: 'not-installed', enabled: true },
+        ],
+      },
+    })
+    renderNewTask()
+    await pillReady()
+    fireEvent.pointerDown(document.querySelector('[data-slot="runner-pill"]') as HTMLElement)
+    const runners = await screen.findAllByRole('menuitemradio')
+    fireEvent.click(runners.find((option) => option.textContent?.includes('OpenCode')) as HTMLElement)
+    await waitFor(() => expect(document.querySelector('[data-slot="runner-pill"]')?.textContent).toContain('opencode'))
+    await openOptions()
+    fireEvent.pointerDown(inPanel('Model'))
+    let target: HTMLElement | undefined
+    await waitFor(() => {
+      target = screen.getAllByRole('menuitemradio').find((option) => option.textContent?.includes('vercel/deepseek/deepseek-v4.1-flash-1214'))
+      expect(target).toBeDefined()
+    })
+    fireEvent.click(target as HTMLElement)
+    await waitFor(() => expect(document.querySelector('[data-slot="effort-pill"]')?.textContent).toBe('high'))
+    fireEvent.pointerDown(document.querySelector('[data-slot="effort-pill"]') as HTMLElement)
+    const efforts = await screen.findAllByRole('menuitemradio')
+    fireEvent.click(efforts.find((option) => option.textContent?.includes('max')) as HTMLElement)
+    await waitFor(() => expect(document.querySelector('[data-slot="effort-pill"]')?.textContent).toBe('max'))
+    fireEvent.change(textarea(), { target: { value: 'Think maximally' } })
+    await startTask()
+    expect(postedBody()).toMatchObject({
+      task: 'Think maximally',
+      runner: 'opencode',
+      model: 'vercel/deepseek/deepseek-v4.1-flash-1214',
+      reasoningEffort: 'max',
     })
   })
 

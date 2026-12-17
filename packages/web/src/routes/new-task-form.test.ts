@@ -337,12 +337,39 @@ describe('Claude reasoning effort option resolution (#808)', () => {
     expect(reasoningEffortsForModel('claude', 'old', catalog)).toEqual([])
     // A catalog for another runner never lends its levels.
     expect(reasoningEffortsForModel('codex', 'opus', catalog)).toEqual([])
-    expect(reasoningEffortsForModel('opencode', 'opus', { ...catalog, runner: 'opencode' as const })).toEqual([])
+    expect(reasoningEffortsForModel('cursor', 'opus', { ...catalog, runner: 'cursor' as const })).toEqual([])
   })
 
   it('keeps a valid Claude pick and drops one the model does not advertise', () => {
     expect(resolveReasoningEffort('max', 'claude', 'opus', catalog)).toBe('max')
     expect(resolveReasoningEffort('minimal', 'claude', 'opus', catalog)).toBe('')
+  })
+})
+
+describe('OpenCode reasoning effort option resolution', () => {
+  const target = 'vercel/deepseek/deepseek-v4.1-flash-1214'
+  const catalog = {
+    runner: 'opencode' as const,
+    models: [
+      {
+        id: target,
+        label: target,
+        description: 'via vercel',
+        reasoningEfforts: [
+          { id: 'high', description: 'High reasoning effort' },
+          { id: 'max', description: 'Maximum reasoning effort' },
+        ],
+        defaultReasoningEffort: 'high',
+      },
+    ],
+    source: 'live' as const,
+    stale: false,
+  }
+
+  it('offers High and Max and preselects High by default', () => {
+    expect(reasoningEffortsForModel('opencode', target, catalog).map((option) => option.id)).toEqual(['high', 'max'])
+    expect(resolveReasoningEffort(null, 'opencode', target, catalog)).toBe('high')
+    expect(resolveReasoningEffort('max', 'opencode', target, catalog)).toBe('max')
   })
 })
 

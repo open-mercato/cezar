@@ -135,8 +135,9 @@ export interface AgentRunSpec {
   claudeSettings?: Record<string, unknown>;
   model?: string;
   /**
-   * Reasoning effort for this session (Codex `turn/start.effort`, Claude `--effort`). Omitted
-   * preserves the native agent default; other backends reject an explicit value.
+   * Reasoning effort for this session: Codex `turn/start.effort`, Claude `--effort`, OpenCode
+   * model `variant`. Omitted preserves the native agent default; other backends reject an explicit
+   * value.
    */
   reasoningEffort?: string;
   /** Inactivity kill switch for the run (ms): no output for this long stops it; 0 disables. */
@@ -165,7 +166,7 @@ export function prependSystemPrompt(systemPrompt: string | undefined, userPrompt
 
 export { REASONING_EFFORT_RUNNERS, runnerSupportsReasoningEffort };
 
-export const REASONING_EFFORT_UNSUPPORTED_ERROR = 'reasoning effort is only supported by the Codex and Claude runners';
+export const REASONING_EFFORT_UNSUPPORTED_ERROR = 'reasoning effort is only supported by the Codex, Claude and OpenCode runners';
 
 /** Keep the backend-specific setting from being silently ignored at the runner seam. */
 export function assertReasoningEffortSupported(

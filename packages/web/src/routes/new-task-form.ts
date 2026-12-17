@@ -269,6 +269,20 @@ export function reasoningEffortsForModel(
   return catalog.models.find((candidate) => candidate.id === model)?.reasoningEfforts ?? []
 }
 
+/** The model's advertised default effort, only when it is one of the offered levels. Native
+ *  Codex/Claude stay on their implicit default; OpenCode needs a concrete variant to send. */
+export function defaultReasoningEffortForModel(
+  runner: Runner,
+  model: string,
+  catalog: RunnerModelCatalogResponse | undefined,
+): string {
+  if (runner !== 'opencode') return ''
+  const options = reasoningEffortsForModel(runner, model, catalog)
+  if (options.length === 0 || catalog?.runner !== runner) return ''
+  const preferred = catalog.models.find((candidate) => candidate.id === model)?.defaultReasoningEffort
+  return preferred !== undefined && options.some((option) => option.id === preferred) ? preferred : ''
+}
+
 /** A stale draft effort is never sent after its runner/model capability disappears. */
 export function resolveReasoningEffort(
   picked: string | null,
@@ -277,7 +291,8 @@ export function resolveReasoningEffort(
   catalog: RunnerModelCatalogResponse | undefined,
 ): string {
   const options = reasoningEffortsForModel(runner, model, catalog)
-  return picked !== null && options.some((option) => option.id === picked) ? picked : ''
+  if (picked !== null && options.some((option) => option.id === picked)) return picked
+  return defaultReasoningEffortForModel(runner, model, catalog)
 }
 
 /** Which runners the pill offers, from the health checks (legacy `renderChrome`). The `claude`

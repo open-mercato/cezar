@@ -11,7 +11,7 @@ export interface ModelOption {
   description: string;
   /** Capabilities from the native runner catalog, absent when the runner has none. */
   reasoningEfforts?: ReasoningEffortOption[];
-  /** Native runner's suggested value; never a cezar-generated default. */
+  /** Native runner's suggested value; a selector may preselect it instead of the implicit default. */
   defaultReasoningEffort?: string;
 }
 

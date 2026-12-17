@@ -9,6 +9,7 @@ import type { ApiRun, ContinueResponse, AttachmentEntry, Runner } from '@open-me
 import { PickerPill, RunnerPill, engineLeftClass, engineRightClass, modelPillClass } from '@/components/picker-pill'
 import { ReasoningEffortPill, reasoningEffortOffered } from '@/components/reasoning-effort-pill'
 import {
+  defaultReasoningEffortForModel,
   modelsForRunner,
   modelCatalogStatus,
   reasoningEffortsForModel,
@@ -93,12 +94,24 @@ export function useContinueAction(run: ApiRun): ContinueAction {
     ? [...run.steps].reverse().find((step) => step.sessionId)?.reasoningEffort ?? run.reasoningEffort
     : undefined
   const reasoningEfforts = reasoningEffortsForModel(runner, model, catalog.data)
+  const defaultEffort = defaultReasoningEffortForModel(runner, model, catalog.data)
   const reasoningEffort = resolveReasoningEffort(
     pickedReasoningEffort ?? carriedReasoningEffort ?? null,
     runner,
     model,
     catalog.data,
   )
+  // Send the resolved default too when the server would not otherwise inherit it (new runner or
+  // model, or an existing session without a recorded effort), so the pill never promises a level
+  // the resumed request does not carry.
+  const effortForRequest =
+    modelsLocked || !runnerSupportsReasoningEffort(runner)
+      ? undefined
+      : pickedReasoningEffort !== null
+        ? reasoningEffort
+        : reasoningEffort && reasoningEffort !== carriedReasoningEffort
+          ? reasoningEffort
+          : undefined
 
   // Agent accounts (spec 2026-07-29-agent-profiles): rows of the RUNNER pill, exactly as the /new
   // composer offers them — `claude · Default` / `claude · Klaudiusz` / `codex`. Without them a
@@ -138,10 +151,7 @@ export function useContinueAction(run: ApiRun): ContinueAction {
         // connected fallback must be explicit even when the pills were untouched.
         runner: continuation.runnerOverride,
         model: !modelsLocked && pickedModel !== null ? model : undefined,
-        reasoningEffort:
-          !modelsLocked && runnerSupportsReasoningEffort(runner) && pickedReasoningEffort !== null
-            ? reasoningEffort
-            : undefined,
+        reasoningEffort: effortForRequest,
         // Only a login the user actually picked rides the request. Omitted, the run keeps the
         // account it is on — and the reopened session still resumes, which an explicit switch
         // deliberately does not (a session id lives inside ONE account's config dir).
@@ -193,10 +203,10 @@ export function useContinueAction(run: ApiRun): ContinueAction {
       disabledHint="Model selection is locked to native coding-agent settings."
       onPick={(next) => {
         setPickedModel(next)
-        // A model change invalidates the carried effort. Keep an explicit native-default
-        // pick so the label and the request agree instead of displaying an old level while
-        // the server silently clears it (#815 review).
-        setPickedReasoningEffort('')
+        // A model change invalidates the carried effort. Prefer the newly selected model's
+        // advertised default; otherwise keep an explicit native-default reset so the label and
+        // the request agree instead of displaying an old level while the server clears it (#815).
+        setPickedReasoningEffort(defaultReasoningEffortForModel(runner, next, catalog.data) || '')
       }}
       options={models.map((m) => ({ value: m.id, label: m.label, desc: m.desc }))}
       status={modelCatalogStatus(runner, catalog.data, catalog.isError)}
@@ -210,6 +220,7 @@ export function useContinueAction(run: ApiRun): ContinueAction {
       value={reasoningEffort}
       options={reasoningEfforts}
       modelsLocked={modelsLocked}
+      includeDefault={!defaultEffort}
       onPick={setPickedReasoningEffort}
     />
   )
@@ -240,6 +251,7 @@ export function useContinueAction(run: ApiRun): ContinueAction {
         value={reasoningEffort}
         options={reasoningEfforts}
         modelsLocked={modelsLocked}
+        includeDefault={!defaultEffort}
         onPick={setPickedReasoningEffort}
         bare
       />

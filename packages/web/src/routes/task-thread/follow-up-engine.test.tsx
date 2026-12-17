@@ -118,6 +118,23 @@ function serve(
           stale: false,
         })
       }
+      if (url === '/api/v1/models?runner=opencode') {
+        return json({
+          runner: 'opencode',
+          models: [{
+            id: 'vercel/deepseek/deepseek-v4.1-flash-1214',
+            label: 'vercel/deepseek/deepseek-v4.1-flash-1214',
+            description: 'via vercel',
+            reasoningEfforts: [
+              { id: 'high', description: 'High reasoning effort' },
+              { id: 'max', description: 'Maximum reasoning effort' },
+            ],
+            defaultReasoningEffort: 'high',
+          }],
+          source: 'live',
+          stale: false,
+        })
+      }
       if (url === '/api/v1/models?runner=claude') return json({ runner: 'claude', models: [{ id: 'opus', label: 'opus', description: 'Opus 5' }, { id: 'sonnet', label: 'sonnet', description: 'Sonnet 5' }], source: 'live', stale: false })
       if (url === '/api/v1/models?runner=cursor') return json({ runner: 'cursor', models: [{ id: 'composer-2.5', label: 'Composer 2.5', description: '' }], source: 'live', stale: false })
       if (url === '/api/v1/config' && method === 'GET')
@@ -252,6 +269,49 @@ describe('follow-up ContinueAction runner/model selection (#401)', () => {
   it('shows the persisted Codex effort without overriding it until the user picks a new value', async () => {
     serve()
     renderAction(makeRun({ runner: 'codex', model: 'gpt-future', reasoningEffort: 'high' }))
+
+    expect((await screen.findByLabelText('Effort')).textContent).toContain('high')
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+    await waitFor(() => expect(continueBody()).toBeDefined())
+    expect(continueBody()).toEqual({})
+  })
+
+  it('offers High and Max for OpenCode DeepSeek V4.1 Flash 1214 and sends a changed Max follow-up', async () => {
+    const health = { ...HEALTH_MULTI, checks: [...HEALTH_MULTI.checks, { name: 'opencode' as const, available: true }] }
+    const target = 'vercel/deepseek/deepseek-v4.1-flash-1214'
+    serve(health)
+    renderAction(makeRun({ runner: 'opencode', model: target, reasoningEffort: 'high' }))
+
+    expect((await screen.findByLabelText('Effort')).textContent).toContain('high')
+    fireEvent.pointerDown(await screen.findByRole('button', { name: 'Effort' }))
+    const options = await screen.findAllByRole('menuitemradio')
+    expect(options.map((option) => option.textContent)).toEqual([
+      expect.stringContaining('high'),
+      expect.stringContaining('max'),
+    ])
+    fireEvent.click(options.find((option) => option.textContent?.includes('max')) as HTMLElement)
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+    await waitFor(() => expect(continueBody()).toBeDefined())
+    expect(continueBody()).toEqual({ reasoningEffort: 'max' })
+  })
+
+  it('sends High by default for an existing OpenCode target run without a recorded effort', async () => {
+    const health = { ...HEALTH_MULTI, checks: [...HEALTH_MULTI.checks, { name: 'opencode' as const, available: true }] }
+    const target = 'vercel/deepseek/deepseek-v4.1-flash-1214'
+    serve(health)
+    renderAction(makeRun({ runner: 'opencode', model: target }))
+
+    expect((await screen.findByLabelText('Effort')).textContent).toContain('high')
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+    await waitFor(() => expect(continueBody()).toBeDefined())
+    expect(continueBody()).toEqual({ reasoningEffort: 'high' })
+  })
+
+  it('keeps a persisted OpenCode High on an untouched Continue', async () => {
+    const health = { ...HEALTH_MULTI, checks: [...HEALTH_MULTI.checks, { name: 'opencode' as const, available: true }] }
+    const target = 'vercel/deepseek/deepseek-v4.1-flash-1214'
+    serve(health)
+    renderAction(makeRun({ runner: 'opencode', model: target, reasoningEffort: 'high' }))
 
     expect((await screen.findByLabelText('Effort')).textContent).toContain('high')
     fireEvent.click(screen.getByRole('button', { name: /continue/i }))

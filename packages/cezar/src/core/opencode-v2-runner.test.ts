@@ -177,6 +177,71 @@ describe('OpenCode V1 + V2 runner compatibility', () => {
     });
   });
 
+  describe('OpenCode model variants as reasoning effort', () => {
+    const target = 'vercel/deepseek/deepseek-v4.1-flash-1214';
+    const ref = (variant: string) => ({ providerID: 'vercel', id: 'deepseek/deepseek-v4.1-flash-1214', variant });
+    const bodyLog = (file: string) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+
+    it('sends the selected effort as the V2 model variant when creating a session', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'oc-v2-variant-'));
+      const file = join(dir, 'bodies.log');
+      const events: AgentEvent[] = [];
+      const session = new OpencodeServerRunner({ bin, timeoutMs: 15_000 }).startSession({
+        userPrompt: 'hello', cwd: process.cwd(), model: target, reasoningEffort: 'high',
+        env: { MOCK_EXPECT_MODEL: JSON.stringify(ref('high')), MOCK_REQUEST_BODIES_FILE: file },
+      }, (event) => events.push(event), { autoEndAfterFirstTurn: true });
+      sessions.push(session);
+      const result = await session.result;
+      expect(events.filter((event) => event.type === 'error')).toEqual([]);
+      expect(result.text).toContain('hello');
+      expect(bodyLog(file).find((entry) => entry.method === 'POST' && entry.path === '/api/session')?.body.model).toEqual(ref('high'));
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('switches the model variant on a resumed session before prompting', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'oc-v2-switch-'));
+      const requestsFile = join(dir, 'requests.log');
+      const bodiesFile = join(dir, 'bodies.log');
+      const events: AgentEvent[] = [];
+      const session = new OpencodeServerRunner({ bin, timeoutMs: 15_000 }).startSession({
+        userPrompt: 'follow up', systemPrompt: 'SYSTEM', cwd: process.cwd(), sessionId: 'ses_v2_mock', resume: true,
+        model: target, reasoningEffort: 'max',
+        env: {
+          MOCK_SESSION_MODEL: JSON.stringify(ref('high')),
+          MOCK_REQUESTS_FILE: requestsFile,
+          MOCK_REQUEST_BODIES_FILE: bodiesFile,
+        },
+      }, (event) => events.push(event), { autoEndAfterFirstTurn: true });
+      sessions.push(session);
+      const result = await session.result;
+      expect(events.filter((event) => event.type === 'error')).toEqual([]);
+      expect(result.sessionId).toBe('ses_v2_mock');
+      const requests = existsSync(requestsFile) ? readFileSync(requestsFile, 'utf8').split('\n').filter(Boolean) : [];
+      const switched = requests.indexOf('POST /api/session/ses_v2_mock/model');
+      expect(switched).toBeGreaterThanOrEqual(0);
+      expect(requests.indexOf('POST /api/session/ses_v2_mock/prompt')).toBeGreaterThan(switched);
+      expect(bodyLog(bodiesFile).find((entry) => entry.path === '/api/session/ses_v2_mock/model')?.body).toEqual({ model: ref('max') });
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('does not switch the model when the resumed session already has the requested variant', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'oc-v2-same-'));
+      const requestsFile = join(dir, 'requests.log');
+      const events: AgentEvent[] = [];
+      const session = new OpencodeServerRunner({ bin, timeoutMs: 15_000 }).startSession({
+        userPrompt: 'continue', cwd: process.cwd(), sessionId: 'ses_v2_mock', resume: true,
+        model: target, reasoningEffort: 'high',
+        env: { MOCK_SESSION_MODEL: JSON.stringify(ref('high')), MOCK_REQUESTS_FILE: requestsFile },
+      }, (event) => events.push(event), { autoEndAfterFirstTurn: true });
+      sessions.push(session);
+      await session.result;
+      expect(events.filter((event) => event.type === 'error')).toEqual([]);
+      const requests = existsSync(requestsFile) ? readFileSync(requestsFile, 'utf8').split('\n').filter(Boolean) : [];
+      expect(requests).not.toContain('POST /api/session/ses_v2_mock/model');
+      rmSync(dir, { recursive: true, force: true });
+    });
+  });
+
   describe('reopening a V2 session on resume (#2543)', () => {
     function resume(sessionId: string) {
       const dir = mkdtempSync(join(tmpdir(), 'oc-v2-resume-'));

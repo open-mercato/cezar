@@ -8,6 +8,15 @@ const port = Number(args[args.indexOf('--port') + 1]);
 const sessionID = 'ses_v2_mock';
 const password = process.env.OPENCODE_PASSWORD || process.env.OPENCODE_SERVER_PASSWORD;
 const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`;
+const expectedModel = process.env.MOCK_EXPECT_MODEL
+  ? JSON.parse(process.env.MOCK_EXPECT_MODEL)
+  : { id: 'mock-model', providerID: 'mock', variant: 'high' };
+const modelMatches = (model) => Boolean(model)
+  && model.providerID === expectedModel.providerID
+  && model.id === expectedModel.id
+  && (model.variant ?? '') === (expectedModel.variant ?? '');
+const initialSessionModel = process.env.MOCK_SESSION_MODEL ? JSON.parse(process.env.MOCK_SESSION_MODEL) : undefined;
+let sessionModel = initialSessionModel;
 let stream;
 let turn = 0;
 let busy = false;
@@ -27,6 +36,10 @@ const idle = (sendIdle = true) => {
 };
 // MOCK_TREE_LOG: append every interrupt, so a test can prove which sessions were aborted.
 const logCall = (line) => { if (process.env.MOCK_TREE_LOG) appendFileSync(process.env.MOCK_TREE_LOG, `${line}\n`); };
+// MOCK_REQUEST_BODIES_FILE: append JSON request bodies, for model/variant assertions.
+const logRequestBody = (method, path, body) => {
+  if (process.env.MOCK_REQUEST_BODIES_FILE) appendFileSync(process.env.MOCK_REQUEST_BODIES_FILE, `${JSON.stringify({ method, path, body })}\n`);
+};
 const children = { [sessionID]: ['ses_child_1'], ses_child_1: ['ses_grandchild'] };
 const foreign = [
   { id: 'ses_old_same_dir', title: 'cezar task', location: { directory: process.cwd() } },
@@ -35,7 +48,7 @@ const foreign = [
 ];
 // Sessions a resume can reopen (GET /api/session/:id), shaped like 2.2.6 answers; any other id is a 404.
 const stored = {
-  [sessionID]: { id: sessionID, title: 'cezar task', location: { directory: process.cwd() } },
+  [sessionID]: { id: sessionID, title: 'cezar task', location: { directory: process.cwd() }, ...(initialSessionModel ? { model: initialSessionModel } : {}) },
   ses_moved_away: { id: 'ses_moved_away', title: 'cezar task', location: { directory: '/somewhere/else' } },
 };
 const server = createServer((req, res) => {
@@ -84,10 +97,27 @@ const server = createServer((req, res) => {
       if (!data?.location?.directory || realpathSync(data.location.directory) !== process.cwd()
         || data.title !== 'cezar task'
         || JSON.stringify(data.permissions) !== JSON.stringify([{ action: '*', resource: '*', effect: 'allow' }])
-        || (data.model && (data.model.id !== 'mock-model' || data.model.providerID !== 'mock' || data.model.variant !== 'high'))) {
+        || (data.model && !modelMatches(data.model))) {
         return json(res, { error: 'invalid V2 session shape' }, 400);
       }
+      if (data.model) {
+        sessionModel = data.model;
+        stored[sessionID].model = data.model;
+      }
+      logRequestBody(req.method, path, data);
       return json(res, { data: { id: sessionID, location: data.location } });
+    }
+    if (req.method === 'POST' && /^\/api\/session\/[^/]+\/model$/.test(path)) {
+      const id = decodeURIComponent(path.split('/')[3]);
+      if (!data?.model || typeof data.model.providerID !== 'string' || typeof data.model.id !== 'string') {
+        return json(res, { error: 'invalid V2 model shape' }, 400);
+      }
+      if (!stored[id]) return json(res, { _tag: 'SessionNotFoundError', sessionID: id, message: `Session not found: ${id}` }, 404);
+      stored[id].model = data.model;
+      if (id === sessionID) sessionModel = data.model;
+      logRequestBody(req.method, path, data);
+      res.writeHead(204); res.end();
+      return;
     }
     if (req.method === 'POST' && path === `/api/experimental/session/${sessionID}/wait`) {
       if (dropWait) { req.socket.destroy(); return; }
@@ -106,6 +136,7 @@ const server = createServer((req, res) => {
         return json(res, { error: 'invalid V2 prompt shape' }, 400);
       }
       if (!stream) return json(res, { error: 'event stream must connect first' }, 409);
+      logRequestBody(req.method, path, data);
       turn++;
       busy = true;
       dropWait = data.text.includes('#wait-drop');
@@ -113,7 +144,7 @@ const server = createServer((req, res) => {
       const common = { assistantMessageID };
       json(res, { data: { id: `inb_${turn}`, sessionID, type: 'user' } }); // acknowledgement, NOT completion
       emit('session.execution.started', {});
-      emit('session.step.started', { ...common, agent: 'build', model: { id: 'mock-model', providerID: 'mock' }, started: Date.now() });
+      emit('session.step.started', { ...common, agent: 'build', model: sessionModel ?? { id: 'mock-model', providerID: 'mock' }, started: Date.now() });
       if (data.text.includes('#stream-loss')) {
         setTimeout(() => { stream.end(); stream = undefined; }, 20);
         return; // wait hangs unless the runner handles the lost event bus
