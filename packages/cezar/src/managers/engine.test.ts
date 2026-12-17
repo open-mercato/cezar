@@ -5,7 +5,7 @@ import { delimiter, join } from 'node:path';
 import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
-import { MERGE_PROPOSALS_OFF_RESULT, formatPreviewKept, managerAccessOf, parsePreviewKept, type GithubData, type ManagerAsk, type ManagerMessage, type QuestionPreview } from '@open-mercato/cezar-contract';
+import { MERGE_PROPOSALS_OFF_RESULT, OPENING_BRIEF_ID_PREFIX, formatPreviewKept, managerAccessOf, parsePreviewKept, type GithubData, type Goal, type ManagerAsk, type ManagerMessage, type QuestionPreview } from '@open-mercato/cezar-contract';
 import type { AgentEvent, AgentRunner, AgentRunSpec, AgentSession, RunnerId } from '../core/agent-runner.ts';
 import { inRelayScope, runInRelayScope } from '../relay/scope.ts';
 import { buildClaudeArgs, ClaudeCliRunner } from '../core/claude-cli-runner.ts';
@@ -1952,6 +1952,149 @@ describe('ManagerEngine', () => {
         expect(await engine.createTask(id, { projectId: 'alpha', task: 'Write docs', goalId: other.id, approved: 'split-ok' })).toMatchObject({ goal: { id: other.id } });
       });
       expect(refs(other.id)).toEqual(['alpha/new-run']);
+    });
+
+    it('asked to make the work its own goal, goal create then task create --goal <new id> files it there with no split card', async () => {
+      const { goals, engine, id, goal, other, refs, inGoalTurn } = await setup();
+      goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'theirs' }, at);
+      await inGoalTurn(async () => {
+        const token = backend.specs.at(-1)!.env!.CEZ_MANAGER_TURN_TOKEN!;
+        const created = goals.create(id, { title: 'Example goal' }, at);
+        engine.goalCreatedByTurn(id, created, token);
+        expect(await engine.createTask(id, { projectId: 'alpha', task: 'Make this its own goal', goalId: created.id })).toMatchObject({ goal: { id: created.id } });
+        // Only new work: moving this goal's existing task out still needs a card, as does another goal.
+        expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'theirs', goalId: created.id }, token)).toMatchObject({ status: 403 });
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', goalId: created.id })).toMatchObject({ status: 403 });
+        expect(await engine.createTask(id, { projectId: 'alpha', task: 'Write docs', goalId: other.id })).toMatchObject({ status: 403 });
+      });
+      expect(goals.list(id).filter((entry) => entry.title === 'Example goal')).toHaveLength(1);
+      expect(refs(goal.id)).toEqual(['alpha/theirs']);
+      expect(goals.list(id).find((entry) => entry.title === 'Example goal')?.taskRefs.map((ref) => ref.runId)).toEqual(['new-run']);
+    });
+
+    it('a goal created this turn does not let a task already in the goal leave without a card (#2616)', async () => {
+      const { goals, engine, id, goal, refs, inGoalTurn } = await setup();
+      goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'theirs' }, at);
+      await inGoalTurn(async () => {
+        const token = backend.specs.at(-1)!.env!.CEZ_MANAGER_TURN_TOKEN!;
+        const created = goals.create(id, { title: 'Example goal' }, at);
+        engine.goalCreatedByTurn(id, created, token);
+        expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'theirs', goalId: created.id })).toMatchObject({ status: 403 });
+        // Re-linking it here first does not make it this turn's work.
+        expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'theirs', goalId: goal.id })).toMatchObject({ linked: true });
+        expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'theirs', goalId: created.id })).toMatchObject({ status: 403 });
+      });
+      expect(refs(goal.id)).toEqual(['alpha/theirs']);
+    });
+
+    describe('approving "Make it its own goal" after goal create', () => {
+      type Variant = 'turn' | 'with-task' | 'done' | 'by-hand' | 'after-card' | 'earlier-turn';
+      /** One goal-chat turn: `goal create` (per variant) and a split card for the same title; then the user approves it. */
+      const run = async (variant: Variant, subject: { text: string } | { projectId: string; runId: string } = { text: 'Make this its own goal' }) => {
+        const { goals, engine, id, goal } = await setup();
+        const turn = async (act: (token: string) => Promise<void>) => {
+          const before = backend.open.length;
+          backend.scripts.push({ hold: true });
+          engine.sendGoalMessage(id, goal.id, 'Make this its own goal');
+          await vi.waitFor(() => expect(backend.open).toHaveLength(before + 1));
+          const token = backend.specs.at(-1)!.env!.CEZ_MANAGER_TURN_TOKEN!;
+          await act(token);
+          backend.open[before]!.finish();
+          await settled(engine);
+        };
+        let made: Goal | undefined;
+        const make = (token?: string) => {
+          made = goals.create(id, { title: 'Example goal' }, new Date().toISOString());
+          if (token) engine.goalCreatedByTurn(id, made, token);
+        };
+        if (variant === 'by-hand') make();
+        if (variant === 'earlier-turn') await turn(async (token) => make(token));
+        let actionId = '';
+        await turn(async (token) => {
+          if (variant === 'turn' || variant === 'with-task' || variant === 'done') make(token);
+          const proposed = await engine.propose(id, { action: { type: 'split', goalId: goal.id, title: 'Example goal', ...subject } }, token);
+          if ('error' in proposed) throw new Error(proposed.error);
+          actionId = proposed.actionId;
+          if (variant === 'after-card') make(token);
+        });
+        if (variant === 'with-task') goals.linkTask(id, made!.id, { projectId: 'alpha', runId: 'new-run' }, at);
+        if (variant === 'done') goals.setLifecycle(id, made!.id, 'done', at);
+        backend.scripts.push(say('Started it.'));
+        await engine.decide(id, actionId, 'approve', {}, false, 'own-goal');
+        await settled(engine);
+        expect(store.message(id, actionId)).toMatchObject({ status: 'done', result: 'Made it its own goal: “Example goal”.' });
+        const twins = goals.list(id).filter((entry) => entry.title === 'Example goal');
+        return { goals, id, made: made!, twins, thread: (goalId: string) => goals.messages(id, goalId).messages };
+      };
+
+      it('reuses the goal this turn created: one goal, one request and one opening brief in its thread', async () => {
+        const { made, twins, thread } = await run('turn');
+        expect(twins.map((entry) => entry.id)).toEqual([made.id]);
+        const messages = thread(made.id);
+        expect(messages.filter((message) => message.kind === 'user')).toHaveLength(1);
+        expect(messages.filter((message) => message.id.startsWith(OPENING_BRIEF_ID_PREFIX))).toHaveLength(1);
+        expect(messages.some((message) => message.kind === 'notice' && message.text.startsWith('Split out of'))).toBe(false);
+        // The request it opened with is answered: the turn ran in the reused goal.
+        expect(backend.specs.at(-1)?.userPrompt).toContain('Make this its own goal');
+      });
+
+      it('a task card moves the task into the reused goal without a second opening brief', async () => {
+        const { made, twins, thread, goals, id } = await run('turn', { projectId: 'alpha', runId: 'theirs' });
+        expect(twins.map((entry) => entry.id)).toEqual([made.id]);
+        expect(goals.get(id, made.id)?.taskRefs.map((ref) => ref.runId)).toEqual(['theirs']);
+        expect(thread(made.id).filter((message) => message.id.startsWith(OPENING_BRIEF_ID_PREFIX))).toHaveLength(1);
+      });
+
+      /** Split, then goal create, then the same split again in one turn: the repeat lands on the waiting card. */
+      const repeat = async (repeatTitle: string) => {
+        const { goals, engine, id, goal } = await setup();
+        backend.scripts.push({ hold: true });
+        engine.sendGoalMessage(id, goal.id, 'Make this its own goal');
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+        const token = backend.specs.at(-1)!.env!.CEZ_MANAGER_TURN_TOKEN!;
+        const split = { type: 'split', goalId: goal.id, text: 'Make this its own goal' } as const;
+        const first = await engine.propose(id, { action: { ...split, title: 'Example goal' } }, token);
+        if ('error' in first) throw new Error(first.error);
+        const made = goals.create(id, { title: repeatTitle }, new Date().toISOString());
+        engine.goalCreatedByTurn(id, made, token);
+        const again = await engine.propose(id, { action: { ...split, title: repeatTitle } }, token);
+        if ('error' in again) throw new Error(again.error);
+        expect(again.actionId).toBe(first.actionId);
+        backend.open[0]!.finish();
+        await settled(engine);
+        backend.scripts.push(say('Started it.'));
+        await engine.decide(id, first.actionId, 'approve', {}, false, 'own-goal');
+        await settled(engine);
+        expect(store.message(id, first.actionId)).toMatchObject({ status: 'done', result: 'Made it its own goal: “Example goal”.' });
+        return { goals, id, made };
+      };
+
+      it('a repeat split after goal create in the same turn reuses that goal on the same card', async () => {
+        const { goals, id, made } = await repeat('Example goal');
+        expect(goals.list(id).filter((entry) => entry.title === 'Example goal').map((entry) => entry.id)).toEqual([made.id]);
+      });
+
+      it('a repeat split under another title never files the card\'s work into that goal', async () => {
+        const { goals, id, made } = await repeat('Other example goal');
+        const own = goals.list(id).filter((entry) => entry.title === 'Example goal');
+        expect(own).toHaveLength(1);
+        expect(own[0]!.id).not.toBe(made.id);
+        expect(goals.messages(id, made.id).messages.filter((message) => message.kind === 'user')).toHaveLength(1);
+      });
+
+      for (const [variant, why] of [
+        ['with-task', 'the goal already has tasks'],
+        ['done', 'the goal is done'],
+        ['by-hand', 'the user made it by hand'],
+        ['earlier-turn', 'an earlier turn created it'],
+        ['after-card', 'it was created after the card'],
+      ] as const) {
+        it(`makes a new goal when ${why}`, async () => {
+          const { made, twins } = await run(variant);
+          expect(twins).toHaveLength(2);
+          expect(twins.map((entry) => entry.id)).toContain(made.id);
+        });
+      }
     });
 
     it('an approval names this move: a split for another task or target, or a question answered before this turn, is refused (#2616)', async () => {
