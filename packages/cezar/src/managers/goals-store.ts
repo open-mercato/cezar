@@ -29,7 +29,7 @@ import {
 import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
 import { atomicWriteJsonSync } from '../workspace/config.ts';
-import { carryOverChecklist } from './goal-checklist-carry.ts';
+import { carryOverChecklist, repairChecklistCarry } from './goal-checklist-carry.ts';
 import { readRoutinePrEnds, recordTickHistory, type RoutinePrCheck } from './goal-tick-history.ts';
 import {
   memoryCompaction,
@@ -200,7 +200,8 @@ function sameGoal(a: Goal, b: Goal): boolean {
 
 /** A goal still holding old checklist items the carry-over has not seen. */
 function needsChecklistCarry(goal: Goal): boolean {
-  return goal.checklistCarriedAt === undefined && (goal.checklist?.mine?.length ?? 0) > 0;
+  if ((goal.checklist?.mine?.length ?? 0) === 0) return false;
+  return goal.checklistCarriedAt === undefined || goal.checklistCarryRepairedAt === undefined;
 }
 
 function makeGoalId(title: string, existingIds: ReadonlySet<string>): string {
@@ -358,7 +359,8 @@ export class GoalsStore {
       const notes = new Map<string, string[]>();
       const next = this.mutate(managerId, (current) => current.map((goal) => {
         if (!needsChecklistCarry(goal)) return goal;
-        const carried = carryOverChecklist(goal, at, GOAL_TASK_REFS_MAX);
+        if (goal.checklistCarriedAt !== undefined) return repairChecklistCarry(goal, at);
+        const carried = carryOverChecklist(goal, at);
         if (carried.notStarted.length) notes.set(goal.id, carried.notStarted);
         return carried.goal;
       }));

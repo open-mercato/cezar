@@ -322,6 +322,8 @@ export const goalSchema = z.object({
   routineChecklistHistory: z.object({ version: z.literal(1), items: z.array(goalRoutineItemSchema) }).optional().catch(undefined),
   /** When the one-time checklist carry-over ran; `checklist` and friends are read-only after it. */
   checklistCarriedAt: z.string().optional(),
+  /** When links the first carry-over added for non-goal tasks (children, other goals' tasks) were dropped. */
+  checklistCarryRepairedAt: z.string().optional(),
   taskRefs: z.array(goalTaskRefSchema).max(2000),
   routineRefs: z.array(goalRoutineRefSchema).max(500),
   /** Fixes this goal handed to another workspace; shown as handed off until their task finishes. */
@@ -363,7 +365,7 @@ export const goalTaskEntrySchema = z.object({
   landed: z.literal(true).optional(),
   landedAt: z.string().optional(),
   branch: z.string().optional(),
-  /** Whether the run's recorded diffStat has changes on its branch (`false` when known empty or read-only). */
+  /** Whether the run's recorded diffStat (commits ahead of its base plus uncommitted worktree changes) is non-empty; `false` when known empty or read-only. */
   hasBranchChanges: z.boolean().optional(),
   prNumber: z.number().int().positive().optional(),
   prUrl: z.string().optional(),

@@ -76,7 +76,7 @@ describe('GoalBranchList (item-879fef)', () => {
       available: true,
       sessions: runId === 'dev' ? [{ id: 't', runId, exitCode: null, label: 'yarn dev', busy: true }] : [{ id: 't', runId, exitCode: null, label: 'Terminal 1', busy: false }],
     }))
-    renderList([task('dev', { branch: 'cez/dev', projectId: 'beta' }), task('quiet', { branch: 'cez/quiet' })])
+    renderList([task('dev', { branch: 'cez/dev', projectId: 'beta', hasBranchChanges: true }), task('quiet', { branch: 'cez/quiet', hasBranchChanges: true })])
     await waitFor(() => expect(document.querySelectorAll('[data-slot="goal-branch-terminal-dot"]')).toHaveLength(1))
     const rows = document.querySelectorAll<HTMLElement>('[data-slot="goal-branch-row"]')
     const dotted = [...rows].find((row) => row.querySelector('[data-slot="goal-branch-terminal-dot"]'))!
@@ -91,23 +91,23 @@ describe('GoalBranchList (item-879fef)', () => {
 
   it('lists one row per task branch, newest first; the PR on its own line; no line counts', () => {
     renderList([
-      task('old', { branch: 'cez/old', lastActivityAt: at(1) }),
+      task('old', { branch: 'cez/old', hasBranchChanges: true, lastActivityAt: at(1) }),
       task('review', {}),
       task('shelved', { branch: 'cez/shelved', archived: true, lastActivityAt: at(9) }),
-      task('untitled', { branch: 'cez/untitled', title: '', lastActivityAt: at(3) }),
+      task('untitled', { branch: 'cez/untitled', title: '', hasBranchChanges: true, lastActivityAt: at(3) }),
       task('new', { branch: 'cez/new', lastActivityAt: at(5), prNumber: 12, prUrl: 'https://github.com/o/r/pull/12' }),
     ], 'alpha/new')
     const rows = [...document.querySelectorAll<HTMLElement>('[data-slot="goal-branch-row"]')]
     // One name per branch: the task's title, the git branch only when there is no title. Archived ones are put away.
     expect(rows.map((row) => row.querySelector('[data-slot="goal-branch-name"]')!.textContent)).toEqual(['Task new', 'cez/untitled', 'Task old'])
-    expect(document.querySelector('[data-slot="goal-branches"] [data-slot="task-state-dot"], [data-slot="goal-branches"] svg.lucide-git-branch')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-branches"] [data-slot="task-state-dot"]')).toBeNull()
     expect(rows[0]!.querySelector('a')!.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/alpha/new')
     expect(rows[0]!.hasAttribute('data-selected')).toBe(true)
-    // The PR pill sits under the title, outside the row's link; a row without a PR has no second line.
+    // The PR pill sits under the title, outside the row's link; a row without a PR names its branch there.
     const pr = rows[0]!.querySelector('[data-slot="goal-branch-pr"]')!
     expect(pr.textContent).toContain('#12')
     expect(rows[0]!.querySelector('[data-slot="goal-branch-link"]')!.contains(pr)).toBe(false)
-    expect(rows[1]!.querySelector('[data-slot="goal-branch-pr"]')).toBeNull()
+    expect(rows[1]!.querySelector('[data-slot="goal-branch-ref"]')!.textContent).toBe('cez/untitled')
     expect(document.querySelector('[data-slot="goal-branch-diff"]')).toBeNull()
     expect(rows.map((row) => row.textContent)).not.toContainEqual(expect.stringMatching(/\+\d/))
     // The ⋯ sits beside the link, never inside it.
@@ -123,7 +123,7 @@ describe('GoalBranchList (item-879fef)', () => {
             tasks={[
               task('ci', { branch: 'cez/ci', status: 'review', taskState: 'waiting_on_you', prNumber: 7, lastActivityAt: at(5) }),
               task('nopr', { branch: 'cez/nopr', status: 'done', taskState: 'done', hasBranchChanges: true, lastActivityAt: at(4) }),
-              task('live', { branch: 'cez/live', lastActivityAt: at(3) }),
+              task('live', { branch: 'cez/live', hasBranchChanges: true, lastActivityAt: at(3) }),
               task('green', { branch: 'cez/green', status: 'review', taskState: 'waiting_on_you', prNumber: 8, lastActivityAt: at(2) }),
             ]}
             workspaceId="ws"
@@ -214,7 +214,7 @@ describe('GoalBranchList (item-879fef)', () => {
 
   it('a finished task archives by its own project and leaves the open branch', async () => {
     const onClosed = vi.fn()
-    renderList([task('done', { branch: 'cez/done', status: 'done', taskState: 'done' })], 'alpha/done', { onClosed })
+    renderList([task('done', { branch: 'cez/done', status: 'done', taskState: 'done', hasBranchChanges: true })], 'alpha/done', { onClosed })
     const menu = await openMenu(document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!)
     fireEvent.click(within(menu).getByRole('menuitem', { name: /Archive/ }))
     await waitFor(() => expect(mocks.archive).toHaveBeenCalledWith('alpha', 'done', true, 'sidebar'))
@@ -222,7 +222,7 @@ describe('GoalBranchList (item-879fef)', () => {
   })
 
   it('Delete asks first, with the task page’s own confirmation', async () => {
-    renderList([task('done', { branch: 'cez/done', status: 'done', taskState: 'done' })])
+    renderList([task('done', { branch: 'cez/done', status: 'done', taskState: 'done', hasBranchChanges: true })])
     const menu = await openMenu(document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!)
     fireEvent.click(within(menu).getByRole('menuitem', { name: /Delete/ }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete “Task done”?' })
@@ -234,7 +234,7 @@ describe('GoalBranchList (item-879fef)', () => {
 
   it('Move to another goal hands the row’s task over', async () => {
     const onMove = vi.fn()
-    renderList([task('done', { branch: 'cez/done', status: 'done', taskState: 'done' })], undefined, { onMove })
+    renderList([task('done', { branch: 'cez/done', status: 'done', taskState: 'done', hasBranchChanges: true })], undefined, { onMove })
     const menu = await openMenu(document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!)
     const trigger = within(menu).getByRole('menuitem', { name: /Move to another goal/ })
     fireEvent.keyDown(trigger, { key: 'ArrowRight' })
@@ -290,12 +290,13 @@ describe('GoalBranchList (item-879fef)', () => {
     ])
   })
 
-  it('keeps dispatched children of this goal on their own branches', () => {
+  it('folds dispatched children of this goal into their lead’s row', () => {
     const grouped = groupGoalBranches([
       task('lead', { title: 'Main branch', branch: 'cez/lead', hasBranchChanges: true, lastActivityAt: at(4) }),
       task('child', { title: 'Dispatched child', branch: 'cez/child', hasBranchChanges: true, leadRunId: 'lead', lastActivityAt: at(3) }),
     ])
-    expect(grouped.map((row) => row.task.runId)).toEqual(['lead', 'child'])
+    expect(grouped.map((row) => row.task.runId)).toEqual(['lead'])
+    expect(grouped[0]!.allTasks.map((t) => t.runId)).toEqual(['lead', 'child'])
   })
 })
 
@@ -383,5 +384,32 @@ describe('openGoalBranches (R5)', () => {
       task('landed', { branch: 'cez/landed', status: 'done', taskState: 'done', hasBranchChanges: true, landed: true, lastActivityAt: at(1) }),
     ], new Map([['alpha#2', 'merged']]))
     expect(names).toEqual(['cez/pr', 'cez/local', 'Starting out'])
+  })
+})
+
+describe('branch rows after the checklist removal (regression)', () => {
+  const tasks = [
+    task('lead', { branch: 'cez/lead', hasBranchChanges: true, taskState: 'done', status: 'done', lastActivityAt: at(5) }),
+    task('child', { branch: 'cez/child', hasBranchChanges: true, leadRunId: 'lead', title: 'Running scoped checks' }),
+    task('empty', { branch: 'cez/empty', hasBranchChanges: false, taskState: 'done', status: 'done' }),
+    task('unknown', { branch: 'cez/unknown', taskState: 'done', status: 'done' }),
+    task('fresh', { branch: 'cez/fresh', taskState: 'in_progress' }),
+    task('dirty', { branch: 'cez/dirty', hasBranchChanges: true, taskState: 'in_progress', title: 'Only uncommitted edits' }),
+    task('impl', { branch: 'cez/impl', hasBranchChanges: true, prNumber: 41, taskState: 'waiting_on_you' }),
+    task('review', { branch: 'cez/review', workflow: 'review-pr', hasBranchChanges: false, prNumber: 41, taskState: 'waiting_on_you' }),
+  ]
+
+  it('shows a row only for a branch with changes or a PR, folds children and reviews into their row', () => {
+    const rows = groupGoalBranches(tasks)
+    expect(rows.map((row) => row.task.runId).sort()).toEqual(['dirty', 'impl', 'lead'])
+    expect(rows.find((row) => row.task.runId === 'lead')!.allTasks.map((t) => t.runId)).toEqual(['lead', 'child'])
+    expect(rows.find((row) => row.task.runId === 'impl')!.reviews.map((t) => t.runId)).toEqual(['review'])
+  })
+
+  it('names rows by the task title and renders no empty rows', () => {
+    renderList(tasks)
+    const names = [...document.querySelectorAll('[data-slot="goal-branch-name"]')].map((el) => el.textContent)
+    expect(names.sort()).toEqual(['Only uncommitted edits', 'Task impl', 'Task lead'])
+    expect(screen.queryByText('Running scoped checks')).toBeNull()
   })
 })

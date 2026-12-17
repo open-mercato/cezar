@@ -53,13 +53,20 @@ function pickBranchMain(candidates: readonly GoalTask[]): GoalTask | undefined {
  * Collapses goal tasks into one row per real branch/PR:
  * - Tasks sharing a PR fold into one row led by the implementing task; review tasks fold under it.
  * - Review-only PRs (no implementing branch with changes) are omitted.
- * - Tasks without a PR appear only when they are non-review branches that are not known empty.
+ * - Tasks without a PR appear only when their branch has changes (commits ahead of its base or
+ *   uncommitted work): a running task with none yet shows only as its message's chip.
+ * - A dispatched child (`leadRunId`) never makes a row: it folds into its lead's row.
  */
 export function groupGoalBranches(tasks: readonly GoalTask[]): GoalBranchRow[] {
   const byPr = new Map<string, GoalTask[]>()
   const byBranch = new Map<string, GoalTask[]>()
+  const children: GoalTask[] = []
   for (const task of tasks) {
     if (task.archived) continue
+    if (task.leadRunId) {
+      children.push(task)
+      continue
+    }
     if (task.prNumber !== undefined) {
       const prKey = goalPrKey(task)
       const bucket = byPr.get(prKey)
@@ -93,11 +100,7 @@ export function groupGoalBranches(tasks: readonly GoalTask[]): GoalBranchRow[] {
 
   for (const [branchKey, bucket] of byBranch) {
     const sorted = [...bucket].sort(byNewest)
-    const eligible = sorted.filter((t) => {
-      if (t.hasBranchChanges === false) return false
-      if (isReviewTask(t) && t.hasBranchChanges !== true) return false
-      return true
-    })
+    const eligible = sorted.filter((t) => t.hasBranchChanges === true)
     const main = pickBranchMain(eligible)
     if (!main) continue
     rows.push({
@@ -109,6 +112,10 @@ export function groupGoalBranches(tasks: readonly GoalTask[]): GoalBranchRow[] {
     })
   }
 
+  for (const child of children) {
+    const lead = rows.find((row) => row.allTasks.some((t) => t.projectId === child.projectId && t.runId === child.leadRunId))
+    if (lead) lead.allTasks = [...lead.allTasks, child]
+  }
   return rows.sort((a, b) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt))
 }
 

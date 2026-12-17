@@ -4,7 +4,7 @@ import type { Goal, GoalTaskRef } from '@open-mercato/cezar-contract';
  * The one-time checklist carry-over (spec 2026-12-17-goal-checklist-removal § Migration). Additive:
  * the old `checklist` stays on the goal, so a downgrade still shows it.
  */
-export function carryOverChecklist(goal: Goal, at: string, maxTaskRefs = 2000): { goal: Goal; notStarted: string[] } {
+export function carryOverChecklist(goal: Goal, at: string): { goal: Goal; notStarted: string[] } {
   const taskRefs: GoalTaskRef[] = [...goal.taskRefs];
   const notStarted: string[] = [];
   const indexOf = (projectId: string, runId: string) => taskRefs.findIndex((ref) => ref.projectId === projectId && ref.runId === runId);
@@ -13,12 +13,11 @@ export function carryOverChecklist(goal: Goal, at: string, maxTaskRefs = 2000): 
       if (!item.done) notStarted.push(item.title);
       continue;
     }
-    let index = indexOf(item.task.projectId, item.task.runId);
-    if (index < 0) {
-      if (taskRefs.length >= maxTaskRefs) continue;
-      taskRefs.push({ projectId: item.task.projectId, runId: item.task.runId, linkedAt: item.addedAt ?? goal.updatedAt });
-      index = taskRefs.length - 1;
-    }
+    // Only the goal's own tasks carry anything over. An item's task the goal never linked was a
+    // dispatched child or another goal's task, hidden before the removal; linking it here put
+    // empty rows in the branch list.
+    const index = indexOf(item.task.projectId, item.task.runId);
+    if (index < 0) continue;
     const ref = taskRefs[index]!;
     const fromMessageIds = item.fromMessageId && !ref.fromMessageIds?.includes(item.fromMessageId)
       ? [...(ref.fromMessageIds ?? []), item.fromMessageId].slice(-20) : ref.fromMessageIds;
@@ -29,5 +28,19 @@ export function carryOverChecklist(goal: Goal, at: string, maxTaskRefs = 2000): 
       ...(!ref.tryIt && item.tryIt ? { tryIt: item.tryIt, ...(item.tryVerdict ? { tryVerdict: item.tryVerdict } : {}) } : {}),
     };
   }
-  return { goal: { ...goal, taskRefs, checklistCarriedAt: at }, notStarted };
+  return { goal: { ...goal, taskRefs, checklistCarriedAt: at, checklistCarryRepairedAt: at }, notStarted };
+}
+
+/**
+ * Undoes what the first carry-over added: a link per item task the goal did not hold, stamped
+ * with the item's `addedAt` (or the goal's `updatedAt`, which the carry left unchanged).
+ */
+export function repairChecklistCarry(goal: Goal, at: string): Goal {
+  const carried = new Set<string>();
+  for (const item of goal.checklist?.mine ?? []) {
+    if (!item.task) continue;
+    carried.add(`${item.task.projectId}/${item.task.runId}@${item.addedAt ?? goal.updatedAt}`);
+  }
+  const taskRefs = goal.taskRefs.filter((ref) => ref.job || !carried.has(`${ref.projectId}/${ref.runId}@${ref.linkedAt}`));
+  return { ...goal, taskRefs, checklistCarryRepairedAt: at };
 }

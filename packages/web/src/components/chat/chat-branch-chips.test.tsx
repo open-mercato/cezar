@@ -23,9 +23,20 @@ describe('branchChipIndex (R1)', () => {
     const [chip] = index.get('m1')!
     // Known empty (or no branch yet): not a panel row, so the chip opens the task itself.
     expect(branchChipIndex([task('b', { branch: 'cez/b', hasBranchChanges: false, fromMessageIds: ['m1'] })], scope).get('m1')![0]).toMatchObject({ kind: 'task' })
-    expect(chip).toMatchObject({ kind: 'branch', href: '/ws/ws/goals/g1/tasks/alpha/a' })
+    expect(chip).toMatchObject({ kind: 'task', href: '/ws/ws/goals/g1/tasks/alpha/a' })
     expect(branchChipLabel(chip!)).toEqual({ text: 'Task a', mono: false })
     expect(branchChipState(chip!)).toMatchObject({ word: 'Working…', shimmer: true })
+  })
+
+  it('uncommitted worktree changes count as changes; a running task with none stays Working…', () => {
+    // hasBranchChanges comes from the run's diffStat: commits ahead of the base plus uncommitted edits.
+    const [dirty] = branchChipIndex([task('d', { branch: 'cez/d', hasBranchChanges: true, fromMessageIds: ['m1'] })], scope).get('m1')!
+    expect(branchChipLabel(dirty!)).toEqual({ text: 'cez/d', mono: true })
+    const [fresh] = branchChipIndex([task('f', { branch: 'cez/f', fromMessageIds: ['m1'] })], scope).get('m1')!
+    expect(fresh).toMatchObject({ kind: 'task' })
+    expect(branchChipState(fresh!)).toMatchObject({ word: 'Working…' })
+    // A dispatched child never gets a chip of its own.
+    expect(branchChipIndex([task('c', { branch: 'cez/c', hasBranchChanges: true, leadRunId: 'x', fromMessageIds: ['m1'] })], scope).get('m1')).toBeUndefined()
   })
 
   it('once the branch has commits the chip names the branch, and its PR state', () => {
@@ -55,7 +66,7 @@ describe('branchChipIndex (R1)', () => {
 
   it('a task with no recorded message chips under the reply that started it, or the user message before it', () => {
     const reply = (id: string, runId: string) => ({ id, kind: 'assistant', startedTasks: [{ projectId: 'alpha', runId }] })
-    const tasks = [task('a', { branch: 'cez/a' }), task('b', { branch: 'cez/b' }), task('c', { branch: 'cez/c', fromMessageIds: ['m9'] })]
+    const tasks = [task('a', { branch: 'cez/a', hasBranchChanges: true }), task('b', { branch: 'cez/b', hasBranchChanges: true }), task('c', { branch: 'cez/c', hasBranchChanges: true, fromMessageIds: ['m9'] })]
     const index = branchChipIndex(tasks, { ...scope, messages: [reply('brief', 'a'), { id: 'm1', kind: 'user' }, reply('r1', 'b'), reply('r2', 'c')] })
     expect(keys(index, 'brief')).toEqual(['alpha:cez/a'])
     expect(keys(index, 'm1')).toEqual(['alpha:cez/b'])

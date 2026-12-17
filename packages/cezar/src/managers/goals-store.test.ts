@@ -571,7 +571,7 @@ describe('GoalsStore', () => {
       expect(store.get('m1', goal.id)?.taskRefs[0]?.tryIt).toBeUndefined();
     });
 
-    it('carries the old checklist over once: tasks become links, unstarted items one quiet note', () => {
+    it('carries the old checklist over once: own tasks get their message, unstarted items one quiet note', () => {
       const goal = store.create('m1', { title: 'Ship it' }, at);
       store.linkTask('m1', goal.id, { projectId: 'p1', runId: 'linked' }, at);
       seedChecklist(goal.id, [
@@ -583,9 +583,9 @@ describe('GoalsStore', () => {
       const read = new GoalsStore(() => {});
       const carried = read.get('m1', goal.id)!;
       expect(carried.checklistCarriedAt).toBeDefined();
+      // An item's task the goal never linked (a dispatched child, another goal's task) stays out.
       expect(carried.taskRefs).toEqual([
         expect.objectContaining({ runId: 'linked', fromMessageIds: ['u1'], tryIt: { target: '/badge', at } }),
-        expect.objectContaining({ runId: 'unlinked', fromMessageIds: ['u2'] }),
       ]);
       // The old fields stay for a downgrade.
       expect(carried.checklist?.mine).toHaveLength(4);
@@ -595,6 +595,32 @@ describe('GoalsStore', () => {
       const again = new GoalsStore(() => {});
       expect(again.get('m1', goal.id)).toEqual(carried);
       expect(again.allMessages('m1', goal.id).filter((message) => message.kind === 'notice' && message.text.startsWith('Carried over'))).toHaveLength(1);
+    });
+
+    it('repairs a goal the first carry-over filled with children and other goals\' tasks', () => {
+      const own = store.create('m1', { title: 'Ship it' }, at);
+      const other = store.create('m1', { title: 'Polish it' }, at);
+      store.linkTask('m1', own.id, { projectId: 'p1', runId: 'lead' }, '2026-12-01T09:00:00.000Z');
+      store.linkTask('m1', other.id, { projectId: 'p1', runId: 'elsewhere' }, '2026-12-01T09:00:00.000Z');
+      const path = join(home, 'managers', 'm1', 'goals.json');
+      const file = JSON.parse(readFileSync(path, 'utf8')) as { goals: Array<Record<string, unknown>> };
+      const row = file.goals.find((goal) => goal.id === own.id)!;
+      const itemAt = '2026-12-01T08:00:00.000Z';
+      row.checklist = { mine: [
+        { id: 'i1', title: 'Lead work', done: false, task: { projectId: 'p1', runId: 'lead' }, addedAt: itemAt },
+        { id: 'i2', title: 'Child work', done: false, task: { projectId: 'p1', runId: 'child' }, addedAt: itemAt },
+        { id: 'i3', title: 'Other goal work', done: true, task: { projectId: 'p1', runId: 'elsewhere' }, addedAt: itemAt },
+      ] };
+      // What the first carry-over wrote: a link per item task, stamped with the item's addedAt.
+      row.taskRefs = [...(row.taskRefs as unknown[]), { projectId: 'p1', runId: 'child', linkedAt: itemAt }, { projectId: 'p1', runId: 'elsewhere', linkedAt: itemAt }];
+      row.checklistCarriedAt = at;
+      writeFileSync(path, JSON.stringify(file));
+      const read = new GoalsStore(() => {});
+      const repaired = read.get('m1', own.id)!;
+      expect(repaired.taskRefs.map((ref) => ref.runId)).toEqual(['lead']);
+      expect(repaired.checklistCarryRepairedAt).toBeDefined();
+      expect(read.get('m1', other.id)!.taskRefs.map((ref) => ref.runId)).toEqual(['elsewhere']);
+      expect(new GoalsStore(() => {}).get('m1', own.id)).toEqual(repaired);
     });
 
     it('never throws when the carry-over cannot write', () => {
