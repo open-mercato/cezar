@@ -90,6 +90,7 @@ import {
   undoMergeWorkspaceInputSchema,
   type MergeWorkspaceResponse,
   type UndoMergeWorkspaceResponse,
+  workspaceActivityQuerySchema,
   workspaceEventsQuerySchema,
   workspaceLayoutsResponseSchema,
   workspaceLayoutsSchema,
@@ -376,6 +377,7 @@ import { byLastActivityDesc, compareIsoDesc, lastActivityAt, readRunIndexDiagnos
 import { buildTaskPlaceLookup, isPagedRunsIndexQuery, queryRunsIndex, runsIndexCountsShare, sumRunsIndexCounts, type GoalPlaceSource, type RunsIndexCountsShare, type TaskPlaceLookup } from '../runs/runs-index-query.ts';
 import { isV2WireEventType } from '../runs/ui-event-sink.ts';
 import { onRunDeleted, onRunEvent } from './sse-subscriptions.ts';
+import { followActivity, parseActivityRuns } from './workspace-activity.ts';
 import {
   countRunDraftImages,
   deleteRunDraftImage,
@@ -8549,6 +8551,26 @@ export function createAppParts(deps: ServerDeps) {
           attached.clear();
         });
 
+        while (!stream.aborted) {
+          await stream.writeSSE({ event: 'ping', data: '' });
+          await stream.sleep(15_000);
+        }
+      });
+    })
+    // Several running tasks' steps on one connection (the goal's working line): see workspace-activity.ts.
+    .get('/workspace/activity', queryZodValidator(workspaceActivityQuerySchema), async (c) => {
+      const keys = parseActivityRuns(c.req.valid('query').runs);
+      const bootId = await resolveBootProject();
+      // Live stores only: a running task's project is already built, and a read must never build one.
+      const resolve = (projectId: string) => {
+        const ctx = projectId === bootId || projectId === 'default' ? bootContext : contexts.peek(projectId);
+        return ctx ? { store: ctx.store, dataDir: ctx.dataDir } : undefined;
+      };
+      return streamSSENoBuffer(c, async (stream) => {
+        let off: (() => void) | undefined;
+        stream.onAbort(() => off?.());
+        off = await followActivity(keys, resolve, (frame) => void stream.writeSSE({ event: 'activity', data: JSON.stringify(frame) }));
+        if (stream.aborted) off();
         while (!stream.aborted) {
           await stream.writeSSE({ event: 'ping', data: '' });
           await stream.sleep(15_000);

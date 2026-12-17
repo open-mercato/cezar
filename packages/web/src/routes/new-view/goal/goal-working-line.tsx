@@ -61,49 +61,36 @@ export function foldActivity(feed: TaskActivityFeed, events: readonly LooseEvent
   return { recent, heardAt }
 }
 
-const runRoute = (projectId: string, runId: string) =>
-  `${getApiBaseUrl()}${API_PREFIX}/p/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}`
+const taskKey = (task: { projectId: string; runId: string }) => `${task.projectId}/${task.runId}`
 
 /**
- * A running task's recent activity: its newest history page seeds it, then its live event stream
- * from that page's high-water mark (no replay). Addressed by the task's own project, since a goal's
- * tasks span projects and the page has no project scope.
+ * Every running task's recent activity on ONE connection (`GET /workspace/activity`): a seed of its
+ * last steps, then its live steps. One stream per task used up the browser's six connections per
+ * host, and every other request, opening a branch included, queued behind them.
  */
-export function useTaskActivity(projectId: string, runId: string): TaskActivityFeed {
-  const [feed, setFeed] = useState<TaskActivityFeed>({ recent: [] })
+export function useTasksActivity(tasks: readonly { projectId: string; runId: string }[]): Record<string, TaskActivityFeed> {
+  const [feeds, setFeeds] = useState<Record<string, TaskActivityFeed>>({})
+  const runs = [...new Set(tasks.map(taskKey))].sort().join(',')
   useEffect(() => {
-    setFeed({ recent: [] })
     const Source = globalThis.EventSource
-    if (typeof Source !== 'function') return
-    const controller = new AbortController()
-    let source: EventSource | null = null
-    const base = runRoute(projectId, runId)
-    void fetch(`${base}/history`, { signal: controller.signal, headers: { accept: 'application/json' } })
-      .then((response) => (response.ok ? response.json() as Promise<{ events?: LooseEvent[]; asOfSeq?: number }> : null))
-      .catch(() => null)
-      .then((page) => {
-        if (controller.signal.aborted) return
-        if (page?.events) setFeed((current) => foldActivity(current, page.events!))
-        const after = typeof page?.asOfSeq === 'number' && page.asOfSeq > 0 ? `?afterSeq=${page.asOfSeq}` : ''
-        source = new Source(`${base}/events${after}`)
-        const onFrame = (message: MessageEvent<string>) => {
-          let event: LooseEvent
-          try {
-            event = JSON.parse(message.data) as LooseEvent
-          } catch {
-            return
-          }
-          setFeed((current) => foldActivity(current, [event]))
-        }
-        source.addEventListener('ui-event', onFrame as EventListener)
-        source.addEventListener('run-event', onFrame as EventListener)
-      })
-    return () => {
-      controller.abort()
-      source?.close()
-    }
-  }, [projectId, runId])
-  return feed
+    if (!runs || typeof Source !== 'function') return
+    const source = new Source(`${getApiBaseUrl()}${API_PREFIX}/workspace/activity?runs=${encodeURIComponent(runs)}`)
+    source.addEventListener('activity', ((message: MessageEvent<string>) => {
+      let frame: { projectId?: unknown; runId?: unknown; seed?: unknown; events?: unknown }
+      try {
+        frame = JSON.parse(message.data) as typeof frame
+      } catch {
+        return
+      }
+      if (typeof frame.projectId !== 'string' || typeof frame.runId !== 'string' || !Array.isArray(frame.events)) return
+      const key = `${frame.projectId}/${frame.runId}`
+      const events = frame.events as LooseEvent[]
+      const seed = frame.seed === true
+      setFeeds((current) => ({ ...current, [key]: foldActivity(seed ? { recent: [] } : current[key] ?? { recent: [] }, events) }))
+    }) as EventListener)
+    return () => source.close()
+  }, [runs])
+  return feeds
 }
 
 function ago(ms: number): string {
@@ -114,15 +101,6 @@ function ago(ms: number): string {
   return `${Math.floor(minutes / (24 * 60))}d`
 }
 
-/** Reports one task's feed up; a hook per running task, whatever their number. */
-function FeedProbe({ task, onFeed }: { task: GoalTask; onFeed: (key: string, feed: TaskActivityFeed) => void }) {
-  const feed = useTaskActivity(task.projectId, task.runId)
-  const key = `${task.projectId}/${task.runId}`
-  useEffect(() => onFeed(key, feed), [feed, key, onFeed])
-  return null
-}
-
-const taskKey = (task: GoalTask) => `${task.projectId}/${task.runId}`
 
 /**
  * The goal's live working line above the composer (item-879fef): a moving "Working…", the running
@@ -138,12 +116,11 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
   workspaceId: string
   goalId: string
 }) {
-  const [feeds, setFeeds] = useState<Record<string, TaskActivityFeed>>({})
+  const feeds = useTasksActivity(activeTasks)
   const [expanded, setExpanded] = useState(false)
   const [turn, setTurn] = useState(0)
   const listId = useId()
   const now = useNow(1_000, activeTasks.length > 0)
-  const onFeed = useState(() => (key: string, feed: TaskActivityFeed) => setFeeds((current) => (current[key] === feed ? current : { ...current, [key]: feed })))[0]
   const rotating = activeTasks.length > 1
   useEffect(() => {
     if (!rotating) return
@@ -182,7 +159,6 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
 
   return (
     <div data-slot="goal-working-footer" className="flex min-w-0 flex-col px-1 pt-1.5 pb-2 text-xs text-muted-foreground">
-      {activeTasks.map((task) => <FeedProbe key={taskKey(task)} task={task} onFeed={onFeed} />)}
       <div role="status" data-slot="goal-working-line" className="flex h-5 min-w-0 items-center gap-2">
         {moving
           ? <LoaderCircleIcon aria-hidden="true" data-slot="goal-working-spinner" className="size-3.5 shrink-0 animate-spin text-violet motion-reduce:animate-none" />

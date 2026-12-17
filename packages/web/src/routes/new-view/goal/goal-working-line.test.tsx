@@ -30,19 +30,19 @@ beforeEach(() => {
   FakeSource.all = []
   history = {}
   vi.stubGlobal('EventSource', FakeSource)
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    const runId = /runs\/([^/]+)\/history/.exec(url)?.[1] ?? ''
-    return new Response(JSON.stringify({ events: history[runId] ?? [], asOfSeq: 7 }), { headers: { 'content-type': 'application/json' } })
-  }))
 })
+
+/** The server's opening frame per run, from `history`. */
+const seed = () => act(() => {
+  for (const [runId, events] of Object.entries(history)) FakeSource.all[0]!.emit('activity', { projectId: 'alpha', runId, seed: true, events })
+})
+const live = (runId: string, event: unknown) => act(() => FakeSource.all[0]!.emit('activity', { projectId: 'alpha', runId, events: [event] }))
 
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
-
-const flush = () => act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve() })
 
 function renderLine(active: GoalTask[], queued: GoalTask[] = []) {
   return render(
@@ -68,28 +68,27 @@ describe('GoalWorkingLine (item-879fef)', () => {
   it('moves: a spinner, Working…, the task and its current step from the live stream, with no View task', async () => {
     history.r1 = [tool('Read goal-page.tsx', T0 - 1_000)]
     const { container } = renderLine([task('r1', 'Fix the parser', { branch: 'cez/r1' })])
-    await flush()
+    seed()
     const line = container.querySelector('[data-slot="goal-working-line"]')!
     expect(line.querySelector('[data-slot="goal-working-spinner"]')!.getAttribute('class')).toContain('animate-spin')
     expect(line.textContent).toBe('Working…Fix the parser· Read goal-page.tsx')
     expect(container.textContent).not.toContain('View task')
     // The name opens the branch beside the chat.
     expect(line.querySelector('[data-slot="goal-working-task"]')!.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/alpha/r1')
-    // The live stream starts after the history page: no replay.
-    expect(FakeSource.all[0]!.url).toContain('/api/v1/p/alpha/runs/r1/events?afterSeq=7')
+    expect(FakeSource.all[0]!.url).toContain('/api/v1/workspace/activity?runs=alpha%2Fr1')
 
-    act(() => FakeSource.all[0]!.emit('ui-event', tool('Ran npm test', T0)))
+    live('r1', tool('Ran npm test', T0))
     expect(line.textContent).toBe('Working…Fix the parser· Ran npm test')
   })
 
   it('says how long a task has been quiet, so a slow step reads apart from a hang', async () => {
     history.r1 = [tool('Ran npm test', T0)]
     const { container } = renderLine([task('r1', 'Fix the parser')])
-    await flush()
+    seed()
     expect(container.querySelector('[data-slot="goal-working-quiet"]')).toBeNull()
     act(() => vi.advanceTimersByTime(QUIET_AFTER_MS + 61_000))
     expect(container.querySelector('[data-slot="goal-working-quiet"]')!.textContent).toBe('· last activity 2m ago')
-    act(() => FakeSource.all[0]!.emit('ui-event', { type: 'item.delta', ts: iso(Date.now()) }))
+    live('r1', { type: 'item.delta', ts: iso(Date.now()) })
     expect(container.querySelector('[data-slot="goal-working-quiet"]')).toBeNull()
   })
 
@@ -97,7 +96,7 @@ describe('GoalWorkingLine (item-879fef)', () => {
     history.r1 = [tool('Read a.ts', T0), tool('Edited a.ts', T0)]
     history.r2 = [tool('Ran npm test', T0)]
     const { container } = renderLine([task('r1', 'Fix the parser'), task('r2', 'Write the docs')], [task('r3', 'Ship it', { taskState: 'queued' })])
-    await flush()
+    seed()
     const line = () => container.querySelector('[data-slot="goal-working-line"]')!.textContent
     expect(line()).toBe('2 working…Fix the parser· Edited a.ts')
     act(() => vi.advanceTimersByTime(4_000))
@@ -116,9 +115,23 @@ describe('GoalWorkingLine (item-879fef)', () => {
     expect(jobs.hidden).toBe(true)
   })
 
+  it('follows every running task on ONE connection, so the browser keeps connections for requests', () => {
+    renderLine([task('r1', 'Fix the parser'), task('r2', 'Write the docs'), task('r3', 'Ship it'), task('r4', 'Tidy up'), task('r5', 'Add tests')])
+    expect(FakeSource.all).toHaveLength(1)
+    expect(decodeURIComponent(FakeSource.all[0]!.url)).toContain('/api/v1/workspace/activity?runs=alpha/r1,alpha/r2,alpha/r3,alpha/r4,alpha/r5')
+  })
+
+  it('a reconnect\'s seed replaces the feed instead of repeating it', () => {
+    history.r1 = [tool('Read a.ts', T0), tool('Edited a.ts', T0)]
+    const { container } = renderLine([task('r1', 'Fix the parser')])
+    seed()
+    seed()
+    fireEvent.click(container.querySelector('[data-slot="goal-working-expand"]')!)
+    expect(container.querySelector('[data-slot="goal-working-job"]')!.textContent).toBe('Fix the parserRead a.tsEdited a.ts')
+  })
+
   it('closes every stream when the jobs settle', async () => {
     const view = renderLine([task('r1', 'Fix the parser')])
-    await flush()
     view.rerender(<MemoryRouter><GoalWorkingLine managerWorking={false} hasAssistantReply activeTasks={[]} queuedTasks={[]} workspaceId="ws" goalId="g1" /></MemoryRouter>)
     expect(FakeSource.all[0]!.closed).toBe(true)
   })
