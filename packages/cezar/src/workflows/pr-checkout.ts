@@ -2,7 +2,7 @@ import { execFile } from '../core/process-launch.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { ghEnv } from '../core/gh-env.ts';
+import { ghCommand, ghEnv } from '../core/gh-env.ts';
 import { parseRemote } from '../git-remotes.ts';
 import { isSafeGitRef } from '../git-refs.ts';
 import { isGithubHost } from '../github-hosts.ts';
@@ -51,7 +51,8 @@ export async function pickPr(cwd: string, text: string, run: Exec = exec): Promi
 export type Exec = (file: string, args: string[], opts: { cwd: string; timeoutMs: number; env?: NodeJS.ProcessEnv }) => Promise<{ ok: boolean; stdout: string; stderr: string }>;
 
 const exec: Exec = (file, args, { cwd, timeoutMs, env }) => new Promise((done) => {
-  execFile(file, args, {
+  const [program, argv]: [string, string[]] = file === 'gh' ? ghCommand(args) : [file, [...args]];
+  execFile(program, argv, {
     cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8',
     // Unattended: an HTTPS credential prompt fails instead of hanging (SSH: `batchSshEnv`).
     env: { ...(env ?? process.env), GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' },

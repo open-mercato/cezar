@@ -1,5 +1,5 @@
 import { execFile } from './core/process-launch.ts';
-import { ghEnv } from './core/gh-env.ts';
+import { ghCommand, ghEnv } from './core/gh-env.ts';
 import { isSafeGitRef } from './git-refs.ts';
 import { isGithubHost } from './github-hosts.ts';
 
@@ -73,8 +73,7 @@ const ghForkParent: ForkParentLookup = (repo) => {
   if (hit && hit.expires > Date.now()) return hit.value;
   const value = new Promise<string | null>((resolve) => {
     execFile(
-      'gh',
-      ['api', '--hostname', repo.host, `repos/${repo.owner}/${repo.repo}`, '--jq', '.parent.full_name // ""'],
+      ...ghCommand(['api', '--hostname', repo.host, `repos/${repo.owner}/${repo.repo}`, '--jq', '.parent.full_name // ""']),
       { timeout: PARENT_TIMEOUT_MS, encoding: 'utf8', env: { ...ghEnv(), GH_PROMPT_DISABLED: '1' } },
       (err, stdout) => resolve(err ? null : stdout.trim()),
     );

@@ -1,5 +1,5 @@
 import { execFile } from '../core/process-launch.ts';
-import { ghEnv } from '../core/gh-env.ts';
+import { ghCommand, ghEnv } from '../core/gh-env.ts';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { GithubAutomationDefinition, AutomationEvent } from './types.ts';
@@ -113,11 +113,14 @@ export class GithubPoller {
 
   constructor(options: GithubPollerOptions = {}) {
     this.host = options.host && options.host.toLowerCase() !== 'github.com' ? options.host : undefined;
-    const run = options.run ?? (async (executable, args) => (await execFileAsync(executable, [...args], {
+    const run = options.run ?? (async (executable, args) => {
+      const [file, argv]: [string, string[]] = executable === 'gh' ? ghCommand(args) : [executable, [...args]];
+      return (await execFileAsync(file, argv, {
       maxBuffer: 4 * 1024 * 1024,
       timeout: GITHUB_COMMAND_TIMEOUT_MS,
       env: ghEnv(),
-    })).stdout);
+      })).stdout;
+    });
     const host = this.host;
     this.run = host
       ? (executable, args) => run(executable, args[0] === 'api' ? ['api', '--hostname', host, ...args.slice(1)] : args)

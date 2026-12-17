@@ -5,7 +5,7 @@
 import { execFile } from '../core/process-launch.ts';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
-import { ghEnv } from '../core/gh-env.ts';
+import { ghCommand, ghEnv } from '../core/gh-env.ts';
 import { localBranchExists, removeWorktree } from '../git-worktree.ts';
 import { worktreeHoldsUserWork } from '../worktree-removal.ts';
 import { isSafeGitRef } from '../git-refs.ts';
@@ -75,7 +75,7 @@ export async function unpreservedCommits(repoRoot: string, branch: string): Prom
 export async function hasOpenPr(repoRoot: string, branch: string): Promise<boolean | null> {
   if (process.env.CEZ_DRY_RUN === '1' || !isSafeGitRef(branch)) return null;
   try {
-    const { stdout } = await exec('gh', ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--limit', '1'], {
+    const { stdout } = await exec(...ghCommand(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--limit', '1']), {
       cwd: repoRoot, env: ghEnv(), timeout: 20_000,
     });
     const parsed: unknown = JSON.parse(stdout);

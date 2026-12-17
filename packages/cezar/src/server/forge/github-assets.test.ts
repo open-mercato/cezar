@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { githubAssetInputSchema, githubAssetResponseSchema, isGithubAttachmentUrl } from '@open-mercato/cezar-contract';
 import { GITHUB_ASSET_MAX_BYTES, loadGithubAsset } from './github-assets.ts';
@@ -70,6 +73,31 @@ describe('GitHub attachment loading', () => {
   it('contains token/fetch failures without serializing their messages', async () => {
     const result = await loadGithubAsset('/repo', SOURCE, { token: async () => { throw new Error('test-secret-token'); } });
     expect(result).toEqual({ available: false });
+  });
+  describe.skipIf(process.platform === 'win32')('with CEZ_GH_BIN', () => {
+    const wrapper = (body: string) => {
+      const dir = mkdtempSync(join(tmpdir(), 'cez-gh-asset-'));
+      const bin = join(dir, 'gh-wrapper');
+      // Refuses `auth token`, like the wrapper in #2842.
+      writeFileSync(bin, `#!/bin/sh\n[ "$1" = api ] && [ "$2" = '${SOURCE}' ] || exit 9\n${body}\n`, { mode: 0o755 });
+      vi.stubEnv('CEZ_GH_BIN', bin);
+      return dir;
+    };
+    it('downloads through gh api, without reading a token', async () => {
+      const dir = wrapper('cat "$0.png"');
+      writeFileSync(join(dir, 'gh-wrapper.png'), PNG);
+      try {
+        const fetch = vi.fn();
+        expect(await loadGithubAsset(dir, SOURCE, { fetch, token })).toEqual({ available: true, dataUrl: `data:image/png;base64,${PNG.toString('base64')}` });
+        expect(fetch).not.toHaveBeenCalled(); expect(token).not.toHaveBeenCalled();
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+    it.each(['echo "<svg/>"', 'echo secret >&2; exit 1'])('publishes nothing that is not a raster image: %s', async (body) => {
+      const dir = wrapper(body);
+      try {
+        expect(await loadGithubAsset(dir, SOURCE, { token })).toEqual({ available: false });
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
   });
   it('stays offline in dry-run', async () => {
     vi.stubEnv('CEZ_DRY_RUN', '1');
