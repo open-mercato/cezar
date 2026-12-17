@@ -3,6 +3,7 @@ import {
   GlobeIcon,
   ImagesIcon,
   LoaderCircleIcon,
+  MessageSquareIcon,
   NotebookPenIcon,
   TerminalIcon,
   XIcon,
@@ -113,10 +114,10 @@ export function ChatFirstTask({
   const app = useTaskApp(run)
 
   const branch = useContext(BranchModeContext)
-  // A desktop branch opens with no tool: its strip stays, and the user picks one (item-6ee25b).
+  // A desktop branch opens on its task chat, or on the tool it was left with (item-79b9d1).
   // A phone branch, which has no strip of its own, still opens on Changes.
   const deskBranch = Boolean(branch) && !phone
-  const initialPane = (view: ViewId | undefined) => paneOfView(view) ?? (branch && phone ? 'changes' : null)
+  const initialPane = (view: ViewId | undefined) => paneOfView(view) ?? (deskBranch ? readBranchPane(run.id) : branch && phone ? 'changes' : null)
   const [pane, setPaneState] = useState<TaskPane | null>(() => initialPane(deepLinkView))
   const setPane = useCallback((next: TaskPane | null | ((current: TaskPane | null) => TaskPane | null)) => {
     setPaneState((current) => {
@@ -131,6 +132,9 @@ export function ChatFirstTask({
     const next = initialPane(deepLinkView)
     if (next !== pane) setPaneState(next)
   }
+  useEffect(() => {
+    if (deskBranch) writeBranchPane(run.id, pane)
+  }, [deskBranch, pane, run.id])
   const closePane = useCallback(() => (branch ? branch.onClose() : setPane(null)), [branch, setPane])
 
   const [browser, setBrowser] = useState<BrowserState>(() => emptyBrowserState())
@@ -140,7 +144,7 @@ export function ChatFirstTask({
   }, [])
 
   // The terminal strip: the workspace's drawer state, per task.
-  const [drawer, setDrawer] = useState<DrawerState>(() => readDrawerState(run.id))
+  const [drawer, setDrawer] = useState<DrawerState>(() => readDrawerState(run.id, { restoreOpen: deskBranch }))
   const updateDrawer = useCallback(
     (patch: Partial<DrawerState>) => {
       setDrawer((current) => {
@@ -329,6 +333,21 @@ export function ChatFirstTask({
   // The goal view's open branch (item-879fef): its tools lead the one strip under the goal's header.
   const branchTools = pane || deskBranch ? (
     <>
+      {deskBranch ? (
+        // The task chat is the branch's first view: the pane always has one selected (item-79b9d1).
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-pressed={!pane}
+          data-action="branch-chat"
+          onClick={() => setPane(null)}
+          className={cn('h-8 shrink-0 gap-1.5 px-2 text-label text-muted-foreground', !pane && 'bg-muted text-foreground')}
+        >
+          <MessageSquareIcon aria-hidden="true" />
+          Chat
+        </Button>
+      ) : null}
       <IconRail
         run={run}
         pane={pane}
@@ -445,13 +464,21 @@ export function ChatFirstTask({
               <GitToolbarSwitchContext.Provider value={branch && pane === 'changes' ? gitTabs : null}>
                 <div data-slot="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">{paneView(pane)}</div>
               </GitToolbarSwitchContext.Provider>
-            ) : branchTerminal && drawer.open ? null : (
-              <BranchNoTool terminal={branchTerminal} />
+            ) : (
+              <div ref={chatRef} data-slot="branch-chat" className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <div className="relative flex min-h-0 min-w-0 flex-1">
+                  <div data-slot="main" className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
+                    <ThreadChatStyleContext.Provider value={true}>
+                      <ConversationColumn run={run} onMarkedUnread={onMarkedUnread} onOpenReference={openReference} />
+                    </ThreadChatStyleContext.Provider>
+                  </div>
+                </div>
+              </div>
             )}
             {branchTerminal ? (
               drawer.open ? (
-                // Docked under the tool, full width and resizable; with no tool it fills the pane.
-                <div data-slot="branch-terminal" data-fill={pane ? undefined : ''} className={cn('flex min-h-0 flex-col', pane ? 'shrink-0' : 'flex-1')}>
+                // Docked under the chat or the tool, full width and resizable.
+                <div data-slot="branch-terminal" className="flex min-h-0 shrink-0 flex-col">
                   <Suspense fallback={null}>
                     <TerminalDrawer
                       scope={taskTerminalScope(run.id)}
@@ -462,7 +489,6 @@ export function ChatFirstTask({
                         openApp(url)
                         return true
                       }}
-                      fill={!pane}
                     />
                   </Suspense>
                 </div>
@@ -652,14 +678,29 @@ function IconRail({
 }
 
 /** A desktop branch with no tool picked yet (item-6ee25b): the strip above names them. */
-function BranchNoTool({ terminal }: { terminal: boolean }) {
-  return (
-    <div data-slot="branch-no-tool" className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-meta text-muted-foreground">
-      {terminal ? 'Pick Changes, App, Assets or Terminal above to look at this branch.' : 'Pick Changes, App or Assets above to look at this branch.'}
-    </div>
-  )
-}
-
 function PaneLoading({ title }: { title: string }) {
   return <CenteredState icon={<LoaderCircleIcon className="motion-safe:animate-spin" />} tone="neutral" heading="h2" title={title} />
+}
+
+/** Which view a desktop branch was left on, per task, across visits (item-79b9d1). Notes are a
+ *  detour from the ⋯ menu, so leaving on them reopens the chat. */
+const branchPaneKey = (runId: string) => `cez-branch-pane:${runId}`
+const REMEMBERED_PANES: readonly TaskPane[] = ['changes', 'commits', 'files', 'app', 'assets']
+
+function readBranchPane(runId: string): TaskPane | null {
+  try {
+    const value = localStorage.getItem(branchPaneKey(runId))
+    return REMEMBERED_PANES.find((pane) => pane === value) ?? null
+  } catch {
+    return null
+  }
+}
+
+function writeBranchPane(runId: string, pane: TaskPane | null) {
+  try {
+    if (pane && REMEMBERED_PANES.includes(pane)) localStorage.setItem(branchPaneKey(runId), pane)
+    else localStorage.removeItem(branchPaneKey(runId))
+  } catch {
+    // Private mode or a full quota: the branch opens on its chat next time.
+  }
 }
