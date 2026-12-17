@@ -195,6 +195,15 @@ export const AGENT_DESCRIPTORS: AgentDescriptor[] = [
       group('kimi', 'memory', 'Memory & instructions'),
     ],
   },
+  {
+    id: 'vibe',
+    label: 'Mistral Vibe',
+    note: EDITOR_PLUS_COMMIT,
+    groups: [
+      group('vibe', 'settings', 'Settings'),
+      group('vibe', 'memory', 'Memory & instructions'),
+    ],
+  },
 ]
 
 export function descriptorFor(agent: Runner): AgentDescriptor {

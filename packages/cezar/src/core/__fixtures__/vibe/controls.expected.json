@@ -1,0 +1,13 @@
+[
+  {
+    "type": "session.started",
+    "sessionId": "ffb135a5-204a-b39f-bf0f-c5c639835a5b",
+    "backend": "vibe",
+    "cwd": "/tmp/vibe-capture-repo"
+  },
+  {
+    "type": "session.error",
+    "message": "Session not found: 00000000-0000-4000-8000-000000000000",
+    "fatal": false
+  }
+]

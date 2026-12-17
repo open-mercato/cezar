@@ -24,6 +24,7 @@ export function loginExecutable(provider: ProviderId): string {
     case 'antigravity': return resolveAntigravityBin();
     case 'gemini': return process.env.CEZ_GEMINI_BIN ?? 'gemini';
     case 'kimi': return resolveKimiExecutable();
+    case 'vibe': return process.env.CEZ_VIBE_BIN ?? 'vibe-acp';
   }
 }
 

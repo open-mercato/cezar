@@ -115,6 +115,13 @@ describe('resolveModelIdentity — bare ids per backend', () => {
     );
   });
 
+  it('vibe bare catalog ids resolve and reach the CLI unchanged', () => {
+    const resolved = normalizeModelForBackend('vibe', 'zai-glm-5-3-flash-vibe-free');
+    expect(resolved?.backendModel).toBe('zai-glm-5-3-flash-vibe-free');
+    expect(resolved?.identity).toEqual({ provider: 'vibe', model: 'zai-glm-5-3-flash-vibe-free' });
+    expect(normalizeModelForBackend('vibe', 'local/qwen3')?.backendModel).toBe('local/qwen3');
+  });
+
   it('pi rejects a bare id like opencode — same provider/model convention (#387)', () => {
     expect(() => resolveModelIdentity('pi', 'sonnet')).toThrow(ModelIdentityError);
     try {

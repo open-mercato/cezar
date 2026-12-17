@@ -63,6 +63,7 @@ export const KNOWN_PRESETS_BY_RUNNER: Record<RunnerId, readonly string[]> = {
   // Kimi's models are discovered from its config.toml (`kimi-model-catalog.ts`), so nothing is
   // hard-coded here.
   kimi: [],
+  vibe: [],
 };
 
 /**
@@ -108,8 +109,8 @@ function namesAnotherKnownProvider(model: string, runner: RunnerId): boolean {
 
 /** Runners whose `--model` takes only names from their own catalog, which no other runner accepts
  *  either (`agy models` answers account-specific slugs like `gemini-3.8-flash-high`, each with a
- *  display label; `--model` takes the slug). */
-const PRIVATE_MODEL_NAMESPACE: ReadonlySet<RunnerId> = new Set(['antigravity']);
+ *  display label; `--model` takes the slug). Vibe takes only its `model` config option's values. */
+const PRIVATE_MODEL_NAMESPACE: ReadonlySet<RunnerId> = new Set(['antigravity', 'vibe']);
 
 /** Whether a model pinned while the run was on `from` may stay pinned on `to` with no explicit
  *  model — on a real switch only a pin native to `to` survives (8e1173b1), and never one across a

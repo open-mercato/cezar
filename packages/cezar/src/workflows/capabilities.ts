@@ -145,6 +145,7 @@ const TOOL_LIMITS_ENFORCED: Record<AgentBackend, boolean> = {
   kimi: false,
   omp: false,
   antigravity: true,
+  vibe: false,
 };
 
 const TOOL_LIMITS_ENFORCED_LABEL = 'Claude Code, Codex, Pi or Antigravity';

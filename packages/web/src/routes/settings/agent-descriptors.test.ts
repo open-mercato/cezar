@@ -29,14 +29,15 @@ function fileOf(over: Partial<AgentConfigFile> & Pick<AgentConfigFile, 'id'>): A
 
 describe('AGENT_DESCRIPTORS', () => {
   it('has one entry per config-owning runner; Cursor has settings+mcp and Pi and Kimi have settings+memory', () => {
-    expect(AGENT_DESCRIPTORS.map((d) => d.id)).toEqual(['claude', 'codex', 'copilot', 'antigravity', 'opencode', 'cursor', 'omp', 'pi', 'gemini', 'kimi'])
-    for (const d of AGENT_DESCRIPTORS.filter((d) => d.id !== 'cursor' && d.id !== 'pi' && d.id !== 'kimi')) {
+    expect(AGENT_DESCRIPTORS.map((d) => d.id)).toEqual(['claude', 'codex', 'copilot', 'antigravity', 'opencode', 'cursor', 'omp', 'pi', 'gemini', 'kimi', 'vibe'])
+    for (const d of AGENT_DESCRIPTORS.filter((d) => d.id !== 'cursor' && d.id !== 'pi' && d.id !== 'kimi' && d.id !== 'vibe')) {
       expect(d.groups.map((g) => g.id)).toEqual(['settings', 'mcp', 'memory'])
       expect(d.groups.find((g) => g.id === 'mcp')?.note).toBeTruthy()
     }
     expect(descriptorFor('cursor').groups.map((g) => g.id)).toEqual(['settings', 'mcp'])
     expect(descriptorFor('pi').groups.map((g) => g.id)).toEqual(['settings', 'memory'])
     expect(descriptorFor('kimi').groups.map((g) => g.id)).toEqual(['settings', 'memory'])
+    expect(descriptorFor('vibe').groups.map((g) => g.id)).toEqual(['settings', 'memory'])
   })
 
   it('membership uses runners[] inclusion — shared files belong to every reader', () => {

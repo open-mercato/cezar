@@ -1177,8 +1177,8 @@ describe('the agent accounts section', () => {
     // answered for are not folded on a guess — they read "Checking…".
     expect(agentRows()[0]).toBe('claude')
     expect(agentRows()).not.toContain('codex')
-    expect(agentRows()).toHaveLength(10)
-    expect(document.querySelector('[data-slot="accounts-installed-count"]')?.textContent).toBe('10')
+    expect(agentRows()).toHaveLength(11)
+    expect(document.querySelector('[data-slot="accounts-installed-count"]')?.textContent).toBe('11')
     // A version and an install belong to the BINARY: every login of one CLI shares them.
     expect(agentRow('claude')?.querySelector('[data-slot="agent-version"]')?.textContent).toBe('2.1.220')
     expect(agentRow('claude')?.querySelector('[data-slot="agent-installed"]')?.textContent).toBe('Yes')

@@ -1,0 +1,131 @@
+[
+  {
+    "type": "session.started",
+    "sessionId": "66578333-648d-72e1-b581-722dcb8dc11f",
+    "backend": "vibe",
+    "cwd": "/tmp/vibe-capture-repo"
+  },
+  {
+    "type": "turn.started",
+    "turnId": "turn_1"
+  },
+  {
+    "type": "item.started",
+    "item": {
+      "kind": "reasoning",
+      "id": "turn_1_reasoning_1",
+      "text": ""
+    }
+  },
+  {
+    "type": "item.delta",
+    "itemId": "turn_1_reasoning_1",
+    "field": "reasoning",
+    "delta": "Simple"
+  },
+  {
+    "type": "item.delta",
+    "itemId": "turn_1_reasoning_1",
+    "field": "reasoning",
+    "delta": " task. Need current date — call run_typescript to"
+  },
+  {
+    "type": "item.delta",
+    "itemId": "turn_1_reasoning_1",
+    "field": "reasoning",
+    "delta": " read date, then append to notes.md."
+  },
+  {
+    "type": "item.delta",
+    "itemId": "turn_1_reasoning_1",
+    "field": "reasoning",
+    "delta": " Check if notes.md exists? Append one line. Use bash to"
+  },
+  {
+    "type": "item.delta",
+    "itemId": "turn_1_reasoning_1",
+    "field": "reasoning",
+    "delta": " append."
+  },
+  {
+    "type": "item.completed",
+    "item": {
+      "kind": "reasoning",
+      "id": "turn_1_reasoning_1",
+      "text": "Simple task. Need current date — call run_typescript to read date, then append to notes.md. Check if notes.md exists? Append one line. Use bash to append."
+    }
+  },
+  {
+    "type": "item.started",
+    "item": {
+      "kind": "tool",
+      "id": "effect-9c6df658-e5cf-5844-add9-70513f23e517",
+      "name": "bash",
+      "toolKind": "execute",
+      "title": "bash: echo \"Note appended on 2026-12-17\" >> /tmp/vibe-capture-repo/notes.md && tail -n 1 /tmp/vibe-capture-repo/notes.md",
+      "status": "running",
+      "input": {
+        "command": "echo \"Note appended on 2026-12-17\" >> /tmp/vibe-capture-repo/notes.md && tail -n 1 /tmp/vibe-capture-repo/notes.md",
+        "description": "Append dated line to notes.md"
+      }
+    }
+  },
+  {
+    "type": "item.completed",
+    "item": {
+      "kind": "tool",
+      "id": "effect-9c6df658-e5cf-5844-add9-70513f23e517",
+      "name": "bash",
+      "toolKind": "execute",
+      "title": "bash: echo \"Note appended on 2026-12-17\" >> /tmp/vibe-capture-repo/notes.md && tail -n 1 /tmp/vibe-capture-repo/notes.md",
+      "status": "completed",
+      "input": {
+        "command": "echo \"Note appended on 2026-12-17\" >> /tmp/vibe-capture-repo/notes.md && tail -n 1 /tmp/vibe-capture-repo/notes.md",
+        "description": "Append dated line to notes.md"
+      },
+      "output": "Note appended on 2026-12-17\n"
+    }
+  },
+  {
+    "type": "item.started",
+    "item": {
+      "kind": "message",
+      "id": "turn_1_msg_2",
+      "role": "assistant",
+      "text": ""
+    }
+  },
+  {
+    "type": "item.delta",
+    "itemId": "turn_1_msg_2",
+    "field": "text",
+    "delta": "DONE"
+  },
+  {
+    "type": "item.completed",
+    "item": {
+      "kind": "message",
+      "id": "turn_1_msg_2",
+      "role": "assistant",
+      "text": "DONE"
+    }
+  },
+  {
+    "type": "usage.updated",
+    "usage": {
+      "input": 30877,
+      "output": 126,
+      "total": 31003
+    }
+  },
+  {
+    "type": "turn.completed",
+    "turnId": "turn_1",
+    "stopReason": "end_turn",
+    "usage": {
+      "input": 30877,
+      "output": 126,
+      "total": 31003
+    }
+  }
+]

@@ -18,6 +18,8 @@ import { spawnableCommand } from './windows-shim.ts';
 import { isMacOsQuarantined, macOsQuarantineHint } from './macos-quarantine.ts';
 import { geminiHasCredentials } from './gemini-credentials.ts';
 import { GEMINI_AUTH_HINT } from './gemini-ui-mapper.ts';
+import { VIBE_AUTH_HINT } from './vibe-ui-mapper.ts';
+import { vibeHasCredentials } from './vibe-credentials.ts';
 
 /** Every runner is a provider cezar verifies — one tuple, the contract's. */
 export const PROVIDER_IDS = RUNNER_IDS;
@@ -218,10 +220,10 @@ const RUNTIME_AUTH_VERIFY_COOLDOWN_MS = 60_000;
  *  wrong answer, and it is now paid in the background; fixing it properly means per-provider
  *  timestamps and merging partial probe results. */
 function cacheTtlFor(rows: readonly ProviderStatus[]): number {
-  // Junie deliberately remains `unknown` after a successful handshake, and Gemini's status is an
-  // environment read that stays `unknown` without a visible key — neither may force every other
-  // provider's cached credential result onto the short negative-answer window.
-  return rows.filter((row) => row.provider !== 'junie' && row.provider !== 'gemini').every((row) => row.status === 'connected')
+  // Junie deliberately remains `unknown` after a successful handshake, and Gemini's and Vibe's
+  // statuses are file/env reads that stay `unknown` without a visible key — none may force every
+  // other provider's cached credential result onto the short negative-answer window.
+  return rows.filter((row) => row.provider !== 'junie' && row.provider !== 'gemini' && row.provider !== 'vibe').every((row) => row.status === 'connected')
     ? CONNECTED_TTL_MS
     : UNSETTLED_TTL_MS;
 }
@@ -574,6 +576,16 @@ function copilotUnrecognizedHint(result: ProviderCommandResult): string | undefi
     + 'program named `copilot` comes first on PATH.';
 }
 
+/**
+ * `vibe-acp --version` proves the CLI is installed and says nothing about the sign-in, so the
+ * credentials are read where Vibe reads them (`vibe-credentials.ts`); absence is `unknown`, the
+ * Gemini stance, since a keyring-held key is invisible from outside.
+ */
+function parseVibeStatus(result: ProviderCommandResult): ProviderConnectionState | null {
+  if (result.exitCode !== 0 || !/\d+\.\d+/.test(result.stdout)) return null;
+  return vibeHasCredentials() ? 'connected' : 'unknown';
+}
+
 /** `kimi provider list`: one `<name>  type=…  models=N  source=…` row per provider, or
  *  "No providers configured." before `kimi login`. */
 function parseKimiStatus(result: ProviderCommandResult): ProviderConnectionState | null {
@@ -714,6 +726,17 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     loginArgs: ['login'],
     installHint: `Install Kimi Code (${installHintCommand('kimi')}), then run \`kimi login\`.`,
     parse: parseKimiStatus,
+  },
+  {
+    id: 'vibe',
+    overrideEnv: 'CEZ_VIBE_BIN',
+    executable: () => process.env.CEZ_VIBE_BIN ?? 'vibe-acp',
+    statusArgs: ['--version'],
+    // `--setup` signs in to Mistral (device code / browser) or registers an API key, then exits.
+    loginArgs: ['--setup'],
+    installHint: `Install Mistral Vibe (${installHintCommand('vibe')}). ${VIBE_AUTH_HINT}`,
+    parse: parseVibeStatus,
+    unknownHint: VIBE_AUTH_HINT,
   },
 ];
 

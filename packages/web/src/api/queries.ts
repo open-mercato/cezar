@@ -620,7 +620,8 @@ export function useRunnerModelCatalogs(
   const antigravity = useRunnerModels('antigravity', enabled)
   const gemini = useRunnerModels('gemini', enabled)
   const kimi = useRunnerModels('kimi', enabled)
-  return { claude, codex, junie, opencode, cursor, pi, copilot, omp, antigravity, gemini, kimi }
+  const vibe = useRunnerModels('vibe', enabled)
+  return { claude, codex, junie, opencode, cursor, pi, copilot, omp, antigravity, gemini, kimi, vibe }
 }
 
 export function useProviderStatus() {

@@ -8,6 +8,12 @@ describe('pinSurvivesRunnerSwitch', () => {
     expect(pinSurvivesRunnerSwitch('Gemini 3.8 Flash (High)', 'antigravity', 'antigravity')).toBe(true);
   });
 
+  it('drops a Vibe pin on a switch to Claude, and any pin crossing into Vibe', () => {
+    expect(pinSurvivesRunnerSwitch('zai-glm-5-3-flash-vibe-free', 'vibe', 'claude')).toBe(false);
+    expect(pinSurvivesRunnerSwitch('sonnet', 'claude', 'vibe')).toBe(false);
+    expect(pinSurvivesRunnerSwitch('zai-glm-5-3-flash-vibe-free', 'vibe', 'vibe')).toBe(true);
+  });
+
   it('otherwise keeps only a pin native to the target on a switch', () => {
     expect(pinSurvivesRunnerSwitch('my-custom-alias', 'codex', 'claude')).toBe(true);
     expect(pinSurvivesRunnerSwitch('openai/gpt-5.1', 'opencode', 'claude')).toBe(false);

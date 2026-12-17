@@ -16,8 +16,8 @@
  *                 `junie --acp=true`), JSON-RPC 2.0 (JSONL) over stdin/stdout;
  *  - `copilot`  — GitHub Copilot CLI, ACP (JSON-RPC 2.0, JSONL) over stdin/stdout;
  *  - `omp`      — OMP, pi's successor, the same RPC line protocol over stdio;
- *  - `antigravity`, `gemini`, `kimi` — Google Antigravity CLI (stream-json), Gemini CLI and
- *                 Kimi Code (both ACP over stdio).
+ *  - `antigravity`, `gemini`, `kimi`, `vibe` — Google Antigravity CLI (stream-json), Gemini CLI,
+ *                 Kimi Code and Mistral Vibe (`vibe-acp`) (all three ACP over stdio).
  */
 
 import type { CredentialPublication } from './secret-redaction.ts';

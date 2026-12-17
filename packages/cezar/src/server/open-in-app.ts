@@ -152,6 +152,8 @@ const AGENT_CLIS: Array<{ runner: RunnerId; label: string; icon: string; bin: st
   { runner: 'omp', label: 'OMP', icon: 'omp', bin: 'omp', envBin: () => process.env.CEZ_OMP_BIN },
   { runner: 'gemini', label: 'Gemini CLI', icon: 'gemini', bin: 'gemini', envBin: () => process.env.CEZ_GEMINI_BIN },
   { runner: 'kimi', label: 'Kimi CLI', icon: 'kimi', bin: 'kimi', envBin: () => process.env.CEZ_KIMI_BIN },
+  // `CEZ_VIBE_BIN` names the ACP endpoint (`vibe-acp`), not the interactive `vibe`.
+  { runner: 'vibe', label: 'Mistral Vibe', icon: 'vibe', bin: 'vibe', envBin: () => undefined },
 ];
 
 /**

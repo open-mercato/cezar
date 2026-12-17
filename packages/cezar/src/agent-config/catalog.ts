@@ -50,6 +50,8 @@ export interface AgentHomePaths {
   gemini: string;
   /** `$KIMI_CODE_HOME` or `~/.kimi-code` */
   kimi: string;
+  /** `$VIBE_HOME` or `~/.vibe` */
+  vibe: string;
 }
 
 export interface ConfigFileDef {
@@ -96,6 +98,7 @@ const OPENCODE_RULES_DOCS = 'https://opencode.ai/docs/rules/';
 const CURSOR_CLI_CONFIG_DOCS = 'https://cursor.com/docs/cli/reference/configuration';
 const COPILOT_CONFIG_DOCS = 'https://docs.github.com/en/copilot/how-tos/copilot-cli';
 const KIMI_DOCS = 'https://moonshotai.github.io/kimi-code/';
+const VIBE_DOCS = 'https://docs.mistral.ai/vibe/';
 const COPILOT_MCP_DOCS = 'https://docs.github.com/en/copilot/how-tos/copilot-cli#mcp-servers';
 const PRIVATE_MCP_DOCS = 'https://github.com/open-mercato/cezar/blob/main/.ai/specs/2026-10-07-private-project-mcp.md';
 const ANTIGRAVITY_DOCS = 'https://antigravity.google/docs/cli';
@@ -759,10 +762,27 @@ export const CONFIG_FILES: ConfigFileDef[] = [
     docsUrl: KIMI_DOCS,
   },
 
+  // ---- Mistral Vibe ----
+  {
+    id: 'vibe.user.config',
+    runners: ['vibe'],
+    kind: 'settings',
+    scope: 'user',
+    resolve: (_repo, home) => join(home.vibe, 'config.toml'),
+    label: '~/.vibe/config.toml',
+    format: 'toml',
+    tracked: 'outside-repo',
+    modelKey: 'active_model',
+    modelPriority: 1,
+    precedence:
+      'User-level only: Vibe has no project config file of its own. active_model names the default model alias; approval policy, thinking level and theme live here too.',
+    docsUrl: VIBE_DOCS,
+  },
+
   // ---- Shared: <repo>/AGENTS.md is read by Codex, OpenCode, Copilot, Pi, Antigravity, Kimi AND OMP ----
   {
     id: 'project.agents',
-    runners: ['codex', 'opencode', 'copilot', 'omp', 'pi', 'antigravity', 'kimi'],
+    runners: ['codex', 'opencode', 'copilot', 'omp', 'pi', 'antigravity', 'kimi', 'vibe'],
     kind: 'memory',
     scope: 'project',
     resolve: (repo) => join(repo, 'AGENTS.md'),

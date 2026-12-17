@@ -8,6 +8,7 @@ import { KimiRunner, resolveKimiExecutable } from './kimi-runner.ts';
 import { OpencodeServerRunner } from './opencode-server-runner.ts';
 import { CursorAgentRunner, resolveCursorAgentBin } from './cursor-agent-runner.ts';
 import { GeminiAcpRunner } from './gemini-acp-runner.ts';
+import { VibeAcpRunner } from './vibe-acp-runner.ts';
 import { PiRunner } from './pi-runner.ts';
 import { OmpRpcRunner } from './omp-rpc-runner.ts';
 import { AntigravityRunner } from './antigravity-runner.ts';
@@ -57,6 +58,8 @@ function createRealBareRunner(backend: AgentBackend | RunnerId | undefined, env:
       return new GeminiAcpRunner({ bin: env.CEZ_GEMINI_BIN ?? 'gemini' });
     case 'kimi':
       return new KimiRunner({ bin: resolveKimiExecutable({ ...env, CEZ_DRY_RUN: undefined }) });
+    case 'vibe':
+      return new VibeAcpRunner({ bin: env.CEZ_VIBE_BIN ?? 'vibe-acp' });
     case 'claude':
     case 'claude-cli':
     case undefined:
@@ -90,6 +93,8 @@ function createBareRunner(backend: AgentBackend | RunnerId | undefined): AgentRu
       return new GeminiAcpRunner();
     case 'kimi':
       return new KimiRunner();
+    case 'vibe':
+      return new VibeAcpRunner();
     case 'claude':
     case 'claude-cli':
     case undefined:
@@ -114,7 +119,8 @@ export function missingWorkingDirectoryMessage(backend: string, cwd: string): st
  */
 /**
  * Which backends can keep a read-only task read-only (AGENT_PROTOCOL.md). A Record, so a new
- * runner does not compile until someone decides. Kimi runs Edit and Write without asking, and
+ * runner does not compile until someone decides. Kimi runs Edit and Write without asking, Vibe runs
+ * its config's allowlisted tools without asking, and
  * neither omp nor Antigravity has a verified read-only control, so those refuse the task.
  */
 const READ_ONLY_ENFORCED: Record<AgentBackend, boolean> = {
@@ -130,6 +136,9 @@ const READ_ONLY_ENFORCED: Record<AgentBackend, boolean> = {
   kimi: false,
   omp: false,
   antigravity: true,
+  // Vibe's `ask` mode still runs whatever the user's own `tools.*.allowlist_extra` in
+  // `~/.vibe/config.toml` allows (a `python3` there writes files unasked), and ACP cannot override it.
+  vibe: false,
 };
 
 export function canEnforceReadOnly(backend: AgentBackend): boolean {

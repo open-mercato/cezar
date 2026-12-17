@@ -142,6 +142,9 @@ if (process.env.CEZ_GEMINI_SMOKE !== '1') {
     delete process.env[name]
   }
 }
+// Same for Mistral Vibe (`src/core/vibe-credentials.ts`): its sign-in lives under `$VIBE_HOME`.
+process.env.VIBE_HOME = join(sandboxHome, '.vibe')
+delete process.env.MISTRAL_API_KEY
 // Flush/cancel debounced runs.json saves of every RunStore a case opened (#1148). Registered
 // before any suite's hooks, so the afterEach below runs after their `rmSync` of the data dir.
 beforeEach(async () => {

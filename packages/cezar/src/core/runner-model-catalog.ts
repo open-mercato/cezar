@@ -197,6 +197,7 @@ const RUNNER_LABEL: Record<RunnerId, string> = {
   antigravity: 'Antigravity',
   gemini: 'Gemini CLI',
   kimi: 'Kimi',
+  vibe: 'Vibe',
 };
 
 function unavailableReason(runner: RunnerId): string {

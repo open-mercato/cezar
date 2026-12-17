@@ -179,6 +179,7 @@ import { fileURLToPath } from 'node:url';
 import { Hono, type Context } from 'hono';
 import type { HonoBase } from 'hono/hono-base';
 import type { BlankEnv, MergeSchemaPath, Next, Schema, TypedResponse } from 'hono/types';
+import type { JSONParsed } from 'hono/utils/types';
 import { serve, type ServerType } from '@hono/node-server';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
@@ -265,6 +266,8 @@ import { resolveClaudeExecutable } from '../core/claude-cli-runner.ts';
 import { resolveCodexExecutable } from '../core/codex-app-server-transport.ts';
 import { resolveJunieExecutable } from '../core/junie-acp-transport.ts';
 import { resolveKimiExecutable } from '../core/kimi-runner.ts';
+import { resolveVibeExecutable } from '../core/vibe-acp-runner.ts';
+import { discoverVibeModels } from '../core/vibe-model-catalog.ts';
 import { isMacOsQuarantined, macOsQuarantineHint } from '../core/macos-quarantine.ts';
 import { discoverJunieModels } from '../core/junie-model-catalog.ts';
 import { discoverKimiModels } from '../core/kimi-model-catalog.ts';
@@ -455,7 +458,7 @@ import { findConfigFile } from '../agent-config/catalog.ts';
 import { readConfigFile, statConfigPath, writeConfigFile } from '../agent-config/files.ts';
 import { type AgentModelDefaults, readAgentModelDefaults } from '../agent-config/models.ts';
 import { listAgentConfig } from '../agent-config/service.ts';
-import { listConfigFiles, type AgentHomePaths } from '../agent-config/catalog.ts';
+import { listConfigFiles, type AgentHomePaths, type ConfigFileDef } from '../agent-config/catalog.ts';
 import { readAccountIdentity } from '../agent-config/account-identity.ts';
 import {
   PROJECT_ID_RE,
@@ -843,6 +846,16 @@ const selectAgentProfileSchema = z.object({
   profileId: z.string().max(64).nullable(),
 }).strict();
 
+// Keep the runner-union body inputs named in Hono's emitted route table (TS7056) — the same
+// measure the automation bodies below take.
+interface CreateAgentProfileBody extends z.input<typeof createAgentProfileSchema> {}
+interface SelectAgentProfileBody extends z.input<typeof selectAgentProfileSchema> {}
+const createAgentProfileBodySchema: z.ZodType<z.output<typeof createAgentProfileSchema>, CreateAgentProfileBody> = createAgentProfileSchema;
+const selectAgentProfileBodySchema: z.ZodType<z.output<typeof selectAgentProfileSchema>, SelectAgentProfileBody> = selectAgentProfileSchema;
+
+interface ProviderConnectBody extends z.input<typeof providerConnectSchema> {}
+const providerConnectBodySchema: z.ZodType<z.output<typeof providerConnectSchema>, ProviderConnectBody> = providerConnectSchema;
+
 /** The hosted-mode refusal, worded like the agent-config one it mirrors. */
 const hostedProfileRefusal = {
   error: 'agent accounts are disabled in hosted mode; set CEZ_REMOTE_AGENT_ACCOUNTS=1 only behind an authenticated perimeter',
@@ -868,7 +881,8 @@ function allocateAgentProfileId(source: string, taken: Iterable<string>): string
 /** In-flight `POST /runs/:id/pr` publishes, keyed by data dir + run id. */
 const prPublishes = new Map<string, Promise<{ outcome: DraftPrOutcome; branch: string }>>();
 
-const providerParamSchema = z.enum(PROVIDER_IDS);
+// A named type, not the inlined enum (TS7056): the route table serializes this per param route.
+const providerParamSchema: z.ZodType<ProviderId> = z.enum(PROVIDER_IDS);
 const providerEnabledSchema = z.object({ enabled: z.boolean() }).strict();
 const providerRetrySchema = z.object({
   authFailureId: z.string().min(1).max(128),
@@ -1690,6 +1704,118 @@ async function probeWritableDir(dir: string, create: boolean): Promise<string | 
   }
 }
 
+/**
+ * One row of {@link accountFileRows}: a single config file of one account's folder.
+ *
+ * Split out so the row has a NAME (`AgentProfileFile` below): `agentProfileBodyShape` awaits
+ * these rows inside every profile route, and an unnamed row inlines into each of them — Hono
+ * serializes the builder's return at every use site, and the typed API sits at its size limit
+ * (TS7056, #2474).
+ */
+async function accountFileRow(def: ConfigFileDef, bootRoot: string, home: AgentHomePaths) {
+  const path = def.resolve(bootRoot, home);
+  return { id: def.id, label: basename(path), path, exists: (await statConfigPath(path)).exists };
+}
+
+/** The named files row (TS7056): route bodies cite this name, never the inlined row. */
+type AgentProfileFile = Awaited<ReturnType<typeof accountFileRow>>;
+
+/**
+ * This agent's own USER-scope config files, resolved inside ONE account's folder.
+ *
+ * Straight from the catalog — the single home of config-file vendor knowledge — with an
+ * `AgentHomePaths` whose slot for this provider is the account's dir. That is what makes a second
+ * login's `settings.json` the file you open rather than the default account's, and it keeps the
+ * ids opaque and stable so the open route below never takes a path from the client.
+ *
+ * Module scope, not a `createAppParts` closure, so its return type can be NAMED
+ * (`AgentProfileFile` above): see the note there (TS7056, #2474).
+ */
+async function accountFileRows(profile: ResolvedAgentProfile, bootRoot: string): Promise<AgentProfileFile[]> {
+  const home: AgentHomePaths = {
+    ...agentHomePaths(),
+    ...(profile.provider === 'claude' ? { claude: profile.path } : {}),
+    ...(profile.provider === 'codex' ? { codex: profile.path } : {}),
+    ...(profile.provider === 'opencode' ? { opencodeConfig: profile.path } : {}),
+    ...(profile.provider === 'cursor' ? { cursor: profile.path } : {}),
+    ...(profile.provider === 'omp' ? { omp: profile.path } : {}),
+    ...(profile.provider === 'pi' ? { pi: profile.path } : {}),
+  };
+  const defs = listConfigFiles().filter(
+    (def) => def.scope === 'user' && def.runners.includes(profile.provider),
+  );
+  return Promise.all(defs.map((def) => accountFileRow(def, bootRoot, home)));
+}
+
+/**
+ * Build the wire row for one resolved profile: its dir state plus whatever auth is cached.
+ *
+ * Module scope, not a `createAppParts` closure, so its return type can be NAMED
+ * (`AgentProfileBody` below) — see `accountFileRow` (TS7056, #2474).
+ */
+async function agentProfileBodyShape(
+  profile: ResolvedAgentProfile,
+  options: { hostPaths?: boolean } = {},
+  deps: { providerAuth: ProviderAuthService; bootRoot: string },
+) {
+  const apiKey = profile.apiKeyAccount ? await apiKeyAccountInfo(profile) : undefined;
+  return {
+    id: profile.id,
+    provider: profile.provider,
+    label: profile.label,
+    // A phone never receives a host path (spec 2026-11-24-add-account-in-cockpit).
+    configDir: options.hostPaths === false ? '' : profile.configDir,
+    path: options.hostPaths === false ? '' : profile.path,
+    ...(profile.managed ? { managed: true as const } : {}),
+    ...(profile.pending ? { pending: true as const } : {}),
+    ...(await profileDirState(profile.provider, profile.path)),
+    isDefault: profile.isDefault,
+    // CACHED auth only — this listing must never pay a CLI spawn.
+    //
+    // Probing here cost a shell-out per provider PLUS one per extra account: ~0.7s with no extra
+    // accounts and over 2s with a few, on every cold load, for a route whose real job (what
+    // accounts exist) is a JSON read and a handful of stats. `GET /api/v1/health` already
+    // established the rule — it serves whatever the cache holds and never pays a `gh` shell-out.
+    // An absent `status` means "not determined yet", which the cockpit renders as Checking… and
+    // then fills in from the per-account status route below.
+    //
+    // SPREAD, not `status: maybeUndefined`: hono would type the key as always-present while
+    // `JSON.stringify` drops it, which is exactly the drift `contract-parity` catches (AGENTS.md
+    // names this as one of the two recurring mismatches).
+    ...(apiKey ? {
+      apiKey, endpointModels: apiKey.models, status: await apiKeyProviderStatus(profile, apiKey.state),
+    } : (() => {
+      const cached = profile.isDefault
+        ? deps.providerAuth.peekStatus()?.providers.find((row) => row.provider === profile.provider)
+        : deps.providerAuth.peekProfileStatus(profile.provider, profile.id);
+      return cached ? { status: cached } : {};
+    })()),
+    files: options.hostPaths === false ? [] : await accountFileRows(profile, deps.bootRoot),
+  };
+}
+
+/**
+ * The named wire row (TS7056): routes reference this name, never the inlined shape. A `type`, not
+ * an `interface` — the builder's spread of `profileDirState`'s union fans the return out into a
+ * union, and an interface may not extend one.
+ */
+type AgentProfileBody = Awaited<ReturnType<typeof agentProfileBodyShape>>;
+/** What `c.json` would have typed the row as: the wire form (optional `undefined`s dropped). */
+type AgentProfileWire = JSONParsed<AgentProfileBody>;
+
+/**
+ * The profile routes' wire reply: `{ profile }`. Explicitly typed so each route's output cites
+ * `AgentProfileBody` instead of inlining it — see `agentProfileBodyShape` (TS7056, #2474).
+ */
+function agentProfileReply<Status extends 200 | 201>(c: Context, profile: AgentProfileBody, status: Status): Response & TypedResponse<{ profile: AgentProfileWire }, Status, 'json'> {
+  return c.json({ profile }, status);
+}
+
+/** Same reply for the sign-out route, which adds `warning?` on top of the profile (TS7056). */
+function agentProfileSignOutReply(c: Context, profile: AgentProfileBody, result: { warning?: string }): Response & TypedResponse<{ profile: AgentProfileWire; warning?: string }, 200, 'json'> {
+  return c.json({ profile, ...result }, 200);
+}
+
 // Built separately from `createApp` so TypeScript serializes `v1` once instead of twice
 // (scoped + unscoped) when emitting declarations (`TS7056`), while `AppType` stays exact.
 export function createAppParts(deps: ServerDeps) {
@@ -1725,6 +1851,7 @@ export function createAppParts(deps: ServerDeps) {
       cursor: { discover: () => discoverCursorModels(), blocked: quarantineBlock(() => resolveCursorAgentBin()) },
       antigravity: { discover: () => discoverAntigravityModels(), blocked: quarantineBlock(() => resolveAntigravityBin()) },
       kimi: { discover: () => discoverKimiModels(), blocked: quarantineBlock(() => resolveKimiExecutable()) },
+      vibe: { discover: () => discoverVibeModels({ cwd: bootRoot }), blocked: quarantineBlock(() => resolveVibeExecutable()) },
     },
   });
   // Bookkeeping calls pick their cheap model from the same discovery (#2012).
@@ -2880,7 +3007,7 @@ export function createAppParts(deps: ServerDeps) {
       },
     )
 
-    .post('/providers/connect', jsonZodValidator(providerConnectSchema, { message: `provider must be one of ${RUNNER_IDS.join(', ')}` }), async (c) => {
+    .post('/providers/connect', jsonZodValidator(providerConnectBodySchema, { message: `provider must be one of ${RUNNER_IDS.join(', ')}` }), async (c) => {
       const body = { data: c.req.valid('json') };
       const sid = deviceSid(c.req.header('x-cezar-sid'));
 
@@ -3046,72 +3173,15 @@ export function createAppParts(deps: ServerDeps) {
   // the operator has placed the remote cockpit behind an authenticated perimeter. Desktop-open
   // actions remain local-only regardless of that flag.
 
-  /**
-   * This agent's own USER-scope config files, resolved inside ONE account's folder.
-   *
-   * Straight from the catalog — the single home of config-file vendor knowledge — with an
-   * `AgentHomePaths` whose slot for this provider is the account's dir. That is what makes a second
-   * login's `settings.json` the file you open rather than the default account's, and it keeps the
-   * ids opaque and stable so the open route below never takes a path from the client.
-   */
-  const accountFiles = async (profile: ResolvedAgentProfile) => {
-    const home: AgentHomePaths = {
-      ...agentHomePaths(),
-      ...(profile.provider === 'claude' ? { claude: profile.path } : {}),
-      ...(profile.provider === 'codex' ? { codex: profile.path } : {}),
-      ...(profile.provider === 'opencode' ? { opencodeConfig: profile.path } : {}),
-      ...(profile.provider === 'cursor' ? { cursor: profile.path } : {}),
-      ...(profile.provider === 'omp' ? { omp: profile.path } : {}),
-      ...(profile.provider === 'pi' ? { pi: profile.path } : {}),
-    };
-    const defs = listConfigFiles().filter(
-      (def) => def.scope === 'user' && def.runners.includes(profile.provider),
-    );
-    return Promise.all(
-      defs.map(async (def) => {
-        const path = def.resolve(bootRoot, home);
-        return { id: def.id, label: basename(path), path, exists: (await statConfigPath(path)).exists };
-      }),
-    );
-  };
+  /** Thin wrapper over the module-scope builder: see `accountFileRows` (TS7056). */
+  const accountFiles = (profile: ResolvedAgentProfile): Promise<AgentProfileFile[]> =>
+    accountFileRows(profile, bootRoot);
 
-  /** Build the wire row for one resolved profile: its dir state plus whatever auth is cached. */
-  const agentProfileBody = async (profile: ResolvedAgentProfile, options: { hostPaths?: boolean } = {}) => {
-    const apiKey = profile.apiKeyAccount ? await apiKeyAccountInfo(profile) : undefined;
-    return {
-      id: profile.id,
-      provider: profile.provider,
-      label: profile.label,
-      // A phone never receives a host path (spec 2026-11-24-add-account-in-cockpit).
-      configDir: options.hostPaths === false ? '' : profile.configDir,
-      path: options.hostPaths === false ? '' : profile.path,
-      ...(profile.managed ? { managed: true as const } : {}),
-      ...(profile.pending ? { pending: true as const } : {}),
-      ...(await profileDirState(profile.provider, profile.path)),
-      isDefault: profile.isDefault,
-      // CACHED auth only — this listing must never pay a CLI spawn.
-      //
-      // Probing here cost a shell-out per provider PLUS one per extra account: ~0.7s with no extra
-      // accounts and over 2s with a few, on every cold load, for a route whose real job (what
-      // accounts exist) is a JSON read and a handful of stats. `GET /api/v1/health` already
-      // established the rule — it serves whatever the cache holds and never pays a `gh` shell-out.
-      // An absent `status` means "not determined yet", which the cockpit renders as Checking… and
-      // then fills in from the per-account status route below.
-      //
-      // SPREAD, not `status: maybeUndefined`: hono would type the key as always-present while
-      // `JSON.stringify` drops it, which is exactly the drift `contract-parity` catches (AGENTS.md
-      // names this as one of the two recurring mismatches).
-      ...(apiKey ? {
-        apiKey, endpointModels: apiKey.models, status: await apiKeyProviderStatus(profile, apiKey.state),
-      } : (() => {
-        const cached = profile.isDefault
-          ? providerAuth.peekStatus()?.providers.find((row) => row.provider === profile.provider)
-          : providerAuth.peekProfileStatus(profile.provider, profile.id);
-        return cached ? { status: cached } : {};
-      })()),
-      files: options.hostPaths === false ? [] : await accountFiles(profile),
-    };
-  };
+  /** Thin wrapper over the module-scope builder: see `agentProfileBodyShape` (TS7056). */
+  const agentProfileBody = (
+    profile: ResolvedAgentProfile,
+    options: { hostPaths?: boolean } = {},
+  ): Promise<AgentProfileBody> => agentProfileBodyShape(profile, options, { providerAuth, bootRoot });
 
   /**
    * Resolve `:id` to an account for the per-account reads below. Unlike `resolveWorkspaceProfile`
@@ -3308,8 +3378,7 @@ export function createAppParts(deps: ServerDeps) {
         if (dir) await removeManagedAccountDir(dir).catch(() => false);
         return c.json({ error: 'Could not save the API-key account.' }, 500);
       }
-      const profile = await agentProfileBody(resolveStoredProfile(account), { hostPaths: !inRelayScope() });
-      return c.json({ profile }, 201);
+      return agentProfileReply(c, await agentProfileBody(resolveStoredProfile(account), { hostPaths: !inRelayScope() }), 201);
     })
     .put('/workspace/agent-profiles/:id/api-key', paramZodValidator(z.object({ id: z.string() })),
       jsonZodValidator(apiKeyConnectionInputSchema, { message: 'Enter an endpoint URL and API key.' }), async (c) => {
@@ -3327,7 +3396,7 @@ export function createAppParts(deps: ServerDeps) {
         providerAuth.forgetProfile(account.provider, account.id);
         void deps.semaphore?.release();
         void loginSessions.accountConnected(account.provider, account.id);
-        return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }) }, 200);
+        return agentProfileReply(c, await agentProfileBody(account, { hostPaths: !inRelayScope() }), 200);
       })
     .post('/workspace/agent-profiles/:id/api-key/recheck', paramZodValidator(z.object({ id: z.string() })),
       jsonZodValidator(apiKeyRecheckInputSchema, { message: 'Confirm the inference check.' }), async (c) => {
@@ -3348,7 +3417,7 @@ export function createAppParts(deps: ServerDeps) {
           void deps.semaphore?.release();
           if (await blockedOnAccount(account.provider, account.id)) void loginSessions.accountConnected(account.provider, account.id);
         }
-        return c.json({ profile }, 200);
+        return agentProfileReply(c, profile, 200);
       })
     .delete('/workspace/agent-profiles/:id/api-key', paramZodValidator(z.object({ id: z.string() })), async (c) => {
       if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
@@ -3360,13 +3429,13 @@ export function createAppParts(deps: ServerDeps) {
         });
         providerAuth.forgetProfile(account.provider, account.id);
         void deps.semaphore?.release();
-        return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }), ...result }, 200);
+        return agentProfileSignOutReply(c, await agentProfileBody(account, { hostPaths: !inRelayScope() }), result);
       } catch {
         return c.json({ error: 'Could not sign out of the API-key account.' }, 500);
       }
     })
 
-    .post('/workspace/agent-profiles', jsonZodValidator(() => createAgentProfileSchema), async (c) => {
+    .post('/workspace/agent-profiles', jsonZodValidator(() => createAgentProfileBodySchema), async (c) => {
       const body = c.req.valid('json');
       if (body.managed) {
         // cezar picks the folder, so no client path is ever involved: a paired phone may do this.
@@ -3407,8 +3476,7 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
         }
         if (!made) return c.json({ error: 'account could not be saved; try again' }, 409);
-        const fresh = await agentProfileBody(resolveStoredProfile(made), { hostPaths: !inRelayScope() });
-        return c.json({ profile: fresh }, 201);
+        return agentProfileReply(c, await agentProfileBody(resolveStoredProfile(made), { hostPaths: !inRelayScope() }), 201);
       }
       if (!accountsEnabled()) return c.json(hostedProfileRefusal, 409);
       const { provider, label } = body;
@@ -3460,7 +3528,7 @@ export function createAppParts(deps: ServerDeps) {
       void providerAuth
         .profileStatus(account.provider, { id: account.id, configDir: account.path })
         .catch(() => {});
-      return c.json({ profile: created201 }, 201);
+      return agentProfileReply(c, created201, 201);
     })
 
     .patch(
@@ -3524,7 +3592,7 @@ export function createAppParts(deps: ServerDeps) {
         void providerAuth
           .profileStatus(repointed.provider, { id: repointed.id, configDir: repointed.path })
           .catch(() => {});
-        return c.json({ profile: body });
+        return agentProfileReply(c, body, 200);
       },
     )
 
@@ -3691,7 +3759,7 @@ export function createAppParts(deps: ServerDeps) {
     // and nothing about it can be dropped by a cezar version that never heard of accounts.
     .put(
       '/workspace/agent-profiles/selection',
-      jsonZodValidator(() => selectAgentProfileSchema),
+      jsonZodValidator(() => selectAgentProfileBodySchema),
       async (c) => {
         if (!accountsEnabled()) return c.json(hostedProfileRefusal, 409);
         const { projectId, provider, profileId } = c.req.valid('json');
@@ -12561,6 +12629,8 @@ const RESUME_COMMANDS: Record<RunnerId, (sessionId: string) => string | null> = 
   gemini: (sessionId) => `gemini --resume ${sessionId}`,
   // `-S, --session [id]` resumes that session; bare `--session` opens a picker (`kimi --help`, 2.3.2).
   kimi: (sessionId) => `kimi --session ${sessionId}`,
+  // `vibe --resume <id>` reopens the saved ACP session (vibe --help, 3.2.4).
+  vibe: (sessionId) => `vibe --resume ${sessionId}`,
 };
 
 export function resumeCommand(runner: string | undefined, sessionId: string): string | null {

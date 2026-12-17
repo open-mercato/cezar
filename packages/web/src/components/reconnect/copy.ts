@@ -25,6 +25,7 @@ const RUNNER_TRAITS: Record<ProviderId, { terminal?: true; key?: true; code?: Lo
   antigravity: { terminal: true, mono: 'A' },
   junie: { terminal: true, mono: 'J' },
   omp: { terminal: true, mono: 'Ω' },
+  vibe: { terminal: true, mono: 'V' },
 }
 
 const runnersWith = (trait: 'terminal' | 'key'): ReadonlySet<ProviderId> =>
@@ -84,7 +85,7 @@ export function failureCopy(reason: LoginFailureReason | undefined, method: Logi
 export function fallbackCommand(provider: ProviderId, configDir: string | undefined, isDefault: boolean): string | undefined {
   const plain: Record<ProviderId, string> = {
     claude: 'claude auth login', codex: 'codex login', cursor: 'agent login', copilot: 'copilot login',
-    opencode: 'opencode auth login', kimi: 'kimi login', pi: 'pi /login', gemini: 'gemini', antigravity: 'agy', junie: 'junie', omp: 'omp',
+    opencode: 'opencode auth login', kimi: 'kimi login', pi: 'pi /login', gemini: 'gemini', antigravity: 'agy', junie: 'junie', omp: 'omp', vibe: 'vibe-acp --setup',
   }
   if (isDefault) return plain[provider]
   if (!configDir) return undefined

@@ -257,6 +257,9 @@ export const BACKEND_ALLOW_PREFIXES: Record<AgentBackend, readonly string[]> = {
   // the host.
   gemini: ['GEMINI_'],
   kimi: ['KIMI_'],
+  // Mistral Vibe reads its own `VIBE_*` settings family plus the `MISTRAL_` one (`MISTRAL_API_KEY`)
+  // for API-key auth; its OIDC sign-in lives in the OS keyring, which the base env already reaches.
+  vibe: ['VIBE_', 'MISTRAL_'],
 };
 
 /**

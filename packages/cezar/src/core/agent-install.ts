@@ -189,6 +189,22 @@ export const AGENT_RECIPES: Readonly<Record<RunnerId, AgentRecipe>> = {
     autoUpdates: null,
     methods: [],
   },
+  vibe: {
+    provider: 'vibe',
+    docsUrl: 'https://docs.mistral.ai/vibe/',
+    autoUpdates: false,
+    methods: [
+      {
+        id: 'script',
+        trust: 'docs',
+        needs: 'curl',
+        // mistral-vibe 3.2.4's README: the script on macOS/Linux, uv anywhere. `--python 3.14`
+        // keeps uv off Python versions the dependencies ship no wheels for yet.
+        install: { unix: 'curl -LsSf https://mistral.ai/vibe/install.sh | bash', windows: 'uv tool install --python 3.14 mistral-vibe' },
+        update: { command: { unix: 'uv tool upgrade mistral-vibe', windows: 'uv tool upgrade mistral-vibe' }, trust: 'docs' },
+      },
+    ],
+  },
   omp: {
     provider: 'omp',
     docsUrl: 'https://omp.sh',

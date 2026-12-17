@@ -174,6 +174,15 @@ export class AcpClient {
     return this.request('session/set_model', { sessionId, modelId }, { timeoutMs });
   }
 
+  /**
+   * Vibe's model select is a session config option, not `session/set_model` (which answers
+   * Method-not-found on 3.2.4): `session/set_config_option {sessionId, configId, value}` —
+   * `configId: 'model'` picks the model, and the reply echoes the updated `configOptions`.
+   */
+  setConfigOption(sessionId: string, configId: string, value: string, timeoutMs?: number): Promise<Record<string, unknown>> {
+    return this.request('session/set_config_option', { sessionId, configId, value }, { timeoutMs });
+  }
+
   setMode(sessionId: string, modeId: string, timeoutMs?: number): Promise<Record<string, unknown>> {
     return this.request('session/set_mode', { sessionId, modeId }, { timeoutMs });
   }

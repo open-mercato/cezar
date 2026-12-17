@@ -60,6 +60,7 @@ const UNSUPPORTED_IDENTITY_REASON: Record<Exclude<ProviderId, 'claude' | 'codex'
   antigravity: 'Antigravity keeps its Google sign-in in its own store, so cezar cannot read it.',
   gemini: 'cezar does not yet read Gemini CLI account details from its config folder.',
   kimi: 'cezar does not yet read Kimi Code account details from its config folder.',
+  vibe: 'Mistral Vibe keeps its sign-in with the OS keyring or its OIDC tokens, so cezar cannot read it.',
 };
 
 /** The runners whose identity `readAccountIdentity` can read: the complement of the table above. */

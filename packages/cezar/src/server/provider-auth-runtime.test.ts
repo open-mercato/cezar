@@ -56,10 +56,12 @@ const CONNECTED_OUTPUT: Record<ProviderId, string> = {
   // `gemini --version`; connected-ness comes from the credentials it can see (gemini-credentials.ts).
   gemini: '0.60.0',
   kimi: 'kimi-code  type=oauth  models=3  source=default',
+  // `vibe-acp --version` proves install only; parseVibeStatus reports 'unknown' auth from it.
+  vibe: 'vibe-acp 3.2.4',
 };
 
 const providerForExecutable = (executable: string): ProviderId => {
-  if (executable === 'claude' || executable === 'codex' || executable === 'opencode' || executable === 'pi' || executable === 'junie' || executable === 'copilot' || executable === 'omp' || executable === 'kimi') return executable;
+  if (executable === 'claude' || executable === 'codex' || executable === 'opencode' || executable === 'pi' || executable === 'junie' || executable === 'copilot' || executable === 'omp' || executable === 'kimi' || executable === 'vibe-acp') return executable === 'vibe-acp' ? 'vibe' : executable;
   if (executable === 'agent') return 'cursor';
   if (executable === 'gemini') return 'gemini';
   throw new Error(`unexpected executable: ${executable}`);

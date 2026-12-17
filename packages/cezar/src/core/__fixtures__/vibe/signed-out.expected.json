@@ -1,0 +1,7 @@
+[
+  {
+    "type": "session.error",
+    "message": "Mistral Vibe authentication failed — Mistral Vibe needs a Mistral account (run `vibe-acp --setup` to sign in) or a MISTRAL_API_KEY.",
+    "fatal": true
+  }
+]

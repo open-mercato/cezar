@@ -36,6 +36,11 @@ describe('planInstall', () => {
     expect(installHintCommand('kimi', 'linux')).toBe('https://moonshotai.github.io/kimi-code/');
   });
 
+  it("runs Mistral Vibe's documented installer: the script on macOS/Linux, uv on Windows", () => {
+    expect(planInstall('vibe', mac)).toMatchObject({ command: 'curl -LsSf https://mistral.ai/vibe/install.sh | bash', runnable: true, method: 'script' });
+    expect(planInstall('vibe', { ...mac, platform: 'win32' })).toMatchObject({ command: 'uv tool install --python 3.14 mistral-vibe', runnable: true });
+  });
+
   it("runs Antigravity's installer from Google's download page on every platform", () => {
     const unix = 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
     expect(planInstall('antigravity', mac)).toEqual({ command: unix, runnable: true, method: 'script', sudo: false });

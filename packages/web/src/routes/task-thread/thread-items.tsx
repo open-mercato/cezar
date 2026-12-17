@@ -433,6 +433,7 @@ const PROVIDER_LABEL: Record<ThreadProviderAuthRequired['provider'], string> = {
   antigravity: 'Antigravity CLI',
   gemini: 'Gemini CLI',
   kimi: 'Kimi Code',
+  vibe: 'Mistral Vibe',
 }
 
 /**

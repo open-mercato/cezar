@@ -13,6 +13,7 @@ const HOME: AgentHomePaths = {
   pi: '/home/u/.pi/agent',
   gemini: '/home/u/.gemini',
   kimi: '/home/u/.kimi-code',
+  vibe: '/home/u/.vibe',
 };
 
 describe('agent-config catalog', () => {
@@ -32,7 +33,7 @@ describe('agent-config catalog', () => {
   it('<repo>/AGENTS.md is ONE entry read by every runner that reads it', () => {
     const agents = CONFIG_FILES.filter((f) => f.label === 'AGENTS.md' && f.scope === 'project');
     expect(agents).toHaveLength(1);
-    expect(agents[0]!.runners).toEqual(['codex', 'opencode', 'copilot', 'omp', 'pi', 'antigravity', 'kimi']);
+    expect(agents[0]!.runners).toEqual(['codex', 'opencode', 'copilot', 'omp', 'pi', 'antigravity', 'kimi', 'vibe']);
   });
 
   it('resolves repo-relative paths under the repo root', () => {

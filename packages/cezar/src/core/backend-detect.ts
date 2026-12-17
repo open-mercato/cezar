@@ -130,7 +130,7 @@ const ghProbe = cachedProbe(probeGh, () => Date.now(), MISSING_PROBE_TTL_MS);
 const cachedProbes = [
   ...[
     probeClaude, probeCodex, probeOpencode, probeCursor, probePi, probeJunie, probeAntigravity,
-    probeCopilot, probeOmp, probeGemini, probeKimi,
+    probeCopilot, probeOmp, probeGemini, probeKimi, probeVibe,
   ].map((probe) => cachedProbe(probe)),
   ghProbe,
   cachedProbe(probeGit),
@@ -438,6 +438,31 @@ async function probeGemini(): Promise<BackendCheck> {
       name: 'gemini',
       available: false,
       hint: `optional: install Gemini CLI (${installHintCommand('gemini')}) to use the Gemini runner. ${GEMINI_AUTH_HINT}`,
+    };
+  }
+}
+
+async function probeVibe(): Promise<BackendCheck> {
+  // Dry-run stands the runner up on the bundled ACP mock (`scripts/mock-vibe-acp.mjs`).
+  if (process.env.CEZ_DRY_RUN === '1') {
+    return { name: 'vibe', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
+  }
+  const bin = process.env.CEZ_VIBE_BIN ?? 'vibe-acp';
+  const quarantined = quarantinedCheck('vibe', bin);
+  if (quarantined) return quarantined;
+  try {
+    const { stdout } = await execAsync(bin, ['--version'], { timeout: 10_000 });
+    return {
+      name: 'vibe',
+      available: true,
+      version: stdout.trim(),
+      hint: 'if not signed in, run `vibe-acp --setup`',
+    };
+  } catch {
+    return {
+      name: 'vibe',
+      available: false,
+      hint: `optional: install Mistral Vibe (${installHintCommand('vibe')}) and run \`vibe-acp --setup\` to use the Vibe runner`,
     };
   }
 }

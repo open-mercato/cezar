@@ -64,7 +64,7 @@ describe('read-only on the newer backends', () => {
     expect(canEnforceReadOnly('antigravity')).toBe(true);
   });
 
-  it.each(['kimi', 'omp'] as const)('refuses a read-only task on %s instead of running it unguarded', async (backend) => {
+  it.each(['kimi', 'omp', 'vibe'] as const)('refuses a read-only task on %s instead of running it unguarded', async (backend) => {
     const spec = { userPrompt: 'x', cwd: tmpdir(), enforceReadOnly: true };
     await expect(createRunner(backend).run(spec)).rejects.toThrow(readOnlyUnsupportedMessage(backend));
     expect(() => createRunner(backend).startSession(spec)).toThrow(readOnlyUnsupportedMessage(backend));

@@ -110,6 +110,7 @@ const AGENT_NAMES: Readonly<Record<RunnerId, readonly string[]>> = {
   antigravity: ['antigravity cli', 'antigravity', 'agy'],
   gemini: ['gemini cli', 'gemini'],
   kimi: ['kimi code', 'kimi'],
+  vibe: ['mistral vibe', 'vibe'],
 };
 
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

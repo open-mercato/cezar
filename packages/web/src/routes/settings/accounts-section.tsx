@@ -107,6 +107,7 @@ export const PROVIDER_LABEL: Record<ProviderId, string> = {
   antigravity: 'Antigravity',
   gemini: 'Gemini CLI',
   kimi: 'Kimi Code',
+  vibe: 'Mistral Vibe',
 }
 
 /** The vendor's own install/login instruction, shown when the CLI is not on this machine. */
@@ -122,6 +123,7 @@ const PROVIDER_INSTALL: Record<ProviderId, string> = {
   antigravity: 'https://antigravity.google/docs/cli/',
   gemini: 'npm i -g @google/gemini-cli',
   kimi: 'https://moonshotai.github.io/kimi-code/',
+  vibe: 'https://mistral.ai/vibe',
 }
 
 /** Same vocabulary the Providers card uses — one wording for "is this logged in?". */

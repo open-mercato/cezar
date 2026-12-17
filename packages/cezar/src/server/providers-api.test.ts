@@ -68,6 +68,7 @@ const CONNECTED_OUTPUT: Record<ProviderId, string> = {
   // `gemini --version`; connected-ness comes from the credentials it can see (gemini-credentials.ts).
   gemini: '0.60.0',
   kimi: 'kimi-code  type=oauth  models=3  source=default',
+  vibe: 'vibe-acp 3.2.4',
 };
 
 const DISCONNECTED_OUTPUT: Record<ProviderId, string> = {
@@ -92,11 +93,13 @@ const DISCONNECTED_OUTPUT: Record<ProviderId, string> = {
   antigravity: 'Please sign in',
   gemini: '0.60.0',
   kimi: 'No providers configured.',
+  vibe: 'vibe-acp 3.2.4',
 };
 
 const providerForExecutable = (executable: string): ProviderId => {
   const name = basename(executable);
   if (name === 'claude' || name === 'codex' || name === 'opencode' || name === 'pi' || name === 'junie' || name === 'copilot' || name === 'omp' || name === 'kimi') return name as ProviderId;
+  if (name === 'vibe-acp') return 'vibe';
   if (name === 'agy') return 'antigravity';
   if (name === 'gemini') return 'gemini';
   // `resolveCursorAgentBin` prefers `cursor-agent` (on PATH or `~/.local/bin`) when the host has
@@ -128,6 +131,7 @@ describe('workspace provider API', () => {
   const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
   let ompAgentDir: string;
   const savedGeminiKey = process.env.GEMINI_API_KEY;
+  const savedMistralKey = process.env.MISTRAL_API_KEY;
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'cez-providers-api-'));
@@ -142,6 +146,7 @@ describe('workspace provider API', () => {
     // Gemini's connected-ness is an environment read, not a probe output: give it a key so the
     // stubbed "every provider connected" host really is one.
     process.env.GEMINI_API_KEY = 'AIza-test-key';
+    process.env.MISTRAL_API_KEY = 'mistral-test-key';
   });
 
   afterEach(() => {
@@ -158,6 +163,8 @@ describe('workspace provider API', () => {
     else process.env.CEZ_REMOTE = savedRemote;
     if (savedGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = savedGeminiKey;
+    if (savedMistralKey === undefined) delete process.env.MISTRAL_API_KEY;
+    else process.env.MISTRAL_API_KEY = savedMistralKey;
   });
 
   /** No install found: an update test names its install method itself, never this machine's. */
@@ -260,6 +267,7 @@ describe('workspace provider API', () => {
         { provider: 'antigravity', status: 'connected', enabled: true },
         { provider: 'gemini', status: 'connected', enabled: true },
         { provider: 'kimi', status: 'connected', enabled: true },
+        { provider: 'vibe', status: 'connected', enabled: true },
       ],
     });
   });
@@ -287,6 +295,7 @@ describe('workspace provider API', () => {
         { provider: 'antigravity', status: 'connected', enabled: true },
         { provider: 'gemini', status: 'connected', enabled: true },
         { provider: 'kimi', status: 'connected', enabled: true },
+        { provider: 'vibe', status: 'connected', enabled: true },
       ],
     });
     expect(runCommand).not.toHaveBeenCalled();

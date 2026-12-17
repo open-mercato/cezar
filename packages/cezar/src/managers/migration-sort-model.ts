@@ -38,6 +38,7 @@ const RUNNER_NAMES: Record<string, string> = {
   antigravity: 'Antigravity',
   gemini: 'Gemini',
   kimi: 'Kimi',
+  vibe: 'Vibe',
 };
 
 const runnerName = (runner: RunnerId) => RUNNER_NAMES[runner] ?? runner;

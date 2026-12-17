@@ -1,0 +1,25 @@
+---
+title: "Mistral Vibe agent"
+description: "Run tasks through the local Mistral Vibe CLI over the ACP protocol."
+version: experimental
+related:
+  links:
+    - architecture/agent-runners
+sources:
+  - label: "Implementation"
+    path: packages/cezar/src/core/vibe-acp-runner.ts
+    line: 75
+---
+The Vibe runner connects cezar to Mistral Vibe's ACP endpoint, `vibe-acp`, which installs beside the `vibe` CLI. It suits smaller, well-scoped tasks.
+
+## Where to find it
+
+New task → runner → vibe
+
+## How to use it
+
+1. Install Mistral Vibe (`curl -LsSf https://mistral.ai/vibe/install.sh | bash`, or `uv tool install --python 3.14 mistral-vibe`), or use **Install** in Settings → Agents.
+2. Sign in with `vibe-acp --setup`, or set `MISTRAL_API_KEY`.
+3. Select **vibe** when creating a task. The model picker lists the models your Mistral account offers; **auto** keeps your Vibe default (`active_model` in `~/.vibe/config.toml`).
+
+> **Good to know**: cezar runs Vibe in its `auto-approve` mode, so tool calls run without asking, and `allowedTools` is not translated. Vibe cannot keep a read-only task read-only, because tools allowlisted in your own Vibe config run without asking, so cezar refuses such a task on Vibe. Continue resumes the same Vibe session. `CEZ_VIBE_BIN` points cezar at another `vibe-acp`, and `VIBE_HOME` moves Vibe's config folder.

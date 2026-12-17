@@ -466,6 +466,14 @@ no launch-time MCP channel, so `antigravity` is not in `PRIVATE_MCP_RUNNERS`.
 (`core/acp-client.ts`, `core/acp-ui-mapper.ts`); what differs per agent is a small `AcpDialect`
 (`core/copilot-ui-mapper.ts`, `core/gemini-ui-mapper.ts`). Kimi Code uses its own ACP mapper (`core/kimi-ui-mapper.ts`) and
 runner (`core/kimi-runner.ts`) to handle Kimi-specific session log polling and tool call streaming.
+`vibe` (Mistral Vibe, `vibe-acp`) is another dialect on the shared transport and mapper
+(`core/vibe-ui-mapper.ts`, runner `core/vibe-acp-runner.ts`); its rows match the gemini column with
+four differences, all recorded with real 3.2.4 captures in `__fixtures__/vibe/README.md`: the tool
+name is `_meta.tool_name` (the `toolCallId` is opaque), usage is the `session/prompt` result's
+standard `usage`, the model is the `model` session config option (`session/set_model` is
+Method-not-found), and a `session/load` replay has no trailing `available_commands_update`, so the
+runner's bounded replay wait ends it. Vibe does not translate `allowedTools`, and cannot enforce a
+read-only task (its config allowlists run unasked in `ask` mode).
 The wire record behind the copilot column above is
 `.ai/runs/2026-09-27-copilot-cli-runner/copilot-acp-notes.md`, and
 `__fixtures__/copilot/README.md` states exactly which of those frames are a live capture and

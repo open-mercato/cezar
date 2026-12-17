@@ -34,6 +34,7 @@ vi.mock('./junie-auth-probe.ts', () => ({
 
 import { PROVIDER_IDS } from './provider-auth.ts';
 import { GEMINI_AUTH_FAILURE_MESSAGE, GEMINI_AUTH_HINT } from './gemini-ui-mapper.ts';
+import { VIBE_AUTH_HINT } from './vibe-ui-mapper.ts';
 import {
   ProviderAuthService,
   isOmpCredentialVariable,
@@ -101,6 +102,8 @@ const connectedResults: Record<string, ProviderCommandResult> = {
     stderr: '',
     exitCode: 0,
   },
+  // `vibe-acp --version` proves the install; the sign-in comes from `vibe-credentials.ts`.
+  vibe: { stdout: 'vibe-acp 3.2.4\n', stderr: '', exitCode: 0 },
 };
 
 const originalEnv = {
@@ -119,6 +122,7 @@ const originalEnv = {
   GEMINI_API_KEY: process.env.GEMINI_API_KEY,
   GEMINI_CLI_HOME: process.env.GEMINI_CLI_HOME,
   CEZ_KIMI_BIN: process.env.CEZ_KIMI_BIN,
+  MISTRAL_API_KEY: process.env.MISTRAL_API_KEY,
 };
 
 /**
@@ -147,6 +151,8 @@ beforeEach(() => {
   // Gemini's connected-ness is an environment read (the setup file strips the host's): give every
   // case a key so "all connected" still means every provider. The gemini block below removes it.
   process.env.GEMINI_API_KEY = 'AIza-test-key';
+  // Vibe's likewise (`vibe-credentials.ts`); the vibe block below removes it.
+  process.env.MISTRAL_API_KEY = 'mistral-test-key';
   delete process.env.CEZ_KIMI_BIN;
 });
 
@@ -174,6 +180,7 @@ function resultFor(executable: string): ProviderCommandResult {
   if (executable === 'agy') return connectedResults.antigravity!;
   if (executable.includes('gemini')) return connectedResults.gemini!;
   if (executable.includes('kimi')) return connectedResults.kimi!;
+  if (executable.includes('vibe')) return connectedResults.vibe!;
   return connectedResults.pi!;
 }
 
@@ -1078,6 +1085,7 @@ describe('ProviderAuthService', () => {
         { provider: 'antigravity' },
         { provider: 'gemini' },
         { provider: 'kimi' },
+        { provider: 'vibe' },
       ],
     });
   });
@@ -1106,6 +1114,7 @@ describe('ProviderAuthService', () => {
       { executable: 'agy', args: ['models'], timeoutMs: 10_000 },
       { executable: 'gemini', args: ['--version'], timeoutMs: 10_000 },
       { executable: 'kimi', args: ['provider', 'list'], timeoutMs: 10_000 },
+      { executable: 'vibe-acp', args: ['--version'], timeoutMs: 10_000 },
     ]);
     release();
     await expect(pending).resolves.toBeDefined();
@@ -1639,6 +1648,7 @@ describe('ProviderAuthService', () => {
         { provider: 'antigravity', status: 'connected' },
         { provider: 'gemini', status: 'connected' },
         { provider: 'kimi', status: 'connected' },
+        { provider: 'vibe', status: 'connected' },
       ],
     });
     expect(runCommand).not.toHaveBeenCalled();
@@ -1756,6 +1766,7 @@ describe('ProviderAuthService', () => {
         { provider: 'antigravity', status: 'connected' },
         { provider: 'gemini', status: 'connected' },
         { provider: 'kimi', status: 'connected' },
+        { provider: 'vibe', status: 'connected' },
       ],
     });
     expect(runCommand).not.toHaveBeenCalled();
@@ -2035,6 +2046,25 @@ describe('omp credential discovery', () => {
     }));
     expect(rows.omp!.status).toBe('unknown');
     expect(rows.omp!.hint).not.toMatch(/run `omp` once/);
+  });
+});
+
+describe('vibe provider status: `--version` proves the install, the sign-in is a file read', () => {
+  beforeEach(() => {
+    delete process.env.MISTRAL_API_KEY;
+  });
+
+  it('is connected with a key in the environment', async () => {
+    process.env.MISTRAL_API_KEY = 'k';
+    const runCommand = runner();
+    const rows = await statuses(new ProviderAuthService({ runCommand, platform: 'linux' }));
+    expect(rows.vibe).toEqual({ status: 'connected', hint: undefined });
+    expect(runCommand).toHaveBeenCalledWith('vibe-acp', ['--version'], 10_000);
+  });
+
+  it('is unknown, never disconnected, with no visible sign-in (a keyring key is invisible)', async () => {
+    const rows = await statuses(new ProviderAuthService({ runCommand: runner(), platform: 'linux' }));
+    expect(rows.vibe).toEqual({ status: 'unknown', hint: VIBE_AUTH_HINT });
   });
 });
 

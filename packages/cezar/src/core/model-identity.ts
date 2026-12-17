@@ -134,6 +134,9 @@ export const BACKEND_MODEL_MAP: Readonly<Record<AgentBackend, BackendModelMap>> 
   // its own aliases are already `provider/model`-shaped (`kimi-code/k3`). No default provider, so
   // a bare alias passes through unchanged.
   kimi: {},
+  // Vibe takes the ids its `model` config option lists (`zai-glm-5-3-flash-vibe-free`). As with
+  // junie, the provider names the backend so a bare id resolves; a slash id passes through whole.
+  vibe: { defaultProvider: 'vibe', allowExplicitProvider: true, wireProviderQualified: true },
 };
 
 const SLASH = '/';

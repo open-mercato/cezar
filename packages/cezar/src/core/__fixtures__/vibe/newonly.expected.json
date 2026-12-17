@@ -1,0 +1,8 @@
+[
+  {
+    "type": "session.started",
+    "sessionId": "d50f2142-adf4-80e5-484a-061574adbf15",
+    "backend": "vibe",
+    "cwd": "/tmp/vibe-capture-repo"
+  }
+]

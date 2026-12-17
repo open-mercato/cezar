@@ -61,6 +61,7 @@ export const RUNNERS: readonly RunnerOption[] = [
   { id: 'antigravity', label: 'antigravity', desc: 'Google Antigravity CLI (agy)' },
   { id: 'gemini', label: 'gemini', desc: 'Gemini CLI (ACP)' },
   { id: 'kimi', label: 'kimi', desc: 'Kimi Code (ACP)' },
+  { id: 'vibe', label: 'vibe', desc: 'Mistral Vibe (ACP)' },
 ]
 
 export interface ModelPreset {
@@ -137,6 +138,9 @@ export const MODELS_BY_RUNNER: Record<Runner, readonly ModelPreset[]> = {
   ],
   kimi: [
     { id: '', label: 'auto', desc: 'Use your Kimi default model' },
+  ],
+  vibe: [
+    { id: '', label: 'auto', desc: 'Use your Vibe default model' },
   ],
 }
 
@@ -240,6 +244,7 @@ const DISCOVERY_RUNNER_LABEL: Record<ModelDiscoveryRunner, string> = {
   cursor: 'Cursor',
   antigravity: 'Antigravity',
   kimi: 'Kimi',
+  vibe: 'Vibe',
 }
 
 /** Display name for runner-native wording ("Claude default"); every effort runner discovers models. */
