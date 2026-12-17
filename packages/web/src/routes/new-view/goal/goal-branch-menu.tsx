@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArchiveIcon, EllipsisIcon, FolderInputIcon, GitPullRequestCreateArrowIcon, GitPullRequestDraftIcon, RefreshCwIcon, Trash2Icon } from 'lucide-react'
+import { ArchiveIcon, CopyIcon, EllipsisIcon, FolderInputIcon, GitPullRequestCreateArrowIcon, GitPullRequestDraftIcon, RefreshCwIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
 
 import { archiveProjectRun, getConfig, getRun } from '@/api/client'
@@ -77,7 +77,7 @@ export function GoalBranchMenu(props: BranchMenuProps) {
   )
 }
 
-function useBranchRun(task: GoalTask) {
+export function useBranchRun(task: GoalTask) {
   return useQuery({
     queryKey: branchRunKey(task.projectId, task.runId),
     queryFn: ({ signal }) => getRun(task.runId, { signal }, task.projectId),
@@ -113,6 +113,12 @@ function BranchMenuItems({ task, workspaceId, goalId, open, onClosed, otherGoals
           <span className="min-w-0 flex-1 truncate">Create PR</span>
         </DropdownMenuItem>
       )}
+      {task.branch ? (
+        <DropdownMenuItem data-command="copy-branch" onSelect={() => void copyBranch(task.branch ?? '')}>
+          <CopyIcon aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">Copy branch name</span>
+        </DropdownMenuItem>
+      ) : null}
       <DropdownMenuSeparator />
       <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">Task</DropdownMenuLabel>
       <DropdownMenuItem data-command="archive" disabled={Boolean(live) || archiving} detail={live} onSelect={() => void archive()}>
@@ -143,6 +149,15 @@ function BranchMenuItems({ task, workspaceId, goalId, open, onClosed, otherGoals
       ) : null}
     </>
   )
+}
+
+async function copyBranch(branch: string) {
+  try {
+    await navigator.clipboard.writeText(branch)
+    toast(`Copied ${branch}.`)
+  } catch {
+    toast('Could not copy the branch name.', { tone: 'danger' })
+  }
 }
 
 /** The task's own agent takes each git step, as the strip's git button sends it (`run-git-step`). */

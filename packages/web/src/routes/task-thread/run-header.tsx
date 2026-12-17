@@ -135,8 +135,9 @@ interface RunHeaderProps {
    *  alone, with the branch — no status word, meta line, tags, Subtasks or tab row. */
   simple?: boolean
   /** The goal view's open branch (item-879fef): one compact row under the goal's header — `start`
-   *  (its tools), then its actions (Create PR, Open in…, ⋯) and `end` (close). No title, crumb or status lines. */
-  strip?: { start?: ReactNode; end?: ReactNode }
+   *  (its tools), then `lead` (the terminal toggle), Open in… and `end` (the branch ⋯, close). Its git
+   *  steps live on the branch list's rows (item-5a5a86). No title, crumb or status lines. */
+  strip?: { start?: ReactNode; lead?: ReactNode; end?: ReactNode }
 }
 
 // Every prop must participate: adding one without a comparator is a compile error.
@@ -219,11 +220,12 @@ function RunHeaderView({
       >
         {strip ? (
           <>
-            {strip.start}
-            {/* No title: the branch list's highlighted row names the open branch (item-879fef). */}
-            <span className="flex-1" />
-            <span className="flex shrink-0 items-center gap-1">
-              <HeaderActions run={run} actions={actions} newView={newView} changesShowing={tab === 'changes'} menu={false} onRename={() => beginRename.current()} onTags={() => setTagsOpen(true)} />
+            {/* No title: the branch list's highlighted row names the open branch (item-879fef). The tools
+                give way (scroll) on a narrow pane; the right end, Close included, never does (item-5a5a86). */}
+            <span data-slot="strip-tools" className="flex min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none]">{strip.start}</span>
+            <span data-slot="strip-end" className="flex shrink-0 items-center gap-1">
+              {strip.lead}
+              <HeaderActions run={run} actions={actions} newView={newView} changesShowing={tab === 'changes'} menu={false} openInOnly onRename={() => beginRename.current()} onTags={() => setTagsOpen(true)} />
               {strip.end}
             </span>
             {tagsOpen ? <span className="text-xs text-muted-foreground"><RunTagsEditor run={run} open onOpenChange={setTagsOpen} /></span> : null}
@@ -453,6 +455,7 @@ function HeaderActions({
   onRename,
   onTags,
   menu = true,
+  openInOnly = false,
 }: {
   run: ApiRun
   actions: RunActions
@@ -460,6 +463,8 @@ function HeaderActions({
   changesShowing: boolean
   /** The ⋯ menu; off in the goal view's branch strip. */
   menu?: boolean
+  /** The branch strip: Open in… alone; the git steps sit on the branch list's rows (item-5a5a86). */
+  openInOnly?: boolean
   onRename: () => void
   /** Opens the header's tag picker (spec 2026-11-23-task-tags § 7.3). */
   onTags: () => void
@@ -598,6 +603,7 @@ function HeaderActions({
       {/* The new view stops from the chat composer's Stop, so the header has none; and it answers a
           question in the chat, so no Answer either (item-21aa1d). */}
       <span data-slot="run-primary-actions" className="hidden items-center gap-2 md:flex">
+        {openInOnly ? null : <>
         {GitSlot ? <GitSlot run={run} git={git} /> : null}
         {primary?.kind === 'git' ? (
           <GitActions action={primary.action} pending={git.pending} variant="primary" onAction={git.onAction} />
@@ -628,6 +634,7 @@ function HeaderActions({
             {secondary.kind === 'stop' ? 'Stop' : 'Continue'}
           </Button>
         ) : null}
+        </>}
         <OpenInMenuForRun run={run} choices={choices} canResume={canResumeHere} onPick={openIn} onResume={() => actions.terminal.mutate()} />
       </span>
       {/* The goal view's branch strip has no ⋯: the branch list's row menu acts on the task (item-879fef). */}

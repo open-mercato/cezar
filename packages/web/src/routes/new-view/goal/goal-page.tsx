@@ -11,6 +11,7 @@ import { ChatOriginContext, ManagerProjectsContext, useChatProjects } from '@/co
 import { isTaskReport, startedTaskChips, TaskUpdateChips, type TaskReportMessage } from '@/components/chat/chat-task-chips'
 import { TaskReportCards } from './task-report-cards'
 import { GoalBranchList } from './goal-branch-list'
+import { GoalBranchMenu } from './goal-branch-menu'
 import { TodoBacklinksContext, todoBacklinkIndex } from '@/components/chat/chat-todo-backlinks'
 import { TaskStateDot } from '@/components/task-state-dot'
 import { CenteredState } from '@/components/centered-state'
@@ -880,6 +881,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     )
   }
   // A branch row's ⋯ moves any task; only the open one takes the page along (item-879fef).
+  const openBranchTask = openTask ? tasks.find((task) => task.projectId === openTask.projectId && task.runId === taskRun) : undefined
   const moveBranch = (task: GoalTask, targetGoalId: string) => {
     if (openTask && task.projectId === openTask.projectId && task.runId === taskRun) {
       doMoveTask(targetGoalId)
@@ -1344,7 +1346,13 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 otherGoals={otherActiveGoals}
                 onMoveToGoal={doMoveTask}
                 moving={moveTask.isPending}
-                branch={{ onClose: () => void navigate(goalHref) }}
+                branch={{
+                  onClose: () => void navigate(goalHref),
+                  // The open branch's ⋯ is its row's menu, reachable with the list collapsed (item-5a5a86).
+                  ...(openBranchTask ? { menu: (
+                    <GoalBranchMenu task={openBranchTask} workspaceId={manager.id} goalId={goalId} open onClosed={() => void navigate(goalHref)} otherGoals={otherActiveGoals} onMove={moveBranch} />
+                  ) } : {}),
+                }}
               />
               </div>
             ) : null}

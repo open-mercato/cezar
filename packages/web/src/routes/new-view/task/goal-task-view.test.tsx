@@ -269,6 +269,33 @@ describe('a goal’s branch (item-879fef)', () => {
     expect(screen.getByRole('button', { name: 'Terminal' }).getAttribute('aria-pressed')).toBe('false')
   })
 
+  it('keeps git steps off the strip; Open in…, the branch ⋯ and Close are pinned at its right end (item-5a5a86)', async () => {
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={['/w/tasks/demo/r1']}>
+          <Routes>
+            <Route path="/w/tasks/:projectId/:id/*" element={<GoalTaskView projectId="demo" view={undefined} backTo="/w/tasks" branch={{ onClose: () => {}, menu: <button type="button" data-slot="test-branch-menu">⋯</button> }} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const strip = await header()
+    const end = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('[data-slot="strip-end"]')
+      if (!node) throw new Error('no strip end yet')
+      return node
+    })
+    // Committed, unpushed work would have shown Create PR here before.
+    await waitFor(() => expect(strip.getByRole('button', { name: 'Changes' })).toBeTruthy())
+    expect(document.querySelector('[data-slot="run-header"] [data-slot="header-git"]')).toBeNull()
+    expect(strip.queryByRole('button', { name: /Create PR/ })).toBeNull()
+    const menu = end.querySelector('[data-slot="test-branch-menu"]')!
+    const close = within(end).getByRole('button', { name: 'Close the branch' })
+    expect(menu).toBeTruthy()
+    expect(menu.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(document.querySelector('[data-slot="strip-tools"]')!.contains(strip.getByRole('button', { name: 'Changes' }))).toBe(true)
+  })
+
   it('opens with no tool and no task chat or composer; Changes opens from the strip; Close hands back to the goal (item-6ee25b)', async () => {
     historyEvents = CHAT
     const onClose = vi.fn()

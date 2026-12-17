@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { GoalTask } from './goal-data'
+import { branchNeed } from './goal-branch-action'
 import { GoalBranchList } from './goal-branch-list'
 
 const mocks = vi.hoisted(() => ({
@@ -106,6 +107,49 @@ describe('GoalBranchList (item-879fef)', () => {
     // The ⋯ sits beside the link, never inside it.
     expect(rows[0]!.querySelector('[data-slot="goal-branch-link"] [data-slot="goal-branch-menu"]')).toBeNull()
     expect(rows[0]!.querySelector('[data-slot="goal-branch-menu"]')!.className).toContain('opacity-100')
+  })
+
+  it('shows the one step a branch needs on its row, sent to its agent without opening it (item-5a5a86)', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <GoalBranchList
+            tasks={[
+              task('ci', { branch: 'cez/ci', status: 'review', taskState: 'waiting_on_you', prNumber: 7, lastActivityAt: at(5) }),
+              task('nopr', { branch: 'cez/nopr', status: 'done', taskState: 'done', lastActivityAt: at(4) }),
+              task('live', { branch: 'cez/live', lastActivityAt: at(3) }),
+              task('green', { branch: 'cez/green', status: 'review', taskState: 'waiting_on_you', prNumber: 8, lastActivityAt: at(2) }),
+            ]}
+            workspaceId="ws"
+            goalId="g1"
+            prStatuses={new Map([['alpha#7', 'checks-failing'], ['alpha#8', 'ready']])}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-slot="goal-branch-row"]')]
+    const fix = await waitFor(() => {
+      const node = rows[0]!.querySelector<HTMLElement>('[data-slot="goal-branch-action"]')
+      if (!node) throw new Error('no action yet')
+      return node
+    })
+    expect(fix.textContent).toBe('Fix CI')
+    expect(rows[0]!.querySelector('[data-slot="goal-branch-pr"]')!.contains(fix)).toBe(true)
+    await waitFor(() => expect(rows[1]!.querySelector('[data-slot="goal-branch-action"]')?.textContent).toBe('Create PR'))
+    expect(rows[2]!.querySelector('[data-slot="goal-branch-action"]')).toBeNull()
+    expect(rows[3]!.querySelector('[data-slot="goal-branch-action"]')).toBeNull()
+    fireEvent.click(fix)
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1))
+    expect(mocks.send.mock.calls[0]![0]).toMatch(/7/)
+  })
+
+  it('a conflict outranks failing checks; a merged, landed or working branch needs nothing', () => {
+    const settled = task('a', { branch: 'cez/a', status: 'review', prNumber: 3 })
+    expect(branchNeed(settled, { conflicting: true, status: 'checks-failing' })).toBe('resolve-conflicts')
+    expect(branchNeed(settled, { status: 'checks-failing' })).toBe('fix-checks')
+    expect(branchNeed(settled, { status: 'merged', conflicting: true })).toBeUndefined()
+    expect(branchNeed(task('b', { branch: 'cez/b', status: 'done', landed: true }), {})).toBeUndefined()
+    expect(branchNeed(task('c', { branch: 'cez/c', prNumber: 3 }), { conflicting: true })).toBeUndefined()
   })
 
   it('says so when the goal has no branch yet', () => {

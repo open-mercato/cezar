@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 
 import { goalTaskPath } from '../paths'
 import { useBusyTerminals } from '../task/branch-terminal'
+import { branchNeed, GoalBranchAction } from './goal-branch-action'
 import { GoalBranchMenu } from './goal-branch-menu'
 import type { GoalTask } from './goal-data'
 import { goalPrKey } from './goal-tasks'
@@ -54,6 +55,8 @@ export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open, o
           const key = `${task.projectId}/${task.runId}`
           const selected = open === key
           const status = task.prNumber ? prStatuses.get(goalPrKey(task)) : undefined
+          // With no PR, the one urgent step is Create PR; its line shows only when it applies.
+          const createPr = !task.prNumber && branchNeed(task, {}) !== undefined
           return (
             <li key={key} data-slot="goal-branch-row" data-selected={selected || undefined} className={cn('group/row relative rounded-lg hover:bg-muted/50', selected && 'bg-muted ring-1 ring-border hover:bg-muted')}>
               <Link
@@ -61,7 +64,7 @@ export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open, o
                 aria-current={selected ? 'page' : undefined}
                 data-slot="goal-branch-link"
                 title={`${branchTitle(task)} · ${TASK_STATE_META[task.taskState].label}`}
-                className={cn('flex min-h-11 min-w-0 items-center rounded-lg py-2.5 pr-11 pl-3 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', task.prNumber && 'min-h-0 pb-0')}
+                className={cn('flex min-h-11 min-w-0 items-center rounded-lg py-2.5 pr-11 pl-3 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', (task.prNumber || createPr) && 'min-h-0 pb-0')}
               >
                 <span data-slot="goal-branch-name" className="min-w-0 flex-1 truncate text-label text-foreground">{branchTitle(task)}</span>
                 {busy.has(key) ? (
@@ -72,7 +75,7 @@ export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open, o
               </Link>
               {task.prNumber ? (
                 // Its own line under the title, outside the row's link: the chip is a link to the PR.
-                <div data-slot="goal-branch-pr" className="flex min-w-0 px-3 pt-2 pb-3">
+                <div data-slot="goal-branch-pr" className="flex min-w-0 flex-wrap items-center gap-2 px-3 pt-2 pb-3">
                   <ReferenceChip
                     reference={{ kind: 'PR', number: task.prNumber, ...(task.prUrl ? { url: task.prUrl } : {}) }}
                     projectId={task.projectId}
@@ -81,6 +84,11 @@ export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open, o
                     compact
                     className="bg-background text-label"
                   />
+                  <GoalBranchAction task={task} status={status} />
+                </div>
+              ) : createPr ? (
+                <div data-slot="goal-branch-pr" className="flex min-w-0 px-3 pt-2 pb-3">
+                  <GoalBranchAction task={task} />
                 </div>
               ) : null}
               {/* Beside the link, never inside it: opening the menu does not open the branch. */}

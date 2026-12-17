@@ -358,7 +358,7 @@ export function ChatFirstTask({
   ) : null
   const changesCard = () => setPane((current) => (isGitPane(current) ? current : 'changes'))
   // Handoff notes are for picking a task back up, not for working in it: the ⋯ menu, not the rail.
-  const header = (strip?: { start?: ReactNode; end?: ReactNode }) => (
+  const header = (strip?: { start?: ReactNode; lead?: ReactNode; end?: ReactNode }) => (
       <RunHeaderChromeContext.Provider
         value={{
           ...parentChrome,
@@ -422,7 +422,7 @@ export function ChatFirstTask({
           <section data-slot="task-pane" data-pane={pane ?? 'none'} aria-label={pane ? paneTitle(pane) : 'Branch tools'} className="flex min-h-0 min-w-0 flex-1 flex-col">
             {branch ? (
               <>
-                {header({ start: branchTools, end: <>{terminalToggle}{closeButton}</> })}
+                {header({ start: branchTools, lead: terminalToggle, end: <>{branch.menu}{closeButton}</> })}
                 {/* Diff / Commits / Files ride the branch chip's row: the Diff toolbar's own; Commits and
                     Files, which have none, get one row of the same shape (item-879fef). */}
                 {gitTabs && pane !== 'changes' ? (
