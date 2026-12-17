@@ -249,7 +249,7 @@ function MoreText({ hidden, rest }: { hidden: number; rest: readonly BranchChip[
 }
 
 /** The branches a goal-chat user message started, under the message (R1, chip variant A). */
-export function ChatBranchChips({ messageId }: { messageId: string }) {
+export function ChatBranchChips({ messageId, align = 'end' }: { messageId: string; align?: 'start' | 'end' }) {
   const value = useContext(BranchChipsContext)
   const chips = value?.index.get(messageId)
   if (!chips?.length) return null
@@ -262,7 +262,8 @@ export function ChatBranchChips({ messageId }: { messageId: string }) {
       moreLabel={(hidden) => `Show ${hidden} more branches`}
       moreText={(hidden, rest) => <MoreText hidden={hidden} rest={rest} />}
       lessText="Show less"
-      className="-mt-1 max-w-[80%] md:max-w-[75%]"
+      align={align}
+      className={align === 'end' ? '-mt-1 max-w-[80%] md:max-w-[75%]' : undefined}
     />
   )
 }

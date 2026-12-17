@@ -388,8 +388,10 @@ function AssistantMessage({
       <CommandsRow commands={message.commands} />
       {message.streaming && message.text.trim() === '' ? <Thinking /> : null}
       <ClampedBody clamp={message.taskReport !== undefined && isLong(message.text)}>
-        <ChatMessageBody text={message.text} commands={message.commands} streaming={message.streaming === true} messageId={message.id} />
+        <ChatMessageBody text={message.text} commands={message.commands} streaming={message.streaming === true} />
       </ClampedBody>
+      {/* A task no user message started (an opening brief) chips under the reply that started it. */}
+      <ChatBranchChips messageId={message.id} align="start" />
       {message.taskReport?.goal ? (
         // The card lives in the goal's chat (item-f3b833): this is only the way there.
         <Link
