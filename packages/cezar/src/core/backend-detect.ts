@@ -14,9 +14,15 @@ import { ghEnv } from './gh-env.ts';
 import { isMacOsQuarantined, macOsQuarantineHint } from './macos-quarantine.ts';
 import { spawnableCommand } from './windows-shim.ts';
 
+/** Quarantined answers are never reused: the xattr check is memoized and spawns nothing, and an
+ *  approval in Gatekeeper should show on the next health tick (#2801, #2849). */
+const quarantinedChecks = new WeakSet<BackendCheck>();
+
 function quarantinedCheck(name: RunnerId, bin: string): BackendCheck | null {
   if (!isMacOsQuarantined(bin)) return null;
-  return { name, available: false, hint: macOsQuarantineHint(bin) };
+  const check: BackendCheck = { name, available: false, hint: macOsQuarantineHint(bin) };
+  quarantinedChecks.add(check);
+  return check;
 }
 
 const execAsync = promisify(execFile);
@@ -95,7 +101,9 @@ export function cachedProbe(
     get() {
       const key = probeEnvKey();
       const ttl = cached?.check.available ? foundTtlMs : MISSING_PROBE_TTL_MS;
-      if (cached && cached.key === key && now() - cached.at < ttl) return Promise.resolve(cached.check);
+      if (cached && cached.key === key && now() - cached.at < ttl && !quarantinedChecks.has(cached.check)) {
+        return Promise.resolve(cached.check);
+      }
       // A round started under another env answers for that env: never join it, never cache it.
       if (roundKey !== undefined && roundKey !== key) {
         generation++;
