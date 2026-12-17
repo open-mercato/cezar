@@ -2024,6 +2024,43 @@ describe('ManagerEngine', () => {
         expect(thread(made.id).filter((message) => message.id.startsWith(OPENING_BRIEF_ID_PREFIX))).toHaveLength(1);
       });
 
+      /** Split, then goal create, then the same split again in one turn: the repeat lands on the waiting card. */
+      const repeat = async (repeatTitle: string) => {
+        const { goals, engine, id, goal } = await setup();
+        backend.scripts.push({ hold: true });
+        engine.sendGoalMessage(id, goal.id, 'Make this its own goal');
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+        const token = backend.specs.at(-1)!.env!.CEZ_MANAGER_TURN_TOKEN!;
+        const split = { type: 'split', goalId: goal.id, text: 'Make this its own goal' } as const;
+        const first = await engine.propose(id, { action: { ...split, title: 'Example goal' } }, token);
+        if ('error' in first) throw new Error(first.error);
+        const made = goals.create(id, { title: repeatTitle }, new Date().toISOString());
+        engine.goalCreatedByTurn(id, made, token);
+        const again = await engine.propose(id, { action: { ...split, title: repeatTitle } }, token);
+        if ('error' in again) throw new Error(again.error);
+        expect(again.actionId).toBe(first.actionId);
+        backend.open[0]!.finish();
+        await settled(engine);
+        backend.scripts.push(say('Started it.'));
+        await engine.decide(id, first.actionId, 'approve', {}, false, 'own-goal');
+        await settled(engine);
+        expect(store.message(id, first.actionId)).toMatchObject({ status: 'done', result: 'Made it its own goal: “Example goal”.' });
+        return { goals, id, made };
+      };
+
+      it('a repeat split after goal create in the same turn reuses that goal on the same card', async () => {
+        const { goals, id, made } = await repeat('Example goal');
+        expect(goals.list(id).filter((entry) => entry.title === 'Example goal').map((entry) => entry.id)).toEqual([made.id]);
+      });
+
+      it('a repeat split under another title never files the card\'s work into that goal', async () => {
+        const { goals, id, made } = await repeat('Other example goal');
+        const own = goals.list(id).filter((entry) => entry.title === 'Example goal');
+        expect(own).toHaveLength(1);
+        expect(own[0]!.id).not.toBe(made.id);
+        expect(goals.messages(id, made.id).messages.filter((message) => message.kind === 'user')).toHaveLength(1);
+      });
+
       for (const [variant, why] of [
         ['with-task', 'the goal already has tasks'],
         ['done', 'the goal is done'],

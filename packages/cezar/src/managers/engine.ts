@@ -6348,8 +6348,10 @@ export class ManagerEngine {
     }
     const same = (other: ManagerActionRequest) => actionKey(other) === actionKey(action) && sameMethod(other, action);
     const pending = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending' && same(message.action));
-    if (pending?.kind === 'action' && action.type === 'split' && pending.action.type === 'split' && action.turnGoalId !== undefined && pending.action.turnGoalId !== action.turnGoalId) {
+    if (pending?.kind === 'action' && action.type === 'split' && pending.action.type === 'split' && action.turnGoalId !== undefined && pending.action.turnGoalId !== action.turnGoalId
+      && pending.action.title.trim().toLowerCase() === action.title.trim().toLowerCase()) {
       // A repeat split from the turn that created its goal: the waiting card learns which goal that is.
+      // Only under the card's own title: the user approves that title, never another goal's.
       this.publish(id, { ...pending, action: { ...pending.action, turnGoalId: action.turnGoalId } }, true);
       this.emitChange(id);
       return { actionId: pending.id, status: 'pending' };
