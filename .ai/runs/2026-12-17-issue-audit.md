@@ -8,7 +8,8 @@ dispatched child tasks, one PR each, against `main`.
 1. All open GitHub issues (`gh issue list --state open --limit 500`), filtered to unblocked ones.
 2. Cross-checked every candidate against all ~220 open PRs (body/title `#N` references).
    An issue with a live, maintained PR is **not** re-fixed: a second PR would only compete with it.
-3. Checked CI health of `main` (Nightly) and the newest release line `release/v0.20.x`.
+3. Checked CI health of `main` (Nightly) and the release line `release/v0.20.x` (the newest line is
+   `release/v0.21.x`; its backport label does not exist yet — see Outcome).
 4. Supplemented with unclaimed crash-report groups from telemetry (last 7 days), since most open
    GitHub bugs are already covered.
 
@@ -73,3 +74,19 @@ dispatched child tasks, one PR each, against `main`.
 - Never merge, never push to `main` or `release/*`, never force-push someone else's branch.
 - Report with `cez task report` (result ≤4000 chars, each evidence ≤400 chars): status, PR URL,
   root cause in one paragraph, the red/green test proof, gate results.
+
+## Outcome
+
+| Item | PR | Final review |
+| --- | --- | --- |
+| 1 #2886 history quadratic | #2912 | approve (CI re-run: timeout in untouched `relay/authorization.test.ts`) |
+| 2 nightly blocker (issue #2911) | #2913 | approve |
+| 3 opencode serve restart loop (f5c8a47a) | #2915 | **changes**: stderr tail inside `message` is read by auth latch / usage-limit parser; user Continue refused for up to 15 min after a fix. Kept `do-not-merge` + `changes-requested` |
+| 4 ECONNREFUSED (0196da15) | — | not a cezar bug: OpenCode could not reach its provider |
+| 5 desktop sidecar exit (5af5aec6) | #2914 | approve (ships with the next desktop-v* release; exit-1 cases undiagnosable from telemetry) |
+| 6 antigravity stale model (5e8a4cbb) | #2916 | approve |
+| 7+8 30 m no-output kills (2cdce9ae, dfaf1373) | #2917 | approve (Claude + OpenCode only; other runners likely share the parked-kill bug) |
+| 9 #2842 CEZ_GH_BIN | #2918 | approve (minor: strip `{owner}/{repo}/{branch}` expansion in `gh api` path) |
+| 10 claude not on PATH (9306b861) | — | not a nightly regression; possible misreport of a missing spawn cwd as "not on PATH" (unproven) |
+
+Maintainer follow-ups: create the `backport release/v0.21.x` label and add it to #2912–#2917.
