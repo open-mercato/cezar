@@ -19,7 +19,7 @@ import { PhoneWorkspaceGoals } from './phone-workspace-goals'
 import { activePhoneWorkspace, newViewHomeTarget, phoneNowDestination } from './phone-navigation'
 import { SayFirstRun } from './say-first-run'
 import { RunningRedirect } from './running-redirect'
-import { DESKTOP_FOR_YOU, NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspaceHomePath, workspaceSettingsPath } from './paths'
+import { DESKTOP_FOR_YOU, NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, goalPath, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspaceHomePath, workspaceSettingsPath } from './paths'
 import { WorkspaceMoreMenu } from './workspace-merge-menu'
 
 const DoneGoalsPage = lazyRoute('new-view/goal/done-goals', () => import('./goal/done-goals').then((module) => ({ default: module.DoneGoalsPage })))
@@ -29,7 +29,6 @@ const GoalPage = goalRoute.Route
 const NewGoalPage = lazyRoute('new-view/new-goal-page', () => import('./new-goal-page').then((module) => ({ default: module.NewGoalPage })))
 const NowPage = nowRoute.Route
 const NewViewTaskRoute = lazyRoute('new-view/new-view-task-page', () => import('./new-view-task-page').then((module) => ({ default: module.NewViewTaskRoute })))
-const GoalTodoPage = lazyRoute('new-view/goal-todo-page', () => import('./goal-todo-page').then((module) => ({ default: module.GoalTodoPage })))
 const ForYouPage = lazyRoute('new-view/for-you-page', () => import('./for-you-page').then((module) => ({ default: module.ForYouPage })))
 const AllTasksPage = lazyRoute('new-view/all-tasks-page', () => import('./all-tasks-page').then((module) => ({ default: module.AllTasksPage })))
 const RoutinesPage = lazyRoute('new-view/routines-page', () => import('./routines-page').then((module) => ({ default: module.RoutinesPage })))
@@ -66,7 +65,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
       <Route path=":workspaceId/goals/new" element={<WorkspaceScope page="new-goal" />} />
       <Route path=":workspaceId/goals/:goalId" element={<WorkspaceScope page="goal" />} />
       <Route path=":workspaceId/goals/:goalId/settings" element={<WorkspaceScope page="goal-settings" />} />
-      <Route path=":workspaceId/goals/:goalId/todo" element={<WorkspaceScope page="goal-todo" />} />
+      <Route path=":workspaceId/goals/:goalId/todo" element={<GoalTodoRedirect />} />
       <Route path=":workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={<WorkspaceScope page="goal" />} />
       <Route path=":workspaceId/routines" element={<WorkspaceScope page="routines" />} />
       <Route path=":workspaceId/chat" element={<WorkspaceScope page="chat" />} />
@@ -138,6 +137,12 @@ function LegacyTodos() {
   return <Navigate to={`${NEW_VIEW_FOR_YOU}${search}${hash}`} replace />
 }
 
+/** A goal's old Checklist page: its branches live on the goal page now. */
+function GoalTodoRedirect() {
+  const { workspaceId = '', goalId = '' } = useParams()
+  return <Navigate to={goalPath(workspaceId, goalId)} replace />
+}
+
 /** `/w` opens For you on a phone and the remembered workspace on desktop. */
 function NewViewHome() {
   const phone = useNewViewPhone()
@@ -177,7 +182,7 @@ function WorkspaceHomeRedirect() {
   return <Navigate to={`${workspaceHomePath(workspaceId, phone)}${search}${hash}`} replace />
 }
 
-type WorkspacePage = 'chat' | 'goals' | 'new-goal' | 'goal' | 'goal-settings' | 'goal-todo' | 'routines' | 'done' | 'settings' | 'workflow' | 'workflow-new'
+type WorkspacePage = 'chat' | 'goals' | 'new-goal' | 'goal' | 'goal-settings' | 'routines' | 'done' | 'settings' | 'workflow' | 'workflow-new'
 
 /** Resolves `:workspaceId` to its manager once, for every workspace page. */
 function WorkspaceScope({ page }: { page: WorkspacePage }) {
@@ -236,7 +241,6 @@ function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }
     const actions = phone ? undefined : <><WorkspaceMoreMenu workspace={workspace} workspaces={workspaces} />{settings}</>
     return <WorkspaceChatRoute workspace={workspace} actions={actions} />
   }
-  if (page === 'goal-todo') return <GoalTodoPage workspace={workspace} goalId={goalId} />
   if (page === 'done') return <DoneGoalsPage workspaceId={workspace.id} back={upToWorkspace} />
   if (page === 'new-goal') return <NewGoalRoute workspace={workspace} back={upToWorkspace} />
   return <RoutinesRoute workspace={workspace} back={upToWorkspace} />

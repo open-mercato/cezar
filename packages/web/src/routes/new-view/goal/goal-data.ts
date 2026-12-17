@@ -4,7 +4,7 @@
  */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
-import type { DecideGoalCompletionInput, GoalResponse, ManagerMessagesResponse, ManagerSplitChoice, ReorderGoalChecklistInput, SendGoalMessageInput } from '@open-mercato/cezar-api-client'
+import type { DecideGoalCompletionInput, ManagerMessagesResponse, ManagerSplitChoice, SendGoalMessageInput } from '@open-mercato/cezar-api-client'
 
 import { decideManagerAction, managerKeys, refreshManagerChat } from '@/api/managers'
 import type { DecideAction } from '@/routes/manager/manager-approval'
@@ -16,7 +16,6 @@ import {
   markGoalDone,
   mergeGoal,
   moveGoalToWorkspace,
-  reorderGoalChecklist,
   sendGoalMessage,
   undoMoveGoal,
   updateGoal,
@@ -100,13 +99,10 @@ function useGoalWrite<I, O = unknown>(managerId: string, goalId: string, fn: (in
   })
 }
 
-export function useReorderGoalChecklist(managerId: string, goalId: string) {
-  return useGoalWrite<Extract<ReorderGoalChecklistInput, { order: string[] }>, GoalResponse>(managerId, goalId, (input) => reorderGoalChecklist(managerId, goalId, input))
-}
-
+/** Mark done, naming the branches still open (`openBranchNames`) so the manager hears about them. */
 export function useMarkGoalDone(managerId: string, goalId: string) {
-  return useGoalWrite<readonly string[] | undefined>(managerId, goalId, (openChecklistItems) =>
-    markGoalDone(managerId, goalId, openChecklistItems))
+  return useGoalWrite<readonly string[] | undefined>(managerId, goalId, (openBranches) =>
+    markGoalDone(managerId, goalId, openBranches))
 }
 
 export function useGoalCompletionDecision(managerId: string, goalId: string) {

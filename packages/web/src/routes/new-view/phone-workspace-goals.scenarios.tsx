@@ -1,4 +1,4 @@
-import type { GoalListResponse, GoalSummary, ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { GoalListResponse, GoalSummary, GoalTaskEntry, ManagerSummary } from '@open-mercato/cezar-api-client'
 import { z } from 'zod'
 
 import { goalQueryKeys } from '@/api/goals'
@@ -20,8 +20,8 @@ const dataSchema = z.object({
     kind: z.enum(['once', 'ongoing']),
     color: z.enum(['red', 'orange', 'amber', 'green', 'teal', 'blue', 'violet', 'pink']),
     status: z.enum(['active', 'paused', 'done']),
-    /** Open checklist items left: "Checklist open". */
-    open: z.number().int().nonnegative(),
+    /** Branches waiting on you: "N need you". */
+    needYou: z.number().int().nonnegative(),
     /** Tasks running for it: "Work in progress". */
     running: z.number().int().nonnegative(),
     updatedMinutesAgo: z.number().int().nonnegative(),
@@ -32,14 +32,14 @@ const dataSchema = z.object({
 type Data = z.infer<typeof dataSchema>
 type GoalData = Data['goals'][number]
 
-const goal = (title: string, extra: Partial<GoalData> = {}): GoalData => ({ title, kind: 'once', color: 'blue', status: 'active', open: 0, running: 0, updatedMinutesAgo: 90, ...extra })
+const goal = (title: string, extra: Partial<GoalData> = {}): GoalData => ({ title, kind: 'once', color: 'blue', status: 'active', needYou: 0, running: 0, updatedMinutesAgo: 90, ...extra })
 
 const base: Data = {
   name: 'Widget storefront',
   closed: false,
   loading: false,
   goals: [
-    goal('Ship the checkout redesign', { color: 'violet', open: 3 }),
+    goal('Ship the checkout redesign', { color: 'violet', needYou: 2 }),
     goal('Cut cold-start time in half', { color: 'teal', running: 2 }),
     goal('Keep dependencies current', { kind: 'ongoing', color: 'green', updatedMinutesAgo: 1500 }),
     goal('Launch the gift-card flow', { status: 'done', color: 'amber' }),
@@ -59,9 +59,12 @@ function goalsOf(data: Data): GoalListResponse {
     goals: data.goals.map((g, i) => ({
       id: `goal-${i + 1}`, managerId: 'design-storefront', title: g.title, kind: g.kind, color: g.color, status: g.status,
       taskRefs: [], routineRefs: [], createdAt: ago(9000), updatedAt: ago(g.updatedMinutesAgo),
-      checklist: { mine: Array.from({ length: g.open }, (_, n) => ({ id: `item-${n}`, title: `Step ${n + 1}`, done: false })) },
       taskCount: g.running, activeTaskCount: g.running, waitingTaskCount: 0, routineCount: 0, memoryCount: 0, effectiveMergeProposals: 'off',
     })) as unknown as GoalSummary[],
+    checklistTasks: Object.fromEntries(data.goals.map((g, i) => [`goal-${i + 1}`, Array.from({ length: g.needYou }, (_, n): GoalTaskEntry => ({
+      projectId: 'design-project', runId: `run-${i}-${n}`, linkedAt: ago(120), title: `Branch ${n + 1}`, status: 'review', taskState: 'waiting_on_you',
+      workflow: 'quick-task', branch: `cez/design-${i}-${n}`, hasBranchChanges: true, lastActivityAt: ago(30 + n), createdAt: ago(120),
+    }))])),
   }
 }
 
@@ -89,8 +92,8 @@ export default defineScenarios<Data>({
     },
   },
   scenarios: [
-    { id: 'goals', label: 'Open goals · checklist, work, updated', group: 'Goals', data: base },
-    { id: 'long-names', label: 'Long workspace and goal names', group: 'Goals', data: { ...base, name: 'Widget storefront and the partner integrations platform', goals: [goal('Rework the catalogue import so partner feeds, price overrides and stock syncs share one queue', { open: 5 }), ...base.goals.slice(1)] } },
+    { id: 'goals', label: 'Open goals · need you, work, updated', group: 'Goals', data: base },
+    { id: 'long-names', label: 'Long workspace and goal names', group: 'Goals', data: { ...base, name: 'Widget storefront and the partner integrations platform', goals: [goal('Rework the catalogue import so partner feeds, price overrides and stock syncs share one queue', { needYou: 5 }), ...base.goals.slice(1)] } },
     { id: 'closed', label: 'Closed workspace (no New goal)', group: 'Goals', data: { ...base, closed: true } },
     { id: 'no-open-goals', label: 'No open goals', group: 'Empty', data: { ...base, goals: [goal('Launch the gift-card flow', { status: 'done' })] } },
   ],

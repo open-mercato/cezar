@@ -18,7 +18,7 @@ import {
 } from './chat-message-parser'
 
 import { ChatOriginContext, ManagerProjectsContext } from './chat-reference-scope'
-import { ChatTodoBacklinks } from './chat-todo-backlinks'
+import { ChatBranchChips } from './chat-branch-chips'
 
 /** Keep the Markdown block whole and replace just its generated reference links. */
 function ChatLink({ href, children, ...props }: ComponentProps<'a'>) {
@@ -50,7 +50,7 @@ export const ChatMessageBody = memo(function ChatMessageBody({
   streaming?: boolean
   taskCards?: boolean
   taskReviewLinks?: boolean
-  /** A user message's id: shows the TODO items raised from it (item-7979b2). */
+  /** The message's id: shows the branches its turn started (goal chat only). */
   messageId?: string | undefined
 }) {
   const projects = useContext(ManagerProjectsContext)
@@ -76,7 +76,7 @@ export const ChatMessageBody = memo(function ChatMessageBody({
   return (
     <div data-slot="chat-message-content" className="min-w-0 wrap-anywhere">
       {hasQueryClient ? <ReferenceStatusProvider requests={references}>{body}</ReferenceStatusProvider> : body}
-      {user && messageId ? <ChatTodoBacklinks messageId={messageId} queryable={hasQueryClient} /> : null}
+      {messageId ? <ChatBranchChips messageId={messageId} /> : null}
     </div>
   )
 })

@@ -10,7 +10,7 @@ import { scheduleDismiss, undoDismiss, usePendingDismissals } from '@/api/questi
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
 import { ChatAttachments } from '@/components/chat/chat-attachments'
-import { CHAT_CHIP_CLASS } from '@/components/chat/chat-todo-backlinks'
+import { CHAT_CHIP_CLASS } from '@/components/chat/chat-branch-chips'
 import { CollapsibleMessage } from '@/components/chat/collapsible-message'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
@@ -345,7 +345,7 @@ function ManagerQuestions({
 function Thinking() {
   return (
     <p data-slot="manager-thinking" className="text-sm text-muted-foreground">
-      <span className="inline-block shimmer checklist-shimmer">Thinking</span>
+      <span className="inline-block shimmer working-shimmer">Thinking</span>
       <span className="sr-only">…</span>
     </p>
   )
@@ -387,7 +387,7 @@ function AssistantMessage({
       <CommandsRow commands={message.commands} />
       {message.streaming && message.text.trim() === '' ? <Thinking /> : null}
       <ClampedBody clamp={message.taskReport !== undefined && isLong(message.text)}>
-        <ChatMessageBody text={message.text} commands={message.commands} streaming={message.streaming === true} />
+        <ChatMessageBody text={message.text} commands={message.commands} streaming={message.streaming === true} messageId={message.id} />
       </ClampedBody>
       {message.taskReport?.goal ? (
         // The card lives in the goal's chat (item-f3b833): this is only the way there.

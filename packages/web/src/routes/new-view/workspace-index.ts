@@ -15,7 +15,7 @@ export interface WorkspaceIndex {
   workspaces: readonly ManagerSummary[]
   goals: ReadonlyMap<string, readonly GoalSummary[]>
   routines: ReadonlyMap<string, readonly Routine[]>
-  /** Per workspace, per goal id: the tasks its checklist derives PR and live-task rows from. */
+  /** Per workspace, per goal id: its tasks (the goal list's `checklistTasks`), which its branches group. */
   checklistTasks?: ReadonlyMap<string, Readonly<Record<string, readonly GoalTaskEntry[]>>>
   loading: boolean
   confirmedEmpty: boolean

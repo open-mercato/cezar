@@ -3,12 +3,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { ReactNode } from 'react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AttentionItem, GoalChecklistUserItem, GoalSummary, ManagerSummary, RunIndexEntry } from '@open-mercato/cezar-api-client'
+import type { AttentionItem, GoalSummary, GoalTaskEntry, ManagerSummary, RunIndexEntry } from '@open-mercato/cezar-api-client'
 
 const state = vi.hoisted(() => ({
   attention: [] as AttentionItem[],
   skipped: [] as AttentionItem[],
   goals: [] as GoalSummary[],
+  tasks: {} as Record<string, GoalTaskEntry[]>,
   runs: [] as RunIndexEntry[],
   decide: vi.fn(),
 }))
@@ -19,7 +20,7 @@ vi.mock('@/api/attention', async (load) => ({ ...(await load<object>()), useAtte
 vi.mock('@/api/queries', () => ({ useRunsIndex: () => ({ data: { runs: state.runs } }) }))
 vi.mock('./workspace-index', async (load) => ({
   ...(await load<object>()),
-  useWorkspaceIndex: () => ({ workspaces: [ws], goals: new Map([[ws.id, state.goals]]), routines: new Map(), loading: false, confirmedEmpty: false }),
+  useWorkspaceIndex: () => ({ workspaces: [ws], goals: new Map([[ws.id, state.goals]]), checklistTasks: new Map([[ws.id, state.tasks]]), routines: new Map(), loading: false, confirmedEmpty: false }),
 }))
 vi.mock('@/routes/now/use-needs-you-actions', () => ({
   useNeedsYouActions: () => ({ attentionActions: { answer: vi.fn(), decide: state.decide, markRead: vi.fn() }, referenceProjects: [], stopDialog: null }),
@@ -34,8 +35,13 @@ import { resetForYouState, updateForYou } from './for-you-store'
 import { ForYouPage } from './for-you-page'
 
 const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
-const goal = (id: string, items: GoalChecklistUserItem[] = []) =>
-  ({ id, title: id === 'home' ? 'Workspace home' : id, status: 'active', taskRefs: [], checklist: { mine: items }, attention: { unread: false, tasks: [], pullRequests: [], decisions: [] } }) as unknown as GoalSummary
+const goal = (id: string) =>
+  ({ id, title: id === 'home' ? 'Workspace home' : id, status: 'active', taskRefs: [], attention: { unread: false, tasks: [], pullRequests: [], decisions: [] } }) as unknown as GoalSummary
+/** A synthetic goal task in review, ready to try at `tryIt`. */
+const ready = (title: string, tryIt: NonNullable<GoalTaskEntry['tryIt']>, extra: Partial<GoalTaskEntry> = {}): GoalTaskEntry => ({
+  projectId: 'shop', runId: 'redesign', linkedAt: at(300), title, status: 'review', taskState: 'done', workflow: 'quick-task',
+  branch: 'cez/redesign', hasBranchChanges: true, lastActivityAt: at(40), createdAt: at(300), tryIt, ...extra,
+})
 const run = (id: string, extra: Partial<RunIndexEntry>) =>
   ({ projectId: 'shop', id, title: id, status: 'done', taskState: 'done', archived: false, workflow: 'quick-task', createdAt: at(300), lastActivityAt: at(1), ...extra }) as RunIndexEntry
 
@@ -60,6 +66,7 @@ beforeEach(() => {
   state.attention = []
   state.skipped = []
   state.goals = []
+  state.tasks = {}
   state.runs = []
   fetchMock = vi.fn(async () => new Response(JSON.stringify({ goal: {}, item: {} }), { status: 200, headers: { 'content-type': 'application/json' } }))
   vi.stubGlobal('fetch', fetchMock)
@@ -104,7 +111,8 @@ describe('ForYouPage', () => {
       { key: 'cart', kind: 'failed', title: 'Fix the cart badge', since: at(15), counted: false, projectId: 'shop', runId: 'cart', failureCall: { call: 'needs-you', why: 'It needs the CI image you own.', at: at(14) } },
       { key: 'beta', kind: 'failed', title: 'Build beta 215', since: at(10), counted: false, projectId: 'shop', runId: 'beta', failureCall: { call: 'retrying', at: at(9) } },
     ]
-    state.goals = [goal('home', [{ id: 'redesign', title: 'The workspace home redesign', done: false, tryIt: { target: '/ws/delivery', label: 'Open the workspace home', note: 'Check it on a long list.', at: at(30) } }])]
+    state.goals = [goal('home')]
+    state.tasks = { home: [ready('The workspace home redesign', { target: 'preview', label: 'Open the workspace home', note: 'Check it on a long list.', at: at(30) })] }
     state.runs = [run('notes', { finishedAt: at(5), title: 'Release notes drafted' }), run('build', { status: 'running', taskState: 'in_progress' })]
     view()
     expect(sections()).toEqual(['for-you-decide', 'for-you-try', 'for-you-digest'])
@@ -113,7 +121,7 @@ describe('ForYouPage', () => {
     expect(within(decide).getByText('Fix the cart badge')).toBeTruthy()
     expect(within(decide).getByText('It needs the CI image you own.')).toBeTruthy()
     expect(screen.queryByText('Build beta 215')).toBeNull()
-    expect(within(section('Try it')).getByRole('button', { name: 'Open the workspace home' })).toBeTruthy()
+    expect(within(section('Try it')).getByRole('link', { name: 'Open the workspace home' })).toBeTruthy()
     expect(screen.getByRole('button', { name: /^Not here, handled without you: one failure the manager is retrying · one task running or queued/ })).toBeTruthy()
   })
 
@@ -131,21 +139,33 @@ describe('ForYouPage', () => {
     expect(row.querySelector('[data-slot="for-you-open"]')).toBeTruthy()
   })
 
-  it('opens the Try it target in the app with its one button', () => {
-    state.goals = [goal('home', [{ id: 'redesign', title: 'Redesign', done: false, tryIt: { target: '/ws/delivery', at: at(30) } }])]
+  it('opens the branch on its Preview tab with its one button', () => {
+    state.goals = [goal('home')]
+    state.tasks = { home: [ready('Redesign', { target: 'preview', at: at(30) })] }
     view()
-    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
-    expect(screen.getByTestId('landed').textContent).toBe('/ws/delivery')
+    fireEvent.click(screen.getByRole('link', { name: 'Open' }))
+    expect(screen.getByTestId('landed').textContent).toBe('/ws/delivery/goals/home/tasks/shop/redesign/preview')
+  })
+
+  it('lists a branch that needs the user under Decide and opens it beside the goal chat', () => {
+    state.goals = [goal('home')]
+    state.tasks = { home: [ready('Checkout fix', { target: 'preview', at: at(30) }, { runId: 'checkout', branch: 'cez/checkout', prNumber: 12, prStatus: 'checks-failing', tryVerdict: { verdict: 'good', at: at(20) } })] }
+    view()
+    const row = within(section('Decide')).getByText('Checkout fix').closest('article')!
+    expect(row.textContent).toContain('Fix CI')
+    fireEvent.click(within(row as HTMLElement).getByRole('link', { name: 'Open' }))
+    expect(screen.getByTestId('landed').textContent).toBe('/ws/delivery/goals/home/tasks/shop/checkout')
   })
 
   it('sends Looks good through the try-verdict route and keeps the answer across a reload', async () => {
-    state.goals = [goal('home', [{ id: 'redesign', title: 'Redesign', done: false, tryIt: { target: 'https://preview.example.test/home', label: 'Open the preview', at: at(30) } }])]
+    state.goals = [goal('home')]
+    state.tasks = { home: [ready('Redesign', { target: 'https://preview.example.test/home', label: 'Open the preview', at: at(30) })] }
     view()
     expect(screen.getByRole('link', { name: 'Open the preview' }).getAttribute('target')).toBe('_blank')
     fireEvent.click(screen.getByRole('button', { name: 'Looks good' }))
     await waitFor(() => expect(screen.queryByText('Redesign')).toBeNull())
     const [url, init] = fetchMock.mock.calls.find(([input]) => String(input).includes('try-verdict'))!
-    expect(String(url)).toContain('/api/v1/workspace/managers/delivery/goals/home/items/redesign/try-verdict')
+    expect(String(url)).toContain('/managers/delivery/goals/home/tasks/shop/redesign/try-verdict')
     expect(JSON.parse(String((init as RequestInit).body))).toEqual({ verdict: 'good' })
     cleanup()
     resetForYouState()
@@ -155,7 +175,8 @@ describe('ForYouPage', () => {
   })
 
   it('sends Not yet with the optional note', async () => {
-    state.goals = [goal('home', [{ id: 'redesign', title: 'Redesign', done: false, tryIt: { target: '/ws/delivery', at: at(30) } }])]
+    state.goals = [goal('home')]
+    state.tasks = { home: [ready('Redesign', { target: 'preview', at: at(30) })] }
     view()
     fireEvent.click(screen.getByRole('button', { name: 'Not yet' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'What is not right yet? (optional)' }), { target: { value: 'The list jumps on load' } })

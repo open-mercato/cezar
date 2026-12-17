@@ -22,7 +22,6 @@ const goal: GoalSummary = {
   taskRefs: [], routineRefs: [], createdAt: at, updatedAt: at,
   taskCount: 0, activeTaskCount: 0, waitingTaskCount: 0, routineCount: 0, memoryCount: 0,
   effectiveMergeProposals: 'card',
-  checklist: { mine: [{ id: 'item-1', title: 'Lexer handles tabs', done: false, task: { projectId: 'alpha', runId: 'lexer' } }] },
 }
 const report = (seq: number, runId: string, state: NonNullable<Extract<ManagerMessage, { kind: 'assistant' }>['taskReport']>['state'], title: string, line: string): TaskReportMessage =>
   assistantMessage(seq, {
@@ -43,14 +42,14 @@ afterEach(() => {
 })
 
 describe('taskUpdateChips (item-f3b833)', () => {
-  it('keeps one chip per task, its newest update, with the live state and the linked checklist item', () => {
+  it('keeps one chip per task, its newest update, with the live state', () => {
     const chips = taskUpdateChips([
       report(1, 'parser', 'needs-you', 'Fix the parser', 'Waiting for you: which grammar?'),
       report(2, 'lexer', 'review', 'Fix the lexer', 'Finished, ready for review.'),
       report(3, 'parser', 'failed', 'Fix the parser', 'Failed: tests failed'),
-    ], { workspaceId: 'delivery', goalId: 'parser', tasks: [task('lexer', 'Lexer: tabs', 'done')], checklist: goal.checklist })
+    ], { workspaceId: 'delivery', goalId: 'parser', tasks: [task('lexer', 'Lexer: tabs', 'done')] })
     expect(chips).toEqual([
-      { messageId: 'm2', projectId: 'alpha', runId: 'lexer', title: 'Lexer: tabs', state: 'done', status: 'Finished, ready for review.', href: '/ws/delivery/goals/parser/tasks/alpha/lexer', item: 'Lexer handles tabs' },
+      { messageId: 'm2', projectId: 'alpha', runId: 'lexer', title: 'Lexer: tabs', state: 'done', status: 'Finished, ready for review.', href: '/ws/delivery/goals/parser/tasks/alpha/lexer' },
       { messageId: 'm3', projectId: 'alpha', runId: 'parser', title: 'Fix the parser', state: 'failed', status: 'Failed: tests failed', href: '/ws/delivery/goals/parser/tasks/alpha/parser' },
     ])
   })

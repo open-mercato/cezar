@@ -34,10 +34,10 @@ describe('goal live updates', () => {
     expect(stale(query, goalQueryKeys.list('m1'))).toBe(true)
     expect(stale(query, goalQueryKeys.detail('m1', 'g2'))).toBe(false)
   })
-  it('re-reads a goal whose checklist item waits on the changed run, even outside its tasks', () => {
+  it('re-reads a goal whose attention names the changed run, even outside its task refs', () => {
     const query = client()
     query.setQueryData(goalQueryKeys.detail('m1', 'g2'), {
-      goal: { id: 'g2', taskRefs: [], checklist: { mine: [{ id: 'i1', title: 'Fix it', done: false, task: { projectId: 'p2', runId: 'child' } }] } },
+      goal: { id: 'g2', taskRefs: [], attention: { tasks: [{ projectId: 'p2', runId: 'child' }] } },
       tasks: [],
     })
     noteGoalTaskChanged(query, 'p2', 'child')

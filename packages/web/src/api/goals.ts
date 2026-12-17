@@ -3,14 +3,9 @@ import {
   routineIdOf,
   TASK_STATES,
   TASK_STATE_META,
-  type AddGoalChecklistItemInput,
   type ChatMessageLocation,
   type CreateGoalInput,
   type Goal,
-  type GoalChecklist,
-  type GoalChecklistGap,
-  type GoalChecklistItemResponse,
-  type GoalChecklistUserItem,
   type GoalDetailResponse,
   type DecideGoalCompletionInput,
   type GoalLifecycleResponse,
@@ -22,8 +17,6 @@ import {
   type GoalSummary,
   type GoalTaskEntry,
   type GoalTryVerdictInput,
-  type GoalItemDoneInput,
-  type GoalItemReopenResponse,
   type CombineGoalRoutinesInput,
   type CombineGoalRoutinesResponse,
   type LinkGoalRoutineInput,
@@ -35,7 +28,6 @@ import {
   type MergeProposalsMode,
   type MoveGoalResponse,
   type PutManagerMemoryInput,
-  type ReorderGoalChecklistInput,
   type ResumeGoalInput,
   type Routine,
   type RoutineOutcome,
@@ -47,7 +39,6 @@ import {
   type TaskStateInput,
   type TaskStateOptions,
   type UndoMoveGoalResponse,
-  type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
 } from '@open-mercato/cezar-api-client'
 import { desktopReviewReceiptOptions } from './review-receipts'
@@ -63,13 +54,8 @@ export {
   routineIdOf,
   TASK_STATES,
   TASK_STATE_META,
-  type AddGoalChecklistItemInput,
   type CreateGoalInput,
   type Goal,
-  type GoalChecklist,
-  type GoalChecklistGap,
-  type GoalChecklistItemResponse,
-  type GoalChecklistUserItem,
   type GoalDetailResponse,
   type GoalLifecycleResponse,
   type GoalListResponse,
@@ -92,7 +78,6 @@ export {
   type TaskState,
   type TaskStateInput,
   type TaskStateOptions,
-  type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
 }
 
@@ -158,12 +143,12 @@ export async function deleteGoal(managerId: string, goalId: string): Promise<{ o
 export async function markGoalDone(
   managerId: string,
   goalId: string,
-  openChecklistItems?: readonly string[],
+  openBranches?: readonly string[],
 ): Promise<GoalLifecycleResponse> {
   return unwrap(
     await managers()[':id'].goals[':goalId'].done.$post({
       param: goalParam(managerId, goalId),
-      json: openChecklistItems && openChecklistItems.length > 0 ? { openChecklistItems: [...openChecklistItems] } : {},
+      json: openBranches && openBranches.length > 0 ? { openBranches: [...openBranches] } : {},
     }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/done`),
   )
@@ -260,80 +245,22 @@ export async function unlinkTaskFromGoal(
   )
 }
 
-// ---- checklist items ------------------------------------------------------------------------
+// ---- branch "Try it" -------------------------------------------------------------------------
 
-export async function reorderGoalChecklist(
+/** For you › Try it on a goal's branch (spec 2026-12-17-goal-checklist-removal, R3): Looks good / Not yet. */
+export async function sendGoalTaskTryVerdict(
   managerId: string,
   goalId: string,
-  input: ReorderGoalChecklistInput,
-): Promise<GoalResponse> {
+  task: { projectId: string; runId: string },
+  input: GoalTryVerdictInput,
+) {
+  const rest = `/goals/${encodeURIComponent(goalId)}/tasks/${encodeURIComponent(task.projectId)}/${encodeURIComponent(task.runId)}/try-verdict`
   return unwrap(
-    await managers()[':id'].goals[':goalId']['checklist-order'].$patch({ param: goalParam(managerId, goalId), json: input }),
-    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/checklist-order`),
-  )
-}
-
-export async function addGoalChecklistItem(
-  managerId: string,
-  goalId: string,
-  input: AddGoalChecklistItemInput,
-): Promise<GoalChecklistItemResponse> {
-  return unwrap(
-    await managers()[':id'].goals[':goalId'].items.$post({ param: goalParam(managerId, goalId), json: input }),
-    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items`),
-  )
-}
-
-export async function updateGoalChecklistItem(
-  managerId: string,
-  goalId: string,
-  itemId: string,
-  input: UpdateGoalChecklistItemInput,
-): Promise<GoalChecklistItemResponse> {
-  return unwrap(
-    await managers()[':id'].goals[':goalId'].items[':itemId'].$patch({
-      param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) },
+    await managers()[':id'].goals[':goalId'].tasks[':projectId'][':runId']['try-verdict'].$post({
+      param: { ...goalParam(managerId, goalId), projectId: encodeURIComponent(task.projectId), runId: encodeURIComponent(task.runId) },
       json: input,
     }),
-    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}`),
-  )
-}
-
-/** A checklist row's Mark as done: ticked now; the server tells the manager after the Undo window. */
-export async function markGoalItemDone(managerId: string, goalId: string, itemId: string, input: GoalItemDoneInput): Promise<GoalResponse> {
-  return unwrap(
-    await managers()[':id'].goals[':goalId'].items[':itemId']['mark-done'].$post({ param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) }, json: input }),
-    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}/mark-done`),
-  )
-}
-
-/** Undo and Done's Reopen: cancels a notice still waiting, else tells the manager it is open again. */
-export async function reopenGoalItem(managerId: string, goalId: string, itemId: string, input: GoalItemDoneInput): Promise<GoalItemReopenResponse> {
-  return unwrap(
-    await managers()[':id'].goals[':goalId'].items[':itemId'].reopen.$post({ param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) }, json: input }),
-    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}/reopen`),
-  )
-}
-
-/** For you › Try it: Looks good / Not yet. Records the verdict; never ticks the item. */
-export async function sendGoalTryVerdict(
-  managerId: string,
-  goalId: string,
-  itemId: string,
-  input: GoalTryVerdictInput,
-): Promise<GoalChecklistItemResponse> {
-  return unwrap(
-    await managers()[':id'].goals[':goalId'].items[':itemId']['try-verdict'].$post({ param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) }, json: input }),
-    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}/try-verdict`),
-  )
-}
-
-export async function removeGoalChecklistItem(managerId: string, goalId: string, itemId: string): Promise<GoalResponse> {
-  return unwrap(
-    await managers()[':id'].goals[':goalId'].items[':itemId'].$delete({
-      param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) },
-    }),
-    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}`),
+    goalPath(managerId, rest),
   )
 }
 
@@ -665,9 +592,8 @@ export function applyGoalChange(client: QueryClient, data: string): void {
  */
 export function noteGoalTaskChanged(client: QueryClient, projectId: string, runId: string): void {
   const same = (ref: { projectId: string; runId: string } | undefined) => ref?.projectId === projectId && ref.runId === runId
-  // A checklist item's task (a dispatched child included) need not be in taskRefs; it ticks when that task lands.
-  const names = (goal: Pick<GoalSummary, 'taskRefs' | 'checklist' | 'attention'>) =>
-    goal.taskRefs.some(same) || goal.checklist?.mine?.some((item) => same(item.task)) || goal.attention?.tasks.some(same)
+  const names = (goal: Pick<GoalSummary, 'taskRefs' | 'attention'>) =>
+    goal.taskRefs.some(same) || goal.attention?.tasks.some(same)
   const keys: QueryKey[] = []
   for (const [key, data] of client.getQueriesData<GoalDetailResponse | GoalListResponse>({ queryKey: ['workspace', 'managers'] })) {
     if (key[3] !== 'goals' || !data) continue

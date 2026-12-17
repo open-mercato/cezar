@@ -30,7 +30,7 @@ function seedGoal(
       effectiveMergeProposals: 'card',
       ...(goal.settings ? { settings: goal.settings } : {}),
     },
-    tasks: [], routines: [], checklistPriorities: [],
+    tasks: [], routines: [],
   })
 }
 

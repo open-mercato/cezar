@@ -30,6 +30,7 @@ import {
   csv,
   groupByDay,
   isAllTasksTab,
+  liveTaskNote,
   mergeStatuses,
   needsYou,
   PR_STATE_TEXT,
@@ -43,7 +44,6 @@ import { CANCEL_UNDO_MS, scheduleCancel, undoCancel, useCancelledKeys } from './
 import { GoalIcon } from './goal-icon'
 import { NewViewPage, useNewViewPhone } from './new-view-shell'
 import { ALL_TASKS_FROM_PARAM, goalPath, newViewTaskPath } from './paths'
-import { liveTaskNote } from './phone-tasks-model'
 import { TaskHandOffButton } from './task-hand-off'
 import { useWorkspaceIndex } from './workspace-index'
 

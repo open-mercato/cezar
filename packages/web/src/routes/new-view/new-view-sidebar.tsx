@@ -281,7 +281,7 @@ export function GoalRow({ goal, workspace, to, current, dense, onNavigate }: { g
           className={cn(SUB_ROW, subRowSize(dense).row, 'pr-8', current && 'bg-muted', flash, goal.hasOpenCard ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
         >
           <GoalIcon kind={goal.kind} color={goal.color} className="size-3" tone="text-soft-foreground" label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
-          <span className={cn('truncate', goal.working && 'shimmer checklist-shimmer', goal.working && goal.hasOpenCard && 'shimmer-emphasis')}>{goal.title}</span>
+          <span className={cn('truncate', goal.working && 'shimmer working-shimmer', goal.working && goal.hasOpenCard && 'shimmer-emphasis')}>{goal.title}</span>
         </Link>
       </IconTooltip>
       {/* Archive on hover; goals have no archived state, so it files the goal under Done (item-65663b). */}
