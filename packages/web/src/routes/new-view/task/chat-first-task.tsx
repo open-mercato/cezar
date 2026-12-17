@@ -112,15 +112,17 @@ export function ChatFirstTask({
   const app = useTaskApp(run)
 
   const branch = useContext(BranchModeContext)
-  // A branch always shows a pane: Changes unless the link named another.
-  const initialPane = (view: ViewId | undefined) => paneOfView(view) ?? (branch ? 'changes' : null)
+  // A desktop branch opens with no tool: its strip stays, and the user picks one (item-6ee25b).
+  // A phone branch, which has no strip of its own, still opens on Changes.
+  const deskBranch = Boolean(branch) && !phone
+  const initialPane = (view: ViewId | undefined) => paneOfView(view) ?? (branch && phone ? 'changes' : null)
   const [pane, setPaneState] = useState<TaskPane | null>(() => initialPane(deepLinkView))
   const setPane = useCallback((next: TaskPane | null | ((current: TaskPane | null) => TaskPane | null)) => {
     setPaneState((current) => {
       const value = typeof next === 'function' ? next(current) : next
-      return value === null && branch ? current : value
+      return value === null && branch && phone ? current : value
     })
-  }, [branch])
+  }, [branch, phone])
   // A deep link that changes under the mounted page (the URL moved to /changes) opens its pane.
   const linked = useRef(deepLinkView)
   if (linked.current !== deepLinkView) {
@@ -308,7 +310,7 @@ export function ChatFirstTask({
     </IconTooltip>
   )
   // The goal view's open branch (item-879fef): its tools lead the one strip under the goal's header.
-  const branchTools = pane ? (
+  const branchTools = pane || deskBranch ? (
     <>
       <IconRail
         run={run}
@@ -382,8 +384,8 @@ export function ChatFirstTask({
             )}
           </div>
         </div>}
-        {pane ? (
-          <section data-slot="task-pane" data-pane={pane} aria-label={paneTitle(pane)} className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {pane || deskBranch ? (
+          <section data-slot="task-pane" data-pane={pane ?? 'none'} aria-label={pane ? paneTitle(pane) : 'Branch tools'} className="flex min-h-0 min-w-0 flex-1 flex-col">
             {branch ? (
               <>
                 {header({ start: branchTools, end: closeButton })}
@@ -397,17 +399,21 @@ export function ChatFirstTask({
                   </div>
                 ) : null}
               </>
-            ) : (
+            ) : pane ? (
               <div data-slot="task-pane-bar" className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
                 <span className="text-label font-semibold">{isGitPane(pane) ? 'Changes' : paneTitle(pane)}</span>
                 {gitTabs}
                 <span className="flex-1" />
                 {closeButton}
               </div>
+            ) : null}
+            {pane ? (
+              <GitToolbarSwitchContext.Provider value={branch && pane === 'changes' ? gitTabs : null}>
+                <div data-slot="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">{paneView(pane)}</div>
+              </GitToolbarSwitchContext.Provider>
+            ) : (
+              <BranchNoTool />
             )}
-            <GitToolbarSwitchContext.Provider value={branch && pane === 'changes' ? gitTabs : null}>
-              <div data-slot="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">{paneView(pane)}</div>
-            </GitToolbarSwitchContext.Provider>
           </section>
         ) : null}
       </div>
@@ -586,6 +592,15 @@ function IconRail({
         </IconTooltip>
       ) : null}
     </nav>
+  )
+}
+
+/** A desktop branch with no tool picked yet (item-6ee25b): the strip above names them. */
+function BranchNoTool() {
+  return (
+    <div data-slot="branch-no-tool" className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-meta text-muted-foreground">
+      Pick Changes, App or Assets above to look at this branch.
+    </div>
   )
 }
 

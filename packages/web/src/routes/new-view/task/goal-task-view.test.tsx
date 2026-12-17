@@ -230,7 +230,7 @@ describe('the new view’s simple task header', () => {
 })
 
 describe('a goal’s branch (item-879fef)', () => {
-  it('opens on Changes with no task chat or composer, and Close hands back to the goal', async () => {
+  it('opens with no tool and no task chat or composer; Changes opens from the strip; Close hands back to the goal (item-6ee25b)', async () => {
     historyEvents = CHAT
     const onClose = vi.fn()
     render(
@@ -247,7 +247,9 @@ describe('a goal’s branch (item-879fef)', () => {
       if (!node) throw new Error('no pane yet')
       return node
     })
-    expect(pane.getAttribute('data-pane')).toBe('changes')
+    // No tool opens by itself (item-6ee25b).
+    expect(pane.getAttribute('data-pane')).toBe('none')
+    expect(document.querySelector('[data-slot="branch-no-tool"]')).toBeTruthy()
     expect(document.querySelector('[data-slot="user-bubble"]')).toBeNull()
     expect(document.querySelector('[data-slot="thread-dock"]')).toBeNull()
     expect(document.querySelector('[data-slot="task-rail-gutter"]')).toBeNull()
@@ -259,6 +261,9 @@ describe('a goal’s branch (item-879fef)', () => {
     // No ⋯ here: the branch list's row menu acts on the task.
     expect(strip.queryByRole('button', { name: 'More actions' })).toBeNull()
     // Labelled tools, no counts and no line counter in the strip.
+    expect(strip.getByRole('button', { name: 'Changes' }).getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(strip.getByRole('button', { name: 'Changes' }))
+    await waitFor(() => expect(document.querySelector('[data-slot="task-pane"]')!.getAttribute('data-pane')).toBe('changes'))
     expect(strip.getByRole('button', { name: 'Changes' }).getAttribute('aria-pressed')).toBe('true')
     expect(strip.getByRole('button', { name: 'Assets' })).toBeTruthy()
     expect(document.querySelector('[data-slot="rail-badge"]')).toBeNull()
