@@ -1933,6 +1933,40 @@ describe('ManagerEngine', () => {
       expect(refs(other.id)).toEqual(['alpha/new-run']);
     });
 
+    it('asked to make the work its own goal, goal create then task create --goal <new id> files it there with no split card', async () => {
+      const { goals, engine, id, goal, other, refs, inGoalTurn } = await setup();
+      await inGoalTurn(async () => {
+        const token = backend.specs.at(-1)!.env!.CEZ_MANAGER_TURN_TOKEN!;
+        const created = goals.create(id, { title: 'Example goal' }, at);
+        engine.goalCreatedByTurn(id, created, token);
+        expect(await engine.createTask(id, { projectId: 'alpha', task: 'Make this its own goal', goalId: created.id })).toMatchObject({ goal: { id: created.id } });
+        // Only the goal this turn created: another goal still needs the user's approval.
+        expect(await engine.createTask(id, { projectId: 'alpha', task: 'Write docs', goalId: other.id })).toMatchObject({ status: 403 });
+      });
+      expect(goals.list(id).filter((entry) => entry.title === 'Example goal')).toHaveLength(1);
+      expect(refs(goal.id)).toEqual([]);
+      expect(goals.list(id).find((entry) => entry.title === 'Example goal')?.taskRefs.map((ref) => ref.runId)).toEqual(['new-run']);
+    });
+
+    it('approving "Make it its own goal" after goal create in the same turn reuses that goal instead of creating a twin', async () => {
+      const { goals, engine, id, goal } = await setup();
+      backend.scripts.push({ hold: true });
+      engine.sendGoalMessage(id, goal.id, 'Make this its own goal');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      const token = backend.specs.at(-1)!.env!.CEZ_MANAGER_TURN_TOKEN!;
+      engine.goalCreatedByTurn(id, goals.create(id, { title: 'Example goal' }, new Date().toISOString()), token);
+      const proposed = await engine.propose(id, { action: { type: 'split', goalId: goal.id, title: 'Example goal', text: 'Make this its own goal' } }, token);
+      if ('error' in proposed) throw new Error(proposed.error);
+      const { actionId } = proposed;
+      backend.open[0]?.finish();
+      await settled(engine);
+      backend.scripts.push(say('Started it.'));
+      await engine.decide(id, actionId, 'approve', {}, false, 'own-goal');
+      await settled(engine);
+      expect(goals.list(id).filter((entry) => entry.title === 'Example goal')).toHaveLength(1);
+      expect(store.message(id, actionId)).toMatchObject({ status: 'done', result: 'Made it its own goal: “Example goal”.' });
+    });
+
     it('an approval names this move: a split for another task or target, or a question answered before this turn, is refused (#2616)', async () => {
       const { goals, engine, id, goal, other, refs, inGoalTurn } = await setup();
       const third = goals.create(id, { title: 'Release' }, at);

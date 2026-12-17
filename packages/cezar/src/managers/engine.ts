@@ -3208,6 +3208,8 @@ export class ManagerEngine {
     const here = active?.kind === 'chat' ? active.goalId : undefined;
     if (!here || !active?.messageIds?.length) return undefined;
     if (!input.noGoal && (input.goalId === undefined || input.goalId === here)) return undefined;
+    // A goal this turn created for the user's message is where they asked the work to go: no split card too.
+    if (!input.noGoal && input.goalId !== undefined && active.createdGoalBriefs?.has(input.goalId)) return undefined;
     if (input.approved !== undefined) {
       if (this.approvesMove(id, here, active.messageIds, { ...input, approved: input.approved })) return undefined;
       return { error: `--approved ${input.approved} is not a split card the user approved for this move, or a question they answered in this turn`, status: 403 };
@@ -5964,7 +5966,7 @@ export class ManagerEngine {
   }
 
   /** An approved split: a new goal, or the target goal, takes the task (or the message) over. */
-  private performSplit(id: string, action: SplitAction, choice: ManagerSplitChoice | undefined, sources: readonly ManagerProjectSource[] | undefined): { ok: boolean; result: string } {
+  private performSplit(id: string, action: SplitAction, choice: ManagerSplitChoice | undefined, sources: readonly ManagerProjectSource[] | undefined, cardAt?: string): { ok: boolean; result: string } {
     const goals = this.deps.goalsStore;
     const from = goals?.get(id, action.goalId);
     if (!goals || !from) return { ok: false, result: 'That goal is gone.' };
@@ -5972,8 +5974,12 @@ export class ManagerEngine {
     const at = this.iso();
     let to: Goal | undefined;
     if (how === 'own-goal') {
-      to = goals.create(id, { title: action.title, kind: 'once', purpose: `Split out of “${from.title}”.`, ...(from.projects?.length ? { projects: from.projects } : {}) }, at);
-      this.publishGoal(id, to.id, { id: randomUUID(), seq: goals.nextSeq(id, to.id), at, kind: 'notice', text: `Split out of “${from.title}”.` }, true);
+      // The turn that raised the card may already have created this goal: take that one, never a twin.
+      to = this.splitTwin(id, action.title, from.id, cardAt);
+      if (!to) {
+        to = goals.create(id, { title: action.title, kind: 'once', purpose: `Split out of “${from.title}”.`, ...(from.projects?.length ? { projects: from.projects } : {}) }, at);
+        this.publishGoal(id, to.id, { id: randomUUID(), seq: goals.nextSeq(id, to.id), at, kind: 'notice', text: `Split out of “${from.title}”.` }, true);
+      }
     } else {
       to = action.targetGoalId === undefined ? undefined : goals.get(id, action.targetGoalId);
       if (!to || to.status === 'done') return { ok: false, result: 'The goal to move it to is no longer active.' };
@@ -6007,6 +6013,18 @@ export class ManagerEngine {
     const done = how === 'own-goal' ? `Made it its own goal: “${to.title}”.` : `Moved it to “${to.title}”.`;
     this.publishGoal(id, from.id, { id: randomUUID(), seq: goals.nextSeq(id, from.id), at, kind: 'notice', text: done, goalLink: { workspaceId: id, goalId: to.id } }, true);
     return { ok: true, result: done };
+  }
+
+  /** An empty, active goal titled like the split, created within one turn before its card was raised. */
+  private splitTwin(id: string, title: string, fromId: string, cardAt: string | undefined): Goal | undefined {
+    const raised = cardAt === undefined ? Number.NaN : Date.parse(cardAt);
+    if (Number.isNaN(raised)) return undefined;
+    const wanted = title.trim().toLowerCase();
+    return this.deps.goalsStore?.list(id).find((goal) => {
+      const created = Date.parse(goal.createdAt);
+      return goal.id !== fromId && goal.status !== 'done' && goal.title.trim().toLowerCase() === wanted
+        && goal.taskRefs.length === 0 && created <= raised && raised - created <= TURN_LIMIT_MS;
+    });
   }
 
   /** Whether a workspace can start write work in a project: connected to it, and not read-only there. */
@@ -6842,7 +6860,7 @@ export class ManagerEngine {
         ? { ok: false, final: true, result: `This manager is no longer connected to ${projectId}.` }
         : refused
           ? { ok: false, final: true, result: refused }
-          : message.action.type === 'split' ? this.performSplit(id, message.action, choice, sources)
+          : message.action.type === 'split' ? this.performSplit(id, message.action, choice, sources, message.at)
             : message.action.type === 'goal-proposal' ? await this.performGoalProposal(id, message.action, proposalChoice)
               : message.action.type === 'handoff' ? await this.performHandoff(id, message.action)
                 : message.action.type === 'cleanup-goals' ? this.performCleanupGoals(id, message.action)
