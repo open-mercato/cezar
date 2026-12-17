@@ -1,14 +1,15 @@
 import { useQueries } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { getProjectRun } from '@/api/client'
-import { useProjects, useRunsIndex } from '@/api/queries'
+import { useProjects } from '@/api/queries'
 import { ReferenceChip } from '@/components/reference-chip'
 import { prTaskRuns, ResolveConflictsForPr } from '@/components/reference-conflict-action'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { taskReferences, type TaskReference, type TaskReferenceInput } from '@/lib/tasks-table'
 import { runTitle } from '@/lib/task-groups'
 import type { ManagerOrigin } from '@/lib/managers'
-import type { ManagerMessage, RunRecord } from '@open-mercato/cezar-api-client'
+import type { ManagerMessage, RunIndexEntry, RunRecord } from '@open-mercato/cezar-api-client'
+import { useReferenceRows } from './reference-rows'
 import { taskPath } from './manager-session-card'
 
 export function decisionSources(message: ManagerMessage) {
@@ -21,10 +22,8 @@ export function decisionSources(message: ManagerMessage) {
   return [...sources.values()]
 }
 
-type IndexRun = NonNullable<ReturnType<typeof useRunsIndex>['data']>['runs'][number]
-
 /** A source task's strongest PR and the issue it works on: one of each, the task tables' order. */
-function sourceReferences(run: IndexRun | undefined, repoBase: string | undefined): TaskReference[] {
+function sourceReferences(run: RunIndexEntry | undefined, repoBase: string | undefined): TaskReference[] {
   if (!run) return []
   const references = taskReferences(run, repoBase)
   return [references.find((reference) => reference.kind === 'PR'), references.find((reference) => reference.kind === 'Issue')]
@@ -38,12 +37,13 @@ export function DecisionSources({ message, origin }: { message: ManagerMessage; 
   const text = message.kind === 'assistant'
     ? [message.text, ...(message.ask?.questions.map((question) => question.question) ?? [])].join(' ')
     : message.kind === 'action' ? message.reason ?? '' : ''
-  const index = useRunsIndex().data
+  const sources = decisionSources(message)
+  const index = useReferenceRows(sources)
   const projects = useProjects().data?.projects
   // The index keeps 200 tasks a project: a stored source past that cap is read by its id.
-  const unlisted = message.kind === 'action' && message.action.type === 'merge-pr' && index
-    ? decisionSources(message).filter((source) => (index.truncated ?? []).includes(source.projectId)
-      && !index.runs.some((run) => run.projectId === source.projectId && run.id === source.runId))
+  const unlisted = message.kind === 'action' && message.action.type === 'merge-pr' && index.runs
+    ? sources.filter((source) => index.truncated.includes(source.projectId)
+      && !index.runs?.some((run) => run.projectId === source.projectId && run.id === source.runId))
     : []
   const fetched = useQueries({
     queries: unlisted.map((source) => ({
@@ -52,12 +52,12 @@ export function DecisionSources({ message, origin }: { message: ManagerMessage; 
       retry: false,
     })),
   })
-  const pending = fetched.some((query) => query.isPending)
+  const pending = index.isPending || fetched.some((query) => query.isPending)
   const extra = fetched.flatMap((query, at) => query.data
     ? [{ ...query.data, projectId: unlisted[at]!.projectId, archived: Boolean(query.data.archived) }]
     : [])
-  const runs = !index || pending ? undefined : [...index.runs, ...extra]
-  return <DecisionSourceList sources={cardSources(message, runs, projects)} text={text} origin={origin} decisionId={message.id} unlisted={extra as unknown as IndexRun[]} />
+  const runs = !index.runs || pending ? undefined : [...index.runs, ...extra]
+  return <DecisionSourceList sources={cardSources(message, runs, projects)} text={text} origin={origin} decisionId={message.id} unlisted={extra as unknown as RunIndexEntry[]} />
 }
 
 /**
@@ -86,13 +86,13 @@ export function DecisionSourceList({ sources, text, origin, decisionId, returnHi
   decisionId: string
   returnHint?: boolean
   /** Source runs the index left out, read by id. */
-  unlisted?: readonly IndexRun[]
+  unlisted?: readonly RunIndexEntry[]
 }) {
-  const index = useRunsIndex()
+  const index = useReferenceRows(sources)
   const projects = useProjects()
   if (!sources.length) return null
   const rows = sources.map((source) => {
-    const run = [...(index.data?.runs ?? []), ...unlisted].find((entry) => entry.projectId === source.projectId && entry.id === source.runId)
+    const run = [...(index.runs ?? []), ...unlisted].find((entry) => entry.projectId === source.projectId && entry.id === source.runId)
     const project = projects.data?.projects.find((entry) => entry.id === source.projectId)
     return { ...source, run, project, references: sourceReferences(run, project?.repoUrl) }
   })

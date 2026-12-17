@@ -113,7 +113,7 @@ export function WorkspaceColumns({
   // An empty layout — just created, or with its last window closed — is the tile picker.
   if (columns.length === 0) {
     return (
-      <div data-slot="workspace-columns" className="flex min-h-0 flex-1 flex-col">
+      <div data-slot="workspace-columns" className="flex min-h-0 min-w-0 flex-1 flex-col">
         <ViewTiles onPick={actions.addColumn} />
       </div>
     )
@@ -167,7 +167,7 @@ export function WorkspaceColumns({
     const slot = slots[slotIndex]!
     const column = slot === 'pending' ? null : columns[slot]!
     return (
-      <div data-slot="workspace-columns" data-narrow="" className="flex min-h-0 flex-1 flex-col">
+      <div data-slot="workspace-columns" data-narrow="" className="flex min-h-0 min-w-0 flex-1 flex-col">
         {slots.length > 1 ? (
           <Tabs
             value={String(slotIndex)}
@@ -230,7 +230,7 @@ export function WorkspaceColumns({
     <div
       ref={rowRef}
       data-slot="workspace-columns"
-      className="flex min-h-0 flex-1 items-stretch"
+      className="flex min-h-0 min-w-0 flex-1 items-stretch"
     >
       {columns.flatMap((column, index) => [
         index === pending ? pendingWindow : null,

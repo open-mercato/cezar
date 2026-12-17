@@ -9,6 +9,7 @@ import { useManagers } from '@/api/managers'
 import { useHealth, useProjects, useRunsForProject, workspaceQueryKeys } from '@/api/queries'
 import { useQuestions } from '@/api/questions'
 import { StatusDot } from '@/components/status-dot'
+import { usePortalContainer } from '@/components/ui/portal-container'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,8 +20,8 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { toast } from '@/components/ui/toaster'
 import { statusTone } from '@/lib/automation-format'
+import { pressHaptic } from '@/lib/use-long-press'
 import { MANAGER_ATTENTION_DOT, managerAttention } from '@/lib/managers'
-import { isCezarShell, shellRequest } from '@/lib/phone-app'
 import { pathnameProjectId } from '@/lib/project-router'
 import { runTitle } from '@/lib/task-groups'
 import { filterRunsByOrigin } from '@/lib/task-filters'
@@ -37,10 +38,7 @@ const MOVE_SLOP_PX = 10
 const HINT_ID = 'bottom-bar-quick-actions-hint'
 
 /** A short tick the moment the menu opens: the native shells by `cezar://haptic`, Android Chrome by vibrate. */
-export function quickActionHaptic(): void {
-  if (isCezarShell()) shellRequest.open('cezar://haptic')
-  else if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(10)
-}
+export const quickActionHaptic = pressHaptic
 
 /**
  * Long-press (touch), right-click and Shift+F10 / the Menu key all open a tab's menu. The native
@@ -129,6 +127,7 @@ export function QuickActionsHint() {
 
 /** The blur behind an open menu: phones only, a narrow desktop window keeps the page sharp. */
 export function QuickActionsBackdrop({ open }: { open: boolean }) {
+  const portalContainer = usePortalContainer()
   if (!open || typeof document === 'undefined') return null
   return createPortal(
     <div
@@ -136,7 +135,7 @@ export function QuickActionsBackdrop({ open }: { open: boolean }) {
       data-slot="quick-actions-backdrop"
       className="pointer-events-none fixed inset-0 z-40 hidden bg-background/40 backdrop-blur-md animate-in fade-in-0 pointer-coarse:block motion-reduce:animate-none"
     />,
-    document.body,
+    portalContainer ?? document.body,
   )
 }
 

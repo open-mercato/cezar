@@ -457,9 +457,12 @@ and a value inherited from the server's own environment is replaced:
 | `CEZ_WORKTREE` | absolute path of the task's worktree (the check's cwd) |
 | `CEZ_BRANCH` | the run's branch |
 | `CEZ_BASE` | the recorded fork point |
+| `CEZ_DIFF_BASE` | the commit the task's diff is measured from (the Changes tab's anchor); only for a check whose command names it |
+| `CEZ_TEST_RUNNER` | `vitest` or `jest` when `npm test` is one such command; only for a check whose command names it |
 | `CEZ_STEP_ID` | this check step's id |
 | `CEZ_ATTEMPT` | 1-based attempt number of this check within the run |
-| `CEZ_TEST_COMMAND_FILE` | the file an agent records its related-tests command in (`.ai/cezar/artifacts/<runId>/.test-command`, set for agents too); the built-in Run tests check runs it, else `npm test` |
+| `CEZ_TEST_COMMAND_FILE` | the file an agent records its related-tests command in (`.ai/cezar/artifacts/<runId>/.test-command`, set for agents too); the built-in Run tests check runs it, else the vitest/jest tests related to the diff since `CEZ_DIFF_BASE`, else (also when none relate) `npm test` through `cez heavy` |
+| `CEZ_BIN` | this cezar's own entrypoint, so a check can run `node "$CEZ_BIN" heavy test -- …` |
 | `CEZ_SHARED_CACHE_DIR` | `~/.cezar/cache/<projectId>` (`0700`), shared by the project's tasks — e.g. an e2e replay cache |
 | `CEZ_GITHUB_REPO`, `CEZ_GITHUB_NUMBER`, `CEZ_GITHUB_EVENT` | runs a GitHub automation launched only |
 | `CEZ_PR_HEAD_SHA`, `CEZ_PR_HEAD_REF`, `CEZ_PR_BASE_REF` | runs a `checkout: "pr-head"` automation launched on a pull request's head only |
@@ -603,7 +606,9 @@ whose counter never resets within a run, so every run is finite.
   next to `quick-task` (still the default). Open one in the editor; it saves as your copy.
   The Run tests check of the two implement templates runs only the tests related to the
   change: the implement agent records the command it ran in `$CEZ_TEST_COMMAND_FILE`, and
-  the check re-runs it, or `npm test` when nothing was recorded.
+  the check re-runs it. With nothing recorded it runs the tests related to the diff (vitest
+  `--changed`, jest `--changedSince`), and the whole `npm test` only when there is no such
+  mapping, one at a time per repository (`cez heavy`).
 - **Human gates.** Choose **Approve** or **Reject**, or reply in the task composer or
   through `cez-manager task say`. Plain replies such as “approve” and “reject” take the
   corresponding path. “Request changes”, “stop here”, “not yet” and “don’t push” take the reject path. Other text, such as
@@ -654,6 +659,7 @@ Useful environment variables:
 | Var | Effect |
 |---|---|
 | `CEZ_DRY_RUN=1` | Run every agent's tasks on its bundled mock instead of the real CLI (`claude`, `codex`, `opencode` and the rest); the Codex and OpenCode health checks and model catalogs use the mock too — the entire cockpit works offline, for demos and development. |
+| `CEZ_TRIAL=1` | Trial-copy mode (used by `npm run new-view:try-my-data`). Off by default. Combined with `CEZ_DRY_RUN=1`, shows a quiet trial banner, stops background watch/job/automation/follow-up/recovery/reap loops, never resumes pre-copy manager sessions or connectors, and lets only the first-visit AI sort and user-typed manager/goal chat messages reach the real Claude CLI. The trial launcher’s `--publish-reviews` option lets an explicit click on a review card publish to GitHub from the local preview. The `--forge-actions` option adds explicitly chosen merges. |
 | `CEZ_REMOTE_AGENT_ACCOUNTS=1` | Allow **Settings → Agent accounts** and **Automatic fallback** (#2332) in a remote/self-hosted cockpit. Enable this only behind an authenticated perimeter: account folders expose absolute host paths and the details view can expose account identity. Remotely added folders are confined to `CEZ_BROWSE_ROOT`, including symlink ancestry. Local desktop actions stay disabled; **Connect** returns the exact login command to run on the host. |
 | `CEZ_USAGE_LOG=0` | Stop recording plan-limit usage. On by default and local only: Claude (Pro/Max) and Codex (ChatGPT) limit readings plus per-turn activity go to `~/.cezar/usage-ledger/` (kept 90 days, no prompts or code) and feed Dashboard → Usage & cost → Plan limits and `cezar usage`. One account can also be opted out in Settings → Agent accounts. |
 | `CEZ_TELEMETRY=0` | Block usage telemetry even after you opted in. Telemetry is opt-in — nothing is sent until you answer yes in the cockpit, Settings → Privacy or `cezar telemetry enable` ([docs/telemetry.md](telemetry.md)). `DO_NOT_TRACK=1` works too. `CEZ_TELEMETRY=1` only lifts the CI / test-runner / `CEZ_DRY_RUN=1` block; it never grants consent. |
@@ -710,11 +716,15 @@ Useful environment variables:
 | `CEZ_AGENT_TMPDIR=0` | Stop giving each task its own temp directory and hand agents the host `TMPDIR` again (pre-#785 behavior). On by default: every run gets `TMPDIR`/`TEMP`/`TMP` pointing at `~/.cezar/tmp/agent/<project>/<task-id>` (or a shorter system temp root when `CEZ_HOME` is inside the checkout or the path would leave no room for a Unix socket), created and write-probed before the agent spawns and reaped when the run ends, so concurrent tasks stop sharing one directory and a task refuses to start rather than run against a temp directory that silently swallows its shell output (see Troubleshooting below). Only an exact `0` disables it, and it disables the whole thing — the pre-spawn check included, so this stays an escape hatch you can actually take. |
 | `CEZ_SECRETS_KEYCHAIN=0` | Keep the secret store's data key out of the OS keychain and use the `0600` key file `~/.cezar/secrets/.key` only. By default the key goes to the keychain (macOS Keychain, Linux Secret Service, Windows Credential Manager, via the optional `@napi-rs/keyring`) when one is usable, and to the file otherwise; Settings → Secrets and `cezar secrets list` say which. Only the exact value `0`. |
 | `CEZ_REDACT_SECRETS=0` | Disable ambient redaction of recognized token shapes and values from secret-named environment variables in run events and state. Ambient redaction is on by default. Managed agent API keys remain protected. |
+| `CEZ_AUTOMATION_ID`, `CEZ_AUTOMATION_NAME` | The scheduled automation's ID and name, supplied to its prepare script. |
+| `CEZ_OCCURRENCE_AT`, `CEZ_LAST_RUN_AT`, `CEZ_LAST_WORK_AT` | UTC ISO timestamps for the current occurrence, previous recorded run, and latest occurrence that handed work to an agent. The previous timestamps are empty until recorded. |
+| `CEZ_PROJECT_DIR`, `CEZ_STATE_DIR` | The project checkout and the automation's persistent scratch directory, supplied to its prepare script. |
 | `CEZ_TITLE_UPDATES=0` | Turn off the live task-title refresh (the namer renames a task once, at its first turn end, then the title stays put). The Settings → Tasks toggle overrides this default. |
 | `CEZ_CHECK_INSTRUCTIONS=0` | Run every workflow check step as written. By default, when Settings → Global instructions mention checks or tests, a vitest, jest or pytest check (direct, or a single-command npm script without `passWithNoTests`) costs one cheap, read-only namer-model call, memoised per command, instructions and changed files; the answer may only append existing test files or folders of that runner. Other runners, compound commands, a fork head's checks and landing gates run as written, and so does everything when the instructions never mention checks. Off under `CEZ_DRY_RUN=1` unless set to `1`. |
 | `CEZ_AUTONAME=0` | Disable ALL LLM task naming (creation + live) — titles stay heuristic (`437: /om-auto-review-pr`). Under `CEZ_DRY_RUN=1` naming is already off unless forced with `CEZ_AUTONAME=1`. |
 | `CEZ_REVIEW_GATE=1` | Turn ON the optional diff-first review gate (#489): a successful, non-autonomous run with changes parks at `review` (Accept / Send back / Draft PR) instead of finishing. Off by default — changed runs settle to `done` with the diff left in the worktree. Only `1` enables. The Settings → Tasks toggle overrides this; autonomous runs always skip it. |
 | `CEZ_NO_BANNER=1` | Silence every promo: the `open-mercato/skills` banner and the star-ask line on `cezar serve` startup, the sidebar's ⭐ chip, and the star-ask dialog (shown at most three times per browser, only after a task ends well once three have, and only while you are at the screen). It is also the star count's off switch — with it set, `GET /api/v1/star-count` answers `available: false` and cezar makes no request to github.com for it. Unset, the count refreshes at most every 15 minutes, and only alongside the cockpit's other requests — further paced to GitHub's rate limit (`GITHUB_TOKEN`/`GH_TOKEN`, when set, is sent with the request). Dismissing the banner in the cockpit (back when it had one) still silences the terminal half on its own. |
+| `CEZAR_NO_OPEN=1` | `cezar serve` never opens the browser. It already skips opening without a TTY and inside a cezar task (`CEZ_TASK_ID`/`CEZ_TREE_DIR` set), so an agent's QA server never opens a tab. |
 | `CEZ_ARTIFACTS_CDN=0` | Close the CDN allowlist of **HTML artifacts** (spec `.ai/specs/implemented/2026-10-22-html-artifacts-and-impact.md`). Agents publish pages into `.ai/cezar/artifacts/<runId>/` (cezar hands each agent the path as `CEZ_ARTIFACTS_DIR`), and the cockpit serves them sandboxed: an opaque origin, `connect-src 'none'`, images only from `data:`/`blob:`. On by default, an artifact may load scripts from cdnjs, jsDelivr and unpkg, styles from those and Google Fonts — the CDN sees the request. `0` drops every `https:` source from the artifact CSP and tells agents to inline everything instead. |
 | `VITE_CEZ_API_BASE=http://localhost:4321` | **Build time only**, and only when the cockpit bundle is deployed apart from the service it talks to. Empty (the default) means "the origin that served this page", which is right for both normal cases: the CLI serves the bundle itself, and `npm run dev` proxies `/api` to the local service. A deployment that must be configured without a rebuild can put `<meta name="cez-api-base" content="…">` in the served HTML instead, which wins over this. |
 
@@ -1504,9 +1514,9 @@ npm run uninstall-as-command    # removes cezar / cez / cezar-cli / cezar-run (e
 ### Run the desktop app (or `cezar`) on a worktree
 
 The desktop app and the managed `cezar` launcher both run whatever `~/.cezar/versions/current`
-points at. A **linked checkout** puts a worktree there without copying it: the version entry is a
-symlink to the worktree's `packages/cezar`, so it runs straight off the worktree (and its own
-`node_modules`), and every rebuild is live on the next restart.
+points at. A **linked checkout** puts a worktree there as an installed copy of its built
+`packages/cezar`, with its own dependencies, so it keeps running after the worktree is deleted. A
+rebuild is not live: install it again to run the new code.
 
 A worktree has to be built to run. The cockpit does that for you; the desktop menu and the
 terminal need it done by hand (`npm install && npm run build` in the worktree). Pick one of:
@@ -1519,17 +1529,20 @@ terminal need it done by hand (`npm install && npm run build` in the worktree). 
   **needs rebuild** offers **Build & switch** / **Rebuild & switch** instead: cezar runs
   `npm install` (when its dependencies are missing or its lockfile changed) and the server and
   cockpit builds in the worktree, with the output in the dialog, then switches. Picking the
-  running worktree while it needs a rebuild offers **Rebuild & restart**. The **Pull requests** tab lists
+  running worktree while it needs a rebuild offers **Rebuild & restart**. A linked worktree built
+  again since it was installed is marked **rebuilt since install** and offers **Reinstall & switch**
+  (**Reinstall & restart** when it is the running one). The **Pull requests** tab lists
   cezar's open pull requests with the preview build CI published for them (npm dist-tag
   `pr-<N>`); pick one and choose **Install & restart**. A PR without a build (a fork, CI not green
   yet) is listed but cannot be picked. The development channel never offers updates on its own;
   switch back to **Stable** or **Nightly** to follow releases again.
 - **Desktop menu**: **Cezar ▸ Versions** lists linked worktrees by branch
-  (`cez/cb28888e — 0.13.0 (worktree)`). Clicking one switches and restarts.
+  (`cez/cb28888e — 0.13.0 (worktree)`). Clicking one switches to its installed copy and restarts;
+  it does not install a newer build.
 - **Terminal**:
 
   ```bash
-  cezar link [<dir>] --use   # link the checkout (default: cwd) and make it current
+  cezar link [<dir>] --use   # install the built checkout (default: cwd) and make it current
   cezar versions             # installs, links, and cezar worktrees not linked yet
   cezar use 0.13.0           # back to a published release
   cezar unlink <id>          # forget a link (the worktree is untouched)
@@ -1538,8 +1551,10 @@ terminal need it done by hand (`npm install && npm run build` in the worktree). 
   The desktop app picks up a terminal switch on its next start, and the Versions menu refreshes
   when the window regains focus.
 
-Links are hidden from the lists once their worktree is deleted. Switch away before you remove a
-worktree the app is running from. Cockpits in hosted mode never list worktrees and never link
+A linked worktree is installed as a copy, with its own dependencies, so the installed version keeps
+running after the worktree is deleted. After a rebuild, run `cezar link` again or pick it in the
+cockpit (**Reinstall & …**) to install the new code. Links made by older releases are symlinks into the worktree: the worktree stays protected while
+such a link is the selected version, and running `cezar link` in it again turns it into a copy. Cockpits in hosted mode never list worktrees and never link
 one. Releases older than this feature ignore links, but the desktop menu still switches from them.
 
 ### In-checkout scripts

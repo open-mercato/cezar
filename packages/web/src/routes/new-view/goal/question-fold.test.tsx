@@ -1,0 +1,408 @@
+import { QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { createQueryClient } from '@/api/query-client'
+import { resetAskSelections } from '@/routes/task-thread/ask-selections'
+
+vi.mock('@/components/ui/toaster', () => ({ toast: vi.fn() }))
+const goalReceipt = vi.hoisted(() => vi.fn())
+vi.mock('@/api/goals', async (load) => ({ ...await load<typeof import('@/api/goals')>(), updateGoalReviewReceipt: goalReceipt }))
+
+import { NewViewPhoneProvider } from '../new-view-shell'
+import type { Decision } from './goal-reply'
+import { GoalScopeContext } from './goal-panel'
+import { GoalReplyLine } from './goal-reply-line'
+import { __resetQuestionMoveForTests, unfoldQuestion } from './question-fold'
+
+const ask = (id: string) => ({
+  id,
+  seq: 1,
+  at: '2026-12-04T08:00:00.000Z',
+  kind: 'assistant',
+  text: 'Two calls to make.',
+  turn: 'chat',
+  streaming: false,
+  commands: [],
+  ask: {
+    questions: [
+      { header: 'Variant', question: 'Which desktop Say something variant should be built?', options: [{ label: 'Centered modal' }, { label: 'Command palette' }] },
+      { header: 'Shortcut', question: 'Should N open the composer?', options: [{ label: 'Yes, N' }, { label: 'No shortcut' }] },
+    ],
+  },
+}) as unknown as Decision
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {})))
+  localStorage.clear()
+  resetAskSelections()
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+function renderLine(decision: Decision, phone = true, onAnswerAsk = vi.fn((_question: unknown, _text: string) => Promise.resolve())) {
+  const client = createQueryClient()
+  const element = (next: Decision) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <NewViewPhoneProvider value={phone}>
+          <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+            <GoalReplyLine key={next.id} decision={next} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={onAnswerAsk} onSend={vi.fn(() => Promise.resolve())} />
+          </GoalScopeContext.Provider>
+        </NewViewPhoneProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+  const view = render(element(decision))
+  return { view, rerender: (next: Decision) => view.rerender(element(next)), unmount: () => view.unmount(), remount: () => render(element(decision)) }
+}
+
+const card = () => document.querySelector<HTMLElement>('[data-slot="goal-reply"]')!
+const content = () => document.querySelector<HTMLElement>('[data-slot="goal-reply-content"]')!
+const swipe = (target: Element, dy: number) => {
+  fireEvent.touchStart(target, { touches: [{ clientX: 100, clientY: 300 }] })
+  fireEvent.touchEnd(target, { changedTouches: [{ clientX: 100, clientY: 300 + dy }] })
+}
+const fold = () => fireEvent.click(screen.getByRole('button', { name: 'Fold the question' }))
+const unfoldBar = () => screen.getByRole('button', { name: /^Show the question: / })
+
+describe('folding the phone question card (item-f45f3b)', () => {
+  it('the grab handle folds it to a bar: chip, first question, how many', () => {
+    renderLine(ask('q1'))
+    expect(card().hasAttribute('data-folded')).toBe(false)
+    fold()
+    expect(card().getAttribute('data-folded')).toBe('true')
+    expect(content().hidden).toBe(true)
+    expect(document.querySelector('[data-slot="goal-reply-folded-chip"]')?.textContent).toBe('Variant')
+    expect(document.querySelector('[data-slot="goal-reply-folded-question"]')?.textContent).toBe('Which desktop Say something variant should be built?')
+    expect(document.querySelector('[data-slot="goal-reply-folded-count"]')?.textContent).toBe('2 questions')
+    fireEvent.click(unfoldBar())
+    expect(card().hasAttribute('data-folded')).toBe(false)
+    expect(content().hidden).toBe(false)
+  })
+
+  it('a swipe down folds and a swipe up unfolds; a swipe down inside a scrolled card scrolls instead', () => {
+    renderLine(ask('q1'))
+    content().scrollTop = 40
+    swipe(content(), 120)
+    expect(card().hasAttribute('data-folded')).toBe(false)
+    content().scrollTop = 0
+    swipe(content(), 120)
+    expect(card().getAttribute('data-folded')).toBe('true')
+    swipe(unfoldBar(), -120)
+    expect(card().hasAttribute('data-folded')).toBe(false)
+  })
+
+  it('keeps the options already picked across a fold', () => {
+    renderLine(ask('q1'))
+    const pick = () => screen.getByRole('button', { name: /Command palette/ })
+    fireEvent.click(pick())
+    expect(pick().getAttribute('aria-pressed')).toBe('true')
+    fold()
+    fireEvent.click(unfoldBar())
+    expect(pick().getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('stays folded across a remount (a reload), per card', () => {
+    const first = renderLine(ask('q1'))
+    fold()
+    first.unmount()
+    renderLine(ask('q1'))
+    expect(card().getAttribute('data-folded')).toBe('true')
+  })
+
+  it('a new card arrives unfolded', () => {
+    const view = renderLine(ask('q1'))
+    fold()
+    view.rerender(ask('q2'))
+    expect(card().getAttribute('data-decision')).toBe('q2')
+    expect(card().hasAttribute('data-folded')).toBe(false)
+  })
+
+  it('the top bar’s Open question unfolds it', () => {
+    renderLine(ask('q1'))
+    fold()
+    act(() => unfoldQuestion('q2'))
+    expect(card().getAttribute('data-folded')).toBe('true')
+    act(() => unfoldQuestion('q1'))
+    expect(card().hasAttribute('data-folded')).toBe(false)
+  })
+
+  it('desktop folds by its handle too, never by a swipe', () => {
+    renderLine(ask('q1'), false)
+    swipe(card(), 120)
+    expect(card().hasAttribute('data-folded')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Fold the question' }))
+    expect(card().getAttribute('data-folded')).toBe('true')
+    fireEvent.click(unfoldBar())
+    expect(card().hasAttribute('data-folded')).toBe(false)
+  })
+})
+
+describe('the fold animates (item-f1ed48)', () => {
+  afterEach(() => {
+    delete (HTMLElement.prototype as Partial<HTMLElement>).animate
+    delete (HTMLElement.prototype as Partial<HTMLElement>).getAnimations
+    vi.restoreAllMocks()
+  })
+
+  it('eases the card from the height on screen to the new one, and skips it for reduced motion', () => {
+    const animate = vi.fn(() => ({ cancel: vi.fn() }) as unknown as Animation)
+    Object.assign(HTMLElement.prototype, { animate, getAnimations: () => [] })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ height: 400 } as DOMRect))
+    renderLine(ask('q1'), false)
+    expect(animate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Fold the question' }))
+    expect(animate).not.toHaveBeenCalled() // same height on both sides: nothing to ease
+    fireEvent.click(unfoldBar())
+    animate.mockClear()
+    const measured = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    measured.mockImplementationOnce(() => ({ height: 400 } as DOMRect)).mockImplementation(() => ({ height: 72 } as DOMRect))
+    fireEvent.click(screen.getByRole('button', { name: 'Fold the question' }))
+    expect(animate).toHaveBeenCalledWith(expect.objectContaining({ height: ['400px', '72px'] }), expect.objectContaining({ duration: 220 }))
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduced-motion'), addEventListener: () => {}, removeEventListener: () => {} }))
+    animate.mockClear()
+    measured.mockImplementationOnce(() => ({ height: 72 } as DOMRect)).mockImplementation(() => ({ height: 400 } as DOMRect))
+    fireEvent.click(unfoldBar())
+    expect(animate).not.toHaveBeenCalled()
+  })
+})
+
+describe('switching questions slides the next card in (item-f1ed48)', () => {
+  let animate: ReturnType<typeof vi.fn>
+  beforeEach(() => {
+    animate = vi.fn(() => ({ cancel: vi.fn() }) as unknown as Animation)
+    Object.assign(HTMLElement.prototype, { animate })
+  })
+  afterEach(() => {
+    delete (HTMLElement.prototype as Partial<HTMLElement>).animate
+  })
+
+  /** Two cards; `step` is what the pager's › does (swap or not). */
+  function renderStack(step: (show: (next: Decision) => void) => void) {
+    const client = createQueryClient()
+    let shown = ask('q1')
+    const show = (next: Decision) => { shown = next }
+    const element = () => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <NewViewPhoneProvider value={false}>
+            <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+              <GoalReplyLine key={shown.id} decision={shown} position={1} total={2} movable onPrev={() => undefined} onNext={() => step(show)} tasks={[]} ownerId="ws"
+                onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn(() => Promise.resolve())} onSend={vi.fn(() => Promise.resolve())} />
+            </GoalScopeContext.Provider>
+          </NewViewPhoneProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    const view = render(element())
+    return { show, rerender: () => view.rerender(element()) }
+  }
+
+  it('a pager step slides the card it brings from that side; a plain mount does not', () => {
+    const stack = renderStack((show) => show(ask('q2')))
+    expect(animate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /next/i }))
+    stack.rerender()
+    expect(animate).toHaveBeenCalledWith({ opacity: [0, 1], transform: ['translateX(24px)', 'none'] }, expect.objectContaining({ duration: 200 }))
+  })
+
+  it('reduced motion swaps the card without the slide', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduced-motion'), addEventListener: () => {}, removeEventListener: () => {} }))
+    const stack = renderStack((show) => show(ask('q2')))
+    fireEvent.click(screen.getByRole('button', { name: /next/i }))
+    stack.rerender()
+    expect(screen.getByRole('button', { name: /next/i })).not.toBeNull()
+    expect(animate).not.toHaveBeenCalled()
+  })
+
+  it('a step that brought nothing never slides a card arriving later', async () => {
+    const stack = renderStack(() => undefined)
+    fireEvent.click(screen.getByRole('button', { name: /next/i }))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)) })
+    stack.show(ask('q3'))
+    stack.rerender()
+    expect(animate).not.toHaveBeenCalled()
+  })
+})
+
+/** A review card that posted: its receipt line offers Next question →. */
+const posted = (id: string) => ({
+  ...ask(id),
+  askAnswer: 'Post selected\nPost items: none · state: approve · body: skip',
+  ask: {
+    questions: [{ header: 'Review', question: 'Post the review of PR 7?', options: [{ label: 'Post selected' }, { label: "Don't post" }] }],
+    preview: { kind: 'review', body: 'Synthetic summary.', prUrl: 'https://github.com/fixture-owner/review-fixture/pull/7', items: [] },
+  },
+  reviewPublishReceipt: {
+    status: 'posted', action: 'approve', prNumber: 7, prUrl: 'https://github.com/fixture-owner/review-fixture/pull/7', commentCount: 0,
+    attemptId: '2f6c8a4e-1b3d-4e5f-9a7b-0c1d2e3f4a5b', startedAt: '2026-12-04T08:00:00.000Z',
+    reviewUrl: 'https://github.com/fixture-owner/review-fixture/pull/7#pullrequestreview-1',
+  },
+}) as unknown as Decision
+
+describe('Next on a posted review slides only the card it brings (item-f1ed48)', () => {
+  let animate: ReturnType<typeof vi.fn>
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    animate = vi.fn(() => ({ cancel: vi.fn() }) as unknown as Animation)
+    Object.assign(HTMLElement.prototype, { animate })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    delete (HTMLElement.prototype as Partial<HTMLElement>).animate
+    goalReceipt.mockReset()
+    // The 500 ms drop timer dies with the fake timers; the step it would drop must not leak.
+    __resetQuestionMoveForTests()
+  })
+
+  /** The goal's reply line; `byCursor` keys it the way the page keys a stack cursor, so a revision stays in place. */
+  function renderReply(first: Decision, byCursor = false) {
+    const client = createQueryClient()
+    let shown = first
+    const element = () => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <NewViewPhoneProvider value={false}>
+            <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+              <GoalReplyLine key={byCursor ? 'cursor' : shown.id} decision={shown} position={1} total={1} tasks={[]} ownerId="ws"
+                onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn(() => Promise.resolve())} onSend={vi.fn(() => Promise.resolve())} />
+            </GoalScopeContext.Provider>
+          </NewViewPhoneProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    const view = render(element())
+    return { arrive: (next: Decision) => { shown = next; view.rerender(element()) } }
+  }
+  const next = async () => {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Next question →' })) })
+  }
+  const slid = () => animate.mock.calls.some(([frames]) => JSON.stringify(frames).includes('translateX'))
+
+  it('a refused Next never slides the card that arrives next', async () => {
+    goalReceipt.mockRejectedValue(new Error('Synthetic refusal.'))
+    const reply = renderReply(posted('r1'))
+    await next()
+    reply.arrive(ask('q2'))
+    expect(slid()).toBe(false)
+  })
+
+  it('a Next that went through slides the card its refetch brings within 500 ms', async () => {
+    goalReceipt.mockResolvedValue({ message: {} })
+    const reply = renderReply(posted('r1'))
+    await next()
+    await act(async () => { vi.advanceTimersByTime(300) })
+    reply.arrive(ask('q2'))
+    expect(slid()).toBe(true)
+  })
+
+  it('a card arriving after 500 ms does not slide', async () => {
+    goalReceipt.mockResolvedValue({ message: {} })
+    const reply = renderReply(posted('r1'))
+    await next()
+    await act(async () => { vi.advanceTimersByTime(600) })
+    reply.arrive(ask('q2'))
+    expect(slid()).toBe(false)
+  })
+
+  it('a revision landing in the same box does not slide it in place', async () => {
+    goalReceipt.mockResolvedValue({ message: {} })
+    const reply = renderReply(posted('r1'), true)
+    await next()
+    reply.arrive(posted('r1-v2'))
+    expect(slid()).toBe(false)
+  })
+})
+
+const single = (id: string) => ({
+  ...ask(id),
+  ask: { questions: [{ header: 'Variant', question: 'Which variant?', options: [{ label: 'Centered modal' }, { label: 'Command palette' }] }] },
+}) as unknown as Decision
+const foldedBox = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Needs your answer' })
+const reload = (view: { unmount: () => void }) => {
+  view.unmount()
+  resetAskSelections({ reload: true })
+}
+
+describe('the folded card keeps its reply line (item-42de31)', () => {
+  it('offers the free-text box under the bar; one question answers as its Other… would', async () => {
+    const answer = vi.fn((_question: unknown, _text: string) => Promise.resolve())
+    renderLine(single('q1'), true, answer)
+    fold()
+    expect(document.querySelector('[data-slot="goal-reply-folded-input"]')).not.toBeNull()
+    expect(screen.getAllByRole('textbox', { name: 'Answer: Needs your answer' })).toHaveLength(1)
+    fireEvent.change(foldedBox(), { target: { value: 'Neither,\n a sheet' } })
+    await act(async () => fireEvent.keyDown(foldedBox(), { key: 'Enter' }))
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1' }), 'Variant: Neither, a sheet')
+    expect(foldedBox().value).toBe('')
+  })
+
+  it('a card of several questions takes the words as they are', async () => {
+    const answer = vi.fn((_question: unknown, _text: string) => Promise.resolve())
+    renderLine(ask('q1'), true, answer)
+    fold()
+    fireEvent.change(foldedBox(), { target: { value: 'Build both, no shortcut' } })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })))
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1' }), 'Build both, no shortcut')
+  })
+
+  it('half-typed words move with the box between the bar and the open card', () => {
+    renderLine(ask('q1'))
+    fold()
+    fireEvent.change(foldedBox(), { target: { value: 'half a thought' } })
+    fireEvent.click(unfoldBar())
+    expect(document.querySelector('[data-slot="goal-reply-folded-input"]')).toBeNull()
+    expect(foldedBox().value).toBe('half a thought')
+    fold()
+    expect(foldedBox().value).toBe('half a thought')
+  })
+})
+
+describe('picks survive a reload (item-42de31)', () => {
+  const pick = () => screen.getByRole('button', { name: /Command palette/ })
+
+  it.each([['phone', true], ['desktop', false]] as const)('%s: picked options come back after a reload', (_name, phone) => {
+    const first = renderLine(ask('q1'), phone)
+    fireEvent.click(pick())
+    reload(first.view)
+    renderLine(ask('q1'), phone)
+    expect(pick().getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: /Centered modal/ }).getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('a folded card brings them back on unfold after a reload', () => {
+    const first = renderLine(ask('q1'))
+    fireEvent.click(pick())
+    fold()
+    reload(first.view)
+    renderLine(ask('q1'))
+    fireEvent.click(unfoldBar())
+    expect(pick().getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('answered in words, the picks are spent', async () => {
+    const first = renderLine(ask('q1'))
+    fireEvent.click(pick())
+    fold()
+    fireEvent.change(foldedBox(), { target: { value: 'Never mind' } })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })))
+    reload(first.view)
+    renderLine(ask('q1'))
+    fireEvent.click(unfoldBar())
+    expect(pick().getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('answered by its Send answer, the picks are spent', async () => {
+    const first = renderLine(ask('q1'), false)
+    fireEvent.click(pick())
+    fireEvent.click(screen.getByRole('button', { name: /Yes, N/ }))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send answer' })))
+    reload(first.view)
+    renderLine(ask('q1'), false)
+    expect(pick().getAttribute('aria-pressed')).toBe('false')
+  })
+})

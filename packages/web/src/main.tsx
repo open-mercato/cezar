@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { setApiBaseUrl } from '@open-mercato/cezar-api-client'
 import { App } from './app'
+import { preloadNewViewRoute } from './routes/new-view/cold-routes'
 import './styles/index.css'
 
 /**
@@ -33,6 +34,8 @@ declare global {
 window.__cezBootDone?.()
 
 setApiBaseUrl(resolveApiBase())
+// Let module evaluation finish before Vite inserts the visible route's preload links.
+window.setTimeout(() => preloadNewViewRoute(window.location.pathname), 0)
 
 const container = document.getElementById('root')
 if (!container) throw new Error('cezar: #root container is missing from index.html')

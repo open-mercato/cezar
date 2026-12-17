@@ -1,5 +1,6 @@
 import { execFile } from '../core/process-launch.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ghEnv } from '../core/gh-env.ts';
 import { parseRemote } from '../git-remotes.ts';
@@ -172,15 +173,24 @@ export async function prRemoteMatch(cwd: string, pr: PrRef, run: Exec = exec): P
   let alias: string | undefined;
   for (const line of res.ok ? res.stdout.split('\n') : []) {
     const m = /^remote\.(.+)\.url (.*)$/.exec(line.trim());
-    const url = m?.[2] ?? '';
-    const parsed = m ? parseRemote(url) : null;
-    const host = parsed?.host.toLowerCase();
-    if (!m || !parsed || !host || !isSafeGitRef(m[1]!)) continue;
-    if (parsed.owner.toLowerCase() !== pr.owner.toLowerCase() || parsed.repo.toLowerCase() !== pr.repo.toLowerCase()) continue;
-    if (host === pr.host) return { name: m[1]!, viaAlias: false };
-    if (!alias && isSshUrl(url.trim()) && !isGithubHost(host) && !OTHER_FORGE.test(host)) alias = m[1]!;
+    if (!m || !isSafeGitRef(m[1]!)) continue;
+    const held = remoteHoldsRepo(m[2] ?? '', pr);
+    if (held === 'exact') return { name: m[1]!, viaAlias: false };
+    if (held === 'alias' && !alias) alias = m[1]!;
   }
   return alias ? { name: alias, viaAlias: true } : undefined;
+}
+
+/**
+ * Whether one remote URL is the repository `repo` (https, ssh://, scp-like, any case, `.git` or not):
+ * `exact` on its own host, `alias` through an SSH host alias (`git@github-work:o/r`).
+ */
+export function remoteHoldsRepo(url: string, repo: { host: string; owner: string; repo: string }): 'exact' | 'alias' | undefined {
+  const parsed = parseRemote(url);
+  const host = parsed?.host.toLowerCase();
+  if (!parsed || !host || parsed.owner.toLowerCase() !== repo.owner.toLowerCase() || parsed.repo.toLowerCase() !== repo.repo.toLowerCase()) return undefined;
+  if (host === repo.host.toLowerCase()) return 'exact';
+  return isSshUrl(url.trim()) && !isGithubHost(host) && !OTHER_FORGE.test(host) ? 'alias' : undefined;
 }
 
 /** The name of `prRemoteMatch`'s remote. */
@@ -229,7 +239,7 @@ export async function checkoutPr(input: PrCheckoutInput): Promise<PrCheckoutResu
   } catch (err) {
     // Nothing may outlive a failed checkout as if it were one: no tree, and no metadata or diff
     // still saying `checkedOut: true` — for agents through `--add-dir`, or for the user in Assets.
-    try { rmSync(join(input.dir, 'tree'), { recursive: true, force: true }); } catch { /* nothing more to do */ }
+    await rm(join(input.dir, 'tree'), { recursive: true, force: true }).catch(() => { /* nothing more to do */ });
     removePrFiles(input.dir);
     if (input.copyTo) removePrFiles(input.copyTo);
     return {
@@ -257,7 +267,8 @@ async function checkoutPrOrThrow(input: PrCheckoutInput): Promise<PrCheckoutResu
   let head = '';
   let checkedOut = false;
   // A re-run (a new push to the PR) starts from nothing: the old head is not this run's work.
-  rmSync(dir, { recursive: true, force: true });
+  // Async: the old export is a full repository copy, too big to delete on the event loop.
+  await rm(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   // ...and neither is the previous run's copy in the artifacts.
   if (input.copyTo) removePrFiles(input.copyTo);
@@ -330,7 +341,7 @@ async function checkoutPrOrThrow(input: PrCheckoutInput): Promise<PrCheckoutResu
       if (out.ok) checkedOut = true;
       else {
         // A half-written tree is no checkout: nothing may read it as one.
-        rmSync(tree, { recursive: true, force: true });
+        await rm(tree, { recursive: true, force: true });
         problems.push(`could not export ${head.slice(0, 12)} — ${lastLine(out.stderr)}`);
       }
     }

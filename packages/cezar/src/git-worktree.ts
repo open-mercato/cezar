@@ -1,6 +1,7 @@
 import { execFile } from './core/process-launch.ts';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, realpathSync, type Dirent } from 'node:fs';
-import { lstat, readdir, readFile, rm, stat, unlink } from 'node:fs/promises';
+import { lstat, open, readdir, readFile, rm, stat, unlink } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { stripInheritedEndpointEnv } from './core/agent-env.ts';
 import { diskFloorRefusal } from './disk-space.ts';
@@ -250,11 +251,11 @@ export interface WorktreeInfo {
 
 /** Parse `git worktree list --porcelain` without assuming paths contain no spaces. */
 async function registeredWorktrees(repoRoot: string): Promise<RegisteredWorktree[]> {
-  const res = await git(repoRoot, ['worktree', 'list', '--porcelain']);
+  const res = await git(repoRoot, ['worktree', 'list', '--porcelain', '-z'], { timeout: 5_000 });
   if (!res.ok) return [];
   const worktrees: RegisteredWorktree[] = [];
   let current: RegisteredWorktree | undefined;
-  for (const line of res.stdout.split('\n')) {
+  for (const line of res.stdout.split('\0')) {
     if (line.startsWith('worktree ')) {
       if (current) worktrees.push(current);
       current = { path: line.slice('worktree '.length) };
@@ -269,6 +270,22 @@ async function registeredWorktrees(repoRoot: string): Promise<RegisteredWorktree
   }
   if (current) worktrees.push(current);
   return worktrees;
+}
+
+/** Branches as checked out now, including when a task switched away from its original branch. */
+export async function checkedOutWorktreeBranches(repoRoot: string, paths: Iterable<string>): Promise<Map<string, string>> {
+  const branches = new Map<string, string>();
+  for (const wt of await registeredWorktrees(repoRoot)) {
+    if (!wt.prunable && wt.branch?.startsWith('refs/heads/')) {
+      branches.set(canonicalPath(wt.path), wt.branch.slice('refs/heads/'.length));
+    }
+  }
+  const found = new Map<string, string>();
+  for (const path of paths) {
+    const branch = branches.get(canonicalPath(path));
+    if (branch) found.set(path, branch);
+  }
+  return found;
 }
 
 /**
@@ -435,23 +452,68 @@ async function materializeWorktree(
   return {...worktreeInfo(absolutePath, branch, base), materialized: true};
 }
 
+export const DU_TIMEOUT_MS = 15 * 60_000;
+const liveDu = new Set<ChildProcess>();
+let duExitHook = false;
+
+/** A server that exits (restart, update) takes its running `du`s with it instead of orphaning them. */
+function trackDu(child: ChildProcess | undefined): void {
+  if (!child) return;
+  liveDu.add(child);
+  child.once('exit', () => liveDu.delete(child));
+  if (duExitHook) return;
+  duExitHook = true;
+  process.once('exit', killLiveDu);
+}
+
+/** Kill every `du` this process still runs (the exit hook; exported for its test). */
+export function killLiveDu(): number {
+  const killed = liveDu.size;
+  for (const du of liveDu) du.kill('SIGKILL');
+  liveDu.clear();
+  return killed;
+}
+
+const partialDuWarned = new Map<string, string>();
+
+/** A partial `du` undercounts: say why once per folder and reason, not on every 10-minute scan. */
+function warnPartialDu(root: string, stderr: string): void {
+  const reason = stderr.split('\n').find((line) => line.trim())?.trim() ?? 'du exited non-zero';
+  if (partialDuWarned.get(root) === reason) return;
+  partialDuWarned.set(root, reason);
+  console.warn(`[cezar] worktree sizes under ${root} are undercounts: ${reason}`);
+}
+
 /**
- * Best-effort on-disk size of a worktree directory in bytes, via POSIX
- * `du -sk` (kibibytes → bytes). Returns `null` when `du` is unavailable —
- * including all of Windows, where `du` is not a command — or on any error.
- * Never throws and never blocks: worktree retention is count-based, so a null
- * size only blanks the panel's size column, it does not affect reclamation.
+ * Size of `path` in bytes via `du -k -d 1` — ONE scan that also reports each direct child
+ * through `onChild`, so the worktrees folder's single `du` sizes every worktree in it (the panel
+ * once ran one `du` per worktree, and the guard a second full scan). `null` when `du` is missing
+ * (all of Windows), is killed or exceeds `DU_TIMEOUT_MS`. Never throws.
  */
-export function worktreeSizeBytes(path: string): Promise<number | null> {
+export function folderSizeBytes(path: string, onChild?: (child: string, bytes: number) => void): Promise<number | null> {
   return new Promise((resolve) => {
-    execFile('du', ['-sk', path], { encoding: 'utf8', env: stripInheritedEndpointEnv() }, (err, stdout) => {
-      if (err) {
+    const root = path.replace(/\/+$/, '');
+    const child = execFile('du', ['-k', '-d', '1', root], { encoding: 'utf8', env: stripInheritedEndpointEnv(), timeout: DU_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      // `du` exits 1 when one entry is unreadable or vanishes mid-scan, yet prints every other size:
+      // keep those. Only a missing `du` (ENOENT), a timeout/kill or a buffer overflow is unknown.
+      const failed = err && (typeof err.code !== 'number' || err.killed || err.signal);
+      if (failed) {
         resolve(null);
         return;
       }
-      const kib = Number.parseInt(stdout.trim().split(/\s+/)[0] ?? '', 10);
-      resolve(Number.isFinite(kib) ? kib * 1024 : null);
+      if (err) warnPartialDu(root, String(stderr));
+      let total: number | null = null;
+      for (const line of stdout.split('\n')) {
+        const match = /^(\d+)\s+(.+)$/.exec(line);
+        if (!match) continue;
+        const bytes = Number(match[1]) * 1024;
+        const entry = match[2]!.replace(/\/+$/, '');
+        if (entry === root) total = bytes;
+        else onChild?.(entry, bytes);
+      }
+      resolve(total);
     });
+    trackDu(child);
   });
 }
 
@@ -730,9 +792,14 @@ export async function unresolvedConflicts(dir: string, porcelain: string): Promi
     // pattern; unreadable paths (races, symlinks) are skipped, not fatal.
     let text: string;
     try {
-      const full = join(dir, path);
-      if ((await stat(full)).size > MARKER_SCAN_MAX_BYTES) continue;
-      text = await readFile(full, 'utf8');
+      // One handle for the size check and the read, so the file checked is the file read.
+      const handle = await open(join(dir, path), 'r');
+      try {
+        if ((await handle.stat()).size > MARKER_SCAN_MAX_BYTES) continue;
+        text = await handle.readFile('utf8');
+      } finally {
+        await handle.close();
+      }
     } catch {
       continue;
     }
@@ -941,6 +1008,20 @@ export async function syncWithBase(
   return { result: 'failed', error: (merge.stderr || merge.stdout).trim().split('\n')[0] || 'git merge failed' };
 }
 
+/** The commit this task's diff is measured from (`resolveTaskDiffBase`), so the Run tests check
+ *  relates tests to the same diff the Changes tab shows. Null when unsafe, unresolved, or only `HEAD`. */
+export async function worktreeDiffBase(
+  worktreePath: string,
+  baseBranch: string,
+  opts: { taskBranch?: string; runStartedAt?: string } = {},
+): Promise<string | null> {
+  if (!isSafeGitRef(baseBranch)) return null;
+  const { base } = await resolveTaskDiffBase((args) => git(worktreePath, args), baseBranch, opts);
+  if (base === 'HEAD') return null;
+  const sha = await git(worktreePath, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]);
+  return sha.ok && sha.stdout.trim() ? sha.stdout.trim() : null;
+}
+
 /** Paths this task changed vs its base — the SAME anchor `worktreeShortstat` uses (#751), so an
  *  `if` node's "paths changed" and the task's diff numbers never disagree. Null on git failure. */
 export async function worktreeChangedFiles(
@@ -954,6 +1035,68 @@ export async function worktreeChangedFiles(
   const res = await git(worktreePath, ['diff', '--name-only', base]);
   if (!res.ok) return null;
   return res.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
+}
+
+export interface WorktreeFileChange {
+  path: string;
+  /** git's name-status letter (A, M, D, R, …); `?` for an untracked file. */
+  status: string;
+}
+
+/** Like `worktreeChangedFiles`, but never writes: no `add -N`, no optional index locks, so a
+ *  manager can look at a live task's tree. Untracked files come from `ls-files`. Null on git failure. */
+export async function worktreeFileChanges(
+  worktreePath: string,
+  baseBranch: string,
+  opts: { taskBranch?: string; runStartedAt?: string } = {},
+): Promise<{ base: string; head?: string; files: WorktreeFileChange[] } | null> {
+  if (!isSafeGitRef(baseBranch)) return null;
+  const env = { GIT_OPTIONAL_LOCKS: '0' };
+  const run = (args: string[]) => git(worktreePath, args, { env });
+  const { base } = await resolveTaskDiffBase(run, baseBranch, opts);
+  const [diff, untracked, head] = await Promise.all([
+    run(['diff', '--name-status', '-z', '--no-renames', base]),
+    run(['ls-files', '--others', '--exclude-standard', '-z']),
+    run(['rev-parse', 'HEAD']),
+  ]);
+  if (!diff.ok) return null;
+  const files: WorktreeFileChange[] = [];
+  const fields = diff.stdout.split('\0');
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const status = fields[index]!.trim();
+    const path = fields[index + 1]!;
+    if (status && path) files.push({ path, status: status[0]! });
+  }
+  if (untracked.ok) for (const path of untracked.stdout.split('\0')) if (path) files.push({ path, status: '?' });
+  const sha = head.ok ? head.stdout.trim() : '';
+  return { base, ...(sha ? { head: sha } : {}), files };
+}
+
+/** The commit a worktree sits on, or undefined. Read-only (no optional index locks). */
+export async function worktreeHead(worktreePath: string): Promise<string | undefined> {
+  const head = await git(worktreePath, ['rev-parse', 'HEAD'], { env: { GIT_OPTIONAL_LOCKS: '0' } });
+  return head.ok && head.stdout.trim() ? head.stdout.trim() : undefined;
+}
+
+/** A commit of `commitsSince`: enough to tell whether a task made it. */
+export interface CommitOrigin { sha: string; parents: number; committerEmail: string; committedAt: number }
+
+/** The commits `from..to`, oldest first, when `to` descends from `from`; `undefined` when it does not, or git fails. */
+export async function commitsSince(dir: string, from: string, to: string): Promise<CommitOrigin[] | undefined> {
+  const env = { GIT_OPTIONAL_LOCKS: '0' };
+  if (!(await git(dir, ['merge-base', '--is-ancestor', from, to], { env })).ok) return undefined;
+  const log = await git(dir, ['log', '--reverse', '--format=%H%x00%P%x00%ce%x00%ct', `${from}..${to}`], { env });
+  if (!log.ok) return undefined;
+  return log.stdout.split('\n').filter(Boolean).map((line) => {
+    const [sha = '', parents = '', committerEmail = '', at = '0'] = line.split('\0');
+    return { sha, parents: parents.split(' ').filter(Boolean).length, committerEmail, committedAt: Number(at) * 1000 };
+  });
+}
+
+/** The committer email git would write in `dir`; `undefined` without an identity. */
+export async function committerEmail(dir: string): Promise<string | undefined> {
+  const ident = await git(dir, ['var', 'GIT_COMMITTER_IDENT'], { env: { GIT_OPTIONAL_LOCKS: '0' } });
+  return ident.ok ? /<([^>]*)>/.exec(ident.stdout)?.[1] || undefined : undefined;
 }
 
 export async function worktreeShortstat(
@@ -1025,7 +1168,7 @@ export async function pruneOrphans(
   }
   // Dot-prefixed entries are cezar's own, never a run id: a crashed `.cez-deps-*` clone stage goes
   // quietly once its owner is gone, and nothing else there is ever reported as a removed task.
-  for (const entry of entries) if (entry.isDirectory() && isStaleDepsStage(entry.name)) removeStaleDepsStage(join(repoRoot, WORKTREES_DIR, entry.name));
+  for (const entry of entries) if (entry.isDirectory() && isStaleDepsStage(entry.name)) await removeStaleDepsStage(join(repoRoot, WORKTREES_DIR, entry.name));
   const orphans = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !validIds.has(entry.name));
   if (orphans.length === 0) return [];
   // Lazy: config.ts reaches the agent runners, which must not load with this module.

@@ -1,0 +1,204 @@
+/* ============================== phone layout (round 2) ============================== */
+/* Inlined into goals.js at the PHONE marker: the same world, state, actions and scenarios, drawn as stacked screens. */
+const PHONE_MQ = typeof matchMedia === 'function' ? matchMedia('(max-width: 720px)') : null;
+const isPhone = () => window.PROTO_LAYOUT === 'phone' || !!(PHONE_MQ && PHONE_MQ.matches);
+const PHINT = {
+  taskview: 'Open Tasks under the goal’s title and pick “Fix review findings on #2318”. It opens on its changes; the back arrow returns to the list.',
+  single: 'This goal has one task. Open Tasks and pick it to see the changes.',
+  evidence: 'In the reply box, open “See the changes”. The diff opens with the question still below it; the back arrow returns to the chat.',
+  recurring: '“Keep main green” turned white: the smoke test reported. Open the goal, then Tasks, then the smoke test under Recurring.',
+  limit: 'Work hit its limit, so a quiet (i) sits by Delivery’s name. Open it: switch back now, or close it and let the backup carry on.',
+  notify: 'Keep reading this goal. In a moment Docs site turns bold in the workspace list: go back twice to see it. Nothing pops up.',
+  pause: 'Tap Pause under the status line and pick “For an hour”. Updates wait until you resume.',
+  pausegoal: 'The goal’s controls sit in its top bar: ✓ marks it as done, and ⋯ holds its kind, memory and goal settings.',
+  taskchat: 'Open Tasks, pick the running task and write to it. It answers in its Activity.',
+  addproject: 'In the workspace chat, type “Add the storefront-admin repo” and answer in the reply box.',
+  setup: 'In the workspace chat, type “Every morning, summarize open pull requests” and confirm with two taps.',
+  sentence: 'In the workspace chat, type “Make product pages load faster” and choose Start the goal. Its own chat opens; stay to see it plan, work, ask and bring a merge.',
+  route: 'In the workspace chat, type “What did the search profile show?” and choose Post it there.',
+  tour: 'Go back to the workspace list and open Reviews, Notes, Mobile app, Triage and Docs site, then Delivery again.',
+  newws: 'On the workspace list, tap New workspace, pick what it is for and create it. When its first question arrives, its goal turns bold.',
+  settings: 'Tap the settings icon at the top right of the workspace and pick another level.',
+  palette: 'On the workspace list, tap the search icon and type 2318. It opens the task with the changes.',
+  manytasks: '“Keep pull requests reviewed” has run 382 reviews. Tasks keeps to what is running and the latest three; All tasks holds the rest, with filters and search.',
+  reviewtab: 'Open Tasks and pick “Review #424”. Its Review tab shows the result and findings first.',
+  'ar-draft': 'Open Tasks and pick “Review #812”: the summary, then the diff with each comment under its line. Tap “Why?” on the first comment.',
+  'ar-auto': 'Your review of #817 was requested: the job starts a review task that drafts while you watch. Then open Tasks and the job “Find reviews requested from you” under Recurring.',
+  'nt-capture': 'In the workspace chat, type “Pixel weighs 12.4 kg today”. It lands on main in personal/pixel.md.',
+  'nt-calc': 'In the workspace chat, ask “How much do I save if I overpay 2,000 now?”. Say “save it” to write it into finance/mortgage.md.',
+};
+function ptop(back, title, sub, right, need, uc) {
+  return `<div class="ptop">${back ? `<button class="pback ${need ? 'is-need' : ''}" data-act="p-back" data-uc="${uc || 'p-back'}" aria-label="Back to ${esc(back)}">${I('back', 's18')}<span>${esc(back)}</span></button>` : ''}<div class="ptitle-c"><b>${esc(title)}</b>${sub ? `<span>${sub}</span>` : ''}</div><div class="pright">${right || ''}</div></div>`;
+}
+function phoneList() {
+  const goalRow = (m, gid) => { const g = m.goals[gid]; const nd = goalNeeds(m, gid); return `<button class="pgoal sub ${nd ? 'is-need' : g.unread ? 'is-new' : ''} ${g.done ? 'done' : ''}" data-act="goal" data-id="${gid}" data-uc="row-${gid}"${holdAttr(`goal:${m.id}:${gid}`)}><span class="soft" aria-label="${g.kind === 'ongoing' ? 'Recurring' : 'One-off'}">${I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14')}</span><span class="grow"><span class="pg-t">${esc(g.title)}</span>${nd ? `<span class="pg-n you">Next: ${esc(lc(g.next || 'your answer'))}</span>` : ''}</span><span class="soft tm">${esc(g.lastAt || '')}</span></button>`; };
+  const wsIds = W.morder.filter((id) => !W.mgrs[id].closed); const wsDense = wsIds.length > SIDE_DENSE.ws;
+  const rows = wsIds.map((id) => {
+    const m = W.mgrs[id]; const cur = id === S.mgr; const cls = needsMgr(m) ? 'is-need' : unreadMgr(m) ? 'is-new' : '';
+    const row = `<button class="mrow prow-w ${m.desc ? 'wdesc' : 'one'} ${wsDense ? 'dense' : ''} ${cls}" data-act="mgr" data-id="${id}" data-uc="nav-mgr-${id}" aria-current="${cur}"${holdAttr(`ws:${id}`)}>${avatar(wsDense ? 26 : 32, m.color)}<span class="grow"><span class="nm">${esc(m.name)}</span>${m.desc ? `<span class="ln">${esc(m.desc)}</span>` : ''}</span>${I('msg', 's14 soft')}</button>`;
+    if (!cur) return row;
+    const dn = doneGoals(m);
+    const nRows = activeGoals(m).length + (doneGoals(m).length ? 1 : 0);
+    return row + `<div class="pgoals ${nRows > SIDE_DENSE.rows ? 'dense' : ''}">${activeGoals(m).map((gid) => goalRow(m, gid)).join('')}${dn.length ? `<button class="pgoal sub" data-act="done-list" data-uc="nav-done"><span class="soft">${I('check', 's14')}</span><span class="grow"><span class="pg-t">Done</span></span><span class="soft tm">${dn.length}</span></button>` : ''}</div>`;
+  }).join('');
+  const right = `<button class="iconbtn" data-act="palette" data-uc="search" aria-label="Search everything">${I('search')}</button>`;
+  return `<div class="ptop"><span class="ptitle-c">${lockup()}</span><div class="pright">${right}</div></div><div class="scroll pbody"><div class="plist">${rows}${closedFold(true)}</div><button class="mrow prow-w" data-act="new-ws" data-uc="new-ws"><span class="plusav">${I('plus', 's14')}</span><span class="nm">New workspace</span></button></div>`;
+}
+function phoneGoal(m) {
+  const g = m.goals[S.goal]; const ts = goalTasks(m, g.id); const recs = goalRecs(m, g.id);
+  const t = !['chat', 'all', 'tasks'].includes(S.tab) ? m.tasks[S.tab] : null;
+  const others = activeGoals(m).some((x) => x !== g.id && goalNeeds(m, x)) || W.morder.some((id) => id !== m.id && needsMgr(W.mgrs[id]));
+  if (t) {
+    const back = S.prevTab === 'all' ? 'All tasks' : S.prevTab === 'tasks' ? 'Tasks' : g.title;
+    return { html: `${ptop(back, t.t, esc(g.title), '', false, 'tab-close')}${taskView(m, g, t)}`, foot: responseArea(m, g.id, 'task', t) };
+  }
+  if (S.tab === 'all') return { html: `${ptop('Tasks', 'All tasks', esc(g.title), '')}${allTasksView(m, g, ts)}`, foot: responseArea(m, g.id, 'all') };
+  if (S.tab === 'tasks') return { html: `${ptop(g.title, 'Tasks', esc(`${ts.length} ${ts.length === 1 ? 'task' : 'tasks'}${recs.length ? ` · ${recs.length} ${recs.length === 1 ? 'job' : 'jobs'}` : ''}`), '')}<div class="scroll ptasks" data-keep="p-tasks-${g.id}">${rail(m, g, ts, recs)}</div>`, foot: responseArea(m, g.id, 'all') };
+  const menu = S.menu === 'goal' ? goalMenu(m, g, true) : '';
+  const live = ts.filter((x) => LIVE.includes(x.st)).length;
+  const tasksBtn = ts.length || recs.length || g.kind === 'ongoing' ? `<button class="iconbtn ptasks-btn ${g.tabNew ? 'is-new' : ''}" data-act="p-tasks" data-uc="ptab-tasks" aria-label="Tasks: ${ts.length}${live ? `, ${live} running` : ''}" title="Tasks">${I('list', 's14')}<span>Tasks ${ts.length}</span></button>` : '';
+  const right = `${tasksBtn}${g.done ? '' : g.kind === 'ongoing' ? `<button class="iconbtn" data-act="goal-close" data-uc="goal-done" aria-label="Mark goal as done" title="Mark goal as done">${I('check')}</button>` : (() => { const n = leftItems(m, g).filter((x) => !x.done).length; return `<span class="anchor"><button class="iconbtn leftbtn-p ${n ? '' : 'ok'}" data-act="left-open" data-uc="left-open" aria-label="Mark as done, and what’s left${n ? `: ${n}` : ''}" title="What’s left">${I('check')}${n ? `<i class="lf-n">${n}</i>` : ''}</button>${S.menu === 'left' ? leftPop(m, g, leftItems(m, g)) : ''}</span>`; })()}<span class="anchor"><button class="iconbtn" data-act="goal-menu" data-uc="goal-menu" aria-label="More for this goal">${I('more')}</button>${menu}</span>`;
+  const nd = goalNeeds(m, g.id);
+  const kind = I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14');
+  return { html: `${ptop('Goals', g.title, `${kind} ${g.kind === 'ongoing' ? 'Recurring' : 'One-off'}`, right, others)}<div class="conv" data-keep="conv-${g.id}">${g.chat.map((c) => msgHTML(m, c)).join('')}</div>`, foot: responseArea(m, g.id, 'goal') };
+}
+/* The app's bottom bar (PhoneBottomBar): For you · Tasks · Manager · More, Manager the default here. For you's badge counts Decide + Try it rows (10 Dec). */
+function phoneBar() {
+  const cl = VIEW === 'classic'; const n = cl ? W.morder.reduce((a, id) => a + loudDecs(W.mgrs[id]).length, 0) : fyCount();
+  const tab = (k, label, icon, extra) => `<button class="pbar-i ${S.ptab === k ? 'on' : ''}" data-act="p-tab" data-v="${k}" data-uc="pbar-${k === 'now' ? 'foryou' : k}"${holdAttr(`tab:${k}`)} ${S.ptab === k ? 'aria-current="page"' : ''}${extra || ''}>${I(icon, 's20')}<span>${label}</span>${k === 'now' && n ? `<b class="pbar-n" aria-hidden="true">${n > 99 ? '99+' : n}</b>` : ''}${k === 'manager' && n && S.ptab !== 'manager' ? '<i class="pbar-dot" aria-hidden="true"></i>' : ''}${k === 'more' && hasUpdate() ? '<i class="udot pbar-u" aria-hidden="true"></i>' : ''}</button>`;
+  return `<nav class="pbar" aria-label="App">${tab('now', cl ? 'Now' : 'For you', 'cdot', n ? ` aria-label="${cl ? 'Now' : 'For you'}, ${n} ${n === 1 ? 'thing needs' : 'things need'} you"` : '')}${tab('tasks', 'Tasks', 'lchecks')}${tab('manager', 'Manager', 'bot')}${tab('more', 'More', 'more')}</nav>`;
+}
+function phoneTasks() {
+  const all = W.morder.flatMap((id) => Object.values(W.mgrs[id].tasks).map((t) => ({ m: W.mgrs[id], t })));
+  const ts = ({ t }) => taskState(t);
+  const liveT = all.filter((x) => ['running', 'queued'].includes(ts(x)));
+  const wait = all.filter((x) => ['you', 'failed'].includes(ts(x)));
+  const recent = all.filter((x) => ['done', 'cancelled', 'closed'].includes(ts(x)) && !x.t.day).sort((a, b) => b.t.ord - a.t.ord).slice(0, 12);
+  const row = ({ m, t }) => { const p = t.pr && m.prs[t.pr]; return `<div class="ritem" role="button" tabindex="0" data-act="p-open-task" data-id="${m.id}:${t.id}" data-uc="ptask-${t.id}"${holdAttr(`task:${m.id}:${t.id}`)}>${tdotH(t)}<span class="grow"><span class="rt">${esc(t.t)}</span><span class="sub">${p ? prChip(p) : ''}${isReview(t) ? vdPill(t) : ''}<span>${esc(m.name)} · ${tlabel(t)} ${esc(t.at)}</span></span></span></div>`; };
+  const sec = (h, list) => (list.length ? `<div class="rsec"><h4>${h} <span class="cnt">${list.length}</span></h4>${list.map(row).join('')}</div>` : '');
+  const tf = S.tfilter || '';
+  return `${ptop('', 'Tasks', tf ? `${tf === 'running' ? 'In progress' : 'Waiting on you'} · <button class="linkbtn" data-act="h-tfilter" data-v="" data-uc="tasks-all">all</button>` : 'Across your workspaces', legendBtn('phone'))}<div class="scroll pbody rail ptasks-all" data-keep="p-tasks-all">${!tf || tf === 'running' ? sec('In progress', liveT) : ''}${!tf || tf === 'waiting' ? sec('Waiting on you or failed', wait) : ''}${!tf ? sec('Finished today', recent) : ''}</div>`;
+}
+function phoneMore() {
+  const m = M() || { name: 'this workspace' };
+  const real = (act, label, icon, uc) => `<button class="pmore" data-act="${act}" data-uc="${uc}">${I(icon, 's18')}<span class="grow">${label}</span>${I('chev', 's14 soft')}</button>`;
+  const ph = (label, icon) => `<div class="pmore ph">${I(icon, 's18')}<span class="grow">${label}</span><span class="soft small">Not in this prototype</span></div>`;
+  const u = UPD(); const th = S.theme || 'dark';
+  const ver = `<button class="pmore" data-act="version" data-uc="more-version">${I('refresh', 's18')}<span class="grow">cezar <span class="mono">v${u.cur}</span></span>${u.latest ? `<span class="upd"><i class="udot static"></i>v${u.latest} available</span>` : '<span class="soft small">Up to date</span>'}</button>`;
+  const theme = `<div class="plab">Theme</div><div class="mp-theme" role="radiogroup" aria-label="Theme">${[['system', 'System', 'monitor'], ['dark', 'Dark', 'moon'], ['light', 'Light', 'sun']].map(([v, l, ic]) => `<button role="radio" aria-checked="${th === v}" data-act="theme" data-v="${v}" data-uc="theme-${v}">${I(ic, 's18')}<span>${l}</span></button>`).join('')}</div>`;
+  return `${ptop('', 'More', '', '')}<div class="scroll pbody">${viewItem().replace('class="mp-view"', 'class="pmore mp-view"').replace('data-uc="menu-classic"', 'data-uc="more-view"')}<div class="plab">This machine</div>${meters()}${real('gsettings', `Agents and accounts${anySignedIn() ? '' : ' <span class="upd"><i class="udot static warn"></i>none signed in</span>'}`, 'bot', 'more-agents').replace('data-act="gsettings"', 'data-act="gsettings" data-v="agents"')}${real('palette', 'Search everything', 'search', 'more-search')}${M() ? real('p-settings', `Settings for ${esc(m.name)}`, 'set', 'more-settings') : ''}${M() ? `<span class="anchor pmore-anchor"><button class="pmore" data-act="addrepo-menu" data-v="more-add-repo" data-uc="more-add-repo" aria-haspopup="menu">${I('plus', 's18')}<span class="grow">Add a repo to ${esc(m.name)}</span>${I('chev', 's14 soft')}</button>${S.menu === 'addrepo:more-add-repo' ? addRepoMenu() : ''}</span>` : ''}${real('gsettings', 'Global settings', 'gear', 'more-gsettings')}${real('new-ws', 'New workspace', 'plus', 'more-new-ws')}${phoneLink(true).replace('data-act="gsettings"', 'data-act="gsettings" data-v="phone"')}${real('toast', 'Tools', 'wrench', 'more-tools').replace('data-act="toast"', 'data-act="toast" data-v="In cezar this opens Tools: terminal, logs and diagnostics."')}${ver}${theme}</div>`;
+}
+function phoneView() { return phoneView0() + holdSheet(); }
+function phoneView0() {
+  const m = M(); let html, foot = '';
+  const bar = S.view === 'settings' && S.ptab === 'manager' ? '' : holdHint() + phoneBar();
+  if (S.ptab === 'now') return `<div class="pscreen">${phoneForYou()}</div>${bar}`;
+  if (S.ptab === 'tasks') return `<div class="pscreen">${phoneTasks()}</div>${bar}`;
+  if (S.ptab === 'more') return `<div class="pscreen">${phoneMore()}</div>${bar}`;
+  if (S.view === 'gsettings') return `<div class="pscreen">${ptop('Back', 'Global settings', '', '')}<div class="scroll pbody">${gsettingsPage(true)}</div></div>`;
+  if (S.pList) html = phoneList();
+  else if (S.view === 'settings') html = `${ptop(m.name, 'Settings', '', '')}${settingsPage()}`;
+  else if (S.view === 'done') html = `${ptop(m.name, 'Done goals', '', '')}${doneList(m, true)}`;
+  else if (S.view === 'goal') { const r = phoneGoal(m); html = r.html; foot = r.foot; }
+  else if (S.view === 'wschat') { html = `${ptop(S.wcBack && S.wcBack.view === 'goal' ? 'Goal' : m.name, 'Workspace chat', '<span class="wc-lede">Say what you need; I propose where it goes.</span>', `<button class="iconbtn" data-act="wc-search" data-uc="wc-search" aria-label="Search this chat">${I('search')}</button>`, false, 'wc-back-p')}${wcSwitch()}${wcSearchBar(m)}${wcStream(m)}`; foot = wcCompose(m); }
+  else if (S.view === 'workflows') html = `${ptop(m.name, 'Workflows', '', '')}${wfListPage(true)}`;
+  else if (S.view === 'routines') html = `${ptop(m.name, 'Routines', '', '')}${routinesPage(true)}`;
+  else if (S.view === 'newgoal') html = `${ptop(m.name, 'New goal', '', '')}${newGoalPage(true)}`;
+  else { const r = phoneWsOverview(m); html = r.html; foot = r.foot; }
+  return `<div class="pscreen">${html}${foot ? `<div class="gcompose pfoot">${foot}</div>` : ''}</div>${bar}`;
+}
+function phoneTab(v) {
+  if (v === 'manager' && S.ptab === 'manager') { if (S.view === 'goal' && S.tab !== 'chat') S.tab = 'chat'; else S.pList = true; }
+  S.ptab = v; S.drawer = []; S.menu = null;
+}
+function phoneBack() {
+  if (S.view === 'gsettings') { gsBack(); return; }
+  if (S.pList) return;
+  if (S.view === 'goal') {
+    if (S.tab === 'all') { S.tab = 'tasks'; return; }
+    if (S.tab === 'tasks') { S.tab = 'chat'; S.forceBottom = true; return; }
+    if (S.tab !== 'chat') { S.tab = S.prevTab || 'chat'; S.prevTab = S.tab === 'all' ? 'tasks' : null; S.forceBottom = S.tab === 'chat'; return; }
+    go('home'); S.pList = true; return;
+  }
+  if (S.view === 'settings') { go('home'); return; }
+  if (S.view === 'newgoal') { S.ng = null; go('home'); return; }
+  if (S.view === 'wschat') { wcBack(); return; }
+  if (S.view === 'routines' || S.view === 'workflows') { go('home'); return; }
+  if (S.view === 'home' && S.pws) { S.pws = false; return; }
+  if (S.view === 'done') { go('home'); S.pList = true; return; }
+  S.pList = true; S.drawer = []; S.menu = null;
+}
+/* Test helper: makes a desktop control reachable on the phone the way a person would, by tapping back or Tasks. */
+function reveal(uc) {
+  const vis = () => [...document.querySelectorAll(`#proto [data-uc="${uc}"]`)].some((e) => e.getClientRects().length > 0);
+  if (!isPhone() || vis()) return true;
+  if (S.ptab !== 'manager') { S.ptab = 'manager'; render(); if (vis()) return true; }
+  const m = M();
+  if (S.view === 'goal') {
+    const tid = uc.replace(/^(tab-|rail-task-)/, '');
+    if (/^(rail-|toggle-|at-|tab-)/.test(uc) && uc !== 'tab-chat' && uc !== 'tab-close') {
+      if (uc === 'tab-all') { act({ dataset: { act: 'p-tasks' } }); return vis(); }
+      if (S.tab !== 'tasks' && !(uc.startsWith('at-') && S.tab === 'all')) { phoneToTasks(); if (vis()) return true; }
+      if (uc.startsWith('tab-') && m.tasks[tid]) { act({ dataset: { act: 'tab', v: tid } }); return 'done'; }
+    }
+    if (uc === 'tab-close') { phoneBack(); render(); return true; }
+    if (uc === 'tab-chat') { for (let i = 0; i < 3 && S.tab !== 'chat'; i++) phoneBack(); render(); return 'done'; }
+  }
+  if (uc === 'nav-home' || uc === 'settings' || uc === 'ws-projects' || uc === 'ws-chat') { if (S.view !== 'home' || S.pList) go('home'); render(); return vis() || true; }
+  for (let i = 0; i < 4 && !vis(); i++) { if (S.pList) break; phoneBack(); render(); }
+  return vis();
+}
+function phoneToTasks() { S.tab = 'tasks'; S.prevTab = null; render(); }
+/* ============================== phone navigation (round 3i) ============================== */
+/* Tap opens, press and hold (450 ms, as the app's tab quick actions) shows that thing's actions, on tabs and rows
+ * alike, on the app's tab bar: the phone's one navigation model (chosen 30 Nov). */
+let HOLD_SEEN = false;
+try { HOLD_SEEN = localStorage.getItem('cezar-proto-hold-seen') === '1'; } catch (e) { HOLD_SEEN = false; }
+function seenHold() { HOLD_SEEN = true; try { localStorage.setItem('cezar-proto-hold-seen', '1'); } catch (e) { /* sandboxed */ } }
+function holdHint() {
+  if (HOLD_SEEN) return '';
+  return `<div class="hhint" role="note" data-uc="hold-hint">${I('info', 's14')}<span class="grow">Tip: press and hold a tab, goal, workspace or task for its shortcuts.</span><button class="linkbtn" data-act="hold-hint-x" data-uc="hold-hint-x">Got it</button></div>`;
+}
+const holdAttr = (key) => ` data-hold="${key}"`;
+function holdItems(key) {
+  const [k, a, b] = key.split(':');
+  const it = (act, icon, label, uc, extra) => `<button data-act="${act}" data-uc="${uc}"${extra || ''}>${I(icon, 's16')}<span class="grow">${label}</span></button>`;
+  const ws = M(); const all = W.morder.map((id) => W.mgrs[id]);
+  if (k === 'tab' && a === 'now') {
+    const first = all.flatMap((m) => loudDecs(m).map((d) => [m, d]))[0];
+    return { t: 'For you', b: `${first ? it('p-open-dec', 'cdot', 'Answer the next one', 'h-next', ` data-id="${first[0].id}:${first[1].id}"`) : ''}${all.filter((m) => loudDecs(m).length).map((m) => it('h-scope', 'home', `Only ${esc(m.name)} <span class="soft">${loudDecs(m).length}</span>`, `h-scope-${m.id}`, ` data-v="${m.id}"`)).join('')}${S.nowScope ? it('h-scope', 'list', 'Every workspace', 'h-scope-all', ' data-v=""') : ''}` };
+  }
+  if (k === 'tab' && a === 'tasks') {
+    const ts = all.flatMap((m) => Object.values(m.tasks));
+    return { t: 'Tasks', b: [['running', 'Running', ts.filter((t) => t.st === 'running').length], ['waiting', 'Waiting for you', ts.filter((t) => t.st === 'waiting' || t.st === 'failed').length], ['', 'Everything', 0]].map(([v, l, n]) => it('h-tfilter', v ? 'lchecks' : 'list', `${l}${n ? ` <span class="soft">${n}</span>` : ''}`, `h-tasks-${v || 'all'}`, ` data-v="${v}"`)).join('') };
+  }
+  if (k === 'tab' && a === 'manager') {
+    const recent = ws ? activeGoals(ws).slice(0, 3) : [];
+    return { t: ws ? ws.name : 'Manager', b: `${ws ? it('new-goal', 'plus', `New goal in ${esc(ws.name)}`, 'h-new-goal') : ''}${recent.map((gid) => it('h-goal', ws.goals[gid].kind === 'ongoing' ? 'repeat' : 'target', esc(ws.goals[gid].title), `h-goal-${gid}`, ` data-v="${ws.id}:${gid}"`)).join('')}<div class="ph">Switch workspace</div>${all.map((m) => it('h-ws', 'home', `${esc(m.name)}${needsMgr(m) ? ' <span class="nb">•</span>' : ''}`, `h-ws-${m.id}`, ` data-v="${m.id}"`)).join('')}${it('new-ws', 'plus', 'New workspace', 'h-new-ws')}` };
+  }
+  if (k === 'tab' && a === 'more') {
+    return { t: 'More', b: `${it('gsettings', 'bot', 'Agents and accounts', 'h-agents', ' data-v="agents"')}${it('gsettings', 'gear', 'Global settings', 'h-gsettings')}${it('set-view', 'list', VIEW === 'classic' ? 'Back to Manager · Preview' : 'Switch to Classic', 'h-view', ` data-v="${VIEW === 'classic' ? 'manager' : 'classic'}"`)}` };
+  }
+  if (k === 'goal') {
+    const m = W.mgrs[a]; const g = m && m.goals[b]; if (!g) return null;
+    return { t: g.title, b: `${it('h-goal', 'chev', 'Open', 'h-open', ` data-v="${a}:${b}"`)}${it('h-goal-tasks', 'list', 'Its tasks', 'h-goal-tasks', ` data-v="${a}:${b}"`)}${g.done ? it('h-goal-reopen', 'refresh', 'Reopen', 'h-reopen', ` data-v="${a}:${b}"`) : it('h-goal-done', 'check', 'Mark goal as done', 'h-done', ` data-v="${a}:${b}"`)}${it('h-goal-mem', 'msg', 'Memory', 'h-memory', ` data-v="${a}:${b}"`)}${it('h-goal-set', 'set', 'Goal settings', 'h-goal-settings', ` data-v="${a}:${b}"`)}` };
+  }
+  if (k === 'ws') {
+    const m = W.mgrs[a]; if (!m) return null;
+    return { t: m.name, b: `${it('h-ws', 'msg', 'Open the workspace chat', 'h-ws-open', ` data-v="${a}"`)}${it('h-ws-new', 'plus', 'New goal here', 'h-ws-new', ` data-v="${a}"`)}${it('h-ws-set', 'set', 'Workspace settings', 'h-ws-settings', ` data-v="${a}"`)}${m.paused ? it('h-ws-resume', 'play', 'Resume', 'h-ws-resume', ` data-v="${a}"`) : it('h-ws-pause', 'pause', 'Pause for an hour', 'h-ws-pause', ` data-v="${a}"`)}` };
+  }
+  if (k === 'task') {
+    const m = W.mgrs[a]; const t = m && m.tasks[b]; if (!t) return null;
+    return { t: t.t, b: `${it('p-open-task', 'chev', 'Open', 'h-task-open', ` data-id="${a}:${b}"`)}${it('h-task-goal', 'target', 'Open its goal', 'h-task-goal', ` data-v="${a}:${b}"`)}${it('toast', 'ext', 'Open full task', 'h-task-full', ' data-v="In cezar this opens the full task: its whole thread, diff and files."')}${t.st === 'running' ? it('h-task-stop', 'x', 'Stop', 'h-task-stop', ` data-v="${a}:${b}"`) : ''}` };
+  }
+  if (k === 'now') {
+    const m = W.mgrs[a]; const d = m && m.decs[b]; if (!d) return null; const g = G(m, d.goal);
+    return { t: d.kind === 'send' ? chatQ(m, d) : d.q, b: `${it('p-open-dec', 'chev', 'Open', 'h-now-open', ` data-id="${a}:${b}"`)}${g && d.goal !== '__ws' ? it('h-goal', 'target', `Open “${esc(cut(g.title, 30))}”`, 'h-now-goal', ` data-v="${a}:${d.goal}"`) : ''}${d.kind === 'question' && !d.noDelegate ? it('h-delegate', 'zap', 'Let the manager decide', 'h-delegate', ` data-v="${a}:${b}"`) : ''}` };
+  }
+  return null;
+}
+function holdSheet() {
+  if (!S.hold) return '';
+  const h = holdItems(S.hold); if (!h) return '';
+  return `<div class="hscrim" data-act="hold-close"></div><div class="hsheet" role="menu" aria-label="${esc(h.t)} shortcuts" data-uc="hold-sheet"><div class="hs-h">${esc(cut(h.t, 60))}</div>${h.b}</div>`;
+}

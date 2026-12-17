@@ -14,7 +14,7 @@ import {
   uniqueBranchName,
   worktreeChangedPaths,
   worktreeShortstat,
-  worktreeSizeBytes,
+  folderSizeBytes,
 } from './git-worktree.ts';
 
 const run = promisify(execFile);
@@ -91,16 +91,18 @@ describe('parseShortstat', () => {
   });
 });
 
-describe('worktreeSizeBytes (#483)', () => {
-  it('returns a positive byte count for a real directory', async () => {
+describe('folderSizeBytes (#483)', () => {
+  it('returns a positive byte count for a real directory and reports each direct child', async () => {
     const repo = await fixtureRepo('cez-du-');
-    const size = await worktreeSizeBytes(repo);
+    const children = new Map<string, number>();
+    const size = await folderSizeBytes(repo, (child, bytes) => children.set(child, bytes));
     expect(size).not.toBeNull();
     expect(size!).toBeGreaterThan(0);
+    expect(children.get(join(repo, '.git'))).toBeGreaterThan(0);
   });
 
   it('degrades to null for a path that does not exist (du errors)', async () => {
-    expect(await worktreeSizeBytes(join(tmpdir(), 'cez-du-nope-does-not-exist-12345'))).toBeNull();
+    expect(await folderSizeBytes(join(tmpdir(), 'cez-du-nope-does-not-exist-12345'))).toBeNull();
   });
 });
 

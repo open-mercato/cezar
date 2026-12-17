@@ -45,9 +45,10 @@ import {
   type AttachmentsChangeReason,
   type PendingAttachment,
 } from './composer-attachments'
+import { AttachmentPreviewDialog } from './attachment-preview'
 import { releaseStaged, sendWithStaged, stageAttachment } from './attachment-staging'
 import { ComposerOptions, type ComposerOptionRow, type ComposerOptionSummary } from './composer-options'
-import { applyCompletion, detectTrigger, type TriggerState } from './composer-text'
+import { applyCompletion, detectTrigger, insertMarkdownQuote, type TriggerState } from './composer-text'
 import { formatElapsed, useDictation } from './dictation'
 import { dictationLanguageOptions, useDictationLanguage } from './dictation-language'
 
@@ -74,7 +75,7 @@ export interface ComposerProps {
    * completions, the optimistic clear, the on-error restore — flows through `onValueChange`.
    */
   value?: string
-  onValueChange?: (text: string) => void
+  onValueChange?: (text: string, reason?: 'restore') => void
   /**
    * Controlled attachments (pass BOTH or neither) — the exact mirror of the text seam above, and
    * it must stay that way: both hosts need the images to survive navigation with the text — the
@@ -86,6 +87,8 @@ export interface ComposerProps {
    */
   images?: PendingAttachment[]
   onImagesChange?: (images: PendingAttachment[], reason: AttachmentsChangeReason) => void
+  /** Identity of the draft when the same chat can remount its composer during a send. */
+  draftKey?: string
   /** Focus the textarea on mount — the /new hero, where typing is the whole point of arriving. */
   autoFocus?: boolean
   /**
@@ -182,16 +185,19 @@ export interface ComposerOptionsConfig {
   summary?: readonly ComposerOptionSummary[]
 }
 
-/** The imperative seam a host needs when it wants to write INTO the draft the composer owns —
- *  today only the /new prompt-template menu (#413 follow-up), which must land a snippet at the
- *  caret the same way the GitHub/Inbox composers do with their own textarea refs. */
+/** Insertions into the composer's draft use its textarea's caret and restore focus. */
 export interface ComposerHandle {
   /** Insert `snippet` at the caret, blank-line separated (`insertTemplate`), then refocus with
    *  the caret parked right after it. */
   insertAtCaret: (snippet: string) => void
+  insertQuote: (excerpt: string) => boolean
+  focusAt: (caret: number) => void
 }
 
 const QUICK_REPLIES: Record<string, string> = { KeyA: 'Yes, approved.', KeyC: 'Continue.' }
+
+type RestoreDraft = (text: string, attachments: PendingAttachment[]) => void
+const draftRestorers = new Map<string, { restore: RestoreDraft; mounted: boolean; pending: number }>()
 
 /** Every scrolled ancestor with its scrollTop, so the autosize pass can put them back. */
 function scrollAncestors(el: HTMLElement): Array<[Element, number]> {
@@ -208,6 +214,7 @@ export function Composer({
   onValueChange,
   images: controlledImages,
   onImagesChange,
+  draftKey,
   autoFocus = false,
   draftItems,
   footerStart,
@@ -241,10 +248,12 @@ export function Composer({
   textRef.current = text
   const onValueChangeRef = useRef(onValueChange)
   onValueChangeRef.current = onValueChange
-  const setText = useCallback((next: string | ((current: string) => string)) => {
+  const setText = useCallback((next: string | ((current: string) => string), reason?: 'restore') => {
     const resolved = typeof next === 'function' ? next(textRef.current) : next
+    textRef.current = resolved
     setInternalText(resolved)
-    onValueChangeRef.current?.(resolved)
+    if (reason) onValueChangeRef.current?.(resolved, reason)
+    else onValueChangeRef.current?.(resolved)
   }, [])
   // Optionally controlled, on the same terms as the text above: `controlledImages` (when given)
   // shadows the internal state and every write is mirrored to both.
@@ -286,7 +295,10 @@ export function Composer({
   const dragDepth = useRef(0)
   // The thumbnail to focus once a removal has re-rendered the row (-1: the field).
   const pendingThumbFocus = useRef<number | null>(null)
+  const [previewing, setPreviewing] = useState<PendingAttachment | null>(null)
+  const previewTrigger = useRef<HTMLElement | null>(null)
   const pendingCaretRef = useRef<number | null>(null)
+  const quoteCaretRef = useRef<number | null>(null)
   const menuItemRefs = useRef<Map<string, HTMLElement>>(new Map())
 
   const skills = useSkills(autocompleteSkills && slashCommands === undefined && skillsWanted)
@@ -317,6 +329,25 @@ export function Composer({
         setText(result.text)
         pendingCaretRef.current = result.caret
         el?.focus()
+      },
+      insertQuote: (excerpt: string) => {
+        const el = textareaRef.current
+        if (!el || el.disabled) return false
+        const caret = quoteCaretRef.current ?? el.selectionStart
+        const draft = textRef.current
+        const next = insertMarkdownQuote(draft, Math.min(caret, draft.length), excerpt)
+        quoteCaretRef.current = next.caret
+        pendingCaretRef.current = next.caret
+        setText(next.text)
+        setTrigger(null)
+        el.focus()
+        return true
+      },
+      focusAt: (caret: number) => {
+        const el = textareaRef.current
+        el?.focus()
+        el?.setSelectionRange(caret, caret)
+        quoteCaretRef.current = caret
       },
     }),
     [setText],
@@ -488,6 +519,11 @@ export function Composer({
   const onDrop = (event: DragEvent) => {
     dragDepth.current = 0
     setDragging(false)
+    // The preview dialog is portalled but still bubbles here through React: a drop on it attaches nothing.
+    if (previewing) {
+      event.preventDefault()
+      return
+    }
     const files = [...(event.dataTransfer?.files ?? [])]
     if (files.length === 0) return
     event.preventDefault()
@@ -526,6 +562,30 @@ export function Composer({
 
   // ---- submit --------------------------------------------------------------------------------
 
+  const restoreDraft = useCallback<RestoreDraft>((messageText, messageImages) => {
+    // Put the failed message in front of anything typed since it went out.
+    setText((current) => (current === '' ? messageText : `${messageText}\n${current}`), 'restore')
+    const restored = imagesRef.current.reduce((list, attachment) => {
+      const next = appendAttachment(list, attachment)
+      if (!next) toast(`“${attachment.name}” removed — the restored message fills the attachment limit`, { tone: 'danger' })
+      return next ?? list
+    }, messageImages)
+    setImages(restored, 'restore')
+  }, [setImages, setText])
+
+  useLayoutEffect(() => {
+    if (draftKey === undefined) return
+    const entry = draftRestorers.get(draftKey) ?? { restore: restoreDraft, mounted: true, pending: 0 }
+    entry.restore = restoreDraft
+    entry.mounted = true
+    draftRestorers.set(draftKey, entry)
+    return () => {
+      if (entry.restore !== restoreDraft) return
+      entry.mounted = false
+      if (entry.pending === 0) draftRestorers.delete(draftKey)
+    }
+  }, [draftKey, restoreDraft])
+
   const send = useCallback(
     async (
       messageText: string,
@@ -536,6 +596,8 @@ export function Composer({
       const body = messageText.trim()
       if (disabled || submitDisabled || busy) return
       if (body === '' && messageImages.length === 0 && !allowEmptySubmit) return
+      const draft = restoreOnError && draftKey !== undefined ? draftRestorers.get(draftKey) : undefined
+      if (draft) draft.pending += 1
       setBusy(true)
       try {
         // `meta` only when there is something to say, so an ordinary send keeps its two-argument call.
@@ -549,25 +611,19 @@ export function Composer({
         // The queued follow-up would overtake the message that failed; let the user re-send both.
         setQueued(false)
         if (restoreOnError) {
-          // The optimistic clear already happened — put the message back, in front of anything
-          // typed since, so nothing the user wrote is lost.
-          setText((current) => (current === '' ? messageText : `${messageText}\n${current}`))
-          // Outside the updater (StrictMode double-invokes it): what was attached since the send
-          // goes back behind the message's own, within both caps — and a drop is said, not silent.
-          const dropped: PendingAttachment[] = []
-          const restored = imagesRef.current.reduce((list, a) => {
-            const next = appendAttachment(list, a)
-            if (!next) dropped.push(a)
-            return next ?? list
-          }, messageImages)
-          for (const a of dropped) toast(`“${a.name}” removed — the restored message fills the attachment limit`, { tone: 'danger' })
-          setImages(restored)
+          // A mode or thread switch may have left another composer editing this draft.
+          const restore = draft?.restore ?? restoreDraft
+          restore(messageText, messageImages)
         }
       } finally {
+        if (draft && draftKey !== undefined) {
+          draft.pending -= 1
+          if (draft.pending === 0 && !draft.mounted) draftRestorers.delete(draftKey)
+        }
         setBusy(false)
       }
     },
-    [allowEmptySubmit, busy, disabled, submitDisabled, onSubmit],
+    [allowEmptySubmit, busy, disabled, submitDisabled, onSubmit, draftKey, restoreDraft],
   )
 
   const submitDraft = useCallback(() => {
@@ -870,11 +926,18 @@ export function Composer({
         textareaClassName,
       )}
       onChange={(event) => {
+        quoteCaretRef.current = event.currentTarget.selectionStart
         setText(event.target.value)
         syncTrigger()
       }}
       onKeyDown={onKeyDown}
-      onSelect={syncTrigger}
+      onBlur={(event) => {
+        if (window.getSelection()?.isCollapsed !== false) quoteCaretRef.current = event.currentTarget.selectionStart
+      }}
+      onSelect={(event) => {
+        if (window.getSelection()?.isCollapsed !== false) quoteCaretRef.current = event.currentTarget.selectionStart
+        syncTrigger()
+      }}
       onPaste={onPaste}
     />
   )
@@ -889,7 +952,7 @@ export function Composer({
           onDrop={onDrop}
           onDragOver={(event) => event.preventDefault()}
           onDragEnter={(event) => {
-            if (!acceptsDrop || !carriesFiles(event)) return
+            if (!acceptsDrop || previewing || !carriesFiles(event)) return
             dragDepth.current += 1
             setDragging(true)
           }}
@@ -926,44 +989,60 @@ export function Composer({
             <div data-slot="composer-thumbs" className="flex flex-wrap items-center gap-2 px-4 pt-3">
               {draftItems}
               {images.map((attachment, index) => (
-                <button
-                  key={`${attachment.name}-${index}`}
-                  type="button"
-                  data-slot="composer-thumb"
-                  aria-label={`Remove ${attachment.name}`}
-                  title="Remove"
-                  className={cn(
-                    'group relative overflow-hidden rounded-md border border-border',
-                    attachment.isImage
-                      ? 'size-12'
-                      : 'flex h-12 max-w-[200px] items-center gap-1.5 bg-muted/40 px-2.5 text-xs text-muted-foreground no-hover:pr-6',
-                  )}
-                  onClick={(event) => removeAttachment(index, event.currentTarget)}
-                >
-                  {/* An image previews; a file (#950) has nothing to look at, so it gets its own
-                      name instead — the one place the user's filename is used at all. */}
-                  {attachment.isImage ? (
-                    <img src={attachment.preview} alt="" className="size-full object-cover" />
-                  ) : (
-                    <>
-                      <PaperclipIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                      <span className="truncate">{attachment.name}</span>
-                    </>
-                  )}
-                  <span className="absolute inset-0 hidden items-center justify-center bg-background/70 group-hover:flex group-focus-visible:flex no-hover:group-hover:hidden">
-                    <XIcon aria-hidden="true" className="size-4" />
-                  </span>
-                  {/* No hover to reveal the ✕ on a touch screen: a corner badge says a tap removes it. */}
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-0.5 right-0.5 hidden size-4 items-center justify-center rounded-full bg-foreground/75 text-background no-hover:flex"
+                <div key={`${attachment.name}-${index}`} className="group/thumb relative">
+                  {/* A click opens the attachment; removing it is the corner ✕ alone. */}
+                  <button
+                    type="button"
+                    data-slot="composer-thumb-open"
+                    aria-label={`Preview ${attachment.name}`}
+                    title={attachment.name}
+                    className={cn(
+                      'overflow-hidden rounded-md border border-border outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
+                      attachment.isImage
+                        ? 'block size-12 cursor-zoom-in'
+                        : 'flex h-12 max-w-[200px] items-center gap-1.5 bg-muted/40 pr-6 pl-2.5 text-xs text-muted-foreground',
+                    )}
+                    onClick={(event) => {
+                      previewTrigger.current = event.currentTarget
+                      setPreviewing(attachment)
+                    }}
                   >
-                    <XIcon className="size-3" />
-                  </span>
-                </button>
+                    {/* An image shows a thumbnail; a file (#950) shows its own name instead. */}
+                    {attachment.isImage ? (
+                      <img src={attachment.preview} alt="" className="size-full object-cover" />
+                    ) : (
+                      <>
+                        <PaperclipIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                        <span className="truncate">{attachment.name}</span>
+                      </>
+                    )}
+                  </button>
+                  {/* Shown, and clickable, only on hover or focus, so a click near the corner never
+                      removes an attachment unseen; always on a touch screen, which has no hover.
+                      The hit target is 24 px around a 20 px badge. */}
+                  <button
+                    type="button"
+                    data-slot="composer-thumb"
+                    aria-label={`Remove ${attachment.name}`}
+                    title="Remove"
+                    className="group/remove pointer-events-none absolute -top-2 -right-2 flex size-6 items-center justify-center rounded-full opacity-0 outline-none group-focus-within/thumb:pointer-events-auto group-focus-within/thumb:opacity-100 group-hover/thumb:pointer-events-auto group-hover/thumb:opacity-100 no-hover:pointer-events-auto no-hover:opacity-100"
+                    onClick={(event) => removeAttachment(index, event.currentTarget)}
+                  >
+                    <span className="flex size-5 items-center justify-center rounded-full border border-border bg-background text-foreground shadow-sm group-hover/remove:bg-muted group-focus-visible/remove:ring-[3px] group-focus-visible/remove:ring-ring/50">
+                      <XIcon aria-hidden="true" className="size-3" />
+                    </span>
+                  </button>
+                </div>
               ))}
             </div>
           ) : null}
+          <AttachmentPreviewDialog
+            attachment={previewing}
+            onOpenChange={(open) => { if (!open) setPreviewing(null) }}
+            // Back to the field where Esc-and-keep-typing is the norm; to the thumbnail on a touch
+            // screen, where focusing the field would raise the keyboard.
+            returnFocusTo={() => (newlineOnEnter ? previewTrigger.current : textareaRef.current)}
+          />
 
           {compact ? (
             <div data-slot="composer-compact-row" className="flex flex-wrap items-end gap-1.5 p-2 md:flex-nowrap md:gap-1 md:px-1.5 md:py-1">

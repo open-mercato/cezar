@@ -2839,6 +2839,25 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     expect(assistantText.some((text) => text.includes('I wrote CEZ:ASK {"questions":[]} by mistake'))).toBe(true);
   }, 30_000);
 
+  // Review of #2616: a task run used to raise only the last stacked card, and a broken middle
+  // line or a `CEZ:ASK` inside a question's own text lost the cards above it.
+  it('stacked CEZ:ASK lines raise one card with every question; a broken line is stripped and noted', async () => {
+    const record = manager.startRun(SINGLE_STEP, { task: 'mock:ask-stack choose', worktree: false });
+    currentId = record.id;
+    await waitFor(record.id, (r) => r?.status === 'waiting');
+    const events = readEvents(record.id);
+    const asks = events.filter((e) => e.type === 'ask.requested');
+    expect(asks).toHaveLength(1);
+    expect((asks[0]!.questions as Array<{ question: string }>).map((q) => q.question)).toEqual([
+      'Ship the scope fix? It says CEZ:ASK in passing.',
+      'Update the docs too?',
+    ]);
+    expect(events.filter((e) => e.type === 'note' && String(e.message).includes('not valid JSON'))).toHaveLength(1);
+    const assistantText = events.filter((e) => e.type === 'text').map((e) => String(e.text)).join('\n');
+    expect(assistantText).not.toContain('CEZ:ASK');
+    expect(assistantText).not.toContain('"questions"');
+  }, 30_000);
+
   // #936 — a payload one closing brace short used to die at `JSON.parse` and
   // throw away a fully-formed card: no chips, the raw JSON left in the
   // transcript, and a dim note where the question should have been. The closer

@@ -154,6 +154,8 @@ export const changesPayloadSchema = z.object({
   repointedHead: z.object({ headBranch: z.string(), taskBranch: z.string() }).optional(),
   /** The diff's anchor commit as a full sha — the `rev` an image's old side is fetched at. */
   baseSha: z.string().optional(),
+  /** The task's worktree was reclaimed: these are its kept branch's committed changes. */
+  fromBranch: z.string().optional(),
 });
 export type ChangesPayload = z.infer<typeof changesPayloadSchema>;
 
@@ -283,6 +285,9 @@ export const worktreesResponseSchema = z.object({
   totalBytes: z.number().nullable(),
   keep: z.number(),
   idleDays: z.number(),
+  /** Present while a null `sizeBytes` is still being measured; absent once every size is known
+   *  or cannot be (no `du`, a failed one), so the panel knows when to stop polling. */
+  sizesPending: z.literal(true).optional(),
 });
 export type WorktreesResponse = z.infer<typeof worktreesResponseSchema>;
 

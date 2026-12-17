@@ -1,4 +1,5 @@
 import { trackerAccessSchema } from './tracker-operations.ts';
+import { ROUTINE_FOLLOW_UPS_MAX, routineFollowUpSchema } from './routine-follow-up.ts';
 import { deferredBindingSchema, queueWaitReasonSchema } from './deferred-start-state.ts';
 import { z } from 'zod';
 import { reasoningEffortSchema } from './agent.ts';
@@ -7,12 +8,13 @@ import { worktreeLifecycleProjectionSchema } from './worktree-lifecycle.ts';
 import { runnerSchema } from './health.ts';
 import { runSubjectSchema } from './artifacts.ts';
 import { runParkedSchema } from './agent-login.ts';
-import { referenceStatusSchema } from './github.ts';
+import { prChecksStatusSchema, referenceStatusSchema } from './github.ts';
 // The chain shapes belong to the workflows family; the run record embeds one, so this file
 // consumes them rather than redeclaring. One-way on purpose — see the header of `./workflows.ts`.
 import { workflowDefSchema, workflowStepDefSchema } from './workflows.ts';
 import { taskAskRecordSchema } from './questions.ts';
 import { RUN_TAGS_MAX, runTagSchema, taskTagRefSchema } from './task-tags.ts';
+import { taskStateSchema } from './task-state.ts';
 
 /** `GET /runs` query: `full=1` keeps each run's `workflowDef` (about 1.3 MB per run), which the list omits by default. */
 export const runsListQuerySchema = z.object({ full: z.enum(['1']).optional() });
@@ -95,6 +97,14 @@ export const runPrRefSchema = z.object({
 });
 export type RunPrRef = z.infer<typeof runPrRefSchema>;
 /** Which of a task's PR associations speaks for it, best first: one it created, then one it declared. */
+/** The task's own pull request ended (merged or closed), as a GitHub read saw it. A wait that began
+ *  before `at` is stale: the work landed or was dropped, so the task reads done (`deriveTaskState`). */
+export const runPrEndedSchema = z.object({
+  number: z.number().int().positive(),
+  state: z.enum(['merged', 'closed']),
+  at: z.string(),
+});
+export type RunPrEnded = z.infer<typeof runPrEndedSchema>;
 export const RUN_PR_REF_RANK: Record<RunPrRef['origin'], number> = { created: 0, marker: 1, legacy: 2, derived: 3 };
 
 export const runStatusSchema = z.enum([
@@ -248,6 +258,13 @@ export const runLiveUsageSchema = z.object({
 });
 export type RunLiveUsage = z.infer<typeof runLiveUsageSchema>;
 
+export const runStartedByManagerSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** Launch goal identity for the brief. The rules remain in the goal store. */
+  goal: z.object({ id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/), createdAt: z.string() }).optional(),
+});
+
 /**
  * The stored run record, as `runs.json` holds it (`src/runs/store.ts`).
  *
@@ -290,6 +307,8 @@ export const runRecordSchema = z.object({
   agentProfileIncarnation: z.uuid().optional(),
   /** Older startup fallback records only bound the account ID. */
   requireAgentProfile: z.literal(true).optional(),
+  /** The user chose this task's account by hand: the queue never moves it off a limited account. */
+  accountPinnedByUser: z.literal(true).optional(),
   /** Task tags: id plus a display snapshot (spec 2026-11-23-task-tags D4). Omitted, never `[]`,
    *  when the run has none. */
   tags: z.array(runTagSchema).max(RUN_TAGS_MAX).optional(),
@@ -339,6 +358,9 @@ export const runRecordSchema = z.object({
   /** Account/workflow confirmed for a composer-scheduled start (#1340); checked at launch. */
   deferredBinding: deferredBindingSchema.optional(),
   queueWaitReason: queueWaitReasonSchema.optional(),
+  /** Set when the user Continued this run from a settled state (review, done, failed,
+   *  cancelled): it resumes old work, so it no longer holds its automation's schedule. */
+  continuedFromSettledAt: z.string().optional(),
   /**
    * Provenance for a task a SCHEDULED automation launched (spec 2026-09-14-automations-redesign
    * § Data Model). A separate optional key rather than a loosened `automation`: `runs.json` is
@@ -397,6 +419,7 @@ export const runRecordSchema = z.object({
   status: runStatusSchema,
   attentionRequest: webhookAttentionRequestSchema.optional(),
   completionReason: webhookCompletionReasonSchema.optional(),
+  routineFollowUps: z.array(routineFollowUpSchema).max(ROUTINE_FOLLOW_UPS_MAX).optional(),
   /** The run's `CEZ:ASK` questions, newest last, at most `TASK_ASKS_MAX` (Questions inbox spec). */
   asks: z.array(taskAskRecordSchema).optional(),
   /** Notes for the next Continue: a question the user skipped while the session was closed. */
@@ -442,7 +465,7 @@ export const runRecordSchema = z.object({
   /** ISO-8601 instant the stall watchdog restarted the run on its own; cleared by the next completed turn. */
   stalledAt: z.string().optional(),
   /** The manager that started the task (spec 2026-10-31-managers). */
-  startedByManager: z.object({ id: z.string(), name: z.string() }).optional(),
+  startedByManager: runStartedByManagerSchema.optional(),
   /** Why a `cancelled` run was stopped, and who stopped it, when the canceller said so. */
   cancelReason: z.string().optional(),
   cancelledBy: z.string().optional(),
@@ -480,6 +503,7 @@ export const runRecordSchema = z.object({
   /** The PR/issue number this task is ABOUT (task auto-naming spec) — display tier only. */
   prNumber: z.number().optional(),
   prRefs: z.array(runPrRefSchema).max(8).optional(),
+  prEnded: runPrEndedSchema.optional(),
   issueNumber: z.number().optional(),
   /** Server-side provenance: referenced-issue discovery currently owns `issueNumber`. */
   referencedIssueNumberSeeded: z.boolean().optional(),
@@ -598,6 +622,22 @@ export const runRecordSchema = z.object({
 });
 export type RunRecord = z.infer<typeof runRecordSchema>;
 
+/** The PR coordinates persisted by impact runs, head automations and the review workflow. */
+export function reviewRunPrPin(run: Pick<RunRecord, 'workflow' | 'graphState' | 'subject' | 'prHead'>) {
+  const pinned = run.subject?.kind === 'pr' ? run.subject : run.prHead;
+  const checkout = run.workflow === 'review-pr' ? run.graphState?.outputs?.checkout : undefined;
+  const number = Number(checkout?.number);
+  if (typeof checkout?.head === 'string' && /^[a-f0-9]{40}$/i.test(checkout.head) && Number.isSafeInteger(number) && number > 0) {
+    if (!pinned) return { number, headSha: checkout.head };
+    // Continue can review a newer export of the same PR while the original workflow
+    // subject and worktree keep their launch-time pins.
+    if (pinned.number === number && typeof checkout.reviewedPrUrl === 'string') {
+      return { ...pinned, headSha: checkout.head };
+    }
+  }
+  return pinned;
+}
+
 /**
  * What `GET /runs` and `GET /runs/:id` answer: the stored record plus the live `usage` sample the
  * server attaches on the way out (`withUsage`). Absent for finished runs and wherever `ps` yields
@@ -636,6 +676,8 @@ export const runIndexEntrySchema = z.object({
   titleSummary: z.string().optional(),
   titleOrigin: z.enum(['user', 'auto', 'marker']).optional(),
   status: runStatusSchema,
+  /** Derived 7-state user-facing task status (`deriveTaskState`); closed after inactivity is not a failure. */
+  taskState: taskStateSchema.optional(),
   activity: runActivitySchema.optional(),
   createdAt: z.string(),
   finishedAt: z.string().optional(),
@@ -711,6 +753,8 @@ export const runIndexEntrySchema = z.object({
   referencedPrCandidates: z.array(z.string()).optional(),
   prNumber: z.number().optional(),
   prRefs: z.array(runPrRefSchema).max(8).optional(),
+  /** `deriveTaskState` reads it: an ended PR settles an older wait. */
+  prEnded: runPrEndedSchema.optional(),
   issueNumber: z.number().optional(),
   referencedIssueUrl: z.string().optional(),
   referencedIssueCandidates: z.array(z.string()).optional(),
@@ -721,6 +765,23 @@ export const runIndexEntrySchema = z.object({
   /** The requested model and the one the agent reported running — the row's hover line. */
   model: z.string().optional(),
   actualModel: z.string().optional(),
+  /** Agent runner/backend (`claude`, `codex`, etc.) when recorded on the run. */
+  runner: runnerSchema.optional(),
+  /** Agent account profile id (`default` or stored profile id) when recorded on the run. */
+  agentProfile: z.string().optional(),
+  /** Human-readable agent account name resolved from workspace agent profiles, when known. */
+  agentProfileName: z.string().optional(),
+  /** Goal linked to this run (or its dispatch root) via goal `taskRefs`. */
+  goal: z.object({
+    id: z.string(),
+    title: z.string(),
+    color: z.string().optional(),
+  }).optional(),
+  /** Workspace (manager) owning this run's goal, following the run, or covering its project. */
+  workspace: z.object({
+    id: z.string(),
+    name: z.string(),
+  }).optional(),
   /** The persisted high-water marks a FINISHED run leaves behind. `usage` below stops existing
    *  the moment the process tree does, so without these a finished row could say nothing at all
    *  about what it took to run. */
@@ -736,6 +797,15 @@ export const runIndexEntrySchema = z.object({
    * event stream per project (it could not — the run stream is project-scoped).
    */
   usage: processUsageSchema.optional(),
+  /** The step a running task is on, so a slim row can say "Running checks" (phone Tasks tab,
+   *  spec 2026-12-04-phone-bottom-nav). Absent when no step runs and on older servers. */
+  currentStep: z.object({
+    name: z.string(),
+    kind: z.enum(['agent', 'check']),
+    /** 1-based position in the workflow, out of `total`. */
+    index: z.number().int().positive(),
+    total: z.number().int().positive(),
+  }).optional(),
 });
 export type RunIndexEntry = z.infer<typeof runIndexEntrySchema>;
 
@@ -791,8 +861,49 @@ export const referenceStatusesByProjectSchema = z.record(
   z.object({
     prs: z.record(z.number(), referenceStatusSchema),
     issues: z.record(z.number(), referenceStatusSchema),
+    /** Cached CI check rollup per PR (`passing` / `failing` / `pending`), read alongside PR status. */
+    prChecks: z.record(z.number(), prChecksStatusSchema).optional(),
   }),
 );
+
+export const runsIndexTabSchema = z.enum(['all', 'needs', 'running', 'queued', 'failed', 'code']);
+export type RunsIndexTab = z.infer<typeof runsIndexTabSchema>;
+
+export const runsIndexQuerySchema = z.object({
+  /** Opt into uncapped cursor-paged mode with per-tab counts. Implicit when any other param is set. */
+  paged: z.enum(['1']).optional(),
+  /** Max top-level rows per page (1..200, default 40). */
+  limit: z.string().regex(/^[1-9]\d*$/).optional(),
+  /** Cursor from previous page's `nextCursor`: `<isoTimestamp>,<projectId>/<runId>`. */
+  before: z.string().max(256).optional(),
+  /** Active tab filter. */
+  state: runsIndexTabSchema.optional(),
+  /** Comma-separated goal IDs (`none` matches tasks not in any goal). */
+  goal: z.string().max(2000).optional(),
+  /** Comma-separated project IDs. */
+  project: z.string().max(2000).optional(),
+  /** Comma-separated workspace (manager) IDs. Omit for all workspaces. */
+  workspace: z.string().max(2000).optional(),
+  /** Search query across title, goal, project, branch, and `#PR`. */
+  q: z.string().max(500).optional(),
+  /** Include archived runs (`1`) or exclude them (`0`, default in paged mode). */
+  archived: z.enum(['0', '1']).optional(),
+  /** `counts`: tab counts only, no rows and no per-row labels. */
+  view: z.enum(['counts']).optional(),
+  /** One All tasks refresh's id: every page asked with it is cut from one scan (short-lived). */
+  snapshot: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
+});
+export type RunsIndexQuery = z.infer<typeof runsIndexQuerySchema>;
+
+export const runsIndexCountsSchema = z.object({
+  all: z.number().int().nonnegative(),
+  needs: z.number().int().nonnegative(),
+  running: z.number().int().nonnegative(),
+  queued: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  code: z.number().int().nonnegative(),
+});
+export type RunsIndexCounts = z.infer<typeof runsIndexCountsSchema>;
 
 export const runsIndexResponseSchema = z.object({
   /** Newest first, across every registered project. Archived runs are included — `GET /runs`
@@ -801,10 +912,20 @@ export const runsIndexResponseSchema = z.object({
   runs: z.array(runIndexEntrySchema),
   /** Additive: absent statuses mean "nothing warm", never "nothing to show". */
   referenceStatuses: referenceStatusesByProjectSchema,
-  /** The per-project cap that produced this list. */
+  /** The per-project cap that produced this list (0 when uncapped in paged mode). */
   perProjectLimit: z.number(),
   /** Ids of the projects that had more runs than the cap allowed. */
   truncated: z.array(z.string()),
+  /** Workspace-wide task slots: held now and the `maxParallel` cap, so a queued row can say
+   *  "(4 of 4 busy)". Absent when the server has no shared semaphore. */
+  slots: z.object({ busy: z.number().int().nonnegative(), total: z.number().int().nonnegative() }).optional(),
+  /** Per-tab counts across the full matching set (before paging). `all` counts rows (dispatch
+   *  trees); the state tabs count tasks, dispatched children included. Present in paged mode. */
+  counts: runsIndexCountsSchema.optional(),
+  /** Cursor to pass as `before` for the next page of older rows, or `null` when exhausted. */
+  nextCursor: z.string().nullable().optional(),
+  /** True when more rows exist after this page. */
+  hasMore: z.boolean().optional(),
 });
 export type RunsIndexResponse = z.infer<typeof runsIndexResponseSchema>;
 
@@ -824,6 +945,8 @@ export type CreateRunResponse = z.infer<typeof createRunResponseSchema>;
 
 /** `POST /runs/:id/cancel` body, optional: why it was stopped and who stopped it, kept on the run. */
 export const cancelRunInputSchema = z.object({
+  /** Internal manager cancellation for one checklist item; the route checks the loopback token. */
+  onlyRun: z.literal(true).optional(),
   reason: z.string().trim().min(1).max(2000).optional(),
   cancelledBy: z.string().trim().min(1).max(200).optional(),
 });
@@ -1469,7 +1592,7 @@ export const createRunInputBaseSchema = z
     dispatch: dispatchIntentSchema.optional(),
     /** The manager starting this task (spec 2026-10-31-managers): provenance for `task cancel`'s
      *  own-tasks rule and the manager's `startedBy`. Never an authorization by itself. */
-    startedByManager: z.object({ id: z.string().min(1).max(64), name: z.string().min(1).max(80) }).optional(),
+    startedByManager: runStartedByManagerSchema.extend({ id: z.string().min(1).max(64), name: z.string().min(1).max(80) }).optional(),
     /** How the starting manager chose the agent: a timeline note, and the manager's other allowed
      *  accounts a usage limit falls back to. Honored only with `startedByManager`. */
     managerAgent: z.object({

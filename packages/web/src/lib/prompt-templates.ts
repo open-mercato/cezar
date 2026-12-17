@@ -10,7 +10,11 @@
  * (`.passthrough()` schema, the #408 `skillUsage` pattern) — so "no key at all" and "the built-ins,
  * saved verbatim" are indistinguishable in effect but the former costs nothing to ship.
  */
-import { DISPATCH_MAX_IN_FLIGHT, PROMPT_TEMPLATE_TEXT_MAX } from '@open-mercato/cezar-api-client'
+import {
+  DISPATCH_MAX_IN_FLIGHT,
+  PROMPT_TEMPLATE_TEXT_MAX,
+  type PatchPromptTemplatesInput,
+} from '@open-mercato/cezar-api-client'
 
 export interface PromptTemplate {
   id: string
@@ -299,5 +303,21 @@ export function insertTemplate(
     // Right after the snippet itself — the trailing separator belongs to the tail, not to the
     // text the user just inserted.
     caret: before.length + leading.length + snippet.length,
+  }
+}
+
+/**
+ * What this session changed relative to the list it started from (#2749): the payload of
+ * `PATCH /ui-state/prompt-templates`. Sending edits instead of the whole list is what keeps a
+ * stale session from erasing templates another session saved. `seed` is the starting list,
+ * which the server uses only while nothing is stored.
+ */
+export function diffPromptTemplates(initial: PromptTemplate[], next: PromptTemplate[]): PatchPromptTemplatesInput {
+  const before = new Map(initial.map((t) => [t.id, JSON.stringify(t)]))
+  const nextIds = new Set(next.map((t) => t.id))
+  return {
+    upsert: next.filter((t) => before.get(t.id) !== JSON.stringify(t)),
+    remove: initial.filter((t) => !nextIds.has(t.id)).map((t) => t.id),
+    seed: initial,
   }
 }

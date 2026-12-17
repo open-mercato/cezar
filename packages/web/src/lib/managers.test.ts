@@ -25,6 +25,7 @@ import {
   cardedTasks,
   checkFailureCause,
   everyLabel,
+  jobCadenceLabel,
   lastCheckResult,
   managerRailSummary,
   needsYouCount,
@@ -397,6 +398,8 @@ describe('the screen around the chat', () => {
     expect(everyLabel(60)).toBe('hourly')
     expect(everyLabel(120)).toBe('every 2 hours')
     expect(everyLabel(1440)).toBe('daily')
+    expect(jobCadenceLabel({ everyMinutes: 60 })).toBe('hourly')
+    expect(jobCadenceLabel({ everyMinutes: 60, schedules: [{ type: 'cron', expr: '30 8 * * 1' }], timeZone: 'Europe/Lisbon' })).toBe('Mondays at 08:30 (Europe/Lisbon)')
   })
 
   it('lists the tasks the replies carded, newest first and once each', () => {
@@ -423,6 +426,14 @@ describe('the screen around the chat', () => {
 describe('parseInlineReferences', () => {
   const projects = [{ id: 'alpha', repoUrl: 'https://github.com/o/alpha' }, { id: 'beta' }]
 
+  it('still chips a number inside markdown link syntax, since card text is plain', () => {
+    expect(parseInlineReferences('See [PR #12](https://example.com/pull/12)', [{ id: 'alpha' }])).toEqual([
+      { kind: 'text', text: 'See [PR ' },
+      { kind: 'pr', projectId: 'alpha', number: 12 },
+      { kind: 'text', text: '](https://example.com/pull/12)' },
+    ])
+  })
+
   it('splits markers out of plain text', () => {
     expect(parseInlineReferences('Assess [[pr:alpha/2897]] for [[task:beta/run-1]].', projects)).toEqual([
       { kind: 'text', text: 'Assess ' },
@@ -439,6 +450,13 @@ describe('parseInlineReferences', () => {
       { kind: 'text', text: ' then PR ' },
       { kind: 'pr', projectId: 'beta', number: 12 },
       { kind: 'text', text: ', not 2896' },
+    ])
+  })
+
+  it('reads an approval title "Merge of beta#12" as a pull request: only a PR merges', () => {
+    expect(parseInlineReferences('Merge of beta#12', projects)).toEqual([
+      { kind: 'text', text: 'Merge of ' },
+      { kind: 'pr', projectId: 'beta', number: 12 },
     ])
   })
 
@@ -500,5 +518,28 @@ describe('liveAuthFailures (spec 2026-11-18-inline-account-reconnect)', () => {
     expect([...liveAuthFailures([failed('a'), reconnected])]).toEqual([])
     expect([...liveAuthFailures([failed('a'), reconnected, failed('b')])]).toEqual(['b'])
     expect([...liveAuthFailures([failed('w', 'watch')])]).toEqual([])
+  })
+})
+
+describe('parseManagerText: a CEZ:ASK line no card was made from (PR 4242)', () => {
+  const stored = 'The re-review recommends approving.\n\nCEZ:ASK {"id":"pr-4242-final-post","preview":{"items":[{"body":"Core uses `const` (`\\"apiAlias\\": {\\"type\\": \\"string\\"}`)."}]},"questions":[{"header":"4242 post","question":"Approve [[pr:shop/4242]]?","options":[{"label":"Yes"},{"label":"No"}]}]}'
+
+  it('renders only the stored prose', () => {
+    expect(parseManagerText(stored)).toEqual([{ kind: 'markdown', text: 'The re-review recommends approving.' }])
+  })
+
+  it('takes a payload wrapped over lines, and keeps prose after it', () => {
+    const segments = parseManagerText('Hi.\nCEZ:ASK {"questions":[\n{"header":"A"}]}\nAfter it.')
+    expect(segments).toEqual([
+      { kind: 'markdown', text: 'Hi.\nAfter it.' },
+    ])
+  })
+
+  it('leaves a mention in a sentence or fenced code and hides a CEZ:ASK-CLOSE directive', () => {
+    expect(parseManagerText('I wrote CEZ:ASK {} by mistake.').map((segment) => segment.kind)).toEqual(['markdown'])
+    expect(parseManagerText('```\nconst marker = 1\nCEZ:ASK {"a":1}\n```').map((segment) => segment.kind)).toEqual(['markdown'])
+    // A fence that holds nothing but a directive is the directive, wrapped (item-c466d0).
+    expect(parseManagerText('```\nCEZ:ASK {"a":1}\n```')).toEqual([])
+    expect(parseManagerText('CEZ:ASK-CLOSE old done')).toEqual([])
   })
 })

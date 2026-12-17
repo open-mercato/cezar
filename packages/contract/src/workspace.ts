@@ -2,7 +2,16 @@ import { z } from 'zod';
 import { worktreeLifecycleConfigSchema } from './worktree-lifecycle.ts';
 import { type Runner, runnerSchema, perRunner } from './runners.ts';
 import { managerConfirmSchema } from './managers.ts';
+import { githubMergeMethodSchema } from './github.ts';
 import { MAX_SAVED_WORKSPACE_LAYOUTS, savedWorkspaceLayoutSchema } from './workspace-layouts.ts';
+
+/** Settings → Global instructions → Response style: `short` (default) or the agent's `native` verbosity. */
+export const responseStyleSchema = z.enum(['short', 'native']);
+export type ResponseStyle = z.infer<typeof responseStyleSchema>;
+
+/** Settings → Global instructions → Work style: `lean` (default) asks agents to run only related checks; `native` adds nothing. */
+export const workStyleSchema = z.enum(['lean', 'native']);
+export type WorkStyle = z.infer<typeof workStyleSchema>;
 
 /**
  * The workspace + settings families: `~/.cezar/config.json`'s settings slice, both GUI-pref bags
@@ -47,6 +56,10 @@ export const workspaceConfigResponseSchema = z.object({
   /** Global instructions for every task in every project; `null` = none. A project's own system
    *  prompt is appended after it and wins where they conflict. */
   systemPrompt: z.string().nullable(),
+  /** How verbose agents are: `short` (the default) adds a concise-response rule to every prompt. */
+  responseStyle: responseStyleSchema,
+  /** How much machine agents spend: `lean` (the default) adds a related-checks-only rule to every prompt. */
+  workStyle: workStyleSchema,
   composerDefaults: z.object({
     autonomous: z.boolean().nullable(),
     worktree: z.boolean().nullable(),
@@ -119,6 +132,8 @@ export const setWorkspaceConfigInputSchema = z.object({
     .optional(),
   /** Clears on `null` or `''`, like the project `systemPrompt`. */
   systemPrompt: z.string().trim().max(20_000).nullable().optional(),
+  responseStyle: responseStyleSchema.optional(),
+  workStyle: workStyleSchema.optional(),
   composerDefaults: z
     .object({
       autonomous: z.boolean().nullable().optional(),
@@ -261,6 +276,29 @@ export type UiState = z.infer<typeof uiStateSchema>;
  */
 export const PROMPT_TEMPLATE_TEXT_MAX = 20_000;
 
+/** One stored prompt template, as the write side bounds it (#413, #908). */
+export const promptTemplateInputSchema = z.object({
+  id: z.string().min(1).max(64),
+  label: z.string().trim().min(1).max(80),
+  text: z.string().trim().min(1).max(PROMPT_TEMPLATE_TEXT_MAX),
+  skills: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+});
+
+/**
+ * `PATCH /api/v1/ui-state/prompt-templates` (#2749): one session's EDITS, not its whole list.
+ * The server merges them into the list it has stored right now, so a second cockpit holding an
+ * older copy cannot overwrite what the first saved. `upsert` replaces by id (new ids append);
+ * `remove` drops by id; `seed` is the list the session started from and is used only when
+ * nothing is stored yet (an untouched repo shows the built-in defaults, which the server does
+ * not know).
+ */
+export const patchPromptTemplatesInputSchema = z.object({
+  upsert: z.array(promptTemplateInputSchema).max(50).optional(),
+  remove: z.array(z.string().min(1).max(64)).max(50).optional(),
+  seed: z.array(promptTemplateInputSchema).max(50).optional(),
+});
+export type PatchPromptTemplatesInput = z.infer<typeof patchPromptTemplatesInputSchema>;
+
 /**
  * `GET/PUT /api/v1/workspace/ui-state` — cross-project GUI prefs in `~/.cezar/ui-state.json`
  * (multi-project spec, step 2.7).
@@ -354,6 +392,11 @@ export const workspaceUiStateSchema = z.looseObject({
   questions: z.looseObject({ olderAfterDays: z.number().int().min(0).max(365).optional() }).optional(),
   /** Which approval types ask for confirmation; one value per server (mobile spec, Q13). */
   managerConfirm: managerConfirmSchema.optional(),
+  /** The merge method last picked on a merge card; new cards preselect it. */
+  lastMergeMethod: githubMergeMethodSchema.optional().catch(undefined),
+  /** Classic cockpit or the new workspaces-and-goals view (spec 2026-11-26-manager-workspace).
+   *  Absent = classic; an unknown value from a newer cockpit reads as absent. */
+  view: z.enum(['classic', 'new']).optional().catch(undefined),
   /** First-run onboarding (spec 2026-10-26-first-run-onboarding). Workspace-wide — the same
    *  person sets up every project. */
   onboarding: z
@@ -418,6 +461,7 @@ export const setWorkspaceUiStateInputSchema = z
     importedSkills: z.array(z.string().min(1).max(200)).max(WORKSPACE_UI_STATE_MAX_KEYS).optional(),
     savedLayouts: z.array(savedWorkspaceLayoutSchema).max(MAX_SAVED_WORKSPACE_LAYOUTS).optional(),
     managerConfirm: managerConfirmSchema.strict().optional(),
+    lastMergeMethod: githubMergeMethodSchema.optional(),
     keybindings: z
       .record(z.string().min(1).max(120), z.string().min(1).max(40).nullable())
       .refine((map) => Object.keys(map).length <= WORKSPACE_UI_STATE_MAX_KEYS, {

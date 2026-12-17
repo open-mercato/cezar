@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { getRunCommits } from '@/api/client'
-import { queryKeys, useArchiveRun } from '@/api/queries'
+import { queryKeys, useArchiveRun, useProjectRepoBase } from '@/api/queries'
 import type { ApiRun, RunCommitsResponse, StepState } from '@open-mercato/cezar-api-client'
 import { DiffStatLabel } from '@/components/diff-stat'
 import { TaskReferenceChip } from '@/components/reference-conflict-action'
@@ -142,9 +142,10 @@ export function OutcomeCard({
   const sentence = outcomeSentence(thread)
   const check = kind === 'failed' ? failingCheck(thread) : undefined
   const step = kind === 'failed' ? failedStep(run.steps) : undefined
-  const prUrl = taskPrUrl(run)
+  const repoBase = useProjectRepoBase()
+  const prUrl = taskPrUrl(run, repoBase)
   const pr = isHttpUrl(prUrl) ? prUrl : undefined
-  const reference = taskReference(run)
+  const reference = taskReference(run, repoBase)
   const duration = turnDuration(run.startedAt, run.finishedAt)
   const clock = clockLabel(run.finishedAt)
   const cost = formatCost(run.costUsd)
@@ -351,11 +352,11 @@ export function FooterLabel({
   blockedReason?: string
 }) {
   const match = onContinue ? CONTINUE_ADVICE.exec(label) : null
-  if (!onContinue) return <span>{label}</span>
+  if (!onContinue) return <span className="min-w-0 wrap-anywhere">{label}</span>
   if (!match) {
-    if (!offerContinue) return <span>{label}</span>
+    if (!offerContinue) return <span className="min-w-0 wrap-anywhere">{label}</span>
     return (
-      <span>
+      <span className="min-w-0 wrap-anywhere">
         {label} <span aria-hidden="true">·</span>{' '}
         <FooterContinueButton onContinue={onContinue} blockedReason={blockedReason} />
       </span>
@@ -364,7 +365,7 @@ export function FooterLabel({
   const before = label.slice(0, match.index)
   const after = label.slice(match.index + match[0].length)
   return (
-    <span>
+    <span className="min-w-0 wrap-anywhere">
       {before}—{' '}
       <FooterContinueButton onContinue={onContinue} blockedReason={blockedReason} /> to {after}
     </span>

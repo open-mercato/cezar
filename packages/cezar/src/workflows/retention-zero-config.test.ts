@@ -68,7 +68,8 @@ describe('retention on a finished transition outside dropActive (#2003)', () => 
 
   for (const [label, config] of [
     ['no config at all', undefined],
-    ['an explicitly saved 10', { worktreeRetention: 10 }],
+    // worktreeIdleDays: 0 pins age retention off so this case tests the count cap alone (#2003).
+    ['an explicitly saved 10', { worktreeRetention: 10, worktreeIdleDays: 0 }],
   ] as const) {
     it(`Finish on a settled review reclaims the eleventh worktree — ${label}`, async () => {
       if (config) writeFileSync(join(repoRoot, '.ai/cezar/config.json'), JSON.stringify(config));

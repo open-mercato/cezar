@@ -58,7 +58,7 @@ describe('CurrentTasks', () => {
     expect(rows().map((row) => row.getAttribute('data-run-id'))).toEqual(['plain', 'pr', 'd5', 'd4', 'd3', 'd2'])
 
     const prRow = rows()[1]!
-    expect(prRow.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('info')
+    expect(prRow.querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('waiting_on_you')
     expect(prRow.querySelector('[data-slot="pr-chip"]')?.textContent).toContain('1992')
     // The number is on the chip, so the title drops its `1992: ` prefix.
     expect(prRow.querySelector('[data-slot="task-row-title"]')?.textContent).toBe('resolve merge conflicts')
@@ -66,7 +66,7 @@ describe('CurrentTasks', () => {
 
     // No PR: no chip and no gap — the title follows the dot directly.
     const plainRow = rows()[0]!
-    expect(plainRow.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('danger')
+    expect(plainRow.querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('failed')
     expect(plainRow.querySelector('[data-slot="task-row-title"]')?.textContent).toBe('/om-auto-create-pr account')
     expect(plainRow.querySelector('[data-slot="task-row-age"]')?.textContent).toBe('8m')
     expect(plainRow.querySelector('[data-slot="task-row-title"]')?.closest('a')?.previousElementSibling?.getAttribute('data-slot')).toBe('task-row-dot-link')

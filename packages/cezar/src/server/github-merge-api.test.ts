@@ -1,16 +1,38 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Hono } from 'hono';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MANAGER_TURN_TOKEN_HEADER, githubMergeResponseSchema } from '@open-mercato/cezar-contract';
+import { workspaceConfigPath } from '../paths.ts';
+import { runInRelayScope } from '../relay/scope.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
+import type { ForgeDriver } from './forge/types.ts';
+
+const mergeFixture = vi.hoisted(() => vi.fn<NonNullable<ForgeDriver['mergePR']>>());
+vi.mock('./forge/index.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./forge/index.ts')>();
+  return { ...actual, resolveForge: (...args: Parameters<typeof actual.resolveForge>) => {
+    const forge = actual.resolveForge(...args);
+    return forge && mergeFixture.getMockImplementation() ? { ...forge, mergePR: mergeFixture } : forge;
+  } };
+});
+
+const sameOrigin = {
+  'content-type': 'application/json', host: '127.0.0.1:4321', origin: 'http://127.0.0.1:4321',
+  'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors',
+};
+const incoming = { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } };
+const target = 'https://github.com/acme/demo/pull/128';
+const dryRunHead = '0123456789abcdef0123456789abcdef01234567';
 
 describe('the GitHub merge API', () => {
   let repoRoot: string;
+  let fixtureDir: string;
   let store: RunStore;
   let app: Hono;
   const previousDryRun = process.env.CEZ_DRY_RUN;
@@ -25,7 +47,10 @@ describe('the GitHub merge API', () => {
   });
 
   beforeEach(() => {
-    repoRoot = mkdtempSync(join(tmpdir(), 'cez-ghmerge-'));
+    fixtureDir = mkdtempSync(join(realpathSync(tmpdir()), 'cez-ghmerge-'));
+    repoRoot = join(fixtureDir, 'PrimaryRepo');
+    vi.stubEnv('CEZ_HOME', join(fixtureDir, 'home'));
+    mergeFixture.mockReset();
     mkdirSync(join(repoRoot, '.ai/cezar'), { recursive: true });
     execFileSync('git', ['init', '-b', 'main'], { cwd: repoRoot });
     execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoRoot });
@@ -38,8 +63,13 @@ describe('the GitHub merge API', () => {
 
   afterEach(() => {
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(fixtureDir, { recursive: true, force: true });
+    vi.unstubAllEnvs();
   });
+
+  const merge = (url = '/api/v1/github/prs/128/merge', headers = sameOrigin) => app.request(url, {
+    method: 'POST', headers, body: JSON.stringify({ method: 'squash', expectedHeadSha: dryRunHead }),
+  }, { incoming });
 
   it('returns fresh normalized state and performs an expected-head guarded merge', async () => {
     const stateResponse = await apiRequest(app, '/api/v1/github/prs/128/merge-state?refresh=1');
@@ -50,11 +80,14 @@ describe('the GitHub merge API', () => {
     };
     expect(state.mergeState).toMatchObject({ canMerge: true, canOverride: false, methods: ['squash', 'merge', 'rebase'] });
 
-    const mergeResponse = await apiRequest(app, '/api/v1/github/prs/128/merge', {
+    const mergeResponse = await app.request('/api/v1/github/prs/128/merge', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:4321' },
+      headers: {
+        'content-type': 'application/json', host: '127.0.0.1:4321', origin: 'http://127.0.0.1:4321',
+        'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors',
+      },
       body: JSON.stringify({ method: 'squash', expectedHeadSha: state.mergeState.headSha }),
-    });
+    }, { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } });
     expect(mergeResponse.status).toBe(200);
     expect(await mergeResponse.json()).toMatchObject({ merged: true, number: 128, method: 'squash' });
   });
@@ -68,28 +101,80 @@ describe('the GitHub merge API', () => {
     });
     expect(invalid.status).toBe(400);
 
-    const stale = await apiRequest(app, '/api/v1/github/prs/128/merge', {
+    const stale = await runInRelayScope({ deviceId: 'fixture' }, () => apiRequest(app, '/api/v1/github/prs/128/merge', {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:4321' },
       body: JSON.stringify({ method: 'squash', expectedHeadSha: 'f'.repeat(40) }),
-    });
+    }));
     expect(stale.status).toBe(409);
     expect(await stale.json()).toMatchObject({ code: 'stale-head', current: { number: 128 } });
   });
 
   it('keeps the existing origin guard in front of the merge mutation', async () => {
-    const response = await app.request('/api/v1/github/prs/128/merge', {
-      method: 'POST',
-      headers: {
-        host: '127.0.0.1:4321',
-        origin: 'https://evil.example',
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        method: 'squash',
-        expectedHeadSha: '0123456789abcdef0123456789abcdef01234567',
-      }),
-    });
+    const response = await merge(undefined, { ...sameOrigin, origin: 'http://127.0.0.1:4322' });
     expect(response.status).toBe(403);
+  });
+
+  it.each([{ 'x-forwarded-host': sameOrigin.host }, { [MANAGER_TURN_TOKEN_HEADER]: 'fixture' }])(
+    'refuses a guarded write on a loopback connection with %j', async (headers) => {
+      const { status } = await merge(undefined, { ...sameOrigin, ...headers });
+      expect(status).toBe(403);
+      expect(mergeFixture).not.toHaveBeenCalled();
+    },
+  );
+
+  const register = (...roots: string[]) => {
+    mkdirSync(join(fixtureDir, 'home'), { recursive: true });
+    writeFileSync(workspaceConfigPath(), JSON.stringify({ projects: roots.map((root, index) => ({
+      id: index === 0 ? 'fixture' : `fixture-${index}`, root,
+    })) }));
+  };
+
+  const reportQueueAfterGuard = (beforeDispatch: () => void = () => {}) => mergeFixture.mockImplementation(async (number, _input, approve) => {
+    beforeDispatch();
+    return approve?.()
+      ? { outcome: 'queued', merged: false, number, url: target }
+      : { merged: false, status: 409, error: 'Merge approval expired.' };
+  });
+
+  it.each(['symlink', 'case variant'] as const)('accepts a registered boot path reached through a %s', async (kind) => {
+    const alias = kind === 'symlink' ? join(fixtureDir, 'boot-link') : join(fixtureDir, 'primaryrepo');
+    if (kind === 'symlink') symlinkSync(repoRoot, alias, 'junction');
+    if (!existsSync(alias)) {
+      // On a case-sensitive filesystem this spelling is a separate project.
+      mkdirSync(alias);
+      register(alias);
+      app = createApp({ repoRoot, store, manager: {} as RunManager, version: '0.0.0-test', bootProjectId: 'fixture' });
+      reportQueueAfterGuard();
+      expect((await merge()).status).toBe(409);
+      return;
+    }
+    register(repoRoot);
+    app = createApp({ repoRoot: alias, store, manager: {} as RunManager, version: '0.0.0-test' });
+    reportQueueAfterGuard();
+    const response = await merge('/api/v1/p/fixture/github/prs/128/merge');
+    expect(response.status).toBe(200);
+    expect(githubMergeResponseSchema.parse(await response.json())).toEqual({ outcome: 'queued', merged: false, number: 128, url: target });
+  });
+
+  it.each(['remapped', 'unregistered', 'symlink retargeted'] as const)('expires approval if the boot project is %s during preflight', async (change) => {
+    const alternate = join(fixtureDir, 'other-repo');
+    const alias = join(fixtureDir, 'boot-link');
+    mkdirSync(alternate);
+    symlinkSync(repoRoot, alias, 'junction');
+    register(repoRoot);
+    app = createApp({ repoRoot: alias, store, manager: {} as RunManager, version: '0.0.0-test', bootProjectId: 'fixture' });
+    reportQueueAfterGuard(() => {
+      if (change === 'remapped') register(alternate);
+      else if (change === 'unregistered') register();
+      else {
+        rmSync(alias);
+        symlinkSync(alternate, alias, 'junction');
+      }
+    });
+    const response = await merge();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'Merge approval expired.' });
+    expect(mergeFixture).toHaveBeenCalledOnce();
   });
 });

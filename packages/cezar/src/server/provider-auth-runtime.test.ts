@@ -250,6 +250,19 @@ describe('watchProviderRuntimeAuthFailures', () => {
     expect(onInvalidated).not.toHaveBeenCalled();
   });
 
+  it('leaves the login connected when parallel Claude runs race on the OAuth refresh', () => {
+    const onInvalidated = watch();
+    const run = store.createRun({ title: 'race', workflow: 'quick-task', task: 'work', runner: 'claude', steps: [] });
+
+    store.appendEvent(run.id, {
+      type: 'error',
+      message: 'Failed to authenticate: OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock',
+    });
+
+    expect(onInvalidated).not.toHaveBeenCalled();
+    expect(store.readEvents(run.id).some((event) => event.type === 'provider-auth-required')).toBe(false);
+  });
+
   it('appends one safe task event when v1 and v2 report the same provider failure', () => {
     const onInvalidated = watch();
     const run = store.createRun({

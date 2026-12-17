@@ -214,8 +214,16 @@ export function SettledReason({ settled }: { settled: AttentionSettled }) {
 }
 
 /** The collapsed group under Needs you: listed, never counted, one click from gone. */
-export function ProbablyDoneGroup({ count, onDismissAll, children }: { count: number; onDismissAll: () => void; children: React.ReactNode }) {
-  const [open, setOpen] = React.useState(false)
+export function ProbablyDoneGroup({ count, onDismissAll, children, reveal }: {
+  count: number
+  onDismissAll: () => void
+  children: React.ReactNode
+  reveal?: string | undefined
+}) {
+  const [open, setOpen] = React.useState(reveal !== undefined)
+  React.useEffect(() => {
+    if (reveal !== undefined) setOpen(true)
+  }, [reveal])
   if (count === 0) return null
   return (
     <Collapsible open={open} onOpenChange={setOpen} data-slot="now-probably-done" className="mt-1.5 rounded-[10px] border border-dashed border-border">
@@ -272,12 +280,15 @@ export function SwipeRow({
   target,
   actions,
   hint = false,
+  grip = true,
   children,
 }: {
   target: TriageTarget
   actions: TriageActions
   /** The first row peeks once, so the gesture is discoverable. */
   hint?: boolean
+  /** The touch grip at the right edge; the new view's phone Now hides it, as its prototype does. */
+  grip?: boolean
   children: React.ReactNode
 }) {
   const [offset, setOffset] = React.useState(0)
@@ -364,7 +375,7 @@ export function SwipeRow({
       >
         {children}
         {/* The grip: this row slides. Touch screens only. */}
-        <span aria-hidden="true" data-slot="now-swipe-grip" className="pointer-events-none absolute top-1/2 right-1 hidden h-7 w-1 -translate-y-1/2 rounded-full bg-border pointer-coarse:block" />
+        {grip ? <span aria-hidden="true" data-slot="now-swipe-grip" className="pointer-events-none absolute top-1/2 right-1 hidden h-7 w-1 -translate-y-1/2 rounded-full bg-border pointer-coarse:block" /> : null}
       </div>
     </div>
   )

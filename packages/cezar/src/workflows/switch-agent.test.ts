@@ -779,6 +779,83 @@ describe('switching a task agent', { timeout: 20_000 }, () => {
     await expectFinished(id, ['work', 'continue-1']);
   });
 
+  it.each(['restoreWorktreeDeps', 'refreshedExtraPrompt'] as const)(
+    'starts only the replacement when a switch lands while a Continue awaits %s', async (phase) => {
+      const id = finishedRun();
+      // Only a worktree task restores its dependencies.
+      if (phase === 'restoreWorktreeDeps') store.updateRun(id, { worktree: undefined });
+      const hold = deferred<void>();
+      const target = manager as unknown as Record<typeof phase, (...args: unknown[]) => Promise<unknown>>;
+      const original = target[phase].bind(manager);
+      const awaiting = vi.spyOn(target, phase).mockImplementationOnce(async (...args) => {
+        await hold.promise;
+        return original(...args);
+      });
+      expect(manager.continueRun(id, { text: 'Check the test results' })).toEqual({ ok: true });
+      await vi.waitFor(() => expect(awaiting).toHaveBeenCalledOnce(), wait);
+      expect(manager.switchAgent(id, selection)).toHaveProperty('summary');
+      expect(store.getRun(id)).toMatchObject({ status: 'queued', runner: 'codex' });
+      hold.resolve();
+      await vi.waitFor(() => expect(sessions).toHaveLength(1), wait);
+      // The interrupted agent never opens a session under a record that already names its successor.
+      expect(sessions.map((session) => session.backend)).toEqual(['codex']);
+      await vi.waitFor(() => expect(store.getRun(id)).toMatchObject({ status: 'running', runner: 'codex' }), wait);
+      expect(sessions[0]!.spec.userPrompt).toContain('Check the test results');
+    });
+
+  it('starts only the replacement when a switch lands while a gated Continue restores its dependencies', async () => {
+    const id = finishedRun();
+    const tree = join(root, 'gated-worktree');
+    mkdirSync(tree);
+    store.updateRun(id, { worktree: undefined, worktreePath: tree });
+    vi.spyOn(manager.lifecycle, 'requiresGate').mockResolvedValue(false).mockResolvedValueOnce(true);
+    vi.spyOn(manager.lifecycle, 'prepare').mockImplementationOnce(async (_runId, baseBranch) => ({ ready: true, path: tree, branch: 'main', baseBranch }));
+    const hold = deferred<void>();
+    const target = manager as unknown as { restoreWorktreeDeps: (...args: unknown[]) => Promise<unknown> };
+    const original = target.restoreWorktreeDeps.bind(manager);
+    const awaiting = vi.spyOn(target, 'restoreWorktreeDeps').mockImplementationOnce(async (...args) => {
+      await hold.promise;
+      return original(...args);
+    });
+    expect(manager.continueRun(id, { text: 'Check the gated results' })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(awaiting).toHaveBeenCalledOnce(), wait);
+    expect(manager.switchAgent(id, selection)).toHaveProperty('summary');
+    expect(store.getRun(id)).toMatchObject({ status: 'queued', runner: 'codex' });
+    hold.resolve();
+    await vi.waitFor(() => expect(sessions).toHaveLength(1), wait);
+    expect(sessions.map((session) => session.backend)).toEqual(['codex']);
+    await vi.waitFor(() => expect(store.getRun(id)).toMatchObject({ status: 'running', runner: 'codex' }), wait);
+    expect(sessions[0]!.spec.userPrompt).toContain('Check the gated results');
+  });
+
+  it('never marks a run running from a start that a switch requeued while it was preparing', async () => {
+    const hold = deferred<void>();
+    const target = manager as unknown as { landingPolicy: (...args: unknown[]) => Promise<unknown> };
+    const original = target.landingPolicy.bind(manager);
+    const awaiting = vi.spyOn(target, 'landingPolicy').mockImplementationOnce(async (...args) => {
+      await hold.promise;
+      return original(...args);
+    });
+    const { id } = manager.startRun(workflow, { task: 'implement it', runner: 'claude', worktree: false });
+    await vi.waitFor(() => expect(awaiting).toHaveBeenCalledOnce(), wait);
+    // A checkpoint on the agent node makes the switch requeue rather than retarget in place.
+    store.updateRun(id, { graphState: { loops: {}, taken: [], cursor: 'work' } });
+    const statuses: string[] = [];
+    store.on('run', (run) => { if (run.id === id) statuses.push(run.status); });
+    expect(manager.switchAgent(id, selection)).toHaveProperty('summary');
+    expect(store.getRun(id)).toMatchObject({ status: 'queued', runner: 'codex' });
+    const requeuedAt = statuses.length;
+    const startedEvents = () => store.readEvents(id).filter((event) => event.type === 'lifecycle' && String(event.message).startsWith('run started'));
+    hold.resolve();
+    await vi.waitFor(() => expect(sessions).toHaveLength(1), wait);
+    expect(sessions[0]!.backend).toBe('codex');
+    // Only the replacement's start: the requeued claude start wrote neither `running` nor its start line.
+    expect(startedEvents().map((event) => event.message)).toEqual([expect.stringContaining('(runner: codex)')]);
+    const afterRequeue = statuses.slice(requeuedAt);
+    expect(afterRequeue.indexOf('running')).toBeGreaterThan(-1);
+    expect(store.getRun(id)).toMatchObject({ status: 'running', runner: 'codex' });
+  });
+
   it('does not requeue the replacement when a switch is cancelled during Continue startup', async () => {
     const id = finishedRun();
     store.updateRun(id, { worktreePath: root });

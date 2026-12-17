@@ -16,35 +16,20 @@ import {
   ShieldCheckIcon,
   SlidersHorizontalIcon,
   SmartphoneIcon,
+  SparklesIcon,
   TagIcon,
 } from 'lucide-react'
 import type { ComponentType, SVGProps } from 'react'
 
 import type { Capabilities } from '@open-mercato/cezar-api-client'
-import { AgentConfigSection } from './agent-config-section'
-import { AgentsGlobalSection } from './agents-global-section'
-import { AgentsSection } from './agents-section'
-import { AppearanceSection } from './appearance'
-import { BehaviourSection } from './behaviour-section'
-import { DataPrivacySection } from './data-privacy-section'
-import { InstructionsSection } from './instructions-section'
-import { KeyboardSection } from './keyboard-section'
-import { BookmarkletsSection } from './bookmarklets-section'
-import { NotificationsSection } from './notifications-section'
-import { PhonesSection } from './phones-section'
-import { ProjectsSection } from './projects-section'
-import { TaskTagsSection } from './task-tags-section'
-import { TasksSection } from './tasks-section'
-import { WorktreesSection } from './worktrees-section'
-import { TrackerSection } from './tracker-section'
-import { ProjectSecretsSection } from './secrets-section'
-import { WebhooksSection } from './webhooks-section'
-import { IntegrationsSection } from './integrations-section'
+
+import { preloadableRoute } from '@/lib/telemetry'
 
 /**
  * The Settings section registry (R6 Step 1.3, spec §"Settings"): the ONE place a section is
  * declared. The shell renders the nav and the routes from this list, so adding a section is one
- * entry here — no layout work, no route wiring.
+ * entry here — no layout work, no route wiring. The route table reads the metadata at startup;
+ * each section loads its content when opened.
  *
  * `scope` decides the URL (`/p/<id>/settings/<id>` vs `/settings/global/<id>`), which nav group
  * lists it and which store it writes. The global area is three groups (design doc, Proposal 8):
@@ -55,6 +40,7 @@ import { IntegrationsSection } from './integrations-section'
  */
 
 export type SettingsSectionId =
+  | 'view'
   | 'bookmarklets'
   | 'appearance'
   | 'accounts'
@@ -133,7 +119,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Instructions',
     description: 'What you write for the models: system prompt, branch naming, prompt templates.',
     icon: MessageSquareTextIcon,
-    component: InstructionsSection,
+    component: preloadableRoute('settings/instructions-section', () => import('./instructions-section').then((module) => module.InstructionsSection)).Route,
     scope: 'project',
   },
   {
@@ -141,7 +127,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Issue tracker',
     description: 'Connect this project to Jira or Linear.',
     icon: TicketIcon,
-    component: TrackerSection,
+    component: preloadableRoute('settings/tracker-section', () => import('./tracker-section').then((module) => module.TrackerSection)).Route,
     scope: 'project',
   },
   {
@@ -149,7 +135,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Secrets',
     description: 'Encrypted values for this project’s check steps and cezar — never for agents.',
     icon: KeyRoundIcon,
-    component: ProjectSecretsSection,
+    component: preloadableRoute('settings/secrets-section', () => import('./secrets-section').then((module) => module.ProjectSecretsSection)).Route,
     scope: 'project',
   },
   {
@@ -157,7 +143,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Webhooks',
     description: 'Send task updates to Slack, Discord or your own endpoint.',
     icon: WebhookIcon,
-    component: WebhooksSection,
+    component: preloadableRoute('settings/webhooks-section', () => import('./webhooks-section').then((module) => module.WebhooksSection)).Route,
     scope: 'project',
   },
   {
@@ -165,7 +151,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Agents',
     description: 'Providers, default runner and models.',
     icon: BotIcon,
-    component: AgentsSection,
+    component: preloadableRoute('settings/agents-section', () => import('./agents-section').then((module) => module.AgentsSection)).Route,
     scope: 'project',
   },
   {
@@ -173,7 +159,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Tasks',
     description: 'Development model, landing, required checks, base branch, review, live titles.',
     icon: ListChecksIcon,
-    component: TasksSection,
+    component: preloadableRoute('settings/tasks-section', () => import('./tasks-section').then((module) => module.TasksSection)).Route,
     scope: 'project',
   },
   {
@@ -181,7 +167,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Agent config',
     description: 'Edit the coding agents’ own config files, per scope.',
     icon: FileCogIcon,
-    component: AgentConfigSection,
+    component: preloadableRoute('settings/agent-config-section', () => import('./agent-config-section').then((module) => module.AgentConfigSection)).Route,
     scope: 'project',
   },
   {
@@ -189,7 +175,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Worktrees',
     description: 'How many finished task worktrees this project keeps on disk.',
     icon: FolderGit2Icon,
-    component: WorktreesSection,
+    component: preloadableRoute('settings/worktrees-section', () => import('./worktrees-section').then((module) => module.WorktreesSection)).Route,
     scope: 'project',
   },
   {
@@ -197,7 +183,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Bookmarklets',
     description: 'Launch skills from a GitHub PR or issue.',
     icon: BookmarkIcon,
-    component: BookmarkletsSection,
+    component: preloadableRoute('settings/bookmarklets-section', () => import('./bookmarklets-section').then((module) => module.BookmarkletsSection)).Route,
     scope: 'project',
   },
   {
@@ -205,7 +191,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'External integrations',
     description: 'Third-party tools cezar installs and wires into this project — test frameworks first.',
     icon: BlocksIcon,
-    component: IntegrationsSection,
+    component: preloadableRoute('settings/integrations-section', () => import('./integrations-section').then((module) => module.IntegrationsSection)).Route,
     scope: 'project',
   },
   // ---- global scope (`/settings/global/…`), "You": the person at the keyboard --------------
@@ -214,7 +200,16 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Appearance',
     description: 'Instance name and logo, theme, density and reading width.',
     icon: PaletteIcon,
-    component: AppearanceSection,
+    component: preloadableRoute('settings/appearance', () => import('./appearance').then((module) => module.AppearanceSection)).Route,
+    scope: 'global',
+    group: 'you',
+  },
+  {
+    id: 'view',
+    title: 'View',
+    description: 'Switch between Classic and the new workspace view.',
+    icon: SparklesIcon,
+    component: preloadableRoute('settings/view-section', () => import('./view-section').then((module) => module.ViewSection)).Route,
     scope: 'global',
     group: 'you',
   },
@@ -223,7 +218,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Keyboard',
     description: 'Shortcuts for task commands, with their current bindings.',
     icon: KeyboardIcon,
-    component: KeyboardSection,
+    component: preloadableRoute('settings/keyboard-section', () => import('./keyboard-section').then((module) => module.KeyboardSection)).Route,
     scope: 'global',
     group: 'you',
   },
@@ -232,7 +227,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Notifications',
     description: 'Browser notifications when an agent needs you.',
     icon: BellIcon,
-    component: NotificationsSection,
+    component: preloadableRoute('settings/notifications-section', () => import('./notifications-section').then((module) => module.NotificationsSection)).Route,
     scope: 'global',
     group: 'you',
   },
@@ -243,7 +238,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description:
       'Global instructions for every task and manager, and which coding agents run your tasks, with which logins, models and skills. A project can override any of this in its own Agents page.',
     icon: BotIcon,
-    component: AgentsGlobalSection,
+    component: preloadableRoute('settings/agents-global-section', () => import('./agents-global-section').then((module) => module.AgentsGlobalSection)).Route,
     scope: 'global',
     group: 'workspace',
   },
@@ -252,7 +247,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Behaviour',
     description: 'How hard this machine works, how monitoring wakes up, and which approvals ask you first.',
     icon: SlidersHorizontalIcon,
-    component: BehaviourSection,
+    component: preloadableRoute('settings/behaviour-section', () => import('./behaviour-section').then((module) => module.BehaviourSection)).Route,
     scope: 'global',
     group: 'workspace',
   },
@@ -261,7 +256,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Data & privacy',
     description: 'Secrets shared by every project, configuration transfer, and what cezar shares with its maintainers.',
     icon: ShieldCheckIcon,
-    component: DataPrivacySection,
+    component: preloadableRoute('settings/data-privacy-section', () => import('./data-privacy-section').then((module) => module.DataPrivacySection)).Route,
     scope: 'global',
     group: 'workspace',
   },
@@ -270,7 +265,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Connect a phone',
     description: 'Pair the CezarBot app with this computer through the relay.',
     icon: SmartphoneIcon,
-    component: PhonesSection,
+    component: preloadableRoute('settings/phones-section', () => import('./phones-section').then((module) => module.PhonesSection)).Route,
     scope: 'global',
     group: 'workspace',
   },
@@ -279,7 +274,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Projects',
     description: 'The workspace registry and where GitHub checkouts land.',
     icon: FoldersIcon,
-    component: ProjectsSection,
+    component: preloadableRoute('settings/projects-section', () => import('./projects-section').then((module) => module.ProjectsSection)).Route,
     scope: 'global',
     group: 'workspace',
   },
@@ -288,7 +283,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Task tags',
     description: 'Rename, recolor, describe or delete the tags you put on tasks.',
     icon: TagIcon,
-    component: TaskTagsSection,
+    component: preloadableRoute('settings/task-tags-section', () => import('./task-tags-section').then((module) => module.TaskTagsSection)).Route,
     scope: 'global',
     group: 'workspace',
   },

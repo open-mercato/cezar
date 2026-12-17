@@ -297,6 +297,7 @@ describe('reportAgentError — expected provider outcomes (0fa28a3b, 83c98049, 9
     ['codex', 'This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. [cyberPolicy]'],
     ['opencode', 'Model user RPM limit exceeded for glm/glm-5 maximum 3 requests per minute per account'],
     ['opencode', 'Model glm/glm-5 is temporarily unavailable'],
+    ['claude', "Failed to authenticate: OAuth access token could not be refreshed: can't save to the macOS Keychain. Unlock it"],
   ] as const)('does not report %s: %s', (backend, message) => {
     reportAgentError(backend, { type: 'error', message });
     expect(reported()).toEqual([]);

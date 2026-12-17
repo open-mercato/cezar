@@ -446,7 +446,7 @@ describe('run context for check steps', () => {
         source: 'file',
         steps: [
           { id: 'implement', name: 'Implement', prompt: '{{task}}' },
-          { id: 'verify', name: 'Verify', command: 'env | grep "^CEZ_" | sort > "$CEZ_WORKTREE/../check-env.txt"' },
+          { id: 'verify', name: 'Verify', command: 'env | grep "^CEZ_" | sort > "$CEZ_WORKTREE/../check-env.txt" # reads CEZ_DIFF_BASE' },
         ],
       },
       { task: 'mock:done go' },
@@ -476,6 +476,8 @@ describe('run context for check steps', () => {
       CEZ_TEST_COMMAND_FILE: join(repoRoot, '.ai/cezar', 'artifacts', record.id, '.test-command'),
     });
     expect(seen.CEZ_SHARED_CACHE_DIR).toBe(join(process.env.CEZ_HOME!, 'cache', PROJECT));
+    // A check that reads it gets the task's diff anchor as a commit (the Run tests check, templates.ts).
+    expect(seen.CEZ_DIFF_BASE).toMatch(/^[0-9a-f]{40}$/);
     // Absent, not empty — including the stale values this process inherited. Driven off
     // `CHECK_CONTEXT_VARS` rather than a second hand-written list, so a name added to the strip
     // list without a value cannot quietly stop being asserted here.

@@ -2,31 +2,38 @@ import {
   appendFileSync,
   chmodSync,
   closeSync,
+  copyFileSync,
   existsSync,
   fstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
+  readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { z } from 'zod';
 import {
+  managerActionRequestSchema,
   managerMessageSchema,
   managerSchema,
+  managerTaskSourceSchema,
   sanitizeAttachmentName,
   storedAttachmentExtension,
   type AttachmentInput,
   type Manager,
+  type ManagerAsk,
   type ManagerAttachment,
   type ManagerMessage,
+  type QuestionClosed,
 } from '@open-mercato/cezar-contract';
-import { collectSecretValues, CredentialPublication } from '../core/secret-redaction.ts';
+import { collectSecretValues, CredentialPublication, redactDeep } from '../core/secret-redaction.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir, managersPath } from '../paths.ts';
+import { redactPreview } from '../runs/task-asks.ts';
 import { atomicWriteJsonSync } from '../workspace/config.ts';
 
 /**
@@ -48,6 +55,16 @@ const sessionMetaSchema = z
   })
   .optional()
   .catch(undefined);
+
+const checksHoldSchema = z.object({
+  id: z.string(),
+  action: managerActionRequestSchema,
+  reason: z.string().optional(),
+  sources: z.array(managerTaskSourceSchema).catch([]),
+  since: z.number(),
+  /** The held card had commits nobody judged: once checks finish it comes back as a card, never an automatic merge. */
+  unjudged: z.literal(true).optional(),
+});
 
 const stateSchema = z
   .object({
@@ -88,7 +105,14 @@ const stateSchema = z
     /** Tasks it created, `<projectId>/<runId>` → when: kept past an unfollow (the Tasks table's manager facet). */
     created: z.record(z.string(), z.string()).catch({}),
     /** Followed-task events the follow-up turn has not taken up yet; `ledger` is the event's identity. */
-    followups: z.array(z.object({ ledger: z.string(), line: z.string() })).catch([]),
+    /** `goalId`: the goal that tracks the task, whose thread takes the turn (#2616 follow-up routing). */
+    followups: z.array(z.object({ ledger: z.string(), line: z.string(), goalId: z.string().optional().catch(undefined) })).catch([]),
+    /** Merges held while their PR's checks run (Merges › Wait for checks); survive a restart. */
+    /** Per-entry salvage: one unreadable hold is dropped, the rest survive. */
+    checksHolds: z.array(z.unknown()).catch([]).transform((entries) => entries.flatMap((entry) => {
+      const parsed = checksHoldSchema.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    })),
     /** The MCP servers the last Claude session reported (spec 2026-11-12-manager-connectors). */
     connectors: z
       .object({
@@ -101,16 +125,29 @@ const stateSchema = z
     bashDenials: z
       .array(z.object({ command: z.string(), reason: z.string(), at: z.string(), count: z.number().int().min(1) }))
       .catch([]),
+    /** Chats the user sent while the workspace was paused (item-7d3375): stored, no turn; Resume runs them as one. */
+    held: z
+      .array(z.object({ goalId: z.string().optional(), text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) }))
+      .catch([]),
     /** A usage limit's reset: no timed turn runs before it, then the chat it cut off replays. */
     resume: z
       .object({
         at: z.string(),
         /** The assistant messages showing the hint, cleared when it fires or is cancelled. */
         messageIds: z.array(z.string()),
+        /** Goal-thread replies showing the hint, with their goal so clearing is a direct lookup. */
+        goalMessages: z.array(z.object({ goalId: z.string(), messageId: z.string() })).optional(),
         chat: z.object({ text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) }).optional(),
       })
       .optional()
       .catch(undefined),
+    /** The last limit-only reply: an automatic retry that hits the limit again updates it, not a new one. */
+    lastLimit: z.object({
+      messageId: z.string(),
+      goalId: z.string().optional(),
+      /** The typed messages it answered; absent for an automatic turn. Only their replay may reuse it. */
+      chat: z.array(z.string()).optional(),
+    }).optional().catch(undefined),
     /** The chat a rejected login cut off (spec 2026-11-18-inline-account-reconnect): a reconnect
      *  of that account replays it once. Cleared by the next chat turn either way. */
     authRetry: z
@@ -131,6 +168,7 @@ const stateSchema = z
           reason: z.enum(['usage-limit', 'held', 'auth', 'billing', 'missing-cli']),
           streak: z.number().int().min(1).optional(),
           accountKey: z.string().optional(),
+          guessed: z.literal(true).optional(),
         })).catch({}),
       })
       .optional()
@@ -382,37 +420,83 @@ export class ManagerStore {
   }
 
   /** Apply the same text policy to live and durable messages while keeping routing values intact. */
-  private publishableMessage(message: ManagerMessage, publication: CredentialPublication): ManagerMessage {
+  publishableMessage(message: ManagerMessage, publication = this.hostPublication): ManagerMessage {
     const text = (value: string) => publication.redactText(value);
     const optionalText = (value: string | undefined) => value === undefined ? undefined : text(value);
     if (message.kind === 'action') {
       const action = message.action;
-      const safeAction = action.type === 'add-job' ? { ...action, name: text(action.name).slice(0, 80), prompt: text(action.prompt).slice(0, 20_000) }
-        : action.type === 'enable-automation' ? { ...action, name: optionalText(action.name)?.slice(0, 1000), summary: optionalText(action.summary)?.slice(0, 20_000) }
-        : action.type === 'merge-pr' ? { ...action, title: optionalText(action.title)?.slice(0, 1000) }
-        : { ...action, connectorName: optionalText(action.connectorName)?.slice(0, 200), args: publication.redactValue(action.args) };
-      return { ...message, action: safeAction, reason: optionalText(message.reason), result: optionalText(message.result) };
+      let safeAction: typeof action;
+      switch (action.type) {
+        case 'add-job':
+          safeAction = { ...action, name: text(action.name).slice(0, 80), prompt: text(action.prompt).slice(0, 20_000) };
+          break;
+        case 'enable-automation':
+          safeAction = { ...action, name: optionalText(action.name)?.slice(0, 1000), summary: optionalText(action.summary)?.slice(0, 20_000) };
+          break;
+        case 'merge-pr':
+          safeAction = { ...action, title: optionalText(action.title)?.slice(0, 1000) };
+          break;
+        case 'connector-call':
+          safeAction = { ...action, connectorName: optionalText(action.connectorName)?.slice(0, 200), args: publication.redactValue(action.args) };
+          break;
+        case 'split':
+          safeAction = {
+            ...action, title: text(action.title).slice(0, 160), text: optionalText(action.text)?.slice(0, 20_000),
+            goalTitle: optionalText(action.goalTitle)?.slice(0, 160), targetTitle: optionalText(action.targetTitle)?.slice(0, 160),
+          };
+          break;
+        case 'handoff':
+          safeAction = {
+            ...action, title: text(action.title).slice(0, 160), text: text(action.text).slice(0, 20_000),
+            goalTitle: optionalText(action.goalTitle)?.slice(0, 160), workspaceName: optionalText(action.workspaceName)?.slice(0, 200),
+          };
+          break;
+        case 'complete-goal':
+          safeAction = { ...action, goalTitle: text(action.goalTitle).slice(0, 160), evidence: text(action.evidence).slice(0, 2000) };
+          break;
+        case 'goal-proposal':
+          safeAction = {
+            ...action, title: text(action.title).slice(0, 160), text: optionalText(action.text)?.slice(0, 20_000),
+            goalTitle: optionalText(action.goalTitle)?.slice(0, 160), workspaceName: optionalText(action.workspaceName)?.slice(0, 200),
+            failure: optionalText(action.failure)?.slice(0, 200),
+            tasks: action.tasks?.map((task) => ({ ...task, title: text(task.title).slice(0, 200), fromGoalTitle: text(task.fromGoalTitle).slice(0, 160) })),
+          };
+          break;
+        case 'cleanup-goals':
+          safeAction = {
+            ...action,
+            goalTitles: action.goalTitles?.map((title) => text(title).slice(0, 160)),
+            targetGoalTitle: optionalText(action.targetGoalTitle)?.slice(0, 160),
+          };
+          break;
+      }
+      return {
+        ...message, action: safeAction, reason: optionalText(message.reason), result: optionalText(message.result),
+        ...(message.mergeError ? { mergeError: { ...message.mergeError, reason: text(message.mergeError.reason).slice(0, 1000) } } : {}),
+      };
     }
     if (message.kind === 'assistant') {
-      const ask = message.ask && {
-        ...message.ask,
-        questions: message.ask.questions.map((question) => ({
+      const redactAsk = (ask: ManagerAsk): ManagerAsk => ({
+        ...ask,
+        preview: ask.preview && redactPreview(ask.preview, text),
+        questions: ask.questions.map((question) => ({
           ...question, header: text(question.header), question: text(question.question),
           options: question.options.map((option) => ({
             ...option, label: text(option.label), description: optionalText(option.description),
           })),
         })),
-      };
+      });
+      const redactClose = (closed: QuestionClosed): QuestionClosed => ({
+        ...closed, detail: optionalText(closed.detail)?.slice(0, 300),
+        answer: optionalText(closed.answer)?.slice(0, 4000),
+      });
       return {
-        ...message, text: text(message.text), ask,
+        ...message, text: text(message.text), ask: message.ask && redactAsk(message.ask),
         headline: optionalText(message.headline), error: optionalText(message.error),
         askAnswer: optionalText(message.askAnswer), jobName: optionalText(message.jobName),
-        askClosed: message.askClosed && {
-          ...message.askClosed,
-          detail: optionalText(message.askClosed.detail)?.slice(0, 300),
-          answer: optionalText(message.askClosed.answer)?.slice(0, 4000),
-        },
+        askClosed: message.askClosed && redactClose(message.askClosed),
         askStale: message.askStale && { ...message.askStale, detail: text(message.askStale.detail).slice(0, 300) },
+        stackedAsks: message.stackedAsks?.map(({ ask, closed }) => ({ ask: redactAsk(ask), closed: redactClose(closed) })),
         commands: (message.commands ?? []).map((command) => ({
           ...command, tool: text(command.tool), summary: text(command.summary), output: optionalText(command.output),
         })),
@@ -455,6 +539,50 @@ export class ManagerStore {
     const next = change(this.state(id));
     atomicWriteJsonSync(join(this.dir(id), 'state.json'), next);
     return next;
+  }
+
+  /** Replace a manager's chat log (used by workspace merge & undo). */
+  rewriteMessages(id: string, messages: readonly ManagerMessage[]): void {
+    this.ensureDir(id);
+    const path = join(this.dir(id), 'chat.ndjson');
+    assertCezarHomeWriteIsSandboxed(path);
+    const lines = messages.map((message) => JSON.stringify(redactDeep(message, this.secrets)));
+    // tmp + rename: a crash mid-write must not truncate the chat.
+    const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    writeFileSync(tmp, lines.length > 0 ? `${lines.join('\n')}\n` : '', { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmp, path);
+    this.logs.delete(id);
+  }
+
+  /** The attachment files a manager keeps on disk. */
+  attachmentFiles(id: string): string[] {
+    const dir = this.attachmentsDir(id);
+    return existsSync(dir) ? readdirSync(dir) : [];
+  }
+
+  /**
+   * Copies attachments (all, or the named ones) into another manager's directory so chat lines that
+   * moved with a merge or goal move still resolve (#2616 review). A name already there is kept.
+   */
+  copyAttachments(fromId: string, toId: string, files?: Iterable<string>): void {
+    const from = this.attachmentsDir(fromId);
+    const names = files ? [...new Set(files)] : this.attachmentFiles(fromId);
+    const to = this.attachmentsDir(toId);
+    for (const name of names) {
+      if (name !== basename(name)) continue;
+      const src = join(from, name);
+      const dest = join(to, name);
+      if (!existsSync(src) || existsSync(dest)) continue;
+      assertCezarHomeWriteIsSandboxed(dest);
+      mkdirSync(to, { recursive: true, mode: 0o700 });
+      copyFileSync(src, dest);
+    }
+  }
+
+  /** Write a full manager state snapshot (used by workspace merge undo). */
+  writeState(id: string, state: ManagerState): void {
+    this.ensureDir(id);
+    atomicWriteJsonSync(join(this.dir(id), 'state.json'), state);
   }
 
   removeFiles(id: string): void {

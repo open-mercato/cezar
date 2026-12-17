@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
 
-import { ReferenceChip, useCloseReferenceCard } from './reference-chip'
+import { middleEllipsis, ReferenceChip, useCloseReferenceCard } from './reference-chip'
 import { REFERENCE_CONFLICT, REFERENCE_STATUS } from '@/lib/reference-status'
+import { workspaceQueryKeys } from '@/api/queries'
 
 beforeAll(() => {
   // Radix's tooltip arrow measures itself with a ResizeObserver; jsdom has none and never lays
@@ -347,5 +349,61 @@ describe('the conflict chip’s offered action', () => {
     await waitFor(() => expect(panelText()).toContain(REFERENCE_STATUS.ready.hint))
     expect(screen.queryByRole('button', { name: 'Resolve conflicts' })).toBeNull()
     expect(onMount).not.toHaveBeenCalled()
+  })
+})
+
+describe('the chip card stays inside its box and the screen', () => {
+  const LONG = { kind: 'PR' as const, number: 466, url: 'https://github.com/acme/widget-guard-plugin/pull/466' }
+
+  it('cuts a long URL in the middle, keeps the host and the number, and carries the whole URL in its title', async () => {
+    render(<ReferenceChip reference={LONG} taskTitle="t" status="ready" />)
+    fireEvent.focus(screen.getByRole('link'))
+    const line = await waitFor(() => {
+      const found = document.querySelector('[data-slot="reference-card-url"]')
+      expect(found).toBeTruthy()
+      return found!
+    })
+    expect(line.getAttribute('title')).toBe(LONG.url)
+    expect(line.textContent!.length).toBeLessThanOrEqual(42)
+    expect(line.textContent).toMatch(/^github\.com\/acme.*….*pull\/466$/)
+    expect(line.className).toContain('overflow-hidden')
+  })
+
+  it('caps the card at the viewport width and wraps its words', async () => {
+    render(<ReferenceChip reference={LONG} taskTitle="t" status="ready" />)
+    fireEvent.focus(screen.getByRole('link'))
+    await waitFor(() => expect(document.querySelector('[data-slot="reference-status-card"]')).toBeTruthy())
+    const card = document.querySelector('[data-slot="reference-status-card"]')!
+    expect(card.className).toContain('max-w-[calc(100vw-1rem)]')
+    expect(card.className).toContain('wrap-anywhere')
+  })
+
+  it('middleEllipsis leaves a short text alone and never exceeds the limit', () => {
+    expect(middleEllipsis('github.com/o/r/pull/1', 42)).toBe('github.com/o/r/pull/1')
+    const cut = middleEllipsis('github.com/acme/widget-guard-plugin/pull/466', 30)
+    expect(cut).toHaveLength(30)
+    expect(cut.endsWith('pull/466')).toBe(true)
+  })
+})
+
+describe('ReferenceChip with only a project to go on', () => {
+  function withRegistry(ui: React.ReactElement) {
+    const client = new QueryClient()
+    client.setQueryData(workspaceQueryKeys.projects, { projects: [{ id: 'shop', repoUrl: 'https://github.com/acme/shop/' }] })
+    return <QueryClientProvider client={client}>{ui}</QueryClientProvider>
+  }
+
+  it('links a PR and an issue to the registered repository on GitHub', () => {
+    render(withRegistry(<>
+      <ReferenceChip reference={{ kind: 'PR', number: 12 }} taskTitle="t" projectId="shop" />
+      <ReferenceChip reference={{ kind: 'Issue', number: 7 }} taskTitle="t" projectId="shop" />
+    </>))
+    expect(document.querySelector('[data-slot="pr-chip"]')?.getAttribute('href')).toBe('https://github.com/acme/shop/pull/12')
+    expect(document.querySelector('[data-slot="issue-chip"]')?.getAttribute('href')).toBe('https://github.com/acme/shop/issues/7')
+  })
+
+  it('stays inert text for a project the registry does not know', () => {
+    const chip = chipOf(withRegistry(<ReferenceChip reference={{ kind: 'PR', number: 12 }} taskTitle="t" projectId="other" />))
+    expect(chip.tagName).toBe('SPAN')
   })
 })

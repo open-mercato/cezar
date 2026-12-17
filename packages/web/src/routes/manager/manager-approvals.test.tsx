@@ -265,7 +265,7 @@ it('leaves focus inside an open merge card when its background stale check answe
   const held = new Promise<void>((resolve) => { release = resolve })
   staleCheck = () => held
   renderApprovals()
-  const approve = await screen.findByRole('button', { name: 'Approve' })
+  const approve = await screen.findByRole('button', { name: /^Merge$/ })
   await waitFor(() => expect(decisions).toEqual([{ manager: 'shop', action: messages.shop![0]!.id, decision: 'dismiss' }]))
   // The keyboard user tabs into the card while the merge-state check is still in flight.
   approve.focus()
@@ -399,7 +399,7 @@ it('lingers a finished card, with its failure reason, for 30 seconds and then sh
   messages = { shop: [actionMessage(2)] }
   onDecision = () => { messages.shop = [actionMessage(2, { status: 'failed', result: 'Required checks are failing.' })] }
   renderApprovals()
-  fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+  fireEvent.click(await screen.findByRole('button', { name: /^Merge$/ }))
   expect(await screen.findByText('Required checks are failing.')).toBeTruthy()
   expect(document.querySelector('[data-slot="manager-action"][data-status="failed"]')).not.toBeNull()
   await act(async () => { vi.advanceTimersByTime(29_000) })
@@ -417,7 +417,7 @@ it('holds a finished card while the pointer is over the list or the reader just 
   messages = { shop: [actionMessage(2)] }
   onDecision = () => { messages.shop = [actionMessage(2, { status: 'failed', result: 'Required checks are failing.' })] }
   renderApprovals()
-  fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+  fireEvent.click(await screen.findByRole('button', { name: /^Merge$/ }))
   expect(await screen.findByText('Required checks are failing.')).toBeTruthy()
   const list = document.querySelector<HTMLElement>('[data-slot="approvals-list"]')!
   fireEvent.pointerEnter(list)

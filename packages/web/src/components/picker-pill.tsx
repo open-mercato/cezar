@@ -49,12 +49,13 @@ export function PickerPill({
   searchPlaceholder,
   className,
   action,
+  actions,
 }: {
   slot: string
   ariaLabel: string
   label: ReactNode
   value: string
-  options: ReadonlyArray<{ value: string; label: string; desc?: string }>
+  options: ReadonlyArray<{ value: string; label: string; desc?: string; disabled?: boolean }>
   onPick: (value: string) => void
   disabled?: boolean
   /** Display the resolved value without presenting a selector. */
@@ -70,6 +71,8 @@ export function PickerPill({
   className?: string
   /** One command below the options (the runner pill's "Add account…", model pill's "Refresh models…"). */
   action?: { label: string; slot: string; disabled?: boolean; onSelect: () => void } | undefined
+  /** Additional commands below the options, separated from the radio list (e.g. "Add an account…", "Manage agents…"). */
+  actions?: ReadonlyArray<{ label: string; slot: string; disabled?: boolean; onSelect: () => void }> | undefined
 }) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
@@ -108,12 +111,12 @@ export function PickerPill({
       </span>
     )
   }
-  const renderOption = (option: { value: string; label: string; desc?: string }) => (
-    <DropdownMenuRadioItem key={option.value} value={option.value} className="gap-2.5">
+  const renderOption = (option: { value: string; label: string; desc?: string; disabled?: boolean }) => (
+    <DropdownMenuRadioItem key={option.value} value={option.value} disabled={option.disabled} className="gap-2.5">
       <span className="flex min-w-0 flex-col">
         <span className="text-label font-medium">{option.label}</span>
         {option.desc ? (
-          <span className="max-w-[calc(100vw-3rem)] whitespace-normal break-words text-meta text-muted-foreground md:max-w-96">
+          <span className="max-w-[calc(100vw-3rem)] whitespace-normal break-words text-meta text-muted-foreground in-data-[disabled]:text-foreground md:max-w-96">
             {option.desc}
           </span>
         ) : null}
@@ -176,7 +179,7 @@ export function PickerPill({
                   // Enter takes the top match of a typed filter.
                   event.preventDefault()
                   event.stopPropagation()
-                  const first = visibleOptions[0]
+                  const first = visibleOptions.find((option) => !option.disabled)
                   if (!first) return
                   onPick(first.value)
                   setOpen(false)
@@ -230,6 +233,17 @@ export function PickerPill({
             {action.label}
           </DropdownMenuItem>
         ) : null}
+        {actions?.map((item, idx) => (
+          <DropdownMenuItem
+            key={item.slot}
+            data-action={item.slot}
+            disabled={item.disabled}
+            className={cn(idx === 0 && !action && 'border-t border-border', 'text-label')}
+            onSelect={item.onSelect}
+          >
+            {item.label}
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   )

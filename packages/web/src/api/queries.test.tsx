@@ -7,10 +7,11 @@ import { ApiError } from './client'
 import { createQueryClient } from './query-client'
 import { setApiScope } from '@open-mercato/cezar-api-client'
 import { ProjectScopeContext } from './project-scope-context'
-import type { GithubRefStatusData, HealthResponse, ProviderStatusResponse } from '@open-mercato/cezar-api-client'
+import type { GithubRefStatusData, GithubReviewCommentsData, HealthResponse, ProviderStatusResponse } from '@open-mercato/cezar-api-client'
 import { usableRunners } from '@/lib/provider-status'
 import {
   refStatusRecheckAfter,
+  reviewCommentsRefetchAfter,
   useReferenceProjectId,
   useProjectRepoBase,
   queryKeys,
@@ -1492,6 +1493,23 @@ describe('useProjectRepoBase', () => {
       wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id', repo: { remote: 'git@github.com:o/boot.git' } }, REGISTRY),
     })
     expect(result.current).toBeUndefined()
+  })
+})
+
+describe('reviewCommentsRefetchAfter', () => {
+  const answered = (recheckAfterMs: number | null): GithubReviewCommentsData => ({ available: true, comments: [], recheckAfterMs })
+
+  it('takes the cadence from the answer', () => {
+    expect(reviewCommentsRefetchAfter(answered(120_000))).toBe(120_000)
+  })
+
+  it('passes null through, so a merged PR or a missing gh schedules nothing', () => {
+    expect(reviewCommentsRefetchAfter(answered(null))).toBeNull()
+    expect(reviewCommentsRefetchAfter({ available: false, reason: 'gh CLI not found', comments: [], recheckAfterMs: null })).toBeNull()
+  })
+
+  it('falls back to the 60 s server cache before the first answer', () => {
+    expect(reviewCommentsRefetchAfter(undefined)).toBe(60_000)
   })
 })
 

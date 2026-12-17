@@ -14,7 +14,7 @@
 //! updater is never a dead end. That is `npm install --prefix` into the same layout the
 //! cockpit's updater uses — no cezar code needed, any version recoverable.
 //!
-//! Commands exposed over Tauri IPC — `update_cezar_command`, `restart_app`, `send_error_report` and
+//! Commands exposed over Tauri IPC — `update_cezar_command`, `restart_app`, `restart_to_update`, `send_error_report` and
 //! `show_versions_menu` — beside window dragging. The capability has to name loopback with a
 //! port wildcard (the cockpit's port is picked at launch), so the narrowing happens HERE: every
 //! command refuses a caller that is not the splash or the cockpit on the port this shell
@@ -36,6 +36,9 @@ mod child_process;
 mod cli_command;
 mod disclaim;
 mod node_runtime;
+mod notify;
+mod review_approval;
+mod shell_update;
 #[cfg(target_os = "macos")]
 mod notch;
 #[cfg(any(target_os = "macos", test))]
@@ -89,6 +92,7 @@ fn is_altgr_chord(chord: &str) -> bool {
 /// Everything the supervisor thread and the menu handler share.
 struct Shell {
     child: Mutex<Option<Child>>,
+    review_session: Mutex<Option<review_approval::Session>>,
     port: AtomicU16,
     /// Set by the menu's update flow before it kills the sidecar: the supervisor loop treats the
     /// resulting exit as "relaunch" instead of "crashed".
@@ -110,6 +114,8 @@ struct Shell {
     restarting: AtomicBool,
     /// The last page of ours the window finished loading — where it returns after a foreign page.
     cockpit_url: Mutex<Option<url::Url>>,
+    /// The shell's own update, fetched in the background and waiting for a restart or a quit.
+    shell_update: shell_update::Pending<(tauri_plugin_updater::Update, Vec<u8>)>,
 }
 
 /// Runs at document start on EVERY page the window loads — the splash and, after navigation,
@@ -126,6 +132,66 @@ const INIT_SCRIPT: &str = r#"
     // At document start the root element may not exist yet; the flag is a convenience, the
     // rest of this script is not.
     if (document.documentElement) document.documentElement.dataset.cezDesktop = platform;
+    if (window === window.top && location.protocol === "http:") {
+      window.__CEZ_DESKTOP__.reviewReceipt = function (path, body) {
+        return window.__TAURI_INTERNALS__.invoke("review_receipt", { path: path, body: body });
+      };
+      // The shell's own update, already fetched (`offer_shell_update`): one card, every platform
+      // and every cockpit version. "Later" leaves it to the next quit and launch.
+      window.__CEZ_DESKTOP__.showShellUpdate = function (version) {
+        if (!version) return;
+        try { if (sessionStorage.getItem('cez-shell-update-later') === version) return; } catch (e) {}
+        if (!document.body) {
+          document.addEventListener('DOMContentLoaded', function () { window.__CEZ_DESKTOP__.showShellUpdate(version); }, { once: true });
+          return;
+        }
+        var card = document.querySelector('[data-cez-shell-update]');
+        if (card) card.remove();
+        card = document.createElement('div');
+        card.setAttribute('data-cez-shell-update', '');
+        card.setAttribute('role', 'status');
+        card.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483002;max-width:320px;padding:12px 14px;' +
+          'border-radius:10px;background:#18181b;color:#fafafa;border:1px solid rgba(255,255,255,.12);' +
+          'box-shadow:0 8px 24px rgba(0,0,0,.35);font:13px/1.4 -apple-system,BlinkMacSystemFont,Inter,system-ui,sans-serif;';
+        var title = document.createElement('div');
+        title.style.cssText = 'font-weight:600;margin-bottom:2px';
+        title.textContent = 'Update ready: cezar desktop v' + version;
+        var detail = document.createElement('div');
+        detail.style.cssText = 'opacity:.7;margin-bottom:10px';
+        detail.textContent = 'Restart to use it, or it applies the next time you quit.';
+        var actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+        function button(label, primary) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = label;
+          b.style.cssText = 'appearance:none;cursor:pointer;padding:4px 10px;border-radius:6px;font:inherit;font-weight:500;' +
+            (primary ? 'background:#a8f372;color:#18181b;border:0' : 'background:transparent;color:inherit;border:1px solid rgba(255,255,255,.2)');
+          actions.appendChild(b);
+          return b;
+        }
+        button('Later', false).onclick = function () {
+          try { sessionStorage.setItem('cez-shell-update-later', version); } catch (e) {}
+          card.remove();
+        };
+        var restart = button('Restart now', true);
+        restart.onclick = function () {
+          restart.disabled = true;
+          restart.style.opacity = '.6';
+          function failed() {
+            restart.disabled = false;
+            restart.style.opacity = '';
+            detail.textContent = 'Could not restart into the update. Try again, or quit and reopen cezar.';
+          }
+          if (!window.__TAURI_INTERNALS__) { failed(); return; }
+          window.__TAURI_INTERNALS__.invoke('restart_to_update').catch(failed);
+        };
+        card.appendChild(title);
+        card.appendChild(detail);
+        card.appendChild(actions);
+        document.body.appendChild(card);
+      };
+    }
     if (platform !== "macos" || location.protocol !== "http:") return;
 
     // What the shell adds to the title strip of a cockpit that predates the desktop-aware build
@@ -344,6 +410,12 @@ fn build_main_window(app: &AppHandle, shell: &Arc<Shell>) -> tauri::Result<Webvi
             if is_own_origin(url, shell_for_page_load.port.load(Ordering::SeqCst)) {
                 if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                     *shell_for_page_load.cockpit_url.lock().unwrap() = Some(url.clone());
+                    // A reload or a sidecar restart must not lose the "Update ready" card.
+                    if let Some(version) = shell_for_page_load.shell_update.ready_version() {
+                        offer_shell_update(&window, &version);
+                    }
+                    #[cfg(target_os = "macos")]
+                    notify::cockpit_loaded(&window);
                 }
                 return;
             }
@@ -458,6 +530,9 @@ struct InstalledVersion {
     id: String,
     label: String,
     active: bool,
+    version: String,
+    /// Installed from the registry, not a linked checkout or a PR build.
+    registry: bool,
 }
 
 /// Every complete install under `~/.cezar/versions` (a manifest AND an entry file), newest
@@ -483,7 +558,8 @@ fn installed_versions() -> Vec<InstalledVersion> {
             let source = manifest.get("source").and_then(|v| v.as_str()).unwrap_or("registry");
             let installed_at = manifest.get("installedAt").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let label = version_label(&version, source, manifest.get("branch").and_then(|v| v.as_str()));
-            rows.push((installed_at, InstalledVersion { active: active.as_deref() == Some(id.as_str()), id, label }));
+            let registry = source == "registry";
+            rows.push((installed_at, InstalledVersion { active: active.as_deref() == Some(id.as_str()), id, label, version, registry }));
         }
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0));
@@ -739,6 +815,7 @@ pub fn run() {
     telemetry::install_panic_hook();
     let shell = Arc::new(Shell {
         child: Mutex::new(None),
+        review_session: Mutex::new(None),
         port: AtomicU16::new(0),
         restart_requested: AtomicBool::new(false),
         updating: AtomicBool::new(false),
@@ -750,6 +827,7 @@ pub fn run() {
         supervising: AtomicBool::new(false),
         restarting: AtomicBool::new(false),
         cockpit_url: Mutex::new(None),
+        shell_update: shell_update::Pending::default(),
     });
     let shell_for_setup = shell.clone();
     let shell_for_menu = shell.clone();
@@ -776,8 +854,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             update_cezar_command,
             restart_app,
+            restart_to_update,
             show_versions_menu,
             send_error_report,
+            review_approval::review_receipt,
             #[cfg(target_os = "macos")]
             notch::notch_ready,
             #[cfg(target_os = "macos")]
@@ -799,6 +879,8 @@ pub fn run() {
             register_global_shortcuts(&handle, &shell_for_setup);
             #[cfg(target_os = "macos")]
             notch::start(&handle, shell_for_setup.clone());
+            #[cfg(target_os = "macos")]
+            notify::start(&handle);
             let shell = shell_for_setup.clone();
             let supervisor_handle = handle.clone();
             std::thread::spawn(move || supervise(supervisor_handle, shell));
@@ -814,9 +896,10 @@ pub fn run() {
                 }
             });
             // The shell updates ITSELF rarely (spec 2026-09-25-desktop-distribution): check the
-            // release manifest once per launch, in the background, and install silently — the
-            // new shell takes over on the next launch. Never blocks startup; offline is a no-op.
-            tauri::async_runtime::spawn(async move { check_shell_update(handle).await });
+            // release manifest at launch and every few hours, fetch in the background, then offer
+            // a restart. Never blocks startup; offline is a no-op.
+            let shell = shell_for_setup.clone();
+            std::thread::spawn(move || shell_update_loop(handle, shell));
             Ok(())
         })
         .on_menu_event(move |app, event| match event.id().as_ref() {
@@ -922,6 +1005,9 @@ pub fn run() {
                     stop_sidecar(&mut child);
                     let _ = child.wait();
                 }
+                // A plain quit applies a fetched update the platform could not install in place
+                // (Windows), so the next launch runs it. The installer must not relaunch us.
+                install_deferred_shell_update(&shell_for_run, false);
             }
             _ => {}
         });
@@ -946,18 +1032,130 @@ fn register_global_shortcuts(app: &AppHandle, shell: &Arc<Shell>) {
     register_task_switch_shortcuts(app);
 }
 
-/// Silent self-update of the shell. `CEZ_DESKTOP_NO_UPDATE=1` disables it (development builds
-/// point at a checkout and must not replace themselves). Installed updates apply on the next
-/// launch rather than restarting under the user, so a running task is never interrupted by
-/// the shell — only the cockpit's own updater does that, and it asks first.
-async fn check_shell_update(app: AppHandle) {
-    use tauri_plugin_updater::UpdaterExt;
-    if std::env::var_os("CEZ_DESKTOP_NO_UPDATE").is_some() || cfg!(debug_assertions) {
+/// Whether this shell updates itself: never a debug build, nor one run with
+/// `CEZ_DESKTOP_NO_UPDATE=1` (development builds point at a checkout and must not replace
+/// themselves).
+fn shell_updates_enabled() -> bool {
+    std::env::var_os("CEZ_DESKTOP_NO_UPDATE").is_none() && !cfg!(debug_assertions)
+}
+
+/// The shell's self-update: at launch, then every `CHECK_INTERVAL` while the app runs. Checking
+/// only at launch is what took two restarts — the first one merely fetched the release (spec
+/// 2026-09-25-desktop-distribution § Shell auto-update). It never restarts under the user: a
+/// running task is never interrupted by the shell; the page offers "Restart now" instead.
+fn shell_update_loop(app: AppHandle, shell: Arc<Shell>) {
+    if !shell_updates_enabled() {
         return;
     }
+    loop {
+        tauri::async_runtime::block_on(fetch_shell_update(&app, &shell));
+        std::thread::sleep(shell_update::CHECK_INTERVAL);
+    }
+}
+
+/// Fetch a newer shell and put it in place: installed right away where the platform replaces
+/// the app in place (macOS, Linux AppImage), held as verified bytes on Windows, whose installer
+/// exits the app — that one runs on "Restart now" or on quit. Then tell the page.
+async fn fetch_shell_update(app: &AppHandle, shell: &Shell) {
+    use tauri_plugin_updater::UpdaterExt;
     let Ok(updater) = app.updater() else { return };
     let Ok(Some(update)) = updater.check().await else { return };
-    let _ = update.download_and_install(|_, _| {}, || {}).await;
+    if !shell.shell_update.begin(&update.version) {
+        return;
+    }
+    let ready = if cfg!(windows) {
+        match update.download(|_, _| {}, || {}).await {
+            Ok(bytes) => shell.shell_update.finish(true, Some((update, bytes))),
+            Err(_) => shell.shell_update.finish(false, None),
+        }
+    } else {
+        // Download and install as two steps, so "Restart now" can tell which one runs: only the
+        // install replaces the app, and a restart that gave up on the download stops it here.
+        let ok = match update.download(|_, _| {}, || {}).await {
+            Ok(bytes) => shell.shell_update.start_install() && update.install(bytes).is_ok(),
+            Err(_) => false,
+        };
+        shell.shell_update.finish(ok, None)
+    };
+    if let (Some(version), Some(window)) = (ready, app.get_webview_window("main")) {
+        offer_shell_update(&window, &version);
+    }
+}
+
+/// The page's "Update ready" card (`showShellUpdate` in `INIT_SCRIPT`); the splash ignores it.
+fn offer_shell_update(window: &WebviewWindow, version: &str) {
+    let _ = window.eval(&format!(
+        "window.__CEZ_DESKTOP__ && window.__CEZ_DESKTOP__.showShellUpdate && window.__CEZ_DESKTOP__.showShellUpdate({})",
+        js_string(version)
+    ));
+}
+
+/// The card's "Restart now": one restart that starts the new shell AND, when the channel has a
+/// newer cezar for the install the user runs, that one too — never two restarts for one release.
+#[tauri::command]
+fn restart_to_update(app: AppHandle, window: WebviewWindow, shell: tauri::State<'_, Arc<Shell>>) -> Result<(), String> {
+    if !caller_is_trusted(&window, &shell) {
+        return Err("not allowed".into());
+    }
+    // Rejected, so the card re-enables its button instead of waiting on nothing.
+    if shell.shell_update.ready_version().is_none() {
+        return Err("no update is ready".into());
+    }
+    if shell.restarting.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let shell = shell.inner().clone();
+    std::thread::spawn(move || {
+        settle_shell_update_fetch(&shell, &window);
+        let version = shell.shell_update.ready_version().unwrap_or_default();
+        splash_reset(&window, "Restarting to update…", &format!("cezar desktop {version}"));
+        // Taken first: the supervisor then sees a quit, not a crash, and relaunches nothing.
+        if let Some(mut child) = shell.child.lock().unwrap().take() {
+            stop_sidecar(&mut child);
+            let _ = child.wait();
+        }
+        if cli_update_rides_along(&shell) {
+            update_cezar(&app, &shell, "Updating cezar…");
+        }
+        splash_reset(&window, "Restarting cezar…", "");
+        install_deferred_shell_update(&shell, true);
+        app.restart();
+    });
+    Ok(())
+}
+
+/// How long a restart waits for a newer shell still downloading.
+const RESTART_FETCH_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// Before any restart: macOS and Linux install in place at the end of a fetch, and restarting
+/// mid-replace could start a half-swapped app. A download is waited on up to the limit and then
+/// abandoned (it never installs); an install is always waited out. Windows only holds bytes.
+fn settle_shell_update_fetch(shell: &Shell, window: &WebviewWindow) {
+    if !cfg!(windows) && shell.shell_update.is_fetching() {
+        splash_reset(window, "Finishing the update…", "");
+        shell.shell_update.wait_for_fetch(RESTART_FETCH_WAIT, Duration::from_millis(250));
+    }
+}
+
+/// The fetched update the platform could not install in place (Windows). Its installer exits
+/// this process; with `relaunch` it starts the new app itself. Taken once, so the `Exit` that a
+/// restart passes through never runs it a second time.
+fn install_deferred_shell_update(shell: &Shell, relaunch: bool) {
+    if let Some(shell_update::Ready { deferred: Some((update, bytes)), .. }) = shell.shell_update.take_deferred() {
+        let _ = update.restart_after_install(relaunch).install(bytes);
+    }
+}
+
+/// `shell_update::cli_rides_along` over what this machine has: the newer cezar the half-hourly
+/// check found, and only over a registry install (a linked checkout stays linked).
+fn cli_update_rides_along(shell: &Shell) -> bool {
+    let installed: Vec<shell_update::Install> = installed_versions()
+        .into_iter()
+        .map(|row| shell_update::Install { version: row.version, active: row.active, registry: row.registry })
+        .collect();
+    let running = shell.running_version.lock().unwrap().clone();
+    let available = shell.update_available.lock().unwrap().clone();
+    shell_update::cli_rides_along(running.as_deref(), available.as_deref(), &installed)
 }
 
 /// Spawn → wait for health → show cockpit → wait for exit → relaunch on 75 (or on a requested
@@ -1016,7 +1214,8 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
         // Spawn first: the splash's navigation beat then overlaps Node's own start instead of
         // delaying it. The entry path goes to the sidecar log only, never on screen.
         let log: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let spawned = spawn_sidecar(&entry, port, project.as_deref(), predecessor.take(), log.clone());
+        let review_session = review_approval::Session::new(port);
+        let spawned = spawn_sidecar(&entry, port, project.as_deref(), predecessor.take(), log.clone(), review_session.as_ref());
         splash_reset(&window, "Starting cezar…", STARTING_DETAIL);
         let mut child = match spawned {
             Ok(child) => child,
@@ -1029,6 +1228,7 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
 
         let url = format!("http://127.0.0.1:{port}");
         if let Some(version) = wait_for_health(port, &mut child, HEALTH_TIMEOUT) {
+            *shell.review_session.lock().unwrap() = review_session.filter(|session| session.verified_listener() && session.grant(&app).is_ok());
             *shell.running_version.lock().unwrap() = Some(version);
             *shell.update_available.lock().unwrap() = None;
             if let Ok(parsed) = url::Url::parse(&url) {
@@ -1093,6 +1293,7 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
             std::thread::sleep(Duration::from_millis(250));
         };
         *shell.child.lock().unwrap() = None;
+        *shell.review_session.lock().unwrap() = None;
         if let Some(status) = status {
             persist_sidecar_line(&format!("--- cockpit process pid {pid} ended: {status}"));
         }
@@ -1247,13 +1448,20 @@ fn restart_app(app: AppHandle, window: WebviewWindow, shell: tauri::State<'_, Ar
     let shell = shell.inner().clone();
     std::thread::spawn(move || {
         splash_reset(&window, "Checking for updates…", "A newer version may already fix this.");
-        install_shell_update_now(&app, &window);
+        // One fetched in the background is already in place (or held, on Windows); one still
+        // downloading must not get a second install beside it — the restart takes what is ready.
+        if shell.shell_update.ready_version().is_none() && !shell.shell_update.is_fetching() {
+            install_shell_update_now(&app, &window);
+        }
+        // …and one installing in place right now must finish before the restart below.
+        settle_shell_update_fetch(&shell, &window);
         update_cezar_if_newer(&app, &shell);
         splash_reset(&window, "Restarting cezar…", "");
         if let Some(mut child) = shell.child.lock().unwrap().take() {
             stop_sidecar(&mut child);
             let _ = child.wait();
         }
+        install_deferred_shell_update(&shell, true);
         app.restart();
     });
 }
@@ -1262,7 +1470,7 @@ fn restart_app(app: AppHandle, window: WebviewWindow, shell: tauri::State<'_, Ar
 /// follows starts it. Skipped where the background check is (`CEZ_DESKTOP_NO_UPDATE`, debug).
 fn install_shell_update_now(app: &AppHandle, window: &WebviewWindow) {
     use tauri_plugin_updater::UpdaterExt;
-    if std::env::var_os("CEZ_DESKTOP_NO_UPDATE").is_some() || cfg!(debug_assertions) {
+    if !shell_updates_enabled() {
         return;
     }
     let Ok(updater) = app.updater() else { return };
@@ -1489,6 +1697,7 @@ fn spawn_sidecar(
     project: Option<&Path>,
     predecessor: Option<u32>,
     log: Arc<Mutex<VecDeque<String>>>,
+    review_session: Option<&review_approval::Session>,
 ) -> Result<Child, String> {
     // The updater uses the lexical entry in argv to recognize managed installs, including links.
     let args = sidecar_args(entry, port, project);
@@ -1502,10 +1711,16 @@ fn spawn_sidecar(
         // cezar polls this pid and exits when it is gone — a force-quit of the shell never
         // leaves a headless cockpit behind (the Exit handler only runs on a clean quit).
         .env("CEZ_SUPERVISOR_PID", std::process::id().to_string())
-        .stdin(Stdio::null())
+        .stdin(if review_session.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     apply_restart_env(&mut command, predecessor);
+    // Only an app bundle posts as Cezar (`notify.rs`); elsewhere cezar keeps its own notifier.
+    if notify::available() {
+        command.env("CEZ_DESKTOP_NOTIFY", "1");
+    } else {
+        command.env_remove("CEZ_DESKTOP_NOTIFY");
+    }
     // Its own process group: a group signal from anything the cockpit starts (a task's test
     // suite run as a check step SIGKILLed the shell's group twice on 2026-11-25) reaches the
     // cockpit's tree, never this shell, which then shows what happened.
@@ -1528,6 +1743,10 @@ fn spawn_sidecar(
     }
     persist_sidecar_line(&format!("--- starting the cockpit: {} (port {port})", entry.display()));
     let mut child = command.spawn().map_err(|error| format!("could not start node: {error}"))?;
+    if let (Some(mut pipe), Some(session)) = (child.stdin.take(), review_session) {
+        // This pipe belongs to the sidecar we spawned. No bearer enters a file, argv or agent env.
+        let _ = pipe.write_all(session.secret.as_bytes());
+    }
     persist_sidecar_line(&format!("--- cockpit process pid {}", child.id()));
     for reader in [
         child.stdout.take().map(|out| Box::new(out) as Box<dyn Read + Send>),
@@ -1539,6 +1758,9 @@ fn spawn_sidecar(
         let log = log.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                if notify::consume(&line) {
+                    continue;
+                }
                 persist_sidecar_line(&line);
                 let mut log = log.lock().unwrap();
                 if log.len() >= LOG_TAIL {
@@ -2832,6 +3054,27 @@ mod tests {
     }
 
     #[test]
+    fn the_update_card_can_reach_its_restart_command() {
+        // The card is shown on every platform, before the macOS-only title strip code returns.
+        let before_macos_only = INIT_SCRIPT.split("if (platform !== \"macos\"").next().unwrap();
+        assert!(before_macos_only.contains("showShellUpdate"));
+        assert!(before_macos_only.contains("invoke('restart_to_update')"));
+        let capability = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/default.json")).unwrap();
+        assert!(capability.contains("\"allow-restart-to-update\""));
+    }
+
+    #[test]
+    fn every_restart_settles_a_shell_update_installing_in_place() {
+        // Restarting while the plugin replaces the bundle starts a half-swapped app (macOS, AppImage).
+        let source = include_str!("lib.rs");
+        for command in ["fn restart_to_update(", "fn restart_app("] {
+            let body = source.split(command).nth(1).expect(command);
+            let body = &body[..body.find("app.restart()").expect("restarts")];
+            assert!(body.contains("settle_shell_update_fetch("), "{command} must wait out a fetch in flight");
+        }
+    }
+
+    #[test]
     fn app_nap_never_throttles_the_server_it_supervises() {
         // A locked screen napped the app and paired phones lost the relay (2026-11-15).
         let info = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Info.plist")).unwrap();
@@ -3312,7 +3555,7 @@ require('node:http').createServer((req, res) => {
     fn assert_sidecar_health(entry: &Path, project: &Path, expected: &str) {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let log = Arc::new(Mutex::new(VecDeque::new()));
-        let mut child = spawn_sidecar(entry, port, Some(project), None, log.clone()).expect("node starts");
+        let mut child = spawn_sidecar(entry, port, Some(project), None, log.clone(), None).expect("node starts");
         let version = wait_for_health(port, &mut child, Duration::from_secs(20));
         let _ = child.kill();
         let _ = child.wait();
