@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { foldDevelopmentCheckouts, type CezarCheckout } from './checkouts.ts';
 import { fetchOpenPulls, OpenPullsCache, type OpenPull, type OpenPulls } from './pulls.ts';
 import { RegistryCache } from './registry.ts';
 import { SelfUpdateService } from './service.ts';
@@ -126,5 +127,88 @@ describe('development channel', () => {
       pulls: async () => ({ available: true, items: [] }),
     });
     expect((await svc.development()).checkouts).toEqual([]);
+  });
+
+  it('folds review worktrees into their PR checkout and hides empty or orphan review worktrees', () => {
+    const mk = (over: Partial<CezarCheckout> & { id: string; branch: string; worktree: string }): CezarCheckout => ({
+      packageRoot: `${over.worktree}/packages/cezar`,
+      version: '0.14.0',
+      built: true,
+      linked: false,
+      commit: { sha: 'abc1234', subject: 'feat: widget cache', at: '2026-10-01T10:00:00Z' },
+      builtAt: '2026-10-01T10:05:00Z',
+      stale: false,
+      outdated: false,
+      task: null,
+      ...over,
+    });
+    const folded = foldDevelopmentCheckouts(
+      [
+        mk({
+          id: '0.14.0+cez-rev2',
+          branch: 'cez/rev2',
+          worktree: '/wt/rev2',
+          task: { id: 'rev2', title: '77: re-reviewing widget cache', status: 'done' },
+          taskWorkflow: 'review-pr',
+          hasBranchChanges: false,
+          taskPr: 77,
+        }),
+        mk({
+          id: '0.14.0+cez-impl',
+          branch: 'cez/impl',
+          worktree: '/wt/impl',
+          task: { id: 'impl', title: 'Add widget cache', status: 'review' },
+          taskWorkflow: 'quick-task',
+          hasBranchChanges: true,
+          taskPr: 77,
+        }),
+        mk({
+          id: '0.14.0+cez-rev1',
+          branch: 'cez/rev1',
+          worktree: '/wt/rev1',
+          task: { id: 'rev1', title: 'Review PR 77 widget cache', status: 'done' },
+          taskWorkflow: 'review-pr',
+          hasBranchChanges: false,
+          taskPr: null,
+        }),
+        mk({
+          id: '0.14.0+cez-orphan',
+          branch: 'cez/orphan',
+          worktree: '/wt/orphan',
+          commit: { sha: 'fff9999', subject: 'chore: other', at: '2026-10-01T09:00:00Z' },
+          task: { id: 'orphan', title: 'Review PR 88 external', status: 'done' },
+          taskWorkflow: 'review-pr',
+          hasBranchChanges: false,
+          taskPr: 88,
+        }),
+        mk({
+          id: '0.14.0+cez-empty',
+          branch: 'cez/empty',
+          worktree: '/wt/empty',
+          commit: { sha: 'eee8888', subject: 'chore: base', at: '2026-10-01T08:00:00Z' },
+          task: { id: 'empty', title: 'Inspect local defaults', status: 'done' },
+          taskWorkflow: 'quick-task',
+          hasBranchChanges: false,
+        }),
+        mk({
+          id: '0.14.0+main',
+          branch: 'main',
+          worktree: '/wt/main',
+          commit: { sha: '0001111', subject: 'chore: main', at: '2026-10-01T07:00:00Z' },
+          task: null,
+        }),
+      ],
+      new Map([['cez/impl', 77]]),
+    );
+
+    expect(folded.map((entry) => entry.branch)).toEqual(['cez/impl', 'main']);
+    expect(folded[0]).toMatchObject({
+      pr: 77,
+      reviews: [
+        { id: 'rev2', title: '77: re-reviewing widget cache', status: 'done', branch: 'cez/rev2' },
+        { id: 'rev1', title: 'Review PR 77 widget cache', status: 'done', branch: 'cez/rev1' },
+      ],
+    });
+    expect('reviews' in folded[1]!).toBe(false);
   });
 });
