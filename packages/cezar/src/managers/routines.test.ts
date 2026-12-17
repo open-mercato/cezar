@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AutomationDefinition, Goal, GoalChecklistUserItem, GoalRoutineItem, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
 import { AutomationStore } from '../automations/store.ts';
-import { automationReportMode, buildWorkspaceRoutines, effectiveMergeProposals, mergeRoutineChecklistHistory, resolveGoalTasks, summarizeGoal, taskWorkLandedAt, withLandedChecklist } from './routines.ts';
+import { automationReportMode, buildWorkspaceRoutines, effectiveMergeProposals, goalTaskMessageIndex, resolveGoalTasks, summarizeGoal, taskWorkLandedAt } from './routines.ts';
 
 function makeManager(over: Partial<Manager> = {}): Manager {
   return {
@@ -411,7 +411,7 @@ describe('routine read model & goal projections', () => {
   });
 });
 
-describe('a checklist item ticks itself when its task lands', () => {
+describe('a task lands on a merged owned PR or an explicit landing', () => {
   it('uses a merged owned PR or an explicit landing as evidence', () => {
     expect(taskWorkLandedAt(makeRun())).toBeUndefined();
     expect(taskWorkLandedAt(makeRun({ status: 'running' }))).toBeUndefined();
@@ -424,80 +424,6 @@ describe('a checklist item ticks itself when its task lands', () => {
     expect(taskWorkLandedAt(makeRun({ status: 'waiting', landing: { status: 'landed', at: '2026-12-01T11:00:00.000Z' } } as Partial<RunRecord>))).toBe('2026-12-01T11:00:00.000Z');
   });
 
-  it('ticks linked open items, leaves reopened and unlinked ones alone', () => {
-    const goal = {
-      id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
-      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
-      checklist: {
-        mine: [
-          { id: 'item-a', title: 'Landed', done: false, task: { projectId: 'p1', runId: 'run-1' } },
-          { id: 'item-b', title: 'Reopened', done: false, reopened: true, task: { projectId: 'p1', runId: 'run-1' } },
-          { id: 'item-c', title: 'Running', done: false, task: { projectId: 'p1', runId: 'run-2' } },
-          { id: 'item-d', title: 'Unlinked', done: false },
-        ],
-      },
-    } satisfies Goal;
-    const runs = new Map([['p1', new Map([['run-1', makeFixRun({ landing: { status: 'landed', at: '2026-12-01T09:40:00.000Z' } })], ['run-2', makeFixRun({ id: 'run-2', status: 'running' })]])]]);
-    const mine = withLandedChecklist(goal, runs).checklist?.mine ?? [];
-    expect(mine.map((item) => [item.id, item.done, item.doneBy])).toEqual([
-      ['item-a', true, 'landed'],
-      ['item-b', false, undefined],
-      ['item-c', false, undefined],
-      ['item-d', false, undefined],
-    ]);
-  });
-});
-
-describe('a child-linked item follows the child, not the lead', () => {
-  it('keeps saved ticks, respects reopen, and accepts an explicit in-place landing', () => {
-    const at = '2026-12-01T12:00:00.000Z';
-    const parent = makeFixRun({ id: 'lead', status: 'running', pullRequestUrl: 'https://github.com/o/r/pull/7' });
-    const dispatch = { rootRunId: parent.id, parentRunId: parent.id };
-    const child = makeFixRun({ id: 'child', dispatch });
-    const landed = makeFixRun({ id: 'landed', status: 'waiting', dispatch, landing: { status: 'landed', at, sha: 'abc1234', files: ['src/fix.ts'] } });
-    const runs = new Map([['p1', new Map([parent, child, landed].map((r) => [r.id, r]))]]);
-    const entry = (id: string, runId: string, fields: Partial<GoalChecklistUserItem> = {}): GoalChecklistUserItem => ({
-      id, title: id, done: false, task: { projectId: 'p1', runId }, ...fields,
-    });
-    const manager = entry('manager', parent.id, { done: true, doneBy: 'manager', doneAt: at });
-    const stored = entry('stored', parent.id, { done: true, doneBy: 'landed', doneAt: at });
-    const fixedIn = { at, sha: 'abc1234' };
-    const reopened = entry('reopened', landed.id, { reopened: true });
-    const goal = makeGoal({ checklist: { mine: [
-      manager, stored, reopened, entry('fixed', child.id, { fixedIn }), entry('in-place', landed.id),
-      entry('lead-open', parent.id), entry('child-open', child.id),
-    ] } });
-
-    expect(withLandedChecklist(goal, runs).checklist?.mine).toEqual([
-      manager, stored, reopened,
-      entry('fixed', child.id, { fixedIn, done: true, doneAt: at, doneBy: 'landed' }),
-      entry('in-place', landed.id, { done: true, doneAt: at, doneBy: 'landed' }),
-      entry('lead-open', parent.id), entry('child-open', child.id),
-    ]);
-  });
-
-  it('does not tick when the lead or the child settles, ticks once the child is fixed in its parent', () => {
-    const goal = {
-      id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
-      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
-      checklist: {
-        mine: [
-          { id: 'child-running', title: 'Running child', done: false, task: { projectId: 'p1', runId: 'c1' } },
-          { id: 'child-done', title: 'Finished child', done: false, task: { projectId: 'p1', runId: 'c2' } },
-          { id: 'child-fixed', title: 'Merged child', done: false, task: { projectId: 'p1', runId: 'c2' }, fixedIn: { sha: 'abc1234', at: '2026-12-01T12:00:00.000Z' } },
-        ],
-      },
-    } satisfies Goal;
-    const tree = { rootRunId: 'lead', parentRunId: 'lead' };
-    const runs = new Map([['p1', new Map([
-      ['lead', makeFixRun({ id: 'lead' })],
-      ['c1', makeFixRun({ id: 'c1', status: 'running', dispatch: tree })],
-      ['c2', makeFixRun({ id: 'c2', dispatch: tree })],
-    ])]]);
-    const mine = withLandedChecklist(goal, runs).checklist!.mine!;
-    expect(mine.map((item) => [item.id, item.done])).toEqual([['child-running', false], ['child-done', false], ['child-fixed', true]]);
-    expect(mine[2]).toMatchObject({ doneBy: 'landed', doneAt: '2026-12-01T12:00:00.000Z' });
-  });
 });
 
 describe('a goal task names its live pull request', () => {
@@ -519,7 +445,7 @@ describe('a goal task names its live pull request', () => {
   });
 });
 
-describe('a goal\'s tasks include the children its checklist items link', () => {
+describe('a goal\'s tasks', () => {
   const tree = { rootRunId: 'lead', parentRunId: 'lead' };
   const goal = {
     id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', routineRefs: [],
@@ -527,13 +453,6 @@ describe('a goal\'s tasks include the children its checklist items link', () => 
       { projectId: 'p1', runId: 'lead', linkedAt: '2026-12-01T00:00:00.000Z' },
       { projectId: 'p1', runId: 'own', linkedAt: '2026-12-01T00:00:00.000Z' },
     ],
-    checklist: {
-      mine: [
-        { id: 'a', title: 'Fix the header', done: false, task: { projectId: 'p1', runId: 'kid' }, addedAt: '2026-12-01T01:00:00.000Z' },
-        { id: 'b', title: 'Already linked', done: false, task: { projectId: 'p1', runId: 'own' } },
-        { id: 'c', title: 'Gone', done: false, task: { projectId: 'p1', runId: 'missing' } },
-      ],
-    },
     createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
   } satisfies Goal;
   const runs = new Map([['p1', new Map([
@@ -542,27 +461,15 @@ describe('a goal\'s tasks include the children its checklist items link', () => 
     ['kid', makeRun({ id: 'kid', status: 'running', dispatch: tree } as Partial<RunRecord>)],
   ])]]);
 
-  it('adds an item-linked child once, under its item and its lead; a task in taskRefs keeps its own row', () => {
-    const tasks = resolveGoalTasks(goal, runs);
-    expect(tasks.map((task) => task.runId).sort()).toEqual(['kid', 'lead', 'own']);
-    expect(tasks.find((task) => task.runId === 'kid')).toMatchObject({
-      viaItem: true, leadRunId: 'lead', taskState: 'in_progress', linkedAt: '2026-12-01T01:00:00.000Z', items: [{ id: 'a', title: 'Fix the header' }],
-    });
-    const own = tasks.find((task) => task.runId === 'own')!;
-    expect(own.viaItem).toBeUndefined();
-    expect(own.items).toEqual([{ id: 'b', title: 'Already linked' }]);
-  });
-
   it('counts the same tasks the rail shows', () => {
     const manager = { id: 'm1' } as Manager;
     const goalsStore = { memoryCount: () => 0, allMessages: () => [] } as unknown as Parameters<typeof summarizeGoal>[2];
-    expect(summarizeGoal(manager, goal, goalsStore, runs)).toMatchObject({ taskCount: 3, activeTaskCount: 1 });
+    expect(summarizeGoal(manager, goal, goalsStore, runs)).toMatchObject({ taskCount: 2, activeTaskCount: 0 });
   });
 
   it('reports hasBranchChanges from diffStat and readOnly without emitting undefined', () => {
     const branchGoal: Goal = {
       ...goal,
-      checklist: undefined,
       taskRefs: [
         { projectId: 'p1', runId: 'changed', linkedAt: '2026-12-01T00:00:00.000Z' },
         { projectId: 'p1', runId: 'empty', linkedAt: '2026-12-01T00:00:00.000Z' },
@@ -585,15 +492,48 @@ describe('a goal\'s tasks include the children its checklist items link', () => 
   });
 });
 
-describe('mergeRoutineChecklistHistory', () => {
-  const task = { projectId: 'p1', runId: 'r1' };
-  const row = (id: string, number: number, extra: Partial<GoalRoutineItem> = {}): GoalRoutineItem =>
-    ({ id, title: `Review PR ${number}`, task, routineId: 'auto-1', state: 'done', subject: { kind: 'pr', number }, ...extra } as GoalRoutineItem);
+describe('R1: the user message that started a goal task (spec 2026-12-17-goal-checklist-removal)', () => {
+  const at = '2026-12-01T00:00:00.000Z';
+  const goalOf = (taskRefs: Goal['taskRefs']): Goal => ({
+    id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', routineRefs: [], taskRefs, createdAt: at, updatedAt: at,
+  });
+  const user = (id: string) => ({ id, seq: 0, at, kind: 'user', text: 'Please fix it', sourceTasks: [] }) as unknown as ManagerMessage;
+  const reply = (id: string, runIds: string[]) => ({
+    id, seq: 0, at, kind: 'assistant', turn: 'chat', text: 'Started.', sourceTasks: [], streaming: false, commands: [],
+    startedTasks: runIds.map((runId) => ({ projectId: 'p1', runId, title: runId })),
+  }) as unknown as ManagerMessage;
+  const runsOf = (...runs: RunRecord[]) => new Map([['p1', new Map(runs.map((run) => [run.id, run]))]]);
 
-  it('drops a history row for a pull request the live rows already show, under another id', () => {
-    const merged = mergeRoutineChecklistHistory([row('routine:p1/pr:7', 7, { state: 'open' })], [
-      row('pr:p1#7', 7), row('routine:p1/pr:8', 8), row('routine:p1/pr:8-legacy', 8),
+  it('links one task, and several tasks, to the stored message ids', () => {
+    const goal = goalOf([
+      { projectId: 'p1', runId: 'a', linkedAt: at, fromMessageIds: ['u1'] },
+      { projectId: 'p1', runId: 'b', linkedAt: at, fromMessageIds: ['u2'] },
+      { projectId: 'p1', runId: 'c', linkedAt: at, fromMessageIds: ['u2'] },
     ]);
-    expect(merged.map((item) => item.id)).toEqual(['routine:p1/pr:7', 'routine:p1/pr:8']);
+    const tasks = resolveGoalTasks(goal, runsOf(makeRun({ id: 'a' }), makeRun({ id: 'b' }), makeRun({ id: 'c' })));
+    expect(Object.fromEntries(tasks.map((task) => [task.runId, task.fromMessageIds]))).toEqual({ a: ['u1'], b: ['u2'], c: ['u2'] });
+  });
+
+  it('falls back to an old chat: a burst of user messages links its tasks once, to the last of them', () => {
+    const messages = [user('u1'), user('u2'), reply('a1', ['a', 'b']), reply('a2', ['c']), user('u3'), reply('a3', ['d'])];
+    expect(goalTaskMessageIndex(messages)).toEqual(new Map([['p1/a', 'u2'], ['p1/b', 'u2'], ['p1/c', 'u2'], ['p1/d', 'u3']]));
+    const goal = goalOf(['a', 'd'].map((runId) => ({ projectId: 'p1', runId, linkedAt: at })));
+    const tasks = resolveGoalTasks(goal, runsOf(makeRun({ id: 'a' }), makeRun({ id: 'd' })), undefined, [], undefined, messages);
+    expect(tasks.map((task) => task.fromMessageIds)).toEqual([['u2'], ['u3']]);
+  });
+
+  it('gives no message to a task no reply started, or to a dispatched child', () => {
+    const messages = [user('u1'), reply('a1', ['kid'])];
+    const goal = goalOf([
+      { projectId: 'p1', runId: 'lead', linkedAt: at },
+      { projectId: 'p1', runId: 'kid', linkedAt: at, fromMessageIds: ['u1'] },
+    ]);
+    const tasks = resolveGoalTasks(goal, runsOf(
+      makeRun({ id: 'lead' }),
+      makeRun({ id: 'kid', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } } as Partial<RunRecord>),
+    ), undefined, [], undefined, messages);
+    expect(tasks.find((task) => task.runId === 'lead')).not.toHaveProperty('fromMessageIds');
+    expect(tasks.find((task) => task.runId === 'kid')).toMatchObject({ leadRunId: 'lead' });
+    expect(tasks.find((task) => task.runId === 'kid')).not.toHaveProperty('fromMessageIds');
   });
 });

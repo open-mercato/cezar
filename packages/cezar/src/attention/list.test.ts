@@ -108,7 +108,7 @@ describe('buildAttentionList', () => {
     expect(response.items[0]?.goalId).toBe('release');
   });
 
-  it('maps merge approvals to a goal via action.goalId or checklist fixedIn.goalPr', () => {
+  it('maps merge approvals to a goal via action.goalId, never through the removed checklist', () => {
     const goals: Goal[] = [
       { id: 'goal-a', taskRefs: [], checklist: { mine: [{ id: 'i1', title: 'Checklist PR', done: false, fixedIn: { at: ago(5), goalPr: { projectId: 'app', number: 33 } } }] } } as unknown as Goal,
       { id: 'goal-b', taskRefs: [] } as unknown as Goal,
@@ -129,7 +129,7 @@ describe('buildAttentionList', () => {
       ],
     }));
     expect(response.items.find((item) => item.actionId === 'a-homed')?.goalId).toBe('goal-b');
-    expect(response.items.find((item) => item.actionId === 'a-checklist')?.goalId).toBe('goal-a');
+    expect(response.items.find((item) => item.actionId === 'a-checklist')?.goalId).toBeUndefined();
   });
 
   it('lists every kind, each with the manager or project it belongs to', () => {

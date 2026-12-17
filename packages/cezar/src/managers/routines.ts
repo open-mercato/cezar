@@ -1,12 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { AUTOMATION_ACTIONS, AUTOMATION_DEFINITIONS, definitionRows } from '../automations/store.ts';
-import { routineSteps, settleDeclaredOnDonePrs, settleMineOnRoutineRows } from './goal-routine-settle.ts';
+import { routineSteps, settleDeclaredOnDonePrs } from './goal-routine-settle.ts';
 import { join } from 'node:path';
 import {
   deriveTaskState,
   goalChecklistOutcome,
-  isAutomaticDoneBy,
-  legacyGoalChecklistPrNumber,
   localTimeZone,
   routineIdOf,
   scheduleSentence,
@@ -41,10 +39,9 @@ import {
 import { lastActivityAt } from '../runs/run-index.ts';
 import { jobIsScheduled, scheduledJobBase, scheduledJobDueAt } from './job-schedule.ts';
 import type { RunRecord } from '../runs/store.ts';
-import { automaticChecklistItemTitle, canFixChecklistItem, dedupeGoalChecklist, goalItemWork, hasImplementationFiles, taskChecklistOutcome } from './goal-items.ts';
+import { taskOutcome as runTaskOutcome } from './run-can-implement.ts';
 import type { GoalRoutineProjection, GoalRoutineTask } from './goal-routine-checklist.ts';
-import { withRoutineChecklistIds } from './goal-tick-history.ts';
-import { goalPrOf, goalRunBranch, goalRunTaskState, goalTaskPr, isGoalPr, ownedGoalPrs, type GoalPr, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
+import { goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
 import type { GoalsStore } from './goals-store.ts';
 import { openGoalDecisions, projectGoalAttention } from './goal-attention.ts';
 
@@ -721,27 +718,12 @@ export function effectiveMergeProposals(manager: Pick<Manager, 'mergeProposals'>
   return manager.mergeProposals ?? 'card';
 }
 
-interface GoalRunRef {
-  projectId: string;
-  runId: string;
-  linkedAt: string;
-  viaItem?: true;
-}
+type GoalRunRef = Goal['taskRefs'][number] | GoalRoutineTask;
 
-/**
- * Every task the goal shows: its own `taskRefs`, then the tasks its checklist items link that it
- * does not (a dispatched child doing an item), once each. The rail and the counts both read these.
- */
-export function goalRunRefs(goal: Goal, routineTasks: readonly GoalRoutineTask[] = []): GoalRunRef[] {
+/** Every task the goal shows: its own `taskRefs`, then its routines' tasks it does not link, once each. */
+export function goalRunRefs(goal: Pick<Goal, 'taskRefs'>, routineTasks: readonly GoalRoutineTask[] = []): GoalRunRef[] {
   const seen = new Set(goal.taskRefs.map((ref) => `${ref.projectId}/${ref.runId}`));
   const out: GoalRunRef[] = goal.taskRefs.map((ref) => ({ ...ref }));
-  for (const item of goal.checklist?.mine ?? []) {
-    if (!item.task) continue;
-    const key = `${item.task.projectId}/${item.task.runId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ projectId: item.task.projectId, runId: item.task.runId, linkedAt: item.addedAt ?? goal.updatedAt, viaItem: true });
-  }
   for (const ref of routineTasks) {
     const key = `${ref.projectId}/${ref.runId}`;
     if (seen.has(key)) continue;
@@ -749,6 +731,25 @@ export function goalRunRefs(goal: Goal, routineTasks: readonly GoalRoutineTask[]
     out.push(ref);
   }
   return out;
+}
+
+/**
+ * R1's read-time fallback for turns from before `fromMessageIds` was stored: an assistant reply's
+ * `startedTasks` belong to the LAST user message before it (a burst of messages links once).
+ */
+export function goalTaskMessageIndex(messages: readonly ManagerMessage[]): Map<string, string> {
+  const index = new Map<string, string>();
+  let anchor: string | undefined;
+  for (const message of messages) {
+    if (message.kind === 'user') anchor = message.id;
+    else if (message.kind === 'assistant' && anchor) {
+      for (const task of message.startedTasks ?? []) {
+        const key = `${task.projectId}/${task.runId}`;
+        if (!index.has(key)) index.set(key, anchor);
+      }
+    }
+  }
+  return index;
 }
 
 /** The nearest dispatch ancestor of `run` that the goal links itself. */
@@ -767,14 +768,11 @@ export function resolveGoalTasks(
   context?: GoalPrContext,
   routineTasks: readonly GoalRoutineTask[] = [],
   otherGoalTasks?: ReadonlySet<string>,
+  /** The goal's chat, for R1's fallback on tasks whose ref stores no `fromMessageIds`. */
+  messages?: readonly ManagerMessage[],
 ): GoalTaskEntry[] {
   const entries: GoalTaskEntry[] = [];
-  const itemsOf = new Map<string, Array<{ id: string; title: string }>>();
-  for (const item of goal.checklist?.mine ?? []) {
-    if (!item.task) continue;
-    const key = `${item.task.projectId}/${item.task.runId}`;
-    itemsOf.set(key, [...(itemsOf.get(key) ?? []), { id: item.id, title: item.title }]);
-  }
+  let fallback: Map<string, string> | undefined;
   const ownByProject = new Map<string, Set<string>>();
   for (const ref of goal.taskRefs) {
     const set = ownByProject.get(ref.projectId) ?? new Set<string>();
@@ -802,7 +800,7 @@ export function resolveGoalTasks(
   for (const ref of goalRunRefs(goal, routineTasks)) {
     const key = `${ref.projectId}/${ref.runId}`;
     const isOwn = ownByProject.get(ref.projectId)?.has(ref.runId) ?? false;
-    // Never leak a task filed under another goal (or Quick tasks) via a routine or checklist link.
+    // Never leak a task filed under another goal (or Quick tasks) via a routine.
     if (!isOwn && otherGoalTasks?.has(key)) continue;
     const runs = runsByProject.get(ref.projectId);
     const run = runs?.get(ref.runId);
@@ -812,15 +810,20 @@ export function resolveGoalTasks(
     const mergedAt = rawPr && !rawPr.status ? mergedEndOf(ref.projectId, rawPr.number) : undefined;
     const pr = rawPr && mergedAt ? { ...rawPr, status: 'merged' as const, endedAt: rawPr.endedAt ?? mergedAt } : rawPr;
     const title = run.titleSummary ?? run.title;
-    const taskOutcome = goalChecklistOutcome([title], pr?.number) ? undefined : taskChecklistOutcome(run, pr?.number);
+    const taskOutcome = goalChecklistOutcome([title], pr?.number) ? undefined : runTaskOutcome(run, pr?.number);
     const branch = goalRunBranch(run, source);
     const hasBranchChanges = run.readOnly || run.enforceReadOnly
       ? false
       : run.diffStat !== undefined
         ? run.diffStat.files > 0 || run.diffStat.adds > 0 || run.diffStat.dels > 0
         : undefined;
-    const items = itemsOf.get(`${ref.projectId}/${ref.runId}`);
-    const leadRunId = ref.viaItem ? leadRunIdOf(run, runs, ownByProject.get(ref.projectId) ?? new Set()) : undefined;
+    // A dispatched child folds under its lead and never gets its own message link.
+    const leadRunId = leadRunIdOf(run, runs, ownByProject.get(ref.projectId) ?? new Set());
+    const stored = 'fromMessageIds' in ref ? ref.fromMessageIds : undefined;
+    const fromMessage = leadRunId || stored?.length ? undefined : (fallback ??= goalTaskMessageIndex(messages ?? [])).get(key);
+    const fromMessageIds = leadRunId ? undefined : stored?.length ? stored : fromMessage ? [fromMessage] : undefined;
+    const tryIt = 'tryIt' in ref ? ref.tryIt : undefined;
+    const tryVerdict = tryIt && 'tryVerdict' in ref ? ref.tryVerdict : undefined;
     const landedAt = taskWorkLandedAt(run, source, runs);
     entries.push({
       projectId: ref.projectId,
@@ -849,36 +852,18 @@ export function resolveGoalTasks(
       ...(run.idleClosedAt !== undefined ? { idleClosedAt: run.idleClosedAt } : {}),
       ...(run.awaitingAnswerSince !== undefined ? { awaitingAnswerSince: run.awaitingAnswerSince } : {}),
       ...(run.costUsd !== undefined ? { costUsd: run.costUsd } : {}),
-      ...(items ? { items } : {}),
-      ...(ref.viaItem ? { viaItem: true as const } : {}),
       ...(leadRunId ? { leadRunId } : {}),
+      ...(fromMessageIds ? { fromMessageIds: [...fromMessageIds] } : {}),
+      ...(tryIt ? { tryIt } : {}),
+      ...(tryVerdict ? { tryVerdict } : {}),
     });
   }
   return entries.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
 }
 
-const CHECKLIST_LIVE_STATES = new Set<GoalTaskEntry['taskState']>(['failed', 'waiting_on_you', 'queued', 'in_progress']);
-
-/**
- * The goal's tasks its checklist can derive a row from (web `deriveWhatsLeftItems`): PRs, live or
- * failed non-PR tasks, ticked ones and gap links. A superset, so the list stays slim without
- * second-guessing the client's rule.
- */
-export function checklistRowTasks(goal: Pick<Goal, 'checklist'>, tasks: readonly GoalTaskEntry[]): GoalTaskEntry[] {
-  const ticked = goal.checklist?.ticked ?? {};
-  const gaps = new Set((goal.checklist?.gaps ?? []).flatMap((gap) => gap.taskRef ? [`${gap.taskRef.projectId}/${gap.taskRef.runId}`] : []));
-  return tasks.filter((task) => {
-    const key = `${task.projectId}/${task.runId}`;
-    if (gaps.has(key)) return true;
-    if (task.viaRoutine) return false;
-    if (task.prNumber !== undefined) return !task.viaItem;
-    return CHECKLIST_LIVE_STATES.has(task.taskState) || ticked[`task:${key}`] !== undefined;
-  });
-}
-
 /**
  * When a task's work landed, or undefined. A child without its own PR needs explicit landing
- * evidence (`fixedIn` on the item or an in-place landing on the run).
+ * evidence (an in-place landing on the run).
  */
 export function taskWorkLandedAt(run: RunRecord, source?: GoalProjectPrs, runs?: ReadonlyMap<string, RunRecord>): string | undefined {
   const owned = ownedGoalPrs(run, source, runs)[0];
@@ -889,84 +874,6 @@ export function taskWorkLandedAt(run: RunRecord, source?: GoalProjectPrs, runs?:
     if (!pr || (pr.number === run.prEnded.number && pr.status === 'merged')) return run.prEnded.at;
   }
   return undefined;
-}
-
-/** Read-time landing ticks and legacy automatic item titles. */
-export function withLandedChecklist(
-  goal: Goal,
-  runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
-  context?: GoalPrContext,
-): Goal {
-  const deduped = dedupeGoalChecklist(goal, runsByProject, context);
-  const mine = deduped.checklist?.mine;
-  if (!mine?.length) return deduped;
-  let goalPr: GoalPr | undefined | null = null;
-  const goalPrNow = () => goalPr === null ? (goalPr = goalPrOf(deduped, runsByProject, context)) : goalPr;
-  const next = mine.map((stored) => {
-    const item = stored.addedBy === 'manager' && legacyGoalChecklistPrNumber(stored.title) !== undefined
-      ? { ...stored, title: automaticChecklistItemTitle(deduped, stored, runsByProject, context), finalRole: 'merge' as const }
-      : stored;
-    const runs = item.task && runsByProject.get(item.task.projectId);
-    const run = item.task && runs?.get(item.task.runId);
-    if (run && !canFixChecklistItem(run)) {
-      // Old links can include a stale automatic tick. Keep the saved row and any explicit tick.
-      if (isAutomaticDoneBy(item.doneBy)) {
-        const { fixedIn: _fixedIn, doneAt: _doneAt, doneBy: _doneBy, ...open } = item;
-        return { ...open, done: false };
-      }
-      const { fixedIn, ...withoutFix } = item;
-      return fixedIn ? withoutFix : item;
-    }
-    if (item.done || item.reopened) return item;
-    if (item.fixedIn?.goalPr) {
-      // Pushed into the goal PR: done there while it is open, landed once it merges, open again if it closes.
-      const pr = goalPrNow();
-      const own = isGoalPr(pr, item.fixedIn.goalPr) ? pr : undefined;
-      if (own?.status === 'merged') return { ...item, done: true, doneAt: own.endedAt ?? item.fixedIn.at, doneBy: 'landed' as const };
-      if (own?.status === 'closed') {
-        const { fixedIn: _closed, ...open } = item;
-        return open;
-      }
-      return { ...item, done: true, doneAt: item.fixedIn.at, doneBy: 'goal-pr' as const };
-    }
-    if (item.fixedIn) {
-      return { ...item, done: true, doneAt: item.fixedIn.at, doneBy: 'landed' as const };
-    }
-    if (!item.task || !run) return item;
-    const source = context?.get(item.task.projectId);
-    // Dispatched PRs require their exact merged head to pass the same git proof as local merges.
-    // In-place landing already recorded the change's SHA and paths in the engine.
-    const landing = run.landing;
-    const at = run.dispatch?.parentRunId
-      ? landing?.status === 'landed' && landing.sha && landing.files && hasImplementationFiles(landing.files) ? landing.at : undefined
-      : taskWorkLandedAt(run, source, runs);
-    if (!at) return item;
-    return { ...item, done: true, doneAt: at, doneBy: 'landed' as const };
-  });
-  return next.some((item, index) => item !== mine[index]) ? { ...deduped, checklist: { ...deduped.checklist, mine: next } } : deduped;
-}
-
-export function mergeRoutineChecklistHistory(items: readonly GoalRoutineItem[] = [], history: readonly GoalRoutineItem[] = []): GoalRoutineItem[] {
-  const ids = new Set(items.map((item) => item.id));
-  const prKey = (item: GoalRoutineItem) =>
-    item.subject?.kind === 'pr'
-      ? (item.subject.url?.toLowerCase() ?? (item.task ? `${item.task.projectId}#${item.subject.number}` : undefined))
-      : undefined;
-  const seenPrs = new Set(items.flatMap((item) => {
-    const key = prKey(item);
-    return key ? [key] : [];
-  }));
-  return [
-    ...items,
-    ...history.filter((item) => {
-      if (ids.has(item.id)) return false;
-      const key = prKey(item);
-      if (key && seenPrs.has(key)) return false;
-      ids.add(item.id);
-      if (key) seenPrs.add(key);
-      return true;
-    }),
-  ];
 }
 
 /** A row whose card the user skipped is settled, as an answered one is (item-226b11). */
@@ -997,7 +904,6 @@ export function summarizeGoal(
 ): GoalSummary {
   let activeTaskCount = 0;
   let waitingTaskCount = 0;
-  // An item's task counts once it exists; the goal's own links count as before.
   let taskCount = 0;
   const explicit = new Set(goal.taskRefs.map((ref) => `${ref.projectId}/${ref.runId}`));
   const routineKeys = new Set(routine?.tasks.map((ref) => `${ref.projectId}/${ref.runId}`));
@@ -1020,13 +926,10 @@ export function summarizeGoal(
       ? { decisions: workspaceDecisions, mergeStyle, projects: manager.projects === 'all' ? [] : manager.projects }
       : undefined,
   );
-  const { routineChecklistHistory, ...withLanded } = withLandedChecklist(routine?.aliases?.size ? withRoutineChecklistIds(goal, routine.aliases) : goal, runsByProject, context);
-  const items = settleDeclaredOnDonePrs(skippedRoutineItems(mergeRoutineChecklistHistory(routine?.items, routineChecklistHistory?.items),
+  // The old checklist stays on the stored goal for a downgrade, never in what the server sends.
+  const { checklist: _checklist, checklistOrder: _order, routineChecklistHistory: _history, ...stored } = goal;
+  const items = settleDeclaredOnDonePrs(skippedRoutineItems([...(routine?.items ?? [])],
     skipped && goalsStore.allMessages(manager.id, goal.id), skipped));
-  const mine = items.length && withLanded.checklist?.mine?.some((item) => !item.done && !item.task && item.fromMessageId)
-    ? settleMineOnRoutineRows(withLanded.checklist.mine, items, goalsStore.allMessages(manager.id, goal.id)) : undefined;
-  const landed = mine ? { ...withLanded, checklist: { ...withLanded.checklist, mine } } : withLanded;
-  const itemWork = goalItemWork(landed, runsByProject, context);
   const steps = attention ? routineSteps(items) : [];
   const nextRoutineRunAt = goal.status === 'done' || manager.inactive ? undefined : goal.routineRefs.flatMap((ref) => {
     const job = ref.kind === 'manager-job' ? manager.jobs.find((entry) => entry.id === ref.jobId) : undefined;
@@ -1037,8 +940,7 @@ export function summarizeGoal(
     return [new Date(last + job.everyMinutes * 60_000).toISOString()];
   }).sort()[0];
   return {
-    ...landed,
-    ...(itemWork ? { itemWork } : {}),
+    ...stored,
     ...(items.length ? { routineItems: items } : {}),
     ...(nextRoutineRunAt ? { nextRoutineRunAt } : {}),
     taskCount,

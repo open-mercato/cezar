@@ -117,7 +117,6 @@ import { WorkspaceReorg } from '../managers/reorg.ts';
 import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
 import { bootRepairLooseJobs } from '../managers/routine-job-repair-boot.ts';
 import { goalsRoutinesRoutes } from './goals-routes.ts';
-import { mayCancelGoalItemRun } from '../managers/goal-item-removal.ts';
 import { readSetupRecord } from '../managers/new-view-setup.ts';
 import { newViewRunRoutes } from './new-view-run-routes.ts';
 import { newViewSetupRoutes } from './new-view-setup-routes.ts';
@@ -228,6 +227,7 @@ import {
   continueInputSchema,
   switchRunAgentInputSchema,
   cancelRunInputSchema,
+  GOAL_CHECKLIST_REMOVED,
   createRunInputSchema,
   type ContinueResponse,
   deleteUploadResponseSchema,
@@ -657,7 +657,7 @@ export interface ServerDeps {
   workspaceEvents?: WorkspaceEventBus;
   /** Hands `startServer` the engine `createApp` built, which arms its timer and drains it. */
   onManagerEngine?: (engine: ManagerEngine) => void;
-  /** Starts the checklist backfill after the listener is available. */
+  /** Starts the routine steps' reconciler after the listener is available. */
   onRoutineChecklistReady?: (start: () => void) => void;
   /** Hands `startServer` the disk guard `createApp` built (spec 2026-11-19-worktree-disk-usage),
    *  which arms its timer; a bare app only reads it. */
@@ -6781,20 +6781,14 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     .post('/runs/:id/cancel', jsonZodValidator(cancelRunInputSchema, { absent: ({}) }), (c) => {
-      const { id: projectId, store, manager } = c.get('project');
+      const { store, manager } = c.get('project');
       const id = c.req.param('id');
       const run = store.getRun(id);
       if (!run) return c.json({ error: 'not found' }, 404);
       const { reason, cancelledBy, onlyRun } = c.req.valid('json');
-      if (onlyRun) {
-        if (!managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER))) {
-          return c.json({ error: 'Single-run cancellation is only available to the goal manager’s removal tool.' }, 403);
-        }
-        if (!mayCancelGoalItemRun(projectId, run)) {
-          return c.json({ error: 'The checklist item or its authorization changed.' }, 409);
-        }
-      }
-      const cancelled = onlyRun ? manager.cancel(id, { onlyRun }) : manager.cancel(id);
+      // The checklist item-removal tool's scoped cancel went with the checklist (spec 2026-12-17).
+      if (onlyRun) return c.json({ error: GOAL_CHECKLIST_REMOVED }, 410);
+      const cancelled = manager.cancel(id);
       // Kept only on a stop that happened: a settled run's outcome is not rewritten.
       if (cancelled && (reason || cancelledBy)) {
         store.updateRun(id, { ...(reason ? { cancelReason: reason } : {}), ...(cancelledBy ? { cancelledBy } : {}) });
@@ -10612,7 +10606,7 @@ export function createAppParts(deps: ServerDeps) {
   deps.onDispose?.(() => phonePairing.dispose());
   // A goal's tasks, routines or settings changed: open goal pages and the sidebar re-read it.
   const goalsStore = new GoalsStore(undefined, (managerId) => workspaceEvents.emit('goal-change', { managerId }));
-  // A linked run settling, landing or its PR ending ticks checklist items at read time: announce it.
+  // A linked run settling, landing or its PR ending changes its branch state at read time: announce it.
   const goalRunWatch = createGoalRunWatch({
     managerIds: (projectId) => managerStore.list()
       .filter((manager) => manager.projects === 'all' || manager.projects.includes(projectId))
@@ -11775,12 +11769,9 @@ export function createAppParts(deps: ServerDeps) {
     routineChecklist.schedule(data.managerId);
   }));
   const goalsRoutes = goalsRoutinesRoutes({
-    ...(deps.onDispose ? { onDispose: deps.onDispose } : {}),
     attentionSkips,
     withStoredDrafts: (managerId, messages) => managerEngine.withStoredDrafts(managerId, messages),
     reconcileReviewAsks: (managerId, goalId, messages) => reviewQuestions.messages({ managerId, goalId }, messages),
-    requestItemRemoval: (id, goalId, itemId, retry) => managerEngine.requestGoalItemRemoval(id, goalId, itemId, retry),
-    completeItemRemoval: (id, goalId, requestId, token) => managerEngine.completeGoalItemRemoval(id, goalId, requestId, token),
     reviewReceipts,
     isManagerAgent: (c) => c.req.header(MANAGER_AGENT_HEADER) !== undefined,
     reviewApproval,
@@ -11788,7 +11779,7 @@ export function createAppParts(deps: ServerDeps) {
     managerStore,
     goalsStore,
     reorg: workspaceReorg,
-    sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults, aboutItem) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults, aboutItem),
+    sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults),
     readAttachments,
     withdrawMergeProposals: (managerId) => { managerEngine.withdrawMergeProposals(managerId); },
     projectSources: goalProjectSources,

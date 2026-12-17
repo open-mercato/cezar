@@ -12,7 +12,6 @@ import { parseArgs } from 'node:util';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { TASK_TAG_ID_RE } from '@open-mercato/cezar-contract';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
-import { CHECKLIST_FIXER_REQUIRED, nonImplementingOrder } from './engine.ts';
 
 export interface TaskCliEnv {
   CEZ_API_URL?: string;
@@ -31,12 +30,8 @@ const USAGE = `cez task — dispatch cezar tasks from inside a task (on by defau
   cez task create "<objective>" [--title "…"] [--kind implement|review] [--review-of <branch|run>] [--verify]
                   [--scope "…"] [--budget <usd>] [--success "…"] [--evidence "…"] [--tools A,B]
                   [--runner ${RUNNER_IDS.join('|')}] [--model <model>] [--account <profile>] [--retry-limit <0-3>]
-                  [--tag <name|id>]… [--goal-item <goalId>/<itemId>]
-                                      --goal-item (or --item) links the child implementing the fix
+                  [--tag <name|id>]…
                                       --verify marks a check or QA task that reports its findings
-  cez task items                      the checklist items of the goal this task's tree belongs to
-  cez task item link <goalId>/<itemId> [<run id>]
-                                      link an item of your goal to this task, or to one of its tree
   cez task report --status done|partial|failed|blocked --result "…" [--evidence "…"]…
                   [--verdict approve|changes|reject] [--suggestions "…"]… [--confidence <0-1>]
                   [--side-effect "…"]… [--error "…"]… [--next "…"]
@@ -75,46 +70,8 @@ function number(value: string | undefined, name: string): number | undefined {
   return parsed;
 }
 
-interface TaskGoalItems {
-  goal: { managerId: string; id: string; title: string } | null;
-  items: Array<{ id: string; title: string; done: boolean; task?: { projectId: string; runId: string } }>;
-}
-
-async function goalItemsOf(api: { url: string }, env: TaskCliEnv, io: TaskCliIo): Promise<TaskGoalItems> {
-  if (!env.CEZ_PROJECT_ID || !env.CEZ_TASK_ID) throw new Error('CEZ_PROJECT_ID and CEZ_TASK_ID must be set — only a running task has a goal');
-  const query = new URLSearchParams({ projectId: env.CEZ_PROJECT_ID, runId: env.CEZ_TASK_ID });
-  const response = await io.fetch(`${api.url}/api/v1/workspace/goal-items?${query}`);
-  if (!response.ok) throw new Error(`could not read this task's goal — ${await readError(response)}`);
-  return (await response.json()) as TaskGoalItems;
-}
-
-/** `<goalId>/<itemId>`, or a bare item id of this task's own goal; checked before anything is created. */
-async function resolveGoalItem(spec: string, api: { url: string }, env: TaskCliEnv, io: TaskCliIo): Promise<{ goalId: string; itemId: string }> {
-  const slash = spec.indexOf('/');
-  const named = slash > 0 ? { goalId: spec.slice(0, slash), itemId: spec.slice(slash + 1) } : { goalId: undefined, itemId: spec };
-  const own = await goalItemsOf(api, env, io);
-  if (!own.goal) throw new Error('this task is not filed under a goal, so it has no checklist items to link');
-  if (named.goalId && named.goalId !== own.goal.id) throw new Error(`goal ${named.goalId} is not this task's goal (${own.goal.id})`);
-  if (!own.items.some((item) => item.id === named.itemId)) {
-    throw new Error(`no checklist item ${named.itemId} in goal ${own.goal.id}. Its items: ${own.items.map((item) => `${item.id} (${item.title})`).join(', ') || 'none'}`);
-  }
-  return { goalId: own.goal.id, itemId: named.itemId };
-}
-
-async function linkGoalItem(
-  target: { goalId: string; itemId: string },
-  runId: string,
-  api: { url: string },
-  env: TaskCliEnv,
-  io: TaskCliIo,
-): Promise<void> {
-  const response = await io.fetch(`${api.url}/api/v1/workspace/goal-items/link`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ projectId: env.CEZ_PROJECT_ID, callerRunId: env.CEZ_TASK_ID, goalId: target.goalId, itemId: target.itemId, runId }),
-  });
-  if (!response.ok) throw new Error(`link refused — ${await readError(response)}`);
-}
+/** `cez task items` / `item link` after the goal checklist was removed (spec 2026-12-17-goal-checklist-removal). */
+export const TASK_ITEMS_REMOVED = "removed: goal checklists are gone; a goal's branches are its list, so there is no item to link";
 
 export async function runTaskCommand(
   args: string[],
@@ -169,7 +126,10 @@ export async function runTaskCommand(
         const objective = positionals.join(' ').trim();
         if (!objective) throw new Error('an objective is required: cez task create "<objective>"');
         if (!env.CEZ_TASK_ID) throw new Error('CEZ_TASK_ID is not set — only a running task can dispatch');
-        const itemSpec = values['goal-item'] ?? values.item;
+        // Accepted and ignored for one release, so an older prompt in flight still dispatches.
+        if (values['goal-item'] !== undefined || values.item !== undefined) {
+          io.error('cez task: --goal-item is ignored: goal checklists were removed, the child shows as a branch of its lead');
+        }
         const body = {
           objective,
           ...(values.title ? { title: values.title } : {}),
@@ -187,8 +147,6 @@ export async function runTaskCommand(
           ...(values['retry-limit'] !== undefined ? { retry_limit: number(values['retry-limit'], 'retry-limit') } : {}),
           ...(values.tag?.length ? { tags: values.tag.filter((t) => t.trim()).map(tagRef) } : {}),
         };
-        if (itemSpec && nonImplementingOrder(body)) throw new Error(CHECKLIST_FIXER_REQUIRED);
-        const goalItem = itemSpec ? await resolveGoalItem(itemSpec.trim(), api, env, io) : undefined;
         const response = await io.fetch(`${api.scope}/runs/${encodeURIComponent(env.CEZ_TASK_ID)}/dispatch`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -197,14 +155,6 @@ export async function runTaskCommand(
         if (!response.ok) throw new Error(`dispatch refused — ${await readError(response)}`);
         const created = (await response.json()) as { id: string; branch?: string };
         io.log(`dispatched ${created.id}${created.branch ? ` on branch ${created.branch}` : ''}`);
-        if (goalItem) {
-          try {
-            await linkGoalItem(goalItem, created.id, api, env, io);
-            io.log(`linked goal item ${goalItem.goalId}/${goalItem.itemId} to it: the item now follows this child's work`);
-          } catch (error) {
-            io.error(`cez task: the child was dispatched, but ${error instanceof Error ? error.message : String(error)}. Retry: cez task item link ${goalItem.goalId}/${goalItem.itemId} ${created.id}`);
-          }
-        }
         io.log('It reports into this session when it settles. End your turn with CEZ:MONITORING to wait for it.');
         return 0;
       }
@@ -287,28 +237,10 @@ export async function runTaskCommand(
         io.log(tags.length > 0 ? tags.map((t) => t.name).join(', ') : '(no tags)');
         return 0;
       }
-      case 'items': {
-        const own = await goalItemsOf(api, env, io);
-        if (!own.goal) {
-          io.log('this task is not filed under a goal: no checklist items');
-          return 0;
-        }
-        io.log(`goal ${own.goal.id} (${own.goal.title})`);
-        if (own.items.length === 0) io.log('  no checklist items');
-        for (const item of own.items) {
-          io.log(`  ${own.goal.id}/${item.id}  ${item.done ? 'done' : 'open'}  ${item.title}${item.task ? `  [task ${item.task.runId.slice(0, 8)}]` : ''}`);
-        }
-        return 0;
-      }
-      case 'item': {
-        const [action, spec, runArg, ...extra] = rest;
-        if (action !== 'link' || !spec || extra.length > 0) throw new Error('usage: cez task item link <goalId>/<itemId> [<run id>]');
-        const target = await resolveGoalItem(spec, api, env, io);
-        const runId = runArg ?? env.CEZ_TASK_ID!;
-        await linkGoalItem(target, runId, api, env, io);
-        io.log(`linked goal item ${target.goalId}/${target.itemId} to ${runId === env.CEZ_TASK_ID ? 'this task' : `task ${runId}`}`);
-        return 0;
-      }
+      case 'items':
+      case 'item':
+        io.error(`cez task: ${TASK_ITEMS_REMOVED}`);
+        return 1;
       case 'list':
       case 'tree': {
         const anchor = command === 'tree' ? rest[0] : env.CEZ_TASK_ID;

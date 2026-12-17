@@ -105,24 +105,15 @@ export function seedLarge(projects: FixtureProject[]): LargeSummary {
     const g = goalIds.indexOf(goal.id);
     if (g === -1) return goal;
     const refs = goalTasks[g]!;
-    const mine = Array.from({ length: Math.min(24, refs.length) }, (_, i) => ({
-      id: `item-${g.toString(16).padStart(2, '0')}${i.toString(16).padStart(4, '0')}`,
-      title: `Checklist item ${i + 1} of goal ${g + 1}`,
-      done: i % 3 === 0,
-      ...(i % 4 === 0 ? { task: refs[i * 2]! } : {}),
-      addedBy: 'manager' as const,
-      addedAt: ago(50 * D - i * H),
-    }));
     return {
       ...goal,
       taskRefs: refs.map((ref, i) => ({ ...ref, linkedAt: ago(90 * D - i * 10) })),
-      checklist: { ...goal.checklist, mine },
       updatedAt: at,
     };
   }));
 
-  // A long-lived workspace already follows its checklist tasks: boot has nothing to catch up.
-  const linked = store.list(managerId).flatMap((goal) => goal.checklist?.mine ?? []).flatMap((item) => (item.task ? [item.task] : []));
+  // A long-lived workspace already follows some of its goal tasks: boot has nothing to catch up.
+  const linked = goalTasks.slice(0, goals).flatMap((refs) => refs.filter((_, i) => i % 8 === 0 && i < 48));
   managerStore.updateState(managerId, (state) => ({
     ...state,
     follows: { ...state.follows, ...Object.fromEntries(linked.map((task) => [`${task.projectId}/${task.runId}`, { at: ago(40 * D) }])) },
