@@ -23,7 +23,7 @@ vi.mock('../workflow-graph/task-graph', () => ({
   TaskGraphView: ({ run }: { run: { id: string } }) => <div data-testid="graph-view" data-run={run.id} />,
 }))
 
-const { TaskWorkspaceRoute, classifyReference } = await import('./task-workspace')
+const { TaskWorkspaceRoute, classifyReference, RUN_STALLED_MS } = await import('./task-workspace')
 
 let hostLayouts: Record<string, unknown> = {}
 /** `GET /runs/r1/artifacts` (spec 2026-10-22-html-artifacts-and-impact). */
@@ -262,11 +262,44 @@ describe('a task record that does not arrive', () => {
     try {
       renderWorkspace()
       await act(async () => { await vi.advanceTimersByTimeAsync(8_000) })
-      expect(screen.getByText(/Still loading this task — it may be starting or switching agents/)).toBeTruthy()
+      expect(screen.getByText(/Still loading this task — the server has not answered yet/)).toBeTruthy()
     } finally {
       vi.useRealTimers()
     }
     hold = false
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
+  })
+
+  it('a read that never answers turns into an error with Retry instead of spinning forever', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    let hold = true
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      hold && String(input) === `/api/v1/runs/${RUN.id}` ? new Promise<Response>(() => {}) : answered(input, init))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      renderWorkspace()
+      await act(async () => { await vi.advanceTimersByTimeAsync(RUN_STALLED_MS) })
+      expect(screen.getByText('Could not load this task')).toBeTruthy()
+      expect(screen.queryByText(/Still loading/)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+    hold = false
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
+  })
+
+  it('a failed read says so and offers Retry', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    let fail = true
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      fail && String(input) === `/api/v1/runs/${RUN.id}` ? Promise.resolve(new Response(JSON.stringify({ error: 'boom' }), { status: 500, headers: { 'content-type': 'application/json' } })) : answered(input, init))
+    renderWorkspace()
+    expect(await screen.findByText('Could not load this task', undefined, { timeout: 5_000 })).toBeTruthy()
+    fail = false
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
   })

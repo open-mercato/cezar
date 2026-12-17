@@ -9,6 +9,7 @@ import type { GoalTaskEntry as GoalTask } from '@/api/goals'
 import { groupGoalBranches } from '@/routes/new-view/goal/goal-branch-list'
 import { isReviewTask } from '@/routes/new-view/goal/goal-panel'
 import { goalTaskPath } from '@/routes/new-view/paths'
+import { usePrefetchBranch } from '@/routes/new-view/goal/prefetch-branch'
 
 /** The one quiet chip under a chat message: branch chips and goal task updates (item-f3b833). */
 export const CHAT_CHIP_CLASS = 'inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full border border-border bg-background px-2 text-label text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
@@ -225,11 +226,15 @@ function BranchChipLink({ chip, open }: { chip: BranchChip; open: string | undef
   const state = branchChipState(chip, usePrState(chip.task))
   const label = branchChipLabel(chip)
   const current = open !== undefined && chip.taskKeys.includes(open)
+  const prefetch = usePrefetchBranch()
+  const warm = () => prefetch(chip.task)
   const Icon = chip.kind === 'review' ? EyeIcon : label.mono ? state.tone === 'merged' ? GitMergeIcon : GitBranchIcon : null
   return (
     <Link
       to={chip.href}
       data-slot="chat-branch-chip"
+      onPointerEnter={warm}
+      onFocus={warm}
       data-kind={chip.kind}
       data-tone={state.tone}
       aria-current={current ? 'page' : undefined}

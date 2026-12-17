@@ -114,6 +114,8 @@ export function TaskWorkspaceRoute({ view, arrangement: Arrangement }: { view?: 
   // A refetch joins a first load still in flight; a reset drops it and asks again.
   const resetRun = useCallback(() => queryClient.resetQueries({ queryKey: queryKeys.runs.detail(id ?? '') }), [queryClient, id])
   const { slow: slowRun, retry: retryRun } = useOpenFeedback(run.isPending, resetRun)
+  // Past this the wait is a failure, not a slow answer: say so instead of loading forever.
+  const { slow: stalledRun, retry: retryStalled } = useOpenFeedback(run.isPending, resetRun, RUN_STALLED_MS)
 
   // The read receipt, moved here from the Session route (#unread-done-items, #775): visiting the
   // task marks it read even when no Chat column is showing.
@@ -139,12 +141,26 @@ export function TaskWorkspaceRoute({ view, arrangement: Arrangement }: { view?: 
     id,
   ])
 
-  // A record that never arrives must not hold the page on a skeleton (a task mid-start or mid-switch).
+  // A record that never arrives must not hold the page on a skeleton.
+  if (run.isPending && stalledRun) {
+    return (
+      <div data-route="task-workspace" className="flex min-h-full flex-col">
+        <div className="px-4"><ManagerBackLink runId={id ?? ''} /></div>
+        <CenteredState
+          icon={<MessageSquareTextIcon />}
+          tone="danger"
+          title="Could not load this task"
+          subtitle={`The server did not answer in ${RUN_STALLED_MS / 1000} seconds.`}
+          actions={<Button type="button" variant="outline" onClick={retryStalled} data-slot="task-load-retry">Retry</Button>}
+        />
+      </div>
+    )
+  }
   if (run.isPending && slowRun) {
     return (
       <div data-route="task-workspace" className="flex min-h-full flex-col">
         <div className="px-4"><ManagerBackLink runId={id ?? ''} /></div>
-        <StillLoading onRetry={retryRun} message="Still loading this task — it may be starting or switching agents." className="flex-1 px-4" />
+        <StillLoading onRetry={retryRun} message="Still loading this task — the server has not answered yet." className="flex-1 px-4" />
       </div>
     )
   }
@@ -164,11 +180,13 @@ export function TaskWorkspaceRoute({ view, arrangement: Arrangement }: { view?: 
               ? 'No run has this id. It may have been deleted, or the link is from another machine.'
               : run.error.message
           }
-          actions={
+          actions={notFound ? (
             <Button asChild variant="outline">
               <Link to="/tasks">Back to tasks</Link>
             </Button>
-          }
+          ) : (
+            <Button type="button" variant="outline" onClick={() => void resetRun()} data-slot="task-load-retry">Retry</Button>
+          )}
         />
       </div>
     )
@@ -178,6 +196,9 @@ export function TaskWorkspaceRoute({ view, arrangement: Arrangement }: { view?: 
   return <WorkspaceView run={run.data} deepLinkView={view} onMarkedUnread={suppressAutoReadFor} />
 }
 
+
+/** How long the task record may take before the wait reads as a failure with Retry. */
+export const RUN_STALLED_MS = 20_000
 
 function DeepLinkLoading({ view }: { view?: ViewId }) {
   if (view === 'files') return <GitTabLoading tab="files" />

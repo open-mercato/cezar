@@ -9,6 +9,7 @@ import { TASK_STATE_META } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 
 import { goalTaskPath } from '../paths'
+import { usePrefetchBranch } from './prefetch-branch'
 import { useBusyTerminals } from '../task/branch-terminal'
 import { GoalBranchAction } from './goal-branch-action'
 import { GoalBranchMenu, useOpeningPr } from './goal-branch-menu'
@@ -248,12 +249,16 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
   const working = isRunActive(task.status)
   // No PR yet: the line under the title names the branch; Create PR sits in the ⋯ menu (R7).
   const branchLine = !task.prNumber && (openingPr || (task.branch && task.hasBranchChanges === true))
+  const prefetch = usePrefetchBranch()
+  const warm = () => prefetch(task)
   return (
     <li data-slot="goal-branch-row" data-selected={selected || undefined} className={cn('group/row relative rounded-lg hover:bg-muted/50', selected && 'bg-muted ring-1 ring-border hover:bg-muted')}>
       <Link
         to={goalTaskPath(workspaceId, goalId, task.projectId, task.runId)}
         aria-current={selected ? 'page' : undefined}
         data-slot="goal-branch-link"
+        onPointerEnter={warm}
+        onFocus={warm}
         title={`${branchTitle(task)} · ${TASK_STATE_META[task.taskState].label}`}
         className={cn('flex min-h-11 min-w-0 items-center rounded-lg py-2.5 pr-11 pl-3 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', (task.prNumber || branchLine) && 'min-h-0 pb-0')}
       >
