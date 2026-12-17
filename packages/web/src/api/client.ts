@@ -3352,10 +3352,10 @@ export async function previewLifecycleCommand(input: z.infer<typeof lifecyclePre
  * rule, and terminal bytes never touch the workspace-level socket bus.
  */
 
-export async function getRunTerminal(id: string): Promise<TerminalState> {
+export async function getRunTerminal(id: string, projectScope = queryScope()): Promise<TerminalState> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].terminal.$get({
-      param: { projectId: queryScope(), id: encodeURIComponent(id) },
+      param: { projectId: projectScope, id: encodeURIComponent(id) },
     }),
     runPath(id, '/terminal'),
   )

@@ -12,12 +12,19 @@ const mocks = vi.hoisted(() => ({
   getConfig: vi.fn(),
   deleteTaskRun: vi.fn(),
   send: vi.fn(),
+  terminal: false,
+  getRunTerminal: vi.fn(),
 }))
 vi.mock('@/api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/client')>()),
   archiveProjectRun: mocks.archive,
   getRun: mocks.getRun,
   getConfig: mocks.getConfig,
+  getRunTerminal: mocks.getRunTerminal,
+}))
+vi.mock('@/api/queries', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/queries')>()),
+  useHealth: () => ({ data: { capabilities: { terminal: mocks.terminal } } }),
 }))
 vi.mock('@/routes/task-thread/use-run-actions', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/routes/task-thread/use-run-actions')>()),
@@ -38,6 +45,8 @@ beforeEach(() => {
   mocks.getConfig.mockReset().mockResolvedValue({})
   mocks.deleteTaskRun.mockReset().mockResolvedValue({ kind: 'deleted' })
   mocks.send.mockReset().mockResolvedValue(undefined)
+  mocks.terminal = false
+  mocks.getRunTerminal.mockReset().mockResolvedValue({ available: true, sessions: [] })
 })
 afterEach(cleanup)
 
@@ -54,6 +63,25 @@ const openMenu = (row: HTMLElement) => {
 }
 
 describe('GoalBranchList (item-879fef)', () => {
+  it('dots a branch whose terminal runs a command, read from its own project (item-7bc3d4)', async () => {
+    mocks.terminal = true
+    mocks.getRunTerminal.mockImplementation(async (runId: string) => ({
+      available: true,
+      sessions: runId === 'dev' ? [{ id: 't', runId, exitCode: null, label: 'yarn dev', busy: true }] : [{ id: 't', runId, exitCode: null, label: 'Terminal 1', busy: false }],
+    }))
+    renderList([task('dev', { branch: 'cez/dev', projectId: 'beta' }), task('quiet', { branch: 'cez/quiet' })])
+    await waitFor(() => expect(document.querySelectorAll('[data-slot="goal-branch-terminal-dot"]')).toHaveLength(1))
+    const rows = document.querySelectorAll<HTMLElement>('[data-slot="goal-branch-row"]')
+    const dotted = [...rows].find((row) => row.querySelector('[data-slot="goal-branch-terminal-dot"]'))!
+    expect(dotted.textContent).toContain('Task dev')
+    expect(mocks.getRunTerminal).toHaveBeenCalledWith('dev', 'beta')
+  })
+
+  it('reads no terminal where the host has none', () => {
+    renderList([task('dev', { branch: 'cez/dev' })])
+    expect(mocks.getRunTerminal).not.toHaveBeenCalled()
+  })
+
   it('lists one row per task branch, newest first; the PR on its own line; no line counts', () => {
     renderList([
       task('old', { branch: 'cez/old', lastActivityAt: at(1) }),

@@ -45,6 +45,7 @@ import { taskTerminalScope } from '@/routes/task-workspace/terminal-scope'
 
 import { useNewViewPhone } from '../new-view-shell'
 import { BranchModeContext } from './branch-mode'
+import { TerminalStatusBar } from './branch-terminal'
 import { useTaskApp, WorkCards } from './work-cards'
 
 const TerminalDrawer = lazy(() =>
@@ -151,6 +152,22 @@ export function ChatFirstTask({
     [run.id],
   )
   const toggleTerminal = useCallback(() => updateDrawer({ open: !drawer.open }), [drawer.open, updateDrawer])
+  // A desktop branch's terminal is its own toggle, docked under whatever tool is open (item-7bc3d4):
+  // Ctrl+` shows or hides it, and a /terminal link opens it.
+  const branchTerminal = deskBranch && terminalAllowed
+  useEffect(() => {
+    if (!branchTerminal) return
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.shiftKey || event.metaKey || event.altKey || event.code !== 'Backquote' || event.repeat) return
+      event.preventDefault()
+      toggleTerminal()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [branchTerminal, toggleTerminal])
+  useEffect(() => {
+    if (branchTerminal && deepLinkView === 'terminal') updateDrawer({ open: true })
+  }, [branchTerminal, deepLinkView, updateDrawer])
 
   // A file named in the chat (or picked in the palette) opens in Files, at that file.
   const [filesEpoch, setFilesEpoch] = useState(0)
@@ -316,11 +333,28 @@ export function ChatFirstTask({
         run={run}
         pane={pane}
         appRunning={app.running}
-        terminal={terminalAllowed ? { open: drawer.open, toggle: toggleTerminal } : null}
+        terminal={terminalAllowed && !deskBranch ? { open: drawer.open, toggle: toggleTerminal } : null}
         onOpen={setPane}
         inline
       />
     </>
+  ) : null
+  // Outside the tool group, at the strip's right end, before Close (item-7bc3d4).
+  const terminalToggle = branchTerminal ? (
+    <IconTooltip label={drawer.open ? 'Hide the terminal (Ctrl+`)' : 'Show the terminal (Ctrl+`)'}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        aria-pressed={drawer.open}
+        data-action="branch-terminal"
+        onClick={toggleTerminal}
+        className={cn('h-8 gap-1.5 px-2 text-label text-muted-foreground', drawer.open && 'bg-muted text-foreground')}
+      >
+        <TerminalIcon aria-hidden="true" />
+        Terminal
+      </Button>
+    </IconTooltip>
   ) : null
   const changesCard = () => setPane((current) => (isGitPane(current) ? current : 'changes'))
   // Handoff notes are for picking a task back up, not for working in it: the ⋯ menu, not the rail.
@@ -388,7 +422,7 @@ export function ChatFirstTask({
           <section data-slot="task-pane" data-pane={pane ?? 'none'} aria-label={pane ? paneTitle(pane) : 'Branch tools'} className="flex min-h-0 min-w-0 flex-1 flex-col">
             {branch ? (
               <>
-                {header({ start: branchTools, end: closeButton })}
+                {header({ start: branchTools, end: <>{terminalToggle}{closeButton}</> })}
                 {/* Diff / Commits / Files ride the branch chip's row: the Diff toolbar's own; Commits and
                     Files, which have none, get one row of the same shape (item-879fef). */}
                 {gitTabs && pane !== 'changes' ? (
@@ -411,13 +445,35 @@ export function ChatFirstTask({
               <GitToolbarSwitchContext.Provider value={branch && pane === 'changes' ? gitTabs : null}>
                 <div data-slot="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">{paneView(pane)}</div>
               </GitToolbarSwitchContext.Provider>
-            ) : (
-              <BranchNoTool />
+            ) : branchTerminal && drawer.open ? null : (
+              <BranchNoTool terminal={branchTerminal} />
             )}
+            {branchTerminal ? (
+              drawer.open ? (
+                // Docked under the tool, full width and resizable; with no tool it fills the pane.
+                <div data-slot="branch-terminal" data-fill={pane ? undefined : ''} className={cn('flex min-h-0 flex-col', pane ? 'shrink-0' : 'flex-1')}>
+                  <Suspense fallback={null}>
+                    <TerminalDrawer
+                      scope={taskTerminalScope(run.id)}
+                      height={drawer.height}
+                      onHeightChange={(height) => updateDrawer({ height })}
+                      onClose={() => updateDrawer({ open: false })}
+                      onOpenInBrowser={(url) => {
+                        openApp(url)
+                        return true
+                      }}
+                      fill={!pane}
+                    />
+                  </Suspense>
+                </div>
+              ) : (
+                <TerminalStatusBar projectId={projectId} runId={run.id} onOpen={() => updateDrawer({ open: true })} />
+              )
+            ) : null}
           </section>
         ) : null}
       </div>
-      {terminalAllowed ? (
+      {terminalAllowed && !deskBranch ? (
         drawer.open ? (
           <Suspense fallback={null}>
             <TerminalDrawer
@@ -596,10 +652,10 @@ function IconRail({
 }
 
 /** A desktop branch with no tool picked yet (item-6ee25b): the strip above names them. */
-function BranchNoTool() {
+function BranchNoTool({ terminal }: { terminal: boolean }) {
   return (
     <div data-slot="branch-no-tool" className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-meta text-muted-foreground">
-      Pick Changes, App or Assets above to look at this branch.
+      {terminal ? 'Pick Changes, App, Assets or Terminal above to look at this branch.' : 'Pick Changes, App or Assets above to look at this branch.'}
     </div>
   )
 }

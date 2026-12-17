@@ -61,12 +61,14 @@ const CHANGES = {
 let gitStatus: GitStatusResponse = { uncommitted: 0, unpushed: 2, behind: 0, ahead: 2 }
 let run: ApiRun = RUN
 let historyEvents: unknown[] = []
+let terminalSessions: unknown[] = []
 
 beforeEach(() => {
   localStorage.clear()
   gitStatus = { uncommitted: 0, unpushed: 2, behind: 0, ahead: 2 }
   run = RUN
   historyEvents = []
+  terminalSessions = []
   vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(2000)
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const path = String(input)
@@ -88,6 +90,7 @@ beforeEach(() => {
     if (path.startsWith(`/api/v1/runs/${RUN.id}/changes`)) return json(CHANGES)
     if (path.startsWith(`/api/v1/runs/${RUN.id}/commits`)) return json({ commits: [] })
     if (path === `/api/v1/runs/${RUN.id}/artifacts`) return json({ artifacts: [], truncated: false })
+    if (path.endsWith(`/runs/${RUN.id}/terminal`)) return json({ available: true, sessions: terminalSessions })
     if (path.endsWith('/layouts')) return json({ layouts: null })
     if (path === '/api/v1/workspace/ui-state') return json({})
     return json({ error: `unstubbed: ${path}` }, 404)
@@ -230,6 +233,42 @@ describe('the new view’s simple task header', () => {
 })
 
 describe('a goal’s branch (item-879fef)', () => {
+  it('docks its own terminal: a toggle outside the tools, Ctrl+`, a collapsed bar with the running command (item-7bc3d4)', async () => {
+    terminalSessions = [{ id: 't1', runId: RUN.id, cwd: '/tmp/wt/r1', shell: 'zsh', cols: 80, rows: 24, startedAt: RUN.createdAt, exitCode: null, label: 'yarn dev', busy: true, topic: 't' }]
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={['/w/tasks/demo/r1']}>
+          <Routes>
+            <Route path="/w/tasks/:projectId/:id/*" element={<GoalTaskView projectId="demo" view={undefined} backTo="/w/tasks" branch={{ onClose: () => {} }} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const toggle = await screen.findByRole('button', { name: 'Terminal' })
+    // Not one of the tools: the tool group (the rail) has no Terminal of its own.
+    expect(document.querySelector('[data-slot="task-rail"] [data-rail="terminal"]')).toBeNull()
+    expect(toggle.closest('[data-slot="task-rail"]')).toBeNull()
+    // Collapsed: a bar names what runs; a click opens the terminal, which fills the pane with no tool.
+    const bar = await screen.findByRole('button', { name: 'Terminal: yarn dev running. Open the terminal' })
+    fireEvent.click(bar)
+    const dock = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('[data-slot="branch-terminal"]')
+      if (!node) throw new Error('no terminal yet')
+      return node
+    })
+    expect(dock.hasAttribute('data-fill')).toBe(true)
+    expect(document.querySelector('[data-slot="branch-no-tool"]')).toBeNull()
+    // A tool opens above it; the terminal stays, docked under it.
+    fireEvent.click(screen.getByRole('button', { name: 'Changes' }))
+    await waitFor(() => expect(document.querySelector('[data-slot="task-pane"]')!.getAttribute('data-pane')).toBe('changes'))
+    expect(document.querySelector('[data-slot="branch-terminal"]')!.hasAttribute('data-fill')).toBe(false)
+    // Ctrl+` hides it again, back to the bar.
+    fireEvent.keyDown(window, { key: '`', code: 'Backquote', ctrlKey: true })
+    await waitFor(() => expect(document.querySelector('[data-slot="branch-terminal"]')).toBeNull())
+    expect(document.querySelector('[data-slot="terminal-status-bar"]')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Terminal' }).getAttribute('aria-pressed')).toBe('false')
+  })
+
   it('opens with no tool and no task chat or composer; Changes opens from the strip; Close hands back to the goal (item-6ee25b)', async () => {
     historyEvents = CHAT
     const onClose = vi.fn()

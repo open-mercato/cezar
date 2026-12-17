@@ -7,6 +7,7 @@ import { TASK_STATE_META } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 
 import { goalTaskPath } from '../paths'
+import { useBusyTerminals } from '../task/branch-terminal'
 import { GoalBranchMenu } from './goal-branch-menu'
 import type { GoalTask } from './goal-data'
 import { goalPrKey } from './goal-tasks'
@@ -38,6 +39,8 @@ export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open, o
     () => [...tasks].filter((task) => task.branch && !task.archived).sort((a, b) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt)),
     [tasks],
   )
+  // A dot on a branch whose terminal is running something, even while it is closed (item-7bc3d4).
+  const busy = useBusyTerminals(branches)
 
   return (
     <section aria-labelledby="goal-branches-heading" data-slot="goal-branches" className="flex min-w-0 flex-col gap-0.5">
@@ -61,6 +64,11 @@ export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open, o
                 className={cn('flex min-h-11 min-w-0 items-center rounded-lg py-2.5 pr-11 pl-3 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', task.prNumber && 'min-h-0 pb-0')}
               >
                 <span data-slot="goal-branch-name" className="min-w-0 flex-1 truncate text-label text-foreground">{branchTitle(task)}</span>
+                {busy.has(key) ? (
+                  <span data-slot="goal-branch-terminal-dot" title="A command is running in its terminal" className="ml-2 size-1.5 shrink-0 rounded-full bg-success">
+                    <span className="sr-only">Terminal running</span>
+                  </span>
+                ) : null}
               </Link>
               {task.prNumber ? (
                 // Its own line under the title, outside the row's link: the chip is a link to the PR.
