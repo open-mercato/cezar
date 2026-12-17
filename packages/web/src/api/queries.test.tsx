@@ -923,6 +923,29 @@ describe('refreshMergeCardState', () => {
     expect(client.getQueryData(key)).toEqual(newer)
   })
 
+  it('drops an older refresh after a newer one settled and a third started', async () => {
+    const answers = ['conflicting', 'unknown', 'mergeable'].map((mergeable) => ({ available: true, mergeState: { state: 'open', mergeable, baseRef: 'main' } }))
+    const settles: Array<() => void> = []
+    for (const answer of answers) fetchMock.mockImplementationOnce(() => new Promise((done) => settles.push(() => done(json(answer)))))
+    const client = createQueryClient()
+    const key = ['merge-card-state', 'p1', 42]
+    const a = refreshMergeCardState(client, 'p1', 42)
+    const b = refreshMergeCardState(client, 'p1', 42)
+    await waitFor(() => expect(settles).toHaveLength(2))
+    settles[1]!()
+    await b
+    expect(client.getQueryData(key)).toEqual(answers[1])
+    const c = refreshMergeCardState(client, 'p1', 42)
+    await waitFor(() => expect(settles).toHaveLength(3))
+    settles[0]!()
+    await a
+    // A is older than both B and C: it must not land.
+    expect(client.getQueryData(key)).toEqual(answers[1])
+    settles[2]!()
+    await c
+    expect(client.getQueryData(key)).toEqual(answers[2])
+  })
+
   it('asks again when a failed refresh leaves a card whose first read it cancelled with no answer', async () => {
     const answer = { available: true, mergeState: { state: 'open', mergeable: 'mergeable', baseRef: 'main' } }
     let calls = 0

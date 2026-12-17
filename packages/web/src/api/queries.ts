@@ -2637,7 +2637,8 @@ export function useMergeCardState(projectId: string, number: number, everyMs: nu
 
 const mergeCardStateKey = (projectId: string, number: number) => ['merge-card-state', projectId, number] as const
 
-/** The newest refresh per client and card, so an older refresh=1 read finishing last never wins. */
+/** The newest refresh per client and card, so an older refresh=1 read finishing last never wins.
+ *  Never reset: a restarted count could match an older read still in flight. */
 const mergeCardRefreshes = new WeakMap<QueryClient, Map<string, number>>()
 
 /**
@@ -2660,8 +2661,6 @@ export async function refreshMergeCardState(client: QueryClient, projectId: stri
   } catch {
     // Silent, like the query itself; a card left with no answer at all asks again.
     if (seqs.get(id) === seq && client.getQueryData(key) === undefined) void client.invalidateQueries({ queryKey: key, exact: true })
-  } finally {
-    if (seqs.get(id) === seq) seqs.delete(id)
   }
 }
 
