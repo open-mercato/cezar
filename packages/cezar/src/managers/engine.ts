@@ -3169,7 +3169,8 @@ export class ManagerEngine {
 
   /** The goal a task the manager starts joins: `goalId`, else the goal chat this turn replies in; `noGoal` none. */
   private taskGoal(id: string, input: { goalId?: string; noGoal?: boolean; approved?: string } = {}): Goal | undefined | ManagerRefusal {
-    const kept = this.keepsUserWorkInGoal(id, input);
+    // Only the filing fields: a create input's `task` is its objective text, not a task to move.
+    const kept = this.keepsUserWorkInGoal(id, { goalId: input.goalId, noGoal: input.noGoal, approved: input.approved });
     if (kept) return kept;
     const goal = this.goalFor(id, input);
     if (goal || input.noGoal || input.goalId !== undefined) return goal;
@@ -5708,13 +5709,13 @@ export class ManagerEngine {
   }
 
   /** Checked against the forge now, so a card never offers a merge that was already impossible. */
-  private async stampAction(id: string, action: ManagerActionRequest): Promise<ManagerActionRequest | ManagerRefusal> {
+  private async stampAction(id: string, action: ManagerActionRequest, turnToken?: string): Promise<ManagerActionRequest | ManagerRefusal> {
     if (action.type === 'add-job' && action.goalId && !this.deps.goalsStore?.get(id, action.goalId)) {
       return { error: `no goal ${action.goalId} in this workspace`, status: 404 };
     }
     if (action.type === 'add-job' || action.type === 'goal-proposal' || action.type === 'complete-goal') return action;
     if (action.type === 'cleanup-goals') return this.stampCleanupGoals(id, action);
-    if (action.type === 'split') return this.stampSplit(id, action);
+    if (action.type === 'split') return this.stampSplit(id, action, turnToken);
     if (action.type === 'handoff') {
       const manager = this.deps.store.get(id);
       return manager ? this.stampHandoff(id, manager, action) : { error: 'manager not found', status: 404 };
@@ -5958,7 +5959,7 @@ export class ManagerEngine {
   }
 
   /** The goals a split names must exist now; the card shows their titles as they are. */
-  private stampSplit(id: string, action: SplitAction): SplitAction | ManagerRefusal {
+  private stampSplit(id: string, action: SplitAction, turnToken?: string): SplitAction | ManagerRefusal {
     const goals = this.deps.goalsStore;
     const from = goals?.get(id, action.goalId);
     if (!goals || !from) return { error: 'goal not found', status: 404 };
@@ -5966,20 +5967,34 @@ export class ManagerEngine {
     if (action.targetGoalId !== undefined && (!target || target.id === from.id || target.status === 'done')) return { error: 'the target goal is not an active goal', status: 409 };
     if ((action.projectId === undefined) !== (action.runId === undefined)) return { error: 'a task is named by both projectId and runId', status: 400 };
     if (action.projectId === undefined && !action.text?.trim()) return { error: 'a split names a task or the text it is about', status: 400 };
-    return { ...action, goalTitle: from.title, ...(target ? { targetTitle: target.title } : {}) };
+    const { turnGoalId: _client, ...rest } = action;
+    const turnGoalId = action.targetGoalId === undefined ? this.turnCreatedGoal(id, action.title, turnToken) : undefined;
+    return { ...rest, goalTitle: from.title, ...(target ? { targetTitle: target.title } : {}), ...(turnGoalId ? { turnGoalId } : {}) };
+  }
+
+  /** The goal the calling turn created under `title` (`goal create`), never one made any other way. */
+  private turnCreatedGoal(id: string, title: string, turnToken: string | undefined): string | undefined {
+    const active = this.runtimes.get(id)?.active;
+    if (!turnToken || !active || active.token !== turnToken || !active.createdGoalBriefs) return undefined;
+    const wanted = title.trim().toLowerCase();
+    for (const [goalId, brief] of active.createdGoalBriefs) {
+      if (brief.goalTitle.trim().toLowerCase() === wanted) return goalId;
+    }
+    return undefined;
   }
 
   /** An approved split: a new goal, or the target goal, takes the task (or the message) over. */
-  private performSplit(id: string, action: SplitAction, choice: ManagerSplitChoice | undefined, sources: readonly ManagerProjectSource[] | undefined, cardAt?: string): { ok: boolean; result: string } {
+  private performSplit(id: string, action: SplitAction, choice: ManagerSplitChoice | undefined, sources: readonly ManagerProjectSource[] | undefined): { ok: boolean; result: string } {
     const goals = this.deps.goalsStore;
     const from = goals?.get(id, action.goalId);
     if (!goals || !from) return { ok: false, result: 'That goal is gone.' };
     const how = choice ?? (action.targetGoalId !== undefined ? 'move' : 'own-goal');
     const at = this.iso();
     let to: Goal | undefined;
+    // The turn that raised the card already created this goal and opened it with the request: take it, never a twin.
+    const reused = how === 'own-goal' ? this.splitTwin(id, action, from.id) : undefined;
     if (how === 'own-goal') {
-      // The turn that raised the card may already have created this goal: take that one, never a twin.
-      to = this.splitTwin(id, action.title, from.id, cardAt);
+      to = reused;
       if (!to) {
         to = goals.create(id, { title: action.title, kind: 'once', purpose: `Split out of “${from.title}”.`, ...(from.projects?.length ? { projects: from.projects } : {}) }, at);
         this.publishGoal(id, to.id, { id: randomUUID(), seq: goals.nextSeq(id, to.id), at, kind: 'notice', text: `Split out of “${from.title}”.` }, true);
@@ -5992,7 +6007,7 @@ export class ManagerEngine {
       // One goal per task: linking it to the new goal unlinks it here.
       const linked = goals.linkTask(id, to.id, { projectId: action.projectId, runId: action.runId }, at);
       if (!linked || 'error' in linked) return { ok: false, result: linked ? linked.error : 'That goal is gone.' };
-      if (how === 'own-goal') {
+      if (how === 'own-goal' && !reused) {
         // The moved run's own title: `action.title` names the new goal (#2779 review).
         const runTitle = sources?.find((source) => source.id === action.projectId)?.runs().find((run) => run.id === action.runId)?.title?.trim();
         const startedTasks = [{ projectId: action.projectId, runId: action.runId, ...(runTitle ? { title: runTitle.slice(0, 200) } : {}) }];
@@ -6011,24 +6026,23 @@ export class ManagerEngine {
         }, true);
       }
     } else if (action.text?.trim()) {
-      const sent = this.sendGoalMessage(id, to.id, action.text);
-      if (!('kind' in sent)) return { ok: false, result: sent.error };
+      // A reused goal already opens with the request (`goalCreatedByTurn`): answer that message, never post it twice.
+      const opening = reused && goals.messages(id, to.id).messages.find((message) => message.kind === 'user');
+      if (opening) this.enqueue(id, { kind: 'chat', goalId: to.id, text: action.text, images: [], paths: [], messageIds: [opening.id] });
+      else {
+        const sent = this.sendGoalMessage(id, to.id, action.text);
+        if (!('kind' in sent)) return { ok: false, result: sent.error };
+      }
     }
     const done = how === 'own-goal' ? `Made it its own goal: “${to.title}”.` : `Moved it to “${to.title}”.`;
     this.publishGoal(id, from.id, { id: randomUUID(), seq: goals.nextSeq(id, from.id), at, kind: 'notice', text: done, goalLink: { workspaceId: id, goalId: to.id } }, true);
     return { ok: true, result: done };
   }
 
-  /** An empty, active goal titled like the split, created within one turn before its card was raised. */
-  private splitTwin(id: string, title: string, fromId: string, cardAt: string | undefined): Goal | undefined {
-    const raised = cardAt === undefined ? Number.NaN : Date.parse(cardAt);
-    if (Number.isNaN(raised)) return undefined;
-    const wanted = title.trim().toLowerCase();
-    return this.deps.goalsStore?.list(id).find((goal) => {
-      const created = Date.parse(goal.createdAt);
-      return goal.id !== fromId && goal.status !== 'done' && goal.title.trim().toLowerCase() === wanted
-        && goal.taskRefs.length === 0 && created <= raised && raised - created <= TURN_LIMIT_MS;
-    });
+  /** The goal the proposing turn created for this split (`turnGoalId`), while it is still empty and open. */
+  private splitTwin(id: string, action: SplitAction, fromId: string): Goal | undefined {
+    const goal = action.turnGoalId === undefined ? undefined : this.deps.goalsStore?.get(id, action.turnGoalId);
+    return goal && goal.id !== fromId && goal.status !== 'done' && goal.taskRefs.length === 0 ? goal : undefined;
   }
 
   /** Whether a workspace can start write work in a project: connected to it, and not read-only there. */
@@ -6298,7 +6312,7 @@ export class ManagerEngine {
       }
       if ((await this.runnerOf(scope.manager)) !== 'claude') return { error: CONNECTORS_CLAUDE_ONLY, status: 409 };
     }
-    const stamped = await this.stampAction(id, input.action);
+    const stamped = await this.stampAction(id, input.action, turnToken);
     if ('error' in stamped) return stamped;
     const action: ManagerActionRequest = stamped.type === 'merge-pr' && stamped.goalId && this.deps.goalsStore && !this.deps.goalsStore.get(id, stamped.goalId)
       ? (() => { const { goalId: _unknown, ...rest } = stamped; return rest; })()
@@ -6334,6 +6348,12 @@ export class ManagerEngine {
     }
     const same = (other: ManagerActionRequest) => actionKey(other) === actionKey(action) && sameMethod(other, action);
     const pending = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending' && same(message.action));
+    if (pending?.kind === 'action' && action.type === 'split' && pending.action.type === 'split' && action.turnGoalId !== undefined && pending.action.turnGoalId !== action.turnGoalId) {
+      // A repeat split from the turn that created its goal: the waiting card learns which goal that is.
+      this.publish(id, { ...pending, action: { ...pending.action, turnGoalId: action.turnGoalId } }, true);
+      this.emitChange(id);
+      return { actionId: pending.id, status: 'pending' };
+    }
     if (pending) {
       if (pending.kind === 'action' && action.type === 'merge-pr' && pending.action.type === 'merge-pr') {
         // A user turn re-homes the card and moves it to the bottom of the goal thread (`at`).
@@ -6864,7 +6884,7 @@ export class ManagerEngine {
         ? { ok: false, final: true, result: `This manager is no longer connected to ${projectId}.` }
         : refused
           ? { ok: false, final: true, result: refused }
-          : message.action.type === 'split' ? this.performSplit(id, message.action, choice, sources, message.at)
+          : message.action.type === 'split' ? this.performSplit(id, message.action, choice, sources)
             : message.action.type === 'goal-proposal' ? await this.performGoalProposal(id, message.action, proposalChoice)
               : message.action.type === 'handoff' ? await this.performHandoff(id, message.action)
                 : message.action.type === 'cleanup-goals' ? this.performCleanupGoals(id, message.action)
