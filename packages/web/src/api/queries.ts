@@ -2625,7 +2625,7 @@ export function useGithubPrMergeState(number: number | undefined, enabled = true
 /** A merge card's conflicts and push access; polled while a resolve runs (`everyMs`). Failure is silent. */
 export function useMergeCardState(projectId: string, number: number, everyMs: number | false = false, enabled = true) {
   return useQuery({
-    queryKey: ['merge-card-state', projectId, number] as const,
+    queryKey: mergeCardStateKey(projectId, number),
     queryFn: ({ signal }) => getMergeCardState(projectId, number, { signal }),
     enabled,
     staleTime: 30_000,
@@ -2633,6 +2633,23 @@ export function useMergeCardState(projectId: string, number: number, everyMs: nu
     refetchInterval: everyMs,
     retry: false,
   })
+}
+
+const mergeCardStateKey = (projectId: string, number: number) => ['merge-card-state', projectId, number] as const
+
+/**
+ * Read a merge card's state past every server cache and put it in the card's query, newer than
+ * whatever prompted it (#2922: the chip saw the PR change). A failed read leaves the cache alone.
+ */
+export async function refreshMergeCardState(client: QueryClient, projectId: string, number: number): Promise<void> {
+  const key = mergeCardStateKey(projectId, number)
+  // An older, cache-served read in flight must not land after this one.
+  await client.cancelQueries({ queryKey: key, exact: true })
+  try {
+    client.setQueryData(key, await getMergeCardState(projectId, number, { refresh: true }))
+  } catch {
+    // Silent, like the query itself.
+  }
 }
 
 /** A merge card's live head (#2769): refetched whenever the card mounts again. Failure is silent. */

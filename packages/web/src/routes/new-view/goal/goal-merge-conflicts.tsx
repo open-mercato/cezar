@@ -6,7 +6,7 @@ import type { GithubMergeMethod, ManagerMessage, ManagerResolveConflicts } from 
 
 import { refreshManagerChat, resolveManagerConflicts } from '@/api/managers'
 import { goalQueryKeys } from '@/api/goals'
-import { useMergeCardState } from '@/api/queries'
+import { refreshMergeCardState, useMergeCardState } from '@/api/queries'
 import { useReferenceStatus } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
@@ -42,20 +42,22 @@ type MergeCardStateRead = { mergeable: 'mergeable' | 'conflicting' | 'unknown'; 
 type ChipRead = { conflicting: boolean; at: number }
 
 /**
- * The card's conflict read from its two GitHub reads: the card's own merge state (fetched on mount)
- * and the PR chip's status (polled on the server's cadence). The newer one decides, so the card never
- * keeps a conflict the chip has already seen clear, nor the other way round.
+ * The card's conflict read from its two GitHub reads: the card's own merge state and the PR chip's
+ * polled status. The newer one decides (the chip on a tie), so the card never keeps a conflict the
+ * chip has already seen clear, nor the other way round. Without an open, readable merge state there
+ * is no base to name and nothing to resolve: no conflict, as before (#2922).
  */
 export function liveConflicts(state: MergeCardStateRead | undefined, chip: ChipRead | undefined): LiveConflicts | undefined {
-  if (!state && !chip) return undefined
-  const chipNewer = chip !== undefined && (state === undefined || chip.at >= state.at)
-  const conflicting = chipNewer ? chip.conflicting : state!.mergeable === 'conflicting'
+  if (!state) return undefined
+  const chipNewer = chip !== undefined && chip.at >= state.at
+  const conflicting = chipNewer ? chip.conflicting : state.mergeable === 'conflicting'
   // "Merges cleanly" stays the merge state's word: the chip cannot tell clean from still computing.
-  const mergeable = !conflicting && state?.mergeable === 'mergeable'
-  return { conflicting, mergeable, pushable: state?.pushable, at: chipNewer ? chip.at : state!.at }
+  const mergeable = !conflicting && state.mergeable === 'mergeable'
+  return { conflicting, mergeable, pushable: state.pushable, at: chipNewer ? chip.at : state.at }
 }
 
 export function useConflictPhase(decision: MergeCard) {
+  const client = useQueryClient()
   const { projectId, number } = decision.action
   const resolve = decision.resolveConflicts
   const resolving = Boolean(resolve && !resolve.resolvedAt && !resolve.failed)
@@ -67,15 +69,15 @@ export function useConflictPhase(decision: MergeCard) {
   const chip = useReferenceStatus('PR', number, projectId)
   const chipRead = chip.state === 'ready' && chip.status !== undefined && chip.at !== undefined ? { conflicting: chip.conflicting === true, at: chip.at } : undefined
   // When the chip's answer changes (a push to the base, checks moving on), re-read the merge state
-  // so the base, methods and push access follow it too.
+  // past the server's caches so the base, methods and push access follow it too.
   const chipKey = chipRead ? `${chip.status}:${chipRead.conflicting}` : undefined
   const seenChip = useRef(chipKey)
   useEffect(() => {
     if (chipKey === undefined || chipKey === seenChip.current) return
     const first = seenChip.current === undefined
     seenChip.current = chipKey
-    if (!first) void refetch()
-  }, [chipKey, refetch])
+    if (!first) void refreshMergeCardState(client, projectId, number)
+  }, [chipKey, client, projectId, number])
   const state = query.data?.available && query.data.mergeState.state === 'open' ? query.data.mergeState : undefined
   const live = liveConflicts(state ? { mergeable: state.mergeable, pushable: state.pushable, at: query.dataUpdatedAt } : undefined, chipRead)
   return { phase: conflictPhase(resolve, live), base: state?.baseRef, defaultMethod: state?.defaultMethod ?? undefined, methods: state?.methods, statePending: query.isPending }
