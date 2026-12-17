@@ -558,6 +558,31 @@ describe('a goal\'s tasks include the children its checklist items link', () => 
     const goalsStore = { memoryCount: () => 0, allMessages: () => [] } as unknown as Parameters<typeof summarizeGoal>[2];
     expect(summarizeGoal(manager, goal, goalsStore, runs)).toMatchObject({ taskCount: 3, activeTaskCount: 1 });
   });
+
+  it('reports hasBranchChanges from diffStat and readOnly without emitting undefined', () => {
+    const branchGoal: Goal = {
+      ...goal,
+      checklist: undefined,
+      taskRefs: [
+        { projectId: 'p1', runId: 'changed', linkedAt: '2026-12-01T00:00:00.000Z' },
+        { projectId: 'p1', runId: 'empty', linkedAt: '2026-12-01T00:00:00.000Z' },
+        { projectId: 'p1', runId: 'ro', linkedAt: '2026-12-01T00:00:00.000Z' },
+        { projectId: 'p1', runId: 'pending', linkedAt: '2026-12-01T00:00:00.000Z' },
+      ],
+    };
+    const branchRuns = new Map([['p1', new Map([
+      ['changed', makeRun({ id: 'changed', branch: 'cez/changed', diffStat: { files: 2, adds: 10, dels: 1 } })],
+      ['empty', makeRun({ id: 'empty', branch: 'cez/empty', workflow: 'review-pr', diffStat: { files: 0, adds: 0, dels: 0 } })],
+      ['ro', makeRun({ id: 'ro', branch: 'cez/ro', readOnly: true })],
+      ['pending', makeRun({ id: 'pending', branch: 'cez/pending', status: 'running' })],
+    ])]]);
+    const resolved = resolveGoalTasks(branchGoal, branchRuns);
+    const byId = new Map(resolved.map((entry) => [entry.runId, entry]));
+    expect(byId.get('changed')?.hasBranchChanges).toBe(true);
+    expect(byId.get('empty')?.hasBranchChanges).toBe(false);
+    expect(byId.get('ro')?.hasBranchChanges).toBe(false);
+    expect('hasBranchChanges' in byId.get('pending')!).toBe(false);
+  });
 });
 
 describe('mergeRoutineChecklistHistory', () => {

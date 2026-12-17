@@ -809,6 +809,11 @@ export function resolveGoalTasks(
     const title = run.titleSummary ?? run.title;
     const taskOutcome = goalChecklistOutcome([title], pr?.number) ? undefined : taskChecklistOutcome(run, pr?.number);
     const branch = goalRunBranch(run, source);
+    const hasBranchChanges = run.readOnly || run.enforceReadOnly
+      ? false
+      : run.diffStat !== undefined
+        ? run.diffStat.files > 0 || run.diffStat.adds > 0 || run.diffStat.dels > 0
+        : undefined;
     const items = itemsOf.get(`${ref.projectId}/${ref.runId}`);
     const leadRunId = ref.viaItem ? leadRunIdOf(run, runs, ownByProject.get(ref.projectId) ?? new Set()) : undefined;
     const landedAt = taskWorkLandedAt(run, source, runs);
@@ -825,6 +830,7 @@ export function resolveGoalTasks(
         ? { viaRoutine: true as const } : {}),
       ...(landedAt ? { landed: true as const, landedAt } : {}),
       ...(branch !== undefined ? { branch } : {}),
+      ...(hasBranchChanges !== undefined ? { hasBranchChanges } : {}),
       ...(pr ? { prNumber: pr.number } : {}),
       ...(pr?.url !== undefined ? { prUrl: pr.url } : {}),
       ...(pr?.status !== undefined ? { prStatus: pr.status } : {}),

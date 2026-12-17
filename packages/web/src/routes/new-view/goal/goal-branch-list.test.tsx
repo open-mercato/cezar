@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { GoalTask } from './goal-data'
 import { branchNeed } from './goal-branch-action'
-import { GoalBranchList } from './goal-branch-list'
+import { GoalBranchList, groupGoalBranches } from './goal-branch-list'
 
 const mocks = vi.hoisted(() => ({
   archive: vi.fn(),
@@ -201,5 +201,53 @@ describe('GoalBranchList (item-879fef)', () => {
     fireEvent.keyDown(trigger, { key: 'ArrowRight' })
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Checkout polish' }))
     expect(onMove).toHaveBeenCalledWith(expect.objectContaining({ runId: 'done' }), 'g2')
+  })
+
+  it('folds review tasks on the same PR into one implementing branch row', () => {
+    renderList([
+      task('rev-2', { title: 'Review PR 42 widget cache', workflow: 'review-pr', branch: 'cez/rev2', hasBranchChanges: false, prNumber: 42, status: 'done', taskState: 'done', lastActivityAt: at(6) }),
+      task('impl', { title: 'Add widget cache', workflow: 'quick-task', branch: 'cez/impl', hasBranchChanges: true, prNumber: 42, prUrl: 'https://github.com/o/r/pull/42', status: 'done', taskState: 'done', lastActivityAt: at(4) }),
+      task('rev-1', { title: 'Review PR 42 widget cache', workflow: 'review-pr', branch: 'cez/rev1', hasBranchChanges: false, prNumber: 42, status: 'done', taskState: 'done', lastActivityAt: at(5) }),
+    ], 'alpha/rev-2')
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-slot="goal-branch-row"]')]
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.querySelector('[data-slot="goal-branch-name"]')!.textContent).toBe('Add widget cache')
+    expect(rows[0]!.querySelector('[data-slot="goal-branch-link"]')!.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/alpha/impl')
+    // Opening a folded review task keeps its PR row highlighted.
+    expect(rows[0]!.hasAttribute('data-selected')).toBe(true)
+    const reviewLink = rows[0]!.querySelector<HTMLAnchorElement>('[data-slot="goal-branch-review"]')!
+    expect(reviewLink.textContent).toBe('2 reviews')
+    expect(reviewLink.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/alpha/rev-2')
+  })
+
+  it('surfaces live or waiting review status on the PR row', () => {
+    renderList([
+      task('impl-a', { title: 'Add retry backoff', branch: 'cez/a', hasBranchChanges: true, prNumber: 11, status: 'done', taskState: 'done', lastActivityAt: at(5) }),
+      task('rev-a', { title: 'Review PR 11', workflow: 'review-pr', branch: 'cez/ra', hasBranchChanges: false, prNumber: 11, status: 'waiting', taskState: 'waiting_on_you', lastActivityAt: at(6) }),
+      task('impl-b', { title: 'Add rate limiter', branch: 'cez/b', hasBranchChanges: true, prNumber: 12, status: 'done', taskState: 'done', lastActivityAt: at(3) }),
+      task('rev-b', { title: 'Review PR 12', workflow: 'review-pr', branch: 'cez/rb', hasBranchChanges: false, prNumber: 12, status: 'running', taskState: 'in_progress', lastActivityAt: at(4) }),
+    ])
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-slot="goal-branch-row"]')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.querySelector('[data-slot="goal-branch-review"]')!.textContent).toBe('Review ready')
+    expect(rows[1]!.querySelector('[data-slot="goal-branch-review"]')!.textContent).toBe('Reviewing')
+  })
+
+  it('omits review-only PRs, empty non-PR tasks, and archived branches with unarchived reviews', () => {
+    const grouped = groupGoalBranches([
+      task('external-rev', { title: 'Review PR 99 external', workflow: 'review-pr', branch: 'cez/ext', hasBranchChanges: false, prNumber: 99, status: 'done', taskState: 'done', lastActivityAt: at(8) }),
+      task('no-changes', { title: 'Inspect config defaults', workflow: 'quick-task', branch: 'cez/empty', hasBranchChanges: false, status: 'done', taskState: 'done', lastActivityAt: at(7) }),
+      task('running-rev', { title: 'Review pending PR', workflow: 'review-pr', branch: 'cez/rpend', status: 'running', taskState: 'in_progress', lastActivityAt: at(6) }),
+      task('archived-impl', { title: 'Old feature', branch: 'cez/old', hasBranchChanges: true, prNumber: 55, archived: true, lastActivityAt: at(5) }),
+      task('orphan-rev', { title: 'Review PR 55 old feature', workflow: 'review-pr', branch: 'cez/rev55', hasBranchChanges: false, prNumber: 55, lastActivityAt: at(5) }),
+      task('fix-rev', { title: 'Fix review comments on #70', branch: 'cez/fix70', hasBranchChanges: true, prNumber: 70, lastActivityAt: at(4) }),
+      task('impl-70', { title: 'Support batch export', branch: 'cez/impl70', hasBranchChanges: true, prNumber: 70, lastActivityAt: at(3) }),
+      task('local-1', { title: 'Draft parser', branch: 'cez/shared', hasBranchChanges: true, lastActivityAt: at(2) }),
+      task('local-2', { title: 'Draft parser retry', branch: 'cez/shared', hasBranchChanges: true, lastActivityAt: at(1) }),
+    ])
+    expect(grouped.map((row) => [row.key, row.task.runId])).toEqual([
+      ['alpha#70', 'impl-70'],
+      ['alpha:cez/shared', 'local-1'],
+    ])
   })
 })

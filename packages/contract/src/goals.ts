@@ -414,6 +414,8 @@ export const goalTaskEntrySchema = z.object({
   landed: z.literal(true).optional(),
   landedAt: z.string().optional(),
   branch: z.string().optional(),
+  /** Whether the run's recorded diffStat has changes on its branch (`false` when known empty or read-only). */
+  hasBranchChanges: z.boolean().optional(),
   prNumber: z.number().int().positive().optional(),
   prUrl: z.string().optional(),
   prStatus: referenceStatusSchema.optional(),
