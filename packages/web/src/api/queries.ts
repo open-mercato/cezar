@@ -2731,6 +2731,8 @@ export interface ReferenceStatusEntry {
   /** What the forge says this number IS, when it is not what the chip asked for: `#2104` asked as
    *  an issue that is really a pull request. Absent = the asked kind, or nothing known. */
   kind?: 'PR' | 'Issue'
+  /** Only on `ready`: when that answer arrived (epoch ms), so a reader can tell it from an older one. */
+  at?: number
 }
 
 export type ReferenceStatusLookup = (ref: ReferenceStatusRequest) => ReferenceStatusEntry
@@ -2948,6 +2950,7 @@ export function useReferenceStatuses(
               ...((conflicting ?? rememberedConflict) ? { conflicting: true } : {}),
               ...(!result.isError && data.mergeReady?.[ref.number] ? { mergeReadyUrl: data.mergeReady[ref.number] } : {}),
               ...(kind ? { kind } : {}),
+              at: result.dataUpdatedAt,
             })
           } else {
             map.set(key, { state: 'unknown', ...(remembered ? { status: remembered } : {}), ...kindOf })

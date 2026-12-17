@@ -862,8 +862,8 @@ describe('useReferenceStatuses', () => {
       )
       const { result } = renderHook(() => useReferenceStatuses(asked), { wrapper: wrapper() })
       await waitFor(() => expect(result.current(asPr).state).toBe('ready'))
-      expect(result.current(asPr)).toEqual({ state: 'ready', status: 'review-required', conflicting: true, kind: 'PR' })
-      expect(result.current(issue)).toEqual({ state: 'ready', status: 'open' })
+      expect(result.current(asPr)).toEqual({ state: 'ready', status: 'review-required', conflicting: true, kind: 'PR', at: expect.any(Number) })
+      expect(result.current(issue)).toEqual({ state: 'ready', status: 'open', at: expect.any(Number) })
       expect(result.current(missing)).toEqual({ state: 'unknown' })
 
       const later = renderHook(() => useReferenceStatuses([asPr], false), { wrapper: wrapper() })
