@@ -61,6 +61,49 @@ export const goalSettingsSchema = z.object({
 });
 export type GoalSettings = z.infer<typeof goalSettingsSchema>;
 
+/** "Ready to try" (item-a18b49, spec 2026-12-10-for-you): a manager points the user at the exact place to check. */
+export const goalTryItSchema = z.object({
+  /** An in-app path (`/ws/…`, `/w/…`) or an http(s) URL: the one button opens it. */
+  target: z.string().trim().min(1).max(500),
+  /** The button's words, e.g. "Open the workspace home". */
+  label: z.string().trim().min(1).max(80).optional(),
+  /** One line on what to look at. */
+  note: z.string().trim().min(1).max(300).optional(),
+  at: z.string(),
+});
+export type GoalTryIt = z.infer<typeof goalTryItSchema>;
+
+/** A Try it target: an in-app path (`/…`, never protocol-relative `//host`) or an http(s) URL. */
+export function isGoalTryItTarget(target: string): boolean {
+  // No `URL` here: the contract is lib-only, bundled into the browser and the service alike.
+  if (/\s/.test(target)) return false;
+  if (target.startsWith('/')) return !/^\/[/\\]/.test(target);
+  return /^https?:\/\/[^/?#\\]+/i.test(target);
+}
+
+/** What the manager sends; the server stamps `at`. */
+export const goalTryItInputSchema = goalTryItSchema.omit({ at: true }).refine(
+  (input) => isGoalTryItTarget(input.target),
+  { message: 'target must be an in-app path starting with / or an http(s) URL', path: ['target'] },
+);
+export type GoalTryItInput = z.infer<typeof goalTryItInputSchema>;
+
+/** The user's answer to a Try it row. The manager reads it and confirms with the user. */
+export const goalTryVerdictSchema = z.object({
+  verdict: z.enum(['good', 'not-yet']),
+  note: z.string().trim().min(1).max(1000).optional(),
+  at: z.string(),
+});
+export type GoalTryVerdict = z.infer<typeof goalTryVerdictSchema>;
+
+/** Pre-removal names, kept so old readers compile (spec 2026-12-17-goal-checklist-removal). */
+export const goalChecklistTryItSchema = goalTryItSchema;
+export type GoalChecklistTryIt = GoalTryIt;
+export const goalChecklistTryItInputSchema = goalTryItInputSchema;
+export type GoalChecklistTryItInput = GoalTryItInput;
+export const goalChecklistTryVerdictSchema = goalTryVerdictSchema;
+export type GoalChecklistTryVerdict = GoalTryVerdict;
+
 /** Link from an existing task (`projectId`/`runId`) to a goal. */
 export const goalTaskRefSchema = z.object({
   projectId: boundedId,
@@ -68,6 +111,12 @@ export const goalTaskRefSchema = z.object({
   linkedAt: z.string(),
   /** Latest successful create or continuation from a manager job serving this goal. */
   job: z.object({ id: z.string().min(1).max(64), requestedAt: z.string() }).optional(),
+  /** The goal-chat user messages whose turn started this task (spec 2026-12-17-goal-checklist-removal, R1). */
+  fromMessageIds: z.array(z.string().min(1).max(200)).max(20).optional(),
+  /** Set by the manager: ready for the user to check (For you › Try it, R3). */
+  tryIt: goalTryItSchema.optional(),
+  /** The user's Looks good / Not yet on the current `tryIt`; a newer `tryIt` asks again. */
+  tryVerdict: goalTryVerdictSchema.optional(),
 });
 export type GoalTaskRef = z.infer<typeof goalTaskRefSchema>;
 
@@ -136,41 +185,6 @@ export function isAutomaticDoneBy(doneBy: GoalChecklistDoneBy | undefined): done
  * gave it, `doneBy: 'goal-pr'` the tick for work pushed into the goal's still-open PR, and
  * `reopened` keeps an automatically ticked item open once the user unticks it.
  */
-/** "Ready to try" (item-a18b49, spec 2026-12-10-for-you): a manager points the user at the exact place to check. */
-export const goalChecklistTryItSchema = z.object({
-  /** An in-app path (`/ws/…`, `/w/…`) or an http(s) URL: the one button opens it. */
-  target: z.string().trim().min(1).max(500),
-  /** The button's words, e.g. "Open the workspace home". */
-  label: z.string().trim().min(1).max(80).optional(),
-  /** One line on what to look at. */
-  note: z.string().trim().min(1).max(300).optional(),
-  at: z.string(),
-});
-export type GoalChecklistTryIt = z.infer<typeof goalChecklistTryItSchema>;
-
-/** A Try it target: an in-app path (`/…`, never protocol-relative `//host`) or an http(s) URL. */
-export function isGoalTryItTarget(target: string): boolean {
-  // No `URL` here: the contract is lib-only, bundled into the browser and the service alike.
-  if (/\s/.test(target)) return false;
-  if (target.startsWith('/')) return !/^\/[/\\]/.test(target);
-  return /^https?:\/\/[^/?#\\]+/i.test(target);
-}
-
-/** What the manager sends; the server stamps `at`. */
-export const goalChecklistTryItInputSchema = goalChecklistTryItSchema.omit({ at: true }).refine(
-  (input) => isGoalTryItTarget(input.target),
-  { message: 'target must be an in-app path starting with / or an http(s) URL', path: ['target'] },
-);
-export type GoalChecklistTryItInput = z.infer<typeof goalChecklistTryItInputSchema>;
-
-/** The user's answer to a Try it row. Never ticks the item: the manager reads it and confirms with the user. */
-export const goalChecklistTryVerdictSchema = z.object({
-  verdict: z.enum(['good', 'not-yet']),
-  note: z.string().trim().min(1).max(1000).optional(),
-  at: z.string(),
-});
-export type GoalChecklistTryVerdict = z.infer<typeof goalChecklistTryVerdictSchema>;
-
 export const goalChecklistUserItemSchema = z.object({
   id: z.string().min(1).max(80),
   title: z.string().trim().min(1).max(200),
@@ -338,6 +352,8 @@ export const goalSchema = z.object({
   checklistOrder: goalChecklistOrderSchema.optional().catch(undefined),
   /** One-time archive of generated checklist rows from before routine follow-up was explicit. */
   routineChecklistHistory: z.object({ version: z.literal(1), items: z.array(goalRoutineItemSchema) }).optional().catch(undefined),
+  /** When the one-time checklist carry-over ran; `checklist` and friends are read-only after it. */
+  checklistCarriedAt: z.string().optional(),
   taskRefs: z.array(goalTaskRefSchema).max(2000),
   routineRefs: z.array(goalRoutineRefSchema).max(500),
   /** Fixes this goal handed to another workspace; shown as handed off until their task finishes. */
@@ -439,6 +455,10 @@ export const goalTaskEntrySchema = z.object({
   viaItem: z.literal(true).optional(),
   /** The goal's own task (in `taskRefs`) that dispatched it, nearest first, for a `viaItem` task. */
   leadRunId: z.string().optional(),
+  /** The goal-chat user messages whose turn started it: stored, or derived from old replies' `startedTasks`. */
+  fromMessageIds: z.array(z.string()).optional(),
+  tryIt: goalTryItSchema.optional(),
+  tryVerdict: goalTryVerdictSchema.optional(),
 });
 export type GoalTaskEntry = z.infer<typeof goalTaskEntrySchema>;
 
