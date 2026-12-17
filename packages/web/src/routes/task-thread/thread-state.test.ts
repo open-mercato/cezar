@@ -479,6 +479,36 @@ describe('reduceThread — mixed v1+v2 files (the dedup rule)', () => {
     ])
     expect(kinds(turns[0]!.items)).toEqual(['message'])
   })
+
+  // #2921: CEZ:VERDICT and other hidden directives must also deduplicate between v2 and v1.
+  it('matches a v1 twin against a v2 message carrying CEZ:VERDICT clean', () => {
+    const { turns } = reduceThread([
+      line(1, 'turn.started', { turnId: 'turn_1' }),
+      line(2, 'item.completed', {
+        item: { kind: 'message', id: 'item_1', role: 'assistant', text: 'All good.\nCEZ:VERDICT clean' },
+      }),
+      line(3, 'text', { text: 'All good.' }),
+    ])
+    expect(kinds(turns[0]!.items)).toEqual(['message'])
+    expect((turns[0]!.items[0] as UiMessageItem).text).toBe('All good.')
+  })
+
+  it('matches a v1 twin against a v2 message carrying other hidden directives (CEZ:REVIEW-RESULT, MANAGER:QUIET)', () => {
+    const { turns } = reduceThread([
+      line(1, 'turn.started', { turnId: 'turn_1' }),
+      line(2, 'item.completed', {
+        item: {
+          kind: 'message',
+          id: 'item_1',
+          role: 'assistant',
+          text: 'Review finished.\nCEZ:REVIEW-RESULT {"ok":true}\nMANAGER:QUIET',
+        },
+      }),
+      line(3, 'text', { text: 'Review finished.' }),
+    ])
+    expect(kinds(turns[0]!.items)).toEqual(['message'])
+    expect((turns[0]!.items[0] as UiMessageItem).text).toBe('Review finished.')
+  })
 })
 
 describe('reduceThread — legacy per-delta transcripts (codex/opencode runs recorded before v1 text coalescing)', () => {
