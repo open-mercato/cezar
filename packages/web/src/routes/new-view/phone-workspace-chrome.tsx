@@ -17,7 +17,7 @@ import { emptyPhoneTabs, phoneGoalContext, type PhoneMoreState, phonePlaceTab, p
 import { usePhoneQuestions, type PhoneQuestion } from './phone-questions'
 import { SAY_SOMETHING_LABEL } from './say-something'
 import { useForYou } from './for-you'
-import { goalTasksOf } from './goal-branch-needs'
+import { goalTasksOf, openBranchCount } from './goal-branch-needs'
 import { placeTasks, type WorkspaceIndex } from './workspace-index'
 
 export const PhoneWorkspacesContext = createContext<{
@@ -119,7 +119,7 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
   const workspace = workspaceId ? index.workspaces.find((candidate) => candidate.id === workspaceId) : undefined
   const goal = goalAt ? index.goals.get(goalAt.workspaceId)?.find((candidate) => candidate.id === goalAt.goalId) : undefined
   // The goal's branches (item-879fef).
-  const goalOpen = goal && workspace ? goalTasksOf(index, workspace.id, goal.id).filter((task) => task.branch).length : 0
+  const goalOpen = goal && workspace ? openBranchCount(goalTasksOf(index, workspace.id, goal.id)) : 0
   const running = runs?.filter((run) => taskState(run) === 'in_progress').length ?? 0
   const place = phonePlaceTab(tabs, url, {
     workspace: (id) => index.workspaces.find((candidate) => candidate.id === id)?.name,

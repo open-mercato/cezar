@@ -413,3 +413,16 @@ describe('branch rows after the checklist removal (regression)', () => {
     expect(screen.queryByText('Running scoped checks')).toBeNull()
   })
 })
+
+describe('openBranchCount (phone Branches N)', () => {
+  it('counts the open rows only: no children, empty tasks or closed PRs', async () => {
+    const { openBranchCount } = await import('../goal-branch-needs')
+    expect(openBranchCount([
+      task('lead', { branch: 'cez/lead', hasBranchChanges: true }),
+      task('child', { branch: 'cez/child', hasBranchChanges: true, leadRunId: 'lead' }),
+      task('empty', { branch: 'cez/empty', hasBranchChanges: false }),
+      task('fresh', { branch: 'cez/fresh' }),
+      task('merged', { branch: 'cez/merged', prNumber: 9, prStatus: 'merged' }),
+    ])).toBe(1)
+  })
+})
