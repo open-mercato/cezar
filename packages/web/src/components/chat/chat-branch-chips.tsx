@@ -14,7 +14,7 @@ import { goalTaskPath } from '@/routes/new-view/paths'
 export const CHAT_CHIP_CLASS = 'inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full border border-border bg-background px-2 text-label text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
 
 /** One chip per entry; three or more collapse behind the first and a "+N" that expands. */
-export function ChatChipRow<T>({ items, keyOf, render, slot, moreLabel, moreText, align = 'end' }: {
+export function ChatChipRow<T>({ items, keyOf, render, slot, moreLabel, moreText, lessText, align = 'end', className }: {
   items: readonly T[]
   keyOf: (item: T) => string
   render: (item: T) => ReactNode
@@ -22,14 +22,17 @@ export function ChatChipRow<T>({ items, keyOf, render, slot, moreLabel, moreText
   moreLabel: (hidden: number) => string
   /** The expander's words; `+N` when absent. */
   moreText?: (hidden: number, rest: readonly T[]) => ReactNode
+  /** Once expanded, a chip with these words folds the row again. */
+  lessText?: string
   align?: 'start' | 'end'
+  className?: string
 }) {
   const [all, setAll] = useState(false)
   if (!items.length) return null
   const shown = all || items.length <= 2 ? items : items.slice(0, 1)
   const hidden = items.length - shown.length
   return (
-    <div data-slot={slot} className={cn('mt-1.5 flex min-w-0 flex-wrap gap-1', align === 'end' ? 'justify-end' : 'justify-start')}>
+    <div data-slot={slot} className={cn('mt-1.5 flex min-w-0 flex-wrap gap-1', align === 'end' ? 'justify-end' : 'justify-start', className)}>
       {shown.map((item) => <Fragment key={keyOf(item)}>{render(item)}</Fragment>)}
       {hidden > 0 ? (
         <button
@@ -40,6 +43,16 @@ export function ChatChipRow<T>({ items, keyOf, render, slot, moreLabel, moreText
           className="inline-flex h-6 items-center gap-1 rounded-full border border-border bg-background px-2 text-label text-muted-foreground tabular-nums hover:bg-muted hover:text-foreground"
         >
           {moreText ? moreText(hidden, items.slice(shown.length)) : `+${hidden}`}
+        </button>
+      ) : null}
+      {all && lessText && items.length > 2 ? (
+        <button
+          type="button"
+          data-slot={`${slot}-less`}
+          onClick={() => setAll(false)}
+          className="inline-flex h-6 items-center rounded-full border border-border bg-background px-2 text-label text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          {lessText}
         </button>
       ) : null}
     </div>
@@ -154,19 +167,19 @@ export function branchChipState(chip: Pick<BranchChip, 'kind' | 'task' | 'movedT
   if (!hasCommits) {
     if (task.taskState === 'queued') return { word: 'Queued', tone: 'muted', shimmer: true }
     if (task.taskState === 'in_progress') return { word: 'Working…', tone: 'working', shimmer: true }
-    if (task.taskState === 'waiting_on_you') return { word: 'Waiting on you', tone: 'need' }
+    if (task.taskState === 'waiting_on_you') return { word: 'Needs you', tone: 'need' }
     if (task.taskState === 'cancelled') return { word: 'Stopped', tone: 'muted' }
     return { word: 'No changes', tone: 'muted' }
   }
   if (status === 'merged') return { word: 'Merged', tone: 'merged' }
   if (status === 'closed') return { word: 'Closed', tone: 'muted' }
   if (pr.conflicting) return { word: 'Conflicts', tone: 'need' }
-  if (task.taskState === 'waiting_on_you') return { word: 'Waiting on you', tone: 'need' }
+  if (task.taskState === 'waiting_on_you') return { word: 'Needs you', tone: 'need' }
   if (task.taskState === 'in_progress' || task.taskState === 'queued') return { word: 'Working', tone: 'working' }
   if (status === 'checks-failing') return { word: 'Checks failing', tone: 'fail' }
   if (status === 'draft') return { word: 'Draft PR', tone: 'muted' }
-  if (task.prNumber !== undefined) return { word: 'PR open', tone: 'ok' }
-  return { word: 'No PR yet', tone: 'muted' }
+  if (task.prNumber !== undefined) return { word: 'Open', tone: 'ok' }
+  return { word: 'Ready', tone: 'muted' }
 }
 
 /** The chip's main text: the branch name once it has commits, the task's title before (R8). */
@@ -248,6 +261,8 @@ export function ChatBranchChips({ messageId }: { messageId: string }) {
       slot="chat-branch-chips"
       moreLabel={(hidden) => `Show ${hidden} more branches`}
       moreText={(hidden, rest) => <MoreText hidden={hidden} rest={rest} />}
+      lessText="Show less"
+      className="-mt-1 max-w-[80%] md:max-w-[75%]"
     />
   )
 }

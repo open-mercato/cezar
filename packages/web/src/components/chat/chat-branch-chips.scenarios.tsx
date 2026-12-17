@@ -24,11 +24,9 @@ function Message({ tasks, text, open, moved = [] }: { tasks: GoalTaskEntry[]; te
   return (
     <ReferenceStatusProvider projectId={DESIGN_PROJECT} requests={PRS.map((number) => ({ projectId: DESIGN_PROJECT, kind: 'PR' as const, number }))}>
       <BranchChipsContext.Provider value={{ index, open }}>
-        <div className="max-w-xl p-4">
-          <div className="ml-auto w-fit max-w-[85%] rounded-2xl bg-muted px-3 py-2 text-body">
-            {text}
-            <ChatBranchChips messageId="m1" />
-          </div>
+        <div className="flex max-w-xl flex-col items-end gap-2 p-4">
+          <div className="w-fit max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm">{text}</div>
+          <ChatBranchChips messageId="m1" />
         </div>
       </BranchChipsContext.Provider>
     </ReferenceStatusProvider>

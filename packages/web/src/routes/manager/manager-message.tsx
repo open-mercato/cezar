@@ -7,6 +7,7 @@ import { useQueryClient } from '@tanstack/react-query'
 
 import { checkManager, managerAttachmentUrl, sendManagerMessage, stopManager, updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
 import { scheduleDismiss, undoDismiss, usePendingDismissals } from '@/api/questions'
+import { ChatBranchChips } from '@/components/chat/chat-branch-chips'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
 import { ChatAttachments } from '@/components/chat/chat-attachments'
@@ -639,10 +640,12 @@ function MessageBody({
           {message.text ? (
             <div data-slot="manager-user-bubble" className="min-w-0 max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm wrap-anywhere md:max-w-[75%]">
               <CollapsibleMessage text={message.text}>
-                <ChatMessageBody text={message.text} user messageId={message.id} />
+                <ChatMessageBody text={message.text} user />
               </CollapsibleMessage>
             </div>
           ) : null}
+          {/* Below the bubble, as in the prototype (chip variant A). */}
+          <ChatBranchChips messageId={message.id} />
           {message.attachments ? (
             <ChatAttachments surface="manager" attachments={message.attachments.map(({ file, name }) => ({
               url: managerAttachmentUrl(origin.id, file), file, name,

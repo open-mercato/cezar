@@ -33,7 +33,7 @@ describe('branchChipIndex (R1)', () => {
     expect(branchChipLabel(chip!)).toEqual({ text: 'cez/a', mono: true })
     expect(branchChipState(chip!).word).toBe('Working')
     const pr = { ...chip!, task: { ...chip!.task, status: 'review' as const, taskState: 'waiting_on_you' as const, prNumber: 4 } }
-    expect(branchChipState(pr).word).toBe('Waiting on you')
+    expect(branchChipState(pr).word).toBe('Needs you')
     expect(branchChipState(pr, { status: 'merged' })).toMatchObject({ word: 'Merged', tone: 'merged' })
     expect(branchChipState(pr, { status: 'closed' }).word).toBe('Closed')
     expect(branchChipState(pr, { conflicting: true }).word).toBe('Conflicts')
