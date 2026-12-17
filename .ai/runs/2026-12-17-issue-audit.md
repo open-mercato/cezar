@@ -39,6 +39,8 @@ dispatched child tasks, one PR each, against `main`.
 
 ## Rules every child follows
 
+- Your PR must NOT contain this audit file: `git rm .ai/runs/2026-12-17-issue-audit.md` on the PR
+  branch and confirm with `gh pr diff <n> --name-only`.
 - Work in your own worktree; first `npm ci`. Never `cd` to the main checkout.
 - Root cause first (cite file:line), then the minimal fix, then a regression test that FAILS without
   the fix (`git stash push -- <src files>` → red → restore; see AGENTS.md "Prove the regression test
@@ -57,9 +59,10 @@ dispatched child tasks, one PR each, against `main`.
   messages with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`.
 - Branch `fix/<slug>`; push; open ONE **ready** PR against `main` with `gh pr create`. Body: root cause,
   fix, test proof (the red-without-fix run), validation results, `Fixes #N` for GitHub issues or the
-  telemetry fingerprint for crash groups, and the backport decision (AGENTS.md: check
-  `origin/release/v0.20.x`; add label `backport release/v0.20.x` when the bug is on that line, else
-  say why not). End the body with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
+  telemetry fingerprint for crash groups, and the backport decision. The newest line is
+  `origin/release/v0.21.x`; its `backport release/v0.21.x` label does not exist yet (the label
+  taxonomy is maintainer-owned, so do not create it): when the bug is on that line, write
+  "Needs `backport release/v0.21.x` (label missing)" in the body; otherwise say why not. End the body with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
 - Labels: `bug`, `review`, exactly one `priority-*`, exactly one `risk-*`, `skip-qa` (no UI change)
   or `needs-qa` (UI change), plus `do-not-merge` (lifted after the orchestrator's final review).
 - A new or changed `CEZ_*` env var updates `.env.example` (and `docs/reference.md` if user-facing)
