@@ -49,6 +49,7 @@ import { WorkingIndicator } from './thread-items'
 import { useContinueAction } from './follow-up-engine'
 import { useDeliverPrompt } from './deliver-prompt'
 import { AgentsDock } from './agents-dock'
+import { useDockMaxHeight } from './use-dock-max-height'
 import { PlanDock, planCounts } from './plan-dock'
 import { SkillsDock } from './skills-dock'
 import { collectSkills, collectSubagents, findSubagent, subagentChildren } from './subagent-dock'
@@ -270,6 +271,7 @@ export function ThreadView({
   // The drill-down's whole state: which agent is open. Ephemeral by design (spec Q2/Q5) —
   // sub-agents have no stable identity outside their run, so there is nothing to persist.
   const [openAgentId, setOpenAgentId] = useState<string | undefined>(undefined)
+  const dockLimit = useDockMaxHeight()
   // Item ids repeat across runs (codex mints `item_1`, `item_rv_1` per session), so a
   // selection carried across a route change could pop the sheet open on an unrelated item.
   const [selectionRunId, setSelectionRunId] = useState(run.id)
@@ -545,6 +547,8 @@ export function ThreadView({
           `bottom: var(--kb)` is the iOS keyboard lift — 0 until the visualViewport watcher
           publishes an inset. */}
       <TaskDock
+        ref={dockLimit.ref}
+        style={dockLimit.style}
         // The jump pill floats over the thread, just above the dock, centered. On a phone it would
         // land on a full-width card button, so it rides in the dock instead (item 7f84e6).
         overlay={
@@ -557,19 +561,23 @@ export function ThreadView({
           ) : null
         }
       >
-        {/* Agents above the plan: the fan-out is the more urgent "what is happening now",
-            and it is transient — the plan outlives it. Keyed by run id like the plan dock. */}
-        <AgentsDock key={`agents:${run.id}`} runId={run.id} agents={agents} onSelect={setOpenAgentId} />
+        {/* The docks give up height first: they shrink (and, at the extreme, this stack scrolls)
+            so the composer stays on screen and no toggle slides under the header (#2804). */}
+        <div data-slot="dock-stack" className="flex min-h-10 flex-col gap-1.5 overflow-y-auto empty:hidden md:gap-2.5">
+          {/* Agents above the plan: the fan-out is the more urgent "what is happening now",
+              and it is transient — the plan outlives it. Keyed by run id like the plan dock. */}
+          <AgentsDock key={`agents:${run.id}`} runId={run.id} agents={agents} onSelect={setOpenAgentId} />
 
-        {/* Below the agents: a skill is standing context for the whole run, not the volatile
-            "what is happening now" the fan-out reports (#1202). */}
-        <SkillsDock skills={skills} />
+          {/* Below the agents: a skill is standing context for the whole run, not the volatile
+              "what is happening now" the fan-out reports (#1202). */}
+          <SkillsDock skills={skills} />
 
-        {plan !== undefined && plan.length > 0 ? (
-          // Keyed by run id: the collapse default re-derives per task (see PlanDock). Settled
-          // on the same rule as the Agents dock: a closed session never advances the plan.
-          <PlanDock key={run.id} runId={run.id} entries={plan} settled={runIsTerminal} />
-        ) : null}
+          {plan !== undefined && plan.length > 0 ? (
+            // Keyed by run id: the collapse default re-derives per task (see PlanDock). Settled
+            // on the same rule as the Agents dock: a closed session never advances the plan.
+            <PlanDock key={run.id} runId={run.id} entries={plan} settled={runIsTerminal} />
+          ) : null}
+        </div>
 
         {/* A usage-limit stop is the one `failed` state that is still going somewhere — the
             dock says so before the composer offers a Continue nobody needs to press. */}
