@@ -3316,10 +3316,12 @@ export class ManagerEngine {
   /** Files the task under `goal`; a line for the agent when it could not. */
   private fileUnderGoal(id: string, goal: Goal | undefined, projectId: string, runId: string, job?: GoalTaskRef['job'], title?: string): string | undefined {
     if (!goal || !this.deps.goalsStore) return undefined;
+    // A re-link is not new work this turn: recording it would let it leave without a card (#2616).
+    const already = goal.taskRefs.some((ref) => ref.projectId === projectId && ref.runId === runId);
     const linked = this.deps.goalsStore.linkTask(id, goal.id, { projectId, runId }, this.iso(), job);
     if (!linked) return `not filed under goal ${goal.id}: it is gone`;
     if ('error' in linked) return `not filed under goal “${goal.title}”: ${linked.error}`;
-    this.recordStartedGoalTask(id, goal.id, { projectId, runId, ...(title ? { title } : {}) });
+    if (!already) this.recordStartedGoalTask(id, goal.id, { projectId, runId, ...(title ? { title } : {}) });
     return undefined;
   }
 
@@ -3351,7 +3353,7 @@ export class ManagerEngine {
     if (!linked) return { error: `no goal ${input.goalId} in this workspace`, status: 404 };
     if ('error' in linked) return { error: linked.error, status: linked.status };
     const linkedRun = scope.source?.runs().find((run) => run.id === input.runId);
-    this.recordStartedGoalTask(id, goal.id, { projectId: input.projectId, runId: input.runId, ...(linkedRun?.title ? { title: linkedRun.title } : {}) });
+    if (!(inHere && goal.id === here)) this.recordStartedGoalTask(id, goal.id, { projectId: input.projectId, runId: input.runId, ...(linkedRun?.title ? { title: linkedRun.title } : {}) });
     this.landTurnWork(id, token, goal, { task: { projectId: input.projectId, runId: input.runId } });
     return { goal: { id: goal.id, title: goal.title }, linked: true };
   }

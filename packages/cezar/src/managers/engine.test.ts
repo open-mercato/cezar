@@ -1956,6 +1956,9 @@ describe('ManagerEngine', () => {
         const created = goals.create(id, { title: 'Example goal' }, at);
         engine.goalCreatedByTurn(id, created, token);
         expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'theirs', goalId: created.id })).toMatchObject({ status: 403 });
+        // Re-linking it here first does not make it this turn's work.
+        expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'theirs', goalId: goal.id })).toMatchObject({ linked: true });
+        expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'theirs', goalId: created.id })).toMatchObject({ status: 403 });
       });
       expect(refs(goal.id)).toEqual(['alpha/theirs']);
     });
