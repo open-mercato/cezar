@@ -507,7 +507,9 @@ export function applyGoalMessage(
   message: ManagerMessage,
 ): ManagerMessagesResponse | undefined {
   if (!data) return data
-  const at = data.messages.findIndex((row) => row.id === message.id)
+  const at = data.messages.findIndex((row) =>
+    row.id === message.id
+    || (row.kind === 'user' && message.kind === 'user' && message.clientId !== undefined && row.clientId === message.clientId))
   if (at !== -1) {
     const messages = [...data.messages]
     messages[at] = message

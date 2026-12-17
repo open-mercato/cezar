@@ -1595,7 +1595,7 @@ export class ManagerEngine {
   /** HTTP user intake. Internal goal forwards and agent tools do not enter the instruction router. */
   async sendUserMessage(
     id: string, text: string, attachments: AttachmentInput[] = [], askId?: string,
-    opts: { propose?: boolean; routeOnly?: boolean; fromAgent?: boolean; hold?: boolean; taskDefaults?: SayTaskDefaults; decide?: SayDecide; onSent?: (messageId: string) => void } = {},
+    opts: { propose?: boolean; routeOnly?: boolean; fromAgent?: boolean; hold?: boolean; taskDefaults?: SayTaskDefaults; decide?: SayDecide; onSent?: (messageId: string) => void; onMessage?: (message: ManagerMessage) => void; clientId?: string } = {},
   ): Promise<AssistantMessage | null | undefined | ManagerRefusal> {
     if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
     const card = opts.fromAgent && askId ? this.deps.store.message(id, askId) : undefined;
@@ -1619,7 +1619,7 @@ export class ManagerEngine {
     const taskDefaults = opts.fromAgent ? undefined : cleanTaskDefaults(opts.taskDefaults);
     const decided: Array<{ actionId: string; choice: ManagerGoalProposalChoice }> = [];
     const sent = this.send(id, text.trim(), attachments, askId, {
-      propose, ...(goals ? { goals } : {}), ...(opts.hold ? { hold: true } : {}), ...(taskDefaults ? { taskDefaults } : {}), ...(opts.onSent ? { onSent: opts.onSent } : {}),
+      propose, ...(goals ? { goals } : {}), ...(opts.hold ? { hold: true } : {}), ...(taskDefaults ? { taskDefaults } : {}), ...(opts.onSent ? { onSent: opts.onSent } : {}), ...(opts.onMessage ? { onMessage: opts.onMessage } : {}), ...(opts.clientId ? { clientId: opts.clientId } : {}),
       ...(decide ? { decide, decided } : {}), ...(review ? { plans: [{ text: text.trim(), plan: review }] } : {}),
     });
     if (!sent) return { error: 'manager not found', status: 404 };
@@ -1669,7 +1669,7 @@ export class ManagerEngine {
   }
 
   async sendGoalUserMessage(
-    id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], fromAgent = false, hold = false, taskDefaults?: SayTaskDefaults,
+    id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], fromAgent = false, hold = false, taskDefaults?: SayTaskDefaults, clientId?: string,
   ): Promise<GoalMessageResponse | ManagerRefusal> {
     if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
     if (!this.deps.goalsStore?.get(id, goalId)) return { error: 'goal not found', status: 404 };
@@ -1679,7 +1679,7 @@ export class ManagerEngine {
     // A goal chat message goes to its manager as conversation (item-61b916); only a routing card's answer routes.
     const routed = fromAgent || askId === undefined ? undefined : await this.workChat.route({ workspaceId: id, goalId }, text, attachments, askId);
     if (routed) return routed;
-    const sent = this.sendGoalMessage(id, goalId, text, askId, attachments, undefined, hold, fromAgent ? undefined : cleanTaskDefaults(taskDefaults));
+    const sent = this.sendGoalMessage(id, goalId, text, askId, attachments, undefined, hold, fromAgent ? undefined : cleanTaskDefaults(taskDefaults), false, undefined, clientId);
     return 'kind' in sent ? { message: sent } : sent;
   }
 
@@ -1696,13 +1696,21 @@ export class ManagerEngine {
    * resolved (`workspaceChatGoals`); absent, the goals alone.
    */
   send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: {
-    propose?: boolean; goals?: readonly WorkspaceChatGoal[]; reviewResultInstruction?: string; hold?: boolean; taskDefaults?: SayTaskDefaults; onSent?: (messageId: string) => void;
+    propose?: boolean; goals?: readonly WorkspaceChatGoal[]; reviewResultInstruction?: string; hold?: boolean; taskDefaults?: SayTaskDefaults; onSent?: (messageId: string) => void; onMessage?: (message: ManagerMessage) => void; clientId?: string;
     /** item-7fb3fc: sure routing proposals are approved at once; `decided` collects them for the caller to run. */
     decide?: SayDecide; decided?: Array<{ actionId: string; choice: ManagerGoalProposalChoice }>;
     plans?: Array<{ text: string; plan: WorkspaceChatPlan }>;
   } = {}): boolean {
     if (!this.deps.store.get(id)) return false;
     const messages = this.deps.store.messages(id);
+    if (opts.clientId) {
+      const existing = messages.find((message) => message.kind === 'user' && message.clientId === opts.clientId);
+      if (existing) {
+        opts.onSent?.(existing.id);
+        opts.onMessage?.(existing);
+        return true;
+      }
+    }
     // The new view's workspace chat (WORKSPACE-CHAT.md): work-like words get a proposal, not a model turn.
     // One plan per request: two requests in one message get a proposal each (#uc=wcj-multi).
     const plans = opts.plans ?? (opts.propose && askId === undefined && attachments.length === 0 && this.deps.goalsStore
@@ -1738,7 +1746,7 @@ export class ManagerEngine {
     const seq = this.deps.store.nextSeq(id);
     const files = attachments.map((attachment) => this.deps.store.saveAttachment(id, attachment, seq));
     const messageId = randomUUID();
-    this.publish(id, {
+    const written = this.publish(id, {
       id: messageId,
       seq,
       at: this.iso(),
@@ -1748,8 +1756,10 @@ export class ManagerEngine {
       ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
       ...(aboutGoalId ? { aboutGoalId } : {}),
       ...(opts.taskDefaults ? { taskDefaults: opts.taskDefaults } : {}),
+      ...(opts.clientId ? { clientId: opts.clientId } : {}),
     }, true);
     opts.onSent?.(messageId);
+    opts.onMessage?.(written);
     for (const find of finds) this.replyFound(id, find);
     for (const proposal of proposals) {
       const actionId = this.proposeGoalMove(id, messageId, proposal.text, proposal.plan);
@@ -1786,13 +1796,17 @@ export class ManagerEngine {
    * goal as context. Neither the user message nor the manager's reply is written to the Classic
    * manager chat; live `manager-message` / `manager-delta` events carry `goalId`.
    */
-  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false, taskDefaults?: SayTaskDefaults, seeded = false, via?: string): ManagerMessage | ManagerRefusal {
+  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false, taskDefaults?: SayTaskDefaults, seeded = false, via?: string, clientId?: string): ManagerMessage | ManagerRefusal {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
     const goalsStore = this.deps.goalsStore;
     const goal = goalsStore?.get(id, goalId);
     if (!goalsStore || !goal) return { error: 'goal not found', status: 404 };
     if (manager.inactive && !hold) return { error: MANAGER_INACTIVE, status: 409 };
+    if (clientId) {
+      const existing = goalsStore.allMessages(id, goalId).find((message) => message.kind === 'user' && message.clientId === clientId);
+      if (existing) return existing;
+    }
     // A goal card answers itself alone; an unknown id is a plain message, as on the workspace route.
     const card = askId === undefined ? undefined : goalsStore.message(id, goalId, askId);
     if (card && card.kind === 'assistant' && card.ask) {
@@ -1817,6 +1831,7 @@ export class ManagerEngine {
         ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
         ...(taskDefaults ? { taskDefaults } : {}),
         ...(via ? { via: via.slice(0, 200) } : {}),
+        ...(clientId ? { clientId } : {}),
       },
       true,
     );

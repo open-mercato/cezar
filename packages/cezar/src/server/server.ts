@@ -11185,9 +11185,10 @@ export function createAppParts(deps: ServerDeps) {
         if (reactivate === true && managerStore.get(id)?.inactive) await managerEngine.update(id, { active: true });
         const fromAgent = c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER));
         let messageId = undefined as string | undefined;
-        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent, hold: hold === true && !fromAgent, ...(taskDefaults ? { taskDefaults } : {}), ...(decide ? { decide } : {}), onSent: (sent) => { messageId = sent; } });
+        let sentMessage = undefined as ManagerMessage | undefined;
+        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent, hold: hold === true && !fromAgent, ...(taskDefaults ? { taskDefaults } : {}), ...(decide ? { decide } : {}), ...(idempotencyKey ? { clientId: idempotencyKey } : {}), onSent: (sent) => { messageId = sent; }, onMessage: (saved) => { sentMessage = saved; } });
         if (routed && 'status' in routed) return c.json({ error: routed.error }, routed.status);
-        return c.json((answered = { ok: true as const, attachments: attachments.length, ...(routed !== undefined ? { routing: routed } : {}), ...(messageId !== undefined ? { messageId } : {}) }));
+        return c.json((answered = { ok: true as const, attachments: attachments.length, ...(routed !== undefined ? { routing: routed } : {}), ...(messageId !== undefined ? { messageId } : {}), ...(sentMessage !== undefined ? { message: sentMessage } : {}) }));
       } finally {
         if (receipt) receipt.settle(answered);
       }
@@ -11801,7 +11802,7 @@ export function createAppParts(deps: ServerDeps) {
     managerStore,
     goalsStore,
     reorg: workspaceReorg,
-    sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults),
+    sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults, clientId) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults, clientId),
     readAttachments,
     withdrawMergeProposals: (managerId) => { managerEngine.withdrawMergeProposals(managerId); },
     projectSources: goalProjectSources,

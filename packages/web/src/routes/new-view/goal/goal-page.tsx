@@ -6,6 +6,15 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { ApiError } from '@/api/client'
 import { goalQueryKeys, useGoals } from '@/api/goals'
 import { managerKeys, sendManagerMessage } from '@/api/managers'
+import {
+  beginOutboxSend,
+  goalThreadKey,
+  markOutboxFailed,
+  optimisticAttachmentsOf,
+  pendingOutboxFor,
+  reconcileOutboxMessage,
+  useThreadOutbox,
+} from '@/api/manager-outbox'
 import { useProjects } from '@/api/queries'
 import { ChatOriginContext, ManagerProjectsContext, useChatProjects } from '@/components/chat/chat-reference-scope'
 import { isTaskReport, type TaskReportMessage } from '@/components/chat/chat-task-chips'
@@ -38,7 +47,7 @@ import { useDismissStaleMerges, type DecideAction } from '@/routes/manager/manag
 import { useManagerActivityActions } from '@/routes/manager/manager-activity'
 import { ChatJumpControl, ChatJumpStrip } from '@/components/my-messages/chat-jump-control'
 import { useChatAway, useChatMyMessages } from '@/components/my-messages/use-chat-my-messages'
-import { ManagerMessageRow } from '@/routes/manager/manager-message'
+import { ManagerMessageRow, OptimisticUserMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
 import { isQuickTasksGoal, messageSkipCard, OPENING_BRIEF_ID_PREFIX, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary, type SayTaskDefaults } from '@open-mercato/cezar-api-client'
@@ -241,12 +250,33 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   }, [history, decisions, merges, open, tasks])
   // A run of goal task updates reads as one row of quiet chips, as the TODO backlinks do (item-f3b833).
   const rows = useMemo(() => groupTaskUpdates(stream, open), [stream, open])
+  const outbox = useThreadOutbox(goalThreadKey(manager.id, goal.id))
+  const pendingOutbox = useMemo(() => pendingOutboxFor(stream, outbox), [stream, outbox])
+  // The last streaming assistant message: any user message after it is saved on the server and queued for the next turn.
+  const lastStreamingIndex = useMemo(() => {
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const row = rows[i]!
+      if (!('reports' in row) && row.kind === 'assistant' && row.streaming) return i
+    }
+    return -1
+  }, [rows])
+  const lastAssistantIndex = useMemo(() => {
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const row = rows[i]!
+      if (!('reports' in row) && row.kind === 'assistant') return i
+    }
+    return -1
+  }, [rows])
+  const busyElsewhere = manager.status === 'working' && !managerWorking
   const pendingMerges = useMemo(() => visible ? merges.filter((merge) => merge.status === 'pending') : [], [merges, visible])
   useDismissStaleMerges(pendingMerges, decide)
   const wasVisible = useRef(false)
   // Follow the tail only from the tail: a reader scrolled up stays put and the control counts what arrived.
   const scroll = useChatAway(box, goal.id)
-  const tail = useMemo(() => stream.map((message) => ({ id: message.id, mine: message.kind === 'user' })), [stream])
+  const tail = useMemo(() => [
+    ...stream.map((message) => ({ id: message.kind === 'user' && message.clientId ? message.clientId : message.id, mine: message.kind === 'user' })),
+    ...pendingOutbox.filter((entry) => entry.status === 'sending').map((entry) => ({ id: entry.clientId, mine: true })),
+  ], [stream, pendingOutbox])
   const { settle, sync } = scroll
   useLayoutEffect(() => {
     const node = box.current
@@ -298,7 +328,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   const nav = useChatMyMessages({ items: navItems, scrollRef: box, away: scroll.away, revealAt: scroll.revealAt })
   const hasStreamingAssistant = stream.some((message) => message.kind === 'assistant' && message.streaming)
   const hasAssistantReply = stream.some((message) => message.kind === 'assistant')
-  const hasConversationMessages = stream.some((message) => message.kind === 'user' || message.kind === 'assistant' || message.kind === 'action')
+  const hasConversationMessages = pendingOutbox.length > 0 || stream.some((message) => message.kind === 'user' || message.kind === 'assistant' || message.kind === 'action')
   // Goal opening variant B: the request opens the thread, the manager's reply summarizes it, so the purpose box steps aside.
   // Hidden only once a summary exists: a lost kickoff leaves the request alone, so the purpose stays.
   const opensWithRequest = stream.some((message) => message.kind === 'user' && Boolean(message.via))
@@ -350,7 +380,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
             ) : null}
           </article>
         ) : null}
-        {rows.map((message) => {
+        {rows.map((message, index) => {
           if ('reports' in message) {
             return <TaskReportCards key={message.id} reports={message.reports} workspaceId={manager.id} goalId={goal.id} tasks={tasks} />
           }
@@ -385,9 +415,14 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
           // An unanswered question removed from the stack is already superseded. Its old
           // stream row must never reopen it with the workspace manager's delivery callback.
           const superseded = message.kind === 'assistant' && !!message.ask && message.askAnswer === undefined && !message.askClosed
+          const rowKey = message.kind === 'user' && message.clientId ? message.clientId : message.id
+          const queued = message.kind === 'user' && ((lastStreamingIndex !== -1 && index > lastStreamingIndex) || (busyElsewhere && index > lastAssistantIndex))
           // A reply's started tasks show as branch chips under the user message it answers (R1).
-          return <ManagerMessageRow key={message.id} message={message} origin={origin} onDecide={decide} superseded={superseded} />
+          return <ManagerMessageRow key={rowKey} message={message} origin={origin} onDecide={decide} superseded={superseded} queued={queued} />
         })}
+        {pendingOutbox.map((entry) => (
+          <OptimisticUserMessageRow key={entry.clientId} entry={entry} />
+        ))}
         {tasksLoading && !loading ? (
           // Task updates and merge cards arrive with the goal detail.
           <LoadingState label="Loading this goal’s tasks…" data-slot="goal-tasks-loading" className="flex flex-col gap-2">
@@ -921,18 +956,33 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const completionOpenBranches = !detailLoading && replying && isGoalCompletion(replying) && goal.kind !== 'ongoing'
     ? openGoalBranches(tasks, taskView.prStatuses)
     : []
-  const sendToGoal = async (text: string, answering?: Decision, askId?: string, attachments: AttachmentEntry[] = [], taskDefaults?: SayTaskDefaults) => {
+  const sendToGoal = async (text: string, answering?: Decision, askId?: string, attachments: AttachmentEntry[] = [], taskDefaults?: SayTaskDefaults, existingClientId?: string) => {
+    const threadKey = goalThreadKey(manager.id, goalId)
+    const optimistic = askId === undefined
+    let clientId: string | undefined
+    if (optimistic) {
+      clientId = beginOutboxSend(threadKey, {
+        text,
+        attachments: optimisticAttachmentsOf(attachments),
+        ...(existingClientId ? { clientId: existingClientId } : {}),
+        retry: () => sendToGoal(text, answering, askId, attachments, taskDefaults, clientId),
+      })
+    }
     // Your own words on a merge send it back, with this note (prototype `respondFree`).
     try {
-      const sent = await send.mutateAsync({ text, ...(askId ? { askId } : {}), ...(attachments.length > 0 ? { images: attachments } : {}), ...(taskDefaults ? { taskDefaults } : {}) })
+      const sent = await send.mutateAsync({ text, ...(askId ? { askId } : {}), ...(clientId ? { idempotencyKey: clientId } : {}), ...(attachments.length > 0 ? { images: attachments } : {}), ...(taskDefaults ? { taskDefaults } : {}) })
+      if (clientId) reconcileOutboxMessage(threadKey, clientId)
       // A handoff answered in your own words is a "Not now" too (prototype `respondFree` `handoff`).
       if (answering && (isMergeDecision(answering) || isHandoffDecision(answering))) await decide(answering.id, 'reject').catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
       return sent
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.message === 'manager inactive') {
         setRefused(true)
-        throw new Error(`Not sent: ${manager.name} is paused. Resume it to get an answer.`)
+        const inactiveError = new Error(`Not sent: ${manager.name} is paused. Resume it to get an answer.`)
+        if (clientId) markOutboxFailed(threadKey, clientId, inactiveError.message)
+        throw inactiveError
       }
+      if (clientId) markOutboxFailed(threadKey, clientId, errorText(error))
       throw error
     }
   }

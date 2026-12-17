@@ -797,6 +797,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     landed: managerMessageLandingSchema.optional(),
     /** A new goal's opening request, said elsewhere first ("the workspace chat", a goal's title). */
     via: z.string().trim().min(1).max(200).optional(),
+    /** Client-generated idempotency/reconciliation id echoed back on the stored message. */
+    clientId: z.string().min(1).max(200).optional(),
   }),
   z.object({
     ...managerMessageBase,
@@ -1083,6 +1085,8 @@ export const managerSendResponseSchema = z.object({
   routing: managerMessageSchema.nullable().optional(),
   /** The user message this send wrote: Do something follows its outcome (item-a7bf0f). */
   messageId: z.string().min(1).max(200).optional(),
+  /** The persisted user message, returned immediately so clients reconcile without waiting for a poll. */
+  message: managerMessageSchema.optional(),
 });
 export type ManagerSendResponse = z.infer<typeof managerSendResponseSchema>;
 

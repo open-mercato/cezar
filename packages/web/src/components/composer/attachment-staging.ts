@@ -17,6 +17,26 @@ import { toAttachmentInput, type PendingAttachment } from './composer-attachment
 const staged = new Map<string, Promise<string | null>>()
 /** Uploads a size limit refused (#1735): sending the same bytes inline would meet the same wall. */
 const tooLarge = new Map<string, Error>()
+/** Preview metadata for recently staged uploads so optimistic chat bubbles show thumbnails immediately. */
+const stagedPreviews = new Map<string, { name: string; mediaType: string; previewUrl?: string }>()
+const STAGED_PREVIEW_LIMIT = 64
+
+export function getStagedPreview(uploadId: string): { name: string; mediaType: string; previewUrl?: string } | undefined {
+  return stagedPreviews.get(uploadId)
+}
+
+function rememberStagedPreview(uploadId: string, attachment: PendingAttachment): void {
+  stagedPreviews.delete(uploadId)
+  stagedPreviews.set(uploadId, {
+    name: attachment.originalName ?? attachment.name,
+    mediaType: attachment.mediaType,
+    ...(attachment.preview ? { previewUrl: attachment.preview } : {}),
+  })
+  if (stagedPreviews.size > STAGED_PREVIEW_LIMIT) {
+    const oldest = stagedPreviews.keys().next().value
+    if (oldest !== undefined) stagedPreviews.delete(oldest)
+  }
+}
 
 function isPayloadTooLarge(error: unknown): error is Error {
   return error instanceof Error && (error as { status?: unknown }).status === 413
@@ -61,6 +81,7 @@ export async function toWireAttachment(attachment: PendingAttachment): Promise<A
   const refused = tooLarge.get(attachment.data)
   if (uploadId === null && refused) throw refused
   if (uploadId === null) return toAttachmentInput(attachment)
+  rememberStagedPreview(uploadId, attachment)
   return { uploadId, ...(attachment.originalName ? { name: attachment.originalName } : {}) }
 }
 
@@ -117,4 +138,5 @@ export async function sendWithStaged<T>(
 export function resetStaging(): void {
   staged.clear()
   tooLarge.clear()
+  stagedPreviews.clear()
 }

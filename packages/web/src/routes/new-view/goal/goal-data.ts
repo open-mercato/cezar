@@ -7,9 +7,11 @@ import { useCallback } from 'react'
 import type { DecideGoalCompletionInput, ManagerMessagesResponse, ManagerSplitChoice, SendGoalMessageInput } from '@open-mercato/cezar-api-client'
 
 import { decideManagerAction, managerKeys, refreshManagerChat } from '@/api/managers'
+import { goalThreadKey, reconcileOutboxMessage } from '@/api/manager-outbox'
 import type { DecideAction } from '@/routes/manager/manager-approval'
 
 import {
+  applyGoalMessage,
   decideGoalCompletion,
   goalQueryKeys,
   linkTaskToGoal,
@@ -50,9 +52,13 @@ export function useSendGoalMessage(managerId: string, goalId: string) {
   return useMutation({
     // `askId` answers one of the goal's own question cards (#2179).
     mutationFn: (input: string | SendGoalMessageInput) => sendGoalMessage(managerId, goalId, typeof input === 'string' ? { text: input } : input),
-    onSuccess: ({ message }) => {
+    onSuccess: ({ message }, variables) => {
+      const clientId = typeof variables === 'string'
+        ? undefined
+        : variables.idempotencyKey ?? (message.kind === 'user' ? message.clientId : undefined)
       client.setQueryData<ManagerMessagesResponse>(goalQueryKeys.messages(managerId, goalId), (response) =>
-        response ? { ...response, messages: [...response.messages.filter((m) => m.id !== message.id), message] } : response)
+        applyGoalMessage(response, message))
+      if (clientId) reconcileOutboxMessage(goalThreadKey(managerId, goalId), clientId)
       void client.invalidateQueries({ queryKey: goalQueryKeys.messages(managerId, goalId), exact: true })
     },
   })

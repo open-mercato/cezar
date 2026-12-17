@@ -122,6 +122,7 @@ export interface GoalsRoutesDeps {
     fromAgent?: boolean,
     hold?: boolean,
     taskDefaults?: SayTaskDefaults,
+    clientId?: string,
   ) => ManagerMessage | GoalMessageResponse | ManagerRefusal | Promise<ManagerMessage | GoalMessageResponse | ManagerRefusal>;
   /** A message's attachments read back (staged uploads included), or the refusal: the workspace route's own reader. */
   readAttachments?: (entries: AttachmentEntry[]) => AttachmentInput[] | string;
@@ -934,13 +935,13 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
           if (deps.sendGoalMessage) {
             const fromAgent = c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined;
-            const sent = await deps.sendGoalMessage(id, goalId, text, askId, attachments, fromAgent, hold === true && !fromAgent, fromAgent ? undefined : taskDefaults);
+            const sent = await deps.sendGoalMessage(id, goalId, text, askId, attachments, fromAgent, hold === true && !fromAgent, fromAgent ? undefined : taskDefaults, idempotencyKey);
             if ('kind' in sent) return c.json((landed = { message: sent }), 201);
             if ('error' in sent) return c.json({ error: sent.error }, sent.status);
             return c.json((landed = sent), 201);
           }
           if (card && openAsk(card)) deps.goalsStore.persistMessage(id, goalId, { ...card, askAnswer: text });
-          return c.json((landed = { message: deps.goalsStore.appendUserMessage(id, goalId, text, iso()) }), 201);
+          return c.json((landed = { message: deps.goalsStore.appendUserMessage(id, goalId, text, iso(), idempotencyKey) }), 201);
         } finally {
           if (receipt) receipt.settle(landed);
         }

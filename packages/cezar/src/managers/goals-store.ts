@@ -1200,7 +1200,11 @@ export class GoalsStore {
     return safe;
   }
 
-  appendUserMessage(managerId: string, goalId: string, text: string, at: string): ManagerMessage {
+  appendUserMessage(managerId: string, goalId: string, text: string, at: string, clientId?: string): ManagerMessage {
+    if (clientId) {
+      const existing = this.allMessages(managerId, goalId).find((m) => m.kind === 'user' && m.clientId === clientId);
+      if (existing) return existing;
+    }
     const seq = this.nextSeq(managerId, goalId);
     return this.persistMessage(managerId, goalId, {
       id: randomUUID(),
@@ -1208,6 +1212,7 @@ export class GoalsStore {
       at,
       kind: 'user' as const,
       text,
+      ...(clientId ? { clientId } : {}),
     });
   }
 

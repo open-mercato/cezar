@@ -1585,7 +1585,7 @@ describe('GoalPage — new goal start Variant A', () => {
     const starter = document.querySelector<HTMLButtonElement>('[data-slot="goal-starter-chip"]')!
     expect(starter).toBeTruthy()
     fireEvent.click(starter)
-    await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ text: starter.textContent }))
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ text: starter.textContent, idempotencyKey: expect.any(String) }))
   })
 })
 
