@@ -7,6 +7,7 @@ import {
 } from '../core/agent-errors.ts';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
 import { noteAgentErrorVersion } from '../core/agent-cli-versions.ts';
+import { isServeBackoffRefusal, withoutServeOutput } from '../core/opencode-startup-failure.ts';
 import { parseUsageLimit } from '../core/usage-limit.ts';
 import { reportError, telemetryEnabled } from '../telemetry.ts';
 
@@ -77,7 +78,7 @@ export function reportAgentError(
   // for the setup sheet's minimum-version flag — consent or not, nothing leaves the machine.
   noteAgentErrorVersion(backend, event.message);
   // Without consent there is nothing to send, so skip the masking work on the event path too.
-  if (!telemetryEnabled() || INTERRUPTED_RE.test(event.message)) return;
+  if (!telemetryEnabled() || INTERRUPTED_RE.test(event.message) || isServeBackoffRefusal(event.message)) return;
   const failure = classifyAgentFailure(event.message);
   if (failure === 'auth' || failure === 'billing' || failure === 'context_too_large' || failure === 'disk_full' || failure === 'credential_store' || failure === 'content_flagged') return;
   // A model the login cannot use: the thread already says which knob to turn (81bdc692).
@@ -88,7 +89,7 @@ export function reportAgentError(
   if (failure === 'usage_limit' && (!unparsedLimit || isResetlessLimitMessage(event.message))) return;
   if (failure === 'transient' && opts.transientOutcome === undefined) return;
   const id = (RUNNER_IDS as readonly string[]).includes(backend ?? '') ? backend! : 'unknown';
-  const masked = scrubAgentErrorMessage(event.message, id);
+  const masked = scrubAgentErrorMessage(withoutServeOutput(event.message), id);
   if (masked === '') return;
   const error = new Error(`${id}: ${masked}`);
   error.name = 'AgentError';

@@ -47,6 +47,14 @@ import {
 } from './opencode-ui-mapper.ts';
 import { opencodeConfigContent, opencodeReadOnlyConfig } from './private-mcp.ts';
 import { armInactivityDeadline, inactivityTimeoutMessage, type InactivityDeadline } from './inactivity-deadline.ts';
+import {
+  recordFailedStart,
+  recordStarted,
+  refusedSession,
+  startupKey,
+  startupRefusal,
+  withServeOutput,
+} from './opencode-startup-failure.ts';
 
 export interface OpencodeRunnerOptions {
   /** Override the binary name/path; defaults to `opencode` on PATH. */
@@ -138,6 +146,8 @@ export class OpencodeServerRunner implements AgentRunner {
     opts: SessionOptions = {},
   ): AgentSession {
     assertReasoningEffortSupported('opencode', spec.reasoningEffort);
+    const refusal = startupRefusal(startupKey(this.bin, spec));
+    if (refusal) return refusedSession(spec, refusal, onEvent);
     const session = new OpencodeSession(this.bin, this.timeoutMs, spec, onEvent, opts);
     this.sessions.add(session);
     void session.result.then(
@@ -153,6 +163,13 @@ class OpencodeStatusError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
     this.name = 'OpencodeStatusError';
+  }
+}
+
+/** The server process ended before it listened. `code` is null when a signal ended it. */
+class ServeExitError extends Error {
+  constructor(message: string, readonly code: number | null) {
+    super(message);
   }
 }
 
@@ -583,15 +600,22 @@ class OpencodeSession implements AgentSession {
   private async listen(): Promise<string> {
     for (let attempt = 1; ; attempt += 1) {
       try {
-        return await this.waitForServerUrl(this.serverPort);
+        const url = await this.waitForServerUrl(this.serverPort);
+        recordStarted(startupKey(this.bin, this.spec));
+        return url;
       } catch (err) {
         const retry = attempt < SERVER_PORT_ATTEMPTS && this.hasExited() && (await this.lostPort());
         if (!retry || this.stopped) {
-          // Local transcript only: the stderr tail can name paths, so it stays
-          // out of the error message that telemetry groups on.
-          const tail = this.stderrChunks.join('').trim().slice(-800);
+          // stderr can still be flushing at `exit`.
+          if (this.hasExited()) await this.stderrDone();
+          const stderr = this.stderrChunks.join('');
+          const tail = stderr.trim().slice(-800);
           if (tail) this.emit({ type: 'note', message: `opencode serve stderr: ${tail}` });
-          throw err;
+          if (this.stopped || !(err instanceof ServeExitError)) throw err;
+          // Telemetry and the failure classifier cut this output off again (`withoutServeOutput`).
+          const message = withServeOutput(err.message, stderr);
+          if (err.code) recordFailedStart(startupKey(this.bin, this.spec), message);
+          throw new Error(message);
         }
         this.serverOpen = true;
         this.spawnServer(randomServerPort());
@@ -602,10 +626,14 @@ class OpencodeSession implements AgentSession {
   /** Did the server that just exited lose its port? Its stderr says so, or the
    *  port still cannot be bound. */
   private async lostPort(): Promise<boolean> {
-    // stderr can still be flushing at `exit`; `close` means it is all in.
-    await Promise.race([this.closed, new Promise((resolve) => setTimeout(resolve, 1_000).unref?.())]);
+    await this.stderrDone();
     if (/EADDRINUSE|address already in use|ServeError/i.test(this.stderrChunks.join(''))) return true;
     return portTaken(this.serverPort);
+  }
+
+  /** stderr can still be flushing at `exit`; `close` means it is all in. */
+  private async stderrDone(): Promise<void> {
+    await Promise.race([this.closed, new Promise((resolve) => setTimeout(resolve, 1_000).unref?.())]);
   }
 
   /**
@@ -622,10 +650,10 @@ class OpencodeSession implements AgentSession {
       const probeAbort = new AbortController();
       let buffer = '';
       let settled = false;
-      const fail = (message: string) => {
+      const fail = (failure: string | Error) => {
         if (settled) return;
         cleanup();
-        reject(new Error(message));
+        reject(typeof failure === 'string' ? new Error(failure) : failure);
       };
       const succeed = (url: string) => {
         if (settled) return;
@@ -667,9 +695,8 @@ class OpencodeSession implements AgentSession {
       }, SERVER_PROBE_INTERVAL_MS);
       probe.unref?.();
       const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-        // The stderr tail rides a local note in listen(), never this telemetry-grouped message.
         const detail = code === null ? `signal ${signal ?? 'unknown'}` : `exit code ${code}`;
-        fail(`opencode serve exited before it started listening (${detail})`);
+        fail(new ServeExitError(`opencode serve exited before it started listening (${detail})`, code));
       };
       const cleanup = () => {
         settled = true;

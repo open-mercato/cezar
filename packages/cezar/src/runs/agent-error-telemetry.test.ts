@@ -291,6 +291,23 @@ describe('RunStore.appendEvent → agent error reports', () => {
   });
 });
 
+describe('reportAgentError — opencode serve startup failures (f5c8a47a)', () => {
+  const exited = 'opencode: opencode serve exited before it started listening (exit code 1)';
+
+  it('reports the failure without the server output it carries', () => {
+    reportAgentError('opencode', { type: 'error', message: `${exited} — opencode serve said:\nError: client acme-corp is not configured` });
+    expect(reported()).toHaveLength(1);
+    expect(reported()[0]?.message).toBe(exited);
+    expect(JSON.stringify(reported())).not.toContain('acme');
+  });
+
+  it('does not report the refusals while the start is backing off', () => {
+    reportAgentError('opencode', { type: 'error', message: 'opencode: opencode serve keeps exiting before it starts listening (3 failed starts in a row), so cezar will not start it again for 2 min.' });
+    reportAgentError('opencode', { type: 'error', message: 'step "task" failed: opencode: opencode serve keeps exiting before it starts listening (4 failed starts in a row)' });
+    expect(reported()).toEqual([]);
+  });
+});
+
 describe('reportAgentError — expected provider outcomes (0fa28a3b, 83c98049, 96174abb, 0399e0f1)', () => {
   it.each([
     ['claude', 'API Error: Usage credits ran out before the response was finished.'],

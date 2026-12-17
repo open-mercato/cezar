@@ -16,6 +16,7 @@ import {
   isOauthRefreshKeychainFailure,
   isRuntimeProviderAuthFailure,
 } from './provider-auth.ts';
+import { withoutServeOutput } from './opencode-startup-failure.ts';
 import { isUsageLimitMessage } from './usage-limit.ts';
 
 /** `credential_store`: the agent could not save its refreshed login locally (a locked macOS
@@ -63,7 +64,8 @@ const TRANSIENT_RES = [
 
 /** Classify an agent's terminal error text. Never throws; `other` for anything not recognised. */
 export function classifyAgentFailure(error: string | undefined): AgentFailureClass {
-  const message = (error ?? '').replace(RUN_ERROR_PREFIX_RE, '');
+  // A crashed server's stderr is quoted for the user; it is not the provider's answer.
+  const message = withoutServeOutput((error ?? '').replace(RUN_ERROR_PREFIX_RE, ''));
   if (message === '') return 'other';
   // The host, not the provider: a full disk (9cdcedc3) — retrying would only fail again.
   if (isDiskFullError(message)) return 'disk_full';
