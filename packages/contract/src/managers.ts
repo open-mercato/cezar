@@ -1,7 +1,6 @@
 import { ROUTINE_FOLLOW_UPS_MAX, routineFollowUpSchema } from './routine-follow-up.ts';
 import { z } from 'zod';
 import { automationSchedulesSchema } from './automation-schedule.ts';
-import { goalItemRemovalMailboxSchema } from './goal-item-removal.ts';
 import { attachmentListSchema } from './runs.ts';
 import { runnerSchema } from './runners.ts';
 import { runArtifactKindSchema } from './artifacts.ts';
@@ -41,12 +40,6 @@ export const sayTaskDefaultsSchema = z.strictObject({
 });
 export type SayTaskDefaults = z.infer<typeof sayTaskDefaultsSchema>;
 
-/** A goal-chat message the user sent from a checklist row's menu: the item it asks about or marked done. */
-export const goalMessageAboutItemSchema = z.object({
-  id: z.string().min(1).max(500),
-  title: z.string().trim().min(1).max(500),
-});
-export type GoalMessageAboutItem = z.infer<typeof goalMessageAboutItemSchema>;
 
 export const managerTaskAgentSchema = z.object({
   runner: runnerSchema,
@@ -684,7 +677,7 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     /** Source/duplicate goals to merge and/or remove. */
     goalIds: z.array(splitGoalId).min(1).max(100),
     goalTitles: z.array(z.string().max(160)).max(100).optional(),
-    /** Target goal that receives tasks, routines and checklist items (required for 'merge' and 'merge-and-delete'). */
+    /** Target goal that receives tasks and routines (required for 'merge' and 'merge-and-delete'). */
     targetGoalId: splitGoalId.optional(),
     targetGoalTitle: z.string().max(160).optional(),
   }),
@@ -796,9 +789,6 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     aboutGoalId: splitGoalId.optional(),
     /** The approval is displayed on its receipt in the goal transcript. */
     reviewReceiptAnswer: z.literal(true).optional(),
-    checklistRemoval: goalItemRemovalMailboxSchema.optional(),
-    /** Sent from a checklist row's menu (Ask for status, Mark as done): its chip links back to the item. */
-    aboutItem: goalMessageAboutItemSchema.optional(),
     /** Say something's Options: the runner, model and workflow for any task this message's turn starts. */
     taskDefaults: sayTaskDefaultsSchema.optional(),
     /** Where the manager's turn filed this message's work (item-a7bf0f): its outcome line links there. */

@@ -945,7 +945,7 @@ export type CreateRunResponse = z.infer<typeof createRunResponseSchema>;
 
 /** `POST /runs/:id/cancel` body, optional: why it was stopped and who stopped it, kept on the run. */
 export const cancelRunInputSchema = z.object({
-  /** Internal manager cancellation for one checklist item; the route checks the loopback token. */
+  /** The removed checklist item-removal tool's scoped cancel: answers 410 for one release (spec 2026-12-17). */
   onlyRun: z.literal(true).optional(),
   reason: z.string().trim().min(1).max(2000).optional(),
   cancelledBy: z.string().trim().min(1).max(200).optional(),
