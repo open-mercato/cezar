@@ -130,8 +130,7 @@ const taskKey = (task: GoalTask) => `${task.projectId}/${task.runId}`
  * Expands to every running job with its last few steps. One line tall when folded, so an update
  * never moves the composer. A task's name opens its branch beside the chat; there is no task view.
  */
-export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks, queuedTasks, workspaceId, goalId, className }: {
-  className?: string
+export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks, queuedTasks, workspaceId, goalId }: {
   managerWorking: boolean
   hasAssistantReply: boolean
   activeTasks: readonly GoalTask[]
@@ -182,7 +181,7 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
   const expandable = activeTasks.length + queuedTasks.length > 0
 
   return (
-    <div data-slot="goal-working-footer" className={cn('flex min-w-0 flex-col px-1 pt-1.5 pb-2 text-xs text-muted-foreground', className)}>
+    <div data-slot="goal-working-footer" className="flex min-w-0 flex-col px-1 pt-1.5 pb-2 text-xs text-muted-foreground">
       {activeTasks.map((task) => <FeedProbe key={taskKey(task)} task={task} onFeed={onFeed} />)}
       <div role="status" data-slot="goal-working-line" className="flex h-5 min-w-0 items-center gap-2">
         {moving

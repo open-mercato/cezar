@@ -606,37 +606,6 @@ describe('GoalPage on a phone', () => {
     expect(screen.getByText('The task view')).toBeTruthy()
   })
 
-  it('a branch tool leaves only the composer, floating over it, until a send brings the chat back (item-98d4db)', async () => {
-    mocks.phone = false
-    const page = <GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
-    const routes = (entry: string) => (
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
-        <MemoryRouter initialEntries={[entry]}>
-          <Routes><Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={page} /></Routes>
-        </MemoryRouter>
-      </QueryClientProvider>
-    )
-    const { unmount } = render(routes('/ws/ws/goals/g1/tasks/alpha/r1/changes'))
-    const side = () => document.querySelector<HTMLElement>('[data-slot="goal-chat-side"]')!
-    const column = () => document.querySelector<HTMLElement>('[data-slot="goal-chat-column"]')!
-    expect(side().hasAttribute('data-floating')).toBe(true)
-    expect(side().className).toContain('absolute')
-    expect(column().hidden).toBe(true)
-    expect(side().querySelector('[data-slot="goal-reply-box"]')).toBeTruthy()
-    // The same box as the chat view's composer (item-58820a).
-    const box = side().querySelector<HTMLElement>('[data-slot="goal-composer"]')!
-    expect(box.className).toContain('max-w-[860px]')
-    expect(box.className).not.toMatch(/max-w-\[720px\]|pb-4/)
-    fireEvent.change(screen.getByRole('textbox', { name: 'Reply' }), { target: { value: 'Looks good' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(side().hasAttribute('data-floating')).toBe(false))
-    expect(column().hidden).toBe(false)
-    unmount()
-    // The branch's own thread (no tool open) keeps the chat beside it.
-    render(routes('/ws/ws/goals/g1/tasks/alpha/r1'))
-    expect(side().hasAttribute('data-floating')).toBe(false)
-  })
-
   it('the header title is plain text, not a link (item-879fef)', () => {
     mocks.phone = false
     const manager = managerFixture({ id: 'ws' })

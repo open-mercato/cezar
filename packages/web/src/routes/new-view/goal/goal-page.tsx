@@ -521,21 +521,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const openTask = taskProject && taskRun ? { projectId: taskProject, view: branchView(taskViewParam) } : null
   // The goal chat beside an open branch can fold away to give the branch the room (item-879fef).
   const [chatCollapsed, setChatCollapsed] = useState(false)
-  // A branch tool (Changes, App, Assets, Terminal) takes the width; the chat leaves only its composer,
-  // floating over it, until a send brings the chat back (item-98d4db).
-  const [chatBack, setChatBack] = useState(false)
-  useEffect(() => setChatBack(false), [taskRun, openTask?.view])
-  const floating = !phone && Boolean(openTask?.view) && !chatCollapsed && !chatBack
-  const floatingComposer = useRef<HTMLDivElement>(null)
-  const [floatingHeight, setFloatingHeight] = useState(0)
-  useEffect(() => {
-    const box = floatingComposer.current
-    if (!floating || !box || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => setFloatingHeight(box.offsetHeight))
-    observer.observe(box)
-    setFloatingHeight(box.offsetHeight)
-    return () => observer.disconnect()
-  }, [floating])
   const doneHref = `${goalHref}?checklist=done`
   const showingDone = !openTask && !chatAnchor && !settingsOpen && new URLSearchParams(location.search).get('checklist') === 'done'
   const originList = locationState?.fromGoalList
@@ -948,7 +933,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     // Your own words on a merge send it back, with this note (prototype `respondFree`).
     try {
       const sent = await send.mutateAsync({ text, ...(askId ? { askId } : {}), ...(attachments.length > 0 ? { images: attachments } : {}), ...(taskDefaults ? { taskDefaults } : {}) })
-      if (floating) setChatBack(true)
       // A handoff answered in your own words is a "Not now" too (prototype `respondFree` `handoff`).
       if (answering && (isMergeDecision(answering) || isHandoffDecision(answering))) await decide(answering.id, 'reject').catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
       return sent
@@ -1250,14 +1234,12 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         {desktopHeader}
         <div data-slot="goal-body" className="flex min-h-0 min-w-0 flex-1">
         <div data-slot="goal-main" className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div data-slot="goal-columns" className="relative flex min-h-0 min-w-0 flex-1">
+        <div data-slot="goal-columns" className="flex min-h-0 min-w-0 flex-1">
         <div
           data-slot="goal-chat-side"
-          data-floating={floating || undefined}
           className={cn(
             'min-h-0 min-w-0 flex-col',
-            floating ? 'pointer-events-none absolute inset-x-0 bottom-0 z-30 flex'
-              : !openTask ? 'flex flex-1' : phone || chatCollapsed ? 'hidden' : 'flex w-[clamp(320px,36%,560px)] shrink-0 border-r border-border',
+            !openTask ? 'flex flex-1' : phone || chatCollapsed ? 'hidden' : 'flex w-[clamp(320px,36%,560px)] shrink-0 border-r border-border',
           )}
         >
             {retainedList ? (
@@ -1272,7 +1254,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               </div>
             ) : null}
             {/* The chat keeps a readable strip under any card: a sliver would show half a line of the card above. */}
-            <div hidden={!chatVisible || floating} data-slot="goal-chat-column" className="flex min-h-28 min-w-0 flex-1 flex-col">
+            <div hidden={!chatVisible} data-slot="goal-chat-column" className="flex min-h-28 min-w-0 flex-1 flex-col">
               {chatVisible && !done ? <ReplySelection key={chat.key} scope={{ within: transcript }} {...replyQuotes} /> : null}
               {chatVisible && !done && !inQuestionStack ? <GoalAttentionBar workspaceId={manager.id} goalId={goalId} openingId={openingId} /> : null}
               <GoalChat box={transcript} visible={chatVisible} scrollPosition={scrollPosition} jumpToEnd={toChatEnd ? location.key : undefined} manager={manager} goal={goal} messages={goalMessages} loading={messages.isPending} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} skipped={skippedIds} managerWorking={managerWorkingOnGoal} runningTaskCount={runningTaskCount} paused={paused} sending={send.isPending} onSendStarter={(prompt) => { void sendToGoal(prompt).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })) }} />
@@ -1283,13 +1265,11 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               </div>
             ) : null}
             {/* An open task has its own composer. A card takes what the chat leaves and scrolls inside (item-937413). */}
-            {/* Floating or not, the same box as the chat view's composer: only the float and shadow differ (item-58820a). */}
-            <div ref={floatingComposer} data-slot="goal-composer" className={cn('mx-auto flex min-h-0 min-w-0 w-full max-w-[860px] flex-col px-3 pb-3 md:px-6', floating && 'pointer-events-auto [&_[data-slot=goal-reply]]:rounded-2xl [&_[data-slot=goal-reply]]:shadow-[0_8px_32px_rgba(0,0,0,0.35)]')}>
+            <div data-slot="goal-composer" className="mx-auto flex min-h-0 min-w-0 w-full max-w-[860px] flex-col px-3 pb-3 md:px-6">
               <GoalHandoffs goal={goal} />
               {!done && !held ? <SkippedCardsLink rows={skippedRows(manager.id, skipView.skipped)} onReopen={reopenSkipped} className="mb-1 self-start" /> : null}
-              {(chatVisible || floating) && goalWorking && !replyLineOccupied ? (
+              {chatVisible && goalWorking && !replyLineOccupied ? (
                 <GoalWorkingLine
-                  {...(floating ? { className: 'mb-1 rounded-lg bg-background/95 px-2 shadow-sm' } : {})}
                   managerWorking={managerWorkingOnGoal}
                   hasAssistantReply={hasAssistantReply}
                   activeTasks={activeTasks}
@@ -1351,8 +1331,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             </div>
         </div>
         {openTask ? (
-              // The floating composer never covers the diff's last lines or the terminal's input.
-              <div data-slot="goal-branch-side" className="flex min-h-0 min-w-0 flex-1 flex-col" style={floating ? { paddingBottom: floatingHeight } : undefined}>
+              <div data-slot="goal-branch-side" className="flex min-h-0 min-w-0 flex-1 flex-col">
               <GoalTaskView
                 key={`${openTask.projectId}/${taskRun}`}
                 projectId={openTask.projectId}
