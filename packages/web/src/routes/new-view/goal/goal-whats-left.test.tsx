@@ -122,7 +122,7 @@ describe('deriveWhatsLeftItems', () => {
     expect(deriveWhatsLeftItems(baseGoal(), [review], links, null, new Map([[key, 'draft']]))[0])
       .toMatchObject({ id: `pr:${key}`, title, sub: 'Draft pull request', done: false, task: { projectId: 'shop', runId: 'r1' } })
     expect(deriveWhatsLeftItems(baseGoal(), [review], links, null, new Map([[key, 'merged']]))[0])
-      .toMatchObject({ id: `pr:${key}`, title, sub: 'Merged', done: true, href: '/w/tasks/shop/r1/changes' })
+      .toMatchObject({ id: `pr:${key}`, title, sub: 'Merged', done: true, href: '/w/tasks/shop/r1' })
     expect(deriveWhatsLeftItems(baseGoal({ checklist: { ticked: { [`pr:${key}`]: false } } }), [review], links, null, new Map([[key, 'merged']]))[0]?.done).toBe(false)
   })
 

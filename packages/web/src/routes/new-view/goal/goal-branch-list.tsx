@@ -54,7 +54,7 @@ export function GoalBranchList({ tasks, workspaceId, goalId, prStatuses, open, o
           return (
             <li key={key} data-slot="goal-branch-row" data-selected={selected || undefined} className={cn('group/row relative rounded-lg hover:bg-muted/50', selected && 'bg-muted ring-1 ring-border hover:bg-muted')}>
               <Link
-                to={goalTaskPath(workspaceId, goalId, task.projectId, task.runId, 'changes')}
+                to={goalTaskPath(workspaceId, goalId, task.projectId, task.runId)}
                 aria-current={selected ? 'page' : undefined}
                 data-slot="goal-branch-link"
                 title={`${branchTitle(task)} · ${TASK_STATE_META[task.taskState].label}`}

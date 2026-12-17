@@ -66,7 +66,7 @@ describe('GoalBranchList (item-879fef)', () => {
     // One name per branch: the task's title, the git branch only when there is no title. Archived ones are put away.
     expect(rows.map((row) => row.querySelector('[data-slot="goal-branch-name"]')!.textContent)).toEqual(['Task new', 'cez/untitled', 'Task old'])
     expect(document.querySelector('[data-slot="goal-branches"] [data-slot="task-state-dot"], [data-slot="goal-branches"] svg.lucide-git-branch')).toBeNull()
-    expect(rows[0]!.querySelector('a')!.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/alpha/new/changes')
+    expect(rows[0]!.querySelector('a')!.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/alpha/new')
     expect(rows[0]!.hasAttribute('data-selected')).toBe(true)
     // The PR pill sits under the title, outside the row's link; a row without a PR has no second line.
     const pr = rows[0]!.querySelector('[data-slot="goal-branch-pr"]')!

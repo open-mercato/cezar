@@ -130,10 +130,10 @@ export function groupCodeChanges(
   )
 }
 
-/** Where a task opens: inside its goal's page when the goal is known, else the new view's task page; its changes when it has a pull request. */
+/** Where a task opens: inside its goal's page when the goal is known, else the new view's task page. No tool opens with it (item-6ee25b). */
 export function taskHref(task: GoalTask, scope?: GoalScope | null): string {
-  if (scope) return goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId, isCode(task) ? 'changes' : undefined)
-  return newViewTaskPath(task.projectId, task.runId, isCode(task) ? 'changes' : undefined)
+  if (scope) return goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId)
+  return newViewTaskPath(task.projectId, task.runId)
 }
 
 /** The goal a panel belongs to: its tasks open inside that goal's page (prototype `taskView`). */

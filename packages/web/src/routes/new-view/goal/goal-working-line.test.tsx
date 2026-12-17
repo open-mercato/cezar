@@ -74,7 +74,7 @@ describe('GoalWorkingLine (item-879fef)', () => {
     expect(line.textContent).toBe('Working…Fix the parser· Read goal-page.tsx')
     expect(container.textContent).not.toContain('View task')
     // The name opens the branch beside the chat.
-    expect(line.querySelector('[data-slot="goal-working-task"]')!.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/alpha/r1/changes')
+    expect(line.querySelector('[data-slot="goal-working-task"]')!.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/alpha/r1')
     // The live stream starts after the history page: no replay.
     expect(FakeSource.all[0]!.url).toContain('/api/v1/p/alpha/runs/r1/events?afterSeq=7')
 

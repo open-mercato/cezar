@@ -484,7 +484,7 @@ describe('GoalChecklistSection', () => {
     const titleLink = within(row).getByRole('link', { name: title })
     const primary = row.querySelector<HTMLElement>('[data-slot="pr-chip"]')!
     expect(titleLink.getAttribute('title')).toBe(title)
-    expect(titleLink.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead/changes')
+    expect(titleLink.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead')
     expect(primary.getAttribute('href')).toBe(url(72))
     expect(primary.getAttribute('data-status')).toBe('draft')
     const more = row.querySelector<HTMLElement>('[data-slot="goal-checklist-more"]')!
@@ -553,13 +553,13 @@ describe('GoalChecklistSection', () => {
     if (mode === 'done') expect(screen.getByRole('img', { name: 'Done' })).toBeTruthy()
     else expect(screen.getByRole('link', { name: title, description: 'Awaiting you' })).toBeTruthy()
     if (mode === 'done') {
-      expect(primary.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead/changes')
+      expect(primary.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead')
       // Done rows carry no task fold (item-416b02): the row links its lead task only.
       expect(screen.queryByRole('button', { name: /\d+ tasks/ })).toBeNull()
       expect(screen.queryByRole('link', { name: 'Re-review PR #2641 after CI' })).toBeNull()
       return
     }
-    expect(primary.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead/changes')
+    expect(primary.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead')
     openRowMenu(title)
     expect(screen.queryByRole('menuitem', { name: /Change checkout/ })).toBeNull()
     expect(screen.getByRole('menuitem', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')

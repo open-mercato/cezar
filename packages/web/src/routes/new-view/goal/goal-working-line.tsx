@@ -160,7 +160,7 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
     return at === undefined ? undefined : now - at
   }
   const nameLink = (task: GoalTask, className?: string) => task.branch ? (
-    <Link to={goalTaskPath(workspaceId, goalId, task.projectId, task.runId, 'changes')} data-slot="goal-working-task" title={`Open ${branchTitle(task)}`} className={cn('min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring', className)}>
+    <Link to={goalTaskPath(workspaceId, goalId, task.projectId, task.runId)} data-slot="goal-working-task" title={`Open ${branchTitle(task)}`} className={cn('min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring', className)}>
       {branchTitle(task)}
     </Link>
   ) : <span data-slot="goal-working-task" className={cn('min-w-0 truncate', className)}>{branchTitle(task)}</span>

@@ -91,14 +91,14 @@ describe('GoalPanel', () => {
     expect(document.querySelector('[data-slot="goal-panel-all"]')).toBeNull()
   })
 
-  it('opens a task with changes on its Changes tab, in the new view', () => {
-    expect(taskHref(task({ projectId: 'a b', runId: 'r1', prNumber: 1 }))).toBe('/w/tasks/a%20b/r1/changes')
+  it('opens a task with no tool, even one with a PR, in the new view (item-6ee25b)', () => {
+    expect(taskHref(task({ projectId: 'a b', runId: 'r1', prNumber: 1 }))).toBe('/w/tasks/a%20b/r1')
     expect(taskHref(task({ projectId: 'alpha', runId: 'r2' }))).toBe('/w/tasks/alpha/r2')
   })
 
   it('opens a task inside its goal page when the panel knows its goal', () => {
     const scope = { workspaceId: 'ws', goalId: 'g1' }
-    expect(taskHref(task({ projectId: 'alpha', runId: 'r1', prNumber: 1 }), scope)).toBe('/ws/ws/goals/g1/tasks/alpha/r1/changes')
+    expect(taskHref(task({ projectId: 'alpha', runId: 'r1', prNumber: 1 }), scope)).toBe('/ws/ws/goals/g1/tasks/alpha/r1')
     expect(taskHref(task({ projectId: 'alpha', runId: 'r2' }), scope)).toBe('/ws/ws/goals/g1/tasks/alpha/r2')
   })
 })
