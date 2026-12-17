@@ -37,6 +37,8 @@ import {
   useSkills,
   useSkillsUpdate,
   useReferenceStatuses,
+  refreshMergeCardState,
+  useMergeCardState,
   useStarCount,
   STAR_COUNT_REFRESH_MS,
   workspaceQueryKeys,
@@ -860,15 +862,119 @@ describe('useReferenceStatuses', () => {
       fetchMock.mockImplementation(async () =>
         json({ available: true, prs: { 21: 'review-required' }, issues: { 22: 'open' }, conflicts: [21], recheckAfterMs: null }),
       )
-      const { result } = renderHook(() => useReferenceStatuses(asked), { wrapper: wrapper() })
+      const client = createQueryClient()
+      const { result } = renderHook(() => useReferenceStatuses(asked), {
+        wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+      })
       await waitFor(() => expect(result.current(asPr).state).toBe('ready'))
-      expect(result.current(asPr)).toEqual({ state: 'ready', status: 'review-required', conflicting: true, kind: 'PR' })
-      expect(result.current(issue)).toEqual({ state: 'ready', status: 'open' })
+      const key = queryKeys.githubRefStatus('p1', [], [21, 22, 23])
+      const answeredAt = client.getQueryState(key)?.dataUpdatedAt
+      expect(answeredAt).toBeGreaterThan(0)
+      // `at` is when the batch answered, so a merge card can tell it from its own older read.
+      expect(result.current(asPr)).toEqual({ state: 'ready', status: 'review-required', conflicting: true, kind: 'PR', at: answeredAt })
+      expect(result.current(issue)).toEqual({ state: 'ready', status: 'open', at: answeredAt })
       expect(result.current(missing)).toEqual({ state: 'unknown' })
+
+      await new Promise((settle) => setTimeout(settle, 5))
+      await act(() => client.refetchQueries({ queryKey: key, exact: true }))
+      const reansweredAt = client.getQueryState(key)!.dataUpdatedAt
+      expect(reansweredAt).toBeGreaterThan(answeredAt!)
+      await waitFor(() => expect(result.current(asPr).at).toBe(reansweredAt))
 
       const later = renderHook(() => useReferenceStatuses([asPr], false), { wrapper: wrapper() })
       expect(later.result.current(asPr)).toMatchObject({ kind: 'PR', conflicting: true })
     })
+  })
+})
+
+describe('refreshMergeCardState', () => {
+  it('reads past the server caches and puts the answer in the card’s query', async () => {
+    const answer = { available: true, mergeState: { state: 'open', mergeable: 'mergeable', baseRef: 'main' } }
+    fetchMock.mockImplementation(async () => json(answer))
+    const client = createQueryClient()
+    const key = ['merge-card-state', 'p1', 42]
+    client.setQueryData(key, { available: true, mergeState: { state: 'open', mergeable: 'conflicting', baseRef: 'main' } })
+    const before = client.getQueryState(key)!.dataUpdatedAt
+    await new Promise((settle) => setTimeout(settle, 5))
+    await refreshMergeCardState(client, 'p1', 42)
+    const url = String(fetchMock.mock.calls[0]![0])
+    expect(url).toContain('/github/prs/42/merge-state')
+    expect(url).toContain('refresh=1')
+    expect(client.getQueryData(key)).toEqual(answer)
+    expect(client.getQueryState(key)!.dataUpdatedAt).toBeGreaterThan(before)
+  })
+
+  it('drops an older refresh that finishes after a newer one', async () => {
+    const older = { available: true, mergeState: { state: 'open', mergeable: 'conflicting', baseRef: 'main' } }
+    const newer = { available: true, mergeState: { state: 'open', mergeable: 'mergeable', baseRef: 'main' } }
+    const settles: Array<() => void> = []
+    fetchMock
+      .mockImplementationOnce(() => new Promise((done) => settles.push(() => done(json(older)))))
+      .mockImplementationOnce(() => new Promise((done) => settles.push(() => done(json(newer)))))
+    const client = createQueryClient()
+    const key = ['merge-card-state', 'p1', 42]
+    const first = refreshMergeCardState(client, 'p1', 42)
+    const second = refreshMergeCardState(client, 'p1', 42)
+    await waitFor(() => expect(settles).toHaveLength(2))
+    settles[1]!()
+    await second
+    settles[0]!()
+    await first
+    expect(client.getQueryData(key)).toEqual(newer)
+  })
+
+  it('drops an older refresh after a newer one settled and a third started', async () => {
+    const answers = ['conflicting', 'unknown', 'mergeable'].map((mergeable) => ({ available: true, mergeState: { state: 'open', mergeable, baseRef: 'main' } }))
+    const settles: Array<() => void> = []
+    for (const answer of answers) fetchMock.mockImplementationOnce(() => new Promise((done) => settles.push(() => done(json(answer)))))
+    const client = createQueryClient()
+    const key = ['merge-card-state', 'p1', 42]
+    const a = refreshMergeCardState(client, 'p1', 42)
+    const b = refreshMergeCardState(client, 'p1', 42)
+    await waitFor(() => expect(settles).toHaveLength(2))
+    settles[1]!()
+    await b
+    expect(client.getQueryData(key)).toEqual(answers[1])
+    const c = refreshMergeCardState(client, 'p1', 42)
+    await waitFor(() => expect(settles).toHaveLength(3))
+    settles[0]!()
+    await a
+    // A is older than both B and C: it must not land.
+    expect(client.getQueryData(key)).toEqual(answers[1])
+    settles[2]!()
+    await c
+    expect(client.getQueryData(key)).toEqual(answers[2])
+  })
+
+  it('asks again when a failed refresh leaves a card whose first read it cancelled with no answer', async () => {
+    const answer = { available: true, mergeState: { state: 'open', mergeable: 'mergeable', baseRef: 'main' } }
+    let calls = 0
+    fetchMock.mockImplementation((input, init) => {
+      calls += 1
+      const url = String(input)
+      // The card's first read hangs until the refresh cancels it; the refresh fails; the retry answers.
+      if (calls === 1) return new Promise((_, fail) => init?.signal?.addEventListener('abort', () => fail(new DOMException('aborted', 'AbortError'))))
+      if (url.includes('refresh=1')) return Promise.resolve(new Response('nope', { status: 500 }))
+      return Promise.resolve(json(answer))
+    })
+    const client = createQueryClient()
+    const { result } = renderHook(() => useMergeCardState('p1', 42), {
+      wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    })
+    await waitFor(() => expect(calls).toBe(1))
+    await act(() => refreshMergeCardState(client, 'p1', 42))
+    await waitFor(() => expect(result.current.data).toEqual(answer))
+    expect(result.current.isPending).toBe(false)
+  })
+
+  it('leaves the cached answer alone when the read fails', async () => {
+    fetchMock.mockImplementation(async () => new Response('nope', { status: 500 }))
+    const client = createQueryClient()
+    const key = ['merge-card-state', 'p1', 42]
+    const cached = { available: true, mergeState: { state: 'open', mergeable: 'conflicting', baseRef: 'main' } }
+    client.setQueryData(key, cached)
+    await refreshMergeCardState(client, 'p1', 42)
+    expect(client.getQueryData(key)).toEqual(cached)
   })
 })
 
