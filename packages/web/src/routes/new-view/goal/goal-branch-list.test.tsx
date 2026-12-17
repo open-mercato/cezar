@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { GoalTask } from './goal-data'
 import { branchNeed } from './goal-branch-action'
-import { GoalBranchList, groupGoalBranches } from './goal-branch-list'
+import { GoalBranchList, groupGoalBranches, openGoalBranches } from './goal-branch-list'
+import { branchDeleteText, branchMenuEntries } from './goal-branch-menu'
 
 const mocks = vi.hoisted(() => ({
   archive: vi.fn(),
+  cancel: vi.fn(),
   getRun: vi.fn(),
   getConfig: vi.fn(),
   deleteTaskRun: vi.fn(),
@@ -19,6 +21,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/client')>()),
   archiveProjectRun: mocks.archive,
+  cancelProjectRun: mocks.cancel,
   getRun: mocks.getRun,
   getConfig: mocks.getConfig,
   getRunTerminal: mocks.getRunTerminal,
@@ -42,6 +45,7 @@ const task = (runId: string, extra: Partial<GoalTask>): GoalTask => ({
 
 beforeEach(() => {
   mocks.archive.mockReset().mockResolvedValue({})
+  mocks.cancel.mockReset().mockResolvedValue({ ok: true })
   mocks.getRun.mockReset().mockImplementation(async (id: string) => ({ id, title: `Task ${id}`, task: `Task ${id}`, status: 'done', worktreePath: '/wt', baseBranch: 'main', steps: [] }))
   mocks.getConfig.mockReset().mockResolvedValue({})
   mocks.deleteTaskRun.mockReset().mockResolvedValue({ kind: 'deleted' })
@@ -51,16 +55,18 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
-const renderList = (tasks: GoalTask[], open?: string, extra: { onMove?: (task: GoalTask, target: string) => void; onClosed?: () => void } = {}) => render(
+const renderList = (tasks: GoalTask[], open?: string, extra: { onMove?: (task: GoalTask, target: string) => void; onClosed?: () => void; onGoToMessage?: (id: string) => void; prStatuses?: Map<string, 'merged' | 'closed' | 'ready'> } = {}) => render(
   <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <MemoryRouter>
-      <GoalBranchList tasks={tasks} workspaceId="ws" goalId="g1" prStatuses={new Map()} open={open} otherGoals={[{ id: 'g2', title: 'Checkout polish' }]} {...extra} />
+      <GoalBranchList tasks={tasks} workspaceId="ws" goalId="g1" prStatuses={extra.prStatuses ?? new Map()} open={open} otherGoals={[{ id: 'g2', title: 'Checkout polish' }]} {...extra} />
     </MemoryRouter>
   </QueryClientProvider>,
 )
-const openMenu = (row: HTMLElement) => {
+const openMenu = async (row: HTMLElement) => {
   fireEvent.pointerDown(row.querySelector('[data-slot="goal-branch-menu"]')!, { button: 0, ctrlKey: false })
-  return screen.findByRole('menu')
+  // The items are drawn again once the row's run has loaded: hand back that menu.
+  await waitFor(() => expect(screen.getByRole('menu').textContent).not.toContain('Loading the task…'))
+  return screen.getByRole('menu')
 }
 
 describe('GoalBranchList (item-879fef)', () => {
@@ -116,7 +122,7 @@ describe('GoalBranchList (item-879fef)', () => {
           <GoalBranchList
             tasks={[
               task('ci', { branch: 'cez/ci', status: 'review', taskState: 'waiting_on_you', prNumber: 7, lastActivityAt: at(5) }),
-              task('nopr', { branch: 'cez/nopr', status: 'done', taskState: 'done', lastActivityAt: at(4) }),
+              task('nopr', { branch: 'cez/nopr', status: 'done', taskState: 'done', hasBranchChanges: true, lastActivityAt: at(4) }),
               task('live', { branch: 'cez/live', lastActivityAt: at(3) }),
               task('green', { branch: 'cez/green', status: 'review', taskState: 'waiting_on_you', prNumber: 8, lastActivityAt: at(2) }),
             ]}
@@ -135,7 +141,9 @@ describe('GoalBranchList (item-879fef)', () => {
     })
     expect(fix.textContent).toBe('Fix CI')
     expect(rows[0]!.querySelector('[data-slot="goal-branch-pr"]')!.contains(fix)).toBe(true)
-    await waitFor(() => expect(rows[1]!.querySelector('[data-slot="goal-branch-action"]')?.textContent).toBe('Create PR'))
+    // No PR yet: the row names its branch where the PR goes; Create PR waits in the ⋯ (R7).
+    expect(rows[1]!.querySelector('[data-slot="goal-branch-ref"]')?.textContent).toBe('cez/nopr')
+    expect(rows[1]!.querySelector('[data-slot="goal-branch-action"]')).toBeNull()
     expect(rows[2]!.querySelector('[data-slot="goal-branch-action"]')).toBeNull()
     expect(rows[3]!.querySelector('[data-slot="goal-branch-action"]')).toBeNull()
     fireEvent.click(fix)
@@ -158,20 +166,50 @@ describe('GoalBranchList (item-879fef)', () => {
     expect(document.querySelector('[data-slot="goal-branch-row"]')).toBeNull()
   })
 
-  it('a running task’s ⋯: git steps go to its agent; Archive and Delete wait for it to stop', async () => {
-    renderList([task('live', { branch: 'cez/live' })])
+  it('a running task’s ⋯: Stop ends it; Update branch, Archive and Delete wait for the stop', async () => {
+    renderList([task('live', { branch: 'cez/live', hasBranchChanges: true })])
     const menu = await openMenu(document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!)
     const archive = within(menu).getByRole('menuitem', { name: /Archive/ })
     expect(archive.getAttribute('aria-disabled')).toBe('true')
-    expect(archive.textContent).toContain('Stop the task first')
+    expect(archive.textContent).toContain('Stop it first')
     expect(within(menu).getByRole('menuitem', { name: /Delete/ }).getAttribute('aria-disabled')).toBe('true')
     const update = await within(menu).findByRole('menuitem', { name: /Update branch/ })
-    await waitFor(() => expect(update.getAttribute('aria-disabled')).toBeNull())
+    expect(update.textContent).toContain('Still working')
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /^Stop/ }))
+    await waitFor(() => expect(mocks.cancel).toHaveBeenCalledWith('alpha', 'live'))
+    // The run is read by the row's own project.
+    expect(mocks.getRun).toHaveBeenCalledWith('live', expect.anything(), 'alpha')
+  })
+
+  it('a settled branch’s Update branch goes to its agent with the base branch', async () => {
+    renderList([task('done', { branch: 'cez/done', status: 'done', taskState: 'done', hasBranchChanges: true })])
+    const menu = await openMenu(document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!)
+    expect(within(menu).queryByRole('menuitem', { name: /^Stop/ })).toBeNull()
+    const update = await within(menu).findByRole('menuitem', { name: /Update branch/ })
+    expect(update.getAttribute('aria-disabled')).toBeNull()
     fireEvent.click(update)
     await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1))
     expect(mocks.send.mock.calls[0]![0]).toMatch(/main/)
-    // The run is read by the row's own project.
-    expect(mocks.getRun).toHaveBeenCalledWith('live', expect.anything(), 'alpha')
+  })
+
+  it('Go to the message hands the task’s starting message (the last of its turn) to the page', async () => {
+    const onGoToMessage = vi.fn()
+    renderList([task('done', { branch: 'cez/done', status: 'done', taskState: 'done', hasBranchChanges: true, fromMessageIds: ['m1', 'm2'] })], undefined, { onGoToMessage })
+    const menu = await openMenu(document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!)
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /Go to the message/ }))
+    expect(onGoToMessage).toHaveBeenCalledWith('m2')
+  })
+
+  it('Create PR from the ⋯ turns the branch line into Opening PR…', async () => {
+    renderList([task('nopr', { branch: 'cez/nopr', status: 'done', taskState: 'done', hasBranchChanges: true })])
+    const row = document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!
+    const menu = await openMenu(row)
+    const create = within(menu).getByRole('menuitem', { name: /^Create PR/ })
+    expect(create.getAttribute('aria-disabled')).toBeNull()
+    fireEvent.click(create)
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1))
+    expect(row.querySelector('[data-slot="goal-branch-opening-pr"]')?.textContent).toBe('Opening PR…')
+    expect(row.querySelector('[data-slot="goal-branch-ref"]')).toBeNull()
   })
 
   it('a finished task archives by its own project and leaves the open branch', async () => {
@@ -187,7 +225,8 @@ describe('GoalBranchList (item-879fef)', () => {
     renderList([task('done', { branch: 'cez/done', status: 'done', taskState: 'done' })])
     const menu = await openMenu(document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!)
     fireEvent.click(within(menu).getByRole('menuitem', { name: /Delete/ }))
-    const dialog = await screen.findByRole('alertdialog', { name: 'Delete this task?' })
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete “Task done”?' })
+    expect(dialog.textContent).toContain('the branch cez/done')
     expect(mocks.deleteTaskRun).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: /Delete/ }))
     await waitFor(() => expect(mocks.deleteTaskRun).toHaveBeenCalledWith(expect.objectContaining({ id: 'done' }), 'alpha'))
@@ -251,12 +290,98 @@ describe('GoalBranchList (item-879fef)', () => {
     ])
   })
 
-  it('keeps dispatched children of this goal and excludes non-child viaItem tasks', () => {
+  it('keeps dispatched children of this goal on their own branches', () => {
     const grouped = groupGoalBranches([
       task('lead', { title: 'Main branch', branch: 'cez/lead', hasBranchChanges: true, lastActivityAt: at(4) }),
-      task('child', { title: 'Dispatched child', branch: 'cez/child', hasBranchChanges: true, viaItem: true, leadRunId: 'lead', lastActivityAt: at(3) }),
-      task('unfiled-link', { title: 'Unfiled task', branch: 'cez/unfiled', hasBranchChanges: true, viaItem: true, lastActivityAt: at(2) }),
+      task('child', { title: 'Dispatched child', branch: 'cez/child', hasBranchChanges: true, leadRunId: 'lead', lastActivityAt: at(3) }),
     ])
     expect(grouped.map((row) => row.task.runId)).toEqual(['lead', 'child'])
+  })
+})
+
+describe('the Closed group (panel variant A)', () => {
+  const tasks = [
+    task('live', { branch: 'cez/live', hasBranchChanges: true, lastActivityAt: at(5) }),
+    task('merged', { branch: 'cez/merged', status: 'done', taskState: 'done', prNumber: 4, lastActivityAt: at(4) }),
+    task('closed', { branch: 'cez/closed', status: 'done', taskState: 'done', prNumber: 5, lastActivityAt: at(3) }),
+  ]
+  const prStatuses = new Map([['alpha#4', 'merged'], ['alpha#5', 'closed']] as const)
+  const names = (root: ParentNode) => [...root.querySelectorAll('[data-slot="goal-branch-name"]')].map((node) => node.textContent)
+
+  it('folds merged and closed PRs at the bottom, and unfolds on a click', () => {
+    renderList(tasks, undefined, { prStatuses: new Map(prStatuses) })
+    expect(names(document)).toEqual(['Task live'])
+    const toggle = document.querySelector<HTMLElement>('[data-slot="goal-branches-closed-toggle"]')!
+    expect(toggle.textContent).toContain('Closed')
+    expect(toggle.textContent).toContain('2')
+    fireEvent.click(toggle)
+    expect(names(document)).toEqual(['Task live', 'Task merged', 'Task closed'])
+  })
+
+  it('folded, it still shows the branch open beside the chat, alone and selected', () => {
+    renderList(tasks, 'alpha/closed', { prStatuses: new Map(prStatuses) })
+    const group = document.querySelector<HTMLElement>('[data-slot="goal-branches-closed"]')!
+    expect(group.querySelector('[data-slot="goal-branches-closed-toggle"]')!.getAttribute('aria-expanded')).toBe('false')
+    const shown = group.querySelectorAll<HTMLElement>('[data-slot="goal-branch-row"]')
+    expect(names(group)).toEqual(['Task closed'])
+    expect(shown[0]!.hasAttribute('data-selected')).toBe(true)
+  })
+
+  it('only closed branches: no "No branches yet", just the folded group', () => {
+    renderList(tasks.slice(1), undefined, { prStatuses: new Map(prStatuses) })
+    expect(document.querySelector('[data-slot="goal-branches-empty"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-branches-closed-toggle"]')!.textContent).toContain('2')
+  })
+})
+
+describe('the branch ⋯ rules (audit R7)', () => {
+  const ctx = { hasMessage: true, canMove: true }
+  const by = (entries: ReturnType<typeof branchMenuEntries>) => Object.fromEntries(entries.map((entry) => [entry.command, entry]))
+
+  it('Create PR only without a PR: off while working, with no commits, or while one opens', () => {
+    expect(by(branchMenuEntries(task('a', { branch: 'cez/a', status: 'done', hasBranchChanges: true }), ctx))['create-pr']).toMatchObject({ disabled: false })
+    expect(by(branchMenuEntries(task('a', { branch: 'cez/a', status: 'running', hasBranchChanges: true }), ctx))['create-draft-pr']).toMatchObject({ disabled: true, detail: 'Still working' })
+    expect(by(branchMenuEntries(task('a', { branch: 'cez/a', status: 'done', hasBranchChanges: false }), ctx))['create-pr']).toMatchObject({ disabled: true, detail: 'No commits' })
+    expect(by(branchMenuEntries(task('a', { branch: 'cez/a', status: 'done', hasBranchChanges: true }), { ...ctx, openingPr: true }))['create-pr']).toMatchObject({ disabled: true, detail: 'Opening PR…' })
+    expect(by(branchMenuEntries(task('a', { branch: 'cez/a', status: 'done', prNumber: 3 }), ctx))['create-pr']).toBeUndefined()
+  })
+
+  it('Update branch: off once the PR ended or while working; says it fixes conflicts', () => {
+    const settled = task('a', { branch: 'cez/a', status: 'review', prNumber: 3 })
+    expect(by(branchMenuEntries(settled, { ...ctx, prStatus: 'merged' }))['update-branch']).toMatchObject({ disabled: true, detail: 'Merged' })
+    expect(by(branchMenuEntries(settled, { ...ctx, prStatus: 'closed' }))['update-branch']).toMatchObject({ disabled: true, detail: 'Closed' })
+    expect(by(branchMenuEntries(settled, { ...ctx, conflicting: true }))['update-branch']).toMatchObject({ disabled: false, detail: 'Fixes conflicts' })
+    expect(by(branchMenuEntries(task('b', { branch: 'cez/b', status: 'running', prNumber: 3 }), ctx))['update-branch']).toMatchObject({ disabled: true, detail: 'Still working' })
+  })
+
+  it('Stop only while working; Archive and Delete wait for it; Go to the message needs one', () => {
+    const live = by(branchMenuEntries(task('a', { branch: 'cez/a', status: 'running' }), ctx))
+    expect(live.stop).toMatchObject({ disabled: false })
+    expect(live.archive).toMatchObject({ disabled: true, detail: 'Stop it first' })
+    expect(live.delete).toMatchObject({ disabled: true, detail: 'Stop it first', destructive: true })
+    const settled = by(branchMenuEntries(task('a', { branch: 'cez/a', status: 'done' }), { hasMessage: false, canMove: false }))
+    expect(settled.stop).toBeUndefined()
+    expect(settled.archive).toMatchObject({ disabled: false })
+    expect(settled['go-to-message']).toMatchObject({ disabled: true })
+    expect(settled.move).toBeUndefined()
+    expect(settled['copy-branch']).toMatchObject({ detail: 'cez/a' })
+  })
+
+  it('Delete names the branch and keeps an open PR on GitHub', () => {
+    expect(branchDeleteText({ branch: 'cez/a', prNumber: 7, prStatus: 'ready' })).toBe('Removes the task, its worktree and the branch cez/a. PR #7 stays open on GitHub. This can’t be undone.')
+    expect(branchDeleteText({ branch: 'cez/a', prNumber: 7 }, 'merged')).toBe('Removes the task, its worktree and the branch cez/a. This can’t be undone.')
+  })
+})
+
+describe('openGoalBranches (R5)', () => {
+  it('names a live PR, a live task, and a branch with commits and no PR; never a merged or closed one', () => {
+    const names = openGoalBranches([
+      task('pr', { branch: 'cez/pr', status: 'review', taskState: 'waiting_on_you', prNumber: 1, lastActivityAt: at(5) }),
+      task('merged', { branch: 'cez/merged', status: 'done', taskState: 'done', prNumber: 2, lastActivityAt: at(4) }),
+      task('local', { branch: 'cez/local', status: 'done', taskState: 'done', hasBranchChanges: true, lastActivityAt: at(3) }),
+      task('fresh', { title: 'Starting out', branch: 'cez/fresh', hasBranchChanges: false, lastActivityAt: at(2) }),
+      task('landed', { branch: 'cez/landed', status: 'done', taskState: 'done', hasBranchChanges: true, landed: true, lastActivityAt: at(1) }),
+    ], new Map([['alpha#2', 'merged']]))
+    expect(names).toEqual(['cez/pr', 'cez/local', 'Starting out'])
   })
 })

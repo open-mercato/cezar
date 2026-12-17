@@ -1831,6 +1831,17 @@ export async function cancelRun(id: string): Promise<CancelResponse> {
   ))
 }
 
+/** Stop a run of a named project (a goal's branch menu has no project scope). Its commits stay. */
+export async function cancelProjectRun(projectId: string, id: string): Promise<CancelResponse> {
+  return cancelResponseSchema.parse(await unwrap(
+    await cez.api.v1.p[':projectId'].runs[':id'].cancel.$post({
+      param: { projectId, id: encodeURIComponent(id) },
+      json: {},
+    }),
+    runPath(id, '/cancel'),
+  ))
+}
+
 /**
  * "Run First": move a queued task to the front of its queue so it takes the first free slot
  * (never past a cap). Answers the updated record; a run that is no longer queued is a 409.
