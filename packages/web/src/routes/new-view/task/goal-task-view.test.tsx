@@ -257,12 +257,13 @@ describe('a goal’s branch (item-879fef)', () => {
       if (!node) throw new Error('no terminal yet')
       return node
     })
-    // Docked under the task chat, at its own height (item-79b9d1).
+    // Docked under the tool (Changes by default), at its own height; never a task chat (item-ca2c70).
     await waitFor(() => expect(dock.querySelector('[data-testid="terminal"]')!.hasAttribute('data-fill')).toBe(false))
-    expect(document.querySelector('[data-slot="branch-chat"]')).toBeTruthy()
-    // A tool opens above it; the terminal stays, docked under it.
-    fireEvent.click(screen.getByRole('button', { name: 'Changes' }))
-    await waitFor(() => expect(document.querySelector('[data-slot="task-pane"]')!.getAttribute('data-pane')).toBe('changes'))
+    expect(document.querySelector('[data-slot="task-pane"]')!.getAttribute('data-pane')).toBe('changes')
+    expect(document.querySelector('[data-slot="user-bubble"]')).toBeNull()
+    // Another tool opens above it; the terminal stays, docked under it.
+    fireEvent.click(screen.getByRole('button', { name: 'Assets' }))
+    await waitFor(() => expect(document.querySelector('[data-slot="task-pane"]')!.getAttribute('data-pane')).toBe('assets'))
     expect(document.querySelector('[data-slot="branch-terminal"]')).toBeTruthy()
     // Ctrl+` hides it again, back to the bar.
     fireEvent.keyDown(window, { key: '`', code: 'Backquote', ctrlKey: true })
@@ -271,7 +272,7 @@ describe('a goal’s branch (item-879fef)', () => {
     expect(screen.getByRole('button', { name: 'Terminal' }).getAttribute('aria-pressed')).toBe('false')
   })
 
-  it('reopens a branch on the tool it was left with, and on its chat once the tool was closed; a named view wins (item-79b9d1)', async () => {
+  it('reopens a branch on the tool it was left with, else on Changes; a named view wins (item-79b9d1, item-ca2c70)', async () => {
     const mount = (view?: 'changes' | 'browser') => render(
       <QueryClientProvider client={createQueryClient()}>
         <MemoryRouter initialEntries={['/w/tasks/demo/r1']}>
@@ -287,18 +288,13 @@ describe('a goal’s branch (item-879fef)', () => {
       return node.getAttribute('data-pane')
     })
     const first = mount()
-    expect(await paneName()).toBe('none')
+    expect(await paneName()).toBe('changes')
     fireEvent.click(await screen.findByRole('button', { name: 'Assets' }))
     await waitFor(() => expect(document.querySelector('[data-slot="task-pane"]')!.getAttribute('data-pane')).toBe('assets'))
     first.unmount()
     const second = mount()
     expect(await paneName()).toBe('assets')
-    fireEvent.click(await screen.findByRole('button', { name: 'Chat' }))
-    await waitFor(() => expect(document.querySelector('[data-slot="branch-chat"]')).toBeTruthy())
     second.unmount()
-    const third = mount()
-    expect(await paneName()).toBe('none')
-    third.unmount()
     // A link naming a tool opens that tool, whatever was remembered.
     mount('changes')
     expect(await paneName()).toBe('changes')
@@ -318,7 +314,6 @@ describe('a goal’s branch (item-879fef)', () => {
       </QueryClientProvider>,
     )
     await waitFor(() => expect(document.querySelector('[data-slot="branch-terminal"]')).toBeTruthy())
-    expect(document.querySelector('[data-slot="branch-chat"]')).toBeTruthy()
   })
 
   it('keeps git steps off the strip; Open in…, the branch ⋯ and Close are pinned at its right end (item-5a5a86)', async () => {
@@ -348,7 +343,7 @@ describe('a goal’s branch (item-879fef)', () => {
     expect(document.querySelector('[data-slot="strip-tools"]')!.contains(strip.getByRole('button', { name: 'Changes' }))).toBe(true)
   })
 
-  it('opens on its task chat; Changes opens from the strip and Chat goes back; Close hands back to the goal (item-79b9d1)', async () => {
+  it('opens on Changes with no task chat or Chat tool: the goal chat is the only chat; Close hands back to the goal (item-ca2c70)', async () => {
     historyEvents = CHAT
     const onClose = vi.fn()
     render(
@@ -365,11 +360,10 @@ describe('a goal’s branch (item-879fef)', () => {
       if (!node) throw new Error('no pane yet')
       return node
     })
-    // No tool opens by itself: the task's own chat, with its composer (item-79b9d1).
-    expect(pane.getAttribute('data-pane')).toBe('none')
-    const chat = document.querySelector<HTMLElement>('[data-slot="branch-chat"]')!
-    await waitFor(() => expect(chat.querySelector('[data-slot="user-bubble"]')).toBeTruthy())
-    expect(chat.querySelector('[data-slot="thread-dock"]')).toBeTruthy()
+    // The new view's only chat is the goal's (item-ca2c70): no task thread, no composer.
+    expect(pane.getAttribute('data-pane')).toBe('changes')
+    expect(document.querySelector('[data-slot="user-bubble"]')).toBeNull()
+    expect(document.querySelector('[data-slot="thread-dock"]')).toBeNull()
     expect(document.querySelector('[data-slot="task-rail-gutter"]')).toBeNull()
     // One strip under the goal's header: the tools, then the branch's own actions; no title, no way back.
     const strip = await header()
@@ -378,13 +372,9 @@ describe('a goal’s branch (item-879fef)', () => {
     expect(strip.getByRole('button', { name: 'Close the branch' })).toBeTruthy()
     // No ⋯ here: the branch list's row menu acts on the task.
     expect(strip.queryByRole('button', { name: 'More actions' })).toBeNull()
-    // Labelled tools, no counts and no line counter in the strip.
-    expect(strip.getByRole('button', { name: 'Changes' }).getAttribute('aria-pressed')).toBe('false')
-    fireEvent.click(strip.getByRole('button', { name: 'Changes' }))
-    await waitFor(() => expect(document.querySelector('[data-slot="task-pane"]')!.getAttribute('data-pane')).toBe('changes'))
+    // Labelled tools, no Chat, no counts and no line counter in the strip.
     expect(strip.getByRole('button', { name: 'Changes' }).getAttribute('aria-pressed')).toBe('true')
-    expect(strip.getByRole('button', { name: 'Chat' }).getAttribute('aria-pressed')).toBe('false')
-    expect(document.querySelector('[data-slot="branch-chat"]')).toBeNull()
+    expect(strip.queryByRole('button', { name: 'Chat' })).toBeNull()
     expect(strip.getByRole('button', { name: 'Assets' })).toBeTruthy()
     expect(document.querySelector('[data-slot="rail-badge"]')).toBeNull()
     expect(document.querySelector('[data-slot="run-header"] [data-slot="diff-stat"]')).toBeNull()
@@ -410,11 +400,6 @@ describe('a goal’s branch (item-879fef)', () => {
     expect(document.querySelector('[data-slot="run-title-row"]')).toBeNull()
     expect(document.querySelector('[data-slot="goal-task-back"]')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Copy branch name cez/abc12345' })).toBeNull()
-    // Chat, first in the strip, goes back to the task chat.
-    expect(strip.getAllByRole('button')[0]!.textContent).toBe('Chat')
-    fireEvent.click(strip.getByRole('button', { name: 'Chat' }))
-    await waitFor(() => expect(document.querySelector('[data-slot="branch-chat"]')).toBeTruthy())
-    expect(strip.getByRole('button', { name: 'Chat' }).getAttribute('aria-pressed')).toBe('true')
     fireEvent.click(screen.getByRole('button', { name: 'Close the branch' }))
     expect(onClose).toHaveBeenCalledTimes(1)
   })
