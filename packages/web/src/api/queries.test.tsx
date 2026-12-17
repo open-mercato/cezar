@@ -38,6 +38,7 @@ import {
   useSkillsUpdate,
   useReferenceStatuses,
   refreshMergeCardState,
+  useMergeCardState,
   useStarCount,
   STAR_COUNT_REFRESH_MS,
   workspaceQueryKeys,
@@ -901,6 +902,46 @@ describe('refreshMergeCardState', () => {
     expect(url).toContain('refresh=1')
     expect(client.getQueryData(key)).toEqual(answer)
     expect(client.getQueryState(key)!.dataUpdatedAt).toBeGreaterThan(before)
+  })
+
+  it('drops an older refresh that finishes after a newer one', async () => {
+    const older = { available: true, mergeState: { state: 'open', mergeable: 'conflicting', baseRef: 'main' } }
+    const newer = { available: true, mergeState: { state: 'open', mergeable: 'mergeable', baseRef: 'main' } }
+    const settles: Array<() => void> = []
+    fetchMock
+      .mockImplementationOnce(() => new Promise((done) => settles.push(() => done(json(older)))))
+      .mockImplementationOnce(() => new Promise((done) => settles.push(() => done(json(newer)))))
+    const client = createQueryClient()
+    const key = ['merge-card-state', 'p1', 42]
+    const first = refreshMergeCardState(client, 'p1', 42)
+    const second = refreshMergeCardState(client, 'p1', 42)
+    await waitFor(() => expect(settles).toHaveLength(2))
+    settles[1]!()
+    await second
+    settles[0]!()
+    await first
+    expect(client.getQueryData(key)).toEqual(newer)
+  })
+
+  it('asks again when a failed refresh leaves a card whose first read it cancelled with no answer', async () => {
+    const answer = { available: true, mergeState: { state: 'open', mergeable: 'mergeable', baseRef: 'main' } }
+    let calls = 0
+    fetchMock.mockImplementation((input, init) => {
+      calls += 1
+      const url = String(input)
+      // The card's first read hangs until the refresh cancels it; the refresh fails; the retry answers.
+      if (calls === 1) return new Promise((_, fail) => init?.signal?.addEventListener('abort', () => fail(new DOMException('aborted', 'AbortError'))))
+      if (url.includes('refresh=1')) return Promise.resolve(new Response('nope', { status: 500 }))
+      return Promise.resolve(json(answer))
+    })
+    const client = createQueryClient()
+    const { result } = renderHook(() => useMergeCardState('p1', 42), {
+      wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    })
+    await waitFor(() => expect(calls).toBe(1))
+    await act(() => refreshMergeCardState(client, 'p1', 42))
+    await waitFor(() => expect(result.current.data).toEqual(answer))
+    expect(result.current.isPending).toBe(false)
   })
 
   it('leaves the cached answer alone when the read fails', async () => {

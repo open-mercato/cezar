@@ -2637,18 +2637,31 @@ export function useMergeCardState(projectId: string, number: number, everyMs: nu
 
 const mergeCardStateKey = (projectId: string, number: number) => ['merge-card-state', projectId, number] as const
 
+/** The newest refresh per client and card, so an older refresh=1 read finishing last never wins. */
+const mergeCardRefreshes = new WeakMap<QueryClient, Map<string, number>>()
+
 /**
  * Read a merge card's state past every server cache and put it in the card's query, newer than
- * whatever prompted it (#2922: the chip saw the PR change). A failed read leaves the cache alone.
+ * whatever prompted it (#2922: the chip saw the PR change). Only the newest refresh may write; a
+ * failed one leaves the cache alone, but restarts a first read the cancel stopped.
  */
 export async function refreshMergeCardState(client: QueryClient, projectId: string, number: number): Promise<void> {
   const key = mergeCardStateKey(projectId, number)
+  const id = hashKey(key)
+  const seqs = mergeCardRefreshes.get(client) ?? new Map<string, number>()
+  mergeCardRefreshes.set(client, seqs)
+  const seq = (seqs.get(id) ?? 0) + 1
+  seqs.set(id, seq)
   // An older, cache-served read in flight must not land after this one.
   await client.cancelQueries({ queryKey: key, exact: true })
   try {
-    client.setQueryData(key, await getMergeCardState(projectId, number, { refresh: true }))
+    const answer = await getMergeCardState(projectId, number, { refresh: true })
+    if (seqs.get(id) === seq) client.setQueryData(key, answer)
   } catch {
-    // Silent, like the query itself.
+    // Silent, like the query itself; a card left with no answer at all asks again.
+    if (seqs.get(id) === seq && client.getQueryData(key) === undefined) void client.invalidateQueries({ queryKey: key, exact: true })
+  } finally {
+    if (seqs.get(id) === seq) seqs.delete(id)
   }
 }
 
