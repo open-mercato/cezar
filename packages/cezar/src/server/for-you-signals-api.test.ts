@@ -3,9 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  GOAL_CHECKLIST_REMOVED,
   MANAGER_TURN_TOKEN_HEADER,
   type AttentionResponse,
-  type GoalChecklistItemResponse,
   type GoalDetailResponse,
   type ManagerMessagesResponse,
   type ManagerSummary,
@@ -114,13 +114,12 @@ describe('For you signals', () => {
 
     it('drops a stale call when the same task fails again', async () => {
       const run = store.createRun({ title: 'Beta build', workflow: 'quick-task', task: 't', steps: [] });
-      // Recent times: a fixed date ages out of the attention list a week later.
-      const firstFailure = Date.now() - 60 * 60_000;
-      store.updateRun(run.id, { status: 'failed', finishedAt: new Date(firstFailure).toISOString() });
+      // Relative to now: a failure older than the Questions page's Older window reads as quiet.
+      store.updateRun(run.id, { status: 'failed', finishedAt: new Date(Date.now() - 3_600_000).toISOString() });
       expect((await cli(['task', 'needs-you', '--why', 'Approve the signing key', run.id])).code).toBe(0);
       expect((await failedItems())[0]?.failureCall?.call).toBe('needs-you');
       // A retry that failed again is a new failure: a new key, no call on it.
-      store.updateRun(run.id, { status: 'failed', finishedAt: new Date(firstFailure + 30 * 60_000).toISOString() });
+      store.updateRun(run.id, { status: 'failed', finishedAt: new Date().toISOString() });
       expect((await failedItems())[0]?.failureCall).toBeUndefined();
     });
 
@@ -137,56 +136,57 @@ describe('For you signals', () => {
   });
 
   describe('ready to try', () => {
-    let itemId: string;
+    let task: { projectId: string; runId: string };
     beforeEach(async () => {
-      const added = await request(goalPath('/items'), { body: { title: 'Search results load fast' } });
-      expect(added.status).toBe(201);
-      itemId = ((await added.json()) as GoalChecklistItemResponse).item.id;
+      const projects = (await (await request('/projects')).json()) as { projects: Array<{ id: string }> };
+      const run = store.createRun({ title: 'Search results load fast', workflow: 'quick-task', task: 't', steps: [] });
+      task = { projectId: projects.projects[0]!.id, runId: run.id };
+      expect((await request(goalPath('/tasks'), { body: task })).status).toBe(200);
     });
-    const verdict = (body: unknown, token?: string) => request(goalPath(`/items/${itemId}/try-verdict`), { body, ...(token ? { token } : {}) });
+    const taskPath = (suffix: string) => goalPath(`/tasks/${task.projectId}/${task.runId}${suffix}`);
+    const verdict = (body: unknown, token?: string) => request(taskPath('/try-verdict'), { body, ...(token ? { token } : {}) });
+    const taskTry = async () => ((await (await request(goalPath())).json()) as GoalDetailResponse).tasks?.find((entry) => entry.runId === task.runId);
 
-    it('refuses a verdict with 409 while the item is not ready to try', async () => {
+    it('refuses a verdict with 409 while the task is not ready to try', async () => {
       expect((await verdict({ verdict: 'good' })).status).toBe(409);
     });
 
-    it('sets and clears Try it through the CLI, validating the target', async () => {
-      const bad = await cli(['goal', 'item', 'try', itemId, '--target', 'javascript:alert(1)']);
-      expect(bad.code).not.toBe(0);
-      expect(bad.err).toContain('--target');
-      expect((await request(goalPath(`/items/${itemId}`), { method: 'PATCH', body: { tryIt: { target: '//evil.example' } } })).status).toBe(400);
-
-      const set = await cli(['goal', 'item', 'try', itemId, '--target', '/ws/search', '--label', 'Open search', '--note', 'Type a long query']);
-      expect(set).toMatchObject({ code: 0, err: '' });
-      const item = (await (await request(goalPath())).json() as GoalDetailResponse).goal.checklist?.mine?.find((entry) => entry.id === itemId);
-      expect(item?.tryIt).toMatchObject({ target: '/ws/search', label: 'Open search', note: 'Type a long query' });
-
-      expect((await cli(['goal', 'item', 'try', '--clear', itemId])).code).toBe(0);
-      const cleared = (await (await request(goalPath())).json() as GoalDetailResponse).goal.checklist?.mine?.find((entry) => entry.id === itemId);
-      expect(cleared?.tryIt).toBeUndefined();
+    it('answers 410 on the removed item routes', async () => {
+      const gone = await request(goalPath('/items/i1/try-verdict'), { body: { verdict: 'good' } });
+      expect(gone.status).toBe(410);
+      expect(await gone.json()).toEqual({ error: GOAL_CHECKLIST_REMOVED });
     });
 
-    it('records the user verdict without ticking, posts it in the goal chat, and refuses a manager', async () => {
-      expect((await cli(['goal', 'item', 'try', itemId, '--target', 'https://preview.example.test/search'])).code).toBe(0);
+    it('sets and clears Try it through the CLI, validating the target', async () => {
+      const bad = await cli(['goal', 'task', 'try', task.runId, '--target', 'javascript:alert(1)']);
+      expect(bad.code).not.toBe(0);
+      expect(bad.err).toContain('--target');
+      expect((await request(taskPath('/try'), { body: { tryIt: { target: '//evil.example' } } })).status).toBe(400);
+
+      const set = await cli(['goal', 'task', 'try', task.runId, '--target', '/ws/search', '--label', 'Open search', '--note', 'Type a long query']);
+      expect(set).toMatchObject({ code: 0, err: '' });
+      expect((await taskTry())?.tryIt).toMatchObject({ target: '/ws/search', label: 'Open search', note: 'Type a long query' });
+
+      expect((await cli(['goal', 'task', 'try', '--clear', task.runId])).code).toBe(0);
+      expect((await taskTry())?.tryIt).toBeUndefined();
+    });
+
+    it('records the user verdict, posts it in the goal chat, and refuses a manager', async () => {
+      expect((await cli(['goal', 'task', 'try', task.runId, '--target', 'https://preview.example.test/search'])).code).toBe(0);
       expect((await verdict({ verdict: 'good' }, 'any-turn-token')).status).toBe(403);
 
-      const good = await verdict({ verdict: 'good' });
-      expect(good.status).toBe(200);
-      const body = (await good.json()) as GoalChecklistItemResponse;
-      expect(body.item).toMatchObject({ done: false, tryVerdict: { verdict: 'good' } });
-      expect(body.goal.checklist?.mine?.find((entry) => entry.id === itemId)?.done).toBe(false);
+      expect((await verdict({ verdict: 'good' })).status).toBe(200);
+      expect((await taskTry())?.tryVerdict).toMatchObject({ verdict: 'good' });
       await vi.waitFor(async () => expect((await goalMessages()).some((message) => message.kind === 'user' && message.text === 'Looks good: Search results load fast')).toBe(true));
 
-      const notYet = await verdict({ verdict: 'not-yet', note: 'Still slow on long queries' });
-      expect(notYet.status).toBe(200);
-      expect(((await notYet.json()) as GoalChecklistItemResponse).item).toMatchObject({ done: false, tryVerdict: { verdict: 'not-yet', note: 'Still slow on long queries' } });
+      expect((await verdict({ verdict: 'not-yet', note: 'Still slow on long queries' })).status).toBe(200);
+      expect((await taskTry())?.tryVerdict).toMatchObject({ verdict: 'not-yet', note: 'Still slow on long queries' });
       await vi.waitFor(async () => expect((await goalMessages()).some((message) => message.kind === 'user'
         && message.text === 'Not yet: Search results load fast — Still slow on long queries')).toBe(true));
 
       // A new Try it asks again: the old verdict is dropped.
-      expect((await cli(['goal', 'item', 'try', itemId, '--target', '/ws/search'])).code).toBe(0);
-      const again = (await (await request(goalPath())).json() as GoalDetailResponse).goal.checklist?.mine?.find((entry) => entry.id === itemId);
-      expect(again?.tryVerdict).toBeUndefined();
-      expect(again?.done).toBe(false);
+      expect((await cli(['goal', 'task', 'try', task.runId, '--target', '/ws/search'])).code).toBe(0);
+      expect((await taskTry())?.tryVerdict).toBeUndefined();
     });
   });
 });
