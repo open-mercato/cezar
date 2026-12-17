@@ -276,7 +276,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
       void fetchNextPage()
     }
   }, [decisionId, fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, messages])
-  // A checklist item raised in this workspace chat may sit on an older page.
+  // A message a branch links to may sit on an older page.
   useEffect(() => {
     if (linkedMessageId && hasNextPage && fetchNextPage && !isFetching && !isFetchNextPageError && !messages.some((message) => message.id === linkedMessageId)) {
       void fetchNextPage()

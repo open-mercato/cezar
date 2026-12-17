@@ -187,7 +187,7 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
         {moving
           ? <LoaderCircleIcon aria-hidden="true" data-slot="goal-working-spinner" className="size-3.5 shrink-0 animate-spin text-violet motion-reduce:animate-none" />
           : <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-muted-foreground/50" />}
-        <span className={cn('shrink-0', moving && 'shimmer checklist-shimmer')}>{lead}{moving ? '…' : ''}</span>
+        <span className={cn('shrink-0', moving && 'shimmer working-shimmer')}>{lead}{moving ? '…' : ''}</span>
         {!managerWorking && shown ? (
           <span key={taskKey(shown)} data-slot="goal-working-current" className="flex min-w-0 flex-1 items-center gap-1.5 animate-in fade-in-0 motion-reduce:animate-none">
             {nameLink(shown, 'max-w-[45%] text-foreground/80')}

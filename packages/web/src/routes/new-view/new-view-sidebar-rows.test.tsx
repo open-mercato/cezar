@@ -90,7 +90,7 @@ describe('sidebar goal rows', () => {
     const { container, rerender } = render(row(true))
     const link = container.querySelector<HTMLAnchorElement>('[data-slot="new-view-goal"]')!
     expect(link.getAttribute('data-working')).toBe('true')
-    expect(link.querySelector('.shimmer.checklist-shimmer')?.textContent).toBe('Ship the widget')
+    expect(link.querySelector('.shimmer.working-shimmer')?.textContent).toBe('Ship the widget')
     rerender(row(false))
     expect(link.hasAttribute('data-working')).toBe(false)
     expect(link.querySelector('.shimmer')).toBeNull()
@@ -98,7 +98,7 @@ describe('sidebar goal rows', () => {
 
   it('keeps an open-card row emphasized while it shimmers', () => {
     const { container } = render(<MemoryRouter><GoalRow goal={{ ...goal, working: true, hasOpenCard: true, attentionReason: '1 question' }} workspace={workspace} to="/goal" current={false} dense={false} /></MemoryRouter>)
-    expect(container.querySelector('.shimmer.checklist-shimmer')!.classList.contains('shimmer-emphasis')).toBe(true)
+    expect(container.querySelector('.shimmer.working-shimmer')!.classList.contains('shimmer-emphasis')).toBe(true)
     cleanup()
     const plain = render(<MemoryRouter><GoalRow goal={{ ...goal, working: true }} workspace={workspace} to="/goal" current={false} dense={false} /></MemoryRouter>)
     expect(plain.container.querySelector('.shimmer')!.classList.contains('shimmer-emphasis')).toBe(false)
@@ -121,7 +121,7 @@ describe('sidebar goal rows', () => {
     const { container, rerender } = render(row(['g2']))
     const goals = () => [...container.querySelectorAll('[data-slot="new-view-goal"]')]
     expect(goals().map((link) => link.getAttribute('data-working'))).toEqual([null, 'true'])
-    expect(container.querySelector('.shimmer.checklist-shimmer')?.textContent).toBe('Tidy the docs')
+    expect(container.querySelector('.shimmer.working-shimmer')?.textContent).toBe('Tidy the docs')
     rerender(row([]))
     expect(goals().map((link) => link.getAttribute('data-working'))).toEqual([null, null])
     expect(container.querySelector('.shimmer')).toBeNull()

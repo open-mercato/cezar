@@ -17,7 +17,7 @@ function shimmerRules(selector: string) {
   return { motion: all.filter((rule) => !reduced.includes(rule)), reduced }
 }
 
-describe('working checklist title shimmer', () => {
+describe('working shimmer', () => {
   it('is the shared .shimmer sweep, tuned by variables, with one reduced-motion fallback', () => {
     const base = shimmerRules('.shimmer')
     expect(base.motion.join(';')).toMatch(/animation:\s*shimmer var\(--shimmer-duration, [\d.]+s\)/)
@@ -30,22 +30,22 @@ describe('working checklist title shimmer', () => {
     expect(base.reduced[0]).toMatch(/background:\s*none/)
     expect(/(?:^|;)\s*color:\s*([^;]+)/.exec(base.reduced[0]!)?.[1]?.trim()).toBe('var(--muted-foreground)')
 
-    // The checklist variant only sets variables: no second gradient, animation or reduced-motion block.
-    const checklist = shimmerRules('.checklist-shimmer')
-    expect(checklist.reduced).toHaveLength(0)
-    expect(checklist.motion.join(';')).toMatch(/--shimmer-duration:/)
-    expect(checklist.motion.join(';')).not.toMatch(/linear-gradient|animation:|background-clip/)
+    // The working variant only sets variables: no second gradient, animation or reduced-motion block.
+    const working = shimmerRules('.working-shimmer')
+    expect(working.reduced).toHaveLength(0)
+    expect(working.motion.join(';')).toMatch(/--shimmer-duration:/)
+    expect(working.motion.join(';')).not.toMatch(/linear-gradient|animation:|background-clip/)
   })
 
   it('sweeps a near-white band on dark and a readable mid gray on light', () => {
-    const [light] = shimmerRules('.light .checklist-shimmer').motion
+    const [light] = shimmerRules('.light .working-shimmer').motion
     const share = Number(/--shimmer-highlight:\s*color-mix\(in oklab, var\(--muted-foreground\) (\d+)%, var\(--background\)\)/.exec(light ?? '')?.[1])
     // Mostly the text gray, so the passing band stays readable on white.
     expect(share).toBeGreaterThanOrEqual(60)
   })
 
   it('keeps an emphasized working title in the foreground with a dimmer band, variables only', () => {
-    const emphasis = shimmerRules('.checklist-shimmer.shimmer-emphasis')
+    const emphasis = shimmerRules('.working-shimmer.shimmer-emphasis')
     expect(emphasis.reduced).toHaveLength(0)
     const rule = emphasis.motion.join(';')
     // The base and the reduced-motion color both read --muted-foreground: point it at the foreground.
@@ -53,11 +53,11 @@ describe('working checklist title shimmer', () => {
     expect(rule).toMatch(/--shimmer-highlight:\s*color-mix\(in oklab, var\(--foreground\) \d+%, var\(--background\)\)/)
     expect(rule).not.toMatch(/linear-gradient|animation:|background-clip/)
     // Declared after the light-mode highlight, which has the same specificity, so it wins there too.
-    expect(css.indexOf('.checklist-shimmer.shimmer-emphasis')).toBeGreaterThan(css.indexOf('.light .checklist-shimmer'))
+    expect(css.indexOf('.working-shimmer.shimmer-emphasis')).toBeGreaterThan(css.indexOf('.light .working-shimmer'))
   })
 
   it('mutes reference chips inside a working title to the same gray', () => {
-    const chip = ".checklist-shimmer [data-slot='manager-inline-reference']"
+    const chip = ".working-shimmer [data-slot='manager-inline-reference']"
     expect(shimmerRules(chip).motion.join(';')).toMatch(/filter:\s*grayscale\(1\)/)
     expect(shimmerRules(`${chip} *`).motion.join(';')).toMatch(/color:\s*var\(--muted-foreground\)/)
     expect(shimmerRules(chip).motion.join(';')).toMatch(/color:\s*var\(--muted-foreground\)/)

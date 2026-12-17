@@ -73,7 +73,7 @@ export function PhoneWorkspaceGoals({ workspace }: { workspace: ManagerSummary }
                 <Link to={goalPath(workspace.id, goal.id)} className={ROW} data-slot="phone-workspace-goal" data-working={active || undefined}>
                   <GoalIcon kind={goal.kind} color={goal.color} className="size-4 shrink-0" />
                   <span className="min-w-0 flex-1">
-                    <span className={cn('block', hasQuestion ? 'font-[650]' : 'font-medium', active && 'shimmer checklist-shimmer')}>{goal.title}</span>
+                    <span className={cn('block', hasQuestion ? 'font-[650]' : 'font-medium', active && 'shimmer working-shimmer')}>{goal.title}</span>
                     <span className="block text-label text-muted-foreground">
                       {needYou ? needYouLabel(needYou) : active ? 'Work in progress' : goal.waitingTaskCount > 0 ? 'Waiting on you' : <>Updated <RelativeAge at={goal.updatedAt} /></>}
                     </span>

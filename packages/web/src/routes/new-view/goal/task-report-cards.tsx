@@ -5,7 +5,7 @@ import { Link } from 'react-router'
 
 import { ApiError } from '@/api/client'
 import { answerQuestion, questionKeys, useQuestions } from '@/api/questions'
-import type { GoalChecklist, QuestionItem } from '@open-mercato/cezar-api-client'
+import type { QuestionItem } from '@open-mercato/cezar-api-client'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { taskUpdateChips, type TaskReportMessage, type TaskUpdateChip } from '@/components/chat/chat-task-chips'
 import { TaskStateDot } from '@/components/task-state-dot'
@@ -27,14 +27,13 @@ function taskQuestion(open: readonly QuestionItem[] | undefined, projectId: stri
  * (item-879fef): the report, and the task's own open question, answerable in place. The user
  * still talks to tasks through the manager; only a task's question is answered here directly.
  */
-export function TaskReportCards({ reports, workspaceId, goalId, tasks, checklist }: {
+export function TaskReportCards({ reports, workspaceId, goalId, tasks }: {
   reports: readonly TaskReportMessage[]
   workspaceId: string
   goalId: string
   tasks: readonly GoalTask[]
-  checklist?: GoalChecklist | undefined
 }) {
-  const chips = taskUpdateChips(reports, { workspaceId, goalId, tasks, checklist })
+  const chips = taskUpdateChips(reports, { workspaceId, goalId, tasks })
   const open = useQuestions().data?.open
   return (
     <div data-slot="task-report-cards" className="flex min-w-0 flex-col gap-1.5">

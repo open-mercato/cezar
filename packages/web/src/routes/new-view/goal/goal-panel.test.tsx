@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TASK_STATE_META, type GoalTask } from './goal-data'
 import { GoalPrStatusesContext } from './goal-tasks'
-import { AllTasksView, GoalPanel, goalRailSections, groupCodeChanges, taskHref } from './goal-panel'
+import { AllTasksView, GoalPanel, groupCodeChanges, taskHref } from './goal-panel'
 
 afterEach(cleanup)
 
@@ -29,24 +29,24 @@ function renderPanel(tasks: GoalTask[], props: Partial<React.ComponentProps<type
   )
 }
 
-const checklist = (rows: number) => (
-  <section data-slot="goal-checklist">
-    {Array.from({ length: rows }, (_, i) => <p key={i}>Checklist item {i + 1}</p>)}
+const branches = (rows: number) => (
+  <section data-slot="goal-branches">
+    {Array.from({ length: rows }, (_, i) => <p key={i}>Branch {i + 1}</p>)}
   </section>
 )
 
 describe('GoalPanel', () => {
-  it('shows the checklist, then Routines, and no task list of its own (item-70e2dc)', () => {
+  it('shows the branches, then Routines, and no task list of its own (item-70e2dc)', () => {
     const tasks = [
       task({ title: 'Live PR', prNumber: 4, taskState: 'in_progress' }),
       task({ title: 'Live chore', taskState: 'in_progress' }),
       task({ title: 'Finished chore' }),
       task({ title: 'Merged PR', prNumber: 3, prStatus: 'merged' }),
     ]
-    renderPanel(tasks, { checklist: checklist(2), routines: <section data-slot="goal-routines">Routines</section> })
+    renderPanel(tasks, { branches: branches(2), routines: <section data-slot="goal-routines">Routines</section> })
     const scroller = document.querySelector('[data-slot="goal-panel-scroll"]')!
-    expect(scroller.querySelector('[data-slot="goal-checklist"]')).toBeTruthy()
-    // Routines sit under the checklist, pinned right above See all tasks (variant C).
+    expect(scroller.querySelector('[data-slot="goal-branches"]')).toBeTruthy()
+    // Routines sit under the branches, pinned right above See all tasks (variant C).
     const dock = document.querySelector('[data-slot="goal-panel-routines-dock"]')!
     expect(scroller.contains(dock)).toBe(false)
     expect(dock.querySelector('[data-slot="goal-routines"]')).toBeTruthy()
@@ -57,8 +57,8 @@ describe('GoalPanel', () => {
     expect(screen.getByRole('button', { name: 'Hide the goal panel' })).toBeTruthy()
   })
 
-  it('gives the checklist, routines and See all tasks one even 16px inset, the checklist grip gutter', () => {
-    renderPanel([task()], { checklist: checklist(2), routines: <section data-slot="goal-routines">Routines</section> })
+  it('gives the branches, routines and See all tasks one even 16px inset', () => {
+    renderPanel([task()], { branches: branches(2), routines: <section data-slot="goal-routines">Routines</section> })
     // The grip overlays 16px left of the rows (CHECKLIST_GRIP_GUTTER): a narrower inset clips it.
     for (const slot of ['goal-panel-scroll', 'goal-panel-routines-dock', 'goal-panel-footer']) {
       const classes = document.querySelector(`[data-slot="${slot}"]`)!.className.split(/\s+/)
@@ -67,9 +67,9 @@ describe('GoalPanel', () => {
     }
   })
 
-  it('pins See all tasks outside the scroller, so a long checklist never pushes it away', () => {
+  it('pins See all tasks outside the scroller, so a long branch list never pushes it away', () => {
     const onToggleAll = vi.fn()
-    renderPanel([task()], { checklist: checklist(200), onToggleAll })
+    renderPanel([task()], { branches: branches(200), onToggleAll })
     const panel = document.querySelector('[data-slot="goal-panel"]')!
     const scroller = panel.querySelector('[data-slot="goal-panel-scroll"]')!
     const footer = panel.querySelector('[data-slot="goal-panel-footer"]')!
@@ -87,7 +87,7 @@ describe('GoalPanel', () => {
   })
 
   it('shows See all tasks only once the goal has tasks', () => {
-    renderPanel([], { checklist: checklist(1) })
+    renderPanel([], { branches: branches(1) })
     expect(document.querySelector('[data-slot="goal-panel-all"]')).toBeNull()
   })
 
@@ -100,18 +100,6 @@ describe('GoalPanel', () => {
     const scope = { workspaceId: 'ws', goalId: 'g1' }
     expect(taskHref(task({ projectId: 'alpha', runId: 'r1', prNumber: 1 }), scope)).toBe('/ws/ws/goals/g1/tasks/alpha/r1')
     expect(taskHref(task({ projectId: 'alpha', runId: 'r2' }), scope)).toBe('/ws/ws/goals/g1/tasks/alpha/r2')
-  })
-})
-
-describe('goalRailSections', () => {
-  it('splits by real state: PRs in play, other live tasks, and Done newest first', () => {
-    const merged = task({ title: 'Merged', prNumber: 7, taskState: 'done', lastActivityAt: '2026-11-21T10:00:00.000Z' })
-    const review = task({ title: 'Review #8', prNumber: 8, taskState: 'waiting_on_you' })
-    const chore = task({ title: 'Chore', taskState: 'cancelled', lastActivityAt: '2026-11-22T10:00:00.000Z' })
-    const sections = goalRailSections([merged, review, chore])
-    expect(sections.code.map((group) => group.prNumber)).toEqual([8])
-    expect(sections.other).toEqual([])
-    expect(sections.done.map((item) => (item.kind === 'group' ? `#${item.group.prNumber}` : item.task.title))).toEqual(['Chore', '#7'])
   })
 })
 
@@ -211,16 +199,3 @@ describe('AllTasksView', () => {
 })
 
 
-describe('goalRailSections with checklist-item children', () => {
-  const lead = () => task({ runId: 'lead', title: 'Lead', taskState: 'in_progress', prNumber: 2616 })
-  const kid = (overrides: Partial<GoalTask> = {}) =>
-    task({ viaItem: true, leadRunId: 'lead', items: [{ id: 'a', title: 'Fix the header' }], taskState: 'in_progress', ...overrides })
-
-  it('nests a live child under its lead, and a finished one stands loose under Done', () => {
-    const live = goalRailSections([lead(), kid({ title: 'Header child' })])
-    expect(live.nested.get('alpha/lead')?.[0]?.label).toBe('Fix the header')
-    const finished = goalRailSections([lead(), kid({ taskState: 'done' })])
-    expect(finished.looseDone[0]?.tasks).toHaveLength(1)
-    expect(finished.nested.size).toBe(0)
-  })
-})

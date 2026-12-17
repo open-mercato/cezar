@@ -5,7 +5,7 @@ import { useReferenceStatuses } from '@/api/queries'
 
 import type { GoalTask } from './goal-data'
 
-/** `project#pr`, the key both the rail's groups and the header's checklist use. */
+/** `project#pr`, the key the branch rows and chips use. */
 export const goalPrKey = (task: Pick<GoalTask, 'projectId' | 'prNumber'>) => `${task.projectId}#${task.prNumber}`
 export const isEndedGoalPr = (status: ReferenceStatus | undefined) => status === 'merged' || status === 'closed'
 

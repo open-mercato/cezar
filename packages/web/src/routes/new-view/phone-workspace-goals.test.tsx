@@ -83,7 +83,7 @@ describe('PhoneWorkspaceGoals', () => {
     const { container } = renderPage({ ...workspace, workingGoalIds: ['g2'] } as Workspace)
     const rows = [...container.querySelectorAll('[data-slot="phone-workspace-goal"]')]
     expect(rows.map((row) => row.getAttribute('data-working'))).toEqual(['true', 'true', null])
-    expect(screen.getByText('Ship login').classList.contains('checklist-shimmer')).toBe(true)
+    expect(screen.getByText('Ship login').classList.contains('working-shimmer')).toBe(true)
     expect(screen.getByText('Check links').classList.contains('shimmer')).toBe(false)
   })
 
