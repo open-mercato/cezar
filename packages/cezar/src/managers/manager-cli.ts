@@ -53,7 +53,8 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  its recent messages, newest last
   cez manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort e] [--dispatch] [--goal <id> | --no-goal] "<objective>"
                                                  in a goal chat the task joins that goal; work from the user's
-                                                 message stays there (propose-split first, then --approved <card>)
+                                                 message stays there (propose-split first, then --approved <card>),
+                                                 unless --goal names a goal this turn created for it
   cez manager task say --project <id> <run> [--model m] [--effort e] [--fresh] "<text>"
                                                  --model/--effort/--fresh only when it continues a finished task;
                                                  --fresh starts a new session with no prior conversation
