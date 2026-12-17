@@ -121,6 +121,16 @@ export function branchChipIndex(tasks: readonly GoalTask[], scope: BranchChipSco
     const messageId = task.fromMessageIds?.at(-1)
     if (messageId) add(messageId, chipOf(task))
   }
+  // A task moved to another goal keeps its chip under the message here that started it.
+  const userIds = new Set((scope.messages ?? []).filter((message) => message.kind === 'user').map((message) => message.id))
+  for (const other of scope.otherGoals ?? []) {
+    for (const task of other.tasks) {
+      const messageId = task.fromMessageIds?.at(-1)
+      if (!messageId || task.leadRunId || !userIds.has(messageId)) continue
+      const key = taskKey(task)
+      add(messageId, { key, kind: 'moved', task, taskKeys: [key], movedTo: other.title, href: goalTaskPath(scope.workspaceId, other.id, task.projectId, task.runId) })
+    }
+  }
   // A task that left the goal keeps its chip: the replies after the message still name it. A task
   // with no recorded message (an opening brief) chips under the reply that started it.
   const here = new Map(tasks.map((task) => [taskKey(task), task]))

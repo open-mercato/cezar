@@ -39,6 +39,16 @@ describe('branchChipIndex (R1)', () => {
     expect(branchChipIndex([task('c', { branch: 'cez/c', hasBranchChanges: true, leadRunId: 'x', fromMessageIds: ['m1'] })], scope).get('m1')).toBeUndefined()
   })
 
+  it('a task moved to another goal keeps a "Moved to …" chip under the message that started it', () => {
+    const moved = task('m', { branch: 'cez/m', hasBranchChanges: true, fromMessageIds: ['u1'] })
+    const index = branchChipIndex([], { ...scope, messages: [{ id: 'u1', kind: 'user' }], otherGoals: [{ id: 'g2', title: 'Polish it', tasks: [moved] }] })
+    const [chip] = index.get('u1')!
+    expect(chip).toMatchObject({ kind: 'moved', href: '/ws/ws/goals/g2/tasks/alpha/m' })
+    expect(branchChipState(chip!).word).toBe('Moved to Polish it')
+    // A message id from another chat places nothing.
+    expect(branchChipIndex([], { ...scope, messages: [], otherGoals: [{ id: 'g2', title: 'Polish it', tasks: [moved] }] }).size).toBe(0)
+  })
+
   it('once the branch has commits the chip names the branch, and its PR state', () => {
     const [chip] = branchChipIndex([task('a', { branch: 'cez/a', hasBranchChanges: true, fromMessageIds: ['m1'] })], scope).get('m1')!
     expect(branchChipLabel(chip!)).toEqual({ text: 'cez/a', mono: true })

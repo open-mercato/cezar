@@ -811,6 +811,14 @@ export class GoalsStore {
         full = true;
         return goals;
       }
+      // A move keeps what the task's link knew: the message that started it (its chip) and its Try it.
+      const previous = goals.flatMap((candidate) => candidate.id === goalId ? [] : candidate.taskRefs)
+        .find((ref) => ref.projectId === input.projectId && ref.runId === input.runId);
+      const carried = previous ? {
+        ...(previous.fromMessageIds ? { fromMessageIds: previous.fromMessageIds } : {}),
+        ...(previous.tryIt ? { tryIt: previous.tryIt } : {}),
+        ...(previous.tryVerdict ? { tryVerdict: previous.tryVerdict } : {}),
+      } : {};
       return goals.map((goal) => {
         const filtered = goal.taskRefs.filter(
           (ref) => !(ref.projectId === input.projectId && ref.runId === input.runId),
@@ -825,7 +833,7 @@ export class GoalsStore {
           ? (job && (!existing.job || existing.job.requestedAt <= job.requestedAt)
             ? goal.taskRefs.map((ref) => ref === existing ? { ...ref, job } : ref)
             : goal.taskRefs)
-          : [...filtered, { projectId: input.projectId, runId: input.runId, linkedAt: at, ...(job ? { job } : {}) }];
+          : [...filtered, { projectId: input.projectId, runId: input.runId, linkedAt: at, ...carried, ...(job ? { job } : {}) }];
         target = { ...goal, taskRefs, updatedAt: at };
         return target;
       });

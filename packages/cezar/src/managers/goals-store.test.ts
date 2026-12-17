@@ -557,6 +557,19 @@ describe('GoalsStore', () => {
       expect(store.stampTaskMessages('m1', goal.id, 'p1', 'not-linked', ['u1'], at)).toBe(false);
     });
 
+    it('a task moved to another goal and back keeps its starting messages and Try it', () => {
+      const from = store.create('m1', { title: 'Ship it' }, at);
+      const to = store.create('m1', { title: 'Polish it' }, at);
+      store.linkTask('m1', from.id, { projectId: 'p1', runId: 'r1' }, at);
+      store.stampTaskMessages('m1', from.id, 'p1', 'r1', ['u1'], at);
+      store.setTaskTryIt('m1', from.id, 'p1', 'r1', { target: '/search' }, at);
+      store.linkTask('m1', to.id, { projectId: 'p1', runId: 'r1' }, at);
+      expect(store.get('m1', from.id)?.taskRefs).toEqual([]);
+      expect(store.get('m1', to.id)?.taskRefs[0]).toMatchObject({ fromMessageIds: ['u1'], tryIt: { target: '/search' } });
+      store.linkTask('m1', from.id, { projectId: 'p1', runId: 'r1' }, at);
+      expect(store.get('m1', from.id)?.taskRefs[0]).toMatchObject({ fromMessageIds: ['u1'], tryIt: { target: '/search' } });
+    });
+
     it("sets, verdicts and clears a task's Try it; a new Try it asks again", () => {
       const goal = store.create('m1', { title: 'Ship it' }, at);
       store.linkTask('m1', goal.id, { projectId: 'p1', runId: 'r1' }, at);
