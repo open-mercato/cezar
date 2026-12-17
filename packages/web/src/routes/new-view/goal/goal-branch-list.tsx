@@ -58,6 +58,8 @@ export function groupGoalBranches(tasks: readonly GoalTask[]): GoalBranchRow[] {
   const byBranch = new Map<string, GoalTask[]>()
   for (const task of tasks) {
     if (task.archived) continue
+    // Only tasks filed under this goal (or dispatched children of one) belong in its branch list.
+    if (task.viaItem && !task.leadRunId) continue
     if (task.prNumber !== undefined) {
       const prKey = goalPrKey(task)
       const bucket = byPr.get(prKey)

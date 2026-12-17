@@ -975,6 +975,67 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(goalsStore.get('m1', goalId)?.taskRefs).toHaveLength(2000);
   });
 
+  it('scopes goal detail tasks strictly to that goal and its dispatched children across goals sharing a project and PR', async () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const prUrl = 'https://github.com/acme/widgets/pull/42';
+    const makeBranchRun = (id: string, extra: Partial<RunRecord> = {}): RunRecord => ({
+      id,
+      title: `Task ${id}`,
+      task: `Task ${id}`,
+      workflow: 'quick-task',
+      status: 'done',
+      archived: false,
+      branch: `cez/${id}`,
+      pullRequestUrl: prUrl,
+      diffStat: { files: 2, adds: 10, dels: 1 },
+      steps: [],
+      tokensUsed: 0,
+      createdAt: at,
+      finishedAt: at,
+      ...extra,
+    });
+    const runs: RunRecord[] = [
+      makeBranchRun('task-a'),
+      makeBranchRun('child-a', { pullRequestUrl: undefined, dispatch: { rootRunId: 'task-a', parentRunId: 'task-a' } }),
+      makeBranchRun('task-b'),
+      makeBranchRun('task-quick'),
+      makeBranchRun('task-unfiled'),
+    ];
+    app = goalsRoutinesRoutes({
+      requireManagers: async (_c, next) => { await next(); },
+      managerStore,
+      goalsStore,
+      projectSources: async () => [{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }],
+      setAutomationEnabled: async () => false,
+      goalWriteRefusal,
+      now: () => new Date('2026-12-01T12:00:00.000Z'),
+    });
+
+    const goalA = goalsStore.create('m1', { title: 'Example goal A' }, at);
+    const goalB = goalsStore.create('m1', { title: 'Example goal B' }, at);
+    const quick = goalsStore.create('m1', { title: 'Quick tasks' }, at);
+    goalsStore.linkTask('m1', goalA.id, { projectId: 'p1', runId: 'task-a' }, at);
+    goalsStore.linkTask('m1', goalB.id, { projectId: 'p1', runId: 'task-b' }, at);
+    goalsStore.linkTask('m1', quick.id, { projectId: 'p1', runId: 'task-quick' }, at);
+    // Goal A's checklist links its own dispatched child AND (stale) a task now filed under Goal B.
+    goalsStore.mutate('m1', (goals) => goals.map((goal) => (goal.id === goalA.id ? {
+      ...goal,
+      checklist: {
+        mine: [
+          { id: 'item-child', title: 'Child fix', done: false, task: { projectId: 'p1', runId: 'child-a' }, addedAt: at },
+          { id: 'item-leaked', title: 'Moved elsewhere', done: false, task: { projectId: 'p1', runId: 'task-b' }, addedAt: at },
+        ],
+      },
+    } : goal)));
+
+    const detailA = goalDetailResponseSchema.parse((await jsonReq(`/workspace/managers/m1/goals/${goalA.id}`)).body);
+    const detailB = goalDetailResponseSchema.parse((await jsonReq(`/workspace/managers/m1/goals/${goalB.id}`)).body);
+
+    expect(detailA.tasks.map((task) => task.runId).sort()).toEqual(['child-a', 'task-a']);
+    expect(detailA.tasks.find((task) => task.runId === 'child-a')).toMatchObject({ viaItem: true, leadRunId: 'task-a' });
+    expect(detailB.tasks.map((task) => task.runId)).toEqual(['task-b']);
+  });
+
   it('wakes the workspace manager with goal context, streams live goal-scoped events, and keeps Classic manager chat clean', async () => {
     const capturedSpecs: AgentRunSpec[] = [];
     const emitted: Array<{ event: string; data: unknown }> = [];

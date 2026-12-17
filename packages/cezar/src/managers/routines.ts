@@ -766,6 +766,7 @@ export function resolveGoalTasks(
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
   context?: GoalPrContext,
   routineTasks: readonly GoalRoutineTask[] = [],
+  otherGoalTasks?: ReadonlySet<string>,
 ): GoalTaskEntry[] {
   const entries: GoalTaskEntry[] = [];
   const itemsOf = new Map<string, Array<{ id: string; title: string }>>();
@@ -799,6 +800,10 @@ export function resolveGoalTasks(
     return byNumber.get(prNumber);
   };
   for (const ref of goalRunRefs(goal, routineTasks)) {
+    const key = `${ref.projectId}/${ref.runId}`;
+    const isOwn = ownByProject.get(ref.projectId)?.has(ref.runId) ?? false;
+    // Never leak a task filed under another goal (or Quick tasks) via a routine or checklist link.
+    if (!isOwn && otherGoalTasks?.has(key)) continue;
     const runs = runsByProject.get(ref.projectId);
     const run = runs?.get(ref.runId);
     if (!run) continue;

@@ -181,6 +181,14 @@ function goalProjectIds(goals: readonly Goal[], includeRoutines = false): Readon
   return ids;
 }
 
+/** Task keys (`projectId/runId`) filed under any other goal in the workspace, Quick tasks included. */
+function otherGoalTaskKeys(goals: readonly Goal[], goalId: string): ReadonlySet<string> {
+  return new Set(
+    goals.filter((other) => other.id !== goalId)
+      .flatMap((other) => other.taskRefs.map((ref) => `${ref.projectId}/${ref.runId}`)),
+  );
+}
+
 function runsMapOf(sources: readonly ProjectRoutineSource[]): Map<string, Map<string, RunRecord>> {
   const map = new Map<string, Map<string, RunRecord>>();
   for (const source of sources) {
@@ -484,8 +492,9 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const current = routine && routineReads.ready(goal.id, runsByProject)
           ? deps.goalsStore.migrateRoutineChecklist(goal, routine.legacy ?? [], at) : goal;
         const summary = summarizeGoal(manager, current, deps.goalsStore, runsByProject, prContext, routine, decisions, skippedIn(manager.id));
+        const otherGoalTasks = otherGoalTaskKeys(stored, summary.id);
         // The phone To-dos derive PR and live-task rows from these, as the goal page does from its detail.
-        const rowTasks = summary.status === 'done' ? [] : checklistRowTasks(summary, resolveGoalTasks(summary, runsByProject, prContext, routine?.tasks));
+        const rowTasks = summary.status === 'done' ? [] : checklistRowTasks(summary, resolveGoalTasks(summary, runsByProject, prContext, routine?.tasks, otherGoalTasks));
         if (rowTasks.length) checklistTasks[summary.id] = rowTasks;
         return summary;
       });
@@ -526,9 +535,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const roots = projectRootsOf(sources);
       const prContext = await loadChecklistPrContext(found, match, roots, runsByProject);
       const fixed = await withFixedItems(deps.goalsStore, id, found, roots, runsByProject, iso(), prContext);
+      const allGoals = deps.goalsStore.list(id);
       const routines = buildWorkspaceRoutines({
         manager,
-        goals: deps.goalsStore.list(id),
+        goals: allGoals,
         messages: routineMessages(id),
         projects: sources,
         now: deps.now ? deps.now() : new Date(),
@@ -540,7 +550,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const summary = summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine,
         workspaceDecisions(id), skippedIn(id));
       deps.goalsStore.observeChecklistTicks(id, goal, summary, runsByProject, iso());
-      const tasks = resolveGoalTasks(summary, runsByProject, prContext, routine?.tasks);
+      const tasks = resolveGoalTasks(summary, runsByProject, prContext, routine?.tasks, otherGoalTaskKeys(allGoals, goalId));
       const checklistRemovals = readGoalItemRemovals(deps.goalsStore, id, goalId);
       const body: GoalDetailResponse = {
         goal: checklistRemovals.length ? { ...summary, checklistRemovals } : summary,

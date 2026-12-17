@@ -250,4 +250,13 @@ describe('GoalBranchList (item-879fef)', () => {
       ['alpha:cez/shared', 'local-1'],
     ])
   })
+
+  it('keeps dispatched children of this goal and excludes non-child viaItem tasks', () => {
+    const grouped = groupGoalBranches([
+      task('lead', { title: 'Main branch', branch: 'cez/lead', hasBranchChanges: true, lastActivityAt: at(4) }),
+      task('child', { title: 'Dispatched child', branch: 'cez/child', hasBranchChanges: true, viaItem: true, leadRunId: 'lead', lastActivityAt: at(3) }),
+      task('unfiled-link', { title: 'Unfiled task', branch: 'cez/unfiled', hasBranchChanges: true, viaItem: true, lastActivityAt: at(2) }),
+    ])
+    expect(grouped.map((row) => row.task.runId)).toEqual(['lead', 'child'])
+  })
 })
