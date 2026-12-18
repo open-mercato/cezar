@@ -121,6 +121,8 @@ import { canEnforceReadOnly, createRunner, trialRealAiRunner } from '../core/run
 import { trialMode } from '../trial.ts';
 import { noCompatibleRunnerRefusal, readOnlyWorkflowRefusal, workflowSupportsBackend } from '../workflows/capabilities.ts';
 import { loadWorkflows } from '../workflows/load.ts';
+import type { WorkflowDef } from '../workflows/types.ts';
+import type { StartRunInput } from '../workflows/run.ts';
 import { parseUsageLimit } from '../core/usage-limit.ts';
 import type { UiEvent } from '../core/ui-events.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
@@ -433,6 +435,19 @@ export function taskAgentsOf(manager: Pick<Manager, 'taskAgents' | 'taskRunner' 
     }
   }
   return chain;
+}
+
+/** A workspace's live task routing for the run engine's fallback lookup; `null` = it no longer limits tasks. */
+export function managerTaskRouting(
+  manager: Pick<Manager, 'taskAgents' | 'taskRunner' | 'runner' | 'agentProfile' | 'backups' | 'taskLimitSwitch' | 'taskBusyAt'> | undefined,
+): { agents: ManagerTaskAgent[]; limitSwitch?: NonNullable<Manager['taskLimitSwitch']>; maxRunning?: number } | null {
+  const agents = manager ? taskAgentsOf(manager) : undefined;
+  if (!manager || !agents) return null;
+  return {
+    agents,
+    ...(manager.taskLimitSwitch ? { limitSwitch: manager.taskLimitSwitch } : {}),
+    ...(manager.taskBusyAt !== undefined ? { maxRunning: manager.taskBusyAt } : {}),
+  };
 }
 
 /** Every task it created (followed or not) or follows, newest first. */
@@ -5353,6 +5368,167 @@ export class ManagerEngine {
         ...(choice.queuedUntil !== undefined ? { queuedUntil: new Date(choice.queuedUntil).toISOString() } : {}),
       },
       ...(choice.warning ? { warning: choice.warning } : {}),
+    };
+  }
+
+  /**
+   * Workspace-level agent/account routing for an unpinned automation (linked via a goal or report target).
+   * Returns `undefined` when the automation pins a runner/account, is a composer deferred-start,
+   * is not linked to a live workspace, or when that workspace has no task accounts/runner configured.
+   */
+  async resolveAutomationAgent(options: {
+    projectId: string;
+    root: string;
+    definition: Pick<AutomationDefinition, 'id' | 'report' | 'deferredStart'> & {
+      task: Pick<AutomationDefinition['task'], 'runner' | 'agentProfile' | 'model' | 'reasoningEffort'>;
+    };
+    workflow: WorkflowDef;
+  }): Promise<Pick<StartRunInput, 'runner' | 'agentProfile' | 'model' | 'reasoningEffort' | 'managerAgent'> | undefined> {
+    const { projectId, root, definition, workflow } = options;
+    if (definition.deferredStart) return undefined;
+    if (definition.task.runner !== undefined || definition.task.agentProfile !== undefined) return undefined;
+    const managerId = this.goalServing(projectId, definition.id)?.managerId ?? definition.report?.managerId;
+    if (!managerId) return undefined;
+    const manager = this.deps.store.get(managerId);
+    if (!manager) return undefined;
+
+    const workflowCatalog = (await loadWorkflows(root)).workflows;
+    const workflowCompatible = (candidateRunner: RunnerId) =>
+      workflowSupportsBackend(workflow, candidateRunner, workflowCatalog);
+    const agents = taskAgentsOf(manager)
+      ?.filter((agent): agent is ManagerTaskAgent & { runner: RunnerId } => isRunnerId(agent.runner));
+    const modelsLocked = agentModelsLocked(root);
+    const projectConfig = !modelsLocked ? await loadConfig(root).catch(() => undefined) : undefined;
+    const configuredModelFor = (candidateRunner: RunnerId, candidateProfile?: string) => modelsLocked ? undefined
+      : agents?.find((agent) => agent.runner === candidateRunner && agent.agentProfile === candidateProfile)?.model;
+    const defaultModelFor = (candidateRunner: RunnerId, candidateProfile?: string): string | undefined => {
+      const projectModel = projectConfig?.defaultModelsAuto?.[candidateRunner] ? undefined : projectConfig?.defaultModels?.[candidateRunner];
+      return configuredModelFor(candidateRunner, candidateProfile) ?? projectModel;
+    };
+
+    if (!agents || agents.length === 0) {
+      if (!manager.taskRunner || !isRunnerId(manager.taskRunner)) return undefined;
+      const runner = manager.taskRunner;
+      const refusal = readOnlyWorkflowRefusal(workflow, runner, workflowCatalog);
+      if (refusal) throw new Error(refusal);
+      const accountIssue = await this.accountIssue(runner, undefined);
+      if (accountIssue) throw new Error(accountIssue.error);
+      const model = definition.task.model ?? defaultModelFor(runner, undefined);
+      return {
+        runner,
+        ...(model ? { model } : {}),
+        ...(definition.task.reasoningEffort ? { reasoningEffort: definition.task.reasoningEffort } : {}),
+      };
+    }
+
+    const compatibleAgents = agents.filter((agent) => workflowCompatible(agent.runner));
+    if (compatibleAgents.length === 0) {
+      const refusal = noCompatibleRunnerRefusal(workflow, agents.map((agent) => agent.runner), workflowCatalog);
+      throw new Error(refusal ?? `No allowed agent supports workflow "${workflow.name}"`);
+    }
+
+    const now = this.now();
+    const preferred = await this.runnerOf(manager);
+    const roles = routedByRoles(manager) ? roleRouting(manager) : undefined;
+    const rank = (agent: ManagerTaskAgent) => (roles ? 0 : agent.runner === preferred ? 1 : 2);
+    const ordered = [...compatibleAgents].sort((a, b) => rank(a) - rank(b));
+    const load = roles ? this.deps.accountLoad?.() : undefined;
+    const allowed = await Promise.all(ordered.map(async (agent) => {
+      const option = await this.accountOption(agent.runner, agent.agentProfile, root);
+      if (!roles) return option;
+      const usage = option.endpointState ? undefined : fiveHourUsedPercent(option.runner, option.account, now);
+      return { ...option, role: agent.role ?? 'main', load: load?.get(`${option.runner}:${option.account}`) ?? 0, ...(usage !== undefined ? { usage } : {}) };
+    }));
+    const available = allowed.filter((option) => !option.endpointState || option.endpointState === 'connected');
+    if (available.length === 0) {
+      throw new Error('The selected API-key accounts need a valid key or credit. Check them in Settings → Agents → Accounts.');
+    }
+
+    let choice = chooseTaskAgent(available, {
+      explicitAccount: false,
+      fromSettings: true,
+      allowed,
+      now,
+      ...(roles ? { roles } : {}),
+    });
+    const firstRunner = available[0]?.runner;
+    const picked = choice.chosen;
+    const runner = picked.runner;
+    const agentProfile = picked.agentProfile;
+    const accountIssue = await this.accountIssue(runner, agentProfile);
+    if (accountIssue) throw new Error(accountIssue.error);
+
+    const sameRunner = manager.taskLimitSwitch === 'same-agent';
+    const fallbackOptions = manager.taskLimitSwitch === 'wait' ? [] : allowed.filter((option, index) => (!sameRunner || option.runner === picked.runner)
+      && allowed.findIndex((other) => other.runner === option.runner && other.account === option.account) === index);
+
+    const requestedModel = definition.task.model;
+    const requestedEffort = definition.task.reasoningEffort;
+    let carriedModel = requestedModel;
+    let carriedEffort = requestedEffort;
+    const unpinned = firstRunner !== undefined && firstRunner !== runner;
+
+    if (runner === 'antigravity' && carriedEffort) {
+      const models = await this.antigravityModels();
+      const viaFallback = unpinned && !(carriedModel && isAntigravityModel(carriedModel, models ?? []));
+      if (viaFallback) {
+        const mapped = closestAntigravityEffort({ effort: carriedEffort, model: await this.antigravityDefault(defaultModelFor(runner, agentProfile), root), models });
+        if (mapped.model) carriedModel = mapped.model;
+        carriedEffort = undefined;
+        if (mapped.note) choice = { ...choice, reason: `${choice.reason}; ${mapped.note}` };
+      } else {
+        const mapped = await this.antigravityEffort(carriedModel, carriedEffort, defaultModelFor(runner, agentProfile), root, models);
+        if ('error' in mapped) {
+          carriedEffort = undefined;
+          choice = { ...choice, reason: `${choice.reason}; --effort ${requestedEffort} dropped: ${mapped.error}` };
+        } else {
+          carriedModel = mapped.model;
+          carriedEffort = undefined;
+          choice = { ...choice, reason: `${choice.reason}; ${mapped.note}` };
+        }
+      }
+    }
+
+    if (carriedModel || carriedEffort) {
+      const issue = await this.modelIssue(runner, carriedModel, carriedEffort, picked.endpointState !== undefined);
+      if (issue) {
+        const modelOk = carriedModel ? !(await this.modelIssue(runner, carriedModel, undefined, picked.endpointState !== undefined)) : true;
+        const nextModel = modelOk ? carriedModel : undefined;
+        const effortOk = carriedEffort ? !(await this.modelIssue(runner, nextModel, carriedEffort, picked.endpointState !== undefined)) : true;
+        const nextEffort = effortOk ? carriedEffort : undefined;
+        const dropped = [carriedModel && !nextModel && `--model ${carriedModel}`, carriedEffort && !nextEffort && `--effort ${carriedEffort}`].filter(Boolean).join(' and ');
+        carriedModel = nextModel;
+        carriedEffort = nextEffort;
+        if (dropped) choice = { ...choice, reason: `${choice.reason}; ${dropped} dropped: not valid on ${runner}` };
+      }
+    }
+
+    const effectiveModel = carriedModel ?? defaultModelFor(runner, agentProfile);
+    const modelValidOn = new Map<string, boolean>();
+    const fallback: Array<{ provider: RunnerId; profileId: string; model?: string }> = [];
+    for (const option of fallbackOptions) {
+      if (requestedModel && !option.endpointState && !modelValidOn.has(option.runner)) {
+        modelValidOn.set(option.runner, !(await this.modelIssue(option.runner, requestedModel, undefined)));
+      }
+      const entryModel = requestedModel
+        ? (option.endpointState || modelValidOn.get(option.runner) ? requestedModel : defaultModelFor(option.runner, option.agentProfile))
+        : defaultModelFor(option.runner, option.agentProfile);
+      fallback.push({ provider: option.runner, profileId: option.account, ...(entryModel ? { model: entryModel } : {}) });
+    }
+
+    const note = `Agent chosen by workspace ${manager.name}: ${picked.runner} · ${picked.label} — ${choice.reason}`.slice(0, 500);
+    return {
+      runner,
+      agentProfile,
+      model: effectiveModel,
+      reasoningEffort: carriedEffort,
+      managerAgent: {
+        managerId: manager.id,
+        note,
+        fallback: fallback.slice(0, 10),
+        ...(roles ? { routed: true as const } : {}),
+        modelExplicit: Boolean(requestedModel && carriedModel),
+      },
     };
   }
 

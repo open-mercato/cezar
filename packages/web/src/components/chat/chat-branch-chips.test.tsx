@@ -28,6 +28,18 @@ describe('branchChipIndex (R1)', () => {
     expect(branchChipState(chip!)).toMatchObject({ word: 'Working…', shimmer: true })
   })
 
+  it('a queued task before commits says why it waits, in the same words as the footer', () => {
+    const [chip] = branchChipIndex([task('q', { status: 'queued', taskState: 'queued', fromMessageIds: ['m1'], queueWaitReason: { kind: 'worktree-slot', limit: 3 } })], scope).get('m1')!
+    expect(branchChipState(chip!)).toMatchObject({ word: 'Queued · 3/3 worktrees open', tone: 'muted' })
+  })
+
+  it('a queued continuation with commits, and a queued review, also say why they wait', () => {
+    const waiting = { status: 'queued', taskState: 'queued', queueWaitReason: { kind: 'restart-pending' } } as const
+    const [branch] = branchChipIndex([task('w', { ...waiting, branch: 'cez/w', hasBranchChanges: true, fromMessageIds: ['m1'] })], scope).get('m1')!
+    expect(branchChipState(branch!).word).toBe('Queued · restart pending')
+    expect(branchChipState({ kind: 'review', task: task('r', { ...waiting, workflow: 'review', prNumber: 9 }) }).word).toBe('Queued · restart pending')
+  })
+
   it('uncommitted worktree changes count as changes; a running task with none stays Working…', () => {
     // hasBranchChanges comes from the run's diffStat: commits ahead of the base plus uncommitted edits.
     const [dirty] = branchChipIndex([task('d', { branch: 'cez/d', hasBranchChanges: true, fromMessageIds: ['m1'] })], scope).get('m1')!
@@ -157,5 +169,56 @@ describe('ChatBranchChips', () => {
   it('draws nothing outside a goal chat', () => {
     render(<MemoryRouter><ChatBranchChips messageId="m1" /></MemoryRouter>)
     expect(document.querySelector('[data-slot="chat-branch-chips"]')).toBeNull()
+  })
+
+  it('agrees with the side panel for a done live-worktree task with no PR and no diff', () => {
+    const sandbox = task('sandbox', {
+      title: 'Sandbox base worktree',
+      branch: 'sandbox/main',
+      status: 'done',
+      taskState: 'done',
+      hasBranchChanges: false,
+      hasWorktree: true,
+      fromMessageIds: ['m1'],
+    })
+    renderChips([sandbox], 'alpha/sandbox')
+    const chip = document.querySelector<HTMLAnchorElement>('[data-slot="chat-branch-chip"]')!
+    const row = document.querySelector<HTMLAnchorElement>('[data-slot="goal-branch-link"]')!
+    expect(chip.getAttribute('data-kind')).toBe('branch')
+    expect(chip.getAttribute('href')).toBe(row.getAttribute('href'))
+    expect(chip.textContent).toContain('sandbox/main')
+    expect(chip.textContent).toContain('Ready')
+    expect(chip.getAttribute('aria-current')).toBe('page')
+    expect(document.querySelector('[data-slot="goal-branch-ref"]')?.textContent).toBe('sandbox/main')
+  })
+
+  it('keeps task title and Working…/Queued on a running or queued live-worktree task before commits', () => {
+    const running = task('run-wt', {
+      title: 'Refresh sandbox worktree',
+      branch: 'sandbox/main',
+      status: 'running',
+      taskState: 'in_progress',
+      hasBranchChanges: false,
+      hasWorktree: true,
+      fromMessageIds: ['m1'],
+    })
+    const queued = task('queue-wt', {
+      title: 'Queued sandbox sync',
+      branch: 'sandbox/queued',
+      status: 'queued',
+      taskState: 'queued',
+      hasBranchChanges: false,
+      hasWorktree: true,
+      fromMessageIds: ['m2'],
+    })
+    const index = branchChipIndex([running, queued], scope)
+    const [runningChip] = index.get('m1')!
+    const [queuedChip] = index.get('m2')!
+    expect(runningChip).toMatchObject({ kind: 'branch' })
+    expect(branchChipLabel(runningChip!)).toEqual({ text: 'Refresh sandbox worktree', mono: false })
+    expect(branchChipState(runningChip!)).toMatchObject({ word: 'Working…', shimmer: true })
+    expect(queuedChip).toMatchObject({ kind: 'branch' })
+    expect(branchChipLabel(queuedChip!)).toEqual({ text: 'Queued sandbox sync', mono: false })
+    expect(branchChipState(queuedChip!)).toMatchObject({ word: 'Queued', shimmer: true })
   })
 })

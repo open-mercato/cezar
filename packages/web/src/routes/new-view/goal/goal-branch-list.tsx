@@ -14,6 +14,8 @@ import { GoalBranchAction } from './goal-branch-action'
 import { GoalBranchMenu, useOpeningPr } from './goal-branch-menu'
 import type { GoalTask } from './goal-data'
 import { goalPrKey } from './goal-tasks'
+import { queueWaitAction, queueWaitLabel, queueWaitShort } from '@/lib/queue-wait-label'
+import { useStartRunNow } from '@/routes/task-thread/use-start-run-now'
 
 /** A branch's one name in the new view: its task's title, else the git branch (item-879fef). */
 export function branchTitle(task: { title?: string | undefined; branch?: string | undefined }): string {
@@ -46,10 +48,10 @@ export function openGoalBranches(tasks: readonly GoalTask[], prStatuses: Readonl
   return names
 }
 
-/** A row's PR has ended (merged, or closed without merging): it folds into Closed. */
+/** A row's work is over (merged/closed PR, or landed without a PR): it folds into Closed. */
 export function isClosedBranch(row: GoalBranchRow, prStatuses: ReadonlyMap<string, ReferenceStatus>): boolean {
   const { task } = row
-  if (task.prNumber === undefined) return false
+  if (task.prNumber === undefined) return task.landed === true
   const status = prStatuses.get(goalPrKey(task)) ?? task.prStatus
   return status === 'merged' || status === 'closed'
 }
@@ -139,8 +141,11 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
   const status = task.prNumber ? prStatuses.get(goalPrKey(task)) : undefined
   const openingPr = useOpeningPr(task)
   const working = row.allTasks.some((entry) => !entry.archived && (entry.status === 'running' || entry.status === 'queued'))
+  // The row's own task waits in the queue: the line under the title says why, never "Working".
+  const queued = task.status === 'queued'
+  const progress = queued ? <QueuedWord task={task} /> : <WorkingWord />
   // No PR yet: the line under the title names the branch; Create PR sits in the ⋯ menu (R7).
-  const branchLine = !task.prNumber && (openingPr || (task.branch && task.hasBranchChanges === true))
+  const branchLine = !task.prNumber && (openingPr || (task.branch && (task.hasBranchChanges === true || task.hasWorktree === true)))
   const prefetch = usePrefetchBranch()
   const warm = () => prefetch(task)
   return (
@@ -173,7 +178,7 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
             className="bg-background text-label"
           />
           <GoalBranchAction task={task} status={status} />
-          {working ? <WorkingWord /> : null}
+          {working ? progress : null}
         </div>
       ) : branchLine ? (
         <div data-slot="goal-branch-pr" className="flex min-w-0 flex-wrap items-center gap-2 px-3 pt-2 pb-3">
@@ -185,7 +190,7 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
               <span className="truncate">{task.branch}</span>
             </span>
           )}
-          {working && !openingPr ? <WorkingWord /> : null}
+          {working && !openingPr ? progress : null}
         </div>
       ) : null}
       {/* Beside the link, never inside it: opening the menu does not open the branch. */}
@@ -202,6 +207,31 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
         />
       </span>
     </li>
+  )
+}
+
+function QueuedWord({ task }: { task: GoalTask }) {
+  const startNow = useStartRunNow(task.runId, task.projectId)
+  return (
+    <span className="inline-flex min-w-0 items-center gap-2 text-meta text-muted-foreground">
+      <span data-slot="goal-branch-queued" title={queueWaitLabel(task.queueWaitReason)} className="inline-flex min-w-0 items-center gap-1">
+        <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full shadow-[inset_0_0_0_1px_var(--color-soft-foreground)]" />
+        <span className="truncate">Queued · {queueWaitShort(task.queueWaitReason)}</span>
+      </span>
+      {queueWaitAction(task.queueWaitReason) === 'start-now' ? (
+        <button
+          type="button"
+          data-slot="goal-branch-start-now"
+          title="Start this task now, over the parallel-task limit"
+          // Stays disabled after success until the run leaves `queued` (a re-click would 409).
+          disabled={startNow.isPending || startNow.isSuccess}
+          onClick={() => startNow.mutate()}
+          className="shrink-0 rounded-sm text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        >
+          Start now
+        </button>
+      ) : null}
+    </span>
   )
 }
 

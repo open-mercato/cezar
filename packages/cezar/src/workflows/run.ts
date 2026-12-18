@@ -1,4 +1,4 @@
-import type { ApiKeyAccountState, StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
+import type { ApiKeyAccountState, QueueWaitReason, StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
 import { readOnlyEnv } from '../core/read-only-env.ts';
 import { untrustedCheckEnv } from './untrusted-check-env.ts';
 import { AgentUsageHolds } from '../workspace/agent-usage-holds.ts';
@@ -136,6 +136,7 @@ import type { QueuedMessage, RunRecord, RunStatus, RunStore, StepState } from '.
 import { matchesRunAccountBinding, runAccountBinding, selectedApiKeyBinding, switchedWorkflowAgent, taskAgentSelection, workflowAgentSwitch, type RunAccountBinding } from '../runs/agent-selection.ts';
 import { GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, readGlobalInstructions } from '../core/global-instructions.ts';
 import { instructionsConcernChecks, npmTestRunner, packageScriptReader, resolveCheckCommand, rewritableCheck, type CheckCommandResolution } from './check-instructions.ts';
+import { QUIET_WAIT_NOTES, quietWaitSettle } from '../runs/quiet-waits.ts';
 import { artifactsDir, authParkForAccount, FRESH_PROMPT_MAX, isIdleParked, prCheckoutDir, testCommandFile } from '../runs/store.ts';
 import { checkoutPr, existingPrCheckout, parsePrUrls, pickPr, prCheckoutPromptNote, remotePrHead, type PrCheckoutResult, type PrRef } from './pr-checkout.ts';
 import { artifactsPromptPart, scanArtifacts, watchArtifacts } from '../runs/artifacts.ts';
@@ -1084,6 +1085,8 @@ export let ARCHIVE_RECLAIM_DELAY_MS = 1_000;
 export function setArchiveReclaimDelayForTests(ms: number): void { ARCHIVE_RECLAIM_DELAY_MS = ms; }
 /** Shared empty holds for the common "nothing is held" pump — avoids allocating per sweep. */
 const NO_HOLDS: AccountHolds = { deadline: new Set(), inFlight: new Set() };
+/** Queue reasons only `pump()` knows and keeps current (`markPumpWaits`). */
+const PUMP_WAIT_KINDS: ReadonlySet<QueueWaitReason['kind']> = new Set(['worktree-slot', 'parallel-slot', 'restart-pending']);
 
 async function loadApiKeyHolds(accounts: AgentAccountStore): Promise<ReadonlyMap<string, ApiKeyHold>> {
   const states = await Promise.all(accounts.accounts.filter((account) => account.apiKeyAccount).map(async (account) => {
@@ -1330,7 +1333,7 @@ export interface StartRunInput {
   inheritedFallbackPolicy?: RunRecord['fallbackPolicy'];
   /** The manager's agent choice: a timeline note, and its other allowed accounts for a usage limit
    *  (absent: the project's own fallback policy). */
-  managerAgent?: { note: string; routed?: true; modelExplicit?: boolean; fallback?: Array<{ provider: RunnerId; profileId: string; model?: string }> };
+  managerAgent?: { managerId?: string; note: string; routed?: true; modelExplicit?: boolean; fallback?: Array<{ provider: RunnerId; profileId: string; model?: string }> };
   /** Composer opt-out (#worktree-toggle): `false` runs the task in the repo
    *  working tree instead of an isolated worktree. Undefined/`true` keeps the
    *  default per-task worktree. Ignored for variants (they always isolate). */
@@ -2133,7 +2136,11 @@ export class RunManager {
     this.stallWatchdog = setInterval(() => this.checkStalls(), STALL_CHECK_INTERVAL_MS);
     this.stallWatchdog.unref?.();
     // Age retention has no terminal transition to ride: an idle `review` run ages on its own.
-    this.retentionTimer = setInterval(() => this.scheduleRetention(true), RETENTION_SWEEP_MS);
+    this.retentionTimer = setInterval(() => {
+      // An idle park has no timer of its own once its session closed: its 7-day rest ends here.
+      this.settleQuietWaits();
+      this.scheduleRetention(true);
+    }, RETENTION_SWEEP_MS);
     this.retentionTimer.unref?.();
     // Preserve holds written by older versions before a source task can be deleted.
     for (const run of this.store.listRuns()) {
@@ -2584,9 +2591,9 @@ export class RunManager {
       // Snapshotted only when on: an absent snapshot already means "this task never uses fallback".
       // A manager's task falls back within the manager's own allowed accounts (spec 2026-10-31-managers).
       // An allowed-accounts list never falls back outside itself, so `[]` means no fallback at all.
-      fallbackPolicy: input.startedByManager && input.inheritedFallbackPolicy?.source === 'manager' ? input.inheritedFallbackPolicy
-        : input.startedByManager && input.managerAgent?.fallback
-        ? managerFallbackPolicy(input.managerAgent.fallback, input.startedByManager.id, input.managerAgent.routed === true, input.managerAgent.modelExplicit)
+      fallbackPolicy: input.inheritedFallbackPolicy?.source === 'manager' ? input.inheritedFallbackPolicy
+        : input.managerAgent?.fallback && (input.managerAgent.managerId ?? input.startedByManager?.id)
+        ? managerFallbackPolicy(input.managerAgent.fallback, (input.managerAgent.managerId ?? input.startedByManager!.id), input.managerAgent.routed === true, input.managerAgent.modelExplicit)
         : ((policy) => (policy.enabled ? policy : undefined))(getAgentFallbackPolicySync(this.repoRoot)),
       // The global inbox is the ceiling on the per-run flag (#471). Enforced here rather than
       // at the HTTP route because `cezar run`, the inbox's own "▶ Run" and variants all reach
@@ -2623,7 +2630,7 @@ export class RunManager {
       this.store.updateRun(run.id, { readOnly: true, ...(input.enforceReadOnly ? { enforceReadOnly: true as const } : {}) });
     }
     if (input.subject) this.store.updateRun(run.id, { subject: input.subject });
-    if (input.startedByManager && input.managerAgent) {
+    if ((input.startedByManager || input.managerAgent?.managerId) && input.managerAgent) {
       this.store.appendEvent(run.id, { type: 'lifecycle', tone: 'info', message: input.managerAgent.note });
     }
     if (input.startupFallback) {
@@ -2988,7 +2995,12 @@ export class RunManager {
         const worktreeRoom = (run: RunRecord | undefined) =>
           repo === null || run?.worktree === false
           || this.semaphore.activeWorktrees() < this.semaphore.maxActiveWorktrees();
-        const worktreeBlocked = new Set<string>();
+        // Why each still-queued run could not start this sweep: its card shows it (pump-owned kinds).
+        const pumpWaits = new Map<string, QueueWaitReason>();
+        const slotWait = (): QueueWaitReason => {
+          if (this.semaphore.busy() >= maxParallel) return { kind: 'parallel-slot', running: this.semaphore.busy(), limit: maxParallel, scope: 'workspace' };
+          return { kind: 'parallel-slot', running: this.busySlots(), limit: repo === null ? 1 : projectMax, scope: 'project' };
+        };
         // The usage-limit hold (spec 2026-08-03-auto-resume-after-usage-limit).
         //
         // A limit closes an ACCOUNT, not a run — so starting the next queued task walks it into
@@ -3014,7 +3026,11 @@ export class RunManager {
         if (this.disposed) return;
         const startable = (id: string): boolean => {
           const queued = this.store.getRun(id);
-          if (queued && this.heldForRestart(queued)) return false;
+          pumpWaits.delete(id);
+          if (queued && this.heldForRestart(queued)) {
+            pumpWaits.set(id, { kind: 'restart-pending' });
+            return false;
+          }
           if (this.pendingJobs.get(id)?.admission) return false;
           if (!accountWaits.has(id)) return false;
           const accountWait = accountWaits.get(id);
@@ -3025,13 +3041,19 @@ export class RunManager {
           }
           if (accountWait && !this.startNowRequested.has(id)) return false;
           // "Start now" goes over `maxParallel` on purpose, but a non-git root still runs one at a time.
-          if (this.startNowRequested.has(id)) return repo !== null || this.busySlots() < 1;
-          if (!capacity()) return false;
-          if (!worktreeRoom(queued)) {
-            worktreeBlocked.add(id);
+          if (this.startNowRequested.has(id)) {
+            if (repo !== null || this.busySlots() < 1) return true;
+            pumpWaits.set(id, { kind: 'parallel-slot', running: this.busySlots(), limit: 1, scope: 'project' });
             return false;
           }
-          worktreeBlocked.delete(id);
+          if (!capacity()) {
+            pumpWaits.set(id, slotWait());
+            return false;
+          }
+          if (!worktreeRoom(queued)) {
+            pumpWaits.set(id, { kind: 'worktree-slot', limit: this.semaphore.maxActiveWorktrees() });
+            return false;
+          }
           return true;
         };
         // The catalog as it is NOW (#1078), read once per sweep and only when a fresh run can
@@ -3095,28 +3117,33 @@ export class RunManager {
             if (state && !state.cancelled) this.dropActive(runId, state);
           });
         }
-        this.markWorktreeWaits(worktreeBlocked);
+        this.markPumpWaits(pumpWaits);
       } while (this.pumpAgain);
     } finally {
       this.pumping = false;
     }
   }
 
-  /** The queued-reason half of the worktree gate: the pump alone knows which runs wait on it. */
-  private markWorktreeWaits(blocked: ReadonlySet<string>): void {
+  /** The queued-reason half of the pump's own gates (slots, worktrees, a pending restart): the pump
+   *  alone knows which runs wait on them. An account reason, set elsewhere, always wins. */
+  private markPumpWaits(blocked: ReadonlyMap<string, QueueWaitReason>): void {
     for (const id of this.queue) {
       const run = this.store.getRun(id);
       if (!run) continue;
       const kind = run.queueWaitReason?.kind;
-      if (blocked.has(id)) {
-        if (kind === undefined) this.store.updateRun(id, { queueWaitReason: { kind: 'worktree-slot', limit: this.semaphore.maxActiveWorktrees() } });
-      } else if (kind === 'worktree-slot') {
+      const next = blocked.get(id);
+      if (next) {
+        if ((kind === undefined || PUMP_WAIT_KINDS.has(kind)) && JSON.stringify(next) !== JSON.stringify(run.queueWaitReason)) {
+          this.store.updateRun(id, { queueWaitReason: next });
+        }
+      } else if (kind !== undefined && PUMP_WAIT_KINDS.has(kind)) {
         this.store.updateRun(id, { queueWaitReason: undefined });
       }
     }
     // A run that just left the queue keeps no stale reason.
     for (const id of this.starting) {
-      if (this.store.getRun(id)?.queueWaitReason?.kind === 'worktree-slot') this.store.updateRun(id, { queueWaitReason: undefined });
+      const kind = this.store.getRun(id)?.queueWaitReason?.kind;
+      if (kind !== undefined && PUMP_WAIT_KINDS.has(kind)) this.store.updateRun(id, { queueWaitReason: undefined });
     }
   }
 
@@ -3231,6 +3258,8 @@ export class RunManager {
     // A trial copy shows the real cockpit's live tasks as they were: resuming them would replay the
     // user's work on the mock agent and wake their managers (TRY-ON-MY-DATA.md).
     if (trialMode()) return;
+    // Idle parks outlive a restart with no timer: the ones waiting on nobody settle now.
+    this.settleQuietWaits();
     this.noteDeferredLostInRestart();
     const live = this.store
       .listRuns()
@@ -4435,7 +4464,7 @@ export class RunManager {
       task: childTaskEnvelope(order, { id: parentId, branch: parent.branch }, ['{{TREE_PATHS}}']),
       ...(parent.startedByManager ? { startedByManager: { id: parent.startedByManager.id, name: parent.startedByManager.name } } : {}),
       // Never the project's policy: that could move the child to an account outside the manager's list.
-      ...(parent.startedByManager && parent.fallbackPolicy?.source === 'manager'
+      ...(parent.fallbackPolicy?.source === 'manager'
         ? { inheritedFallbackPolicy: childFallbackPolicy(parent.fallbackPolicy, childRunner ?? 'claude', childModel) } : {}),
       ...(deferredBindingActive(parent, runs) ? { deferredBinding: parent.deferredBinding } : {}),
       runner: childRunner,
@@ -5091,7 +5120,10 @@ export class RunManager {
         continue;
       }
       // Antigravity has no effort flag: a handover carries the task's effort as the closest variant, or drops it.
-      let model = candidate.model;
+      const liveRouting = snapshot.source === 'manager' && snapshot.modelExplicit === false ? currentManagerRouting(snapshot) : undefined;
+      const liveRowModel = liveRouting?.agents.find((agent) => agent.runner === candidate.provider
+        && (accounts ? selectProfile(accounts, { provider: candidate.provider, repoRoot: this.repoRoot, profileId: agent.agentProfile }).id : (agent.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID)) === candidate.profileId)?.model;
+      let model = agentModelsLocked(this.repoRoot) ? undefined : (liveRowModel ?? candidate.model);
       let effortNote: string | undefined;
       if (candidate.provider === 'antigravity' && run.reasoningEffort && !agentModelsLocked(this.repoRoot)) {
         const mapped = closestAntigravityEffort({
@@ -5630,7 +5662,7 @@ export class RunManager {
       : (holds.inFlight.has(key) && !resumeInFlight(run)) || waitingForManagerResume(this.queueAccountWaits.get(run.id), holds)
         ? { kind: 'account-resume' }
       // The pump owns endpoint, capacity and worktree-slot waits; it knows which accounts are available.
-      : run.queueWaitReason?.kind === 'account-busy' || run.queueWaitReason?.kind === 'api-key-hold' || run.queueWaitReason?.kind === 'worktree-slot' ? run.queueWaitReason : undefined;
+      : run.queueWaitReason?.kind === 'account-busy' || run.queueWaitReason?.kind === 'api-key-hold' || (run.queueWaitReason && PUMP_WAIT_KINDS.has(run.queueWaitReason.kind)) ? run.queueWaitReason : undefined;
     if (JSON.stringify(reason) !== JSON.stringify(run.queueWaitReason)) this.store.updateRun(run.id, { queueWaitReason: reason });
   }
 
@@ -12004,9 +12036,44 @@ export class RunManager {
       && (state.stallParked === true || this.store.getRun(runId)?.dispatch?.parentRunId === undefined);
   }
 
-  /** The record keeps its status, steps and question; only the "no process" fact is stamped. */
+  /** The record keeps its status, steps and question; only the "no process" fact is stamped. A
+   *  park that waits on nobody and cannot rest (read-only, PR ended) settles at once. */
   private parkIdleClosed(runId: string, at: string): void {
     this.store.updateRun(runId, { idleClosedAt: at });
+    this.settleQuietWait(runId, true);
+  }
+
+  /**
+   * Settle an idle park `done` when `quietWaitSettle` says it waits on nobody: every exit of a
+   * no-process wait that is not a user action (spec 2026-11-04 § Revision 2026-12-18). The steps,
+   * events and session stay, so a message reopens it as Continue does. `owned`: the caller is the
+   * session's own turn end, still registered as active.
+   */
+  private settleQuietWait(runId: string, owned = false): boolean {
+    const run = this.store.getRun(runId);
+    if (!run || (!owned && (this.active.has(runId) || this.starting.has(runId) || this.lifecycle.isBlocked(runId)))) return false;
+    // A parent still waits on its children's reports, even when nobody else is waiting on it.
+    if (this.hasInFlightChildren(runId)) return false;
+    const reason = quietWaitSettle(run, Date.now());
+    if (!reason) return false;
+    const at = new Date().toISOString();
+    for (const step of run.steps) {
+      if (step.status === 'waiting' || step.status === 'running') this.store.updateStep(runId, step.id, { status: 'done', finishedAt: at });
+    }
+    this.store.updateRun(runId, { status: 'done', completionReason: 'completed', finishedAt: at, currentStepId: undefined, quietSettledAt: at });
+    this.store.appendEvent(runId, { type: 'lifecycle', message: QUIET_WAIT_NOTES[reason] });
+    this.waiting.delete(runId);
+    return true;
+  }
+
+  /** Settle every idle park that waits on nobody; at boot, on the retention cadence and when a PR ends. */
+  settleQuietWaits(): number {
+    if (this.disposed || trialMode()) return 0;
+    let settled = 0;
+    for (const run of this.store.listRuns()) {
+      if (isIdleParked(run) && this.settleQuietWait(run.id)) settled += 1;
+    }
+    return settled;
   }
 
   /**

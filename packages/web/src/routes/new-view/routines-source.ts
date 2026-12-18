@@ -30,6 +30,7 @@ import type {
   PrepareInput,
   PrepareTryInput,
   PrepareTryResponse,
+  QueueWaitReason,
   Routine as ReadModelRoutine,
   RoutineConversionSummary,
   RoutineResult,
@@ -83,6 +84,8 @@ export interface RoutineRun {
   /** Started by hand (Run now), not by its schedule or events. */
   manual?: boolean
   retryReceiptId?: string
+  /** Why a queued run's task has not started yet. */
+  queueWaitReason?: QueueWaitReason
 }
 
 /** How a run reports: after every run, only on failure, or never (prototype `JREP`). */
@@ -332,6 +335,7 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
     ...(state === 'failed' || state === 'cancelled' ? { why: run.summary && inlineReferenceText(run.summary) } : {}),
     dest,
     ...manual,
+    ...(state === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
   }
 }
 

@@ -3,7 +3,9 @@ import { useEffect, useId, useState } from 'react'
 import { Link } from 'react-router'
 
 import { API_PREFIX, getApiBaseUrl } from '@open-mercato/cezar-api-client'
+import { queueWaitAction, queueWaitLabel, queueWaitShort } from '@/lib/queue-wait-label'
 import { useNow } from '@/lib/use-now'
+import { useStartRunNow } from '@/routes/task-thread/use-start-run-now'
 import { cn } from '@/lib/utils'
 
 import { goalTaskPath } from '../paths'
@@ -134,6 +136,42 @@ export function useTasksActivityStore(tasks: readonly { projectId: string; runId
   return store
 }
 
+/** The folded line for queued work: the first queued task's real reason (oldest first, as the queue runs). */
+export function queuedLead(queued: readonly GoalTask[]): string {
+  const first = [...queued].sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]
+  const reason = queueWaitShort(first?.queueWaitReason)
+  return queued.length > 1 ? `${queued.length} queued · ${reason}` : `Queued · ${reason}`
+}
+
+/** Under a queued job in the disclosure: the concrete blocker, and the one action that can lift it. */
+function QueuedBlocker({ task }: { task: GoalTask }) {
+  const action = queueWaitAction(task.queueWaitReason)
+  const startNow = useStartRunNow(task.runId, task.projectId)
+  const detail = queueWaitLabel(task.queueWaitReason) ?? 'About to start: the queue has not reached it yet'
+  return (
+    <span data-slot="goal-working-blocker" className="flex min-w-0 flex-wrap items-center gap-x-2 pl-[18px] text-soft-foreground">
+      <span className="min-w-0">{detail}</span>
+      {action === 'start-now' ? (
+        <button
+          type="button"
+          data-slot="goal-working-start-now"
+          title="Start this task now, over the parallel-task limit"
+          // Stays disabled after success until the run leaves `queued` (a re-click would 409).
+          disabled={startNow.isPending || startNow.isSuccess}
+          onClick={() => startNow.mutate()}
+          className="shrink-0 rounded-sm text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        >
+          Start now
+        </button>
+      ) : action === 'accounts' ? (
+        <Link to="/settings/global/accounts" data-slot="goal-working-accounts" className="shrink-0 rounded-sm text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+          Agent accounts →
+        </Link>
+      ) : null}
+    </span>
+  )
+}
+
 function ago(ms: number): string {
   const minutes = Math.floor(ms / 60_000)
   if (minutes < 1) return `${Math.max(1, Math.floor(ms / 1000))}s`
@@ -196,7 +234,7 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
   if (managerWorking) lead = hasAssistantReply ? 'Manager is working' : 'Planning the first step'
   else if (activeTasks.length > 1) lead = `${activeTasks.length} working`
   else if (activeTasks.length === 1) lead = 'Working'
-  else lead = `Queued · ${queuedTasks.length} ${queuedTasks.length === 1 ? 'task' : 'tasks'} waiting to start`
+  else lead = queuedLead(queuedTasks)
   const moving = managerWorking || activeTasks.length > 0
   const current = shown ? feedOf(shown)?.recent.at(-1)?.text : undefined
   const expandable = activeTasks.length + queuedTasks.length > 0
@@ -251,10 +289,13 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
             )
           })}
           {queuedTasks.map((task) => (
-            <li key={taskKey(task)} data-slot="goal-working-job" data-queued="" className="flex min-w-0 items-center gap-1.5">
-              <span aria-hidden="true" className="ml-0.5 size-2 shrink-0 rounded-full bg-muted-foreground/50" />
-              {nameLink(task, 'text-foreground/80')}
-              <span className="shrink-0 text-soft-foreground">· queued</span>
+            <li key={taskKey(task)} data-slot="goal-working-job" data-queued="" className="flex min-w-0 flex-col gap-0.5">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span aria-hidden="true" className="ml-0.5 size-2 shrink-0 rounded-full bg-muted-foreground/50" />
+                {nameLink(task, 'text-foreground/80')}
+                <span className="shrink-0 text-soft-foreground">· queued</span>
+              </span>
+              <QueuedBlocker task={task} />
             </li>
           ))}
         </ul>
