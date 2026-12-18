@@ -774,7 +774,8 @@ export function mergeAskRequests(requests: readonly AskRequest[]): AskRequest | 
     for (const original of request.questions) {
       const own = at[(original.asset ?? 1) - 1];
       const { asset: _asset, ...base } = original;
-      const question: AskQuestion = own !== undefined && own > 0 ? { ...base, asset: own + 1 } : base;
+      // `asset: 0` (merged cards only): this question has none here, so the cockpit never shows another card's.
+      const question: AskQuestion = own === 0 ? base : { ...base, asset: own === undefined || own < 0 ? 0 : own + 1 };
       if (texts.has(question.question) || questions.length >= ASK_MAX_QUESTIONS) continue;
       texts.add(question.question);
       // Two cards may both name a question `scope`: the second answers by position instead.
@@ -801,7 +802,7 @@ export function mergeAskRequests(requests: readonly AskRequest[]): AskRequest | 
     ...(about.length > 0 ? { about } : {}),
     ...(assets.length > 0 ? { assets } : {}),
     ...(preview ? { preview } : {}),
-    questions,
+    questions: assets.length > 0 ? questions : questions.map(({ asset: _asset, ...question }) => question),
   };
 }
 

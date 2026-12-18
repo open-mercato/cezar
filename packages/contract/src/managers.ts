@@ -704,7 +704,7 @@ export const managerAskSchema = z.object({
     header: z.string(),
     question: z.string(),
     multiSelect: z.boolean().optional(),
-    asset: z.number().int().positive().optional(),
+    asset: z.number().int().nonnegative().optional(),
     options: z.array(z.object({ label: z.string(), description: z.string().optional(), view: z.string().optional() })),
   })),
   /** What the card would publish (its own, or the relayed task card's). */

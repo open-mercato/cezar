@@ -11,6 +11,12 @@ describe('ask assets', () => {
     expect(declaredAsset(card, 1, 'p1/r1')).toEqual({ kind: 'asset', task: { projectId: 'p2', runId: 'r2' }, file: 'tokens.html' })
   })
 
+  it('0 or an index past the list names no asset, never the card’s first (#2924 review)', () => {
+    const card = { questions: [{ question: 'Plain?', asset: 0 }, { question: 'Gone?', asset: 4 }], assets: [{ file: 'other-card.html' }] }
+    expect(declaredAsset(card, 0, 'p1/r1')).toBeUndefined()
+    expect(declaredAsset(card, 1, 'p1/r1')).toBeUndefined()
+  })
+
   it('without an asking task, the first task the card is about', () => {
     expect(cardTask({ questions, about: [{ pr: 3 }, { task: 'p3/r3', ask: 'a' }] }, undefined)).toEqual({ projectId: 'p3', runId: 'r3' })
     expect(declaredAsset({ questions, assets: [{ file: 'a.html' }] }, 0, undefined)).toBeUndefined()

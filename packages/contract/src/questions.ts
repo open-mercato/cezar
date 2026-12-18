@@ -353,8 +353,8 @@ export const questionQuestionSchema = z.object({
   header: z.string(),
   question: z.string(),
   multiSelect: z.boolean().optional(),
-  /** 1-based index into the card's `assets`; the first when absent. */
-  asset: z.number().int().positive().optional(),
+  /** 1-based index into the card's `assets`; the first when absent, none when 0 (a merged card). */
+  asset: z.number().int().nonnegative().optional(),
   options: z.array(questionOptionSchema),
 });
 export type QuestionQuestion = z.infer<typeof questionQuestionSchema>;

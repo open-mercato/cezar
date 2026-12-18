@@ -1,3 +1,4 @@
+import { taskAskRecordSchema } from '@open-mercato/cezar-contract';
 import { describe, expect, it } from 'vitest';
 
 import { mergeAskRequests, parseAskMarkerResult } from './ask.ts';
@@ -43,5 +44,26 @@ describe('CEZ:ASK assets', () => {
     ]);
     expect(merged?.assets).toEqual([{ file: 'one.html' }, { file: 'two.html' }]);
     expect(merged?.questions.map((question) => question.asset)).toEqual([undefined, 2]);
+  });
+
+  it('a merged question whose card had no asset, or whose asset did not fit, points at none (#2924 review)', () => {
+    const pick = (header: string) => ({ header, question: `${header}?`, options: [{ label: 'a' }, { label: 'b' }] });
+    const merged = mergeAskRequests([
+      { questions: [pick('Plain')] },
+      { assets: [{ file: '1.html' }, { file: '2.html' }, { file: '3.html' }], questions: [pick('Three'), { ...pick('Last'), asset: 3 }] },
+      { assets: [{ file: '4.html' }], questions: [{ ...pick('Over') }] },
+    ]);
+    expect(merged?.assets?.map((asset) => asset.file)).toEqual(['1.html', '2.html', '3.html']);
+    // 0 = no asset here: never the merged card's first, which belongs to another card.
+    expect(merged?.questions.map((question) => question.asset)).toEqual([0, undefined, 3, 0]);
+    // The stored record keeps that pointer.
+    const record = taskAskRecordSchema.safeParse({ requestId: 'r', askedAt: '2026-01-01T00:00:00.000Z', assets: merged?.assets, questions: merged?.questions });
+    expect(record.success && record.data.questions.map((question) => question.asset)).toEqual([0, undefined, 3, 0]);
+  });
+
+  it('a merged card with no assets at all carries no pointers', () => {
+    const pick = (header: string) => ({ header, question: `${header}?`, options: [{ label: 'a' }, { label: 'b' }] });
+    const merged = mergeAskRequests([{ questions: [pick('One')] }, { questions: [pick('Two')] }]);
+    expect(merged?.questions.map((question) => 'asset' in question)).toEqual([false, false]);
   });
 });

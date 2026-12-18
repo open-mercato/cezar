@@ -42,12 +42,14 @@ export function cardTask(card: AskAssetCard, askingTask: string | undefined): As
   return undefined
 }
 
-/** The asset the card names for question `index`: its own `asset` index, else the first. */
+/** The asset the card names for question `index`: its own `asset` index, else the first. `0` or an
+ *  index past the list names none (a merged card's question from a card without that asset). */
 export function declaredAsset(card: AskAssetCard, index: number, askingTask: string | undefined): AskAssetTarget | undefined {
   const assets = card.assets
   if (!assets?.length) return undefined
   const wanted = card.questions[index]?.asset
-  const asset = (wanted !== undefined ? assets[wanted - 1] : undefined) ?? assets[0]!
+  const asset = wanted === undefined ? assets[0]! : assets[wanted - 1]
+  if (!asset) return undefined
   const task = parseTaskRef(asset.task) ?? cardTask(card, askingTask)
   return task ? { kind: 'asset', task, file: asset.file, ...(asset.label ? { label: asset.label } : {}) } : undefined
 }
