@@ -9,6 +9,7 @@ import {
   workspaceAutonomySchema,
   workspaceNotifyModeSchema,
 } from './managers.ts';
+import { forYouActionContextSchema } from './for-you-history.ts';
 import { githubReviewPrRef, referenceStatusSchema } from './github.ts';
 import { goalAttentionSchema } from './goal-attention.ts';
 import { questionPreviewSchema, taskReviewPublicationSchema } from './questions.ts';
@@ -526,6 +527,7 @@ export type SetGoalTaskTryInput = z.infer<typeof setGoalTaskTryInputSchema>;
 export const goalTryVerdictInputSchema = z.object({
   verdict: z.enum(['good', 'not-yet']),
   note: z.string().trim().min(1).max(1000).optional(),
+  forYou: forYouActionContextSchema.optional(),
 });
 export type GoalTryVerdictInput = z.infer<typeof goalTryVerdictInputSchema>;
 
@@ -693,6 +695,9 @@ export const goalResponseSchema = z.object({
   goal: goalSummarySchema,
 });
 export type GoalResponse = z.infer<typeof goalResponseSchema>;
+/** `POST …/try-verdict`: the goal, and the For you history action when For you sent it. */
+export const goalTryVerdictResponseSchema = goalResponseSchema.extend({ actionId: z.string().optional() });
+export type GoalTryVerdictResponse = z.infer<typeof goalTryVerdictResponseSchema>;
 
 export const goalLifecycleResponseSchema = z.object({
   goal: goalSummarySchema,

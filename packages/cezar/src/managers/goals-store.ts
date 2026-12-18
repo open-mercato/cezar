@@ -916,6 +916,27 @@ export class GoalsStore {
     return this.updateTaskRef(managerId, goalId, projectId, runId, (ref) => ({ ...ref, handedBack: { need, at } }), at);
   }
 
+  /** For you history's Reopen (spec 2026-12-18-for-you-history): the verdict or hand-back is undone, so the item asks again. */
+  clearTaskDecision(managerId: string, goalId: string, projectId: string, runId: string, field: 'tryVerdict' | 'handedBack', at: string): { goal: Goal; ref: GoalTaskRef } | null | undefined {
+    return this.updateTaskRef(managerId, goalId, projectId, runId, (ref) => {
+      if (!ref[field]) return ref;
+      const { [field]: _gone, ...rest } = ref;
+      return rest;
+    }, at);
+  }
+
+  /** History's Keep after a Reopen: puts the earlier verdict or hand-back back, with its own time. */
+  restoreTaskDecision(
+    managerId: string,
+    goalId: string,
+    projectId: string,
+    runId: string,
+    restore: { tryVerdict: GoalTryVerdict } | { handedBack: GoalHandedBack },
+    at: string,
+  ): { goal: Goal; ref: GoalTaskRef } | null | undefined {
+    return this.updateTaskRef(managerId, goalId, projectId, runId, (ref) => ('tryVerdict' in restore && !ref.tryIt ? ref : { ...ref, ...restore }), at);
+  }
+
   /** The user's Looks good / Not yet on a task's Try it. `'no-try'` when nothing is to try. */
   setTaskTryVerdict(
     managerId: string,

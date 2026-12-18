@@ -47,11 +47,20 @@ import {
   type GoalDetailResponse,
   type GoalLifecycleResponse,
   type GoalListResponse,
+  forYouActionParamSchema,
+  forYouChangeAnswerInputSchema,
   forYouHandBackInputSchema,
+  forYouHistoryQuerySchema,
+  goalPreviewRestartInputSchema,
   forYouQuerySchema,
   setGoalTaskPreviewReadyInputSchema,
   type AttentionResponse,
+  type ForYouActionRecord,
   type ForYouHandBackResponse,
+  type ForYouHistoryActionResponse,
+  type ForYouHistoryEntry,
+  type ForYouHistoryResponse,
+  type GoalTryVerdictResponse,
   type ForYouResponse,
   type GoalPreviewRestartResponse,
   type ChatMessageLocation,
@@ -75,6 +84,7 @@ import type { GoalRoutineReconciler } from '../managers/goal-routine-reconcile.t
 import { cachedGoalPrContext, loadGoalPrContext, type GoalPrContext, type GoalRunsByProject } from '../managers/goal-prs.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { buildForYou, type ForYouGoal } from '../managers/for-you.ts';
+import { foldForYouHistory, forYouActionLine, type ForYouActionLog, type ForYouHistoryContext } from '../managers/for-you-history.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import {
   buildWorkspaceRoutines,
@@ -95,6 +105,10 @@ export interface GoalsRoutesDeps {
   requireManagers: (c: Context, next: Next) => Promise<Response | void>;
   /** The attention list (For you's cards); without it For you lists only the goals' branches. */
   readAttention?: () => Promise<Pick<AttentionResponse, 'items'>>;
+  /** For you history's log (spec 2026-12-18-for-you-history); without it nothing is recorded. */
+  forYouLog?: ForYouActionLog;
+  /** A Reopen, Keep or changed answer moved For you: refresh it on every device. */
+  onForYouChanged?: (workspaceId: string | undefined) => void;
   /** Skipped cards (item-cfec0d): left out of a goal's open cards and its banner. */
   attentionSkips?: Pick<AttentionSkipStore, 'snapshot'>;
   managerStore: ManagerStore;
@@ -228,6 +242,8 @@ export async function resumePausedRoutines(deps: RoutineToggleDeps, manager: Man
  * Chained Hono family for workspace goals, goal memory, goal chat, task/routine links, and the
  * unified routine read model. Mounted on `workspaceV1` alongside `managersRoutes`.
  */
+const FOR_YOU_HISTORY_PAGE = 50;
+
 export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
   const iso = () => (deps.now ? deps.now() : new Date()).toISOString();
   const refuseGoalWrite = (c: Context, id: string) => {
@@ -372,6 +388,73 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     const body: GoalListResponse = { goals, ...(Object.keys(checklistTasks).length ? { checklistTasks } : {}) };
     return body;
   };
+  // ---- For you history (spec 2026-12-18-for-you-history) ----
+  const logWorkspace = (id: string | undefined) => (id && deps.managerStore.get(id) ? id : undefined);
+  const recordForYou = (line: ForYouActionRecord): string => {
+    deps.forYouLog?.append(logWorkspace(line.workspace?.id), [line]);
+    return line.id;
+  };
+  const sentId = (sent: unknown) => (sent && typeof sent === 'object' && 'id' in sent && typeof sent.id === 'string' ? sent.id : undefined);
+  const forYouGoals = async () => {
+    const managers = deps.managerStore.list();
+    const goals: ForYouGoal[] = [];
+    for (const manager of managers) {
+      const list = await goalList(manager);
+      for (const goal of list.goals) {
+        goals.push({ workspace: { id: manager.id, name: manager.name }, goal, tasks: list.checklistTasks?.[goal.id] ?? [] });
+      }
+    }
+    return { managers, goals };
+  };
+  const historyContext = (goals: readonly ForYouGoal[]): ForYouHistoryContext => {
+    const replies = new Map<string, Array<{ id: string; at: string; text: string }>>();
+    return {
+      tasks: (workspaceId, goalId) => goals.find((entry) => entry.workspace.id === workspaceId && entry.goal.id === goalId)?.tasks,
+      replyAfter: (workspaceId, goalId, at) => {
+        const key = `${workspaceId}\u0000${goalId}`;
+        let list = replies.get(key);
+        if (!list) {
+          list = deps.managerStore.get(workspaceId)
+            ? deps.goalsStore.allMessages(workspaceId, goalId).flatMap((message) => message.kind === 'assistant' && message.turn !== 'job' && message.text.trim()
+              ? [{ id: message.id, at: message.at, text: message.text }] : [])
+            : [];
+          replies.set(key, list);
+        }
+        return list.find((message) => message.at > at);
+      },
+      managerName: (workspaceId) => deps.managerStore.get(workspaceId)?.name,
+    };
+  };
+  /** Every workspace's history, newest first; outcomes seen for the first time are appended. */
+  const readHistory = (goals: readonly ForYouGoal[]): ForYouHistoryEntry[] => {
+    if (!deps.forYouLog) return [];
+    const now = deps.now ? deps.now() : new Date();
+    const context = historyContext(goals);
+    const entries: ForYouHistoryEntry[] = [];
+    for (const { workspaceId, lines } of deps.forYouLog.readAll(now)) {
+      const folded = foldForYouHistory(lines, context, now);
+      if (folded.observed.length) deps.forYouLog.append(workspaceId, folded.observed, now);
+      entries.push(...folded.entries);
+    }
+    return entries.sort((a, b) => b.at.localeCompare(a.at));
+  };
+  const historyEntry = async (actionId: string) => {
+    const { goals } = await forYouGoals();
+    return readHistory(goals).find((entry) => entry.id === actionId);
+  };
+  const appendFor = (entry: ForYouHistoryEntry, line: ForYouActionRecord | Extract<Parameters<ForYouActionLog['append']>[1][number], { type: 'closed' }>) => {
+    deps.forYouLog?.append(logWorkspace(entry.workspace?.id), [line]);
+  };
+  const contextOf = (entry: ForYouHistoryEntry, device?: 'phone' | 'desktop') => ({
+    itemKey: entry.itemKey,
+    title: entry.title,
+    ...(device ? { device } : entry.device ? { device: entry.device } : {}),
+    ...(entry.workspace ? { workspace: entry.workspace } : {}),
+    ...(entry.goal ? { goal: entry.goal } : {}),
+    ...(entry.source ? { sourceMessageId: entry.source.messageId } : {}),
+    ...(entry.task ? { task: entry.task } : {}),
+  });
+
   const handBackText = (need: ForYouHandBackResponse['handedBack']['need'], task: string) => need === 'fix-checks' ? `Please get the checks on ${task} passing; I handed it to you from For you.`
     : need === 'resolve-conflicts' ? `Please resolve the merge conflicts on ${task}; I handed it to you from For you.`
     : need === 'create-pr' ? `Please open the pull request for ${task} when it is ready; I handed it to you from For you.`
@@ -399,16 +482,109 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const { since: asked } = c.req.valid('query');
       const now = deps.now ? deps.now() : new Date();
       const since = asked && Number.isFinite(Date.parse(asked)) ? asked : new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
-      const managers = deps.managerStore.list();
-      const goals: ForYouGoal[] = [];
-      for (const manager of managers) {
-        const list = await goalList(manager);
-        for (const goal of list.goals) {
-          goals.push({ workspace: { id: manager.id, name: manager.name }, goal, tasks: list.checklistTasks?.[goal.id] ?? [] });
+      const { managers, goals } = await forYouGoals();
+      const attention = await deps.readAttention?.().catch(() => undefined) ?? { items: [] };
+      const body: ForYouResponse = buildForYou({ attention, goals, managers, since, history: readHistory(goals), now });
+      return c.json(body);
+    })
+    // The Timeline: what the user did in For you and what came of it, newest first.
+    .get('/workspace/for-you/history', queryZodValidator(forYouHistoryQuerySchema), async (c) => {
+      const query = c.req.valid('query');
+      const { goals } = await forYouGoals();
+      const all = readHistory(goals);
+      const goalKey = (entry: ForYouHistoryEntry) => (entry.workspace && entry.goal ? `${entry.workspace.id}~${entry.goal.id}` : undefined);
+      const scoped = all.filter((entry) => (!query.goal || goalKey(entry) === query.goal) && (!query.kind || entry.kind === query.kind));
+      const filtered = scoped.filter((entry) => (!query.changeable || entry.change.changeable) && (!query.cursor || entry.at < query.cursor));
+      const page = filtered.slice(0, FOR_YOU_HISTORY_PAGE);
+      const goalsSeen = new Map<string, ForYouHistoryResponse['goals'][number]>();
+      for (const entry of all) {
+        const key = goalKey(entry);
+        if (key && !goalsSeen.has(key)) goalsSeen.set(key, { workspaceId: entry.workspace!.id, goalId: entry.goal!.id, title: entry.goal!.title });
+      }
+      const body: ForYouHistoryResponse = {
+        entries: page,
+        ...(filtered.length > page.length && page.length ? { nextCursor: page[page.length - 1]!.at } : {}),
+        changeableCount: scoped.filter((entry) => entry.change.changeable).length,
+        goals: [...goalsSeen.values()],
+      };
+      return c.json(body);
+    })
+    // Reopen: a changeable decision goes back to For you (an answer as its own item; a verdict or a
+    // hand-back is undone so its item asks again).
+    .post('/workspace/for-you/history/:actionId/reopen', paramZodValidator(forYouActionParamSchema), async (c) => {
+      if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) return c.json({ error: 'Only the user can reopen a decision.' }, 403);
+      const entry = await historyEntry(c.req.valid('param').actionId);
+      if (!entry) return c.json({ error: 'not in the history' }, 404);
+      if (!entry.change.changeable || entry.change.next !== 'reopen') return c.json({ error: entry.change.why || 'this can no longer change' }, 409);
+      const at = iso();
+      if ((entry.kind === 'try' || entry.kind === 'handback') && entry.workspace && entry.goal && entry.task) {
+        const cleared = deps.goalsStore.clearTaskDecision(entry.workspace.id, entry.goal.id, entry.task.projectId, entry.task.runId, entry.kind === 'try' ? 'tryVerdict' : 'handedBack', at);
+        if (!cleared) return c.json({ error: 'the task left the goal' }, 409);
+        if (entry.kind === 'handback') {
+          const manager = deps.managerStore.get(entry.workspace.id);
+          const text = `I am taking [[task:${entry.task.projectId}/${entry.task.runId}]] back; leave it to me for now.`;
+          const sent = await deps.sendGoalMessage?.(entry.workspace.id, entry.goal.id, text, undefined, [], false, manager?.inactive !== undefined);
+          if (!sent || (!('kind' in sent) && 'error' in sent)) deps.goalsStore.appendUserMessage(entry.workspace.id, entry.goal.id, text, at);
         }
       }
-      const attention = await deps.readAttention?.().catch(() => undefined) ?? { items: [] };
-      const body: ForYouResponse = buildForYou({ attention, goals, managers, since });
+      const line = forYouActionLine(contextOf(entry), 'reopen', {}, at, { replaces: entry.id });
+      appendFor(entry, line);
+      deps.onForYouChanged?.(entry.workspace?.id);
+      const body: ForYouHistoryActionResponse = { actionId: line.id, entry: (await historyEntry(entry.id)) ?? entry };
+      return c.json(body);
+    })
+    // Keep: after a Reopen, the earlier decision stands again; otherwise it stops being changeable.
+    .post('/workspace/for-you/history/:actionId/keep', paramZodValidator(forYouActionParamSchema), async (c) => {
+      if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) return c.json({ error: 'Only the user can keep a decision.' }, 403);
+      const entry = await historyEntry(c.req.valid('param').actionId);
+      if (!entry) return c.json({ error: 'not in the history' }, 404);
+      if (!entry.change.changeable) return c.json({ error: entry.change.why || 'this can no longer change' }, 409);
+      const at = iso();
+      if (entry.reopened && entry.workspace && entry.goal && entry.task) {
+        const { workspace, goal, task } = entry;
+        if (entry.kind === 'try' && entry.decision.verdict) {
+          deps.goalsStore.restoreTaskDecision(workspace.id, goal.id, task.projectId, task.runId,
+            { tryVerdict: { verdict: entry.decision.verdict, ...(entry.decision.note ? { note: entry.decision.note } : {}), at: entry.at } }, at);
+        } else if (entry.kind === 'handback' && entry.decision.need) {
+          deps.goalsStore.restoreTaskDecision(workspace.id, goal.id, task.projectId, task.runId, { handedBack: { need: entry.decision.need, at: entry.at } }, at);
+          const manager = deps.managerStore.get(workspace.id);
+          const text = `Please carry on with [[task:${task.projectId}/${task.runId}]] after all.`;
+          const sent = await deps.sendGoalMessage?.(workspace.id, goal.id, text, undefined, [], false, manager?.inactive !== undefined);
+          if (!sent || (!('kind' in sent) && 'error' in sent)) deps.goalsStore.appendUserMessage(workspace.id, goal.id, text, at);
+        }
+      }
+      const line = forYouActionLine(contextOf(entry), 'keep', {}, at, { replaces: entry.id });
+      appendFor(entry, line);
+      if (!entry.reopened) appendFor(entry, { type: 'closed', actionId: entry.id, at, why: 'kept' });
+      deps.onForYouChanged?.(entry.workspace?.id);
+      const body: ForYouHistoryActionResponse = { actionId: line.id, entry: (await historyEntry(entry.id)) ?? entry };
+      return c.json(body);
+    })
+    // A reopened answer, answered again: said in the goal's chat, logged as replacing the first.
+    .post('/workspace/for-you/history/:actionId/change', paramZodValidator(forYouActionParamSchema), jsonZodValidator(forYouChangeAnswerInputSchema), async (c) => {
+      if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) return c.json({ error: 'Only the user can change an answer.' }, 403);
+      const input = c.req.valid('json');
+      const entry = await historyEntry(c.req.valid('param').actionId);
+      if (!entry) return c.json({ error: 'not in the history' }, 404);
+      if (entry.kind !== 'ask' || !entry.reopened || !entry.workspace || !entry.goal) return c.json({ error: 'reopen this answer first' }, 409);
+      const manager = deps.managerStore.get(entry.workspace.id);
+      if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+      const at = iso();
+      const question = entry.decision.question ?? entry.title;
+      const text = `I am changing my answer to “${question}”: ${input.text}`;
+      const sent = await deps.sendGoalMessage?.(manager.id, entry.goal.id, text, undefined, [], false, manager.inactive !== undefined);
+      const messageId = sentId(sent);
+      if (!sent || (!('kind' in sent) && 'error' in sent)) deps.goalsStore.appendUserMessage(manager.id, entry.goal.id, text, at);
+      const line = forYouActionLine(contextOf(entry, input.device), 'ask', {
+        question,
+        ...(entry.decision.options ? { options: entry.decision.options } : {}),
+        ...(input.chosen ? { chosen: input.chosen } : {}),
+        text: input.text,
+        ...(messageId ? { messageId } : {}),
+      }, at, { replaces: entry.id });
+      appendFor(entry, line);
+      deps.onForYouChanged?.(entry.workspace.id);
+      const body: ForYouHistoryActionResponse = { actionId: line.id, entry: (await historyEntry(line.id)) ?? entry };
       return c.json(body);
     })
     // The user hands a branch's need or a failure back to the goal's manager (For you).
@@ -427,7 +603,11 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const sent = await deps.sendGoalMessage?.(manager.id, input.goalId, text, undefined, [], false, manager.inactive !== undefined);
       const messageId = sent && 'id' in sent && typeof sent.id === 'string' ? sent.id : undefined;
       if (!sent || (!('kind' in sent) && 'error' in sent)) deps.goalsStore.appendUserMessage(manager.id, input.goalId, text, at);
-      const body: ForYouHandBackResponse = { handedBack: updated.ref.handedBack!, ...(messageId ? { messageId } : {}) };
+      const actionId = input.forYou
+        ? recordForYou(forYouActionLine(input.forYou, 'handback', { need: input.need, ...(messageId ? { messageId } : {}) }, at,
+          { workspace: { id: manager.id, name: manager.name } }))
+        : undefined;
+      const body: ForYouHandBackResponse = { handedBack: updated.ref.handedBack!, ...(messageId ? { messageId } : {}), ...(actionId ? { actionId } : {}) };
       return c.json(body);
     })
     .post(
@@ -779,6 +959,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     .post(
       '/workspace/managers/:id/goals/:goalId/tasks/:projectId/:runId/preview-restart',
       paramZodValidator(goalTaskLinkParamSchema),
+      jsonZodValidator(goalPreviewRestartInputSchema),
       async (c) => {
         if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) {
           return c.json({ error: 'Only the user can restart a preview from For you.' }, 403);
@@ -796,7 +977,11 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const sent = await deps.sendGoalMessage?.(id, goalId, text, undefined, [], false, manager.inactive !== undefined);
         const messageId = sent && 'id' in sent && typeof sent.id === 'string' ? sent.id : undefined;
         if (!sent || (!('kind' in sent) && 'error' in sent)) deps.goalsStore.appendUserMessage(id, goalId, text, at);
-        const body: GoalPreviewRestartResponse = { previewReady: updated.ref.previewReady!, ...(messageId ? { messageId } : {}) };
+        const forYou = c.req.valid('json').forYou;
+        const actionId = forYou
+          ? recordForYou(forYouActionLine(forYou, 'restart', messageId ? { messageId } : {}, at, { workspace: { id: manager.id, name: manager.name } }))
+          : undefined;
+        const body: GoalPreviewRestartResponse = { previewReady: updated.ref.previewReady!, ...(messageId ? { messageId } : {}), ...(actionId ? { actionId } : {}) };
         return c.json(body);
       },
     )
@@ -826,7 +1011,12 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         // Said as the user, so the manager reads it on its turn; a paused workspace holds it for Resume.
         const sent = await deps.sendGoalMessage?.(id, goalId, text, undefined, [], false, manager.inactive !== undefined);
         if (!sent || (!('kind' in sent) && 'error' in sent)) deps.goalsStore.appendUserMessage(id, goalId, text, at);
-        const body: GoalResponse = { goal: summarize(manager, deps.goalsStore.get(id, goalId) ?? updated.goal, sources) };
+        const messageId = sentId(sent);
+        const actionId = input.forYou
+          ? recordForYou(forYouActionLine(input.forYou, 'try', { verdict: input.verdict, ...(note ? { note } : {}), ...(messageId ? { messageId } : {}) }, at,
+            { workspace: { id: manager.id, name: manager.name } }))
+          : undefined;
+        const body: GoalTryVerdictResponse = { goal: summarize(manager, deps.goalsStore.get(id, goalId) ?? updated.goal, sources), ...(actionId ? { actionId } : {}) };
         return c.json(body);
       },
     )

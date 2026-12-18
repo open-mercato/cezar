@@ -6,6 +6,7 @@ import { runnerSchema } from './runners.ts';
 import { runArtifactKindSchema } from './artifacts.ts';
 import { questionAboutSchema, questionCardReplaces, questionPreviewSchema, questionPrEndedSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
 import { taskStateSchema } from './task-state.ts';
+import { forYouActionContextSchema } from './for-you-history.ts';
 import { githubMergeMethodSchema, githubMergeOutcomeSchema } from './github.ts';
 
 /**
@@ -1052,10 +1053,15 @@ export const managerActionDecisionInputSchema = z.object({
   proposalChoice: managerGoalProposalChoiceSchema.optional(),
   /** With `dismiss`: only when the card's pull request is no longer open, else `409`. */
   onlyIfStale: z.boolean().optional(),
+  /** Sent from For you: the decision is logged in its history (spec 2026-12-18-for-you-history). */
+  forYou: forYouActionContextSchema.optional(),
 });
 export type ManagerActionDecisionInput = z.infer<typeof managerActionDecisionInputSchema>;
 
 export const managerOkResponseSchema = z.object({ ok: z.literal(true) });
+/** The decision's `{ ok }`, with the For you history action when For you sent it. */
+export const managerActionDecisionResponseSchema = managerOkResponseSchema.extend({ actionId: z.string().optional() });
+export type ManagerActionDecisionResponse = z.infer<typeof managerActionDecisionResponseSchema>;
 
 /**
  * The header `cez-manager` sends with its turn's `CEZ_MANAGER_TURN_TOKEN`. The server maps it to that turn's

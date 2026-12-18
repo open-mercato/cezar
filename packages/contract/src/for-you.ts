@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { attentionItemSchema } from './attention.ts';
+import { forYouActionContextSchema } from './for-you-history.ts';
 import { goalHandedBackSchema, goalPreviewReadySchema, goalTryItSchema } from './goals.ts';
 
 /**
@@ -46,6 +47,10 @@ export const forYouItemSchema = z.object({
   previewReady: goalPreviewReadySchema.optional(),
   /** Set when the goal's manager can take it over (`POST /workspace/for-you/hand-back`). */
   handBack: forYouHandBackNeedSchema.optional(),
+  /** Put back from the history (spec 2026-12-18-for-you-history): the action it reopens. */
+  reopenedFrom: z.object({ actionId: z.string(), at: z.string(), what: z.string() }).optional(),
+  /** A reopened `ask`: the options it had, answered again through the history's change route. */
+  options: z.array(z.string()).optional(),
 });
 export type ForYouItem = z.infer<typeof forYouItemSchema>;
 
@@ -67,6 +72,8 @@ export const forYouResponseSchema = z.object({
     goalsDone: z.number().int().nonnegative(),
     goalsMoving: z.number().int().nonnegative(),
   }),
+  /** The history's door: what the user did today, and how much of it can still change. */
+  history: z.object({ today: z.number().int().nonnegative(), changeable: z.number().int().nonnegative() }),
 });
 export type ForYouResponse = z.infer<typeof forYouResponseSchema>;
 
@@ -77,6 +84,7 @@ export const forYouHandBackInputSchema = z.object({
   projectId: z.string().min(1).max(200),
   runId: z.string().min(1).max(200),
   need: forYouHandBackNeedSchema,
+  forYou: forYouActionContextSchema.optional(),
 });
 export type ForYouHandBackInput = z.infer<typeof forYouHandBackInputSchema>;
 
@@ -84,13 +92,17 @@ export const forYouHandBackResponseSchema = z.object({
   handedBack: goalHandedBackSchema,
   /** The goal-chat message that asked the manager, when it was sent. */
   messageId: z.string().optional(),
+  actionId: z.string().optional(),
 });
 export type ForYouHandBackResponse = z.infer<typeof forYouHandBackResponseSchema>;
 
 /** `POST …/goals/:goalId/tasks/:projectId/:runId/preview-restart` (user only). */
+export const goalPreviewRestartInputSchema = z.object({ forYou: forYouActionContextSchema.optional() });
+export type GoalPreviewRestartInput = z.infer<typeof goalPreviewRestartInputSchema>;
 export const goalPreviewRestartResponseSchema = z.object({
   previewReady: goalPreviewReadySchema,
   messageId: z.string().optional(),
+  actionId: z.string().optional(),
 });
 export type GoalPreviewRestartResponse = z.infer<typeof goalPreviewRestartResponseSchema>;
 

@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { forYouActionContextSchema } from './for-you-history.ts';
+
 /**
  * The Questions inbox (spec `.ai/specs/2026-11-17-questions-inbox.md`): every open question from
  * managers (`CEZ:ASK` decision cards) and tasks (ask cards) in one list, with the reason each one
@@ -400,9 +402,11 @@ export const answerQuestionInputSchema = z.strictObject({
   text: z.string().trim().min(1).max(100_000),
   /** A manager's card whose manager is inactive: the user confirmed reactivating it (spec 2026-11-19-manager-deactivate). */
   reactivate: z.literal(true).optional(),
+  /** Sent from For you: the answer is logged in its history (spec 2026-12-18-for-you-history). */
+  forYou: forYouActionContextSchema.optional(),
 });
 export type AnswerQuestionInput = z.infer<typeof answerQuestionInputSchema>;
-export const questionMutationResponseSchema = z.object({ ok: z.literal(true), item: questionItemSchema });
+export const questionMutationResponseSchema = z.object({ ok: z.literal(true), item: questionItemSchema, actionId: z.string().optional() });
 export type QuestionMutationResponse = z.infer<typeof questionMutationResponseSchema>;
 
 export const taskReviewPublicationSchema = z.object({

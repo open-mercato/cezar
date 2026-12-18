@@ -6,6 +6,8 @@ import {
   GOAL_CHECKLIST_REMOVED,
   MANAGER_TURN_TOKEN_HEADER,
   type AttentionResponse,
+  type ForYouHistoryActionResponse,
+  type ForYouHistoryResponse,
   type ForYouResponse,
   type GoalDetailResponse,
   type ManagerMessagesResponse,
@@ -197,8 +199,8 @@ describe('For you signals', () => {
       const listed = (await forYou()).items.find((item) => item.kind === 'restart');
       expect(listed).toMatchObject({ title: 'Preview with the new search box', goal: { id: goal, title: 'Faster search' }, task: { runId: task.runId } });
 
-      expect((await request(taskPath('/preview-restart'), { method: 'POST', token: 'any-turn-token' })).status).toBe(403);
-      expect((await request(taskPath('/preview-restart'), { method: 'POST' })).status).toBe(200);
+      expect((await request(taskPath('/preview-restart'), { body: {}, token: 'any-turn-token' })).status).toBe(403);
+      expect((await request(taskPath('/preview-restart'), { body: {} })).status).toBe(200);
       await vi.waitFor(async () => expect((await goalMessages()).some((message) => message.kind === 'user' && message.text.startsWith('Restart the preview for'))).toBe(true));
       const after = await forYou();
       expect(after.items.some((item) => item.kind === 'restart')).toBe(false);
@@ -207,7 +209,67 @@ describe('For you signals', () => {
       expect((await cli(['goal', 'task', 'try', task.runId, '--target', '/ws/search'])).code).toBe(0);
       expect((await taskTry())?.previewReady).toBeUndefined();
       expect((await forYou()).items.map((item) => item.kind)).toContain('try');
-      expect((await request(taskPath('/preview-restart'), { method: 'POST' })).status).toBe(409);
+      expect((await request(taskPath('/preview-restart'), { body: {} })).status).toBe(409);
+    });
+
+    // Spec 2026-12-18-for-you-history: an action from For you is logged, reopened, kept, and settles as the work moves on.
+    it('logs a Try it verdict from For you, reopens it into For you, keeps it, and settles it on a new Try it', async () => {
+      const forYou = async () => (await (await request('/workspace/for-you')).json()) as ForYouResponse;
+      const history = async (query = '') => (await (await request(`/workspace/for-you/history${query}`)).json()) as ForYouHistoryResponse;
+      expect((await cli(['goal', 'task', 'try', task.runId, '--target', '/ws/search', '--label', 'Open search'])).code).toBe(0);
+      const item = (await forYou()).items.find((entry) => entry.kind === 'try')!;
+      const context = { itemKey: item.key, title: item.title, device: 'phone', workspace: { id: workspace, name: 'Shop' }, goal: { id: goal, title: 'Faster search' }, task };
+      const sent = await verdict({ verdict: 'not-yet', note: 'Still slow on long queries', forYou: context });
+      const { actionId } = (await sent.json()) as { actionId?: string };
+      expect(actionId).toMatch(/^act_/);
+
+      const logged = await history();
+      expect(logged.entries).toHaveLength(1);
+      expect(logged.entries[0]).toMatchObject({ id: actionId, kind: 'try', device: 'phone', decision: { verdict: 'not-yet', note: 'Still slow on long queries' }, change: { changeable: true, next: 'reopen' } });
+      expect(logged.changeableCount).toBe(1);
+      expect(logged.goals).toEqual([{ workspaceId: workspace, goalId: goal, title: 'Faster search' }]);
+      expect((await forYou()).history).toMatchObject({ today: 1, changeable: 1 });
+      expect((await forYou()).items.some((entry) => entry.kind === 'try')).toBe(false);
+
+      expect((await request(`/workspace/for-you/history/${actionId}/reopen`, { body: {}, token: 'any-turn-token' })).status).toBe(403);
+      const reopened = await request(`/workspace/for-you/history/${actionId}/reopen`, { body: {} });
+      expect(reopened.status).toBe(200);
+      expect(((await reopened.json()) as ForYouHistoryActionResponse).entry).toMatchObject({ reopened: true, change: { next: 'keep' } });
+      expect((await taskTry())?.tryVerdict).toBeUndefined();
+      expect((await forYou()).items.find((entry) => entry.kind === 'try')?.reopenedFrom).toMatchObject({ actionId });
+
+      expect((await request(`/workspace/for-you/history/${actionId}/keep`, { body: {} })).status).toBe(200);
+      expect((await taskTry())?.tryVerdict).toMatchObject({ verdict: 'not-yet', note: 'Still slow on long queries' });
+      expect((await forYou()).items.some((entry) => entry.kind === 'try')).toBe(false);
+      expect((await history()).entries[0]).toMatchObject({ change: { changeable: true, next: 'reopen' } });
+      expect((await history()).entries[0]?.reopened).toBeUndefined();
+
+      // The manager's new Try it moves it on: settled, with the new preview as its outcome.
+      expect((await cli(['goal', 'task', 'try', task.runId, '--target', '/ws/search', '--label', 'Faster search box'])).code).toBe(0);
+      const settled = (await history()).entries[0]!;
+      expect(settled.change).toMatchObject({ changeable: false, why: 'Moved on: a new Try it' });
+      expect(settled.outcomes).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'preview', state: 'ready', label: 'Faster search box' })]));
+      expect((await history('?changeable=true')).entries).toEqual([]);
+      expect((await request(`/workspace/for-you/history/${actionId}/reopen`, { body: {} })).status).toBe(409);
+    });
+
+    it('logs a hand-back, and a reopen takes it back from the manager', async () => {
+      const context = { itemKey: `branch:${workspace}/${goal}/${task.projectId}/${task.runId}`, title: 'Search results load fast', workspace: { id: workspace, name: 'Shop' }, goal: { id: goal, title: 'Faster search' }, task };
+      const res = await request('/workspace/for-you/hand-back', { body: { workspaceId: workspace, goalId: goal, ...task, need: 'fix-checks', forYou: context } });
+      const { actionId } = (await res.json()) as { actionId: string };
+      const entry = async () => ((await (await request('/workspace/for-you/history')).json()) as ForYouHistoryResponse).entries.find((candidate) => candidate.id === actionId);
+      expect(await entry()).toMatchObject({ kind: 'handback', decision: { need: 'fix-checks' }, change: { changeable: true } });
+      expect((await request(`/workspace/for-you/history/${actionId}/reopen`, { body: {} })).status).toBe(200);
+      expect((await taskTry())?.handedBack).toBeUndefined();
+      await vi.waitFor(async () => expect((await goalMessages()).some((message) => message.kind === 'user' && message.text.includes('back; leave it to me'))).toBe(true));
+      expect(await entry()).toMatchObject({ reopened: true });
+    });
+
+    it('records nothing for a request without For you context', async () => {
+      expect((await cli(['goal', 'task', 'try', task.runId, '--target', '/ws/search'])).code).toBe(0);
+      const res = await verdict({ verdict: 'good' });
+      expect(((await res.json()) as { actionId?: string }).actionId).toBeUndefined();
+      expect(((await (await request('/workspace/for-you/history')).json()) as ForYouHistoryResponse).entries).toEqual([]);
     });
 
     it('hands a task back to the manager: said in the chat and recorded on the task', async () => {

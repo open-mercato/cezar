@@ -5,10 +5,12 @@
 import {
   branchesNeedingYou,
   FOR_YOU_RANK,
+  forYouActionVerb,
   parseQuestionKey,
   reviewDraftPreview,
   type AttentionItem,
   type AttentionResponse,
+  type ForYouHistoryEntry,
   type ForYouItem,
   type ForYouResponse,
   type GoalSummary,
@@ -26,6 +28,9 @@ export interface ForYouInput {
   goals: readonly ForYouGoal[];
   managers: ReadonlyArray<{ id: string; name: string }>;
   since: string;
+  /** The history, newest first: reopened entries come back, and its counts feed the quiet line. */
+  history?: readonly ForYouHistoryEntry[];
+  now?: Date;
 }
 
 const LIVE = new Set<GoalTaskEntry['taskState']>(['in_progress', 'queued']);
@@ -159,6 +164,31 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
     }
   }
 
+  // Reopened from the history (spec 2026-12-18-for-you-history): an answer comes back as its own
+  // item; a try or hand-back came back above when reopening cleared its verdict or hand-back.
+  for (const entry of input.history ?? []) {
+    if (!entry.reopened) continue;
+    const what = `${forYouActionVerb(entry)}${entry.decision.text && !entry.decision.chosen ? `: ${entry.decision.text}` : ''}`;
+    const reopenedFrom = { actionId: entry.id, at: entry.at, what };
+    const existing = items.find((item) => item.key === entry.itemKey);
+    if (existing) {
+      existing.reopenedFrom = reopenedFrom;
+      continue;
+    }
+    if (entry.kind !== 'ask') continue;
+    items.push({
+      key: `reopen:${entry.id}`,
+      kind: 'ask',
+      title: entry.decision.question ?? entry.title,
+      since: entry.at,
+      ...(entry.workspace ? { workspace: entry.workspace } : {}),
+      ...(entry.goal ? { goal: entry.goal } : {}),
+      ...(entry.source ? { source: entry.source } : {}),
+      reopenedFrom,
+      options: entry.decision.options ?? [],
+    });
+  }
+
   items.sort((a, b) => FOR_YOU_RANK[a.kind] - FOR_YOU_RANK[b.kind] || a.since.localeCompare(b.since));
 
   const live = new Set<string>();
@@ -186,5 +216,14 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
     items,
     moving: { running: live.size, retrying },
     briefing: { since: input.since, merged: [...merged.values()], goalsDone, goalsMoving },
+    history: historyCounts(input.history ?? [], input.now ?? new Date()),
+  };
+}
+
+function historyCounts(entries: readonly ForYouHistoryEntry[], now: Date): ForYouResponse['history'] {
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  return {
+    today: entries.filter((entry) => Date.parse(entry.at) >= start).length,
+    changeable: entries.filter((entry) => entry.change.changeable && !entry.reopened).length,
   };
 }

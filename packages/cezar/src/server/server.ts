@@ -74,6 +74,7 @@ import {
   managerGoalTaskInputSchema,
   managerCancelTaskInputSchema,
   managerFailureCallInputSchema,
+  type ManagerActionDecisionResponse,
   type ManagerFailureCallResponse,
   managerRetryTaskInputSchema,
   managerSwitchTaskInputSchema,
@@ -96,6 +97,7 @@ import {
   workspaceLayoutsSchema,
 } from '@open-mercato/cezar-contract';
 import { describeAction, ManagerEngine, MANAGER_INACTIVE, type ManagerEngineDeps } from '../managers/engine.ts';
+import { answerDecision, forYouActionLine, ForYouActionLog } from '../managers/for-you-history.ts';
 import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
@@ -10887,6 +10889,9 @@ export function createAppParts(deps: ServerDeps) {
     announce: () => workspaceEvents.emit('attention-change', {}),
   });
   const attentionChanged = () => announcer.changed();
+  // For you history (spec 2026-12-18-for-you-history): the action routes append, the history reads.
+  const forYouLog = new ForYouActionLog();
+  const forYouWorkspace = (id: string | undefined) => (id && managerStore.get(id) ? id : undefined);
   // A snooze end or a dismissal's TTL has no event of its own: one timer for the soonest, so the
   // badge and a phone hear it.
   let snoozeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -10976,14 +10981,25 @@ export function createAppParts(deps: ServerDeps) {
   const questionsRoutes = new Hono()
     .get('/workspace/questions', async (c) => c.json(await questionInbox.list({ reconcileReviews: true })))
     .post('/workspace/questions/:key/answer', paramZodValidator(questionKeyParamSchema), jsonZodValidator(answerQuestionInputSchema), async (c) => {
-      const { text, reactivate } = c.req.valid('json');
+      const { text, reactivate, forYou } = c.req.valid('json');
       const key = c.req.valid('param').key;
-      if (reviewPublishChoice(text)) {
-        const card = (await questionInbox.list()).open.find((item) => item.key === key || item.linked?.key === key);
-        if (reviewChoiceNeedsChat(text, card?.preview)) return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
-      }
+      const card = reviewPublishChoice(text) || forYou ? (await questionInbox.list()).open.find((item) => item.key === key || item.linked?.key === key) : undefined;
+      if (reviewPublishChoice(text) && reviewChoiceNeedsChat(text, card?.preview)) return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
+      const at = new Date().toISOString();
       const result = await questionInbox.answer(c.req.valid('param').key, text, { reactivate: reactivate === true });
-      return result.ok ? c.json({ ok: true as const, item: result.item }) : c.json({ error: result.error }, result.status);
+      if (!result.ok) return c.json({ error: result.error }, result.status);
+      let actionId: string | undefined;
+      if (forYou) {
+        const { kind, decision } = answerDecision(text, card);
+        // The goal-chat message that carried the answer: tasks its turn starts cite it.
+        const said = forYou.workspace && forYou.goal && managerStore.get(forYou.workspace.id)
+          ? goalsStore.allMessages(forYou.workspace.id, forYou.goal.id).filter((message) => message.kind === 'user' && message.at >= at).at(-1)
+          : undefined;
+        const line = forYouActionLine(forYou, kind, { ...decision, ...(said ? { messageId: said.id } : {}) }, at);
+        forYouLog.append(forYouWorkspace(line.workspace?.id), [line]);
+        actionId = line.id;
+      }
+      return c.json({ ok: true as const, item: result.item, ...(actionId ? { actionId } : {}) });
     })
     .post('/workspace/questions/:key/dismiss', paramZodValidator(questionKeyParamSchema), async (c) => {
       const result = await questionInbox.dismiss(c.req.valid('param').key);
@@ -11244,7 +11260,7 @@ export function createAppParts(deps: ServerDeps) {
     // The one route that performs a proposal. The agent's tools below can only create them.
     .post('/workspace/managers/:id/actions/:actionId/decision', paramZodValidator(managerActionParamSchema), jsonZodValidator(managerActionDecisionInputSchema), async (c) => {
       const { id, actionId } = c.req.valid('param');
-      const { decision, onlyIfStale, choice, proposalChoice, mergeMethod, mergeHeadSha, mergePrUrl } = c.req.valid('json');
+      const { decision, onlyIfStale, choice, proposalChoice, mergeMethod, mergeHeadSha, mergePrUrl, forYou } = c.req.valid('json');
       const message = managerStore.message(id, actionId);
       if (message?.kind === 'action' && message.action.type === 'merge-pr' && decision === 'approve') {
         if (!await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
@@ -11256,8 +11272,13 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: 'The merge proposal changed. Open the latest card.' }, 409);
         }
       }
+      const decidedAt = new Date().toISOString();
       const outcome = await managerEngine.decide(id, actionId, decision, { sid: deviceSid(c.req.header('x-cezar-sid')) }, onlyIfStale === true, choice, proposalChoice, mergeMethod);
-      return 'error' in outcome ? c.json({ error: outcome.error }, outcome.status) : c.json(outcome);
+      if ('error' in outcome) return c.json({ error: outcome.error }, outcome.status);
+      const line = forYou ? forYouActionLine(forYou, 'approve', { decision }, decidedAt) : undefined;
+      if (line) forYouLog.append(forYouWorkspace(line.workspace?.id), [line]);
+      const body: ManagerActionDecisionResponse = { ...outcome, ...(line ? { actionId: line.id } : {}) };
+      return c.json(body);
     })
     // A merge card's Resolve conflicts: continues the PR's task or starts one; the user's click only.
     .post('/workspace/managers/:id/actions/:actionId/resolve-conflicts', paramZodValidator(managerActionParamSchema), jsonZodValidator(managerResolveConflictsInputSchema), async (c) => {
@@ -11793,6 +11814,11 @@ export function createAppParts(deps: ServerDeps) {
   }));
   const goalsRoutes = goalsRoutinesRoutes({
     attentionSkips,
+    forYouLog,
+    onForYouChanged: (workspaceId) => {
+      attentionChanged();
+      workspaceEvents.emit('goal-change', workspaceId ? { managerId: workspaceId } : {});
+    },
     readAttention: () => attention.list(),
     withStoredDrafts: (managerId, messages) => managerEngine.withStoredDrafts(managerId, messages),
     reconcileReviewAsks: (managerId, goalId, messages) => reviewQuestions.messages({ managerId, goalId }, messages),
