@@ -7783,7 +7783,9 @@ export function classifyPrTaskKind(
 
 /**
  * The newest reusable review or fix task for a PR in this project. A review continues only a
- * review-workflow task, never the implementation task that opened the PR, and the reverse.
+ * review-workflow or read-only (`enforceReadOnly`) task, never the implementation task that opened
+ * the PR. A fix continues only a task that can push: never a read-only, review-workflow or
+ * review-titled one (`isReviewRun`, as `resolveOwnerRun`).
  */
 export function findExistingPrTask(
   runs: readonly RunRecord[],
