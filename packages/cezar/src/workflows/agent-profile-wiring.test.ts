@@ -44,6 +44,9 @@ describe('RunManager agent-profile resolution', () => {
     // A cockpit task's own address must not leak into the zero-config env these tests pin.
     vi.stubEnv('CEZ_API_URL', undefined);
     vi.stubEnv('CEZ_BIN', undefined);
+    // Host config an agent inherits (CEZ_* rides through): a suite run inside a task with it on
+    // must still see the zero-config env pinned below.
+    vi.stubEnv('CEZ_AGENT_OTEL_CONTEXT', undefined);
     home = mkdtempSync(join(realpathSync(tmpdir()), 'cez-profile-wiring-home-'));
     repoRoot = mkdtempSync(join(realpathSync(tmpdir()), 'cez-profile-wiring-repo-'));
     process.env.CEZ_HOME = home;
@@ -288,6 +291,26 @@ describe('RunManager agent-profile resolution', () => {
     ]);
     expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
     expect(env.CODEX_HOME).toBeUndefined();
+  });
+
+  it('labels the agent\'s own telemetry with the run only when CEZ_AGENT_OTEL_CONTEXT is on', async () => {
+    const run = newRun();
+    store.updateRun(run.id, {
+      issueNumber: 612,
+      branch: 'cez/612-sync',
+      automation: { automationId: 'a', automationRevision: 1, receiptId: 'r', event: 'issue.labeled', githubUrl: 'https://github.com/acme/loyai/issues/612' },
+    });
+    const off = await seam().agentEnvForStep(run.id, 'codex');
+    expect(off.env.OTEL_RESOURCE_ATTRIBUTES).toBeUndefined();
+    vi.stubEnv('CEZ_AGENT_OTEL_CONTEXT', '1');
+    const on = await (manager as unknown as { agentEnvForStep(id: string, b: 'codex', o: { stepId: string }): Promise<{ env: Record<string, string> }> })
+      .agentEnvForStep(run.id, 'codex', { stepId: 'work' });
+    expect(on.env.OTEL_RESOURCE_ATTRIBUTES).toBe(
+      `cezar.task_id=${run.id},cezar.repo=acme/loyai,cezar.issue=612,cezar.workflow=quick-task,cezar.step=work,cezar.branch=cez/612-sync`,
+    );
+    // The curated env hands it to the child: an explicit per-launch value, not a host var.
+    expect(buildChildEnv({ backend: 'codex', extraEnv: on.env, source: { PATH: '/bin' } }).OTEL_RESOURCE_ATTRIBUTES)
+      .toBe(on.env.OTEL_RESOURCE_ATTRIBUTES);
   });
 
   it('every CEZ_* key a run hands its agent is one the test suite drops at load', async () => {

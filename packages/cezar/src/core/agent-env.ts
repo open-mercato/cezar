@@ -337,7 +337,7 @@ function matchesPrefix(name: string, prefixes: readonly string[]): boolean {
 }
 
 /** Case-insensitive read of `source` — a win32 fixture may spell it `Path`. */
-function readVar(source: NodeJS.ProcessEnv, name: string): string | undefined {
+export function readVar(source: NodeJS.ProcessEnv, name: string): string | undefined {
   const direct = source[name];
   if (direct !== undefined) return direct;
   const upper = name.toUpperCase();
@@ -348,7 +348,7 @@ function readVar(source: NodeJS.ProcessEnv, name: string): string | undefined {
 }
 
 /** An opt-in toggle is on unless it is absent/empty/`0`/`false`. */
-function isTruthy(value: string | undefined): boolean {
+export function isTruthy(value: string | undefined): boolean {
   if (value === undefined) return false;
   const v = value.trim().toLowerCase();
   return v !== '' && v !== '0' && v !== 'false';
