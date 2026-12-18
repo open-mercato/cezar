@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArchiveIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, EllipsisIcon, FolderInputIcon, GitPullRequestCreateArrowIcon, GitPullRequestDraftIcon, MessageSquareIcon, RefreshCwIcon, SquareIcon, Trash2Icon } from 'lucide-react'
-import { Fragment, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
+import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
 
 import { archiveProjectRun, cancelProjectRun, getConfig, getRun } from '@/api/client'
 import { goalQueryKeys } from '@/api/goals'
@@ -54,8 +54,20 @@ const OPENING_MS = 3 * 60_000
 const notify = () => { for (const listener of listeners) listener() }
 
 export function markOpeningPr(task: Pick<GoalTask, 'projectId' | 'runId'>, at = Date.now()): void {
-  opening.set(taskKey(task), at)
+  const key = taskKey(task)
+  opening.set(key, at)
   notify()
+  // Expire on a timer too: an idle goal renders nothing that would notice the deadline.
+  setTimeout(() => {
+    if (opening.get(key) !== at) return
+    opening.delete(key)
+    notify()
+  }, Math.max(0, at + OPENING_MS - Date.now()) + 1)
+}
+
+/** A Create PR that never reached the agent: its row offers Create PR again at once. */
+export function clearOpeningPr(task: Pick<GoalTask, 'projectId' | 'runId'>): void {
+  if (opening.delete(taskKey(task))) notify()
 }
 
 /** Whether a Create PR is in flight for this branch; it ends with the PR or after a few minutes. */
@@ -218,7 +230,7 @@ export function GoalBranchMenu(props: BranchMenuProps) {
   )
 }
 
-export type GitAgent = { blocked?: string | undefined; pending: boolean; send: (label: string, prompt: string) => void; baseBranch?: string | undefined }
+export type GitAgent = { blocked?: string | undefined; pending: boolean; send: (label: string, prompt: string, onFailed?: () => void) => void; baseBranch?: string | undefined }
 
 function BranchMenuBody(props: BranchMenuProps & { phone: boolean; close: () => void; onDelete: () => void }) {
   const run = useBranchRun(props.task).data
@@ -236,10 +248,14 @@ function WithAgent({ run, ...props }: BranchMenuProps & { run: ApiRun; phone: bo
     blocked,
     pending: agent.isPending,
     baseBranch: run.baseBranch,
-    send: (label, prompt) => {
+    send: (label, prompt, onFailed) => {
       void agent.send(prompt).then((failure) => {
-        if (failure) toast(failure, { tone: 'danger' })
-        else toast(`${label}: sent to the task.`)
+        if (!failure) return toast(`${label}: sent to the task.`)
+        onFailed?.()
+        toast(failure, { tone: 'danger' })
+      }, (error: unknown) => {
+        onFailed?.()
+        toast(error instanceof Error ? error.message : String(error), { tone: 'danger' })
       })
     },
   }
@@ -284,7 +300,7 @@ export function BranchMenuItems({ task, workspaceId, goalId, open, onClosed, oth
       case 'create-pr':
       case 'create-draft-pr':
         markOpeningPr(task)
-        git.send(command === 'create-pr' ? 'Create PR' : 'Create draft PR', createPrPrompt(command === 'create-draft-pr', git.baseBranch))
+        git.send(command === 'create-pr' ? 'Create PR' : 'Create draft PR', createPrPrompt(command === 'create-draft-pr', git.baseBranch), () => clearOpeningPr(task))
         return
       case 'update-branch':
         git.send('Update branch', updateBranchPrompt(git.baseBranch))
@@ -426,9 +442,17 @@ export function branchDeleteText(task: Pick<GoalTask, 'branch' | 'prNumber' | 'p
 /** Delete, by the row's project: the task page's cleanup path behind a confirm that names the branch. */
 function BranchDeleteDialog({ task, workspaceId, goalId, open, onClosed, onDone }: BranchMenuProps & { onDone: () => void }) {
   const queryClient = useQueryClient()
-  const run = useBranchRun(task).data
+  const runQuery = useBranchRun(task)
+  const run = runQuery.data
   const pr = useReferenceStatus('PR', task.prNumber, task.projectId)
   const config = useQuery({ queryKey: ['new-view', 'branch-config', task.projectId], queryFn: ({ signal }) => getConfig({ signal }, task.projectId) })
+  // Without the run there is nothing to delete: say so and let Delete… open again.
+  const failed = !run && runQuery.isError
+  useEffect(() => {
+    if (!failed) return
+    toast(runQuery.error instanceof Error ? `Could not load the task: ${runQuery.error.message}` : 'Could not load the task.', { tone: 'danger' })
+    onDone()
+  }, [failed]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!run) return null
   const lifecycle = deleteRunsCleanup(run, config.data?.worktreeLifecycle)
   return (

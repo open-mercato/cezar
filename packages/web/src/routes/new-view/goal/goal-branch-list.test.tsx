@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GoalTask } from './goal-data'
 import { branchNeed } from './goal-branch-action'
 import { GoalBranchList, groupGoalBranches, openGoalBranches } from './goal-branch-list'
-import { branchDeleteText, branchMenuEntries } from './goal-branch-menu'
+import { branchDeleteText, branchMenuEntries, markOpeningPr } from './goal-branch-menu'
 
 const mocks = vi.hoisted(() => ({
   archive: vi.fn(),
@@ -17,6 +17,12 @@ const mocks = vi.hoisted(() => ({
   send: vi.fn(),
   terminal: false,
   getRunTerminal: vi.fn(),
+  askArgs: vi.fn(),
+  toast: vi.fn(),
+}))
+vi.mock('@/components/ui/toaster', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/ui/toaster')>()),
+  toast: mocks.toast,
 }))
 vi.mock('@/api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/client')>()),
@@ -35,7 +41,7 @@ vi.mock('@/routes/task-thread/use-run-actions', async (importOriginal) => ({
   deleteTaskRun: mocks.deleteTaskRun,
 }))
 vi.mock('@/routes/task-thread/ask-answer', () => ({
-  useAskAnswer: () => ({ mode: 'live', providerPending: false, blockedBy: undefined, reason: undefined, isPending: false, error: undefined, send: mocks.send }),
+  useAskAnswer: (...args: unknown[]) => (mocks.askArgs(...args), { mode: 'live', providerPending: false, blockedBy: undefined, reason: undefined, isPending: false, error: undefined, send: mocks.send }),
 }))
 
 const at = (minute: number) => `2026-12-04T09:${String(minute).padStart(2, '0')}:00.000Z`
@@ -51,6 +57,8 @@ beforeEach(() => {
   mocks.deleteTaskRun.mockReset().mockResolvedValue({ kind: 'deleted' })
   mocks.send.mockReset().mockResolvedValue(undefined)
   mocks.terminal = false
+  mocks.askArgs.mockReset()
+  mocks.toast.mockReset()
   mocks.getRunTerminal.mockReset().mockResolvedValue({ available: true, sessions: [] })
 })
 afterEach(cleanup)
@@ -203,6 +211,8 @@ describe('GoalBranchList (item-879fef)', () => {
     fireEvent.click(update)
     await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1))
     expect(mocks.send.mock.calls[0]![0]).toMatch(/main/)
+    // The git step goes to that row's own run, in its own project.
+    expect(mocks.askArgs).toHaveBeenCalledWith(expect.objectContaining({ id: 'done', baseBranch: 'main' }), 'alpha', 'git_step')
   })
 
   it('Go to the message hands the task’s starting message (the last of its turn) to the page', async () => {
@@ -225,6 +235,28 @@ describe('GoalBranchList (item-879fef)', () => {
     expect(row.querySelector('[data-slot="goal-branch-ref"]')).toBeNull()
   })
 
+  it('a Create PR that never reached the agent offers Create PR again at once (#2924 review)', async () => {
+    mocks.send.mockResolvedValue('The agent cannot be reached')
+    renderList([task('nopr-fail', { branch: 'cez/nopr-fail', status: 'done', taskState: 'done', hasBranchChanges: true })])
+    const row = document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!
+    fireEvent.click(within(await openMenu(row)).getByRole('menuitem', { name: /^Create PR/ }))
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('The agent cannot be reached', { tone: 'danger' }))
+    expect(row.querySelector('[data-slot="goal-branch-opening-pr"]')).toBeNull()
+    expect(row.querySelector('[data-slot="goal-branch-ref"]')?.textContent).toBe('cez/nopr-fail')
+    const again = within(await openMenu(row)).getByRole('menuitem', { name: /^Create PR/ })
+    expect(again.getAttribute('aria-disabled')).toBeNull()
+  })
+
+  it('Opening PR… ends on its own when no PR shows up, even with nothing re-rendering (#2924 review)', async () => {
+    const quiet = task('nopr-idle', { branch: 'cez/nopr-idle', status: 'done', taskState: 'done', hasBranchChanges: true })
+    markOpeningPr(quiet, Date.now() - 3 * 60_000 + 150)
+    renderList([quiet])
+    const row = document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!
+    expect(row.querySelector('[data-slot="goal-branch-opening-pr"]')?.textContent).toBe('Opening PR…')
+    await waitFor(() => expect(row.querySelector('[data-slot="goal-branch-opening-pr"]')).toBeNull(), { timeout: 2_000 })
+    expect(row.querySelector('[data-slot="goal-branch-ref"]')?.textContent).toBe('cez/nopr-idle')
+  })
+
   it('a finished task archives by its own project and leaves the open branch', async () => {
     const onClosed = vi.fn()
     renderList([task('done', { branch: 'cez/done', status: 'done', taskState: 'done', hasBranchChanges: true })], 'alpha/done', { onClosed })
@@ -243,6 +275,23 @@ describe('GoalBranchList (item-879fef)', () => {
     expect(mocks.deleteTaskRun).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: /Delete/ }))
     await waitFor(() => expect(mocks.deleteTaskRun).toHaveBeenCalledWith(expect.objectContaining({ id: 'done' }), 'alpha'))
+  })
+
+  it('Delete… whose task cannot be read says so and opens again (#2924 review)', async () => {
+    mocks.getRun.mockRejectedValue(new Error('offline'))
+    renderList([task('gone', { branch: 'cez/gone', status: 'done', taskState: 'done', hasBranchChanges: true })])
+    const row = document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!
+    const pick = async () => {
+      fireEvent.pointerDown(row.querySelector('[data-slot="goal-branch-menu"]')!, { button: 0, ctrlKey: false })
+      fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: /Delete/ }))
+    }
+    await pick()
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('Could not load the task: offline', { tone: 'danger' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    // Delete… is not stuck: the next pick asks again.
+    mocks.getRun.mockReset().mockImplementation(async (id: string) => ({ id, title: `Task ${id}`, task: `Task ${id}`, status: 'done', worktreePath: '/wt', baseBranch: 'main', steps: [] }))
+    await pick()
+    expect(await screen.findByRole('alertdialog', { name: 'Delete “Task gone”?' })).toBeTruthy()
   })
 
   it('Move to another goal hands the row’s task over', async () => {
