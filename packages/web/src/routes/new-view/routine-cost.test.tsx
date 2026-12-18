@@ -1,0 +1,257 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AutomationProposalResponse } from '@open-mercato/cezar-api-client'
+
+import * as routinesSource from './routines-source'
+import { RoutineCostSection } from './routine-cost'
+import { attentionOf, needItems } from './routines-model'
+import type { Routine } from './routines-source'
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+function makeRoutine(overrides: Partial<Routine> = {}): Routine {
+  return {
+    id: 'automation:proj-1:auto-1',
+    title: 'Nightly dependency audit',
+    source: { kind: 'automation', projectId: 'proj-1', projectName: 'web-app', automationId: 'auto-1', automationKind: 'schedule' },
+    goalId: 'goal-1',
+    on: true,
+    pausedWithGoal: false,
+    pending: false,
+    when: 'Every day at 03:00',
+    what: { kind: 'task', workflow: 'quick-task', project: 'web-app', prompt: 'Run npm audit and open a PR if needed.' },
+    report: 'fail',
+    whenValue: null,
+    raw: '0 3 * * *',
+    triggerKind: 'schedule',
+    runs7d: 7,
+    runs: [],
+    canRunNow: true,
+    ...overrides,
+  }
+}
+
+function wrap(ui: React.ReactElement) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter>{ui}</MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+function baseCost(overrides: Partial<AutomationProposalResponse['cost']> = {}): AutomationProposalResponse['cost'] {
+  return {
+    tokensThisWeek: 240_000,
+    tokensPerRun: 40_000,
+    nothingShare: 70,
+    runsSampled: 10,
+    perWeek: 7,
+    signal: null,
+    trend: { weeks: [], runs: [] },
+    consecutiveScriptFailures: 0,
+    ...overrides,
+  }
+}
+
+describe('RoutineCostSection', () => {
+  it('shows only the numbers when no savings signal fires (nothing to optimise)', () => {
+    wrap(
+      <RoutineCostSection
+        routine={makeRoutine()}
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Run checks."
+        initialData={{
+          proposal: null,
+          analysing: null,
+          scriptFilesStatus: [],
+          cost: baseCost({ tokensThisWeek: 3_000, tokensPerRun: 1_000, nothingShare: 0, signal: null }),
+          conversion: null,
+          stale: false,
+        }}
+      />,
+    )
+    expect(screen.getByText('Tokens this week')).toBeTruthy()
+    expect(screen.getByText('3 k')).toBeTruthy()
+    expect(screen.queryByText(/Make cheaper/i)).toBeNull()
+    expect(screen.queryByText(/Nothing to optimise/i)).toBeNull()
+  })
+
+  it('shows subtle Make cheaper link and inline confirmation when a savings signal fires', () => {
+    wrap(
+      <RoutineCostSection
+        routine={makeRoutine()}
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Run npm audit."
+        initialData={{
+          proposal: null,
+          analysing: null,
+          scriptFilesStatus: [],
+          cost: baseCost({
+            signal: { kind: 'often-idle', reason: 'Found nothing to do in 7 of 10 runs.' },
+          }),
+          conversion: null,
+          stale: false,
+        }}
+      />,
+    )
+    expect(screen.getByText(/Found nothing to do in 7 of 10 runs\./)).toBeTruthy()
+    const link = screen.getByRole('button', { name: 'Make cheaper…' })
+    expect(screen.queryByText('Start')).toBeNull()
+    fireEvent.click(link)
+    expect(screen.getByRole('button', { name: 'Start' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+  })
+
+  it('never starts replay of a sideEffects: true proposal without explicit confirmation', async () => {
+    const spy = vi.spyOn(routinesSource, 'tryPrepareReplay').mockResolvedValue({
+      verdict: 'work',
+      agentStarts: false,
+      exitCode: 0,
+      timedOut: false,
+      durationMs: 12,
+      stdout: 'would delete 2 branches',
+      stderr: '',
+    })
+
+    wrap(
+      <RoutineCostSection
+        routine={makeRoutine({ title: 'Stale branch cleanup' })}
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Delete stale merged branches."
+        initialData={{
+          proposal: {
+            automationId: 'auto-1',
+            baseRevision: 1,
+            choice: 'script',
+            summary: 'A script deletes merged branches; the agent starts only if it fails.',
+            change: {
+              prepare: { run: 'git push origin --delete stale', output: 'text', agentWhen: 'failure' },
+              prompt: 'Fallback prompt.',
+            },
+            replay: [
+              { occurrenceAt: '2026-12-14T22:00:00.000Z', actual: 'acted', predicted: 'script-only', tokensUsed: 29_000 },
+            ],
+            estimate: {
+              tokensPerOccurrenceNow: 27_000,
+              tokensPerOccurrenceAfter: [0, 2_000],
+              agentRunsPerWeekAfter: 0,
+              confidence: 'high',
+            },
+            risks: ['Deletes remote branches under the same rules.'],
+            sideEffects: true,
+            converterRunId: 'conv-run-1',
+            createdAt: '2026-12-18T10:00:00.000Z',
+          },
+          analysing: null,
+          scriptFilesStatus: [],
+          cost: baseCost(),
+          conversion: null,
+          stale: false,
+        }}
+      />,
+    )
+
+    // Replay is off by default; clicking the link opens confirmation, NOT tryPrepareReplay
+    const trigger = screen.getByRole('button', { name: /Run replay anyway, with CEZ_REPLAY=1/i })
+    fireEvent.click(trigger)
+    expect(spy).not.toHaveBeenCalled()
+    expect(screen.getByText(/cezar cannot enforce it/i)).toBeTruthy()
+
+    // Only clicking Confirm replay calls tryPrepareReplay with replay: true
+    const confirmBtn = screen.getByRole('button', { name: 'Confirm replay' })
+    fireEvent.click(confirmBtn)
+    await waitFor(() => {
+      expect(spy).toHaveBeenCalledTimes(1)
+    })
+    expect(spy).toHaveBeenCalledWith('proj-1', expect.objectContaining({
+      replay: true,
+      occurrenceAt: '2026-12-14T22:00:00.000Z',
+    }))
+  })
+
+  it('shows before/after token trend graph and failing banner after 3 consecutive script failures', () => {
+    wrap(
+      <RoutineCostSection
+        routine={makeRoutine()}
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Fallback prompt"
+        currentPrepareRun="sh check.sh"
+        initialData={{
+          proposal: null,
+          analysing: null,
+          scriptFilesStatus: [],
+          cost: baseCost({
+            consecutiveScriptFailures: 3,
+            failingSince: '2026-12-15T03:00:00.000Z',
+            lastScriptError: 'HTTP 401 token expired',
+            trend: {
+              convertedAt: '2026-12-14T00:00:00.000Z',
+              weeks: [
+                { label: 'Dec 7', at: '2026-12-07T00:00:00.000Z', tokens: 280_000, postConversion: false, failed: false },
+                { label: 'Dec 14', at: '2026-12-14T00:00:00.000Z', tokens: 40_000, postConversion: true, failed: true },
+              ],
+              runs: [],
+            },
+          }),
+          conversion: {
+            previous: { prompt: 'Original prompt' },
+            appliedAt: '2026-12-14T00:00:00.000Z',
+            appliedRevision: 2,
+            choice: 'script',
+            proposalRunId: 'conv-1',
+          },
+          stale: false,
+        }}
+      />,
+    )
+    expect(screen.getByText(/The script failed 3 rounds in a row/)).toBeTruthy()
+    expect(screen.getByText('HTTP 401 token expired')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Fix script' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Revert to agent version' })).toBeTruthy()
+    expect(screen.getByText('Tokens per week')).toBeTruthy()
+  })
+
+  it('counts ready proposals and failing scripts in needItems for the sidebar badge', () => {
+    const withProposal = makeRoutine({
+      id: 'r-prop',
+      conversion: {
+        status: 'proposal',
+        tokensThisWeek: 100_000,
+        tokensPerRun: 20_000,
+        nothingShare: 70,
+        signal: null,
+        proposalChoice: 'gate',
+        pctSaved: 75,
+      },
+    })
+    const withFailing = makeRoutine({
+      id: 'r-fail',
+      conversion: {
+        status: 'applied',
+        tokensThisWeek: 120_000,
+        tokensPerRun: 40_000,
+        nothingShare: 0,
+        signal: null,
+        appliedChoice: 'script',
+        appliedAt: '2026-12-14T00:00:00.000Z',
+        consecutiveScriptFailures: 3,
+      },
+    })
+    const map = new Map([
+      [withProposal.id, attentionOf(withProposal, [])],
+      [withFailing.id, attentionOf(withFailing, [])],
+    ])
+    const items = needItems([withProposal, withFailing], map, [])
+    expect(items).toEqual(['Cheaper version ready · ~75 % fewer tokens', 'Script failing'])
+  })
+})

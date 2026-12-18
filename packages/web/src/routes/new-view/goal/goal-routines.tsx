@@ -1,5 +1,5 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CalendarClockIcon, CombineIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, PlusIcon, RepeatIcon, TerminalIcon, Trash2Icon } from 'lucide-react'
+import { CalendarClockIcon, CombineIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, PlusIcon, RepeatIcon, SparklesIcon, TerminalIcon, Trash2Icon, Undo2Icon } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 
@@ -20,7 +20,8 @@ import type { When } from '../routines-model'
 import { RowMenu, type RowMenuItem } from '../row-menu'
 import { RunNowButton } from '../run-now-button'
 import { RoutineWhen, whenText } from '../routine-detail'
-import { editableWhen, everyText, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type RoutineRun } from '../routines-source'
+import { RoutineConversionHint, dismissRoutineSuggestion } from '../routine-cost'
+import { editableWhen, everyText, revertAutomationConversion, startAutomationConvert, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type RoutineRun } from '../routines-source'
 import { attachSuggestions, combineCandidates, readDismissed, unlinkedRoutines, writeDismissed } from './goal-routine-attach'
 import { AttachRoutinesDialog, CombineRoutinesDialog, type OutsideProject, type OutsideRoutine } from './goal-routine-dialogs'
 import { goalJobProposals, goalRoutinePrimary, goalRoutineState, lastFinishedRun, liveRun, scheduleLine, shortTime, STATE_WORDS, type GoalRoutineState, type JobProposal } from './goal-routine-model'
@@ -308,6 +309,7 @@ function History({ routine }: { routine: Routine }) {
 
 function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; routine: Routine; actions: RoutineActions }) {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const phone = useNewViewPhone()
   const card = useRef<HTMLDivElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -346,6 +348,47 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
   if (source.kind === 'automation' && source.automationKind === 'schedule') {
     items.push({ key: 'action', label: 'Edit what runs', icon: TerminalIcon, slot: 'goal-routine-menu-action', onSelect: () => void navigate(editAction) })
   }
+  const conv = routine.conversion
+  if (source.kind === 'automation' && conv?.signal && (conv.status === 'idle' || conv.status === 'reverted')) {
+    const label = source.automationKind === 'schedule' ? 'Make cheaper' : 'Make the prompt cheaper'
+    items.push({
+      key: 'make-cheaper',
+      label,
+      icon: SparklesIcon,
+      slot: 'goal-routine-menu-make-cheaper',
+      disabled: actions.busy,
+      onSelect: () => {
+        run(
+          async () => {
+            await startAutomationConvert(source.projectId, source.automationId)
+            void queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(manager.id).slice(0, 4) })
+            void navigate(open)
+          },
+          'Started converter task. Nothing changes until you apply its proposal.',
+          'Could not start converter',
+        )
+      },
+    })
+  }
+  if (source.kind === 'automation' && conv?.status === 'applied') {
+    items.push({
+      key: 'revert',
+      label: 'Revert to agent version',
+      icon: Undo2Icon,
+      slot: 'goal-routine-menu-revert',
+      disabled: actions.busy,
+      onSelect: () => {
+        run(
+          async () => {
+            await revertAutomationConversion(source.projectId, source.automationId)
+            void queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(manager.id).slice(0, 4) })
+          },
+          'Reverted to the agent version.',
+          'Could not revert',
+        )
+      },
+    })
+  }
   items.push({ key: 'open', label: 'Open in Routines', icon: PanelRightOpenIcon, slot: 'goal-routine-menu-open', onSelect: () => void navigate(open) })
   items.push({ key: 'remove', label: 'Remove…', icon: Trash2Icon, slot: 'goal-routine-menu-remove', destructive: true, separated: true, onSelect: () => setMode('remove') })
   return (
@@ -359,6 +402,31 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
       <p data-slot="goal-routine-schedule" className="mt-1 text-meta text-muted-foreground">{scheduleLine(routine, new Date(), inactive)}{script ? script === 'script' ? ' · Script only' : ' · Script → agent' : ''}</p>
       {state === 'inactive' ? <p data-slot="goal-routine-inactive" className="mt-1 text-xs text-muted-foreground">This workspace is inactive. Its routines run again once it is turned on.</p> : null}
       <LastRunLine routine={routine} />
+      <RoutineConversionHint
+        routine={routine}
+        workspaceId={manager.id}
+        onStartConvert={source.kind === 'automation' ? () => {
+          run(
+            async () => {
+              await startAutomationConvert(source.projectId, source.automationId)
+              void queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(manager.id).slice(0, 4) })
+              void navigate(open)
+            },
+            'Started converter task. Nothing changes until you apply its proposal.',
+            'Could not start converter',
+          )
+        } : undefined}
+        onDismissSuggest={source.kind === 'automation' ? () => {
+          run(
+            async () => {
+              await dismissRoutineSuggestion(source.projectId, source.automationId)
+              void queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(manager.id).slice(0, 4) })
+            },
+            'Suggestion hidden for 30 days.',
+            'Could not dismiss suggestion',
+          )
+        } : undefined}
+      />
       {when ? (
         <Sheet open={mode === 'edit'} onOpenChange={(open) => { if (!open) setMode('idle') }}>
           <SheetContent side={phone ? 'bottom' : 'right'} data-slot="goal-routine-edit" aria-describedby={undefined}

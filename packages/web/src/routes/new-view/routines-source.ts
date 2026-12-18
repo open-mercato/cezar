@@ -17,14 +17,21 @@ import { useHealth, useProjects } from '@/api/queries'
 import { inlineReferenceText } from '@/lib/managers'
 import { fromDefinition, pickSource, toBody, type EditorDraft } from '@/routes/automations/editor-draft'
 import type {
+  AutomationConvertStartInput,
+  AutomationConvertStartResponse,
   AutomationEnableInput,
   AutomationKind,
   AutomationDetailResponse,
+  AutomationProposalApplyInput,
+  AutomationProposalResponse,
   CreateAutomationInput,
   ManagerJob,
   ManagerSummary,
   PrepareInput,
+  PrepareTryInput,
+  PrepareTryResponse,
   Routine as ReadModelRoutine,
+  RoutineConversionSummary,
   RoutineResult,
   RoutineRunDestination,
   RoutinesResponse,
@@ -127,6 +134,8 @@ export interface Routine {
   replacedBy?: string
   /** When the automation was created: Combine's "Delete the originals" lasts 30 days. */
   createdAt?: string
+  /** Cost metrics, savings signal, and conversion/proposal state. */
+  conversion?: RoutineConversionSummary
 }
 
 export interface WorkspaceRoutines {
@@ -151,6 +160,56 @@ export async function projectWorkflows(projectId: string, signal?: AbortSignal):
 export const routineKeys = {
   workflows: (projectId: string) => ['new-view', 'routines', projectId, 'workflows'] as const,
   automation: (projectId: string, id: string) => [projectId, 'routine-automation', id] as const,
+  proposal: (projectId: string, id: string) => [projectId, 'routine-proposal', id] as const,
+}
+
+export async function fetchAutomationProposal(projectId: string, automationId: string, signal?: AbortSignal): Promise<AutomationProposalResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].proposal.$get({ param: { projectId, id: automationId } }, { init: { signal } }),
+    '/automations/:id/proposal',
+  )
+}
+
+export async function startAutomationConvert(projectId: string, automationId: string, input: AutomationConvertStartInput = {}): Promise<AutomationConvertStartResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].convert.$post({ param: { projectId, id: automationId }, json: input }),
+    '/automations/:id/convert',
+  )
+}
+
+export async function applyAutomationProposal(projectId: string, automationId: string, input: AutomationProposalApplyInput = {}) {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].proposal.apply.$post({ param: { projectId, id: automationId }, json: input }),
+    '/automations/:id/proposal/apply',
+  )
+}
+
+export async function discardAutomationProposal(projectId: string, automationId: string) {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].proposal.$delete({ param: { projectId, id: automationId } }),
+    '/automations/:id/proposal',
+  )
+}
+
+export async function revertAutomationConversion(projectId: string, automationId: string) {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].revert.$post({ param: { projectId, id: automationId } }),
+    '/automations/:id/revert',
+  )
+}
+
+export async function dismissConversionSuggestion(projectId: string, automationId: string) {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].conversion['dismiss-suggestion'].$post({ param: { projectId, id: automationId } }),
+    '/automations/:id/conversion/dismiss-suggestion',
+  )
+}
+
+export async function tryPrepareReplay(projectId: string, input: PrepareTryInput): Promise<PrepareTryResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations.prepare.try.$post({ param: { projectId }, json: input }),
+    '/automations/prepare/try',
+  )
 }
 
 // ---- adapter -----------------------------------------------------------------------------------
@@ -245,6 +304,7 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     ...(target.kind === 'run-task' && target.prepareJson ? { prepareJson: true } : {}),
     ...(routine.replacedBy ? { replacedBy: routine.replacedBy } : {}),
     ...(routine.createdAt ? { createdAt: routine.createdAt } : {}),
+    ...(routine.conversion ? { conversion: routine.conversion } : {}),
   }
 }
 
