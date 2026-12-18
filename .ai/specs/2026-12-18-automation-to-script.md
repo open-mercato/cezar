@@ -38,15 +38,28 @@ click a card in the goal panel's Routines dock, and over the Routines page (`rou
 goal panel (right) › Routines → routine card → sheet › Cost. The sidebar's **Routines** entry counts
 routines that need you ("2 to look at"), and a goal with one gets the attention dot.
 
-Until there is something to review, the Cost section stays quiet. It is one line of facts
-(*"400 k tokens this week · 39 k a run · nothing to do in 70 % of runs"*) and a text link,
-**Make cheaper…**. The link opens an inline note with the one-time cost and a small **Start**.
-Nothing draws attention until a proposal is ready. Only then does the section get its outlined box.
+The Cost section always shows the routine's numbers: tokens this week, tokens per run and how often
+it found nothing to do. **Make cheaper…** appears only when cezar suspects a cheaper version exists.
+It is a plain text link after a one-line reason, never a primary button. When no signal fires (the
+routine is already cheap, or every run did different work), there is no action at all.
+
+**Savings signals.** They are computed from data cezar already has (`automationStats`, run records
+and the event log) and cost no tokens. Each one also needs the routine to spend ≥ 20 k tokens a week.
+- **Often idle:** ≥ 50 % of the last runs ended with nothing to do (no commit, PR or comment, or
+  a final message saying so). *"Found nothing to do in 7 of 10 runs."*
+- **Repeated collection:** every recent run started with the same read-only commands before deciding
+  (the same `gh`/`npm`/`git` calls, or the same files read). *"Every run re-ran npm outdated, which its
+  script had already done."*
+- **Mechanical outcome:** every recent run made the same kind of change with the same commands.
+  *"Every run ran the same five commands and made the same kind of decision."*
+
+The link opens an inline note with the one-time cost and a small **Start**. The section gets its
+highlighted outline only when something needs you: a proposal, an approval, or a failing script.
 
 | Entry point | When it shows |
 | --- | --- |
-| Goal panel, routine row › More › **Make cheaper** | Every schedule routine with an agent prompt. Also manager jobs. A job converts into a scheduled script routine under the same goal, and the job is paused on apply |
-| Routines/Automations page, row › More › **Make cheaper**, and a **Cost** tab in the routine's editor | Same rules |
+| Goal panel, routine row › More › **Make cheaper** | Only when a savings signal fires (below). Schedule routines with an agent prompt, and manager jobs. A job converts into a scheduled script routine under the same goal, and the job is paused on apply |
+| Routines/Automations page, row › More › **Make cheaper**, and the **Cost** section of the routine sheet | Same rule: no signal, no action |
 | A quiet suggestion line on the routine row | Only when the routine is *costly and repetitive*: ≥ 5 agent runs in 14 days, ≥ 60 % of them ended with no change (no commit, no PR, no comment, final message says nothing to do), and ≥ 50 k tokens a week. At most one suggestion per goal at a time. Dismissing it hides it for 30 days |
 
 The suggestion is computed from data cezar already has (`automationStats` plus run records). It

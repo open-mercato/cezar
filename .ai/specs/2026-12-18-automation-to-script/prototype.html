@@ -140,7 +140,7 @@ label.check{display:flex;gap:8px;align-items:flex-start;margin-top:10px;color:va
 .costbox{border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin:14px 0 4px}
 .costbox.attn{border-color:var(--primary)}
 .thread .banner{margin:0 0 4px}
-.costline{display:flex;align-items:baseline;gap:8px}
+.costline{margin-top:2px}
 .link.quiet{color:var(--muted)}.link.quiet:hover{color:var(--fg);text-decoration:underline}
 .confirm{display:flex;align-items:center;gap:10px;margin-top:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--raised)}
 .btn.sm{padding:2px 10px;font-size:12px}
@@ -156,7 +156,7 @@ const GOALS = [
   { id: 'g2', name: 'Release hygiene' },
 ]
 const R = [
- { id:'r1', goal:'g1', name:'Nightly dependency audit', when:'Every day at 03:00', perWeek:7, kind:'schedule', projects:['web-app'], suggest:'Ran 14 times in two weeks, changed something 3 times. A script could check first.',
+ { id:'r1', signal:'Found nothing to do in 7 of 10 runs.', goal:'g1', name:'Nightly dependency audit', when:'Every day at 03:00', perWeek:7, kind:'schedule', projects:['web-app'], suggest:'Ran 14 times in two weeks, changed something 3 times. A script could check first.',
    prompt:"Run a security audit of the production dependencies. If there are high or critical advisories, upgrade the affected packages to the nearest safe version, run the tests, and open a pull request that lists each advisory. If there is nothing to fix, say so and stop.",
    runs:[['Dec 17','nothing',37],['Dec 16','nothing',41],['Dec 15','acted',104,'PR: bump 2 packages'],['Dec 14','nothing',38],['Dec 13','nothing',36],['Dec 12','nothing',40],['Dec 11','nothing',39],['Dec 10','acted',112,'PR: bump 1 package'],['Dec 9','acted',88,'PR: fixed a moderate advisory'],['Dec 8','nothing',37]],
    commands:['npm audit --json --omit=dev','jq','npm install <pkg>@<ver>','npm test','gh pr create'],
@@ -167,7 +167,7 @@ const R = [
      newPrompt:"These production dependencies have high or critical advisories:\n\n{{script.output}}\n\nUpgrade each to the nearest version that fixes it, run npm test, and open a pull request that lists each advisory. If the script failed, run the audit yourself and do the same.",
      predict:{ 'Dec 9':['nothing','The agent fixed a moderate advisory; the script only reports high and critical.'] },
      risks:['A moderate advisory the agent chose to fix on Dec 9 would now be skipped. It was optional work.','npm audit needs the registry; an offline night now fails and wakes the agent with the error.'] } },
- { id:'r2', goal:'g1', name:'Outdated packages, per repo', when:'Mondays at 08:00', perWeek:3, kind:'schedule', script:'Script → agent', projects:['web-app','api','worker'],
+ { id:'r2', signal:'Every run re-ran npm outdated, which its script had already done.', goal:'g1', name:'Outdated packages, per repo', when:'Mondays at 08:00', perWeek:3, kind:'schedule', script:'Script → agent', projects:['web-app','api','worker'],
    prompt:"A package in this repository is out of date by a major version. Check which packages are outdated, read their changelogs, upgrade the one listed below, fix any breaking changes, run the tests, and open a pull request.\n\n{{script.output}}",
    runs:[['Dec 15 · web-app','acted',71,'PR: upgrade router to 7'],['Dec 15 · api','acted',58,'PR: upgrade validator to 4'],['Dec 15 · worker','acted',66,'PR: upgrade queue client to 3'],['Dec 8 · web-app','acted',62,'PR: upgrade test runner to 3'],['Dec 8 · api','acted',69,'PR: upgrade orm to 6'],['Dec 1 · worker','acted',57,'PR: upgrade logger to 9']],
    commands:['npm outdated --json (re-run by the agent every time)','curl changelog pages for every outdated package','npm install','npm test','gh pr create'],
@@ -175,7 +175,7 @@ const R = [
      summary:'The script already picks one package per task, but the agent re-ran npm outdated and read every changelog. The new prompt hands it the package, both versions and one changelog link.',
      multi:true, newPrompt:"Upgrade {{item.vars.package}} from {{item.vars.from}} to {{item.vars.to}} in this repository. Read {{item.vars.changelog}} only for the versions in between. Fix what breaks, run npm test, and open a pull request titled \"Upgrade {{item.vars.package}} to {{item.vars.to}}\". Do not upgrade anything else.",
      predict:{}, risks:['If the script ever lists a package without a changelog link, the agent has less to go on. The script falls back to the npm page.','Script, pins and per-project approval are unchanged; only the prompt changes.'] } },
- { id:'r8', goal:'g1', name:'Morning status digest', when:'Weekdays at 09:00', perWeek:5, kind:'job', projects:['web-app'],
+ { id:'r8', signal:'Said “No changes since yesterday” in 6 of 10 runs.', goal:'g1', name:'Morning status digest', when:'Weekdays at 09:00', perWeek:5, kind:'job', projects:['web-app'],
    prompt:"Summarise what changed in this goal since yesterday: tasks that finished, failed or are waiting on me, and pull requests that need a review. Keep it to five lines. If nothing changed, say so.",
    runs:[['Dec 17','acted',24,'4 lines'],['Dec 16','nothing',19,'No changes since yesterday.'],['Dec 15','acted',27,'5 lines'],['Dec 12','nothing',18,'No changes since yesterday.'],['Dec 11','nothing',19,'No changes since yesterday.'],['Dec 10','acted',23,'3 lines'],['Dec 9','nothing',18,'No changes since yesterday.'],['Dec 8','nothing',20,'No changes since yesterday.'],['Dec 5','acted',25,'5 lines'],['Dec 4','nothing',19,'No changes since yesterday.']],
    commands:['(chat turns: no command log)'],
@@ -184,13 +184,13 @@ const R = [
      job:true, run:"node \"$CEZ_BIN\" task list --json --since \"$CEZ_LAST_RUN_AT\" | jq -c 'select(length > 0)'", output:'json', agentWhen:'output', files:[],
      newPrompt:"Summarise these changes for the goal in at most five lines: finished, failed, waiting on me, and pull requests that need a review.\n\n{{script.output}}",
      predict:{}, risks:['Needs a goal-scoped "changed since" list (open question 6 in the spec).','The job is paused on apply; reverting resumes it and pauses the routine.'] } },
- { id:'r10', goal:'g1', name:'License header check', when:'Every day at 06:00', perWeek:7, kind:'schedule', projects:['web-app'],
+ { id:'r10', signal:'Found nothing to do in most runs.', goal:'g1', name:'License header check', when:'Every day at 06:00', perWeek:7, kind:'schedule', projects:['web-app'],
    prompt:"Check that every source file has the license header. Add it where it is missing and open a pull request.",
    runs:[], commands:[], appliedDaysAgo:14,
    p:{ choice:'gate', converter:33, now:18, after:[1,3], conf:'high', sideEffects:false, summary:'A grep finds files without the header; the agent starts only when there are some.',
      run:"grep -rL 'SPDX-License-Identifier' src --include='*.ts' | head -50", output:'text', agentWhen:'always', files:[], newPrompt:"Add the license header to these files and open a pull request:\n\n{{script.output}}", predict:{}, risks:[] },
    seedAfter:[0,0,0,21,0,0,0,0,0,0,0,0,0,0] },
- { id:'r3', goal:'g2', name:'Stale branch cleanup', when:'Sundays at 22:00', perWeek:1, kind:'schedule', projects:['web-app'],
+ { id:'r3', signal:'Every run ran the same five commands and made the same kind of decision.', goal:'g2', name:'Stale branch cleanup', when:'Sundays at 22:00', perWeek:1, kind:'schedule', projects:['web-app'],
    prompt:"Delete remote branches that are fully merged into main and have had no commits for 30 days. Never delete main or a branch with an open pull request. Report which branches you deleted.",
    runs:[['Dec 14','acted',29,'Deleted 4 branches'],['Dec 7','acted',26,'Deleted 2 branches'],['Nov 30','acted',31,'Deleted 6 branches'],['Nov 23','nothing',22,'Nothing to delete'],['Nov 16','acted',27,'Deleted 3 branches'],['Nov 9','acted',25,'Deleted 1 branch']],
    commands:['git fetch --prune','git for-each-ref refs/remotes/origin','git merge-base --is-ancestor','gh pr list --state open --json headRefName','git push origin --delete'],
@@ -200,7 +200,7 @@ const R = [
      output:'text', agentWhen:'failure', files:[],
      newPrompt:"The branch cleanup script failed. Its error is below. Do the original job yourself: delete remote branches fully merged into main with no commits for 30 days, never main or a branch with an open pull request, and report what you deleted.",
      predict:{}, risks:['Deletes remote branches, as the agent did, and only under the same rules.','A branch protection error now wakes the agent instead of being skipped silently.'] } },
- { id:'r4', goal:'g2', name:'Weekly changelog draft', when:'Fridays at 16:00', perWeek:1, kind:'schedule', projects:['web-app'],
+ { id:'r4', signal:'Every run spent most of its tokens collecting the same pull request data.', goal:'g2', name:'Weekly changelog draft', when:'Fridays at 16:00', perWeek:1, kind:'schedule', projects:['web-app'],
    prompt:"Look at every pull request merged into main since last Friday. Read each one and write a changelog draft for users, grouped into Features, Fixes and Internal. Save it as docs/changelog/draft.md and open a pull request.",
    runs:[['Dec 12','acted',76,'PR: changelog draft (14 PRs)'],['Dec 5','acted',69,'PR: changelog draft (9 PRs)'],['Nov 28','acted',81,'PR: changelog draft (17 PRs)'],['Nov 21','acted',64,'PR: changelog draft (8 PRs)'],['Nov 14','acted',71,'PR: changelog draft (11 PRs)']],
    commands:['gh pr list --state merged --search "merged:>=…" --json …','gh pr view <n> (once per PR)','gh pr diff <n> (2 PRs with no description)','git checkout -b','gh pr create'],
@@ -210,7 +210,7 @@ const R = [
      files:[{ path:'.ai/cezar/scripts/changelog-prs.sh', pr:'#1842', body:"#!/bin/sh\n# Merged PRs since the last changelog, as JSON for the agent.\nset -eu\nsince=\"${CEZ_LAST_WORK_AT:-$(date -v-7d -u +%Y-%m-%dT%H:%M:%SZ)}\"\ngh pr list --state merged --base main --limit 100 \\\n  --search \"merged:>=$since\" \\\n  --json number,title,labels,body,author \\\n  | jq -c 'map({number, title, author: .author.login,\n      labels: [.labels[].name],\n      body: (.body // \"\" | split(\"\\n\") | .[0:6] | join(\"\\n\"))})'" }],
      newPrompt:"Write this week's changelog draft from the merged pull requests below. Group them into Features, Fixes and Internal, one plain line each for users; leave out Internal unless it changes behaviour. Save it as docs/changelog/draft.md and open a pull request.\n\n{{script.output}}",
      predict:{}, risks:['A pull request with an empty description now gives the agent its title only; it used to open the diff (2 of 59 PRs last month).'] } },
- { id:'r9', goal:'g2', name:'Flaky test tally', when:'Every day at 07:00', perWeek:7, kind:'schedule', projects:['web-app'], suggest:'Ran 14 times in two weeks, changed something once. A script could check first.',
+ { id:'r9', signal:'Found nothing new in 9 of 10 runs.', goal:'g2', name:'Flaky test tally', when:'Every day at 07:00', perWeek:7, kind:'schedule', projects:['web-app'], suggest:'Ran 14 times in two weeks, changed something once. A script could check first.',
    prompt:"Look at yesterday's CI runs on main. Count the tests that failed and then passed on a rerun. Keep a running tally and tell me which tests are the flakiest this week. If a test has been flaky for five days in a row, open an issue for it.",
    runs:[['Dec 17','nothing',33,'Tally updated, top: checkout totals'],['Dec 16','nothing',31,'Tally updated'],['Dec 15','acted',58,'Opened issue: flaky upload retry test'],['Dec 14','nothing',30,'Tally updated'],['Dec 13','nothing',34,'Tally updated'],['Dec 12','nothing',29,'Tally updated'],['Dec 11','nothing',32,'Tally updated'],['Dec 10','nothing',31,'Tally updated'],['Dec 9','nothing',30,'Tally updated'],['Dec 8','nothing',33,'Tally updated']],
    commands:['gh run list --branch main --json …','gh run view --log-failed','jq','(Dec 15) gh issue create'],
@@ -222,7 +222,7 @@ const R = [
      gatePrompt:"These tests have been flaky for five days in a row:\n\n{{script.output}}\n\nOpen one issue per test with the failing log lines, unless an open issue already names it.",
      predict:{ 'Dec 15':['script-only','The agent opened an issue for a test flaky five days in a row. The script would only count it.'] },
      risks:['Writing the issue needs judgement. The script cannot do it, so the Dec 15 behaviour would be lost.'] } },
- { id:'r5', goal:'g2', name:'Release notes sync', when:'Every day at 18:00', perWeek:7, kind:'schedule', projects:['web-app'],
+ { id:'r5', signal:'Every run ran the same commands.', goal:'g2', name:'Release notes sync', when:'Every day at 18:00', perWeek:7, kind:'schedule', projects:['web-app'],
    prompt:"Copy the latest release notes from the releases page into docs/releases.md if they are not there yet, and open a pull request.",
    runs:[], commands:[], appliedDaysAgo:6, failing:true,
    p:{ choice:'script', converter:28, now:40, after:[0,2], conf:'high', sideEffects:false, summary:'A script appends missing release notes to docs/releases.md.',
@@ -233,7 +233,7 @@ const R = [
    runs:[['Dec 15','nothing',0,'Nothing to do (script)'],['Dec 8','acted',3,'PR: fixed 1 link'],['Dec 1','nothing',0,'Nothing to do (script)'],['Nov 24','nothing',0,'Nothing to do (script)']],
    commands:['(script) lychee docs --format json'],
    p:{ choice:'keep', converter:9, now:1, after:[1,1], conf:'high', sideEffects:false, summary:'Already cheap: the script skips the agent on clean weeks, and a fix costs about 3 k tokens. Nothing to change.', predict:{}, risks:[] } },
- { id:'r6', goal:null, name:'Triage new issues', when:'When an issue is opened', perWeek:12, kind:'github', projects:['web-app'],
+ { id:'r6', signal:'Every run read README, CONTRIBUTING and 20 closed issues before labelling.', goal:null, name:'Triage new issues', when:'When an issue is opened', perWeek:12, kind:'github', projects:['web-app'],
    prompt:"A new issue was opened. Read it carefully. Read the README, CONTRIBUTING.md and the last 20 closed issues to understand our conventions. Decide whether it is a bug, a feature request or a question. Add exactly one of the labels bug, enhancement or question, and the area label that fits (area:web, area:api, area:docs). If it is a duplicate, comment with a link to the original and close it. Be polite and brief. Do not change any code.",
    runs:[['Dec 17','acted',29,'Labelled bug, area:web'],['Dec 17','acted',33,'Labelled question'],['Dec 16','acted',31,'Closed as duplicate'],['Dec 16','acted',28,'Labelled enhancement, area:api'],['Dec 15','acted',34,'Labelled bug, area:api'],['Dec 14','acted',30,'Labelled question, area:docs']],
    commands:['cat README.md','cat CONTRIBUTING.md','gh issue list --state closed --limit 20 (every run)','gh issue edit --add-label','gh issue comment / close'],
@@ -339,7 +339,7 @@ function menuBtn(x) {
   const s = st(x.id)
   const label = x.kind === 'github' ? 'Make the prompt cheaper' : 'Make cheaper'
   const items = []
-  if (s.status === 'agent' || s.status === 'reverted') items.push(`<button data-act="convert" data-id="${x.id}">${label}</button>`)
+  if ((s.status === 'agent' || s.status === 'reverted') && x.signal) items.push(`<button data-act="convert" data-id="${x.id}">${label}</button>`)
   if (s.status === 'applied') items.push(`<button data-act="revert" data-id="${x.id}">Revert to agent version</button>`)
   items.push(`<button data-act="noop">Edit what runs</button><button data-act="noop">Open in Routines</button>`)
   return `<span class="menu"><button class="icon" aria-label="More" data-act="menu" data-id="${x.id}">⋯</button>${open ? `<div class="menu-pop">${items.join('')}</div>` : ''}</span>`
@@ -422,9 +422,10 @@ function costPanel(x) {
   if (s.status === 'applied') return savingsView(x)
   const ns = nothingShare(x)
   const label = x.kind === 'github' ? 'Make the prompt cheaper…' : 'Make cheaper…'
-  return `${s.status === 'reverted' ? `<div class="meta" style="margin-bottom:4px">Back on the agent version. While converted it saved ~${k(s.revertedSaved)} tokens.</div>` : ''}
-    <div class="costline"><span class="meta">${k(weekTokens(x))} tokens this week · ${k(x.p.now)} a run${ns ? ` · nothing to do in ${ns} % of runs` : ''}</span><span class="spacer"></span><button class="link quiet" data-act="askconvert" data-id="${x.id}">${label}</button></div>
-    ${s.confirm ? `<div class="confirm"><span class="meta">${x.kind === 'github' ? 'Issue polls cannot run a script yet, so this only trims the prompt. ' : ''}A converter task reads the last ${x.runs.length || 10} runs and proposes a cheaper version. Nothing changes until you apply it. About ${k(x.p.converter)} tokens, once.</span><span class="spacer"></span><button class="btn sm" data-act="convert" data-id="${x.id}">Start</button><button class="link quiet" data-act="askconvert" data-id="${x.id}">Cancel</button></div>` : ''}`
+  return `${s.status === 'reverted' ? `<div class="banner">Back on the agent version. While converted it saved ~${k(s.revertedSaved)} tokens. The converted version is kept in the routine's history.</div>` : ''}
+    <div class="stats"><div><span>Tokens this week</span><b class="big">${k(weekTokens(x))}</b></div><div><span>Per run</span><b class="big">${k(x.p.now)}</b></div>${ns ? `<div><span>Found nothing to do</span><b class="big">${ns} %</b></div>` : ''}</div>
+    ${x.signal ? `<div class="costline"><span class="meta">${esc(x.signal)}</span> <button class="link" data-act="askconvert" data-id="${x.id}">${label}</button></div>
+    ${s.confirm ? `<div class="confirm"><span class="meta">${x.kind === 'github' ? 'Issue polls cannot run a script yet, so this only trims the prompt. ' : ''}A converter task reads the last ${x.runs.length || 10} runs and proposes a cheaper version. Nothing changes until you apply it. About ${k(x.p.converter)} tokens, once.</span><span class="spacer"></span><button class="btn sm" data-act="convert" data-id="${x.id}">Start</button><button class="link quiet" data-act="askconvert" data-id="${x.id}">Cancel</button></div>` : ''}` : ''}`
 }
 
 /* ---------- the real shell: sidebar · goal chat · goal panel · routine sheet ---------- */
@@ -458,15 +459,13 @@ function sheet(x) {
   const s = st(x.id)
   const runs = x.runs.length ? `<div class="meta">Last ${x.runs.length} runs · ${k(x.runs.reduce((a, r) => a + r[2], 0))} tokens</div>
     <div class="spark" style="height:28px">${x.runs.slice().reverse().map((r) => `<i class="${r[1] === 'failed' ? 'fail' : ''}" style="height:${Math.max(4, r[2] / 120 * 100)}%;opacity:${r[1] === 'acted' ? 1 : .45}"></i>`).join('')}</div>
-    <table><tbody>${x.runs.map((r) => `<tr><td>${esc(r[0])}</td><td>${esc(r[3] || ACT[r[1]])}<div class="soft">${r[1] === 'nothing' ? 'agent found nothing to do' : 'agent'}</div></td><td class="num">${r[2]} k</td></tr>`).join('')}</tbody></table>`
+    <table><tbody>${x.runs.map((r) => `<tr><td>${esc(r[0])}</td><td>${esc(r[3] || ACT[r[1]])}<div class="soft">${r[2] === 0 ? 'script only, no agent' : r[1] === 'nothing' ? 'agent found nothing to do' : 'agent'}</div></td><td class="num">${r[2]} k</td></tr>`).join('')}</tbody></table>`
     : '<p class="meta">Runs since the conversion are summarised in Cost above.</p>'
   let cost
   const idle = s.status === 'agent' || s.status === 'reverted'
-  if (S.variant === 'A') cost = idle
-    ? `<div class="sec" style="margin-top:16px"><b>Cost</b><span class="soft" style="font-size:11px">new</span></div>${costPanel(x)}`
-    : `<div class="costbox ${needsYou(x) ? 'attn' : ''}"><div class="sec" style="margin-top:0"><b>Cost</b><span class="soft" style="font-size:11px">new</span></div>${costPanel(x)}</div>`
+  if (S.variant === 'A') cost = `<div class="costbox ${needsYou(x) ? 'attn' : ''}"><div class="sec" style="margin-top:0"><b>Cost</b><span class="pill primary">new</span></div>${costPanel(x)}</div>`
   else if (S.variant === 'B') cost = `<div class="costbox"><div class="sec" style="margin-top:0"><b>Cost</b><span class="pill primary">new · B</span></div><p class="meta" style="margin:0">${k(weekTokens(x))} tokens this week. ${['analysing', 'proposal', 'approve', 'waitfile'].includes(s.status) ? 'The proposal is in the goal chat.' : 'Make cheaper asks the goal’s manager in the chat.'}</p>
-    <div class="actions" style="margin-top:8px">${['analysing', 'proposal', 'approve', 'waitfile'].includes(s.status) ? `<button class="btn" data-act="closesheet">Show in chat</button>` : s.status === 'applied' ? `<span class="meta">Saved ~${k(saved(x))} tokens</span><button class="ghost" data-act="revert" data-id="${x.id}">Revert</button>` : `<button class="link quiet" data-act="convert" data-id="${x.id}">Make cheaper…</button>`}</div></div>`
+    <div class="actions" style="margin-top:8px">${['analysing', 'proposal', 'approve', 'waitfile'].includes(s.status) ? `<button class="btn" data-act="closesheet">Show in chat</button>` : s.status === 'applied' ? `<span class="meta">Saved ~${k(saved(x))} tokens</span><button class="ghost" data-act="revert" data-id="${x.id}">Revert</button>` : (x.signal ? `<span class="meta">${esc(x.signal)}</span> <button class="link" data-act="convert" data-id="${x.id}">Make cheaper…</button>` : '')}</div></div>`
   else cost = `<div class="costbox"><div class="sec" style="margin-top:0"><b>Cost</b><span class="pill primary">new · C</span></div><p class="meta" style="margin:0">${k(weekTokens(x))} tokens this week. Ranked in the savings review on the Routines page.</p><div class="actions" style="margin-top:6px"><button class="link quiet" data-act="modal" data-id="${x.id}">${s.status === 'applied' ? 'Open' : s.status === 'proposal' ? 'Review' : 'Convert…'}</button></div></div>`
   const owner = x.kind === 'job' ? 'a manager job' : `the ${x.projects[0]} project · an automation`
   return `<aside class="sheet" aria-label="Routine"><div style="display:flex"><div class="eyebrow" style="flex:1">Routine</div><button class="icon" data-act="closesheet" aria-label="Close">×</button></div>
@@ -509,7 +508,7 @@ function variantC() {
   const potential = R.filter((x) => st(x.id).status !== 'applied').reduce((a, x) => a + weekTokens(x) * pct(x) / 100, 0)
   return `<div class="stats"><div><span>Tokens a week now</span><b class="big">${k(total)}</b></div><div><span>Could save a week (estimate)</span><b class="big ok">~${k(potential)}</b></div><div><span>Converted</span><b class="big">${R.filter((x) => st(x.id).status === 'applied').length}</b></div></div>
    <div class="card" style="padding:0"><table><thead><tr><th>Routine</th><th class="num">Runs/wk</th><th class="num">Nothing to do</th><th class="num">Tokens/wk</th><th>Likely outcome</th><th></th></tr></thead><tbody>
-   ${list.map((x) => { const s = st(x.id); const ns = nothingShare(x); return `<tr><td><b style="font-weight:500">${esc(x.name)}</b><div class="soft">${esc(x.when)}</div></td><td class="num">${x.perWeek}</td><td class="num">${ns === null ? '—' : ns + ' %'}</td><td class="num">${k(weekTokens(x))}</td><td>${s.status === 'applied' ? `<span class="pill ok">Converted · saved ${k(saved(x))}</span>` : `<span class="meta">${x.kind === 'github' ? 'Slimmer prompt' : x.p.choice === 'keep' ? 'Already cheap' : ns > 50 ? 'Script checks first' : 'Look closer'}</span>`}</td><td style="text-align:right">${s.status === 'applied' ? `<button class="ghost" data-act="modal" data-id="${x.id}">Open</button>` : `<button class="btn" data-act="modal" data-id="${x.id}">${s.status === 'proposal' ? 'Review' : s.status === 'analysing' ? 'Analysing…' : 'Convert'}</button>`}</td></tr>` }).join('')}
+   ${list.map((x) => { const s = st(x.id); const ns = nothingShare(x); return `<tr><td><b style="font-weight:500">${esc(x.name)}</b><div class="soft">${esc(x.when)}</div></td><td class="num">${x.perWeek}</td><td class="num">${ns === null ? '—' : ns + ' %'}</td><td class="num">${k(weekTokens(x))}</td><td>${s.status === 'applied' ? `<span class="pill ok">Converted · saved ${k(saved(x))}</span>` : `<span class="meta">${x.kind === 'github' ? 'Slimmer prompt' : x.p.choice === 'keep' ? 'Already cheap' : ns > 50 ? 'Script checks first' : 'Look closer'}</span>`}</td><td style="text-align:right">${s.status === 'applied' ? `<button class="ghost" data-act="modal" data-id="${x.id}">Open</button>` : (x.signal || s.status !== 'agent' ? `<button class="btn" data-act="modal" data-id="${x.id}">${s.status === 'proposal' ? 'Review' : s.status === 'analysing' ? 'Analysing…' : 'Convert'}</button>` : '<span class="soft">Nothing to try</span>')}</td></tr>` }).join('')}
    </tbody></table></div>`
 }
 function chatCard(x) {
