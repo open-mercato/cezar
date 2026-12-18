@@ -1,4 +1,4 @@
-import { QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -6,14 +6,14 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createQueryClient } from '@/api/query-client'
 import { scheduleTimingIssue, type AutomationDetailResponse, type AutomationLogRecord, type ManagerSummary, type Routine as ReadModelRoutine, type WorkflowsResponse } from '@open-mercato/cezar-api-client'
 
-import { getAutomationLog, getAutomationScript, retryAutomationReceipt, tryPrepareScript } from '@/api/client'
+import { ApiError, getAutomationLog, getAutomationScript, retryAutomationReceipt, tryPrepareScript } from '@/api/client'
 import { createGoal } from '@/api/goals'
 import { toast } from '@/components/ui/toaster'
 
 import { RoutineSheet, RoutineWhen } from './routine-detail'
 import type { Attention } from './routines-model'
 import { RoutinesPage } from './routines-page'
-import { readRoutineAutomation, routineFromReadModel, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
+import { projectWorkflows, readRoutineAutomation, routineFromReadModel, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
 
 vi.mock('@open-mercato/cezar-api-client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@open-mercato/cezar-api-client')>()
@@ -546,6 +546,48 @@ describe('goal routine scripts', () => {
     await waitFor(() => expect(actions.setOn).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), true, {
       revision: 1, pins: [{ path: 'scripts/sample.sh', sha256 }],
     }))
+  })
+
+  it('approves a script automation with a skill step in another project while the browser reports offline', async () => {
+    // The cockpit is on loopback: a browser "offline" must not pause its reads as an endless "Reading…".
+    onlineManager.setOnline(false)
+    try {
+      const definition = scriptDefinition({ run: 'echo "[]"', agentWhen: 'output', output: 'json' }, 'Review {{item.key}}', false)
+      vi.mocked(readRoutineAutomation).mockResolvedValueOnce({ automation: { ...definition.automation, id: 'b7', revision: 11,
+        task: { prompt: 'Review {{item.key}}', steps: [{ id: 'review', name: 'Review the item', prompt: '{{task}}', skill: 'sample-review' }] } } })
+      vi.mocked(getAutomationScript).mockResolvedValueOnce({ files: [] })
+      vi.mocked(projectWorkflows).mockClear()
+      const { actions } = open(brief({
+        id: 'automation:site:b7', enabled: false,
+        source: { kind: 'automation', projectId: 'site', automationId: 'b7', automationKind: 'schedule' },
+        target: { kind: 'run-task', projectId: 'site', workflow: 'quick-task', steps: [{ id: 'review', name: 'Review the item', skill: 'sample-review' }],
+          prompt: 'Review {{item.key}}', prepareMode: 'script-agent', scriptApprovalRequired: true },
+      }))
+      expect(await screen.findByText('echo "[]"')).toBeTruthy()
+      expect(getAutomationScript).toHaveBeenCalledWith('b7', 'site')
+      expect(screen.queryByText('Reading the command and repository files…')).toBeNull()
+      // It runs its own steps: the box lists them and looks up no `quick-task` workflow.
+      expect(document.querySelector('[data-slot="routine-steps"]')?.textContent).toContain('1. Review the item · sample-review')
+      expect(document.querySelector('[data-slot="routine-workflow"]')).toBeNull()
+      expect(projectWorkflows).not.toHaveBeenCalled()
+      const approve = screen.getByRole<HTMLButtonElement>('button', { name: 'Approve script' })
+      await waitFor(() => expect(approve.disabled).toBe(false))
+      fireEvent.click(approve)
+      fireEvent.click(screen.getByRole('button', { name: 'Press again to turn it on' }))
+      await waitFor(() => expect(actions.setOn).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:site:b7' }), true, { revision: 11, pins: [] }))
+    } finally {
+      onlineManager.setOnline(true)
+    }
+  })
+
+  it('says a script read failed, with a retry, instead of reading forever', async () => {
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'bash scripts/sample.sh', agentWhen: 'never' }, '', false))
+    vi.mocked(getAutomationScript).mockRejectedValueOnce(new ApiError(409, 'Could not read the sample files.'))
+    open(brief({ enabled: false, target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script', scriptApprovalRequired: true } }))
+    expect(await screen.findByText(/Could not read the sample files\./)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reload files' })).toBeTruthy()
+    expect(screen.queryByText('Reading the command and repository files…')).toBeNull()
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve script' }).disabled).toBe(true)
   })
 
   it.each([true, false])('offers Run it again when script approval is %s', async approved => {
