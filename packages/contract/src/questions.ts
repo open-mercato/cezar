@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { ARTIFACT_PATH_RE } from './artifacts.ts';
 import { forYouActionContextSchema } from './for-you-history.ts';
 
 /**
@@ -24,6 +25,22 @@ export type QuestionAboutRef = z.infer<typeof questionAboutRefSchema>;
 export const QUESTION_ABOUT_MAX = 5;
 export const questionAboutSchema = z.array(questionAboutRefSchema).min(1).max(QUESTION_ABOUT_MAX);
 export type QuestionAbout = z.infer<typeof questionAboutSchema>;
+
+/**
+ * The task asset a card asks about (design `question-card-asset-link.html`, Variant A): a file in
+ * that task's Assets, so the card can show it beside the options. `task` (`<projectId>/<runId>`)
+ * defaults to the task that asked; a manager relaying a task's question fills it in.
+ */
+export const QUESTION_ASSETS_MAX = 3;
+export const questionAssetSchema = z.strictObject({
+  file: z.string().regex(ARTIFACT_PATH_RE),
+  task: z.string().min(3).max(300).regex(/^[^/\s]+\/[^/\s]+$/).optional(),
+  label: z.string().min(1).max(40).optional(),
+});
+export type QuestionAsset = z.infer<typeof questionAssetSchema>;
+export const questionAssetsSchema = z.array(questionAssetSchema).min(1).max(QUESTION_ASSETS_MAX);
+/** An option's place in its question's asset: an element id (`variant-a`). */
+export const questionAssetViewSchema = z.string().min(1).max(80).regex(/^[A-Za-z][A-Za-z0-9_.:-]*$/);
 
 /** A card's stable name: asking again with it replaces the older card, `CEZ:ASK-CLOSE <id>` withdraws it. */
 export const questionCardIdSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
@@ -325,12 +342,19 @@ export function parsePreviewKept(answer: string): { kept: string[]; skipped: str
   return { kept, skipped, ...(state ? { state } : {}), ...(body ? { body } : {}) };
 }
 
-export const questionOptionSchema = z.object({ label: z.string(), description: z.string().optional() });
+export const questionOptionSchema = z.object({
+  label: z.string(),
+  description: z.string().optional(),
+  /** Where this option sits in the question's asset (`questionAssetViewSchema`). */
+  view: z.string().optional(),
+});
 export const questionQuestionSchema = z.object({
   id: z.string().optional(),
   header: z.string(),
   question: z.string(),
   multiSelect: z.boolean().optional(),
+  /** 1-based index into the card's `assets`; the first when absent. */
+  asset: z.number().int().positive().optional(),
   options: z.array(questionOptionSchema),
 });
 export type QuestionQuestion = z.infer<typeof questionQuestionSchema>;
@@ -359,6 +383,8 @@ export const questionItemSchema = z.object({
   askedAt: z.string(),
   questions: z.array(questionQuestionSchema),
   about: questionAboutSchema.optional(),
+  /** The task assets the card asks about, each with its task filled in. */
+  assets: questionAssetsSchema.optional(),
   /** What the card would publish, shown before the user picks. */
   preview: questionPreviewSchema.optional(),
   /** Tasks the card names (`[[task:…]]`), for the Source task block. */
@@ -422,6 +448,8 @@ export const taskAskRecordSchema = z.object({
   askedAt: z.string(),
   cardId: z.string().optional(),
   about: questionAboutSchema.optional(),
+  /** Never costs the record: a bad value is dropped. */
+  assets: questionAssetsSchema.optional().catch(undefined),
   questions: z.array(questionQuestionSchema).max(20),
   /** Dropped once the card closes: runs.json keeps no drafts nobody can act on. */
   preview: questionPreviewSchema.optional(),

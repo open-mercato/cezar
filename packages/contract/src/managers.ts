@@ -4,7 +4,7 @@ import { automationSchedulesSchema } from './automation-schedule.ts';
 import { attachmentListSchema } from './runs.ts';
 import { runnerSchema } from './runners.ts';
 import { runArtifactKindSchema } from './artifacts.ts';
-import { questionAboutSchema, questionCardReplaces, questionPreviewSchema, questionPrEndedSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
+import { questionAboutSchema, questionAssetsSchema, questionCardReplaces, questionPreviewSchema, questionPrEndedSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
 import { taskStateSchema } from './task-state.ts';
 import { forYouActionContextSchema } from './for-you-history.ts';
 import { githubMergeMethodSchema, githubMergeOutcomeSchema } from './github.ts';
@@ -697,12 +697,15 @@ export const managerAskSchema = z.object({
   /** The card's stable name; re-asking with it replaces the older card (Questions inbox spec). */
   id: z.string().optional(),
   about: questionAboutSchema.optional(),
+  /** The task assets the card asks about; a relayed task card's carry their task. */
+  assets: questionAssetsSchema.optional().catch(undefined),
   questions: z.array(z.object({
     id: z.string().optional(),
     header: z.string(),
     question: z.string(),
     multiSelect: z.boolean().optional(),
-    options: z.array(z.object({ label: z.string(), description: z.string().optional() })),
+    asset: z.number().int().positive().optional(),
+    options: z.array(z.object({ label: z.string(), description: z.string().optional(), view: z.string().optional() })),
   })),
   /** What the card would publish (its own, or the relayed task card's). */
   preview: questionPreviewSchema.optional(),

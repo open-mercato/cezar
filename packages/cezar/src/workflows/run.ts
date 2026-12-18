@@ -526,7 +526,7 @@ function withoutAskCloseMarkers(text: string): string {
  *  it as an ask card, #473). Returns the minted request id. */
 function emitAskRequested(sink: UiEventSink, ask: AskRequest): string {
   const requestId = randomUUID();
-  sink.handle({ type: 'ask.requested', requestId, questions: ask.questions, ...(ask.preview ? { preview: ask.preview } : {}) });
+  sink.handle({ type: 'ask.requested', requestId, questions: ask.questions, ...(ask.assets ? { assets: ask.assets } : {}), ...(ask.preview ? { preview: ask.preview } : {}) });
   return requestId;
 }
 /** A persisted, non-fatal explanation for protocol-shaped text that could not
@@ -4136,13 +4136,19 @@ export class RunManager {
       askedAt: attention.askedAt,
       ...(ask.id ? { cardId: ask.id } : {}),
       ...(ask.about ? { about: ask.about } : {}),
+      ...(ask.assets ? { assets: ask.assets } : {}),
       ...(ask.preview ? { preview: ask.preview } : {}),
       questions: ask.questions.map((question) => ({
         ...(question.id ? { id: question.id } : {}),
         header: question.header,
         question: question.question,
         ...(question.multiSelect ? { multiSelect: true } : {}),
-        options: question.options.map((option) => ({ label: option.label, ...(option.description ? { description: option.description } : {}) })),
+        ...(question.asset ? { asset: question.asset } : {}),
+        options: question.options.map((option) => ({
+          label: option.label,
+          ...(option.description ? { description: option.description } : {}),
+          ...(option.view ? { view: option.view } : {}),
+        })),
       })),
     });
     const dispatch = this.dispatchOf(runId);

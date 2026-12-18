@@ -102,6 +102,8 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
     askedAt: ask.askedAt,
     questions: ask.questions,
     ...(ask.about ? { about: ask.about } : {}),
+    // The inbox reads a card outside its task: name the task on each asset.
+    ...(ask.assets ? { assets: ask.assets.map((asset) => ({ ...asset, task: asset.task ?? `${projectId}/${run.id}` })) } : {}),
     ...(ask.preview && !ask.closed ? { preview: bindReviewDraftHead(taskAskPreview(projectId, run, ask)!, run) } : {}),
     ...(ask.stale ? { stale: ask.stale } : {}),
     older: false,

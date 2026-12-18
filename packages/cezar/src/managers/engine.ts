@@ -209,6 +209,7 @@ import { commitsSince, committerEmail, worktreeFileChanges, worktreeHead } from 
 import { condenseRunText, finalAssistantText, resumeLabel, runAsksForAction } from './automation-reports.ts';
 import type { ManagerState, ManagerStore } from './store.ts';
 import { outsideRelayScope } from '../relay/scope.ts';
+import { withRelayedAssets } from './relayed-assets.ts';
 import { PlanUsageTracker, recordUsageObservation, type LedgerAccountRef } from '../usage-ledger/recorder.ts';
 import { ledgerAccountRef } from '../usage-ledger/identity.ts';
 import { managerConsumerId } from '../usage-ledger/report.ts';
@@ -2906,9 +2907,21 @@ export class ManagerEngine {
     };
   }
 
-  private async relayedPreview(id: string, ask: ManagerAsk): Promise<ManagerAsk> {
+  private async relayedPreview(id: string, original: ManagerAsk): Promise<ManagerAsk> {
     const manager = this.deps.store.get(id);
-    if (!manager || (!isReviewPreview(ask.preview) && !taskDraftReference(ask))) return ask;
+    if (!manager) return original;
+    const relaying = !original.assets && original.about?.some((ref) => 'task' in ref && ref.ask);
+    let ask = original;
+    if (relaying) {
+      try {
+        const sources = (await this.sources(manager)).filter((source) => source.available);
+        ask = withRelayedAssets(original, (projectId, runId) =>
+          sources.find((source) => source.id === projectId)?.runs().find((run) => run.id === runId)?.asks);
+      } catch {
+        ask = original;
+      }
+    }
+    if (!isReviewPreview(ask.preview) && !taskDraftReference(ask)) return ask;
     try {
       return await askWithTaskDrafts(ask, draftsSources(await this.sources(manager)));
     } catch {
