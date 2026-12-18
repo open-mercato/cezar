@@ -33,6 +33,7 @@ import {
   useRepoFile,
   useRepoTree,
   useRunChanges,
+  CHANGES_REUSE_MS,
   useRuns,
   useSkills,
   useSkillsUpdate,
@@ -1439,6 +1440,23 @@ describe('useRunChanges', () => {
     expect(options?.staleTime).toBe(0)
     // …but an inactive run still must not poll.
     expect(options?.refetchInterval).toBe(false)
+  })
+
+  it('reuses a diff fetched moments ago on mount, and refetches an older one', async () => {
+    const payload = { files: [], stat: { adds: 0, dels: 0, files: 0 } }
+    fetchMock.mockImplementation(async () => json(payload))
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    // A branch row's hover prefetch just landed: opening the pane must not run `git diff` again.
+    client.setQueryData(queryKeys.runs.changes('run-fresh'), payload)
+    const fresh = renderHook(() => useRunChanges('run-fresh', false), { wrapper })
+    expect(fresh.result.current.isSuccess).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    client.setQueryData(queryKeys.runs.changes('run-old'), payload, { updatedAt: Date.now() - CHANGES_REUSE_MS - 1000 })
+    renderHook(() => useRunChanges('run-old', false), { wrapper })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
   })
 })
 

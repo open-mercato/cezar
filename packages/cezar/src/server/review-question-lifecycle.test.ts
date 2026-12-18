@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -48,6 +48,13 @@ const args = process.argv.slice(2);
 const root = path.dirname(__dirname);
 fs.appendFileSync(path.join(root, 'gh.log'), JSON.stringify(args) + '\\n');
 const reply = JSON.parse(fs.readFileSync(path.join(root, 'forge.json'), 'utf8'));
+// HANG: answer nothing until the test drops a \`release\` file (bounded, so no stray process).
+if (reply.state === 'HANG') {
+  const started = Date.now();
+  const wait = () => fs.existsSync(path.join(root, 'release')) || Date.now() - started > 10000
+    ? (fs.writeFileSync(path.join(root, 'released'), ''), process.exit(1)) : setTimeout(wait, 20);
+  return wait();
+}
 if (reply.state === 'FAIL' || args[0] !== 'api' || args[1] !== 'graphql') process.exit(1);
 const query = args.find(arg => arg.startsWith('query='));
 if (!query?.startsWith('query=query') || query.includes('mutation')) process.exit(1);
@@ -157,6 +164,21 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     expect(events.match(/"type":"ask.closed"/g)).toHaveLength(1);
     expect((await get('/workspace/questions', questionsResponseSchema)).open).toEqual([]);
     assertReadOnly();
+  });
+
+  it('answers a task read at once while the GitHub check hangs, with the ask still open', async () => {
+    const id = task();
+    answer('HANG');
+    const read = get(`/p/project/runs/${id}`, runRecordSchema);
+    const timeout = new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 2000));
+    const run = await Promise.race([read, timeout]);
+    expect(run).not.toBe('timeout');
+    expect(run === 'timeout' ? undefined : run.asks?.[0]).not.toHaveProperty('closed');
+    // The check did start, in the background.
+    await vi.waitFor(() => expect(readFileSync(join(root, 'gh.log'), 'utf8')).toContain('graphql'));
+    writeFileSync(join(root, 'release'), '');
+    await vi.waitFor(() => expect(existsSync(join(root, 'released'))).toBe(true));
+    await read;
   });
 
   it('reconciles an initially closed PR from the inbox without closing a fork PR or a posting receipt', async () => {

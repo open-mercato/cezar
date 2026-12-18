@@ -163,9 +163,11 @@ export class ProjectContexts {
    */
   private async sweepWorktrees(ctx: ProjectContext): Promise<void> {
     const alive = () => !this.shutdownPromise && this.contexts.get(ctx.id) === ctx;
-    if (!alive() || !(await getRepoInfo(ctx.root))) return;
+    if (!alive() || !(await getRepoInfo(ctx.root)) || !alive()) return;
     const { store, manager } = ctx;
-    await pruneOrphans(ctx.root, new Set(store.listRuns().map((r) => r.id)), (id) => manager.lifecycle.allowOrphanPrune(id)).catch(() => [] as string[]);
+    // Runs on a live context now: a task created mid-sweep is in the store, never an orphan (as index.ts).
+    await pruneOrphans(ctx.root, new Set(store.listRuns().map((r) => r.id)),
+      async (id) => alive() && !store.getRun(id) && await manager.lifecycle.allowOrphanPrune(id)).catch(() => [] as string[]);
     if (alive()) await enforceWorktreeRetention(ctx.root, store, { lifecycle: manager.lifecycle, isLive: (id) => manager.isActive(id) });
   }
 

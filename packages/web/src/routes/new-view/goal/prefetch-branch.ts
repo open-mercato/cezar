@@ -15,12 +15,17 @@ export const loadTaskWorkspace = taskWorkspace.preload
 
 /** Hovering down a list must not re-ask for what it fetched moments ago. */
 const PREFETCH_STALE_MS = 30_000
+/** Changes is a full `git diff`: only a pointer that rests on a row asks for it, not one sweeping past. */
+export const CHANGES_DWELL_MS = 150
+/** Shared by every row and chip: hovering the next one replaces the pending Changes prefetch. */
+let pendingChanges: number | undefined
 
 /**
  * Warm what opening a branch waits on, on hover or focus of its row or chip: the pane's chunk,
- * the run record and the tool it opens on (Changes unless it was left on another; the Assets list
- * is cheap and always warmed), under the keys the pane's own queries read (GoalTaskView mounts
- * the boot project unscoped, so its key segment is `default`). Errors are left to the pane.
+ * the run record and the tool it opens on (Changes, after a short dwell, unless it was left on
+ * another; the Assets list is cheap and always warmed), under the keys the pane's own queries
+ * read (GoalTaskView mounts the boot project unscoped, so its key segment is `default`). Errors
+ * are left to the pane.
  */
 export function usePrefetchBranch(): (task: { projectId: string; runId: string }) => void {
   const queryClient = useQueryClient()
@@ -37,14 +42,20 @@ export function usePrefetchBranch(): (task: { projectId: string; runId: string }
       queryKey: [scope, 'runs', 'artifacts', runId] as const,
       queryFn: ({ signal }) => getRunArtifacts(runId, { signal }, scope),
       staleTime: PREFETCH_STALE_MS,
+      retry: false,
     })
+    window.clearTimeout(pendingChanges)
+    pendingChanges = undefined
     if ((readBranchPane(runId) ?? 'changes') === 'changes') {
-      void queryClient.prefetchQuery({
-        queryKey: [scope, 'runs', 'changes', runId] as const,
-        queryFn: ({ signal }) => getRunChanges(runId, { signal }, scope),
-        staleTime: PREFETCH_STALE_MS,
-        retry: false,
-      })
+      pendingChanges = window.setTimeout(() => {
+        pendingChanges = undefined
+        void queryClient.prefetchQuery({
+          queryKey: [scope, 'runs', 'changes', runId] as const,
+          queryFn: ({ signal }) => getRunChanges(runId, { signal }, scope),
+          staleTime: PREFETCH_STALE_MS,
+          retry: false,
+        })
+      }, CHANGES_DWELL_MS)
     }
   }, [queryClient, bootProject])
 }
