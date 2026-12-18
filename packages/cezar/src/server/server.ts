@@ -2235,6 +2235,9 @@ export function createAppParts(deps: ServerDeps) {
   const resolveProjectScope = async (c: Context<ProjectApiEnv>, next: Next): Promise<Response | void> => {
     const raw = c.req.param('projectId');
     if (raw === undefined) {
+      // The unscoped `/api/v1/*` resolver also matches `/api/v1/p/:projectId/…`; the prepare
+      // family mounts after both, so keep the scoped mount's project instead of rebinding boot.
+      if (c.get('project')) return next();
       c.set('project', bootContext);
       return next();
     }
