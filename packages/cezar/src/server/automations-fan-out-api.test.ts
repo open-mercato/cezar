@@ -105,6 +105,19 @@ describe('automation API: a routine across projects', () => {
     expect(detail.body.state.itemsBaseline).toBe('pending');
   });
 
+  it('reads a script in the project the scoped URL names, not the boot project', async () => {
+    AutomationStore.open(join(api, '.ai/cezar')).create({
+      name: 'Api audit', enabled: false, kind: 'schedule', schedule: { type: 'daily', hour: 4, minute: 0 },
+      task: { prompt: 'Audit the sample' }, prepare: { run: 'bash scripts/items.sh' },
+    }, 'api-audit');
+    const server = app();
+    const scoped = await read(server, `/api/v1/p/${apiId}/automations/api-audit/script`);
+    expect(scoped.status).toBe(200);
+    expect(scoped.body.files).toEqual([expect.objectContaining({ path: 'scripts/items.sh', content: 'echo \'[{"key":"a1"}]\'\n' })]);
+    // The boot project has no such automation; the unscoped alias still answers for it alone.
+    expect((await read(server, '/api/v1/automations/api-audit/script')).status).toBe(404);
+  });
+
   it('keeps the per-item tasks through an edit that omits them, and starts from now when the edit turns it on', async () => {
     routine();
     const server = app();
