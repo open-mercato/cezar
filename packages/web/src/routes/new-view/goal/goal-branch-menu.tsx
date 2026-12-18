@@ -447,7 +447,8 @@ function BranchDeleteDialog({ task, workspaceId, goalId, open, onClosed, onDone 
   const pr = useReferenceStatus('PR', task.prNumber, task.projectId)
   const config = useQuery({ queryKey: ['new-view', 'branch-config', task.projectId], queryFn: ({ signal }) => getConfig({ signal }, task.projectId) })
   // Without the run there is nothing to delete: say so and let Delete… open again.
-  const failed = !run && runQuery.isError
+  // Not while a retry is in flight: the error state lingers until it settles.
+  const failed = !run && runQuery.isError && !runQuery.isFetching
   useEffect(() => {
     if (!failed) return
     toast(runQuery.error instanceof Error ? `Could not load the task: ${runQuery.error.message}` : 'Could not load the task.', { tone: 'danger' })

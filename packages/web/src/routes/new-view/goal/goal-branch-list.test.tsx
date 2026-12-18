@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -292,6 +292,27 @@ describe('GoalBranchList (item-879fef)', () => {
     mocks.getRun.mockReset().mockImplementation(async (id: string) => ({ id, title: `Task ${id}`, task: `Task ${id}`, status: 'done', worktreePath: '/wt', baseBranch: 'main', steps: [] }))
     await pick()
     expect(await screen.findByRole('alertdialog', { name: 'Delete “Task gone”?' })).toBeTruthy()
+  })
+
+  it('a second Delete… while the failed read retries waits for the retry instead of closing (#2924 re-review)', async () => {
+    mocks.getRun.mockRejectedValue(new Error('offline'))
+    renderList([task('slow', { branch: 'cez/slow', status: 'done', taskState: 'done', hasBranchChanges: true })])
+    const row = document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!
+    const pick = async () => {
+      fireEvent.pointerDown(row.querySelector('[data-slot="goal-branch-menu"]')!, { button: 0, ctrlKey: false })
+      fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: /Delete/ }))
+    }
+    await pick()
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledTimes(1))
+    let arrive: (run: unknown) => void = () => {}
+    mocks.getRun.mockReset().mockImplementation(() => new Promise((resolve) => { arrive = resolve }))
+    await pick()
+    await waitFor(() => expect(mocks.getRun).toHaveBeenCalled())
+    // Still retrying: no second "could not load", and the dialog is still on its way.
+    expect(mocks.toast).toHaveBeenCalledTimes(1)
+    await act(async () => arrive({ id: 'slow', title: 'Task slow', task: 'Task slow', status: 'done', worktreePath: '/wt', baseBranch: 'main', steps: [] }))
+    expect(await screen.findByRole('alertdialog', { name: 'Delete “Task slow”?' })).toBeTruthy()
+    expect(mocks.toast).toHaveBeenCalledTimes(1)
   })
 
   it('Move to another goal hands the row’s task over', async () => {
