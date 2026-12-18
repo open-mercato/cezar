@@ -108,15 +108,18 @@ function ago(ms: number): string {
  * Expands to every running job with its last few steps. One line tall when folded, so an update
  * never moves the composer. A task's name opens its branch beside the chat; there is no task view.
  */
-export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks, queuedTasks, workspaceId, goalId }: {
+export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks, queuedTasks, workspaceId, goalId, feeds: sharedFeeds }: {
   managerWorking: boolean
   hasAssistantReply: boolean
   activeTasks: readonly GoalTask[]
   queuedTasks: readonly GoalTask[]
   workspaceId: string
   goalId: string
+  /** Optional shared activity feeds from the goal's single `/workspace/activity` stream. */
+  feeds?: Readonly<Record<string, TaskActivityFeed>> | undefined
 }) {
-  const feeds = useTasksActivity(activeTasks)
+  const ownFeeds = useTasksActivity(sharedFeeds ? [] : activeTasks)
+  const feeds = sharedFeeds ?? ownFeeds
   const [expanded, setExpanded] = useState(false)
   const [turn, setTurn] = useState(0)
   const listId = useId()

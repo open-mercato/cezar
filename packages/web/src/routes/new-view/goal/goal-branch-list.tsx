@@ -4,7 +4,6 @@ import { Link } from 'react-router'
 
 import { ReferenceChip } from '@/components/reference-chip'
 import { groupGoalBranches, type GoalBranchRow, type ReferenceStatus } from '@open-mercato/cezar-api-client'
-import { isRunActive } from '@/lib/run-status'
 import { TASK_STATE_META } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 
@@ -45,17 +44,6 @@ export function openGoalBranches(tasks: readonly GoalTask[], prStatuses: Readonl
     names.push(branchTitle(task))
   }
   return names
-}
-
-function branchReviewSummary(reviews: readonly GoalTask[]): { task: GoalTask; label: string; tone: 'active' | 'attention' | 'danger' | 'muted' } | undefined {
-  if (reviews.length === 0) return undefined
-  const waiting = reviews.find((t) => t.taskState === 'waiting_on_you')
-  if (waiting) return { task: waiting, label: 'Review ready', tone: 'attention' }
-  const live = reviews.find((t) => t.taskState === 'in_progress' || t.taskState === 'queued')
-  if (live) return { task: live, label: 'Reviewing', tone: 'active' }
-  const latest = reviews[0]!
-  if (latest.taskState === 'failed') return { task: latest, label: 'Review failed', tone: 'danger' }
-  return { task: latest, label: reviews.length > 1 ? `${reviews.length} reviews` : 'Reviewed', tone: 'muted' }
 }
 
 /** A row's PR has ended (merged, or closed without merging): it folds into Closed. */
@@ -147,9 +135,8 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
   const key = `${task.projectId}/${task.runId}`
   const selected = open !== undefined && rowHas(row, open)
   const status = task.prNumber ? prStatuses.get(goalPrKey(task)) : undefined
-  const review = branchReviewSummary(row.reviews)
   const openingPr = useOpeningPr(task)
-  const working = isRunActive(task.status)
+  const working = row.allTasks.some((entry) => !entry.archived && (entry.status === 'running' || entry.status === 'queued'))
   // No PR yet: the line under the title names the branch; Create PR sits in the ⋯ menu (R7).
   const branchLine = !task.prNumber && (openingPr || (task.branch && task.hasBranchChanges === true))
   const prefetch = usePrefetchBranch()
@@ -165,7 +152,7 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
         title={`${branchTitle(task)} · ${TASK_STATE_META[task.taskState].label}`}
         className={cn('flex min-h-11 min-w-0 items-center rounded-lg py-2.5 pr-11 pl-3 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', (task.prNumber || branchLine) && 'min-h-0 pb-0')}
       >
-        <span data-slot="goal-branch-name" className="min-w-0 flex-1 truncate text-label text-foreground">{branchTitle(task)}</span>
+        <span data-slot="goal-branch-name" className={cn('min-w-0 flex-1 truncate text-label text-foreground', working && 'shimmer working-shimmer')}>{branchTitle(task)}</span>
         {busy.has(key) ? (
           <span data-slot="goal-branch-terminal-dot" title="A command is running in its terminal" className="ml-2 size-1.5 shrink-0 rounded-full bg-success">
             <span className="sr-only">Terminal running</span>
@@ -185,22 +172,6 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
           />
           <GoalBranchAction task={task} status={status} />
           {working ? <WorkingWord /> : null}
-          {review ? (
-            <Link
-              to={goalTaskPath(workspaceId, goalId, review.task.projectId, review.task.runId)}
-              data-slot="goal-branch-review"
-              title={`${review.task.title} · ${TASK_STATE_META[review.task.taskState].label}`}
-              className={cn(
-                'inline-flex items-center rounded px-1.5 py-0.5 text-meta outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50',
-                review.tone === 'attention' ? 'text-warning hover:text-warning'
-                  : review.tone === 'danger' ? 'text-destructive hover:text-destructive'
-                  : review.tone === 'active' ? 'text-foreground'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
-              {review.label}
-            </Link>
-          ) : null}
         </div>
       ) : branchLine ? (
         <div data-slot="goal-branch-pr" className="flex min-w-0 flex-wrap items-center gap-2 px-3 pt-2 pb-3">

@@ -3,9 +3,11 @@ import {
   routineIdOf,
   TASK_STATES,
   TASK_STATE_META,
+  type BranchSessionEntry,
   type ChatMessageLocation,
   type CreateGoalInput,
   type Goal,
+  type GoalBranchSessionsResponse,
   type GoalDetailResponse,
   type DecideGoalCompletionInput,
   type GoalLifecycleResponse,
@@ -54,8 +56,10 @@ export {
   routineIdOf,
   TASK_STATES,
   TASK_STATE_META,
+  type BranchSessionEntry,
   type CreateGoalInput,
   type Goal,
+  type GoalBranchSessionsResponse,
   type GoalDetailResponse,
   type GoalLifecycleResponse,
   type GoalListResponse,
@@ -116,6 +120,22 @@ export async function getGoalDetail(
       { init: { signal: opts?.signal } },
     ),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}`),
+  )
+}
+
+export async function getGoalBranchSessions(
+  managerId: string,
+  goalId: string,
+  projectId: string,
+  runId: string,
+  opts?: { signal?: AbortSignal },
+): Promise<GoalBranchSessionsResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId']['branch-sessions'].$get(
+      { param: goalParam(managerId, goalId), query: { projectId, runId } },
+      { init: { signal: opts?.signal } },
+    ),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/branch-sessions`),
   )
 }
 
@@ -443,6 +463,8 @@ export async function getWorkspaceRoutines(
 export const goalQueryKeys = {
   list: (managerId: string) => ['workspace', 'managers', managerId, 'goals'] as const,
   detail: (managerId: string, goalId: string) => ['workspace', 'managers', managerId, 'goals', goalId] as const,
+  branchSessions: (managerId: string, goalId: string, projectId: string, runId: string) =>
+    ['workspace', 'managers', managerId, 'goals', goalId, 'branch-sessions', projectId, runId] as const,
   memory: (managerId: string, goalId: string) => ['workspace', 'managers', managerId, 'goals', goalId, 'memory'] as const,
   messages: (managerId: string, goalId: string) => ['workspace', 'managers', managerId, 'goals', goalId, 'messages'] as const,
   routines: (managerId: string, goalId?: string) =>
@@ -547,6 +569,24 @@ export function useWorkspaceRoutines(managerId: string | undefined, goalId?: str
       : ['workspace', 'managers', 'none', 'routines', 'all'],
     queryFn: ({ signal }) => getWorkspaceRoutines(managerId!, { ...(goalId !== undefined ? { goalId } : {}), signal }),
     enabled: Boolean(managerId),
+  })
+}
+
+export function useGoalBranchSessions(
+  managerId: string | undefined,
+  goalId: string | undefined,
+  projectId: string | undefined,
+  runId: string | undefined,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey:
+      managerId && goalId && projectId && runId
+        ? goalQueryKeys.branchSessions(managerId, goalId, projectId, runId)
+        : ['workspace', 'managers', 'none', 'goals', 'none', 'branch-sessions', 'none', 'none'],
+    queryFn: ({ signal }) => getGoalBranchSessions(managerId!, goalId!, projectId!, runId!, { signal }),
+    enabled: Boolean(enabled && managerId && goalId && projectId && runId),
+    refetchInterval: (query) => (query.state.data?.sessions.some((s) => s.state === 'running') ? 10_000 : false),
   })
 }
 

@@ -1,0 +1,241 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { GoalTaskEntry } from '@open-mercato/cezar-contract';
+import { RunStore, type RunRecord } from '../runs/store.ts';
+import { buildGoalBranchSessions, computeRunActiveTiming } from './goal-branch-sessions.ts';
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function makeRun(id: string, extra: Partial<RunRecord> = {}): RunRecord {
+  return {
+    id,
+    title: `Task ${id}`,
+    task: `Task ${id}`,
+    workflow: 'quick-task',
+    status: 'done',
+    archived: false,
+    tokensUsed: 0,
+    steps: [],
+    createdAt: '2026-12-10T09:00:00.000Z',
+    ...extra,
+  };
+}
+
+function makeGoalTask(runId: string, extra: Partial<GoalTaskEntry> = {}): GoalTaskEntry {
+  return {
+    projectId: 'acme',
+    runId,
+    linkedAt: '2026-12-10T09:00:00.000Z',
+    title: `Task ${runId}`,
+    status: 'done',
+    taskState: 'done',
+    workflow: 'quick-task',
+    lastActivityAt: '2026-12-10T09:30:00.000Z',
+    createdAt: '2026-12-10T09:00:00.000Z',
+    ...extra,
+  };
+}
+
+describe('computeRunActiveTiming', () => {
+  it('sums active step durations across continuations instead of finishedAt minus startedAt', () => {
+    const timing = computeRunActiveTiming(makeRun('continued', {
+      status: 'done',
+      startedAt: '2026-12-10T09:00:00.000Z',
+      finishedAt: '2026-12-10T09:30:00.000Z',
+      steps: [
+        {
+          id: 'task',
+          name: 'task',
+          kind: 'agent',
+          status: 'done',
+          iterations: 1,
+          tokensUsed: 100,
+          startedAt: '2026-12-10T09:00:00.000Z',
+          finishedAt: '2026-12-10T09:02:00.000Z',
+        },
+        {
+          id: 'continue-1',
+          name: 'continue-1',
+          kind: 'agent',
+          status: 'done',
+          iterations: 1,
+          tokensUsed: 50,
+          startedAt: '2026-12-10T09:29:00.000Z',
+          finishedAt: '2026-12-10T09:30:00.000Z',
+        },
+      ],
+    }));
+
+    // 2m + 1m = 3m active (not 30m wall-clock).
+    expect(timing.activeMs).toBe(180_000);
+    expect(timing.runs).toBe(2);
+    expect(timing.startedAt).toBe('2026-12-10T09:00:00.000Z');
+    expect(timing.lastFinishedAt).toBe('2026-12-10T09:30:00.000Z');
+    expect(timing.runningSince).toBeUndefined();
+  });
+});
+
+describe('buildGoalBranchSessions', () => {
+  it('projects main, review, fix, and dispatched child sessions with cache tokens, active time, and seeded activity', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'cez-branch-sessions-'));
+    dirs.push(dataDir);
+    mkdirSync(join(dataDir, 'runs'), { recursive: true });
+    writeFileSync(
+      join(dataDir, 'runs', 'fix-1.ndjson'),
+      JSON.stringify({
+        seq: 1,
+        type: 'item.started',
+        ts: '2026-12-10T09:15:00.000Z',
+        item: { kind: 'tool', title: 'Running vitest on retry-policy.test.ts' },
+      }) + '\n',
+    );
+
+    const mainRun = makeRun('main-1', {
+      title: 'Add retry backoff',
+      branch: 'cez/main1',
+      runner: 'claude',
+      actualModel: 'claude-sonnet-4-6',
+      agentProfile: 'work-primary',
+      inputTokens: 1200,
+      outputTokens: 300,
+      cacheReadTokens: 4500,
+      cacheCreationTokens: 500,
+      costUsd: 0.25,
+      steps: [
+        {
+          id: 'task',
+          name: 'task',
+          kind: 'agent',
+          status: 'done',
+          iterations: 1,
+          tokensUsed: 1500,
+          startedAt: '2026-12-10T09:00:00.000Z',
+          finishedAt: '2026-12-10T09:03:00.000Z',
+        },
+      ],
+    });
+    const revRun = makeRun('rev-1', {
+      title: 'Review PR 418 retry backoff',
+      workflow: 'review-pr',
+      branch: 'cez/rev1',
+      status: 'waiting',
+      idleClosedAt: '2026-12-10T09:20:00.000Z',
+      runner: 'codex',
+      model: 'gpt-5.3-codex',
+      inputTokens: 400,
+      outputTokens: 100,
+      cacheReadTokens: 1000,
+      costUsd: 0.05,
+      steps: [
+        {
+          id: 'task',
+          name: 'task',
+          kind: 'agent',
+          status: 'done',
+          iterations: 1,
+          tokensUsed: 500,
+          startedAt: '2026-12-10T09:05:00.000Z',
+          finishedAt: '2026-12-10T09:06:00.000Z',
+        },
+      ],
+    });
+    const fixRun = makeRun('fix-1', {
+      title: 'Fix review comments on #418',
+      branch: 'cez/fix1',
+      status: 'running',
+      runner: 'claude',
+      actualModel: 'claude-sonnet-4-6',
+      steps: [
+        {
+          id: 'task',
+          name: 'task',
+          kind: 'agent',
+          status: 'running',
+          iterations: 1,
+          tokensUsed: 200,
+          startedAt: '2026-12-10T09:14:00.000Z',
+        },
+      ],
+    });
+    const childRun = makeRun('child-1', {
+      title: 'Add unit tests for retry cap',
+      branch: 'cez/child1',
+      status: 'failed',
+      error: 'Test assertion failed',
+      dispatch: { rootRunId: 'main-1', parentRunId: 'main-1' },
+      steps: [
+        {
+          id: 'task',
+          name: 'task',
+          kind: 'agent',
+          status: 'failed',
+          iterations: 1,
+          tokensUsed: 150,
+          startedAt: '2026-12-10T09:01:00.000Z',
+          finishedAt: '2026-12-10T09:01:30.000Z',
+        },
+      ],
+    });
+
+    const runsByProject = new Map([
+      ['acme', new Map([mainRun, revRun, fixRun, childRun].map((r) => [r.id, r]))],
+    ]);
+    const tasks: GoalTaskEntry[] = [
+      makeGoalTask('main-1', { title: mainRun.title, branch: 'cez/main1', prNumber: 418, hasBranchChanges: true }),
+      makeGoalTask('rev-1', { title: revRun.title, workflow: 'review-pr', branch: 'cez/rev1', prNumber: 418, hasBranchChanges: false, status: 'waiting', taskState: 'closed_after_inactivity', idleClosedAt: revRun.idleClosedAt }),
+      makeGoalTask('fix-1', { title: fixRun.title, branch: 'cez/fix1', prNumber: 418, hasBranchChanges: true, status: 'running', taskState: 'in_progress' }),
+    ];
+
+    const res = await buildGoalBranchSessions({
+      tasks,
+      projectId: 'acme',
+      runId: 'main-1',
+      runsByProject,
+      activityDataDir: () => dataDir,
+    });
+
+    expect(res.branch).toBe('cez/main1');
+    expect(res.prNumber).toBe(418);
+    expect(res.sessions.map((s) => [s.runId, s.role, s.state])).toEqual([
+      ['main-1', 'main', 'done'],
+      ['child-1', 'child', 'failed'],
+      ['fix-1', 'fix', 'running'],
+      ['rev-1', 'review', 'idle'],
+    ]);
+    expect(res.sessions.find((s) => s.runId === 'fix-1')?.currentActivity).toBe('Running vitest on retry-policy.test.ts');
+    expect(res.sessions.find((s) => s.runId === 'child-1')).toMatchObject({ parentRunId: 'main-1', error: 'Test assertion failed' });
+    expect(res.totals).toEqual({
+      activeMs: 270_000,
+      inputTokens: 1600,
+      outputTokens: 400,
+      cacheReadTokens: 5500,
+      cacheCreationTokens: 500,
+      costUsd: 0.3,
+    });
+  });
+
+  it('aggregates cacheReadTokens and cacheCreationTokens in RunStore.updateStep', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-store-cache-'));
+    dirs.push(dir);
+    const store = RunStore.open(dir);
+    const created = store.createRun({
+      title: 'Cache token test',
+      workflow: 'quick-task',
+      task: 'Cache token test',
+      steps: [
+        { id: 'task', name: 'task', kind: 'agent' },
+        { id: 'continue-1', name: 'continue-1', kind: 'agent' },
+      ],
+    });
+    store.updateStep(created.id, 'task', { iterations: 1, cacheReadTokens: 1200, cacheCreationTokens: 300 });
+    store.updateStep(created.id, 'continue-1', { iterations: 1, cacheReadTokens: 800, cacheCreationTokens: 100 });
+    const loaded = store.getRun(created.id);
+    expect(loaded?.cacheReadTokens).toBe(2000);
+    expect(loaded?.cacheCreationTokens).toBe(400);
+  });
+});

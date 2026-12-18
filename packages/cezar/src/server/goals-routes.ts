@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { Hono, type Context, type Next } from 'hono';
 import { withStackedAsksAll } from '../managers/stacked-asks.ts';
+import { buildGoalBranchSessions } from '../managers/goal-branch-sessions.ts';
 import { overlayPrEnded } from './review-question-lifecycle.ts';
 import {
   GOAL_CHECKLIST_REMOVED,
@@ -13,6 +14,8 @@ import {
   goalTryVerdictInputSchema,
   setGoalTaskTryInputSchema,
   goalMemoryParamSchema,
+  goalBranchSessionsQuerySchema,
+  type GoalBranchSessionsResponse,
   goalCompletionDecisionParamSchema,
   goalParamSchema,
   goalReviewReceiptParamSchema,
@@ -660,6 +663,40 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const body: GoalDetailResponse = { goal: summary, tasks, routines };
       return c.json(body);
     })
+    .get(
+      '/workspace/managers/:id/goals/:goalId/branch-sessions',
+      paramZodValidator(goalParamSchema),
+      queryZodValidator(goalBranchSessionsQuerySchema),
+      async (c) => {
+        const { id, goalId } = c.req.valid('param');
+        const { projectId, runId } = c.req.valid('query');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const found = deps.goalsStore.get(id, goalId);
+        if (!found) return c.json(GOAL_NOT_FOUND, 404);
+        const routineReads = goalRoutineReads(manager, [found], deps.goalsStore, () => deps.managerStore.messages(id));
+        const sources = await deps.projectSources(manager, new Set([...goalProjectIds([found], true), ...routineReads.projectIds, projectId]));
+        const runsByProject = runsMapOf(sources);
+        const match = routineReads.match(sources, runsByProject).get(goalId);
+        const roots = projectRootsOf(sources);
+        const prContext = await loadGoalTasksPrContext(found, match, roots, runsByProject);
+        const allGoals = deps.goalsStore.list(id);
+        const routine = match && projectRoutine(found, match, runsByProject, prContext);
+        const otherGoalTasks = otherGoalTaskKeys(allGoals, goalId);
+        const tasks = resolveGoalTasks(found, runsByProject, prContext, routine?.tasks, otherGoalTasks,
+          deps.goalsStore.allMessages(id, goalId));
+        const dataDirs = new Map(sources.map((source) => [source.projectId, source.dataDir]));
+        const body: GoalBranchSessionsResponse = await buildGoalBranchSessions({
+          tasks,
+          projectId,
+          runId,
+          runsByProject,
+          otherGoalTasks,
+          activityDataDir: (pid) => dataDirs.get(pid),
+        });
+        return c.json(body);
+      },
+    )
     .patch(
       '/workspace/managers/:id/goals/:goalId',
       paramZodValidator(goalParamSchema),

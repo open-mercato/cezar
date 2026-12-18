@@ -11250,9 +11250,15 @@ export class RunManager {
       return;
     }
     invocation.recordedTurns.add(event.turnId);
+    const cacheRead = event.usage?.cacheRead;
+    const cacheWrite = event.usage?.cacheWrite;
+    const hasCacheRead = typeof cacheRead === 'number' && Number.isFinite(cacheRead) && cacheRead >= 0;
+    const hasCacheWrite = typeof cacheWrite === 'number' && Number.isFinite(cacheWrite) && cacheWrite >= 0;
     this.persistUsageCheckpoint(runId, invocation.stepId, {
       inputTokens: (step.inputTokens ?? 0) + input,
       outputTokens: (step.outputTokens ?? 0) + output,
+      ...(hasCacheRead ? { cacheReadTokens: (step.cacheReadTokens ?? 0) + cacheRead } : {}),
+      ...(hasCacheWrite ? { cacheCreationTokens: (step.cacheCreationTokens ?? 0) + cacheWrite } : {}),
       usageTurnsRecorded: (step.usageTurnsRecorded ?? 0) + 1,
     });
   }

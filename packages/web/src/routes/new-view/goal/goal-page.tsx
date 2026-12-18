@@ -59,7 +59,7 @@ import { questionStackWorkspace } from '../phone-navigation'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { GoalTaskView, type TaskView } from './goal-task-view'
 import { GoalAttentionBar } from './goal-attention-bar'
-import { GoalWorkingLine } from './goal-working-line'
+import { GoalWorkingLine, useTasksActivity } from './goal-working-line'
 import { GoalSettingsPopover } from '../goal-settings-page'
 import { GoalColorPicker } from '../goal-icon'
 import {
@@ -764,6 +764,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     }
   }, [chat.key, held])
 
+  const activeTasks = useMemo(() => tasks.filter((task) => task.taskState === 'in_progress'), [tasks])
+  // One shared `/workspace/activity` SSE connection for both the working line and the branch Sessions tab.
+  const activityFeeds = useTasksActivity(activeTasks)
+
   if (detailLoading && !goal) return <GoalPageSkeleton back={back} panel={!phone} />
   const missingGoal = detail.isError && detail.error instanceof ApiError && detail.error.status === 404
   if (detail.isError && !missingGoal) {
@@ -786,7 +790,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   }
 
   const done = goal.status === 'done'
-  const activeTasks = tasks.filter((task) => task.taskState === 'in_progress')
   const queuedTasks = tasks.filter((task) => task.taskState === 'queued')
   const runningTaskCount = activeTasks.length + queuedTasks.length
   const managerWorkingOnGoal = !done && (
@@ -934,6 +937,25 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     const hash = chatMessageHash(messageId)
     if (location.hash === hash) seekChatMessage(messageId)
     else void navigate(`${location.pathname}${location.search}${hash}`, { replace: true, state: location.state })
+  }
+  // A Sessions tab "Ask" action: jump to the goal's chat with the session referenced in the composer.
+  const askAboutSession = (session: { projectId: string; runId: string; title: string }) => {
+    const token = `[[task:${session.projectId}/${session.runId}]]`
+    const { value, onValueChange } = chat.composer
+    const next = value.includes(token)
+      ? value
+      : value.trim()
+        ? `${value.trimEnd()} ${token} `
+        : `${token} `
+    quoteCaret.current = { key: chat.key, caret: next.length }
+    onValueChange(next)
+    chat.hold.back()
+    if (phone) {
+      void navigate(goalHref)
+    } else {
+      setChatCollapsed(false)
+      composer.current?.focusAt(next.length)
+    }
   }
   const openList = (next: GoalList) => {
     if (phone) {
@@ -1329,6 +1351,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   queuedTasks={queuedTasks}
                   workspaceId={manager.id}
                   goalId={goalId}
+                  feeds={activityFeeds}
                 />
               ) : null}
               {!done && openingId !== undefined ? (
@@ -1402,6 +1425,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 moving={moveTask.isPending}
                 branch={{
                   onClose: () => void navigate(goalHref),
+                  workspaceId: manager.id,
+                  goalId,
+                  activityFeeds,
+                  onAskSession: askAboutSession,
                   // The open branch's ⋯ is its row's menu, reachable with the list collapsed (item-5a5a86).
                   // Hand off (#main) rides the strip's pinned end beside it; it shows only when a workspace can take it.
                   ...(openBranchTask ? { menu: (

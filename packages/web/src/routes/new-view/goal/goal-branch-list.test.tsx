@@ -252,14 +252,12 @@ describe('GoalBranchList (item-879fef)', () => {
     expect(rows).toHaveLength(1)
     expect(rows[0]!.querySelector('[data-slot="goal-branch-name"]')!.textContent).toBe('Add widget cache')
     expect(rows[0]!.querySelector('[data-slot="goal-branch-link"]')!.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/alpha/impl')
-    // Opening a folded review task keeps its PR row highlighted.
+    // Opening a folded review task keeps its PR row highlighted, with no sidebar Reviewed badge.
     expect(rows[0]!.hasAttribute('data-selected')).toBe(true)
-    const reviewLink = rows[0]!.querySelector<HTMLAnchorElement>('[data-slot="goal-branch-review"]')!
-    expect(reviewLink.textContent).toBe('2 reviews')
-    expect(reviewLink.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/alpha/rev-2')
+    expect(rows[0]!.querySelector('[data-slot="goal-branch-review"]')).toBeNull()
   })
 
-  it('surfaces live or waiting review status on the PR row', () => {
+  it('shimmers the branch row title when any folded session on the branch is running', () => {
     renderList([
       task('impl-a', { title: 'Add retry backoff', branch: 'cez/a', hasBranchChanges: true, prNumber: 11, status: 'done', taskState: 'done', lastActivityAt: at(5) }),
       task('rev-a', { title: 'Review PR 11', workflow: 'review-pr', branch: 'cez/ra', hasBranchChanges: false, prNumber: 11, status: 'waiting', taskState: 'waiting_on_you', lastActivityAt: at(6) }),
@@ -268,8 +266,9 @@ describe('GoalBranchList (item-879fef)', () => {
     ])
     const rows = [...document.querySelectorAll<HTMLElement>('[data-slot="goal-branch-row"]')]
     expect(rows).toHaveLength(2)
-    expect(rows[0]!.querySelector('[data-slot="goal-branch-review"]')!.textContent).toBe('Review ready')
-    expect(rows[1]!.querySelector('[data-slot="goal-branch-review"]')!.textContent).toBe('Reviewing')
+    expect(rows[0]!.querySelector('[data-slot="goal-branch-review"]')).toBeNull()
+    expect(rows[0]!.querySelector('[data-slot="goal-branch-name"]')!.className).not.toContain('working-shimmer')
+    expect(rows[1]!.querySelector('[data-slot="goal-branch-name"]')!.className).toContain('working-shimmer')
   })
 
   it('omits review-only PRs, empty non-PR tasks, and archived branches with unarchived reviews', () => {

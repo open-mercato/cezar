@@ -721,3 +721,64 @@ export const chatMessageLocationSchema = z.object({
   ]),
 });
 export type ChatMessageLocation = z.infer<typeof chatMessageLocationSchema>;
+
+/** `GET …/managers/:id/goals/:goalId/branch-sessions?projectId=…&runId=…` */
+export const goalBranchSessionsQuerySchema = z.object({
+  projectId: boundedId,
+  runId: boundedId,
+});
+export type GoalBranchSessionsQuery = z.infer<typeof goalBranchSessionsQuerySchema>;
+
+export const branchSessionRoleSchema = z.enum(['main', 'review', 'fix', 'child']);
+export type BranchSessionRole = z.infer<typeof branchSessionRoleSchema>;
+
+export const branchSessionStateSchema = z.enum(['running', 'waiting', 'done', 'failed', 'idle']);
+export type BranchSessionState = z.infer<typeof branchSessionStateSchema>;
+
+export const branchSessionEntrySchema = z.object({
+  projectId: z.string(),
+  runId: z.string(),
+  role: branchSessionRoleSchema,
+  parentRunId: z.string().optional(),
+  title: z.string(),
+  state: branchSessionStateSchema,
+  runner: z.string().optional(),
+  model: z.string().optional(),
+  account: z.string().optional(),
+  inputTokens: z.number().optional(),
+  outputTokens: z.number().optional(),
+  cacheReadTokens: z.number().optional(),
+  cacheCreationTokens: z.number().optional(),
+  costUsd: z.number().optional(),
+  /** Summed active time across finished steps in milliseconds (never `finishedAt - startedAt`). */
+  activeMs: z.number().min(0),
+  /** ISO-8601 start of the currently running step, so the UI ticks live elapsed active time. */
+  runningSince: z.string().optional(),
+  /** Count of started agent steps / continuations (at least 1 once started). */
+  runs: z.number().int().min(1),
+  startedAt: z.string().optional(),
+  lastFinishedAt: z.string().optional(),
+  lastActivityAt: z.string(),
+  /** Short 1–2 line summary of what a running session is doing right now. */
+  currentActivity: z.string().optional(),
+  error: z.string().optional(),
+  note: z.string().optional(),
+});
+export type BranchSessionEntry = z.infer<typeof branchSessionEntrySchema>;
+
+export const goalBranchSessionsResponseSchema = z.object({
+  branch: z.string().optional(),
+  prNumber: z.number().int().positive().optional(),
+  prUrl: z.string().optional(),
+  prStatus: referenceStatusSchema.optional(),
+  sessions: z.array(branchSessionEntrySchema),
+  totals: z.object({
+    activeMs: z.number().min(0),
+    inputTokens: z.number().optional(),
+    outputTokens: z.number().optional(),
+    cacheReadTokens: z.number().optional(),
+    cacheCreationTokens: z.number().optional(),
+    costUsd: z.number().optional(),
+  }),
+});
+export type GoalBranchSessionsResponse = z.infer<typeof goalBranchSessionsResponseSchema>;

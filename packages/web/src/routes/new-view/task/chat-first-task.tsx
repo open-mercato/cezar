@@ -1,4 +1,5 @@
 import {
+  ActivityIcon,
   GitCompareArrowsIcon,
   GlobeIcon,
   ImagesIcon,
@@ -45,6 +46,7 @@ import { taskTerminalScope } from '@/routes/task-workspace/terminal-scope'
 
 import { useNewViewPhone } from '../new-view-shell'
 import { BranchModeContext } from './branch-mode'
+import { BranchSessionsView } from './branch-sessions'
 import { TerminalStatusBar } from './branch-terminal'
 import { useTaskApp, WorkCards } from './work-cards'
 
@@ -54,7 +56,7 @@ const TerminalDrawer = lazy(() =>
 const AssetsView = lazy(() => import('@/routes/task-assets/assets-view').then((m) => ({ default: m.AssetsView })))
 
 /** What can open beside the chat. Changes, Commits and Files share one pane behind a switch. */
-export type TaskPane = 'changes' | 'commits' | 'files' | 'app' | 'assets' | 'notes'
+export type TaskPane = 'changes' | 'commits' | 'files' | 'app' | 'assets' | 'sessions' | 'notes'
 
 const GIT_PANES = ['changes', 'commits', 'files'] as const
 const isGitPane = (pane: TaskPane | null): pane is (typeof GIT_PANES)[number] =>
@@ -81,6 +83,7 @@ const VIEW_OF_PANE: Record<TaskPane, ViewId> = {
   files: 'files',
   app: 'browser',
   assets: 'assets',
+  sessions: 'session',
   notes: 'session',
 }
 
@@ -273,6 +276,18 @@ export function ChatFirstTask({
             <AssetsView runId={run.id} run={run} routed={false} />
           </Suspense>
         )
+      case 'sessions':
+        return branch?.workspaceId && branch.goalId ? (
+          <BranchSessionsView
+            workspaceId={branch.workspaceId}
+            goalId={branch.goalId}
+            projectId={projectId ?? ''}
+            runId={run.id}
+            fallbackBranch={run.branch}
+            activityFeeds={branch.activityFeeds}
+            onAskSession={branch.onAskSession}
+          />
+        ) : null
       case 'notes':
         return (
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 md:px-6">
@@ -336,6 +351,7 @@ export function ChatFirstTask({
         run={run}
         pane={pane}
         appRunning={app.running}
+        showSessions={Boolean(branch?.workspaceId && branch.goalId)}
         terminal={terminalAllowed && !deskBranch ? { open: drawer.open, toggle: toggleTerminal } : null}
         onOpen={setPane}
         inline
@@ -523,6 +539,8 @@ function paneTitle(pane: TaskPane): string {
       return 'App'
     case 'assets':
       return 'Assets'
+    case 'sessions':
+      return 'Sessions'
     case 'notes':
       return 'Notes'
   }
@@ -534,6 +552,7 @@ function IconRail({
   run,
   pane,
   appRunning,
+  showSessions = false,
   terminal,
   onOpen,
   inline = false,
@@ -541,6 +560,7 @@ function IconRail({
   run: ApiRun
   pane: TaskPane | null
   appRunning: boolean
+  showSessions?: boolean
   terminal: { open: boolean; toggle: () => void } | null
   onOpen: (pane: TaskPane) => void
   /** A branch's pane bar: the tools in a row, no floating card. */
@@ -618,6 +638,7 @@ function IconRail({
           )
         : null}
       {item('assets', 'Assets', <ImagesIcon aria-hidden="true" />, assets > 0 ? count(String(assets)) : undefined)}
+      {showSessions ? item('sessions', 'Sessions', <ActivityIcon aria-hidden="true" />) : null}
       {terminal && inline ? (
         <Button
           type="button"
@@ -659,7 +680,7 @@ function PaneLoading({ title }: { title: string }) {
 /** Which tool a desktop branch was left on, per task, across visits (item-79b9d1). Notes are a
  *  detour from the ⋯ menu, so leaving on them reopens Changes. */
 const branchPaneKey = (runId: string) => `cez-branch-pane:${runId}`
-const REMEMBERED_PANES: readonly TaskPane[] = ['changes', 'commits', 'files', 'app', 'assets']
+const REMEMBERED_PANES: readonly TaskPane[] = ['changes', 'commits', 'files', 'app', 'assets', 'sessions']
 
 function readBranchPane(runId: string): TaskPane | null {
   try {
