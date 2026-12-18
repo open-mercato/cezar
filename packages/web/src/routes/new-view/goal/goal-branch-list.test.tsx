@@ -212,6 +212,11 @@ describe('GoalBranchList (item-879fef)', () => {
       await waitFor(() => expect(urls.some((url) => url.endsWith('/runs/r1/changes'))).toBe(true))
       fireEvent.pointerEnter(second!)
       fireEvent.pointerLeave(second!)
+      // A clicked row is focused but not focus-visible: leaving it cancels too.
+      fireEvent.pointerEnter(second!)
+      fireEvent.mouseDown(second!)
+      act(() => { second!.focus() })
+      fireEvent.pointerLeave(second!)
       await new Promise((resolve) => setTimeout(resolve, 300))
       expect(urls.some((url) => url.endsWith('/runs/r2/changes'))).toBe(false)
     } finally { vi.unstubAllGlobals() }

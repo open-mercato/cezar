@@ -178,15 +178,36 @@ describe('reclamation lifecycle gate', () => {
         return run({ id, status: 'done', worktreePath: path, finishedAt: `2026-07-0${index + 1}T00:00:00Z` });
       });
       const update = vi.fn();
+      const listRuns = vi.fn(() => records);
       let aborted = false;
       const remove = vi.fn(async () => {});
-      const reclaimed = await reclaimWorktrees(root, { listRuns: () => records, updateRun: update }, 1, {
+      const reclaimed = await reclaimWorktrees(root, { listRuns, updateRun: update }, 1, {
         remove, hasUnpreservedWork: async () => false, aborted: () => aborted,
         verdict: async () => { aborted = true; return { remove: true, reasons: [], details: [] } },
       });
       expect(reclaimed).toEqual([]);
       expect(remove).not.toHaveBeenCalled();
       expect(update).not.toHaveBeenCalled();
+      // The pass's own read and the candidate's re-read; the PR head-ref sweep (a third read) is skipped.
+      expect(listRuns).toHaveBeenCalledTimes(2);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('starts no gated removal when the caller aborts while the gate is read', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-retention-abort-gate-'));
+    try {
+      const records = ['older', 'newest'].map((id, index) => {
+        const path = join(root, id); mkdirSync(path);
+        return run({ id, status: 'done', worktreePath: path, finishedAt: `2026-07-0${index + 1}T00:00:00Z` });
+      });
+      let aborted = false;
+      const reclaim = vi.fn(async () => true);
+      await reclaimWorktrees(root, { listRuns: () => records, updateRun: vi.fn() }, 1, {
+        remove: vi.fn(async () => {}), hasUnpreservedWork: async () => false, aborted: () => aborted,
+        verdict: async () => ({ remove: true, reasons: [], details: [] }),
+        lifecycle: { requiresGate: async () => { aborted = true; return true }, reclaim },
+      });
+      expect(reclaim).not.toHaveBeenCalled();
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

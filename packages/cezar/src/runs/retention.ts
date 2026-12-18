@@ -364,6 +364,7 @@ export async function reclaimRunWorktrees(
       if (!verdict.remove) { flagKept(store, run, verdict); continue; }
       const branch = run.branch ?? branchFor(id);
       if (opts.lifecycle && await opts.lifecycle.requiresGate(id)) {
+        if (opts.aborted?.()) break;
         await opts.lifecycle.reclaim(id); // the coordinator removes it and records the operation
         continue;
       }
