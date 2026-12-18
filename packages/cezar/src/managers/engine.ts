@@ -5272,12 +5272,14 @@ export class ManagerEngine {
     const prefix = `/p/${encodeURIComponent(input.projectId)}`;
     // Keep one review task and one fix task per pull request: if this request starts a review or
     // fix for a PR that already has a matching non-archived/non-failed/non-cancelled task, continue
-    // that existing task instead of creating a duplicate.
-    if (!retry && !input.dispatch && !user) {
-      const prTask = classifyPrTaskKind(workflowName, input.title, input.task ?? composed.text);
-      const existing = prTask
-        ? findExistingPrTask(scope.source?.runs() ?? [], prTask.prNumber, prTask.kind, readOnly)
+    // that existing task instead of creating a duplicate. `new` opts out; a merged or closed PR never continues.
+    if (!retry && !input.dispatch && !user && !input.new) {
+      const prTask = classifyPrTaskKind(workflowName, input.title, input.task ?? composed.text, input.pr);
+      const runs = scope.source?.runs() ?? [];
+      const candidate = prTask && !prKnownEnded(runs, prTask.prNumber)
+        ? findExistingPrTask(runs, prTask.prNumber, prTask.kind, readOnly)
         : undefined;
+      const existing = candidate && prTask && !(await this.prStateOf(input.projectId, prTask.prNumber)) ? candidate : undefined;
       if (prTask && existing) {
         const requestedAt = this.iso();
         const msgBody = { text: composed.text, ...(forward && forward.images.length > 0 ? { images: forward.images } : {}) };
@@ -5304,7 +5306,8 @@ export class ManagerEngine {
             projectId: input.projectId,
             runId: existing.id,
             ...(forward ? { forwarded: forward.forwarded } : {}),
-            ...filed(existing.id, `Continued existing ${prTask.kind} task for PR #${prTask.prNumber} (${existing.id})`, requestedAt, existing.title ?? input.title?.trim()),
+            continued: { kind: prTask.kind, prNumber: prTask.prNumber },
+            ...filed(existing.id, `Continued existing ${prTask.kind} task for PR #${prTask.prNumber} (${existing.id}) instead of creating a new task; pass --new to start a fresh one`, requestedAt, existing.title ?? input.title?.trim()),
           };
         }
       }
@@ -7724,27 +7727,52 @@ async function someAsync<T>(items: T[], test: (item: T) => Promise<boolean>): Pr
   return false;
 }
 
-const PR_FIX_HEAD_RE = /\b(?:fix(?:es|ed|ing)?|address(?:es|ed|ing)?\s+(?:review|findings|comments)|follow-?up|rebase(?:d|s|ing)?|resolve\s+conflicts?|autofix)\b/i;
-const PR_REVIEW_HEAD_RE = /\b(?:re-?)?review(?:s|ed|ing)?\b/i;
+// An explicit PR reference: a URL, a `[[pr:…]]` chip, or "PR #N"/"pull request #N" — never a bare "#N".
+const PR_REF = String.raw`(?:\[\[pr:[^\]/\s]+\/(\d+)\]\]|https?:\/\/\S+?\/pull\/(\d+)|\b(?:PR|pull\s+request)\s*#?\s*(\d+)\b)`;
+// The verb must act ON the PR ("fix findings on PR #12", "rebase PR #12"), not cite it ("fix a bug from PR #12").
+const onPr = (verbs: string) =>
+  new RegExp(String.raw`\b(?:${verbs})\b\s+(?:[^\n.;]*?\b(?:on|in|for|to|of)\s+)?(?:the\s+)?${PR_REF}`, 'i');
+const PR_FIX_TARGET_RE = onPr(String.raw`fix(?:es|ed|ing)?|address(?:es|ed|ing)?|follow-?up|rebase(?:d|s|ing)?|resolve(?:s|d)?\s+(?:the\s+)?conflicts?|autofix`);
+const PR_REVIEW_TARGET_RE = onPr(String.raw`(?:re-?)?review(?:s|ed|ing)?`);
+const PR_REF_RE = new RegExp(PR_REF, 'i');
 
-/** Detect whether a task request is a PR review or PR fix tied to a single PR number. */
+const refNumber = (match: RegExpExecArray | null): number | undefined => {
+  const n = Number(match?.slice(1).find((group) => group !== undefined));
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+};
+
+const isReviewWorkflowRun = (run: RunRecord): boolean => /review/i.test(run.workflow) || run.dispatch?.kind === 'review';
+
+/**
+ * Whether a task request is a review or fix OF one PR, so it may continue that PR's task. Only an
+ * explicit target counts (`pr`, or the title/first line acting on a PR reference): a number cited in
+ * the brief's prose never does.
+ */
 export function classifyPrTaskKind(
   workflowName: string,
   title: string | undefined,
   task: string,
+  pr?: number,
 ): { kind: 'review' | 'fix'; prNumber: number } | undefined {
+  const review = /review/i.test(workflowName);
+  if (pr !== undefined) return { kind: review ? 'review' : 'fix', prNumber: pr };
   const firstLine = task.split(/\r?\n/, 1)[0] ?? '';
   const head = `${title ?? ''}\n${firstLine}`;
-  const prNumber = extractPrNumber(head) ?? extractPrNumber(task);
-  if (prNumber === undefined) return undefined;
-  if (/review/i.test(workflowName)) return { kind: 'review', prNumber };
-  if (PR_FIX_HEAD_RE.test(head)) return { kind: 'fix', prNumber };
-  if (PR_REVIEW_HEAD_RE.test(head)) return { kind: 'review', prNumber };
-  return undefined;
+  if (review) {
+    const prNumber = refNumber(PR_REF_RE.exec(head));
+    return prNumber === undefined ? undefined : { kind: 'review', prNumber };
+  }
+  const fix = refNumber(PR_FIX_TARGET_RE.exec(head));
+  if (fix !== undefined) return { kind: 'fix', prNumber: fix };
+  const reviewed = refNumber(PR_REVIEW_TARGET_RE.exec(head));
+  return reviewed === undefined ? undefined : { kind: 'review', prNumber: reviewed };
 }
 
-/** Find the newest reusable review or fix task for a PR in this project. */
-function findExistingPrTask(
+/**
+ * The newest reusable review or fix task for a PR in this project. A review continues only a
+ * review-workflow task, never the implementation task that opened the PR, and the reverse.
+ */
+export function findExistingPrTask(
   runs: readonly RunRecord[],
   prNumber: number,
   kind: 'review' | 'fix',
@@ -7753,15 +7781,19 @@ function findExistingPrTask(
   const matches = runs.filter((run) => {
     if (run.archived || run.status === 'failed' || run.status === 'cancelled') return false;
     if (readOnly && !run.enforceReadOnly) return false;
-    const tied = prTie(run, prNumber) !== undefined
+    const review = isReviewWorkflowRun(run);
+    if (kind === 'review' ? !review : review) return false;
+    return prTie(run, prNumber) !== undefined
       || runPrNumber(run) === prNumber
-      || extractPrNumber(run.titleSummary ?? run.title) === prNumber;
-    if (!tied) return false;
-    const review = isReviewRun(run);
-    return kind === 'review' ? review : !review;
+      || (review && extractPrNumber(run.titleSummary ?? run.title) === prNumber);
   });
   matches.sort(byLastActivityDesc);
   return matches[0];
+}
+
+/** A run already recorded PR `prNumber` as merged or closed. */
+export function prKnownEnded(runs: readonly RunRecord[], prNumber: number): boolean {
+  return runs.some((run) => run.prEnded?.number === prNumber && (run.prEnded.state === 'merged' || run.prEnded.state === 'closed'));
 }
 
 /** How often a resolving merge card asks GitHub again. */

@@ -1258,6 +1258,10 @@ export const managerCreateTaskInputSchema = z.object({
   model: modelInput.optional(),
   effort: managerTaskEffortSchema.optional(),
   dispatch: z.boolean().optional(),
+  /** The task is about this pull request: continue its open review or fix task when one exists. */
+  pr: z.number().int().positive().max(1_000_000_000).optional(),
+  /** Always start a fresh task, never continue an existing one for the same pull request. */
+  new: z.boolean().optional(),
   ...goalFilingFields,
   ...forwardFields,
 }).refine((input) => Boolean(input.task) || input.fromMessage !== undefined, {
@@ -1272,6 +1276,8 @@ export const managerCreateTaskResponseSchema = z.object({
   forwarded: managerForwardedSchema.optional(),
   /** A flag the project's own settings overrode, said in one line (e.g. `--dispatch` in a trunk-based project). */
   notice: z.string().optional(),
+  /** No task was created: the request went to this pull request's existing review or fix task. */
+  continued: z.object({ kind: z.enum(['review', 'fix']), prNumber: z.number() }).optional(),
   /** The agent the task runs on and why it was picked. */
   agent: z.object({
     runner: z.string(),
