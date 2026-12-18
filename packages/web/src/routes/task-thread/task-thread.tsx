@@ -1,4 +1,4 @@
-import { queueWaitLabel } from '@/lib/queue-wait-label'
+import { queueWaitAction, queueWaitLabel } from '@/lib/queue-wait-label'
 import { MessageSquareTextIcon, SearchXIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { useLocation, useParams } from 'react-router'
@@ -778,16 +778,19 @@ function QueuedPlaceholder({ run }: { run: ApiRun }) {
   const startNow = useStartRunNow(run.id)
   const promote = usePromoteRun(run.id)
   // A full worktree cap is a soft limit, like `maxParallel`: Start now still goes over it.
-  const slotWait = run.queueWaitReason === undefined || run.queueWaitReason.kind === 'worktree-slot'
+  const slotWait = queueWaitAction(run.queueWaitReason) === 'start-now'
   return (
     <div data-slot="queued-state" className="flex flex-col items-center gap-1.5 py-10 text-center">
       <StatusDot tone="pending" pulse />
       <p className="text-ui font-medium">
-        {queueWaitLabel(run.queueWaitReason) ?? `Waiting for a free agent slot${position !== undefined ? ` — #${position} in queue` : ''}`}
+        {queueWaitLabel(run.queueWaitReason) ?? 'Waiting for a free agent slot'}
+        {position !== undefined && (!run.queueWaitReason || run.queueWaitReason.kind === 'parallel-slot') ? ` — #${position} in queue` : ''}
       </p>
       <p className="text-label text-muted-foreground">
         {run.workflow} · {run.queueWaitReason?.kind === 'worktree-slot'
           ? 'starts automatically when a task session ends or idles out'
+          : run.queueWaitReason?.kind === 'parallel-slot' ? 'starts automatically when a slot frees up'
+          : run.queueWaitReason?.kind === 'restart-pending' ? 'starts automatically after the restart'
           : run.queueWaitReason ? 'starts automatically when the account and a slot are available' : 'starts automatically when a slot frees up'}
       </p>
       <div className="mt-2 flex flex-wrap items-center justify-center gap-2">

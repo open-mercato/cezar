@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   getBusyTerminals: vi.fn(),
   askArgs: vi.fn(),
   toast: vi.fn(),
+  startRunNow: vi.fn(),
 }))
 vi.mock('@/components/ui/toaster', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/components/ui/toaster')>()),
@@ -32,6 +33,7 @@ vi.mock('@/api/client', async (importOriginal) => ({
   getRun: mocks.getRun,
   getConfig: mocks.getConfig,
   getBusyTerminals: mocks.getBusyTerminals,
+  startRunNow: mocks.startRunNow,
 }))
 vi.mock('@/api/queries', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/queries')>()),
@@ -104,6 +106,21 @@ describe('GoalBranchList (item-879fef)', () => {
   it('reads no terminal where the host has none', () => {
     renderList([task('dev', { branch: 'cez/dev' })])
     expect(mocks.getBusyTerminals).not.toHaveBeenCalled()
+  })
+
+  it('a queued branch says why under its title, with a quiet Start now while a soft cap holds it', async () => {
+    mocks.startRunNow.mockReset().mockResolvedValue({ started: true })
+    const slots = { kind: 'parallel-slot', running: 3, limit: 3, scope: 'workspace' } as const
+    renderList([task('q1', { branch: 'cez/q1', hasBranchChanges: true, status: 'queued', taskState: 'queued', queueWaitReason: slots })])
+    expect(document.querySelector('[data-slot="goal-branch-queued"]')!.textContent).toBe('Queued · 3/3 slots busy')
+    const start = document.querySelector<HTMLButtonElement>('[data-slot="goal-branch-start-now"]')!
+    fireEvent.click(start)
+    await waitFor(() => expect(mocks.startRunNow).toHaveBeenCalledWith('q1', 'alpha'))
+    await waitFor(() => expect(start.disabled).toBe(true))
+    cleanup()
+    renderList([task('q2', { branch: 'cez/q2', hasBranchChanges: true, status: 'queued', taskState: 'queued', queueWaitReason: { kind: 'restart-pending' } })])
+    expect(document.querySelector('[data-slot="goal-branch-queued"]')!.textContent).toBe('Queued · restart pending')
+    expect(document.querySelector('[data-slot="goal-branch-start-now"]')).toBeNull()
   })
 
   it('lists one row per task branch, newest first; the PR on its own line; no line counts', () => {

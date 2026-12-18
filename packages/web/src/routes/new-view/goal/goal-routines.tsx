@@ -24,6 +24,7 @@ import { editableWhen, everyText, useRoutineActions, useWorkspaceRoutines, type 
 import { attachSuggestions, combineCandidates, readDismissed, unlinkedRoutines, writeDismissed } from './goal-routine-attach'
 import { AttachRoutinesDialog, CombineRoutinesDialog, type OutsideProject, type OutsideRoutine } from './goal-routine-dialogs'
 import { goalJobProposals, goalRoutinePrimary, goalRoutineState, lastFinishedRun, liveRun, scheduleLine, shortTime, STATE_WORDS, type GoalRoutineState, type JobProposal } from './goal-routine-model'
+import { queueWaitShort } from '@/lib/queue-wait-label'
 
 /** The section's anchor: the header's loop icon scrolls here. */
 export const GOAL_ROUTINES_ID = 'goal-routines'
@@ -264,7 +265,7 @@ function LastRunLine({ routine }: { routine: Routine }) {
   if (live) {
     return (
       <p data-slot="goal-routine-last" className="flex min-w-0 flex-wrap gap-x-1.5 text-meta text-muted-foreground">
-        <span>{live.state === 'queued' ? 'Queued' : `Started ${shortTime(live.at)}`}</span>
+        <span data-slot="goal-routine-live">{live.state === 'queued' ? `Queued · ${queueWaitShort(live.queueWaitReason)}` : `Started ${shortTime(live.at)}`}</span>
         <RunLink run={live} label="Open its task" />
       </p>
     )

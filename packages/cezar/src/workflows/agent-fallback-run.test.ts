@@ -28,6 +28,11 @@ const REPLACEMENT_INCARNATION = '5eb4a489-0fde-4916-9791-ecf20f493511';
  * The trigger is the bundled mock's `mock:limit` reply — Claude Code's own exhaustion envelope.
  * The successor is a second Claude ACCOUNT, because that is a distinct budget the dry run can drive.
  */
+
+/** The account half of a queued run's reason: a full slot cap is the pump's own reason, not an account wait. */
+const accountWait = (run: { queueWaitReason?: { kind: string } | undefined } | undefined) =>
+  run?.queueWaitReason?.kind === 'parallel-slot' ? undefined : run?.queueWaitReason;
+
 describe('automatic agent fallback', () => {
   let repoRoot: string;
   let store: RunStore;
@@ -1133,7 +1138,7 @@ describe('automatic agent fallback', () => {
       expect(store.getRun(run.id)).toMatchObject({
         status: 'queued', agentProfile: id, agentProfileIncarnation: ACCOUNT_INCARNATION,
       });
-      expect(store.getRun(run.id)?.queueWaitReason).toBeUndefined();
+      expect(accountWait(store.getRun(run.id))).toBeUndefined();
       await credential.hold('key-rejected');
       expect(await manager.startNow(run.id)).toBe('held');
       releaseCapacity();
@@ -1278,12 +1283,12 @@ describe('automatic agent fallback', () => {
         expect(await manager.startNow(queued.id)).toBe('held');
         inFlight.delete('claude:second');
         semaphore.notifyAccountHoldsChanged();
-        if (primary === 'removed') expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+        if (primary === 'removed') expect(accountWait(store.getRun(queued.id))).toBeUndefined();
         await semaphore.release();
         await until(routingSettled, 'the routing sweep after the hold lifts to complete');
       }
       expect(store.getRun(queued.id)).toMatchObject({ status: 'queued', agentProfile: 'second', agentProfileAddedAt: ACCOUNT_ADDED_AT, model: 'opus' });
-      expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+      expect(accountWait(store.getRun(queued.id))).toBeUndefined();
     });
 
     it.each([
@@ -1306,7 +1311,7 @@ describe('automatic agent fallback', () => {
       });
       if (finishFirstSweep) {
         try {
-          expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+          expect(accountWait(store.getRun(queued.id))).toBeUndefined();
           expect(await manager.startNow(queued.id)).toBe('held');
         } finally {
           finishFirstSweep();
@@ -1342,7 +1347,7 @@ describe('automatic agent fallback', () => {
       await credential.reconnect();
       await semaphore.release();
       await until(routingSettled, 'the routing sweep after reconnect');
-      expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+      expect(accountWait(store.getRun(queued.id))).toBeUndefined();
       expect(store.getRun(queued.id)?.status).toBe('queued');
       expect(await manager.startNow(queued.id)).toBe('started');
       await until(() => store.getRun(queued.id)?.steps[0]?.startedAt !== undefined, 'a fresh Start now to start the step');
@@ -1477,7 +1482,7 @@ describe('automatic agent fallback', () => {
       await semaphore.release();
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(store.getRun(queued.id)).toMatchObject({ status: 'queued', agentProfile: 'default' });
-      expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+      expect(accountWait(store.getRun(queued.id))).toBeUndefined();
       expect(messages(queued.id).some((m) => m.startsWith('Routed to'))).toBe(false);
     }, 40_000);
 
@@ -1491,7 +1496,7 @@ describe('automatic agent fallback', () => {
       await until(() => store.getRun(waiting.id)?.queueWaitReason?.kind === 'account-busy', 'the routed task to wait');
       load = 0;
       await semaphore.release();
-      await until(() => store.getRun(waiting.id)?.queueWaitReason === undefined, 'the busy label to clear');
+      await until(() => accountWait(store.getRun(waiting.id)) === undefined, 'the busy label to clear');
       expect(store.getRun(waiting.id)?.status).toBe('queued');
       load = 1;
       await semaphore.release();

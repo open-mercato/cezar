@@ -1,9 +1,20 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { GoalTask } from './goal-data'
-import { foldActivity, GoalWorkingLine, QUIET_AFTER_MS, useTasksActivityStore } from './goal-working-line'
+import { foldActivity, GoalWorkingLine, QUIET_AFTER_MS, queuedLead, useTasksActivityStore } from './goal-working-line'
+
+const mocks = vi.hoisted(() => ({ startRunNow: vi.fn(), toast: vi.fn() }))
+vi.mock('@/api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/client')>()),
+  startRunNow: mocks.startRunNow,
+}))
+vi.mock('@/components/ui/toaster', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/ui/toaster')>()),
+  toast: mocks.toast,
+}))
 
 const T0 = Date.parse('2026-12-14T10:00:00.000Z')
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -46,9 +57,11 @@ afterEach(() => {
 
 function renderLine(active: GoalTask[], queued: GoalTask[] = []) {
   return render(
-    <MemoryRouter>
-      <GoalWorkingLine managerWorking={false} hasAssistantReply activeTasks={active} queuedTasks={queued} workspaceId="ws" goalId="g1" />
-    </MemoryRouter>,
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <GoalWorkingLine managerWorking={false} hasAssistantReply activeTasks={active} queuedTasks={queued} workspaceId="ws" goalId="g1" />
+      </MemoryRouter>
+    </QueryClientProvider>,
   )
 }
 
@@ -109,10 +122,53 @@ describe('GoalWorkingLine (item-879fef)', () => {
     expect([...jobs.querySelectorAll('[data-slot="goal-working-job"]')].map((job) => job.textContent)).toEqual([
       'Fix the parserRead a.tsEdited a.ts',
       'Write the docsRan npm test',
-      'Ship it· queued',
+      'Ship it· queuedAbout to start: the queue has not reached it yetStart now',
     ])
     fireEvent.click(container.querySelector('[data-slot="goal-working-expand"]')!)
     expect(jobs.hidden).toBe(true)
+  })
+
+  it('queued work: the folded line names the real reason, and the expand gives the blocker and Start now', async () => {
+    mocks.startRunNow.mockReset().mockResolvedValue({ started: true })
+    const slots = { kind: 'parallel-slot', running: 2, limit: 2, scope: 'workspace' } as const
+    const { container } = renderLine([], [task('r3', 'Ship it', { status: 'queued', taskState: 'queued', queueWaitReason: slots })])
+    expect(container.querySelector('[data-slot="goal-working-line"]')!.textContent).toBe('Queued · 2/2 slots busy')
+    fireEvent.click(container.querySelector('[data-slot="goal-working-expand"]')!)
+    expect(container.querySelector('[data-slot="goal-working-blocker"]')!.textContent)
+      .toBe('Waiting for a free agent slot: 2 of 2 running across projectsStart now')
+    const start = container.querySelector<HTMLButtonElement>('[data-slot="goal-working-start-now"]')!
+    fireEvent.click(start)
+    await waitFor(() => expect(mocks.startRunNow).toHaveBeenCalledWith('r3', 'alpha'))
+    await waitFor(() => expect(start.disabled).toBe(true))
+  })
+
+  it('queued on an account limit: no Start now (the hold still applies), a link to Agent accounts instead', () => {
+    const limit = { kind: 'usage-reset', until: '2026-12-14T15:40:00.000Z', timeZone: 'UTC', anyAccount: true } as const
+    const { container } = renderLine([], [task('r3', 'Ship it', { status: 'queued', taskState: 'queued', queueWaitReason: limit })])
+    expect(container.querySelector('[data-slot="goal-working-line"]')!.textContent).toBe('Queued · accounts at limit · resets 15:40')
+    expect(container.querySelector('[data-slot="goal-working-start-now"]')).toBeNull()
+    expect(container.querySelector('[data-slot="goal-working-accounts"]')!.getAttribute('href')).toBe('/settings/global/accounts')
+  })
+
+  it('a Start now the server refuses surfaces its error and lets the user try again', async () => {
+    // waitFor polls on setInterval, which this file fakes; the toast lands after the last DOM change.
+    vi.useRealTimers()
+    mocks.startRunNow.mockReset().mockRejectedValue(new Error('the agent account is on hold'))
+    mocks.toast.mockReset()
+    const { container } = renderLine([], [task('r3', 'Ship it', { status: 'queued', taskState: 'queued' })])
+    fireEvent.click(container.querySelector('[data-slot="goal-working-expand"]')!)
+    const start = container.querySelector<HTMLButtonElement>('[data-slot="goal-working-start-now"]')!
+    fireEvent.click(start)
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('the agent account is on hold', { tone: 'danger' }))
+    expect(start.disabled).toBe(false)
+  })
+
+  it('several queued tasks: the count and the oldest one\'s reason', () => {
+    const slots = { kind: 'parallel-slot', running: 4, limit: 4, scope: 'project' } as const
+    expect(queuedLead([
+      task('b', 'Later', { createdAt: iso(T0 + 1), queueWaitReason: { kind: 'restart-pending' } }),
+      task('a', 'Earlier', { createdAt: iso(T0), queueWaitReason: slots }),
+    ])).toBe('2 queued · 4/4 slots busy')
   })
 
   it('follows every running task on ONE connection, so the browser keeps connections for requests', () => {

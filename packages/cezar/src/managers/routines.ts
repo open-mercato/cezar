@@ -459,6 +459,7 @@ function mapAutomationLogToRoutineRun(
     destination,
     // A schedule launched by Run now.
     ...(run?.automationTrigger?.trigger === 'manual' ? { manual: true } : {}),
+    ...(outcome === 'queued' && run?.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
   };
 }
 
@@ -860,6 +861,7 @@ export function resolveGoalTasks(
       ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
       ...(run.idleClosedAt !== undefined ? { idleClosedAt: run.idleClosedAt } : {}),
       ...(run.awaitingAnswerSince !== undefined ? { awaitingAnswerSince: run.awaitingAnswerSince } : {}),
+      ...(run.status === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
       ...(run.costUsd !== undefined ? { costUsd: run.costUsd } : {}),
       ...(leadRunId ? { leadRunId } : {}),
       ...(fromMessageIds ? { fromMessageIds: [...fromMessageIds] } : {}),

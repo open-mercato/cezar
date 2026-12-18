@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { queueWaitReasonSchema } from './deferred-start-state.ts';
 import {
   goalCompletionEvidenceSchema,
   managerMemoryKeySchema,
@@ -411,6 +412,8 @@ export const goalTaskEntrySchema = z.object({
   finishedAt: z.string().optional(),
   idleClosedAt: z.string().optional(),
   awaitingAnswerSince: z.string().optional(),
+  /** Why a queued task has not started yet; only while `status` is `queued`. */
+  queueWaitReason: queueWaitReasonSchema.optional(),
   costUsd: z.number().optional(),
   /** The goal's own task (in `taskRefs`) that dispatched it, nearest first: the branch it folds under. */
   leadRunId: z.string().optional(),
