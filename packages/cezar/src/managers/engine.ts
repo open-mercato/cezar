@@ -5276,7 +5276,7 @@ export class ManagerEngine {
     // fix for a PR that already has a matching non-archived/non-failed/non-cancelled task, continue
     // that existing task instead of creating a duplicate. `new` opts out; a merged or closed PR never continues.
     if (!retry && !input.dispatch && !user && !input.new) {
-      const prTask = classifyPrTaskKind(workflowName, input.title, input.task ?? composed.text, input.pr);
+      const prTask = classifyPrTaskKind(workflowName, input.title, input.task ?? composed.text, input.pr, readOnly);
       const runs = scope.source?.runs() ?? [];
       const candidate = prTask && !prKnownEnded(runs, prTask.prNumber)
         ? findExistingPrTask(runs, prTask.prNumber, prTask.kind, readOnly)
@@ -7734,8 +7734,13 @@ const PR_REF = String.raw`(?:\[\[pr:[^\]/\s]+\/(\d+)\]\]|https?:\/\/\S+?\/pull\/
 // The verb must act ON the PR ("fix findings on PR #12", "rebase PR #12"), not cite it ("fix a bug from PR #12").
 const onPr = (verbs: string) =>
   new RegExp(String.raw`\b(?:${verbs})\b\s+(?:[^\n.;]*?\b(?:on|for|to|of)\s+)?(?:the\s+)?${PR_REF}`, 'i');
-const PR_FIX_TARGET_RE = onPr(String.raw`fix(?:es|ed|ing)?|address(?:es|ed|ing)?|follow-?up|rebase(?:d|s|ing)?|resolve(?:s|d)?\s+(?:the\s+)?conflicts?|autofix`);
-const PR_REVIEW_TARGET_RE = onPr(String.raw`(?:re-?)?review(?:s|ed|ing)?`);
+const FIX_VERBS = String.raw`fix(?:es|ed|ing)?|address(?:es|ed|ing)?|follow-?up|rebase(?:d|s|ing)?|resolve(?:s|d)?\s+(?:the\s+)?conflicts?|autofix`;
+const REVIEW_VERBS = String.raw`(?:re-?)?review(?:s|ed|ing)?`;
+const PR_FIX_TARGET_RE = onPr(FIX_VERBS);
+const PR_REVIEW_TARGET_RE = onPr(REVIEW_VERBS);
+// "Review" decides only as the verb leading a line ("Review the fix for PR #12"); as a noun
+// ("Apply review feedback", "Code review fixes for PR #12") the request stays a fix.
+const LEADING_REVIEW_RE = new RegExp(String.raw`^\s*(?:please\s+)?${REVIEW_VERBS}\b`, 'im');
 const PR_REF_RE = new RegExp(PR_REF, 'i');
 
 const refNumber = (match: RegExpExecArray | null): number | undefined => {
@@ -7760,16 +7765,19 @@ export function classifyPrTaskKind(
   title: string | undefined,
   task: string,
   pr?: number,
+  readOnly = false,
 ): { kind: 'review' | 'fix'; prNumber: number } | undefined {
-  const review = /review/i.test(workflowName);
-  if (pr !== undefined) return { kind: review ? 'review' : 'fix', prNumber: pr };
+  // A read-only manager can only review, whatever workflow it runs.
+  const review = readOnly || /review/i.test(workflowName);
   const firstLine = task.split(/\r?\n/, 1)[0] ?? '';
   const head = `${(title ?? '').slice(0, HEAD_LIMIT)}\n${firstLine.slice(0, HEAD_LIMIT)}`;
+  const leadsWithReview = LEADING_REVIEW_RE.test(head);
+  if (pr !== undefined) return { kind: review || leadsWithReview ? 'review' : 'fix', prNumber: pr };
   if (review) {
     const prNumber = refNumber(PR_REF_RE.exec(head));
     return prNumber === undefined ? undefined : { kind: 'review', prNumber };
   }
-  const fix = refNumber(PR_FIX_TARGET_RE.exec(head));
+  const fix = leadsWithReview ? undefined : refNumber(PR_FIX_TARGET_RE.exec(head));
   if (fix !== undefined) return { kind: 'fix', prNumber: fix };
   const reviewed = refNumber(PR_REVIEW_TARGET_RE.exec(head));
   return reviewed === undefined ? undefined : { kind: 'review', prNumber: reviewed };
@@ -7792,10 +7800,10 @@ export function findExistingPrTask(
     if (readOnly && !run.enforceReadOnly) return false;
     const review = isReviewWorkflowRun(run);
     // A fix goes only to a task that can push to the PR, as `resolveOwnerRun` picks it.
-    if (kind === 'review' ? !review : review || run.readOnly || isReviewRun(run)) return false;
-    return prTie(run, prNumber) !== undefined
-      || runPrNumber(run) === prNumber
-      || (review && extractPrNumber(run.titleSummary ?? run.title) === prNumber);
+    if (kind === 'review' ? !review : review || run.readOnly || run.enforceReadOnly || isReviewRun(run)) return false;
+    const tie = prTie(run, prNumber);
+    if (kind === 'fix') return tie === 0 || tie === 1;
+    return tie !== undefined || runPrNumber(run) === prNumber || extractPrNumber(run.titleSummary ?? run.title) === prNumber;
   });
   matches.sort(byLastActivityDesc);
   return matches[0];
