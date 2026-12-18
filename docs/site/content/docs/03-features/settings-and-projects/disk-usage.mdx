@@ -29,7 +29,7 @@ sources:
 ---
 Every task runs in its own worktree: a full checkout of the repository under `.ai/cezar/worktrees/<runId>`. A worktree often holds `node_modules` or build output, so one task can take 1–2 GB. Cezar frees that space in four ways: a count limit, an age limit, archiving, and a disk guard. Archived tasks are also deleted after 90 days. You can also clean up by hand with `cez worktrees`.
 
-Freeing a worktree (reclaiming it) removes only the directory. The task's branch stays, and **Continue** on the task restores the worktree from it. A worktree with uncommitted changes is never reclaimed.
+Freeing a worktree (reclaiming it) removes only the directory. The task's branch stays, and **Continue** on the task restores the worktree from it. A worktree with uncommitted changes is never reclaimed, unless the project turns on [discarding local changes](./worktree-reclaim).
 
 ## What takes space
 
