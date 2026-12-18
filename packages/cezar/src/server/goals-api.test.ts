@@ -517,6 +517,11 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(await jsonReq(`${base}/items/i1`, { method: 'DELETE' })).toEqual(gone);
     expect(await jsonReq(`${base}/items/i1/try-verdict`, { method: 'POST', body: { verdict: 'good' } })).toEqual(gone);
     expect(await jsonReq(`${base}/checklist-order`, { method: 'PATCH', body: { ids: [] } })).toEqual(gone);
+    expect(await jsonReq(`${base}/items/i1/removal`, { method: 'POST', body: {} })).toEqual(gone);
+    expect(await jsonReq(`${base}/items/i1/mark-done`, { method: 'POST', body: {} })).toEqual(gone);
+    expect(await jsonReq(`${base}/items/i1/reopen`, { method: 'POST', body: {} })).toEqual(gone);
+    expect(await jsonReq(`${base}/items/i1/tick`, { method: 'POST', body: {} })).toEqual(gone);
+    expect(await jsonReq(`${base}/complete-item-removal`, { method: 'POST', body: {} })).toEqual(gone);
     expect(await jsonReq('/workspace/goal-items')).toEqual(gone);
     expect(await jsonReq('/workspace/goal-items/link', { method: 'POST', body: {} })).toEqual(gone);
   });

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { foldDevelopmentCheckouts, type CezarCheckout } from './checkouts.ts';
+import { foldDevelopmentCheckouts, taskHasBranchChanges, taskPrOf, type CezarCheckout } from './checkouts.ts';
 import { fetchOpenPulls, OpenPullsCache, type OpenPull, type OpenPulls } from './pulls.ts';
 import { RegistryCache } from './registry.ts';
 import { SelfUpdateService } from './service.ts';
@@ -210,6 +210,27 @@ describe('development channel', () => {
       ],
     });
     expect('reviews' in folded[1]!).toBe(false);
+  });
+
+  it('reads a task row\'s PR from its fields in order, then its review title', () => {
+    expect(taskPrOf({ prNumber: 5, markerRefs: { pr: 6 } }, 'Review PR 7')).toBe(5);
+    expect(taskPrOf({ markerRefs: { pr: 6 }, prHead: { number: 8 } }, 'x')).toBe(6);
+    expect(taskPrOf({ prHead: { number: 8 } }, 'x')).toBe(8);
+    expect(taskPrOf({ pullRequestUrl: 'https://github.com/o/r/pull/9?x=1' }, 'x')).toBe(9);
+    expect(taskPrOf({ referencedPullRequestUrl: 'https://gitlab.example/o/r/-/merge_requests/10' }, 'x')).toBe(10);
+    expect(taskPrOf({ prRefs: [{ number: 11 }] }, 'x')).toBe(11);
+    expect(taskPrOf({}, 'Re-review PR #12 cache')).toBe(12);
+    expect(taskPrOf({}, '13: reviewing cache')).toBe(13);
+    // Never a bad value or an unrelated title.
+    expect(taskPrOf({ prNumber: -1, prHead: { number: 1.5 }, pullRequestUrl: 'https://github.com/o/r/pulls' }, 'Reviewer avatars')).toBeNull();
+  });
+
+  it('reads a task row\'s branch changes: read-only never, a diffStat says, else unknown', () => {
+    expect(taskHasBranchChanges({ readOnly: true, diffStat: { files: 3 } })).toBe(false);
+    expect(taskHasBranchChanges({ enforceReadOnly: true })).toBe(false);
+    expect(taskHasBranchChanges({ diffStat: { files: 0, adds: 0, dels: 0 } })).toBe(false);
+    expect(taskHasBranchChanges({ diffStat: { adds: 2 } })).toBe(true);
+    expect(taskHasBranchChanges({})).toBeUndefined();
   });
 
   it('keeps implementing checkouts whose workflow or title only contains "review" (#2924 review)', () => {

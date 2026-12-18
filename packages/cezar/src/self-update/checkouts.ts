@@ -111,7 +111,8 @@ function prFromUrl(value: unknown): number | null {
   return match ? Number(match[1]) : null;
 }
 
-function taskPrOf(row: Record<string, unknown>, title: string): number | null {
+/** Exported for tests. */
+export function taskPrOf(row: Record<string, unknown>, title: string): number | null {
   const markerPr = row.markerRefs && typeof row.markerRefs === 'object'
     ? positiveInt((row.markerRefs as Record<string, unknown>).pr)
     : null;
@@ -134,7 +135,8 @@ function taskPrOf(row: Record<string, unknown>, title: string): number | null {
   );
 }
 
-function taskHasBranchChanges(row: Record<string, unknown>): boolean | undefined {
+/** Exported for tests. */
+export function taskHasBranchChanges(row: Record<string, unknown>): boolean | undefined {
   if (row.readOnly === true || row.enforceReadOnly === true) return false;
   if (row.diffStat && typeof row.diffStat === 'object') {
     const stat = row.diffStat as Record<string, unknown>;
