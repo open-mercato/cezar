@@ -3036,7 +3036,11 @@ export class RunManager {
           }
           if (accountWait && !this.startNowRequested.has(id)) return false;
           // "Start now" goes over `maxParallel` on purpose, but a non-git root still runs one at a time.
-          if (this.startNowRequested.has(id)) return repo !== null || this.busySlots() < 1;
+          if (this.startNowRequested.has(id)) {
+            if (repo !== null || this.busySlots() < 1) return true;
+            pumpWaits.set(id, { kind: 'parallel-slot', running: this.busySlots(), limit: 1, scope: 'project' });
+            return false;
+          }
           if (!capacity()) {
             pumpWaits.set(id, slotWait());
             return false;

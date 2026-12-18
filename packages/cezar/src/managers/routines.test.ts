@@ -148,6 +148,23 @@ describe('routine read model & goal projections', () => {
     rmSync(dataDir, { recursive: true, force: true });
   });
 
+  it('a launched run still queued carries its wait reason; a started one does not', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Sample sweep', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Sweep' } }, 'sweep');
+    store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: 'started-run', reason: 'Started a task' });
+    store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: 'queued-run', reason: 'Started a task' });
+    const slots = { kind: 'parallel-slot' as const, running: 2, limit: 2, scope: 'workspace' as const };
+    const runs = [
+      makeRun({ id: 'queued-run', status: 'queued', queueWaitReason: slots }),
+      makeRun({ id: 'started-run', status: 'running', queueWaitReason: { kind: 'heavy-slot', limit: 1 } }),
+    ];
+    const routines = buildWorkspaceRoutines({ manager: makeManager(), goals: [], messages: [], projects: [{ projectId: 'p1', dataDir, runs }], now });
+    const sweep = routines.find((routine) => routine.id === 'automation:p1:sweep');
+    expect(sweep?.runs.find((run) => run.id === 'run:queued-run')).toMatchObject({ outcome: 'queued', queueWaitReason: slots });
+    expect(sweep?.runs.find((run) => run.id === 'run:started-run')).not.toHaveProperty('queueWaitReason');
+  });
+
   it('projects goal-linked script actions and counts empty output as nothing to do', () => {
     const now = new Date('2026-12-01T12:00:00.000Z');
     const store = AutomationStore.open(dataDir, { now: () => now });

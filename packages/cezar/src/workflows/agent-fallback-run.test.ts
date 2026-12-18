@@ -1003,7 +1003,7 @@ describe('automatic agent fallback', () => {
       expect(store.getRun(waiting.id)?.status).toBe('queued');
       manager.cancel(busy.id);
       await until(() => store.getRun(waiting.id)?.status !== 'queued', 'the routed task to start');
-      expect(accountWait(store.getRun(waiting.id))).toBeUndefined();
+      expect(store.getRun(waiting.id)?.queueWaitReason).toBeUndefined();
     }, 40_000);
 
     /** A queue that never has a free slot, with `claude:default` already running `load` tasks elsewhere. */
@@ -1098,7 +1098,7 @@ describe('automatic agent fallback', () => {
       await credential.reconnect();
       await semaphore.release();
       await until(() => pendingStep()?.startedAt !== undefined, 'reconnected account to start');
-      expect(accountWait(store.getRun(run.id))).toBeUndefined();
+      expect(store.getRun(run.id)?.queueWaitReason).toBeUndefined();
     }, 40_000);
 
     it('refuses a recovered task bound to an account recreated with the same timestamp', async () => {
