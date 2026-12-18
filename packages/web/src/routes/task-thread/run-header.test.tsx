@@ -2765,3 +2765,29 @@ describe('the facts line reads cleanly on both sides of the breakpoint', () => {
     expect(reads('phone')).toEqual(['Needs review', '·', '1 of 1 done', '·', '+1 −0', '·', 'Tag'])
   })
 })
+
+describe('the runs list (#2924 loading)', () => {
+  const renderSimple = (record: ApiRun) => render(
+    <QueryClientProvider client={createQueryClient()}>
+      <MemoryRouter initialEntries={[`/tasks/${record.id}`]}>
+        <Routes>
+          <Route path="/tasks/:id" element={<RunHeader run={record} simple />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  const listReads = (sent: SentRequest[]) => sent.filter((request) => request.method === 'GET' && request.path === '/api/v1/runs')
+
+  it('a branch header never downloads every run for a task that is neither queued nor dispatched', async () => {
+    const sent = stubFetch()
+    renderSimple(run('running'))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(listReads(sent)).toHaveLength(0)
+  })
+
+  it('a queued task still reads it, for its place in the queue', async () => {
+    const sent = stubFetch()
+    renderSimple(run('queued'))
+    await waitFor(() => expect(listReads(sent)).toHaveLength(1))
+  })
+})

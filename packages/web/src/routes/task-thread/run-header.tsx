@@ -187,6 +187,8 @@ function RunHeaderView({
         run.status === 'queued' ? queuePositions(runs).get(run.id) : undefined,
       [run.id, run.status],
     ),
+    // The whole list is megabytes in a long-lived project: only a queued run needs it.
+    run.status === 'queued',
   ).data
   const health = useHealth()
   const refs = useRunReferences(run)
@@ -1217,8 +1219,8 @@ function prChipNodes(run: ApiRun, references: ReturnType<typeof taskReferences>)
  * or pruned) still gets its link, labelled by its id.
  */
 function DispatchParentLine({ run }: { run: ApiRun }) {
-  const runs = useRuns()
   const parentRunId = run.dispatch?.parentRunId
+  const runs = useRuns(undefined, parentRunId !== undefined)
   if (parentRunId === undefined) return null
   const parent = (runs.data ?? []).find((candidate) => candidate.id === parentRunId)
   const attention = parent ? deriveAttention(parent) : null
