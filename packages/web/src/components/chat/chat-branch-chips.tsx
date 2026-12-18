@@ -10,6 +10,7 @@ import { groupGoalBranches } from '@/routes/new-view/goal/goal-branch-list'
 import { isReviewTask } from '@/routes/new-view/goal/goal-panel'
 import { goalTaskPath } from '@/routes/new-view/paths'
 import { usePrefetchBranch } from '@/routes/new-view/goal/prefetch-branch'
+import { queueWaitShort } from '@/lib/queue-wait-label'
 
 /** The one quiet chip under a chat message: branch chips and goal task updates (item-f3b833). */
 export const CHAT_CHIP_CLASS = 'inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full border border-border bg-background px-2 text-label text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
@@ -176,7 +177,7 @@ export function branchChipState(chip: Pick<BranchChip, 'kind' | 'task' | 'movedT
   const status = pr.status ?? task.prStatus
   const hasCommits = task.hasBranchChanges === true || task.prNumber !== undefined
   if (!hasCommits) {
-    if (task.taskState === 'queued') return { word: 'Queued', tone: 'muted', shimmer: true }
+    if (task.taskState === 'queued') return { word: `Queued · ${queueWaitShort(task.queueWaitReason)}`, tone: 'muted', shimmer: true }
     if (task.taskState === 'in_progress') return { word: 'Working…', tone: 'working', shimmer: true }
     if (task.taskState === 'waiting_on_you') return { word: 'Needs you', tone: 'need' }
     if (task.taskState === 'cancelled') return { word: 'Stopped', tone: 'muted' }

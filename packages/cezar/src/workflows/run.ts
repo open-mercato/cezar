@@ -1,4 +1,4 @@
-import type { ApiKeyAccountState, StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
+import type { ApiKeyAccountState, QueueWaitReason, StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
 import { readOnlyEnv } from '../core/read-only-env.ts';
 import { untrustedCheckEnv } from './untrusted-check-env.ts';
 import { AgentUsageHolds } from '../workspace/agent-usage-holds.ts';
@@ -1084,6 +1084,8 @@ export let ARCHIVE_RECLAIM_DELAY_MS = 1_000;
 export function setArchiveReclaimDelayForTests(ms: number): void { ARCHIVE_RECLAIM_DELAY_MS = ms; }
 /** Shared empty holds for the common "nothing is held" pump — avoids allocating per sweep. */
 const NO_HOLDS: AccountHolds = { deadline: new Set(), inFlight: new Set() };
+/** Queue reasons only `pump()` knows and keeps current (`markPumpWaits`). */
+const PUMP_WAIT_KINDS: ReadonlySet<QueueWaitReason['kind']> = new Set(['worktree-slot', 'parallel-slot', 'restart-pending']);
 
 async function loadApiKeyHolds(accounts: AgentAccountStore): Promise<ReadonlyMap<string, ApiKeyHold>> {
   const states = await Promise.all(accounts.accounts.filter((account) => account.apiKeyAccount).map(async (account) => {
@@ -2988,7 +2990,12 @@ export class RunManager {
         const worktreeRoom = (run: RunRecord | undefined) =>
           repo === null || run?.worktree === false
           || this.semaphore.activeWorktrees() < this.semaphore.maxActiveWorktrees();
-        const worktreeBlocked = new Set<string>();
+        // Why each still-queued run could not start this sweep: its card shows it (pump-owned kinds).
+        const pumpWaits = new Map<string, QueueWaitReason>();
+        const slotWait = (): QueueWaitReason => {
+          if (this.semaphore.busy() >= maxParallel) return { kind: 'parallel-slot', running: this.semaphore.busy(), limit: maxParallel, scope: 'workspace' };
+          return { kind: 'parallel-slot', running: this.busySlots(), limit: repo === null ? 1 : projectMax, scope: 'project' };
+        };
         // The usage-limit hold (spec 2026-08-03-auto-resume-after-usage-limit).
         //
         // A limit closes an ACCOUNT, not a run — so starting the next queued task walks it into
@@ -3014,7 +3021,11 @@ export class RunManager {
         if (this.disposed) return;
         const startable = (id: string): boolean => {
           const queued = this.store.getRun(id);
-          if (queued && this.heldForRestart(queued)) return false;
+          pumpWaits.delete(id);
+          if (queued && this.heldForRestart(queued)) {
+            pumpWaits.set(id, { kind: 'restart-pending' });
+            return false;
+          }
           if (this.pendingJobs.get(id)?.admission) return false;
           if (!accountWaits.has(id)) return false;
           const accountWait = accountWaits.get(id);
@@ -3026,12 +3037,14 @@ export class RunManager {
           if (accountWait && !this.startNowRequested.has(id)) return false;
           // "Start now" goes over `maxParallel` on purpose, but a non-git root still runs one at a time.
           if (this.startNowRequested.has(id)) return repo !== null || this.busySlots() < 1;
-          if (!capacity()) return false;
-          if (!worktreeRoom(queued)) {
-            worktreeBlocked.add(id);
+          if (!capacity()) {
+            pumpWaits.set(id, slotWait());
             return false;
           }
-          worktreeBlocked.delete(id);
+          if (!worktreeRoom(queued)) {
+            pumpWaits.set(id, { kind: 'worktree-slot', limit: this.semaphore.maxActiveWorktrees() });
+            return false;
+          }
           return true;
         };
         // The catalog as it is NOW (#1078), read once per sweep and only when a fresh run can
@@ -3095,28 +3108,33 @@ export class RunManager {
             if (state && !state.cancelled) this.dropActive(runId, state);
           });
         }
-        this.markWorktreeWaits(worktreeBlocked);
+        this.markPumpWaits(pumpWaits);
       } while (this.pumpAgain);
     } finally {
       this.pumping = false;
     }
   }
 
-  /** The queued-reason half of the worktree gate: the pump alone knows which runs wait on it. */
-  private markWorktreeWaits(blocked: ReadonlySet<string>): void {
+  /** The queued-reason half of the pump's own gates (slots, worktrees, a pending restart): the pump
+   *  alone knows which runs wait on them. An account reason, set elsewhere, always wins. */
+  private markPumpWaits(blocked: ReadonlyMap<string, QueueWaitReason>): void {
     for (const id of this.queue) {
       const run = this.store.getRun(id);
       if (!run) continue;
       const kind = run.queueWaitReason?.kind;
-      if (blocked.has(id)) {
-        if (kind === undefined) this.store.updateRun(id, { queueWaitReason: { kind: 'worktree-slot', limit: this.semaphore.maxActiveWorktrees() } });
-      } else if (kind === 'worktree-slot') {
+      const next = blocked.get(id);
+      if (next) {
+        if ((kind === undefined || PUMP_WAIT_KINDS.has(kind)) && JSON.stringify(next) !== JSON.stringify(run.queueWaitReason)) {
+          this.store.updateRun(id, { queueWaitReason: next });
+        }
+      } else if (kind !== undefined && PUMP_WAIT_KINDS.has(kind)) {
         this.store.updateRun(id, { queueWaitReason: undefined });
       }
     }
     // A run that just left the queue keeps no stale reason.
     for (const id of this.starting) {
-      if (this.store.getRun(id)?.queueWaitReason?.kind === 'worktree-slot') this.store.updateRun(id, { queueWaitReason: undefined });
+      const kind = this.store.getRun(id)?.queueWaitReason?.kind;
+      if (kind !== undefined && PUMP_WAIT_KINDS.has(kind)) this.store.updateRun(id, { queueWaitReason: undefined });
     }
   }
 
@@ -5630,7 +5648,7 @@ export class RunManager {
       : (holds.inFlight.has(key) && !resumeInFlight(run)) || waitingForManagerResume(this.queueAccountWaits.get(run.id), holds)
         ? { kind: 'account-resume' }
       // The pump owns endpoint, capacity and worktree-slot waits; it knows which accounts are available.
-      : run.queueWaitReason?.kind === 'account-busy' || run.queueWaitReason?.kind === 'api-key-hold' || run.queueWaitReason?.kind === 'worktree-slot' ? run.queueWaitReason : undefined;
+      : run.queueWaitReason?.kind === 'account-busy' || run.queueWaitReason?.kind === 'api-key-hold' || (run.queueWaitReason && PUMP_WAIT_KINDS.has(run.queueWaitReason.kind)) ? run.queueWaitReason : undefined;
     if (JSON.stringify(reason) !== JSON.stringify(run.queueWaitReason)) this.store.updateRun(run.id, { queueWaitReason: reason });
   }
 

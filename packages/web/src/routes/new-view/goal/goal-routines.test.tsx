@@ -264,6 +264,12 @@ describe('GoalRoutines (variant C)', () => {
     expect(document.querySelector('[data-slot="goal-routine-last"]')?.textContent).toMatch(/^Queued/)
   })
 
+  it('a queued run names what it waits for', () => {
+    state.routines = [routine({ runs: [{ ...run('queued', 'Queued'), queueWaitReason: { kind: 'account-busy' } }] })]
+    renderSection()
+    expect(document.querySelector('[data-slot="goal-routine-live"]')?.textContent).toBe('Queued · every account busy')
+  })
+
   it('"Last runs (N)" folds the run history open and shut', () => {
     state.routines = [routine({ runs: [run('done', 'Opened 2 PRs'), run('nothing', 'Nothing to do'), run('failed', 'Timed out')] })]
     renderSection()

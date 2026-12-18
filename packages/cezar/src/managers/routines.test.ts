@@ -389,6 +389,24 @@ describe('routine read model & goal projections', () => {
     expect(resolved[0]?.taskState).toBe('closed_after_inactivity');
   });
 
+  it('carries a queued run’s wait reason, and only while it is queued', () => {
+    const goal = makeGoal({
+      taskRefs: [
+        { projectId: 'p1', runId: 'waiting', linkedAt: '2026-12-01T09:00:00.000Z' },
+        { projectId: 'p1', runId: 'started', linkedAt: '2026-12-01T09:00:00.000Z' },
+      ],
+    });
+    const slots = { kind: 'parallel-slot' as const, running: 2, limit: 2, scope: 'workspace' as const };
+    const runs = new Map([['p1', new Map([
+      ['waiting', makeRun({ id: 'waiting', status: 'queued', queueWaitReason: slots })],
+      // A running check's heavy-slot wait is not a queue reason for the goal.
+      ['started', makeRun({ id: 'started', status: 'running', queueWaitReason: { kind: 'heavy-slot', limit: 1 } })],
+    ])]]);
+    const resolved = resolveGoalTasks(goal, runs);
+    expect(resolved.find((task) => task.runId === 'waiting')?.queueWaitReason).toEqual(slots);
+    expect(resolved.find((task) => task.runId === 'started')).not.toHaveProperty('queueWaitReason');
+  });
+
   it('marks an archived run, so the new view’s branch list can put it away (item-879fef)', () => {
     const goal = makeGoal({
       taskRefs: [

@@ -88,6 +88,26 @@ describe('machine-wide worktree and heavy-run caps', () => {
     expect(store.getRun(run.id)?.queueWaitReason).toBeUndefined();
   });
 
+  it('names a full parallel-slot cap on the queued task and clears it when the task starts', async () => {
+    const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 2, maxActiveWorktrees: 8 } });
+    // Another project runs two tasks: every workspace slot is taken.
+    let elsewhere = 2;
+    offs.push(semaphore.register({ busySlots: () => elsewhere, activeWorktrees: () => 0, pump: () => undefined, oldestQueuedAt: () => null }));
+    const { store, manager } = project(semaphore);
+
+    const run = manager.startRun(INSTANT, { task: 'waits for a slot' });
+    await waitFor(() => store.getRun(run.id)?.queueWaitReason !== undefined, 'the queued reason');
+    expect(store.getRun(run.id)).toMatchObject({
+      status: 'queued',
+      queueWaitReason: { kind: 'parallel-slot', running: 2, limit: 2, scope: 'workspace' },
+    });
+
+    elsewhere = 1;
+    await semaphore.release();
+    await waitFor(() => store.getRun(run.id)?.status === 'done', 'the run to start and finish');
+    expect(store.getRun(run.id)?.queueWaitReason).toBeUndefined();
+  });
+
   it('counts its own live worktrees across projects and dequeues when one settles', async () => {
     const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 4, maxActiveWorktrees: 1, maxHeavyRuns: 4 } });
     const a = project(semaphore);

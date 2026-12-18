@@ -28,6 +28,11 @@ describe('branchChipIndex (R1)', () => {
     expect(branchChipState(chip!)).toMatchObject({ word: 'Working…', shimmer: true })
   })
 
+  it('a queued task before commits says why it waits, in the same words as the footer', () => {
+    const [chip] = branchChipIndex([task('q', { status: 'queued', taskState: 'queued', fromMessageIds: ['m1'], queueWaitReason: { kind: 'worktree-slot', limit: 3 } })], scope).get('m1')!
+    expect(branchChipState(chip!)).toMatchObject({ word: 'Queued · 3/3 worktrees open', tone: 'muted' })
+  })
+
   it('uncommitted worktree changes count as changes; a running task with none stays Working…', () => {
     // hasBranchChanges comes from the run's diffStat: commits ahead of the base plus uncommitted edits.
     const [dirty] = branchChipIndex([task('d', { branch: 'cez/d', hasBranchChanges: true, fromMessageIds: ['m1'] })], scope).get('m1')!

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { queueWaitReasonSchema } from './deferred-start-state.ts';
 import { automationEventSchema, automationKindSchema } from './automations.ts';
 import { automationScheduleSchema } from './automation-schedule.ts';
 import { trackerAutomationEventSchema } from './tracker.ts';
@@ -131,6 +132,8 @@ export const routineRunSchema = z.object({
   destination: routineRunDestinationSchema,
   /** Started by Run now rather than its schedule. */
   manual: z.boolean().optional(),
+  /** Why a queued run's task has not started yet. */
+  queueWaitReason: queueWaitReasonSchema.optional(),
 });
 export type RoutineRun = z.infer<typeof routineRunSchema>;
 

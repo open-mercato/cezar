@@ -14,7 +14,12 @@ const task = (runId: string, title: string, extra: Partial<GoalTaskEntry> = {}):
 
 const PARSER = task('widget-parser', 'Speed up the widget parser')
 const BENCH = task('tokenizer-bench', 'Add tokenizer benchmarks')
-const DOCS = task('widget-docs', 'Document the widget API', { status: 'queued', taskState: 'queued' })
+const DOCS = task('widget-docs', 'Document the widget API', {
+  status: 'queued', taskState: 'queued', queueWaitReason: { kind: 'parallel-slot', running: 4, limit: 4, scope: 'workspace' },
+})
+const LIMITED = task('widget-lint', 'Lint the widget module', {
+  status: 'queued', taskState: 'queued', queueWaitReason: { kind: 'usage-reset', until: '2026-12-14T15:40:00.000Z', timeZone: 'UTC', anyAccount: true },
+})
 
 /** Steps per task, newest last; the task was last heard `quietSeconds` before the cell mounts. */
 type Steps = Record<string, { steps: string[]; quietSeconds: number }>
@@ -84,5 +89,7 @@ export default defineScenarios({
     { id: 'manager', label: 'Manager is working', group: 'Manager', render: () => <Line managerWorking active={[PARSER]} /> },
     { id: 'planning', label: 'Planning the first step', group: 'Manager', render: () => <Line managerWorking hasAssistantReply={false} /> },
     { id: 'queued', label: 'Only queued tasks', group: 'Queued', render: () => <Line queued={[DOCS]} /> },
+    { id: 'queued-expanded', label: 'Queued, why and Start now', group: 'Queued', render: () => <Line queued={[DOCS]} expanded /> },
+    { id: 'queued-limit', label: 'Queued on an account limit', group: 'Queued', render: () => <Line queued={[LIMITED]} expanded /> },
   ],
 })
