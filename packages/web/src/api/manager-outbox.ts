@@ -1,7 +1,7 @@
 import type { AttachmentEntry, ManagerMessage } from '@open-mercato/cezar-api-client'
 import { useSyncExternalStore } from 'react'
 
-import { getStagedPreview } from '@/components/composer/attachment-staging'
+import { getStagedPreview } from '@/components/composer/staged-previews'
 import { uuidv7 } from '@/lib/sid'
 
 export interface OptimisticAttachment {
