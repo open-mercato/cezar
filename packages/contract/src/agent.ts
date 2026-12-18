@@ -10,8 +10,8 @@ import type { Runner } from './health.ts';
 export const reasoningEffortSchema = z.string().trim().min(1).max(64);
 export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>;
 
-/** Runners with a native per-session effort control: Codex `turn/start.effort`, Claude `--effort` (#808). */
-export const REASONING_EFFORT_RUNNERS = ['codex', 'claude'] as const satisfies readonly Runner[];
+/** Runners with a native per-session effort control: Codex `turn/start.effort`, Claude `--effort`, OpenCode model `variant` (#808). */
+export const REASONING_EFFORT_RUNNERS = ['codex', 'claude', 'opencode'] as const satisfies readonly Runner[];
 
 export function runnerSupportsReasoningEffort(runner: string): boolean {
   return (REASONING_EFFORT_RUNNERS as readonly string[]).includes(runner);

@@ -731,15 +731,55 @@ class OpencodeSession implements AgentSession {
     const resumeId = this.spec.resume ? this.spec.sessionId : undefined;
     // A 2.x server may restart a claimed session on its own (#2468), the reopened one included.
     await this.settlePriorSessions();
-    await this.openSession(resumeId ? await this.reopenSession(resumeId) : await this.createSession());
+    if (resumeId) {
+      const reopened = await this.reopenSession(resumeId);
+      await this.openSession(reopened);
+      await this.applySessionModel(reopened);
+    } else {
+      await this.openSession(await this.createSession());
+    }
     // A reopened session re-hears the current guidance too, as Codex does (#2257): global
     // instructions edited in Settings must reach a Continue.
     await this.prompt(prependSystemPrompt(this.spec.systemPrompt, this.spec.userPrompt));
   }
 
+  /** V2 separates the chosen variant from the provider-native model id (`Model.Ref`). */
+  private modelRef(fallback?: Record<string, unknown>): Record<string, string> | undefined {
+    const parsed = parseModelIdentity(this.spec.model);
+    const effort = this.spec.reasoningEffort?.trim();
+    if (parsed) return v2Model(parsed.provider, parsed.model, effort);
+    if (!effort) return undefined;
+    // Effort without an explicit model: keep the reopened session's model pair and change its variant.
+    const current = fallback && isRecord(fallback.model) ? fallback.model : undefined;
+    const providerID = current ? stringField(current, 'providerID') : undefined;
+    const id = current ? stringField(current, 'id') : undefined;
+    return providerID && id ? { providerID, id, variant: effort } : undefined;
+  }
+
+  /** V2 stores the variant on the session; switch it before the resumed turn's prompt. */
+  private async applySessionModel(opened: Record<string, unknown>): Promise<void> {
+    if (this.apiVersion !== 2) return;
+    const parsed = parseModelIdentity(this.spec.model);
+    const effort = this.spec.reasoningEffort?.trim();
+    if (!parsed && !effort) return;
+    const desired = this.modelRef(opened);
+    if (!desired) return;
+    const current = isRecord(opened.model) ? opened.model : undefined;
+    const sameModel =
+      current !== undefined &&
+      stringField(current, 'providerID') === desired.providerID &&
+      stringField(current, 'id') === desired.id;
+    // Continue without an effort override keeps the reopened session's existing variant.
+    if (!effort && sameModel) return;
+    const sameVariant = ((current ? stringField(current, 'variant') : undefined) ?? '') === (desired.variant ?? '');
+    if (sameModel && sameVariant) return;
+    const id = this.sessionId ?? stringField(opened, 'id');
+    if (!id) return;
+    await this.http('POST', `/api/session/${encodeURIComponent(id)}/model`, { model: desired });
+  }
+
   private async createSession(): Promise<Record<string, unknown>> {
-    const id = parseModelIdentity(this.spec.model);
-    const model = id ? v2Model(id.provider, id.model) : undefined;
+    const model = this.modelRef();
     const body = this.apiVersion === 2 ? {
       title: 'cezar task', location: { directory: this.spec.cwd },
       permissions: [{ action: '*', resource: '*', effect: 'allow' }],
@@ -1308,9 +1348,10 @@ interface OpencodeEvent {
 }
 
 /** V2 separates a variant from the provider-native model id. */
-function v2Model(providerID: string, model: string): Record<string, string> {
+function v2Model(providerID: string, model: string, reasoningEffort?: string): Record<string, string> {
   const [id, variant] = model.split('#', 2);
-  return { providerID, id: id!, ...(variant ? { variant } : {}) };
+  const selected = reasoningEffort?.trim() || variant;
+  return { providerID, id: id!, ...(selected ? { variant: selected } : {}) };
 }
 
 function textOf(content: ContentBlock[]): string {

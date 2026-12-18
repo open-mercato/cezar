@@ -24,6 +24,7 @@ import {
   type OpencodeUiMapping,
 } from './opencode-ui-mapper.ts';
 import { OpencodeServerRunner } from './opencode-server-runner.ts';
+import { createRunner } from './runner-factory.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(HERE, '__fixtures__', 'opencode');
@@ -577,13 +578,13 @@ function isBareTool(frame: unknown): boolean {
 describe('OpencodeServerRunner v2 wiring (against the bundled mock server)', () => {
   const mockBin = join(FIXTURES, 'mock-opencode-serve.mjs');
 
-  it('rejects a reasoning effort before spawning OpenCode', () => {
-    const runner = new OpencodeServerRunner({ bin: mockBin, timeoutMs: 0 });
-    expect(() => runner.startSession({
+  it('rejects a reasoning effort for an unsupported runner before spawning', () => {
+    const runner = createRunner('cursor');
+    expect(() => runner.startSession!({
       userPrompt: 'check the working tree',
       cwd: process.cwd(),
       reasoningEffort: 'high',
-    })).toThrow('reasoning effort is only supported by the Codex and Claude runners');
+    })).toThrow('reasoning effort is only supported by the Codex, Claude and OpenCode runners');
   });
 
   it('emits v2 events through opts.onUiEvent while v1 events keep flowing; turn.completed comes from session.idle, not the HTTP response', async () => {

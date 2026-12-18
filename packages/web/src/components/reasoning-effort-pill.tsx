@@ -30,6 +30,7 @@ export function ReasoningEffortPill({
   disabled = false,
   modelsLocked = false,
   bare = false,
+  includeDefault = true,
   className,
 }: {
   runner: Runner
@@ -41,6 +42,8 @@ export function ReasoningEffortPill({
   modelsLocked?: boolean
   /** Inside a row already labelled "Effort": show the bare value, never the `Effort:` prefix. */
   bare?: boolean
+  /** Omit the native-default reset row when the model already advertises a concrete default. */
+  includeDefault?: boolean
   className?: string
 }) {
   if (!reasoningEffortOffered(runner, model, options)) return null
@@ -73,11 +76,13 @@ export function ReasoningEffortPill({
       }
       onPick={onPick}
       options={[
-        {
-          value: '',
-          label: `${name} default`,
-          desc: 'Use the selected model’s native reasoning setting',
-        },
+        ...(includeDefault
+          ? [{
+              value: '',
+              label: `${name} default`,
+              desc: 'Use the selected model’s native reasoning setting',
+            }]
+          : []),
         ...options.map((option) => ({
           value: option.id,
           label: option.id,

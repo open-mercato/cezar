@@ -7250,7 +7250,7 @@ describe('ManagerEngine', () => {
       expect(await engine.createTask(id, { projectId: 'alpha', task: 'x', model: 'gpt-5.1-codex' })).toMatchObject({ status: 400 });
       const effort = await engine.createTask(id, { projectId: 'alpha', task: 'x', model: 'opus', effort: 'medium' });
       expect('error' in effort && effort.error).toContain('Valid: low, high, max');
-      expect(await engine.createTask(id, { projectId: 'alpha', task: 'x', runner: 'opencode', effort: 'high' })).toMatchObject({ status: 400 });
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'x', runner: 'cursor', effort: 'high' })).toMatchObject({ status: 400 });
       expect(requests.some((request) => request.path.endsWith('/runs'))).toBe(false);
     });
 

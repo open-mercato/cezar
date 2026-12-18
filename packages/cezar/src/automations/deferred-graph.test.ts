@@ -157,7 +157,7 @@ it('refuses to schedule an explicit reasoning effort while models are locked', a
 });
 it('refuses to schedule an explicit reasoning effort on a runner without an effort control', async () => {
   graph('parent', [{ type: 'agent', prompt: 'parent' }]);
-  await expect(resolveDeferredExecution(root, { ...task, runner: 'opencode', reasoningEffort: 'high' })).rejects.toThrow('only supported by the Codex and Claude runners');
+  await expect(resolveDeferredExecution(root, { ...task, runner: 'cursor', reasoningEffort: 'high' })).rejects.toThrow('only supported by the Codex, Claude and OpenCode runners');
 });
 it.each([true, false])('rejects multiple accounts of one runner regardless of child-first order (%s)', async childFirst => {
   writeFileSync(join(root, 'home/agent-accounts.json'), JSON.stringify({ accounts: [{ id: 'work', provider: 'claude', label: 'Work', configDir: join(root, 'override') }], selections: {}, defaults: {} }));

@@ -4,7 +4,7 @@ import { dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { trackChildExit } from './agent-runner.ts';
 import { buildChildEnv } from './agent-env.ts';
-import type { ModelOption } from './runner-model-catalog.ts';
+import type { ModelOption, ReasoningEffortOption } from './runner-model-catalog.ts';
 import { spawnableCommand } from './windows-shim.ts';
 
 export interface OpencodeModelDiscoveryOptions {
@@ -35,6 +35,22 @@ const MODEL_LINE_RE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:/-]*$/i;
 
 /** SGR/CSI sequences, in case a future CLI colorizes even a piped stdout. */
 const ANSI_RE = /\u001B\[[0-9;]*[A-Za-z]/g;
+
+/**
+ * `opencode models` prints only provider/model ids; variants live in the server's model catalog
+ * (`GET /api/model`). DeepSeek V4.1 Flash 1214 exposes none/low/high/max there; this task's
+ * selector offers High (preselected) and Max. Other models keep the previous behavior (no effort
+ * picker), so adding a model here is an explicit product choice.
+ */
+const OPENCODE_MODEL_EFFORTS: Readonly<Record<string, { efforts: readonly ReasoningEffortOption[]; defaultEffort?: string }>> = {
+  'vercel/deepseek/deepseek-v4.1-flash-1214': {
+    efforts: [
+      { id: 'high', description: 'High reasoning effort' },
+      { id: 'max', description: 'Maximum reasoning effort' },
+    ],
+    defaultEffort: 'high',
+  },
+};
 
 /** The host binary for `OpencodeServerRunner`, model discovery and the backend probe; the
  *  bundled mock under CEZ_DRY_RUN=1 (#1898). */
@@ -137,7 +153,18 @@ export function parseOpencodeModels(stdout: string): ModelOption[] {
     if (models.length >= MAX_MODELS) throw new Error('OpenCode model discovery exceeded the size limit');
     ids.add(line);
     const provider = line.slice(0, line.indexOf('/'));
-    models.push({ id: line, label: line, description: `via ${provider}` });
+    const effort = OPENCODE_MODEL_EFFORTS[line];
+    models.push({
+      id: line,
+      label: line,
+      description: `via ${provider}`,
+      ...(effort
+        ? {
+            reasoningEfforts: effort.efforts.map((option) => ({ ...option })),
+            ...(effort.defaultEffort ? { defaultReasoningEffort: effort.defaultEffort } : {}),
+          }
+        : {}),
+    });
   }
 
   if (models.length === 0 && lines.length > 0) {

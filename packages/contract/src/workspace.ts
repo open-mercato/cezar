@@ -775,7 +775,7 @@ export const runnerModelOptionSchema = z.object({
   description: z.string(),
   /** Absent when a runner/model does not expose reasoning-effort capabilities. */
   reasoningEfforts: z.array(reasoningEffortOptionSchema).optional(),
-  /** The runner's suggested value. Informational only: cezar never sends it implicitly. */
+  /** The runner's suggested value; a selector may preselect it instead of the implicit default. */
   defaultReasoningEffort: z.string().optional(),
 });
 export type RunnerModelOption = z.infer<typeof runnerModelOptionSchema>;

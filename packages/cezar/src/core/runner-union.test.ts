@@ -32,6 +32,7 @@ const ALLOWED_LITERAL_SITES = new Set([
   'packages/cezar/src/agent-config/account-identity.ts', // the identity-readable subset; the Record over its complement is what forces a new runner to add its row
   'packages/cezar/src/core/private-mcp.ts', // PRIVATE_MCP_RUNNERS: the runners with a launch-time MCP channel
   'packages/cezar/src/workflows/run.ts', // RESUMABLE_BACKENDS: the runners whose `resume` is honored
+  'packages/contract/src/agent.ts', // REASONING_EFFORT_RUNNERS: the runners with a native effort control
 ]);
 
 function* sourceFiles(dir: string): Generator<string> {

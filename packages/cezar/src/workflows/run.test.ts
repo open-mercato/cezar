@@ -602,9 +602,9 @@ describe('RunManager.continueRun override', () => {
 
   it('rejects an explicit effort for a continuation on a runner without an effort control', () => {
     const id = resumableRun();
-    expect(manager.continueRun(id, { runner: 'opencode', reasoningEffort: 'high' })).toEqual({
+    expect(manager.continueRun(id, { runner: 'cursor', reasoningEffort: 'high' })).toEqual({
       ok: false,
-      error: 'reasoning effort is only supported by the Codex and Claude runners',
+      error: 'reasoning effort is only supported by the Codex, Claude and OpenCode runners',
     });
     expect(store.getRun(id)?.steps).toHaveLength(1);
   });
@@ -861,7 +861,9 @@ describe('reasoning effort resolution', () => {
     expect(resolveStepReasoningEffort({ runner: 'codex', reasoningEffort: 'high' }, 'codex', 'medium')).toBe('high');
     expect(resolveStepReasoningEffort({ runner: 'codex' }, 'claude', 'medium')).toBeUndefined();
     expect(resolveStepReasoningEffort({ runner: 'claude' }, 'codex', 'medium')).toBeUndefined();
-    expect(resolveStepReasoningEffort({ runner: 'opencode', reasoningEffort: 'high' }, 'opencode', 'medium')).toBeUndefined();
+    expect(resolveStepReasoningEffort({ runner: 'opencode', reasoningEffort: 'high' }, 'opencode', 'medium')).toBe('high');
+    expect(resolveStepReasoningEffort({ runner: 'opencode' }, 'opencode', 'medium')).toBe('medium');
+    expect(resolveStepReasoningEffort({ runner: 'cursor', reasoningEffort: 'high' }, 'cursor', 'medium')).toBeUndefined();
   });
 
   it('lets a Claude task and a Claude step carry an effort (#808)', () => {
@@ -873,6 +875,14 @@ describe('reasoning effort resolution', () => {
     ).toBeUndefined();
   });
 
+  it('lets OpenCode carry a model variant as its reasoning effort', () => {
+    expect(resolveStepReasoningEffort({}, 'opencode', 'high')).toBe('high');
+    expect(reasoningEffortIssue(workflow, 'opencode', 'high')).toBeUndefined();
+    expect(
+      reasoningEffortIssue({ steps: [{ id: 'oc', prompt: '{{task}}', runner: 'opencode', reasoningEffort: 'max' }] }, 'claude', undefined),
+    ).toBeUndefined();
+  });
+
   it('lets an antigravity step carry an effort, applied as a model variant and never passed to the runner', () => {
     const step = { id: 'agy', prompt: '{{task}}', runner: 'antigravity' as const, reasoningEffort: 'high' };
     expect(reasoningEffortIssue({ steps: [step] }, 'claude', undefined)).toBeUndefined();
@@ -880,16 +890,16 @@ describe('reasoning effort resolution', () => {
   });
 
   it('rejects only the values no step could ever apply — an effortless task runner, or step', () => {
-    expect(reasoningEffortIssue(workflow, 'opencode', 'high')).toBe(
-      'reasoning effort is only supported by the Codex and Claude runners',
+    expect(reasoningEffortIssue(workflow, 'cursor', 'high')).toBe(
+      'reasoning effort is only supported by the Codex, Claude and OpenCode runners',
     );
     expect(
       reasoningEffortIssue(
-        { steps: [{ id: 'oc', prompt: '{{task}}', runner: 'opencode', reasoningEffort: 'high' }] },
+        { steps: [{ id: 'cur', prompt: '{{task}}', runner: 'cursor', reasoningEffort: 'high' }] },
         'claude',
         undefined,
       ),
-    ).toBe('step "oc": reasoning effort is only supported by the Codex and Claude runners');
+    ).toBe('step "cur": reasoning effort is only supported by the Codex, Claude and OpenCode runners');
   });
 
   /**
