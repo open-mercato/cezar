@@ -9246,6 +9246,14 @@ describe('ManagerEngine', () => {
       expect(requests.some((r) => r.path.includes('/runs/fix-43/'))).toBe(false);
     });
 
+    it('a fix skips a task titled like a review, even the one that opened the PR, as resolveOwnerRun does', async () => {
+      const impl = fixFor(43, { title: 'Review queue: add sorting', prRefs: [{ number: 43, origin: 'created' }] });
+      const engine = withPrRuns([impl]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix findings on PR #43' })).toMatchObject({ runId: 'new-run' });
+      expect(requests.some((r) => r.path.includes('/runs/fix-43/'))).toBe(false);
+    });
+
     const readOnlyReview = (n: number) =>
       mkRun(`ro-${n}`, { title: `Review PR #${n}`, workflow: 'quick-task', readOnly: true, enforceReadOnly: true, markerRefs: { pr: n } });
 
