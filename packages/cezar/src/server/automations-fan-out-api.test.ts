@@ -116,6 +116,10 @@ describe('automation API: a routine across projects', () => {
     expect(scoped.body.files).toEqual([expect.objectContaining({ path: 'scripts/items.sh', content: 'echo \'[{"key":"a1"}]\'\n' })]);
     // The boot project has no such automation; the unscoped alias still answers for it alone.
     expect((await read(server, '/api/v1/automations/api-audit/script')).status).toBe(404);
+    // "Try it" shares the scope: it finds the automation in the project the URL names.
+    const tried = await read(server, `/api/v1/p/${apiId}/automations/prepare/try`, json({ prepare: { run: 'bash scripts/items.sh' }, automationId: 'api-audit' }));
+    expect(tried.status).toBe(200);
+    expect(tried.body.stdout).toContain('a1');
   });
 
   it('keeps the per-item tasks through an edit that omits them, and starts from now when the edit turns it on', async () => {
