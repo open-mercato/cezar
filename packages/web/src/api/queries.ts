@@ -1612,8 +1612,10 @@ export function useRunChanges(id: string | undefined, live = false) {
     // task's Changes tab re-fetches instead of serving the last, possibly-empty snapshot.
     refetchOnWindowFocus: true,
     staleTime: 0,
-    // A diff fetched moments ago (a branch row's hover prefetch) is not recomputed on mount.
-    refetchOnMount: (query) => Date.now() - query.state.dataUpdatedAt > CHANGES_REUSE_MS,
+    // A diff fetched moments ago (a branch row's hover prefetch) is not recomputed on mount,
+    // unless something invalidated it since (a `false` here would skip even that refetch).
+    refetchOnMount: (query) =>
+      query.state.isInvalidated || Date.now() - query.state.dataUpdatedAt > CHANGES_REUSE_MS,
   })
 }
 

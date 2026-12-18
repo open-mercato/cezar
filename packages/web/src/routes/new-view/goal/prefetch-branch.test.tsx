@@ -31,19 +31,19 @@ describe('usePrefetchBranch', () => {
     })
     await waitFor(() => expect(client.getQueryData(['alpha', 'runs', 'detail', 'r2'])).toMatchObject({ id: 'r2' }))
     expect(client.getQueryData(['default', 'runs', 'detail', 'r1'])).toMatchObject({ id: 'r1' })
-    // The tool it opens on (Changes) and the cheap Assets list warm under the pane's own keys.
-    // Changes waits for the pointer to rest: r1 was passed over on the way to r2, so only r2's diff is asked for.
+    // The tool it opens on (Changes) and the Assets list warm under the pane's own keys once the
+    // pointer rests: r1 was passed over on the way to r2, so only r2's are asked for.
     await waitFor(() => expect(client.getQueryData(['alpha', 'runs', 'changes', 'r2'])).toBeDefined())
-    expect(client.getQueryData(['default', 'runs', 'artifacts', 'r1'])).toBeDefined()
+    expect(client.getQueryData(['alpha', 'runs', 'artifacts', 'r2'])).toBeDefined()
     expect(urls.sort()).toEqual([
       '/api/v1/p/alpha/runs/r2', '/api/v1/p/alpha/runs/r2/artifacts', '/api/v1/p/alpha/runs/r2/changes',
-      '/api/v1/runs/r1', '/api/v1/runs/r1/artifacts',
+      '/api/v1/runs/r1',
     ])
 
     // A second hover reuses what it fetched.
     act(() => result.current({ projectId: 'alpha', runId: 'r2' }))
     await new Promise((resolve) => setTimeout(resolve, CHANGES_DWELL_MS + 50))
-    expect(urls).toHaveLength(5)
+    expect(urls).toHaveLength(4)
   })
 
   it('asks once for an Assets list the server refuses, even with retries on by default', async () => {
@@ -84,7 +84,7 @@ describe('usePrefetchBranch', () => {
   })
 
   it.each([
-    ['the pointer leaves the row', (_: { unmount: () => void }) => cancelBranchPrefetch()],
+    ['the pointer leaves the row', (_: { unmount: () => void }) => cancelBranchPrefetch('r5')],
     ['the list unmounts', (hook: { unmount: () => void }) => hook.unmount()],
   ])('never asks for the diff when %s before the dwell ends', async (_label, leave) => {
     const urls: string[] = []
@@ -99,7 +99,21 @@ describe('usePrefetchBranch', () => {
     act(() => hook.result.current({ projectId: 'alpha', runId: 'r5' }))
     leave(hook)
     await new Promise((resolve) => setTimeout(resolve, CHANGES_DWELL_MS + 100))
-    expect(urls.some((url) => url.endsWith('/changes'))).toBe(false)
-    expect(urls).toContain('/api/v1/p/alpha/runs/r5')
+    expect(urls).toEqual(['/api/v1/p/alpha/runs/r5'])
+  })
+
+  it("keeps a row's pending prefetch when another row loses focus", async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/runs/')) urls.push(String(input))
+      return new Response(JSON.stringify({ id: 'r6' }), { headers: { 'content-type': 'application/json' } })
+    }))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(workspaceQueryKeys.projects, { bootProject: 'boot', projects: [] })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const hook = renderHook(() => usePrefetchBranch(), { wrapper })
+    act(() => hook.result.current({ projectId: 'alpha', runId: 'r6' }))
+    cancelBranchPrefetch('r7')
+    await waitFor(() => expect(urls).toContain('/api/v1/p/alpha/runs/r6/changes'))
   })
 })

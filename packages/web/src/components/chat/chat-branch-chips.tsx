@@ -244,8 +244,8 @@ function BranchChipLink({ chip, open }: { chip: BranchChip; open: string | undef
       data-slot="chat-branch-chip"
       onPointerEnter={warm}
       onFocus={warm}
-      onPointerLeave={cancelBranchPrefetch}
-      onBlur={cancelBranchPrefetch}
+      onPointerLeave={() => cancelBranchPrefetch(chip.task.runId)}
+      onBlur={() => cancelBranchPrefetch(chip.task.runId)}
       data-kind={chip.kind}
       data-tone={state.tone}
       aria-current={current ? 'page' : undefined}

@@ -1458,6 +1458,17 @@ describe('useRunChanges', () => {
     renderHook(() => useRunChanges('run-old', false), { wrapper })
     await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
   })
+
+  it('refetches a fresh diff on mount once it was invalidated (the run settled after the hover)', async () => {
+    const payload = { files: [], stat: { adds: 0, dels: 0, files: 0 } }
+    fetchMock.mockImplementation(async () => json(payload))
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    client.setQueryData(queryKeys.runs.changes('run-settled'), payload)
+    await client.invalidateQueries({ queryKey: queryKeys.runs.changes('run-settled') })
+    renderHook(() => useRunChanges('run-settled', false), { wrapper })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+  })
 })
 
 describe('query defaults', () => {

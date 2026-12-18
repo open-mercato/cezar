@@ -32,6 +32,8 @@ import { claimDataDirLock, dataDirInUseMessage, type DataDirLockClaim } from '..
 
 /** How long a project another server holds answers `in-use` before the lock is probed again. */
 const HELD_RETRY_MS = 5_000;
+/** How long shutdown waits for a background worktree sweep to finish its current removal. */
+const SWEEP_DRAIN_MS = 5_000;
 
 /** The per-project bundle the routes operate on. */
 export interface ProjectContext {
@@ -114,6 +116,8 @@ export class ProjectContexts {
   private readonly preparationCleanup = new WeakMap<ProjectContext, (() => void)[]>();
   private shutdownPromise?: Promise<void>;
   private readonly building = new Map<string, Promise<ProjectContext>>();
+  /** Background worktree sweeps; shutdown waits (bounded) so `process.exit` never cuts a removal. */
+  private readonly sweeps = new Set<Promise<void>>();
   /** Live store-created subscribers; invoked before RunManager recovery. */
   private readonly storeListeners = new Set<(store: RunStore) => void>();
   /** Live `onContextBuilt` subscribers (workspace SSE, step 2.8). */
@@ -149,7 +153,9 @@ export class ProjectContexts {
       const ctx = await build;
       this.contexts.set(projectId, ctx);
       outsideRelayScope(() => this.notifyBuilt(ctx));
-      outsideRelayScope(() => void this.sweepWorktrees(ctx).catch(() => { /* best effort */ }));
+      const sweep = outsideRelayScope(() => this.sweepWorktrees(ctx).catch(() => { /* best effort */ }));
+      this.sweeps.add(sweep);
+      void sweep.finally(() => this.sweeps.delete(sweep));
       return ctx;
     } finally {
       this.building.delete(projectId);
@@ -168,7 +174,8 @@ export class ProjectContexts {
     // Runs on a live context now: a task created mid-sweep is in the store, never an orphan (as index.ts).
     await pruneOrphans(ctx.root, new Set(store.listRuns().map((r) => r.id)),
       async (id) => alive() && !store.getRun(id) && await manager.lifecycle.allowOrphanPrune(id)).catch(() => [] as string[]);
-    if (alive()) await enforceWorktreeRetention(ctx.root, store, { lifecycle: manager.lifecycle, isLive: (id) => manager.isActive(id) });
+    // Every run counts as live once the context is gone: a disposed project reclaims nothing more.
+    if (alive()) await enforceWorktreeRetention(ctx.root, store, { lifecycle: manager.lifecycle, isLive: (id) => !alive() || manager.isActive(id) });
   }
 
   /** Preparation may return cleanup, called on failed recovery and normal disposal. */
@@ -263,6 +270,8 @@ export class ProjectContexts {
       await Promise.allSettled([...this.building.values()]);
       const newlyBuilt = [...this.contexts.values()].filter(ctx => !opened.has(ctx));
       const results = [...await existing, ...await Promise.allSettled(newlyBuilt.map(ctx => ctx.manager.lifecycle.shutdown()))];
+      // Sweeps stop at their next check; only a `git worktree remove` already started is waited out.
+      await Promise.race([Promise.allSettled([...this.sweeps]), new Promise((resolve) => setTimeout(resolve, SWEEP_DRAIN_MS).unref())]);
       this.disposeAll();
       // Before `process.exit`: a stranded owner.lock would 409 this project on a restart.
       await Promise.allSettled([...this.pendingReleases]);

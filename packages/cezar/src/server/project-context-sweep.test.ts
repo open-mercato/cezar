@@ -74,6 +74,37 @@ describe('ProjectContexts worktree sweep', () => {
     expect(mocks.enforce).not.toHaveBeenCalled();
   });
 
+  it('treats every run as live once the context is disposed mid-retention', async () => {
+    let isLive!: (id: string) => boolean;
+    let finish!: () => void;
+    mocks.enforce.mockImplementation((_root: string, _store: unknown, opts: { isLive: (id: string) => boolean }) => {
+      isLive = opts.isLive;
+      return new Promise<void>((resolve) => { finish = resolve; });
+    });
+    const contexts = contextsFor();
+    await contexts.context('a');
+    await vi.waitFor(() => expect(mocks.enforce).toHaveBeenCalledOnce(), { timeout: 5000 });
+    expect(isLive('idle-run')).toBe(false);
+    contexts.dispose('a');
+    expect(isLive('idle-run')).toBe(true);
+    finish();
+  });
+
+  it('waits for a running sweep before shutdown settles', async () => {
+    let finish!: () => void;
+    mocks.enforce.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const contexts = contextsFor();
+    await contexts.context('a');
+    await vi.waitFor(() => expect(mocks.enforce).toHaveBeenCalledOnce(), { timeout: 5000 });
+    let settled = false;
+    const shutdown = contexts.shutdownAll().then(() => { settled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(settled).toBe(false);
+    finish();
+    await shutdown;
+    expect(settled).toBe(true);
+  });
+
   it('keeps the worktree of a task created while the sweep runs, even with no grace', async () => {
     const contexts = contextsFor();
     let worktree = '';

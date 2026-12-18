@@ -176,6 +176,12 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     expect(run === 'timeout' ? undefined : run.asks?.[0]).not.toHaveProperty('closed');
     // The check did start, in the background.
     await vi.waitFor(() => expect(readFileSync(join(root, 'gh.log'), 'utf8')).toContain('graphql'));
+    // Reads while it is still out (hover, mount, poll) never start a second `gh`.
+    await get(`/p/project/runs/${id}`, runRecordSchema);
+    await get(`/p/project/runs/${id}`, runRecordSchema);
+    // A second fake `gh` would need a node boot to log itself: give it ample time.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(readFileSync(join(root, 'gh.log'), 'utf8').match(/graphql/g)).toHaveLength(1);
     writeFileSync(join(root, 'release'), '');
     await vi.waitFor(() => expect(existsSync(join(root, 'released'))).toBe(true));
     await read;

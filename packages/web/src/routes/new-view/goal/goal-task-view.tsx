@@ -30,7 +30,7 @@ export type TaskView = 'session' | 'changes' | 'commits' | 'files' | 'browser' |
 const TaskNotes = lazy(() => import('@/routes/task-thread/task-notes').then((m) => ({ default: m.TaskNotesRoute })))
 
 /** The task workspace in its chat-first arrangement (spec 2026-12-11-chat-first-task-view § 2),
- *  lazy: the goal page should not pay for its diff and terminal chunks. */
+ *  lazy: the goal page's first paint does not wait for it; the branch list preloads it at idle. */
 const TaskWorkspace = taskWorkspace.Route
 
 /**

@@ -6716,11 +6716,14 @@ export function createAppParts(deps: ServerDeps) {
       if (!run) return c.json({ error: 'not found' }, 404);
       // Never waits on GitHub (#perf-instant-branch, as the goal read, item-845533): a merged or
       // closed review's withdrawal lands a moment later on the run's own stream.
-      if (run.asks?.some((ask) => !ask.closed && isReviewQuestion(ask))) {
+      // One check per run at a time: hover, mount and the poll would otherwise each spawn `gh`.
+      const checkKey = `${project.root}\0${run.id}`;
+      if (run.asks?.some((ask) => !ask.closed && isReviewQuestion(ask)) && !reviewChecksInFlight.has(checkKey)) {
+        reviewChecksInFlight.add(checkKey);
         void (async () => {
           const scope = project === bootContext ? { ...project, id: await resolveBootProject() } : project;
           await reviewQuestions.task(scope, run);
-        })().catch(() => undefined);
+        })().catch(() => undefined).finally(() => reviewChecksInFlight.delete(checkKey));
       }
       return c.json(withUsage(run));
     })
@@ -10801,6 +10804,8 @@ export function createAppParts(deps: ServerDeps) {
   }));
   // The Questions inbox (spec 2026-11-17-questions-inbox): every open manager and task question. With
   // managers off the manager provider is gated out and the inbox serves task questions only.
+  /** `GET /runs/:id`'s background review-question checks still waiting on GitHub. */
+  const reviewChecksInFlight = new Set<string>();
   const reviewQuestions = createReviewQuestionLifecycle({
     projects: async (scope) => (await workspaceProjectSources()).filter((project) =>
       project.available && reviewScopeAccess(scope, project.id, false)),
