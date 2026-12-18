@@ -400,6 +400,9 @@ export const runRecordSchema = z.object({
    * it on a `failed` run. Only a `waiting` or `failed` run carries it.
    */
   idleClosedAt: z.string().datetime().optional().catch(undefined),
+  /** When cezar settled an idle park `done` on its own (`runs/quiet-waits.ts`): housekeeping, so no
+   *  manager hears it as news. Only a `done` run carries it. */
+  quietSettledAt: z.string().datetime().optional().catch(undefined),
   /** The last turn the agent finished inside a session. Steps stamp only their start, so a long
    *  Continue step otherwise reads idle since it opened (`lastActivityAt`, live run 78b662fd). */
   lastTurnAt: z.string().datetime().optional().catch(undefined),
@@ -1195,6 +1198,7 @@ export function reconcileLoadedRun(run: RunRecord, opts?: { keepLive?: boolean }
   // Likewise an unanswered question only means anything on the `failed` run it stopped.
   if (run.status !== 'failed') run.awaitingAnswerSince = undefined;
   if (run.status !== 'failed' && run.status !== 'waiting') run.idleClosedAt = undefined;
+  if (run.status !== 'done') run.quietSettledAt = undefined;
   if (run.status !== 'waiting') run.parked = undefined;
   if (run.status !== 'waiting' && run.awaitingAnswerSince === undefined) run.waitingSince = undefined;
   // The wake counter is intentionally process-local, so a restarted process
@@ -1701,6 +1705,7 @@ export class RunStore extends EventEmitter {
     const resultingStatus = normalized.status ?? run.status;
     if (resultingStatus !== 'waiting') normalized.attentionRequest = undefined;
     if (resultingStatus !== 'done') normalized.completionReason = undefined;
+    if (normalized.status && normalized.status !== 'done') normalized.quietSettledAt = undefined;
     if (normalized.status && !['running', 'waiting', 'queued'].includes(normalized.status)) {
       normalized.activity = undefined;
       normalized.monitoringWakeAt = undefined;
