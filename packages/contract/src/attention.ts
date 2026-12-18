@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { questionPreviewSchema } from './questions.ts';
+
 /**
  * The attention list (spec `.ai/specs/2026-11-20-phone-notifications-inbox.md`, variant D): everything
  * on this computer that waits on the user. Now's Needs you, the Now tab's badge and the phone's icon
@@ -70,6 +72,8 @@ export const attentionItemSchema = z.object({
   options: z.array(z.string()).optional(),
   /** `question`: the header an answer is prefixed with ("Header: Label"). */
   header: z.string().optional(),
+  /** `question`: a review draft to publish (spec 2026-12-18-for-you-next-up): For you opens it in full, never one tap. */
+  preview: questionPreviewSchema.optional(),
   /** `approval`: the action message id, for the decision route. */
   actionId: z.string().optional(),
   /** Probably no longer needs the user (spec 2026-11-23-needs-you-triage): listed apart, never counted. */

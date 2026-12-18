@@ -84,6 +84,7 @@ The cez-manager commands:
       and --file <path> | --stdin                                  read the text from a file or stdin
   cez-manager goal tasks [--goal <id>] [--json]   the goal's branches (its tasks), needs-you first: branch, PR state and what each needs; in a goal chat --goal defaults to it
   cez-manager goal task try [--goal <id>] <run> --target <in-app /path or http(s) URL> [--label "…"] [--note "…"]   ready for the user to check: For you opens the exact place; their Looks good / Not yet lands here (--clear takes it back)
+  cez-manager goal task preview-ready [--goal <id>] <run> [--label "…"] [--note "…"]   you rebuilt a preview the user must restart: For you offers Restart preview; their Restart lands here, then restart it and mark it ready to try
   cez-manager task cancel --project <id> <run> [--reason "…"]   stop a task you started and everything it dispatched
   cez-manager task retry --project <id> <run> [--runner r] [--account id] [--model m] [--effort low|medium|high|max]
   cez-manager task needs-you --why "…" <run> | task retrying <run> | task clear-call <run>   your call on a failed task: needs-you puts it in the user's For you with the why; retrying keeps it out while you retry it

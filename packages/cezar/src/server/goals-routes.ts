@@ -47,6 +47,13 @@ import {
   type GoalDetailResponse,
   type GoalLifecycleResponse,
   type GoalListResponse,
+  forYouHandBackInputSchema,
+  forYouQuerySchema,
+  setGoalTaskPreviewReadyInputSchema,
+  type AttentionResponse,
+  type ForYouHandBackResponse,
+  type ForYouResponse,
+  type GoalPreviewRestartResponse,
   type ChatMessageLocation,
   type GoalMessageResponse,
   type GoalResponse,
@@ -67,6 +74,7 @@ import { hasExactRoutinePr, projectGoalRoutineWork } from '../managers/goal-rout
 import type { GoalRoutineReconciler } from '../managers/goal-routine-reconcile.ts';
 import { cachedGoalPrContext, loadGoalPrContext, type GoalPrContext, type GoalRunsByProject } from '../managers/goal-prs.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
+import { buildForYou, type ForYouGoal } from '../managers/for-you.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import {
   buildWorkspaceRoutines,
@@ -85,6 +93,8 @@ import { jsonZodValidator, paramZodValidator, queryZodValidator } from './valida
 
 export interface GoalsRoutesDeps {
   requireManagers: (c: Context, next: Next) => Promise<Response | void>;
+  /** The attention list (For you's cards); without it For you lists only the goals' branches. */
+  readAttention?: () => Promise<Pick<AttentionResponse, 'items'>>;
   /** Skipped cards (item-cfec0d): left out of a goal's open cards and its banner. */
   attentionSkips?: Pick<AttentionSkipStore, 'snapshot'>;
   managerStore: ManagerStore;
@@ -334,8 +344,44 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     }
   }
 
+  /** One workspace's goal list with each open goal's branch tasks (the list route and For you). */
+  const goalList = async (manager: Manager): Promise<GoalListResponse> => {
+    // Existing workspaces get their pinned Quick tasks goal on load (item-3ce5f2).
+    deps.goalsStore.ensureQuickTasks(manager.id, iso());
+    const goalsToSummarize = deps.goalsStore.list(manager.id);
+    const routineReads = goalRoutineReads(manager, goalsToSummarize, deps.goalsStore, () => deps.managerStore.messages(manager.id));
+    const sources = await deps.projectSources(manager, new Set([...goalProjectIds(goalsToSummarize), ...routineReads.projectIds]));
+    const runsByProject = runsMapOf(sources);
+    const roots = projectRootsOf(sources);
+    const prContext = cachedGoalPrContext(roots);
+    const stored = goalsToSummarize;
+    const routineMatches = routineReads.match(sources, runsByProject);
+    const decisions = workspaceDecisions(manager.id);
+    const checklistTasks: NonNullable<GoalListResponse['checklistTasks']> = {};
+    const goals = stored.map((goal) => {
+      const match = routineMatches.get(goal.id);
+      const routine = match && projectRoutine(goal, match, runsByProject, prContext);
+      const summary = summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine, decisions, skippedIn(manager.id));
+      const otherGoalTasks = otherGoalTaskKeys(stored, summary.id);
+      // A goal's branch tasks, so phone lists need no detail read per goal.
+      const rowTasks = summary.status === 'done' ? [] : resolveGoalTasks(goal, runsByProject, prContext, routine?.tasks, otherGoalTasks,
+        deps.goalsStore.allMessages(manager.id, goal.id)).filter((task) => !task.viaRoutine && !task.archived);
+      if (rowTasks.length) checklistTasks[summary.id] = rowTasks;
+      return summary;
+    });
+    const body: GoalListResponse = { goals, ...(Object.keys(checklistTasks).length ? { checklistTasks } : {}) };
+    return body;
+  };
+  const handBackText = (need: ForYouHandBackResponse['handedBack']['need'], task: string) => need === 'fix-checks' ? `Please get the checks on ${task} passing; I handed it to you from For you.`
+    : need === 'resolve-conflicts' ? `Please resolve the merge conflicts on ${task}; I handed it to you from For you.`
+    : need === 'create-pr' ? `Please open the pull request for ${task} when it is ready; I handed it to you from For you.`
+    : need === 'failed' ? `Please handle the failure of ${task}; I handed it to you from For you.`
+    : `Please take ${task} from here; I handed it to you from For you.`;
+
   return new Hono()
     .use('/workspace/managers/:id/goals', deps.requireManagers)
+    .use('/workspace/for-you', deps.requireManagers)
+    .use('/workspace/for-you/*', deps.requireManagers)
     .use('/workspace/managers/:id/goals/*', deps.requireManagers)
     .use('/workspace/managers/:id/routines', deps.requireManagers)
     .use('/workspace/goal-items', deps.requireManagers)
@@ -346,30 +392,42 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     .get('/workspace/managers/:id/goals', paramZodValidator(managerIdParamSchema), async (c) => {
       const manager = deps.managerStore.get(c.req.valid('param').id);
       if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
-      // Existing workspaces get their pinned Quick tasks goal on load (item-3ce5f2).
-      deps.goalsStore.ensureQuickTasks(manager.id, iso());
-      const goalsToSummarize = deps.goalsStore.list(manager.id);
-      const routineReads = goalRoutineReads(manager, goalsToSummarize, deps.goalsStore, () => deps.managerStore.messages(manager.id));
-      const sources = await deps.projectSources(manager, new Set([...goalProjectIds(goalsToSummarize), ...routineReads.projectIds]));
-      const runsByProject = runsMapOf(sources);
-      const roots = projectRootsOf(sources);
-      const prContext = cachedGoalPrContext(roots);
-      const stored = goalsToSummarize;
-      const routineMatches = routineReads.match(sources, runsByProject);
-      const decisions = workspaceDecisions(manager.id);
-      const checklistTasks: NonNullable<GoalListResponse['checklistTasks']> = {};
-      const goals = stored.map((goal) => {
-        const match = routineMatches.get(goal.id);
-        const routine = match && projectRoutine(goal, match, runsByProject, prContext);
-        const summary = summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine, decisions, skippedIn(manager.id));
-        const otherGoalTasks = otherGoalTaskKeys(stored, summary.id);
-        // A goal's branch tasks, so phone lists need no detail read per goal.
-        const rowTasks = summary.status === 'done' ? [] : resolveGoalTasks(goal, runsByProject, prContext, routine?.tasks, otherGoalTasks,
-          deps.goalsStore.allMessages(manager.id, goal.id)).filter((task) => !task.viaRoutine && !task.archived);
-        if (rowTasks.length) checklistTasks[summary.id] = rowTasks;
-        return summary;
-      });
-      const body: GoalListResponse = { goals, ...(Object.keys(checklistTasks).length ? { checklistTasks } : {}) };
+      return c.json(await goalList(manager));
+    })
+    // For you, Next up (spec 2026-12-18-for-you-next-up): one ranked list across every workspace.
+    .get('/workspace/for-you', queryZodValidator(forYouQuerySchema), async (c) => {
+      const { since: asked } = c.req.valid('query');
+      const now = deps.now ? deps.now() : new Date();
+      const since = asked && Number.isFinite(Date.parse(asked)) ? asked : new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+      const managers = deps.managerStore.list();
+      const goals: ForYouGoal[] = [];
+      for (const manager of managers) {
+        const list = await goalList(manager);
+        for (const goal of list.goals) {
+          goals.push({ workspace: { id: manager.id, name: manager.name }, goal, tasks: list.checklistTasks?.[goal.id] ?? [] });
+        }
+      }
+      const attention = await deps.readAttention?.().catch(() => undefined) ?? { items: [] };
+      const body: ForYouResponse = buildForYou({ attention, goals, managers, since });
+      return c.json(body);
+    })
+    // The user hands a branch's need or a failure back to the goal's manager (For you).
+    .post('/workspace/for-you/hand-back', jsonZodValidator(forYouHandBackInputSchema), async (c) => {
+      if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) {
+        return c.json({ error: 'Only the user can hand work back.' }, 403);
+      }
+      const input = c.req.valid('json');
+      const manager = deps.managerStore.get(input.workspaceId);
+      if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+      const at = iso();
+      const updated = deps.goalsStore.setTaskHandedBack(manager.id, input.goalId, input.projectId, input.runId, input.need, at);
+      if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
+      if (updated === null) return c.json(TASK_NOT_LINKED, 404);
+      const text = handBackText(input.need, `[[task:${input.projectId}/${input.runId}]]`);
+      const sent = await deps.sendGoalMessage?.(manager.id, input.goalId, text, undefined, [], false, manager.inactive !== undefined);
+      const messageId = sent && 'id' in sent && typeof sent.id === 'string' ? sent.id : undefined;
+      if (!sent || (!('kind' in sent) && 'error' in sent)) deps.goalsStore.appendUserMessage(manager.id, input.goalId, text, at);
+      const body: ForYouHandBackResponse = { handedBack: updated.ref.handedBack!, ...(messageId ? { messageId } : {}) };
       return c.json(body);
     })
     .post(
@@ -696,6 +754,49 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
         if (updated === null) return c.json(TASK_NOT_LINKED, 404);
         const body: GoalResponse = { goal: summarize(manager, updated.goal, await deps.projectSources(manager)) };
+        return c.json(body);
+      },
+    )
+    // "Preview ready" (`cez manager goal task preview-ready`): For you offers Restart preview.
+    .post(
+      '/workspace/managers/:id/goals/:goalId/tasks/:projectId/:runId/preview-ready',
+      paramZodValidator(goalTaskLinkParamSchema),
+      jsonZodValidator(setGoalTaskPreviewReadyInputSchema),
+      async (c) => {
+        const { id, goalId, projectId, runId } = c.req.valid('param');
+        const refusal = refuseGoalWrite(c, id);
+        if (refusal) return refusal;
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const updated = deps.goalsStore.setTaskPreviewReady(id, goalId, projectId, runId, c.req.valid('json').previewReady, iso());
+        if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
+        if (updated === null) return c.json(TASK_NOT_LINKED, 404);
+        const body: GoalResponse = { goal: summarize(manager, updated.goal, await deps.projectSources(manager)) };
+        return c.json(body);
+      },
+    )
+    // The user's Restart preview: the manager restarts it, then marks it ready to try.
+    .post(
+      '/workspace/managers/:id/goals/:goalId/tasks/:projectId/:runId/preview-restart',
+      paramZodValidator(goalTaskLinkParamSchema),
+      async (c) => {
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) {
+          return c.json({ error: 'Only the user can restart a preview from For you.' }, 403);
+        }
+        const { id, goalId, projectId, runId } = c.req.valid('param');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const at = iso();
+        const updated = deps.goalsStore.requestPreviewRestart(id, goalId, projectId, runId, at);
+        if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
+        if (updated === null) return c.json(TASK_NOT_LINKED, 404);
+        if (updated === 'no-preview') return c.json({ error: 'this task has no preview waiting for a restart' }, 409);
+        const label = updated.ref.previewReady?.label;
+        const text = `Restart the preview for [[task:${projectId}/${runId}]]${label ? ` (${label})` : ''}, then mark it ready to try.`;
+        const sent = await deps.sendGoalMessage?.(id, goalId, text, undefined, [], false, manager.inactive !== undefined);
+        const messageId = sent && 'id' in sent && typeof sent.id === 'string' ? sent.id : undefined;
+        if (!sent || (!('kind' in sent) && 'error' in sent)) deps.goalsStore.appendUserMessage(id, goalId, text, at);
+        const body: GoalPreviewRestartResponse = { previewReady: updated.ref.previewReady!, ...(messageId ? { messageId } : {}) };
         return c.json(body);
       },
     )

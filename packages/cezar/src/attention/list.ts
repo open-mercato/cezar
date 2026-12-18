@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   questionSummary,
+  reviewDraftPreview,
   RUN_PR_REF_RANK,
   type AttentionCounts,
   type AttentionItem,
@@ -135,6 +136,7 @@ function questionItem(item: QuestionItem, muted: (managerId: string) => boolean,
   const first = item.questions[0];
   const only = item.questions.length === 1 && first && !first.multiSelect && first.options.length > 0 ? first : undefined;
   const source = item.source;
+  const review = reviewDraftPreview(item.preview);
   return {
     key: `question:${item.key}`,
     kind: 'question',
@@ -149,6 +151,7 @@ function questionItem(item: QuestionItem, muted: (managerId: string) => boolean,
     ...(goalId ? { goalId } : {}),
     ...(goalId && item.goalId === goalId && item.goalTitle ? { goalTitle: item.goalTitle } : {}),
     ...(only ? { options: only.options.map((option) => option.label), header: only.header } : {}),
+    ...(review ? { preview: review } : {}),
     ...(settled ? { settled } : {}),
   };
 }

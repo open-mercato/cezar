@@ -94,6 +94,29 @@ export const goalTryVerdictSchema = z.object({
 });
 export type GoalTryVerdict = z.infer<typeof goalTryVerdictSchema>;
 
+/**
+ * "Preview ready" (spec 2026-12-18-for-you-next-up): the manager rebuilt a preview the user should
+ * Restart. For you shows a Restart preview row; Restart asks the manager to do it, and its Try it
+ * (`cez manager goal task try`) replaces this.
+ */
+export const goalPreviewReadySchema = z.object({
+  /** What was rebuilt, e.g. "Preview with the dark mode toggle". */
+  label: z.string().trim().min(1).max(120).optional(),
+  /** One line on what to check after the restart. */
+  note: z.string().trim().min(1).max(300).optional(),
+  at: z.string(),
+  /** The user pressed Restart: the manager has it, and For you leaves it out until its Try it. */
+  restartRequestedAt: z.string().optional(),
+});
+export type GoalPreviewReady = z.infer<typeof goalPreviewReadySchema>;
+
+/** The user handed a branch's need back to the manager from For you; newer activity on the task asks again. */
+export const goalHandedBackSchema = z.object({
+  need: z.enum(['fix-checks', 'resolve-conflicts', 'create-pr', 'failed', 'waiting']),
+  at: z.string(),
+});
+export type GoalHandedBack = z.infer<typeof goalHandedBackSchema>;
+
 /** Pre-removal names, kept so old readers compile (spec 2026-12-17-goal-checklist-removal). */
 export const goalChecklistTryItSchema = goalTryItSchema;
 export type GoalChecklistTryIt = GoalTryIt;
@@ -115,6 +138,8 @@ export const goalTaskRefSchema = z.object({
   tryIt: goalTryItSchema.optional(),
   /** The user's Looks good / Not yet on the current `tryIt`; a newer `tryIt` asks again. */
   tryVerdict: goalTryVerdictSchema.optional(),
+  previewReady: goalPreviewReadySchema.optional(),
+  handedBack: goalHandedBackSchema.optional(),
 });
 export type GoalTaskRef = z.infer<typeof goalTaskRefSchema>;
 
@@ -393,6 +418,8 @@ export const goalTaskEntrySchema = z.object({
   fromMessageIds: z.array(z.string()).optional(),
   tryIt: goalTryItSchema.optional(),
   tryVerdict: goalTryVerdictSchema.optional(),
+  previewReady: goalPreviewReadySchema.optional(),
+  handedBack: goalHandedBackSchema.optional(),
 });
 export type GoalTaskEntry = z.infer<typeof goalTaskEntrySchema>;
 
@@ -501,6 +528,12 @@ export const goalTryVerdictInputSchema = z.object({
   note: z.string().trim().min(1).max(1000).optional(),
 });
 export type GoalTryVerdictInput = z.infer<typeof goalTryVerdictInputSchema>;
+
+/** `POST …/goals/:goalId/tasks/:projectId/:runId/preview-ready` (manager): set or clear (`null`) "preview ready". */
+export const setGoalTaskPreviewReadyInputSchema = z.object({
+  previewReady: goalPreviewReadySchema.pick({ label: true, note: true }).nullable(),
+});
+export type SetGoalTaskPreviewReadyInput = z.infer<typeof setGoalTaskPreviewReadyInputSchema>;
 
 /** What every removed checklist route answers, 410, for one release. */
 export const GOAL_CHECKLIST_REMOVED = 'goal checklists were removed; branches replace them';
@@ -650,7 +683,8 @@ export type SendGoalMessageInput = z.infer<typeof sendGoalMessageInputSchema>;
 export const goalListResponseSchema = z.object({
   goals: z.array(goalSummarySchema),
   /** Per open goal id, its branch tasks (the goal detail's `tasks`, without routine runs and
-   *  archived tasks), so phone lists need no detail read per goal. Absent on older servers. */
+   *  archived tasks), so phone lists need no detail read per goal. Absent on older servers. The wire
+   *  name predates the checklist removal and stays for compatibility; readers call it goal tasks. */
   checklistTasks: z.record(z.string(), z.array(goalTaskEntrySchema)).optional(),
 });
 export type GoalListResponse = z.infer<typeof goalListResponseSchema>;

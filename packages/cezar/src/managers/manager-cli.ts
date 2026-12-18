@@ -111,6 +111,8 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
   cez manager goal task try [--goal <id>] <run> --target <path-or-url> [--label "…"] [--note "…"] | try --clear <run>
                                                  ready to try: the user opens the target and answers
                                                  Looks good or Not yet in this chat
+  cez manager goal task preview-ready [--goal <id>] <run> [--label "…"] [--note "…"] | preview-ready --clear <run>
+                                                 a rebuilt preview the user must restart: For you offers Restart preview
   cez manager goal color [<goal id>] <color|default>
                                                  tint the goal's icon: ${GOAL_COLORS.join(', ')}
   cez manager goal propose-completion (--evidence "…" | --file <path>)
@@ -355,7 +357,14 @@ cez manager goal task try [--goal <id>] --clear <run>
 Ready to try: For you shows the task with one button opening --target (an in-app path starting
 with /, or an http(s) URL), --label its words, --note one line on what to look at. The user answers
 Looks good or Not yet in this chat. A new try asks again; --clear takes it back. <run> is a task of
-the goal, as \`goal tasks\` lists it (a unique prefix is enough).`,
+the goal, as \`goal tasks\` lists it (a unique prefix is enough).
+
+cez manager goal task preview-ready [--goal <id>] <run> [--label "…"] [--note "…"]
+cez manager goal task preview-ready [--goal <id>] --clear <run>
+
+Preview ready: you rebuilt a preview the user must restart to see. For you shows Restart preview;
+their Restart lands in this chat as a message. Restart it, then mark the task ready to try (a try
+replaces preview-ready).`,
   'goal color': `cez manager goal color [<goal id>] <color|default>
 
 Tints the goal's icon in the cockpit, so the user tells goals apart at a glance. One of
@@ -1157,15 +1166,18 @@ export async function runManagerCommand(
             return 0;
           }
           const [action, ...taskArgs] = goalArgs;
-          if (action !== 'try') fail(`unknown subcommand '${action ?? ''}' for 'goal task'. Valid: try. See: cez manager goal task --help`);
+          if (action !== 'try' && action !== 'preview-ready') fail(`unknown subcommand '${action ?? ''}' for 'goal task'. Valid: try, preview-ready. See: cez manager goal task --help`);
           if (env.CEZ_MANAGER_TURN === 'watch') fail('a watch check is read-only: ask the user instead');
           const { values, positionals } = parse('goal task', taskArgs, { goal: { type: 'string' }, target: { type: 'string' }, label: { type: 'string' }, note: { type: 'string' }, clear: { type: 'boolean' } }, true);
           const [wanted, ...extra] = positionals;
-          const usage = 'usage: cez manager goal task try [--goal <id>] <run> --target <path-or-url> [--label "…"] [--note "…"] (or: try --clear <run>)';
+          const usage = action === 'preview-ready'
+            ? 'usage: cez manager goal task preview-ready [--goal <id>] <run> [--label "…"] [--note "…"] (or: preview-ready --clear <run>)'
+            : 'usage: cez manager goal task try [--goal <id>] <run> --target <path-or-url> [--label "…"] [--note "…"] (or: try --clear <run>)';
           if (!wanted || extra.length > 0) fail(usage);
+          if (action === 'preview-ready' && values.target !== undefined) fail(`preview-ready takes no --target. ${usage}`);
           if (values.clear && (values.target !== undefined || values.label !== undefined || values.note !== undefined)) fail(`--clear takes no --target, --label or --note. ${usage}`);
           const target = values.target?.trim();
-          if (!values.clear && !target) fail(usage);
+          if (action === 'try' && !values.clear && !target) fail(usage);
           if (target && !isGoalTryItTarget(target)) fail(`--target must be an in-app path starting with / (e.g. /ws/…) or an http(s) URL, not '${target}'`);
           const goal = await goalOf(values.goal);
           const slash = wanted.indexOf('/');
@@ -1179,6 +1191,14 @@ export async function runManagerCommand(
           }
           const label = values.label?.trim();
           const note = values.note?.trim();
+          if (action === 'preview-ready') {
+            const previewReady = values.clear ? null : { ...(label ? { label } : {}), ...(note ? { note } : {}) };
+            await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}/tasks/${encodeURIComponent(ref.projectId)}/${encodeURIComponent(ref.runId)}/preview-ready`, { method: 'POST', body: { previewReady } });
+            io.log(previewReady
+              ? `[[task:${ref.projectId}/${ref.runId}]]'s preview is ready to restart: For you offers the user Restart preview. Their Restart lands in this chat; restart it, then mark it ready to try`
+              : `[[task:${ref.projectId}/${ref.runId}]] no longer has a preview waiting for a restart`);
+            return 0;
+          }
           const tryIt = values.clear ? null : { target: target!, ...(label ? { label } : {}), ...(note ? { note } : {}) };
           await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}/tasks/${encodeURIComponent(ref.projectId)}/${encodeURIComponent(ref.runId)}/try`, { method: 'POST', body: { tryIt } });
           io.log(tryIt

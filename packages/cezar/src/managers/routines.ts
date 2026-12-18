@@ -824,6 +824,8 @@ export function resolveGoalTasks(
     const fromMessageIds = leadRunId ? undefined : stored?.length ? stored : fromMessage ? [fromMessage] : undefined;
     const tryIt = 'tryIt' in ref ? ref.tryIt : undefined;
     const tryVerdict = tryIt && 'tryVerdict' in ref ? ref.tryVerdict : undefined;
+    const previewReady = 'previewReady' in ref ? ref.previewReady : undefined;
+    const handedBack = 'handedBack' in ref ? ref.handedBack : undefined;
     const landedAt = taskWorkLandedAt(run, source, runs);
     entries.push({
       projectId: ref.projectId,
@@ -856,6 +858,8 @@ export function resolveGoalTasks(
       ...(fromMessageIds ? { fromMessageIds: [...fromMessageIds] } : {}),
       ...(tryIt ? { tryIt } : {}),
       ...(tryVerdict ? { tryVerdict } : {}),
+      ...(previewReady ? { previewReady } : {}),
+      ...(handedBack ? { handedBack } : {}),
     });
   }
   return entries.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));

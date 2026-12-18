@@ -6,6 +6,7 @@ import {
   GOAL_CHECKLIST_REMOVED,
   MANAGER_TURN_TOKEN_HEADER,
   type AttentionResponse,
+  type ForYouResponse,
   type GoalDetailResponse,
   type ManagerMessagesResponse,
   type ManagerSummary,
@@ -187,6 +188,37 @@ describe('For you signals', () => {
       // A new Try it asks again: the old verdict is dropped.
       expect((await cli(['goal', 'task', 'try', task.runId, '--target', '/ws/search'])).code).toBe(0);
       expect((await taskTry())?.tryVerdict).toBeUndefined();
+    });
+
+    // Spec 2026-12-18-for-you-next-up: preview ready → Restart → the manager's Try it.
+    it('lists a preview ready to restart, asks the manager on Restart, and a Try it replaces it', async () => {
+      const forYou = async () => (await (await request('/workspace/for-you')).json()) as ForYouResponse;
+      expect((await cli(['goal', 'task', 'preview-ready', task.runId, '--label', 'Preview with the new search box'])).code).toBe(0);
+      const listed = (await forYou()).items.find((item) => item.kind === 'restart');
+      expect(listed).toMatchObject({ title: 'Preview with the new search box', goal: { id: goal, title: 'Faster search' }, task: { runId: task.runId } });
+
+      expect((await request(taskPath('/preview-restart'), { method: 'POST', token: 'any-turn-token' })).status).toBe(403);
+      expect((await request(taskPath('/preview-restart'), { method: 'POST' })).status).toBe(200);
+      await vi.waitFor(async () => expect((await goalMessages()).some((message) => message.kind === 'user' && message.text.startsWith('Restart the preview for'))).toBe(true));
+      const after = await forYou();
+      expect(after.items.some((item) => item.kind === 'restart')).toBe(false);
+      expect(after.moving.retrying).toBe(1);
+
+      expect((await cli(['goal', 'task', 'try', task.runId, '--target', '/ws/search'])).code).toBe(0);
+      expect((await taskTry())?.previewReady).toBeUndefined();
+      expect((await forYou()).items.map((item) => item.kind)).toContain('try');
+      expect((await request(taskPath('/preview-restart'), { method: 'POST' })).status).toBe(409);
+    });
+
+    it('hands a task back to the manager: said in the chat and recorded on the task', async () => {
+      const body = { workspaceId: workspace, goalId: goal, ...task, need: 'fix-checks' };
+      expect((await request('/workspace/for-you/hand-back', { body, token: 'any-turn-token' })).status).toBe(403);
+      const res = await request('/workspace/for-you/hand-back', { body });
+      expect(res.status).toBe(200);
+      expect((await res.json()) as unknown).toMatchObject({ handedBack: { need: 'fix-checks' } });
+      expect((await taskTry())?.handedBack).toMatchObject({ need: 'fix-checks' });
+      await vi.waitFor(async () => expect((await goalMessages()).some((message) => message.kind === 'user' && message.text.includes('get the checks on'))).toBe(true));
+      expect((await request('/workspace/for-you/hand-back', { body: { ...body, runId: 'missing' } })).status).toBe(404);
     });
   });
 });

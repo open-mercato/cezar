@@ -17,6 +17,8 @@ import {
   type GoalTaskRef,
   type GoalTryItInput,
   type GoalTryVerdict,
+  type GoalPreviewReady,
+  type GoalHandedBack,
   type LinkGoalRoutineInput,
   type LinkGoalTaskInput,
   type ManagerMemoryResponse,
@@ -818,6 +820,7 @@ export class GoalsStore {
         ...(previous.fromMessageIds ? { fromMessageIds: previous.fromMessageIds } : {}),
         ...(previous.tryIt ? { tryIt: previous.tryIt } : {}),
         ...(previous.tryVerdict ? { tryVerdict: previous.tryVerdict } : {}),
+        ...(previous.previewReady ? { previewReady: previous.previewReady } : {}),
       } : {};
       return goals.map((goal) => {
         const filtered = goal.taskRefs.filter(
@@ -880,10 +883,37 @@ export class GoalsStore {
     return Boolean(result);
   }
 
-  /** R3: `cez manager goal task try`: sets "ready to try" (a new one asks again); `null` clears both. */
+  /** R3: `cez manager goal task try`: sets "ready to try" (a new one asks again); `null` clears both. A Try it ends "preview ready". */
   setTaskTryIt(managerId: string, goalId: string, projectId: string, runId: string, tryIt: GoalTryItInput | null, at: string): { goal: Goal; ref: GoalTaskRef } | null | undefined {
-    return this.updateTaskRef(managerId, goalId, projectId, runId, ({ tryIt: _old, tryVerdict: _verdict, ...ref }) =>
+    return this.updateTaskRef(managerId, goalId, projectId, runId, ({ tryIt: _old, tryVerdict: _verdict, previewReady: _preview, ...ref }) =>
       tryIt ? { ...ref, tryIt: { ...tryIt, at } } : ref, at);
+  }
+
+  /** `cez manager goal task preview-ready`: the preview was rebuilt and wants a Restart; `null` clears it. */
+  setTaskPreviewReady(
+    managerId: string,
+    goalId: string,
+    projectId: string,
+    runId: string,
+    previewReady: Omit<GoalPreviewReady, 'at' | 'restartRequestedAt'> | null,
+    at: string,
+  ): { goal: Goal; ref: GoalTaskRef } | null | undefined {
+    return this.updateTaskRef(managerId, goalId, projectId, runId, ({ previewReady: _old, ...ref }) =>
+      previewReady ? { ...ref, previewReady: { ...previewReady, at } } : ref, at);
+  }
+
+  /** The user pressed Restart preview. `'no-preview'` when nothing is waiting for one. */
+  requestPreviewRestart(managerId: string, goalId: string, projectId: string, runId: string, at: string): { goal: Goal; ref: GoalTaskRef } | 'no-preview' | null | undefined {
+    const current = this.get(managerId, goalId)?.taskRefs.find((ref) => ref.projectId === projectId && ref.runId === runId);
+    if (current && !current.previewReady) return 'no-preview';
+    return this.updateTaskRef(managerId, goalId, projectId, runId, (ref) => ref.previewReady
+      ? { ...ref, previewReady: { ...ref.previewReady, restartRequestedAt: at } }
+      : ref, at);
+  }
+
+  /** For you's hand-back: the manager has this task's need; newer task activity asks the user again. */
+  setTaskHandedBack(managerId: string, goalId: string, projectId: string, runId: string, need: GoalHandedBack['need'], at: string): { goal: Goal; ref: GoalTaskRef } | null | undefined {
+    return this.updateTaskRef(managerId, goalId, projectId, runId, (ref) => ({ ...ref, handedBack: { need, at } }), at);
   }
 
   /** The user's Looks good / Not yet on a task's Try it. `'no-try'` when nothing is to try. */

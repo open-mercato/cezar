@@ -4,6 +4,11 @@ import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import type {
   completeGoalInputSchema,
+  forYouHandBackInputSchema,
+  forYouHandBackResponseSchema,
+  forYouResponseSchema,
+  goalPreviewRestartResponseSchema,
+  setGoalTaskPreviewReadyInputSchema,
   createGoalInputSchema,
   decideGoalCompletionInputSchema,
   goalDetailResponseSchema,
@@ -50,6 +55,8 @@ describe('src/contract/goals.ts and routines.ts match the goals & routines route
   type CompletionDecision = Completions[':actionId']['decision']['$post'];
   type Ok = z.infer<typeof managerOkResponseSchema>;
   type Body<R extends { json: unknown }> = R['json'];
+  type OneTask = OneGoal['tasks'][':projectId'][':runId'];
+  type ForYou = (typeof client.api.v1.workspace)['for-you'];
 
   type _Checks = [
     Assert<Mutual<z.infer<typeof goalListResponseSchema>, InferResponseType<Goals['$get'], 200>>>,
@@ -78,6 +85,12 @@ describe('src/contract/goals.ts and routines.ts match the goals & routines route
     Assert<Mutual<z.infer<typeof goalMessageResponseSchema>, InferResponseType<OneGoal['messages']['$post'], 201>>>,
     Assert<Mutual<z.infer<typeof goalReviewReceiptResponseSchema>, InferResponseType<OneGoal['review-receipts'][':messageId']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof routinesResponseSchema>, InferResponseType<OneManager['routines']['$get'], 200>>>,
+    Assert<Mutual<z.infer<typeof goalResponseSchema>, InferResponseType<OneTask['preview-ready']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof goalPreviewRestartResponseSchema>, InferResponseType<OneTask['preview-restart']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof forYouResponseSchema>, InferResponseType<ForYou['$get'], 200>>>,
+    Assert<Mutual<z.infer<typeof forYouHandBackResponseSchema>, InferResponseType<ForYou['hand-back']['$post'], 200>>>,
+    Assert<Mutual<z.input<typeof setGoalTaskPreviewReadyInputSchema>, Body<InferRequestType<OneTask['preview-ready']['$post']>>>>,
+    Assert<Mutual<z.input<typeof forYouHandBackInputSchema>, Body<InferRequestType<ForYou['hand-back']['$post']>>>>,
 
     Assert<Mutual<z.input<typeof createGoalInputSchema>, Body<InferRequestType<Goals['$post']>>>>,
     Assert<Mutual<z.input<typeof updateGoalInputSchema>, Body<InferRequestType<OneGoal['$patch']>>>>,

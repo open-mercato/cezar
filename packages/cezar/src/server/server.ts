@@ -11793,6 +11793,7 @@ export function createAppParts(deps: ServerDeps) {
   }));
   const goalsRoutes = goalsRoutinesRoutes({
     attentionSkips,
+    readAttention: () => attention.list(),
     withStoredDrafts: (managerId, messages) => managerEngine.withStoredDrafts(managerId, messages),
     reconcileReviewAsks: (managerId, goalId, messages) => reviewQuestions.messages({ managerId, goalId }, messages),
     reviewReceipts,

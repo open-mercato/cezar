@@ -60,6 +60,8 @@ export * from './transfer.ts';
 export * from './managers.ts';
 export * from './task-state.ts';
 export * from './goals.ts';
+export * from './goal-branch-rows.ts';
+export * from './for-you.ts';
 export * from './goal-checklist-title.ts';
 export * from './routines.ts';
 export * from './routine-goal-fit.ts';
