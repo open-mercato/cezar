@@ -6697,17 +6697,20 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: blocked }, 409);
         }
       }
+      // Honored only with `startedByManager`, like `managerAgent`. Recorded now, so a second request
+      // for the same PR finds this task before the agent declares it.
+      const managerPr = parsed.data.startedByManager ? parsed.data.pr : undefined;
       if (variants > 1) {
         const runs = manager.startVariants(workflow, input, variants);
-        if (parsed.data.pr !== undefined) for (const variant of runs) store.applyMarkerRefs(variant.id, { pr: parsed.data.pr });
         // The entry points at the first variant — the thread the composer navigates to.
         const first = runs[0];
+        // One variant carries the PR, so a later fix continues a fixed task, not whichever ran last.
+        if (managerPr !== undefined && first) store.applyMarkerRefs(first.id, { pr: managerPr });
         if (parsed.data.todoId && first) await noteTodoStarted(dataDir, parsed.data.todoId, first.id);
         return c.json({ runs: runs.map(publicRunRecord) }, 201);
       }
       const run = manager.startRun(workflow, input);
-      // Recorded now, so a second request for the same PR finds this task before the agent declares it.
-      if (parsed.data.pr !== undefined) store.applyMarkerRefs(run.id, { pr: parsed.data.pr });
+      if (managerPr !== undefined) store.applyMarkerRefs(run.id, { pr: managerPr });
       if (parsed.data.todoId) await noteTodoStarted(dataDir, parsed.data.todoId, run.id);
       return c.json(publicRunRecord(store.getRun(run.id) ?? run), 201);
     })
