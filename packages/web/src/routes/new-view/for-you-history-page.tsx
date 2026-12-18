@@ -74,7 +74,7 @@ const chatHref = (entry: ForYouHistoryEntry, messageId?: string) =>
 export function ForYouHistoryPage() {
   const phone = useNewViewPhone()
   const [params, setParams] = useSearchParams()
-  const { hash } = useLocation()
+  const { hash, state: locationState } = useLocation()
   const navigate = useNavigate()
   const changeable = params.get('changeable') === '1'
   const goal = params.get('goal') ?? undefined
@@ -87,7 +87,12 @@ export function ForYouHistoryPage() {
   const entries = React.useMemo(() => (kindGroup ? all.filter((entry) => kindGroup.kinds.includes(entry.kind)) : all), [all, kindGroup])
   const selectedId = hash.startsWith('#act_') ? hash.slice(1) : undefined
   const selected = all.find((entry) => entry.id === selectedId)
-  const select = React.useCallback((id: string | undefined) => navigate({ search: params.toString(), hash: id ?? '' }, { replace: !phone }), [navigate, params, phone])
+  // On a phone a receipt is a history entry (Back closes it); closing it never adds one, so Back then leaves the page.
+  const openedHere = (locationState as { receipt?: boolean } | null)?.receipt === true
+  const select = React.useCallback((id: string | undefined) => {
+    if (id === undefined && phone && openedHere) return void navigate(-1)
+    navigate({ search: params.toString(), hash: id ?? '' }, { replace: !phone || id === undefined, ...(phone && id ? { state: { receipt: true } } : {}) })
+  }, [navigate, params, phone, openedHere])
   const filtered = changeable || goal !== undefined || kindGroup !== undefined
   const setFilter = (key: string, value: string | undefined) => {
     const next = new URLSearchParams(params)

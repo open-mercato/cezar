@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ForYouHistoryEntry, ForYouHistoryResponse } from '@open-mercato/cezar-api-client'
 
@@ -64,11 +64,13 @@ const tryIt: ForYouHistoryEntry = {
 }
 
 const Landed = () => { const location = useLocation(); return <p data-testid="landed">{location.pathname}{location.hash}</p> }
-function view(url = '/w/for-you/history') {
+const BrowserBack = () => { const navigate = useNavigate(); return <button type="button" data-testid="browser-back" onClick={() => navigate(-1)} /> }
+function view(url = '/w/for-you/history', before: string[] = []) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[url]}>
+      <MemoryRouter initialEntries={[...before, url]} initialIndex={before.length}>
+        <BrowserBack />
         <Routes><Route path="/w/for-you/history" element={<ForYouHistoryPage />} /><Route path="*" element={<Landed />} /></Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -111,6 +113,27 @@ describe('ForYouHistoryPage', () => {
     expect(scope.getByText('src/export.ts:12')).toBeTruthy()
     expect(scope.getByRole('link', { name: 'Follow up in the chat' })).toBeTruthy()
     expect(scope.queryByRole('button', { name: /Reopen|Change answer/ })).toBeNull()
+  })
+
+  it('on a phone, Back after closing a receipt leaves the page instead of reopening it (#2924 review)', async () => {
+    view('/w/for-you/history', ['/w/for-you'])
+    const receipt = () => document.querySelector('[data-slot="for-you-receipt"]')
+    fireEvent.click(screen.getAllByRole('button', { name: /Posted a review/ })[0]!)
+    expect(receipt()).not.toBeNull()
+    fireEvent.keyDown(receipt()!, { key: 'Escape' })
+    await vi.waitFor(() => expect(receipt()).toBeNull())
+    fireEvent.click(screen.getByTestId('browser-back'))
+    await vi.waitFor(() => expect(screen.getByTestId('landed').textContent).toBe('/w/for-you'))
+  })
+
+  it('on a phone, closing a receipt opened from a link replaces it, so Back never reopens it', async () => {
+    view('/w/for-you/history#act_answer', ['/w/for-you'])
+    const receipt = () => document.querySelector('[data-slot="for-you-receipt"]')
+    expect(receipt()).not.toBeNull()
+    fireEvent.keyDown(receipt()!, { key: 'Escape' })
+    await vi.waitFor(() => expect(receipt()).toBeNull())
+    fireEvent.click(screen.getByTestId('browser-back'))
+    await vi.waitFor(() => expect(screen.getByTestId('landed').textContent).toBe('/w/for-you'))
   })
 
   it('shows the chosen answer and reopens a changeable one', async () => {
