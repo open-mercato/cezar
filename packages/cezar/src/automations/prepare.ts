@@ -302,6 +302,9 @@ export function prepareEnv(options: {
   lastWorkAt?: string;
   projectDir: string;
   stateDir: string;
+  projectId?: string;
+  apiUrl?: string;
+  replay?: boolean;
 }): NodeJS.ProcessEnv {
   return {
     ...buildCheckEnv(process.env),
@@ -313,6 +316,9 @@ export function prepareEnv(options: {
     CEZ_LAST_WORK_AT: options.lastWorkAt ?? '',
     CEZ_PROJECT_DIR: options.projectDir,
     CEZ_STATE_DIR: options.stateDir,
+    ...(options.projectId ? { CEZ_PROJECT_ID: options.projectId } : {}),
+    ...(options.apiUrl ? { CEZ_API_URL: options.apiUrl } : {}),
+    ...(options.replay ? { CEZ_REPLAY: '1' } : {}),
   };
 }
 
@@ -519,6 +525,8 @@ export function createPrepareExecutor(options: {
   baseRef: () => Promise<string>;
   /** The storing project's id: the first leg. */
   projectId?: string;
+  /** Cockpit API URL for read-only CLI queries such as `cez goal tasks`. */
+  apiUrl?: () => string | undefined;
   /** Another covered project's place; undefined when it is gone or not registered. */
   resolveProject?: (projectId: string) => Promise<PrepareProjectPlace | undefined>;
 }): import('./schedule-runner.ts').PrepareExecutor {
@@ -542,19 +550,18 @@ export function createPrepareExecutor(options: {
         cwd: placed.dir,
         timeoutSec: prepare.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC,
         signal,
-        env: {
-          ...prepareEnv({
-            prepare,
-            automationId: definition.id,
-            automationName: definition.name,
-            occurrenceAt: occurrence.at,
-            ...(state.lastRunAt ? { lastRunAt: state.lastRunAt } : {}),
-            ...(state.lastWorkAt ? { lastWorkAt: state.lastWorkAt } : {}),
-            projectDir: place.root,
-            stateDir: prepareStateDir(place.dataDir, definition.id),
-          }),
-          ...(projectId ? { CEZ_PROJECT_ID: projectId } : {}),
-        },
+        env: prepareEnv({
+          prepare,
+          automationId: definition.id,
+          automationName: definition.name,
+          occurrenceAt: occurrence.at,
+          ...(state.lastRunAt ? { lastRunAt: state.lastRunAt } : {}),
+          ...(state.lastWorkAt ? { lastWorkAt: state.lastWorkAt } : {}),
+          projectDir: place.root,
+          stateDir: prepareStateDir(place.dataDir, definition.id),
+          ...(projectId ?? options.projectId ? { projectId: projectId ?? options.projectId } : {}),
+          ...(options.apiUrl?.() ?? process.env.CEZ_API_URL ? { apiUrl: options.apiUrl?.() ?? process.env.CEZ_API_URL } : {}),
+        }),
       });
       return { kind: 'ran', outcome: judgePrepare(prepare, result) };
     } finally {
@@ -567,7 +574,7 @@ export function createPrepareExecutor(options: {
     if (!prepare.pins) throw new Error('Enable this automation in the local cockpit to approve its script before running it.');
     signal?.throwIfAborted();
     const home: PrepareProjectPlace = { root: options.root, dataDir: options.dataDir, baseRef: options.baseRef };
-    if (!prepare.fanOut) return runLeg(definition, occurrence, state, home, prepare.pins, undefined, signal);
+    if (!prepare.fanOut) return runLeg(definition, occurrence, state, home, prepare.pins, options.projectId, signal);
     const homeId = options.projectId ?? definition.projects?.[0] ?? '';
     const projects = definition.projects?.length ? definition.projects : [homeId];
     const legs: import('./schedule-runner.ts').PrepareLeg[] = [];
