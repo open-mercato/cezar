@@ -1758,6 +1758,22 @@ describe('ThreadView', () => {
     expect(document.querySelector('[data-slot="start-now"]')).not.toBeNull()
   })
 
+  it('a queued run on a full slot cap says how many run and keeps Start now', () => {
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'parallel-slot', running: 3, limit: 3, scope: 'workspace' } })} thread={reduceThread([])} />)
+    const placeholder = document.querySelector('[data-slot="queued-state"]')
+    expect(placeholder?.textContent).toContain('Waiting for a free agent slot: 3 of 3 running across projects')
+    expect(placeholder?.textContent).toContain('quick-task · starts automatically when a slot frees up')
+    expect(document.querySelector('[data-slot="start-now"]')).not.toBeNull()
+  })
+
+  it('a queued run held for a pending restart says so and offers no Start now', () => {
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'restart-pending' } })} thread={reduceThread([])} />)
+    const placeholder = document.querySelector('[data-slot="queued-state"]')
+    expect(placeholder?.textContent).toContain('Held for a pending restart: starts once cezar restarts')
+    expect(placeholder?.textContent).toContain('quick-task · starts automatically after the restart')
+    expect(document.querySelector('[data-slot="start-now"]')).toBeNull()
+  })
+
   it('the queued placeholder\'s Start now posts start-now; a usage-limit hold hides it', async () => {
     const urlOf = (input: RequestInfo | URL) => (input instanceof Request ? input.url : String(input))
     const fetchMock = vi.fn((input: RequestInfo | URL) =>

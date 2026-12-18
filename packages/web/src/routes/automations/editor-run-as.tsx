@@ -47,7 +47,7 @@ export function EditorRunAs({
         workflows={workflows}
         onPick={onSource}
       />
-      <EnginePills pick={pick} onChange={onPick} accounts />
+      <EnginePills pick={pick} onChange={onPick} accounts allowAutomatic />
       <PickerPill
         slot="editor-base-pill"
         ariaLabel="Base branch"

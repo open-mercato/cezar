@@ -459,6 +459,7 @@ function mapAutomationLogToRoutineRun(
     destination,
     // A schedule launched by Run now.
     ...(run?.automationTrigger?.trigger === 'manual' ? { manual: true } : {}),
+    ...(outcome === 'queued' && run?.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
   };
 }
 
@@ -817,6 +818,12 @@ export function resolveGoalTasks(
       : run.diffStat !== undefined
         ? run.diffStat.files > 0 || run.diffStat.adds > 0 || run.diffStat.dels > 0
         : undefined;
+    const hasWorktree = !run.readOnly
+      && !run.enforceReadOnly
+      && run.worktree !== false
+      && Boolean(run.worktreePath)
+      && !run.worktreeReclaimedAt
+      && (!source?.checkedWorktrees?.has(run.worktreePath!) || Boolean(source.branches?.has(run.worktreePath!)) || existsSync(run.worktreePath!));
     // A dispatched child folds under its lead and never gets its own message link.
     const leadRunId = leadRunIdOf(run, runs, ownByProject.get(ref.projectId) ?? new Set());
     const stored = 'fromMessageIds' in ref ? ref.fromMessageIds : undefined;
@@ -841,6 +848,7 @@ export function resolveGoalTasks(
       ...(landedAt ? { landed: true as const, landedAt } : {}),
       ...(branch !== undefined ? { branch } : {}),
       ...(hasBranchChanges !== undefined ? { hasBranchChanges } : {}),
+      ...(hasWorktree ? { hasWorktree: true as const } : {}),
       ...(pr ? { prNumber: pr.number } : {}),
       ...(pr?.url !== undefined ? { prUrl: pr.url } : {}),
       ...(pr?.status !== undefined ? { prStatus: pr.status } : {}),
@@ -853,6 +861,7 @@ export function resolveGoalTasks(
       ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
       ...(run.idleClosedAt !== undefined ? { idleClosedAt: run.idleClosedAt } : {}),
       ...(run.awaitingAnswerSince !== undefined ? { awaitingAnswerSince: run.awaitingAnswerSince } : {}),
+      ...(run.status === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
       ...(run.costUsd !== undefined ? { costUsd: run.costUsd } : {}),
       ...(leadRunId ? { leadRunId } : {}),
       ...(fromMessageIds ? { fromMessageIds: [...fromMessageIds] } : {}),

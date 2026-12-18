@@ -1875,10 +1875,10 @@ export async function promoteRun(id: string): Promise<RunRecord> {
 }
 
 /** "Start now": run a queued task over the `maxParallel` cap. 409 when it is no longer queued. */
-export async function startRunNow(id: string): Promise<StartNowResponse> {
+export async function startRunNow(id: string, projectId = queryScope()): Promise<StartNowResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id']['start-now'].$post({
-      param: { projectId: queryScope(), id: encodeURIComponent(id) },
+      param: { projectId, id: encodeURIComponent(id) },
     }),
     runPath(id, '/start-now'),
   )

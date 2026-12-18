@@ -3,9 +3,10 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { branchesNeedingYou } from '@open-mercato/cezar-api-client'
 import type { GoalTask } from './goal-data'
 import { branchNeed } from './goal-branch-action'
-import { GoalBranchList, groupGoalBranches, openGoalBranches } from './goal-branch-list'
+import { GoalBranchList, groupGoalBranches, isClosedBranch, openGoalBranches } from './goal-branch-list'
 import { branchDeleteText, branchMenuEntries, markOpeningPr, useOpeningPr } from './goal-branch-menu'
 
 const mocks = vi.hoisted(() => ({
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   getBusyTerminals: vi.fn(),
   askArgs: vi.fn(),
   toast: vi.fn(),
+  startRunNow: vi.fn(),
 }))
 vi.mock('@/components/ui/toaster', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/components/ui/toaster')>()),
@@ -31,6 +33,7 @@ vi.mock('@/api/client', async (importOriginal) => ({
   getRun: mocks.getRun,
   getConfig: mocks.getConfig,
   getBusyTerminals: mocks.getBusyTerminals,
+  startRunNow: mocks.startRunNow,
 }))
 vi.mock('@/api/queries', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/queries')>()),
@@ -103,6 +106,21 @@ describe('GoalBranchList (item-879fef)', () => {
   it('reads no terminal where the host has none', () => {
     renderList([task('dev', { branch: 'cez/dev' })])
     expect(mocks.getBusyTerminals).not.toHaveBeenCalled()
+  })
+
+  it('a queued branch says why under its title, with a quiet Start now while a soft cap holds it', async () => {
+    mocks.startRunNow.mockReset().mockResolvedValue({ started: true })
+    const slots = { kind: 'parallel-slot', running: 3, limit: 3, scope: 'workspace' } as const
+    renderList([task('q1', { branch: 'cez/q1', hasBranchChanges: true, status: 'queued', taskState: 'queued', queueWaitReason: slots })])
+    expect(document.querySelector('[data-slot="goal-branch-queued"]')!.textContent).toBe('Queued · 3/3 slots busy')
+    const start = document.querySelector<HTMLButtonElement>('[data-slot="goal-branch-start-now"]')!
+    fireEvent.click(start)
+    await waitFor(() => expect(mocks.startRunNow).toHaveBeenCalledWith('q1', 'alpha'))
+    await waitFor(() => expect(start.disabled).toBe(true))
+    cleanup()
+    renderList([task('q2', { branch: 'cez/q2', hasBranchChanges: true, status: 'queued', taskState: 'queued', queueWaitReason: { kind: 'restart-pending' } })])
+    expect(document.querySelector('[data-slot="goal-branch-queued"]')!.textContent).toBe('Queued · restart pending')
+    expect(document.querySelector('[data-slot="goal-branch-start-now"]')).toBeNull()
   })
 
   it('lists one row per task branch, newest first; the PR on its own line; no line counts', () => {
@@ -418,6 +436,119 @@ describe('the Closed group (panel variant A)', () => {
     renderList(tasks.slice(1), undefined, { prStatuses: new Map(prStatuses) })
     expect(document.querySelector('[data-slot="goal-branches-empty"]')).toBeNull()
     expect(document.querySelector('[data-slot="goal-branches-closed-toggle"]')!.textContent).toContain('2')
+  })
+
+  it('keeps a done live-worktree task with no PR and no diff in open branches, while folding truly finished work into Closed', () => {
+    const liveSandbox = task('sandbox', {
+      title: 'Sandbox base worktree',
+      branch: 'sandbox/main',
+      status: 'done',
+      taskState: 'done',
+      hasBranchChanges: false,
+      hasWorktree: true,
+      lastActivityAt: at(7),
+    })
+    const liveUnknownDiff = task('sandbox-2', {
+      title: 'Secondary worktree',
+      branch: 'sandbox/dev',
+      status: 'done',
+      taskState: 'done',
+      hasWorktree: true,
+      lastActivityAt: at(6),
+    })
+    const reclaimedEmpty = task('reclaimed', {
+      title: 'Reclaimed empty task',
+      branch: 'cez/reclaimed',
+      status: 'done',
+      taskState: 'done',
+      hasBranchChanges: false,
+      lastActivityAt: at(5),
+    })
+    const failedEmpty = task('failed-wt', {
+      title: 'Failed empty task',
+      branch: 'cez/failed',
+      status: 'failed',
+      taskState: 'failed',
+      hasBranchChanges: false,
+      hasWorktree: true,
+      lastActivityAt: at(4),
+    })
+    const cancelledEmpty = task('cancelled-wt', {
+      title: 'Cancelled empty task',
+      branch: 'cez/cancelled',
+      status: 'cancelled',
+      taskState: 'cancelled',
+      hasBranchChanges: false,
+      hasWorktree: true,
+      lastActivityAt: at(4),
+    })
+    const reviewEmpty = task('review-wt', {
+      title: 'Review widget code',
+      workflow: 'review-pr',
+      branch: 'cez/review',
+      status: 'done',
+      taskState: 'done',
+      hasBranchChanges: false,
+      hasWorktree: true,
+      lastActivityAt: at(4),
+    })
+    const landedEmpty = task('landed-empty', {
+      title: 'Landed clean worktree',
+      branch: 'cez/landed-empty',
+      status: 'done',
+      taskState: 'done',
+      hasBranchChanges: false,
+      hasWorktree: true,
+      landed: true,
+      lastActivityAt: at(4),
+    })
+    const landedLocal = task('landed', {
+      title: 'Landed in place',
+      branch: 'cez/landed',
+      status: 'done',
+      taskState: 'done',
+      hasBranchChanges: true,
+      landed: true,
+      lastActivityAt: at(3),
+    })
+    const mergedPr = task('merged-pr', {
+      title: 'Shipped PR',
+      branch: 'cez/shipped',
+      status: 'done',
+      taskState: 'done',
+      prNumber: 19,
+      lastActivityAt: at(2),
+    })
+    const statuses = new Map([['alpha#19', 'merged']] as const)
+    const allTasks = [liveSandbox, liveUnknownDiff, reclaimedEmpty, failedEmpty, cancelledEmpty, reviewEmpty, landedEmpty, landedLocal, mergedPr]
+    const { rerender } = renderList(allTasks, undefined, { prStatuses: new Map(statuses) })
+    expect(names(document)).toEqual(['Sandbox base worktree', 'Secondary worktree'])
+    expect([...document.querySelectorAll('[data-slot="goal-branch-ref"]')].map((el) => el.textContent)).toEqual(['sandbox/main', 'sandbox/dev'])
+    // Live worktree without diff does not offer create-pr in branchNeed or branchesNeedingYou.
+    expect(branchNeed(liveSandbox)).toBeUndefined()
+    expect(branchNeed(liveUnknownDiff)).toBeUndefined()
+    expect(branchesNeedingYou([liveSandbox, liveUnknownDiff])).toEqual([])
+    // Direct isClosedBranch check: landed non-PR folds into Closed; live worktree stays open.
+    const rows = groupGoalBranches([liveSandbox, landedLocal])
+    expect(isClosedBranch(rows.find((row) => row.task.runId === 'sandbox')!, new Map())).toBe(false)
+    expect(isClosedBranch(rows.find((row) => row.task.runId === 'landed')!, new Map())).toBe(true)
+    // Truly finished work (merged PR, landed non-PR) stays folded in Closed.
+    const toggle = document.querySelector<HTMLElement>('[data-slot="goal-branches-closed-toggle"]')!
+    expect(toggle.textContent).toContain('Closed')
+    expect(toggle.textContent).toContain('2')
+    fireEvent.click(toggle)
+    expect(names(document)).toEqual(['Sandbox base worktree', 'Secondary worktree', 'Landed in place', 'Shipped PR'])
+
+    // Live update: once the worktree is reclaimed, it drops out of the branch list immediately.
+    const reclaimedNow = { ...liveSandbox, hasWorktree: undefined }
+    rerender(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <GoalBranchList tasks={[reclaimedNow, liveUnknownDiff, mergedPr]} workspaceId="ws" goalId="g1" prStatuses={new Map(statuses)} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(names(document)).toEqual(['Secondary worktree', 'Shipped PR'])
   })
 })
 

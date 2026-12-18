@@ -148,6 +148,23 @@ describe('routine read model & goal projections', () => {
     rmSync(dataDir, { recursive: true, force: true });
   });
 
+  it('a launched run still queued carries its wait reason; a started one does not', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Sample sweep', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Sweep' } }, 'sweep');
+    store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: 'started-run', reason: 'Started a task' });
+    store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: 'queued-run', reason: 'Started a task' });
+    const slots = { kind: 'parallel-slot' as const, running: 2, limit: 2, scope: 'workspace' as const };
+    const runs = [
+      makeRun({ id: 'queued-run', status: 'queued', queueWaitReason: slots }),
+      makeRun({ id: 'started-run', status: 'running', queueWaitReason: { kind: 'heavy-slot', limit: 1 } }),
+    ];
+    const routines = buildWorkspaceRoutines({ manager: makeManager(), goals: [], messages: [], projects: [{ projectId: 'p1', dataDir, runs }], now });
+    const sweep = routines.find((routine) => routine.id === 'automation:p1:sweep');
+    expect(sweep?.runs.find((run) => run.id === 'run:queued-run')).toMatchObject({ outcome: 'queued', queueWaitReason: slots });
+    expect(sweep?.runs.find((run) => run.id === 'run:started-run')).not.toHaveProperty('queueWaitReason');
+  });
+
   it('projects goal-linked script actions and counts empty output as nothing to do', () => {
     const now = new Date('2026-12-01T12:00:00.000Z');
     const store = AutomationStore.open(dataDir, { now: () => now });
@@ -389,6 +406,24 @@ describe('routine read model & goal projections', () => {
     expect(resolved[0]?.taskState).toBe('closed_after_inactivity');
   });
 
+  it('carries a queued run’s wait reason, and only while it is queued', () => {
+    const goal = makeGoal({
+      taskRefs: [
+        { projectId: 'p1', runId: 'waiting', linkedAt: '2026-12-01T09:00:00.000Z' },
+        { projectId: 'p1', runId: 'started', linkedAt: '2026-12-01T09:00:00.000Z' },
+      ],
+    });
+    const slots = { kind: 'parallel-slot' as const, running: 2, limit: 2, scope: 'workspace' as const };
+    const runs = new Map([['p1', new Map([
+      ['waiting', makeRun({ id: 'waiting', status: 'queued', queueWaitReason: slots })],
+      // A running check's heavy-slot wait is not a queue reason for the goal.
+      ['started', makeRun({ id: 'started', status: 'running', queueWaitReason: { kind: 'heavy-slot', limit: 1 } })],
+    ])]]);
+    const resolved = resolveGoalTasks(goal, runs);
+    expect(resolved.find((task) => task.runId === 'waiting')?.queueWaitReason).toEqual(slots);
+    expect(resolved.find((task) => task.runId === 'started')).not.toHaveProperty('queueWaitReason');
+  });
+
   it('marks an archived run, so the new view’s branch list can put it away (item-879fef)', () => {
     const goal = makeGoal({
       taskRefs: [
@@ -489,6 +524,50 @@ describe('a goal\'s tasks', () => {
     expect(byId.get('empty')?.hasBranchChanges).toBe(false);
     expect(byId.get('ro')?.hasBranchChanges).toBe(false);
     expect('hasBranchChanges' in byId.get('pending')!).toBe(false);
+  });
+
+  it('reports hasWorktree only for live non-read-only isolated worktrees without emitting undefined', () => {
+    const existingDir = mkdtempSync(join(tmpdir(), 'cez-wt-test-'));
+    try {
+      const wtGoal: Goal = {
+        ...goal,
+        taskRefs: [
+          { projectId: 'p1', runId: 'live', linkedAt: '2026-12-01T00:00:00.000Z' },
+          { projectId: 'p1', runId: 'detached', linkedAt: '2026-12-01T00:00:00.000Z' },
+          { projectId: 'p1', runId: 'reclaimed', linkedAt: '2026-12-01T00:00:00.000Z' },
+          { projectId: 'p1', runId: 'ro', linkedAt: '2026-12-01T00:00:00.000Z' },
+          { projectId: 'p1', runId: 'inplace', linkedAt: '2026-12-01T00:00:00.000Z' },
+          { projectId: 'p1', runId: 'gone', linkedAt: '2026-12-01T00:00:00.000Z' },
+          { projectId: 'p1', runId: 'unchecked', linkedAt: '2026-12-01T00:00:00.000Z' },
+        ],
+      };
+      const wtRuns = new Map([['p1', new Map([
+        ['live', makeFixRun({ id: 'live', branch: 'sandbox/main', worktreePath: '/wt/live', diffStat: { files: 0, adds: 0, dels: 0 } })],
+        // Checked worktree absent from source.branches (e.g. detached HEAD) but still present on disk.
+        ['detached', makeFixRun({ id: 'detached', branch: 'sandbox/detached', worktreePath: existingDir, diffStat: { files: 0, adds: 0, dels: 0 } })],
+        ['reclaimed', makeFixRun({ id: 'reclaimed', branch: 'cez/old', worktreePath: '/wt/reclaimed', worktreeReclaimedAt: '2026-12-02T00:00:00.000Z', diffStat: { files: 0, adds: 0, dels: 0 } })],
+        ['ro', makeFixRun({ id: 'ro', branch: 'cez/ro', worktreePath: '/wt/ro', readOnly: true })],
+        ['inplace', makeFixRun({ id: 'inplace', branch: 'main', worktree: false, worktreePath: existingDir })],
+        ['gone', makeFixRun({ id: 'gone', branch: 'cez/gone', worktreePath: '/wt/does-not-exist-anywhere', diffStat: { files: 0, adds: 0, dels: 0 } })],
+        ['unchecked', makeFixRun({ id: 'unchecked', branch: 'cez/unchecked', worktreePath: '/wt/other-goal', diffStat: { files: 0, adds: 0, dels: 0 } })],
+      ])]]);
+      const context = new Map([['p1', {
+        root: '/repo',
+        branches: new Map([['/wt/live', 'sandbox/main']]),
+        checkedWorktrees: new Set(['/wt/live', existingDir, '/wt/does-not-exist-anywhere']),
+      }]]);
+      const resolved = resolveGoalTasks(wtGoal, wtRuns, context);
+      const byId = new Map(resolved.map((entry) => [entry.runId, entry]));
+      expect(byId.get('live')).toMatchObject({ branch: 'sandbox/main', hasBranchChanges: false, hasWorktree: true });
+      expect(byId.get('detached')?.hasWorktree).toBe(true);
+      expect('hasWorktree' in byId.get('reclaimed')!).toBe(false);
+      expect('hasWorktree' in byId.get('ro')!).toBe(false);
+      expect('hasWorktree' in byId.get('inplace')!).toBe(false);
+      expect('hasWorktree' in byId.get('gone')!).toBe(false);
+      expect(byId.get('unchecked')?.hasWorktree).toBe(true);
+    } finally {
+      rmSync(existingDir, { recursive: true, force: true });
+    }
   });
 });
 

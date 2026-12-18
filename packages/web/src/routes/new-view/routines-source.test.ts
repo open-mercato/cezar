@@ -79,6 +79,16 @@ describe('routineFromReadModel pending', () => {
     expect(dest.extra?.map((ref) => ref.reference)).toEqual([{ kind: 'PR', number: 57, projectId: 'p1' }, undefined])
   })
 
+  it('keeps a queued run’s wait reason, and only on a queued run', () => {
+    const reason = { kind: 'parallel-slot' as const, running: 2, limit: 2, scope: 'workspace' as const }
+    const [queued, done] = routineFromReadModel(automationRoutine({ runs: [
+      { ...doneRun, id: 'r2', outcome: 'queued', queueWaitReason: reason },
+      { ...doneRun, queueWaitReason: reason },
+    ] }), workspace, names).runs
+    expect(queued).toMatchObject({ state: 'queued', queueWaitReason: reason })
+    expect(done).not.toHaveProperty('queueWaitReason')
+  })
+
   it('reads a run’s markers as words, keeping them for the sheet’s chips', () => {
     const summary = 'Two PRs wait: [[pr:p1/205]] and #84.'
     const run = routineFromReadModel(automationRoutine({ runs: [{ ...doneRun, outcome: 'cancelled', summary }] }), workspace, names).runs[0]!

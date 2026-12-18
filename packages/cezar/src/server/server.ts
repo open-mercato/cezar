@@ -96,7 +96,7 @@ import {
   workspaceLayoutsResponseSchema,
   workspaceLayoutsSchema,
 } from '@open-mercato/cezar-contract';
-import { describeAction, ManagerEngine, MANAGER_INACTIVE, type ManagerEngineDeps } from '../managers/engine.ts';
+import { describeAction, ManagerEngine, MANAGER_INACTIVE, managerTaskRouting, type ManagerEngineDeps } from '../managers/engine.ts';
 import { answerDecision, forYouActionLine, ForYouActionLog } from '../managers/for-you-history.ts';
 import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
@@ -162,7 +162,7 @@ import { routineIdOf, type CombineGoalRoutinesInput, type CombineGoalRoutinesRes
 import { AGENT_HEADER, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { applyConfigBundle, buildConfigBundle, planConfigBundle, projectRemote, type BundleEnv } from '../transfer/config-bundle.ts';
 import { automationEditableSchema, automationInputIssue, automationKindIssue, oncePassedIssue, prepareIssue, type AutomationEditableBody } from '../automations/validate-input.ts';
-import { AutomationLaunchOutcome, launchAutomationRun, launchScheduledRun, launchTrackerAutomationRun, rebaselineIdleAutomations, reconcileAutomationReceipts, validateAutomationPrompt } from '../automations/task-template.ts';
+import { AutomationLaunchOutcome, launchAutomationRun, launchScheduledRun, launchTrackerAutomationRun, rebaselineIdleAutomations, reconcileAutomationReceipts, validateAutomationPrompt, type ResolveAutomationAgent } from '../automations/task-template.ts';
 import {
   automationEventSchema,
   automationLogResultSchema,
@@ -1972,15 +1972,7 @@ export function createAppParts(deps: ServerDeps) {
   // Workspace-level, shared by the managers family and the automation report link.
   const managerStore = new ManagerStore();
   // A manager task's fallback follows the manager's list as it is now (deleted or Automatic = withdrawn).
-  setManagerTaskAccountsLookup((managerId) => {
-    const manager = managerStore.get(managerId);
-    if (!manager?.taskAgents) return null;
-    return {
-      agents: manager.taskAgents,
-      ...(manager.taskLimitSwitch ? { limitSwitch: manager.taskLimitSwitch } : {}),
-      ...(manager.taskBusyAt !== undefined ? { maxRunning: manager.taskBusyAt } : {}),
-    };
-  });
+  setManagerTaskAccountsLookup((managerId) => managerTaskRouting(managerStore.get(managerId)));
   // Last-known project roots, so a fan-out item receipt can be checked against a project not open yet.
   const knownRoots = new Map<string, string>();
   const contextProjects = async () => {
@@ -2243,6 +2235,9 @@ export function createAppParts(deps: ServerDeps) {
   const resolveProjectScope = async (c: Context<ProjectApiEnv>, next: Next): Promise<Response | void> => {
     const raw = c.req.param('projectId');
     if (raw === undefined) {
+      // The unscoped `/api/v1/*` resolver also matches `/api/v1/p/:projectId/…`; the prepare
+      // family mounts after both, so keep the scoped mount's project instead of rebinding boot.
+      if (c.get('project')) return next();
       c.set('project', bootContext);
       return next();
     }
@@ -5453,13 +5448,22 @@ export function createAppParts(deps: ServerDeps) {
     const bootId = await resolveBootProject();
     return projectId === bootId ? bootContext : await contexts.context(projectId).catch(() => undefined);
   };
+  /** Workspace-level agent/account routing for unpinned workspace-linked automations. */
+  const resolveAutomationAgent = (project: { id: string }): ResolveAutomationAgent =>
+    async ({ definition, workflow, root }) => {
+      if (!capabilities().managers) return undefined;
+      const projectId = project === bootContext ? await resolveBootProject() : project.id;
+      return managerEngine.resolveAutomationAgent({ projectId, root, definition, workflow });
+    };
   /** The schedule runner's view of a project: the store, the zone, and a launcher onto its RunManager. */
   const scheduleHandle = (project: Parameters<typeof emitAutomationChange>[0]) => {
+    const resolveAgent = resolveAutomationAgent(project);
     const fanOut = fanOutHandles({
       project: async (projectId) => projectId === project.id ? project : await automationContextById(projectId),
       root: async (projectId) => (projectId === project.id ? project : await automationContextById(projectId))?.root,
       timeZone: localTimeZone,
       dispatchEnabled: () => capabilities().dispatch,
+      resolveAgent,
     });
     return {
     deferredHoldUntil,
@@ -5469,7 +5473,7 @@ export function createAppParts(deps: ServerDeps) {
     store: project.automationStore,
     timeZone: localTimeZone(),
     launch: (definition: Parameters<typeof launchScheduledRun>[0]['definition'], occurrence: Parameters<typeof launchScheduledRun>[0]['occurrence'], receiptId: string) =>
-      launchScheduledRun({ root: project.root, manager: project.manager, store: project.store, definition, occurrence, receiptId, projectName: basename(project.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled: capabilities().dispatch }),
+      launchScheduledRun({ root: project.root, manager: project.manager, store: project.store, definition, occurrence, receiptId, projectName: basename(project.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled: capabilities().dispatch, resolveAgent }),
     onChange: (automationId: string, revision: number) => emitAutomationChange(project, automationId, revision),
     inFlightRun: (automationId: string) => automationInFlightRun(project.store.listRuns(), automationId),
     // A fan-out item's task starts in the project whose script printed it, with that project's skills.
@@ -5980,7 +5984,7 @@ export function createAppParts(deps: ServerDeps) {
           if (isTrackerAutomation(automation)) {
             const scheduler = new ProjectTrackerAutomationScheduler({ projectId: project.id, store, timeZone: localTimeZone(),
               tracker: { getDriver: () => trackers.driver(project.root, project.dataDir), poller: new TrackerPoller() },
-              launchTracker: (definition, candidate, receiptId) => launchTrackerAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition, candidate, receiptId, dispatchEnabled: capabilities().dispatch }),
+              launchTracker: (definition, candidate, receiptId) => launchTrackerAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition, candidate, receiptId, dispatchEnabled: capabilities().dispatch, resolveAgent: resolveAutomationAgent(project) }),
               onChange: (id, revision) => emitAutomationChange(project, id, revision),
             });
             const result = await scheduler.check(automation, parsed.data.mode);
@@ -5999,7 +6003,7 @@ export function createAppParts(deps: ServerDeps) {
               onPullRequestObserved: ({ url, timestamp }) => reportPrObservation(project.root, url, { at: timestamp }),
             },
             launch: parsed.data.mode === 'execute'
-              ? (definition, candidate, receiptId) => launchAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition, candidate, receiptId, dispatchEnabled: capabilities().dispatch })
+              ? (definition, candidate, receiptId) => launchAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition, candidate, receiptId, dispatchEnabled: capabilities().dispatch, resolveAgent: resolveAutomationAgent(project) })
               : undefined,
             onChange: (automationId, revision) => emitAutomationChange(project, automationId, revision),
           });
@@ -6110,7 +6114,7 @@ export function createAppParts(deps: ServerDeps) {
           catch { return c.json({ error: 'Cannot safely reconcile automation receipts; try again.' }, 409); }
           if (!store.reserveRetry(receipt.receiptId)) return c.json({ error: 'receipt is not retryable' }, 409);
           const launched = await launchTrackerAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition,
-            candidate: { ...candidate, association: candidate.association, event: candidate.event, issueId: candidate.issueId, change: candidate.change }, receiptId: receipt.receiptId, dispatchEnabled: capabilities().dispatch });
+            candidate: { ...candidate, association: candidate.association, event: candidate.event, issueId: candidate.issueId, change: candidate.change }, receiptId: receipt.receiptId, dispatchEnabled: capabilities().dispatch, resolveAgent: resolveAutomationAgent(project) });
           store.appendReceipt({ ...receipt, status: 'launched', runId: launched.runId, updatedAt: new Date().toISOString() });
           return c.json({ receiptId: receipt.receiptId, runId: launched.runId }, 202);
         } catch (error) {
@@ -6133,7 +6137,7 @@ export function createAppParts(deps: ServerDeps) {
       const reserved = store.reserveRetry(receipt.receiptId);
       if (!reserved) { mutation.release(); lease.release(); return c.json({ error: 'receipt is not retryable' }, 409); }
       try {
-        const launched = await launchAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition, candidate: receipt.candidate, receiptId: receipt.receiptId, dispatchEnabled: capabilities().dispatch });
+        const launched = await launchAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition, candidate: receipt.candidate, receiptId: receipt.receiptId, dispatchEnabled: capabilities().dispatch, resolveAgent: resolveAutomationAgent(project) });
         store.appendReceipt({ ...reserved, status: 'launched', runId: launched.runId, updatedAt: new Date().toISOString() });
         emitAutomationChange(project, definition.id, definition.revision);
         return c.json({ receiptId: receipt.receiptId, runId: launched.runId }, 202);
@@ -11029,9 +11033,12 @@ export function createAppParts(deps: ServerDeps) {
     // by remote (a fork clone's number may be another repo's), so it stamps nothing.
     if (!verify) {
       const built = [bootContext, ...contexts.ids().flatMap((id) => contexts.peek(id) ?? [])];
-      const stamped = stampEndedPr([...new Map(built.map((ctx) => [ctx.store, ctx])).values()], root, number, state);
+      const projects = [...new Map(built.map((ctx) => [ctx.store, ctx])).values()];
+      const stamped = stampEndedPr(projects, root, number, state);
       // Workspace cards about those tasks expire as for any ended task.
       for (const { projectId, run } of stamped) managerEngine.taskEnded(projectId, run.id, run);
+      // An idle park on that PR now waits on nobody: it settles `done` (runs/quiet-waits.ts).
+      if (stamped.length > 0) for (const project of projects) project.manager.settleQuietWaits();
     }
     void managerEngine.pullRequestClosed(root, number, state, verify).catch(() => {});
     // A paused task or a card on that PR moves to Probably done.
@@ -12309,12 +12316,24 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
           : await sharedContexts.context(id);
       };
       const contextOf = () => sharedContextOf(projectId);
-      const dispatchEnabled = resolveCapabilities(process.env, deps.bindHost).dispatch;
+      // One boundary read per handle (relay/authorization.test.ts source walk): both flags are process-level.
+      const { dispatch: dispatchEnabled, managers: managersEnabled } = resolveCapabilities(process.env, deps.bindHost);
+      const resolveAgent: ResolveAutomationAgent = async ({ definition, workflow, root }) => {
+        if (!managersEnabled || !managerEngine) return undefined;
+        const bootId = deps.bootProjectId ?? 'default';
+        let resolvedProjectId = projectId;
+        if (projectId === bootId) {
+          const projects = await listProjects().catch(() => []);
+          resolvedProjectId = projects.find((entry) => entry.root === deps.repoRoot)?.id ?? projectId;
+        }
+        return managerEngine.resolveAutomationAgent({ projectId: resolvedProjectId, root, definition, workflow });
+      };
       const fanOut = fanOutHandles({
         project: sharedContextOf,
         root: async (id) => id === (deps.bootProjectId ?? 'default') ? deps.repoRoot : automationCoordinator.root(id),
         timeZone: localTimeZone,
         dispatchEnabled: () => dispatchEnabled,
+        resolveAgent,
       });
       return {
         projectId,
@@ -12338,7 +12357,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
           workspaceEvents.emit('automation-change', { project: projectId, automationId, revision }),
         launch: async (definition, candidate, receiptId) => {
           const context = await contextOf();
-          return launchAutomationRun({ root: context.root, manager: context.manager, store: context.store, definition, candidate, receiptId, dispatchEnabled });
+          return launchAutomationRun({ root: context.root, manager: context.manager, store: context.store, definition, candidate, receiptId, dispatchEnabled, resolveAgent });
         },
         deferredHoldUntil,
         validateDeferred: async definition => validateDeferredBinding(project.root, definition),
@@ -12346,7 +12365,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
         inFlightRun: async (automationId) => automationInFlightRun((await contextOf()).store.listRuns(), automationId),
         launchSchedule: async (definition, occurrence, receiptId) => {
           const context = await contextOf();
-          return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled });
+          return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled, resolveAgent });
         },
         launchScheduleItem: fanOut.launchItem,
         prepareSchedule: createPrepareExecutor({
@@ -12356,7 +12375,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
         prepareLifecycle,
         launchTracker: async (definition, candidate, receiptId) => {
           const context = await contextOf();
-          return launchTrackerAutomationRun({ root: context.root, manager: context.manager, store: context.store, definition, candidate, receiptId, dispatchEnabled });
+          return launchTrackerAutomationRun({ root: context.root, manager: context.manager, store: context.store, definition, candidate, receiptId, dispatchEnabled, resolveAgent });
         },
       };
     },
