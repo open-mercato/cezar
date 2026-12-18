@@ -279,9 +279,10 @@ export function EnginePills({
   const models = modelsForRunner(runner, catalog.data, [pick.model, config.data?.defaultModels?.[runner]])
   const unavailable = disabled || !canRun
   const accountChoices = accounts ? resolved.accounts : []
-  // Automatic = nothing pinned. Routing may land on any agent, so a model picked from one agent's
-  // presets could be dropped (engine resolveAutomationAgent): no model or effort pill while it holds.
-  const automatic = allowAutomatic && pick.runner === null && pick.account === null && !pick.model && !pick.reasoningEffort
+  // Automatic = no runner or account pinned; the server routes it through the workspace. Routing may
+  // land on any agent, so the model pill shows only for a model saved before Automatic existed.
+  const automatic = allowAutomatic && pick.runner === null && pick.account === null
+  const showModel = !automatic || Boolean(pick.model || pick.reasoningEffort)
   // Shown when there is a choice to make: more than one runner, or — where accounts are offered —
   // more than one login for one of them, or wherever Automatic is offered (the only agent control then).
   const showRunnerPill =
@@ -322,7 +323,7 @@ export function EnginePills({
           }
         />
       ) : null}
-      {automatic ? null : (
+      {!showModel ? null : (
         <>
           <PickerPill
             slot="model-pill"

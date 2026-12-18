@@ -25,12 +25,13 @@ describe('RunnerPill · Automatic', () => {
     return onPick
   }
 
-  it('shows Automatic as the choice while nothing is pinned, and clears a pin when picked', async () => {
+  it('shows Automatic as the choice while nothing is pinned, and pins the runner picked instead', async () => {
     const onAutomatic = vi.fn()
-    mount({ automatic: true, onAutomatic })
+    const onPick = mount({ automatic: true, onAutomatic })
     const row = await waitFor(() => screen.getByRole('menuitemradio', { name: /Automatic/ }))
     expect(row.getAttribute('aria-checked')).toBe('true')
     fireEvent.click(screen.getByRole('menuitemradio', { name: /codex/ }))
+    expect(onPick).toHaveBeenCalledWith('codex', null)
     expect(onAutomatic).not.toHaveBeenCalled()
   })
 
@@ -68,6 +69,12 @@ describe('EnginePills · Automatic', () => {
     mount({ runner: null, account: null, model: null, reasoningEffort: null })
     expect(document.querySelector('[data-slot="runner-pill"]')).not.toBeNull()
     expect(document.querySelector('[data-slot="model-pill"]')).toBeNull()
+  })
+
+  it('shows a model saved without a runner as Automatic, with its model pill', () => {
+    mount({ runner: null, account: null, model: 'opus', reasoningEffort: null })
+    expect(document.querySelector('[data-slot="model-pill"]')).not.toBeNull()
+    expect(document.querySelector('[data-slot="runner-pill"]')?.textContent).toContain('Automatic')
   })
 
   it('shows the model pill once a runner is pinned', () => {
