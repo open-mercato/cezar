@@ -12307,9 +12307,10 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
           : await sharedContexts.context(id);
       };
       const contextOf = () => sharedContextOf(projectId);
-      const dispatchEnabled = resolveCapabilities(process.env, deps.bindHost).dispatch;
+      // One boundary read per handle (relay/authorization.test.ts source walk): both flags are process-level.
+      const { dispatch: dispatchEnabled, managers: managersEnabled } = resolveCapabilities(process.env, deps.bindHost);
       const resolveAgent: ResolveAutomationAgent = async ({ definition, workflow, root }) => {
-        if (!resolveCapabilities(process.env, deps.bindHost).managers || !managerEngine) return undefined;
+        if (!managersEnabled || !managerEngine) return undefined;
         const bootId = deps.bootProjectId ?? 'default';
         let resolvedProjectId = projectId;
         if (projectId === bootId) {
