@@ -96,6 +96,7 @@ export const automationConversionPreviousSchema = z.object({
   prompt: z.string(),
   model: z.string().optional(),
   prepare: automationPrepareSchema.optional(),
+  /** Reserved for converting a manager job (a later variant); Variant A never writes it. */
   replacedJob: z.object({
     managerId: z.string(),
     jobId: z.string(),

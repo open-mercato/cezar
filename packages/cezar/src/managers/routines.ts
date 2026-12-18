@@ -39,7 +39,7 @@ import {
 } from '../automations/types.ts';
 import { AutomationConversionStore } from '../automations/conversion-store.ts';
 import { computeAutomationCost } from '../automations/conversion-signals.ts';
-import { inspectScriptFile } from '../server/automation-conversion-routes.ts';
+import { inspectScriptFile } from '../automations/conversion-script-file.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import { jobIsScheduled, scheduledJobBase, scheduledJobDueAt } from './job-schedule.ts';
 import type { RunRecord } from '../runs/store.ts';

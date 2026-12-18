@@ -10,7 +10,7 @@ import { runGoalCommand } from '../managers/goal-cli.ts';
 import { buildWorkspaceRoutines } from '../managers/routines.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
-import { inspectScriptFile } from './automation-conversion-routes.ts';
+import { inspectScriptFile } from '../automations/conversion-script-file.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
 
@@ -355,6 +355,11 @@ describe('automation API — conversion to script', () => {
     startedTitle = store.getRun(convBody.runId)?.title ?? '';
     expect(startedTitle).toContain(created.name);
 
+    // A second start while that converter is still running is refused, not a second paid run
+    const again = await apiRequest(server, `/api/v1/automations/${created.id}/convert`, json({}));
+    expect(again.status).toBe(409);
+    store.updateRun(convBody.runId, { status: 'done' });
+
     // DELETE /proposal on a `keep` proposal sets 90-day dismissal
     await apiRequest(server, `/api/v1/automations/${created.id}/proposal`, json(sampleProposal(created.id, enabled.revision, { choice: 'keep', change: undefined }), 'PUT'));
     const keepApply = await apiRequest(server, `/api/v1/automations/${created.id}/proposal/apply`, json({}));
@@ -386,10 +391,21 @@ describe('automation API — conversion to script', () => {
     expect(trimmed.automation.enabled).toBe(true);
     expect(trimmed.automation.task.prompt).toBe('Shorter prompt');
     expect(trimmed.automation.task.model).toBe('claude-haiku-4-5');
+
+    // A trim never touched the script, so the remote cockpit that applied it can revert it
+    const remoteTrimRevert = await apiRequest(
+      createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle }),
+      `/api/v1/automations/${created.id}/revert`,
+      { method: 'POST' },
+    );
+    expect(remoteTrimRevert.status).toBe(200);
+    const reverted = (await remoteTrimRevert.json()) as any;
+    expect(reverted.automation.task.prompt).toBe(baseSchedule.task.prompt);
+    expect(reverted.automation.task.model).toBe(baseSchedule.task.model);
     delete process.env.CEZ_REMOTE;
 
     // Apply `script` with `useGate: true` switches to gate + gatePrompt
-    const revAfterTrim = trimmed.automation.revision;
+    const revAfterTrim = reverted.automation.revision;
     await apiRequest(server, `/api/v1/automations/${created.id}/proposal`, json(sampleProposal(created.id, revAfterTrim, {
       choice: 'script',
       change: {

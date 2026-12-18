@@ -257,7 +257,7 @@ import { LatestVersions } from '../core/agent-cli-versions.ts';
 import { resolveCursorAgentBin } from '../core/cursor-bin.ts';
 import { resolveAntigravityBin } from '../core/antigravity-runner.ts';
 import { hostUsageSampler, type HostSampler } from '../core/host-usage.ts';
-import { RUNNER_IDS, type RunnerId } from '../core/agent-runner.ts';
+import { isRunnerId, RUNNER_IDS, type RunnerId } from '../core/agent-runner.ts';
 import type { ContentBlock } from '../core/agent-runner.ts';
 import { AGENT_MODELS_LOCKED_ERROR, agentModelsLocked } from '../core/agent-model-policy.ts';
 import { canEnforceReadOnly } from '../core/runner-factory.ts';
@@ -12181,17 +12181,18 @@ export function createAppParts(deps: ServerDeps) {
         const workflow = workflows.find((w) => w.name === 'quick-task') ?? workflows[0];
         if (!workflow) throw new Error('No workflow available to run the converter task.');
         const rid = routineIdOf({ kind: 'automation', projectId: project.id, automationId: automation.id });
-        let goalLink: { managerId: string; goalId: string; runner?: string; model?: string; agentProfile?: string } | undefined;
+        let goalLink: { managerId: string; goalId: string; runner?: RunnerId; model?: string; agentProfile?: string } | undefined;
         for (const m of managerStore.list()) {
           const g = goalsStore.list(m.id).find((goal) => goal.routineRefs.some((ref) => routineIdOf(ref) === rid));
           if (g) {
-            goalLink = { managerId: m.id, goalId: g.id, runner: m.taskRunner ?? m.runner, model: m.model, agentProfile: m.agentProfile };
+            const runner = m.taskRunner ?? m.runner;
+            goalLink = { managerId: m.id, goalId: g.id, ...(runner && isRunnerId(runner) ? { runner } : {}), model: m.model, agentProfile: m.agentProfile };
             break;
           }
         }
         const run = project.manager.startRun(workflow, {
           task: prompt,
-          ...(goalLink?.runner ? { runner: goalLink.runner as any } : automation.task.runner ? { runner: automation.task.runner } : {}),
+          ...(goalLink?.runner ? { runner: goalLink.runner } : automation.task.runner ? { runner: automation.task.runner } : {}),
           ...(goalLink?.model ? { model: goalLink.model } : automation.task.model ? { model: automation.task.model } : {}),
           ...(goalLink?.agentProfile ? { agentProfile: goalLink.agentProfile } : automation.task.agentProfile ? { agentProfile: automation.task.agentProfile } : {}),
         });
