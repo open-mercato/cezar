@@ -252,6 +252,7 @@ export function EnginePills({
   onChange,
   disabled = false,
   accounts = false,
+  allowAutomatic = false,
 }: {
   pick: EnginePick
   onChange: (pick: EnginePick) => void
@@ -264,6 +265,11 @@ export function EnginePills({
    * `agentProfile` field yet).
    */
   accounts?: boolean
+  /**
+   * Offer an "Automatic" option (unpinned runner/account) so automations can inherit workspace
+   * routing without hard-pinning a default account, and pinned automations can be unpinned.
+   */
+  allowAutomatic?: boolean
 }) {
   const resolved = useResolvedEngine(pick)
   const { runner, model, reasoningEffort, reasoningEfforts, runners, canRun, modelsLocked } = resolved
@@ -273,10 +279,13 @@ export function EnginePills({
   const models = modelsForRunner(runner, catalog.data, [pick.model, config.data?.defaultModels?.[runner]])
   const unavailable = disabled || !canRun
   const accountChoices = accounts ? resolved.accounts : []
+  const automatic = allowAutomatic && pick.runner === null && pick.account === null
   // Shown when there is a choice to make: more than one runner, or — where accounts are offered —
-  // more than one login for one of them. A host with neither sees no pill, exactly as before.
+  // more than one login for one of them, or an explicit pin that can be cleared back to Automatic.
   const showRunnerPill =
-    runners.length > 1 || runners.some((id) => hasAccountChoice(accountChoices, id))
+    runners.length > 1
+    || runners.some((id) => hasAccountChoice(accountChoices, id))
+    || (allowAutomatic && !automatic)
 
   return (
     <>
@@ -287,6 +296,10 @@ export function EnginePills({
           accounts={accountChoices}
           account={accounts ? resolved.account : null}
           repoAccount={accounts ? resolved.repoAccount : undefined}
+          automatic={automatic}
+          onAutomatic={allowAutomatic
+            ? () => onChange({ runner: null, account: null, model: null, reasoningEffort: null })
+            : undefined}
           disabled={unavailable}
           // Changing the AGENT drops the model pick: the presets are per-runner, so a kept model
           // would be a preset the new runner does not have (composer rule). Changing only the

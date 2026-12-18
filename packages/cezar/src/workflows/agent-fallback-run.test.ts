@@ -335,6 +335,20 @@ describe('automatic agent fallback', () => {
       expect(messages(started.id)).toContain('claude · Default reached its usage limit — claude · Second · auto model continues this task');
     }, 40_000);
 
+    it('falls back within the workspace list for an automation run the workspace routed but did not start', async () => {
+      registerAccounts(['second']);
+      manager = new RunManager(store, repoRoot);
+      const started = manager.startRun(workflow, {
+        task: 'nightly check mock:limit', worktree: false,
+        managerAgent: { managerId: 'm1', note: 'Agent chosen by workspace Demo: claude · Default', fallback: [{ provider: 'claude', profileId: 'second' }] },
+      });
+      expect(store.getRun(started.id)).toMatchObject({ fallbackPolicy: { enabled: true, source: 'manager', managerId: 'm1' } });
+      expect(store.getRun(started.id)?.startedByManager).toBeUndefined();
+      await until(() => store.getRun(started.id)?.fallbackEpisode?.current !== undefined, 'workspace fallback to reserve its successor');
+      expect(store.getRun(started.id)?.agentProfile).toBe('second');
+      expect(messages(started.id)).toContain('Agent chosen by workspace Demo: claude · Default');
+    }, 40_000);
+
     it('keeps the reset-time auto-resume when every other allowed account is out of limits', async () => {
       registerAccounts(['second']);
       manager = new RunManager(store, repoRoot);
@@ -986,6 +1000,21 @@ describe('automatic agent fallback', () => {
       expect(messages(moved.id)).toContain('Routed to claude · second: claude · default is busy');
       // Started on the other account (in-place tasks then share the working tree, which is not this test's).
       await until(() => store.getRun(moved.id)?.status !== 'queued', 'the moved task to start');
+    }, 40_000);
+
+    it('moves a workspace-routed automation run (no startedByManager) the same way', async () => {
+      registerAccounts(['second']);
+      setManagerTaskAccountsLookup(() => ({ agents: [{ runner: 'claude', agentProfile: 'default', role: 'main' }, { runner: 'claude', agentProfile: 'second', role: 'main', model: 'opus' }], maxRunning: 1 }));
+      manager = new RunManager(store, repoRoot);
+      const busy = manager.startRun(workflow, { task: 'hold the account mock:slow', worktree: false, agentProfile: 'default' });
+      await until(() => store.getRun(busy.id)?.status === 'running', 'the first task to run');
+      const moved = manager.startRun(workflow, {
+        task: 'automation run mock:done', worktree: false, agentProfile: 'default',
+        managerAgent: { managerId: 'm1', note: 'chosen', fallback: both, routed: true },
+      });
+      await until(() => store.getRun(moved.id)?.agentProfile === 'second', 'the automation run to move');
+      expect(store.getRun(moved.id)?.model).toBe('opus');
+      await until(() => store.getRun(moved.id)?.status !== 'queued', 'the moved run to start');
     }, 40_000);
 
     it('waits, labelled, while every account is busy, and starts once one frees up', async () => {
