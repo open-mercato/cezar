@@ -109,7 +109,6 @@ label.check{display:flex;gap:8px;align-items:flex-start;margin-top:10px;color:va
 .ws i{width:14px;height:14px;border-radius:50%;background:#4b9bff;flex:none}
 .tree{margin:2px 0 6px 15px;border-left:1px solid var(--border);padding-left:6px}
 .nav .amber{float:right;color:var(--warn);font-size:11px}
-.adot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--warn);margin-left:6px;vertical-align:middle}
 .center{display:flex;flex-direction:column;min-width:0;min-height:0}
 .thread{flex:1;overflow:auto;padding:22px 24px}
 .thread .inner{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
@@ -154,13 +153,32 @@ label.check{display:flex;gap:8px;align-items:flex-start;margin-top:10px;color:va
 .link.quiet{color:var(--muted)}.link.quiet:hover{color:var(--fg);text-decoration:underline}
 .confirm{display:flex;align-items:center;gap:10px;margin-top:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--raised)}
 .btn.sm{padding:2px 10px;font-size:12px}
+.shell{grid-template-columns:232px minmax(0,1fr)!important}
+.goalpage{display:flex;flex-direction:column;min-width:0;min-height:0}
+.ghead{border-bottom:1px solid var(--border);padding:8px 24px}
+.ghead .crumb{font-size:12px;color:var(--muted);display:flex;gap:6px;align-items:center}
+.ghead .htitle{display:flex;align-items:center;gap:6px}.ghead h1{font-size:15px;margin:0}
+.gbody{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 320px;min-height:0}.gbody.nopanel{grid-template-columns:minmax(0,1fr)}
+.gpanel .dock{max-height:45%!important}
+.foot{display:flex;align-items:center}
+.brow{padding:7px 4px 9px;border-radius:8px}.brow[data-act]{cursor:pointer}.brow[data-act]:hover{background:var(--chip)}
+.brow .bt{font-size:13px}.brow.dim .bt{color:var(--muted)}
+.brow .bm{display:flex;align-items:center;gap:8px;margin-top:5px;font-size:12px}
+.prpill{font:12px ui-monospace,Menlo,monospace;border:1px solid var(--border);border-radius:99px;padding:0 8px}
+.prpill.ok{color:var(--ok);border-color:color-mix(in oklab,var(--ok) 45%,transparent)}.prpill.fail{color:var(--danger);border-color:color-mix(in oklab,var(--danger) 45%,transparent)}.prpill.open{color:var(--primary)}
+.bchip{font:12px ui-monospace,Menlo,monospace;border:1px solid var(--border);border-radius:7px;padding:1px 7px;color:var(--fg)}
+.wk{display:inline-flex;gap:5px;align-items:center}.wk i{width:6px;height:6px;border-radius:50%;background:var(--ok)}
+.closed{display:flex;font-size:12px;color:var(--muted);font-weight:500;margin-top:10px;padding:0 4px}
+.shimmer{background:linear-gradient(90deg,var(--muted) 35%,var(--fg) 50%,var(--muted) 65%);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:sh 2.4s linear infinite}
+@keyframes sh{from{background-position:100% 0}to{background-position:0 0}}
+@media (prefers-reduced-motion:reduce){.shimmer{animation:none;color:var(--fg)}}
 </style>
 </head>
 <body>
 <div id="app"></div>
 <script>
 /* Synthetic data only. Prototype for .ai/specs/2026-12-18-automation-to-script.md */
-const KEY = 'cez-proto-automation-to-script:v2'
+const KEY = 'cez-proto-automation-to-script:v3'
 const GOALS = [
   { id: 'g1', name: 'Keep dependencies healthy' },
   { id: 'g2', name: 'Release hygiene' },
@@ -360,13 +378,13 @@ function analysing(x, compact) {
   return `<div><h2>Looking for a cheaper version</h2><p class="meta">A converter task is reading “${esc(x.name)}”. It changes nothing; you review what it proposes.</p>
     <div class="bar"><i style="width:${Math.round(f * 100)}%"></i></div>
     ${compact ? '' : `<ul class="steps">${STEPS.map((t, i) => `<li class="${i < n ? 'done' : i === n ? 'now' : 'todo'}">${t}</li>`).join('')}</ul>`}
-    <p class="meta">Converter task <a href="#" data-act="noop">#${x.id}-convert</a> · one-time cost ≈ ${k(x.p.converter)} tokens</p></div>`
+    <p class="meta">The converter runs as <a href="#" data-act="openbranch" data-id="${x.id}">its branch in the goal panel</a> · one-time cost ≈ ${k(x.p.converter)} tokens</p></div>`
 }
 function headline(x) {
   const s = st(x.id); const c = effChoice(x)
   if (x.p.choice === 'keep') return `<h2>Already cheap</h2><p>${esc(x.p.summary)}</p>`
   const after = s.useGate ? [8, 16] : x.p.after
-  return `<div class="meta">${s.revised ? 'Revised after your note · ' : ''}Proposal from <a href="#" data-act="noop">the converter task</a></div>
+  return `<div class="meta">${s.revised ? 'Revised after your note · ' : ''}Proposal from <a href="#" data-act="openbranch" data-id="${x.id}">the converter task</a></div>
     <h2 style="margin-top:4px">${CHOICE[c]}</h2><p style="margin:0 0 10px">${esc(s.useGate && x.p.judgement ? 'The script keeps the tally and checks for tests flaky five days in a row. The agent starts only then, and writes the issue.' : x.p.summary)}</p>
     <div class="stats"><div><span>Now, per run</span><b class="big">${k(x.p.now)}</b></div><div><span>After, per run</span><b class="big">${k(after[0])}–${k(after[1])}</b></div><div><span>Fewer tokens</span><b class="big ok">~${pct(x)} %</b></div><div><span>Confidence</span><b class="big" style="font-size:15px">${s.useGate ? 'medium' : x.p.conf}</b></div></div>
     <p class="meta">${x.p.depends ? 'Depends on ' + esc(x.p.depends) + '. ' : ''}The conversion itself cost ${k(x.p.converter)} tokens${x.p.now > after[1] ? `, repaid in about ${Math.max(1, Math.ceil(x.p.converter / ((x.p.now - after[1]) * x.perWeek / 7)))} days` : ''}.</p>`
@@ -459,9 +477,19 @@ const THREAD = {
   g1: [['user', 'Keep our dependencies current in web-app, api and worker: a nightly audit, weekly upgrades, and a short morning digest.'], ['mgr', 'Set up four routines for this goal: the nightly audit, outdated packages per repo, the morning digest and the license header check. Failures land here.'], ['mgr', 'This week outdated packages opened 3 pull requests: router 7, validator 4 and queue client 3. Two are green, one waits on a test fix.']],
   g2: [['user', 'Keep releases tidy: a changelog draft every Friday, old branches cleaned up, flaky tests tracked.'], ['mgr', 'Five routines run for this goal. Release notes sync runs as a script since last week.'], ['mgr', 'Friday’s changelog draft is open as a pull request with 14 entries.']],
 }
-const CHECKLIST = {
-  g1: [['Upgrade router to 7', 'PR open', false], ['Upgrade validator to 4', 'merged', true], ['No open high advisories', 'this week', true]],
-  g2: [['Changelog for the next release', 'draft PR', false], ['Fix the flaky upload retry test', 'issue open', false], ['Delete merged branches older than 30 days', 'weekly', true]],
+// The goal panel lists the goal's branches (#2924 retired the checklist): title, then a PR pill or branch chip.
+const BRANCHES = {
+  g1: [{ t:'Upgrade router to 7', pr:'#4121', st:'ok' }, { t:'Upgrade queue client to 3', pr:'#4125', st:'fail' }, { t:'Upgrade validator to 4', chip:'cez/validator-4', working:true }],
+  g2: [{ t:'Changelog draft for the next release', pr:'#4130', st:'ok' }, { t:'Fix the flaky upload retry test', chip:'cez/upload-retry', working:true }],
+}
+const CLOSED = { g1: 4, g2: 6 }
+// A converter is an ordinary task filed under the routine's goal, so it shows as one of its branches.
+const converterBranch = (x) => {
+  const s = st(x.id)
+  if (s.status === 'analysing') return { t:`Make “${x.name}” cheaper`, chip:`cez/cheaper-${x.id}`, working:true, conv:x.id }
+  if (s.status === 'waitfile') return { t:`Make “${x.name}” cheaper`, pr:x.p.files[0].pr, st:'open', conv:x.id }
+  if (s.status === 'proposal' || s.status === 'approve') return { t:`Make “${x.name}” cheaper`, chip:`cez/cheaper-${x.id}`, done:true, conv:x.id }
+  return null
 }
 const needsYou = (x) => { const s = st(x.id); return ['proposal', 'approve', 'waitfile'].includes(s.status) || (s.status === 'applied' && x.failing && s.fail.slice(-3).every(Boolean)) }
 function stateLine(x) {
@@ -503,19 +531,29 @@ function sheet(x) {
     <div class="sec" style="margin-top:14px"><b>Runs</b></div>${runs}
     <details><summary>More settings</summary><pre>${esc(x.prompt)}</pre></details></aside>`
 }
+function branchRow(b) {
+  const pill = b.pr ? `<span class="prpill ${b.st || 'open'}">${b.st === 'fail' ? '⊗' : '⊙'} ${esc(b.pr)}</span>` : `<span class="bchip">⑂ ${esc(b.chip)}</span>`
+  return `<div class="brow ${b.working ? 'dim' : ''}" ${b.conv ? `data-act="openbranch" data-id="${b.conv}"` : ''}><div class="bt">${esc(b.t)}</div><div class="bm">${pill}${b.working ? '<span class="wk"><i></i>Working</span>' : b.done ? '<span class="soft">Proposal filed on the routine</span>' : ''}</div></div>`
+}
 function goalView(g) {
   const log = S.chat[g.id] || []
   const list = R.filter((x) => x.goal === g.id)
   const thread = THREAD[g.id].map(([who, text]) => `<div class="msg ${who}">${who === 'mgr' ? '<div class="who">Manager</div>' : ''}${esc(text)}</div>`).join('')
   const dyn = log.map((m) => m.card ? `<div class="msg mgr" style="max-width:100%;width:100%"><div class="who">Manager</div>${chatCard(BY[m.card])}</div>` : `<div class="msg ${m.who}">${m.who === 'mgr' ? '<div class="who">Manager</div>' : ''}${esc(m.text)}</div>`).join('')
-  const center = `<section class="center"><div class="thread"><div class="inner"><div class="banner">${NOTE[S.variant]}</div><h1>${esc(g.name)}</h1>${thread}${dyn}</div></div>
-    <div class="composer"><div class="inner"><input id="chatin" placeholder="${S.variant === 'B' ? 'Ask this goal… try “make the nightly audit cheaper”' : 'Message this goal'}"><button class="btn" data-act="chatsend">Send</button></div></div></section>`
-  const panel = `<aside class="gpanel" aria-label="Checklist and tasks of this goal"><div class="scroll">
-    <div class="sec"><b>Checklist</b>${CHECKLIST[g.id].length}</div>${CHECKLIST[g.id].map(([t, m, done]) => `<div class="citem"><span class="box ${done ? 'done' : ''}">${done ? '✓' : ''}</span><span style="flex:1">${esc(t)}</span><span class="soft">${esc(m)}</span></div>`).join('')}
-    <div class="sec" style="margin-top:14px"><b>Tasks</b>3 running</div><div class="meta">web-app · upgrade router to 7<br>api · upgrade validator to 4<br>worker · upgrade queue client to 3</div></div>
-    <div class="dock"><div class="sec"><b>Routines</b>${list.length}<span class="spacer"></span><button class="link" data-act="noop">+ Routine</button></div>${list.map(routineRow).join('')}</div>
-    <div class="foot">All tasks</div></aside>`
-  return center + panel
+  const waits = list.some((x) => st(x.id).status === 'approve' || st(x.id).status === 'waitfile')
+  const jump = list.length ? (waits ? 'A routine waits for your approval' : `Runs ${list[0].when.toLowerCase()}`) : ''
+  const header = `<header class="ghead"><div class="crumb">${list.length ? `<button class="link quiet" title="${esc(jump)}. Show its routine" data-act="jump">↻</button>` : '◎'} Widget shop</div>
+    <div class="htitle"><h1>${esc(g.name)}</h1><span class="spacer"></span>
+    <span class="menu"><button class="icon" aria-label="Goal menu" data-act="gmenu">⋯</button>${menu === 'goal' ? `<div class="menu-pop"><button data-act="noop">Add routine</button><button data-act="noop">Add an existing routine…</button><button data-act="noop">Goal color</button><button data-act="noop">Mark goal as done</button></div>` : ''}</span>
+    <button class="icon" title="Goal settings" data-act="noop">⚙</button><button class="icon" title="${S.hidePanel ? 'Show' : 'Hide'} the branches" aria-pressed="${!S.hidePanel}" data-act="panel">▥</button></div></header>`
+  const center = `<section class="center"><div class="thread"><div class="inner"><div class="banner">${NOTE[S.variant]}</div>${thread}${dyn}</div></div>
+    <div class="composer"><div class="inner"><input id="chatin" placeholder="${S.variant === 'B' ? 'Ask this goal… try “make the nightly audit cheaper”' : 'Message this goal'}"><button class="ghost" data-act="noop">Options</button><button class="btn" data-act="chatsend">Send</button></div></div></section>`
+  const conv = list.map(converterBranch).filter(Boolean)
+  const panel = S.hidePanel ? '' : `<aside class="gpanel" aria-label="Branches of this goal"><div class="scroll">
+    ${[...conv, ...BRANCHES[g.id]].map(branchRow).join('')}<div class="closed"><span>Closed</span><span class="spacer"></span><span class="soft">${CLOSED[g.id]} ⌄</span></div></div>
+    <div class="dock"><div class="sec"><b>Routines</b>${list.length}<span class="spacer"></span><button class="link quiet" data-act="noop">+ Routine</button></div>${list.map(routineRow).join('')}</div>
+    <div class="foot"><span>See all tasks</span><span class="spacer"></span>›</div></aside>`
+  return `<div class="goalpage">${header}<div class="gbody ${S.hidePanel ? 'nopanel' : ''}">${center}${panel}</div></div>`
 }
 function routinesView() {
   const groups = [...GOALS.map((g) => [g.name, R.filter((x) => x.goal === g.id)]), ['Not in a goal yet', R.filter((x) => !x.goal)]]
@@ -524,7 +562,7 @@ function routinesView() {
     ${groups.map(([n, l]) => `<div class="sec" style="margin-top:12px"><b>${esc(n)}</b>${l.length}</div><div class="grid2">${l.map(routineRow).join('')}</div>`).join('')}</div></div></section>`
 }
 const NOTE = {
-  A:'<b>A · Cost section in the routine sheet (recommended).</b> Goal panel › Routines › click a routine. Its sheet gains a Cost section with the action, the proposal, review and savings. Each card shows one status line.',
+  A:'<b>A · Cost section in the routine sheet (recommended).</b> Goal panel › Routines (pinned under the branches) › click a routine. Its sheet gains a Cost section with the action, the proposal, review and savings. Each card shows one status line.',
   B:'<b>B · Goal chat.</b> ⋯ › Make cheaper, or ask in the chat. The proposal and approval arrive as chat cards; the routine sheet only points here.',
   C:'<b>C · Savings review.</b> The Routines page ranks every routine by possible savings; Convert opens a guided dialog.',
 }
@@ -565,7 +603,7 @@ function render() {
   const attn = (gid) => R.filter((x) => x.goal === gid && needsYou(x)).length
   const look = R.filter(needsYou).length
   const side = `<div class="lbl">Workspaces</div><div class="ws on"><i></i>Widget shop</div><div class="tree">
-    ${GOALS.map((g) => `<button class="nav" aria-current="${S.view === 'goal' && S.goal === g.id}" data-act="goal" data-id="${g.id}"><span class="soft">◎</span> ${esc(g.name)}${attn(g.id) ? '<span class="adot"></span>' : ''}</button>`).join('')}
+    ${GOALS.map((g) => `<button class="nav" aria-current="${S.view === 'goal' && S.goal === g.id}" data-act="goal" data-id="${g.id}"><span class="soft">◎</span> <span class="${R.some((x) => x.goal === g.id && st(x.id).status === 'analysing') ? 'shimmer' : ''}">${esc(g.name)}</span></button>`).join('')}
     <button class="nav" data-act="noop"><span class="soft">✓</span> Done <small>2</small></button>
     <button class="nav" aria-current="${S.view === 'routines'}" data-act="routines"><span class="soft">↻</span> Routines${look ? `<span class="amber">${look} to look at</span>` : ''}</button></div>
     <div class="ws"><i style="background:#a77b5a"></i>Docs site</div><div class="ws"><i style="background:#5e6068"></i>Research lab</div>`
@@ -574,7 +612,7 @@ function render() {
   document.getElementById('app').innerHTML = `<div class="top"><div class="brand">cezar <span>· prototype: make a routine cheaper</span></div>
     <div class="seg" role="group" aria-label="Variant">${['A', 'B', 'C'].map((v) => `<button aria-pressed="${S.variant === v}" data-act="variant" data-v="${v}">${v} · ${{ A:'Routine sheet ★', B:'Goal chat', C:'Savings review' }[v]}</button>`).join('')}</div>
     <span class="spacer"></span><button class="ghost" data-act="theme">Theme: ${S.theme}</button><button class="ghost" data-act="reset">Reset demo</button></div>
-    <div class="shell ${S.view === 'routines' ? 'nopanel' : ''}"><nav class="sbar">${side}</nav>${body}</div>
+    <div class="shell"><nav class="sbar">${side}</nav>${body}</div>
     ${S.sheet && BY[S.sheet] ? sheet(BY[S.sheet]) : ''}${S.modal ? modal() : ''}${toastMsg ? `<div class="toast">${esc(toastMsg)}</div>` : ''}`
   const t = document.querySelector('.thread'); if (t && S.scrollEnd) { t.scrollTop = t.scrollHeight; S.scrollEnd = false }
 }
@@ -584,7 +622,7 @@ document.addEventListener('click', (e) => {
   if (!el) { if (menu) { menu = null; render() } return }
   if (el.dataset.act === 'close' && e.target.closest('[data-stop]') && el.classList.contains('overlay')) return
   const act = el.dataset.act, id = el.dataset.id, x = BY[id], s = id ? st(id) : null
-  if (act !== 'menu') menu = null
+  if (act !== 'menu' && act !== 'gmenu') menu = null
   if (act !== 'model') e.preventDefault()
   switch (act) {
     case 'variant': S.variant = el.dataset.v; S.sheet = null; S.view = S.variant === 'C' ? 'routines' : 'goal'; break
@@ -626,6 +664,10 @@ document.addEventListener('click', (e) => {
     case 'fix': s.status = 'analysing'; s.startedAt = Date.now(); s.replay = null; x.failing = false; s.fail = s.fail.map(() => 0); toast('A converter task is fixing the script with the last 3 errors'); tick(); return
     case 'modal': S.modal = id; if (s.status === 'agent' || s.status === 'reverted') { startConvert(id); return } break
     case 'nosignal': if (x.signal) s.noSignal = !s.noSignal; s.confirm = false; break
+    case 'gmenu': menu = menu === 'goal' ? null : 'goal'; save(); render(); return
+    case 'panel': S.hidePanel = !S.hidePanel; break
+    case 'jump': S.hidePanel = false; toast('Jumps to the goal’s Routines'); break
+    case 'openbranch': toast('Opens the converter’s branch beside the goal chat'); break
     case 'unit': s.unit = el.dataset.u; break
     case 'mtab': s.mtab = el.dataset.tab; break
     case 'opencard': s.open = !s.open; save(); return

@@ -35,8 +35,34 @@ One action, three entry points. They all lead to the same place: a new **Cost** 
 routine's existing sheet (`routine-detail.tsx`). The sheet opens on the right over the goal when you
 click a card in the goal panel's Routines dock, and over the Routines page (`routinePath`,
 `?routine=<id>`). The section sits between the On/Run now row and **Runs**. The path is: goal chat →
-goal panel (right) › Routines → routine card → sheet › Cost. The sidebar's **Routines** entry counts
-routines that need you ("2 to look at"), and a goal with one gets the attention dot.
+goal panel (right, under the branches) › Routines → routine card → sheet › Cost. The sidebar's
+**Routines** entry counts routines that need you ("2 to look at"). A ready proposal, a script
+waiting for approval and a failing script each count there. They go through the Routines page's own flags
+(`needItems`), and a ready proposal is a new flag there. The goal row itself gets no mark, because #2924 removed the sidebar attention dot on
+purpose.
+
+### Fit with the current goal page (#2924)
+
+#2924 rebuilt the goal page after this design started. These choices follow it:
+- **Layout.** A full-width goal header (crumb, title, goal ⋯, settings, a show or hide toggle for
+  the branches), the goal chat on the left, and a 320 px **branch list** on the right. The
+  checklist is retired. The Routines dock stays pinned under the branches, above **See all
+  tasks**, at most 45 % of the panel. Routine cards and the routine sheet are unchanged, so the
+  Cost section and the card's status line need no new component.
+- **The converter is a branch.** It is an ordinary task filed under the goal, so it appears in
+  the goal's branch list as *Make "Nightly dependency audit" cheaper*, with its branch chip and
+  **Working** while it reads. It folds under **Closed** after it files the proposal. When a long
+  script needs a repository file, the row shows that file's PR pill, which replaces a separate
+  "waiting for the file" link. Opening the row opens its branch beside the goal chat (Changes,
+  Terminal), so the user can read what it looked at. The Cost section's *the converter task*
+  link opens the same branch.
+- **Goal ⋯ menu.** It now holds the routine actions (Add routine, Add an existing routine…).
+  **Make cheaper** stays on the routine itself, because it is about one routine. A goal-level
+  "Make routines cheaper" item would be the C variant again.
+- **The goal icon's routine jump** (*"Runs every day at 03:00"*, or *"A routine waits for your
+  approval"*) already covers a converted script waiting for approval. No new header text is added.
+- **Working shimmer.** While a converter runs, the goal's sidebar title shimmers like any working
+  goal (`working-shimmer`), because a task of the goal is running.
 
 The Cost section always shows the routine's numbers: tokens this week, tokens per run and how often
 it found nothing to do. **Make cheaper…** appears only when cezar suspects a cheaper version exists.
@@ -74,7 +100,7 @@ the converter may only propose **slimmer prompt** or **keep as is**, and the act
 ## 2. The converter task
 
 - Started as a normal task in the routine's (first) project, filed under the routine's goal when
-  it has one, workflow `quick-task`, worktree on, **read-only intent**. It may write files only
+  it has one (so it shows as one of the goal's branches), workflow `quick-task`, worktree on, **read-only intent**. It may write files only
   in its own worktree (a script file, see § 6). It must not change the routine. Today any task
   may create, update or pause an automation (only enabling a script is refused to agents), and
   `x-cez-agent` carries just `task`, so the server cannot tell the converter apart. The CLI
