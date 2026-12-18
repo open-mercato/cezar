@@ -5332,6 +5332,7 @@ export class ManagerEngine {
         ...(effectiveModel ? { model: effectiveModel } : {}),
         ...(carried.effort ? { reasoningEffort: carried.effort } : {}),
         ...(dispatch ? { dispatch: {} } : {}),
+        ...(input.pr !== undefined ? { pr: input.pr } : {}),
         startedByManager: {
           id: scope.manager.id,
           name: scope.manager.name,
@@ -7735,7 +7736,9 @@ const PR_REF = String.raw`(?:\[\[pr:[^\]/\s]+\/(\d+)\]\]|https?:\/\/\S+?\/pull\/
 const onPr = (verbs: string) =>
   new RegExp(String.raw`\b(?:${verbs})\b\s+(?:[^\n.;]*?\b(?:on|for|to|of)\s+)?(?:the\s+)?${PR_REF}`, 'i');
 const FIX_VERBS = String.raw`fix(?:es|ed|ing)?|address(?:es|ed|ing)?|follow-?up|rebase(?:d|s|ing)?|resolve(?:s|d)?\s+(?:the\s+)?conflicts?|autofix`;
-const REVIEW_VERBS = String.raw`(?:re-?)?review(?:s|ed|ing)?`;
+// Not the noun in "Review comments/feedback on PR #12", which asks for a fix. "fixes" stays out:
+// "Re-review fixes on PR #12" is a review.
+const REVIEW_VERBS = String.raw`(?:re-?)?review(?:s|ed|ing)?\b(?!\s+(?:comments?|feedback|findings|notes)\b)`;
 const PR_FIX_TARGET_RE = onPr(FIX_VERBS);
 const PR_REVIEW_TARGET_RE = onPr(REVIEW_VERBS);
 // "Review" decides only as the verb leading a line ("Review the fix for PR #12"); as a noun
@@ -7767,18 +7770,19 @@ export function classifyPrTaskKind(
   pr?: number,
   readOnly = false,
 ): { kind: 'review' | 'fix'; prNumber: number } | undefined {
-  // A read-only manager can only review, whatever workflow it runs.
-  const review = readOnly || /review/i.test(workflowName);
+  // A review workflow's objective is the PR, so any reference in the head names it.
+  const reviewWorkflow = /review/i.test(workflowName);
   const firstLine = task.split(/\r?\n/, 1)[0] ?? '';
   const head = `${(title ?? '').slice(0, HEAD_LIMIT)}\n${firstLine.slice(0, HEAD_LIMIT)}`;
   const leadsWithReview = LEADING_REVIEW_RE.test(head);
-  if (pr !== undefined) return { kind: review || leadsWithReview ? 'review' : 'fix', prNumber: pr };
-  if (review) {
+  // A read-only manager can only review: readOnly sets the kind, never how the PR is found.
+  if (pr !== undefined) return { kind: readOnly || reviewWorkflow || leadsWithReview ? 'review' : 'fix', prNumber: pr };
+  if (reviewWorkflow) {
     const prNumber = refNumber(PR_REF_RE.exec(head));
     return prNumber === undefined ? undefined : { kind: 'review', prNumber };
   }
   const fix = leadsWithReview ? undefined : refNumber(PR_FIX_TARGET_RE.exec(head));
-  if (fix !== undefined) return { kind: 'fix', prNumber: fix };
+  if (fix !== undefined) return { kind: readOnly ? 'review' : 'fix', prNumber: fix };
   const reviewed = refNumber(PR_REVIEW_TARGET_RE.exec(head));
   return reviewed === undefined ? undefined : { kind: 'review', prNumber: reviewed };
 }

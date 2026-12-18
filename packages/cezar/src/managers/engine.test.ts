@@ -9319,6 +9319,32 @@ describe('ManagerEngine', () => {
       expect(requests.some((r) => r.path.includes('/runs/ro-7/'))).toBe(false);
     });
 
+    it('a --pr task records its PR, so the next fix request continues it while it is still queued', async () => {
+      const engine = withPrRuns([mkRun('queued-fix', { title: 'Handle the remaining edge cases', status: 'queued', markerRefs: { pr: 48 } })]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Handle one more edge case', pr: 49 })).toMatchObject({ runId: 'new-run' });
+      expect(requests.find((r) => r.path.endsWith('/runs') && r.method === 'POST')?.body).toMatchObject({ pr: 49 });
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Handle one more edge case', pr: 48 }))
+        .toMatchObject({ runId: 'queued-fix', continued: { kind: 'fix', prNumber: 48 } });
+    });
+
+    it('a failed merge-state lookup treats the PR as open and continues the task', async () => {
+      const engine = makeEngine({
+        projects: async () => [{ ...connected, runs: () => [fixFor(47)] }],
+        request: async (path, init) => {
+          requests.push({ path, method: init?.method ?? 'GET' });
+          if (path.includes('/merge-state')) return Response.json({ error: 'gh failed' }, { status: 502 });
+          if (path.endsWith('/runs')) return Response.json({ id: 'new-run' }, { status: 201 });
+          return Response.json({ ok: true });
+        },
+      });
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix findings on PR #47' }))
+        .toMatchObject({ runId: 'fix-47', continued: { kind: 'fix', prNumber: 47 } });
+      expect(requests.some((r) => r.path.includes('/merge-state'))).toBe(true);
+      expect(created()).toBe(false);
+    });
+
     it('--pr names the PR explicitly, the output says the task was continued, and --new forces a fresh task', async () => {
       const engine = withPrRuns([fixFor(44)]);
       const id = await create(engine);
@@ -9361,6 +9387,17 @@ describe('ManagerEngine', () => {
       expect(classifyPrTaskKind('quick-task', undefined, 'Code review fixes for PR #12')).toEqual({ kind: 'fix', prNumber: 12 });
       expect(classifyPrTaskKind('quick-task', undefined, 'Code review follow-up for PR #12')).toEqual({ kind: 'fix', prNumber: 12 });
       expect(classifyPrTaskKind('quick-task', 'Sorting', 'Please review PR #12')).toEqual({ kind: 'review', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Review comments on PR #12: apply them', 12)).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Review feedback: rename the helper', 12)).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Review findings on PR #12')).toBeUndefined();
+    });
+
+    it('a read-only manager sets only the kind, never how the PR is found', () => {
+      expect(classifyPrTaskKind('quick-task', 'Check whether PR #41 conflicts', 'Compare it with the sorting refactor', undefined, true)).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Check whether PR #41 conflicts with the sorting refactor', undefined, true)).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Review PR #41', undefined, true)).toEqual({ kind: 'review', prNumber: 41 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix findings on PR #41', undefined, true)).toEqual({ kind: 'review', prNumber: 41 });
+      expect(classifyPrTaskKind('review-pr', undefined, 'https://github.com/org/repo/pull/41', undefined, true)).toEqual({ kind: 'review', prNumber: 41 });
     });
   });
 });

@@ -6699,12 +6699,15 @@ export function createAppParts(deps: ServerDeps) {
       }
       if (variants > 1) {
         const runs = manager.startVariants(workflow, input, variants);
+        if (parsed.data.pr !== undefined) for (const variant of runs) store.applyMarkerRefs(variant.id, { pr: parsed.data.pr });
         // The entry points at the first variant — the thread the composer navigates to.
         const first = runs[0];
         if (parsed.data.todoId && first) await noteTodoStarted(dataDir, parsed.data.todoId, first.id);
         return c.json({ runs: runs.map(publicRunRecord) }, 201);
       }
       const run = manager.startRun(workflow, input);
+      // Recorded now, so a second request for the same PR finds this task before the agent declares it.
+      if (parsed.data.pr !== undefined) store.applyMarkerRefs(run.id, { pr: parsed.data.pr });
       if (parsed.data.todoId) await noteTodoStarted(dataDir, parsed.data.todoId, run.id);
       return c.json(publicRunRecord(store.getRun(run.id) ?? run), 201);
     })

@@ -266,6 +266,15 @@ describe('the managers routes', () => {
     expect(startRun.mock.calls[0]?.[1]).toMatchObject({ task: 'Fix the login', managerAgent: { note: expect.stringContaining('Agent chosen by manager') } });
   });
 
+  it('records a --pr task\'s PR on the run at creation, before the agent declares it', async () => {
+    startRun.mockImplementation((_workflow: unknown, input: { task: string }) =>
+      store.createRun({ id: 'run-pr', title: input.task, workflow: 'quick-task', task: input.task, steps: [] }));
+    const { id, connectedProjectIds: [projectId] } = await createManager();
+    const response = await request(`${BASE}/${id}/tasks`, { method: 'POST', body: { projectId, task: 'Handle the remaining edge cases', pr: 44 } });
+    expect(response.status).toBe(201);
+    expect(store.getRun('run-pr')).toMatchObject({ markerRefs: { pr: 44 }, prRefs: [expect.objectContaining({ number: 44, origin: 'marker' })] });
+  });
+
   it('only carries goal memory provenance into runs started under an owned goal', async () => {
     const body = { name: 'Documentation', instructions: '', projects: 'all', cronMinutes: 0 };
     const { id, connectedProjectIds: [projectId] } = await createManager(body);
