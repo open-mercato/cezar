@@ -50,7 +50,7 @@ function makeRun(id: string, tokensUsed: number, msg: string, createdAt: string)
     finishedAt: createdAt,
     tokensUsed,
     steps: [],
-    lastAssistantMessage: msg,
+    titleSummary: msg,
   } as unknown as RunRecord;
 }
 

@@ -31,8 +31,9 @@ export function runFoundNothing(run: RunRecord | undefined, log: AutomationLogRe
   if (log.result === 'nothing-to-do') return true;
   if (!run) return false;
   if (run.status === 'failed' || run.status === 'cancelled') return false;
-  if (run.prUrl || run.prNumber) return false;
-  const msg = (run.lastAssistantMessage ?? run.summary ?? '').trim();
+  if (run.pullRequestUrl || run.prNumber) return false;
+  if (run.diffStat && run.diffStat.files > 0) return false;
+  const msg = (run.titleSummary ?? log.reason ?? '').trim();
   if (msg && NOTHING_PHRASES.test(msg)) return true;
   return false;
 }

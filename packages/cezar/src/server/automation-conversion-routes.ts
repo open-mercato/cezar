@@ -142,7 +142,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const scriptFilesStatus: AutomationConversionScriptFileStatus[] = (proposal?.scriptFiles ?? []).map((file) =>
         inspectScriptFile(project.root, file.path, file.branch, {
           ...(converterRun?.prNumber ? { prNumber: converterRun.prNumber } : {}),
-          ...(converterRun?.prUrl ? { prUrl: converterRun.prUrl } : {}),
+          ...(converterRun?.pullRequestUrl ? { prUrl: converterRun.pullRequestUrl } : {}),
         }),
       );
 
@@ -195,7 +195,8 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           ...(run?.status ? { status: run.status } : {}),
           ...(run ? { tokensUsed: run.tokensUsed } : {}),
           ...(typeof run?.costUsd === 'number' ? { costUsd: run.costUsd } : {}),
-          ...(run?.lastAssistantMessage ?? run?.summary ? { finalMessage: run.lastAssistantMessage ?? run.summary } : {}),
+          ...(run?.titleSummary ?? row.reason ? { finalMessage: run?.titleSummary ?? row.reason } : {}),
+          ...(run?.diffStat ? { diffStat: `${run.diffStat.files} files (+${run.diffStat.adds} -${run.diffStat.dels})` } : {}),
           commands,
           ...(row.script?.verdict === 'failed' ? { scriptError: row.script.stderrTail ?? row.reason ?? `exit ${row.script.exitCode}` } : {}),
         };

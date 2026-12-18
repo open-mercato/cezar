@@ -12173,11 +12173,11 @@ export function createAppParts(deps: ServerDeps) {
         }
         const run = project.manager.startRun(workflow, {
           task: prompt,
-          title,
           ...(goalLink?.runner ? { runner: goalLink.runner as any } : automation.task.runner ? { runner: automation.task.runner } : {}),
           ...(goalLink?.model ? { model: goalLink.model } : automation.task.model ? { model: automation.task.model } : {}),
           ...(goalLink?.agentProfile ? { agentProfile: goalLink.agentProfile } : automation.task.agentProfile ? { agentProfile: automation.task.agentProfile } : {}),
         });
+        project.store.updateRun(run.id, { title });
         if (goalLink) {
           goalsStore.linkTask(goalLink.managerId, goalLink.goalId, { projectId: project.id, runId: run.id }, new Date().toISOString());
         }
