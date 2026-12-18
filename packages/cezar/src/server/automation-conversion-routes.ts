@@ -122,6 +122,9 @@ export function isConverterRequest(project: ProjectContext, runHeader: string | 
  * Conversion routes for making an agent routine cheaper (variant A).
  * Mounted under `/api/v1/p/:projectId` and `/api/v1` alongside `prepareAutomationRoutes`.
  */
+// Named so `createAppParts` references it instead of inlining the route table (TS7056).
+export type AutomationConversionApp = ReturnType<typeof automationConversionRoutes>;
+
 export function automationConversionRoutes(deps: AutomationConversionRouteDeps) {
   return new Hono<{ Variables: { project: ProjectContext } }>()
     .get('/automations/:id/proposal', async (c) => {
