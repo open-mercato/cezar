@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 
 import { getRun, getRunArtifacts, getRunChanges } from '@/api/client'
 import { useProjects } from '@/api/queries'
@@ -18,7 +18,13 @@ const PREFETCH_STALE_MS = 30_000
 /** Changes is a full `git diff`: only a pointer that rests on a row asks for it, not one sweeping past. */
 export const CHANGES_DWELL_MS = 150
 /** Shared by every row and chip: hovering the next one replaces the pending Changes prefetch. */
-let pendingChanges: number | undefined
+let pendingChanges: { timer: number; owner: object } | undefined
+
+/** The pointer left the row or chip (or focus did): its pending Changes prefetch never starts. */
+export function cancelBranchPrefetch(): void {
+  if (pendingChanges) window.clearTimeout(pendingChanges.timer)
+  pendingChanges = undefined
+}
 
 /**
  * Warm what opening a branch waits on, on hover or focus of its row or chip: the pane's chunk,
@@ -30,6 +36,11 @@ let pendingChanges: number | undefined
 export function usePrefetchBranch(): (task: { projectId: string; runId: string }) => void {
   const queryClient = useQueryClient()
   const bootProject = useProjects().data?.bootProject
+  // An unmounting row or chip takes its own pending prefetch with it, never another's.
+  const owner = useRef({})
+  useEffect(() => () => {
+    if (pendingChanges?.owner === owner.current) cancelBranchPrefetch()
+  }, [])
   return useCallback(({ projectId, runId }) => {
     void loadTaskWorkspace().catch(() => undefined)
     const scope = projectId === bootProject ? 'default' : projectId
@@ -44,10 +55,9 @@ export function usePrefetchBranch(): (task: { projectId: string; runId: string }
       staleTime: PREFETCH_STALE_MS,
       retry: false,
     })
-    window.clearTimeout(pendingChanges)
-    pendingChanges = undefined
+    cancelBranchPrefetch()
     if ((readBranchPane(runId) ?? 'changes') === 'changes') {
-      pendingChanges = window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
         pendingChanges = undefined
         void queryClient.prefetchQuery({
           queryKey: [scope, 'runs', 'changes', runId] as const,
@@ -56,6 +66,7 @@ export function usePrefetchBranch(): (task: { projectId: string; runId: string }
           retry: false,
         })
       }, CHANGES_DWELL_MS)
+      pendingChanges = { timer, owner: owner.current }
     }
   }, [queryClient, bootProject])
 }

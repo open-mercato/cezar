@@ -7,7 +7,7 @@ import { workspaceQueryKeys } from '@/api/queries'
 
 vi.mock('../task/chat-first-task', () => ({ ChatFirstTaskRoute: () => null }))
 
-const { CHANGES_DWELL_MS, usePrefetchBranch } = await import('./prefetch-branch')
+const { CHANGES_DWELL_MS, cancelBranchPrefetch, usePrefetchBranch } = await import('./prefetch-branch')
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -81,5 +81,25 @@ describe('usePrefetchBranch', () => {
     await waitFor(() => expect(urls).toHaveLength(2))
     expect(urls.some((url) => url.endsWith('/changes'))).toBe(false)
     localStorage.removeItem('cez-branch-pane:r3')
+  })
+
+  it.each([
+    ['the pointer leaves the row', (_: { unmount: () => void }) => cancelBranchPrefetch()],
+    ['the list unmounts', (hook: { unmount: () => void }) => hook.unmount()],
+  ])('never asks for the diff when %s before the dwell ends', async (_label, leave) => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/runs/')) urls.push(String(input))
+      return new Response(JSON.stringify({ id: 'r5' }), { headers: { 'content-type': 'application/json' } })
+    }))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(workspaceQueryKeys.projects, { bootProject: 'boot', projects: [] })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const hook = renderHook(() => usePrefetchBranch(), { wrapper })
+    act(() => hook.result.current({ projectId: 'alpha', runId: 'r5' }))
+    leave(hook)
+    await new Promise((resolve) => setTimeout(resolve, CHANGES_DWELL_MS + 100))
+    expect(urls.some((url) => url.endsWith('/changes'))).toBe(false)
+    expect(urls).toContain('/api/v1/p/alpha/runs/r5')
   })
 })
