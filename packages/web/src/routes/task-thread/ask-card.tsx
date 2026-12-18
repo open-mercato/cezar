@@ -1015,6 +1015,7 @@ function AskFormBody({
           disabled={delivery.isPending || blocked}
           onPick={pickFromPane}
           onClose={closePeek}
+          cardRef={card}
         />
       ) : null}
       {delivery.blockedBy === 'provider' ? (

@@ -904,3 +904,9 @@
     animation: none;
   }
 }
+
+/* A question card's asset pane (ask-asset-peek.tsx): the card's scroller makes room beside it on
+   desktop, as wide as the pane. The shell keeps its width, so it stays desktop. */
+[data-slot="main"][data-ask-pane-open] {
+  padding-right: clamp(360px, 40vw, 640px);
+}

@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeftIcon, FileTextIcon, XIcon } from 'lucide-react'
-import { useEffect } from 'react'
+import { useEffect, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router'
 
@@ -97,7 +97,8 @@ function AskPrChangesRow({ number, task }: { number: number; task: AskTaskRef | 
   return <a data-slot="ask-asset-row" href={`${repoBase}/pull/${number}/files`} target="_blank" rel="noreferrer" className={rowClass}>{content}</a>
 }
 
-const PANE_WIDTH = 'min(52vw, 880px)'
+// The pane is about 40% of the viewport, clamped (`w-[clamp(360px,40vw,640px)]`, mirrored by the
+// `[data-ask-pane-open]` rule in styles/index.css), so the page beside it keeps its desktop layout.
 
 export interface AskAssetPaneProps {
   target: Extract<AskAssetTarget, { kind: 'asset' }>
@@ -111,23 +112,26 @@ export interface AskAssetPaneProps {
   disabled?: boolean
   onPick: (label: string, view: string | undefined) => void
   onClose: () => void
+  /** The card: its scroller makes room for the pane on desktop. */
+  cardRef?: RefObject<HTMLElement | null> | undefined
 }
 
 /**
  * The asset beside the card (desktop) or over it (phone), with the current question's options in
  * its footer, so the user picks while looking. The card's picks are the same state.
  */
-export function AskAssetPane({ target, anchor, phone, step, header, options, disabled, onPick, onClose }: AskAssetPaneProps) {
+export function AskAssetPane({ target, anchor, phone, step, header, options, disabled, onPick, onClose, cardRef }: AskAssetPaneProps) {
   const theme = useResolvedTheme()
   const run = useTaskRun(target.task).data
-  // Beside, not over: the page makes room for the pane so the card stays in full view.
+  // Beside, not over: the card's own scroller makes room for the pane. Never the body or the shell:
+  // the shell measures its width to pick its phone layout, and a narrower shell went phone (#2924 smoke).
   useEffect(() => {
     if (phone) return
-    const body = document.body
-    const before = body.style.paddingRight
-    body.style.paddingRight = PANE_WIDTH
-    return () => { body.style.paddingRight = before }
-  }, [phone])
+    const scroller = cardRef?.current?.closest<HTMLElement>('[data-slot="main"]')
+    if (!scroller) return
+    scroller.setAttribute('data-ask-pane-open', '')
+    return () => scroller.removeAttribute('data-ask-pane-open')
+  }, [phone, cardRef])
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
     window.addEventListener('keydown', onKey)
@@ -186,7 +190,7 @@ export function AskAssetPane({ target, anchor, phone, step, header, options, dis
     </div>
   ) : (
     <aside aria-label={target.file} data-slot="ask-asset-pane"
-      className="fixed inset-y-0 right-0 z-40 flex w-[min(52vw,880px)] flex-col border-l border-border bg-background shadow-2xl">
+      className="fixed inset-y-0 right-0 z-40 flex w-[clamp(360px,40vw,640px)] flex-col border-l border-border bg-background shadow-2xl">
       <div className="flex min-w-0 items-center gap-2.5 border-b border-border px-3.5 py-2.5 text-label">
         <span className="min-w-0 truncate font-semibold text-foreground">{target.file}</span>
         {branch}

@@ -85,6 +85,17 @@ describe('question card asset row and pane', () => {
     expect(screen.getByRole('button', { name: /A: Two columns/, pressed: true })).toBeTruthy()
   })
 
+  it('on desktop the card’s scroller makes room for the pane, never the body or the shell', () => {
+    render(wrap(<main data-slot="main"><AskForm ask={layoutAsk} askingTask="proj-a/run-1" ownerId="o6" delivery={delivery()} asker="The agent is asking" /></main>))
+    const main = document.querySelector<HTMLElement>('main[data-slot="main"]')!
+    fireEvent.click(document.querySelector('[data-slot="ask-asset-row"]')!)
+    expect(document.querySelector('[data-slot="ask-asset-pane"]')).toBeTruthy()
+    expect(main.hasAttribute('data-ask-pane-open')).toBe(true)
+    expect(document.body.style.paddingRight).toBe('')
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(main.hasAttribute('data-ask-pane-open')).toBe(false)
+  })
+
   it('a card that names nothing guesses the newest page written before it asked', async () => {
     const ask = { id: 'flow-card', askedAt: '2026-01-03T00:00:00.000Z', questions: [{ header: 'Flow', question: 'Which flow should stay?', options: [{ label: 'One page' }, { label: 'Steps' }] }] }
     render(wrap(<AskForm ask={ask} askingTask="proj-a/run-1" ownerId="o2" delivery={delivery()} asker="The agent is asking" />))
