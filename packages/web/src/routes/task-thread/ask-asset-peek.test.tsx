@@ -118,6 +118,27 @@ describe('question card asset row and pane', () => {
     }
   })
 
+  it('a menu or dialog opened over the pane gets Esc first; the pane closes on the next (#2924 re-review)', () => {
+    render(wrap(<main data-slot="main"><AskForm ask={layoutAsk} askingTask="proj-a/run-1" ownerId="o8" delivery={delivery()} asker="The agent is asking" /></main>))
+    fireEvent.click(document.querySelector('[data-slot="ask-asset-row"]')!)
+    const pane = () => document.querySelector('[data-slot="ask-asset-pane"]')
+    for (const role of ['menu', 'alertdialog']) {
+      // What Radix does: the layer is portaled after the pane, takes focus, and listens on document.
+      const layer = Object.assign(document.createElement('div'), { tabIndex: -1 })
+      layer.setAttribute('role', role)
+      document.body.append(layer)
+      const layerEsc = vi.fn()
+      document.addEventListener('keydown', layerEsc)
+      fireEvent.keyDown(layer, { key: 'Escape' })
+      expect(layerEsc).toHaveBeenCalledTimes(1)
+      expect(pane()).toBeTruthy()
+      document.removeEventListener('keydown', layerEsc)
+      layer.remove()
+    }
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(pane()).toBeNull()
+  })
+
   it('keeps the card column where it was: only the pane\'s room narrows it, nothing slides under the bare footer', () => {
     render(wrap(<main data-slot="main"><AskForm ask={layoutAsk} askingTask="proj-a/run-1" ownerId="o6" delivery={delivery()} asker="The agent is asking" /></main>))
     const main = document.querySelector<HTMLElement>('main[data-slot="main"]')!

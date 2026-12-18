@@ -158,9 +158,11 @@ export function AskAssetPane({ target, anchor, phone, step, header, options, dis
   }, [phone, cardRef])
   useEffect(() => {
     // Capture phase, so this Esc is claimed before the branch pane's own Esc closes the branch;
-    // never while typing, and never an Esc something else already handled.
+    // never while typing, never an Esc something else already handled, and never while a menu or
+    // dialog opened over the pane (portaled after it) has the keyboard: that layer closes first.
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || isEditableTarget(event.target)) return
+      if (layerAbovePane()) return
       event.preventDefault()
       event.stopPropagation()
       onClose()
@@ -239,4 +241,14 @@ export function AskAssetPane({ target, anchor, phone, step, header, options, dis
     </aside>
   )
   return createPortal(pane, document.body)
+}
+
+const LAYER = '[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"]'
+
+/** A menu or dialog opened after the pane (a later portal), outside it. */
+function layerAbovePane(): boolean {
+  const pane = document.querySelector('[data-slot="ask-asset-pane"]')
+  if (!pane) return false
+  return [...document.querySelectorAll(LAYER)].some((layer) =>
+    layer !== pane && !pane.contains(layer) && (pane.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
 }
