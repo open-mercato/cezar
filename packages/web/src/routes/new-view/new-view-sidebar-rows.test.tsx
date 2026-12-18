@@ -1,5 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, fireEvent, render as rtlRender, waitFor } from '@testing-library/react'
+import type { ReactElement } from 'react'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,13 +10,20 @@ import { createQueryClient } from '@/api/query-client'
 import { managerFixture } from '@/routes/manager/manager-fixtures'
 
 import type { ShellGoal } from './goals-source'
-import { GoalRow, SubRow, WorkspaceRow } from './new-view-sidebar'
+import { archivedGoalToast, GoalRow, SubRow, WorkspaceRow } from './new-view-sidebar'
 import { SUB_ROW_SIZE } from './sidebar-density'
 
-const archive = vi.hoisted(() => ({ mutate: vi.fn(), isPending: false }))
+const archive = vi.hoisted(() => ({ mutateAsync: vi.fn(), isPending: false }))
+const undo = vi.hoisted(() => ({ mutateAsync: vi.fn(), isPending: false }))
+const toastSpy = vi.hoisted(() => vi.fn())
 vi.mock('./goal/goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useMarkGoalDone: () => archive,
+  useUndoGoalDone: () => undo,
+}))
+vi.mock('@/components/ui/toaster', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  toast: toastSpy,
 }))
 
 beforeEach(() => {
@@ -24,10 +32,16 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
-  archive.mutate.mockClear()
+  archive.mutateAsync.mockReset().mockResolvedValue({ pausedRoutineIds: [] })
+  undo.mutateAsync.mockReset().mockResolvedValue({})
+  toastSpy.mockClear()
 })
 
 const workspace = managerFixture({ id: 'w1', name: 'Delivery' })
+
+// GoalRow reads the cached goal list and routines at click time, so every render gets a client.
+const render = (ui: ReactElement, client = createQueryClient()) =>
+  rtlRender(ui, { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> })
 
 const goal: ShellGoal = { id: 'g1', title: 'Ship the widget', kind: 'one-off', done: false, hasOpenCard: false, attentionReason: null, unread: false }
 
@@ -76,8 +90,32 @@ describe('sidebar goal rows', () => {
     )
     fireEvent.click(container.querySelector('[data-slot="goal-row-archive"]')!)
     expect(pathname).toBe('/elsewhere')
-    expect(archive.mutate).toHaveBeenCalledTimes(1)
-    expect(archive.mutate.mock.calls[0]![0]).toBeUndefined()
+    expect(archive.mutateAsync).toHaveBeenCalledTimes(1)
+    expect(archive.mutateAsync.mock.calls[0]![0]).toBeUndefined()
+  })
+
+  it('names the open branches, the paused routines, and offers an Undo back to the prior status', async () => {
+    const client = createQueryClient()
+    client.setQueryData(goalQueryKeys.list('w1'), {
+      goals: [{ id: 'g1', title: 'Ship the widget', kind: 'once', status: 'paused', activeTaskCount: 1, waitingTaskCount: 0 }],
+      checklistTasks: { g1: [{ projectId: 'p1', runId: 'r1', title: 'Sample branch', branch: 'cez/sample', taskState: 'in_progress' }] },
+    })
+    client.setQueryData(goalQueryKeys.routines('w1'), { routines: [{ id: 'job:j1', name: 'Nightly sample' }] })
+    archive.mutateAsync.mockResolvedValue({ pausedRoutineIds: ['job:j1'] })
+    const { container } = render(<MemoryRouter><GoalRow goal={goal} workspace={workspace} to="/goal" current={false} dense={false} /></MemoryRouter>, client)
+    fireEvent.click(container.querySelector('[data-slot="goal-row-archive"]')!)
+    expect(archive.mutateAsync.mock.calls[0]![0]).toEqual(['Sample branch'])
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledTimes(1))
+    const [message, opts] = toastSpy.mock.calls[0]! as [string, { action: { label: string; onClick: () => void } }]
+    expect(message).toBe('Goal archived. It is under Done. Paused “Nightly sample”.')
+    expect(opts.action.label).toBe('Undo')
+    opts.action.onClick()
+    expect(undo.mutateAsync.mock.calls[0]![0]).toBe('paused')
+  })
+
+  it('says how many routines it paused when their names are not cached', () => {
+    expect(archivedGoalToast([], new Map())).toBe('Goal archived. It is under Done.')
+    expect(archivedGoalToast(['job:a', 'job:b'], new Map([['job:a', 'Sample']]))).toBe('Goal archived. It is under Done. Paused 2 routines.')
   })
 
   it('offers no archive on Quick tasks', () => {

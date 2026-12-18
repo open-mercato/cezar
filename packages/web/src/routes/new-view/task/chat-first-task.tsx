@@ -130,7 +130,7 @@ export function ChatFirstTask({
       const value = typeof next === 'function' ? next(current) : next
       return value === null && branch ? current : value
     })
-  }, [branch, phone])
+  }, [branch])
   // A deep link that changes under the mounted page (the URL moved to /changes) opens its pane.
   const linked = useRef(deepLinkView)
   if (linked.current !== deepLinkView) {

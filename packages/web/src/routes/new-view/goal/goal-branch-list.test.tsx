@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { GoalTask } from './goal-data'
 import { branchNeed } from './goal-branch-action'
 import { GoalBranchList, groupGoalBranches, openGoalBranches } from './goal-branch-list'
-import { branchDeleteText, branchMenuEntries, markOpeningPr } from './goal-branch-menu'
+import { branchDeleteText, branchMenuEntries, markOpeningPr, useOpeningPr } from './goal-branch-menu'
 
 const mocks = vi.hoisted(() => ({
   archive: vi.fn(),
@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   deleteTaskRun: vi.fn(),
   send: vi.fn(),
   terminal: false,
-  getRunTerminal: vi.fn(),
+  getBusyTerminals: vi.fn(),
   askArgs: vi.fn(),
   toast: vi.fn(),
 }))
@@ -30,7 +30,7 @@ vi.mock('@/api/client', async (importOriginal) => ({
   cancelProjectRun: mocks.cancel,
   getRun: mocks.getRun,
   getConfig: mocks.getConfig,
-  getRunTerminal: mocks.getRunTerminal,
+  getBusyTerminals: mocks.getBusyTerminals,
 }))
 vi.mock('@/api/queries', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/queries')>()),
@@ -59,7 +59,7 @@ beforeEach(() => {
   mocks.terminal = false
   mocks.askArgs.mockReset()
   mocks.toast.mockReset()
-  mocks.getRunTerminal.mockReset().mockResolvedValue({ available: true, sessions: [] })
+  mocks.getBusyTerminals.mockReset().mockResolvedValue({ runIds: [] })
 })
 afterEach(cleanup)
 
@@ -80,34 +80,29 @@ const openMenu = async (row: HTMLElement) => {
 describe('GoalBranchList (item-879fef)', () => {
   it('dots a branch whose terminal runs a command, read from its own project (item-7bc3d4)', async () => {
     mocks.terminal = true
-    mocks.getRunTerminal.mockImplementation(async (runId: string) => ({
-      available: true,
-      sessions: runId === 'dev' ? [{ id: 't', runId, exitCode: null, label: 'yarn dev', busy: true }] : [{ id: 't', runId, exitCode: null, label: 'Terminal 1', busy: false }],
-    }))
+    mocks.getBusyTerminals.mockImplementation(async (projectId: string) => ({ runIds: projectId === 'beta' ? ['dev'] : [] }))
     renderList([task('dev', { branch: 'cez/dev', projectId: 'beta', hasBranchChanges: true }), task('quiet', { branch: 'cez/quiet', hasBranchChanges: true })])
     await waitFor(() => expect(document.querySelectorAll('[data-slot="goal-branch-terminal-dot"]')).toHaveLength(1))
     const rows = document.querySelectorAll<HTMLElement>('[data-slot="goal-branch-row"]')
     const dotted = [...rows].find((row) => row.querySelector('[data-slot="goal-branch-terminal-dot"]'))!
     expect(dotted.textContent).toContain('Task dev')
-    expect(mocks.getRunTerminal).toHaveBeenCalledWith('dev', 'beta')
+    expect(mocks.getBusyTerminals.mock.calls.map(([projectId]) => projectId).sort()).toEqual(['alpha', 'beta'])
   })
 
-  it('reads no terminal for a folded Closed branch, so a long Closed list costs no requests (#2924 loading)', async () => {
+  it('reads busy terminals once per project, however many branches it lists (#2924 loading)', async () => {
     mocks.terminal = true
-    renderList(
-      [task('live', { branch: 'cez/live', hasBranchChanges: true, prNumber: 7 }), task('gone', { branch: 'cez/gone', hasBranchChanges: true, prNumber: 8, status: 'done', taskState: 'done' })],
-      undefined,
-      { prStatuses: new Map([['alpha#8', 'merged']]) },
-    )
-    await waitFor(() => expect(mocks.getRunTerminal).toHaveBeenCalledWith('live', 'alpha'))
-    expect(mocks.getRunTerminal).not.toHaveBeenCalledWith('gone', 'alpha')
-    fireEvent.click(document.querySelector('[data-slot="goal-branches-closed-toggle"]')!)
-    await waitFor(() => expect(mocks.getRunTerminal).toHaveBeenCalledWith('gone', 'alpha'))
+    renderList([
+      task('one', { branch: 'cez/one', hasBranchChanges: true }),
+      task('two', { branch: 'cez/two', hasBranchChanges: true }),
+      task('three', { branch: 'cez/three', hasBranchChanges: true }),
+    ])
+    await waitFor(() => expect(mocks.getBusyTerminals).toHaveBeenCalledWith('alpha'))
+    expect(mocks.getBusyTerminals).toHaveBeenCalledTimes(1)
   })
 
   it('reads no terminal where the host has none', () => {
     renderList([task('dev', { branch: 'cez/dev' })])
-    expect(mocks.getRunTerminal).not.toHaveBeenCalled()
+    expect(mocks.getBusyTerminals).not.toHaveBeenCalled()
   })
 
   it('lists one row per task branch, newest first; the PR on its own line; no line counts', () => {
@@ -255,6 +250,15 @@ describe('GoalBranchList (item-879fef)', () => {
     expect(row.querySelector('[data-slot="goal-branch-opening-pr"]')?.textContent).toBe('Opening PR…')
     await waitFor(() => expect(row.querySelector('[data-slot="goal-branch-opening-pr"]')).toBeNull(), { timeout: 2_000 })
     expect(row.querySelector('[data-slot="goal-branch-ref"]')?.textContent).toBe('cez/nopr-idle')
+  })
+
+  it('Opening PR… ends for every reader once one of them sees the PR (#2924 review)', async () => {
+    const before = { projectId: 'alpha', runId: 'nopr-landed' }
+    markOpeningPr(before)
+    const stale = renderHook(() => useOpeningPr(before))
+    expect(stale.result.current).toBe(true)
+    await act(async () => { renderHook(() => useOpeningPr({ ...before, prNumber: 12 })) })
+    expect(stale.result.current).toBe(false)
   })
 
   it('a finished task archives by its own project and leaves the open branch', async () => {

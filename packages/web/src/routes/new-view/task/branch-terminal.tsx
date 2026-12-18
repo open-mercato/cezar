@@ -1,7 +1,8 @@
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { TerminalIcon } from 'lucide-react'
+import { useMemo } from 'react'
 
-import { getRunTerminal } from '@/api/client'
+import { getBusyTerminals, getRunTerminal } from '@/api/client'
 import { useHealth } from '@/api/queries'
 import type { TerminalState } from '@open-mercato/cezar-api-client'
 
@@ -12,6 +13,7 @@ const STATUS_REFRESH_MS = 5_000
 const DOTS_REFRESH_MS = 10_000
 
 const terminalKey = (projectId: string, runId: string) => ['branch-terminal', projectId, runId] as const
+const busyTerminalsKey = (projectId: string) => ['busy-terminals', projectId] as const
 
 /** The running command of a branch's shells, null when they are idle or unknown. */
 export function runningCommand(state: TerminalState | undefined): string | null {
@@ -57,17 +59,19 @@ export function TerminalStatusBar({ projectId, runId, onOpen }: { projectId: str
   )
 }
 
-/** The branches (`projectId/runId`) whose terminal has a command running: their rows get a dot. */
+/** The branches (`projectId/runId`) whose terminal has a command running: their rows get a dot.
+ *  One read per project (`GET /terminals/busy`, one `ps`), however many rows the list shows. */
 export function useBusyTerminals(branches: ReadonlyArray<{ projectId: string; runId: string }>): ReadonlySet<string> {
   const allowed = useHealth().data?.capabilities?.terminal === true
+  const projectIds = useMemo(() => [...new Set(branches.map((branch) => branch.projectId))].sort(), [branches])
   return useQueries({
-    queries: branches.map((branch) => ({
-      queryKey: terminalKey(branch.projectId, branch.runId),
-      queryFn: () => getRunTerminal(branch.runId, branch.projectId),
+    queries: projectIds.map((projectId) => ({
+      queryKey: busyTerminalsKey(projectId),
+      queryFn: () => getBusyTerminals(projectId),
       enabled: allowed,
       refetchInterval: DOTS_REFRESH_MS,
       retry: false,
     })),
-    combine: (results) => new Set(results.flatMap((result, index) => (runningCommand(result.data) ? [`${branches[index]!.projectId}/${branches[index]!.runId}`] : []))),
+    combine: (results) => new Set(results.flatMap((result, index) => (result.data?.runIds ?? []).map((runId) => `${projectIds[index]!}/${runId}`))),
   })
 }

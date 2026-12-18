@@ -18,6 +18,8 @@ import {
   markGoalDone,
   mergeGoal,
   moveGoalToWorkspace,
+  pauseGoal,
+  resumeGoal,
   sendGoalMessage,
   undoMoveGoal,
   updateGoal,
@@ -109,6 +111,12 @@ function useGoalWrite<I, O = unknown>(managerId: string, goalId: string, fn: (in
 export function useMarkGoalDone(managerId: string, goalId: string) {
   return useGoalWrite<readonly string[] | undefined>(managerId, goalId, (openBranches) =>
     markGoalDone(managerId, goalId, openBranches))
+}
+
+/** Undo a mark done: back to the status it had; a reopen turns on again the routines it paused. */
+export function useUndoGoalDone(managerId: string, goalId: string) {
+  return useGoalWrite<'active' | 'paused'>(managerId, goalId, (status) =>
+    status === 'paused' ? pauseGoal(managerId, goalId) : resumeGoal(managerId, goalId, { resumeRoutines: true }))
 }
 
 export function useGoalCompletionDecision(managerId: string, goalId: string) {

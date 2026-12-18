@@ -18,6 +18,7 @@ import type {
   TerminalOutput,
   TerminalSession,
   TerminalState,
+  TerminalsBusyResponse,
   WorkspaceLayouts,
   WorkspaceLayoutsResponse,
 } from '@open-mercato/cezar-api-client'
@@ -3456,6 +3457,14 @@ export async function getRunTerminal(id: string, projectScope = queryScope()): P
       param: { projectId: projectScope, id: encodeURIComponent(id) },
     }),
     runPath(id, '/terminal'),
+  )
+}
+
+/** The project's tasks whose terminal has a command running (the branch list's dots). */
+export async function getBusyTerminals(projectScope = queryScope()): Promise<TerminalsBusyResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].terminals.busy.$get({ param: { projectId: projectScope } }),
+    '/terminals/busy',
   )
 }
 

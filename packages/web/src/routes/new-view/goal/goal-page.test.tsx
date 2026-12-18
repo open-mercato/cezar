@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   goalProjects: [] as Array<{ id: string; name: string }>,
   goalRoutineWhen: 'Every hour',
   markDone: vi.fn(),
+  branchSeen: [] as unknown[],
 }))
 
 const goal = { id: 'g1', title: 'Ship it', status: 'active', kind: 'one-off', routineRefs: [], effectiveMergeProposals: 'card' } as unknown as GoalSummary
@@ -49,6 +50,7 @@ vi.mock('@/lib/scroll-within', async (importOriginal) => {
 })
 vi.mock('../new-view-shell', () => ({
   useNewViewPhone: () => mocks.phone,
+  useInNewViewShell: () => true,
   NewViewPage: ({ title, subtitle, leading, actions, children, hideHeader }: { title?: ReactNode; subtitle?: ReactNode; leading?: ReactNode; actions?: ReactNode; children?: ReactNode; hideHeader?: boolean }) => <div>{hideHeader ? null : <><span data-slot="page-leading">{leading}</span><h1>{title}</h1>{subtitle}{actions}</>}{children}</div>,
 }))
 vi.mock('./goal-data', async (importOriginal) => ({
@@ -100,11 +102,13 @@ vi.mock('./goal-reply', () => ({
   ),
   isMergeDecision: () => false, useGoalDecisions: () => ({ decisions: mocks.decisions, merges: [] }) }))
 vi.mock('./goal-task-view', () => ({
-  GoalTaskView: ({ backTo, backText = 'Back to the goal’s chat', onBack, otherGoals, onMoveToGoal, workspace, trail }: ComponentProps<typeof import('./goal-task-view').GoalTaskView>) => (
+  GoalTaskView: ({ backTo, backText = 'Back to the goal’s chat', onBack, otherGoals, onMoveToGoal, workspace, trail, headerActions, branch }: ComponentProps<typeof import('./goal-task-view').GoalTaskView>) => (
     <div data-workspace-avatar={workspace?.avatar}>
       {onBack ? <button type="button" onClick={onBack}>{backText}</button> : <Link to={backTo}>{backText}</Link>}
       <p>The task view</p>
       {trail}
+      <div data-slot="test-header-actions">{headerActions}</div>
+      <div data-slot="test-branch-menu">{mocks.branchSeen.push(branch) > 0 ? branch?.menu : null}</div>
       {otherGoals?.length ? (
         <div data-slot="goal-task-move">
           {otherGoals.map((g) => <button key={g.id} type="button" onClick={() => onMoveToGoal?.(g.id)}>Move to {g.title}</button>)}
@@ -158,6 +162,7 @@ vi.mock('../routines-source', async (importOriginal) => ({
   useRoutineActions: () => ({ busy: false, setOn: vi.fn(), runNow: vi.fn(), remove: vi.fn(), edit: vi.fn() }),
 }))
 vi.mock('@/routes/manager/manager-activity', () => ({ useManagerActivityActions: () => ({ reactivate: vi.fn(), dialog: null }) }))
+vi.mock('../task-hand-off', () => ({ TaskHandOffButton: () => <button type="button" data-slot="test-hand-off">Hand off</button> }))
 
 import { HOLD_RELEASE_MS, type ChatComposerBinding } from '@/components/composer/held-draft'
 import { forgetWorkspaceDrafts } from '@/lib/chat-drafts'
@@ -662,6 +667,42 @@ describe('GoalPage on a phone', () => {
     expect(screen.queryByText('The task view')).toBeNull()
     if (phone) expect(screen.getByText('Workspace goals')).toBeTruthy()
     else expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
+  })
+
+  it.each([false, true])('shows the open branch’s Hand off once: in its strip on desktop, in the top bar on a phone (phone: %s)', (phone) => {
+    mocks.phone = phone
+    const page = <GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1/tasks/alpha/r1']}>
+          <Routes><Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={page} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(document.querySelectorAll('[data-slot="test-header-actions"] [data-slot="test-hand-off"]')).toHaveLength(1)
+    expect(document.querySelectorAll('[data-slot="test-branch-menu"] [data-slot="test-hand-off"]')).toHaveLength(phone ? 0 : 1)
+    expect(document.querySelector('[data-slot="test-branch-menu"]')!.children.length).toBeGreaterThan(0)
+  })
+
+  it('keeps the open branch’s context value one object across page renders (a streamed chat update)', () => {
+    mocks.phone = false
+    mocks.branchSeen.length = 0
+    // The query cache shares structure between renders; the mocked list must too.
+    mocks.listGoals = [goal, otherGoal]
+    const tree = () => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1/tasks/alpha/r1']}>
+          <Routes><Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={<GoalPage manager={manager} goalId="g1" back={back} />} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+    const manager = managerFixture({ id: 'ws' })
+    const back = { to: '/ws/ws', label: 'Back' }
+    const { rerender } = render(tree())
+    rerender(tree())
+    expect(mocks.branchSeen.length).toBeGreaterThan(1)
+    expect(new Set(mocks.branchSeen).size).toBe(1)
   })
 
   it('an open branch sits beside the goal chat, which hides to make room and comes back (item-879fef)', () => {

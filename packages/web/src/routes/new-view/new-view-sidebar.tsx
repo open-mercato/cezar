@@ -18,6 +18,9 @@ import { GoalIcon } from './goal-icon'
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router'
 
+import { useQueryClient } from '@tanstack/react-query'
+
+import { goalQueryKeys } from '@/api/goals'
 import { useManagers } from '@/api/managers'
 import {
   useHealth,
@@ -52,10 +55,11 @@ import { CEZAR_REPO_URL, formatStarCount } from '@/lib/star-promo'
 import type { Theme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
-import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { GoalListResponse, ManagerSummary, RoutinesResponse } from '@open-mercato/cezar-api-client'
 import { isQuickTasksGoal } from '@open-mercato/cezar-api-client'
 import { toast } from '@/components/ui/toaster'
-import { useMarkGoalDone } from './goal/goal-data'
+import { useMarkGoalDone, useUndoGoalDone } from './goal/goal-data'
+import { openGoalBranches } from './goal/goal-branch-list'
 
 import { useForYou } from './for-you'
 import { useWorkspaceGoals, type ShellGoal } from './goals-source'
@@ -266,7 +270,24 @@ function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: Man
 export function GoalRow({ goal, workspace, to, current, dense, onNavigate }: { goal: ShellGoal; workspace: ManagerSummary; to: string; current: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
   const workspaceId = workspace.id
   const flash = useSayFlashClass(workspaceId, goal.id)
+  const queryClient = useQueryClient()
   const archive = useMarkGoalDone(workspaceId, goal.id)
+  const undo = useUndoGoalDone(workspaceId, goal.id)
+  const doArchive = () => {
+    // Read from the cached list at click time, as the goal page's Mark done does (open branches noted).
+    const list = queryClient.getQueryData<GoalListResponse>(goalQueryKeys.list(workspaceId))
+    const before = list?.goals.find((entry) => entry.id === goal.id)?.status === 'paused' ? 'paused' : 'active'
+    const open = openGoalBranches(list?.checklistTasks?.[goal.id] ?? [])
+    const failed = (error: unknown) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' })
+    // Promises, not per-call callbacks: the row unmounts once the goal is done, and the Undo is clicked later still.
+    void archive.mutateAsync(open.length ? open : undefined).then((response) => {
+      const routines = queryClient.getQueryData<RoutinesResponse>(goalQueryKeys.routines(workspaceId))?.routines ?? []
+      const names = new Map(routines.map((routine) => [routine.id, routine.name]))
+      toast(archivedGoalToast(response.pausedRoutineIds, names), {
+        action: { label: 'Undo', onClick: () => void undo.mutateAsync(before).catch(failed) },
+      })
+    }, failed)
+  }
   return (
     <div className="group/row relative">
       <IconTooltip label={goal.attentionReason ?? `${goal.title} · ${goal.kind === 'recurring' ? 'recurring' : 'one-off'}`} side="right">
@@ -296,10 +317,7 @@ export function GoalRow({ goal, workspace, to, current, dense, onNavigate }: { g
             onClick={(event) => {
               event.preventDefault()
               event.stopPropagation()
-              archive.mutate(undefined, {
-                onSuccess: () => toast('Goal archived. It is under Done.'),
-                onError: (error) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }),
-              })
+              doArchive()
             }}
             className={cn(ROW_MENU, 'size-6 text-muted-foreground opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100')}
           >
@@ -309,6 +327,15 @@ export function GoalRow({ goal, workspace, to, current, dense, onNavigate }: { g
       )}
     </div>
   )
+}
+
+/** The archive toast, naming the routines it paused (by count when the routine list is not cached). */
+export function archivedGoalToast(pausedRoutineIds: readonly string[], routineNames: ReadonlyMap<string, string>): string {
+  const base = 'Goal archived. It is under Done.'
+  if (pausedRoutineIds.length === 0) return base
+  const names = pausedRoutineIds.map((id) => routineNames.get(id))
+  if (names.every((name): name is string => name !== undefined)) return `${base} Paused ${names.map((name) => `“${name}”`).join(', ')}.`
+  return `${base} Paused ${pausedRoutineIds.length} ${pausedRoutineIds.length === 1 ? 'routine' : 'routines'}.`
 }
 
 /** `needs`: something behind the row waits on the user (prototype `.grow-btn.is-need`): the row and its count read stronger. */

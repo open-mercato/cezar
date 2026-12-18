@@ -77,12 +77,13 @@ export function useOpeningPr(task: Pick<GoalTask, 'projectId' | 'runId' | 'prNum
     listeners.add(listener)
     return () => { listeners.delete(listener) }
   }, () => opening.get(key))
-  if (since === undefined) return false
-  if (task.prNumber !== undefined || Date.now() - since > OPENING_MS) {
-    opening.delete(key)
-    return false
-  }
-  return true
+  const hasPr = task.prNumber !== undefined
+  const { projectId, runId } = task
+  // The PR showed up: clear the mark outside render, so every row reading it hears (the timer ends a stale one).
+  useEffect(() => {
+    if (hasPr && since !== undefined) clearOpeningPr({ projectId, runId })
+  }, [hasPr, since, projectId, runId])
+  return since !== undefined && !hasPr && Date.now() - since <= OPENING_MS
 }
 
 // ---- the menu's model ----------------------------------------------------------------------------

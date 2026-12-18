@@ -95,6 +95,7 @@ import { GoalPrStatusesContext, useGoalTasks } from './goal-tasks'
 import { GoalCompletionHistory, isGoalCompletion } from './goal-completion'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
 import { TaskHandOffButton } from '../task-hand-off'
+import type { BranchMode } from '../task/branch-mode'
 import { GoalMemoryDialog } from '@/routes/manager/manager-memory'
 
 const safeDecode = (value: string) => {
@@ -509,6 +510,12 @@ export function writeGoalPanelChoice(workspaceId: string, goalId: string, keepOp
 }
 
 type GoalList = Extract<PhoneGoalList, { kind: 'tasks' }>
+type AskedSession = { projectId: string; runId: string; title: string }
+interface BranchActions {
+  moveBranch: (task: GoalTask, targetGoalId: string) => void
+  goToMessage: (messageId: string) => void
+  askAboutSession: (session: AskedSession) => void
+}
 type GoalLocationState = TaskFrom & Partial<GoalTaskListOrigin> & { phoneGoalList?: PhoneGoalList | null; phoneBranchesFrom?: boolean; settingsFromBranches?: boolean; toChatEnd?: boolean }
 const GOAL_LIST_SCROLLER = '[data-slot="goal-panel-scroll"], [data-slot="goal-list-scroll"]'
 
@@ -768,6 +775,34 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   // One shared `/workspace/activity` SSE connection for both the working line and the branch Sessions tab.
   // A store, not state: a live step re-renders its two readers, never this whole page.
   const activityFeeds = useTasksActivityStore(activeTasks)
+  // A branch row's ⋯ moves any task; only the open one takes the page along (item-879fef).
+  const openBranchTask = useMemo(
+    () => (taskProject && taskRun ? tasks.find((task) => task.projectId === taskProject && task.runId === taskRun) : undefined),
+    [tasks, taskProject, taskRun],
+  )
+  // The branch's callbacks read the latest render through this ref, so `branchMode` (a context value)
+  // stays one object while the chat streams and the branch pane does not re-render with it.
+  const branchActions = useRef<BranchActions | null>(null)
+  const onMoveBranch = useCallback((task: GoalTask, targetGoalId: string) => branchActions.current?.moveBranch(task, targetGoalId), [])
+  const onGoToMessage = useCallback((messageId: string) => branchActions.current?.goToMessage(messageId), [])
+  const onAskSession = useCallback((session: AskedSession) => branchActions.current?.askAboutSession(session), [])
+  const closeBranch = useCallback(() => void navigate(goalHref), [navigate, goalHref])
+  const branchMode = useMemo<BranchMode>(() => ({
+    onClose: closeBranch,
+    workspaceId: manager.id,
+    goalId,
+    activityFeeds,
+    onAskSession,
+    summary: openBranchTask,
+    // The open branch's ⋯ is its row's menu, reachable with the list collapsed (item-5a5a86).
+    // Hand off (#main) rides the strip's pinned end beside it; a phone has it in its top bar already.
+    ...(openBranchTask ? { menu: (
+      <>
+        {phone ? null : <TaskHandOffButton projectId={openBranchTask.projectId} runId={openBranchTask.runId} />}
+        <GoalBranchMenu task={openBranchTask} workspaceId={manager.id} goalId={goalId} open onClosed={closeBranch} otherGoals={otherActiveGoals} onMove={onMoveBranch} onGoToMessage={onGoToMessage} />
+      </>
+    ) } : {}),
+  }), [closeBranch, manager.id, goalId, activityFeeds, onAskSession, openBranchTask, phone, otherActiveGoals, onMoveBranch, onGoToMessage])
 
   if (detailLoading && !goal) return <GoalPageSkeleton back={back} panel={!phone} />
   const missingGoal = detail.isError && detail.error instanceof ApiError && detail.error.status === 404
@@ -908,8 +943,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       },
     )
   }
-  // A branch row's ⋯ moves any task; only the open one takes the page along (item-879fef).
-  const openBranchTask = openTask ? tasks.find((task) => task.projectId === openTask.projectId && task.runId === taskRun) : undefined
   const moveBranch = (task: GoalTask, targetGoalId: string) => {
     if (openTask && task.projectId === openTask.projectId && task.runId === taskRun) {
       doMoveTask(targetGoalId)
@@ -940,7 +973,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     else void navigate(`${location.pathname}${location.search}${hash}`, { replace: true, state: location.state })
   }
   // A Sessions tab "Ask" action: jump to the goal's chat with the session referenced in the composer.
-  const askAboutSession = (session: { projectId: string; runId: string; title: string }) => {
+  const askAboutSession = (session: AskedSession) => {
     const token = `[[task:${session.projectId}/${session.runId}]]`
     const { value, onValueChange } = chat.composer
     const next = value.includes(token)
@@ -958,6 +991,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       composer.current?.focusAt(next.length)
     }
   }
+  branchActions.current = { moveBranch, goToMessage, askAboutSession }
   const openList = (next: GoalList) => {
     if (phone) {
       setPhoneList(next, chatAnchor)
@@ -1424,22 +1458,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 otherGoals={otherActiveGoals}
                 onMoveToGoal={doMoveTask}
                 moving={moveTask.isPending}
-                branch={{
-                  onClose: () => void navigate(goalHref),
-                  workspaceId: manager.id,
-                  goalId,
-                  activityFeeds,
-                  onAskSession: askAboutSession,
-                  summary: openBranchTask,
-                  // The open branch's ⋯ is its row's menu, reachable with the list collapsed (item-5a5a86).
-                  // Hand off (#main) rides the strip's pinned end beside it; it shows only when a workspace can take it.
-                  ...(openBranchTask ? { menu: (
-                    <>
-                      <TaskHandOffButton projectId={openTask.projectId} runId={taskRun!} />
-                      <GoalBranchMenu task={openBranchTask} workspaceId={manager.id} goalId={goalId} open onClosed={() => void navigate(goalHref)} otherGoals={otherActiveGoals} onMove={moveBranch} onGoToMessage={goToMessage} />
-                    </>
-                  ) } : {}),
-                }}
+                branch={branchMode}
               />
               </div>
             ) : null}

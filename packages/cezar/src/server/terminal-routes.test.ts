@@ -277,6 +277,43 @@ describe('the workspace terminal routes', () => {
     });
   });
 
+  describe('busy terminals (one read for the branch list, #2924)', () => {
+    it('names only this project’s runs with a command running, from one process snapshot', async () => {
+      const busy = seedRun();
+      seedRun(); // no shell at all
+      await openSession(busy);
+      // The project's own terminal has the same fake pid; it is not a run, so it never answers.
+      const project = await apiRequest(makeApp(), '/api/v1/terminal', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+      expect(project.status).toBe(201);
+      vi.mocked(processSnapshot).mockClear();
+      vi.mocked(processSnapshot).mockResolvedValueOnce([{ pid: 900, ppid: 777, command: 'npm run dev' }]);
+      const res = await apiRequest(makeApp(), '/api/v1/terminals/busy');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ runIds: [busy] });
+      expect(processSnapshot).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers no run for an idle shell, and reads no process table when no run has a shell', async () => {
+      vi.mocked(processSnapshot).mockClear();
+      expect(await (await apiRequest(makeApp(), '/api/v1/terminals/busy')).json()).toEqual({ runIds: [] });
+      expect(processSnapshot).not.toHaveBeenCalled();
+      await openSession(seedRun());
+      expect(await (await apiRequest(makeApp(), '/api/v1/terminals/busy')).json()).toEqual({ runIds: [] });
+      expect(processSnapshot).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses where the terminal is off, like its sibling routes', async () => {
+      process.env.CEZ_REMOTE = '1';
+      const res = await apiRequest(makeApp(), '/api/v1/terminals/busy');
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toContain('CEZ_TERMINAL=1');
+    });
+  });
+
   describe('output', () => {
     it('replays from cursor 0 and advances', async () => {
       const runId = seedRun();

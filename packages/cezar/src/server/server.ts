@@ -9830,6 +9830,16 @@ export function createAppParts(deps: ServerDeps) {
    * should ride one.
    */
   const terminalRoutes = new Hono<ProjectApiEnv>()
+    // The branch list's dots in one read: one `ps` for every task, none when no task here has a live shell.
+    .get('/terminals/busy', async (c) => {
+      const refusal = terminalPolicyRefusal(capabilities());
+      if (refusal) return c.json({ error: refusal }, 409);
+      const { store } = c.get('project');
+      const mine = () => terminalSessions.list().filter((session) => session.exitCode === null && store.getRun(session.runId));
+      if (mine().length > 0) terminalSessions.observe(await processSnapshot());
+      const runIds = [...new Set(mine().filter((session) => session.busy === true).map((session) => session.runId))];
+      return c.json({ runIds });
+    })
     .get('/runs/:id/terminal', async (c) => {
       const { store } = c.get('project');
       const run = store.getRun(c.req.param('id'));
