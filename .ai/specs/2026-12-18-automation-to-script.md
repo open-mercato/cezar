@@ -31,7 +31,11 @@ flow from #2876 is the only path to a scheduled script.
 
 ## 1. Where the action lives
 
-One action, three entry points. They all open the same thing: the routine's **Cost** panel.
+One action, three entry points. They all lead to the same place: a new **Cost** section on the
+routine's existing page. That page is the workspace Routines page opened on one routine
+(`routinePath`, `?routine=<id>`, `routine-detail.tsx`), which a routine row in the goal panel
+already links to. The section sits above **Runs**. Path: goal → Routines section → routine row →
+routine page → Cost.
 
 | Entry point | When it shows |
 | --- | --- |
@@ -268,8 +272,8 @@ has a key matching the redaction patterns is refused.
 
 ## 7. Variants (prototype)
 
-- **A — Cost panel on the routine (recommended).** The action, the proposal, the review and the
-  savings all live in one panel on the routine. The goal panel and the routine list show one line
+- **A — Cost section on the routine page (recommended).** The action, the proposal, the review and
+  the savings all live in one new section on the routine's existing page (goal → routine row → page). The goal panel and the routine list show one line
   and link to it. One place to look; the machinery (replay, diff, the converter task) is one click
   away. It works the same for goal routines and classic automations.
 - **B — Goal chat.** **Make cheaper** sends the instruction to the goal's chat. The manager starts the

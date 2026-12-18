@@ -397,12 +397,22 @@ function goalList() {
 }
 function variantA() {
   const { g, list } = goalList()
-  if (!list.some((x) => x.id === S.sel)) S.sel = list[0].id
-  const x = BY[S.sel]
-  return `<div class="cols"><div><h1>${g ? esc(g.name) : 'Routines'}</h1><p class="sub">${g ? 'Goal' : 'All routines in this project'} · ${list.length} routines</p>${list.map((x) => routineRow(x, true)).join('')}</div>
-    <div class="card" style="padding:16px 18px"><div class="t" style="display:flex;align-items:center;gap:8px"><h1 style="flex:1">${esc(x.name)}</h1>${menuBtn(x)}</div><div class="meta">${kindLine(x)}${x.projects.length > 1 ? ' · ' + x.projects.join(', ') : ''}</div>
-    <div class="tabs" role="tablist">${['overview', 'cost', 'runs'].map((t) => `<button role="tab" aria-selected="${S.tab === t}" data-act="tab" data-tab="${t}">${t === 'cost' ? 'Cost' : t[0].toUpperCase() + t.slice(1)}${t === 'cost' && ['proposal', 'approve', 'waitfile'].includes(st(x.id).status) ? ' <span class="pill primary">1</span>' : ''}</button>`).join('')}</div>
-    ${S.tab === 'cost' ? costPanel(x) : S.tab === 'overview' ? `<h3>What runs</h3><pre>${esc(x.prompt)}</pre><div class="meta">Project ${x.projects.join(', ')} · ${esc(x.when)}</div>` : `<table><tbody>${x.runs.map((r) => `<tr><td>${esc(r[0])}</td><td>${ACT[r[1]]}</td><td class="num">${r[2]} k</td></tr>`).join('') || '<tr><td class="meta">See Cost for runs since conversion.</td></tr>'}</tbody></table>`}</div></div>`
+  if (S.view === 'routine' && BY[S.sel]) return routinePage(BY[S.sel], g)
+  return `<div class="cols"><div><h1>${g ? esc(g.name) : 'Routines'}</h1><p class="sub">${g ? 'Goal panel · Routines section (as today, plus one status line per row)' : 'Workspace · Routines page (as today)'}</p>${list.map((x) => routineRow(x, true)).join('')}
+    <p class="meta" style="margin-top:12px">Click a routine to open its page. ⋯ › Make cheaper opens the same page and starts the converter.</p></div>
+    <div class="card soft" style="min-height:300px;display:flex;align-items:center;justify-content:center;text-align:center">${g ? 'Goal chat, tasks and notes<br>(unchanged, not part of this prototype)' : 'Routine list (unchanged)'}</div></div>`
+}
+function routinePage(x, g) {
+  const s = st(x.id)
+  const pending = ['proposal', 'approve', 'waitfile', 'analysing'].includes(s.status)
+  const runsTable = `<table><tbody>${x.runs.map((r) => `<tr><td>${esc(r[0])}</td><td>${ACT[r[1]]}<div class="soft">${esc(r[3] || '')}</div></td><td class="num">${r[2]} k</td></tr>`).join('') || '<tr><td class="meta">Runs since conversion are in Cost above.</td></tr>'}</tbody></table>`
+  return `<div style="max-width:980px"><div class="meta" style="margin-bottom:10px"><button class="link" data-act="back">← ${g ? esc(g.name) : 'Routines'}</button> <span class="soft">/ Routines / ${esc(x.name)}</span></div>
+    <div style="display:flex;align-items:center;gap:8px"><h1 style="flex:1">${esc(x.name)}</h1>${menuBtn(x)}</div>
+    <p class="sub">${kindLine(x)} · in ${x.projects.join(', ')}. <span class="soft">The existing routine page: header, what runs, Runs.</span></p>
+    <h3 style="display:flex;gap:8px;align-items:center">Cost <span class="pill primary">new section</span>${pending && s.status !== 'analysing' ? '<span class="pill warn">needs you</span>' : ''}</h3>
+    <div class="card" style="padding:16px 18px">${costPanel(x)}</div>
+    <h3>Runs</h3><div class="card">${runsTable}</div>
+    <h3>What runs</h3><div class="card"><pre style="margin:0">${esc(x.prompt)}</pre></div></div>`
 }
 function chatCard(x) {
   const s = st(x.id)
@@ -454,10 +464,10 @@ function render() {
   const side = `<h4>Goals</h4>${GOALS.map((g) => `<button class="nav" aria-current="${S.page === 'goal' && S.goal === g.id}" data-act="goal" data-id="${g.id}">${esc(g.name)}${counts(g.id) ? `<small>${counts(g.id)}</small>` : ''}</button>`).join('')}
     <h4>Project</h4><button class="nav" aria-current="${S.page === 'goal' && S.goal === null}" data-act="goal" data-id="">Routines</button>
     ${S.variant === 'C' ? `<button class="nav" aria-current="${S.page === 'review'}" data-act="review">Savings review</button>` : ''}`
-  const note = { A:'<b>A · Cost panel (recommended).</b> The action, proposal, review and savings live on the routine itself. Rows show one line and lead there.', B:'<b>B · Goal chat.</b> “Make cheaper” asks the goal’s manager; the proposal and approval arrive as chat cards.', C:'<b>C · Savings review.</b> A workspace-wide list ranks routines by possible savings; Convert opens a guided dialog.' }[S.variant]
+  const note = { A:'<b>A · Cost section on the routine page (recommended).</b> Goal → routine row → the routine’s existing page (Routines / routine). That page gains a Cost section: the action, the proposal, review and savings. Rows in the goal show one status line that leads there.', B:'<b>B · Goal chat.</b> “Make cheaper” asks the goal’s manager; the proposal and approval arrive as chat cards.', C:'<b>C · Savings review.</b> A workspace-wide list ranks routines by possible savings; Convert opens a guided dialog.' }[S.variant]
   const page = S.variant === 'C' && S.page === 'review' ? variantC() : S.variant === 'B' ? variantB() : variantA()
   document.getElementById('app').innerHTML = `<div class="top"><div class="brand">cezar <span>· prototype: make a routine cheaper</span></div>
-    <div class="seg" role="group" aria-label="Variant">${['A', 'B', 'C'].map((v) => `<button aria-pressed="${S.variant === v}" data-act="variant" data-v="${v}">${v} · ${{ A:'Cost panel ★', B:'Goal chat', C:'Savings review' }[v]}</button>`).join('')}</div>
+    <div class="seg" role="group" aria-label="Variant">${['A', 'B', 'C'].map((v) => `<button aria-pressed="${S.variant === v}" data-act="variant" data-v="${v}">${v} · ${{ A:'Routine page ★', B:'Goal chat', C:'Savings review' }[v]}</button>`).join('')}</div>
     <span class="spacer"></span><button class="ghost" data-act="theme">Theme: ${S.theme}</button><button class="ghost" data-act="reset">Reset demo</button></div>
     <div class="layout"><nav class="side">${side}</nav><main class="main"><div class="banner">${note} Synthetic data. State is saved in this browser.</div>${page}</main></div>
     ${S.modal ? modal() : ''}${toastMsg ? `<div class="toast">${esc(toastMsg)}</div>` : ''}`
@@ -471,16 +481,17 @@ document.addEventListener('click', (e) => {
   if (act !== 'menu') menu = null
   if (act !== 'model') e.preventDefault()
   switch (act) {
-    case 'variant': S.variant = el.dataset.v; if (S.variant === 'C') S.page = 'review'; else S.page = 'goal'; if (S.goal === undefined) S.goal = 'g1'; break
-    case 'goal': S.page = 'goal'; S.goal = id || null; if (S.variant === 'B' && !id) S.goal = 'g1'; break
+    case 'variant': S.variant = el.dataset.v; S.view = 'list'; if (S.variant === 'C') S.page = 'review'; else S.page = 'goal'; if (S.goal === undefined) S.goal = 'g1'; break
+    case 'goal': S.view = 'list'; S.page = 'goal'; S.goal = id || null; if (S.variant === 'B' && !id) S.goal = 'g1'; break
     case 'review': S.page = 'review'; break
-    case 'select': if (!e.target.closest('button')) { S.sel = id; S.tab = ['proposal', 'approve', 'waitfile', 'applied'].includes(s.status) || x.suggest ? 'cost' : S.tab } break
+    case 'select': if (!e.target.closest('button')) { S.sel = id; S.view = 'routine'; scrollTo(0, 0) } break
+    case 'back': S.view = 'list'; break
     case 'tab': S.tab = el.dataset.tab; break
     case 'menu': menu = menu === id ? null : id; break
     case 'theme': S.theme = { system:'dark', dark:'light', light:'system' }[S.theme]; break
     case 'reset': if (confirm('Reset the prototype to its starting state?')) { S = fresh() } break
     case 'dismiss': s.dismissed = true; toast('Hidden for 30 days'); break
-    case 'convert': if (S.variant === 'B') { startConvert(id, 'chat') } else { S.sel = id; S.tab = 'cost'; if (S.variant === 'C') S.modal = id; startConvert(id) } return
+    case 'convert': if (S.variant === 'B') { startConvert(id, 'chat') } else { S.sel = id; if (S.variant === 'C') S.modal = id; else S.view = 'routine'; startConvert(id) } return
     case 'convert-chat': startConvert(id, 'chat'); return
     case 'chatask': startConvert(id, 'chat'); return
     case 'chatsend': { const v = document.getElementById('chatin').value.toLowerCase(); const hit = R.find((r) => r.goal === (S.goal || 'g1') && v.split(/\s+/).filter((w) => w.length > 3).some((w) => r.name.toLowerCase().includes(w))); if (hit && /cheap|script|token/.test(v)) startConvert(hit.id, 'chat'); else { S.chat[S.goal || 'g1'].push({ who:'user', text:v || '…' }, { who:'mgr', text:'In this prototype the goal chat only handles “make <routine> cheaper”.' }) } break }
