@@ -205,6 +205,8 @@ describe('GoalBranchList (item-879fef)', () => {
       const links = [...container.querySelectorAll<HTMLElement>('[data-slot="goal-branch-link"]')]
       const first = links.find((link) => link.getAttribute('href')?.endsWith('/r1'))
       const second = links.find((link) => link.getAttribute('href')?.endsWith('/r2'))
+      // Tabbed to, so it matches :focus-visible whatever the earlier tests clicked.
+      fireEvent.keyDown(document.body, { key: 'Tab' })
       act(() => { first!.focus() })
       fireEvent.pointerLeave(first!)
       await waitFor(() => expect(urls.some((url) => url.endsWith('/runs/r1/changes'))).toBe(true))

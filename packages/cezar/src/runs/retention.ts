@@ -207,7 +207,7 @@ export async function reclaimWorktrees(
   const over = Number.isFinite(keep) && keep > 0 && runs.filter(isReclaimable).length > keep;
   const inUse = over ? await worktreesInUse(runs.filter(isReclaimable), opts.holders) : new Map<string, string>();
   const reclaimed = await reclaimRunWorktrees(repoRoot, store, selectReclaimableWorktrees(runs, keep, new Set(inUse.keys())), isReclaimable, opts);
-  await sweepPrHeadRefs(repoRoot, store);
+  if (!opts.aborted?.()) await sweepPrHeadRefs(repoRoot, store);
   return reclaimed;
 }
 
@@ -305,7 +305,7 @@ export async function reclaimSelectedWorktrees(
       repoRoot, store, ids.filter((id) => !inUse.has(id)),
       (run) => isIdleReclaimable(run) && !opts.isLive(run.id), opts,
     );
-    if (reclaimed.length > 0) await sweepPrHeadRefs(repoRoot, store);
+    if (reclaimed.length > 0 && !opts.aborted?.()) await sweepPrHeadRefs(repoRoot, store);
     return reclaimed;
   } catch {
     return [];
@@ -359,6 +359,8 @@ export async function reclaimRunWorktrees(
         ...(opts.nowMs ? { nowMs: opts.nowMs() } : {}),
         ...(opts.holders ? { holders: opts.holders } : {}),
       });
+      // The verdict takes several git calls: a caller gone meanwhile neither removes nor records.
+      if (opts.aborted?.()) break;
       if (!verdict.remove) { flagKept(store, run, verdict); continue; }
       const branch = run.branch ?? branchFor(id);
       if (opts.lifecycle && await opts.lifecycle.requiresGate(id)) {
@@ -611,11 +613,13 @@ export async function reclaimLandedWorktrees(
     const landing = opts.landing ?? worktreeLanding;
     const ids: string[] = [];
     for (const run of candidates) {
+      if (opts.aborted?.()) return [];
       if (inUse.has(run.id)) continue;
       const parent = run.dispatch?.parentRunId ? byId.get(run.dispatch.parentRunId) : undefined;
       const ended = FINISHED.has(run.status);
       const into = ended ? [parent?.branch, run.baseBranch] : [parent?.branch ?? run.baseBranch];
       const verdict = await landing(repoRoot, run, into, { remotes: ended, hasUnpreservedWork: opts.hasUnpreservedWork });
+      if (opts.aborted?.()) return [];
       if (verdict.safe) { ids.push(run.id); continue; }
       if (!ended || !verdict.reason || run.worktreeKeptReason === verdict.reason) continue;
       store.updateRun(run.id, { worktreeKeptReason: verdict.reason });
@@ -623,7 +627,7 @@ export async function reclaimLandedWorktrees(
     }
     if (ids.length === 0) return [];
     const reclaimed = await reclaimRunWorktrees(repoRoot, store, ids, (run) => landedCandidate(run, opts.isLive), opts);
-    if (reclaimed.length > 0) await sweepPrHeadRefs(repoRoot, store);
+    if (reclaimed.length > 0 && !opts.aborted?.()) await sweepPrHeadRefs(repoRoot, store);
     return reclaimed;
   } catch {
     return [];

@@ -272,7 +272,7 @@ export class ProjectContexts {
       await Promise.allSettled([...this.building.values()]);
       const newlyBuilt = [...this.contexts.values()].filter(ctx => !opened.has(ctx));
       const results = [...await existing, ...await Promise.allSettled(newlyBuilt.map(ctx => ctx.manager.lifecycle.shutdown()))];
-      // Sweeps stop at their next check; only a `git worktree remove` already started is waited out.
+      // Sweeps stop at their next check (between git calls); the drain waits out the one in progress.
       await Promise.race([Promise.allSettled([...this.sweeps]), new Promise((resolve) => setTimeout(resolve, SWEEP_DRAIN_MS).unref())]);
       this.disposeAll();
       // Before `process.exit`: a stranded owner.lock would 409 this project on a restart.

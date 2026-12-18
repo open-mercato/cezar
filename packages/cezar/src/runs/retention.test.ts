@@ -16,7 +16,7 @@ vi.mock('node:fs', async (original) => {
     },
   };
 });
-import { enforceWorktreeRetention, freePrCheckoutsOf, isReclaimable, rematerializeReclaimedWorktree, selectReclaimableWorktrees, reclaimIdlePrCheckouts, reclaimSelectedWorktrees, reclaimWorktrees } from './retention.ts';
+import { enforceWorktreeRetention, freePrCheckoutsOf, reclaimLandedWorktrees, isReclaimable, rematerializeReclaimedWorktree, selectReclaimableWorktrees, reclaimIdlePrCheckouts, reclaimSelectedWorktrees, reclaimWorktrees } from './retention.ts';
 
 /**
  * The pure retention selector (#483). It only reads a handful of fields, so the
@@ -167,6 +167,57 @@ describe('reclamation lifecycle gate', () => {
       expect(reclaimed).toHaveLength(1);
       expect(remove).toHaveBeenCalledOnce();
       expect(['oldest', 'older', 'newest'].filter((id) => existsSync(join(root, id)))).toHaveLength(2);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('neither removes nor records a tree when the caller aborts during its removal verdict', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-retention-abort-verdict-'));
+    try {
+      const records = ['older', 'newest'].map((id, index) => {
+        const path = join(root, id); mkdirSync(path);
+        return run({ id, status: 'done', worktreePath: path, finishedAt: `2026-07-0${index + 1}T00:00:00Z` });
+      });
+      const update = vi.fn();
+      let aborted = false;
+      const remove = vi.fn(async () => {});
+      const reclaimed = await reclaimWorktrees(root, { listRuns: () => records, updateRun: update }, 1, {
+        remove, hasUnpreservedWork: async () => false, aborted: () => aborted,
+        verdict: async () => { aborted = true; return { remove: true, reasons: [], details: [] } },
+      });
+      expect(reclaimed).toEqual([]);
+      expect(remove).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('the landed pass neither flags nor reclaims once the caller aborts during a landing check', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-retention-abort-landed-'));
+    try {
+      const records = ['a', 'b'].map((id) => {
+        const path = join(root, id); mkdirSync(path);
+        return run({ id, status: 'done', worktreePath: path });
+      });
+      const update = vi.fn();
+      let aborted = false;
+      const landing = vi.fn(async () => { aborted = true; return { safe: false, reason: 'unpushed' as const } });
+      const reclaimed = await reclaimLandedWorktrees(root, { listRuns: () => records, updateRun: update }, {
+        isLive: () => false, aborted: () => aborted, holders: async () => [], landing,
+      });
+      expect(reclaimed).toEqual([]);
+      expect(landing).toHaveBeenCalledOnce();
+      expect(update).not.toHaveBeenCalled();
+      expect(records.every((record) => existsSync(record.worktreePath!))).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('starts no pass after the landed one once the caller has aborted', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-retention-abort-passes-'));
+    try {
+      const records = ['a', 'b'].map((id) => run({ id, status: 'done', worktreePath: join(root, id) }));
+      const listRuns = vi.fn(() => records);
+      await enforceWorktreeRetention(root, { listRuns, updateRun: vi.fn() }, { isLive: () => false, aborted: () => true });
+      // The landed pass reads the store once; the count, age and archive passes never start.
+      expect(listRuns).toHaveBeenCalledOnce();
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
