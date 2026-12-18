@@ -2625,7 +2625,7 @@ export function useGithubPrMergeState(number: number | undefined, enabled = true
 /** A merge card's conflicts and push access; polled while a resolve runs (`everyMs`). Failure is silent. */
 export function useMergeCardState(projectId: string, number: number, everyMs: number | false = false, enabled = true) {
   return useQuery({
-    queryKey: ['merge-card-state', projectId, number] as const,
+    queryKey: mergeCardStateKey(projectId, number),
     queryFn: ({ signal }) => getMergeCardState(projectId, number, { signal }),
     enabled,
     staleTime: 30_000,
@@ -2633,6 +2633,35 @@ export function useMergeCardState(projectId: string, number: number, everyMs: nu
     refetchInterval: everyMs,
     retry: false,
   })
+}
+
+const mergeCardStateKey = (projectId: string, number: number) => ['merge-card-state', projectId, number] as const
+
+/** The newest refresh per client and card, so an older refresh=1 read finishing last never wins.
+ *  Never reset: a restarted count could match an older read still in flight. */
+const mergeCardRefreshes = new WeakMap<QueryClient, Map<string, number>>()
+
+/**
+ * Read a merge card's state past every server cache and put it in the card's query, newer than
+ * whatever prompted it (#2922: the chip saw the PR change). Only the newest refresh may write; a
+ * failed one leaves the cache alone, but restarts a first read the cancel stopped.
+ */
+export async function refreshMergeCardState(client: QueryClient, projectId: string, number: number): Promise<void> {
+  const key = mergeCardStateKey(projectId, number)
+  const id = hashKey(key)
+  const seqs = mergeCardRefreshes.get(client) ?? new Map<string, number>()
+  mergeCardRefreshes.set(client, seqs)
+  const seq = (seqs.get(id) ?? 0) + 1
+  seqs.set(id, seq)
+  // An older, cache-served read in flight must not land after this one.
+  await client.cancelQueries({ queryKey: key, exact: true })
+  try {
+    const answer = await getMergeCardState(projectId, number, { refresh: true })
+    if (seqs.get(id) === seq) client.setQueryData(key, answer)
+  } catch {
+    // Silent, like the query itself; a card left with no answer at all asks again.
+    if (seqs.get(id) === seq && client.getQueryData(key) === undefined) void client.invalidateQueries({ queryKey: key, exact: true })
+  }
 }
 
 /** A merge card's live head (#2769): refetched whenever the card mounts again. Failure is silent. */
@@ -2731,6 +2760,8 @@ export interface ReferenceStatusEntry {
   /** What the forge says this number IS, when it is not what the chip asked for: `#2104` asked as
    *  an issue that is really a pull request. Absent = the asked kind, or nothing known. */
   kind?: 'PR' | 'Issue'
+  /** Only on `ready`: when that answer arrived (epoch ms), so a reader can tell it from an older one. */
+  at?: number
 }
 
 export type ReferenceStatusLookup = (ref: ReferenceStatusRequest) => ReferenceStatusEntry
@@ -2948,6 +2979,7 @@ export function useReferenceStatuses(
               ...((conflicting ?? rememberedConflict) ? { conflicting: true } : {}),
               ...(!result.isError && data.mergeReady?.[ref.number] ? { mergeReadyUrl: data.mergeReady[ref.number] } : {}),
               ...(kind ? { kind } : {}),
+              at: result.dataUpdatedAt,
             })
           } else {
             map.set(key, { state: 'unknown', ...(remembered ? { status: remembered } : {}), ...kindOf })

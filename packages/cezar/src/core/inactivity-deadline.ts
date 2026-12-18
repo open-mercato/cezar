@@ -6,8 +6,12 @@
  * — the guarantee the old wall clock carried (run.ts, the non-final step's `timeoutMs`).
  */
 export interface InactivityDeadline {
-  /** Record activity: restart the window. A no-op once expired or cleared. */
+  /** Record activity: restart the window. A no-op while paused, expired or cleared. */
   touch(): void;
+  /** Nothing is expected from the agent (between turns, or it waits on the user): stop the window, keep the ceiling. */
+  pause(): void;
+  /** Work is expected again: start a full window. A no-op unless paused. */
+  resume(): void;
   clear(): void;
   /** Which bound fired, once one has. */
   readonly expiredBy: DeadlineExpiry | undefined;
@@ -24,7 +28,7 @@ export function armInactivityDeadline(
   onExpire: () => void,
   ceilingMs: number = limitMs * HARD_CEILING_FACTOR,
 ): InactivityDeadline {
-  if (!(limitMs > 0)) return { touch() {}, clear() {}, expiredBy: undefined };
+  if (!(limitMs > 0)) return { touch() {}, pause() {}, resume() {}, clear() {}, expiredBy: undefined };
   let expiredBy: DeadlineExpiry | undefined;
   const expire = (by: DeadlineExpiry): void => {
     if (expiredBy) return;
@@ -33,14 +37,24 @@ export function armInactivityDeadline(
     clearTimeout(ceiling);
     onExpire();
   };
-  const idle: NodeJS.Timeout = setTimeout(() => expire('inactivity'), limitMs);
+  const armIdle = (): NodeJS.Timeout => setTimeout(() => expire('inactivity'), limitMs).unref();
+  let idle = armIdle();
+  let paused = false;
   const ceiling: NodeJS.Timeout = setTimeout(() => expire('ceiling'), Math.max(ceilingMs, limitMs));
-  idle.unref?.();
   ceiling.unref?.();
   let cleared = false;
   return {
     touch() {
-      if (!cleared && !expiredBy) idle.refresh();
+      if (!cleared && !expiredBy && !paused) idle.refresh();
+    },
+    pause() {
+      paused = true;
+      clearTimeout(idle);
+    },
+    resume() {
+      if (!paused || cleared || expiredBy) return;
+      paused = false;
+      idle = armIdle();
     },
     clear() {
       cleared = true;

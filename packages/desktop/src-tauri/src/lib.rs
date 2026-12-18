@@ -2744,7 +2744,8 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// (`cezar-handoff: <url>`, written by the CLI). Only loopback http is ever attached to
 /// (telemetry f3893dd3).
 fn handoff_url(lines: &[String]) -> Option<url::Url> {
-    let raw = lines.iter().rev().find_map(|line| line.trim().strip_prefix("cezar-handoff:"))?.trim();
+    let marked = lines.iter().rev().find_map(|line| line.trim().strip_prefix("cezar-handoff:"));
+    let raw = marked.or_else(|| unmarked_handoff(lines))?.trim();
     let url = url::Url::parse(raw).ok()?;
     let loopback = match url.host()? {
         url::Host::Ipv4(ip) => ip.is_loopback(),
@@ -2752,6 +2753,13 @@ fn handoff_url(lines: &[String]) -> Option<url::Url> {
         url::Host::Domain(name) => name == "localhost",
     };
     (url.scheme() == "http" && loopback && url.port().is_some()).then_some(url)
+}
+
+/// The shell updates apart from cezar, and cezar up to 0.20.0 hands off without the marker: the
+/// `cockpit →` line after its "already running" line is then the announcement (telemetry 5af5aec6).
+fn unmarked_handoff(lines: &[String]) -> Option<&str> {
+    let start = lines.iter().rposition(|line| line.trim().starts_with("cockpit already running (pid "))?;
+    lines[start + 1..].iter().find_map(|line| line.trim().strip_prefix("cockpit →"))
 }
 
 /// A clean exit after a hand-off is not a stop: the window joins the cockpit that is already up.
@@ -2876,6 +2884,30 @@ mod tests {
         assert_eq!(handoff_url(&log).map(|u| u.to_string()).as_deref(), Some("http://127.0.0.1:4321/p/admin-v2/"));
         assert!(handoff_url(&lines(&["cezar-handoff: http://localhost:4400/"])).is_some());
         assert!(handoff_url(&lines(&["cezar-handoff: http://[::1]:4400/"])).is_some());
+    }
+
+    /// Telemetry 5af5aec6: verbatim output of `@open-mercato/cezar@0.20.0`, which predates the marker.
+    #[test]
+    fn a_handoff_from_a_cezar_without_the_marker_is_attached_to() {
+        for (summary, page) in [
+            ("opened a", "http://127.0.0.1:47411/p/a/"),
+            ("added b", "http://127.0.0.1:47411/p/b/"),
+            ("launch root is not registrable", "http://127.0.0.1:47411/p/default/"),
+        ] {
+            let log = vec![format!("  cockpit already running (pid 1590673) — {summary}"), format!("  cockpit → {page}")];
+            assert_eq!(handoff_url(&log).map(|u| u.to_string()).as_deref(), Some(page), "{summary}");
+        }
+        // stdout and stderr share the log, so a warning can land between the two lines.
+        let split = lines(&[
+            "  cockpit already running (pid 7) — launch root is not registrable",
+            "(node:7) ExperimentalWarning: something",
+            "  cockpit → http://127.0.0.1:4321/p/default/",
+        ]);
+        assert!(handoff_url(&split).is_some());
+        // Half the announcement, a URL printed before it, or one that is not loopback: no attach.
+        assert!(handoff_url(&lines(&["  cockpit already running (pid 7) — opened a"])).is_none());
+        assert!(handoff_url(&lines(&["  cockpit → http://127.0.0.1:4321/", "  cockpit already running (pid 7) — opened a"])).is_none());
+        assert!(handoff_url(&lines(&["  cockpit already running (pid 7) — opened a", "  cockpit → http://example.com:4321/"])).is_none());
     }
 
     #[test]

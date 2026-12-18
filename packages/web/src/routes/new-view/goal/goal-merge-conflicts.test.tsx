@@ -6,7 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createQueryClient } from '@/api/query-client'
 
 const api = vi.hoisted(() => ({
-  live: undefined as undefined | { mergeable: 'mergeable' | 'conflicting' | 'unknown'; pushable?: boolean },
+  live: undefined as undefined | { mergeable: 'mergeable' | 'conflicting' | 'unknown'; pushable?: boolean; state?: 'open' | 'merged' | 'closed'; available?: false },
+  liveAt: 1_000,
+  /** The chip entry for PR p#42, the card's own PR; any other reference reads idle. */
+  chip: { state: 'idle' } as { state: 'idle' | 'ready'; status?: string; conflicting?: boolean; at?: number },
+  chipAsks: [] as string[],
+  refresh: vi.fn(async (_client: unknown, _projectId: string, _number: number) => undefined),
   everyMs: [] as Array<number | false>,
   refetch: vi.fn(async () => undefined),
   resolve: vi.fn(async (_id: string, _actionId: string, input: { optionsOnly?: boolean }) => ({
@@ -20,11 +25,22 @@ vi.mock('@/api/queries', async (load) => ({
     api.everyMs.push(everyMs)
     return {
       refetch: api.refetch,
-      dataUpdatedAt: Date.now(),
-      data: api.live
-        ? { available: true, mergeState: { state: 'open', baseRef: 'main', defaultMethod: 'squash', mergeable: api.live.mergeable, ...(api.live.pushable !== undefined ? { pushable: api.live.pushable } : {}) } }
-        : undefined,
+      isPending: !api.live,
+      dataUpdatedAt: api.liveAt,
+      data: api.live?.available === false
+        ? { available: false, reason: 'GitHub merge state is unavailable' }
+        : api.live
+          ? { available: true, mergeState: { state: api.live.state ?? 'open', baseRef: 'main', defaultMethod: 'squash', mergeable: api.live.mergeable, ...(api.live.pushable !== undefined ? { pushable: api.live.pushable } : {}) } }
+          : undefined,
     }
+  },
+  refreshMergeCardState: api.refresh,
+}))
+vi.mock('@/components/reference-status', async (load) => ({
+  ...(await load<object>()),
+  useReferenceStatus: (kind: string, number: number | undefined, projectId?: string) => {
+    api.chipAsks.push(`${projectId}/${kind}#${number}`)
+    return kind === 'PR' && number === 42 && projectId === 'p' ? api.chip : { state: 'idle' }
   },
 }))
 vi.mock('@/api/managers', async (load) => ({
@@ -36,7 +52,7 @@ vi.mock('@/api/managers', async (load) => ({
 import type { Decision } from './goal-reply'
 import { GoalScopeContext } from './goal-panel'
 import { GoalReplyLine } from './goal-reply-line'
-import { conflictPhase } from './goal-merge-conflicts'
+import { conflictPhase, liveConflicts } from './goal-merge-conflicts'
 
 const merge = {
   id: 'merge-1',
@@ -51,22 +67,28 @@ const resolving = (extra: object = {}) => ({ ...merge, resolveConflicts: { proje
 
 function renderCard(decision: Decision, onDecide = vi.fn(() => Promise.resolve())) {
   const client = createQueryClient()
-  render(
+  const tree = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
           <GoalReplyLine decision={decision} position={1} total={1} tasks={[]} ownerId="ws" onDecide={onDecide} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSkipAsk={vi.fn()} onSend={vi.fn()} />
         </GoalScopeContext.Provider>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
-  return { onDecide }
+  const { rerender } = render(tree())
+  return { onDecide, rerender: () => rerender(tree()) }
 }
 
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {})))
   api.live = undefined
+  api.liveAt = 1_000
+  api.chip = { state: 'idle' }
+  api.chipAsks = []
   api.everyMs = []
+  api.refetch.mockClear()
+  api.refresh.mockClear()
   api.resolve.mockClear()
 })
 afterEach(() => {
@@ -221,5 +243,142 @@ describe('merge card with conflicts (design variant A)', () => {
     renderCard(merge)
     expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
     expect(document.querySelector('[data-slot="goal-merge-conflicts"]')).toBeNull()
+  })
+})
+
+describe('merge card follows the PR chip’s live state', () => {
+  const chip = (status: string, conflicting: boolean, at: number) => ({ state: 'ready' as const, status, ...(conflicting ? { conflicting: true } : {}), at })
+  const resolvedAt = '2026-12-04T08:20:00.000Z'
+
+  it('lets the newer of the two reads decide the conflict, the chip on a tie', () => {
+    expect(liveConflicts({ mergeable: 'conflicting', at: 1 }, { conflicting: false, at: 2 })).toMatchObject({ conflicting: false, mergeable: false, at: 2 })
+    expect(liveConflicts({ mergeable: 'mergeable', at: 1 }, { conflicting: true, at: 2 })).toMatchObject({ conflicting: true, mergeable: false })
+    expect(liveConflicts({ mergeable: 'mergeable', at: 3 }, { conflicting: true, at: 2 })).toMatchObject({ conflicting: false, mergeable: true, at: 3 })
+    expect(liveConflicts({ mergeable: 'mergeable', at: 2 }, { conflicting: true, at: 2 })).toMatchObject({ conflicting: true, at: 2 })
+    expect(liveConflicts({ mergeable: 'conflicting', at: 2 }, { conflicting: false, at: 2 })).toMatchObject({ conflicting: false, at: 2 })
+    expect(liveConflicts({ mergeable: 'conflicting', at: 1 }, undefined)).toMatchObject({ conflicting: true, at: 1 })
+  })
+
+  it('claims no conflict without a readable merge state, whatever the chip says', () => {
+    expect(liveConflicts(undefined, { conflicting: true, at: 2 })).toBeUndefined()
+    expect(liveConflicts(undefined, undefined)).toBeUndefined()
+  })
+
+  it('asks the chip about the card’s own PR', () => {
+    api.live = { mergeable: 'mergeable' }
+    renderCard(merge)
+    expect(api.chipAsks).toContain('p/PR#42')
+  })
+
+  it('switches from Resolve conflicts to Approve and merge once the chip sees the conflict clear', () => {
+    api.live = { mergeable: 'conflicting', pushable: true }
+    api.chip = chip('checks-failing', true, 500)
+    const { rerender } = renderCard(merge)
+    expect(screen.getByRole('button', { name: 'Resolve conflicts' })).toBeTruthy()
+    // A push to the base: the chip now reads checks running and no conflict, the card's own read is older.
+    api.chip = chip('checks-pending', false, 2_000)
+    rerender()
+    expect(screen.queryByRole('button', { name: 'Resolve conflicts' })).toBeNull()
+    expect(screen.queryByText(/Conflicts with/)).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: /Merge when resolved/ })).toBeNull()
+    const approve = screen.getByRole('button', { name: 'Approve and merge' }) as HTMLButtonElement
+    // The card's method still preselects, so it can merge at once.
+    expect(approve.disabled).toBe(false)
+    expect(api.refresh).toHaveBeenCalledTimes(1)
+    expect(api.refresh).toHaveBeenCalledWith(expect.anything(), 'p', 42)
+  })
+
+  it('switches from Approve and merge to Resolve conflicts once the chip sees a new conflict', () => {
+    api.live = { mergeable: 'mergeable', pushable: true }
+    api.chip = chip('checks-pending', false, 500)
+    const { rerender } = renderCard(merge)
+    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+    api.chip = chip('checks-pending', true, 2_000)
+    rerender()
+    expect(screen.getByText(/Conflicts with/).textContent).toBe('Conflicts with main.')
+    expect(screen.getByRole('button', { name: 'Resolve conflicts' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Approve and merge' })).toBeNull()
+    expect(api.refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the approve flow and re-reads the merge state when checks move from running to passed', () => {
+    api.live = { mergeable: 'mergeable' }
+    api.chip = chip('checks-pending', false, 500)
+    const { rerender } = renderCard(merge)
+    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+    api.chip = chip('ready', false, 2_000)
+    rerender()
+    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-merge-conflicts"]')).toBeNull()
+    expect(api.refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets the re-read merge state win once it arrives newer than the chip', () => {
+    api.live = { mergeable: 'conflicting', pushable: true }
+    api.chip = chip('checks-failing', true, 500)
+    const { rerender } = renderCard(merge)
+    api.chip = chip('checks-pending', false, 2_000)
+    rerender()
+    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+    // The fresh read says the base moved again.
+    api.live = { mergeable: 'conflicting', pushable: true }
+    api.liveAt = 3_000
+    rerender()
+    expect(screen.getByRole('button', { name: 'Resolve conflicts' })).toBeTruthy()
+  })
+
+  it('does not re-read on the chip’s first answer, nor when it answers the same again', () => {
+    api.live = { mergeable: 'mergeable' }
+    const { rerender } = renderCard(merge)
+    api.chip = chip('checks-pending', false, 500)
+    rerender()
+    api.chip = chip('checks-pending', false, 2_000)
+    rerender()
+    expect(api.refresh).not.toHaveBeenCalled()
+    expect(api.refetch).not.toHaveBeenCalled()
+  })
+
+  it('offers no Resolve conflicts when the merge state is unavailable or the PR is not open', () => {
+    api.chip = chip('checks-pending', true, 2_000)
+    for (const live of [{ mergeable: 'conflicting' as const, available: false as const }, { mergeable: 'conflicting' as const, state: 'merged' as const }]) {
+      api.live = live
+      renderCard(merge)
+      expect(screen.queryByRole('button', { name: 'Resolve conflicts' })).toBeNull()
+      expect(screen.queryByText(/Conflicts with/)).toBeNull()
+      expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+      cleanup()
+    }
+  })
+
+  it('keeps a resolve when only a chip read from before it says conflicting', () => {
+    api.live = { mergeable: 'mergeable' }
+    api.liveAt = Date.parse(resolvedAt) - 60_000
+    api.chip = chip('checks-pending', true, Date.parse(resolvedAt) - 1_000)
+    renderCard(resolving({ resolvedAt }))
+    expect(document.querySelector('[data-slot="goal-merge-resolved"]')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+  })
+
+  it('asks again when the chip sees a conflict after the resolve', () => {
+    api.live = { mergeable: 'mergeable', pushable: true }
+    api.liveAt = Date.parse(resolvedAt) - 60_000
+    api.chip = chip('checks-pending', true, Date.parse(resolvedAt) + 1_000)
+    renderCard(resolving({ resolvedAt }))
+    expect(screen.getByRole('button', { name: 'Resolve conflicts' })).toBeTruthy()
+  })
+
+  it('moves a running resolve to resolved only once the merge state says it merges cleanly', () => {
+    api.live = { mergeable: 'conflicting' }
+    api.chip = chip('checks-failing', true, 500)
+    const { rerender } = renderCard(resolving())
+    expect(document.querySelector('[data-slot="goal-merge-resolving"]')).toBeTruthy()
+    // The chip sees it clear first: still resolving until the merge state confirms.
+    api.chip = chip('checks-pending', false, 2_000)
+    rerender()
+    expect(document.querySelector('[data-slot="goal-merge-resolving"]')).toBeTruthy()
+    api.live = { mergeable: 'mergeable' }
+    api.liveAt = 3_000
+    rerender()
+    expect(document.querySelector('[data-slot="goal-merge-resolved"]')).toBeTruthy()
   })
 })

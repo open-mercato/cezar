@@ -114,11 +114,13 @@ describe('For you signals', () => {
 
     it('drops a stale call when the same task fails again', async () => {
       const run = store.createRun({ title: 'Beta build', workflow: 'quick-task', task: 't', steps: [] });
-      store.updateRun(run.id, { status: 'failed', finishedAt: '2026-12-10T10:00:00.000Z' });
+      // Recent times: a fixed date ages out of the attention list a week later.
+      const firstFailure = Date.now() - 60 * 60_000;
+      store.updateRun(run.id, { status: 'failed', finishedAt: new Date(firstFailure).toISOString() });
       expect((await cli(['task', 'needs-you', '--why', 'Approve the signing key', run.id])).code).toBe(0);
       expect((await failedItems())[0]?.failureCall?.call).toBe('needs-you');
       // A retry that failed again is a new failure: a new key, no call on it.
-      store.updateRun(run.id, { status: 'failed', finishedAt: '2026-12-10T11:00:00.000Z' });
+      store.updateRun(run.id, { status: 'failed', finishedAt: new Date(firstFailure + 30 * 60_000).toISOString() });
       expect((await failedItems())[0]?.failureCall).toBeUndefined();
     });
 
