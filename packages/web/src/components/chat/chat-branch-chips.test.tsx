@@ -219,6 +219,6 @@ describe('ChatBranchChips', () => {
     expect(branchChipState(runningChip!)).toMatchObject({ word: 'Working…', shimmer: true })
     expect(queuedChip).toMatchObject({ kind: 'branch' })
     expect(branchChipLabel(queuedChip!)).toEqual({ text: 'Queued sandbox sync', mono: false })
-    expect(branchChipState(queuedChip!)).toMatchObject({ word: 'Queued', shimmer: true })
+    expect(branchChipState(queuedChip!)).toMatchObject({ word: 'Queued · starting soon', shimmer: true })
   })
 })
