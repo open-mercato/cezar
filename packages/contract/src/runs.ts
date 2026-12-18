@@ -1593,6 +1593,9 @@ export const createRunInputBaseSchema = z
     /** The manager starting this task (spec 2026-10-31-managers): provenance for `task cancel`'s
      *  own-tasks rule and the manager's `startedBy`. Never an authorization by itself. */
     startedByManager: runStartedByManagerSchema.extend({ id: z.string().min(1).max(64), name: z.string().min(1).max(80) }).optional(),
+    /** The PR this task is about (`cez-manager task create --pr`), recorded as if the agent declared
+     *  `CEZ:PR` — on the first variant only. Honored only with `startedByManager`. */
+    pr: z.number().int().positive().max(1_000_000_000).optional(),
     /** How the starting manager chose the agent: a timeline note, and the manager's other allowed
      *  accounts a usage limit falls back to. Honored only with `startedByManager`. */
     managerAgent: z.object({
