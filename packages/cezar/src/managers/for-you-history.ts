@@ -158,6 +158,25 @@ interface Folded {
 
 const outcomeKey = (outcome: ForYouOutcome) => `${outcome.type}\u0000${outcome.ref}\u0000${outcome.state ?? ''}`;
 
+/** Newest first; entries logged in the same millisecond keep one order by id, so paging can resume between them. */
+export function compareForYouHistory(a: Pick<ForYouHistoryEntry, 'at' | 'id'>, b: Pick<ForYouHistoryEntry, 'at' | 'id'>): number {
+  return b.at.localeCompare(a.at) || b.id.localeCompare(a.id);
+}
+
+/**
+ * One page of `entries` (sorted by `compareForYouHistory`) after `cursor`, and the cursor of the next.
+ * The cursor is `<at>|<id>` of the last entry shown; a bare `<at>` (older cockpits) still pages by time.
+ */
+export function pageForYouHistory<T extends Pick<ForYouHistoryEntry, 'at' | 'id'>>(entries: readonly T[], cursor: string | undefined, size: number): { page: T[]; nextCursor?: string } {
+  const bar = cursor?.indexOf('|') ?? -1;
+  const after = !cursor ? entries
+    : bar < 0 ? entries.filter((entry) => entry.at < cursor)
+    : entries.filter((entry) => compareForYouHistory({ at: cursor.slice(0, bar), id: cursor.slice(bar + 1) }, entry) < 0);
+  const page = after.slice(0, size);
+  const last = page.at(-1);
+  return after.length > page.length && last ? { page, nextCursor: `${last.at}|${last.id}` } : { page };
+}
+
 /**
  * Folds one workspace's lines into entries, newest first, and returns the outcome and closed lines
  * this read observed for the first time (the caller appends them, so they stay after the goal is gone).

@@ -87,7 +87,7 @@ import type { GoalRoutineReconciler } from '../managers/goal-routine-reconcile.t
 import { cachedGoalPrContext, loadGoalPrContext, type GoalPrContext, type GoalRunsByProject } from '../managers/goal-prs.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { buildForYou, type ForYouGoal } from '../managers/for-you.ts';
-import { foldForYouHistory, forYouActionLine, type ForYouActionLog, type ForYouHistoryContext } from '../managers/for-you-history.ts';
+import { compareForYouHistory, foldForYouHistory, forYouActionLine, pageForYouHistory, type ForYouActionLog, type ForYouHistoryContext } from '../managers/for-you-history.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import {
   buildWorkspaceRoutines,
@@ -439,7 +439,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       if (folded.observed.length) deps.forYouLog.append(workspaceId, folded.observed, now);
       entries.push(...folded.entries);
     }
-    return entries.sort((a, b) => b.at.localeCompare(a.at));
+    return entries.sort(compareForYouHistory);
   };
   const historyEntry = async (actionId: string) => {
     const { goals } = await forYouGoals();
@@ -497,8 +497,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const all = readHistory(goals);
       const goalKey = (entry: ForYouHistoryEntry) => (entry.workspace && entry.goal ? `${entry.workspace.id}~${entry.goal.id}` : undefined);
       const scoped = all.filter((entry) => (!query.goal || goalKey(entry) === query.goal) && (!query.kind || entry.kind === query.kind));
-      const filtered = scoped.filter((entry) => (!query.changeable || entry.change.changeable) && (!query.cursor || entry.at < query.cursor));
-      const page = filtered.slice(0, FOR_YOU_HISTORY_PAGE);
+      const { page, nextCursor } = pageForYouHistory(scoped.filter((entry) => !query.changeable || entry.change.changeable), query.cursor, FOR_YOU_HISTORY_PAGE);
       const goalsSeen = new Map<string, ForYouHistoryResponse['goals'][number]>();
       for (const entry of all) {
         const key = goalKey(entry);
@@ -506,7 +505,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       }
       const body: ForYouHistoryResponse = {
         entries: page,
-        ...(filtered.length > page.length && page.length ? { nextCursor: page[page.length - 1]!.at } : {}),
+        ...(nextCursor ? { nextCursor } : {}),
         changeableCount: scoped.filter((entry) => entry.change.changeable).length,
         goals: [...goalsSeen.values()],
       };

@@ -5,7 +5,7 @@ import type { ForYouActionLine, QuestionItem } from '@open-mercato/cezar-contrac
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { buildForYou } from './for-you.ts';
-import { answerDecision, foldForYouHistory, forYouActionLine, ForYouActionLog, type ForYouHistoryContext } from './for-you-history.ts';
+import { answerDecision, compareForYouHistory, foldForYouHistory, forYouActionLine, ForYouActionLog, pageForYouHistory, type ForYouHistoryContext } from './for-you-history.ts';
 
 const context = { itemKey: 'q1', title: 'When should the first welcome email go out?', workspace: { id: 'w1', name: 'Juno' }, goal: { id: 'g1', title: 'Welcome email series' }, sourceMessageId: 'm-q' };
 const at = '2026-01-01T10:00:00.000Z';
@@ -118,5 +118,28 @@ describe('buildForYou with a reopened answer', () => {
       reopenedFrom: { actionId: ask.id, at, what: 'Answered “After 1 day”', reopenedAt: '2026-01-01T10:01:00.000Z' }, goal: { id: 'g1', title: 'Welcome email series' },
     })]);
     expect(out.history).toEqual({ today: 1, changeable: 0 });
+  });
+});
+
+describe('pageForYouHistory (#2924 review)', () => {
+  // 60 entries, the 48th–55th logged in the same millisecond: they straddle the 50-entry page boundary.
+  const entries = Array.from({ length: 60 }, (_, index) => ({
+    id: `act_${String(index).padStart(3, '0')}`,
+    at: index >= 48 && index < 56 ? '2026-01-01T09:00:00.000Z' : new Date(Date.UTC(2026, 0, 1, 10) - index * 60_000).toISOString(),
+  })).sort(compareForYouHistory);
+
+  it('pages through entries that share a timestamp across the boundary, each once', () => {
+    const first = pageForYouHistory(entries, undefined, 50);
+    expect(first.page).toHaveLength(50);
+    expect(first.nextCursor).toBe(`${first.page[49]!.at}|${first.page[49]!.id}`);
+    const second = pageForYouHistory(entries, first.nextCursor, 50);
+    expect(second.nextCursor).toBeUndefined();
+    const seen = [...first.page, ...second.page].map((entry) => entry.id);
+    expect(seen).toHaveLength(60);
+    expect(new Set(seen).size).toBe(60);
+  });
+
+  it('a bare timestamp cursor still pages by time', () => {
+    expect(pageForYouHistory(entries, '2026-01-01T09:00:00.000Z', 50).page.every((entry) => entry.at < '2026-01-01T09:00:00.000Z')).toBe(true);
   });
 });

@@ -132,8 +132,8 @@ export const forYouHistoryQuerySchema = z.object({
   goal: z.string().max(401).optional(),
   kind: forYouActionKindSchema.optional(),
   changeable: z.enum(['true']).optional(),
-  /** The `at` of the last entry already shown. */
-  cursor: z.string().max(40).optional(),
+  /** `<at>|<id>` of the last entry already shown (a bare `<at>` still pages by time). */
+  cursor: z.string().max(241).optional(),
 });
 export type ForYouHistoryQuery = z.infer<typeof forYouHistoryQuerySchema>;
 
