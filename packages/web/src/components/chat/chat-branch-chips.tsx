@@ -180,6 +180,7 @@ export function branchChipState(chip: Pick<BranchChip, 'kind' | 'task' | 'movedT
     if (task.taskState === 'in_progress') return { word: 'Working…', tone: 'working', shimmer: true }
     if (task.taskState === 'waiting_on_you') return { word: 'Needs you', tone: 'need' }
     if (task.taskState === 'cancelled') return { word: 'Stopped', tone: 'muted' }
+    if (chip.kind === 'branch' && task.hasWorktree === true) return { word: 'Ready', tone: 'muted' }
     return { word: 'No changes', tone: 'muted' }
   }
   if (status === 'merged') return { word: 'Merged', tone: 'merged' }
@@ -193,12 +194,14 @@ export function branchChipState(chip: Pick<BranchChip, 'kind' | 'task' | 'movedT
   return { word: 'Ready', tone: 'muted' }
 }
 
-/** The chip's main text: the branch name once it has commits, the task's title before (R8). */
+/** The chip's main text: the branch name once it has commits or a settled live worktree, the task's title before (R8). */
 export function branchChipLabel(chip: Pick<BranchChip, 'kind' | 'task'>): { text: string; mono: boolean } {
   const { task } = chip
   if (chip.kind === 'review') return { text: task.prNumber !== undefined ? `Review of #${task.prNumber}` : task.title, mono: false }
-  const hasCommits = task.hasBranchChanges === true || task.prNumber !== undefined
-  if (chip.kind !== 'moved' && hasCommits && task.branch) return { text: task.branch, mono: true }
+  const hasBranch = task.hasBranchChanges === true
+    || task.prNumber !== undefined
+    || (chip.kind === 'branch' && task.hasWorktree === true && task.taskState !== 'in_progress' && task.taskState !== 'queued')
+  if (chip.kind !== 'moved' && hasBranch && task.branch) return { text: task.branch, mono: true }
   return { text: task.title || task.branch || task.runId.slice(0, 8), mono: false }
 }
 

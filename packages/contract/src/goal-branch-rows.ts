@@ -43,7 +43,7 @@ export function branchNeed(task: Task, pr: { status?: Task['prStatus'] | undefin
     if (status === 'checks-failing') return 'fix-checks';
     return undefined;
   }
-  return task.status === 'review' || task.status === 'done' ? 'create-pr' : undefined;
+  return task.hasBranchChanges === true && (task.status === 'review' || task.status === 'done') ? 'create-pr' : undefined;
 }
 
 const byNewest = (a: Task, b: Task) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt);
@@ -59,12 +59,22 @@ function pickBranchMain<T extends Task>(candidates: readonly T[]): T | undefined
   );
 }
 
+const hasLiveWorktree = (task: Task) =>
+  task.hasWorktree === true
+  && !isReviewTask(task)
+  && !task.landed
+  && task.status !== 'failed'
+  && task.status !== 'cancelled'
+  && task.taskState !== 'failed'
+  && task.taskState !== 'cancelled';
+
 /**
  * Collapses goal tasks into one row per real branch/PR:
  * - Tasks sharing a PR fold into one row led by the implementing task; review tasks fold under it.
  * - Review-only PRs (no implementing branch with changes) are omitted.
- * - Tasks without a PR appear only when their branch has changes (commits ahead of its base or
- *   uncommitted work): a running task with none yet shows only as its message's chip.
+ * - Tasks without a PR appear when their branch has changes (commits ahead of its base or
+ *   uncommitted work) or still has a live non-review worktree on disk (e.g. a long-lived local
+ *   worktree sitting on its base branch with no diff).
  * - A dispatched child (`leadRunId`) never makes a row: it folds into its lead's row.
  */
 export function groupGoalBranches<T extends Task>(tasks: readonly T[]): GoalBranchRow<T>[] {
@@ -108,7 +118,7 @@ export function groupGoalBranches<T extends Task>(tasks: readonly T[]): GoalBran
 
   for (const [branchKey, bucket] of byBranch) {
     const sorted = [...bucket].sort(byNewest);
-    const main = pickBranchMain(sorted.filter((t) => t.hasBranchChanges === true));
+    const main = pickBranchMain(sorted.filter((t) => t.hasBranchChanges === true || hasLiveWorktree(t)));
     if (!main) continue;
     rows.push({ key: branchKey, task: main, reviews: [], allTasks: sorted, lastActivityAt: sorted[0]!.lastActivityAt });
   }
