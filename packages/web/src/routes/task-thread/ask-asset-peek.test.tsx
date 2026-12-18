@@ -179,6 +179,14 @@ describe('question card asset row and pane', () => {
     expect(screen.queryByRole('button', { name: /^View / })).toBeNull()
   })
 
+  it('a question with asset 0 shows no asset at all, not even a guessed one (#2924 re-review)', async () => {
+    const ask = { id: 'merged-card', askedAt: '2026-01-03T00:00:00.000Z', about: [{ pr: 12 }], questions: [{ header: 'Flow', question: 'Which flow should stay?', asset: 0, options: [{ label: 'One page' }, { label: 'Steps' }] }] }
+    render(wrap(<AskForm ask={ask} askingTask="proj-a/run-1" ownerId="o9" delivery={delivery()} asker="The agent is asking" />))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(document.querySelector('[data-slot="ask-asset-row"]')).toBeNull()
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/artifacts'))).toBe(false)
+  })
+
   it('a file the question names wins over the newest page', async () => {
     const ask = { id: 'named-card', questions: [{ header: 'Flow', question: 'In old.html, which flow should stay?', options: [{ label: 'One' }, { label: 'Two' }] }] }
     render(wrap(<AskForm ask={ask} askingTask="proj-a/run-1" ownerId="o3" delivery={delivery()} asker="The agent is asking" />))

@@ -36,14 +36,16 @@ function useTaskRun(task: AskTaskRef | undefined) {
 export function useAskAssetTarget(card: AskAssetCard, index: number, askingTask: string | undefined, enabled = true): AskAssetTarget | undefined {
   const declared = declaredAsset(card, index, askingTask)
   const task = cardTask(card, askingTask)
+  // `asset: 0`: this question has no asset at all, not even a guessed one (a merged card).
+  const none = card.questions[index]?.asset === 0
   const listing = useQuery({
     queryKey: [task?.projectId ?? '', 'runs', 'artifacts', task?.runId ?? '', 'ask-asset'] as const,
     queryFn: ({ signal }) => getProjectRunArtifacts(task!.projectId, task!.runId, { signal }),
-    enabled: enabled && !declared && task !== undefined,
+    enabled: enabled && !none && !declared && task !== undefined,
     retry: false,
     staleTime: 30_000,
   })
-  if (!enabled) return undefined
+  if (!enabled || none) return undefined
   if (declared) return declared
   // Never trust the listing's shape: a card must render whatever the endpoint answers.
   const artifacts = Array.isArray(listing.data?.artifacts) ? listing.data.artifacts : undefined

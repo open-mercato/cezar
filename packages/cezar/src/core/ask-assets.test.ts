@@ -1,7 +1,7 @@
 import { taskAskRecordSchema } from '@open-mercato/cezar-contract';
 import { describe, expect, it } from 'vitest';
 
-import { mergeAskRequests, parseAskMarkerResult } from './ask.ts';
+import { askRequestSchema, mergeAskRequests, parseAskMarkerResult } from './ask.ts';
 
 // Design question-card-asset-link, Variant A: the card names the asset it asks about.
 
@@ -59,6 +59,15 @@ describe('CEZ:ASK assets', () => {
     // The stored record keeps that pointer.
     const record = taskAskRecordSchema.safeParse({ requestId: 'r', askedAt: '2026-01-01T00:00:00.000Z', assets: merged?.assets, questions: merged?.questions });
     expect(record.success && record.data.questions.map((question) => question.asset)).toEqual([0, undefined, 3, 0]);
+  });
+
+  it('a merged card re-validates as a card, its asset: 0 included (#2924 re-review)', () => {
+    const pick = (header: string) => ({ header, question: `${header}?`, options: [{ label: 'a' }, { label: 'b' }] });
+    const merged = mergeAskRequests([{ questions: [pick('Plain')] }, { assets: [{ file: 'one.html' }], questions: [pick('Named')] }]);
+    expect(merged?.questions.map((question) => question.asset)).toEqual([0, undefined]);
+    expect(askRequestSchema.safeParse(merged).success).toBe(true);
+    const marker = parseAskMarkerResult(`CEZ:ASK ${JSON.stringify(merged)}`);
+    expect(marker.kind === 'valid' && marker.request.questions[0]!.asset).toBe(0);
   });
 
   it('a merged card with no assets at all carries no pointers', () => {

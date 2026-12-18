@@ -128,8 +128,9 @@ export const askQuestionSchema = z
         message: 'option labels must be unique within a question',
       }),
     multiSelect: z.boolean().optional(),
-    /** 1-based index into the card's `assets`; the first when absent. */
-    asset: z.number().int().min(1).max(QUESTION_ASSETS_MAX).optional(),
+    /** 1-based index into the card's `assets`; the first when absent. 0: none (what `mergeAskRequests`
+     *  writes for a question whose own card had no asset), so a merged card re-validates. */
+    asset: z.number().int().min(0).max(QUESTION_ASSETS_MAX).optional(),
   })
   .strict();
 
@@ -438,7 +439,7 @@ function normalizeAskRequest(value: unknown, clipped: string[] = []): unknown {
         for (const key of ['id', 'question', 'multiSelect'] as const) {
           if (hasOwn(question, key)) normalized[key] = question[key];
         }
-        if (typeof question.asset === 'number' && Number.isInteger(question.asset) && question.asset >= 1 && question.asset <= QUESTION_ASSETS_MAX) {
+        if (typeof question.asset === 'number' && Number.isInteger(question.asset) && question.asset >= 0 && question.asset <= QUESTION_ASSETS_MAX) {
           normalized.asset = question.asset;
         }
         if (typeof question.question === 'string' && askVisibleText(question.question).length > ASK_QUESTION_MAX) {
