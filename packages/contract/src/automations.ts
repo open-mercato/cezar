@@ -9,6 +9,7 @@ import { createRunInputBaseSchema, runStatusSchema } from './runs.ts';
 import { DISPATCH_MAX_SUBTASKS, dispatchKindSchema, dispatchIntentSchema } from './dispatch.ts';
 import { automationScheduleSchema, automationSchedulesSchema } from './automation-schedule.ts';
 import { automationPrepareSchema, automationScriptChangeSchema, automationScriptSummarySchema, prepareInputSchema } from './automation-prepare.ts';
+import { automationConversionRecordSchema } from './automation-conversion.ts';
 
 /**
  * The AUTOMATIONS family of `/api/v1` (#694) — the per-project GitHub triggers, their runtime
@@ -190,6 +191,8 @@ export const automationDefinitionSchema = z.object({
   deferredStart: deferredStartStateSchema.optional(),
   /** `schedule` kind: a script that runs before the agent and can skip it. */
   prepare: automationPrepareSchema.optional(),
+  /** Conversion metadata kept when a routine was converted to a cheaper version. */
+  conversion: automationConversionRecordSchema.optional(),
   /** Absent = reports nowhere, as before. Edited only by `PUT /automations/:id/report`. */
   report: automationReportSchema.optional(),
   /** A routine across projects (spec 2026-12-16-multi-project-automations): every project it

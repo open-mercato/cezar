@@ -1,0 +1,210 @@
+import { z } from 'zod';
+import { automationPrepareSchema, prepareInputSchema } from './automation-prepare.ts';
+
+/**
+ * Make a routine cheaper: converting an agent automation into a script, a script gate, or a
+ * slimmer prompt. Shared wire contract between server, CLI, api-client and cockpit.
+ */
+
+export const AUTOMATION_CONVERSION_CHOICES = ['script', 'gate', 'trim', 'keep'] as const;
+export const automationConversionChoiceSchema = z.enum(AUTOMATION_CONVERSION_CHOICES);
+export type AutomationConversionChoice = z.infer<typeof automationConversionChoiceSchema>;
+
+export const AUTOMATION_CONVERSION_CHOICE_LABELS: Record<AutomationConversionChoice, string> = {
+  script: 'Script only',
+  gate: 'Script checks first',
+  trim: 'Slimmer prompt',
+  keep: 'Keep as is',
+};
+
+export const automationConversionReplayItemSchema = z.object({
+  occurrenceAt: z.string(),
+  runId: z.string().optional(),
+  actual: z.enum(['acted', 'nothing', 'failed']),
+  predicted: z.enum(['agent', 'nothing', 'script-only', 'failed']),
+  note: z.string().max(400).optional(),
+  tokensUsed: z.number().int().min(0).optional(),
+  summary: z.string().max(300).optional(),
+});
+export type AutomationConversionReplayItem = z.infer<typeof automationConversionReplayItemSchema>;
+
+export const automationConversionEstimateSchema = z.object({
+  tokensPerOccurrenceNow: z.number().min(0),
+  tokensPerOccurrenceAfter: z.tuple([z.number().min(0), z.number().min(0)]),
+  agentRunsPerWeekAfter: z.number().min(0),
+  confidence: z.enum(['low', 'medium', 'high']),
+  dependsOn: z.string().max(400).optional(),
+});
+export type AutomationConversionEstimate = z.infer<typeof automationConversionEstimateSchema>;
+
+export const automationConversionScriptFileRefSchema = z.object({
+  path: z.string().min(1).max(1_000),
+  branch: z.string().min(1).max(300),
+});
+export type AutomationConversionScriptFileRef = z.infer<typeof automationConversionScriptFileRefSchema>;
+
+export const automationConversionScriptFileStatusSchema = z.object({
+  path: z.string(),
+  branch: z.string(),
+  content: z.string().optional(),
+  sha256: z.string().optional(),
+  landed: z.boolean(),
+  prNumber: z.number().int().positive().optional(),
+  prUrl: z.string().optional(),
+});
+export type AutomationConversionScriptFileStatus = z.infer<typeof automationConversionScriptFileStatusSchema>;
+
+export const automationConversionChangeSchema = z.object({
+  prepare: prepareInputSchema.optional(),
+  prompt: z.string().max(100_000).optional(),
+  model: z.string().min(1).max(200).optional(),
+  /** Optional prompt used if the user switches a `script` proposal to a gate instead. */
+  gatePrompt: z.string().max(100_000).optional(),
+});
+export type AutomationConversionChange = z.infer<typeof automationConversionChangeSchema>;
+
+const proposalInputObject = z.object({
+  automationId: z.string().min(1).max(100),
+  baseRevision: z.number().int().positive(),
+  choice: automationConversionChoiceSchema,
+  summary: z.string().trim().min(1).max(400),
+  change: automationConversionChangeSchema.optional(),
+  scriptFiles: z.array(automationConversionScriptFileRefSchema).max(5).optional(),
+  replay: z.array(automationConversionReplayItemSchema).max(10),
+  estimate: automationConversionEstimateSchema,
+  risks: z.array(z.string().max(300)).max(10),
+  sideEffects: z.boolean(),
+  needsJudgementWarning: z.boolean().optional(),
+  converterRunId: z.string().min(1).max(100).optional(),
+});
+export type AutomationConversionProposalInput = z.infer<typeof proposalInputObject>;
+export interface AutomationConversionProposalInputFields extends AutomationConversionProposalInput {}
+export const automationConversionProposalInputSchema: z.ZodType<
+  AutomationConversionProposalInputFields,
+  AutomationConversionProposalInputFields
+> = proposalInputObject;
+
+export const automationConversionProposalSchema = proposalInputObject.extend({
+  converterRunId: z.string(),
+  createdAt: z.string(),
+  converterTokensUsed: z.number().int().min(0).optional(),
+  revised: z.boolean().optional(),
+});
+export type AutomationConversionProposal = z.infer<typeof automationConversionProposalSchema>;
+
+export const automationConversionPreviousSchema = z.object({
+  prompt: z.string(),
+  model: z.string().optional(),
+  prepare: automationPrepareSchema.optional(),
+  replacedJob: z.object({
+    managerId: z.string(),
+    jobId: z.string(),
+  }).optional(),
+});
+export type AutomationConversionPrevious = z.infer<typeof automationConversionPreviousSchema>;
+
+export const automationConversionRecordSchema = z.object({
+  previous: automationConversionPreviousSchema,
+  appliedAt: z.string(),
+  appliedRevision: z.number().int().positive(),
+  choice: automationConversionChoiceSchema,
+  proposalRunId: z.string(),
+  revertedAt: z.string().optional(),
+});
+export type AutomationConversionRecord = z.infer<typeof automationConversionRecordSchema>;
+export interface StoredAutomationConversionRecord extends AutomationConversionRecord {}
+export const automationConversionRecordStoredSchema: z.ZodType<
+  StoredAutomationConversionRecord,
+  StoredAutomationConversionRecord
+> = automationConversionRecordSchema.passthrough();
+
+export const automationSavingsSignalSchema = z.object({
+  kind: z.enum(['often-idle', 'repeated-collection', 'mechanical-outcome']),
+  reason: z.string(),
+  /** Quiet suggestion line shown on the routine row when costly & repetitive. */
+  suggest: z.string().optional(),
+});
+export type AutomationSavingsSignal = z.infer<typeof automationSavingsSignalSchema>;
+
+export const automationTokenTrendPointSchema = z.object({
+  label: z.string(),
+  at: z.string(),
+  tokens: z.number().int().min(0),
+  postConversion: z.boolean(),
+  failed: z.boolean(),
+});
+export type AutomationTokenTrendPoint = z.infer<typeof automationTokenTrendPointSchema>;
+
+export const automationCostSummarySchema = z.object({
+  tokensThisWeek: z.number().int().min(0),
+  tokensPerRun: z.number().int().min(0),
+  nothingShare: z.number().int().min(0).max(100).nullable(),
+  runsSampled: z.number().int().min(0),
+  perWeek: z.number().min(0),
+  signal: automationSavingsSignalSchema.nullable(),
+  trend: z.object({
+    weeks: z.array(automationTokenTrendPointSchema),
+    runs: z.array(automationTokenTrendPointSchema),
+    convertedAt: z.string().optional(),
+  }),
+  consecutiveScriptFailures: z.number().int().min(0),
+  failingSince: z.string().optional(),
+  lastScriptError: z.string().optional(),
+});
+export type AutomationCostSummary = z.infer<typeof automationCostSummarySchema>;
+
+/** Lightweight conversion & cost summary attached to the Routine read model. */
+export const routineConversionSummarySchema = z.object({
+  status: z.enum(['idle', 'analysing', 'proposal', 'waitfile', 'applied', 'reverted']),
+  tokensThisWeek: z.number().int().min(0),
+  tokensPerRun: z.number().int().min(0),
+  nothingShare: z.number().int().min(0).max(100).nullable(),
+  signal: automationSavingsSignalSchema.nullable(),
+  proposalChoice: automationConversionChoiceSchema.optional(),
+  pctSaved: z.number().int().optional(),
+  converterRunId: z.string().optional(),
+  converterProjectId: z.string().optional(),
+  scriptFile: z.string().optional(),
+  appliedChoice: automationConversionChoiceSchema.optional(),
+  appliedAt: z.string().optional(),
+  revertedAt: z.string().optional(),
+  consecutiveScriptFailures: z.number().int().min(0).optional(),
+  failingSince: z.string().optional(),
+});
+export type RoutineConversionSummary = z.infer<typeof routineConversionSummarySchema>;
+
+export const automationConvertStartInputSchema = z.object({
+  note: z.string().trim().max(2_000).optional(),
+  fixFailures: z.boolean().optional(),
+});
+export type AutomationConvertStartInput = z.infer<typeof automationConvertStartInputSchema>;
+
+export const automationConvertStartResponseSchema = z.object({
+  runId: z.string(),
+  projectId: z.string(),
+  branch: z.string().optional(),
+});
+export type AutomationConvertStartResponse = z.infer<typeof automationConvertStartResponseSchema>;
+
+export const automationProposalResponseSchema = z.object({
+  proposal: automationConversionProposalSchema.nullable(),
+  analysing: z.object({
+    runId: z.string(),
+    projectId: z.string(),
+    startedAt: z.string().optional(),
+    branch: z.string().optional(),
+    status: z.string().optional(),
+  }).nullable(),
+  scriptFilesStatus: z.array(automationConversionScriptFileStatusSchema),
+  cost: automationCostSummarySchema,
+  conversion: automationConversionRecordSchema.nullable(),
+  stale: z.boolean(),
+});
+export type AutomationProposalResponse = z.infer<typeof automationProposalResponseSchema>;
+
+export const automationProposalApplyInputSchema = z.object({
+  baseRevision: z.number().int().positive().optional(),
+  useGate: z.boolean().optional(),
+  applyModel: z.boolean().optional(),
+});
+export type AutomationProposalApplyInput = z.infer<typeof automationProposalApplyInputSchema>;

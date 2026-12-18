@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { automationEventSchema, automationKindSchema } from './automations.ts';
+import { routineConversionSummarySchema } from './automation-conversion.ts';
 import { automationScheduleSchema } from './automation-schedule.ts';
 import { trackerAutomationEventSchema } from './tracker.ts';
 import { goalSummarySchema, goalTaskEntrySchema } from './goals.ts';
@@ -179,6 +180,8 @@ export const routineSchema = z.object({
   lastRunAt: z.string().optional(),
   runs: z.array(routineRunSchema),
   week: routineWeekStatsSchema,
+  /** Cost metrics, savings signal, and conversion/proposal state. */
+  conversion: routineConversionSummarySchema.optional(),
 });
 export type Routine = z.infer<typeof routineSchema>;
 
