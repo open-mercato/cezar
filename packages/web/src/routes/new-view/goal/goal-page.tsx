@@ -711,6 +711,16 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     recentTask.current = null
     if (href && listForScroll) restoreTaskRow(layout, href)
   }, [listForScroll, taskOrigin, location.key, location.pathname, phone, showPanel, restoreTaskRow])
+  // The close button unmounts with its branch: focus goes back to the branch's row, where Esc and Back leave it (#2924).
+  const closedBranch = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    const href = closedBranch.current
+    if (!href || openTask) return
+    closedBranch.current = null
+    if (document.activeElement && document.activeElement !== document.body) return
+    const row = Array.from(goalLayout.current?.querySelectorAll<HTMLAnchorElement>('[data-slot="goal-branch-link"]') ?? []).find((link) => link.getAttribute('href') === href)
+    ;(row ?? transcript.current)?.focus({ preventScroll: true })
+  }, [openTask])
 
   // With a task or the full list open, a merge waits in the chat (prototype compact mode, `mergeNote`).
   const compact = Boolean(activeList || (openTask && !chatVisible))
@@ -786,7 +796,12 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const onMoveBranch = useCallback((task: GoalTask, targetGoalId: string) => branchActions.current?.moveBranch(task, targetGoalId), [])
   const onGoToMessage = useCallback((messageId: string) => branchActions.current?.goToMessage(messageId), [])
   const onAskSession = useCallback((session: AskedSession) => branchActions.current?.askAboutSession(session), [])
-  const closeBranch = useCallback(() => void navigate(goalHref), [navigate, goalHref])
+  const leaveBranch = useCallback(() => void navigate(goalHref), [navigate, goalHref])
+  // The close button marks the branch it left, so focus returns to that branch's row.
+  const closeBranch = useCallback(() => {
+    closedBranch.current = location.pathname
+    leaveBranch()
+  }, [location.pathname, leaveBranch])
   const branchMode = useMemo<BranchMode>(() => ({
     onClose: closeBranch,
     workspaceId: manager.id,
@@ -799,7 +814,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     ...(openBranchTask ? { menu: (
       <>
         {phone ? null : <TaskHandOffButton projectId={openBranchTask.projectId} runId={openBranchTask.runId} />}
-        <GoalBranchMenu task={openBranchTask} workspaceId={manager.id} goalId={goalId} open onClosed={closeBranch} otherGoals={otherActiveGoals} onMove={onMoveBranch} onGoToMessage={onGoToMessage} />
+        <GoalBranchMenu task={openBranchTask} workspaceId={manager.id} goalId={goalId} open onClosed={leaveBranch} otherGoals={otherActiveGoals} onMove={onMoveBranch} onGoToMessage={onGoToMessage} />
       </>
     ) } : {}),
   }), [closeBranch, manager.id, goalId, activityFeeds, onAskSession, openBranchTask, phone, otherActiveGoals, onMoveBranch, onGoToMessage])

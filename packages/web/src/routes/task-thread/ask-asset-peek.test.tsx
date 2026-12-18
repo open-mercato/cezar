@@ -122,6 +122,27 @@ describe('question card asset row and pane', () => {
     }
   })
 
+  it('a menu or dialog opened over the pane gets Esc first; the pane closes on the next (#2924 re-review)', () => {
+    render(wrap(<main data-slot="main"><AskForm ask={layoutAsk} askingTask="proj-a/run-1" ownerId="o8" delivery={delivery()} asker="The agent is asking" /></main>))
+    fireEvent.click(document.querySelector('[data-slot="ask-asset-row"]')!)
+    const pane = () => document.querySelector('[data-slot="ask-asset-pane"]')
+    for (const role of ['menu', 'alertdialog']) {
+      // What Radix does: the layer is portaled after the pane, takes focus, and listens on document.
+      const layer = Object.assign(document.createElement('div'), { tabIndex: -1 })
+      layer.setAttribute('role', role)
+      document.body.append(layer)
+      const layerEsc = vi.fn()
+      document.addEventListener('keydown', layerEsc)
+      fireEvent.keyDown(layer, { key: 'Escape' })
+      expect(layerEsc).toHaveBeenCalledTimes(1)
+      expect(pane()).toBeTruthy()
+      document.removeEventListener('keydown', layerEsc)
+      layer.remove()
+    }
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(pane()).toBeNull()
+  })
+
   it('keeps the card column where it was: only the pane\'s room narrows it, nothing slides under the bare footer', () => {
     render(wrap(<main data-slot="main"><AskForm ask={layoutAsk} askingTask="proj-a/run-1" ownerId="o6" delivery={delivery()} asker="The agent is asking" /></main>))
     const main = document.querySelector<HTMLElement>('main[data-slot="main"]')!
@@ -160,6 +181,14 @@ describe('question card asset row and pane', () => {
     expect(document.querySelector('[data-slot="ask-asset-guessed"]')).toBeTruthy()
     // Only a named asset gives an option its View.
     expect(screen.queryByRole('button', { name: /^View / })).toBeNull()
+  })
+
+  it('a question with asset 0 shows no asset at all, not even a guessed one (#2924 re-review)', async () => {
+    const ask = { id: 'merged-card', askedAt: '2026-01-03T00:00:00.000Z', about: [{ pr: 12 }], questions: [{ header: 'Flow', question: 'Which flow should stay?', asset: 0, options: [{ label: 'One page' }, { label: 'Steps' }] }] }
+    render(wrap(<AskForm ask={ask} askingTask="proj-a/run-1" ownerId="o9" delivery={delivery()} asker="The agent is asking" />))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(document.querySelector('[data-slot="ask-asset-row"]')).toBeNull()
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/artifacts'))).toBe(false)
   })
 
   it('a file the question names wins over the newest page', async () => {

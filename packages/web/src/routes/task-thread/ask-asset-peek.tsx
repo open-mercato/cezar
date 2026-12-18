@@ -40,14 +40,16 @@ function useTaskRun(task: AskTaskRef | undefined) {
 export function useAskAssetTarget(card: AskAssetCard, index: number, askingTask: string | undefined, { enabled = true, infer }: { enabled?: boolean; infer: boolean }): AskAssetTarget | undefined {
   const declared = declaredAsset(card, index, askingTask)
   const task = cardTask(card, askingTask)
+  // `asset: 0`: this question has no asset at all, not even a guessed one (a merged card).
+  const none = card.questions[index]?.asset === 0
   const listing = useQuery({
     queryKey: [task?.projectId ?? '', 'runs', 'artifacts', task?.runId ?? '', 'ask-asset'] as const,
     queryFn: ({ signal }) => getProjectRunArtifacts(task!.projectId, task!.runId, { signal }),
-    enabled: enabled && infer && !declared && task !== undefined,
+    enabled: enabled && infer && !none && !declared && task !== undefined,
     retry: false,
     staleTime: 30_000,
   })
-  if (!enabled) return undefined
+  if (!enabled || none) return undefined
   if (declared) return declared
   // Never trust the listing's shape: a card must render whatever the endpoint answers.
   const artifacts = infer && Array.isArray(listing.data?.artifacts) ? listing.data.artifacts : undefined
@@ -173,9 +175,11 @@ export function AskAssetPane({ target, anchor, phone, step, header, options, dis
   }, [phone, cardRef])
   useEffect(() => {
     // Capture phase, so this Esc is claimed before the branch pane's own Esc closes the branch;
-    // never while typing, and never an Esc something else already handled.
+    // never while typing, never an Esc something else already handled, and never while a menu or
+    // dialog opened over the pane (portaled after it) has the keyboard: that layer closes first.
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || isEditableTarget(event.target)) return
+      if (layerAbovePane()) return
       event.preventDefault()
       event.stopPropagation()
       onClose()
@@ -254,4 +258,14 @@ export function AskAssetPane({ target, anchor, phone, step, header, options, dis
     </aside>
   )
   return createPortal(pane, document.body)
+}
+
+const LAYER = '[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"]'
+
+/** A menu or dialog opened after the pane (a later portal), outside it. */
+function layerAbovePane(): boolean {
+  const pane = document.querySelector('[data-slot="ask-asset-pane"]')
+  if (!pane) return false
+  return [...document.querySelectorAll(LAYER)].some((layer) =>
+    layer !== pane && !pane.contains(layer) && (pane.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
 }

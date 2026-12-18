@@ -298,6 +298,27 @@ describe('GoalBranchList (item-879fef)', () => {
     expect(await screen.findByRole('alertdialog', { name: 'Delete “Task gone”?' })).toBeTruthy()
   })
 
+  it('a second Delete… while the failed read retries waits for the retry instead of closing (#2924 re-review)', async () => {
+    mocks.getRun.mockRejectedValue(new Error('offline'))
+    renderList([task('slow', { branch: 'cez/slow', status: 'done', taskState: 'done', hasBranchChanges: true })])
+    const row = document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!
+    const pick = async () => {
+      fireEvent.pointerDown(row.querySelector('[data-slot="goal-branch-menu"]')!, { button: 0, ctrlKey: false })
+      fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: /Delete/ }))
+    }
+    await pick()
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledTimes(1))
+    let arrive: (run: unknown) => void = () => {}
+    mocks.getRun.mockReset().mockImplementation(() => new Promise((resolve) => { arrive = resolve }))
+    await pick()
+    await waitFor(() => expect(mocks.getRun).toHaveBeenCalled())
+    // Still retrying: no second "could not load", and the dialog is still on its way.
+    expect(mocks.toast).toHaveBeenCalledTimes(1)
+    await act(async () => arrive({ id: 'slow', title: 'Task slow', task: 'Task slow', status: 'done', worktreePath: '/wt', baseBranch: 'main', steps: [] }))
+    expect(await screen.findByRole('alertdialog', { name: 'Delete “Task slow”?' })).toBeTruthy()
+    expect(mocks.toast).toHaveBeenCalledTimes(1)
+  })
+
   it('Move to another goal hands the row’s task over', async () => {
     const onMove = vi.fn()
     renderList([task('done', { branch: 'cez/done', status: 'done', taskState: 'done', hasBranchChanges: true })], undefined, { onMove })
