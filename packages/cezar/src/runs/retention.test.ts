@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -173,23 +174,25 @@ describe('reclamation lifecycle gate', () => {
   it('neither removes nor records a tree when the caller aborts during its removal verdict', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cez-retention-abort-verdict-'));
     try {
+      // A PR head ref no run needs: the sweep after the pass would delete it.
+      const git = (...args: string[]) => execFileSync('git', ['-c', 'user.email=test@example.invalid', '-c', 'user.name=test', ...args], { cwd: root, encoding: 'utf8' });
+      git('init', '-q'); git('commit', '-q', '--allow-empty', '-m', 'init'); git('update-ref', 'refs/cezar/pr/7', 'HEAD');
       const records = ['older', 'newest'].map((id, index) => {
         const path = join(root, id); mkdirSync(path);
         return run({ id, status: 'done', worktreePath: path, finishedAt: `2026-07-0${index + 1}T00:00:00Z` });
       });
       const update = vi.fn();
-      const listRuns = vi.fn(() => records);
       let aborted = false;
       const remove = vi.fn(async () => {});
-      const reclaimed = await reclaimWorktrees(root, { listRuns, updateRun: update }, 1, {
+      const reclaimed = await reclaimWorktrees(root, { listRuns: () => records, updateRun: update }, 1, {
         remove, hasUnpreservedWork: async () => false, aborted: () => aborted,
         verdict: async () => { aborted = true; return { remove: true, reasons: [], details: [] } },
       });
       expect(reclaimed).toEqual([]);
       expect(remove).not.toHaveBeenCalled();
       expect(update).not.toHaveBeenCalled();
-      // The pass's own read and the candidate's re-read; the PR head-ref sweep (a third read) is skipped.
-      expect(listRuns).toHaveBeenCalledTimes(2);
+      // The PR head-ref sweep is skipped too.
+      expect(git('for-each-ref', 'refs/cezar/pr')).toContain('refs/cezar/pr/7');
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -208,6 +211,15 @@ describe('reclamation lifecycle gate', () => {
         lifecycle: { requiresGate: async () => { aborted = true; return true }, reclaim },
       });
       expect(reclaim).not.toHaveBeenCalled();
+      // An ungated tree read in the same window is not removed either.
+      aborted = false;
+      const remove = vi.fn(async () => {});
+      await reclaimWorktrees(root, { listRuns: () => records, updateRun: vi.fn() }, 1, {
+        remove, hasUnpreservedWork: async () => false, aborted: () => aborted,
+        verdict: async () => ({ remove: true, reasons: [], details: [] }),
+        lifecycle: { requiresGate: async () => { aborted = true; return false }, reclaim },
+      });
+      expect(remove).not.toHaveBeenCalled();
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
