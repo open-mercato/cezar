@@ -39,7 +39,7 @@ function renderSessions(
           goalId="g1"
           projectId="acme"
           runId="main-1"
-          activityFeeds={extra.activityFeeds}
+          activityFeeds={extra.activityFeeds ? { subscribe: () => () => {}, get: () => extra.activityFeeds! } : undefined}
           onAskSession={extra.onAskSession}
         />
       </MemoryRouter>

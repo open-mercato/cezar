@@ -69,7 +69,48 @@ const taskKey = (task: { projectId: string; runId: string }) => `${task.projectI
  * host, and every other request, opening a branch included, queued behind them.
  */
 export function useTasksActivity(tasks: readonly { projectId: string; runId: string }[]): Record<string, TaskActivityFeed> {
-  const [feeds, setFeeds] = useState<Record<string, TaskActivityFeed>>({})
+  return useActivityFeeds(useTasksActivityStore(tasks))
+}
+
+/** The feeds of one activity stream, outside React state: a live step re-renders only the
+ *  components that read them (`useActivityFeeds`), never the page that owns the stream. */
+export interface TaskActivityStore {
+  subscribe: (listener: () => void) => () => void
+  get: () => Readonly<Record<string, TaskActivityFeed>>
+}
+
+const NO_FEEDS: Readonly<Record<string, TaskActivityFeed>> = {}
+
+/** Read a store's feeds; an absent store reads as none. Plain state, not `useSyncExternalStore`:
+ *  that renders synchronously per frame, and a burst of steps must batch into one render. */
+export function useActivityFeeds(store: TaskActivityStore | undefined): Readonly<Record<string, TaskActivityFeed>> {
+  const [feeds, setFeeds] = useState(() => store?.get() ?? NO_FEEDS)
+  useEffect(() => {
+    if (!store) return
+    setFeeds(store.get())
+    return store.subscribe(() => setFeeds(store.get()))
+  }, [store])
+  return store ? feeds : NO_FEEDS
+}
+
+/** The one `/workspace/activity` connection for `tasks`, as a stable store. */
+export function useTasksActivityStore(tasks: readonly { projectId: string; runId: string }[]): TaskActivityStore {
+  const [store] = useState(() => {
+    let feeds: Readonly<Record<string, TaskActivityFeed>> = NO_FEEDS
+    const listeners = new Set<() => void>()
+    return {
+      subscribe: (listener: () => void) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+      get: () => feeds,
+      update: (next: (current: Readonly<Record<string, TaskActivityFeed>>) => Readonly<Record<string, TaskActivityFeed>>) => {
+        feeds = next(feeds)
+        for (const listener of listeners) listener()
+      },
+    }
+  })
+  const setFeeds = store.update
   const runs = [...new Set(tasks.map(taskKey))].sort().join(',')
   useEffect(() => {
     const Source = globalThis.EventSource
@@ -89,8 +130,8 @@ export function useTasksActivity(tasks: readonly { projectId: string; runId: str
       setFeeds((current) => ({ ...current, [key]: foldActivity(seed ? { recent: [] } : current[key] ?? { recent: [] }, events) }))
     }) as EventListener)
     return () => source.close()
-  }, [runs])
-  return feeds
+  }, [runs, setFeeds])
+  return store
 }
 
 function ago(ms: number): string {
@@ -115,11 +156,11 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
   queuedTasks: readonly GoalTask[]
   workspaceId: string
   goalId: string
-  /** Optional shared activity feeds from the goal's single `/workspace/activity` stream. */
-  feeds?: Readonly<Record<string, TaskActivityFeed>> | undefined
+  /** Optional shared store of the goal's single `/workspace/activity` stream. */
+  feeds?: TaskActivityStore | undefined
 }) {
-  const ownFeeds = useTasksActivity(sharedFeeds ? [] : activeTasks)
-  const feeds = sharedFeeds ?? ownFeeds
+  const ownStore = useTasksActivityStore(sharedFeeds ? [] : activeTasks)
+  const feeds = useActivityFeeds(sharedFeeds ?? ownStore)
   const [expanded, setExpanded] = useState(false)
   const [turn, setTurn] = useState(0)
   const listId = useId()

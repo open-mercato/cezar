@@ -59,7 +59,7 @@ import { questionStackWorkspace } from '../phone-navigation'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { GoalTaskView, type TaskView } from './goal-task-view'
 import { GoalAttentionBar } from './goal-attention-bar'
-import { GoalWorkingLine, useTasksActivity } from './goal-working-line'
+import { GoalWorkingLine, useTasksActivityStore } from './goal-working-line'
 import { GoalSettingsPopover } from '../goal-settings-page'
 import { GoalColorPicker } from '../goal-icon'
 import {
@@ -766,7 +766,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
 
   const activeTasks = useMemo(() => tasks.filter((task) => task.taskState === 'in_progress'), [tasks])
   // One shared `/workspace/activity` SSE connection for both the working line and the branch Sessions tab.
-  const activityFeeds = useTasksActivity(activeTasks)
+  // A store, not state: a live step re-renders its two readers, never this whole page.
+  const activityFeeds = useTasksActivityStore(activeTasks)
 
   if (detailLoading && !goal) return <GoalPageSkeleton back={back} panel={!phone} />
   const missingGoal = detail.isError && detail.error instanceof ApiError && detail.error.status === 404

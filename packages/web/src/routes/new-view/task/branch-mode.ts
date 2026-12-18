@@ -1,6 +1,6 @@
 import { createContext, type ReactNode } from 'react'
 
-import type { TaskActivityFeed } from '../goal/goal-working-line'
+import type { TaskActivityStore } from '../goal/goal-working-line'
 
 /**
  * Branch mode (item-879fef): the goal page shows a task as its branch beside the goal chat. There
@@ -13,8 +13,8 @@ export interface BranchMode {
   /** Goal coordinates for the branch-level Sessions tab projection. */
   workspaceId?: string | undefined
   goalId?: string | undefined
-  /** Shared live activity feeds from the goal's single `/workspace/activity` stream. */
-  activityFeeds?: Readonly<Record<string, TaskActivityFeed>> | undefined
+  /** The goal's single `/workspace/activity` stream; only its readers re-render on a live step. */
+  activityFeeds?: TaskActivityStore | undefined
   /** Jump to the goal's chat with this session referenced in the composer. */
   onAskSession?: ((session: { projectId: string; runId: string; title: string }) => void) | undefined
 }

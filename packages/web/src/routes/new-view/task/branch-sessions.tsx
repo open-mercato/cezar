@@ -8,7 +8,7 @@ import { formatCost } from '@/lib/tasks-table'
 import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 
-import type { TaskActivityFeed } from '../goal/goal-working-line'
+import { useActivityFeeds, type TaskActivityStore } from '../goal/goal-working-line'
 
 const ROLE_LABEL: Record<BranchSessionEntry['role'], string> = {
   main: 'Main',
@@ -73,7 +73,7 @@ export function BranchSessionsView({
   projectId,
   runId,
   fallbackBranch,
-  activityFeeds,
+  activityFeeds: activityStore,
   onAskSession,
 }: {
   workspaceId: string
@@ -81,10 +81,11 @@ export function BranchSessionsView({
   projectId: string
   runId: string
   fallbackBranch?: string | undefined
-  activityFeeds?: Readonly<Record<string, TaskActivityFeed>> | undefined
+  activityFeeds?: TaskActivityStore | undefined
   onAskSession?: ((session: { projectId: string; runId: string; title: string }) => void) | undefined
 }) {
   const query = useGoalBranchSessions(workspaceId, goalId, projectId, runId)
+  const activityFeeds = useActivityFeeds(activityStore)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const data = query.data
   const sessions = data?.sessions ?? []

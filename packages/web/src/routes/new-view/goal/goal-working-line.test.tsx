@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { GoalTask } from './goal-data'
-import { foldActivity, GoalWorkingLine, QUIET_AFTER_MS } from './goal-working-line'
+import { foldActivity, GoalWorkingLine, QUIET_AFTER_MS, useTasksActivityStore } from './goal-working-line'
 
 const T0 = Date.parse('2026-12-14T10:00:00.000Z')
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -134,5 +134,22 @@ describe('GoalWorkingLine (item-879fef)', () => {
     const view = renderLine([task('r1', 'Fix the parser')])
     view.rerender(<MemoryRouter><GoalWorkingLine managerWorking={false} hasAssistantReply activeTasks={[]} queuedTasks={[]} workspaceId="ws" goalId="g1" /></MemoryRouter>)
     expect(FakeSource.all[0]!.closed).toBe(true)
+  })
+
+  it('a live step re-renders the line, never the page that owns the shared stream (#2924 loading)', async () => {
+    const active = [task('r1', 'Fix the parser')]
+    let pageRenders = 0
+    function Page() {
+      pageRenders += 1
+      const store = useTasksActivityStore(active)
+      return <GoalWorkingLine managerWorking={false} hasAssistantReply activeTasks={active} queuedTasks={[]} workspaceId="ws" goalId="g1" feeds={store} />
+    }
+    const { container } = render(<MemoryRouter><Page /></MemoryRouter>)
+    seed()
+    const before = pageRenders
+    live('r1', tool('Read parser.ts', T0 + 1000))
+    live('r1', tool('Edit parser.ts', T0 + 2000))
+    expect(container.textContent).toContain('Edit parser.ts')
+    expect(pageRenders).toBe(before)
   })
 })
