@@ -1516,10 +1516,10 @@ export function getRunHandoff(id: string, opts?: ReadOptions): Promise<string> {
 
 /** The run's structured working-directory-vs-base diff (R5): per-file status/±/patch + the
  *  aggregate stat. Worktree-off runs read the repo checkout they executed in. */
-export async function getRunChanges(id: string, opts?: ReadOptions): Promise<ChangesPayload> {
+export async function getRunChanges(id: string, opts?: ReadOptions, projectScope = queryScope()): Promise<ChangesPayload> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].changes.$get(
-      { param: { projectId: queryScope(), id: encodeURIComponent(id) } },
+      { param: { projectId: projectScope, id: encodeURIComponent(id) } },
       init(opts),
     ),
     runPath(id, '/changes'),
@@ -1547,10 +1547,10 @@ export function runFileRawUrl(id: string, path: string, rev?: string): string {
 }
 
 /** The files the run's agent published for the user (spec 2026-10-22-html-artifacts-and-impact). */
-export async function getRunArtifacts(id: string, opts?: ReadOptions): Promise<RunArtifactsResponse> {
+export async function getRunArtifacts(id: string, opts?: ReadOptions, projectScope = queryScope()): Promise<RunArtifactsResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].artifacts.$get(
-      { param: { projectId: queryScope(), id: encodeURIComponent(id) } },
+      { param: { projectId: projectScope, id: encodeURIComponent(id) } },
       init(opts),
     ),
     runPath(id, '/artifacts'),

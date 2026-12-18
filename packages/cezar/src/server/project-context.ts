@@ -149,10 +149,24 @@ export class ProjectContexts {
       const ctx = await build;
       this.contexts.set(projectId, ctx);
       outsideRelayScope(() => this.notifyBuilt(ctx));
+      outsideRelayScope(() => void this.sweepWorktrees(ctx).catch(() => { /* best effort */ }));
       return ctx;
     } finally {
       this.building.delete(projectId);
     }
+  }
+
+  /**
+   * Startup reconcile (spec 006) + count-based retention (#483), the sweeps serveCommand runs for
+   * the boot project. After the build, not in it: they spawn git per worktree, and the request
+   * that first touched the project (a branch opened in it) must not wait seconds on them.
+   */
+  private async sweepWorktrees(ctx: ProjectContext): Promise<void> {
+    const alive = () => !this.shutdownPromise && this.contexts.get(ctx.id) === ctx;
+    if (!alive() || !(await getRepoInfo(ctx.root))) return;
+    const { store, manager } = ctx;
+    await pruneOrphans(ctx.root, new Set(store.listRuns().map((r) => r.id)), (id) => manager.lifecycle.allowOrphanPrune(id)).catch(() => [] as string[]);
+    if (alive()) await enforceWorktreeRetention(ctx.root, store, { lifecycle: manager.lifecycle, isLive: (id) => manager.isActive(id) });
   }
 
   /** Preparation may return cleanup, called on failed recovery and normal disposal. */
@@ -332,17 +346,8 @@ export class ProjectContexts {
         try { const cleanup = await prepare(context); if (cleanup) cleanups.push(cleanup); }
         catch { /* Optional services never block recovery. */ }
       }
-      // Startup reconcile (spec 006) + count-based retention (#483) — the same
-      // best-effort sweeps serveCommand runs for the boot project, gated on the
-      // root actually being a git repo.
       // Task files whose task is gone (spec 2026-11-19-worktree-disk-usage); never blocks the build.
       setImmediate(() => { store.sweepOrphanTaskFiles().catch(() => { /* best effort */ }); });
-      if (await getRepoInfo(project.root)) {
-        await pruneOrphans(project.root, new Set(store.listRuns().map((r) => r.id)), id => manager.lifecycle.allowOrphanPrune(id)).catch(
-          () => [] as string[],
-        );
-        await enforceWorktreeRetention(project.root, store, {lifecycle: manager.lifecycle, isLive: (id) => manager.isActive(id)});
-      }
       // Every project the predecessor served shares its verified handoff, not just the boot one.
       await manager.recover(await restartHandoff());
       // Archived-task deletion may ask `gh` per task: queued off the build, after recovery.

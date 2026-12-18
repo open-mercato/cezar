@@ -6688,12 +6688,15 @@ export function createAppParts(deps: ServerDeps) {
       const { store } = project;
       const run = store.getRun(c.req.param('id'));
       if (!run) return c.json({ error: 'not found' }, 404);
+      // Never waits on GitHub (#perf-instant-branch, as the goal read, item-845533): a merged or
+      // closed review's withdrawal lands a moment later on the run's own stream.
       if (run.asks?.some((ask) => !ask.closed && isReviewQuestion(ask))) {
-        const scope = project === bootContext ? { ...project, id: await resolveBootProject() } : project;
-        await reviewQuestions.task(scope, run);
+        void (async () => {
+          const scope = project === bootContext ? { ...project, id: await resolveBootProject() } : project;
+          await reviewQuestions.task(scope, run);
+        })().catch(() => undefined);
       }
-      const current = store.getRun(run.id);
-      return current ? c.json(withUsage(current)) : c.json({ error: 'not found' }, 404);
+      return c.json(withUsage(run));
     })
 
     .get(

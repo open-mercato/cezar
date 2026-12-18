@@ -144,7 +144,8 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     answer('MERGED');
     const now = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(now + 61_000);
-    expect((await get(runPath, runRecordSchema)).asks?.[0]).toMatchObject({ closed, preview });
+    // The task read never waits on GitHub either: it answers at once and the close lands a moment later.
+    await vi.waitFor(async () => expect((await get(runPath, runRecordSchema)).asks?.[0]).toMatchObject({ closed, preview }));
     expect((await get(workspace, managerMessagesResponseSchema)).messages[0]).toMatchObject({ askClosed: closed, ask: { preview } });
     // The goal read never waits on GitHub (item-845533): the close lands a moment later.
     await vi.waitFor(async () => expect((await get(goalPath, managerMessagesResponseSchema)).messages[0]).toMatchObject({ askClosed: closed, ask: { preview } }));

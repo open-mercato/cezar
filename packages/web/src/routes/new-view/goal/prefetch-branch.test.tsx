@@ -31,10 +31,33 @@ describe('usePrefetchBranch', () => {
     })
     await waitFor(() => expect(client.getQueryData(['alpha', 'runs', 'detail', 'r2'])).toMatchObject({ id: 'r2' }))
     expect(client.getQueryData(['default', 'runs', 'detail', 'r1'])).toMatchObject({ id: 'r1' })
-    expect(urls).toEqual(['/api/v1/runs/r1', '/api/v1/p/alpha/runs/r2'])
+    // The tool it opens on (Changes) and the cheap Assets list warm under the pane's own keys.
+    await waitFor(() => expect(client.getQueryData(['alpha', 'runs', 'changes', 'r2'])).toBeDefined())
+    expect(client.getQueryData(['default', 'runs', 'artifacts', 'r1'])).toBeDefined()
+    expect(urls.sort()).toEqual([
+      '/api/v1/p/alpha/runs/r2', '/api/v1/p/alpha/runs/r2/artifacts', '/api/v1/p/alpha/runs/r2/changes',
+      '/api/v1/runs/r1', '/api/v1/runs/r1/artifacts', '/api/v1/runs/r1/changes',
+    ])
 
-    // A second hover reuses the cached record.
+    // A second hover reuses what it fetched.
     act(() => result.current({ projectId: 'alpha', runId: 'r2' }))
-    expect(urls).toHaveLength(2)
+    expect(urls).toHaveLength(6)
+  })
+
+  it('skips Changes for a branch left on another tool', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/runs/')) urls.push(String(input))
+      return new Response(JSON.stringify({ id: 'r3' }), { headers: { 'content-type': 'application/json' } })
+    }))
+    localStorage.setItem('cez-branch-pane:r3', 'assets')
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(workspaceQueryKeys.projects, { bootProject: 'boot', projects: [] })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const { result } = renderHook(() => usePrefetchBranch(), { wrapper })
+    act(() => result.current({ projectId: 'alpha', runId: 'r3' }))
+    await waitFor(() => expect(urls).toHaveLength(2))
+    expect(urls.some((url) => url.endsWith('/changes'))).toBe(false)
+    localStorage.removeItem('cez-branch-pane:r3')
   })
 })
