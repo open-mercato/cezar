@@ -525,7 +525,10 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
     questions: item.questions,
     ...(item.preview ? { preview: item.preview } : {}),
     ...(item.prEnded ? { prEnded: item.prEnded } : {}),
-  }), [item.key, item.questions, item.preview, item.prEnded])
+    assets: item.assets,
+    about: item.about,
+    askedAt: item.askedAt,
+  }), [item.key, item.questions, item.preview, item.prEnded, item.assets, item.about, item.askedAt])
   const key = parseQuestionKey(item.key)
   const root = useRef<HTMLDivElement>(null)
   // Focus was inside when the chips or the Undo it sat on unmounted: hand it to what replaced them.
@@ -662,7 +665,7 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
       <div>
         <QuestionText item={item} managerById={managerById} ask={card}>
           {state.kind === 'open' ? (
-            <AskForm ask={card} ownerId="questions" delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }} asker="Your decision" composerBelow={false} framed={false} reviewSubmit={reviewSubmit} reviewPublishRefusal={reviewRefusal} questionKey={item.key} inboxKeys={item.linked ? [item.key, item.linked.key] : [item.key]} rereviewAskId={item.cardId ?? item.key} />
+            <AskForm ask={card} askingTask={item.source.kind === 'task' ? `${item.source.projectId}/${item.source.runId}` : undefined} ownerId="questions" delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }} asker="Your decision" composerBelow={false} framed={false} reviewSubmit={reviewSubmit} reviewPublishRefusal={reviewRefusal} questionKey={item.key} inboxKeys={item.linked ? [item.key, item.linked.key] : [item.key]} rereviewAskId={item.cardId ?? item.key} />
           ) : (
             <LockedQuestion item={item}>
               {state.kind === 'dismissing' ? (

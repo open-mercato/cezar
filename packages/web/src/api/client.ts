@@ -1556,6 +1556,24 @@ export async function getRunArtifacts(id: string, opts?: ReadOptions): Promise<R
   )
 }
 
+/** The same listing by EXPLICIT project: a question card can name a task in another project. */
+export async function getProjectRunArtifacts(projectId: string, id: string, opts?: ReadOptions): Promise<RunArtifactsResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].runs[':id'].artifacts.$get(
+      { param: { projectId, id: encodeURIComponent(id) } },
+      init(opts),
+    ),
+    runPath(id, '/artifacts'),
+  )
+}
+
+/** One artifact of a task in a named project, for a question card's side pane (never fetched here).
+ *  `focus`: an element id the page scrolls to and outlines. */
+export function projectRunArtifactUrl(projectId: string, id: string, name: string, focus?: string): string {
+  const query = focus ? `?focus=${encodeURIComponent(focus)}` : ''
+  return `${getApiBaseUrl()}${API_PREFIX}/p/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(id)}/artifacts/${artifactPath(name)}${query}`
+}
+
 /** A listed name (`file` or `folder/file`) as URL path segments, so a nested page's relative
  *  `<img src>` resolves inside its own folder. */
 function artifactPath(name: string): string {

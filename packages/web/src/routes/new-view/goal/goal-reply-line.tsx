@@ -404,6 +404,8 @@ type ShownCard = {
   questions: NonNullable<Assistant['ask']>['questions']
   preview?: QuestionPreview | undefined
   prEnded?: NonNullable<Assistant['ask']>['prEnded']
+  assets?: NonNullable<Assistant['ask']>['assets']
+  about?: NonNullable<Assistant['ask']>['about']
 }
 
 /**
@@ -545,7 +547,11 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
           questions: shown.questions,
           ...(preview ? { preview } : {}),
           ...(prEnded ? { prEnded } : {}),
+          assets: shown.assets ?? decision.ask?.assets,
+          about: shown.about ?? decision.ask?.about,
+          askedAt: newer?.askedAt ?? decision.at,
         }}
+        askingTask={via?.source.kind === 'task' ? `${via.source.projectId}/${via.source.runId}` : undefined}
         ownerId={ownerId}
         delivery={{ mode: 'live', isPending: pending, send }}
         asker="Your decision"

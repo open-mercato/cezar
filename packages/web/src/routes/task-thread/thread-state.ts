@@ -1,4 +1,4 @@
-import type { QuestionPreview, RunEvent, RunStatus, Runner } from '@open-mercato/cezar-api-client'
+import type { QuestionAsset, QuestionPreview, RunEvent, RunStatus, Runner } from '@open-mercato/cezar-api-client'
 import { runItemKey } from '@/api/run-events'
 import { stripChatDirectives } from '@/components/chat/chat-protocol'
 import { isOutdatedBackendError } from '@/lib/agent-errors'
@@ -80,6 +80,8 @@ export interface ThreadAsk {
   fromWorkflow?: boolean
   /** What a publishing question would publish (`ask.requested`'s preview). */
   preview?: QuestionPreview
+  /** The task assets the card asks about (`ask.requested`'s assets). */
+  assets?: QuestionAsset[]
 }
 
 /** A persisted, cezar-owned recovery marker for a provider's runtime authentication failure. */
@@ -893,6 +895,7 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
           resolved: false,
           ...(event.source === 'workflow' ? { fromWorkflow: true } : {}),
           ...(isPreview(event.preview) ? { preview: event.preview } : {}),
+          ...(isAssets(event.assets) ? { assets: event.assets } : {}),
         }
         currentTurn().entries.push({ origin: 'meta', entry: ask })
         pendingAsk = ask
@@ -1005,4 +1008,10 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
   }
 }
 
-const CODEX_COLLAB_BOOKKEEPING = new Set(['subAgentActivity', 'collabAgentToolCall', 'collabToolCall'])
+const CODEX_COLLAB_BOOKKEEPING = new Set(['subAgentActivity', 'collabAgentToolCall', 'collabToolCall'])/** A recording's assets, kept only when every entry names a file. */
+function isAssets(value: unknown): value is QuestionAsset[] {
+  return Array.isArray(value) && value.length > 0
+    && value.every((entry) => typeof entry === 'object' && entry !== null && typeof (entry as { file?: unknown }).file === 'string')
+}
+
+

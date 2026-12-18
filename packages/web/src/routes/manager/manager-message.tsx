@@ -155,6 +155,8 @@ function ManagerQuestions({
     questions: ask.questions,
     ...(ask.preview ? { preview: ask.preview } : {}),
     ...(ask.prEnded ? { prEnded: ask.prEnded } : {}),
+    ...(ask.assets ? { assets: ask.assets } : {}),
+    ...(ask.about ? { about: ask.about } : {}),
   }), [messageId, ask])
   const answered = useRef<HTMLDivElement>(null)
   // Answered from this card: its chips unmount, so focus lands on what replaced them.

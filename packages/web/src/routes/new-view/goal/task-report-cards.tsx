@@ -134,7 +134,8 @@ function TaskQuestion({ item }: { item: QuestionItem }) {
       <ManagerAskText ask={item}>
         <AskForm
           oneAtATime
-          ask={{ id: item.cardId ?? item.key, questions: item.questions, ...(item.preview ? { preview: item.preview } : {}), ...(item.prEnded ? { prEnded: item.prEnded } : {}) }}
+          ask={{ id: item.cardId ?? item.key, questions: item.questions, ...(item.preview ? { preview: item.preview } : {}), ...(item.prEnded ? { prEnded: item.prEnded } : {}), assets: item.assets, about: item.about, askedAt: item.askedAt }}
+          askingTask={item.source.kind === 'task' ? `${item.source.projectId}/${item.source.runId}` : undefined}
           ownerId={item.key}
           delivery={{ mode: 'live', isPending: pending, ...(error ? { error } : {}), send }}
           asker="The task asks"

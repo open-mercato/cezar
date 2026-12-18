@@ -1,0 +1,113 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { AskForm } from './ask-card'
+import { resetAskSelections } from './ask-selections'
+
+// Design question-card-asset-link, Variant A: the asset row, View and the side pane.
+
+const layoutAsk = {
+  id: 'layout-card',
+  assets: [{ file: 'layouts.html', label: 'Design page' }],
+  questions: [
+    {
+      header: 'Layout',
+      question: 'Which layout should the settings page use?',
+      options: [
+        { label: 'A: Two columns', description: 'Sections left, form right.', view: 'variant-a' },
+        { label: 'B: One column', description: 'Everything stacked.', view: 'variant-b' },
+      ],
+    },
+    {
+      header: 'Accent',
+      question: 'Which accent should it use?',
+      asset: 1,
+      options: [{ label: 'Warm' }, { label: 'Cool' }],
+    },
+  ],
+}
+
+let queryClient: QueryClient
+const wrap = (node: ReactNode) => (
+  <QueryClientProvider client={queryClient}>
+    <MemoryRouter>{node}</MemoryRouter>
+  </QueryClientProvider>
+)
+
+beforeEach(() => {
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+    if (String(input).includes('/runs/run-1/artifacts')) {
+      return new Response(JSON.stringify({
+        artifacts: [
+          { name: 'old.html', kind: 'html', size: 1, updatedAt: '2026-01-01T00:00:00.000Z' },
+          { name: 'flows.html', kind: 'html', size: 1, updatedAt: '2026-01-02T00:00:00.000Z' },
+          { name: 'later.html', kind: 'html', size: 1, updatedAt: '2026-01-05T00:00:00.000Z' },
+        ],
+        truncated: false,
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response(JSON.stringify({ error: 'not found' }), { status: 404, headers: { 'content-type': 'application/json' } })
+  }))
+})
+
+afterEach(() => {
+  cleanup()
+  resetAskSelections()
+  vi.unstubAllGlobals()
+})
+
+const delivery = () => ({ mode: 'live' as const, isPending: false, send: vi.fn(async () => undefined) })
+
+describe('question card asset row and pane', () => {
+  it('shows the named asset, opens it at an option and keeps picks made in the pane', () => {
+    render(wrap(<AskForm ask={layoutAsk} askingTask="proj-a/run-1" ownerId="o1" delivery={delivery()} asker="The agent is asking" oneAtATime />))
+    const row = document.querySelector('[data-slot="ask-asset-row"]')!
+    expect(row.textContent).toContain('layouts.html')
+    expect(row.textContent).toContain('Look')
+
+    fireEvent.click(screen.getByRole('button', { name: 'View B: One column' }))
+    const frame = document.querySelector<HTMLIFrameElement>('[data-slot="ask-asset-frame"]')!
+    expect(frame.getAttribute('src')).toContain('/api/v1/p/proj-a/runs/run-1/artifacts/layouts.html?focus=variant-b#theme=')
+    expect(document.querySelector('[data-slot="ask-asset-open"]')?.getAttribute('href')).toBe('/p/proj-a/tasks/run-1/assets/layouts.html')
+
+    // A pick in the pane is the card's pick: the stepped card moves on, the pane follows it.
+    fireEvent.click(screen.getAllByRole('button', { name: 'A: Two columns' }).find((button) => button.dataset.slot === 'ask-asset-pick')!)
+    expect(screen.getByText('Question 2 of 2')).toBeTruthy()
+    expect(document.querySelector('[data-slot="ask-asset-dock"]')?.textContent).toContain('Accent')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(document.querySelector('[data-slot="ask-asset-pane"]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByRole('button', { name: /A: Two columns/, pressed: true })).toBeTruthy()
+  })
+
+  it('a card that names nothing guesses the newest page written before it asked', async () => {
+    const ask = { id: 'flow-card', askedAt: '2026-01-03T00:00:00.000Z', questions: [{ header: 'Flow', question: 'Which flow should stay?', options: [{ label: 'One page' }, { label: 'Steps' }] }] }
+    render(wrap(<AskForm ask={ask} askingTask="proj-a/run-1" ownerId="o2" delivery={delivery()} asker="The agent is asking" />))
+    await waitFor(() => expect(document.querySelector('[data-slot="ask-asset-row"]')?.textContent).toContain('flows.html'))
+    expect(document.querySelector('[data-slot="ask-asset-guessed"]')).toBeTruthy()
+    // Only a named asset gives an option its View.
+    expect(screen.queryByRole('button', { name: /^View / })).toBeNull()
+  })
+
+  it('a file the question names wins over the newest page', async () => {
+    const ask = { id: 'named-card', questions: [{ header: 'Flow', question: 'In old.html, which flow should stay?', options: [{ label: 'One' }, { label: 'Two' }] }] }
+    render(wrap(<AskForm ask={ask} askingTask="proj-a/run-1" ownerId="o3" delivery={delivery()} asker="The agent is asking" />))
+    await waitFor(() => expect(document.querySelector('[data-slot="ask-asset-row"]')?.textContent).toContain('old.html'))
+    expect(document.querySelector('[data-slot="ask-asset-guessed"]')).toBeNull()
+  })
+
+  it('a card about a pull request links its changes; a card about nothing has no row', async () => {
+    const pr = { id: 'pr-card', about: [{ pr: 41 }, { task: 'proj-b/run-9' }], questions: [{ header: 'Merge', question: 'Merge it?', options: [{ label: 'Yes' }, { label: 'No' }] }] }
+    render(wrap(<AskForm ask={pr} ownerId="o4" delivery={delivery()} asker="Your decision" />))
+    await waitFor(() => expect(document.querySelector('[data-slot="ask-asset-row"]')?.getAttribute('href')).toBe('/p/proj-b/tasks/run-9/changes'))
+    cleanup()
+    const plain = { id: 'plain-card', questions: [{ header: 'Name', question: 'Which name?', options: [{ label: 'import' }, { label: 'load' }] }] }
+    render(wrap(<AskForm ask={plain} ownerId="o5" delivery={delivery()} asker="Your decision" />))
+    expect(document.querySelector('[data-slot="ask-asset-row"]')).toBeNull()
+  })
+})
