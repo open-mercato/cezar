@@ -460,6 +460,9 @@ export const runRecordSchema = z.object({
    *  On a `waiting` run: housekeeping, no live process, and a message reopens it. On a `failed` run
    *  (older records, dispatched children): it settled the run, and the cockpit shows a quiet "idle". */
   idleClosedAt: z.string().optional(),
+  /** ISO-8601 instant cezar settled an idle park `done` on its own: read-only, its PR ended, or quiet
+   *  for 7 days with no open question. Housekeeping, not news; present only on a `done` run. */
+  quietSettledAt: z.string().optional(),
   /** ISO-8601 instant the agent last finished a turn inside a session. */
   lastTurnAt: z.string().optional(),
   /** ISO-8601 instant the stall watchdog restarted the run on its own; cleared by the next completed turn. */
