@@ -636,6 +636,27 @@ describe('GoalsStore', () => {
       expect(new GoalsStore(() => {}).get('m1', own.id)).toEqual(repaired);
     });
 
+    it('the repair keeps a real link that only matches an item without addedAt, and job links (#2924 review)', () => {
+      const own = store.create('m1', { title: 'Ship it' }, at);
+      const linkedAt = '2026-12-01T09:00:00.000Z';
+      // Linking stamps the goal's updatedAt with the same moment as the link.
+      store.linkTask('m1', own.id, { projectId: 'p1', runId: 'real' }, linkedAt);
+      const path = join(home, 'managers', 'm1', 'goals.json');
+      const file = JSON.parse(readFileSync(path, 'utf8')) as { goals: Array<Record<string, unknown>> };
+      const row = file.goals.find((goal) => goal.id === own.id)!;
+      expect(row.updatedAt).toBe(linkedAt);
+      const itemAt = '2026-12-01T08:00:00.000Z';
+      row.checklist = { mine: [
+        { id: 'i1', title: 'Real work', done: false, task: { projectId: 'p1', runId: 'real' } },
+        { id: 'i2', title: 'Scheduled work', done: false, task: { projectId: 'p1', runId: 'job-run' }, addedAt: itemAt },
+      ] };
+      row.taskRefs = [...(row.taskRefs as unknown[]), { projectId: 'p1', runId: 'job-run', linkedAt: itemAt, job: { id: 'nightly', requestedAt: itemAt } }];
+      row.checklistCarriedAt = at;
+      writeFileSync(path, JSON.stringify(file));
+      const repaired = new GoalsStore(() => {}).get('m1', own.id)!;
+      expect(repaired.taskRefs.map((ref) => ref.runId)).toEqual(['real', 'job-run']);
+    });
+
     it('never throws when the carry-over cannot write', () => {
       const goal = store.create('m1', { title: 'Ship it' }, at);
       seedChecklist(goal.id, [{ id: 'i1', title: 'Write the docs', done: false }]);

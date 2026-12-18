@@ -33,13 +33,14 @@ export function carryOverChecklist(goal: Goal, at: string): { goal: Goal; notSta
 
 /**
  * Undoes what the first carry-over added: a link per item task the goal did not hold, stamped
- * with the item's `addedAt` (or the goal's `updatedAt`, which the carry left unchanged).
+ * with the item's `addedAt`. An item without one is skipped: its fallback stamp, the goal's
+ * `updatedAt`, is also the `linkedAt` of whatever the user linked last, a real branch.
  */
 export function repairChecklistCarry(goal: Goal, at: string): Goal {
   const carried = new Set<string>();
   for (const item of goal.checklist?.mine ?? []) {
-    if (!item.task) continue;
-    carried.add(`${item.task.projectId}/${item.task.runId}@${item.addedAt ?? goal.updatedAt}`);
+    if (!item.task || !item.addedAt) continue;
+    carried.add(`${item.task.projectId}/${item.task.runId}@${item.addedAt}`);
   }
   const taskRefs = goal.taskRefs.filter((ref) => ref.job || !carried.has(`${ref.projectId}/${ref.runId}@${ref.linkedAt}`));
   return { ...goal, taskRefs, checklistCarryRepairedAt: at };
