@@ -344,6 +344,22 @@ describe('the folded card keeps its reply line (item-42de31)', () => {
     expect(foldedBox().value).toBe('')
   })
 
+  it('an image pasted into the answer goes with it to the question (#2924 review)', async () => {
+    // No staging server here: the image goes inline, as it does when an upload cannot start.
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))))
+    const answer = vi.fn((_question: unknown, _text: string, _attachments?: unknown[]) => Promise.resolve())
+    renderLine(single('q1'), true, answer)
+    fold()
+    const file = new File([new Uint8Array([1, 2, 3])], 'mockup.png', { type: 'image/png' })
+    fireEvent.paste(foldedBox(), { clipboardData: { items: [{ kind: 'file', type: file.type, getAsFile: () => file }] } })
+    await vi.waitFor(() => expect(document.querySelector('[data-slot="goal-reply-folded-input"] img')).not.toBeNull())
+    fireEvent.change(foldedBox(), { target: { value: 'Like this' } })
+    await act(async () => fireEvent.keyDown(foldedBox(), { key: 'Enter' }))
+    await vi.waitFor(() => expect(answer).toHaveBeenCalledTimes(1))
+    expect(answer.mock.calls[0]![1]).toBe('Variant: Like this')
+    expect(answer.mock.calls[0]![2]).toEqual([expect.objectContaining({ mediaType: 'image/png' })])
+  })
+
   it('a card of several questions takes the words as they are', async () => {
     const answer = vi.fn((_question: unknown, _text: string) => Promise.resolve())
     renderLine(ask('q1'), true, answer)

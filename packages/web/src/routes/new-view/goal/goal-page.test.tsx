@@ -1223,6 +1223,27 @@ describe('a typed reply holds an incoming question (user, 3 Dec)', () => {
     expect(JSON.stringify(mocks.send.mock.calls.at(-1))).toContain('Pick: Only after the demo')
   })
 
+  it('an image answering a goal question rides the goal message with its ask id (#2924 review)', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'))
+    try {
+      mocks.decisions = [question('q1', 'Ship it now?')]
+      mocks.messages = mocks.decisions
+      render(page())
+      fireEvent.click(screen.getByRole('button', { name: 'Fold the question' }))
+      const folded = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Needs your answer' })
+      const file = new File([new Uint8Array([1, 2, 3])], 'mockup.png', { type: 'image/png' })
+      fireEvent.paste(folded(), { clipboardData: { items: [{ kind: 'file', type: file.type, getAsFile: () => file }] } })
+      await waitFor(() => expect(document.querySelector('[data-slot="goal-reply-folded-input"] img')).not.toBeNull())
+      fireEvent.change(folded(), { target: { value: 'Like this' } })
+      const sends = mocks.send.mock.calls.length
+      await act(async () => fireEvent.keyDown(folded(), { key: 'Enter' }))
+      await waitFor(() => expect(mocks.send.mock.calls.length).toBe(sends + 1))
+      expect(mocks.send.mock.calls.at(-1)).toEqual([expect.objectContaining({ text: 'Pick: Like this', askId: 'q1', images: [expect.objectContaining({ mediaType: 'image/png' })] })])
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
   it('keeps holding while the send is in flight, and a failed send keeps the box with its words', async () => {
     let fail: (error: Error) => void = () => {}
     mocks.send.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
