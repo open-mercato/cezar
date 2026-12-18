@@ -9,7 +9,7 @@ import {
   TerminalIcon,
 } from 'lucide-react'
 import { hasWorkflowGraph } from '@/lib/has-workflow-graph'
-import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { useLocation, useNavigationType, useParams } from 'react-router'
 
 import { ManagerBackLink } from '@/routes/manager/manager-back-link'
@@ -103,13 +103,24 @@ const GraphColumn = lazy(() =>
  * else. `/changes`, `/files`, `/commits`, `/graph`, `/preview`, `/assets` and `/terminal` render this route with `view`
  * set, which opens that view as a card and leaves every saved layout alone (§5.3).
  */
-export function TaskWorkspaceRoute({ view }: { view?: ViewId }) {
+/** Another arrangement of the same views (the new view's chat-first task page, spec
+ *  2026-12-11-chat-first-task-view § 2). Classic passes none and gets the workspace below. */
+export type TaskArrangement = ComponentType<{ run: ApiRun; deepLinkView?: ViewId; onMarkedUnread: (runId: string) => void }>
+
+export function TaskWorkspaceRoute({ view, arrangement: Arrangement, pending }: {
+  view?: ViewId
+  arrangement?: TaskArrangement
+  /** Drawn while the record loads, in place of the skeleton; `notice` is the slow-load line. */
+  pending?: ((notice: ReactNode) => ReactNode) | undefined
+}) {
   const { id } = useParams<{ id: string }>()
   const run = useRun(id)
   const queryClient = useQueryClient()
   // A refetch joins a first load still in flight; a reset drops it and asks again.
   const resetRun = useCallback(() => queryClient.resetQueries({ queryKey: queryKeys.runs.detail(id ?? '') }), [queryClient, id])
   const { slow: slowRun, retry: retryRun } = useOpenFeedback(run.isPending, resetRun)
+  // Past this the wait is a failure, not a slow answer: say so instead of loading forever.
+  const { slow: stalledRun, retry: retryStalled } = useOpenFeedback(run.isPending, resetRun, RUN_STALLED_MS)
 
   // The read receipt, moved here from the Session route (#unread-done-items, #775): visiting the
   // task marks it read even when no Chat column is showing.
@@ -135,7 +146,24 @@ export function TaskWorkspaceRoute({ view }: { view?: ViewId }) {
     id,
   ])
 
-  // A record that never arrives must not hold the page on a skeleton (a task mid-start or mid-switch).
+  // A record that never arrives must not hold the page on a skeleton. The new view calls a long
+  // wait a failure; Classic keeps #2847's slow-start line (a task mid-start or mid-switch).
+  const newView = Arrangement !== undefined || pending !== undefined
+  if (run.isPending && stalledRun && newView) {
+    return (
+      <div data-route="task-workspace" className="flex min-h-full flex-col">
+        <div className="px-4"><ManagerBackLink runId={id ?? ''} /></div>
+        <CenteredState
+          icon={<MessageSquareTextIcon />}
+          tone="danger"
+          title="Could not load this task"
+          subtitle={`The server did not answer in ${RUN_STALLED_MS / 1000} seconds.`}
+          actions={<Button type="button" variant="outline" onClick={retryStalled} data-slot="task-load-retry">Retry</Button>}
+        />
+      </div>
+    )
+  }
+  if (run.isPending && pending) return pending(slowRun ? <StillLoading onRetry={retryRun} message="Still loading this task — the server has not answered yet." className="px-4" /> : null)
   if (run.isPending && slowRun) {
     return (
       <div data-route="task-workspace" className="flex min-h-full flex-col">
@@ -160,19 +188,25 @@ export function TaskWorkspaceRoute({ view }: { view?: ViewId }) {
               ? 'No run has this id. It may have been deleted, or the link is from another machine.'
               : run.error.message
           }
-          actions={
+          actions={notFound ? (
             <Button asChild variant="outline">
               <Link to="/tasks">Back to tasks</Link>
             </Button>
-          }
+          ) : (
+            <Button type="button" variant="outline" onClick={() => void resetRun()} data-slot="task-load-retry">Retry</Button>
+          )}
         />
       </div>
     )
   }
 
+  if (Arrangement) return <Arrangement run={run.data} deepLinkView={view} onMarkedUnread={suppressAutoReadFor} />
   return <WorkspaceView run={run.data} deepLinkView={view} onMarkedUnread={suppressAutoReadFor} />
 }
 
+
+/** How long the task record may take before the wait reads as a failure with Retry. */
+export const RUN_STALLED_MS = 20_000
 
 function DeepLinkLoading({ view }: { view?: ViewId }) {
   if (view === 'files') return <GitTabLoading tab="files" />

@@ -340,6 +340,7 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
         placeholder="What do you want done?"
         ariaLabel="What do you want done?"
         sendShortcut="↵"
+        sendHint={false}
       />
       {picker ? (
         <SayPicker

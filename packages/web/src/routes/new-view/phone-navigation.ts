@@ -3,18 +3,15 @@ import { parseQuestionKey, type ManagerSummary } from '@open-mercato/cezar-api-c
 import { isCezarShell } from '@/lib/phone-app'
 import { DESKTOP_NAV_MIN_WIDTH } from '@/lib/use-compact-navigation'
 
-import { NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, goalDecisionPath, goalIdOf, goalPath, goalTaskPath, newViewTaskPath, rememberedWorkspace, workspaceChatPath, workspaceDecisionPath, workspaceGoalsPath, workspaceIdOf, workspacePath } from './paths'
-import { goalTodoPath } from './phone-tasks-model'
-import { NEW_VIEW_TODOS } from './todos-model'
+import { NEW_VIEW_FOR_YOU, NEW_VIEW_FOR_YOU_HISTORY, NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, goalDecisionPath, goalIdOf, goalPath, goalTaskPath, newViewTaskPath, rememberedWorkspace, workspaceChatPath, workspaceDecisionPath, workspaceGoalsPath, workspaceIdOf, workspacePath } from './paths'
+
+/** The old Needs you URL; it redirects to For you (item-a18b49). */
+export const NEW_VIEW_TODOS = '/w/todos'
 
 export type PhoneTabId = 'todos' | 'tasks' | 'workspaces'
 
 /** The Workspaces tab's root: every workspace, one row each (prototype B `scrWsList`). */
 export const NEW_VIEW_WORKSPACES = '/w/workspaces'
-/** Inside a goal the Tasks tab becomes that goal's "Checklist N" list (item-4d525d builds the page). */
-export const phoneGoalTodoPath = goalTodoPath
-
-const GOAL_TODO = /^\/ws\/[^/]+\/goals\/[^/]+\/todo(?:\/|$)/
 const under = (pathname: string, root: string) => pathname === root || pathname.startsWith(`${root}/`)
 const pathOf = (url: string) => url.split(/[?#]/)[0] ?? url
 
@@ -26,21 +23,20 @@ function isTabRedirect(url: string): boolean {
 
 /** The bottom-bar tab a URL belongs to (spec 2026-12-04-phone-bottom-nav, Variant B); null for pages outside the tabs. */
 export function currentTab(pathname: string): PhoneTabId | null {
-  if (pathname === NEW_VIEW_FOR_YOU || pathname === NEW_VIEW_TODOS || pathname === NEW_VIEW_NOW) return 'todos'
-  if (under(pathname, NEW_VIEW_TASKS) || GOAL_TODO.test(pathname)) return 'tasks'
+  if (pathname === NEW_VIEW_FOR_YOU || pathname === NEW_VIEW_FOR_YOU_HISTORY || pathname === NEW_VIEW_TODOS || pathname === NEW_VIEW_NOW) return 'todos'
+  if (under(pathname, NEW_VIEW_TASKS)) return 'tasks'
   // `/w` and legacy URLs (`/manager/…`) only redirect; a stack holding one would bounce its tab there.
   if (pathname === NEW_VIEW_MORE || pathname === NEW_VIEW_HOME || !/^\/ws?\//.test(pathname)) return null
   return 'workspaces'
 }
 
-/** Each tab's own back stack of URLs (prototype `S.stacks`); `goalTodo` is the Tasks tab while a goal is open. */
-export type PhoneStackKey = PhoneTabId | 'goalTodo'
+/** Each tab's own back stack of URLs (prototype `S.stacks`). */
 export interface PhoneTabState {
   tab: PhoneTabId | null
-  stacks: Record<PhoneStackKey, string[]>
+  stacks: Record<PhoneTabId, string[]>
 }
 
-export const emptyPhoneTabs = (): PhoneTabState => ({ tab: null, stacks: { todos: [], tasks: [], workspaces: [], goalTodo: [] } })
+export const emptyPhoneTabs = (): PhoneTabState => ({ tab: null, stacks: { todos: [], tasks: [], workspaces: [] } })
 
 /** The goal the Workspaces stack is inside, if any: it keeps its name in the bar on every tab. */
 export function phoneGoalContext(state: PhoneTabState): { workspaceId: string; goalId: string } | null {
@@ -62,16 +58,10 @@ export function phoneWorkspaceContext(state: PhoneTabState): string | null {
   return null
 }
 
-function stackKey(tab: PhoneTabId, state: PhoneTabState): PhoneStackKey {
-  return tab === 'tasks' && phoneGoalContext(state) ? 'goalTodo' : tab
-}
-
-function rootOf(key: PhoneStackKey, state: PhoneTabState): string {
+function rootOf(key: PhoneTabId): string {
   if (key === 'todos') return NEW_VIEW_FOR_YOU
   if (key === 'tasks') return NEW_VIEW_TASKS
-  if (key === 'workspaces') return NEW_VIEW_WORKSPACES
-  const goal = phoneGoalContext(state)
-  return goal ? phoneGoalTodoPath(goal.workspaceId, goal.goalId) : NEW_VIEW_TASKS
+  return NEW_VIEW_WORKSPACES
 }
 
 /** The Workspaces pages above a URL: the list, its workspace, its goal. */
@@ -89,10 +79,9 @@ export function workspacesUp(pathname: string): string {
   return workspacesAncestors(pathname).at(-1) ?? NEW_VIEW_WORKSPACES
 }
 
-function stackOf(key: PhoneStackKey, state: PhoneTabState): string[] {
-  const root = rootOf(key, state)
-  const stack = state.stacks[key]
-  // A goal's Checklist stack belongs to that goal: opening another goal starts it afresh.
+function stackOf(key: PhoneTabId, state: PhoneTabState): string[] {
+  const root = rootOf(key)
+  const stack = state.stacks[key] ?? []
   return stack.length && pathOf(stack[0]!) === pathOf(root) ? stack : [root]
 }
 
@@ -108,9 +97,8 @@ export function visitPhoneTab(state: PhoneTabState, url: string, how: PhoneVisit
   const tab = currentTab(path)
   // A redirect never becomes a tab's page, or the tab would reopen the deep-linked question.
   if (!tab || isTabRedirect(url)) return { ...state, tab: null }
-  const key = stackKey(tab, state)
-  const fresh = tab === 'workspaces' ? [...workspacesAncestors(path), url] : [rootOf(key, state), url]
-  const own = stackOf(key, state)
+  const fresh = tab === 'workspaces' ? [...workspacesAncestors(path), url] : [rootOf(tab), url]
+  const own = stackOf(tab, state)
   const at = own.findIndex((entry) => pathOf(entry) === path)
   const crossed = state.tab !== tab
   let stack: string[]
@@ -119,20 +107,12 @@ export function visitPhoneTab(state: PhoneTabState, url: string, how: PhoneVisit
   else if (how === 'replace' && own.length > 1) stack = [...own.slice(0, -1), url]
   else if (how === 'pop') stack = fresh.filter((entry, index) => index === fresh.length - 1 || pathOf(entry) !== path)
   else stack = [...own, url]
-  const next: PhoneTabState = { tab, stacks: { ...state.stacks, [key]: stack } }
-  // A different goal in the Workspaces stack means a different Checklist behind the Tasks tab.
-  if (key === 'workspaces' && !sameGoal(phoneGoalContext(state), phoneGoalContext(next))) next.stacks.goalTodo = []
-  return next
-}
-
-function sameGoal(a: ReturnType<typeof phoneGoalContext>, b: ReturnType<typeof phoneGoalContext>) {
-  return a?.workspaceId === b?.workspaceId && a?.goalId === b?.goalId
+  return { tab, stacks: { ...state.stacks, [tab]: stack } }
 }
 
 /** Where a tab tap goes: another tab → where you left it; the tab you are on → one level up. */
 export function phoneTabHref(tab: PhoneTabId, state: PhoneTabState, currentUrl: string): string {
-  const key = stackKey(tab, state)
-  const stack = stackOf(key, state)
+  const stack = stackOf(tab, state)
   if (state.tab !== tab) return stack.at(-1)!
   if (tab === 'workspaces') return workspacesUp(pathOf(currentUrl))
   return stack[0]!
@@ -178,7 +158,7 @@ function placeLabel(url: string, names: Parameters<typeof phonePlaceTab>[2]): st
 /** The page under this one in the current tab's stack, or null at a tab's root. */
 export function phoneStackBack(state: PhoneTabState): string | null {
   if (!state.tab) return null
-  const stack = stackOf(stackKey(state.tab, state), state)
+  const stack = stackOf(state.tab, state)
   return stack.length > 1 ? stack[stack.length - 2]! : null
 }
 
@@ -186,7 +166,7 @@ export function phoneStackBack(state: PhoneTabState): string | null {
 export function phoneStackLabel(url: string, names: { workspace: (id: string) => string | undefined; goal: (workspaceId: string, goalId: string) => string | undefined }): string {
   const path = pathOf(url)
   if (path === NEW_VIEW_FOR_YOU || path === NEW_VIEW_TODOS || path === NEW_VIEW_NOW) return 'For you'
-  if (GOAL_TODO.test(path)) return 'Checklist'
+  if (path === NEW_VIEW_FOR_YOU_HISTORY) return 'History'
   if (path === NEW_VIEW_TASKS) return 'Tasks'
   if (path === NEW_VIEW_WORKSPACES) return 'Workspaces'
   const workspaceId = workspaceIdOf(path)
@@ -204,7 +184,7 @@ export function loadPhoneTabs(): PhoneTabState {
     const raw = JSON.parse(sessionStorage.getItem(TABS_KEY) ?? 'null') as Partial<PhoneTabState> | null
     const fresh = emptyPhoneTabs()
     if (!raw || typeof raw !== 'object' || !raw.stacks) return fresh
-    for (const key of Object.keys(fresh.stacks) as PhoneStackKey[]) {
+    for (const key of Object.keys(fresh.stacks) as PhoneTabId[]) {
       const list = (raw.stacks as Record<string, unknown>)[key]
       if (Array.isArray(list)) fresh.stacks[key] = list.filter((entry): entry is string => typeof entry === 'string' && entry.startsWith('/') && !isTabRedirect(entry)).slice(-30)
     }

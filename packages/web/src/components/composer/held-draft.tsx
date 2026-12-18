@@ -96,8 +96,8 @@ export function useChatComposer(key: string, questionId: string | undefined) {
   // Each chat's send in flight, by a token: an earlier send settling late never clears a newer one.
   const [sendingKeys, setSendingKeys] = useState<ReadonlyMap<string, symbol>>(() => new Map())
   const hold = useHeldQuestions({ text, attachments: images.length, sending: sendingKeys.has(key) }, questionId)
-  const track = useCallback((send: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>) =>
-    (body: string, attachments: AttachmentEntry[]) => {
+  const track = useCallback(<Rest extends unknown[]>(send: (text: string, attachments: AttachmentEntry[], ...rest: Rest) => Promise<unknown>) =>
+    (body: string, attachments: AttachmentEntry[], ...rest: Rest) => {
       const token = Symbol(key)
       setSendingKeys((prev) => new Map(prev).set(key, token))
       const settle = () => setSendingKeys((prev) => {
@@ -108,7 +108,7 @@ export function useChatComposer(key: string, questionId: string | undefined) {
       })
       // A send that never settles stops holding questions after a while, not at reload (review of #2616).
       const timer = setTimeout(settle, SEND_HOLD_MAX_MS)
-      return send(body, attachments).finally(() => {
+      return send(body, attachments, ...rest).finally(() => {
         clearTimeout(timer)
         settle()
       })

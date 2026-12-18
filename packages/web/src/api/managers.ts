@@ -43,6 +43,7 @@ import { uuidv7 } from '@/lib/sid'
 import { bounded } from './bounded'
 import { ApiError, cez, unwrap } from './client'
 import { applyGoalChange, applyGoalMessage, goalQueryKeys } from './goals'
+import { aliasOutboxKey, goalThreadKey, managerThreadKey, reconcileOutboxMessage } from './manager-outbox'
 import { cachedAt } from './query-persist'
 
 /**
@@ -207,7 +208,7 @@ export function resetManagerSendKeys(): void {
   unansweredSends.clear()
 }
 
-export async function sendManagerMessage(id: string, text: string, images?: AttachmentEntry[], askId?: string, opts?: { reactivate?: boolean; propose?: boolean; routeOnly?: boolean; hold?: boolean; taskDefaults?: SayTaskDefaults | undefined; decide?: SayDecide | undefined }) {
+export async function sendManagerMessage(id: string, text: string, images?: AttachmentEntry[], askId?: string, opts?: { reactivate?: boolean; propose?: boolean; routeOnly?: boolean; hold?: boolean; taskDefaults?: SayTaskDefaults | undefined; decide?: SayDecide | undefined; idempotencyKey?: string | undefined }) {
   // Staging may re-upload a file under a new id, so a file counts by its name, not its upload.
   const files = (images ?? []).map((image) => ('data' in image ? `${image.mediaType}:${image.data.length}` : image.name ?? '?'))
   const fingerprint = JSON.stringify([id, askId ?? '', text, files, opts?.routeOnly === true])
@@ -229,8 +230,14 @@ export async function sendManagerMessage(id: string, text: string, images?: Atta
     })
   const startedAt = Date.now()
   const { entry, reused } = sendKey(fingerprint, id)
+  // A resend after an unanswered send keeps that send's key, even when the outbox entry it rode
+  // was reconciled or dismissed and the caller minted a fresh clientId: it may have landed.
+  if (!reused && opts?.idempotencyKey) entry.key = opts.idempotencyKey
+  const key = entry.key
+  // The echo then carries `key`: let the caller's outbox entry match it.
+  if (reused && opts?.idempotencyKey) aliasOutboxKey(opts.idempotencyKey, key)
   entry.inFlight += 1
-  const sent = await send({ ...base, idempotencyKey: entry.key, ...(askId ? { askId } : {}) })
+  const sent = await send({ ...base, idempotencyKey: key, ...(askId ? { askId } : {}) })
     .catch((failure: unknown) => {
       // The server answered, so it did not take the message: its next send is a new one.
       if (failure instanceof ApiError && failure.status !== 0) unansweredSends.delete(fingerprint)
@@ -375,7 +382,9 @@ export function applyManagerMessage(pages: MessagePages | undefined, message: Ma
   let replaced = false
   let movedToNewest = false
   const next = pages.pages.map((page) => {
-    const at = page.messages.findIndex((row) => row.id === message.id)
+    const at = page.messages.findIndex((row) =>
+      row.id === message.id
+      || (row.kind === 'user' && message.kind === 'user' && message.clientId !== undefined && row.clientId === message.clientId))
     if (at === -1) return page
     replaced = true
     if (message.seq > page.messages[at]!.seq) {
@@ -535,7 +544,7 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
     }
     const routineUpdate = message.kind === 'assistant' &&
       ((goalId && (message.jobStartedTasks || message.automationReport || message.taskReport)) || message.reviewPublishReceipt)
-    if (goalDecision || workspaceGoalDecision || routineUpdate || (goalId && message.kind === 'user' && message.checklistRemoval)) {
+    if (goalDecision || workspaceGoalDecision || routineUpdate) {
       applyGoalChange(queryClient, JSON.stringify({ managerId }))
     }
     if (message.kind === 'assistant') {
@@ -545,6 +554,9 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
         message = settleLive(managerId, message)
       }
       else remember(message)
+    }
+    if (message.kind === 'user' && message.clientId) {
+      reconcileOutboxMessage(goalId ? goalThreadKey(managerId, goalId) : managerThreadKey(managerId), message.clientId)
     }
     if (goalId) {
       queryClient.setQueryData<ManagerMessagesResponse>(

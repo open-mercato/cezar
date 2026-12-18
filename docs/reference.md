@@ -1142,6 +1142,23 @@ that `~/.cezar`:
 | `resources.maxActiveWorktrees` | `6` | Task worktrees with a live agent session across every project (1–64). A fresh start beyond it queues with `queueWaitReason` `{ kind: 'worktree-slot' }`. |
 | `resources.maxHeavyRuns` | `2` | Heavy runs at once on this machine (1–16): workflow check steps, agent commands routed through the heavy-run shims and dependency-cache installs. A check step waiting for one shows `queueWaitReason` `{ kind: 'heavy-slot' }`. |
 
+### When a task finishes
+
+What a workflow does when it reaches a human gate whose approve leads straight to its
+draft-PR step (the built-in templates' "Open a PR?" question). Spec
+`.ai/specs/2026-12-11-chat-first-task-view.md` §3.
+
+| Key | File | Default | Meaning |
+| --- | --- | --- | --- |
+| `taskFinish` | repo `.ai/cezar/config.json` | inherits | `stop`, `draft-pr` or `pr`. Absent (or `null` through the API) inherits the workspace default. |
+| `resources.taskFinishDefault` | `~/.cezar/config.json` | `stop` | The value for every repo that sets none. |
+
+`stop` keeps the question and pushes nothing, exactly as before. `draft-pr` skips it and
+opens a draft PR; `pr` opens a PR ready for review. Workflows without a PR step, and gates
+that lead anywhere else, ask under every value. A manager does not ask whether to open a PR
+for a task in a project set to `draft-pr` or `pr`. Edit the repo key in Project settings →
+Tasks and the workspace key in Settings → Behaviour → New task defaults.
+
 ### Worktree disk usage
 
 Task worktrees are full checkouts and the largest thing cezar writes. These keys

@@ -628,7 +628,7 @@ describe('Post selected on a stacked review card (#4009d7)', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(
-      review, 'Review: Post selected\nPost items: 1 · state: comment · body: skip',
+      review, 'Review: Post selected\nPost items: 1 · state: comment · body: skip', [],
     ))
     expect(api.goalReceipt).not.toHaveBeenCalled()
     expect(api.answer).not.toHaveBeenCalled()

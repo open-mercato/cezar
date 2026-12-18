@@ -1,10 +1,11 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { ArrowLeftIcon, BotIcon, ListChecksIcon, LoaderCircleIcon, PanelRightIcon, PauseIcon, PlayIcon, RefreshCwIcon } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router'
 
 import {
   applyManagerChange,
+  applyManagerMessage,
   checkManager,
   setManagerActive,
   decideManagerAction,
@@ -20,6 +21,15 @@ import {
   useManagers,
   useUpdateManager,
 } from '@/api/managers'
+import {
+  beginOutboxSend,
+  managerThreadKey,
+  markOutboxFailed,
+  optimisticAttachmentsOf,
+  pendingOutboxFor,
+  reconcileOutboxMessage,
+  useThreadOutbox,
+} from '@/api/manager-outbox'
 import { useHealth } from '@/api/queries'
 import { useChatProjects } from '@/components/chat/chat-reference-scope'
 import type { AttachmentEntry } from '@open-mercato/cezar-api-client'
@@ -58,7 +68,7 @@ import { isNearBottom } from '@/routes/task-thread/thread-scroll'
 import { QuoteChips } from '@/routes/task-thread/diff-comment-chips'
 import { messageWithReview, useHeldQuotes } from '@/routes/task-thread/diff-comments'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import { managerAccessOf, supersededAskIds, type ManagerListResponse, type ManagerMessage, type ManagerSummary, type PlanUsageProvider } from '@open-mercato/cezar-api-client'
+import { managerAccessOf, supersededAskIds, type ManagerListResponse, type ManagerMessage, type ManagerMessagesResponse, type ManagerSummary, type PlanUsageProvider } from '@open-mercato/cezar-api-client'
 
 import { useDismissStaleMerges, type DecideAction } from './manager-approval'
 import { ManagerCompanion } from './manager-companion'
@@ -68,7 +78,7 @@ import { ManagerAvatar } from './manager-avatar'
 import { ActiveAgentInfo } from './manager-agent-chain'
 import { ManagerChatLoading, useHideShellTopBar } from './manager-loading'
 import { ReconnectSurfaceContext, type ReconnectSurface } from '@/components/reconnect/surface'
-import { answersShownOnCard, ManagerChatActionsContext, ManagerLandedLine, ManagerMessageRow, PrTitlesContext, usePrTitles, type ManagerChatActions } from './manager-message'
+import { answersShownOnCard, ManagerChatActionsContext, ManagerLandedLine, ManagerMessageRow, OptimisticUserMessageRow, PrTitlesContext, usePrTitles, type ManagerChatActions } from './manager-message'
 import { useManagerMyMessages } from './use-manager-my-messages'
 import type { ManagerPatch } from './manager-pickers'
 import { ManagerSettings, useCheckNow, type ManagerSettingsHandle } from './manager-settings'
@@ -671,7 +681,16 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
     void stopManager(id).catch((error: unknown) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }))
   }, [id])
 
-  const deliver = async (text: string, attachments: AttachmentEntry[], via: 'composer' | 'chip') => {
+  const outbox = useThreadOutbox(managerThreadKey(id))
+  const pendingOutbox = useMemo(() => pendingOutboxFor(chat.messages, outbox), [chat.messages, outbox])
+  const lastStreamingIndex = useMemo(() => {
+    for (let i = chat.messages.length - 1; i >= 0; i -= 1) {
+      const row = chat.messages[i]!
+      if (row.kind === 'assistant' && row.streaming) return i
+    }
+    return -1
+  }, [chat.messages])
+  const deliver = async (text: string, attachments: AttachmentEntry[], via: 'composer' | 'chip', existingClientId?: string) => {
     // A command takes no files, so a message that has them is a message.
     const command = attachments.length > 0 ? null : parseManagerCommand(text)
     // A message to an inactive manager wakes it, so it asks first; a cancel hands the draft back.
@@ -688,11 +707,35 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
       toast('Check started')
       return undefined
     }
-    const sent = await sendManagerMessage(id, command?.prompt ?? text, attachments, undefined, reactivate ? { reactivate: true } : undefined)
-    trackManagerMessageSent(via, attachments.length > 0)
-    // The next message answers an open card, whatever it says (spec 2026-10-31-managers, Questions).
-    if (questionOpen) trackManagerQuestionAnswered('typed')
-    return sent
+    const body = command?.prompt ?? text
+    const threadKey = managerThreadKey(id)
+    let clientId: string | undefined
+    clientId = beginOutboxSend(threadKey, {
+      text: body,
+      attachments: optimisticAttachmentsOf(attachments),
+      ...(existingClientId ? { clientId: existingClientId } : {}),
+      retry: () => deliver(text, attachments, via, clientId),
+    })
+    try {
+      const sent = await sendManagerMessage(id, body, attachments, undefined, {
+        ...(reactivate ? { reactivate: true as const } : {}),
+        idempotencyKey: clientId,
+      })
+      if (sent?.message) {
+        queryClient.setQueryData<InfiniteData<ManagerMessagesResponse, number | undefined>>(
+          managerKeys.messages(id),
+          (pages) => applyManagerMessage(pages, sent.message!),
+        )
+      }
+      reconcileOutboxMessage(threadKey, clientId)
+      trackManagerMessageSent(via, attachments.length > 0)
+      // The next message answers an open card, whatever it says (spec 2026-10-31-managers, Questions).
+      if (questionOpen) trackManagerQuestionAnswered('typed')
+      return sent
+    } catch (error) {
+      markOutboxFailed(threadKey, clientId, error instanceof Error ? error.message : String(error))
+      throw error
+    }
   }
   // Quoted passages of replies ride the next message as one review block, like a task's (#2554).
   // A command (/stop, /check) is not a message: the quotes wait for the next one.
@@ -868,7 +911,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
           ) : null}
           {/* No reveal delay: the header is already real, and an invisible placeholder is a blank frame. */}
           {chat.isPending ? <LoadingState label="Loading messages…" delayMs={0}><ChatSkeleton /></LoadingState> : null}
-          {chat.isSuccess && chat.messages.length === 0 ? (
+          {chat.isSuccess && chat.messages.length === 0 && pendingOutbox.length === 0 ? (
             <p data-slot="manager-empty" className="py-10 text-center text-sm text-muted-foreground">
               Ask {manager.name} what needs you, or to start something.
             </p>
@@ -877,7 +920,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
             <ReconnectSurfaceContext.Provider value={reconnectSurface}>
             <PrTitlesContext.Provider value={prTitles}>
               {chat.messages.map((message, index) => (onCard.has(message.id) ? null : (
-                <Fragment key={message.id}>
+                <Fragment key={message.kind === 'user' && message.clientId ? message.clientId : message.id}>
                 <ManagerMessageRow
                   message={message}
                   origin={origin}
@@ -885,6 +928,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
                   projects={connected}
                   superseded={superseded.has(message.id)}
                   authLive={authLive.has(message.id)}
+                  queued={message.kind === 'user' && lastStreamingIndex !== -1 && index > lastStreamingIndex}
                   {...(usageProvider ? { planUsage: planUsage.replies.get(message.id) } : {})}
                   answerOnCard={onCard.has(chat.messages[index + 1]?.id ?? '')}
                   {...(retry?.messageId === message.id ? { onRetry: () => resend(retry.text) } : {})}
@@ -892,6 +936,9 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
                 <ManagerLandedLine message={message} workspaceId={manager.id} />
                 </Fragment>
               )))}
+              {pendingOutbox.map((entry) => (
+                <OptimisticUserMessageRow key={entry.clientId} entry={entry} />
+              ))}
             </PrTitlesContext.Provider>
             </ReconnectSurfaceContext.Provider>
           </ManagerChatActionsContext.Provider>

@@ -5,6 +5,7 @@ import type { z } from 'zod';
 import type {
   createManagerInputSchema,
   managerActionDecisionInputSchema,
+  managerActionDecisionResponseSchema,
   managerResolveConflictsInputSchema,
   managerResolveConflictsResponseSchema,
   managerActivityInputSchema,
@@ -82,7 +83,7 @@ describe('src/contract/managers.ts matches the managers routes exactly', () => {
     Assert<Mutual<z.infer<typeof managerMemoryResponseSchema>, InferResponseType<One['memory'][':key']['$put'], 200>>>,
     Assert<Mutual<z.input<typeof putManagerMemoryInputSchema>, Body<InferRequestType<One['memory'][':key']['$put']>>>>,
     Assert<Mutual<z.infer<typeof managerMemoryResponseSchema>, InferResponseType<One['memory'][':key']['$delete'], 200>>>,
-    Assert<Mutual<Ok, InferResponseType<One['actions'][':actionId']['decision']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof managerActionDecisionResponseSchema>, InferResponseType<One['actions'][':actionId']['decision']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof managerResolveConflictsResponseSchema>, InferResponseType<One['actions'][':actionId']['resolve-conflicts']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof managerSnapshotSchema>, InferResponseType<One['snapshot']['$get'], 200>>>,
     Assert<Mutual<z.infer<typeof managerTaskDetailSchema>, InferResponseType<One['task']['$get'], 200>>>,

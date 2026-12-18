@@ -14,6 +14,15 @@ export const workStyleSchema = z.enum(['lean', 'native']);
 export type WorkStyle = z.infer<typeof workStyleSchema>;
 
 /**
+ * "When a task finishes" (spec 2026-12-11-chat-first-task-view §3): what a workflow does at a
+ * `gate.human` whose approve leads to `github.draft-pr`. `stop` (default) asks, as before;
+ * `draft-pr`/`pr` skip the question and open a draft / ready PR.
+ */
+export const taskFinishSchema = z.enum(['stop', 'draft-pr', 'pr']);
+export type TaskFinish = z.infer<typeof taskFinishSchema>;
+export const DEFAULT_TASK_FINISH: TaskFinish = 'stop';
+
+/**
  * The workspace + settings families: `~/.cezar/config.json`'s settings slice, both GUI-pref bags
  * (per-repo and workspace), the per-repo agent knobs, provider auth status, the host model
  * catalog, the skills-update state, and the "Open in…" targets.
@@ -86,6 +95,8 @@ export const workspaceConfigResponseSchema = z.object({
     worktreeIdleDaysDefault: z.number(),
     /** Archived tasks are deleted after this many days; 0 = never. */
     archivedTaskDeleteDaysDefault: z.number(),
+    /** "When a task finishes" default for projects that set none; `stop` asks as before. */
+    taskFinishDefault: taskFinishSchema,
     /** Effective settled-task history kept per project for hand-started tasks. */
     runsKept: z.number(),
     /** Effective settled-task history kept per project for automation-launched tasks. */
@@ -163,6 +174,7 @@ export const setWorkspaceConfigInputSchema = z.object({
       worktreeRetentionDefault: z.number().int().min(0).max(1000).optional(),
       worktreeIdleDaysDefault: z.number().int().min(0).max(365).optional(),
       archivedTaskDeleteDaysDefault: z.number().int().min(0).max(3650).optional(),
+      taskFinishDefault: taskFinishSchema.optional(),
       runsKept: z.number().int().min(1).max(100_000).optional(),
       automationRunsKept: z.number().int().min(1).max(100_000).optional(),
       worktreeRemoveGraceHours: z.number().int().min(0).max(720).optional(),
@@ -530,6 +542,11 @@ export const configResponseSchema = z.object({
   archivedTaskDeleteDays: z.number(),
   /** True when the repo sets its own `archivedTaskDeleteDays`. */
   archivedTaskDeleteDaysOwn: z.boolean(),
+  /** "When a task finishes": the repo's own value, else the workspace default (spec
+   *  2026-12-11-chat-first-task-view §3). */
+  taskFinish: taskFinishSchema,
+  /** True when the repo sets its own `taskFinish`. */
+  taskFinishOwn: z.boolean(),
   /** Live title updates: null = no config key, the `CEZ_TITLE_UPDATES` env default (ON) decides. */
   liveTitleUpdates: z.boolean().nullable(),
   /** Optional review gate (#489): null = no config key, the `CEZ_REVIEW_GATE` env default (OFF)
@@ -597,6 +614,8 @@ export const setConfigInputSchema = z.object({
   worktreeIdleDays: z.number().int().min(0).max(365).nullable().optional(),
   /** Archived-task lifetime in days (0 = never); null clears back to the workspace default. */
   archivedTaskDeleteDays: z.number().int().min(0).max(3650).nullable().optional(),
+  /** "When a task finishes"; null clears back to the workspace default. */
+  taskFinish: taskFinishSchema.nullable().optional(),
   /** null clears the key back to the env-default behavior. */
   liveTitleUpdates: z.boolean().nullable().optional(),
   /** null clears the key back to the env-default behavior (OFF). */

@@ -115,7 +115,7 @@ export const TREE_GUARDS = {
   'packages/web/src/brand-asset.test.ts': [`${WEB}styles/index.css`],
   'packages/web/src/lib/device-identity.test.ts': [`${WEB}styles/index.css`],
   'packages/web/src/routes/task-thread/markdown.test.tsx': [`${WEB}styles/index.css`],
-  'packages/web/src/styles/checklist-shimmer.test.ts': [`${WEB}styles/index.css`],
+  'packages/web/src/styles/working-shimmer.test.ts': [`${WEB}styles/index.css`],
   'packages/web/src/styles/onboarding-accent.test.ts': [`${WEB}styles/index.css`],
   'packages/desktop/scripts/notch-ui.test.mjs': [`${WEB}routes/manager/manager-avatar.tsx`, 'packages/contract/src/managers.ts'],
   'packages/desktop/scripts/macos-icon.test.mjs': ['packages/desktop/scripts/icon.mjs'],
