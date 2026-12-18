@@ -3217,6 +3217,13 @@ export class ManagerEngine {
     return parts.join('\n\n');
   }
 
+  /** R1 (spec 2026-12-17-goal-checklist-removal): the user messages this goal chat turn answers started the task. */
+  private stampTurnMessages(id: string, goalId: string, task: { projectId: string; runId: string }): void {
+    const active = this.runtimes.get(id)?.active;
+    if (active?.goalId !== goalId || active.kind !== 'chat' || !active.messageIds?.length) return;
+    this.deps.goalsStore?.stampTaskMessages(id, goalId, task.projectId, task.runId, active.messageIds, this.iso());
+  }
+
   /** Attaches a started/linked task to the active goal reply or the opening brief of a newly created goal. */
   private recordStartedGoalTask(id: string, goalId: string, task: { projectId: string; runId: string; title?: string }): void {
     const active = this.runtimes.get(id)?.active;
@@ -3226,10 +3233,7 @@ export class ManagerEngine {
     if (active.goalId === goalId) {
       const list = (active.startedGoalTasks ??= []);
       if (!list.some((existing) => `${existing.projectId}/${existing.runId}` === key)) list.push(entry);
-      // R1 (spec 2026-12-17-goal-checklist-removal): the user messages this chat turn answers started it.
-      if (active.kind === 'chat' && active.messageIds?.length) {
-        this.deps.goalsStore?.stampTaskMessages(id, goalId, task.projectId, task.runId, active.messageIds, this.iso());
-      }
+      this.stampTurnMessages(id, goalId, task);
       return;
     }
     const brief = active.createdGoalBriefs?.get(goalId);
@@ -3259,6 +3263,8 @@ export class ManagerEngine {
     if (!linked) return `not filed under goal ${goal.id}: it is gone`;
     if ('error' in linked) return `not filed under goal “${goal.title}”: ${linked.error}`;
     if (!already) this.recordStartedGoalTask(id, goal.id, { projectId, runId, ...(title ? { title } : {}) });
+    // A re-link gets no card, but a later turn that works on the task still answers its message.
+    else this.stampTurnMessages(id, goal.id, { projectId, runId });
     return undefined;
   }
 
