@@ -309,7 +309,10 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     expect((await register(shopRoot)).project.id).not.toBe(widgets.id);
     const id = await workspace();
     const { body: { goal: picker } } = await api<GoalDetailResponse>(`/${id}/goals`, { title: 'Ship the widget picker', projects: [widgets.id] });
-    expect((await api(`/${id}/goals/${picker.id}/items`, { title: 'Land the picker in #42' })).status).toBeLessThan(300);
+    // The goal owns PR #42 through a task tied to it (the checklist that also could is gone).
+    store.createRun({ id: 'pr-42-task', title: 'Land the picker', workflow: 'quick-task', task: 'Land the picker', steps: [], worktree: false });
+    store.updateRun('pr-42-task', { prNumber: 42 });
+    expect((await api(`/${id}/goals/${picker.id}/tasks`, { projectId: widgets.id, runId: 'pr-42-task' })).status).toBeLessThan(300);
     // A review goal exists too: the owning goal wins over it.
     const { body: { goal: reviews } } = await api<GoalDetailResponse>(`/${id}/goals`, { title: 'Keep pull requests reviewed' });
 
@@ -321,7 +324,7 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     }
     // Started at once (no model turn), filed in the owning goal, in the PR's project, with the review workflow.
     const owner = (await goals(id)).find((goal) => goal.id === picker.id)!;
-    expect(owner.taskRefs).toEqual([expect.objectContaining({ projectId: widgets.id, runId: 'run-1' }), expect.objectContaining({ projectId: widgets.id, runId: 'run-2' })]);
+    expect(owner.taskRefs).toEqual([expect.objectContaining({ projectId: widgets.id, runId: 'pr-42-task' }), expect.objectContaining({ projectId: widgets.id, runId: 'run-1' }), expect.objectContaining({ projectId: widgets.id, runId: 'run-2' })]);
     expect((await goals(id)).find((goal) => goal.id === reviews.id)!.taskRefs).toEqual([]);
     expect(startRun.mock.calls.map(([workflow, input]) => [(workflow as { name: string }).name, (input as { task: string }).task]))
       .toEqual([['review-pr', 'https://github.com/acme/widgets/pull/42'], ['review-pr', 'https://github.com/acme/widgets/pull/42']]);
