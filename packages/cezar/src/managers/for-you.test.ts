@@ -46,13 +46,25 @@ describe('buildForYou', () => {
     ])];
     const attention = { items: [
       item({ key: 'f1', kind: 'failed', projectId: 'p1', runId: 'r-x', failureCall: { call: 'retrying', at: since } }),
-      item({ key: 'f2', kind: 'failed', projectId: 'p1', runId: 'r-y' }),
     ] };
     const out = buildForYou({ attention, goals, managers: [ws], since });
     expect(out.items).toEqual([]);
-    // Both failures are the manager's: one retrying, one not escalated.
-    expect(out.moving).toEqual({ running: 1, retrying: 4 });
+    expect(out.moving).toEqual({ running: 1, retrying: 3 });
     expect(out.briefing.goalsMoving).toBe(1);
+  });
+
+  it('lists a failure nobody is retrying, escalated or not, with a hand-back when it sits in a goal', () => {
+    const goals = [goal('g1', [task({ runId: 'r-y', status: 'failed', taskState: 'failed', fromMessageIds: ['m-y'] })])];
+    const attention = { items: [
+      item({ key: 'f-plain', kind: 'failed', projectId: 'p1', runId: 'r-y', since: '2026-01-01T09:00:00.000Z' }),
+      item({ key: 'f-esc', kind: 'failed', projectId: 'p1', runId: 'r-z', since: '2026-01-01T09:05:00.000Z', failureCall: { call: 'needs-you', why: 'Login expired', at: since } }),
+      item({ key: 'f-retry', kind: 'failed', projectId: 'p1', runId: 'r-w', failureCall: { call: 'retrying', at: since } }),
+    ] };
+    const out = buildForYou({ attention, goals, managers: [ws], since });
+    expect(out.items.map((entry) => [entry.kind, entry.key])).toEqual([['failed', 'f-plain'], ['failed', 'f-esc']]);
+    expect(out.items[0]).toMatchObject({ handBack: 'failed', goal: { id: 'g1' }, source: { messageId: 'm-y' } });
+    expect(out.items[1]).toMatchObject({ detail: 'Login expired' });
+    expect(out.moving.retrying).toBe(1);
   });
 
   it('offers Restart preview, then nothing else for that task', () => {

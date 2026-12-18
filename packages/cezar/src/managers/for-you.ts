@@ -56,7 +56,8 @@ function sourceOf(item: AttentionItem, task: GoalTaskEntry | undefined): ForYouI
 
 function attentionKind(item: AttentionItem): ForYouItem['kind'] | undefined {
   if (item.settled || item.kind === 'message') return undefined;
-  if (item.kind === 'failed') return item.failureCall?.call === 'needs-you' ? 'failed' : undefined;
+  // Only a manager's `retrying` call takes a failure off the user (spec 2026-12-18-for-you-next-up).
+  if (item.kind === 'failed') return item.failureCall?.call === 'retrying' ? undefined : 'failed';
   if (item.kind === 'approval') return 'approve';
   if (item.kind === 'question') return reviewDraftPreview(item.preview) ? 'publish' : 'ask';
   return 'wait';
@@ -79,7 +80,7 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
   let retrying = 0;
   for (const item of input.attention.items) {
     const at = item.projectId && item.runId ? placed.get(runKey(item.projectId, item.runId)) : undefined;
-    if (item.kind === 'failed' && !item.settled && item.failureCall?.call !== 'needs-you') retrying += 1;
+    if (item.kind === 'failed' && !item.settled && item.failureCall?.call === 'retrying') retrying += 1;
     const kind = attentionKind(item);
     if (!kind) continue;
     // A failure the user handed back is the manager's until the run fails again.
