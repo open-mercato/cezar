@@ -384,8 +384,10 @@ describe('buildGoalBranchSessions', () => {
         { id: 'continue-1', name: 'continue-1', kind: 'agent' },
       ],
     });
-    store.updateStep(created.id, 'task', { iterations: 1, cacheReadTokens: 1200, cacheCreationTokens: 300 });
-    store.updateStep(created.id, 'continue-1', { iterations: 1, cacheReadTokens: 800, cacheCreationTokens: 100 });
+    // Complete checkpoints: cache totals follow the same gate as input/output (store.test.ts).
+    const complete = { iterations: 1, inputTokens: 10, outputTokens: 2, usageInvocationsStarted: 1, usageInvocationsObserved: 1, usageTurnsStarted: 1, usageTurnsRecorded: 1 };
+    store.updateStep(created.id, 'task', { ...complete, cacheReadTokens: 1200, cacheCreationTokens: 300 });
+    store.updateStep(created.id, 'continue-1', { ...complete, cacheReadTokens: 800, cacheCreationTokens: 100 });
     const loaded = store.getRun(created.id);
     expect(loaded?.cacheReadTokens).toBe(2000);
     expect(loaded?.cacheCreationTokens).toBe(400);

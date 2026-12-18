@@ -5,6 +5,7 @@ import {
   RUN_PR_REF_RANK,
   type AttentionCounts,
   type AttentionItem,
+  type AttentionReviewPreview,
   type AttentionKind,
   type AttentionOverride,
   type AttentionResponse,
@@ -132,11 +133,27 @@ const quiet = (since: string, now: number): AttentionSettled => {
 
 const TASK_KIND: Partial<Record<string, AttentionKind>> = { 'task-needs-you': 'task', 'task-review': 'review', 'task-failed': 'failed' };
 
+/** Only what marks and names a review draft: its comments are read from the Questions route when opened. */
+function attentionReviewPreview(preview: QuestionItem['preview']): AttentionReviewPreview | undefined {
+  const review = reviewDraftPreview(preview);
+  if (!review) return undefined;
+  const { summary, recommendation, body, prUrl, reviewHeadSha, report } = review;
+  return {
+    kind: 'review',
+    ...(summary !== undefined ? { summary } : {}),
+    ...(recommendation !== undefined ? { recommendation } : {}),
+    ...(body !== undefined ? { body } : {}),
+    ...(prUrl !== undefined ? { prUrl } : {}),
+    ...(reviewHeadSha !== undefined ? { reviewHeadSha } : {}),
+    ...(report !== undefined ? { report } : {}),
+  };
+}
+
 function questionItem(item: QuestionItem, muted: (managerId: string) => boolean, settled: AttentionSettled | undefined, goalId: string | undefined): AttentionItem {
   const first = item.questions[0];
   const only = item.questions.length === 1 && first && !first.multiSelect && first.options.length > 0 ? first : undefined;
   const source = item.source;
-  const review = reviewDraftPreview(item.preview);
+  const review = attentionReviewPreview(item.preview);
   return {
     key: `question:${item.key}`,
     kind: 'question',

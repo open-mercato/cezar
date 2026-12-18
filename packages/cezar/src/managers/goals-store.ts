@@ -363,7 +363,8 @@ export class GoalsStore {
         if (!needsChecklistCarry(goal)) return goal;
         if (goal.checklistCarriedAt !== undefined) return repairChecklistCarry(goal, at);
         const carried = carryOverChecklist(goal, at);
-        if (carried.notStarted.length) notes.set(goal.id, carried.notStarted);
+        // A done goal still migrates, but gets no notice in its finished chat.
+        if (carried.notStarted.length && goal.status !== 'done') notes.set(goal.id, carried.notStarted);
         return carried.goal;
       }));
       for (const [goalId, titles] of notes) {

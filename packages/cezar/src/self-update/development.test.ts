@@ -186,7 +186,18 @@ describe('development channel', () => {
           branch: 'cez/empty',
           worktree: '/wt/empty',
           commit: { sha: 'eee8888', subject: 'chore: base', at: '2026-10-01T08:00:00Z' },
+          built: false,
           task: { id: 'empty', title: 'Inspect local defaults', status: 'done' },
+          taskWorkflow: 'quick-task',
+          hasBranchChanges: false,
+        }),
+        // No changes of its own, but built: still a checkout the user can switch to.
+        mk({
+          id: '0.14.0+cez-empty-built',
+          branch: 'cez/empty-built',
+          worktree: '/wt/empty-built',
+          commit: { sha: 'ddd7777', subject: 'chore: base', at: '2026-10-01T07:30:00Z' },
+          task: { id: 'empty-built', title: 'Try the base build', status: 'done' },
           taskWorkflow: 'quick-task',
           hasBranchChanges: false,
         }),
@@ -201,7 +212,7 @@ describe('development channel', () => {
       new Map([['cez/impl', 77]]),
     );
 
-    expect(folded.map((entry) => entry.branch)).toEqual(['cez/impl', 'main']);
+    expect(folded.map((entry) => entry.branch)).toEqual(['cez/impl', 'cez/empty-built', 'main']);
     expect(folded[0]).toMatchObject({
       pr: 77,
       reviews: [
@@ -209,7 +220,7 @@ describe('development channel', () => {
         { id: 'rev1', title: 'Review PR 77 widget cache', status: 'done', branch: 'cez/rev1' },
       ],
     });
-    expect('reviews' in folded[1]!).toBe(false);
+    expect('reviews' in folded[2]!).toBe(false);
   });
 
   it('reads a task row\'s PR from its fields in order, then its review title', () => {

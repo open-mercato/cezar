@@ -1,8 +1,6 @@
-import { join } from 'node:path';
-
 import { WORKSPACE_ACTIVITY_MAX_RUNS, type WorkspaceActivityFrame } from '@open-mercato/cezar-contract';
 
-import { readEventsTail } from '../runs/event-history.ts';
+import { isActivityStep, seedActivity, slimActivityEvent, type ActivityEvent } from '../runs/activity-seed.ts';
 import type { RunStore } from '../runs/store.ts';
 import { onRunEvent } from './sse-subscriptions.ts';
 
@@ -13,13 +11,10 @@ import { onRunEvent } from './sse-subscriptions.ts';
  * other request (opening a branch included) queued until one closed.
  */
 
-type ActivityEvent = WorkspaceActivityFrame['events'][number];
+export { slimActivityEvent };
 export interface ActivityRunKey { projectId: string; runId: string }
 export interface ActivitySource { store: RunStore; dataDir: string }
 
-/** Bytes of each run's file tail read to seed its line: a few recent steps, never a transcript. */
-const SEED_MAX_BYTES = 128 * 1024;
-const SEED_EVENTS = 6;
 /** Non-step events (token deltas) only say "still alive": at most one per run this often. */
 export const HEARD_THROTTLE_MS = 2_000;
 
@@ -38,42 +33,6 @@ export function parseActivityRuns(raw: string): ActivityRunKey[] {
     if (keys.length >= WORKSPACE_ACTIVITY_MAX_RUNS) break;
   }
   return keys;
-}
-
-/** Whether the working line shows this event as a step (mirrors the cockpit's `activityOf`). */
-function isStep(event: { type?: unknown; item?: unknown }): boolean {
-  if (event.type !== 'item.started' && event.type !== 'item.completed') return false;
-  const kind = (event.item as { kind?: unknown } | undefined)?.kind;
-  return kind === 'tool' || (event.type === 'item.started' && (kind === 'reasoning' || kind === 'message'));
-}
-
-const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
-
-/** The fields the line reads; never a tool's input or output. */
-export function slimActivityEvent(event: { type?: unknown; ts?: unknown; item?: unknown }): ActivityEvent {
-  const slim: ActivityEvent = { type: typeof event.type === 'string' ? event.type : '' };
-  const ts = text(event.ts);
-  if (ts) slim.ts = ts;
-  if (isStep(event)) {
-    const raw = event.item as Record<string, unknown>;
-    const item: NonNullable<ActivityEvent['item']> = {};
-    for (const key of ['kind', 'title', 'name', 'toolKind'] as const) {
-      const value = text(raw[key]);
-      if (value !== undefined) item[key] = value.slice(0, 300);
-    }
-    slim.item = item;
-  }
-  return slim;
-}
-
-/** A run's seed: its last few steps plus its newest event, which dates the last sign of life. */
-export async function seedActivity(source: ActivitySource, runId: string): Promise<ActivityEvent[]> {
-  const { events } = await readEventsTail(join(source.dataDir, 'runs', `${runId}.ndjson`), { afterSeq: 0, maxBytes: SEED_MAX_BYTES });
-  const steps = events.filter(isStep).slice(-SEED_EVENTS);
-  const last = events.at(-1);
-  const seed = steps.map(slimActivityEvent);
-  if (last && !isStep(last)) seed.push(slimActivityEvent(last));
-  return seed;
 }
 
 /**
@@ -96,7 +55,7 @@ export async function followActivity(
     const early: ActivityEvent[] = [];
     let heardAt = -Infinity;
     offs.push(onRunEvent(source.store, runId, (event) => {
-      const step = isStep(event);
+      const step = isActivityStep(event);
       if (!step) {
         if (now() - heardAt < HEARD_THROTTLE_MS) return;
         heardAt = now();
@@ -105,7 +64,7 @@ export async function followActivity(
       if (!seeded) early.push(slim);
       else send({ projectId, runId, events: [slim] });
     }));
-    seeds.push(seedActivity(source, runId).catch(() => [] as ActivityEvent[]).then((seed) => {
+    seeds.push(seedActivity(source.dataDir, runId).catch(() => [] as ActivityEvent[]).then((seed) => {
       seeded = true;
       send({ projectId, runId, seed: true, events: [...seed, ...early] });
     }));

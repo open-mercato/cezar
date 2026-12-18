@@ -1,4 +1,5 @@
 import type { Goal, GoalTaskRef } from '@open-mercato/cezar-contract';
+import { GOAL_TASK_FROM_MESSAGES_MAX } from './goals-store.ts';
 
 /**
  * The one-time checklist carry-over (spec 2026-12-17-goal-checklist-removal § Migration). Additive:
@@ -20,7 +21,7 @@ export function carryOverChecklist(goal: Goal, at: string): { goal: Goal; notSta
     if (index < 0) continue;
     const ref = taskRefs[index]!;
     const fromMessageIds = item.fromMessageId && !ref.fromMessageIds?.includes(item.fromMessageId)
-      ? [...(ref.fromMessageIds ?? []), item.fromMessageId].slice(-20) : ref.fromMessageIds;
+      ? [...(ref.fromMessageIds ?? []), item.fromMessageId].slice(-GOAL_TASK_FROM_MESSAGES_MAX) : ref.fromMessageIds;
     taskRefs[index] = {
       ...ref,
       ...(fromMessageIds ? { fromMessageIds } : {}),

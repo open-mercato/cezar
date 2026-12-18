@@ -35,6 +35,23 @@ const sources = (patch: Partial<AttentionSources> = {}): AttentionSources => ({
 });
 
 describe('buildAttentionList', () => {
+  it('marks a review draft without carrying its comments, and leaves other previews off', () => {
+    const response = buildAttentionList(sources({
+      questions: [
+        question('m:mgr:review', { preview: {
+          recommendation: { state: 'approve', reason: 'Looks right' }, summary: 'One nit', prUrl: 'https://github.com/x/app/pull/12',
+          items: [{ id: 'n1', file: 'src/a.ts', line: 3, body: 'Rename this' }], links: [{ label: 'Diff', url: 'https://github.com/x/app/pull/12/files' }],
+        } }),
+        question('m:mgr:note', { preview: { kind: 'release-note', body: 'Shipped' } }),
+      ],
+    }));
+    const items = attentionResponseSchema.parse(response).items;
+    expect(items.find((item) => item.questionKey === 'm:mgr:review')?.preview).toEqual({
+      kind: 'review', summary: 'One nit', recommendation: { state: 'approve', reason: 'Looks right' }, prUrl: 'https://github.com/x/app/pull/12',
+    });
+    expect(items.find((item) => item.questionKey === 'm:mgr:note')?.preview).toBeUndefined();
+  });
+
   it('drops a parked task whose question was answered after the park began, before and after a restart (item-226b11)', () => {
     const answeredAsk = { requestId: 'q1', askedAt: ago(60), questions: [{ header: 'Post', question: 'Post it?', options: [] }], closed: { reason: 'answered' as const, at: ago(30) } };
     const list = buildAttentionList(sources({ projects: [{ id: 'app', runs: [

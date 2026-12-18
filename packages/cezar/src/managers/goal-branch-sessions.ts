@@ -6,12 +6,9 @@ import {
   type BranchSessionState,
   type GoalBranchSessionsResponse,
   type GoalTaskEntry,
-  type WorkspaceActivityFrame,
 } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
-import { seedActivity, type ActivitySource } from '../server/workspace-activity.ts';
-
-type ActivityEvent = WorkspaceActivityFrame['events'][number];
+import { seedActivity, type ActivityEvent } from '../runs/activity-seed.ts';
 
 /** Extract the latest human-readable activity line from slim activity events. */
 export function latestActivitySummary(events: readonly ActivityEvent[]): string | undefined {
@@ -272,7 +269,7 @@ export async function buildGoalBranchSessions(opts: {
       if (state === 'running' && activityDataDir) {
         const dataDir = activityDataDir(pid);
         if (dataDir) {
-          const seeded = await seedActivity({ dataDir } as ActivitySource, run.id).catch(() => [] as ActivityEvent[]);
+          const seeded = await seedActivity(dataDir, run.id).catch(() => [] as ActivityEvent[]);
           currentActivity = latestActivitySummary(seeded);
         }
       }

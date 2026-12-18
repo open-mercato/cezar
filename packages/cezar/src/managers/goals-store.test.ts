@@ -610,6 +610,15 @@ describe('GoalsStore', () => {
       expect(again.allMessages('m1', goal.id).filter((message) => message.kind === 'notice' && message.text.startsWith('Carried over'))).toHaveLength(1);
     });
 
+    it('carries a done goal over without posting a notice into its finished chat', () => {
+      const goal = store.create('m1', { title: 'Ship it' }, at);
+      store.setLifecycle('m1', goal.id, 'done', at);
+      seedChecklist(goal.id, [{ id: 'i1', title: 'Write the docs', done: false }]);
+      const read = new GoalsStore(() => {});
+      expect(read.get('m1', goal.id)?.checklistCarriedAt).toBeDefined();
+      expect(read.allMessages('m1', goal.id).filter((message) => message.kind === 'notice' && message.text.startsWith('Carried over'))).toEqual([]);
+    });
+
     it('repairs a goal the first carry-over filled with children and other goals\' tasks', () => {
       const own = store.create('m1', { title: 'Ship it' }, at);
       const other = store.create('m1', { title: 'Polish it' }, at);

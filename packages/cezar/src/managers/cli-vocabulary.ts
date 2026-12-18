@@ -33,7 +33,7 @@ export const MANAGER_ROUTES: Partial<Record<Command, true | ReadonlySet<string>>
   task: new Set(['create', 'say', 'switch', 'follow', 'unfollow', 'cancel', 'retry', 'needs-you', 'retrying', 'clear-call']),
   job: new Set(['add', 'run', 'remove']),
   memory: new Set(['set', 'remove']),
-  goal: new Set(['create', 'link', 'unlink', 'routine', 'tasks', 'task', 'item', 'color', 'propose-completion', 'propose-cleanup']),
+  goal: new Set(['create', 'link', 'unlink', 'routine', 'task', 'item', 'color', 'propose-completion', 'propose-cleanup']),
   automation: new Set(['create', 'add', 'report', 'run', 'update', 'enable', 'pause', 'delete', 'import']),
 };
 

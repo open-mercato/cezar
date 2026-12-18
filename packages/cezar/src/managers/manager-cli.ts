@@ -1174,6 +1174,8 @@ export async function runManagerCommand(
             ? 'usage: cez manager goal task preview-ready [--goal <id>] <run> [--label "…"] [--note "…"] (or: preview-ready --clear <run>)'
             : 'usage: cez manager goal task try [--goal <id>] <run> --target <path-or-url> [--label "…"] [--note "…"] (or: try --clear <run>)';
           if (!wanted || extra.length > 0) fail(usage);
+          // `proj/` with no run would prefix-match every task of that project.
+          if (wanted.indexOf('/') > 0 && wanted.endsWith('/')) fail(`'${wanted}' names no task: give <project>/<run>. ${usage}`);
           if (action === 'preview-ready' && values.target !== undefined) fail(`preview-ready takes no --target. ${usage}`);
           if (values.clear && (values.target !== undefined || values.label !== undefined || values.note !== undefined)) fail(`--clear takes no --target, --label or --note. ${usage}`);
           const target = values.target?.trim();

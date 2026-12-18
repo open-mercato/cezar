@@ -49,6 +49,12 @@ export const managerFailureCallResponseSchema = z.object({
 });
 export type ManagerFailureCallResponse = z.infer<typeof managerFailureCallResponseSchema>;
 
+/** A question item's review draft, minus its `items` (up to 50 comments with hunks), `links` and `recoveredItems`. */
+export const attentionReviewPreviewSchema = questionPreviewSchema
+  .pick({ summary: true, recommendation: true, body: true, prUrl: true, reviewHeadSha: true, report: true })
+  .extend({ kind: z.literal('review') });
+export type AttentionReviewPreview = z.infer<typeof attentionReviewPreviewSchema>;
+
 export const attentionItemSchema = z.object({
   /** Stable per item: a re-raised wait gets a new key. */
   key: z.string(),
@@ -72,8 +78,9 @@ export const attentionItemSchema = z.object({
   options: z.array(z.string()).optional(),
   /** `question`: the header an answer is prefixed with ("Header: Label"). */
   header: z.string().optional(),
-  /** `question`: a review draft to publish (spec 2026-12-18-for-you-next-up): For you opens it in full, never one tap. */
-  preview: questionPreviewSchema.optional(),
+  /** `question`: a review draft to publish (spec 2026-12-18-for-you-next-up), without its comments:
+   *  For you opens the full draft from the Questions route, so every list read stays small. */
+  preview: attentionReviewPreviewSchema.optional(),
   /** `approval`: the action message id, for the decision route. */
   actionId: z.string().optional(),
   /** Probably no longer needs the user (spec 2026-11-23-needs-you-triage): listed apart, never counted. */

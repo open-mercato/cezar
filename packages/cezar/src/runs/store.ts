@@ -1918,10 +1918,11 @@ export class RunStore extends EventEmitter {
     run.outputTokens = directionalComplete
       ? startedAgentSteps.reduce((sum, candidate) => sum + (candidate.outputTokens ?? 0), 0)
       : undefined;
-    run.cacheReadTokens = startedAgentSteps.some((candidate) => candidate.cacheReadTokens !== undefined)
+    // Same completeness gate as input/output: a partial cache sum would undercount silently.
+    run.cacheReadTokens = directionalComplete && startedAgentSteps.some((candidate) => candidate.cacheReadTokens !== undefined)
       ? startedAgentSteps.reduce((sum, candidate) => sum + (candidate.cacheReadTokens ?? 0), 0)
       : undefined;
-    run.cacheCreationTokens = startedAgentSteps.some((candidate) => candidate.cacheCreationTokens !== undefined)
+    run.cacheCreationTokens = directionalComplete && startedAgentSteps.some((candidate) => candidate.cacheCreationTokens !== undefined)
       ? startedAgentSteps.reduce((sum, candidate) => sum + (candidate.cacheCreationTokens ?? 0), 0)
       : undefined;
     const cost = run.steps.reduce((sum, s) => sum + (s.costUsd ?? 0), 0);

@@ -283,7 +283,8 @@ export async function discoverCheckouts(env: NodeJS.ProcessEnv = process.env): P
 /**
  * Collapses read-only review task worktrees and worktrees with no commits of their own into the
  * implementing checkout row for the same PR (matched by PR number or shared head commit SHA), or
- * hides them when no such implementing row exists. Linked checkouts and non-task worktrees stay.
+ * hides them when no such implementing row exists. Linked checkouts, non-task worktrees and built
+ * non-review worktrees stay.
  */
 export function foldDevelopmentCheckouts(
   checkouts: readonly CezarCheckout[],
@@ -301,7 +302,8 @@ export function foldDevelopmentCheckouts(
       !checkout.linked &&
       checkout.task !== null &&
       ((isReadOnlyReviewWorkflow(checkout.taskWorkflow) && checkout.hasBranchChanges !== true) || checkout.hasBranchChanges === false);
-    if (shouldFoldOrHide) {
+    // A non-review row is hidden only when it also holds no build: a built one can still be run.
+    if (shouldFoldOrHide && (isReview || !checkout.built)) {
       foldable.push({ checkout, isReview, effectivePr });
     } else {
       kept.push({ checkout, pr, effectivePr, reviews: [] });
