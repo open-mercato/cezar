@@ -306,6 +306,71 @@ describe('buildGoalBranchSessions', () => {
     ]);
   });
 
+  it('includes a running review-pr task tied to the branch PR even when its goal task entry lacks prNumber', async () => {
+    const mainRun = makeRun('main-pr', {
+      title: 'Add session ledger',
+      branch: 'cez/ledger',
+      status: 'done',
+      prNumber: 610,
+      createdAt: '2026-12-10T09:00:00.000Z',
+    });
+    const reviewRun = makeRun('rev-pr', {
+      title: 'Review PR 610 session ledger',
+      workflow: 'review-pr',
+      branch: 'cez/rev-610',
+      readOnly: true,
+      status: 'running',
+      subject: { kind: 'pr', number: 610, headSha: 'abc1234' },
+      createdAt: '2026-12-10T09:20:00.000Z',
+      steps: [
+        {
+          id: 'review',
+          name: 'review',
+          kind: 'agent',
+          status: 'running',
+          iterations: 1,
+          tokensUsed: 50,
+          startedAt: '2026-12-10T09:20:05.000Z',
+        },
+      ],
+    });
+    const runsByProject = new Map([
+      ['acme', new Map([mainRun, reviewRun].map((r) => [r.id, r]))],
+    ]);
+    const tasks: GoalTaskEntry[] = [
+      makeGoalTask('main-pr', {
+        title: mainRun.title,
+        branch: 'cez/ledger',
+        prNumber: 610,
+        hasBranchChanges: true,
+        status: 'done',
+        taskState: 'done',
+      }),
+      makeGoalTask('rev-pr', {
+        title: reviewRun.title,
+        workflow: 'review-pr',
+        branch: 'cez/rev-610',
+        hasBranchChanges: false,
+        status: 'running',
+        taskState: 'in_progress',
+        createdAt: reviewRun.createdAt,
+        lastActivityAt: '2026-12-10T09:20:05.000Z',
+      }),
+    ];
+
+    const res = await buildGoalBranchSessions({
+      tasks,
+      projectId: 'acme',
+      runId: 'main-pr',
+      runsByProject,
+    });
+
+    expect(res.sessions.map((s) => [s.runId, s.role, s.state])).toEqual([
+      ['main-pr', 'main', 'done'],
+      ['rev-pr', 'review', 'running'],
+    ]);
+  });
+
   it('aggregates cacheReadTokens and cacheCreationTokens in RunStore.updateStep', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cez-store-cache-'));
     dirs.push(dir);

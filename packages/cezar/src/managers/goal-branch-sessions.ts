@@ -139,6 +139,16 @@ function dispatchedDescendants(
 
 const ROLE_ORDER: Record<BranchSessionRole, number> = { main: 0, fix: 1, review: 2, child: 3 };
 
+function runMatchesPr(run: RunRecord | undefined, prNumber: number): boolean {
+  if (!run) return false;
+  if (run.prNumber === prNumber) return true;
+  if (run.prHead?.number === prNumber) return true;
+  if (run.markerRefs?.pr === prNumber) return true;
+  if (run.subject?.kind === 'pr' && run.subject.number === prNumber) return true;
+  if (run.prRefs?.some((ref) => ref.number === prNumber)) return true;
+  return false;
+}
+
 /**
  * Branch-level sessions projection: folds main, review, fix and dispatched child sessions for one
  * goal branch into a single response with summed active time, token/cache/cost totals, and a
@@ -158,7 +168,30 @@ export async function buildGoalBranchSessions(opts: {
   const row = rows.find((entry) => entry.allTasks.some((t) => `${t.projectId}/${t.runId}` === targetKey));
 
   const mainTask = row?.task ?? tasks.find((t) => t.projectId === projectId && t.runId === runId);
+  const directRun = runsByProject.get(projectId)?.get(runId);
   const baseEntries: GoalTaskEntry[] = row ? [...row.allTasks] : mainTask ? [mainTask] : [];
+  const baseKeys = new Set(baseEntries.map((entry) => `${entry.projectId}/${entry.runId}`));
+
+  // Include any other non-archived task in this goal tied to the same PR (for example a freshly
+  // started review-pr task whose goal entry has not yet resolved prNumber, while its run record
+  // already carries prNumber/prHead/subject). Strictly scoped to `tasks` of this goal.
+  const branchPrNumber = mainTask?.prNumber
+    ?? directRun?.prNumber
+    ?? directRun?.prHead?.number
+    ?? directRun?.markerRefs?.pr
+    ?? (directRun?.subject?.kind === 'pr' ? directRun.subject.number : undefined);
+  if (branchPrNumber !== undefined) {
+    for (const candidate of tasks) {
+      if (candidate.archived || candidate.projectId !== projectId) continue;
+      const key = `${candidate.projectId}/${candidate.runId}`;
+      if (baseKeys.has(key)) continue;
+      const run = runsByProject.get(candidate.projectId)?.get(candidate.runId);
+      if (candidate.prNumber === branchPrNumber || runMatchesPr(run, branchPrNumber)) {
+        baseEntries.push(candidate);
+        baseKeys.add(key);
+      }
+    }
+  }
   const entryByKey = new Map(baseEntries.map((entry) => [`${entry.projectId}/${entry.runId}`, entry]));
 
   // Include dispatched descendants of any task on this branch.
@@ -185,7 +218,6 @@ export async function buildGoalBranchSessions(opts: {
     const run = runsByProject.get(entry.projectId)?.get(entry.runId);
     if (run) addRun(entry.projectId, run);
   }
-  const directRun = runsByProject.get(projectId)?.get(runId);
   if (directRun) addRun(projectId, directRun);
 
   for (const [pid, seedIds] of seedIdsByProject) {

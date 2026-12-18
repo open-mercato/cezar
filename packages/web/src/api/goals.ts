@@ -609,8 +609,8 @@ function scheduleGoalRefresh(client: QueryClient, keys: readonly QueryKey[]): vo
 
 /**
  * `goal-change` (`{ managerId }`): a workspace's goals were written (a task or routine linked or
- * unlinked, a goal created, edited, done or deleted). Re-read its goal list and every open goal of
- * it; their chat and memory have their own events.
+ * unlinked, a goal created, edited, done or deleted). Re-read its goal list, every open goal
+ * detail, and any open branch-sessions projection; chat and memory have their own events.
  */
 export function applyGoalChange(client: QueryClient, data: string): void {
   let managerId: unknown
@@ -620,27 +620,40 @@ export function applyGoalChange(client: QueryClient, data: string): void {
     return
   }
   if (typeof managerId !== 'string') return
-  const details = client
+  const affected = client
     .getQueryCache()
     .findAll({ queryKey: goalQueryKeys.list(managerId) })
     .map((query) => query.queryKey)
-    .filter((key) => key.length <= 5)
-  scheduleGoalRefresh(client, [goalQueryKeys.list(managerId), ...details])
+    .filter((key) => key.length <= 5 || (key.length === 8 && key[5] === 'branch-sessions'))
+  scheduleGoalRefresh(client, [goalQueryKeys.list(managerId), ...affected])
 }
 
 /**
- * A run changed (created, its state moved, it finished): the goals that list it re-read, so their
- * task panel, dots and counts follow without waiting for a poll.
+ * A run changed (created, its state moved, it finished): the goals and open branch-sessions tabs
+ * that list it re-read, so their task panel, sessions ledger, dots and counts follow without
+ * waiting for a poll.
  */
 export function noteGoalTaskChanged(client: QueryClient, projectId: string, runId: string): void {
   const same = (ref: { projectId: string; runId: string } | undefined) => ref?.projectId === projectId && ref.runId === runId
   const names = (goal: Pick<GoalSummary, 'taskRefs' | 'attention'>) =>
     goal.taskRefs.some(same) || goal.attention?.tasks.some(same)
   const keys: QueryKey[] = []
-  for (const [key, data] of client.getQueriesData<GoalDetailResponse | GoalListResponse>({ queryKey: ['workspace', 'managers'] })) {
+  const matchedGoals = new Set<string>()
+  const branchSessionQueries: Array<[QueryKey, GoalBranchSessionsResponse]> = []
+  for (const [key, data] of client.getQueriesData<GoalDetailResponse | GoalListResponse | GoalBranchSessionsResponse>({ queryKey: ['workspace', 'managers'] })) {
     if (key[3] !== 'goals' || !data) continue
-    if (key.length === 5 && 'goal' in data && names(data.goal)) keys.push(key, goalQueryKeys.list(String(key[2])))
+    if (key.length === 5 && 'goal' in data && names(data.goal)) {
+      keys.push(key, goalQueryKeys.list(String(key[2])))
+      matchedGoals.add(`${String(key[2])}/${String(key[4])}`)
+    }
     if (key.length === 4 && 'goals' in data && data.goals.some(names)) keys.push(key)
+    if (key.length === 8 && key[5] === 'branch-sessions' && 'sessions' in data) {
+      branchSessionQueries.push([key, data])
+    }
+  }
+  for (const [key, data] of branchSessionQueries) {
+    const goalKey = `${String(key[2])}/${String(key[4])}`
+    if (matchedGoals.has(goalKey) || data.sessions.some(same)) keys.push(key)
   }
   if (keys.length > 0) scheduleGoalRefresh(client, keys)
 }
