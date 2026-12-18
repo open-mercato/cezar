@@ -41,7 +41,9 @@ routines that need you ("2 to look at"), and a goal with one gets the attention 
 The Cost section always shows the routine's numbers: tokens this week, tokens per run and how often
 it found nothing to do. **Make cheaper…** appears only when cezar suspects a cheaper version exists.
 It is a plain text link after a one-line reason, never a primary button. When no signal fires (the
-routine is already cheap, or every run did different work), there is no action at all.
+routine is already cheap, or every run did different work), there is no action. The box says so in
+one calm line instead: *"✓ Nothing to optimise. No sign that a script or a shorter prompt would help."*
+When the routine is already cheap, the line gives that reason instead.
 
 **Savings signals.** They are computed from data cezar already has (`automationStats`, run records
 and the event log) and cost no tokens. Each one also needs the routine to spend ≥ 20 k tokens a week.
@@ -199,26 +201,30 @@ and opens the existing script approval with the pins. Approving it turns the rou
 **trim** there is no script, so Apply saves and the routine keeps its on/off state.
 
 **Revert.** Apply stores the previous `task` and `prepare` on the definition as
-`conversion: { previous, appliedAt, appliedRevision, choice, proposalRunId, baseline }`.
+`conversion: { previous, appliedAt, appliedRevision, choice, proposalRunId }`.
 **Revert to agent version** restores `previous` as a new revision and keeps the conversion record
 (marked reverted) so the savings history stays readable. It needs no approval when `previous` had no
 script. `conversion` is an additive, optional key, stored like `prepare` under `action`
 in `store.ts`, so an older cezar keeps the row it can read and drops nothing it cannot.
 
-## 4. Measuring and showing savings
+## 4. Showing the effect
 
-- **Baseline**, frozen at apply: median tokens and cost per occurrence over the replayed
-  occurrences (all occurrences, including ones the agent ended with "nothing to do"), from
-  `tokensUsed` / `costUsd` on the run records. Stored in `conversion.baseline`.
-- **After**: for each occurrence since apply, the actual tokens (0 for `nothing-to-do` and
-  `script-ok` rows, the run's tokens when the agent started).
-- **Saved** = Σ(baseline − actual) over occurrences since apply, never below 0 per occurrence.
-  Shown as tokens, plus dollars when `costMetrics` is on. Absent, not 0, when it is off. The
-  converter's own run is subtracted once, so the number means net savings.
-- Where it shows: the routine sheet's Cost section (sparkline per occurrence: baseline line vs actual
-  bars), one phrase on the routine row (*"saved ~310 k tokens since Dec 4"*), and the existing stats
-  strip, which gains **tokens saved this week** next to *agent runs avoided*.
-- All derived in `automationStats`, never stored, like every other number there.
+After a conversion cezar shows **no "saved" figure**. A net-savings number needs a counterfactual
+baseline. It reads as a claim, and it starts at 0 k, which looks like failure. The routine shows its
+token use over time instead, and the drop speaks for itself.
+
+- **The graph.** The routine sheet's Cost section shows tokens **per week** (default) or **per run**
+  (a toggle). The agent version's weeks are muted grey, then a dashed line marks the conversion
+  date, then the new version's bars. A round where the script failed and the agent took over is
+  amber. Until the new version has run, the right side says *"fills in as it runs"*.
+- **Data.** Per occurrence: the run's `tokensUsed` when an agent started, and 0 for `nothing-to-do`
+  and `script-ok` rows. Grouped by the cockpit's week (`weekStart`). Derived in `automationStats`,
+  never stored, like every other number there. The conversion date comes from
+  `conversion.appliedAt`, so the line survives a revert and the graph stays readable afterwards.
+- **Elsewhere.** The routine card says what changed and when (*"Script checks first since Dec 4"*),
+  with no number. The stats strip keeps *agent runs avoided*, a count of facts rather than an
+  estimate.
+- The proposal's own estimate (§ 3) is the only predicted number, and it is shown before apply only.
 
 ## 5. Edge cases
 

@@ -140,6 +140,16 @@ label.check{display:flex;gap:8px;align-items:flex-start;margin-top:10px;color:va
 .costbox{border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin:14px 0 4px}
 .costbox.attn{border-color:var(--primary)}
 .thread .banner{margin:0 0 4px}
+.trendhead{display:flex;align-items:center;margin:2px 0 6px}
+.seg.mini button{padding:1px 8px;font-size:11px}
+.trend{position:relative;display:flex;align-items:flex-end;gap:3px;height:96px;border-bottom:1px solid var(--border);padding-top:14px}
+.trend i{flex:1;background:var(--primary);border-radius:2px 2px 0 0;min-height:2px}
+.trend i.pre{background:var(--soft);opacity:.55}.trend i.fail{background:var(--warn)}
+.trend .cut{align-self:stretch;width:0;border-left:1px dashed var(--muted);margin:0 3px}
+.trend .ymax{position:absolute;top:0;left:0;font-size:10px;color:var(--soft)}
+.trend .empty{flex:1;align-self:center;text-align:center}
+.trendfoot{display:flex;justify-content:space-between;margin-top:4px;font-size:11px}
+
 .costline{margin-top:2px}
 .link.quiet{color:var(--muted)}.link.quiet:hover{color:var(--fg);text-decoration:underline}
 .confirm{display:flex;align-items:center;gap:10px;margin-top:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--raised)}
@@ -228,7 +238,7 @@ const R = [
    p:{ choice:'script', converter:28, now:40, after:[0,2], conf:'high', sideEffects:false, summary:'A script appends missing release notes to docs/releases.md.',
      run:'sh .ai/cezar/scripts/release-notes-sync.sh', output:'text', agentWhen:'failure', files:[{path:'.ai/cezar/scripts/release-notes-sync.sh', pr:'#1790', body:'#!/bin/sh\n# (approved 6 days ago)'}], newPrompt:"The release notes sync script failed. Its error is below. Do the original job yourself.", predict:{}, risks:[] },
    seedAfter:[0,0,0,41,44,39], seedFail:[0,0,0,1,1,1], failErr:'gh: release list: HTTP 401 (token expired)' },
- { id:'r7', goal:'g2', name:'Docs link check', when:'Mondays at 07:00', perWeek:1, kind:'schedule', projects:['web-app'], script:'Script → agent',
+ { id:'r7', calm:'Its script already skips the agent on clean weeks, and a fix costs about 3 k tokens.', goal:'g2', name:'Docs link check', when:'Mondays at 07:00', perWeek:1, kind:'schedule', projects:['web-app'], script:'Script → agent',
    prompt:"The link checker found broken links in the docs, listed below. Fix each one or remove it, and open a pull request.\n\n{{script.output}}",
    runs:[['Dec 15','nothing',0,'Nothing to do (script)'],['Dec 8','acted',3,'PR: fixed 1 link'],['Dec 1','nothing',0,'Nothing to do (script)'],['Nov 24','nothing',0,'Nothing to do (script)']],
    commands:['(script) lychee docs --format json'],
@@ -270,6 +280,7 @@ function effChoice(x) { return st(x.id).useGate ? 'gate' : x.p.choice }
 function weekTokens(x) { const s = st(x.id); if (s.status === 'applied') { const w = s.after.slice(-x.perWeek); return w.length ? Math.round(w.reduce((a, v) => a + v, 0) / w.length * x.perWeek) : Math.round(afterMid(x) * x.perWeek) } return x.runs.length ? Math.round(x.runs.reduce((a, r) => a + r[2], 0) / x.runs.length * x.perWeek) : x.p.now * x.perWeek }
 function afterMid(x) { const s = st(x.id); if (s.useGate) return 12; return (x.p.after[0] + x.p.after[1]) / 2 }
 function pct(x) { return x.p.choice === 'keep' ? 0 : Math.round((1 - afterMid(x) / x.p.now) * 100) }
+const signalOf = (x) => st(x.id).noSignal ? null : x.signal
 function saved(x) { const s = st(x.id); const sum = s.after.reduce((a, v) => a + Math.max(0, x.p.now - v), 0); return Math.max(0, sum - x.p.converter) }
 function nothingShare(x) { if (!x.runs.length) return null; return Math.round(x.runs.filter((r) => r[1] === 'nothing').length / x.runs.length * 100) }
 
@@ -323,9 +334,9 @@ function rowHint(x) {
   if (s.status === 'waitfile') return `<div class="hint warn"><i class="dot"></i>Waiting for ${esc(x.p.files[0].path.split('/').pop())} to land on main</div>`
   if (s.status === 'approve') return `<div class="hint warn"><i class="dot"></i>Script waits for your approval</div>`
   if (s.status === 'applied' && x.failing && s.fail.slice(-3).every(Boolean)) return `<div class="hint danger"><i class="dot"></i>Script failing since Dec 15 · the agent took over 3 times</div>`
-  if (s.status === 'applied') return `<div class="hint ok"><i class="dot"></i>Saved ~${k(saved(x))} tokens since conversion</div>`
+  if (s.status === 'applied') return `<div class="hint ok"><i class="dot"></i>${CHOICE[effChoice(x)]} since ${since(x)}</div>`
   if (s.status === 'reverted') return `<div class="hint"><i class="dot" style="background:var(--soft)"></i>Back on the agent version</div>`
-  if (x.suggest && !s.dismissed) return `<div class="hint"><i class="dot"></i><span>${esc(x.suggest)} <button class="link" data-act="convert" data-id="${x.id}">Make cheaper</button> · <button class="link" style="color:var(--soft)" data-act="dismiss" data-id="${x.id}">Not now</button></span></div>`
+  if (x.suggest && signalOf(x) && !s.dismissed) return `<div class="hint"><i class="dot"></i><span>${esc(x.suggest)} <button class="link" data-act="convert" data-id="${x.id}">Make cheaper</button> · <button class="link" style="color:var(--soft)" data-act="dismiss" data-id="${x.id}">Not now</button></span></div>`
   return ''
 }
 function kindLine(x) {
@@ -339,7 +350,7 @@ function menuBtn(x) {
   const s = st(x.id)
   const label = x.kind === 'github' ? 'Make the prompt cheaper' : 'Make cheaper'
   const items = []
-  if ((s.status === 'agent' || s.status === 'reverted') && x.signal) items.push(`<button data-act="convert" data-id="${x.id}">${label}</button>`)
+  if ((s.status === 'agent' || s.status === 'reverted') && signalOf(x)) items.push(`<button data-act="convert" data-id="${x.id}">${label}</button>`)
   if (s.status === 'applied') items.push(`<button data-act="revert" data-id="${x.id}">Revert to agent version</button>`)
   items.push(`<button data-act="noop">Edit what runs</button><button data-act="noop">Open in Routines</button>`)
   return `<span class="menu"><button class="icon" aria-label="More" data-act="menu" data-id="${x.id}">⋯</button>${open ? `<div class="menu-pop">${items.join('')}</div>` : ''}</span>`
@@ -403,15 +414,29 @@ function approvalView(x) {
     <div class="kv"><span>Runs in</span><div>${x.projects.join(', ')} (project checkout)</div><span>Pinned files</span><div>${p.files?.length ? p.files.map((f) => `${esc(f.path)} · sha256 4be1…9c0e`).join('<br>') : 'None named. The command itself is pinned by revision.'}</div><span>Agent starts</span><div>${effChoice(x) === 'script' ? 'only if it fails' : 'when it prints something or fails'}</div></div>
     <div class="actions"><button class="btn primary" data-act="approve" data-id="${x.id}">Approve and turn on</button><button class="ghost" data-act="cancelapply" data-id="${x.id}">Keep paused</button></div>`
 }
+const since = (x) => new Date(st(x.id).appliedAt).toLocaleDateString(undefined, { month:'short', day:'numeric' })
+function trend(x) {
+  // Tokens over time, before and after the conversion. No "saved" figure: the drop is the message.
+  const s = st(x.id); const unit = s.unit || 'week'
+  const runs = x.runs.length ? x.runs.map((r) => r[2]).reverse() : Array.from({ length: 10 }, (_, i) => Math.round(x.p.now * (1 + 0.12 * Math.sin(i * 1.9))))
+  const perRun = runs.reduce((a, v) => a + v, 0) / runs.length
+  let before, after, fail = []
+  if (unit === 'week') {
+    before = Array.from({ length: 6 }, (_, i) => Math.round(perRun * x.perWeek * (1 + 0.1 * Math.sin(i * 1.7))))
+    after = []; for (let i = 0; i < s.after.length; i += x.perWeek) { const c = s.after.slice(i, i + x.perWeek); after.push(c.reduce((a, v) => a + v, 0)); fail.push(s.fail.slice(i, i + x.perWeek).some(Boolean)) }
+  } else { before = runs; after = s.after; fail = s.fail }
+  const max = Math.max(1, ...before, ...after)
+  const bar = (v, cls, t) => `<i class="${cls}" style="height:${Math.max(2, v / max * 100)}%" title="${t}: ${k(v)} tokens"></i>`
+  return `<div class="trendhead"><span class="meta">Tokens ${unit === 'week' ? 'per week' : 'per run'}</span><span class="spacer"></span><span class="seg mini"><button aria-pressed="${unit === 'run'}" data-act="unit" data-u="run" data-id="${x.id}">Per run</button><button aria-pressed="${unit === 'week'}" data-act="unit" data-u="week" data-id="${x.id}">Per week</button></span></div>
+    <div class="trend"><span class="ymax">${k(max)}</span>${before.map((v) => bar(v, 'pre', 'Agent version')).join('')}<b class="cut" title="Converted ${since(x)}"></b>${after.map((v, i) => bar(v, fail[i] ? 'fail' : '', fail[i] ? 'Script failed, the agent took over' : 'New version')).join('')}${after.length ? '' : '<span class="empty meta">fills in as it runs</span>'}</div>
+    <div class="trendfoot meta"><span>Agent version</span><span>${CHOICE[effChoice(x)]} since ${since(x)}</span></div>`
+}
 function savingsView(x) {
-  const s = st(x.id); const max = Math.max(x.p.now, ...s.after, 1)
+  const s = st(x.id)
   const failing = x.failing && s.fail.slice(-3).every(Boolean)
-  return `${failing ? `<div class="card" style="border-color:var(--danger);margin-bottom:12px"><b class="danger">The script failed 3 rounds in a row.</b><p style="margin:4px 0 0">Each time the agent took over and did the job (≈${k(41)} tokens each), so nothing was missed. Last error:</p><pre>${esc(x.failErr)}</pre><div class="actions"><button class="btn primary" data-act="fix" data-id="${x.id}">Fix script</button><button class="btn" data-act="revert" data-id="${x.id}">Revert to agent version</button></div></div>` : ''}
-    <div class="meta">${CHOICE[effChoice(x)]} since ${new Date(s.appliedAt).toLocaleDateString(undefined, { month:'short', day:'numeric' })} · ${s.after.length} runs</div>
-    <div class="stats" style="margin-top:6px"><div><span>Saved, net of the conversion</span><b class="big ok">${k(saved(x))}</b></div><div><span>Before, per run</span><b class="big">${k(x.p.now)}</b></div><div><span>Now, per run (avg)</span><b class="big">${k(s.after.length ? s.after.reduce((a, b) => a + b, 0) / s.after.length : 0)}</b></div><div><span>Agent runs</span><b class="big">${s.after.filter((v) => v > 0).length} / ${s.after.length}</b></div></div>
-    <div class="spark">${s.after.map((v, i) => `<i class="${s.fail[i] ? 'fail' : ''}" style="height:${Math.max(2, v / max * 100)}%" title="${v} k${s.fail[i] ? ' (script failed, agent took over)' : ''}"></i>`).join('')}<div class="base" style="bottom:${x.p.now / max * 100}%"></div></div>
-    <div class="meta">Bars: tokens per run since conversion (amber: script failed, agent took over). Dashed line: the agent version's median.</div>
-    <div class="actions"><button class="demo" data-act="week" data-id="${x.id}">demo: let a week pass</button>${failing ? '' : `<button class="ghost" data-act="revert" data-id="${x.id}">Revert to agent version</button>`}</div>
+  return `${failing ? `<div class="card" style="border-color:var(--danger);margin-bottom:12px"><b class="danger">The script failed 3 rounds in a row.</b><p style="margin:4px 0 0">Each time the agent took over and did the job, so nothing was missed. Last error:</p><pre>${esc(x.failErr)}</pre><div class="actions"><button class="btn primary" data-act="fix" data-id="${x.id}">Fix script</button><button class="btn" data-act="revert" data-id="${x.id}">Revert to agent version</button></div></div>` : ''}
+    ${trend(x)}
+    <div class="actions"><button class="demo" data-act="week" data-id="${x.id}">demo: let a week pass</button>${failing ? '' : `<button class="link quiet" data-act="revert" data-id="${x.id}">Revert to agent version</button>`}</div>
     <details><summary>What runs now</summary>${changeView(x)}</details>`
 }
 function costPanel(x) {
@@ -422,10 +447,11 @@ function costPanel(x) {
   if (s.status === 'applied') return savingsView(x)
   const ns = nothingShare(x)
   const label = x.kind === 'github' ? 'Make the prompt cheaper…' : 'Make cheaper…'
-  return `${s.status === 'reverted' ? `<div class="banner">Back on the agent version. While converted it saved ~${k(s.revertedSaved)} tokens. The converted version is kept in the routine's history.</div>` : ''}
+  return `${s.status === 'reverted' ? `<div class="banner">Back on the agent version. The converted version is kept in the routine's history.</div>` : ''}
     <div class="stats"><div><span>Tokens this week</span><b class="big">${k(weekTokens(x))}</b></div><div><span>Per run</span><b class="big">${k(x.p.now)}</b></div>${ns ? `<div><span>Found nothing to do</span><b class="big">${ns} %</b></div>` : ''}</div>
-    ${x.signal ? `<div class="costline"><span class="meta">${esc(x.signal)}</span> <button class="link" data-act="askconvert" data-id="${x.id}">${label}</button></div>
-    ${s.confirm ? `<div class="confirm"><span class="meta">${x.kind === 'github' ? 'Issue polls cannot run a script yet, so this only trims the prompt. ' : ''}A converter task reads the last ${x.runs.length || 10} runs and proposes a cheaper version. Nothing changes until you apply it. About ${k(x.p.converter)} tokens, once.</span><span class="spacer"></span><button class="btn sm" data-act="convert" data-id="${x.id}">Start</button><button class="link quiet" data-act="askconvert" data-id="${x.id}">Cancel</button></div>` : ''}` : ''}`
+    ${signalOf(x) ? `<div class="costline"><span class="meta">${esc(x.signal)}</span> <button class="link" data-act="askconvert" data-id="${x.id}">${label}</button></div>
+    ${s.confirm ? `<div class="confirm"><span class="meta">${x.kind === 'github' ? 'Issue polls cannot run a script yet, so this only trims the prompt. ' : ''}A converter task reads the last ${x.runs.length || 10} runs and proposes a cheaper version. Nothing changes until you apply it. About ${k(x.p.converter)} tokens, once.</span><span class="spacer"></span><button class="btn sm" data-act="convert" data-id="${x.id}">Start</button><button class="link quiet" data-act="askconvert" data-id="${x.id}">Cancel</button></div>` : ''}` : `<div class="costline"><span class="meta"><span class="ok">✓</span> Nothing to optimise. ${esc(x.calm || 'No sign that a script or a shorter prompt would help.')}</span></div>`}
+    ${x.signal ? `<div class="actions" style="margin-top:8px"><button class="demo" data-act="nosignal" data-id="${x.id}">demo: ${signalOf(x) ? 'show “nothing to optimise”' : 'show the savings signal'}</button></div>` : ''}`
 }
 
 /* ---------- the real shell: sidebar · goal chat · goal panel · routine sheet ---------- */
@@ -465,7 +491,7 @@ function sheet(x) {
   const idle = s.status === 'agent' || s.status === 'reverted'
   if (S.variant === 'A') cost = `<div class="costbox ${needsYou(x) ? 'attn' : ''}"><div class="sec" style="margin-top:0"><b>Cost</b><span class="pill primary">new</span></div>${costPanel(x)}</div>`
   else if (S.variant === 'B') cost = `<div class="costbox"><div class="sec" style="margin-top:0"><b>Cost</b><span class="pill primary">new · B</span></div><p class="meta" style="margin:0">${k(weekTokens(x))} tokens this week. ${['analysing', 'proposal', 'approve', 'waitfile'].includes(s.status) ? 'The proposal is in the goal chat.' : 'Make cheaper asks the goal’s manager in the chat.'}</p>
-    <div class="actions" style="margin-top:8px">${['analysing', 'proposal', 'approve', 'waitfile'].includes(s.status) ? `<button class="btn" data-act="closesheet">Show in chat</button>` : s.status === 'applied' ? `<span class="meta">Saved ~${k(saved(x))} tokens</span><button class="ghost" data-act="revert" data-id="${x.id}">Revert</button>` : (x.signal ? `<span class="meta">${esc(x.signal)}</span> <button class="link" data-act="convert" data-id="${x.id}">Make cheaper…</button>` : '')}</div></div>`
+    <div class="actions" style="margin-top:8px">${['analysing', 'proposal', 'approve', 'waitfile'].includes(s.status) ? `<button class="btn" data-act="closesheet">Show in chat</button>` : s.status === 'applied' ? `<span class="meta">${CHOICE[effChoice(x)]} since ${since(x)}</span><button class="ghost" data-act="revert" data-id="${x.id}">Revert</button>` : (signalOf(x) ? `<span class="meta">${esc(x.signal)}</span> <button class="link" data-act="convert" data-id="${x.id}">Make cheaper…</button>` : '')}</div></div>`
   else cost = `<div class="costbox"><div class="sec" style="margin-top:0"><b>Cost</b><span class="pill primary">new · C</span></div><p class="meta" style="margin:0">${k(weekTokens(x))} tokens this week. Ranked in the savings review on the Routines page.</p><div class="actions" style="margin-top:6px"><button class="link quiet" data-act="modal" data-id="${x.id}">${s.status === 'applied' ? 'Open' : s.status === 'proposal' ? 'Review' : 'Convert…'}</button></div></div>`
   const owner = x.kind === 'job' ? 'a manager job' : `the ${x.projects[0]} project · an automation`
   return `<aside class="sheet" aria-label="Routine"><div style="display:flex"><div class="eyebrow" style="flex:1">Routine</div><button class="icon" data-act="closesheet" aria-label="Close">×</button></div>
@@ -508,7 +534,7 @@ function variantC() {
   const potential = R.filter((x) => st(x.id).status !== 'applied').reduce((a, x) => a + weekTokens(x) * pct(x) / 100, 0)
   return `<div class="stats"><div><span>Tokens a week now</span><b class="big">${k(total)}</b></div><div><span>Could save a week (estimate)</span><b class="big ok">~${k(potential)}</b></div><div><span>Converted</span><b class="big">${R.filter((x) => st(x.id).status === 'applied').length}</b></div></div>
    <div class="card" style="padding:0"><table><thead><tr><th>Routine</th><th class="num">Runs/wk</th><th class="num">Nothing to do</th><th class="num">Tokens/wk</th><th>Likely outcome</th><th></th></tr></thead><tbody>
-   ${list.map((x) => { const s = st(x.id); const ns = nothingShare(x); return `<tr><td><b style="font-weight:500">${esc(x.name)}</b><div class="soft">${esc(x.when)}</div></td><td class="num">${x.perWeek}</td><td class="num">${ns === null ? '—' : ns + ' %'}</td><td class="num">${k(weekTokens(x))}</td><td>${s.status === 'applied' ? `<span class="pill ok">Converted · saved ${k(saved(x))}</span>` : `<span class="meta">${x.kind === 'github' ? 'Slimmer prompt' : x.p.choice === 'keep' ? 'Already cheap' : ns > 50 ? 'Script checks first' : 'Look closer'}</span>`}</td><td style="text-align:right">${s.status === 'applied' ? `<button class="ghost" data-act="modal" data-id="${x.id}">Open</button>` : (x.signal || s.status !== 'agent' ? `<button class="btn" data-act="modal" data-id="${x.id}">${s.status === 'proposal' ? 'Review' : s.status === 'analysing' ? 'Analysing…' : 'Convert'}</button>` : '<span class="soft">Nothing to try</span>')}</td></tr>` }).join('')}
+   ${list.map((x) => { const s = st(x.id); const ns = nothingShare(x); return `<tr><td><b style="font-weight:500">${esc(x.name)}</b><div class="soft">${esc(x.when)}</div></td><td class="num">${x.perWeek}</td><td class="num">${ns === null ? '—' : ns + ' %'}</td><td class="num">${k(weekTokens(x))}</td><td>${s.status === 'applied' ? `<span class="pill ok">Converted ${since(x)}</span>` : `<span class="meta">${x.kind === 'github' ? 'Slimmer prompt' : x.p.choice === 'keep' ? 'Already cheap' : ns > 50 ? 'Script checks first' : 'Look closer'}</span>`}</td><td style="text-align:right">${s.status === 'applied' ? `<button class="ghost" data-act="modal" data-id="${x.id}">Open</button>` : (signalOf(x) || s.status !== 'agent' ? `<button class="btn" data-act="modal" data-id="${x.id}">${s.status === 'proposal' ? 'Review' : s.status === 'analysing' ? 'Analysing…' : 'Convert'}</button>` : '<span class="soft">Nothing to try</span>')}</td></tr>` }).join('')}
    </tbody></table></div>`
 }
 function chatCard(x) {
@@ -516,7 +542,7 @@ function chatCard(x) {
   if (s.status === 'analysing') return `<div class="card">${analysing(x, true)}</div>`
   if (s.status === 'proposal') return `<div class="card">${headline(x)}${x.p.choice === 'keep' ? '' : `${replayView(x, true)}<details ${s.open ? 'open' : ''}><summary data-act="opencard" data-id="${x.id}">Details: what changes, replay, risks</summary>${changeView(x)}<h3>Replay</h3>${replayView(x)}<h3>Risks</h3>${risksView(x)}</details>`}${proposalActions(x)}</div>`
   if (s.status === 'approve' || s.status === 'waitfile') return `<div class="card">${approvalView(x)}</div>`
-  if (s.status === 'applied') return `<div class="card"><b>${esc(x.name)}</b> is ${CHOICE[effChoice(x)].toLowerCase()} now. Saved ~${k(saved(x))} tokens so far. <button class="link" data-act="revert" data-id="${x.id}">Revert</button></div>`
+  if (s.status === 'applied') return `<div class="card"><b>${esc(x.name)}</b> is ${CHOICE[effChoice(x)].toLowerCase()} now; its tokens show in the routine’s Cost graph. <button class="link" data-act="revert" data-id="${x.id}">Revert</button></div>`
   if (s.status === 'reverted') return `<div class="card meta">Reverted “${esc(x.name)}” to the agent version.</div>`
   return `<div class="card meta">Proposal for “${esc(x.name)}” closed.</div>`
 }
@@ -599,6 +625,8 @@ document.addEventListener('click', (e) => {
     case 'revert': s.revertedSaved = saved(x); Object.assign(s, { status:'reverted', after:[], fail:[], useGate:false, replay:null }); toast(`“${x.name}” runs the agent version again`); break
     case 'fix': s.status = 'analysing'; s.startedAt = Date.now(); s.replay = null; x.failing = false; s.fail = s.fail.map(() => 0); toast('A converter task is fixing the script with the last 3 errors'); tick(); return
     case 'modal': S.modal = id; if (s.status === 'agent' || s.status === 'reverted') { startConvert(id); return } break
+    case 'nosignal': if (x.signal) s.noSignal = !s.noSignal; s.confirm = false; break
+    case 'unit': s.unit = el.dataset.u; break
     case 'mtab': s.mtab = el.dataset.tab; break
     case 'opencard': s.open = !s.open; save(); return
     case 'close': S.modal = null; break
