@@ -51,7 +51,7 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
   cez manager task files <run> [--project <id>]  files it changed vs its base, committed or not, to Read
   cez manager task log <run> [--project <id>] [--limit n] [--grep text]
                                                  its recent messages, newest last
-  cez manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort e] [--dispatch] [--goal <id> | --no-goal] "<objective>"
+  cez manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort e] [--dispatch] [--pr n | --new] [--goal <id> | --no-goal] "<objective>"
                                                  in a goal chat the task joins that goal; work from the user's
                                                  message stays there (propose-split first, then --approved <card>)
   cez manager task say --project <id> <run> [--model m] [--effort e] [--fresh] "<text>"
@@ -220,7 +220,13 @@ Starts a task.
   --model <m>        a model id or alias the runner can use, e.g. opus; refused with the valid ones otherwise
   --effort <e>       ${EFFORTS.join(' | ')}; refused when the runner or model has no such level
   --dispatch         start it as the root of a dispatch tree, only for work worth splitting;
-                     ignored in a trunk-based project, whose tasks work in its checkout${GOAL_HELP}${CONTENT_HELP}`,
+                     ignored in a trunk-based project, whose tasks work in its checkout
+  --pr <n>           the task is about pull request n: continue its open review task (review workflow,
+                     read-only manager, or a title/first line that reviews) or else its fix task instead
+                     of starting a duplicate. Without it only a title or first line
+                     acting on a PR (a PR URL, "fix findings on PR #n") does that; a number in the brief does not.
+                     A merged or closed PR never continues a task. The output says "continued:" when it did.
+  --new              always start a fresh task, never continue an existing one${GOAL_HELP}${CONTENT_HELP}`,
   'task say': `cez manager task say --project <id> <run> [flags] "<text>"
 
 Messages a running task, or continues a finished one with the text.
@@ -859,9 +865,13 @@ export async function runManagerCommand(
           const { values, positionals } = parse('task create', taskArgs, {
             project: { type: 'string' }, title: { type: 'string' }, workflow: { type: 'string' },
             runner: { type: 'string' }, account: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, dispatch: { type: 'boolean' },
+            pr: { type: 'string' }, new: { type: 'boolean' },
             ...GOAL_OPTIONS, ...CONTENT_OPTIONS,
           }, true);
           const effort = effortOf(values.effort);
+          const pr = values.pr === undefined ? undefined : Number(values.pr.replace(/^#/, ''));
+          if (pr !== undefined && !(Number.isSafeInteger(pr) && pr > 0)) fail(`--pr takes a pull request number, got "${values.pr}"`);
+          if (pr !== undefined && values.new) fail('--pr and --new contradict each other: --pr continues that PR\'s task, --new never continues one');
           const filing = goalFiling(values, env);
           const { text: task, ...content } = await contentOf(positionals, values, io, env);
           if (!task && !content.fromMessage) fail('an objective is required: cez manager task create --project <id> "<objective>" (or --attach-last-user-message)');
@@ -879,9 +889,12 @@ export async function runManagerCommand(
               ...(values.model ? { model: values.model } : {}),
               ...(effort ? { effort } : {}),
               ...(values.dispatch ? { dispatch: true } : {}),
+              ...(pr !== undefined ? { pr } : {}),
+              ...(values.new ? { new: true } : {}),
               ...filing,
             },
           });
+          if (created.continued) io.log(`continued: no new task — sent to the existing ${created.continued.kind} task for PR #${created.continued.prNumber}; rerun with --new to force a fresh task`);
           io.log(`[[task:${created.projectId}/${created.runId}]]`);
           if (created.forwarded) io.log(forwardedLine(created.forwarded));
           if (created.notice) io.log(created.notice);

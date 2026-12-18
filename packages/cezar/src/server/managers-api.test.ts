@@ -32,6 +32,7 @@ describe('the managers routes', () => {
   let engine: ManagerEngine;
   let startRun: ReturnType<typeof vi.fn>;
   let switchAgent: ReturnType<typeof vi.fn>;
+  let startVariants: ReturnType<typeof vi.fn>;
   let bus: WorkspaceEventBus;
   let app: ReturnType<typeof createApp>;
   const saved = { CEZ_HOME: process.env.CEZ_HOME, CEZ_DRY_RUN: process.env.CEZ_DRY_RUN, CEZ_MANAGERS: process.env.CEZ_MANAGERS };
@@ -57,12 +58,13 @@ describe('the managers routes', () => {
     store = RunStore.open(join(root, '.ai/cezar'));
     startRun = vi.fn(() => ({ id: 'run-1' }));
     switchAgent = vi.fn(() => ({ summary: 'Switched task agent' }));
+    startVariants = vi.fn(() => []);
     bus = new WorkspaceEventBus();
     app = createApp({
       repoRoot: root,
       version: 'test',
       store,
-      manager: { startRun, switchAgent, isActive: () => false } as unknown as RunManager,
+      manager: { startRun, startVariants, switchAgent, isActive: () => false } as unknown as RunManager,
       workspaceEvents: bus,
       onManagerEngine: (built) => { engine = built; },
     });
@@ -261,6 +263,33 @@ describe('the managers routes', () => {
     expect(startRun).toHaveBeenCalledOnce();
     // The choice reaches the run's timeline through the real route.
     expect(startRun.mock.calls[0]?.[1]).toMatchObject({ task: 'Fix the login', managerAgent: { note: expect.stringContaining('Agent chosen by manager') } });
+  });
+
+  it('records a --pr task\'s PR on the run at creation, before the agent declares it', async () => {
+    startRun.mockImplementation((_workflow: unknown, input: { task: string }) =>
+      store.createRun({ id: 'run-pr', title: input.task, workflow: 'quick-task', task: input.task, steps: [] }));
+    const { id, connectedProjectIds: [projectId] } = await createManager();
+    const response = await request(`${BASE}/${id}/tasks`, { method: 'POST', body: { projectId, task: 'Handle the remaining edge cases', pr: 44 } });
+    expect(response.status).toBe(201);
+    expect(store.getRun('run-pr')).toMatchObject({ markerRefs: { pr: 44 }, prRefs: [expect.objectContaining({ number: 44, origin: 'marker' })] });
+  });
+
+  it('honors pr on POST /runs only with startedByManager, and on the first variant only', async () => {
+    const make = (runId: string, task: string) => store.createRun({ id: runId, title: task, workflow: 'quick-task', task, steps: [] });
+    startRun.mockImplementation((_workflow: unknown, input: { task: string }) => make('plain-run', input.task));
+    expect((await request('/api/v1/runs', { method: 'POST', body: { workflow: 'quick-task', task: 'Sample change', pr: 44 } })).status).toBe(201);
+    expect(store.getRun('plain-run')?.markerRefs).toBeUndefined();
+
+    // Variants need a repository with a commit.
+    execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: root });
+    startVariants.mockImplementation((_workflow: unknown, input: { task: string }) => [make('variant-a', input.task), make('variant-b', input.task)]);
+    const response = await request('/api/v1/runs', {
+      method: 'POST',
+      body: { workflow: 'quick-task', task: 'Sample change', pr: 45, variants: 2, startedByManager: { id: 'mgr-sample', name: 'Sample' } },
+    });
+    expect(response.status).toBe(201);
+    expect(store.getRun('variant-a')?.markerRefs).toEqual({ pr: 45 });
+    expect(store.getRun('variant-b')?.markerRefs).toBeUndefined();
   });
 
   it('only carries goal memory provenance into runs started under an owned goal', async () => {
