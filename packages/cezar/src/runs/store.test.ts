@@ -202,6 +202,30 @@ describe('RunStore — directional usage persistence', () => {
     store.updateStep(run.id, 'task', { usageInvocationsObserved: 2, usageTurnsStarted: 2 });
     expect(store.getRun(run.id)?.inputTokens).toBeUndefined();
   });
+
+  it('sums cache tokens only when the input and output totals are complete', () => {
+    const store = RunStore.open(dataDir);
+    const run = store.createRun({
+      title: 'cached task',
+      workflow: 'quick-task',
+      task: 'cached task',
+      steps: [{ id: 'task', name: 'Do the task', kind: 'agent' }],
+    });
+    store.updateStep(run.id, 'task', {
+      iterations: 1,
+      inputTokens: 10,
+      outputTokens: 2,
+      cacheReadTokens: 50,
+      cacheCreationTokens: 5,
+      usageInvocationsStarted: 2,
+      usageInvocationsObserved: 1,
+      usageTurnsStarted: 1,
+      usageTurnsRecorded: 1,
+    });
+    expect(store.getRun(run.id)).toMatchObject({ inputTokens: undefined, cacheReadTokens: undefined, cacheCreationTokens: undefined });
+    store.updateStep(run.id, 'task', { usageInvocationsObserved: 2 });
+    expect(store.getRun(run.id)).toMatchObject({ inputTokens: 10, cacheReadTokens: 50, cacheCreationTokens: 5 });
+  });
 });
 
 describe('RunStore — workflow retry accounting (#1300)', () => {

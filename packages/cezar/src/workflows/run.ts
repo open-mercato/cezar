@@ -105,7 +105,7 @@ import { mentionsSkill, PROVISION_SKILL_DIRS, provisionSkills, skillClosure } fr
 import { seedAgentConfigLocalLayer } from '../agent-config/seed.ts';
 import { readAgentModelProvider, readAgentModelSettings } from '../agent-config/models.ts';
 import { antigravityModelIds, closestAntigravityEffort, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
-import { loadConfig, type CezConfig } from '../config.ts';
+import { loadConfig, resolveTaskFinish, type CezConfig } from '../config.ts';
 import { bypassPermissionsBlocked } from '../bypass-permissions.ts';
 import { isLifecycleConfigTracked } from '../worktree-lifecycle/config.ts';
 import { generateCommitMessage } from './commit-message.ts';
@@ -526,7 +526,7 @@ function withoutAskCloseMarkers(text: string): string {
  *  it as an ask card, #473). Returns the minted request id. */
 function emitAskRequested(sink: UiEventSink, ask: AskRequest): string {
   const requestId = randomUUID();
-  sink.handle({ type: 'ask.requested', requestId, questions: ask.questions, ...(ask.preview ? { preview: ask.preview } : {}) });
+  sink.handle({ type: 'ask.requested', requestId, questions: ask.questions, ...(ask.assets ? { assets: ask.assets } : {}), ...(ask.preview ? { preview: ask.preview } : {}) });
   return requestId;
 }
 /** A persisted, non-fatal explanation for protocol-shaped text that could not
@@ -4136,13 +4136,19 @@ export class RunManager {
       askedAt: attention.askedAt,
       ...(ask.id ? { cardId: ask.id } : {}),
       ...(ask.about ? { about: ask.about } : {}),
+      ...(ask.assets ? { assets: ask.assets } : {}),
       ...(ask.preview ? { preview: ask.preview } : {}),
       questions: ask.questions.map((question) => ({
         ...(question.id ? { id: question.id } : {}),
         header: question.header,
         question: question.question,
         ...(question.multiSelect ? { multiSelect: true } : {}),
-        options: question.options.map((option) => ({ label: option.label, ...(option.description ? { description: option.description } : {}) })),
+        ...(question.asset ? { asset: question.asset } : {}),
+        options: question.options.map((option) => ({
+          label: option.label,
+          ...(option.description ? { description: option.description } : {}),
+          ...(option.view ? { view: option.view } : {}),
+        })),
       })),
     });
     const dispatch = this.dispatchOf(runId);
@@ -6274,9 +6280,9 @@ export class RunManager {
    * would be a cost brake that stops the one run that was only supervising. The answer is still
    * this run's own — a cascade that cancelled nothing must not make `cancel` claim it did.
    */
-  cancel(runId: string, { onlyRun = false } = {}): boolean {
+  cancel(runId: string): boolean {
     if (!this.active.get(runId)?.switchingAgent && this.lifecycle.isBlocked(runId)) return false;
-    if (!onlyRun) this.cancelDescendants(runId, new Set([runId]));
+    this.cancelDescendants(runId, new Set([runId]));
     return this.cancelOne(runId);
   }
 
@@ -9646,6 +9652,14 @@ export class RunManager {
 
     switch (node.type) {
       case 'gate.human': {
+        // "When a task finishes" (spec 2026-12-11-chat-first-task-view §3): `draft-pr`/`pr` skip
+        // the question before a PR node. A gate re-asked with a note (failed instructions) still asks.
+        const finish = opensPr && !gateNote ? await resolveTaskFinish(this.repoRoot).catch(() => 'stop' as const) : 'stop';
+        if (finish !== 'stop') {
+          outputs.set(node.id, { comment: `auto: ${finish}`, ...(finish === 'pr' ? { pr: 'ready' } : {}) });
+          note(`approved — "When a task finishes" is set to open a ${finish === 'pr' ? 'PR' : 'draft PR'}`);
+          return 'approve';
+        }
         const header = node.name ?? 'Approval';
         const options = [GATE_APPROVE, ...(opensPr ? [GATE_FULL_PR] : []), GATE_REJECT].map((label) => ({ label }));
         const question = gateCardText(render(node.message), gateNote);
@@ -11242,9 +11256,15 @@ export class RunManager {
       return;
     }
     invocation.recordedTurns.add(event.turnId);
+    const cacheRead = event.usage?.cacheRead;
+    const cacheWrite = event.usage?.cacheWrite;
+    const hasCacheRead = typeof cacheRead === 'number' && Number.isFinite(cacheRead) && cacheRead >= 0;
+    const hasCacheWrite = typeof cacheWrite === 'number' && Number.isFinite(cacheWrite) && cacheWrite >= 0;
     this.persistUsageCheckpoint(runId, invocation.stepId, {
       inputTokens: (step.inputTokens ?? 0) + input,
       outputTokens: (step.outputTokens ?? 0) + output,
+      ...(hasCacheRead ? { cacheReadTokens: (step.cacheReadTokens ?? 0) + cacheRead } : {}),
+      ...(hasCacheWrite ? { cacheCreationTokens: (step.cacheCreationTokens ?? 0) + cacheWrite } : {}),
       usageTurnsRecorded: (step.usageTurnsRecorded ?? 0) + 1,
     });
   }

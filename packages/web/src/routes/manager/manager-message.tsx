@@ -1,4 +1,4 @@
-import { BellRingIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, ClockIcon, MessageCircleQuestionIcon, PlayIcon, PowerIcon } from 'lucide-react'
+import { BellRingIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, ClockIcon, MessageCircleQuestionIcon, PaperclipIcon, PlayIcon, PowerIcon, RotateCwIcon, XIcon } from 'lucide-react'
 import { reviewReceiptError } from '@/api/review-receipts'
 import { memo, useContext, createContext, useEffect, useRef, useState, useMemo, type ReactNode } from 'react'
 import { Link } from 'react-router'
@@ -6,11 +6,13 @@ import { Link } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 
 import { checkManager, managerAttachmentUrl, sendManagerMessage, stopManager, updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
+import { dismissOutboxMessage, type OutboxEntry } from '@/api/manager-outbox'
 import { scheduleDismiss, undoDismiss, usePendingDismissals } from '@/api/questions'
+import { ChatBranchChips } from '@/components/chat/chat-branch-chips'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
 import { ChatAttachments } from '@/components/chat/chat-attachments'
-import { CHAT_CHIP_CLASS } from '@/components/chat/chat-todo-backlinks'
+import { CHAT_CHIP_CLASS } from '@/components/chat/chat-branch-chips'
 import { CollapsibleMessage } from '@/components/chat/collapsible-message'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
@@ -153,6 +155,8 @@ function ManagerQuestions({
     questions: ask.questions,
     ...(ask.preview ? { preview: ask.preview } : {}),
     ...(ask.prEnded ? { prEnded: ask.prEnded } : {}),
+    ...(ask.assets ? { assets: ask.assets } : {}),
+    ...(ask.about ? { about: ask.about } : {}),
   }), [messageId, ask])
   const answered = useRef<HTMLDivElement>(null)
   // Answered from this card: its chips unmount, so focus lands on what replaced them.
@@ -345,7 +349,7 @@ function ManagerQuestions({
 function Thinking() {
   return (
     <p data-slot="manager-thinking" className="text-sm text-muted-foreground">
-      <span className="inline-block shimmer checklist-shimmer">Thinking</span>
+      <span className="inline-block shimmer working-shimmer">Thinking</span>
       <span className="sr-only">…</span>
     </p>
   )
@@ -389,6 +393,8 @@ function AssistantMessage({
       <ClampedBody clamp={message.taskReport !== undefined && isLong(message.text)}>
         <ChatMessageBody text={message.text} commands={message.commands} streaming={message.streaming === true} />
       </ClampedBody>
+      {/* A task no user message started (an opening brief) chips under the reply that started it. */}
+      <ChatBranchChips messageId={message.id} align="start" />
       {message.taskReport?.goal ? (
         // The card lives in the goal's chat (item-f3b833): this is only the way there.
         <Link
@@ -581,6 +587,7 @@ export const ManagerMessageRow = memo(function ManagerMessageRow({
   authLive = true,
   onRetry,
   planUsage,
+  queued = false,
 }: {
   message: ManagerMessage
   origin: ManagerOrigin
@@ -596,15 +603,103 @@ export const ManagerMessageRow = memo(function ManagerMessageRow({
   superseded?: boolean
   /** This reply's plan-limit estimate (spec 2026-11-20-manager-plan-usage-popover, restored 2026-11-22). */
   planUsage?: ReplyUsage | undefined
+  /** Quiet hint when the user's message is already saved on the server while the agent finishes an earlier turn. */
+  queued?: boolean
   onDecide: DecideAction
 }) {
   const inheritedProjects = useContext(ManagerProjectsContext)
   return (
     <ManagerProjectsContext.Provider value={projects ?? inheritedProjects}>
       <ChatOriginContext.Provider value={origin}>
-        <MessageBody message={message} origin={origin} onDecide={onDecide} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} planUsage={planUsage} />
+        <MessageBody message={message} origin={origin} onDecide={onDecide} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} planUsage={planUsage} queued={queued} />
       </ChatOriginContext.Provider>
     </ManagerProjectsContext.Provider>
+  )
+})
+
+/** Optimistic outgoing user message: shown the moment Send is pressed, reconciled by `clientId` on delivery. */
+export const OptimisticUserMessageRow = memo(function OptimisticUserMessageRow({
+  entry,
+}: {
+  entry: OutboxEntry
+}) {
+  const [retrying, setRetrying] = useState(false)
+  const failed = entry.status === 'failed'
+  const handleRetry = () => {
+    if (retrying) return
+    setRetrying(true)
+    void entry.retry().catch(() => {}).finally(() => setRetrying(false))
+  }
+  return (
+    <div data-slot="manager-user" data-optimistic="true" data-client-id={entry.clientId} data-send-status={entry.status} className="flex flex-col items-end gap-2">
+      {entry.text ? (
+        <div
+          data-slot="manager-user-bubble"
+          className={cn(
+            'min-w-0 max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm wrap-anywhere md:max-w-[75%] transition-opacity',
+            !failed && 'opacity-80',
+            failed && 'border border-danger/30',
+          )}
+        >
+          <CollapsibleMessage text={entry.text}>
+            <ChatMessageBody text={entry.text} user />
+          </CollapsibleMessage>
+        </div>
+      ) : null}
+      {entry.attachments.length > 0 ? (
+        <div data-slot="optimistic-attachments" className="flex max-w-[80%] flex-wrap justify-end gap-2 md:max-w-[75%]">
+          {entry.attachments.map((attachment, index) => (
+            attachment.previewUrl ? (
+              <img
+                key={`${attachment.name}-${index}`}
+                src={attachment.previewUrl}
+                alt={attachment.name}
+                className={cn('max-h-36 max-w-48 rounded-lg border border-border object-cover', !failed && 'opacity-80')}
+              />
+            ) : (
+              <span
+                key={`${attachment.name}-${index}`}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-muted/60 px-2.5 py-1 text-xs text-muted-foreground"
+              >
+                <PaperclipIcon aria-hidden="true" className="size-3 shrink-0" />
+                <span className="truncate">{attachment.name}</span>
+              </span>
+            )
+          ))}
+        </div>
+      ) : null}
+      {failed ? (
+        <p data-slot="manager-user-status" data-status="failed" className="-mt-1 flex flex-wrap items-center justify-end gap-2 text-xs text-danger">
+          <span className="inline-flex items-center gap-1">
+            <CircleAlertIcon aria-hidden="true" className="size-3 shrink-0" />
+            Not sent
+          </span>
+          <button
+            type="button"
+            data-action="retry-send"
+            disabled={retrying}
+            onClick={handleRetry}
+            className="inline-flex items-center gap-1 font-medium text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground disabled:opacity-50"
+          >
+            <RotateCwIcon aria-hidden="true" className="size-3" />
+            Retry
+          </button>
+          <button
+            type="button"
+            data-action="dismiss-send"
+            aria-label="Dismiss unsent message"
+            onClick={() => dismissOutboxMessage(entry.threadKey, entry.clientId)}
+            className="inline-flex items-center text-muted-foreground hover:text-foreground"
+          >
+            <XIcon aria-hidden="true" className="size-3" />
+          </button>
+        </p>
+      ) : (
+        <p data-slot="manager-user-status" data-status="sending" className="-mt-1 text-xs text-muted-foreground">
+          Sending…
+        </p>
+      )}
+    </div>
   )
 })
 
@@ -617,6 +712,7 @@ function MessageBody({
   authLive,
   onRetry,
   planUsage,
+  queued,
 }: {
   message: ManagerMessage
   origin: ManagerOrigin
@@ -625,6 +721,7 @@ function MessageBody({
   answerOnCard: boolean
   superseded: boolean
   authLive: boolean
+  queued: boolean
   onDecide: DecideAction
 }) {
   switch (message.kind) {
@@ -639,14 +736,21 @@ function MessageBody({
           {message.text ? (
             <div data-slot="manager-user-bubble" className="min-w-0 max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm wrap-anywhere md:max-w-[75%]">
               <CollapsibleMessage text={message.text}>
-                <ChatMessageBody text={message.text} user messageId={message.id} />
+                <ChatMessageBody text={message.text} user />
               </CollapsibleMessage>
             </div>
           ) : null}
+          {/* Below the bubble, as in the prototype (chip variant A). */}
+          <ChatBranchChips messageId={message.id} />
           {message.attachments ? (
             <ChatAttachments surface="manager" attachments={message.attachments.map(({ file, name }) => ({
               url: managerAttachmentUrl(origin.id, file), file, name,
             }))} />
+          ) : null}
+          {queued ? (
+            <p data-slot="manager-user-queued" className="-mt-1 text-xs text-muted-foreground">
+              Queued
+            </p>
           ) : null}
         </div>
       )

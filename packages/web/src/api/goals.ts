@@ -3,14 +3,11 @@ import {
   routineIdOf,
   TASK_STATES,
   TASK_STATE_META,
-  type AddGoalChecklistItemInput,
+  type BranchSessionEntry,
   type ChatMessageLocation,
   type CreateGoalInput,
   type Goal,
-  type GoalChecklist,
-  type GoalChecklistGap,
-  type GoalChecklistItemResponse,
-  type GoalChecklistUserItem,
+  type GoalBranchSessionsResponse,
   type GoalDetailResponse,
   type DecideGoalCompletionInput,
   type GoalLifecycleResponse,
@@ -22,8 +19,6 @@ import {
   type GoalSummary,
   type GoalTaskEntry,
   type GoalTryVerdictInput,
-  type GoalItemDoneInput,
-  type GoalItemReopenResponse,
   type CombineGoalRoutinesInput,
   type CombineGoalRoutinesResponse,
   type LinkGoalRoutineInput,
@@ -35,7 +30,6 @@ import {
   type MergeProposalsMode,
   type MoveGoalResponse,
   type PutManagerMemoryInput,
-  type ReorderGoalChecklistInput,
   type ResumeGoalInput,
   type Routine,
   type RoutineOutcome,
@@ -47,7 +41,6 @@ import {
   type TaskStateInput,
   type TaskStateOptions,
   type UndoMoveGoalResponse,
-  type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
 } from '@open-mercato/cezar-api-client'
 import { desktopReviewReceiptOptions } from './review-receipts'
@@ -63,13 +56,10 @@ export {
   routineIdOf,
   TASK_STATES,
   TASK_STATE_META,
-  type AddGoalChecklistItemInput,
+  type BranchSessionEntry,
   type CreateGoalInput,
   type Goal,
-  type GoalChecklist,
-  type GoalChecklistGap,
-  type GoalChecklistItemResponse,
-  type GoalChecklistUserItem,
+  type GoalBranchSessionsResponse,
   type GoalDetailResponse,
   type GoalLifecycleResponse,
   type GoalListResponse,
@@ -92,7 +82,6 @@ export {
   type TaskState,
   type TaskStateInput,
   type TaskStateOptions,
-  type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
 }
 
@@ -134,6 +123,22 @@ export async function getGoalDetail(
   )
 }
 
+export async function getGoalBranchSessions(
+  managerId: string,
+  goalId: string,
+  projectId: string,
+  runId: string,
+  opts?: { signal?: AbortSignal },
+): Promise<GoalBranchSessionsResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId']['branch-sessions'].$get(
+      { param: goalParam(managerId, goalId), query: { projectId, runId } },
+      { init: { signal: opts?.signal } },
+    ),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/branch-sessions`),
+  )
+}
+
 export async function updateGoal(
   managerId: string,
   goalId: string,
@@ -158,12 +163,12 @@ export async function deleteGoal(managerId: string, goalId: string): Promise<{ o
 export async function markGoalDone(
   managerId: string,
   goalId: string,
-  openChecklistItems?: readonly string[],
+  openBranches?: readonly string[],
 ): Promise<GoalLifecycleResponse> {
   return unwrap(
     await managers()[':id'].goals[':goalId'].done.$post({
       param: goalParam(managerId, goalId),
-      json: openChecklistItems && openChecklistItems.length > 0 ? { openChecklistItems: [...openChecklistItems] } : {},
+      json: openBranches && openBranches.length > 0 ? { openBranches: [...openBranches] } : {},
     }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/done`),
   )
@@ -260,80 +265,22 @@ export async function unlinkTaskFromGoal(
   )
 }
 
-// ---- checklist items ------------------------------------------------------------------------
+// ---- branch "Try it" -------------------------------------------------------------------------
 
-export async function reorderGoalChecklist(
+/** For you › Try it on a goal's branch (spec 2026-12-17-goal-checklist-removal, R3): Looks good / Not yet. */
+export async function sendGoalTaskTryVerdict(
   managerId: string,
   goalId: string,
-  input: ReorderGoalChecklistInput,
-): Promise<GoalResponse> {
+  task: { projectId: string; runId: string },
+  input: GoalTryVerdictInput,
+) {
+  const rest = `/goals/${encodeURIComponent(goalId)}/tasks/${encodeURIComponent(task.projectId)}/${encodeURIComponent(task.runId)}/try-verdict`
   return unwrap(
-    await managers()[':id'].goals[':goalId']['checklist-order'].$patch({ param: goalParam(managerId, goalId), json: input }),
-    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/checklist-order`),
-  )
-}
-
-export async function addGoalChecklistItem(
-  managerId: string,
-  goalId: string,
-  input: AddGoalChecklistItemInput,
-): Promise<GoalChecklistItemResponse> {
-  return unwrap(
-    await managers()[':id'].goals[':goalId'].items.$post({ param: goalParam(managerId, goalId), json: input }),
-    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items`),
-  )
-}
-
-export async function updateGoalChecklistItem(
-  managerId: string,
-  goalId: string,
-  itemId: string,
-  input: UpdateGoalChecklistItemInput,
-): Promise<GoalChecklistItemResponse> {
-  return unwrap(
-    await managers()[':id'].goals[':goalId'].items[':itemId'].$patch({
-      param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) },
+    await managers()[':id'].goals[':goalId'].tasks[':projectId'][':runId']['try-verdict'].$post({
+      param: { ...goalParam(managerId, goalId), projectId: encodeURIComponent(task.projectId), runId: encodeURIComponent(task.runId) },
       json: input,
     }),
-    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}`),
-  )
-}
-
-/** A checklist row's Mark as done: ticked now; the server tells the manager after the Undo window. */
-export async function markGoalItemDone(managerId: string, goalId: string, itemId: string, input: GoalItemDoneInput): Promise<GoalResponse> {
-  return unwrap(
-    await managers()[':id'].goals[':goalId'].items[':itemId']['mark-done'].$post({ param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) }, json: input }),
-    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}/mark-done`),
-  )
-}
-
-/** Undo and Done's Reopen: cancels a notice still waiting, else tells the manager it is open again. */
-export async function reopenGoalItem(managerId: string, goalId: string, itemId: string, input: GoalItemDoneInput): Promise<GoalItemReopenResponse> {
-  return unwrap(
-    await managers()[':id'].goals[':goalId'].items[':itemId'].reopen.$post({ param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) }, json: input }),
-    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}/reopen`),
-  )
-}
-
-/** For you › Try it: Looks good / Not yet. Records the verdict; never ticks the item. */
-export async function sendGoalTryVerdict(
-  managerId: string,
-  goalId: string,
-  itemId: string,
-  input: GoalTryVerdictInput,
-): Promise<GoalChecklistItemResponse> {
-  return unwrap(
-    await managers()[':id'].goals[':goalId'].items[':itemId']['try-verdict'].$post({ param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) }, json: input }),
-    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}/try-verdict`),
-  )
-}
-
-export async function removeGoalChecklistItem(managerId: string, goalId: string, itemId: string): Promise<GoalResponse> {
-  return unwrap(
-    await managers()[':id'].goals[':goalId'].items[':itemId'].$delete({
-      param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) },
-    }),
-    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}`),
+    goalPath(managerId, rest),
   )
 }
 
@@ -516,6 +463,8 @@ export async function getWorkspaceRoutines(
 export const goalQueryKeys = {
   list: (managerId: string) => ['workspace', 'managers', managerId, 'goals'] as const,
   detail: (managerId: string, goalId: string) => ['workspace', 'managers', managerId, 'goals', goalId] as const,
+  branchSessions: (managerId: string, goalId: string, projectId: string, runId: string) =>
+    ['workspace', 'managers', managerId, 'goals', goalId, 'branch-sessions', projectId, runId] as const,
   memory: (managerId: string, goalId: string) => ['workspace', 'managers', managerId, 'goals', goalId, 'memory'] as const,
   messages: (managerId: string, goalId: string) => ['workspace', 'managers', managerId, 'goals', goalId, 'messages'] as const,
   routines: (managerId: string, goalId?: string) =>
@@ -580,7 +529,9 @@ export function applyGoalMessage(
   message: ManagerMessage,
 ): ManagerMessagesResponse | undefined {
   if (!data) return data
-  const at = data.messages.findIndex((row) => row.id === message.id)
+  const at = data.messages.findIndex((row) =>
+    row.id === message.id
+    || (row.kind === 'user' && message.kind === 'user' && message.clientId !== undefined && row.clientId === message.clientId))
   if (at !== -1) {
     const messages = [...data.messages]
     messages[at] = message
@@ -621,6 +572,24 @@ export function useWorkspaceRoutines(managerId: string | undefined, goalId?: str
   })
 }
 
+export function useGoalBranchSessions(
+  managerId: string | undefined,
+  goalId: string | undefined,
+  projectId: string | undefined,
+  runId: string | undefined,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey:
+      managerId && goalId && projectId && runId
+        ? goalQueryKeys.branchSessions(managerId, goalId, projectId, runId)
+        : ['workspace', 'managers', 'none', 'goals', 'none', 'branch-sessions', 'none', 'none'],
+    queryFn: ({ signal }) => getGoalBranchSessions(managerId!, goalId!, projectId!, runId!, { signal }),
+    enabled: Boolean(enabled && managerId && goalId && projectId && runId),
+    refetchInterval: (query) => (query.state.data?.sessions.some((s) => s.state === 'running') ? 10_000 : false),
+  })
+}
+
 // ---- live updates ----------------------------------------------------------------------------
 
 const GOAL_REFRESH_MS = 300
@@ -640,8 +609,8 @@ function scheduleGoalRefresh(client: QueryClient, keys: readonly QueryKey[]): vo
 
 /**
  * `goal-change` (`{ managerId }`): a workspace's goals were written (a task or routine linked or
- * unlinked, a goal created, edited, done or deleted). Re-read its goal list and every open goal of
- * it; their chat and memory have their own events.
+ * unlinked, a goal created, edited, done or deleted). Re-read its goal list, every open goal
+ * detail, and any open branch-sessions projection; chat and memory have their own events.
  */
 export function applyGoalChange(client: QueryClient, data: string): void {
   let managerId: unknown
@@ -651,28 +620,43 @@ export function applyGoalChange(client: QueryClient, data: string): void {
     return
   }
   if (typeof managerId !== 'string') return
-  const details = client
+  const affected = client
     .getQueryCache()
     .findAll({ queryKey: goalQueryKeys.list(managerId) })
     .map((query) => query.queryKey)
-    .filter((key) => key.length <= 5)
-  scheduleGoalRefresh(client, [goalQueryKeys.list(managerId), ...details])
+    .filter((key) => key.length <= 5 || (key.length === 8 && key[5] === 'branch-sessions'))
+  scheduleGoalRefresh(client, [goalQueryKeys.list(managerId), ...affected])
 }
 
 /**
- * A run changed (created, its state moved, it finished): the goals that list it re-read, so their
- * task panel, dots and counts follow without waiting for a poll.
+ * A run changed (created, its state moved, it finished): the goals and open branch-sessions tabs
+ * that list it re-read, so their task panel, sessions ledger, dots and counts follow without
+ * waiting for a poll. A dispatched child is in no goal's taskRefs: `lineage` (its dispatch parent and
+ * root) finds the goal that tracks it, and a goal's own task rows name it once listed.
  */
-export function noteGoalTaskChanged(client: QueryClient, projectId: string, runId: string): void {
+export function noteGoalTaskChanged(client: QueryClient, projectId: string, runId: string, lineage: readonly (string | undefined)[] = []): void {
+  const ids = new Set([runId, ...lineage.filter((id): id is string => Boolean(id))])
   const same = (ref: { projectId: string; runId: string } | undefined) => ref?.projectId === projectId && ref.runId === runId
-  // A checklist item's task (a dispatched child included) need not be in taskRefs; it ticks when that task lands.
-  const names = (goal: Pick<GoalSummary, 'taskRefs' | 'checklist' | 'attention'>) =>
-    goal.taskRefs.some(same) || goal.checklist?.mine?.some((item) => same(item.task)) || goal.attention?.tasks.some(same)
+  const tracks = (ref: { projectId: string; runId: string } | undefined) => ref?.projectId === projectId && ids.has(ref.runId)
+  const names = (goal: Pick<GoalSummary, 'taskRefs' | 'attention'>) =>
+    goal.taskRefs.some(tracks) || goal.attention?.tasks.some(same)
   const keys: QueryKey[] = []
-  for (const [key, data] of client.getQueriesData<GoalDetailResponse | GoalListResponse>({ queryKey: ['workspace', 'managers'] })) {
+  const matchedGoals = new Set<string>()
+  const branchSessionQueries: Array<[QueryKey, GoalBranchSessionsResponse]> = []
+  for (const [key, data] of client.getQueriesData<GoalDetailResponse | GoalListResponse | GoalBranchSessionsResponse>({ queryKey: ['workspace', 'managers'] })) {
     if (key[3] !== 'goals' || !data) continue
-    if (key.length === 5 && 'goal' in data && names(data.goal)) keys.push(key, goalQueryKeys.list(String(key[2])))
+    if (key.length === 5 && 'goal' in data && (names(data.goal) || data.tasks?.some(same))) {
+      keys.push(key, goalQueryKeys.list(String(key[2])))
+      matchedGoals.add(`${String(key[2])}/${String(key[4])}`)
+    }
     if (key.length === 4 && 'goals' in data && data.goals.some(names)) keys.push(key)
+    if (key.length === 8 && key[5] === 'branch-sessions' && 'sessions' in data) {
+      branchSessionQueries.push([key, data])
+    }
+  }
+  for (const [key, data] of branchSessionQueries) {
+    const goalKey = `${String(key[2])}/${String(key[4])}`
+    if (matchedGoals.has(goalKey) || data.sessions.some(same)) keys.push(key)
   }
   if (keys.length > 0) scheduleGoalRefresh(client, keys)
 }

@@ -9,6 +9,8 @@ export const NEW_VIEW_HOME = '/w'
 export const NEW_VIEW_NOW = '/w/now'
 /** For you (item-a18b49): the phone's first tab and the desktop sidebar's first row. `/w/todos` redirects here. */
 export const NEW_VIEW_FOR_YOU = '/w/for-you'
+/** For you history, the Timeline (spec 2026-12-18-for-you-history): one step away from For you, on phone and desktop. */
+export const NEW_VIEW_FOR_YOU_HISTORY = '/w/for-you/history'
 /** Desktop For you is hidden for now (item-fe5429): no sidebar row, its URL opens Now. The phone tab keeps it. */
 export const DESKTOP_FOR_YOU = false
 export const NOW_SCOPE_PARAM = 'ws'
@@ -154,8 +156,11 @@ export function rememberedWorkspace(): string | null {
   }
 }
 
-/** A goal's task, opened inside the goal page (prototype `taskView`); `changes` opens its changes. */
-export const goalTaskPath = (workspaceId: string, goalId: string, projectId: string, runId: string, view?: 'changes') =>
+/** A branch's tool in the goal URL (item-879fef): Changes, Commits, Files, Assets, Terminal or the app's preview. */
+export type GoalBranchPage = 'changes' | 'commits' | 'files' | 'assets' | 'terminal' | 'preview'
+
+/** A goal's task, opened as its branch beside the goal chat; `view` picks the tool it opens on. */
+export const goalTaskPath = (workspaceId: string, goalId: string, projectId: string, runId: string, view?: GoalBranchPage) =>
   `${goalPath(workspaceId, goalId)}/tasks/${seg(projectId)}/${seg(runId)}${view ? `/${view}` : ''}`
 
 /** A task's own sub-pages, as Classic names them under `/p/:project/tasks/:id/…`. */

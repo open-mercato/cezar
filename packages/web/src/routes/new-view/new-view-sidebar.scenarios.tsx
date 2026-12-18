@@ -79,7 +79,7 @@ function GoalRows({ dense }: { dense: boolean }) {
   return (
     <div className="flex max-w-[244px] flex-col gap-1 border-l border-border pl-2">
       {rows.map(({ goal, current }) => (
-        <GoalRow key={goal.id} goal={goal} workspaceId="widgets" to={goalPath('widgets', goal.id)} current={current ?? false} dense={dense} />
+        <GoalRow key={goal.id} goal={goal} workspace={managerFixture({ id: 'widgets' })} to={goalPath('widgets', goal.id)} current={current ?? false} dense={dense} />
       ))}
       <SubRow to="/done" current={false} icon={<CheckIcon className="size-3" aria-hidden="true" />} label="Done" count={4} dense={dense} />
       <SubRow to="/routines" current={false} icon={<RepeatIcon className="size-3" aria-hidden="true" />} label="Routines" count="2 to look at" needs dense={dense} />

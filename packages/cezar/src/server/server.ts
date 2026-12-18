@@ -74,6 +74,7 @@ import {
   managerGoalTaskInputSchema,
   managerCancelTaskInputSchema,
   managerFailureCallInputSchema,
+  type ManagerActionDecisionResponse,
   type ManagerFailureCallResponse,
   managerRetryTaskInputSchema,
   managerSwitchTaskInputSchema,
@@ -90,11 +91,13 @@ import {
   undoMergeWorkspaceInputSchema,
   type MergeWorkspaceResponse,
   type UndoMergeWorkspaceResponse,
+  workspaceActivityQuerySchema,
   workspaceEventsQuerySchema,
   workspaceLayoutsResponseSchema,
   workspaceLayoutsSchema,
 } from '@open-mercato/cezar-contract';
 import { describeAction, ManagerEngine, MANAGER_INACTIVE, type ManagerEngineDeps } from '../managers/engine.ts';
+import { answerDecision, forYouActionLine, ForYouActionLog } from '../managers/for-you-history.ts';
 import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
@@ -117,7 +120,6 @@ import { WorkspaceReorg } from '../managers/reorg.ts';
 import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
 import { bootRepairLooseJobs } from '../managers/routine-job-repair-boot.ts';
 import { goalsRoutinesRoutes } from './goals-routes.ts';
-import { mayCancelGoalItemRun } from '../managers/goal-item-removal.ts';
 import { readSetupRecord } from '../managers/new-view-setup.ts';
 import { newViewRunRoutes } from './new-view-run-routes.ts';
 import { newViewSetupRoutes } from './new-view-setup-routes.ts';
@@ -228,6 +230,7 @@ import {
   continueInputSchema,
   switchRunAgentInputSchema,
   cancelRunInputSchema,
+  GOAL_CHECKLIST_REMOVED,
   createRunInputSchema,
   type ContinueResponse,
   deleteUploadResponseSchema,
@@ -352,6 +355,7 @@ import {
   appendToStream,
   artifactHeaders,
   artifactPickerOrigins,
+  artifactFocusTag,
   artifactPickerTag,
   artifactsBaseUrl,
   artifactsFrame,
@@ -376,6 +380,7 @@ import { byLastActivityDesc, compareIsoDesc, lastActivityAt, readRunIndexDiagnos
 import { buildTaskPlaceLookup, isPagedRunsIndexQuery, queryRunsIndex, runsIndexCountsShare, sumRunsIndexCounts, type GoalPlaceSource, type RunsIndexCountsShare, type TaskPlaceLookup } from '../runs/runs-index-query.ts';
 import { isV2WireEventType } from '../runs/ui-event-sink.ts';
 import { onRunDeleted, onRunEvent } from './sse-subscriptions.ts';
+import { followActivity, parseActivityRuns } from './workspace-activity.ts';
 import {
   countRunDraftImages,
   deleteRunDraftImage,
@@ -448,7 +453,7 @@ import {
   readWorktreePath,
   repoIndexContains,
 } from './git-changes.ts';
-import { gatedSkillsRepos, loadConfig, resolveArchivedTaskDeleteDays, resolveWorktreeIdleDays, resolveWorktreeRetention, type CezConfig } from '../config.ts';
+import { gatedSkillsRepos, loadConfig, resolveArchivedTaskDeleteDays, resolveTaskFinish, resolveWorktreeIdleDays, resolveWorktreeRetention, type CezConfig } from '../config.ts';
 import { DEFAULT_RESPONSE_STYLE, DEFAULT_WORK_STYLE } from '../core/global-instructions.ts';
 import { BYPASS_PERMISSIONS_HOSTED, bypassPermissionsBlocked } from '../bypass-permissions.ts';
 import { findConfigFile } from '../agent-config/catalog.ts';
@@ -657,7 +662,7 @@ export interface ServerDeps {
   workspaceEvents?: WorkspaceEventBus;
   /** Hands `startServer` the engine `createApp` built, which arms its timer and drains it. */
   onManagerEngine?: (engine: ManagerEngine) => void;
-  /** Starts the checklist backfill after the listener is available. */
+  /** Starts the routine steps' reconciler after the listener is available. */
   onRoutineChecklistReady?: (start: () => void) => void;
   /** Hands `startServer` the disk guard `createApp` built (spec 2026-11-19-worktree-disk-usage),
    *  which arms its timer; a bare app only reads it. */
@@ -4637,6 +4642,7 @@ export function createAppParts(deps: ServerDeps) {
       worktreeRetentionDefault: config.resources.worktreeRetentionDefault,
       worktreeIdleDaysDefault: config.resources.worktreeIdleDaysDefault,
       archivedTaskDeleteDaysDefault: config.resources.archivedTaskDeleteDaysDefault,
+      taskFinishDefault: config.resources.taskFinishDefault,
       ...effectiveHistoryPools(config.resources),
       worktreeRemoveGraceHours: config.resources.worktreeRemoveGraceHours,
       diskGuard: {
@@ -4778,6 +4784,7 @@ export function createAppParts(deps: ServerDeps) {
           if (resources?.archivedTaskDeleteDaysDefault !== undefined) {
             config.resources.archivedTaskDeleteDaysDefault = resources.archivedTaskDeleteDaysDefault;
           }
+          if (resources?.taskFinishDefault !== undefined) config.resources.taskFinishDefault = resources.taskFinishDefault;
           if (resources?.runsKept !== undefined) config.resources.runsKept = resources.runsKept;
           if (resources?.automationRunsKept !== undefined) {
             config.resources.automationRunsKept = resources.automationRunsKept;
@@ -6270,7 +6277,7 @@ export function createAppParts(deps: ServerDeps) {
   };
 
   /** Both artifact-file routes: `name` is a listed name, flat or `<folder>/<file>`. */
-  const serveArtifact = async (c: Context<ProjectApiEnv>, id: string, name: string, v: string | undefined, picker?: '1', parent?: string) => {
+  const serveArtifact = async (c: Context<ProjectApiEnv>, id: string, name: string, v: string | undefined, picker?: '1', parent?: string, focus?: string) => {
     const { dataDir, store } = c.get('project');
     if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
     const runDir = artifactsDir(dataDir, id);
@@ -6281,7 +6288,9 @@ export function createAppParts(deps: ServerDeps) {
     if (!artifact || !stream) return c.json({ error: 'artifact not found' }, 404);
     // `?picker=1`: the Assets view's element picker, appended to HTML only; headers unchanged.
     const origins = picker === '1' && artifact.kind === 'html' ? artifactPickerOrigins(c.req.url, parent) : undefined;
-    const body = origins ? appendToStream(stream, artifactPickerTag(origins)) : stream;
+    // `?focus=<id>`: a question card's View scrolls the page to that option's element and outlines it.
+    const tail = `${origins ? artifactPickerTag(origins) : ''}${focus && artifact.kind === 'html' ? artifactFocusTag(focus) : ''}`;
+    const body = tail ? appendToStream(stream, tail) : stream;
     return c.body(body, 200, artifactHeaders(artifact, artifactsCdnEnabled(), artifactsBaseUrl(c.req.url)));
   };
 
@@ -6779,20 +6788,14 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     .post('/runs/:id/cancel', jsonZodValidator(cancelRunInputSchema, { absent: ({}) }), (c) => {
-      const { id: projectId, store, manager } = c.get('project');
+      const { store, manager } = c.get('project');
       const id = c.req.param('id');
       const run = store.getRun(id);
       if (!run) return c.json({ error: 'not found' }, 404);
       const { reason, cancelledBy, onlyRun } = c.req.valid('json');
-      if (onlyRun) {
-        if (!managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER))) {
-          return c.json({ error: 'Single-run cancellation is only available to the goal manager’s removal tool.' }, 403);
-        }
-        if (!mayCancelGoalItemRun(projectId, run)) {
-          return c.json({ error: 'The checklist item or its authorization changed.' }, 409);
-        }
-      }
-      const cancelled = onlyRun ? manager.cancel(id, { onlyRun }) : manager.cancel(id);
+      // The checklist item-removal tool's scoped cancel went with the checklist (spec 2026-12-17).
+      if (onlyRun) return c.json({ error: GOAL_CHECKLIST_REMOVED }, 410);
+      const cancelled = manager.cancel(id);
       // Kept only on a stop that happened: a settled run's outcome is not rewritten.
       if (cancelled && (reason || cancelledBy)) {
         store.updateRun(id, { ...(reason ? { cancelReason: reason } : {}), ...(cancelledBy ? { cancelledBy } : {}) });
@@ -7385,15 +7388,15 @@ export function createAppParts(deps: ServerDeps) {
     // `?v=<n>` serves kept revision n (spec R4) from `.versions/<n>/`, same guard, same headers.
     .get('/runs/:id/artifacts/:name', paramZodValidator(artifactNameParamSchema), queryZodValidator(artifactFileQuerySchema), async (c) => {
       const { id, name } = c.req.valid('param');
-      const { v, picker, parent } = c.req.valid('query');
-      return serveArtifact(c, id, name, v, picker, parent);
+      const { v, picker, parent, focus } = c.req.valid('query');
+      return serveArtifact(c, id, name, v, picker, parent, focus);
     })
 
     // A file one folder down, at the URL a page's relative `<img src="shots/a.png">` resolves to.
     .get('/runs/:id/artifacts/:dir/:name', paramZodValidator(artifactNestedParamSchema), queryZodValidator(artifactFileQuerySchema), async (c) => {
       const { id, dir, name } = c.req.valid('param');
-      const { v, picker, parent } = c.req.valid('query');
-      return serveArtifact(c, id, `${dir}/${name}`, v, picker, parent);
+      const { v, picker, parent, focus } = c.req.valid('query');
+      return serveArtifact(c, id, `${dir}/${name}`, v, picker, parent, focus);
     })
 
     // Assess Impact (spec 2026-10-22-html-artifacts-and-impact § Serving): the server resolves and
@@ -8558,6 +8561,26 @@ export function createAppParts(deps: ServerDeps) {
           await stream.sleep(15_000);
         }
       });
+    })
+    // Several running tasks' steps on one connection (the goal's working line): see workspace-activity.ts.
+    .get('/workspace/activity', queryZodValidator(workspaceActivityQuerySchema), async (c) => {
+      const keys = parseActivityRuns(c.req.valid('query').runs);
+      const bootId = await resolveBootProject();
+      // Live stores only: a running task's project is already built, and a read must never build one.
+      const resolve = (projectId: string) => {
+        const ctx = projectId === bootId || projectId === 'default' ? bootContext : contexts.peek(projectId);
+        return ctx ? { store: ctx.store, dataDir: ctx.dataDir } : undefined;
+      };
+      return streamSSENoBuffer(c, async (stream) => {
+        let off: (() => void) | undefined;
+        stream.onAbort(() => off?.());
+        off = await followActivity(keys, resolve, (frame) => void stream.writeSSE({ event: 'activity', data: JSON.stringify(frame) }));
+        if (stream.aborted) off();
+        while (!stream.aborted) {
+          await stream.writeSSE({ event: 'ping', data: '' });
+          await stream.sleep(15_000);
+        }
+      });
     });
 
   // ---- chained family: GitHub (project-scoped) ----
@@ -9450,6 +9473,8 @@ export function createAppParts(deps: ServerDeps) {
       worktreeIdleDaysOwn: config.worktreeIdleDays !== undefined,
       archivedTaskDeleteDays: await resolveArchivedTaskDeleteDays(repoRoot),
       archivedTaskDeleteDaysOwn: config.archivedTaskDeleteDays !== undefined,
+      taskFinish: await resolveTaskFinish(repoRoot),
+      taskFinishOwn: config.taskFinish !== undefined,
       ...(lifecycle.configured ? { worktreeLifecycle: lifecycle.config, worktreeLifecycleRevision: lifecycle.revision! } : {}),
       // Live title updates (task auto-naming spec): tri-state — null means "no
       // config key, the CEZ_TITLE_UPDATES env default (ON) decides".
@@ -9556,6 +9581,10 @@ export function createAppParts(deps: ServerDeps) {
           if (parsed.data.archivedTaskDeleteDays !== undefined) {
             if (parsed.data.archivedTaskDeleteDays === null) delete raw.archivedTaskDeleteDays;
             else raw.archivedTaskDeleteDays = parsed.data.archivedTaskDeleteDays;
+          }
+          if (parsed.data.taskFinish !== undefined) {
+            if (parsed.data.taskFinish === null) delete raw.taskFinish;
+            else raw.taskFinish = parsed.data.taskFinish;
           }
           if (parsed.data.liveTitleUpdates !== undefined) {
             if (parsed.data.liveTitleUpdates === null) delete raw.liveTitleUpdates;
@@ -9773,8 +9802,9 @@ export function createAppParts(deps: ServerDeps) {
     const refusal = terminalPolicyRefusal(capabilities());
     if (refusal) return terminalStateSchema.parse({ available: false, reason: refusal, sessions: [] });
     const binding = await loadPty();
-    // One `ps` reading names every tab and answers "is anything running" for all of them.
-    terminalSessions.observe(await processSnapshot());
+    // One `ps` reading names every tab and answers "is anything running" for all of them. An owner
+    // with no live shell has nothing to name: the branch list polls every row, most of them shell-less.
+    if (terminalSessions.listFor(owner).some((session) => session.exitCode === null)) terminalSessions.observe(await processSnapshot());
     return terminalStateSchema.parse({
       available: binding.available,
       ...(binding.available ? {} : { reason: binding.reason }),
@@ -9800,6 +9830,16 @@ export function createAppParts(deps: ServerDeps) {
    * should ride one.
    */
   const terminalRoutes = new Hono<ProjectApiEnv>()
+    // The branch list's dots in one read: one `ps` for every task, none when no task here has a live shell.
+    .get('/terminals/busy', async (c) => {
+      const refusal = terminalPolicyRefusal(capabilities());
+      if (refusal) return c.json({ error: refusal }, 409);
+      const { store } = c.get('project');
+      const mine = () => terminalSessions.list().filter((session) => session.exitCode === null && store.getRun(session.runId));
+      if (mine().length > 0) terminalSessions.observe(await processSnapshot());
+      const runIds = [...new Set(mine().filter((session) => session.busy === true).map((session) => session.runId))];
+      return c.json({ runIds });
+    })
     .get('/runs/:id/terminal', async (c) => {
       const { store } = c.get('project');
       const run = store.getRun(c.req.param('id'));
@@ -10604,7 +10644,7 @@ export function createAppParts(deps: ServerDeps) {
   deps.onDispose?.(() => phonePairing.dispose());
   // A goal's tasks, routines or settings changed: open goal pages and the sidebar re-read it.
   const goalsStore = new GoalsStore(undefined, (managerId) => workspaceEvents.emit('goal-change', { managerId }));
-  // A linked run settling, landing or its PR ending ticks checklist items at read time: announce it.
+  // A linked run settling, landing or its PR ending changes its branch state at read time: announce it.
   const goalRunWatch = createGoalRunWatch({
     managerIds: (projectId) => managerStore.list()
       .filter((manager) => manager.projects === 'all' || manager.projects.includes(projectId))
@@ -10863,6 +10903,9 @@ export function createAppParts(deps: ServerDeps) {
     announce: () => workspaceEvents.emit('attention-change', {}),
   });
   const attentionChanged = () => announcer.changed();
+  // For you history (spec 2026-12-18-for-you-history): the action routes append, the history reads.
+  const forYouLog = new ForYouActionLog();
+  const forYouWorkspace = (id: string | undefined) => (id && managerStore.get(id) ? id : undefined);
   // A snooze end or a dismissal's TTL has no event of its own: one timer for the soonest, so the
   // badge and a phone hear it.
   let snoozeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -10952,14 +10995,25 @@ export function createAppParts(deps: ServerDeps) {
   const questionsRoutes = new Hono()
     .get('/workspace/questions', async (c) => c.json(await questionInbox.list({ reconcileReviews: true })))
     .post('/workspace/questions/:key/answer', paramZodValidator(questionKeyParamSchema), jsonZodValidator(answerQuestionInputSchema), async (c) => {
-      const { text, reactivate } = c.req.valid('json');
+      const { text, reactivate, forYou } = c.req.valid('json');
       const key = c.req.valid('param').key;
-      if (reviewPublishChoice(text)) {
-        const card = (await questionInbox.list()).open.find((item) => item.key === key || item.linked?.key === key);
-        if (reviewChoiceNeedsChat(text, card?.preview)) return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
-      }
+      const card = reviewPublishChoice(text) || forYou ? (await questionInbox.list()).open.find((item) => item.key === key || item.linked?.key === key) : undefined;
+      if (reviewPublishChoice(text) && reviewChoiceNeedsChat(text, card?.preview)) return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
+      const at = new Date().toISOString();
       const result = await questionInbox.answer(c.req.valid('param').key, text, { reactivate: reactivate === true });
-      return result.ok ? c.json({ ok: true as const, item: result.item }) : c.json({ error: result.error }, result.status);
+      if (!result.ok) return c.json({ error: result.error }, result.status);
+      let actionId: string | undefined;
+      if (forYou) {
+        const { kind, decision } = answerDecision(text, card);
+        // The goal-chat message that carried the answer: tasks its turn starts cite it.
+        const said = forYou.workspace && forYou.goal && managerStore.get(forYou.workspace.id)
+          ? goalsStore.allMessages(forYou.workspace.id, forYou.goal.id).filter((message) => message.kind === 'user' && message.at >= at).at(-1)
+          : undefined;
+        const line = forYouActionLine(forYou, kind, { ...decision, ...(said ? { messageId: said.id } : {}) }, at);
+        forYouLog.append(forYouWorkspace(line.workspace?.id), [line]);
+        actionId = line.id;
+      }
+      return c.json({ ok: true as const, item: result.item, ...(actionId ? { actionId } : {}) });
     })
     .post('/workspace/questions/:key/dismiss', paramZodValidator(questionKeyParamSchema), async (c) => {
       const result = await questionInbox.dismiss(c.req.valid('param').key);
@@ -11161,9 +11215,10 @@ export function createAppParts(deps: ServerDeps) {
         if (reactivate === true && managerStore.get(id)?.inactive) await managerEngine.update(id, { active: true });
         const fromAgent = c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER));
         let messageId = undefined as string | undefined;
-        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent, hold: hold === true && !fromAgent, ...(taskDefaults ? { taskDefaults } : {}), ...(decide ? { decide } : {}), onSent: (sent) => { messageId = sent; } });
+        let sentMessage = undefined as ManagerMessage | undefined;
+        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent, hold: hold === true && !fromAgent, ...(taskDefaults ? { taskDefaults } : {}), ...(decide ? { decide } : {}), ...(idempotencyKey ? { clientId: idempotencyKey } : {}), onSent: (sent) => { messageId = sent; }, onMessage: (saved) => { sentMessage = saved; } });
         if (routed && 'status' in routed) return c.json({ error: routed.error }, routed.status);
-        return c.json((answered = { ok: true as const, attachments: attachments.length, ...(routed !== undefined ? { routing: routed } : {}), ...(messageId !== undefined ? { messageId } : {}) }));
+        return c.json((answered = { ok: true as const, attachments: attachments.length, ...(routed !== undefined ? { routing: routed } : {}), ...(messageId !== undefined ? { messageId } : {}), ...(sentMessage !== undefined ? { message: sentMessage } : {}) }));
       } finally {
         if (receipt) receipt.settle(answered);
       }
@@ -11219,7 +11274,7 @@ export function createAppParts(deps: ServerDeps) {
     // The one route that performs a proposal. The agent's tools below can only create them.
     .post('/workspace/managers/:id/actions/:actionId/decision', paramZodValidator(managerActionParamSchema), jsonZodValidator(managerActionDecisionInputSchema), async (c) => {
       const { id, actionId } = c.req.valid('param');
-      const { decision, onlyIfStale, choice, proposalChoice, mergeMethod, mergeHeadSha, mergePrUrl } = c.req.valid('json');
+      const { decision, onlyIfStale, choice, proposalChoice, mergeMethod, mergeHeadSha, mergePrUrl, forYou } = c.req.valid('json');
       const message = managerStore.message(id, actionId);
       if (message?.kind === 'action' && message.action.type === 'merge-pr' && decision === 'approve') {
         if (!await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
@@ -11231,8 +11286,13 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: 'The merge proposal changed. Open the latest card.' }, 409);
         }
       }
+      const decidedAt = new Date().toISOString();
       const outcome = await managerEngine.decide(id, actionId, decision, { sid: deviceSid(c.req.header('x-cezar-sid')) }, onlyIfStale === true, choice, proposalChoice, mergeMethod);
-      return 'error' in outcome ? c.json({ error: outcome.error }, outcome.status) : c.json(outcome);
+      if ('error' in outcome) return c.json({ error: outcome.error }, outcome.status);
+      const line = forYou ? forYouActionLine(forYou, 'approve', { decision }, decidedAt) : undefined;
+      if (line) forYouLog.append(forYouWorkspace(line.workspace?.id), [line]);
+      const body: ManagerActionDecisionResponse = { ...outcome, ...(line ? { actionId: line.id } : {}) };
+      return c.json(body);
     })
     // A merge card's Resolve conflicts: continues the PR's task or starts one; the user's click only.
     .post('/workspace/managers/:id/actions/:actionId/resolve-conflicts', paramZodValidator(managerActionParamSchema), jsonZodValidator(managerResolveConflictsInputSchema), async (c) => {
@@ -11767,12 +11827,15 @@ export function createAppParts(deps: ServerDeps) {
     routineChecklist.schedule(data.managerId);
   }));
   const goalsRoutes = goalsRoutinesRoutes({
-    ...(deps.onDispose ? { onDispose: deps.onDispose } : {}),
     attentionSkips,
+    forYouLog,
+    onForYouChanged: (workspaceId) => {
+      attentionChanged();
+      workspaceEvents.emit('goal-change', workspaceId ? { managerId: workspaceId } : {});
+    },
+    readAttention: () => attention.list(),
     withStoredDrafts: (managerId, messages) => managerEngine.withStoredDrafts(managerId, messages),
     reconcileReviewAsks: (managerId, goalId, messages) => reviewQuestions.messages({ managerId, goalId }, messages),
-    requestItemRemoval: (id, goalId, itemId, retry) => managerEngine.requestGoalItemRemoval(id, goalId, itemId, retry),
-    completeItemRemoval: (id, goalId, requestId, token) => managerEngine.completeGoalItemRemoval(id, goalId, requestId, token),
     reviewReceipts,
     isManagerAgent: (c) => c.req.header(MANAGER_AGENT_HEADER) !== undefined,
     reviewApproval,
@@ -11780,7 +11843,7 @@ export function createAppParts(deps: ServerDeps) {
     managerStore,
     goalsStore,
     reorg: workspaceReorg,
-    sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults, aboutItem) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults, aboutItem),
+    sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults, clientId) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults, clientId),
     readAttachments,
     withdrawMergeProposals: (managerId) => { managerEngine.withdrawMergeProposals(managerId); },
     projectSources: goalProjectSources,

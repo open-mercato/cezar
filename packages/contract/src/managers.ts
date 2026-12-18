@@ -1,12 +1,12 @@
 import { ROUTINE_FOLLOW_UPS_MAX, routineFollowUpSchema } from './routine-follow-up.ts';
 import { z } from 'zod';
 import { automationSchedulesSchema } from './automation-schedule.ts';
-import { goalItemRemovalMailboxSchema } from './goal-item-removal.ts';
 import { attachmentListSchema } from './runs.ts';
 import { runnerSchema } from './runners.ts';
 import { runArtifactKindSchema } from './artifacts.ts';
-import { questionAboutSchema, questionCardReplaces, questionPreviewSchema, questionPrEndedSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
+import { questionAboutSchema, questionAssetsSchema, questionCardReplaces, questionPreviewSchema, questionPrEndedSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
 import { taskStateSchema } from './task-state.ts';
+import { forYouActionContextSchema } from './for-you-history.ts';
 import { githubMergeMethodSchema, githubMergeOutcomeSchema } from './github.ts';
 
 /**
@@ -41,12 +41,6 @@ export const sayTaskDefaultsSchema = z.strictObject({
 });
 export type SayTaskDefaults = z.infer<typeof sayTaskDefaultsSchema>;
 
-/** A goal-chat message the user sent from a checklist row's menu: the item it asks about or marked done. */
-export const goalMessageAboutItemSchema = z.object({
-  id: z.string().min(1).max(500),
-  title: z.string().trim().min(1).max(500),
-});
-export type GoalMessageAboutItem = z.infer<typeof goalMessageAboutItemSchema>;
 
 export const managerTaskAgentSchema = z.object({
   runner: runnerSchema,
@@ -686,7 +680,7 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     /** Source/duplicate goals to merge and/or remove. */
     goalIds: z.array(splitGoalId).min(1).max(100),
     goalTitles: z.array(z.string().max(160)).max(100).optional(),
-    /** Target goal that receives tasks, routines and checklist items (required for 'merge' and 'merge-and-delete'). */
+    /** Target goal that receives tasks and routines (required for 'merge' and 'merge-and-delete'). */
     targetGoalId: splitGoalId.optional(),
     targetGoalTitle: z.string().max(160).optional(),
   }),
@@ -703,12 +697,15 @@ export const managerAskSchema = z.object({
   /** The card's stable name; re-asking with it replaces the older card (Questions inbox spec). */
   id: z.string().optional(),
   about: questionAboutSchema.optional(),
+  /** The task assets the card asks about; a relayed task card's carry their task. */
+  assets: questionAssetsSchema.optional().catch(undefined),
   questions: z.array(z.object({
     id: z.string().optional(),
     header: z.string(),
     question: z.string(),
     multiSelect: z.boolean().optional(),
-    options: z.array(z.object({ label: z.string(), description: z.string().optional() })),
+    asset: z.number().int().nonnegative().optional(),
+    options: z.array(z.object({ label: z.string(), description: z.string().optional(), view: z.string().optional() })),
   })),
   /** What the card would publish (its own, or the relayed task card's). */
   preview: questionPreviewSchema.optional(),
@@ -798,15 +795,14 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     aboutGoalId: splitGoalId.optional(),
     /** The approval is displayed on its receipt in the goal transcript. */
     reviewReceiptAnswer: z.literal(true).optional(),
-    checklistRemoval: goalItemRemovalMailboxSchema.optional(),
-    /** Sent from a checklist row's menu (Ask for status, Mark as done): its chip links back to the item. */
-    aboutItem: goalMessageAboutItemSchema.optional(),
     /** Say something's Options: the runner, model and workflow for any task this message's turn starts. */
     taskDefaults: sayTaskDefaultsSchema.optional(),
     /** Where the manager's turn filed this message's work (item-a7bf0f): its outcome line links there. */
     landed: managerMessageLandingSchema.optional(),
     /** A new goal's opening request, said elsewhere first ("the workspace chat", a goal's title). */
     via: z.string().trim().min(1).max(200).optional(),
+    /** Client-generated idempotency/reconciliation id echoed back on the stored message. */
+    clientId: z.string().min(1).max(200).optional(),
   }),
   z.object({
     ...managerMessageBase,
@@ -1060,10 +1056,15 @@ export const managerActionDecisionInputSchema = z.object({
   proposalChoice: managerGoalProposalChoiceSchema.optional(),
   /** With `dismiss`: only when the card's pull request is no longer open, else `409`. */
   onlyIfStale: z.boolean().optional(),
+  /** Sent from For you: the decision is logged in its history (spec 2026-12-18-for-you-history). */
+  forYou: forYouActionContextSchema.optional(),
 });
 export type ManagerActionDecisionInput = z.infer<typeof managerActionDecisionInputSchema>;
 
 export const managerOkResponseSchema = z.object({ ok: z.literal(true) });
+/** The decision's `{ ok }`, with the For you history action when For you sent it. */
+export const managerActionDecisionResponseSchema = managerOkResponseSchema.extend({ actionId: z.string().optional() });
+export type ManagerActionDecisionResponse = z.infer<typeof managerActionDecisionResponseSchema>;
 
 /**
  * The header `cez-manager` sends with its turn's `CEZ_MANAGER_TURN_TOKEN`. The server maps it to that turn's
@@ -1093,6 +1094,8 @@ export const managerSendResponseSchema = z.object({
   routing: managerMessageSchema.nullable().optional(),
   /** The user message this send wrote: Do something follows its outcome (item-a7bf0f). */
   messageId: z.string().min(1).max(200).optional(),
+  /** The persisted user message, returned immediately so clients reconcile without waiting for a poll. */
+  message: managerMessageSchema.optional(),
 });
 export type ManagerSendResponse = z.infer<typeof managerSendResponseSchema>;
 

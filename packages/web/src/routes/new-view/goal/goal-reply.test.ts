@@ -157,15 +157,13 @@ describe('selectGoalDecisions', () => {
     expect(selectGoalDecisions(tasks, [], [handoff(1, 'login'), handoff(2, 'search')], 'card', 'login').map((m) => m.id)).toEqual(['a1'])
   })
 
-  it('surfaces merge cards matched via action.goalId or checklist fixedIn.goalPr, and excludes ones homed to another goal', () => {
+  it('surfaces merge cards matched via action.goalId or one of its tasks’ PRs, and excludes ones homed to another goal', () => {
     const homed = actionMessage(1, { at: '2026-11-30T10:01:00.000Z', action: { type: 'merge-pr', projectId: 'alpha', number: 88, goalId: 'goal-a' } })
     const otherGoal = actionMessage(2, { at: '2026-11-30T10:02:00.000Z', action: { type: 'merge-pr', projectId: 'alpha', number: 12, goalId: 'goal-b' } })
-    const checklistMerge = actionMessage(3, { at: '2026-11-30T10:03:00.000Z', action: { type: 'merge-pr', projectId: 'alpha', number: 55 } })
-    const checklist = { mine: [{ id: 'i1', title: 'Checklist PR', done: false, fixedIn: { at: '2026-11-30T09:00:00.000Z', goalPr: { projectId: 'alpha', number: 55 } } }] }
-    expect(selectGoalDecisions(tasks, [], [homed, otherGoal, checklistMerge], 'card', 'goal-a', undefined, checklist).map((m) => m.id))
-      .toEqual(['a1', 'a3'])
-    expect(selectGoalMerges(tasks, [homed, otherGoal, checklistMerge], 'goal-a', checklist).map((m) => m.id))
-      .toEqual(['a1', 'a3'])
+    // A PR only a former checklist item named (never a task's) no longer reaches the goal.
+    const unlinked = actionMessage(3, { at: '2026-11-30T10:03:00.000Z', action: { type: 'merge-pr', projectId: 'alpha', number: 55 } })
+    expect(selectGoalDecisions(tasks, [], [homed, otherGoal, unlinked], 'card', 'goal-a').map((m) => m.id)).toEqual(['a1'])
+    expect(selectGoalMerges(tasks, [homed, otherGoal, unlinked], 'goal-a').map((m) => m.id)).toEqual(['a1'])
   })
 })
 

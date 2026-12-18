@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { CheckCircle2Icon, ExternalLinkIcon, GitMergeIcon, XIcon } from 'lucide-react'
-import { useContext, useEffect, useMemo, useRef, type ReactNode, type Ref } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 
 import { getPendingManagerActions, managerKeys, useManagerChat } from '@/api/managers'
 import { markAnswering, useQuestions } from '@/api/questions'
@@ -11,10 +11,13 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
-import { MERGE_PROPOSALS_OFF_RESULT, askReplaces, isReviewPreview, newerAskCardId, reviewCardMatchesGoal, supersededAskIds, type AttachmentEntry, type GoalChecklist, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { SayTaskDefaults } from '@open-mercato/cezar-api-client'
+import { MERGE_PROPOSALS_OFF_RESULT, askReplaces, isReviewPreview, newerAskCardId, reviewCardMatchesGoal, supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 import { Link } from 'react-router'
 
 import { isRereviewingAskId, rereviewingQuestionKeys, syncRereviewAgainstOpen, useRereviewTick } from '@/routes/task-thread/publish-revise'
+import { useSayOptionRows } from '../say-options'
+import { NO_SAY_OPTIONS, sayTaskDefaults, type SayOptions } from '../say-send'
 import { draftingTask, heldForDrafts, publishesBlind, readDraftsAsked, useDraftsAskedVersion } from './drafts-missing'
 import { GoalScopeContext, taskHref } from './goal-panel'
 import type { GoalSummary, GoalTask, MergeProposalsMode, SplitAnswer } from './goal-data'
@@ -50,12 +53,8 @@ function reasksWithDrafts(newer: Decision, older: Assistant): boolean {
   return was !== undefined && now !== undefined && was.projectId === now.projectId && was.runId === now.runId
 }
 
-function goalPrKeys(tasks: readonly GoalTask[], checklist?: GoalChecklist): Set<string> {
-  const prs = new Set(tasks.flatMap((task) => (task.prNumber ? [`${task.projectId}#${task.prNumber}`] : [])))
-  for (const item of checklist?.mine ?? []) {
-    if (item.fixedIn?.goalPr) prs.add(`${item.fixedIn.goalPr.projectId}#${item.fixedIn.goalPr.number}`)
-  }
-  return prs
+function goalPrKeys(tasks: readonly GoalTask[]): Set<string> {
+  return new Set(tasks.flatMap((task) => (task.prNumber ? [`${task.projectId}#${task.prNumber}`] : [])))
 }
 
 function mergeMatchesGoal(action: Extract<Action['action'], { type: 'merge-pr' }>, prs: ReadonlySet<string>, goalId?: string): boolean {
@@ -68,12 +67,9 @@ function mergeMatchesGoal(action: Extract<Action['action'], { type: 'merge-pr' }
  * questions and approvals, plus the workspace's that name one of its tasks or pull requests.
  * Until the engine files decisions under goals, that naming is the link [nv-goal-decisions].
  */
-export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], workspaceMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string, settling: ReadonlySet<string> = NONE, checklist?: GoalChecklist): Decision[] {
-  const prs = goalPrKeys(tasks, checklist)
-  const prNumbers = new Set([
-    ...tasks.flatMap((task) => (task.prNumber ? [task.prNumber] : [])),
-    ...(checklist?.mine ?? []).flatMap((item) => (item.fixedIn?.goalPr ? [item.fixedIn.goalPr.number] : [])),
-  ])
+export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], workspaceMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string, settling: ReadonlySet<string> = NONE): Decision[] {
+  const prs = goalPrKeys(tasks)
+  const prNumbers = new Set(tasks.flatMap((task) => (task.prNumber ? [task.prNumber] : [])))
   const runs = new Set(tasks.map((task) => `${task.projectId}/${task.runId}`))
   const workspace = new Map<string, ManagerMessage>()
   for (const message of workspaceMessages) workspace.set(message.id, message)
@@ -130,7 +126,7 @@ export function decisionSuccessor(goalMessages: readonly ManagerMessage[], works
 /** How far the workspace chat read has come. */
 export type WorkspaceChatRead = { isPending: boolean; isFetching: boolean; isFetchedAfterMount: boolean; refetch: () => Promise<unknown> }
 
-export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string, checklist?: GoalChecklist): { decisions: Decision[]; merges: MergeAction[]; withdrawn: ReadonlySet<string>; successor: (id: string) => string | undefined; workspaceChat?: WorkspaceChatRead } {
+export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string): { decisions: Decision[]; merges: MergeAction[]; withdrawn: ReadonlySet<string>; successor: (id: string) => string | undefined; workspaceChat?: WorkspaceChatRead } {
   const chat = useManagerChat(manager.id)
   const pending = useQuery({
     queryKey: managerKeys.approvals(manager.id),
@@ -157,11 +153,11 @@ export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTa
       if (message.kind === 'assistant' && message.reviewPublishReceipt?.status === 'posting') settling.current.add(message.id)
     }
     const withdrawn = new Set(workspace.flatMap((message) => (isMergeAction(message) && message.result === MERGE_PROPOSALS_OFF_RESULT ? [message.id] : [])))
-    const decisions = selectGoalDecisions(tasks, goalMessages, workspace, mergeStyle, goalId, settling.current, checklist)
+    const decisions = selectGoalDecisions(tasks, goalMessages, workspace, mergeStyle, goalId, settling.current)
       .filter((decision) => decision.kind !== 'assistant' || !isRereviewingAskId(decision.ask?.id ?? decision.id, decision.ask?.preview))
     const successor = (id: string) => decisionSuccessor(goalMessages, workspace, decisions, id)
-    return { decisions, merges: selectGoalMerges(tasks, workspace, goalId, checklist), withdrawn, successor }
-  }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId, checklist, draftsAsked, rereviewTick])
+    return { decisions, merges: selectGoalMerges(tasks, workspace, goalId), withdrawn, successor }
+  }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId, draftsAsked, rereviewTick])
   const { isPending, isFetching, isFetchedAfterMount, refetch } = chat
   // The workspace chat may hold a goal's card: a page opening one waits for this read too (item-845533).
   const workspaceChat = useMemo(() => ({ isPending, isFetching, isFetchedAfterMount, refetch }), [isPending, isFetching, isFetchedAfterMount, refetch])
@@ -186,8 +182,8 @@ const isMergeAction = (message: ManagerMessage): message is MergeAction => messa
  * Every merge card about one of the goal's pull requests, whatever its state: a pending one is the
  * Propose merge question (or, with proposals off, a "Ready to merge" line); a settled one, its outcome.
  */
-export function selectGoalMerges(tasks: readonly GoalTask[], workspaceMessages: readonly ManagerMessage[], goalId?: string, checklist?: GoalChecklist): MergeAction[] {
-  const prs = goalPrKeys(tasks, checklist)
+export function selectGoalMerges(tasks: readonly GoalTask[], workspaceMessages: readonly ManagerMessage[], goalId?: string): MergeAction[] {
+  const prs = goalPrKeys(tasks)
   const byId = new Map<string, MergeAction>()
   for (const message of workspaceMessages) {
     if (!isMergeAction(message) || !mergeMatchesGoal(message.action, prs, goalId)) continue
@@ -238,17 +234,24 @@ export const isHandoffDecision = (message: ManagerMessage): message is HandoffAc
  * The goal's reply box: its composer, and nothing stacked on it. While a question or approval is open the
  * reply line (`GoalReplyLine`) takes its place. A done goal shows its done line with Reopen instead.
  */
-export function GoalReplyBox({ goal, decisions, composer, composerRef, held, onSend, onReopen }: {
+export function GoalReplyBox({ goal, workspace, decisions, composer, composerRef, held, onSend, onReopen }: {
   goal: GoalSummary
+  /** Scopes the Options' workflows to the goal's workspace. */
+  workspace?: ManagerSummary
   decisions: readonly Decision[]
   /** The goal's unsent reply and attachments (`useChatComposer`): they outlive the box while a question is opened early. */
   composer: ChatComposerBinding
   composerRef?: Ref<ComposerHandle>
   /** Questions waiting behind the draft, shown as a quiet hint under the box. */
   held?: ReactNode
-  onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
+  /** `taskDefaults`: the Options' runner, model and workflow for any task this message starts. */
+  onSend: (text: string, attachments: AttachmentEntry[], taskDefaults?: SayTaskDefaults) => Promise<unknown>
   onReopen: () => void
 }) {
+  // Like Do something's Options: they reset once a message carried them (item-b6c4c3).
+  const [options, setOptions] = useState<SayOptions>(NO_SAY_OPTIONS)
+  const [optionsOpen, setOptionsOpen] = useState(false)
+  const optionRows = useSayOptionRows(options, setOptions, workspace, optionsOpen)
   if (goal.status === 'done') {
     return (
       <div data-slot="goal-done-bar" className="flex items-center gap-3 rounded-xl border border-border bg-muted/50 px-4 py-3 text-ui">
@@ -267,10 +270,24 @@ export function GoalReplyBox({ goal, decisions, composer, composerRef, held, onS
         ref={composerRef}
         dictation={false}
         {...composer}
-        onSubmit={(text, attachments) => onSend(text, attachments)}
+        onSubmit={async (text, attachments) => {
+          const result = await onSend(text, attachments, sayTaskDefaults(options))
+          setOptions(NO_SAY_OPTIONS)
+          return result
+        }}
+        options={{
+          eyebrow: 'Options · for tasks this message starts',
+          rows: optionRows.rows,
+          summary: optionRows.summary,
+          onReset: () => setOptions(NO_SAY_OPTIONS),
+          open: optionsOpen,
+          onOpenChange: setOptionsOpen,
+        }}
         placeholder={placeholderFor(decisions[0], goal)}
         ariaLabel={`Write about ${goal.title}`}
         sendShortcut="↵"
+        sendHint={false}
+        roomy
       />
       {held}
     </div>

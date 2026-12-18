@@ -1,16 +1,16 @@
 import { Link } from 'react-router'
-import type { GoalChecklist, ManagerMessage, ManagerTaskReportState, TaskState } from '@open-mercato/cezar-api-client'
+import type { ManagerMessage, ManagerTaskReportState, TaskState } from '@open-mercato/cezar-api-client'
 
 import { TaskStateDot } from '@/components/task-state-dot'
 import { TASK_STATE_META } from '@/lib/task-state'
 import { goalTaskPath } from '@/routes/new-view/paths'
 
-import { CHAT_CHIP_CLASS, ChatChipRow } from './chat-todo-backlinks'
+import { CHAT_CHIP_CLASS, ChatChipRow } from './chat-branch-chips'
 
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>
 export type TaskReportMessage = Assistant & { taskReport: NonNullable<Assistant['taskReport']> }
 
-/** One goal task's latest update, drawn as the TODO backlink's quiet chip (item-f3b833). */
+/** One goal task's latest update, drawn as the chat's quiet chip (item-f3b833). */
 export interface TaskUpdateChip {
   messageId: string
   projectId: string
@@ -20,7 +20,6 @@ export interface TaskUpdateChip {
   /** The card's status sentence: the chip's hover; the task page has the rest. */
   status: string
   href: string
-  item?: string | undefined
 }
 
 export const isTaskReport = (message: ManagerMessage): message is TaskReportMessage =>
@@ -46,7 +45,7 @@ export function taskReportStatus(text: string): string {
  */
 export function taskUpdateChips(
   reports: readonly TaskReportMessage[],
-  scope: { workspaceId: string; goalId: string; tasks: readonly { projectId: string; runId: string; title: string; taskState: TaskState; items?: readonly { title: string }[] | undefined }[]; checklist?: GoalChecklist | undefined },
+  scope: { workspaceId: string; goalId: string; tasks: readonly { projectId: string; runId: string; title: string; taskState: TaskState }[] },
 ): TaskUpdateChip[] {
   const latest = new Map<string, TaskReportMessage>()
   for (const message of reports) {
@@ -55,9 +54,8 @@ export function taskUpdateChips(
     latest.set(key, message)
   }
   return [...latest.values()].map((message) => {
-    const { projectId, runId, rootRunId, state, title } = message.taskReport
+    const { projectId, runId, state, title } = message.taskReport
     const live = scope.tasks.find((task) => task.projectId === projectId && task.runId === runId)
-    const linked = live?.items?.[0] ?? scope.checklist?.mine?.find((entry) => entry.task?.projectId === projectId && (entry.task.runId === runId || entry.task.runId === rootRunId))
     return {
       messageId: message.id,
       projectId,
@@ -66,7 +64,6 @@ export function taskUpdateChips(
       state: live?.taskState ?? REPORT_STATE[state],
       status: taskReportStatus(message.text),
       href: goalTaskPath(scope.workspaceId, scope.goalId, projectId, runId),
-      ...(linked ? { item: linked.title } : {}),
     }
   })
 }
@@ -78,7 +75,7 @@ export function taskUpdateChips(
 export function startedTaskChips(
   messageId: string,
   startedTasks: ReadonlyArray<{ projectId: string; runId: string; title?: string | undefined }>,
-  scope: { workspaceId: string; goalId: string; tasks: readonly { projectId: string; runId: string; title: string; taskState: TaskState; items?: readonly { title: string }[] | undefined }[]; checklist?: GoalChecklist | undefined },
+  scope: { workspaceId: string; goalId: string; tasks: readonly { projectId: string; runId: string; title: string; taskState: TaskState }[] },
 ): TaskUpdateChip[] {
   const seen = new Set<string>()
   const chips: TaskUpdateChip[] = []
@@ -87,7 +84,6 @@ export function startedTaskChips(
     if (seen.has(key)) continue
     seen.add(key)
     const live = scope.tasks.find((task) => task.projectId === started.projectId && task.runId === started.runId)
-    const linked = live?.items?.[0] ?? scope.checklist?.mine?.find((entry) => entry.task?.projectId === started.projectId && entry.task.runId === started.runId)
     const state: TaskState = live?.taskState ?? 'in_progress'
     chips.push({
       messageId,
@@ -97,7 +93,6 @@ export function startedTaskChips(
       state,
       status: TASK_STATE_META[state].label,
       href: goalTaskPath(scope.workspaceId, scope.goalId, started.projectId, started.runId),
-      ...(linked ? { item: linked.title } : {}),
     })
   }
   return chips
@@ -111,14 +106,13 @@ function TaskChip({ chip }: { chip: TaskUpdateChip }) {
       data-slot="chat-task-update"
       data-message-id={chip.messageId}
       data-task-state={chip.state}
-      title={[chip.status, chip.item ? `Checklist: ${chip.item}` : ''].filter(Boolean).join('\n')}
-      aria-label={`Task: ${chip.title} (${label})${chip.item ? `, for checklist item ${chip.item}` : ''}`}
+      title={chip.status}
+      aria-label={`Task: ${chip.title} (${label})`}
       className={CHAT_CHIP_CLASS}
     >
       <TaskStateDot state={chip.state} decorative />
       <span className="min-w-0 truncate">{chip.title}</span>
       <span className="shrink-0">· {label}</span>
-      {chip.item ? <span className="hidden min-w-0 max-w-[12rem] truncate sm:inline">→ Checklist: {chip.item}</span> : null}
     </Link>
   )
 }

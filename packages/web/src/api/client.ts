@@ -18,6 +18,7 @@ import type {
   TerminalOutput,
   TerminalSession,
   TerminalState,
+  TerminalsBusyResponse,
   WorkspaceLayouts,
   WorkspaceLayoutsResponse,
 } from '@open-mercato/cezar-api-client'
@@ -770,10 +771,11 @@ export async function getRunsIndexPage(query: RunsIndexQuery, opts?: ReadOptions
   return unwrap(await cez.api.v1.workspace['runs-index'].$get({ query: { paged: '1', ...query } }, init(opts)), '/workspace/runs-index')
 }
 
-export async function getRun(id: string, opts?: ReadOptions): Promise<ApiRun> {
+/** `projectScope`: a caller outside the run's project (the goal view's branch list) names it. */
+export async function getRun(id: string, opts?: ReadOptions, projectScope = queryScope()): Promise<ApiRun> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].$get(
-      { param: { projectId: queryScope(), id: encodeURIComponent(id) } },
+      { param: { projectId: projectScope, id: encodeURIComponent(id) } },
       init(opts),
     ),
     runPath(id),
@@ -953,9 +955,9 @@ export async function getRepo(opts?: ReadOptions): Promise<RepoResponse> {
 }
 
 /** The Settings → Agents knobs in one read (`GET /api/config`, additive R6 route). */
-export async function getConfig(opts?: ReadOptions): Promise<ConfigResponse> {
+export async function getConfig(opts?: ReadOptions, projectScope = queryScope()): Promise<ConfigResponse> {
   return unwrap(
-    await cez.api.v1.p[':projectId'].config.$get({ param: { projectId: queryScope() } }, init(opts)),
+    await cez.api.v1.p[':projectId'].config.$get({ param: { projectId: projectScope } }, init(opts)),
     '/config',
   )
 }
@@ -1555,6 +1557,24 @@ export async function getRunArtifacts(id: string, opts?: ReadOptions): Promise<R
   )
 }
 
+/** The same listing by EXPLICIT project: a question card can name a task in another project. */
+export async function getProjectRunArtifacts(projectId: string, id: string, opts?: ReadOptions): Promise<RunArtifactsResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].runs[':id'].artifacts.$get(
+      { param: { projectId, id: encodeURIComponent(id) } },
+      init(opts),
+    ),
+    runPath(id, '/artifacts'),
+  )
+}
+
+/** One artifact of a task in a named project, for a question card's side pane (never fetched here).
+ *  `focus`: an element id the page scrolls to and outlines. */
+export function projectRunArtifactUrl(projectId: string, id: string, name: string, focus?: string): string {
+  const query = focus ? `?focus=${encodeURIComponent(focus)}` : ''
+  return `${getApiBaseUrl()}${API_PREFIX}/p/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(id)}/artifacts/${artifactPath(name)}${query}`
+}
+
 /** A listed name (`file` or `folder/file`) as URL path segments, so a nested page's relative
  *  `<img src>` resolves inside its own folder. */
 function artifactPath(name: string): string {
@@ -1824,6 +1844,17 @@ export async function cancelRun(id: string): Promise<CancelResponse> {
   return cancelResponseSchema.parse(await unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].cancel.$post({
       param: { projectId: queryScope(), id: encodeURIComponent(id) },
+      json: {},
+    }),
+    runPath(id, '/cancel'),
+  ))
+}
+
+/** Stop a run of a named project (a goal's branch menu has no project scope). Its commits stay. */
+export async function cancelProjectRun(projectId: string, id: string): Promise<CancelResponse> {
+  return cancelResponseSchema.parse(await unwrap(
+    await cez.api.v1.p[':projectId'].runs[':id'].cancel.$post({
+      param: { projectId, id: encodeURIComponent(id) },
       json: {},
     }),
     runPath(id, '/cancel'),
@@ -2155,10 +2186,10 @@ export async function patchRun(id: string, patch: PatchRunInput): Promise<RunRec
 }
 
 /** Deletes the run, its transcript, its worktree and its branch. 409 while it is still active. */
-export async function deleteRun(id: string): Promise<DeleteRunResponse> {
+export async function deleteRun(id: string, projectScope = queryScope()): Promise<DeleteRunResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].$delete({
-      param: { projectId: queryScope(), id: encodeURIComponent(id) },
+      param: { projectId: projectScope, id: encodeURIComponent(id) },
     }),
     runPath(id),
   )
@@ -3420,12 +3451,20 @@ export async function previewLifecycleCommand(input: z.infer<typeof lifecyclePre
  * rule, and terminal bytes never touch the workspace-level socket bus.
  */
 
-export async function getRunTerminal(id: string): Promise<TerminalState> {
+export async function getRunTerminal(id: string, projectScope = queryScope()): Promise<TerminalState> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].terminal.$get({
-      param: { projectId: queryScope(), id: encodeURIComponent(id) },
+      param: { projectId: projectScope, id: encodeURIComponent(id) },
     }),
     runPath(id, '/terminal'),
+  )
+}
+
+/** The project's tasks whose terminal has a command running (the branch list's dots). */
+export async function getBusyTerminals(projectScope = queryScope()): Promise<TerminalsBusyResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].terminals.busy.$get({ param: { projectId: projectScope } }),
+    '/terminals/busy',
   )
 }
 

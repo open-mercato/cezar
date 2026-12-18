@@ -1,4 +1,5 @@
 import {
+  ArchiveIcon,
   BotIcon,
   CheckIcon,
   CircleDotIcon,
@@ -17,6 +18,9 @@ import { GoalIcon } from './goal-icon'
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router'
 
+import { useQueryClient } from '@tanstack/react-query'
+
+import { goalQueryKeys } from '@/api/goals'
 import { useManagers } from '@/api/managers'
 import {
   useHealth,
@@ -51,20 +55,23 @@ import { CEZAR_REPO_URL, formatStarCount } from '@/lib/star-promo'
 import type { Theme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
-import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { GoalListResponse, ManagerSummary, RoutinesResponse } from '@open-mercato/cezar-api-client'
+import { isQuickTasksGoal } from '@open-mercato/cezar-api-client'
+import { toast } from '@/components/ui/toaster'
+import { useMarkGoalDone, useUndoGoalDone } from './goal/goal-data'
+import { openGoalBranches } from './goal/goal-branch-list'
 
 import { useForYou } from './for-you'
 import { useWorkspaceGoals, type ShellGoal } from './goals-source'
-import { GoalAttentionDot } from './goal-attention-dot'
+import { Button } from '@/components/ui/button'
 import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { SaySomethingButton, useSayFlashClass } from './say-something-button'
 import { DESKTOP_FOR_YOU, doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_FOR_YOU, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspaceChatPath } from './paths'
-import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
+import { RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, subRowSize } from './sidebar-density'
 import { useSwitchView } from './view-preference'
 import { useWorkspaceMenu } from './workspace-merge-menu'
-import { useWorkspaceIndex } from './workspace-index'
 
 /** Workspaces keep their place (prototype: a fixed order), unlike Manager's most-recent-first list. */
 export function orderWorkspaces(managers: readonly ManagerSummary[]): ManagerSummary[] {
@@ -178,7 +185,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
 
 /** For you, first under Search (item-a18b49), with the same count as its Decide + Try it rows. */
 function ForYouNavRow({ current, onNavigate }: { current: boolean; onNavigate?: (() => void) | undefined }) {
-  const count = useForYou(useWorkspaceIndex()).count
+  const count = useForYou().count
   return (
     <div className="px-2.5 pb-1.5">
       <Link
@@ -250,7 +257,7 @@ function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: Man
   return (
     <div data-slot="new-view-goals" data-dense={dense || undefined} className={cn('mt-0.5 mb-2 ml-3.5 flex flex-col border-l border-border pl-2', subRowSize(dense).list)}>
       {open.map((goal) => (
-        <GoalRow key={goal.id} goal={goal} workspaceId={workspaceId} to={goalPath(workspaceId, goal.id)} current={goal.id === currentGoal} dense={dense} onNavigate={onNavigate} />
+        <GoalRow key={goal.id} goal={goal} workspace={workspace} to={goalPath(workspaceId, goal.id)} current={goal.id === currentGoal} dense={dense} onNavigate={onNavigate} />
       ))}
       {done > 0 ? (
         <SubRow to={doneGoalsPath(workspaceId)} current={pathname === doneGoalsPath(workspaceId)} icon={<CheckIcon className="size-3" aria-hidden="true" />} label="Done" count={done} dense={dense} onNavigate={onNavigate} />
@@ -260,12 +267,29 @@ function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: Man
   )
 }
 
-export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: { goal: ShellGoal; workspaceId: string; to: string; current: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
-  const menu = useRowMenu()
-  const navigate = useNavigate()
+export function GoalRow({ goal, workspace, to, current, dense, onNavigate }: { goal: ShellGoal; workspace: ManagerSummary; to: string; current: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
+  const workspaceId = workspace.id
   const flash = useSayFlashClass(workspaceId, goal.id)
+  const queryClient = useQueryClient()
+  const archive = useMarkGoalDone(workspaceId, goal.id)
+  const undo = useUndoGoalDone(workspaceId, goal.id)
+  const doArchive = () => {
+    // Read from the cached list at click time, as the goal page's Mark done does (open branches noted).
+    const list = queryClient.getQueryData<GoalListResponse>(goalQueryKeys.list(workspaceId))
+    const before = list?.goals.find((entry) => entry.id === goal.id)?.status === 'paused' ? 'paused' : 'active'
+    const open = openGoalBranches(list?.checklistTasks?.[goal.id] ?? [])
+    const failed = (error: unknown) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' })
+    // Promises, not per-call callbacks: the row unmounts once the goal is done, and the Undo is clicked later still.
+    void archive.mutateAsync(open.length ? open : undefined).then((response) => {
+      const routines = queryClient.getQueryData<RoutinesResponse>(goalQueryKeys.routines(workspaceId))?.routines ?? []
+      const names = new Map(routines.map((routine) => [routine.id, routine.name]))
+      toast(archivedGoalToast(response.pausedRoutineIds, names), {
+        action: { label: 'Undo', onClick: () => void undo.mutateAsync({ status: before, resumeRoutines: response.pausedRoutineIds.length > 0 }).catch(failed) },
+      })
+    }, failed)
+  }
   return (
-    <div {...menu.press} className={cn('group/row relative', menu.press.className)}>
+    <div className="group/row relative">
       <IconTooltip label={goal.attentionReason ?? `${goal.title} · ${goal.kind === 'recurring' ? 'recurring' : 'one-off'}`} side="right">
         <Link
           to={to}
@@ -277,22 +301,41 @@ export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: {
           className={cn(SUB_ROW, subRowSize(dense).row, 'pr-8', current && 'bg-muted', flash, goal.hasOpenCard ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
         >
           <GoalIcon kind={goal.kind} color={goal.color} className="size-3" tone="text-soft-foreground" label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className={cn('truncate', goal.working && 'shimmer checklist-shimmer', goal.working && goal.hasOpenCard && 'shimmer-emphasis')}>{goal.title}</span>
-            {goal.unread || (!goal.hasOpenCard && goal.attentionReason) ? <GoalAttentionDot unread={goal.unread} /> : null}
-          </span>
+          <span className={cn('truncate', goal.working && 'shimmer working-shimmer', goal.working && goal.hasOpenCard && 'shimmer-emphasis')}>{goal.title}</span>
         </Link>
       </IconTooltip>
-      <RowMenu
-        label={`More for ${goal.title}`}
-        title={goal.title}
-        items={goalMenuItems((path) => { onNavigate?.(); void navigate(path) }, workspaceId, goal.id)}
-        open={menu.open}
-        onOpenChange={menu.setOpen}
-        className={cn(ROW_MENU, 'size-6')}
-      />
+      {/* Archive on hover; goals have no archived state, so it files the goal under Done (item-65663b). */}
+      {isQuickTasksGoal(goal) ? null : (
+        <IconTooltip label="Archive goal" side="right">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Archive goal ${goal.title}`}
+            data-slot="goal-row-archive"
+            disabled={archive.isPending}
+            onClick={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              doArchive()
+            }}
+            className={cn(ROW_MENU, 'size-6 text-muted-foreground opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100')}
+          >
+            <ArchiveIcon aria-hidden="true" />
+          </Button>
+        </IconTooltip>
+      )}
     </div>
   )
+}
+
+/** The archive toast, naming the routines it paused (by count when the routine list is not cached). */
+export function archivedGoalToast(pausedRoutineIds: readonly string[], routineNames: ReadonlyMap<string, string>): string {
+  const base = 'Goal archived. It is under Done.'
+  if (pausedRoutineIds.length === 0) return base
+  const names = pausedRoutineIds.map((id) => routineNames.get(id))
+  if (names.every((name): name is string => name !== undefined)) return `${base} Paused ${names.map((name) => `“${name}”`).join(', ')}.`
+  return `${base} Paused ${pausedRoutineIds.length} ${pausedRoutineIds.length === 1 ? 'routine' : 'routines'}.`
 }
 
 /** `needs`: something behind the row waits on the user (prototype `.grow-btn.is-need`): the row and its count read stronger. */

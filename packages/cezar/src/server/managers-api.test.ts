@@ -112,7 +112,10 @@ describe('the managers routes', () => {
     const { id } = await createManager({ instructions: '', projects: 'all', cronMinutes: 0 });
     const path = `${BASE}/${id}/messages`;
     const sent = await request(path, { method: 'POST', body: { text: 'look', images: [{ mediaType: 'image/png', data: 'aGk=', name: 'a.png' }] } });
-    expect(await sent.json()).toEqual({ ok: true, attachments: 1, messageId: expect.any(String) });
+    const body = await sent.json() as { messageId: string; message: { id: string; attachments: unknown[] } };
+    // The saved message rides back too, so the cockpit reconciles its optimistic bubble without a poll.
+    expect(body).toEqual({ ok: true, attachments: 1, messageId: expect.any(String), message: expect.objectContaining({ id: body.messageId }) });
+    expect(body.message.attachments).toHaveLength(1);
     expect((await request(path, { method: 'POST', body: { text: 'look', pictures: [] } })).status).toBe(400);
   });
 
@@ -590,6 +593,26 @@ describe('the managers routes', () => {
     const off = await request(path, { method: 'POST', body: { optionsOnly: true, mergeWhenResolved: false } });
     expect(off.status).toBe(200);
     expect(((await off.json()) as { resolveConflicts: { mergeWhenResolved?: boolean } }).resolveConflicts.mergeWhenResolved).toBeUndefined();
+  });
+
+  it('logs a decision made from For you, and none without its context (#2924 review)', async () => {
+    const { id, connectedProjectIds } = await createManager();
+    const [projectId] = connectedProjectIds;
+    const propose = async (number: number) => ((await (await request(`${BASE}/${id}/actions`, { method: 'POST', body: { action: { type: 'merge-pr', projectId, number } } })).json()) as { actionId: string }).actionId;
+    const plain = await propose(131);
+    const fromForYou = await propose(132);
+    const quiet = await request(`${BASE}/${id}/actions/${plain}/decision`, { method: 'POST', body: { decision: 'reject' } });
+    expect(quiet.status).toBe(200);
+    expect(await quiet.json()).not.toHaveProperty('actionId');
+    const forYou = { itemKey: `action:${id}/${fromForYou}`, title: 'Merge #132', device: 'desktop', workspace: { id, name: 'Shop' } };
+    const logged = await request(`${BASE}/${id}/actions/${fromForYou}/decision`, { method: 'POST', body: { decision: 'reject', forYou } });
+    expect(logged.status).toBe(200);
+    const { actionId } = (await logged.json()) as { actionId?: string };
+    expect(actionId).toMatch(/^act_/);
+    const history = (await (await request('/api/v1/workspace/for-you/history')).json()) as { entries: Array<{ id: string; itemKey: string; kind: string; decision: unknown }> };
+    expect(history.entries.filter((entry) => entry.itemKey.startsWith(`action:${id}/`))).toEqual([
+      expect.objectContaining({ id: actionId, kind: 'approve', decision: { decision: 'reject' } }),
+    ]);
   });
 
   it('answers 409 with GitHub’s reason when the approved merge is refused (#2763)', async () => {

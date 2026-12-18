@@ -1,3 +1,8 @@
+# Unreleased
+
+## ⚠️ Breaking
+- ⚠️ Goal checklists are removed; a goal's branches replace them. Goal summaries, the goal list and goal detail no longer carry `checklist`, `checklistOrder`, `routineChecklistHistory`, `itemWork` or `checklistPriorities`, and goal task entries no longer carry `items`/`viaItem`. The 13 checklist, item and priority routes stay registered for one release and answer `410`. `cez manager goal item …` and `cez task items|item …` exit 1 with a "removed" message, and `--goal-item` is ignored with a warning. Stored checklists stay on disk and still parse, and a goal that is not done lists its not-yet-started items once in its chat. (#2924) *(@patzick)*
+
 # 0.21.0 (2026-12-17)
 
 ## Highlights

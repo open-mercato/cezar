@@ -95,6 +95,18 @@ export function artifactPickerTag(origins: string[]): string {
 }
 
 /**
+ * The inline `<script>` a question card's View appends (`?focus=<id>`): once the page has laid out,
+ * scroll to the element with that id and outline it. The id is validated by the route and
+ * JSON-encoded here, so it is only ever data.
+ */
+export function artifactFocusTag(id: string): string {
+  const script = `(function(){var id=${JSON.stringify(id)};function go(){var el=document.getElementById(id);if(!el)return;`
+    + `el.scrollIntoView({block:'start'});el.style.outline='3px solid #3b74d8';el.style.outlineOffset='4px';el.style.borderRadius=el.style.borderRadius||'8px'}`
+    + `if(document.readyState==='complete')go();else window.addEventListener('load',go)})();`;
+  return `\n<script>${script.replace(/<\//g, '<\\/')}</script>\n`;
+}
+
+/**
  * The file's bytes, then `tail` — streamed, never buffered. Appended, not prepended: a script
  * before the doctype would drop the page into quirks mode.
  */

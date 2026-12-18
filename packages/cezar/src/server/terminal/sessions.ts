@@ -282,6 +282,10 @@ export class TerminalSessions {
     return ordinal;
   }
 
+  list(): TerminalSessionInfo[] {
+    return [...this.entries.values()].map((entry) => entry.info);
+  }
+
   listFor(runId: string): TerminalSessionInfo[] {
     return [...this.entries.values()].filter((entry) => entry.info.runId === runId).map((entry) => entry.info);
   }

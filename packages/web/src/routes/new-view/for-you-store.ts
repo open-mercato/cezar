@@ -1,26 +1,46 @@
 /**
- * For you's browser state (item-a18b49, spec 2026-12-10-for-you § Since you looked): the digest's
- * mark, its fold, the handled line's fold and local Try it verdicts, all surviving a reload.
+ * For you's browser state (spec 2026-12-18-for-you-next-up): the briefing's mark, Later, the card in
+ * focus and what the user did here today, all surviving a reload.
  */
 import { useEffect, useSyncExternalStore } from 'react'
 
-import type { LocalVerdict } from './for-you-model'
+import type { ForYouKind } from '@open-mercato/cezar-api-client'
 
 export const FOR_YOU_KEY = 'cez.forYou'
 
+/** One thing the user did from For you. Kept for today's calm state; a history view can read it later. */
+export interface ActedEntry {
+  key: string
+  /** The item's `since`: a re-raised ask with the same key is a new ask. */
+  since: string
+  kind: ForYouKind
+  title: string
+  /** "Merged", "Answered: On the CDN", "Handed to Ada". */
+  what: string
+  at: string
+  goal?: { workspaceId: string; goalId: string; title: string } | undefined
+  messageId?: string | undefined
+}
+
 export interface ForYouState {
-  /** When the user last LEFT For you; the next visit's digest starts here. */
+  /** When the user last LEFT For you; the next visit's briefing starts here. */
   mark?: string | undefined
-  /** The digest's start for the current visit (the mark when it began). */
+  /** The briefing's start for the current visit (the mark when it began). */
   since?: string | undefined
   /** On the page now; a reload mid-read keeps `since` instead of moving it. */
   inside: boolean
-  fold: boolean
-  handled: boolean
-  verdicts: Record<string, LocalVerdict>
+  /** Keys sent to the end of the queue with Later, oldest first. */
+  later: string[]
+  /** The card the user brought to the front from Up next. */
+  focus?: string | undefined
+  /** Newest last, capped. */
+  acted: ActedEntry[]
 }
 
-const DEFAULT: ForYouState = { inside: false, fold: true, handled: false, verdicts: {} }
+const ACTED_MAX = 60
+const DEFAULT: ForYouState = { inside: false, later: [], acted: [] }
+
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [])
 
 function read(): ForYouState {
   try {
@@ -30,10 +50,12 @@ function read(): ForYouState {
       ...DEFAULT,
       ...(typeof parsed.mark === 'string' ? { mark: parsed.mark } : {}),
       ...(typeof parsed.since === 'string' ? { since: parsed.since } : {}),
+      ...(typeof parsed.focus === 'string' ? { focus: parsed.focus } : {}),
       inside: parsed.inside === true,
-      fold: parsed.fold !== false,
-      handled: parsed.handled === true,
-      verdicts: parsed.verdicts && typeof parsed.verdicts === 'object' ? parsed.verdicts : {},
+      later: strings(parsed.later),
+      acted: Array.isArray(parsed.acted)
+        ? parsed.acted.filter((entry): entry is ActedEntry => Boolean(entry) && typeof entry.key === 'string' && typeof entry.at === 'string' && typeof entry.since === 'string')
+        : [],
     }
   } catch {
     return DEFAULT
@@ -74,9 +96,38 @@ export function useForYouState(): ForYouState {
 
 const startOfToday = (now: Date) => new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString()
 
-/** The digest's start: the mark of the last visit, else the start of today. */
-export function digestSince(current: ForYouState, now: Date = new Date()): string {
+/** The briefing's start: the mark of the last visit, else the start of today. */
+export function briefingSince(current: ForYouState, now: Date = new Date()): string {
   return current.since ?? current.mark ?? startOfToday(now)
+}
+
+/** Record an action; the item stays out of the list until the server drops it or re-raises it. */
+export function noteActed(entry: ActedEntry): void {
+  updateForYou((current) => ({
+    acted: [...current.acted.filter((old) => !(old.key === entry.key && old.since === entry.since)), entry].slice(-ACTED_MAX),
+    later: current.later.filter((key) => key !== entry.key),
+    ...(current.focus === entry.key ? { focus: undefined } : {}),
+  }))
+}
+
+/** Undo a local record (the action failed, or Undo). */
+export function forgetActed(key: string, since: string): void {
+  updateForYou((current) => ({ acted: current.acted.filter((old) => !(old.key === key && old.since === since)) }))
+}
+
+/** Later: to the end of the queue. */
+export function sendLater(key: string): void {
+  updateForYou((current) => ({ later: [...current.later.filter((old) => old !== key), key], ...(current.focus === key ? { focus: undefined } : {}) }))
+}
+
+export function focusItem(key: string | undefined): void {
+  updateForYou(() => ({ focus: key }))
+}
+
+/** Today's actions, newest first. */
+export function actedToday(current: ForYouState, now: Date = new Date()): ActedEntry[] {
+  const start = Date.parse(startOfToday(now))
+  return current.acted.filter((entry) => Date.parse(entry.at) >= start).reverse()
 }
 
 export function enterForYou(): void {

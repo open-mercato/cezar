@@ -25,7 +25,7 @@ export const CONTROL_DIRECTIVES: readonly ControlDirective[] = [
   { name: 'CEZ:TITLE', render: 'hidden', purpose: 'Names the task once.' },
   { name: 'CEZ:REVIEW-RESULT', render: 'hidden', purpose: 'A review child’s result for its parent.' },
   { name: 'CEZ:REVIEW-ERROR', render: 'hidden', purpose: 'A review child’s failure for its parent.' },
-  { name: 'CEZ:ROUTINE-FOLLOW-UP', render: 'note', purpose: 'A routine’s follow-up row for the goal checklist.' },
+  { name: 'CEZ:ROUTINE-FOLLOW-UP', render: 'note', purpose: 'A routine’s follow-up step for its goal.' },
   { name: 'MANAGER:IMPORTANT', render: 'hidden', purpose: 'Raises a manager message’s importance.' },
   { name: 'MANAGER:QUIET', render: 'hidden', purpose: 'Keeps a manager message quiet.' },
   // Legacy declarations, before the CEZ: spelling.
