@@ -36,6 +36,9 @@ const command = 'bash scripts/audit.sh'
 const failure = 'The script failed with exit code 2: sample registry unavailable.'
 const script = { ...task, target: { ...task.target, prepareMode: 'script-agent' } } as ReadModelRoutine
 const unapproved = { ...script, enabled: false, target: { ...script.target, scriptApprovalRequired: true } } as ReadModelRoutine
+// An automation that runs its own steps (a skill) instead of a named workflow.
+const STEPS = [{ id: 'review', name: 'Review the findings', skill: 'sample-review' }]
+const withSteps = { ...unapproved, target: { ...unapproved.target, steps: STEPS } } as ReadModelRoutine
 const history: ReadModelRoutine = {
   ...script,
   runs: [
@@ -75,15 +78,15 @@ const actions: RoutineActions = {
   setReport: async () => {}, edit: async () => {}, moveToProject: async () => task.id,
 }
 
-function Preview({ selected, editAction = false, demo = 'edit', goal }: { selected?: string; editAction?: boolean; demo?: 'edit' | 'new' | 'preview' | 'log' | 'approval' | 'combine'; goal?: { title: string; purpose?: string } }) {
+function Preview({ selected, editAction = false, demo = 'edit', goal }: { selected?: string; editAction?: boolean; demo?: 'edit' | 'new' | 'preview' | 'log' | 'approval' | 'steps' | 'combine'; goal?: { title: string; purpose?: string } }) {
   const phone = useMediaQuery(PHONE_QUERY)
   const [actionOpen, setActionOpen] = useState(editAction)
   const data: WorkspaceRoutines = {
-    routines: [demo === 'log' ? history : demo === 'approval' ? unapproved : script, job].map(entry => routineFromReadModel(entry, WORKSPACE, new Map([[PROJECT, project.name]]))),
+    routines: [demo === 'log' ? history : demo === 'approval' ? unapproved : demo === 'steps' ? withSteps : script, job].map(entry => routineFromReadModel(entry, WORKSPACE, new Map([[PROJECT, project.name]]))),
     loading: false, automationsOff: false, projects: [project], canEditScripts: true,
   }
   useEffect(() => {
-    if (demo === 'edit' || demo === 'approval') return
+    if (demo === 'edit' || demo === 'approval' || demo === 'steps') return
     const frame = requestAnimationFrame(() => {
       if (demo === 'combine') {
         document.querySelector<HTMLButtonElement>('[data-slot="goal-routine-combine-hint"]')?.click()
@@ -156,6 +159,10 @@ export default defineScenarios({
     { id: 'approval', label: 'Review the saved command and pin targets', group: 'Editor', seed: client => {
       client.setQueryData([PROJECT, 'routine-automation', 'audit'], { automation: { ...automation.automation, enabled: false, prepare: { run: command } } })
     }, render: () => <Preview selected={task.id} demo="approval" /> },
+    { id: 'approval-steps', label: 'Approve a script whose agent runs a skill step', group: 'Editor', seed: client => {
+      client.setQueryData([PROJECT, 'routine-automation', 'audit'], { automation: { ...automation.automation, enabled: false, prepare: { run: command },
+        task: { prompt: 'Review the dependency findings.', steps: [{ ...STEPS[0], prompt: '{{task}}' }] } } })
+    }, render: () => <Preview selected={task.id} demo="steps" /> },
     { id: 'runs', label: 'Script output and a retryable round', group: 'Runs', seed: client => {
       client.setQueryData([PROJECT, 'routine-automation', 'audit'], automation)
       client.setQueryData([PROJECT, 'automation-log', 'audit'], log)
