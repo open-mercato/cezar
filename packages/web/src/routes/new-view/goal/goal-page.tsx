@@ -704,6 +704,16 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     recentTask.current = null
     if (href && listForScroll) restoreTaskRow(layout, href)
   }, [listForScroll, taskOrigin, location.key, location.pathname, phone, showPanel, restoreTaskRow])
+  // The close button unmounts with its branch: focus goes back to the branch's row, where Esc and Back leave it (#2924).
+  const closedBranch = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    const href = closedBranch.current
+    if (!href || openTask) return
+    closedBranch.current = null
+    if (document.activeElement && document.activeElement !== document.body) return
+    const row = Array.from(goalLayout.current?.querySelectorAll<HTMLAnchorElement>('[data-slot="goal-branch-link"]') ?? []).find((link) => link.getAttribute('href') === href)
+    ;(row ?? transcript.current)?.focus({ preventScroll: true })
+  }, [openTask])
 
   // With a task or the full list open, a merge waits in the chat (prototype compact mode, `mergeNote`).
   const compact = Boolean(activeList || (openTask && !chatVisible))
@@ -1425,7 +1435,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 onMoveToGoal={doMoveTask}
                 moving={moveTask.isPending}
                 branch={{
-                  onClose: () => void navigate(goalHref),
+                  onClose: () => {
+                    closedBranch.current = location.pathname
+                    void navigate(goalHref)
+                  },
                   workspaceId: manager.id,
                   goalId,
                   activityFeeds,
