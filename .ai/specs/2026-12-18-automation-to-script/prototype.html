@@ -484,7 +484,7 @@ document.addEventListener('click', (e) => {
     case 'convert-chat': startConvert(id, 'chat'); return
     case 'chatask': startConvert(id, 'chat'); return
     case 'chatsend': { const v = document.getElementById('chatin').value.toLowerCase(); const hit = R.find((r) => r.goal === (S.goal || 'g1') && v.split(/\s+/).filter((w) => w.length > 3).some((w) => r.name.toLowerCase().includes(w))); if (hit && /cheap|script|token/.test(v)) startConvert(hit.id, 'chat'); else { S.chat[S.goal || 'g1'].push({ who:'user', text:v || '…' }, { who:'mgr', text:'In this prototype the goal chat only handles “make <routine> cheaper”.' }) } break }
-    case 'replay': s.replay = { startedAt:Date.now(), done:false }; tick(); return
+    case 'replay': { if (x.p.sideEffects && !confirm('This script can change things (it may delete or push). It promises to change nothing under CEZ_REPLAY=1, but cezar cannot check that. Run replay?')) return; s.replay = { startedAt:Date.now(), done:false }; tick(); return }
     case 'usegate': s.useGate = true; s.replay = null; toast('Switched to a gate: the agent writes the issue when needed'); break
     case 'model': s.model = el.checked; save(); return
     case 'ask': s.asking = !s.asking; break

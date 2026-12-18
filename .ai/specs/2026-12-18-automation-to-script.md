@@ -51,9 +51,14 @@ the converter may only propose **slimmer prompt** or **keep as is**, and the act
 
 - Started as a normal task in the routine's (first) project, filed under the routine's goal when
   it has one, workflow `quick-task`, worktree on, **read-only intent**. It may write files only
-  in its own worktree (a script file, see § 6). It cannot change any automation: every
-  `cez automation` write it sends carries `x-cez-agent`, and the new proposal route below is the
-  only write it gets.
+  in its own worktree (a script file, see § 6). It must not change the routine. Today any task
+  may create, update or pause an automation (only enabling a script is refused to agents), and
+  `x-cez-agent` carries just `task`, so the server cannot tell the converter apart. The CLI
+  therefore also sends `x-cez-run: $CEZ_TASK_ID`, and the server refuses every automation write
+  except `propose` from a run it started as a converter. That is a guard against mistakes, not a
+  sandbox: like any task, the converter could reach the API another way. What holds regardless is
+  the existing rule that an agent never enables a script, and that a `baseRevision` mismatch voids
+  the proposal.
 - The runner, model and account follow Manager Settings for the selected account, like any switch
   or retry. The converter is a one-time cost. The panel shows that cost next to the estimated
   savings, so a conversion that will not pay back is visible before it starts.
@@ -154,7 +159,9 @@ on the routine row (*"Cheaper version ready · ~85 % fewer tokens"*). Opening it
    `CEZ_LAST_RUN_AT` and `CEZ_LAST_WORK_AT` set to that occurrence's values and a temporary copy of
    the scratch state. It runs against today's checkout, so the panel says that replay shows the
    script works and gates the way the converter expected, not that it reproduces the past exactly.
-   A mismatch is a yellow row with the converter's note, never a blocker.
+   A mismatch is a yellow row with the converter's note, never a blocker. A proposal whose script
+   lives in a file (§ 5) shows predictions only until the file lands, because *Try it* runs at the
+   project root or base ref, where the file does not exist yet.
    *Try it* checks no pins, so replay runs a script nobody has approved yet. Three rules keep
    that safe. The button sits under the full script, never before it. When the proposal says
    `sideEffects: true`, replay starts off: the rows show predictions only, and **Run replay
@@ -240,18 +247,24 @@ has a key matching the redaction patterns is refused.
   on load. It is never required: delete the file and the routine just has no proposal.
 - **Routes**, chained into the automations family, schemas in `packages/contract`
   (`automationConversionProposalSchema`), each inventoried in `BACKWARD_COMPATIBILITY.md` § 2:
-  `PUT /automations/:id/proposal` (the converter's `cez automation propose`, the only write an
-  agent request may make), `GET /automations/:id/proposal`, `DELETE /automations/:id/proposal`
+  `PUT /automations/:id/proposal` (the converter's `cez automation propose`, the only automation
+  write a converter run may make), `GET /automations/:id/proposal`, `DELETE /automations/:id/proposal`
   (**Not now**), and `POST /automations/:id/proposal/apply` and `POST /automations/:id/revert`
-  (local cockpit only, refused with `x-cez-agent`).
-- **CLI**: `cez automation propose <id> --file <json>` and, for open question 6,
-  `cez goal tasks <goalId> --since <iso> --json`.
-- **Env**: `CEZ_REPLAY=1` is a new variable cezar sets for a replay run only. It goes into the
-  prepare-script block of `.env.example` and the prepare env table in `docs/reference.md` in the
+  (local cockpit only, refused with `x-cez-agent`). Other automation writes from a converter run
+  (`x-cez-run`) are refused; writes from other tasks keep today's rules.
+- **Try it** gains optional `occurrenceAt`, `lastRunAt`, `lastWorkAt` and `replay` in
+  `prepareTryInputSchema`, so replay can pass each occurrence's dates; `prepareEnv` sets
+  `CEZ_REPLAY=1` only when `replay` is true.
+- **CLI**: `cez automation propose <id> --file <json>` and, for open question 6, a new `cez goal`
+  namespace with `cez goal tasks <goalId> --since <iso> --json`. A prepare script has no
+  `CEZ_API_URL` or `CEZ_PROJECT_ID` today, so `prepareEnv` adds both for that read.
+- **Env**: `CEZ_REPLAY=1` is a new variable cezar sets for a replay run only. It and the two
+  variables above go into the prepare-script block of `.env.example` and the prepare env table in `docs/reference.md` in the
   same commit as the code.
 - **Tests** the implementation must add: the panel never starts replay of a `sideEffects: true`
-  proposal without the confirmation (cockpit unit test); an agent request cannot apply, revert or
-  touch any routine field; a stale `baseRevision` is refused; revert restores `previous` exactly.
+  proposal without the confirmation (cockpit unit test); a converter run's request cannot apply,
+  revert or update a routine, while another task's update still works; a stale `baseRevision` is
+  refused; revert restores `previous` exactly.
 
 ## 7. Variants (prototype)
 
