@@ -138,6 +138,40 @@ describe('For you signals', () => {
     });
   });
 
+  describe('branch sessions (#2924 review)', () => {
+    it('lists the branch\'s own task and its dispatched children, never another goal\'s tasks or children', async () => {
+      const projects = (await (await request('/projects')).json()) as { projects: Array<{ id: string }> };
+      const projectId = projects.projects[0]!.id;
+      const made = (title: string) => store.createRun({ title, workflow: 'quick-task', task: 't', steps: [] });
+      const lead = made('Speed up search');
+      const child = made('Index the titles');
+      store.updateRun(child.id, { dispatch: { rootRunId: lead.id, parentRunId: lead.id } });
+      const grandchild = made('Cache the index');
+      store.updateRun(grandchild.id, { dispatch: { rootRunId: lead.id, parentRunId: child.id } });
+      // A child that another goal took over stays with that goal.
+      const adopted = made('Unrelated cleanup');
+      store.updateRun(adopted.id, { dispatch: { rootRunId: lead.id, parentRunId: lead.id } });
+      const stranger = made('Another goal\'s work');
+      expect((await request(goalPath('/tasks'), { body: { projectId, runId: lead.id } })).status).toBe(200);
+      const other = ((await (await request(`/workspace/managers/${workspace}/goals`, { body: { title: 'Other goal' } })).json()) as GoalDetailResponse).goal.id;
+      for (const runId of [adopted.id, stranger.id]) {
+        expect((await request(`/workspace/managers/${workspace}/goals/${other}/tasks`, { body: { projectId, runId } })).status).toBe(200);
+      }
+      const sessions = async (runId: string) => {
+        const res = await request(goalPath(`/branch-sessions?projectId=${encodeURIComponent(projectId)}&runId=${encodeURIComponent(runId)}`));
+        expect(res.status).toBe(200);
+        return ((await res.json()) as { sessions: Array<{ runId: string; role: string; parentRunId?: string }> }).sessions;
+      };
+      const listed = await sessions(lead.id);
+      expect(listed.map((session) => session.runId).sort()).toEqual([lead.id, child.id, grandchild.id].sort());
+      expect(listed.find((session) => session.runId === lead.id)?.role).toBe('main');
+      expect(listed.find((session) => session.runId === grandchild.id)).toMatchObject({ role: 'child', parentRunId: child.id });
+      // An unknown goal or workspace answers 404.
+      expect((await request(`/workspace/managers/${workspace}/goals/nope/branch-sessions?projectId=${projectId}&runId=${lead.id}`)).status).toBe(404);
+      expect((await request(`/workspace/managers/nope/goals/${goal}/branch-sessions?projectId=${projectId}&runId=${lead.id}`)).status).toBe(404);
+    });
+  });
+
   describe('ready to try', () => {
     let task: { projectId: string; runId: string };
     beforeEach(async () => {
