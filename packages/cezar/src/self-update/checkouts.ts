@@ -146,11 +146,15 @@ function taskHasBranchChanges(row: Record<string, unknown>): boolean | undefined
   return undefined;
 }
 
-const REVIEW_WORKFLOW_RE = /review/i;
-const REVIEW_TITLE_RE = /^(?:\d+:\s*)?(?:re-?)?review/i;
+/** Workflows that never write: their checkouts fold before the first diffStat says so. */
+const READ_ONLY_REVIEW_WORKFLOWS: ReadonlySet<string> = new Set(['review-pr']);
+/** "Review …", "77: re-reviewing …" — a whole word, never "Reviewer avatars". */
+const REVIEW_TITLE_RE = /^(?:\d+:\s*)?(?:re-?)?review(?:s|ed|ing)?\b/i;
+
+const isReadOnlyReviewWorkflow = (workflow?: string | null): boolean => Boolean(workflow && READ_ONLY_REVIEW_WORKFLOWS.has(workflow));
 
 function isReviewCheckoutTask(title: string, workflow?: string | null): boolean {
-  return Boolean((workflow && REVIEW_WORKFLOW_RE.test(workflow)) || REVIEW_TITLE_RE.test(title.trim()));
+  return isReadOnlyReviewWorkflow(workflow) || REVIEW_TITLE_RE.test(title.trim());
 }
 
 /** The display fields of a repo's run index (`.ai/cezar/runs.json`), read leniently: this is a
@@ -290,10 +294,11 @@ export function foldDevelopmentCheckouts(
     const pr = prByBranch.get(checkout.branch) ?? null;
     const effectivePr = pr ?? checkout.taskPr ?? null;
     const isReview = Boolean(checkout.task && isReviewCheckoutTask(checkout.task.title, checkout.taskWorkflow));
+    // Only a read-only workflow folds before its first diffStat: a review-ish title may still write code.
     const shouldFoldOrHide =
       !checkout.linked &&
       checkout.task !== null &&
-      ((isReview && checkout.hasBranchChanges !== true) || checkout.hasBranchChanges === false);
+      ((isReadOnlyReviewWorkflow(checkout.taskWorkflow) && checkout.hasBranchChanges !== true) || checkout.hasBranchChanges === false);
     if (shouldFoldOrHide) {
       foldable.push({ checkout, isReview, effectivePr });
     } else {

@@ -211,4 +211,22 @@ describe('development channel', () => {
     });
     expect('reviews' in folded[1]!).toBe(false);
   });
+
+  it('keeps implementing checkouts whose workflow or title only contains "review" (#2924 review)', () => {
+    const mk = (id: string, title: string, workflow: string, hasBranchChanges?: boolean): CezarCheckout => ({
+      id: `0.14.0+cez-${id}`, branch: `cez/${id}`, worktree: `/wt/${id}`, packageRoot: `/wt/${id}/packages/cezar`, version: '0.14.0', built: true, linked: false,
+      commit: { sha: 'abc1234', subject: 'feat: x', at: '2026-10-01T10:00:00Z' }, builtAt: null, stale: false, outdated: false,
+      task: { id, title, status: 'running' }, taskWorkflow: workflow, ...(hasBranchChanges === undefined ? {} : { hasBranchChanges }),
+    });
+    const folded = foldDevelopmentCheckouts([
+      // No diffStat yet: an implementing workflow is never folded on its name.
+      mk('impl', 'Add widget cache', 'implement-review-pr'),
+      mk('avatars', 'Reviewer avatars on the list', 'quick-task'),
+      // A review-titled quick task waits for its diff to say it wrote nothing.
+      mk('titled', 'Review the widget cache', 'quick-task'),
+      // The read-only review workflow folds (here: hidden, no PR to join) at once.
+      mk('readonly', 'Check widget cache', 'review-pr'),
+    ], new Map());
+    expect(folded.map((entry) => entry.branch)).toEqual(['cez/impl', 'cez/avatars', 'cez/titled']);
+  });
 });
