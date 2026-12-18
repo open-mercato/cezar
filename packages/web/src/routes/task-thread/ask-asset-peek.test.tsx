@@ -96,6 +96,28 @@ describe('question card asset row and pane', () => {
     expect(main.hasAttribute('data-ask-pane-open')).toBe(false)
   })
 
+  it('Esc closes only the pane, once, and never while typing (#2924 review)', () => {
+    const outer = vi.fn((event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) event.preventDefault() })
+    window.addEventListener('keydown', outer)
+    try {
+      render(wrap(<main data-slot="main"><textarea aria-label="Reply" /><AskForm ask={layoutAsk} askingTask="proj-a/run-1" ownerId="o7" delivery={delivery()} asker="The agent is asking" /></main>))
+      fireEvent.click(document.querySelector('[data-slot="ask-asset-row"]')!)
+      fireEvent.keyDown(screen.getByLabelText('Reply'), { key: 'Escape' })
+      expect(document.querySelector('[data-slot="ask-asset-pane"]')).toBeTruthy()
+      const already = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      already.preventDefault()
+      document.body.dispatchEvent(already)
+      expect(document.querySelector('[data-slot="ask-asset-pane"]')).toBeTruthy()
+      outer.mockClear()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(document.querySelector('[data-slot="ask-asset-pane"]')).toBeNull()
+      // The branch's own Esc never sees the one that closed the pane.
+      expect(outer).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('keydown', outer)
+    }
+  })
+
   it('keeps the card column where it was: only the pane\'s room narrows it, nothing slides under the bare footer', () => {
     render(wrap(<main data-slot="main"><AskForm ask={layoutAsk} askingTask="proj-a/run-1" ownerId="o6" delivery={delivery()} asker="The agent is asking" /></main>))
     const main = document.querySelector<HTMLElement>('main[data-slot="main"]')!

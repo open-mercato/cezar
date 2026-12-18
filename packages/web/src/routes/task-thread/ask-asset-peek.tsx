@@ -7,6 +7,7 @@ import { Link } from 'react-router'
 import { getProjectRun, getProjectRunArtifacts, projectRunArtifactUrl } from '@/api/client'
 import { useProjectRepoBase } from '@/api/queries'
 import { useResolvedTheme } from '@/components/theme-provider'
+import { isEditableTarget } from '@/lib/use-command-shortcut'
 import { cn } from '@/lib/utils'
 import { ARTIFACT_IFRAME_SANDBOX } from '@/routes/task-assets/assets-model'
 
@@ -156,9 +157,16 @@ export function AskAssetPane({ target, anchor, phone, step, header, options, dis
     }
   }, [phone, cardRef])
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    // Capture phase, so this Esc is claimed before the branch pane's own Esc closes the branch;
+    // never while typing, and never an Esc something else already handled.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || isEditableTarget(event.target)) return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [onClose])
   const src = `${projectRunArtifactUrl(target.task.projectId, target.task.runId, target.file, anchor)}#theme=${theme}`
   const openHref = `${taskRoute(target.task)}/assets/${encodeURIComponent(target.file)}`
