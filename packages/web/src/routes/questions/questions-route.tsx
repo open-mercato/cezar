@@ -683,6 +683,45 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
   )
 }
 
+/**
+ * One question's live card outside the Questions page (For you's publish sheet, spec
+ * 2026-12-18-for-you-next-up): the same chips, review draft, item selection and publish path, so a
+ * review is never posted from anywhere that shows less.
+ */
+export function SingleQuestionCard({ item, onAnswered, onDismissed }: {
+  item: QuestionItem
+  onAnswered: (text: string) => void
+  onDismissed: () => void
+}) {
+  const queryClient = useQueryClient()
+  const health = useHealth()
+  const managers = useManagers(health.data?.capabilities.managers === true)
+  const managerById = useCallback((id: string) => managers.data?.managers.find((manager) => manager.id === id), [managers.data])
+  const answer = useMemo<AnswerHandlers>(() => ({
+    start: (asked) => { markAnswering(asked.key, true) },
+    done: (asked, text, settled) => {
+      settleQuestion(queryClient, settled)
+      markAnswering(asked.key, false)
+      void queryClient.invalidateQueries({ queryKey: managerKeys.list })
+      if (asked.source.kind === 'manager') void refreshManagerChat(queryClient, asked.source.managerId)
+      onAnswered(text)
+    },
+    failed: (asked) => {
+      markAnswering(asked.key, false)
+      void queryClient.invalidateQueries({ queryKey: managerKeys.list })
+    },
+  }), [queryClient, onAnswered])
+  const dismiss = useCallback((asked: QuestionItem) => {
+    scheduleDismiss(queryClient, asked.key, firstHeader(asked))
+    dropManagerQuestion(queryClient, asked)
+    onDismissed()
+  }, [queryClient, onDismissed])
+  return (
+    <QuestionCard item={item} state={{ kind: 'open' }} now={Date.now()} managerById={managerById}
+      cardState={() => ({ kind: 'open' })} onDismiss={dismiss} onUndo={() => {}} answer={answer} />
+  )
+}
+
 /** The asked words, read-only: the chips are gone once the card is answered, dismissed or closed. */
 function LockedQuestion({ item, children }: { item: QuestionItem; children: ReactNode }) {
   const origin = item.source.kind === 'manager' ? { id: item.source.managerId, name: item.source.name } : undefined

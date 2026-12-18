@@ -8,7 +8,7 @@ const at = '2026-12-03T11:00:00Z'
 /** A synthetic settled branch, no PR yet. */
 const task = (runId: string, patch: Partial<GoalTaskEntry> = {}): GoalTaskEntry => ({
   projectId: 'p', runId, linkedAt: at, title: `Branch ${runId}`, status: 'review', taskState: 'done', workflow: 'quick-task',
-  branch: `cez/${runId}`, lastActivityAt: at, createdAt: at, ...patch,
+  branch: `cez/${runId}`, hasBranchChanges: true, lastActivityAt: at, createdAt: at, ...patch,
 })
 const workspace = { id: 'm', followedTasks: [] }
 const goal = (id: string, patch: Partial<GoalSummary> = {}): GoalSummary => ({

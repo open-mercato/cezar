@@ -16,7 +16,7 @@ export interface WorkspaceIndex {
   goals: ReadonlyMap<string, readonly GoalSummary[]>
   routines: ReadonlyMap<string, readonly Routine[]>
   /** Per workspace, per goal id: its tasks (the goal list's `checklistTasks`), which its branches group. */
-  checklistTasks?: ReadonlyMap<string, Readonly<Record<string, readonly GoalTaskEntry[]>>>
+  goalTasks?: ReadonlyMap<string, Readonly<Record<string, readonly GoalTaskEntry[]>>>
   loading: boolean
   confirmedEmpty: boolean
 }
@@ -39,12 +39,12 @@ export function useWorkspaceIndex({ routines = false }: { routines?: boolean } =
     combine: (results) => results.map((result) => result.data?.routines),
   })
   const goalMap = useMemo(() => byWorkspace(workspaces, lists.map((list) => list?.goals)), [workspaces, lists])
-  const taskMap = useMemo(() => checklistTasksByWorkspace(workspaces, lists), [workspaces, lists])
+  const taskMap = useMemo(() => goalTasksByWorkspace(workspaces, lists), [workspaces, lists])
   const routineMap = useMemo(() => byWorkspace(routines ? workspaces : [], routineLists), [routines, workspaces, routineLists])
-  return useMemo(() => ({ workspaces, goals: goalMap, routines: routineMap, checklistTasks: taskMap, loading, confirmedEmpty }), [workspaces, goalMap, routineMap, taskMap, loading, confirmedEmpty])
+  return useMemo(() => ({ workspaces, goals: goalMap, routines: routineMap, goalTasks: taskMap, loading, confirmedEmpty }), [workspaces, goalMap, routineMap, taskMap, loading, confirmedEmpty])
 }
 
-function checklistTasksByWorkspace(workspaces: readonly ManagerSummary[], lists: readonly (GoalListResponse | undefined)[]) {
+function goalTasksByWorkspace(workspaces: readonly ManagerSummary[], lists: readonly (GoalListResponse | undefined)[]) {
   return new Map(workspaces.map((workspace, position) => [workspace.id, lists[position]?.checklistTasks ?? {}]))
 }
 

@@ -110,8 +110,8 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
   const tabs = usePhoneTabs() ?? emptyPhoneTabs()
   const keyboardOpen = useKeyboardOpen()
   const runs = useRunsIndex().data?.runs
-  // The badge is For you's Decide + Try it rows (item-a18b49), from the page's own hook.
-  const forYou = useForYou(index).count
+  // The badge is For you's queue (spec 2026-12-18-for-you-next-up), from the page's own hook.
+  const forYou = useForYou().count
   if (keyboardOpen) return null
   const url = `${location.pathname}${location.search}${location.hash}`
   const goalAt = phoneGoalContext(tabs)

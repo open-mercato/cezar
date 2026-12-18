@@ -68,7 +68,6 @@ import { RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, subRowSize } from './sidebar-density'
 import { useSwitchView } from './view-preference'
 import { useWorkspaceMenu } from './workspace-merge-menu'
-import { useWorkspaceIndex } from './workspace-index'
 
 /** Workspaces keep their place (prototype: a fixed order), unlike Manager's most-recent-first list. */
 export function orderWorkspaces(managers: readonly ManagerSummary[]): ManagerSummary[] {
@@ -182,7 +181,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
 
 /** For you, first under Search (item-a18b49), with the same count as its Decide + Try it rows. */
 function ForYouNavRow({ current, onNavigate }: { current: boolean; onNavigate?: (() => void) | undefined }) {
-  const count = useForYou(useWorkspaceIndex()).count
+  const count = useForYou().count
   return (
     <div className="px-2.5 pb-1.5">
       <Link

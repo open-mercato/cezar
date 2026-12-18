@@ -20,12 +20,11 @@ const isLive = (task: GoalTask) => LIVE.has(task.taskState)
 const newest = (a: GoalTask, b: GoalTask) => (a.lastActivityAt < b.lastActivityAt ? 1 : a.lastActivityAt > b.lastActivityAt ? -1 : 0)
 const hay = (task: GoalTask) => `${task.title} ${task.prNumber ? `#${task.prNumber}` : ''} ${task.branch ?? ''}`.toLowerCase()
 
-const REVIEW_WORKFLOW_RE = /review/i
 const REVIEW_OR_FIX_TITLE_RE = /^(re-?)?review\b|^fix review\b/i
 
-export function isReviewTask(task: Pick<GoalTask, 'workflow' | 'title'>): boolean {
-  return REVIEW_WORKFLOW_RE.test(task.workflow) || /^(re-?)?review\b/i.test(task.title.trim())
-}
+import { isReviewTask } from '@open-mercato/cezar-api-client'
+
+export { isReviewTask }
 
 export interface CodeChangeGroup {
   /** Stable key: `${projectId}#${prNumber}`. */

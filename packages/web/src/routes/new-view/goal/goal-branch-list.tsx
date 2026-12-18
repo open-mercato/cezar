@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 
 import { ReferenceChip } from '@/components/reference-chip'
-import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
+import { groupGoalBranches, type GoalBranchRow, type ReferenceStatus } from '@open-mercato/cezar-api-client'
 import { isRunActive } from '@/lib/run-status'
 import { TASK_STATE_META } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
@@ -14,111 +14,14 @@ import { useBusyTerminals } from '../task/branch-terminal'
 import { GoalBranchAction } from './goal-branch-action'
 import { GoalBranchMenu, useOpeningPr } from './goal-branch-menu'
 import type { GoalTask } from './goal-data'
-import { isReviewTask } from './goal-panel'
 import { goalPrKey } from './goal-tasks'
-
-const FIX_REVIEW_TITLE_RE = /^fix review\b/i
 
 /** A branch's one name in the new view: its task's title, else the git branch (item-879fef). */
 export function branchTitle(task: { title?: string | undefined; branch?: string | undefined }): string {
   return task.title?.trim() || task.branch || ''
 }
 
-export interface GoalBranchRow {
-  /** Stable key: `${projectId}#${prNumber}` for PR-backed branches, else `${projectId}:${branch}`. */
-  key: string
-  /** Representative implementing task for this branch/PR. */
-  task: GoalTask
-  /** Folded review tasks on the same PR, newest first. */
-  reviews: GoalTask[]
-  /** Every non-archived task folded into this row, newest first. */
-  allTasks: GoalTask[]
-  /** Newest activity across folded tasks, used to sort rows newest first. */
-  lastActivityAt: string
-}
-
-const byNewest = (a: GoalTask, b: GoalTask) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt)
-
-function pickBranchMain(candidates: readonly GoalTask[]): GoalTask | undefined {
-  return (
-    candidates.find((t) => t.hasBranchChanges === true && !FIX_REVIEW_TITLE_RE.test(t.title.trim())) ??
-    candidates.find((t) => t.hasBranchChanges === true) ??
-    candidates.find((t) => t.hasBranchChanges !== false && !FIX_REVIEW_TITLE_RE.test(t.title.trim())) ??
-    candidates.find((t) => t.hasBranchChanges !== false) ??
-    candidates.find((t) => !FIX_REVIEW_TITLE_RE.test(t.title.trim())) ??
-    candidates[0]
-  )
-}
-
-/**
- * Collapses goal tasks into one row per real branch/PR:
- * - Tasks sharing a PR fold into one row led by the implementing task; review tasks fold under it.
- * - Review-only PRs (no implementing branch with changes) are omitted.
- * - Tasks without a PR appear only when their branch has changes (commits ahead of its base or
- *   uncommitted work): a running task with none yet shows only as its message's chip.
- * - A dispatched child (`leadRunId`) never makes a row: it folds into its lead's row.
- */
-export function groupGoalBranches(tasks: readonly GoalTask[]): GoalBranchRow[] {
-  const byPr = new Map<string, GoalTask[]>()
-  const byBranch = new Map<string, GoalTask[]>()
-  const children: GoalTask[] = []
-  for (const task of tasks) {
-    if (task.archived) continue
-    if (task.leadRunId) {
-      children.push(task)
-      continue
-    }
-    if (task.prNumber !== undefined) {
-      const prKey = goalPrKey(task)
-      const bucket = byPr.get(prKey)
-      if (bucket) bucket.push(task)
-      else byPr.set(prKey, [task])
-    } else if (task.branch) {
-      const branchKey = `${task.projectId}:${task.branch}`
-      const bucket = byBranch.get(branchKey)
-      if (bucket) bucket.push(task)
-      else byBranch.set(branchKey, [task])
-    }
-  }
-
-  const rows: GoalBranchRow[] = []
-  for (const [prKey, bucket] of byPr) {
-    const sorted = [...bucket].sort(byNewest)
-    const nonReviewWithBranch = sorted.filter((t) => Boolean(t.branch) && !isReviewTask(t))
-    const reviews = sorted.filter((t) => isReviewTask(t))
-    const main =
-      pickBranchMain(nonReviewWithBranch) ??
-      reviews.find((t) => Boolean(t.branch) && t.hasBranchChanges === true)
-    if (!main) continue
-    rows.push({
-      key: prKey,
-      task: main,
-      reviews: reviews.filter((t) => t.runId !== main.runId || t.projectId !== main.projectId),
-      allTasks: sorted,
-      lastActivityAt: sorted[0]!.lastActivityAt,
-    })
-  }
-
-  for (const [branchKey, bucket] of byBranch) {
-    const sorted = [...bucket].sort(byNewest)
-    const eligible = sorted.filter((t) => t.hasBranchChanges === true)
-    const main = pickBranchMain(eligible)
-    if (!main) continue
-    rows.push({
-      key: branchKey,
-      task: main,
-      reviews: [],
-      allTasks: sorted,
-      lastActivityAt: sorted[0]!.lastActivityAt,
-    })
-  }
-
-  for (const child of children) {
-    const lead = rows.find((row) => row.allTasks.some((t) => t.projectId === child.projectId && t.runId === child.leadRunId))
-    if (lead) lead.allTasks = [...lead.allTasks, child]
-  }
-  return rows.sort((a, b) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt))
-}
+export { groupGoalBranches, type GoalBranchRow }
 
 const LIVE_STATES = new Set<GoalTask['taskState']>(['queued', 'in_progress', 'waiting_on_you'])
 

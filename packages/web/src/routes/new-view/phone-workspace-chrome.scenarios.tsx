@@ -49,7 +49,7 @@ function indexOf(data: Data): WorkspaceIndex {
     id: GOAL, managerId: WS, title: data.goalTitle, kind: 'once', status: 'active', taskRefs: [], routineRefs: [], createdAt: ago(9000), updatedAt: ago(30),
     taskCount: 0, activeTaskCount: 0, waitingTaskCount: 0, routineCount: 0, memoryCount: 0, effectiveMergeProposals: 'off',
   } as unknown as GoalSummary
-  return { workspaces: [workspace], goals: new Map([[WS, [goal]]]), routines: new Map(), checklistTasks: new Map([[WS, { [GOAL]: Array.from({ length: data.branches }, (_, n): GoalTaskEntry => ({
+  return { workspaces: [workspace], goals: new Map([[WS, [goal]]]), routines: new Map(), goalTasks: new Map([[WS, { [GOAL]: Array.from({ length: data.branches }, (_, n): GoalTaskEntry => ({
     projectId: 'acme-widget', runId: `branch-${n}`, linkedAt: ago(60), title: `Branch ${n + 1}`, status: 'review', taskState: 'done',
     workflow: 'quick-task', branch: `cez/design-${n}`, hasBranchChanges: true, lastActivityAt: ago(20), createdAt: ago(60),
   })) }]]), loading: false, confirmedEmpty: false }

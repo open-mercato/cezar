@@ -41,7 +41,7 @@ vi.mock('@/lib/task-state', () => ({ taskState: (run: { state: string }) => run.
 vi.mock('@/api/host-usage', () => ({ useHostTransport: () => 'remote' }))
 vi.mock('@/components/theme-toggle', () => ({ ThemeToggle: () => null }))
 vi.mock('@/api/phones', () => ({ usePhones: () => ({ data: undefined }) }))
-vi.mock('./for-you', () => ({ useForYou: () => ({ decide: [], tryIt: [], count: 8, loading: false, error: null }) }))
+vi.mock('./for-you', () => ({ useForYou: () => ({ items: [], doneToday: 0, count: 8, loading: false, error: null }) }))
 vi.mock('./add-repo', () => ({ AddRepoMenu: ({ trigger }: { trigger: ReactNode }) => trigger }))
 vi.mock('./view-preference', () => ({ useSwitchView: () => mocks.switchView }))
 vi.mock('./phone-say', () => ({
