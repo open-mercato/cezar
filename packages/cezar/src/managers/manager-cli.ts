@@ -223,8 +223,9 @@ Starts a task.
   --effort <e>       ${EFFORTS.join(' | ')}; refused when the runner or model has no such level
   --dispatch         start it as the root of a dispatch tree, only for work worth splitting;
                      ignored in a trunk-based project, whose tasks work in its checkout
-  --pr <n>           the task is about pull request n: continue its open review task (review workflow)
-                     or fix task instead of starting a duplicate. Without it only a title or first line
+  --pr <n>           the task is about pull request n: continue its open review task (review workflow,
+                     read-only manager, or a title/first line that reviews) or else its fix task instead
+                     of starting a duplicate. Without it only a title or first line
                      acting on a PR (a PR URL, "fix findings on PR #n") does that; a number in the brief does not.
                      A merged or closed PR never continues a task. The output says "continued:" when it did.
   --new              always start a fresh task, never continue an existing one${GOAL_HELP}${CONTENT_HELP}`,
