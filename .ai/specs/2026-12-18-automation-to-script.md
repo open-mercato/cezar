@@ -38,6 +38,11 @@ click a card in the goal panel's Routines dock, and over the Routines page (`rou
 goal panel (right) › Routines → routine card → sheet › Cost. The sidebar's **Routines** entry counts
 routines that need you ("2 to look at"), and a goal with one gets the attention dot.
 
+Until there is something to review, the Cost section stays quiet. It is one line of facts
+(*"400 k tokens this week · 39 k a run · nothing to do in 70 % of runs"*) and a text link,
+**Make cheaper…**. The link opens an inline note with the one-time cost and a small **Start**.
+Nothing draws attention until a proposal is ready. Only then does the section get its outlined box.
+
 | Entry point | When it shows |
 | --- | --- |
 | Goal panel, routine row › More › **Make cheaper** | Every schedule routine with an agent prompt. Also manager jobs. A job converts into a scheduled script routine under the same goal, and the job is paused on apply |

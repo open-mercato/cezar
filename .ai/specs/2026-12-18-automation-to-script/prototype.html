@@ -140,6 +140,10 @@ label.check{display:flex;gap:8px;align-items:flex-start;margin-top:10px;color:va
 .costbox{border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin:14px 0 4px}
 .costbox.attn{border-color:var(--primary)}
 .thread .banner{margin:0 0 4px}
+.costline{display:flex;align-items:baseline;gap:8px}
+.link.quiet{color:var(--muted)}.link.quiet:hover{color:var(--fg);text-decoration:underline}
+.confirm{display:flex;align-items:center;gap:10px;margin-top:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--raised)}
+.btn.sm{padding:2px 10px;font-size:12px}
 </style>
 </head>
 <body>
@@ -287,6 +291,7 @@ function onProposal(x) {
 }
 function startConvert(id, from) {
   const s = st(id); const x = BY[id]
+  s.confirm = false
   Object.assign(s, { status:'analysing', startedAt:Date.now(), replay:null, useGate:false, dismissed:true })
   if (from === 'chat' && x.goal) {
     S.chat[x.goal].push({ who:'user', text:`Make “${x.name}” cheaper.` })
@@ -416,10 +421,10 @@ function costPanel(x) {
   if (s.status === 'waitfile' || s.status === 'approve') return approvalView(x)
   if (s.status === 'applied') return savingsView(x)
   const ns = nothingShare(x)
-  return `${s.status === 'reverted' ? `<div class="banner">Back on the agent version. While converted it saved ~${k(s.revertedSaved)} tokens. The converted version is kept in the routine's history.</div>` : ''}
-    <div class="stats"><div><span>Tokens this week</span><b class="big">${k(weekTokens(x))}</b></div><div><span>Per run</span><b class="big">${k(x.p.now)}</b></div>${ns !== null ? `<div><span>Found nothing to do</span><b class="big">${ns} %</b></div>` : ''}</div>
-    <p>${x.kind === 'github' ? 'Issue polls cannot run a script yet. A converter can still cut the prompt.' : 'A converter task reads the last runs and proposes a cheaper version: a script, a script that checks first, or a slimmer prompt. Nothing changes until you apply it.'}</p>
-    <div class="actions"><button class="btn primary" data-act="convert" data-id="${x.id}">${x.kind === 'github' ? 'Make the prompt cheaper' : 'Make cheaper'}</button><span class="meta">One-time cost ≈ ${k(x.p.converter)} tokens</span></div>`
+  const label = x.kind === 'github' ? 'Make the prompt cheaper…' : 'Make cheaper…'
+  return `${s.status === 'reverted' ? `<div class="meta" style="margin-bottom:4px">Back on the agent version. While converted it saved ~${k(s.revertedSaved)} tokens.</div>` : ''}
+    <div class="costline"><span class="meta">${k(weekTokens(x))} tokens this week · ${k(x.p.now)} a run${ns ? ` · nothing to do in ${ns} % of runs` : ''}</span><span class="spacer"></span><button class="link quiet" data-act="askconvert" data-id="${x.id}">${label}</button></div>
+    ${s.confirm ? `<div class="confirm"><span class="meta">${x.kind === 'github' ? 'Issue polls cannot run a script yet, so this only trims the prompt. ' : ''}A converter task reads the last ${x.runs.length || 10} runs and proposes a cheaper version. Nothing changes until you apply it. About ${k(x.p.converter)} tokens, once.</span><span class="spacer"></span><button class="btn sm" data-act="convert" data-id="${x.id}">Start</button><button class="link quiet" data-act="askconvert" data-id="${x.id}">Cancel</button></div>` : ''}`
 }
 
 /* ---------- the real shell: sidebar · goal chat · goal panel · routine sheet ---------- */
@@ -456,10 +461,13 @@ function sheet(x) {
     <table><tbody>${x.runs.map((r) => `<tr><td>${esc(r[0])}</td><td>${esc(r[3] || ACT[r[1]])}<div class="soft">${r[1] === 'nothing' ? 'agent found nothing to do' : 'agent'}</div></td><td class="num">${r[2]} k</td></tr>`).join('')}</tbody></table>`
     : '<p class="meta">Runs since the conversion are summarised in Cost above.</p>'
   let cost
-  if (S.variant === 'A') cost = `<div class="costbox ${needsYou(x) ? 'attn' : ''}"><div class="sec" style="margin-top:0"><b>Cost</b><span class="pill primary">new</span></div>${costPanel(x)}</div>`
+  const idle = s.status === 'agent' || s.status === 'reverted'
+  if (S.variant === 'A') cost = idle
+    ? `<div class="sec" style="margin-top:16px"><b>Cost</b><span class="soft" style="font-size:11px">new</span></div>${costPanel(x)}`
+    : `<div class="costbox ${needsYou(x) ? 'attn' : ''}"><div class="sec" style="margin-top:0"><b>Cost</b><span class="soft" style="font-size:11px">new</span></div>${costPanel(x)}</div>`
   else if (S.variant === 'B') cost = `<div class="costbox"><div class="sec" style="margin-top:0"><b>Cost</b><span class="pill primary">new · B</span></div><p class="meta" style="margin:0">${k(weekTokens(x))} tokens this week. ${['analysing', 'proposal', 'approve', 'waitfile'].includes(s.status) ? 'The proposal is in the goal chat.' : 'Make cheaper asks the goal’s manager in the chat.'}</p>
-    <div class="actions" style="margin-top:8px">${['analysing', 'proposal', 'approve', 'waitfile'].includes(s.status) ? `<button class="btn" data-act="closesheet">Show in chat</button>` : s.status === 'applied' ? `<span class="meta">Saved ~${k(saved(x))} tokens</span><button class="ghost" data-act="revert" data-id="${x.id}">Revert</button>` : `<button class="btn primary" data-act="convert" data-id="${x.id}">Make cheaper</button>`}</div></div>`
-  else cost = `<div class="costbox"><div class="sec" style="margin-top:0"><b>Cost</b><span class="pill primary">new · C</span></div><p class="meta" style="margin:0">${k(weekTokens(x))} tokens this week. Ranked in the savings review on the Routines page.</p><div class="actions" style="margin-top:8px"><button class="btn" data-act="modal" data-id="${x.id}">${s.status === 'applied' ? 'Open' : s.status === 'proposal' ? 'Review' : 'Convert'}</button></div></div>`
+    <div class="actions" style="margin-top:8px">${['analysing', 'proposal', 'approve', 'waitfile'].includes(s.status) ? `<button class="btn" data-act="closesheet">Show in chat</button>` : s.status === 'applied' ? `<span class="meta">Saved ~${k(saved(x))} tokens</span><button class="ghost" data-act="revert" data-id="${x.id}">Revert</button>` : `<button class="link quiet" data-act="convert" data-id="${x.id}">Make cheaper…</button>`}</div></div>`
+  else cost = `<div class="costbox"><div class="sec" style="margin-top:0"><b>Cost</b><span class="pill primary">new · C</span></div><p class="meta" style="margin:0">${k(weekTokens(x))} tokens this week. Ranked in the savings review on the Routines page.</p><div class="actions" style="margin-top:6px"><button class="link quiet" data-act="modal" data-id="${x.id}">${s.status === 'applied' ? 'Open' : s.status === 'proposal' ? 'Review' : 'Convert…'}</button></div></div>`
   const owner = x.kind === 'job' ? 'a manager job' : `the ${x.projects[0]} project · an automation`
   return `<aside class="sheet" aria-label="Routine"><div style="display:flex"><div class="eyebrow" style="flex:1">Routine</div><button class="icon" data-act="closesheet" aria-label="Close">×</button></div>
     <h1 style="font-size:20px;margin-top:4px">${esc(x.name)}</h1>
@@ -562,6 +570,7 @@ document.addEventListener('click', (e) => {
     case 'menu': menu = menu === id ? null : id; break
     case 'theme': S.theme = { system:'dark', dark:'light', light:'system' }[S.theme]; break
     case 'reset': if (confirm('Reset the prototype to its starting state?')) { S = fresh() } break
+    case 'askconvert': s.confirm = !s.confirm; break
     case 'dismiss': s.dismissed = true; toast('Hidden for 30 days'); break
     case 'convert':
       if (S.variant === 'B') { if (!x.goal) { toast('No goal, so no goal chat: the gap in variant B'); break } S.view = 'goal'; S.goal = x.goal; S.sheet = null; S.scrollEnd = true; startConvert(id, 'chat') }
