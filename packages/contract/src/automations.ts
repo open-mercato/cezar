@@ -383,6 +383,12 @@ export type AutomationsResponse = z.infer<typeof automationsResponseSchema>;
 export const automationResponseSchema = z.object({ automation: automationDefinitionSchema });
 export type AutomationResponse = z.infer<typeof automationResponseSchema>;
 
+export const automationProposalApplyResponseSchema = z.object({
+  automation: automationDefinitionSchema,
+  needsApproval: z.boolean(),
+});
+export type AutomationProposalApplyResponse = z.infer<typeof automationProposalApplyResponseSchema>;
+
 /** `GET /automations/:id` — one definition with its state and the most recent log row. */
 export const automationDetailResponseSchema = z.object({
   automation: automationDefinitionSchema,

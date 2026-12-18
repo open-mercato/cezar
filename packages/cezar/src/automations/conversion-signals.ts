@@ -43,7 +43,7 @@ export function extractRunCommands(events: readonly RunEvent[], maxLines = 200):
   const commands: string[] = [];
   for (const event of events) {
     if (commands.length >= maxLines) break;
-    if (event.type !== 'tool_call') continue;
+    if (event.type !== 'tool-call') continue;
     const tool = String(event.tool ?? '').toLowerCase();
     const input = event.input;
     if (tool === 'bash' || tool === 'shell' || tool === 'run_command' || tool === 'exec') {
@@ -132,18 +132,21 @@ export function computeAutomationCost(input: ComputeAutomationCostInput): Automa
   // Effective weekly tokens (use 7d actual, or project from sampled runs if 7d window is sparse)
   const effectiveWeeklyTokens = tokensThisWeek > 0 ? tokensThisWeek : Math.round(tokensPerRun * perWeek);
 
-  // Consecutive script failures (after conversion / prepare script)
+  // Consecutive script failures (after conversion / prepare script; stop at appliedAt so Fix script clears old failures)
   let consecutiveScriptFailures = 0;
   let failingSince: string | undefined;
   let lastScriptError: string | undefined;
   if (definition.prepare) {
     for (const row of defLogs) {
       if (!row.script) continue;
+      const rowTs = Date.parse(row.ts);
+      if (Number.isFinite(appliedAtMs) && Number.isFinite(rowTs) && rowTs < appliedAtMs) break;
       if (row.script.verdict === 'failed') {
         consecutiveScriptFailures += 1;
         failingSince = row.ts;
         if (!lastScriptError) {
-          lastScriptError = row.script.stderrTail?.trim().split('\n').at(-1) ?? row.reason ?? `exit code ${row.script.exitCode}`;
+          const tailLine = row.script.stderrTail?.trim().split('\n').at(-1)?.trim();
+          lastScriptError = tailLine || row.reason || `exit code ${row.script.exitCode}`;
         }
       } else {
         break;

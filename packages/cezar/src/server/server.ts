@@ -610,6 +610,7 @@ import {
 } from './static-ui.ts';
 
 export interface ServerDeps {
+  apiUrl?: () => string | undefined;
   /** Register app-owned cleanup for the hosting server lifecycle. */
   onDispose?: (cleanup: () => void) => void;
   repoRoot: string;
@@ -5478,6 +5479,7 @@ export function createAppParts(deps: ServerDeps) {
     launchItem: fanOut.launchItem,
     prepare: createPrepareExecutor({
       root: project.root, dataDir: project.automationStore.dataDir, baseRef: () => scriptBaseRef(project), projectId: project.id,
+      apiUrl: () => deps.apiUrl?.() ?? process.env.CEZ_API_URL,
       resolveProject: fanOut.resolveProject,
     }),
     prepareLifecycle,
@@ -5544,8 +5546,17 @@ export function createAppParts(deps: ServerDeps) {
   const automationsRoutes = new Hono<ProjectApiEnv>()
     .use('/automations', requireAutomations)
     .use('/automations/*', requireAutomations)
+    .use('/automations', async (c, next) => {
+      if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+        if (isConverterRequest(c.get('project'), c.req.header(RUN_HEADER))) {
+          return c.json({ error: CONVERTER_WRITE_REFUSAL }, 409);
+        }
+      }
+      await next();
+    })
     .use('/automations/*', async (c, next) => {
-      if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && !c.req.path.endsWith('/proposal')) {
+      const isProposalPut = c.req.method === 'PUT' && c.req.path.endsWith('/proposal');
+      if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && !isProposalPut) {
         if (isConverterRequest(c.get('project'), c.req.header(RUN_HEADER))) {
           return c.json({ error: CONVERTER_WRITE_REFUSAL }, 409);
         }
@@ -12149,7 +12160,7 @@ export function createAppParts(deps: ServerDeps) {
     app,
     v1,
     workspaceV1,
-    prepareV1: prepareAutomationRoutes(scriptWritesAllowed, scriptBaseRef, prepareLifecycle, automationContextById),
+    prepareV1: prepareAutomationRoutes(scriptWritesAllowed, scriptBaseRef, prepareLifecycle, automationContextById, () => deps.apiUrl?.() ?? process.env.CEZ_API_URL),
     conversionV1: automationConversionRoutes({
       scriptWritesAllowed,
       timeZone: localTimeZone,
@@ -12303,7 +12314,9 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
   let startRoutineChecklist: (() => void) | undefined;
   let diskGuard: DiskGuard | undefined;
   const relay = deps.relay ?? new RelayService();
+  let listeningApiUrl: string | undefined;
   const app = createApp({
+    apiUrl: () => listeningApiUrl ?? process.env.CEZ_API_URL,
     ...deps,
     prepareLifecycle,
     relay,
@@ -12404,6 +12417,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
         launchScheduleItem: fanOut.launchItem,
         prepareSchedule: createPrepareExecutor({
           root: project.root, dataDir: join(project.root, '.ai/cezar'), baseRef: async () => prepareBaseRef(project.root, (await loadConfig(project.root)).baseBranch), projectId,
+          apiUrl: () => listeningApiUrl ?? process.env.CEZ_API_URL,
           resolveProject: fanOut.resolveProject,
         }),
         prepareLifecycle,
@@ -12439,6 +12453,10 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
     }
   });
   server.once('listening', () => {
+    const addr = server.address();
+    if (typeof addr === 'object' && addr && addr.port) {
+      listeningApiUrl = `http://127.0.0.1:${addr.port}`;
+    }
     startRoutineChecklist?.();
     void relay.start();
     // Boot already ran the retention sweep (src/index.ts), so the guard's first pass follows it.

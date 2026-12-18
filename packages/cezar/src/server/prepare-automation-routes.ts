@@ -29,6 +29,7 @@ export function prepareAutomationRoutes(
   lifecycle: PrepareLifecycle,
   /** Another covered project's context, for a routine across projects (spec 2026-12-16 § 5). */
   otherProject: (projectId: string) => Promise<ProjectContext | undefined> = async () => undefined,
+  apiUrl?: () => string | undefined,
 ) {
   return new Hono<{ Variables: { project: ProjectContext } }>()
     // "Try it" (spec 2026-12-15-automation-prepare-scripts): run a prepare command now, show the
@@ -60,6 +61,9 @@ export function prepareAutomationRoutes(
           place = await preparePlace(project.root, dataDir, prepare.cwd, () => scriptBaseRef(project));
           signal.throwIfAborted();
           if (lease && !lease.isValid()) return c.json({ error: 'The script preview lost its execution lease.' }, 409);
+          let reqOrigin: string | undefined;
+          try { reqOrigin = new URL(c.req.url).origin; } catch { /* ignore */ }
+          const resolvedApiUrl = apiUrl?.() ?? process.env.CEZ_API_URL ?? reqOrigin;
           const result = await runPrepareProcess({
             command: prepare.run, cwd: place.dir, timeoutSec, signal,
             env: prepareEnv({
@@ -69,6 +73,7 @@ export function prepareAutomationRoutes(
               lastWorkAt: lastWorkAt ?? state?.lastWorkAt,
               projectDir: project.root, stateDir: scratch.dir,
               projectId: project.id,
+              ...(resolvedApiUrl ? { apiUrl: resolvedApiUrl } : {}),
               ...(replay ? { replay: true } : {}),
             }),
           });

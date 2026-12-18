@@ -96,7 +96,7 @@ export async function runGoalCommand(argv: string[], io: GoalCliIo = defaultIo()
 
     const filtered = Number.isFinite(sinceMs)
       ? tasks.filter((t) => {
-          const ts = Date.parse(String(t.updatedAt ?? t.finishedAt ?? t.startedAt ?? t.createdAt ?? ''));
+          const ts = Date.parse(String(t.lastActivityAt ?? t.updatedAt ?? t.finishedAt ?? t.startedAt ?? t.createdAt ?? ''));
           return Number.isFinite(ts) && ts >= sinceMs;
         })
       : tasks;

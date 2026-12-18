@@ -208,3 +208,18 @@ export const automationProposalApplyInputSchema = z.object({
   applyModel: z.boolean().optional(),
 });
 export type AutomationProposalApplyInput = z.infer<typeof automationProposalApplyInputSchema>;
+
+export const automationProposalPutResponseSchema = z.object({
+  proposal: automationConversionProposalSchema,
+});
+export type AutomationProposalPutResponse = z.infer<typeof automationProposalPutResponseSchema>;
+
+export const automationProposalDeleteResponseSchema = z.object({
+  deleted: z.literal(true),
+});
+export type AutomationProposalDeleteResponse = z.infer<typeof automationProposalDeleteResponseSchema>;
+
+export const automationDismissSuggestionResponseSchema = z.object({
+  dismissedUntil: z.string(),
+});
+export type AutomationDismissSuggestionResponse = z.infer<typeof automationDismissSuggestionResponseSchema>;

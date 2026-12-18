@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { closeSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { Hono } from 'hono';
 import {
   automationConversionProposalInputSchema,
@@ -46,39 +46,68 @@ export interface AutomationConversionRouteDeps {
   resumeManagerJob?: (managerId: string, jobId: string) => Promise<void>;
 }
 
-/** Check if a file path stays inside `root` and return its content/sha256 if present. */
-function inspectScriptFile(
+const SCRIPT_FILE_MAX_BYTES = 64 * 1024;
+
+/** Reject absolute paths, traversal segments, and `.git` segments before touching the filesystem. */
+export function isSafeScriptRelPath(relPath: string): boolean {
+  if (!relPath || isAbsolute(relPath)) return false;
+  const parts = relPath.split(/[/\\]/);
+  return !parts.some((p) => p === '..' || p === '.git');
+}
+
+/**
+ * Safely inspect a script file inside `root`:
+ * - verifies containment with `realpathSync` and rejects `.git` paths;
+ * - opens one fd, checks `fstatSync(fd).isFile()`, and enforces a 64 KB read cap before reading;
+ * - omits `content` (and `sha256`) when `includeContent` is false (e.g. remote mode).
+ */
+export function inspectScriptFile(
   root: string,
   relPath: string,
   branch: string,
-  pr?: { prNumber?: number; prUrl?: string },
+  options: { prNumber?: number; prUrl?: string; includeContent?: boolean } = {},
 ): AutomationConversionScriptFileStatus {
-  const full = resolve(root, relPath);
-  const inside = full === resolve(root) || full.startsWith(resolve(root) + sep);
-  if (inside && existsSync(full)) {
-    try {
-      const content = readFileSync(full, 'utf8');
-      const sha256 = createHash('sha256').update(content).digest('hex');
-      return {
-        path: relPath,
-        branch,
-        content: content.slice(0, 64 * 1024),
-        sha256,
-        landed: true,
-        ...(pr?.prNumber ? { prNumber: pr.prNumber } : {}),
-        ...(pr?.prUrl ? { prUrl: pr.prUrl } : {}),
-      };
-    } catch {
-      // fall through as not landed
-    }
-  }
-  return {
+  const base: AutomationConversionScriptFileStatus = {
     path: relPath,
     branch,
     landed: false,
-    ...(pr?.prNumber ? { prNumber: pr.prNumber } : {}),
-    ...(pr?.prUrl ? { prUrl: pr.prUrl } : {}),
+    ...(options.prNumber ? { prNumber: options.prNumber } : {}),
+    ...(options.prUrl ? { prUrl: options.prUrl } : {}),
   };
+  if (!isSafeScriptRelPath(relPath)) return base;
+  try {
+    const realRoot = realpathSync(root);
+    const realFile = realpathSync(resolve(realRoot, relPath));
+    if (!realFile.startsWith(realRoot + sep)) return base;
+    if (relative(realRoot, realFile).split(sep).includes('.git')) return base;
+    const fd = openSync(realFile, 'r');
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.size > SCRIPT_FILE_MAX_BYTES) return base;
+      if (options.includeContent === false) {
+        return { ...base, landed: true };
+      }
+      const buf = Buffer.alloc(stat.size);
+      let offset = 0;
+      while (offset < stat.size) {
+        const bytesRead = readSync(fd, buf, offset, stat.size - offset, offset);
+        if (bytesRead <= 0) break;
+        offset += bytesRead;
+      }
+      const slice = buf.subarray(0, offset);
+      const sha256 = createHash('sha256').update(slice).digest('hex');
+      return {
+        ...base,
+        landed: true,
+        content: slice.toString('utf8'),
+        sha256,
+      };
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return base;
+  }
 }
 
 /** Returns true if the request carries `x-cez-run` for a converter run in this project. */
@@ -139,10 +168,12 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       }
 
       const converterRun = proposal ? project.store.getRun(proposal.converterRunId) : undefined;
+      const includeContent = deps.scriptWritesAllowed();
       const scriptFilesStatus: AutomationConversionScriptFileStatus[] = (proposal?.scriptFiles ?? []).map((file) =>
         inspectScriptFile(project.root, file.path, file.branch, {
           ...(converterRun?.prNumber ? { prNumber: converterRun.prNumber } : {}),
           ...(converterRun?.pullRequestUrl ? { prUrl: converterRun.pullRequestUrl } : {}),
+          includeContent,
         }),
       );
 
@@ -259,6 +290,15 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       if (automation.kind !== 'schedule' && (body.choice === 'script' || body.choice === 'gate' || body.change?.prepare)) {
         return c.json({ error: 'GitHub and tracker polls only support prompt trims or keep.' }, 400);
       }
+      if (body.scriptFiles?.length) {
+        if (!deps.scriptWritesAllowed()) {
+          return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+        }
+        const unsafe = body.scriptFiles.find((f) => !isSafeScriptRelPath(f.path));
+        if (unsafe) {
+          return c.json({ error: `Invalid script file path "${unsafe.path}".` }, 400);
+        }
+      }
       if (body.change?.prepare?.env) {
         const badKey = Object.keys(body.change.prepare.env).find((key) => isCredentialName(key));
         if (badKey) {
@@ -301,7 +341,6 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
     })
 
     .post('/automations/:id/proposal/apply', jsonZodValidator(automationProposalApplyInputSchema), async (c) => {
-      if (!deps.scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
       const project = c.get('project');
       if (fromAgent(c.req.header(AGENT_HEADER)) || isConverterRequest(project, c.req.header(RUN_HEADER))) {
         return c.json({ error: CONVERSION_AGENT_REFUSAL }, 409);
@@ -323,18 +362,21 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         return c.json({ error: 'This proposal recommends keeping the routine as is.' }, 400);
       }
 
+      const effectiveChoice = body.useGate && proposal.choice === 'script' ? 'gate' : proposal.choice;
+      const isScriptChange = effectiveChoice === 'script' || effectiveChoice === 'gate';
+      if (isScriptChange && !deps.scriptWritesAllowed()) {
+        return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      }
+      if (isScriptChange && !proposal.change?.prepare) {
+        return c.json({ error: 'The proposal does not include a prepare script.' }, 400);
+      }
+
       // If the proposal references repo script files, they must be present in the checkout so approval can pin them.
       if (proposal.scriptFiles?.length) {
-        const missing = proposal.scriptFiles.filter((file) => !inspectScriptFile(project.root, file.path, file.branch).landed);
+        const missing = proposal.scriptFiles.filter((file) => !inspectScriptFile(project.root, file.path, file.branch, { includeContent: false }).landed);
         if (missing.length) {
           return c.json({ error: `Waiting for ${missing[0]!.path} to land in the repository before applying.` }, 409);
         }
-      }
-
-      const effectiveChoice = body.useGate && proposal.choice === 'script' ? 'gate' : proposal.choice;
-      const isScriptChange = effectiveChoice === 'script' || effectiveChoice === 'gate';
-      if (isScriptChange && !proposal.change?.prepare) {
-        return c.json({ error: 'The proposal does not include a prepare script.' }, 400);
       }
 
       const nextPrepare = isScriptChange

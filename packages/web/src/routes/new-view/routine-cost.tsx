@@ -212,7 +212,7 @@ function TokenTrendChart({
         </div>
       </div>
       <div className="relative flex h-24 items-end gap-0.5 border-b border-border pt-4">
-        <span className="pointer-events-none absolute top-0 left-0 text-[10px] text-soft-foreground tabular-nums">
+        <span className="pointer-events-none absolute top-0 left-0 text-micro text-soft-foreground tabular-nums">
           {formatTokensK(max)}
         </span>
         {before.map((pt, idx) => (
@@ -241,7 +241,7 @@ function TokenTrendChart({
           <span className="flex-1 self-center text-center text-xs text-muted-foreground">fills in as it runs</span>
         )}
       </div>
-      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+      <div className="flex items-center justify-between text-micro text-muted-foreground">
         <span>Agent version</span>
         <span>
           {appliedChoice ? AUTOMATION_CONVERSION_CHOICE_LABELS[appliedChoice] : 'Converted'}
@@ -389,15 +389,15 @@ function ProposalReview({
         <h5 className="text-xs font-semibold text-foreground">What changes</h5>
         <div className="flex flex-col gap-2">
           <div>
-            <span className="block text-[11px] font-medium uppercase tracking-wider text-soft-foreground">Now · agent prompt</span>
+            <span className="eyebrow block text-soft-foreground">Now · agent prompt</span>
             <pre className="mt-1 max-h-36 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">{currentPrompt}</pre>
           </div>
           {proposal.change?.prepare ? (
             <div>
               <div className="flex items-center gap-2">
-                <span className="text-[11px] font-medium uppercase tracking-wider text-soft-foreground">Script</span>
+                <span className="eyebrow text-soft-foreground">Script</span>
                 {proposal.sideEffects ? (
-                  <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] text-warning">changes things · honours CEZ_REPLAY</span>
+                  <span className="rounded-full bg-warning/15 px-2 py-0.5 text-micro text-warning">changes things · honours CEZ_REPLAY</span>
                 ) : null}
               </div>
               <pre data-slot="proposal-script-full" className="mt-1 max-h-48 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">
@@ -431,8 +431,8 @@ function ProposalReview({
           ) : null}
           {proposal.change?.prompt ? (
             <div>
-              <span className="block text-[11px] font-medium uppercase tracking-wider text-soft-foreground">
-                {proposal.choice === 'script' ? 'Fallback prompt (on failure)' : 'New prompt'}
+              <span className="eyebrow block text-soft-foreground">
+                {proposal.choice === 'script' ? 'Fallback prompt · on failure' : 'New prompt'}
               </span>
               <pre className="mt-1 max-h-36 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">{proposal.change.prompt}</pre>
             </div>
@@ -826,12 +826,12 @@ export function RoutineCostSection({
             <div className="mt-2 flex flex-col gap-2">
               {currentPrepareRun ? (
                 <div>
-                  <span className="block text-[11px] uppercase tracking-wider text-soft-foreground">Script</span>
+                  <span className="eyebrow block text-soft-foreground">Script</span>
                   <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">{currentPrepareRun}</pre>
                 </div>
               ) : null}
               <div>
-                <span className="block text-[11px] uppercase tracking-wider text-soft-foreground">Prompt</span>
+                <span className="eyebrow block text-soft-foreground">Prompt</span>
                 <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">{currentPrompt}</pre>
               </div>
             </div>

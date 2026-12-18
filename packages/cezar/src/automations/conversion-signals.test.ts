@@ -6,7 +6,7 @@ import type { AutomationConversionProposal } from '@open-mercato/cezar-contract'
 import type { RunRecord } from '../runs/store.ts';
 import type { AutomationDefinition, AutomationLogRecord } from './types.ts';
 import { AutomationConversionStore } from './conversion-store.ts';
-import { computeAutomationCost, SIGNAL_MIN_TOKENS_PER_WEEK } from './conversion-signals.ts';
+import { computeAutomationCost, extractRunCommands, SIGNAL_MIN_TOKENS_PER_WEEK } from './conversion-signals.ts';
 import { buildConverterPrompt } from './conversion-prompt.ts';
 import { prepareEnv } from './prepare.ts';
 
@@ -175,6 +175,63 @@ describe('computeAutomationCost', () => {
     expect(cost.lastScriptError).toBe('HTTP 401');
     expect(cost.trend.runs.filter((p) => !p.postConversion)).toHaveLength(1);
     expect(cost.trend.runs.filter((p) => p.postConversion && p.failed)).toHaveLength(3);
+  });
+
+  it('stops counting consecutiveScriptFailures at conversion.appliedAt and falls back when stderrTail is whitespace', () => {
+    const def = baseDefinition({
+      prepare: { run: 'sh check.sh', agentWhen: 'failure' },
+      conversion: {
+        previous: { prompt: 'Old prompt' },
+        appliedAt: '2026-12-16T12:00:00.000Z',
+        appliedRevision: 4,
+        choice: 'script',
+        proposalRunId: 'conv-fix',
+      },
+    });
+    const logs = [
+      makeLog(1, '2026-12-14T03:00:00.000Z', undefined, 'failed', { script: { verdict: 'failed', exitCode: 1, durationMs: 50, stderrTail: 'old err 1' } }),
+      makeLog(2, '2026-12-15T03:00:00.000Z', undefined, 'failed', { script: { verdict: 'failed', exitCode: 1, durationMs: 50, stderrTail: 'old err 2' } }),
+      makeLog(3, '2026-12-16T03:00:00.000Z', undefined, 'failed', { script: { verdict: 'failed', exitCode: 1, durationMs: 50, stderrTail: 'old err 3' } }),
+      makeLog(4, '2026-12-17T03:00:00.000Z', undefined, 'failed', { reason: 'script exited non-zero', script: { verdict: 'failed', exitCode: 2, durationMs: 50, stderrTail: '   \n  ' } }),
+    ];
+    const cost = computeAutomationCost({ definition: def, logs, runs: [], now, timeZone: 'UTC' });
+    expect(cost.consecutiveScriptFailures).toBe(1);
+    expect(cost.lastScriptError).toBe('script exited non-zero');
+  });
+
+  it('extracts commands from hyphenated tool-call events and fires repeated-collection and mechanical-outcome signals', () => {
+    const events = [
+      { type: 'tool-call', id: '1', tool: 'Bash', input: { command: 'npm outdated --json\necho done' } },
+      { type: 'tool-call', id: '2', tool: 'Bash', input: { command: 'git status' } },
+    ] as any;
+    expect(extractRunCommands(events)).toEqual(['npm outdated --json', 'git status']);
+
+    const def = baseDefinition();
+    const runs = [
+      makeRun('r1', 30_000, 'Opened PR 1', '2026-12-15T03:00:00.000Z'),
+      makeRun('r2', 30_000, 'Opened PR 2', '2026-12-16T03:00:00.000Z'),
+      makeRun('r3', 30_000, 'Opened PR 3', '2026-12-17T03:00:00.000Z'),
+    ];
+    const logs = [
+      makeLog(1, '2026-12-15T03:00:00.000Z', 'r1'),
+      makeLog(2, '2026-12-16T03:00:00.000Z', 'r2'),
+      makeLog(3, '2026-12-17T03:00:00.000Z', 'r3'),
+    ];
+    const repeatedCmds = new Map([
+      ['r1', ['npm outdated --json', 'gh pr create']],
+      ['r2', ['npm outdated --json', 'gh pr create']],
+      ['r3', ['npm outdated --json', 'gh pr create']],
+    ]);
+    const cost1 = computeAutomationCost({ definition: def, logs, runs, commandsByRunId: repeatedCmds, now, timeZone: 'UTC' });
+    expect(cost1.signal?.kind).toBe('repeated-collection');
+
+    const mechCmds = new Map([
+      ['r1', ['custom-sync --apply', 'notify-team']],
+      ['r2', ['custom-sync --apply', 'notify-team']],
+      ['r3', ['custom-sync --apply', 'notify-team']],
+    ]);
+    const cost2 = computeAutomationCost({ definition: def, logs, runs, commandsByRunId: mechCmds, now, timeZone: 'UTC' });
+    expect(cost2.signal?.kind).toBe('mechanical-outcome');
   });
 });
 

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { AUTOMATION_ACTIONS, AUTOMATION_DEFINITIONS, definitionRows } from '../automations/store.ts';
 import { routineSteps, settleDeclaredOnDonePrs } from './goal-routine-settle.ts';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   deriveTaskState,
   goalChecklistOutcome,
@@ -39,6 +39,7 @@ import {
 } from '../automations/types.ts';
 import { AutomationConversionStore } from '../automations/conversion-store.ts';
 import { computeAutomationCost } from '../automations/conversion-signals.ts';
+import { inspectScriptFile } from '../server/automation-conversion-routes.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import { jobIsScheduled, scheduledJobBase, scheduledJobDueAt } from './job-schedule.ts';
 import type { RunRecord } from '../runs/store.ts';
@@ -64,6 +65,7 @@ const PR_URL_NUMBER_RE = /\/pull\/(\d+)(?:[/?#]|$)/;
 
 export interface ProjectRoutineSource {
   projectId: string;
+  root?: string;
   dataDir: string;
   runs: RunRecord[];
 }
@@ -684,7 +686,13 @@ export function buildWorkspaceRoutines(params: {
       const analysingNow = Boolean(activeConv && (!activeRun || (activeRun.status !== 'done' && activeRun.status !== 'failed' && activeRun.status !== 'cancelled')));
       let convStatus: RoutineConversionSummary['status'] = 'idle';
       if (analysingNow) convStatus = 'analysing';
-      else if (proposal) convStatus = proposal.scriptFiles?.length ? 'waitfile' : 'proposal';
+      else if (proposal) {
+        const projectRoot = project.root ?? dirname(dirname(project.dataDir));
+        const hasUnlanded = Boolean(
+          proposal.scriptFiles?.some((f) => !inspectScriptFile(projectRoot, f.path, f.branch, { includeContent: false }).landed),
+        );
+        convStatus = hasUnlanded ? 'waitfile' : 'proposal';
+      }
       else if (def.conversion && !def.conversion.revertedAt) convStatus = 'applied';
       else if (def.conversion?.revertedAt) convStatus = 'reverted';
 
