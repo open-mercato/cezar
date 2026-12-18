@@ -684,7 +684,7 @@ export function buildWorkspaceRoutines(params: {
       const proposal = convSnap.proposals[def.id];
       const activeConv = convSnap.activeConverters[def.id];
       const activeRun = activeConv ? runById.get(activeConv.runId) : undefined;
-      const analysingNow = Boolean(activeConv && (!activeRun || (activeRun.status !== 'done' && activeRun.status !== 'failed' && activeRun.status !== 'cancelled')));
+      const analysingNow = Boolean(activeConv && (!activeRun || (activeRun.status !== 'review' && activeRun.status !== 'done' && activeRun.status !== 'failed' && activeRun.status !== 'cancelled')));
       let convStatus: RoutineConversionSummary['status'] = 'idle';
       if (analysingNow) convStatus = 'analysing';
       else if (proposal) {

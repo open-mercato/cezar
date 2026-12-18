@@ -44,9 +44,10 @@ export interface AutomationConversionRouteDeps {
   resumeManagerJob?: (managerId: string, jobId: string) => Promise<void>;
 }
 
+/** A converter parked at the review gate is finished too: it proposes or it never will. */
 function isTerminalRun(project: ProjectContext, runId: string): boolean {
   const status = project.store.getRun(runId)?.status;
-  return status === 'done' || status === 'failed' || status === 'cancelled';
+  return status === 'review' || status === 'done' || status === 'failed' || status === 'cancelled';
 }
 
 /** Returns true if the request carries `x-cez-run` for a converter run in this project. */
@@ -140,7 +141,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
       const running = conversionStore.getActiveConverter(id);
       if (running && project.store.getRun(running.runId) && !isTerminalRun(project, running.runId)) {
-        return c.json({ error: 'A converter task is already looking at this routine.' }, 409);
+        return c.json({ error: `A converter task (${running.runId}) is already looking at this routine. Cancel it to start another.` }, 409);
       }
       const logs = project.automationStore.logs({ automationId: id, limit: 60 });
       const now = Date.now();

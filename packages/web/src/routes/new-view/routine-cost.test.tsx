@@ -221,6 +221,26 @@ describe('RoutineCostSection', () => {
     expect(screen.getByText('Tokens per week')).toBeTruthy()
   })
 
+  it('offers Revert on a remote cockpit only for a trim that has no script', () => {
+    const applied = (choice: 'trim' | 'script'): AutomationProposalResponse => ({
+      proposal: null,
+      analysing: null,
+      scriptFilesStatus: [],
+      cost: baseCost(),
+      conversion: { previous: { prompt: 'Original prompt' }, appliedAt: '2026-12-14T00:00:00.000Z', appliedRevision: 2, choice, proposalRunId: 'conv-1' },
+      stale: false,
+    })
+    const { unmount } = wrap(
+      <RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts={false} currentPrompt="Short prompt" initialData={applied('trim')} />,
+    )
+    expect(screen.getByRole('button', { name: 'Revert to agent version' })).toBeTruthy()
+    unmount()
+    wrap(
+      <RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts={false} currentPrompt="Gate prompt" currentPrepareRun="sh check.sh" initialData={applied('script')} />,
+    )
+    expect(screen.queryByRole('button', { name: 'Revert to agent version' })).toBeNull()
+  })
+
   it('counts ready proposals and failing scripts in needItems for the sidebar badge', () => {
     const withProposal = makeRoutine({
       id: 'r-prop',

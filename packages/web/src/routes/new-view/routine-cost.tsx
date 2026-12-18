@@ -735,6 +735,8 @@ export function RoutineCostSection({
   const isFailing = isApplied && cost.consecutiveScriptFailures >= 3
   const needsAttention = Boolean((proposal && proposal.choice !== 'keep') || isFailing || scriptFilesStatus.some((f) => !f.landed))
   const isPoll = source.automationKind !== 'schedule'
+  // Mirrors the server: only a revert that touches a prepare script needs the local cockpit.
+  const canRevert = canEditScripts || (conversion?.choice === 'trim' && !currentPrepareRun)
   const busy = startMutation.isPending || applyMutation.isPending || discardMutation.isPending || revertMutation.isPending
 
   return (
@@ -794,7 +796,7 @@ export function RoutineCostSection({
                 <Button size="sm" variant="primary" disabled={busy} onClick={() => startMutation.mutate({ fixFailures: true })}>
                   Fix script
                 </Button>
-                <Button size="sm" variant="outline" disabled={busy || !canEditScripts} onClick={() => revertMutation.mutate()}>
+                <Button size="sm" variant="outline" disabled={busy || !canRevert} onClick={() => revertMutation.mutate()}>
                   Revert to agent version
                 </Button>
               </div>
@@ -807,7 +809,7 @@ export function RoutineCostSection({
             appliedAt={conversion?.appliedAt}
           />
 
-          {!isFailing && canEditScripts ? (
+          {!isFailing && canRevert ? (
             <div>
               <button
                 type="button"

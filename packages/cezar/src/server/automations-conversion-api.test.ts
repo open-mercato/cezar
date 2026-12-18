@@ -358,7 +358,11 @@ describe('automation API — conversion to script', () => {
     // A second start while that converter is still running is refused, not a second paid run
     const again = await apiRequest(server, `/api/v1/automations/${created.id}/convert`, json({}));
     expect(again.status).toBe(409);
-    store.updateRun(convBody.runId, { status: 'done' });
+    // A converter parked at the review gate without proposing no longer blocks a new start
+    store.updateRun(convBody.runId, { status: 'review' });
+    const afterReview = await apiRequest(server, `/api/v1/automations/${created.id}/convert`, json({}));
+    expect(afterReview.status).toBe(201);
+    store.updateRun(((await afterReview.json()) as any).runId, { status: 'done' });
 
     // DELETE /proposal on a `keep` proposal sets 90-day dismissal
     await apiRequest(server, `/api/v1/automations/${created.id}/proposal`, json(sampleProposal(created.id, enabled.revision, { choice: 'keep', change: undefined }), 'PUT'));
@@ -420,6 +424,16 @@ describe('automation API — conversion to script', () => {
     expect(gated.automation.prepare.agentWhen).toBe('always');
     expect(gated.automation.task.prompt).toBe('Gate prompt with {{script.output}}');
     expect(gated.automation.conversion.choice).toBe('gate');
+
+    // Reverting a script conversion still needs the local cockpit
+    process.env.CEZ_REMOTE = '1';
+    const remoteScriptRevert = await apiRequest(
+      createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle }),
+      `/api/v1/automations/${created.id}/revert`,
+      { method: 'POST' },
+    );
+    expect(remoteScriptRevert.status).toBe(409);
+    delete process.env.CEZ_REMOTE;
   });
 
   it('transitions routine read model from waitfile to proposal once script file lands', async () => {
