@@ -12135,7 +12135,9 @@ export function createAppParts(deps: ServerDeps) {
   // Scoped first, then the unscoped alias bound to the boot project. The paths are disjoint (no
   // route starts with `/p/`), so order between the two never decides a match — but the SPA
   // catch-all below must still come last. `route()` re-registers the sub-app's routes under
-  // each prefix, handlers shared, internal order preserved.
+  // each prefix, handlers shared, internal order preserved. The scope resolvers are NOT
+  // disjoint: the unscoped `use('*')` also matches `/p/…`, so a family mounted after both
+  // (prepareV1) relies on `resolveProjectScope` keeping an already-bound project.
   //
   // Workspace families mount LAST and that is load-bearing: mounting the project table also
   // mounts its `use('*')` scope resolver over the whole prefix, and Hono runs matched middleware
