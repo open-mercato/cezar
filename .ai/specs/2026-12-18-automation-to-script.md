@@ -196,7 +196,7 @@ in `store.ts`, so an older cezar keeps the row it can read and drops nothing it 
 - **Saved** = Σ(baseline − actual) over occurrences since apply, never below 0 per occurrence.
   Shown as tokens, plus dollars when `costMetrics` is on. Absent, not 0, when it is off. The
   converter's own run is subtracted once, so the number means net savings.
-- Where it shows: the routine's Cost panel (sparkline per occurrence: baseline line vs actual
+- Where it shows: the routine page's Cost section (sparkline per occurrence: baseline line vs actual
   bars), one phrase on the routine row (*"saved ~310 k tokens since Dec 4"*), and the existing stats
   strip, which gains **tokens saved this week** next to *agent runs avoided*.
 - All derived in `automationStats`, never stored, like every other number there.
