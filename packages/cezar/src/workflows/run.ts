@@ -12027,6 +12027,8 @@ export class RunManager {
   private settleQuietWait(runId: string, owned = false): boolean {
     const run = this.store.getRun(runId);
     if (!run || (!owned && (this.active.has(runId) || this.starting.has(runId) || this.lifecycle.isBlocked(runId)))) return false;
+    // A parent still waits on its children's reports, even when nobody else is waiting on it.
+    if (this.hasInFlightChildren(runId)) return false;
     const reason = quietWaitSettle(run, Date.now());
     if (!reason) return false;
     const at = new Date().toISOString();

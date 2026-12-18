@@ -209,7 +209,7 @@ There is a single phase. The engine stamp without the UI rung would change nothi
 
 **Problem.** An idle park had no exit but a user action, and `recover()` skipped it, so it outlived every restart. Managers reuse one read-only review task per PR and re-review it with `task say`; each markerless verdict parked `waiting`, idle-closed, and stayed there after the PR merged. Users cancelled 20+ of them by hand.
 
-**Rule.** An idle park that waits on nobody (`runs/quiet-waits.ts`: no open ask, ask park, attention request, auth park, stall, worktree gate or dispatch Guard ask; not a dispatched child) settles `done`:
+**Rule.** An idle park that waits on nobody (`runs/quiet-waits.ts`: no open ask, ask park, attention request, auth park, stall, worktree gate or dispatch Guard ask; not a dispatched child, nor a parent with children in flight) settles `done`:
 - at its idle close, when the run is read-only (`readOnly`, `enforceReadOnly` or a read-only workflow): nothing to land, nothing pending;
 - when its own PR ended after the wait began (`supersedingPrEnd`), right after `stampEndedPr`;
 - after `TASK_CLOSE_AFTER_DAYS` (7) since `waitingSince`, the cockpit's existing "Closed after 7 days".

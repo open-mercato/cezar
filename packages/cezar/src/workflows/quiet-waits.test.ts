@@ -103,6 +103,10 @@ describe('quiet waits across a restart', () => {
     const readOnly = idlePark(store, { since: now - DAY, readOnly: true });
     const merged = idlePark(store, { since: now - DAY, prEndedAt: now - 60_000 });
     const asking = idlePark(store, { since: now - 30 * DAY, ask: true, prEndedAt: now - 60_000 });
+    // A parent whose dispatched child is still out waits on that child's report.
+    const parent = idlePark(store, { since: now - 30 * DAY, readOnly: true });
+    const child = store.createRun({ title: 'c', workflow: 'quick-task', task: 'c', steps: [{ id: 'task', name: 'Task', kind: 'agent' }] });
+    store.updateRun(child.id, { status: 'waiting', dispatch: { parentRunId: parent, rootRunId: parent } });
     store.flush();
     const copy = mkdtempSync(join(tmpdir(), 'cez-quiet-waits-restart-'));
     execFileSync('git', ['init', '-q'], { cwd: copy });
@@ -116,7 +120,7 @@ describe('quiet waits across a restart', () => {
         expect(recovered.getRun(id)?.quietSettledAt).toBeDefined();
         expect(recovered.getRun(id)?.steps[0]?.status).toBe('done');
       }
-      for (const id of [recent, asking]) {
+      for (const id of [recent, asking, parent]) {
         expect(recovered.getRun(id)?.status).toBe('waiting');
         expect(recovered.getRun(id)?.idleClosedAt).toBeDefined();
       }
