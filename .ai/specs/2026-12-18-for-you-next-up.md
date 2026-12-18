@@ -20,7 +20,7 @@ briefing as the header, as the user picked it.
 
 ## Ranking (`FOR_YOU_RANK`)
 
-approve (merge cards) · ask · publish · wait · try · restart · failed (needs-you) · branch; oldest
+approve (merge cards) · ask · publish · wait · try · restart · failed (unless the manager called it retrying) · branch; oldest
 first within a kind. A run asked about once (a card, a restart, a try) never shows twice.
 
 ## Rules
@@ -28,7 +28,7 @@ first within a kind. A run asked about once (a card, a restart, a try) never sho
 - A merge takes two presses.
 - A review draft is never published from a one-line row: Read the draft opens the Questions page's
   own card (`SingleQuestionCard`), with its item selection, state and body choice.
-- A branch's CI, conflict or pull-request need and a needs-you failure offer "Let <manager> handle
+- A branch's CI, conflict or pull-request need and a failed task offer "Let <manager> handle
   it" (`POST /workspace/for-you/hand-back`): the manager gets a goal-chat message, the task records
   `handedBack`, and the item leaves until the task has newer activity (or fails again).
 - Preview ready (`cez manager goal task preview-ready`) shows Restart preview. Restart asks the
