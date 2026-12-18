@@ -10,6 +10,7 @@ import {
   automationScheduleIssue,
   automationReportSchema,
   automationPrepareStoredSchema,
+  automationConversionRecordStoredSchema,
   automationScriptChangeStoredSchema,
   automationScriptSummaryStoredSchema,
   type AutomationSchedule,
@@ -140,6 +141,8 @@ export const automationDefinitionObjectSchema = z
     /** A script that runs before the agent (spec 2026-12-15-automation-prepare-scripts). Stored
      *  under `action` on disk so an older cezar never runs the agent without it (`store.ts`). */
     prepare: automationPrepareStoredSchema.optional(),
+    /** Previous definition and metadata kept when a routine is converted to a cheaper version. */
+    conversion: automationConversionRecordStoredSchema.optional().catch(undefined),
     /** A manager's chat the server posts each run to. A link this version cannot read is dropped,
      *  never the definition: losing a report beats losing an automation. */
     report: automationReportSchema.optional().catch(undefined),

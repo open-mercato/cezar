@@ -1,0 +1,470 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { AutomationProposalResponse, Manager } from '@open-mercato/cezar-contract';
+import { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
+import { AutomationConversionStore } from '../automations/conversion-store.ts';
+import { runAutomationCommand } from '../automations/automation-cli.ts';
+import { runGoalCommand } from '../managers/goal-cli.ts';
+import { buildWorkspaceRoutines } from '../managers/routines.ts';
+import { RunStore } from '../runs/store.ts';
+import type { RunManager } from '../workflows/run.ts';
+import { inspectScriptFile } from '../automations/conversion-script-file.ts';
+import { apiRequest } from './loopback-request.testkit.ts';
+import { createApp } from './server.ts';
+
+describe('automation API — conversion to script', () => {
+  let root: string;
+  let home: string;
+  let store: RunStore;
+  let lifecycle: PrepareLifecycle;
+  const saved = { automations: process.env.CEZ_AUTOMATIONS, remote: process.env.CEZ_REMOTE };
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'cezar-conv-api-'));
+    home = mkdtempSync(join(tmpdir(), 'cezar-conv-api-home-'));
+    process.env.CEZ_HOME = home;
+    delete process.env.CEZ_AUTOMATIONS;
+    delete process.env.CEZ_REMOTE;
+    mkdirSync(join(root, '.ai/cezar'), { recursive: true });
+    store = RunStore.open(join(root, '.ai/cezar'));
+    lifecycle = new PrepareLifecycle();
+  });
+
+  afterEach(async () => {
+    await lifecycle.shutdown();
+    store.flush();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+    delete process.env.CEZ_HOME;
+    for (const [key, name] of [['automations', 'CEZ_AUTOMATIONS'], ['remote', 'CEZ_REMOTE']] as const) {
+      if (saved[key] === undefined) delete process.env[name];
+      else process.env[name] = saved[key];
+    }
+  });
+
+  const app = () => createApp({ repoRoot: root, store, manager: {} as RunManager, version: 'test', prepareLifecycle: lifecycle });
+  const json = (body: unknown, method = 'POST', headers: Record<string, string> = {}): RequestInit => ({
+    method,
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+
+  const baseSchedule = {
+    name: 'Nightly dependency audit',
+    kind: 'schedule',
+    schedule: { type: 'daily', hour: 3, minute: 0 },
+    task: { prompt: 'Run npm audit and open a PR for high advisories.', model: 'claude-sonnet-4-5' },
+  };
+
+  const create = async (server: ReturnType<typeof app>, body: unknown = baseSchedule) =>
+    ((await (await apiRequest(server, '/api/v1/automations', json(body))).json()) as any).automation;
+
+  const sampleProposal = (automationId: string, baseRevision: number, overrides: Record<string, unknown> = {}) => ({
+    automationId,
+    baseRevision,
+    choice: 'gate',
+    summary: 'Run npm audit first; start the agent only when high advisories exist.',
+    change: {
+      prepare: { run: 'echo "advisory"', output: 'text', agentWhen: 'always' },
+      prompt: 'Fix these advisories:\n{{script.output}}',
+    },
+    replay: [{ occurrenceAt: '2026-12-17T03:00:00.000Z', actual: 'nothing', predicted: 'nothing' }],
+    estimate: {
+      tokensPerOccurrenceNow: 40000,
+      tokensPerOccurrenceAfter: [5000, 10000],
+      agentRunsPerWeekAfter: 1,
+      confidence: 'high',
+      dependsOn: 'how often advisories appear',
+    },
+    risks: ['Needs registry access.'],
+    sideEffects: false,
+    ...overrides,
+  });
+
+  it('refuses automation writes from a converter run while allowing proposal submission and normal task updates', async () => {
+    const server = app();
+    const created = await create(server);
+
+    const convStore = new AutomationConversionStore(join(root, '.ai/cezar'));
+    convStore.setActiveConverter(created.id, {
+      runId: 'converter-run-1',
+      projectId: 'default',
+      startedAt: new Date().toISOString(),
+    });
+
+    // Converter run CAN submit a proposal
+    const putProp = await apiRequest(
+      server,
+      `/api/v1/automations/${created.id}/proposal`,
+      json(sampleProposal(created.id, created.revision), 'PUT', { 'x-cez-agent': 'task', 'x-cez-run': 'converter-run-1' }),
+    );
+    expect(putProp.status).toBe(200);
+
+    // Converter run CANNOT update, pause, apply, or revert the routine
+    const convUpdate = await apiRequest(
+      server,
+      `/api/v1/automations/${created.id}`,
+      json({ ...baseSchedule, name: 'Hacked', expectedRevision: created.revision }, 'PUT', { 'x-cez-agent': 'task', 'x-cez-run': 'converter-run-1' }),
+    );
+    expect(convUpdate.status).toBe(409);
+
+    const convPause = await apiRequest(
+      server,
+      `/api/v1/automations/${created.id}/pause`,
+      { method: 'POST', headers: { 'x-cez-agent': 'task', 'x-cez-run': 'converter-run-1' } },
+    );
+    expect(convPause.status).toBe(409);
+
+    const convApply = await apiRequest(
+      server,
+      `/api/v1/automations/${created.id}/proposal/apply`,
+      json({}, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': 'converter-run-1' }),
+    );
+    expect(convApply.status).toBe(409);
+
+    // Converter run CANNOT create new automations or delete proposals
+    const convCreate = await apiRequest(
+      server,
+      '/api/v1/automations',
+      json(baseSchedule, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': 'converter-run-1' }),
+    );
+    expect(convCreate.status).toBe(409);
+
+    const convDeleteProp = await apiRequest(
+      server,
+      `/api/v1/automations/${created.id}/proposal`,
+      { method: 'DELETE', headers: { 'x-cez-agent': 'task', 'x-cez-run': 'converter-run-1' } },
+    );
+    expect(convDeleteProp.status).toBe(409);
+
+    // Another (non-converter) task CAN still update the routine
+    const otherTaskUpdate = await apiRequest(
+      server,
+      `/api/v1/automations/${created.id}`,
+      json({ ...baseSchedule, name: 'Renamed by normal task', expectedRevision: created.revision }, 'PUT', { 'x-cez-agent': 'task', 'x-cez-run': 'other-run-2' }),
+    );
+    expect(otherTaskUpdate.status).toBe(200);
+  });
+
+  it('refuses stale baseRevision and secret-named env keys in proposals', async () => {
+    const server = app();
+    const created = await create(server);
+
+    const stale = await apiRequest(
+      server,
+      `/api/v1/automations/${created.id}/proposal`,
+      json(sampleProposal(created.id, created.revision + 5), 'PUT'),
+    );
+    expect(stale.status).toBe(409);
+
+    const secretEnv = await apiRequest(
+      server,
+      `/api/v1/automations/${created.id}/proposal`,
+      json(sampleProposal(created.id, created.revision, {
+        change: {
+          prepare: { run: 'echo hi', env: { GITHUB_TOKEN: 'plain' } },
+          prompt: 'Fix {{script.output}}',
+        },
+      }), 'PUT'),
+    );
+    expect(secretEnv.status).toBe(400);
+    expect(((await secretEnv.json()) as any).error).toContain('secret-named');
+  });
+
+  it('applies a proposal paused with conversion.previous, and reverts back to previous exactly', async () => {
+    const server = app();
+    const created = await create(server);
+    // Enable first so we can verify Apply pauses a script conversion
+    const enabledRes = await apiRequest(server, `/api/v1/automations/${created.id}/enable`, json({}));
+    expect(enabledRes.status).toBe(200);
+    const enabled = ((await enabledRes.json()) as any).automation;
+    expect(enabled.enabled).toBe(true);
+
+    const propRes = await apiRequest(
+      server,
+      `/api/v1/automations/${created.id}/proposal`,
+      json(sampleProposal(created.id, enabled.revision), 'PUT'),
+    );
+    expect(propRes.status).toBe(200);
+
+    const getRes = await apiRequest(server, `/api/v1/automations/${created.id}/proposal`);
+    expect(getRes.status).toBe(200);
+    const detail = (await getRes.json()) as AutomationProposalResponse;
+    expect(detail.proposal?.choice).toBe('gate');
+    expect(detail.stale).toBe(false);
+
+    // Apply
+    const applyRes = await apiRequest(server, `/api/v1/automations/${created.id}/proposal/apply`, json({}));
+    expect(applyRes.status).toBe(200);
+    const applied = (await applyRes.json()) as any;
+    expect(applied.needsApproval).toBe(true);
+    expect(applied.automation.enabled).toBe(false);
+    expect(applied.automation.prepare.run).toBe('echo "advisory"');
+    expect(applied.automation.conversion.previous.prompt).toBe(baseSchedule.task.prompt);
+    expect(applied.automation.conversion.previous.model).toBe('claude-sonnet-4-5');
+
+    // Revert restores previous exactly
+    const revertRes = await apiRequest(server, `/api/v1/automations/${created.id}/revert`, { method: 'POST' });
+    expect(revertRes.status).toBe(200);
+    const reverted = ((await revertRes.json()) as any).automation;
+    expect(reverted.task.prompt).toBe(baseSchedule.task.prompt);
+    expect(reverted.task.model).toBe('claude-sonnet-4-5');
+    expect(reverted.prepare).toBeUndefined();
+    expect(reverted.conversion.revertedAt).toBeTruthy();
+  });
+
+  it('passes CEZ_REPLAY=1 and occurrenceAt on /automations/prepare/try when replay is true', async () => {
+    const server = app();
+    const res = await apiRequest(
+      server,
+      '/api/v1/automations/prepare/try',
+      json({
+        prepare: { run: 'echo "replay=$CEZ_REPLAY at=$CEZ_OCCURRENCE_AT"' },
+        occurrenceAt: '2026-12-15T03:00:00.000Z',
+        replay: true,
+      }),
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as any;
+    expect(data.stdout.trim()).toBe('replay=1 at=2026-12-15T03:00:00.000Z');
+  });
+
+  it('CLI `cez automation propose` submits proposal with x-cez-run and `cez goal tasks` filters by --since', async () => {
+    const server = app();
+    const created = await create(server);
+    const proposalFile = join(root, 'proposal.json');
+    writeFileSync(proposalFile, JSON.stringify(sampleProposal(created.id, created.revision)), 'utf8');
+
+    const logs: string[] = [];
+    const errors: string[] = [];
+    const code = await runAutomationCommand(
+      ['propose', created.id, '--file', proposalFile],
+      { CEZ_API_URL: 'http://127.0.0.1:4321', CEZ_TASK_ID: 'cli-conv-1' },
+      {
+        fetch: (input, init) => {
+          const url = new URL(String(input));
+          return apiRequest(server, url.pathname + url.search, init);
+        },
+        log: (l) => logs.push(l),
+        error: (e) => errors.push(e),
+      },
+    );
+    expect(errors).toEqual([]);
+    expect(code).toBe(0);
+    expect(logs[0]).toContain(`filed gate proposal for automation ${created.id}`);
+
+    // Test `cez goal tasks` filtering
+    const goalLogs: string[] = [];
+    const goalCode = await runGoalCommand(
+      ['tasks', 'goal-1', '--since', '2026-12-15T00:00:00.000Z', '--json'],
+      {
+        env: { CEZ_API_URL: 'http://127.0.0.1:4321' },
+        fetch: async (input) => {
+          const url = String(input);
+          if (url.endsWith('/managers')) {
+            return new Response(JSON.stringify({ managers: [{ id: 'mgr-1' }] }), { status: 200 });
+          }
+          return new Response(JSON.stringify({
+            tasks: [
+              { runId: 'old', title: 'Old task', lastActivityAt: '2026-12-10T00:00:00.000Z' },
+              { runId: 'active-waiting', title: 'Waiting task', lastActivityAt: '2026-12-16T00:00:00.000Z' },
+            ],
+          }), { status: 200 });
+        },
+        log: (l) => goalLogs.push(l),
+        error: () => {},
+      },
+    );
+    expect(goalCode).toBe(0);
+    const parsed = JSON.parse(goalLogs[0]!);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].runId).toBe('active-waiting');
+  });
+
+  it('enforces inspectScriptFile containment (symlink, traversal, .git, size cap, remote mode)', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'cezar-outside-'));
+    try {
+      writeFileSync(join(outside, 'secret.txt'), 'secret', 'utf8');
+      mkdirSync(join(root, '.git'), { recursive: true });
+      writeFileSync(join(root, '.git/config'), '[core]', 'utf8');
+      mkdirSync(join(root, '.ai/cezar/scripts'), { recursive: true });
+      writeFileSync(join(root, '.ai/cezar/scripts/ok.sh'), '#!/bin/sh\necho ok\n', 'utf8');
+      writeFileSync(join(root, '.ai/cezar/scripts/huge.sh'), 'x'.repeat(70 * 1024), 'utf8');
+      symlinkSync(join(outside, 'secret.txt'), join(root, '.ai/cezar/scripts/escape.sh'));
+
+      expect(inspectScriptFile(root, '../secret.txt', 'b').landed).toBe(false);
+      expect(inspectScriptFile(root, '.git/config', 'b').landed).toBe(false);
+      expect(inspectScriptFile(root, '.ai/cezar/scripts/escape.sh', 'b').landed).toBe(false);
+      expect(inspectScriptFile(root, '.ai/cezar/scripts/huge.sh', 'b').landed).toBe(false);
+      expect(inspectScriptFile(root, '.ai/cezar/scripts', 'b').landed).toBe(false);
+
+      const okLocal = inspectScriptFile(root, '.ai/cezar/scripts/ok.sh', 'b', { includeContent: true });
+      expect(okLocal.landed).toBe(true);
+      expect(okLocal.content).toContain('echo ok');
+
+      const okRemote = inspectScriptFile(root, '.ai/cezar/scripts/ok.sh', 'b', { includeContent: false });
+      expect(okRemote.landed).toBe(true);
+      expect(okRemote.content).toBeUndefined();
+
+      // Remote mode refuses scriptFiles in PUT /proposal and omits content in GET /proposal
+      const server = app();
+      const created = await create(server);
+      await apiRequest(
+        server,
+        `/api/v1/automations/${created.id}/proposal`,
+        json(sampleProposal(created.id, created.revision, {
+          scriptFiles: [{ path: '.ai/cezar/scripts/ok.sh', branch: 'cez/conv' }],
+        }), 'PUT'),
+      );
+      process.env.CEZ_REMOTE = '1';
+      const remoteGet = await apiRequest(app(), `/api/v1/automations/${created.id}/proposal`);
+      const remoteData = (await remoteGet.json()) as AutomationProposalResponse;
+      expect(remoteData.scriptFilesStatus[0]?.landed).toBe(true);
+      expect(remoteData.scriptFilesStatus[0]?.content).toBeUndefined();
+
+      const remotePut = await apiRequest(
+        app(),
+        `/api/v1/automations/${created.id}/proposal`,
+        json(sampleProposal(created.id, created.revision, {
+          scriptFiles: [{ path: '.ai/cezar/scripts/ok.sh', branch: 'cez/conv' }],
+        }), 'PUT'),
+      );
+      expect(remotePut.status).toBe(409);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('covers POST /convert, DELETE /proposal (keep 90d), dismiss-suggestion, and trim/useGate/keep apply branches', async () => {
+    let startedTitle = '';
+    const fakeManager = {
+      startRun: (_wf: unknown, _input: unknown) => store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [] }),
+    } as unknown as RunManager;
+    const server = createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle });
+    const created = await create(server);
+    await apiRequest(server, `/api/v1/automations/${created.id}/enable`, json({}));
+    const enabled = ((await (await apiRequest(server, `/api/v1/automations/${created.id}`)).json()) as any).automation;
+
+    // POST /convert
+    const convRes = await apiRequest(server, `/api/v1/automations/${created.id}/convert`, json({ note: 'Check audit only' }));
+    expect(convRes.status).toBe(201);
+    const convBody = (await convRes.json()) as any;
+    expect(convBody.runId).toBeTruthy();
+    startedTitle = store.getRun(convBody.runId)?.title ?? '';
+    expect(startedTitle).toContain(created.name);
+
+    // A second start while that converter is still running is refused, not a second paid run
+    const again = await apiRequest(server, `/api/v1/automations/${created.id}/convert`, json({}));
+    expect(again.status).toBe(409);
+    // A converter parked at the review gate without proposing no longer blocks a new start
+    store.updateRun(convBody.runId, { status: 'review' });
+    const afterReview = await apiRequest(server, `/api/v1/automations/${created.id}/convert`, json({}));
+    expect(afterReview.status).toBe(201);
+    store.updateRun(((await afterReview.json()) as any).runId, { status: 'done' });
+
+    // DELETE /proposal on a `keep` proposal sets 90-day dismissal
+    await apiRequest(server, `/api/v1/automations/${created.id}/proposal`, json(sampleProposal(created.id, enabled.revision, { choice: 'keep', change: undefined }), 'PUT'));
+    const keepApply = await apiRequest(server, `/api/v1/automations/${created.id}/proposal/apply`, json({}));
+    expect(keepApply.status).toBe(400);
+    const delKeep = await apiRequest(server, `/api/v1/automations/${created.id}/proposal`, { method: 'DELETE' });
+    expect(delKeep.status).toBe(200);
+    const convStore = new AutomationConversionStore(join(root, '.ai/cezar'));
+    expect(convStore.getDismissedUntil(created.id)).toBeTruthy();
+
+    // POST /conversion/dismiss-suggestion
+    const dismissRes = await apiRequest(server, `/api/v1/automations/${created.id}/conversion/dismiss-suggestion`, { method: 'POST' });
+    expect(dismissRes.status).toBe(200);
+    expect(((await dismissRes.json()) as any).dismissedUntil).toBeTruthy();
+
+    // Apply `trim` in remote mode succeeds and keeps enabled: true
+    await apiRequest(server, `/api/v1/automations/${created.id}/proposal`, json(sampleProposal(created.id, enabled.revision, {
+      choice: 'trim',
+      change: { prompt: 'Shorter prompt', model: 'claude-haiku-4-5' },
+    }), 'PUT'));
+    process.env.CEZ_REMOTE = '1';
+    const remoteTrimApply = await apiRequest(
+      createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle }),
+      `/api/v1/automations/${created.id}/proposal/apply`,
+      json({ applyModel: true }),
+    );
+    expect(remoteTrimApply.status).toBe(200);
+    const trimmed = (await remoteTrimApply.json()) as any;
+    expect(trimmed.needsApproval).toBe(false);
+    expect(trimmed.automation.enabled).toBe(true);
+    expect(trimmed.automation.task.prompt).toBe('Shorter prompt');
+    expect(trimmed.automation.task.model).toBe('claude-haiku-4-5');
+
+    // A trim never touched the script, so the remote cockpit that applied it can revert it
+    const remoteTrimRevert = await apiRequest(
+      createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle }),
+      `/api/v1/automations/${created.id}/revert`,
+      { method: 'POST' },
+    );
+    expect(remoteTrimRevert.status).toBe(200);
+    const reverted = (await remoteTrimRevert.json()) as any;
+    expect(reverted.automation.task.prompt).toBe(baseSchedule.task.prompt);
+    expect(reverted.automation.task.model).toBe(baseSchedule.task.model);
+    delete process.env.CEZ_REMOTE;
+
+    // Apply `script` with `useGate: true` switches to gate + gatePrompt
+    const revAfterTrim = reverted.automation.revision;
+    await apiRequest(server, `/api/v1/automations/${created.id}/proposal`, json(sampleProposal(created.id, revAfterTrim, {
+      choice: 'script',
+      change: {
+        prepare: { run: 'echo work', output: 'text', agentWhen: 'failure' },
+        prompt: 'Fallback only',
+        gatePrompt: 'Gate prompt with {{script.output}}',
+      },
+    }), 'PUT'));
+    const useGateApply = await apiRequest(server, `/api/v1/automations/${created.id}/proposal/apply`, json({ useGate: true }));
+    expect(useGateApply.status).toBe(200);
+    const gated = (await useGateApply.json()) as any;
+    expect(gated.automation.prepare.agentWhen).toBe('always');
+    expect(gated.automation.task.prompt).toBe('Gate prompt with {{script.output}}');
+    expect(gated.automation.conversion.choice).toBe('gate');
+
+    // Reverting a script conversion still needs the local cockpit
+    process.env.CEZ_REMOTE = '1';
+    const remoteScriptRevert = await apiRequest(
+      createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle }),
+      `/api/v1/automations/${created.id}/revert`,
+      { method: 'POST' },
+    );
+    expect(remoteScriptRevert.status).toBe(409);
+    delete process.env.CEZ_REMOTE;
+  });
+
+  it('transitions routine read model from waitfile to proposal once script file lands', async () => {
+    const server = app();
+    const created = await create(server);
+    await apiRequest(
+      server,
+      `/api/v1/automations/${created.id}/proposal`,
+      json(sampleProposal(created.id, created.revision, {
+        scriptFiles: [{ path: '.ai/cezar/scripts/landed.sh', branch: 'cez/conv' }],
+      }), 'PUT'),
+    );
+
+    const fakeManager = { id: 'mgr-1', name: 'Workspace', jobs: [], projects: ['default'] } as unknown as Manager;
+    const before = buildWorkspaceRoutines({
+      manager: fakeManager,
+      projects: [{ projectId: 'default', root, dataDir: join(root, '.ai/cezar'), runs: [] }],
+      goals: [],
+      messages: [],
+    });
+    expect(before[0]?.conversion?.status).toBe('waitfile');
+
+    mkdirSync(join(root, '.ai/cezar/scripts'), { recursive: true });
+    writeFileSync(join(root, '.ai/cezar/scripts/landed.sh'), '#!/bin/sh\necho ok\n', 'utf8');
+
+    const after = buildWorkspaceRoutines({
+      manager: fakeManager,
+      projects: [{ projectId: 'default', root, dataDir: join(root, '.ai/cezar'), runs: [] }],
+      goals: [],
+      messages: [],
+    });
+    expect(after[0]?.conversion?.status).toBe('proposal');
+  });
+});

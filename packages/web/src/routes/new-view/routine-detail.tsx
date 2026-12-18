@@ -32,6 +32,7 @@ import { automationSettingsPath, newRoutinePath, routinePath, workflowPath, work
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
 import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
+import { RoutineCostSection } from './routine-cost'
 import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RoutineStep, type RunReference, type WorkspaceRoutines } from './routines-source'
 
 const NEW_RECURRING_GOAL = '__new_goal__'
@@ -287,7 +288,16 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             A manager job runs a saved prompt in the manager’s chat. Scripts run in a project routine.{' '}
             {!data.automationsOff && data.canEditScripts && data.projects.length ? <Link className="text-foreground underline underline-offset-2" to={newRoutinePath(workspace.id, routine.goalId, true)}>Add a project routine</Link> : null}
           </p>
-        ) : null}
+        ) : (
+          <RoutineCostSection
+            routine={routine}
+            workspaceId={workspace.id}
+            canEditScripts={data.canEditScripts === true}
+            currentPrompt={routine.what.kind === 'task' ? routine.what.prompt : ''}
+            currentModel={script.data?.automation.task.model}
+            currentPrepareRun={savedScript?.run}
+          />
+        )}
         <Runs routine={routine} workspace={workspace} canRun={canRun} />
         <details className="text-meta">
           <summary className="cursor-pointer text-muted-foreground">More settings</summary>
