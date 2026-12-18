@@ -195,6 +195,9 @@ describe('reportAgentError', () => {
     ['codex', '{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The \'gpt-5.5-pro\' model is not supported when using Codex with a ChatGPT account."}}'],
     ['codex', 'The \'o3-pro\' model is not supported when using Codex with a ChatGPT account. — "o3-pro" needs an OpenAI API-key login: pick another model for the task (auto uses your Codex default), check the workflow step and the Codex default in Settings → Agents, or sign Codex in with an API key'],
     ['codex', 'The \'o3-pro\' model is not supported when using Codex with a ChatGPT account. — the model this task names needs an OpenAI API-key login: pick another model for the task (auto uses your Codex default), check the workflow step and the Codex default in Settings → Agents, or sign Codex in with an API key'],
+    // 5e8a4cbb: a saved model agy has retired — raw, and as the runner explains it.
+    ['antigravity', 'invalid model selection (--model "gemini-3.8-flash-high" --effort ""): model gemini-3.8-flash-high is not recognized as a known model or custom model in settings\nAvailable models:\n  Gemini 4 Neon (High)'],
+    ['antigravity', 'Antigravity does not offer the model "gemini-3.8-flash-high" — pick another one.\ninvalid model selection (--model "gemini-3.8-flash-high" --effort ""): model gemini-3.8-flash-high is not recognized as a known model or custom model in settings'],
   ])('skips a recognised %s user/provider condition: %s', (backend, message) => {
     reportAgentError(backend, { type: 'error', message });
     reportAgentError(backend, { type: 'session.error', message, fatal: true });
