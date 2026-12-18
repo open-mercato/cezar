@@ -46,10 +46,10 @@ export function openGoalBranches(tasks: readonly GoalTask[], prStatuses: Readonl
   return names
 }
 
-/** A row's PR has ended (merged, or closed without merging): it folds into Closed. */
+/** A row's work is over (merged/closed PR, or landed without a PR): it folds into Closed. */
 export function isClosedBranch(row: GoalBranchRow, prStatuses: ReadonlyMap<string, ReferenceStatus>): boolean {
   const { task } = row
-  if (task.prNumber === undefined) return false
+  if (task.prNumber === undefined) return task.landed === true
   const status = prStatuses.get(goalPrKey(task)) ?? task.prStatus
   return status === 'merged' || status === 'closed'
 }
@@ -140,7 +140,7 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
   const openingPr = useOpeningPr(task)
   const working = row.allTasks.some((entry) => !entry.archived && (entry.status === 'running' || entry.status === 'queued'))
   // No PR yet: the line under the title names the branch; Create PR sits in the ⋯ menu (R7).
-  const branchLine = !task.prNumber && (openingPr || (task.branch && task.hasBranchChanges === true))
+  const branchLine = !task.prNumber && (openingPr || (task.branch && (task.hasBranchChanges === true || task.hasWorktree === true)))
   const prefetch = usePrefetchBranch()
   const warm = () => prefetch(task)
   return (

@@ -393,6 +393,8 @@ export const goalTaskEntrySchema = z.object({
   branch: z.string().optional(),
   /** Whether the run's recorded diffStat (commits ahead of its base plus uncommitted worktree changes) is non-empty; `false` when known empty or read-only. */
   hasBranchChanges: z.boolean().optional(),
+  /** Whether the task still has a live isolated worktree on disk (not reclaimed, in-place, or read-only). */
+  hasWorktree: z.literal(true).optional(),
   prNumber: z.number().int().positive().optional(),
   prUrl: z.string().optional(),
   prStatus: referenceStatusSchema.optional(),

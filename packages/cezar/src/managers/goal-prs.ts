@@ -8,6 +8,8 @@ type ProjectRoots = ReadonlyMap<string, string>;
 export interface GoalProjectPrs {
   root: string;
   branches?: ReadonlyMap<string, string>;
+  /** Worktree paths whose live checkout status was verified on this read. */
+  checkedWorktrees?: ReadonlySet<string>;
   prs?: ReadonlyMap<string, GithubBranchPr[]>;
   byNumber?: ReadonlyMap<number, GithubBranchPr>;
 }
@@ -24,12 +26,12 @@ export interface GoalRunPr {
 }
 
 // Reuse the checkout inventory on writes and in manager context after a goal read warmed it.
-const checkoutCache = new Map<string, { at: number; branches: ReadonlyMap<string, string> }>();
+const checkoutCache = new Map<string, { at: number; branches: ReadonlyMap<string, string>; checkedWorktrees: ReadonlySet<string> }>();
 
 export function cachedGoalPrContext(roots: ProjectRoots): GoalPrContext {
   return new Map([...roots].map(([projectId, root]) => {
     const hit = checkoutCache.get(root);
-    return [projectId, { root, ...(hit && Date.now() - hit.at < 60_000 ? { branches: hit.branches } : {}) }];
+    return [projectId, { root, ...(hit && Date.now() - hit.at < 60_000 ? { branches: hit.branches, checkedWorktrees: hit.checkedWorktrees } : {}) }];
   }));
 }
 
@@ -56,16 +58,22 @@ export async function loadGoalPrContext(
     const runs = [...(wanted.get(projectId)?.values() ?? [])];
     const paths = runs.flatMap((run) => run.worktreePath ? [run.worktreePath] : []);
     const branches = paths.length ? await checkedOutWorktreeBranches(root, paths) : new Map<string, string>();
+    const checkedWorktrees = new Set(paths);
     if (paths.length) {
       const previous = checkoutCache.get(root);
-      const known = new Map(previous && Date.now() - previous.at < 60_000 ? previous.branches : undefined);
-      for (const path of paths) known.delete(path);
+      const fresh = previous && Date.now() - previous.at < 60_000;
+      const known = new Map(fresh ? previous.branches : undefined);
+      const checked = new Set(fresh ? previous.checkedWorktrees : undefined);
+      for (const path of paths) {
+        known.delete(path);
+        checked.add(path);
+      }
       for (const [path, branch] of branches) known.set(path, branch);
       checkoutCache.delete(root);
-      checkoutCache.set(root, { at: Date.now(), branches: known });
+      checkoutCache.set(root, { at: Date.now(), branches: known, checkedWorktrees: checked });
       if (checkoutCache.size > 50) checkoutCache.delete(checkoutCache.keys().next().value!);
     }
-    const source: GoalProjectPrs = { root, branches };
+    const source: GoalProjectPrs = { root, branches, checkedWorktrees };
     const heads = new Set(runs.flatMap((run) => {
       const branch = goalRunBranch(run, source);
       return branch && !run.prHead ? [branch] : [];

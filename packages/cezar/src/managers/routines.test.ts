@@ -490,6 +490,41 @@ describe('a goal\'s tasks', () => {
     expect(byId.get('ro')?.hasBranchChanges).toBe(false);
     expect('hasBranchChanges' in byId.get('pending')!).toBe(false);
   });
+
+  it('reports hasWorktree only for live non-read-only isolated worktrees without emitting undefined', () => {
+    const wtGoal: Goal = {
+      ...goal,
+      taskRefs: [
+        { projectId: 'p1', runId: 'live', linkedAt: '2026-12-01T00:00:00.000Z' },
+        { projectId: 'p1', runId: 'reclaimed', linkedAt: '2026-12-01T00:00:00.000Z' },
+        { projectId: 'p1', runId: 'ro', linkedAt: '2026-12-01T00:00:00.000Z' },
+        { projectId: 'p1', runId: 'inplace', linkedAt: '2026-12-01T00:00:00.000Z' },
+        { projectId: 'p1', runId: 'gone', linkedAt: '2026-12-01T00:00:00.000Z' },
+        { projectId: 'p1', runId: 'unchecked', linkedAt: '2026-12-01T00:00:00.000Z' },
+      ],
+    };
+    const wtRuns = new Map([['p1', new Map([
+      ['live', makeFixRun({ id: 'live', branch: 'sandbox/main', worktreePath: '/wt/live', diffStat: { files: 0, adds: 0, dels: 0 } })],
+      ['reclaimed', makeFixRun({ id: 'reclaimed', branch: 'cez/old', worktreePath: '/wt/reclaimed', worktreeReclaimedAt: '2026-12-02T00:00:00.000Z', diffStat: { files: 0, adds: 0, dels: 0 } })],
+      ['ro', makeFixRun({ id: 'ro', branch: 'cez/ro', worktreePath: '/wt/ro', readOnly: true })],
+      ['inplace', makeFixRun({ id: 'inplace', branch: 'main', worktree: false })],
+      ['gone', makeFixRun({ id: 'gone', branch: 'cez/gone', worktreePath: '/wt/does-not-exist-anywhere', diffStat: { files: 0, adds: 0, dels: 0 } })],
+      ['unchecked', makeFixRun({ id: 'unchecked', branch: 'cez/unchecked', worktreePath: '/wt/other-goal', diffStat: { files: 0, adds: 0, dels: 0 } })],
+    ])]]);
+    const context = new Map([['p1', {
+      root: '/repo',
+      branches: new Map([['/wt/live', 'sandbox/main']]),
+      checkedWorktrees: new Set(['/wt/live', '/wt/does-not-exist-anywhere']),
+    }]]);
+    const resolved = resolveGoalTasks(wtGoal, wtRuns, context);
+    const byId = new Map(resolved.map((entry) => [entry.runId, entry]));
+    expect(byId.get('live')).toMatchObject({ branch: 'sandbox/main', hasBranchChanges: false, hasWorktree: true });
+    expect('hasWorktree' in byId.get('reclaimed')!).toBe(false);
+    expect('hasWorktree' in byId.get('ro')!).toBe(false);
+    expect('hasWorktree' in byId.get('inplace')!).toBe(false);
+    expect('hasWorktree' in byId.get('gone')!).toBe(false);
+    expect(byId.get('unchecked')?.hasWorktree).toBe(true);
+  });
 });
 
 describe('R1: the user message that started a goal task (spec 2026-12-17-goal-checklist-removal)', () => {

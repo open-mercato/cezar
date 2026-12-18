@@ -158,4 +158,25 @@ describe('ChatBranchChips', () => {
     render(<MemoryRouter><ChatBranchChips messageId="m1" /></MemoryRouter>)
     expect(document.querySelector('[data-slot="chat-branch-chips"]')).toBeNull()
   })
+
+  it('agrees with the side panel for a done live-worktree task with no PR and no diff', () => {
+    const sandbox = task('sandbox', {
+      title: 'Sandbox base worktree',
+      branch: 'sandbox/main',
+      status: 'done',
+      taskState: 'done',
+      hasBranchChanges: false,
+      hasWorktree: true,
+      fromMessageIds: ['m1'],
+    })
+    renderChips([sandbox], 'alpha/sandbox')
+    const chip = document.querySelector<HTMLAnchorElement>('[data-slot="chat-branch-chip"]')!
+    const row = document.querySelector<HTMLAnchorElement>('[data-slot="goal-branch-link"]')!
+    expect(chip.getAttribute('data-kind')).toBe('branch')
+    expect(chip.getAttribute('href')).toBe(row.getAttribute('href'))
+    expect(chip.textContent).toContain('sandbox/main')
+    expect(chip.textContent).toContain('Ready')
+    expect(chip.getAttribute('aria-current')).toBe('page')
+    expect(document.querySelector('[data-slot="goal-branch-ref"]')?.textContent).toBe('sandbox/main')
+  })
 })
