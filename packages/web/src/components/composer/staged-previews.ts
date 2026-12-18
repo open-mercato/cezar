@@ -1,7 +1,7 @@
 /**
  * Preview metadata for recently staged uploads, so optimistic chat bubbles show thumbnails at once.
- * A leaf with no imports: the outbox reads it, and test-setup loads the outbox before any test's
- * mocks, so pulling in attachment-staging (and the real API client) here would defeat them.
+ * Its own module, free of the API client: the manager outbox reads it, and the test setup imports
+ * the outbox before any test file's `vi.mock('@/api/client')` could apply.
  */
 export interface StagedPreview {
   name: string
@@ -25,6 +25,6 @@ export function rememberStagedPreview(uploadId: string, preview: StagedPreview):
   }
 }
 
-export function resetStagedPreviews(): void {
+export function clearStagedPreviews(): void {
   stagedPreviews.clear()
 }

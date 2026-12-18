@@ -112,7 +112,10 @@ describe('the managers routes', () => {
     const { id } = await createManager({ instructions: '', projects: 'all', cronMinutes: 0 });
     const path = `${BASE}/${id}/messages`;
     const sent = await request(path, { method: 'POST', body: { text: 'look', images: [{ mediaType: 'image/png', data: 'aGk=', name: 'a.png' }] } });
-    expect(await sent.json()).toEqual({ ok: true, attachments: 1, messageId: expect.any(String), message: expect.objectContaining({ kind: 'user', text: 'look' }) });
+    const body = await sent.json() as { messageId: string; message: { id: string; attachments: unknown[] } };
+    // The saved message rides back too, so the cockpit reconciles its optimistic bubble without a poll.
+    expect(body).toEqual({ ok: true, attachments: 1, messageId: expect.any(String), message: expect.objectContaining({ id: body.messageId }) });
+    expect(body.message.attachments).toHaveLength(1);
     expect((await request(path, { method: 'POST', body: { text: 'look', pictures: [] } })).status).toBe(400);
   });
 

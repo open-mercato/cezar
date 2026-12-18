@@ -3217,7 +3217,7 @@ export class ManagerEngine {
     return parts.join('\n\n');
   }
 
-  /** R1 (spec 2026-12-17-goal-checklist-removal): the user messages a goal chat turn answers, on the task it started or re-filed. */
+  /** R1 (spec 2026-12-17-goal-checklist-removal): the user messages this goal chat turn answers started the task. */
   private stampTurnMessages(id: string, goalId: string, task: { projectId: string; runId: string }): void {
     const active = this.runtimes.get(id)?.active;
     if (active?.goalId !== goalId || active.kind !== 'chat' || !active.messageIds?.length) return;
@@ -3263,6 +3263,7 @@ export class ManagerEngine {
     if (!linked) return `not filed under goal ${goal.id}: it is gone`;
     if ('error' in linked) return `not filed under goal “${goal.title}”: ${linked.error}`;
     if (!already) this.recordStartedGoalTask(id, goal.id, { projectId, runId, ...(title ? { title } : {}) });
+    // A re-link gets no card, but a later turn that works on the task still answers its message.
     else this.stampTurnMessages(id, goal.id, { projectId, runId });
     return undefined;
   }
