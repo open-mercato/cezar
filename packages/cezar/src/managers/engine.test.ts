@@ -2117,14 +2117,29 @@ describe('ManagerEngine', () => {
       expect(refs(other.id)).toEqual(['alpha/theirs']);
     });
 
-    it('following a task already in another goal from a user turn keeps it there; only this goal\'s task is guarded (#2616)', async () => {
+    it('following a task filed in another goal from a goal chat moves it into this goal, so it shows in one goal only', async () => {
+      const { goals, engine, id, goal, other, refs, inGoalTurn } = await setup();
+      goals.linkTask(id, other.id, { projectId: 'alpha', runId: 'theirs' }, at);
+      await inGoalTurn(async () => {
+        // The chat names the task (its card shows here), then follows it with no --goal.
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs' })).toMatchObject({ following: true, goal: { id: goal.id, title: 'Ship the new view' } });
+      });
+      expect([refs(goal.id), refs(other.id)]).toEqual([['alpha/theirs'], []]);
+      expect(goals.list(id).filter((candidate) => candidate.taskRefs.some((ref) => ref.runId === 'theirs')).map((candidate) => candidate.id)).toEqual([goal.id]);
+    });
+
+    it('outside a goal chat, following a task already in a goal keeps it there (#2616)', async () => {
+      const { goals, engine, id, other, refs } = await setup();
+      goals.linkTask(id, other.id, { projectId: 'alpha', runId: 'theirs' }, at);
+      expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs' })).toMatchObject({ following: true, goal: { id: other.id } });
+      expect(refs(other.id)).toEqual(['alpha/theirs']);
+    });
+
+    it('following a task already in another goal: --goal or --no-goal are not this goal\'s work; only this goal\'s task is guarded (#2616)', async () => {
       const { goals, engine, id, goal, other, refs, inGoalTurn } = await setup();
       const third = goals.create(id, { title: 'Release' }, at);
       goals.linkTask(id, other.id, { projectId: 'alpha', runId: 'theirs' }, at);
       await inGoalTurn(async () => {
-        // No --goal: it stays in its goal, and the reply names that goal.
-        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs' })).toMatchObject({ following: true, goal: { id: other.id } });
-        expect(refs(other.id)).toEqual(['alpha/theirs']);
         // --goal of its own goal, --no-goal, or a third goal: not this goal's work, so none is refused.
         expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', goalId: other.id })).toMatchObject({ goal: { id: other.id } });
         expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', noGoal: true })).toMatchObject({ following: true });
