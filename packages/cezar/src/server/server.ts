@@ -11026,9 +11026,12 @@ export function createAppParts(deps: ServerDeps) {
     // by remote (a fork clone's number may be another repo's), so it stamps nothing.
     if (!verify) {
       const built = [bootContext, ...contexts.ids().flatMap((id) => contexts.peek(id) ?? [])];
-      const stamped = stampEndedPr([...new Map(built.map((ctx) => [ctx.store, ctx])).values()], root, number, state);
+      const projects = [...new Map(built.map((ctx) => [ctx.store, ctx])).values()];
+      const stamped = stampEndedPr(projects, root, number, state);
       // Workspace cards about those tasks expire as for any ended task.
       for (const { projectId, run } of stamped) managerEngine.taskEnded(projectId, run.id, run);
+      // An idle park on that PR now waits on nobody: it settles `done` (runs/quiet-waits.ts).
+      if (stamped.length > 0) for (const project of projects) project.manager.settleQuietWaits();
     }
     void managerEngine.pullRequestClosed(root, number, state, verify).catch(() => {});
     // A paused task or a card on that PR moves to Probably done.

@@ -136,6 +136,7 @@ import type { QueuedMessage, RunRecord, RunStatus, RunStore, StepState } from '.
 import { matchesRunAccountBinding, runAccountBinding, selectedApiKeyBinding, switchedWorkflowAgent, taskAgentSelection, workflowAgentSwitch, type RunAccountBinding } from '../runs/agent-selection.ts';
 import { GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, readGlobalInstructions } from '../core/global-instructions.ts';
 import { instructionsConcernChecks, npmTestRunner, packageScriptReader, resolveCheckCommand, rewritableCheck, type CheckCommandResolution } from './check-instructions.ts';
+import { QUIET_WAIT_NOTES, quietWaitSettle } from '../runs/quiet-waits.ts';
 import { artifactsDir, authParkForAccount, FRESH_PROMPT_MAX, isIdleParked, prCheckoutDir, testCommandFile } from '../runs/store.ts';
 import { checkoutPr, existingPrCheckout, parsePrUrls, pickPr, prCheckoutPromptNote, remotePrHead, type PrCheckoutResult, type PrRef } from './pr-checkout.ts';
 import { artifactsPromptPart, scanArtifacts, watchArtifacts } from '../runs/artifacts.ts';
@@ -2133,7 +2134,11 @@ export class RunManager {
     this.stallWatchdog = setInterval(() => this.checkStalls(), STALL_CHECK_INTERVAL_MS);
     this.stallWatchdog.unref?.();
     // Age retention has no terminal transition to ride: an idle `review` run ages on its own.
-    this.retentionTimer = setInterval(() => this.scheduleRetention(true), RETENTION_SWEEP_MS);
+    this.retentionTimer = setInterval(() => {
+      // An idle park has no timer of its own once its session closed: its 7-day rest ends here.
+      this.settleQuietWaits();
+      this.scheduleRetention(true);
+    }, RETENTION_SWEEP_MS);
     this.retentionTimer.unref?.();
     // Preserve holds written by older versions before a source task can be deleted.
     for (const run of this.store.listRuns()) {
@@ -3231,6 +3236,8 @@ export class RunManager {
     // A trial copy shows the real cockpit's live tasks as they were: resuming them would replay the
     // user's work on the mock agent and wake their managers (TRY-ON-MY-DATA.md).
     if (trialMode()) return;
+    // Idle parks outlive a restart with no timer: the ones waiting on nobody settle now.
+    this.settleQuietWaits();
     this.noteDeferredLostInRestart();
     const live = this.store
       .listRuns()
@@ -12004,9 +12011,44 @@ export class RunManager {
       && (state.stallParked === true || this.store.getRun(runId)?.dispatch?.parentRunId === undefined);
   }
 
-  /** The record keeps its status, steps and question; only the "no process" fact is stamped. */
+  /** The record keeps its status, steps and question; only the "no process" fact is stamped. A
+   *  park that waits on nobody and cannot rest (read-only, PR ended) settles at once. */
   private parkIdleClosed(runId: string, at: string): void {
     this.store.updateRun(runId, { idleClosedAt: at });
+    this.settleQuietWait(runId, true);
+  }
+
+  /**
+   * Settle an idle park `done` when `quietWaitSettle` says it waits on nobody: every exit of a
+   * no-process wait that is not a user action (spec 2026-11-04 § Revision 2026-12-18). The steps,
+   * events and session stay, so a message reopens it as Continue does. `owned`: the caller is the
+   * session's own turn end, still registered as active.
+   */
+  private settleQuietWait(runId: string, owned = false): boolean {
+    const run = this.store.getRun(runId);
+    if (!run || (!owned && (this.active.has(runId) || this.starting.has(runId) || this.lifecycle.isBlocked(runId)))) return false;
+    // A parent still waits on its children's reports, even when nobody else is waiting on it.
+    if (this.hasInFlightChildren(runId)) return false;
+    const reason = quietWaitSettle(run, Date.now());
+    if (!reason) return false;
+    const at = new Date().toISOString();
+    for (const step of run.steps) {
+      if (step.status === 'waiting' || step.status === 'running') this.store.updateStep(runId, step.id, { status: 'done', finishedAt: at });
+    }
+    this.store.updateRun(runId, { status: 'done', completionReason: 'completed', finishedAt: at, currentStepId: undefined, quietSettledAt: at });
+    this.store.appendEvent(runId, { type: 'lifecycle', message: QUIET_WAIT_NOTES[reason] });
+    this.waiting.delete(runId);
+    return true;
+  }
+
+  /** Settle every idle park that waits on nobody; at boot, on the retention cadence and when a PR ends. */
+  settleQuietWaits(): number {
+    if (this.disposed || trialMode()) return 0;
+    let settled = 0;
+    for (const run of this.store.listRuns()) {
+      if (isIdleParked(run) && this.settleQuietWait(run.id)) settled += 1;
+    }
+    return settled;
   }
 
   /**
