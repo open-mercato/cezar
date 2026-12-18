@@ -252,8 +252,8 @@ With no agent flags, start a new task with the same objective, workflow, runner,
   'task follow': `cez manager task follow [--project <id>] [--goal <id> | --no-goal] <run>
 
 Hear when a task you did not start finishes, fails or needs the user: cezar posts its card here, then wakes you.
-A task already in a goal stays there unless --goal names another; moving one out of the goal chat you
-reply in needs --approved.
+In a goal chat the task joins that goal (unless --no-goal), moving out of any other; elsewhere a task already in a goal
+stays there unless --goal names another. Moving one out of the goal chat you reply in needs --approved.
   --project <id>     the task's project; found from the snapshot when omitted${GOAL_HELP}`,
   'task needs-you': `cez manager task needs-you [--project <id>] --why "…" <run>
 
