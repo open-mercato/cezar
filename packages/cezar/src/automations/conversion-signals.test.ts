@@ -1,0 +1,277 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { AutomationConversionProposal } from '@open-mercato/cezar-contract';
+import type { RunRecord } from '../runs/store.ts';
+import type { AutomationDefinition, AutomationLogRecord } from './types.ts';
+import { AutomationConversionStore } from './conversion-store.ts';
+import { computeAutomationCost, extractRunCommands, SIGNAL_MIN_TOKENS_PER_WEEK } from './conversion-signals.ts';
+import { buildConverterPrompt } from './conversion-prompt.ts';
+import { prepareEnv } from './prepare.ts';
+
+const tempDirs: string[] = [];
+function makeTmpDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'cez-conv-test-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+function baseDefinition(overrides: Partial<AutomationDefinition> = {}): AutomationDefinition {
+  return {
+    id: 'auto-1',
+    revision: 3,
+    name: 'Nightly dependency audit',
+    enabled: true,
+    kind: 'schedule',
+    schedule: { type: 'daily', hour: 3, minute: 0 },
+    task: {
+      prompt: 'Run npm audit and open a PR if needed.',
+      workflow: 'quick-task',
+    },
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makeRun(id: string, tokensUsed: number, msg: string, createdAt: string): RunRecord {
+  return {
+    id,
+    task: 'Audit',
+    workflow: 'quick-task',
+    status: 'done',
+    createdAt,
+    startedAt: createdAt,
+    finishedAt: createdAt,
+    tokensUsed,
+    steps: [],
+    titleSummary: msg,
+  } as unknown as RunRecord;
+}
+
+function makeLog(seq: number, ts: string, runId: string | undefined, result: AutomationLogRecord['result'] = 'launched', extra: Partial<AutomationLogRecord> = {}): AutomationLogRecord {
+  return {
+    seq,
+    ts,
+    automationId: 'auto-1',
+    revision: 3,
+    result,
+    ...(runId ? { runId } : {}),
+    ...extra,
+  };
+}
+
+describe('AutomationConversionStore', () => {
+  it('stores, reads, deletes proposals and tracks converter runs', () => {
+    const dir = makeTmpDir();
+    const store = new AutomationConversionStore(dir);
+    expect(store.getProposal('auto-1')).toBeNull();
+
+    store.setActiveConverter('auto-1', {
+      runId: 'run-conv-1',
+      projectId: 'proj-1',
+      startedAt: '2026-12-18T10:00:00.000Z',
+      branch: 'cez/conv-1',
+    });
+    expect(store.isConverterRun('run-conv-1')).toBe(true);
+    expect(store.isConverterRun('run-other')).toBe(false);
+
+    const proposal: AutomationConversionProposal = {
+      automationId: 'auto-1',
+      baseRevision: 3,
+      choice: 'gate',
+      summary: 'Run npm audit first; only start the agent when high advisories exist.',
+      change: { prepare: { run: 'npm audit --json', output: 'json', agentWhen: 'always' }, prompt: 'Fix {{script.output}}' },
+      replay: [{ occurrenceAt: '2026-12-17T03:00:00.000Z', actual: 'nothing', predicted: 'nothing' }],
+      estimate: { tokensPerOccurrenceNow: 40000, tokensPerOccurrenceAfter: [5000, 10000], agentRunsPerWeekAfter: 1, confidence: 'high' },
+      risks: ['Needs registry access.'],
+      sideEffects: false,
+      converterRunId: 'run-conv-1',
+      createdAt: '2026-12-18T10:05:00.000Z',
+    };
+    store.setProposal(proposal);
+    expect(store.getProposal('auto-1')?.choice).toBe('gate');
+    expect(store.getActiveConverter('auto-1')).toBeNull();
+    expect(store.isConverterRun('run-conv-1')).toBe(true);
+
+    store.deleteForAutomation('auto-1');
+    expect(store.getProposal('auto-1')).toBeNull();
+    expect(store.isConverterRun('run-conv-1')).toBe(false);
+  });
+
+  it('degrades corrupt JSON to empty state', () => {
+    const dir = makeTmpDir();
+    const store = new AutomationConversionStore(dir);
+    writeFileSync(store.filePath, '{not-valid-json', 'utf8');
+    expect(store.getProposal('auto-1')).toBeNull();
+  });
+});
+
+describe('computeAutomationCost', () => {
+  const now = Date.parse('2026-12-18T12:00:00.000Z');
+
+  it('fires often-idle signal and suggestion when costly and repetitive', () => {
+    const def = baseDefinition();
+    const runs: RunRecord[] = [];
+    const logs: AutomationLogRecord[] = [];
+    for (let i = 0; i < 6; i++) {
+      const ts = new Date(now - (i + 1) * 24 * 60 * 60_000).toISOString();
+      const id = `run-${i}`;
+      runs.push(makeRun(id, 30_000, i === 0 ? 'Opened PR to bump package.' : 'No advisories found. Nothing to do.', ts));
+      logs.push(makeLog(i + 1, ts, id));
+    }
+    const cost = computeAutomationCost({ definition: def, logs, runs, now, timeZone: 'UTC' });
+    expect(cost.tokensThisWeek).toBe(180_000);
+    expect(cost.nothingShare).toBe(83);
+    expect(cost.signal?.kind).toBe('often-idle');
+    expect(cost.signal?.suggest).toContain('Ran 6 times in two weeks');
+  });
+
+  it('returns null signal when weekly tokens are below 20k threshold', () => {
+    const def = baseDefinition();
+    const runs = [
+      makeRun('r1', 2_000, 'Nothing to do', '2026-12-17T03:00:00.000Z'),
+      makeRun('r2', 2_000, 'Nothing to do', '2026-12-16T03:00:00.000Z'),
+    ];
+    const logs = [
+      makeLog(1, '2026-12-16T03:00:00.000Z', 'r2'),
+      makeLog(2, '2026-12-17T03:00:00.000Z', 'r1'),
+    ];
+    const cost = computeAutomationCost({ definition: def, logs, runs, now, timeZone: 'UTC' });
+    expect(cost.tokensThisWeek).toBeLessThan(SIGNAL_MIN_TOKENS_PER_WEEK);
+    expect(cost.signal).toBeNull();
+  });
+
+  it('counts consecutive script failures after conversion and builds pre/post trend', () => {
+    const def = baseDefinition({
+      prepare: { run: 'sh check.sh', agentWhen: 'failure' },
+      conversion: {
+        previous: { prompt: 'Old prompt' },
+        appliedAt: '2026-12-14T00:00:00.000Z',
+        appliedRevision: 3,
+        choice: 'script',
+        proposalRunId: 'conv-1',
+      },
+    });
+    const runs = [
+      makeRun('r0', 40_000, 'Done', '2026-12-12T03:00:00.000Z'),
+      makeRun('r1', 42_000, 'Fallback', '2026-12-15T03:00:00.000Z'),
+      makeRun('r2', 41_000, 'Fallback', '2026-12-16T03:00:00.000Z'),
+      makeRun('r3', 39_000, 'Fallback', '2026-12-17T03:00:00.000Z'),
+    ];
+    const logs = [
+      makeLog(1, '2026-12-12T03:00:00.000Z', 'r0'),
+      makeLog(2, '2026-12-15T03:00:00.000Z', 'r1', 'launched', { script: { verdict: 'failed', exitCode: 1, durationMs: 100, stderrTail: 'HTTP 401' } }),
+      makeLog(3, '2026-12-16T03:00:00.000Z', 'r2', 'launched', { script: { verdict: 'failed', exitCode: 1, durationMs: 100, stderrTail: 'HTTP 401' } }),
+      makeLog(4, '2026-12-17T03:00:00.000Z', 'r3', 'launched', { script: { verdict: 'failed', exitCode: 1, durationMs: 100, stderrTail: 'HTTP 401' } }),
+    ];
+    const cost = computeAutomationCost({ definition: def, logs, runs, now, timeZone: 'UTC' });
+    expect(cost.consecutiveScriptFailures).toBe(3);
+    expect(cost.lastScriptError).toBe('HTTP 401');
+    expect(cost.trend.runs.filter((p) => !p.postConversion)).toHaveLength(1);
+    expect(cost.trend.runs.filter((p) => p.postConversion && p.failed)).toHaveLength(3);
+  });
+
+  it('stops counting consecutiveScriptFailures at conversion.appliedAt and falls back when stderrTail is whitespace', () => {
+    const def = baseDefinition({
+      prepare: { run: 'sh check.sh', agentWhen: 'failure' },
+      conversion: {
+        previous: { prompt: 'Old prompt' },
+        appliedAt: '2026-12-16T12:00:00.000Z',
+        appliedRevision: 4,
+        choice: 'script',
+        proposalRunId: 'conv-fix',
+      },
+    });
+    const logs = [
+      makeLog(1, '2026-12-14T03:00:00.000Z', undefined, 'failed', { script: { verdict: 'failed', exitCode: 1, durationMs: 50, stderrTail: 'old err 1' } }),
+      makeLog(2, '2026-12-15T03:00:00.000Z', undefined, 'failed', { script: { verdict: 'failed', exitCode: 1, durationMs: 50, stderrTail: 'old err 2' } }),
+      makeLog(3, '2026-12-16T03:00:00.000Z', undefined, 'failed', { script: { verdict: 'failed', exitCode: 1, durationMs: 50, stderrTail: 'old err 3' } }),
+      makeLog(4, '2026-12-17T03:00:00.000Z', undefined, 'failed', { reason: 'script exited non-zero', script: { verdict: 'failed', exitCode: 2, durationMs: 50, stderrTail: '   \n  ' } }),
+    ];
+    const cost = computeAutomationCost({ definition: def, logs, runs: [], now, timeZone: 'UTC' });
+    expect(cost.consecutiveScriptFailures).toBe(1);
+    expect(cost.lastScriptError).toBe('script exited non-zero');
+  });
+
+  it('extracts commands from hyphenated tool-call events and fires repeated-collection and mechanical-outcome signals', () => {
+    const events = [
+      { type: 'tool-call', id: '1', tool: 'Bash', input: { command: 'npm outdated --json\necho done' } },
+      { type: 'tool-call', id: '2', tool: 'Bash', input: { command: 'git status' } },
+    ] as any;
+    expect(extractRunCommands(events)).toEqual(['npm outdated --json', 'git status']);
+
+    const def = baseDefinition();
+    const runs = [
+      makeRun('r1', 30_000, 'Opened PR 1', '2026-12-15T03:00:00.000Z'),
+      makeRun('r2', 30_000, 'Opened PR 2', '2026-12-16T03:00:00.000Z'),
+      makeRun('r3', 30_000, 'Opened PR 3', '2026-12-17T03:00:00.000Z'),
+    ];
+    const logs = [
+      makeLog(1, '2026-12-15T03:00:00.000Z', 'r1'),
+      makeLog(2, '2026-12-16T03:00:00.000Z', 'r2'),
+      makeLog(3, '2026-12-17T03:00:00.000Z', 'r3'),
+    ];
+    const repeatedCmds = new Map([
+      ['r1', ['npm outdated --json', 'gh pr create']],
+      ['r2', ['npm outdated --json', 'gh pr create']],
+      ['r3', ['npm outdated --json', 'gh pr create']],
+    ]);
+    const cost1 = computeAutomationCost({ definition: def, logs, runs, commandsByRunId: repeatedCmds, now, timeZone: 'UTC' });
+    expect(cost1.signal?.kind).toBe('repeated-collection');
+
+    const mechCmds = new Map([
+      ['r1', ['custom-sync --apply', 'notify-team']],
+      ['r2', ['custom-sync --apply', 'notify-team']],
+      ['r3', ['custom-sync --apply', 'notify-team']],
+    ]);
+    const cost2 = computeAutomationCost({ definition: def, logs, runs, commandsByRunId: mechCmds, now, timeZone: 'UTC' });
+    expect(cost2.signal?.kind).toBe('mechanical-outcome');
+  });
+});
+
+describe('buildConverterPrompt & prepareEnv', () => {
+  it('includes verbatim converter instruction and propose command', () => {
+    const prompt = buildConverterPrompt({
+      automationId: 'auto-1',
+      definition: baseDefinition(),
+      runs: [],
+      stats14d: { totalOccurrences: 0, agentRuns: 0, tokensTotal: 0 },
+    });
+    expect(prompt).toContain('You are making a recurring routine cheaper without changing what it does.');
+    expect(prompt).toContain('automation propose auto-1 --file proposal.json');
+    expect(prompt).toContain('Limited history');
+  });
+
+  it('sets CEZ_REPLAY=1 only when replay is true, plus CEZ_API_URL and CEZ_PROJECT_ID', () => {
+    const normal = prepareEnv({
+      prepare: {},
+      automationId: 'auto-1',
+      automationName: 'Audit',
+      occurrenceAt: '2026-12-18T03:00:00.000Z',
+      projectDir: '/tmp/proj',
+      stateDir: '/tmp/state',
+      projectId: 'proj-1',
+      apiUrl: 'http://127.0.0.1:4321',
+    });
+    expect(normal.CEZ_REPLAY).toBeUndefined();
+    expect(normal.CEZ_API_URL).toBe('http://127.0.0.1:4321');
+    expect(normal.CEZ_PROJECT_ID).toBe('proj-1');
+
+    const replaying = prepareEnv({
+      prepare: {},
+      automationId: 'auto-1',
+      automationName: 'Audit',
+      occurrenceAt: '2026-12-18T03:00:00.000Z',
+      projectDir: '/tmp/proj',
+      stateDir: '/tmp/state',
+      replay: true,
+    });
+    expect(replaying.CEZ_REPLAY).toBe('1');
+  });
+});

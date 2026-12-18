@@ -61,6 +61,7 @@ import { reportUncleanExits, startLiveMarker, supervisorGoneError } from './uncl
 import { collectFeatureInventory } from './feature-telemetry.ts';
 import { runTaskCommand } from './dispatch/task-cli.ts';
 import { runAutomationCommand } from './automations/automation-cli.ts';
+import { runGoalCommand } from './managers/goal-cli.ts';
 import { runManagerCommand } from './managers/manager-cli.ts';
 import { killLiveChecks } from './workflows/check-process.ts';
 import { installRunSignalHandlers } from './run-signals.ts';
@@ -212,6 +213,11 @@ async function main(): Promise<void> {
   // `cez manager …` (spec 2026-10-31-managers): the tools of a manager's agent, same shape again.
   if (process.argv[2] === 'manager') {
     process.exitCode = await runManagerCommand(process.argv.slice(3));
+    return;
+  }
+  // `cez goal …`: read-only goal queries for prepare scripts (needs no CEZ_TASK_ID).
+  if (process.argv[2] === 'goal') {
+    process.exitCode = await runGoalCommand(process.argv.slice(3));
     return;
   }
   // `cez handoff …`: an agent's own handoff file (CEZ_HANDOFF_FILE), no server involved.

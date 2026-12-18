@@ -50,6 +50,8 @@ export const DATA_GITIGNORE_ENTRIES = [
   'automations.json.tmp',
   'automations-actions.json',
   'automations-actions.json.tmp',
+  'automation-proposals.json',
+  'automation-proposals.json.tmp',
   'automation-state/',
   'automation-worktrees/',
   'automation-state.json',
