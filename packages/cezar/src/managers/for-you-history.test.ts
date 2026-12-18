@@ -63,7 +63,7 @@ describe('foldForYouHistory', () => {
 
 describe('answerDecision', () => {
   const card = (preview?: QuestionItem['preview']): QuestionItem => ({
-    key: 'm:w1:m-q:g1', source: { kind: 'manager', managerId: 'w1', managerName: 'Juno' }, askedAt: at, older: false,
+    key: 'm:w1:m-q:g1', source: { kind: 'manager', managerId: 'w1', name: 'Juno' }, askedAt: at, older: false,
     questions: [{ header: 'Timing', question: context.title, multiSelect: false, options: [{ label: 'After 1 hour' }, { label: 'After 1 day' }] }],
     ...(preview ? { preview } : {}),
   } as QuestionItem);
@@ -115,7 +115,7 @@ describe('buildForYou with a reopened answer', () => {
     const out = buildForYou({ attention: { items: [] }, goals: [], managers: [{ id: 'w1', name: 'Juno' }], since: at, history, now });
     expect(out.items).toEqual([expect.objectContaining({
       key: `reopen:${ask.id}`, kind: 'ask', title: context.title, options: ['After 1 hour', 'After 1 day'],
-      reopenedFrom: { actionId: ask.id, at, what: 'Answered “After 1 day”' }, goal: { id: 'g1', title: 'Welcome email series' },
+      reopenedFrom: { actionId: ask.id, at, what: 'Answered “After 1 day”', reopenedAt: '2026-01-01T10:01:00.000Z' }, goal: { id: 'g1', title: 'Welcome email series' },
     })]);
     expect(out.history).toEqual({ today: 1, changeable: 0 });
   });

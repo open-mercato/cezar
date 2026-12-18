@@ -169,7 +169,7 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
   for (const entry of input.history ?? []) {
     if (!entry.reopened) continue;
     const what = `${forYouActionVerb(entry)}${entry.decision.text && !entry.decision.chosen ? `: ${entry.decision.text}` : ''}`;
-    const reopenedFrom = { actionId: entry.id, at: entry.at, what };
+    const reopenedFrom = { actionId: entry.id, at: entry.at, what, reopenedAt: entry.reopenedAt ?? entry.at };
     const existing = items.find((item) => item.key === entry.itemKey);
     if (existing) {
       existing.reopenedFrom = reopenedFrom;

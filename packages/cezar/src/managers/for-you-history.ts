@@ -214,7 +214,7 @@ export function foldForYouHistory(lines: readonly ForYouActionLine[], context: F
       ...action,
       outcomes: folded.outcomes,
       change: { changeable: change.changeable, why: change.why, ...(change.next ? { next: change.next } : {}) },
-      ...(reopened ? { reopened: true } : {}),
+      ...(reopened ? { reopened: true, reopenedAt: folded.last!.at } : {}),
     });
   }
   entries.sort((a, b) => b.at.localeCompare(a.at));

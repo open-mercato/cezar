@@ -48,7 +48,7 @@ export const forYouItemSchema = z.object({
   /** Set when the goal's manager can take it over (`POST /workspace/for-you/hand-back`). */
   handBack: forYouHandBackNeedSchema.optional(),
   /** Put back from the history (spec 2026-12-18-for-you-history): the action it reopens. */
-  reopenedFrom: z.object({ actionId: z.string(), at: z.string(), what: z.string() }).optional(),
+  reopenedFrom: z.object({ actionId: z.string(), at: z.string(), what: z.string(), reopenedAt: z.string() }).optional(),
   /** A reopened `ask`: the options it had, answered again through the history's change route. */
   options: z.array(z.string()).optional(),
 });

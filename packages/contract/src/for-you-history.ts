@@ -123,6 +123,7 @@ export const forYouHistoryEntrySchema = z.object({
   change: forYouChangeSchema,
   /** Reopened and not yet decided again: it sits in For you. */
   reopened: z.boolean().optional(),
+  reopenedAt: z.string().optional(),
 });
 export type ForYouHistoryEntry = z.infer<typeof forYouHistoryEntrySchema>;
 
