@@ -29,6 +29,7 @@ const GoalPage = goalRoute.Route
 const NewGoalPage = lazyRoute('new-view/new-goal-page', () => import('./new-goal-page').then((module) => ({ default: module.NewGoalPage })))
 const NowPage = nowRoute.Route
 const NewViewTaskRoute = lazyRoute('new-view/new-view-task-page', () => import('./new-view-task-page').then((module) => ({ default: module.NewViewTaskRoute })))
+const ForYouHistoryPage = lazyRoute('new-view/for-you-history-page', () => import('./for-you-history-page').then((module) => ({ default: module.ForYouHistoryPage })))
 const ForYouPage = lazyRoute('new-view/for-you-page', () => import('./for-you-page').then((module) => ({ default: module.ForYouPage })))
 const AllTasksPage = lazyRoute('new-view/all-tasks-page', () => import('./all-tasks-page').then((module) => ({ default: module.AllTasksPage })))
 const RoutinesPage = lazyRoute('new-view/routines-page', () => import('./routines-page').then((module) => ({ default: module.RoutinesPage })))
@@ -43,6 +44,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
       <Route index element={<NewViewHome />} />
       <Route path="now" element={<NowEntry />} />
       <Route path="for-you" element={<ForYouEntry />} />
+      <Route path="for-you/history" element={<ForYouHistoryPage />} />
       <Route path="todos" element={<LegacyTodos />} />
       <Route path="running" element={<RunningRedirect />} />
       <Route path="workspaces" element={<WorkspacesTab />} />

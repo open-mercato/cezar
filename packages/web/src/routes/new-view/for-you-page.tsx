@@ -1,11 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { forYouBriefingLine, type ForYouItem, type ForYouKind } from '@open-mercato/cezar-api-client'
-import { CheckIcon, ChevronRightIcon, ExternalLinkIcon, InboxIcon } from 'lucide-react'
+import { forYouBriefingLine, type ForYouActionContext, type ForYouItem, type ForYouKind } from '@open-mercato/cezar-api-client'
+import { ChevronRightIcon, ExternalLinkIcon, HistoryIcon, InboxIcon } from 'lucide-react'
 import * as React from 'react'
 import { Link } from 'react-router'
 
-import { useAttention } from '@/api/attention'
-import { handBackForYou, restartGoalTaskPreview } from '@/api/for-you'
+import { attentionKeys, useAttention } from '@/api/attention'
+import { changeForYouAnswer, handBackForYou, keepForYouAction, restartGoalTaskPreview } from '@/api/for-you'
 import { goalQueryKeys, sendGoalTaskTryVerdict } from '@/api/goals'
 import { useQuestions } from '@/api/questions'
 import { CenteredState } from '@/components/centered-state'
@@ -25,10 +25,10 @@ import { DONT_POST_ANSWER } from '@/routes/task-thread/dont-post-answer'
 
 import { useForYou } from './for-you'
 import { ForYouSkipped } from './for-you-skipped'
-import { actedToday, focusItem, forgetActed, noteActed, sendLater, useForYouState, useForYouVisit, type ActedEntry } from './for-you-store'
+import { focusItem, forgetActed, noteActed, sendLater, useForYouState, useForYouVisit, type ActedEntry } from './for-you-store'
 import { chatMessageHash } from './goal/chat-message-href'
-import { NewViewPage } from './new-view-shell'
-import { goalPath, goalTaskPath, NEW_VIEW_TASKS, newViewTaskPath } from './paths'
+import { NewViewPage, useNewViewPhone } from './new-view-shell'
+import { goalPath, goalTaskPath, NEW_VIEW_FOR_YOU_HISTORY, NEW_VIEW_TASKS, newViewTaskPath } from './paths'
 
 /**
  * For you, Next up (spec 2026-12-18-for-you-next-up): one card, the next thing only the user can do,
@@ -66,9 +66,9 @@ export function ForYouPage() {
                 <FocusCard key={`${focus.key}\u0000${focus.since}`} item={focus} canLater={n > 1} />
                 {rest.length > 0 ? <UpNext items={rest} later={state.later} /> : null}
               </>
-            ) : <Calm acted={actedToday(state)} goalsMoving={data?.briefing.goalsMoving ?? 0} />}
+            ) : <Calm today={data?.history.today ?? 0} goalsMoving={data?.briefing.goalsMoving ?? 0} />}
             <ForYouSkipped />
-            {data ? <MovingLine running={data.moving.running} retrying={data.moving.retrying} /> : null}
+            {data ? <QuietLines today={focus ? data.history.today : 0} running={data.moving.running} retrying={data.moving.retrying} /> : null}
           </div>
         </LiveNowProvider>
       </ManagerProjectsContext.Provider>
@@ -113,6 +113,21 @@ export function detailsHref(item: ForYouItem): string | undefined {
     : newViewTaskPath(item.task.projectId, item.task.runId)
 }
 
+/** What For you sends with an action, so the route logs it in the history (spec 2026-12-18-for-you-history). */
+export function forYouContext(item: ForYouItem, device: 'phone' | 'desktop'): ForYouActionContext {
+  return {
+    itemKey: item.key,
+    title: item.title.slice(0, 500),
+    device,
+    ...(item.workspace ? { workspace: item.workspace } : {}),
+    ...(item.goal ? { goal: item.goal } : {}),
+    ...(item.source ? { sourceMessageId: item.source.messageId } : {}),
+    ...(item.task ? { task: { projectId: item.task.projectId, runId: item.task.runId } } : {}),
+  }
+}
+
+const HISTORY_TOAST = { action: { label: 'History', href: NEW_VIEW_FOR_YOU_HISTORY } } as const
+
 function Progress({ done, open }: { done: number; open: number }) {
   const total = Math.min(done + open, 12)
   const filled = Math.min(done, Math.max(0, total - 1))
@@ -151,6 +166,14 @@ function FocusCard({ item, canLater }: { item: ForYouItem; canLater: boolean }) 
       <h2 data-slot="for-you-title" className="mt-1.5 text-lead leading-snug font-semibold wrap-anywhere text-foreground">
         <ManagerReferenceText text={item.title} origin={origin} />
       </h2>
+      {item.reopenedFrom ? (
+        <p data-slot="for-you-reopened" className="mt-1.5 text-label text-violet">
+          Reopened from history ·{' '}
+          <Link to={`${NEW_VIEW_FOR_YOU_HISTORY}#${item.reopenedFrom.actionId}`} className="underline decoration-dotted underline-offset-2">
+            {inlineReferenceText(item.reopenedFrom.what)} at {clockLabel(item.reopenedFrom.at)}
+          </Link>
+        </p>
+      ) : null}
       {item.detail ? <p className="mt-1.5 text-ui leading-normal text-muted-foreground">{inlineReferenceText(item.detail)}</p> : null}
       <div data-slot="for-you-actions" className="mt-3 flex flex-wrap items-center gap-2">
         <Actions item={item} />
@@ -183,6 +206,8 @@ function Actions({ item }: { item: ForYouItem }) {
   const [noting, setNoting] = React.useState(false)
   const [note, setNote] = React.useState('')
   const [reading, setReading] = React.useState(false)
+  const [own, setOwn] = React.useState('')
+  const forYou = forYouContext(item, useNewViewPhone() ? 'phone' : 'desktop')
   const attention = item.attention
   const source = sourceHref(item)
   const details = detailsHref(item)
@@ -191,7 +216,11 @@ function Actions({ item }: { item: ForYouItem }) {
     if (busy) return
     setBusy(true)
     acted(what)
-    void work().then(() => toast(said), (error: unknown) => {
+    void work().then(() => {
+      toast(said, HISTORY_TOAST)
+      // Its history count and the next item: Try it, restart and hand-back refresh nothing else.
+      void queryClient.invalidateQueries({ queryKey: attentionKeys.all })
+    }, (error: unknown) => {
       forgetActed(item.key, item.since)
       toast(`${failed}: ${error instanceof Error ? error.message : String(error)}`, { tone: 'danger' })
     }).finally(() => setBusy(false))
@@ -200,9 +229,44 @@ function Actions({ item }: { item: ForYouItem }) {
     ? <Button asChild size="sm" variant={primary ? 'primary' : 'ghost'}><Link to={source} data-slot="for-you-open">{text}</Link></Button>
     : null
   const handBack = item.handBack && item.workspace && item.goal && item.task
-    ? () => run(() => handBackForYou({ workspaceId: item.workspace!.id, goalId: item.goal!.id, projectId: item.task!.projectId, runId: item.task!.runId, need: item.handBack! }),
+    ? () => run(() => handBackForYou({ workspaceId: item.workspace!.id, goalId: item.goal!.id, projectId: item.task!.projectId, runId: item.task!.runId, need: item.handBack!, forYou }),
       `Handed to ${manager}`, `Handed to ${manager}. It shows under Moving on its own.`, 'Could not hand it back')
     : undefined
+
+  const reopened = item.reopenedFrom
+  const keep = reopened ? (
+    <Button size="sm" variant="ghost" disabled={busy} data-slot="for-you-keep"
+      onClick={() => run(async () => {
+        await keepForYouAction(reopened.actionId)
+        await queryClient.invalidateQueries({ queryKey: attentionKeys.all })
+      }, 'Kept', 'Kept what you decided.', 'Could not keep it')}>
+      Keep what I decided
+    </Button>
+  ) : null
+  // A reopened answer is answered again through the history (its question already closed).
+  if (reopened && item.kind === 'ask' && !attention) {
+    const change = (text: string, chosen?: string) => run(async () => {
+      await changeForYouAnswer(reopened.actionId, { text, ...(chosen ? { chosen } : {}), device: forYou.device! })
+      await queryClient.invalidateQueries({ queryKey: attentionKeys.all })
+    }, `Changed: ${chosen ?? text}`, `Changed your answer to “${inlineReferenceText(chosen ?? text)}”.`, 'Could not change the answer')
+    return (
+      <>
+        {item.options?.length ? (
+          <div data-slot="for-you-change-options" className="flex basis-full flex-wrap gap-2">
+            {item.options.map((label) => (
+              <Button key={label} size="sm" variant="outline" disabled={busy} onClick={() => change(label, label)}>{inlineReferenceText(label)}</Button>
+            ))}
+          </div>
+        ) : null}
+        <form data-slot="for-you-change-own" className="flex w-full items-center gap-2" onSubmit={(event) => { event.preventDefault(); if (own.trim()) change(own.trim()) }}>
+          <input value={own} maxLength={20_000} onChange={(event) => setOwn(event.target.value)} placeholder="Something else…" aria-label="Something else" autoComplete="off"
+            className="h-[30px] min-w-0 flex-1 rounded-md border border-border bg-card px-2.5 text-ui outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50" />
+          <Button type="submit" size="sm" variant="outline" disabled={busy || !own.trim()}>Send</Button>
+        </form>
+        {keep}
+      </>
+    )
+  }
 
   switch (item.kind) {
     case 'approve':
@@ -214,7 +278,7 @@ function Actions({ item }: { item: ForYouItem }) {
             onClick={() => {
               if (!armed) { setArmed(true); return }
               setArmed(false)
-              run(() => attentionActions.decide(attention, 'approve'), 'Approved', 'Approved.', 'Could not approve')
+              run(() => attentionActions.decide(attention, 'approve', { forYou }), 'Approved', 'Approved.', 'Could not approve')
             }}
             onBlur={() => setArmed(false)}>
             {armed ? 'Press again to approve' : 'Approve'}
@@ -227,7 +291,7 @@ function Actions({ item }: { item: ForYouItem }) {
         return (
           <>
             <OptionChips options={attention.options} href={source ?? '#'} busy={busy} slot="for-you-answer" primaryFirst className="basis-full"
-              onPick={(label) => run(() => attentionActions.answer(attention, optionAnswer(attention, label)), `Answered: ${label}`, `Answered “${inlineReferenceText(label)}”.`, 'Could not send the answer')} />
+              onPick={(label) => run(() => attentionActions.answer(attention, optionAnswer(attention, label), { forYou }), `Answered: ${label}`, `Answered “${inlineReferenceText(label)}”.`, 'Could not send the answer')} />
             {open('Something else…')}
           </>
         )
@@ -237,8 +301,8 @@ function Actions({ item }: { item: ForYouItem }) {
       return (
         <>
           <Button size="sm" data-slot="for-you-read-draft" onClick={() => setReading(true)}>Read the draft</Button>
-          <PublishSheet item={item} open={reading} onOpenChange={setReading}
-            onDone={(text) => { setReading(false); acted(text === DONT_POST_ANSWER ? 'Not posted' : text === 'Dismissed' ? 'Dismissed' : 'Review sent'); toast('Sent.') }} />
+          <PublishSheet item={item} forYou={forYou} open={reading} onOpenChange={setReading}
+            onDone={(text) => { setReading(false); acted(text === DONT_POST_ANSWER ? 'Not posted' : text === 'Dismissed' ? 'Dismissed' : 'Review sent'); toast('Sent.', HISTORY_TOAST) }} />
         </>
       )
     case 'wait':
@@ -251,7 +315,7 @@ function Actions({ item }: { item: ForYouItem }) {
       const send = (verdict: 'good' | 'not-yet') => run(
         async () => {
           const text = note.trim()
-          await sendGoalTaskTryVerdict(item.workspace!.id, item.goal!.id, item.task!, { verdict, ...(verdict === 'not-yet' && text ? { note: text } : {}) })
+          await sendGoalTaskTryVerdict(item.workspace!.id, item.goal!.id, item.task!, { verdict, ...(verdict === 'not-yet' && text ? { note: text } : {}), forYou })
           void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(item.workspace!.id) })
         },
         verdict === 'good' ? 'Looks good' : `Not yet${note.trim() ? `: ${note.trim()}` : ''}`,
@@ -275,6 +339,7 @@ function Actions({ item }: { item: ForYouItem }) {
               <Button type="submit" size="sm" variant="outline" disabled={busy} data-slot="for-you-send-back">Send back</Button>
             </form>
           ) : null}
+          {keep}
         </>
       )
     }
@@ -282,7 +347,7 @@ function Actions({ item }: { item: ForYouItem }) {
       if (!item.workspace || !item.goal || !item.task) return open('Open', true)
       return (
         <Button size="sm" disabled={busy} data-slot="for-you-restart"
-          onClick={() => run(() => restartGoalTaskPreview(item.workspace!.id, item.goal!.id, item.task!), 'Restart asked',
+          onClick={() => run(() => restartGoalTaskPreview(item.workspace!.id, item.goal!.id, item.task!, forYou), 'Restart asked',
             `${manager} restarts it. It comes back here to try.`, 'Could not ask for the restart')}>
           Restart preview
         </Button>
@@ -293,13 +358,14 @@ function Actions({ item }: { item: ForYouItem }) {
         <>
           {handBack ? <Button size="sm" disabled={busy} data-slot="for-you-hand-back" onClick={handBack}>Let {manager} handle it</Button> : open('Open', true)}
           {details ? <Button asChild size="sm" variant="ghost"><Link to={details} data-slot="for-you-logs">Look myself</Link></Button> : null}
+          {keep}
         </>
       )
   }
 }
 
 /** The review draft in full: the Questions card, so items, state and body are picked before anything posts. */
-function PublishSheet({ item, open, onOpenChange, onDone }: { item: ForYouItem; open: boolean; onOpenChange: (open: boolean) => void; onDone: (text: string) => void }) {
+function PublishSheet({ item, forYou, open, onOpenChange, onDone }: { item: ForYouItem; forYou: ForYouActionContext; open: boolean; onOpenChange: (open: boolean) => void; onDone: (text: string) => void }) {
   const questions = useQuestions(open)
   const question = questions.data?.open.find((entry) => entry.key === item.attention?.questionKey)
   const source = sourceHref(item)
@@ -308,7 +374,7 @@ function PublishSheet({ item, open, onOpenChange, onDone }: { item: ForYouItem; 
       <SheetContent side="bottom" aria-describedby={undefined} data-slot="for-you-publish-sheet" className="max-h-[88dvh] gap-0 overflow-y-auto rounded-t-2xl px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         <SheetTitle className="px-1 pb-2 text-body font-semibold">{inlineReferenceText(item.title)}</SheetTitle>
         {question ? (
-          <SingleQuestionCard item={question} onAnswered={onDone} onDismissed={() => onDone('Dismissed')} />
+          <SingleQuestionCard item={question} forYou={forYou} onAnswered={onDone} onDismissed={() => onDone('Dismissed')} />
         ) : questions.isPending ? (
           <p className="px-1 py-6 text-ui text-muted-foreground">Loading the draft…</p>
         ) : (
@@ -347,7 +413,7 @@ function UpNext({ items, later }: { items: readonly ForYouItem[]; later: readonl
   )
 }
 
-function Calm({ acted, goalsMoving }: { acted: readonly ActedEntry[]; goalsMoving: number }) {
+function Calm({ today, goalsMoving }: { today: number; goalsMoving: number }) {
   return (
     <div data-slot="for-you-empty" className="px-2 pt-10 pb-4 text-center">
       <div aria-hidden="true" className="mx-auto mb-3.5 size-14 rounded-full bg-[radial-gradient(circle,#fff5d6_0,#ffe7a3_60%,#ffd56b_100%)]" />
@@ -355,29 +421,27 @@ function Calm({ acted, goalsMoving }: { acted: readonly ActedEntry[]; goalsMovin
       <p className="text-ui text-muted-foreground">
         {goalsMoving ? `${goalsMoving} ${goalsMoving === 1 ? 'goal is' : 'goals are'} moving. ` : ''}The next thing for you shows up here.
       </p>
-      {acted.length > 0 ? (
-        <div data-slot="for-you-today" className="mt-7 text-left">
-          <p className="mb-1 text-label text-soft-foreground">Today</p>
-          <ul>
-            {acted.slice(0, 6).map((entry) => (
-              <li key={`${entry.key}\u0000${entry.since}`} className="flex items-center gap-2 py-1 text-ui text-success">
-                <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                <span className="min-w-0 truncate text-foreground">{entry.what} · {inlineReferenceText(entry.title)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
+      <p className="mt-5 text-ui">
+        <Link to={NEW_VIEW_FOR_YOU_HISTORY} data-slot="for-you-history-link" className="text-violet underline-offset-2 hover:underline">
+          {today ? `See what you did today (${today}) ›` : 'See your history ›'}
+        </Link>
+      </p>
     </div>
   )
 }
 
-function MovingLine({ running, retrying }: { running: number; retrying: number }) {
-  if (!running && !retrying) return null
+/** The two quiet doors under the queue: the history, and work moving on its own. */
+function QuietLines({ today, running, retrying }: { today: number; running: number; retrying: number }) {
   const parts = [running ? `${running} running` : '', retrying ? `${retrying} with the managers` : ''].filter(Boolean).join(' · ')
+  if (!today && !parts) return null
   return (
-    <div data-slot="for-you-moving" className="mt-6 border-t border-border pt-2.5 text-label">
-      <Link to={NEW_VIEW_TASKS} className="text-soft-foreground hover:text-foreground">Moving on its own: {parts} ›</Link>
+    <div data-slot="for-you-moving" className="mt-6 flex flex-col gap-1.5 border-t border-border pt-2.5 text-label">
+      {today ? (
+        <Link to={NEW_VIEW_FOR_YOU_HISTORY} data-slot="for-you-history-link" className="inline-flex items-center gap-1.5 text-soft-foreground hover:text-foreground">
+          <HistoryIcon className="size-3.5" aria-hidden="true" />You did {today} {today === 1 ? 'thing' : 'things'} today ›
+        </Link>
+      ) : null}
+      {parts ? <Link to={NEW_VIEW_TASKS} className="text-soft-foreground hover:text-foreground">Moving on its own: {parts} ›</Link> : null}
     </div>
   )
 }

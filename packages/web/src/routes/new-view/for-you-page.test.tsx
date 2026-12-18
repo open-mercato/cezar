@@ -12,18 +12,24 @@ const state = vi.hoisted(() => ({
   answer: vi.fn(async () => undefined),
   handBack: vi.fn(async () => ({ handedBack: { need: 'fix-checks', at: 'x' } })),
   restart: vi.fn(async () => ({ previewReady: { at: 'x' } })),
+  keep: vi.fn(async () => ({})),
+  change: vi.fn(async () => ({})),
+  today: 0,
 }))
 
 const data = (): ForYouResponse => ({
   items: state.items,
   moving: { running: 4, retrying: 1 },
   briefing: { since: new Date().toISOString(), merged: [{ projectId: 'p1', number: 409, title: 'Image sizes' }], goalsDone: 0, goalsMoving: 3 },
+  history: { today: state.today, changeable: 0 },
 })
 
 vi.mock('@/api/for-you', () => ({
   useForYouList: () => ({ data: data(), isPending: false, isError: false, refetch: vi.fn() }),
   handBackForYou: state.handBack,
   restartGoalTaskPreview: state.restart,
+  keepForYouAction: state.keep,
+  changeForYouAnswer: state.change,
 }))
 vi.mock('@/api/attention', async (load) => ({ ...(await load<object>()), useAttention: () => ({ data: { items: [], overrides: [], skipped: [] }, isPending: false, isError: false }) }))
 vi.mock('@/api/questions', async (load) => ({
@@ -87,7 +93,8 @@ beforeEach(() => {
   resetForYouState()
   state.items = []
   state.questions = []
-  for (const fn of [state.decide, state.answer, state.handBack, state.restart]) fn.mockClear()
+  state.today = 0
+  for (const fn of [state.decide, state.answer, state.handBack, state.restart, state.keep, state.change]) fn.mockClear()
 })
 afterEach(cleanup)
 
@@ -119,7 +126,10 @@ describe('ForYouPage, Next up', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
     expect(state.decide).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Press again to approve' }))
-    await waitFor(() => expect(state.decide).toHaveBeenCalledWith(merge.attention, 'approve'))
+    // Sent with For you's context, so the server logs it in the history.
+    await waitFor(() => expect(state.decide).toHaveBeenCalledWith(merge.attention, 'approve', { forYou: {
+      itemKey: 'approval:1', title: 'Merge PR #412', device: 'phone', ...place, sourceMessageId: 'm412',
+    } }))
     // Acted on: the next card comes up.
     expect(within(focus()).getByText('Where should images be cached?')).toBeTruthy()
   })
@@ -134,16 +144,15 @@ describe('ForYouPage, Next up', () => {
     expect(state.answer).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Post it' }))
     await waitFor(() => expect(screen.getByText('Nothing needs you')).toBeTruthy())
-    expect(screen.getByText(/Review sent · Publish the review on #87/)).toBeTruthy()
   })
 
   it('asks the manager to restart a preview, and hands a red branch back', async () => {
     state.items = [restart, ci]
     view()
     fireEvent.click(screen.getByRole('button', { name: 'Restart preview' }))
-    await waitFor(() => expect(state.restart).toHaveBeenCalledWith('w1', 'g1', { projectId: 'p1', runId: 'r1' }))
+    await waitFor(() => expect(state.restart).toHaveBeenCalledWith('w1', 'g1', { projectId: 'p1', runId: 'r1' }, expect.objectContaining({ itemKey: 'restart:w1/g1/p1/r1', task: { projectId: 'p1', runId: 'r1' } })))
     fireEvent.click(await screen.findByRole('button', { name: 'Let Ada handle it' }))
-    await waitFor(() => expect(state.handBack).toHaveBeenCalledWith({ workspaceId: 'w1', goalId: 'g1', projectId: 'p1', runId: 'r2', need: 'fix-checks' }))
+    await waitFor(() => expect(state.handBack).toHaveBeenCalledWith({ workspaceId: 'w1', goalId: 'g1', projectId: 'p1', runId: 'r2', need: 'fix-checks', forYou: expect.objectContaining({ itemKey: 'branch:w1/g1/p1/r2' }) }))
   })
 
   it('answers a question with its chip', async () => {
@@ -153,10 +162,33 @@ describe('ForYouPage, Next up', () => {
     await waitFor(() => expect(state.answer).toHaveBeenCalled())
   })
 
-  it('is calm when nothing needs the user', () => {
+  it('is calm when nothing needs the user, with the history one tap away', () => {
+    state.today = 4
     view()
     expect(screen.getByText('Nothing needs you')).toBeTruthy()
     expect(screen.getByText(/3 goals are moving/)).toBeTruthy()
     expect(screen.queryByRole('article')).toBeNull()
+    fireEvent.click(screen.getByRole('link', { name: 'See what you did today (4) ›' }))
+    expect(screen.getByTestId('landed').textContent).toBe('/w/for-you/history')
+  })
+
+  it('opens the history from the quiet line under the queue', () => {
+    state.items = [ask]
+    state.today = 1
+    view()
+    fireEvent.click(screen.getByRole('link', { name: 'You did 1 thing today ›' }))
+    expect(screen.getByTestId('landed').textContent).toBe('/w/for-you/history')
+  })
+
+  it('brings a reopened answer back with its options, and changes or keeps it', async () => {
+    state.items = [{
+      key: 'reopen:act_1', kind: 'ask', title: 'Where should images be cached?', since: '2026-01-01T09:10:00.000Z', ...place,
+      reopenedFrom: { actionId: 'act_1', at: '2026-01-01T09:12:00.000Z', what: 'Answered “On the CDN”', reopenedAt: '2026-01-01T09:14:00.000Z' }, options: ['On the CDN', 'In the app'],
+    }]
+    view()
+    expect(within(focus()).getByText(/Reopened from history/).textContent).toContain('Answered “On the CDN” at')
+    fireEvent.click(screen.getByRole('button', { name: 'In the app' }))
+    await waitFor(() => expect(state.change).toHaveBeenCalledWith('act_1', { text: 'In the app', chosen: 'In the app', device: 'phone' }))
+    expect(state.answer).not.toHaveBeenCalled()
   })
 })

@@ -3,7 +3,7 @@ import { parseQuestionKey, type ManagerSummary } from '@open-mercato/cezar-api-c
 import { isCezarShell } from '@/lib/phone-app'
 import { DESKTOP_NAV_MIN_WIDTH } from '@/lib/use-compact-navigation'
 
-import { NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, goalDecisionPath, goalIdOf, goalPath, goalTaskPath, newViewTaskPath, rememberedWorkspace, workspaceChatPath, workspaceDecisionPath, workspaceGoalsPath, workspaceIdOf, workspacePath } from './paths'
+import { NEW_VIEW_FOR_YOU, NEW_VIEW_FOR_YOU_HISTORY, NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, goalDecisionPath, goalIdOf, goalPath, goalTaskPath, newViewTaskPath, rememberedWorkspace, workspaceChatPath, workspaceDecisionPath, workspaceGoalsPath, workspaceIdOf, workspacePath } from './paths'
 
 /** The old Needs you URL; it redirects to For you (item-a18b49). */
 export const NEW_VIEW_TODOS = '/w/todos'
@@ -23,7 +23,7 @@ function isTabRedirect(url: string): boolean {
 
 /** The bottom-bar tab a URL belongs to (spec 2026-12-04-phone-bottom-nav, Variant B); null for pages outside the tabs. */
 export function currentTab(pathname: string): PhoneTabId | null {
-  if (pathname === NEW_VIEW_FOR_YOU || pathname === NEW_VIEW_TODOS || pathname === NEW_VIEW_NOW) return 'todos'
+  if (pathname === NEW_VIEW_FOR_YOU || pathname === NEW_VIEW_FOR_YOU_HISTORY || pathname === NEW_VIEW_TODOS || pathname === NEW_VIEW_NOW) return 'todos'
   if (under(pathname, NEW_VIEW_TASKS)) return 'tasks'
   // `/w` and legacy URLs (`/manager/…`) only redirect; a stack holding one would bounce its tab there.
   if (pathname === NEW_VIEW_MORE || pathname === NEW_VIEW_HOME || !/^\/ws?\//.test(pathname)) return null
@@ -166,6 +166,7 @@ export function phoneStackBack(state: PhoneTabState): string | null {
 export function phoneStackLabel(url: string, names: { workspace: (id: string) => string | undefined; goal: (workspaceId: string, goalId: string) => string | undefined }): string {
   const path = pathOf(url)
   if (path === NEW_VIEW_FOR_YOU || path === NEW_VIEW_TODOS || path === NEW_VIEW_NOW) return 'For you'
+  if (path === NEW_VIEW_FOR_YOU_HISTORY) return 'History'
   if (path === NEW_VIEW_TASKS) return 'Tasks'
   if (path === NEW_VIEW_WORKSPACES) return 'Workspaces'
   const workspaceId = workspaceIdOf(path)

@@ -52,6 +52,7 @@ import {
   questionSummary,
   QUESTIONS_OLDER_DEFAULT_DAYS,
   splitQuestionText,
+  type ForYouActionContext,
   type ManagerAsk,
   type ManagerListResponse,
   type ManagerSummary,
@@ -467,6 +468,8 @@ interface AnswerHandlers {
   done: (item: QuestionItem, text: string, settled: QuestionItem) => void
   /** `closedMeanwhile`: the server says it closed first (409), so the card finishes with `message`. */
   failed: (item: QuestionItem, message: string, closedMeanwhile: boolean) => void
+  /** For you's publish sheet: the answer is logged in its history (spec 2026-12-18-for-you-history). */
+  forYou?: ForYouActionContext
 }
 
 interface CardProps {
@@ -559,7 +562,7 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
     sentFrom.current = from
     answer.start(item, text)
     try {
-      answer.done(item, text, await answerQuestion(item.key, text, inactive ? { reactivate: true } : undefined))
+      answer.done(item, text, await answerQuestion(item.key, text, inactive || answer.forYou ? { ...(inactive ? { reactivate: true } : {}), ...(answer.forYou ? { forYou: answer.forYou } : {}) } : undefined))
       return undefined
     } catch (failure) {
       const gone = failure instanceof ApiError && failure.status === 409
@@ -688,10 +691,11 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
  * 2026-12-18-for-you-next-up): the same chips, review draft, item selection and publish path, so a
  * review is never posted from anywhere that shows less.
  */
-export function SingleQuestionCard({ item, onAnswered, onDismissed }: {
+export function SingleQuestionCard({ item, onAnswered, onDismissed, forYou }: {
   item: QuestionItem
   onAnswered: (text: string) => void
   onDismissed: () => void
+  forYou?: ForYouActionContext
 }) {
   const queryClient = useQueryClient()
   const health = useHealth()
@@ -710,7 +714,8 @@ export function SingleQuestionCard({ item, onAnswered, onDismissed }: {
       markAnswering(asked.key, false)
       void queryClient.invalidateQueries({ queryKey: managerKeys.list })
     },
-  }), [queryClient, onAnswered])
+    ...(forYou ? { forYou } : {}),
+  }), [queryClient, onAnswered, forYou])
   const dismiss = useCallback((asked: QuestionItem) => {
     scheduleDismiss(queryClient, asked.key, firstHeader(asked))
     dropManagerQuestion(queryClient, asked)

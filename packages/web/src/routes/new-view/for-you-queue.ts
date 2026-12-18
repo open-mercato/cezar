@@ -19,8 +19,13 @@ export function forYouQueue(
   pendingQuestions: ReadonlySet<string> = new Set(),
   doneToday = 0,
 ): ForYouQueue {
-  const acted = new Set(state.acted.map((entry) => `${entry.key}\u0000${entry.since}`))
-  const open = items.filter((item) => !acted.has(`${item.key}\u0000${item.since}`)
+  const acted = new Map(state.acted.map((entry) => [`${entry.key}\u0000${entry.since}`, entry.at]))
+  // A card reopened from the history has its first action's key: only a newer action hides it.
+  const done = (item: ForYouItem) => {
+    const at = acted.get(`${item.key}\u0000${item.since}`)
+    return at !== undefined && (!item.reopenedFrom || at > item.reopenedFrom.reopenedAt)
+  }
+  const open = items.filter((item) => !done(item)
     && !(item.attention?.questionKey && pendingQuestions.has(item.attention.questionKey)))
   const later = new Map(state.later.map((key, position) => [key, position]))
   const now = open.filter((item) => !later.has(item.key))

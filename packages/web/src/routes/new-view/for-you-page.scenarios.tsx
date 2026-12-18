@@ -55,10 +55,16 @@ const ci: ForYouItem = {
   workspace: juno, goal: mail, task: { projectId: 'shop', runId: 'run-mail', branch: 'growth/welcome-templates', prNumber: 31 }, branchNeed: 'fix-checks', handBack: 'fix-checks',
 }
 
-const response = (items: ForYouItem[], moving = { running: 4, retrying: 1 }): ForYouResponse => ({
+const response = (items: ForYouItem[], moving = { running: 4, retrying: 1 }, today = 5): ForYouResponse => ({
   items, moving,
   briefing: { since: briefingSince(forYouState()), merged: [{ projectId: 'shop', number: 409, title: 'Responsive image sizes' }], goalsDone: 0, goalsMoving: 3 },
+  history: { today, changeable: 2 },
 })
+const reopened: ForYouItem = {
+  key: 'reopen:act_mail', kind: 'ask', title: 'When should the first welcome email go out?', since: ago(3),
+  workspace: juno, goal: mail, source: { messageId: 'msg-mail' },
+  reopenedFrom: { actionId: 'act_mail', at: ago(9), what: 'Answered “After 1 day”', reopenedAt: ago(3) }, options: ['After 1 hour', 'After 1 day', 'After 3 days'],
+}
 
 const dataSchema = z.object({ response: z.custom<ForYouResponse>(), questions: z.array(z.custom<QuestionItem>()) })
 type Data = z.infer<typeof dataSchema>
@@ -91,6 +97,8 @@ export default defineScenarios<Data>({
     { id: 'publish', label: 'Review to publish', group: 'Next up', data: { response: response([publish, ci]), questions: [draftQuestion] } },
     { id: 'try', label: 'Something to try', group: 'Next up', data: { response: response([tryIt]), questions: [] } },
     { id: 'restart', label: 'Preview ready to restart', group: 'Next up', data: { response: response([restart, ci]), questions: [] } },
+    { id: 'reopened', label: 'Reopened from history', group: 'Next up', data: { response: response([reopened, tryIt]), questions: [] } },
     { id: 'calm', label: 'Nothing needs you', group: 'Calm', data: { response: response([], { running: 2, retrying: 0 }), questions: [] } },
+    { id: 'calm-first-day', label: 'Nothing needs you, nothing done yet', group: 'Calm', data: { response: response([], { running: 0, retrying: 0 }, 0), questions: [] } },
   ],
 })

@@ -18,6 +18,14 @@ describe('forYouQueue', () => {
     expect(forYouQueue([item('a', { since: 'later' })], { acted, later: [] }).items.map((entry) => entry.key)).toEqual(['a'])
   })
 
+  it('shows a card reopened from the history until the user acts on it again', () => {
+    const acted = [{ key: 'try:x', since: 's', kind: 'try' as const, title: 'x', what: 'Not yet', at: '2026-01-01T10:00:00.000Z' }]
+    const reopened = item('try:x', { kind: 'try', reopenedFrom: { actionId: 'act_1', at: '2026-01-01T10:00:01.000Z', what: 'Tried it · Not yet', reopenedAt: '2026-01-01T10:05:00.000Z' } })
+    expect(forYouQueue([reopened], { acted, later: [] }).items).toHaveLength(1)
+    const again = [...acted, { ...acted[0]!, what: 'Kept', at: '2026-01-01T10:06:00.000Z' }]
+    expect(forYouQueue([reopened], { acted: again.slice(1), later: [] }).items).toEqual([])
+  })
+
   it('hides a question while its dismissal can still be undone', () => {
     const asked = item('q', { attention: { key: 'q', kind: 'question', title: 'q', since: 's', counted: true, questionKey: 'm:w:1' } })
     expect(forYouQueue([asked], { acted: [], later: [] }, new Set(['m:w:1'])).items).toEqual([])
