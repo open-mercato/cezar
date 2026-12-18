@@ -19,6 +19,7 @@ import {
   type ManagerMessage,
   type MergeProposalsMode,
   type Routine,
+  type RoutineConversionSummary,
   type GoalRoutineItem,
   type RoutineOutcome,
   type RoutineReportMode,
@@ -36,6 +37,8 @@ import {
   automationLogRecordSchema,
   automationStateFileSchema,
 } from '../automations/types.ts';
+import { AutomationConversionStore } from '../automations/conversion-store.ts';
+import { computeAutomationCost } from '../automations/conversion-signals.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import { jobIsScheduled, scheduledJobBase, scheduledJobDueAt } from './job-schedule.ts';
 import type { RunRecord } from '../runs/store.ts';
@@ -612,6 +615,7 @@ export function buildWorkspaceRoutines(params: {
   };
   for (const project of projects) {
     const snap = readProjectAutomationsFromDisk(project.dataDir);
+    const convSnap = new AutomationConversionStore(project.dataDir).snapshot();
     const runById = runsOf(project.projectId);
     const logsByAuto = new Map<string, AutomationLogRecord[]>();
     for (const log of snap.logs) {
@@ -666,6 +670,44 @@ export function buildWorkspaceRoutines(params: {
       const nextRunAt = def.enabled ? (state?.nextRunAt ?? state?.nextCheckAt) : undefined;
       const lastRunAt = state?.lastRunAt ?? state?.lastSuccessAt ?? allRuns[0]?.at;
 
+      const cost = computeAutomationCost({
+        definition: def,
+        logs: rawLogs,
+        runs: project.runs,
+        now: nowMs,
+        timeZone: localTimeZone(),
+        dismissedUntil: convSnap.dismissedUntil[def.id],
+      });
+      const proposal = convSnap.proposals[def.id];
+      const activeConv = convSnap.activeConverters[def.id];
+      const activeRun = activeConv ? runById.get(activeConv.runId) : undefined;
+      const analysingNow = Boolean(activeConv && (!activeRun || (activeRun.status !== 'done' && activeRun.status !== 'failed' && activeRun.status !== 'cancelled')));
+      let convStatus: RoutineConversionSummary['status'] = 'idle';
+      if (analysingNow) convStatus = 'analysing';
+      else if (proposal) convStatus = proposal.scriptFiles?.length ? 'waitfile' : 'proposal';
+      else if (def.conversion && !def.conversion.revertedAt) convStatus = 'applied';
+      else if (def.conversion?.revertedAt) convStatus = 'reverted';
+
+      const pctSaved = proposal && proposal.choice !== 'keep' && proposal.estimate.tokensPerOccurrenceNow > 0
+        ? Math.max(0, Math.round((1 - ((proposal.estimate.tokensPerOccurrenceAfter[0] + proposal.estimate.tokensPerOccurrenceAfter[1]) / 2) / proposal.estimate.tokensPerOccurrenceNow) * 100))
+        : undefined;
+
+      const conversionSummary: RoutineConversionSummary = {
+        status: convStatus,
+        tokensThisWeek: cost.tokensThisWeek,
+        tokensPerRun: cost.tokensPerRun,
+        nothingShare: cost.nothingShare,
+        signal: cost.signal,
+        ...(proposal ? { proposalChoice: proposal.choice } : {}),
+        ...(pctSaved !== undefined ? { pctSaved } : {}),
+        ...(analysingNow && activeConv ? { converterRunId: activeConv.runId, converterProjectId: activeConv.projectId } : proposal ? { converterRunId: proposal.converterRunId, converterProjectId: project.projectId } : {}),
+        ...(proposal?.scriptFiles?.[0] ? { scriptFile: proposal.scriptFiles[0].path } : {}),
+        ...(def.conversion ? { appliedChoice: def.conversion.choice, appliedAt: def.conversion.appliedAt } : {}),
+        ...(def.conversion?.revertedAt ? { revertedAt: def.conversion.revertedAt } : {}),
+        ...(cost.consecutiveScriptFailures ? { consecutiveScriptFailures: cost.consecutiveScriptFailures } : {}),
+        ...(cost.failingSince ? { failingSince: cost.failingSince } : {}),
+      };
+
       const routine: Routine = {
         id,
         source: {
@@ -699,9 +741,31 @@ export function buildWorkspaceRoutines(params: {
         ...(lastRunAt !== undefined ? { lastRunAt } : {}),
         runs: listedRuns(allRuns),
         week: weekWithResults(allRuns, nowMs, results),
+        conversion: conversionSummary,
       };
       routines.push(routine);
       onRuns?.(routine, allRuns, def.report?.managerId);
+    }
+  }
+
+  // At most one quiet suggestion line per goal at a time (keep the highest-weekly-token routine).
+  const bestByGoal = new Map<string, Routine>();
+  for (const r of routines) {
+    if (!r.conversion?.signal?.suggest) continue;
+    const key = r.goalId ?? '__workspace';
+    const prev = bestByGoal.get(key);
+    if (!prev || (r.conversion.tokensThisWeek > (prev.conversion?.tokensThisWeek ?? 0))) {
+      bestByGoal.set(key, r);
+    }
+  }
+  for (const r of routines) {
+    if (!r.conversion?.signal?.suggest) continue;
+    const key = r.goalId ?? '__workspace';
+    if (bestByGoal.get(key) !== r) {
+      r.conversion = {
+        ...r.conversion,
+        signal: { kind: r.conversion.signal.kind, reason: r.conversion.signal.reason },
+      };
     }
   }
 

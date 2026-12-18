@@ -160,6 +160,8 @@ import { PrepareLifecycle, samePrepareRun, sweepPreparePreviews } from '../autom
 import { combineRoutines } from '../automations/combine.ts';
 import { routineIdOf, type CombineGoalRoutinesInput, type CombineGoalRoutinesResponse } from '@open-mercato/cezar-contract';
 import { AGENT_HEADER, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
+import { automationConversionRoutes, CONVERTER_WRITE_REFUSAL, isConverterRequest, RUN_HEADER } from './automation-conversion-routes.ts';
+import { AutomationConversionStore } from '../automations/conversion-store.ts';
 import { applyConfigBundle, buildConfigBundle, planConfigBundle, projectRemote, type BundleEnv } from '../transfer/config-bundle.ts';
 import { automationEditableSchema, automationInputIssue, automationKindIssue, oncePassedIssue, prepareIssue, type AutomationEditableBody } from '../automations/validate-input.ts';
 import { AutomationLaunchOutcome, launchAutomationRun, launchScheduledRun, launchTrackerAutomationRun, rebaselineIdleAutomations, reconcileAutomationReceipts, validateAutomationPrompt } from '../automations/task-template.ts';
@@ -5542,6 +5544,14 @@ export function createAppParts(deps: ServerDeps) {
   const automationsRoutes = new Hono<ProjectApiEnv>()
     .use('/automations', requireAutomations)
     .use('/automations/*', requireAutomations)
+    .use('/automations/*', async (c, next) => {
+      if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && !c.req.path.endsWith('/proposal')) {
+        if (isConverterRequest(c.get('project'), c.req.header(RUN_HEADER))) {
+          return c.json({ error: CONVERTER_WRITE_REFUSAL }, 409);
+        }
+      }
+      await next();
+    })
     .use('/automation-log', requireAutomations)
     .use('/automation-log/*', requireAutomations)
     .post('/deferred-start/options', jsonZodValidator(deferredOptionsInputSchema), async (c) => {
@@ -5914,6 +5924,7 @@ export function createAppParts(deps: ServerDeps) {
       const creation = !current ? store.creationFor(id) : undefined;
       if (creation?.outcome === 'launched') return conflict('This scheduled task already started.', creation.runIds);
       if (!current || !store.delete(id)) return c.json({ error: 'not found' }, 404);
+      new AutomationConversionStore(store.dataDir).deleteForAutomation(id);
       prepareLifecycle.abort(store.dataDir, id);
       emitAutomationChange(c.get('project'), id, current.revision, true);
       automationsChanged();
@@ -12139,6 +12150,46 @@ export function createAppParts(deps: ServerDeps) {
     v1,
     workspaceV1,
     prepareV1: prepareAutomationRoutes(scriptWritesAllowed, scriptBaseRef, prepareLifecycle, automationContextById),
+    conversionV1: automationConversionRoutes({
+      scriptWritesAllowed,
+      timeZone: localTimeZone,
+      otherProject: automationContextById,
+      onAutomationChanged: (project, automationId, revision) => {
+        emitAutomationChange(project, automationId, revision);
+        automationsChanged();
+      },
+      startConverterRun: async (project, automation, prompt, title) => {
+        const { workflows } = await loadWorkflows(project.root);
+        const workflow = workflows.find((w) => w.name === 'quick-task') ?? workflows[0];
+        if (!workflow) throw new Error('No workflow available to run the converter task.');
+        const rid = routineIdOf({ kind: 'automation', projectId: project.id, automationId: automation.id });
+        let goalLink: { managerId: string; goalId: string; runner?: string; model?: string; agentProfile?: string } | undefined;
+        for (const m of managerStore.list()) {
+          const g = goalsStore.list(m.id).find((goal) => goal.routineRefs.some((ref) => routineIdOf(ref) === rid));
+          if (g) {
+            goalLink = { managerId: m.id, goalId: g.id, runner: m.taskRunner ?? m.runner, model: m.model, agentProfile: m.agentProfile };
+            break;
+          }
+        }
+        const run = project.manager.startRun(workflow, {
+          task: prompt,
+          title,
+          ...(goalLink?.runner ? { runner: goalLink.runner as any } : automation.task.runner ? { runner: automation.task.runner } : {}),
+          ...(goalLink?.model ? { model: goalLink.model } : automation.task.model ? { model: automation.task.model } : {}),
+          ...(goalLink?.agentProfile ? { agentProfile: goalLink.agentProfile } : automation.task.agentProfile ? { agentProfile: automation.task.agentProfile } : {}),
+        });
+        if (goalLink) {
+          goalsStore.linkTask(goalLink.managerId, goalLink.goalId, { projectId: project.id, runId: run.id }, new Date().toISOString());
+        }
+        return { runId: run.id, ...(run.branch ? { branch: run.branch } : {}) };
+      },
+      resumeManagerJob: async (managerId, jobId) => {
+        managerStore.update(managerId, (mgr) => ({
+          ...mgr,
+          jobs: mgr.jobs.map((j) => (j.id === jobId ? { ...j, enabled: true } : j)),
+        }));
+      },
+    }),
     finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {
       // ---- SPA catch-all -------------------------------------------------------
       // Last, so every route above still wins. Any other GET gets the cockpit shell:
@@ -12164,6 +12215,7 @@ type AppParts = ReturnType<typeof createAppParts>;
 type ProjectV1Schema = SchemaOf<AppParts['v1']>;
 type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
 type PrepareV1Schema = SchemaOf<ReturnType<typeof prepareAutomationRoutes>>;
+type ConversionV1Schema = SchemaOf<ReturnType<typeof automationConversionRoutes>>;
 
 /**
  * The mounted HTTP app type: `v1` under both `/api/v1/p/:projectId` and `/api/v1`, plus
@@ -12176,17 +12228,21 @@ export type ServerApp = Hono<
   | PrefixSchema<ProjectV1Schema, typeof V1_PREFIX>
   | PrefixSchema<PrepareV1Schema, typeof V1_SCOPED_PREFIX>
   | PrefixSchema<PrepareV1Schema, typeof V1_PREFIX>
+  | PrefixSchema<ConversionV1Schema, typeof V1_SCOPED_PREFIX>
+  | PrefixSchema<ConversionV1Schema, typeof V1_PREFIX>
   | PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>,
   '/'
 >;
 
 export function createApp(deps: ServerDeps): ServerApp {
-  const { app, v1, workspaceV1, prepareV1, finish } = createAppParts(deps);
+  const { app, v1, workspaceV1, prepareV1, conversionV1, finish } = createAppParts(deps);
   const routed = app
     .route(V1_SCOPED_PREFIX, v1)
     .route(V1_PREFIX, v1)
     .route(V1_SCOPED_PREFIX, prepareV1)
     .route(V1_PREFIX, prepareV1)
+    .route(V1_SCOPED_PREFIX, conversionV1)
+    .route(V1_PREFIX, conversionV1)
     .route(V1_PREFIX, workspaceV1);
   finish(routed);
   return routed as unknown as ServerApp;

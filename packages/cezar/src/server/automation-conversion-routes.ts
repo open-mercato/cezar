@@ -1,0 +1,444 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
+import { Hono } from 'hono';
+import {
+  automationConversionProposalInputSchema,
+  automationConvertStartInputSchema,
+  automationProposalApplyInputSchema,
+  type AutomationConversionProposal,
+  type AutomationConversionScriptFileStatus,
+  type AutomationProposalResponse,
+} from '@open-mercato/cezar-contract';
+import { isCredentialName } from '../core/secret-redaction.ts';
+import { AutomationConversionStore } from '../automations/conversion-store.ts';
+import {
+  computeAutomationCost,
+  extractRunCommands,
+  HISTORY_SAMPLE_LIMIT,
+} from '../automations/conversion-signals.ts';
+import { buildConverterPrompt, type ConverterRunContext } from '../automations/conversion-prompt.ts';
+import type { AutomationDefinition } from '../automations/types.ts';
+import type { ProjectContext } from './project-context.ts';
+import { AGENT_HEADER, fromAgent, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
+import { jsonZodValidator } from './validators.ts';
+
+export const RUN_HEADER = 'x-cez-run';
+export const CONVERTER_WRITE_REFUSAL =
+  'A converter task may only submit a proposal (`cez automation propose`); it cannot edit, pause, or delete the routine.';
+export const CONVERSION_AGENT_REFUSAL = 'Apply or revert a conversion from the local cockpit.';
+
+const DAY_MS = 24 * 60 * 60_000;
+const DISMISS_SUGGESTION_DAYS = 30;
+const KEEP_DISMISS_DAYS = 90;
+
+export interface AutomationConversionRouteDeps {
+  scriptWritesAllowed: () => boolean;
+  timeZone: () => string;
+  startConverterRun: (
+    project: ProjectContext,
+    automation: AutomationDefinition,
+    prompt: string,
+    title: string,
+  ) => Promise<{ runId: string; branch?: string }>;
+  onAutomationChanged: (project: ProjectContext, automationId: string, revision: number) => void;
+  otherProject?: (projectId: string) => Promise<ProjectContext | undefined>;
+  resumeManagerJob?: (managerId: string, jobId: string) => Promise<void>;
+}
+
+/** Check if a file path stays inside `root` and return its content/sha256 if present. */
+function inspectScriptFile(
+  root: string,
+  relPath: string,
+  branch: string,
+  pr?: { prNumber?: number; prUrl?: string },
+): AutomationConversionScriptFileStatus {
+  const full = resolve(root, relPath);
+  const inside = full === resolve(root) || full.startsWith(resolve(root) + sep);
+  if (inside && existsSync(full)) {
+    try {
+      const content = readFileSync(full, 'utf8');
+      const sha256 = createHash('sha256').update(content).digest('hex');
+      return {
+        path: relPath,
+        branch,
+        content: content.slice(0, 64 * 1024),
+        sha256,
+        landed: true,
+        ...(pr?.prNumber ? { prNumber: pr.prNumber } : {}),
+        ...(pr?.prUrl ? { prUrl: pr.prUrl } : {}),
+      };
+    } catch {
+      // fall through as not landed
+    }
+  }
+  return {
+    path: relPath,
+    branch,
+    landed: false,
+    ...(pr?.prNumber ? { prNumber: pr.prNumber } : {}),
+    ...(pr?.prUrl ? { prUrl: pr.prUrl } : {}),
+  };
+}
+
+/** Returns true if the request carries `x-cez-run` for a converter run in this project. */
+export function isConverterRequest(project: ProjectContext, runHeader: string | undefined): boolean {
+  const runId = runHeader?.trim();
+  if (!runId) return false;
+  const store = new AutomationConversionStore(project.automationStore.dataDir);
+  return store.isConverterRun(runId);
+}
+
+/**
+ * Conversion routes for making an agent routine cheaper (variant A).
+ * Mounted under `/api/v1/p/:projectId` and `/api/v1` alongside `prepareAutomationRoutes`.
+ */
+export function automationConversionRoutes(deps: AutomationConversionRouteDeps) {
+  return new Hono<{ Variables: { project: ProjectContext } }>()
+    .get('/automations/:id/proposal', async (c) => {
+      const project = c.get('project');
+      const id = c.req.param('id');
+      const automation = project.automationStore.get(id);
+      if (!automation) return c.json({ error: 'not found' }, 404);
+
+      const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
+      const logs = project.automationStore.logs({ automationId: id, limit: 100 });
+      const runs = project.store.listRuns();
+      const commandsByRunId = new Map<string, string[]>();
+      for (const row of logs.slice(0, HISTORY_SAMPLE_LIMIT)) {
+        if (!row.runId || commandsByRunId.has(row.runId)) continue;
+        const cmds = extractRunCommands(project.store.readEvents(row.runId), 200);
+        if (cmds.length) commandsByRunId.set(row.runId, cmds);
+      }
+
+      const cost = computeAutomationCost({
+        definition: automation,
+        logs,
+        runs,
+        commandsByRunId,
+        now: Date.now(),
+        timeZone: deps.timeZone(),
+        dismissedUntil: conversionStore.getDismissedUntil(id),
+      });
+
+      const proposal = conversionStore.getProposal(id);
+      const active = conversionStore.getActiveConverter(id);
+      let analysing: AutomationProposalResponse['analysing'] = null;
+      if (active) {
+        const run = project.store.getRun(active.runId);
+        const terminal = run && (run.status === 'done' || run.status === 'failed' || run.status === 'cancelled');
+        if (!terminal) {
+          analysing = {
+            runId: active.runId,
+            projectId: active.projectId,
+            startedAt: active.startedAt,
+            ...(active.branch ?? run?.branch ? { branch: active.branch ?? run?.branch } : {}),
+            ...(run?.status ? { status: run.status } : {}),
+          };
+        }
+      }
+
+      const converterRun = proposal ? project.store.getRun(proposal.converterRunId) : undefined;
+      const scriptFilesStatus: AutomationConversionScriptFileStatus[] = (proposal?.scriptFiles ?? []).map((file) =>
+        inspectScriptFile(project.root, file.path, file.branch, {
+          ...(converterRun?.prNumber ? { prNumber: converterRun.prNumber } : {}),
+          ...(converterRun?.prUrl ? { prUrl: converterRun.prUrl } : {}),
+        }),
+      );
+
+      const stale = Boolean(proposal && proposal.baseRevision !== automation.revision);
+      const response: AutomationProposalResponse = {
+        proposal,
+        analysing,
+        scriptFilesStatus,
+        cost,
+        conversion: automation.conversion ?? null,
+        stale,
+      };
+      return c.json(response);
+    })
+
+    .post('/automations/:id/convert', jsonZodValidator(automationConvertStartInputSchema), async (c) => {
+      const project = c.get('project');
+      const id = c.req.param('id');
+      const automation = project.automationStore.get(id);
+      if (!automation) return c.json({ error: 'not found' }, 404);
+      const body = c.req.valid('json');
+
+      const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
+      const logs = project.automationStore.logs({ automationId: id, limit: 60 });
+      const now = Date.now();
+      const since14d = now - 14 * DAY_MS;
+
+      // Gather runs from this project (and covered projects for multi-project routines)
+      const projectContexts = new Map<string, ProjectContext>([[project.id, project]]);
+      if (deps.otherProject && automation.projects?.length) {
+        for (const pid of automation.projects) {
+          if (pid === project.id) continue;
+          const other = await deps.otherProject(pid).catch(() => undefined);
+          if (other) projectContexts.set(pid, other);
+        }
+      }
+
+      const recentLogs = logs
+        .filter((row) => ['launched', 'manual', 'catch-up', 'nothing-to-do', 'script-ok', 'failed'].includes(row.result))
+        .slice(0, HISTORY_SAMPLE_LIMIT);
+
+      const runContexts: ConverterRunContext[] = recentLogs.map((row) => {
+        const ctx = (row.projectId ? projectContexts.get(row.projectId) : undefined) ?? project;
+        const run = row.runId ? ctx.store.getRun(row.runId) : undefined;
+        const commands = row.runId ? extractRunCommands(ctx.store.readEvents(row.runId), 200) : [];
+        return {
+          occurrenceAt: row.ts,
+          result: row.result,
+          ...(row.runId ? { runId: row.runId } : {}),
+          ...(run?.status ? { status: run.status } : {}),
+          ...(run ? { tokensUsed: run.tokensUsed } : {}),
+          ...(typeof run?.costUsd === 'number' ? { costUsd: run.costUsd } : {}),
+          ...(run?.lastAssistantMessage ?? run?.summary ? { finalMessage: run.lastAssistantMessage ?? run.summary } : {}),
+          commands,
+          ...(row.script?.verdict === 'failed' ? { scriptError: row.script.stderrTail ?? row.reason ?? `exit ${row.script.exitCode}` } : {}),
+        };
+      });
+
+      const logs14d = logs.filter((row) => Date.parse(row.ts) >= since14d);
+      let agentRuns14d = 0;
+      let tokens14d = 0;
+      for (const row of logs14d) {
+        if (!row.runId) continue;
+        const ctx = (row.projectId ? projectContexts.get(row.projectId) : undefined) ?? project;
+        const run = ctx.store.getRun(row.runId);
+        if (run) {
+          agentRuns14d += 1;
+          tokens14d += run.tokensUsed;
+        }
+      }
+
+      const prior = conversionStore.getProposal(id);
+      const prompt = buildConverterPrompt({
+        automationId: id,
+        definition: automation,
+        runs: runContexts,
+        stats14d: {
+          totalOccurrences: logs14d.length,
+          agentRuns: agentRuns14d,
+          tokensTotal: tokens14d,
+        },
+        ...(body.note ? { revisionNote: body.note } : {}),
+        ...(body.fixFailures ? { fixFailures: true } : {}),
+        ...(body.note && prior ? { priorProposalJson: JSON.stringify(prior, null, 2) } : {}),
+      });
+
+      const title = `Make “${automation.name}” cheaper`;
+      const started = await deps.startConverterRun(project, automation, prompt, title);
+      conversionStore.setActiveConverter(id, {
+        runId: started.runId,
+        projectId: project.id,
+        startedAt: new Date().toISOString(),
+        ...(started.branch ? { branch: started.branch } : {}),
+        ...(body.note ? { note: body.note } : {}),
+      });
+      deps.onAutomationChanged(project, id, automation.revision);
+      return c.json({ runId: started.runId, projectId: project.id, ...(started.branch ? { branch: started.branch } : {}) }, 201);
+    })
+
+    .put('/automations/:id/proposal', jsonZodValidator(automationConversionProposalInputSchema), async (c) => {
+      const project = c.get('project');
+      const id = c.req.param('id');
+      const automation = project.automationStore.get(id);
+      if (!automation) return c.json({ error: 'not found' }, 404);
+
+      const body = c.req.valid('json');
+      if (body.automationId !== id) {
+        return c.json({ error: 'Proposal automationId does not match the route id.' }, 400);
+      }
+      if (body.baseRevision !== automation.revision) {
+        return c.json({ error: 'The routine changed since the converter started. Refresh the proposal.' }, 409);
+      }
+      if (automation.kind !== 'schedule' && (body.choice === 'script' || body.choice === 'gate' || body.change?.prepare)) {
+        return c.json({ error: 'GitHub and tracker polls only support prompt trims or keep.' }, 400);
+      }
+      if (body.change?.prepare?.env) {
+        const badKey = Object.keys(body.change.prepare.env).find((key) => isCredentialName(key));
+        if (badKey) {
+          return c.json({ error: `Prepare env cannot contain secret-named key "${badKey}".` }, 400);
+        }
+      }
+
+      const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
+      const converterRunId = c.req.header(RUN_HEADER)?.trim() || body.converterRunId || 'manual';
+      const converterRun = project.store.getRun(converterRunId);
+      const hadPrior = Boolean(conversionStore.getProposal(id));
+
+      const proposal: AutomationConversionProposal = {
+        ...body,
+        converterRunId,
+        createdAt: new Date().toISOString(),
+        ...(converterRun ? { converterTokensUsed: converterRun.tokensUsed } : {}),
+        ...(hadPrior ? { revised: true } : {}),
+      };
+      conversionStore.setProposal(proposal);
+      deps.onAutomationChanged(project, id, automation.revision);
+      return c.json({ proposal });
+    })
+
+    .delete('/automations/:id/proposal', async (c) => {
+      const project = c.get('project');
+      const id = c.req.param('id');
+      const automation = project.automationStore.get(id);
+      if (!automation) return c.json({ error: 'not found' }, 404);
+
+      const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
+      const existing = conversionStore.getProposal(id);
+      if (existing?.choice === 'keep') {
+        conversionStore.setDismissedUntil(id, new Date(Date.now() + KEEP_DISMISS_DAYS * DAY_MS).toISOString());
+      }
+      conversionStore.deleteProposal(id);
+      conversionStore.clearActiveConverter(id);
+      deps.onAutomationChanged(project, id, automation.revision);
+      return c.json({ deleted: true });
+    })
+
+    .post('/automations/:id/proposal/apply', jsonZodValidator(automationProposalApplyInputSchema), async (c) => {
+      if (!deps.scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      const project = c.get('project');
+      if (fromAgent(c.req.header(AGENT_HEADER)) || isConverterRequest(project, c.req.header(RUN_HEADER))) {
+        return c.json({ error: CONVERSION_AGENT_REFUSAL }, 409);
+      }
+
+      const id = c.req.param('id');
+      const automation = project.automationStore.get(id);
+      if (!automation) return c.json({ error: 'not found' }, 404);
+
+      const body = c.req.valid('json');
+      const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
+      const proposal = conversionStore.getProposal(id);
+      if (!proposal) return c.json({ error: 'No conversion proposal is ready for this routine.' }, 404);
+
+      if (proposal.baseRevision !== automation.revision || (body.baseRevision !== undefined && body.baseRevision !== automation.revision)) {
+        return c.json({ error: 'The routine changed since this proposal was created. Refresh the proposal first.' }, 409);
+      }
+      if (proposal.choice === 'keep') {
+        return c.json({ error: 'This proposal recommends keeping the routine as is.' }, 400);
+      }
+
+      // If the proposal references repo script files, they must be present in the checkout so approval can pin them.
+      if (proposal.scriptFiles?.length) {
+        const missing = proposal.scriptFiles.filter((file) => !inspectScriptFile(project.root, file.path, file.branch).landed);
+        if (missing.length) {
+          return c.json({ error: `Waiting for ${missing[0]!.path} to land in the repository before applying.` }, 409);
+        }
+      }
+
+      const effectiveChoice = body.useGate && proposal.choice === 'script' ? 'gate' : proposal.choice;
+      const isScriptChange = effectiveChoice === 'script' || effectiveChoice === 'gate';
+      if (isScriptChange && !proposal.change?.prepare) {
+        return c.json({ error: 'The proposal does not include a prepare script.' }, 400);
+      }
+
+      const nextPrepare = isScriptChange
+        ? {
+            ...proposal.change!.prepare!,
+            agentWhen:
+              effectiveChoice === 'script'
+                ? 'failure' as const
+                : (proposal.change!.prepare!.agentWhen === 'failure' || proposal.change!.prepare!.agentWhen === 'never'
+                    ? 'always' as const
+                    : proposal.change!.prepare!.agentWhen ?? 'always' as const),
+          }
+        : automation.prepare;
+
+      const nextPrompt =
+        body.useGate && proposal.choice === 'script'
+          ? (proposal.change?.gatePrompt ?? automation.task.prompt)
+          : (proposal.change?.prompt ?? automation.task.prompt);
+
+      const nextTask = {
+        ...automation.task,
+        prompt: nextPrompt,
+        ...(body.applyModel && proposal.change?.model ? { model: proposal.change.model } : {}),
+      };
+
+      const conversion = {
+        previous: {
+          prompt: automation.task.prompt,
+          ...(automation.task.model ? { model: automation.task.model } : {}),
+          ...(automation.prepare ? { prepare: automation.prepare } : {}),
+        },
+        appliedAt: new Date().toISOString(),
+        appliedRevision: automation.revision + 1,
+        choice: effectiveChoice,
+        proposalRunId: proposal.converterRunId,
+      };
+
+      // Script changes stay paused until approved with pins; trim keeps current on/off state.
+      const nextEnabled = isScriptChange ? false : automation.enabled;
+
+      const updated = project.automationStore.update(automation.id, automation.revision, {
+        ...automation,
+        enabled: nextEnabled,
+        task: nextTask,
+        prepare: nextPrepare,
+        conversion,
+      });
+
+      conversionStore.deleteProposal(id);
+      conversionStore.clearActiveConverter(id);
+      deps.onAutomationChanged(project, id, updated.revision);
+      return c.json({ automation: updated, needsApproval: isScriptChange });
+    })
+
+    .post('/automations/:id/revert', async (c) => {
+      if (!deps.scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      const project = c.get('project');
+      if (fromAgent(c.req.header(AGENT_HEADER)) || isConverterRequest(project, c.req.header(RUN_HEADER))) {
+        return c.json({ error: CONVERSION_AGENT_REFUSAL }, 409);
+      }
+
+      const id = c.req.param('id');
+      const automation = project.automationStore.get(id);
+      if (!automation) return c.json({ error: 'not found' }, 404);
+      if (!automation.conversion?.previous) {
+        return c.json({ error: 'This routine has no previous version to revert to.' }, 409);
+      }
+
+      const prev = automation.conversion.previous;
+      const nextTask = {
+        ...automation.task,
+        prompt: prev.prompt,
+        ...(prev.model !== undefined ? { model: prev.model } : { model: undefined }),
+      };
+
+      const replacedJob = prev.replacedJob;
+      if (replacedJob && deps.resumeManagerJob) {
+        await deps.resumeManagerJob(replacedJob.managerId, replacedJob.jobId);
+      }
+
+      const updated = project.automationStore.update(automation.id, automation.revision, {
+        ...automation,
+        enabled: replacedJob ? false : (prev.prepare ? false : automation.enabled),
+        task: nextTask,
+        prepare: prev.prepare,
+        conversion: {
+          ...automation.conversion,
+          revertedAt: new Date().toISOString(),
+        },
+      });
+
+      deps.onAutomationChanged(project, id, updated.revision);
+      return c.json({ automation: updated });
+    })
+
+    .post('/automations/:id/conversion/dismiss-suggestion', async (c) => {
+      const project = c.get('project');
+      const id = c.req.param('id');
+      const automation = project.automationStore.get(id);
+      if (!automation) return c.json({ error: 'not found' }, 404);
+
+      const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
+      const dismissedUntil = new Date(Date.now() + DISMISS_SUGGESTION_DAYS * DAY_MS).toISOString();
+      conversionStore.setDismissedUntil(id, dismissedUntil);
+      deps.onAutomationChanged(project, id, automation.revision);
+      return c.json({ dismissedUntil });
+    });
+}

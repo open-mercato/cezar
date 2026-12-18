@@ -37,7 +37,7 @@ export function prepareAutomationRoutes(
       if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
       if (fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: 'Try the script from the local cockpit or your terminal.' }, 409);
       const project = c.get('project');
-      const { prepare, prompt, automationId } = c.req.valid('json');
+      const { prepare, prompt, automationId, occurrenceAt, lastRunAt, lastWorkAt, replay } = c.req.valid('json');
       const store = project.automationStore;
       const definition = automationId ? store.get(automationId) : undefined;
       if (automationId && !definition) return c.json({ error: 'Automation not found.' }, 404);
@@ -45,7 +45,7 @@ export function prepareAutomationRoutes(
       const id = definition?.id ?? scratchId;
       const name = definition?.name ?? 'Try it';
       const dataDir = store.dataDir;
-      const now = new Date().toISOString();
+      const now = occurrenceAt ?? new Date().toISOString();
       const lease = definition ? store.acquirePrepareLease(id, { occurrenceAt: now, trigger: 'manual', preview: true }) : undefined;
       if (definition && !lease) return c.json({ error: 'A script is already preparing for this automation. Try again when it finishes.' }, 409);
       const timeoutSec = Math.min(prepare.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC, PREPARE_TRY_TIMEOUT_SEC);
@@ -62,8 +62,15 @@ export function prepareAutomationRoutes(
           if (lease && !lease.isValid()) return c.json({ error: 'The script preview lost its execution lease.' }, 409);
           const result = await runPrepareProcess({
             command: prepare.run, cwd: place.dir, timeoutSec, signal,
-            env: prepareEnv({ prepare, automationId: id, automationName: name, occurrenceAt: now, lastRunAt: state?.lastRunAt,
-              lastWorkAt: state?.lastWorkAt, projectDir: project.root, stateDir: scratch.dir }),
+            env: prepareEnv({
+              prepare, automationId: id, automationName: name,
+              occurrenceAt: now,
+              lastRunAt: lastRunAt ?? state?.lastRunAt,
+              lastWorkAt: lastWorkAt ?? state?.lastWorkAt,
+              projectDir: project.root, stateDir: scratch.dir,
+              projectId: project.id,
+              ...(replay ? { replay: true } : {}),
+            }),
           });
           signal.throwIfAborted();
           const outcome = judgePrepare({ ...prepare, timeoutSec }, result);
