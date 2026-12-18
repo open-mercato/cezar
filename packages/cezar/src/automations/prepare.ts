@@ -302,6 +302,9 @@ export function prepareEnv(options: {
   lastWorkAt?: string;
   projectDir: string;
   stateDir: string;
+  projectId?: string;
+  apiUrl?: string;
+  replay?: boolean;
 }): NodeJS.ProcessEnv {
   return {
     ...buildCheckEnv(process.env),
@@ -313,6 +316,9 @@ export function prepareEnv(options: {
     CEZ_LAST_WORK_AT: options.lastWorkAt ?? '',
     CEZ_PROJECT_DIR: options.projectDir,
     CEZ_STATE_DIR: options.stateDir,
+    ...(options.projectId ? { CEZ_PROJECT_ID: options.projectId } : {}),
+    ...(options.apiUrl ? { CEZ_API_URL: options.apiUrl } : {}),
+    ...(options.replay ? { CEZ_REPLAY: '1' } : {}),
   };
 }
 

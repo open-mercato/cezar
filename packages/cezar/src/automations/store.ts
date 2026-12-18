@@ -812,8 +812,8 @@ export function definitionRows(primary: DefinitionsFile, mirror?: DefinitionsFil
  */
 export function encodeDefinition(definition: AutomationDefinition): unknown {
   if (!definition.prepare) return definition;
-  const { task, prepare, ...rest } = definition;
-  return { ...rest, action: { prepare, task } };
+  const { task, prepare, conversion, ...rest } = definition;
+  return { ...rest, action: { prepare, task, ...(conversion ? { conversion } : {}) } };
 }
 
 export function decodeDefinition(raw: unknown): unknown {
@@ -822,6 +822,6 @@ export function decodeDefinition(raw: unknown): unknown {
   const action = record.action;
   if (record.task !== undefined || !action || typeof action !== 'object' || Array.isArray(action)) return raw;
   const { action: _action, ...rest } = record;
-  const { prepare, task } = action as Record<string, unknown>;
-  return { ...rest, task, prepare };
+  const { prepare, task, conversion } = action as Record<string, unknown>;
+  return { ...rest, task, prepare, ...(conversion !== undefined ? { conversion } : {}) };
 }

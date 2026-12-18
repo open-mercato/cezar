@@ -1,0 +1,198 @@
+import type { AutomationDefinition, AutomationLogRecord } from './types.ts';
+import type { RunRecord } from '../runs/store.ts';
+import { HISTORY_SAMPLE_LIMIT } from './conversion-signals.ts';
+
+/**
+ * The verbatim converter task instruction (spec § 2) plus the structured routine history
+ * injected into the converter's task order.
+ */
+
+export interface ConverterRunContext {
+  occurrenceAt: string;
+  result: AutomationLogRecord['result'];
+  runId?: string;
+  status?: RunRecord['status'];
+  tokensUsed?: number;
+  costUsd?: number;
+  finalMessage?: string;
+  commands: string[];
+  diffStat?: string;
+  scriptError?: string;
+}
+
+export interface BuildConverterPromptInput {
+  automationId: string;
+  definition: AutomationDefinition;
+  runs: ConverterRunContext[];
+  stats14d: {
+    totalOccurrences: number;
+    agentRuns: number;
+    tokensTotal: number;
+  };
+  /** Optional user note from "Ask for changes". */
+  revisionNote?: string;
+  /** True when triggered from "Fix script" after consecutive failures. */
+  fixFailures?: boolean;
+  /** Optional prior proposal JSON when revising. */
+  priorProposalJson?: string;
+  /** Optional manager job context when converting a manager job. */
+  managerJob?: {
+    managerId: string;
+    jobId: string;
+    goalId?: string | null;
+    recentAnswers: Array<{ at: string; text: string }>;
+  };
+}
+
+export function buildConverterPrompt(input: BuildConverterPromptInput): string {
+  const n = Math.min(HISTORY_SAMPLE_LIMIT, input.runs.length || HISTORY_SAMPLE_LIMIT);
+  const pollOnly = input.definition.kind === 'github' || input.definition.kind === 'tracker';
+
+  const coreInstruction = [
+    'You are making a recurring routine cheaper without changing what it does.',
+    '',
+    `**The routine.** Its definition, its last ${n} runs and their outcomes are below. Each run`,
+    'lists the commands it ran, what it changed, its final message, and the tokens it used.',
+    '',
+    '**Your job.** Find the cheapest way to get the same result on every future occurrence. Pick',
+    'exactly one of:',
+    '',
+    '1. **script** — a shell script does the whole job. No agent runs unless the script fails. Choose',
+    '   this only when every run you read made the same kind of decision from data a command can',
+    '   read, and nothing needed judgement: no writing prose for people, no reading code to decide',
+    '   what it means, no choosing between options that are not mechanical.',
+    '2. **gate** — a script runs first and decides whether there is work. When there is, it hands',
+    '   the agent exactly the data the agent needs, and the prompt says what to do with it. Choose',
+    '   this when most runs found nothing to do, or when the agent spent most of its tokens',
+    '   collecting data a command could collect.',
+    '3. **trim** — keep the agent and cut the prompt: remove instructions the runs never needed,',
+    '   point to the exact files and commands, and name a smaller model only if every run you read',
+    '   was routine work. Choose this when every run needs judgement and the data is cheap to collect.',
+    '4. **keep** — the routine is already cheap, too varied, or too risky to change. Say why.',
+    '',
+    '**Rules.**',
+    '- Behaviour must stay the same. For each run you read, say what your version would have done',
+    '  (would the agent have started, and with what) and whether that matches what really happened.',
+    '  If any run would differ, either fix the design or name the difference as a risk.',
+    '- Use the gate convention exactly: exit 0 with output means work, exit 0 with no output (or JSON',
+    '  `null`, `[]`, `{}`) means nothing to do, anything else is a failure. Use `--json` output when',
+    '  the agent needs fields. To start one task per item, print a JSON list of items with `key`.',
+    '- Prefer one inline command up to 4,000 characters. Write a file only when the script is longer.',
+    '  If you do, put it in `.ai/cezar/scripts/<routine-slug>.sh` in your worktree, keep it',
+    '  POSIX-sh or bash, and name it in the command so its contents are pinned on approval.',
+    '- Read only what the runs already read. Do not add network calls, credentials, or writes that',
+    '  the agent did not make. Put no secret value in the script or its env. Read secrets from the',
+    '  environment the runs already had.',
+    '- Every script must be safe to run twice. Use `$CEZ_STATE_DIR` for anything it remembers, and',
+    '  `$CEZ_LAST_RUN_AT` / `$CEZ_LAST_WORK_AT` for "since last time".',
+    '- For **script** and **gate**, the fallback is the agent: on failure, it gets the original prompt',
+    '  and the script\'s error, so a broken script never silently skips the job.',
+    '- If the script changes anything (deletes, pushes, writes outside `$CEZ_STATE_DIR`), it must',
+    '  check `CEZ_REPLAY`: when it is set, print what it would do and change nothing.',
+    '- Do not run the script against the real project with side effects. You may run its read-only',
+    '  parts to check they work, and say which ones you ran.',
+    '',
+    '**Estimate.** From the runs: tokens per occurrence now, and expected tokens per occurrence with',
+    'your version (agent runs you expect per week × tokens per agent run you expect). Give a range',
+    'and your confidence (low, medium, high), and say what it depends on.',
+    '',
+    `**Report** with \`node "$CEZ_BIN" automation propose ${input.automationId} --file proposal.json\` and nothing else.`,
+    'The proposal holds: the choice, a two-sentence summary a busy person can read, the new',
+    'definition fields, the per-run comparison, the estimate, and the risks, each in one line.',
+    'Then finish. Do not change the routine. The user reviews and applies it.',
+  ].join('\n');
+
+  const extraNotes: string[] = [];
+  if (pollOnly) {
+    extraNotes.push(
+      '**Constraint (poll automation):** GitHub and tracker polls do not support prepare scripts yet. You may only propose `trim` or `keep`.'
+    );
+  }
+  if (input.runs.length < 3) {
+    extraNotes.push(
+      '**Limited history:** Fewer than 3 runs are available. Set `estimate.confidence` to `"low"` and explain that the estimate is based on limited history.'
+    );
+  }
+  if (input.fixFailures) {
+    extraNotes.push(
+      '**Fix failing script:** The current script has failed multiple rounds in a row. Diagnose the errors in the recent runs below and propose a fixed script (or `keep` / `trim` if a script is not viable).'
+    );
+  }
+  if (input.revisionNote) {
+    extraNotes.push(`**User requested changes to the previous proposal:**\n${input.revisionNote}`);
+  }
+  if (input.managerJob) {
+    extraNotes.push(
+      `**Manager job conversion:** This is a manager job (manager \`${input.managerJob.managerId}\`, job \`${input.managerJob.jobId}\`). A \`script\` or \`gate\` result will become a scheduled script routine under the same goal, and the job will be paused on apply. For goal-scoped task reads, scripts may call \`node "$CEZ_BIN" goal tasks ${input.managerJob.goalId ?? '<goalId>'} --since "$CEZ_LAST_RUN_AT" --json\`.`
+    );
+  }
+
+  const runsSection = input.runs.length
+    ? input.runs.map((r, idx) => {
+        const lines = [
+          `### Occurrence ${idx + 1} (${r.occurrenceAt})`,
+          `- Log result: ${r.result}`,
+          ...(r.runId ? [`- Run id: ${r.runId} (status: ${r.status ?? 'unknown'})`] : []),
+          ...(r.tokensUsed !== undefined ? [`- Tokens: ${r.tokensUsed}`] : []),
+          ...(r.costUsd !== undefined ? [`- Cost USD: $${r.costUsd.toFixed(4)}`] : []),
+          ...(r.scriptError ? [`- Script error: ${r.scriptError}`] : []),
+          ...(r.diffStat ? [`- Diff stat: ${r.diffStat}`] : []),
+          ...(r.finalMessage ? [`- Final message: ${r.finalMessage.slice(0, 600)}`] : []),
+          ...(r.commands.length ? [`- Commands (${r.commands.length}):\n${r.commands.slice(0, 200).map((c) => `  - \`${c}\``).join('\n')}`] : []),
+        ];
+        return lines.join('\n');
+      }).join('\n\n')
+    : 'No recent runs recorded yet.';
+
+  const managerAnswersSection = input.managerJob?.recentAnswers.length
+    ? `\n\n## Recent manager job chat answers\n${input.managerJob.recentAnswers.map((a) => `- [${a.at}] ${a.text.slice(0, 500)}`).join('\n')}`
+    : '';
+
+  const schemaHint = JSON.stringify({
+    automationId: input.automationId,
+    baseRevision: input.definition.revision,
+    choice: 'gate',
+    summary: 'Two-sentence plain summary.',
+    change: {
+      prepare: { run: '...', output: 'json', agentWhen: 'always' },
+      prompt: '...',
+    },
+    replay: [
+      { occurrenceAt: '2026-12-17T03:00:00Z', actual: 'nothing', predicted: 'nothing', note: '' },
+    ],
+    estimate: {
+      tokensPerOccurrenceNow: 39000,
+      tokensPerOccurrenceAfter: [7000, 14000],
+      agentRunsPerWeekAfter: 2,
+      confidence: 'high',
+      dependsOn: 'how often work appears',
+    },
+    risks: ['One-line risk description.'],
+    sideEffects: false,
+  }, null, 2);
+
+  return [
+    coreInstruction,
+    ...(extraNotes.length ? ['', ...extraNotes] : []),
+    '',
+    '## Routine definition',
+    '```json',
+    JSON.stringify(input.definition, null, 2),
+    '```',
+    '',
+    '## 14-day stats',
+    `- Occurrences: ${input.stats14d.totalOccurrences}`,
+    `- Agent runs: ${input.stats14d.agentRuns}`,
+    `- Total tokens: ${input.stats14d.tokensTotal}`,
+    '',
+    `## Last ${input.runs.length} runs`,
+    runsSection,
+    managerAnswersSection,
+    ...(input.priorProposalJson ? ['', '## Previous proposal', '```json', input.priorProposalJson, '```'] : []),
+    '',
+    '## Proposal JSON shape',
+    '```json',
+    schemaHint,
+    '```',
+  ].join('\n');
+}
