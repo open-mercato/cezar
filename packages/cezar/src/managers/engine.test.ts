@@ -19,7 +19,7 @@ import { MANAGER_BASH_FILTERS, MANAGER_TEXT_IN_FILES } from './bash-policy.ts';
 import { compileCodexRestrictedPolicy } from '../core/codex-restricted-policy.ts';
 import { CodexReadBroker } from '../core/codex-restricted-tools.ts';
 import { GoalsStore } from './goals-store.ts';
-import { ManagerEngine, managerWriteRules, type AutomationRunReport, type GoalRoutineRunReport, type ManagerEngineDeps } from './engine.ts';
+import { classifyPrTaskKind, ManagerEngine, managerWriteRules, type AutomationRunReport, type GoalRoutineRunReport, type ManagerEngineDeps } from './engine.ts';
 import { followupPrompt, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, MANAGER_QUIET, managerSystemPrompt, watchPrompt } from './prompts.ts';
 import { mergeWriteWorkspaceConfig } from '../workspace/config.ts';
 import { readColdRuns, type ManagerProjectSource } from './snapshot.ts';
@@ -9217,6 +9217,187 @@ describe('ManagerEngine', () => {
       const revRes = await engine.createTask(id, { projectId: 'alpha', task: 'Review PR #2463', workflow: 'review-pr' });
       expect(revRes).toMatchObject({ projectId: 'alpha', runId: 'new-run' });
       expect(requests.some((r) => r.path.endsWith('/runs'))).toBe(true);
+    });
+
+    const fixFor = (n: number, over: Record<string, unknown> = {}) =>
+      mkRun(`fix-${n}`, { title: 'Add a sample widget', pullRequestUrl: `https://github.com/org/repo/pull/${n}`, ...over });
+    const created = () => requests.some((r) => r.path.endsWith('/runs') && r.method === 'POST');
+
+    it('creates a new task when the brief only mentions a PR number in prose', async () => {
+      const engine = withPrRuns([fixFor(41)]);
+      const id = await create(engine);
+      const res = await engine.createTask(id, {
+        projectId: 'alpha',
+        task: 'Fix the sample parser crash on empty input\n\nThe parser was last touched in PR #41 and #41 is merged; see https://github.com/org/repo/pull/41.',
+      });
+      expect(res).toMatchObject({ runId: 'new-run' });
+      expect(res).not.toHaveProperty('continued');
+      expect(created()).toBe(true);
+    });
+
+    it('creates a new task when the first line only cites a PR instead of acting on it', async () => {
+      const engine = withPrRuns([fixFor(41)]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix a regression introduced by PR #41 in the sample parser' }))
+        .toMatchObject({ runId: 'new-run' });
+    });
+
+    it('never continues a task whose PR is merged or closed', async () => {
+      const merged = withPrRuns([fixFor(41, { prEnded: { number: 41, state: 'merged', at: '2026-12-02T10:00:00Z' } })]);
+      const id = await create(merged);
+      expect(await merged.createTask(id, { projectId: 'alpha', task: 'Fix review findings on PR #41' })).toMatchObject({ runId: 'new-run' });
+
+      requests.length = 0;
+      const closed = makeEngine({
+        projects: async () => [{ ...connected, runs: () => [fixFor(42)] }],
+        request: async (path, init) => {
+          requests.push({ path, method: init?.method ?? 'GET' });
+          if (path.includes('/merge-state')) return Response.json({ available: true, mergeState: { state: 'closed' } });
+          if (path.endsWith('/runs')) return Response.json({ id: 'new-run' }, { status: 201 });
+          return Response.json({ ok: true });
+        },
+      });
+      const other = await create(closed);
+      expect(await closed.createTask(other, { projectId: 'alpha', task: 'Fix review findings on PR #42' })).toMatchObject({ runId: 'new-run' });
+      expect(requests.some((r) => r.path.includes('/runs/fix-42/'))).toBe(false);
+    });
+
+    it('a review never continues the implementation task that opened the PR, even one titled like a review', async () => {
+      const impl = fixFor(43, { title: 'Review queue: add sorting', prRefs: [{ number: 43, origin: 'created' }] });
+      const engine = withPrRuns([impl]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'https://github.com/org/repo/pull/43', workflow: 'review-pr' }))
+        .toMatchObject({ runId: 'new-run' });
+      expect(requests.some((r) => r.path.includes('/runs/fix-43/'))).toBe(false);
+    });
+
+    it('a fix skips a task titled like a review, even the one that opened the PR, as resolveOwnerRun does', async () => {
+      const impl = fixFor(43, { title: 'Review queue: add sorting', prRefs: [{ number: 43, origin: 'created' }] });
+      const engine = withPrRuns([impl]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix findings on PR #43' })).toMatchObject({ runId: 'new-run' });
+      expect(requests.some((r) => r.path.includes('/runs/fix-43/'))).toBe(false);
+    });
+
+    const readOnlyReview = (n: number) =>
+      mkRun(`ro-${n}`, { title: `Review PR #${n}`, workflow: 'quick-task', readOnly: true, enforceReadOnly: true, markerRefs: { pr: n } });
+
+    it('a read-only manager\'s repeated quick-task review continues its read-only review task', async () => {
+      const engine = withPrRuns([readOnlyReview(7)]);
+      const created = await engine.create({ instructions: '', projects: ['alpha'], access: 'read' });
+      if ('error' in created) throw created;
+      expect(await engine.createTask(created.id, { projectId: 'alpha', task: 'Review PR #7' }))
+        .toMatchObject({ runId: 'ro-7', continued: { kind: 'review', prNumber: 7 } });
+      expect(requests.some((r) => r.path.endsWith('/runs') && r.method === 'POST')).toBe(false);
+    });
+
+    it('a read-only manager\'s --pr re-review continues its read-only review task', async () => {
+      const engine = withPrRuns([readOnlyReview(7)]);
+      const created = await engine.create({ instructions: '', projects: ['alpha'], access: 'read' });
+      if ('error' in created) throw created;
+      expect(await engine.createTask(created.id, { projectId: 'alpha', task: 'Look again at the latest head', pr: 7 }))
+        .toMatchObject({ runId: 'ro-7', continued: { kind: 'review', prNumber: 7 } });
+    });
+
+    it('a quick-task review with --pr never continues the implementation task that opened the PR', async () => {
+      const engine = withPrRuns([fixFor(45)]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Review PR #45', pr: 45 })).toMatchObject({ runId: 'new-run' });
+      expect(requests.some((r) => r.path.includes('/runs/fix-45/'))).toBe(false);
+    });
+
+    it('a fix never continues a task that only carries the PR as a derived ref', async () => {
+      const engine = withPrRuns([mkRun('carrier', { title: 'Add a sample widget', prRefs: [{ number: 46, url: 'https://github.com/org/repo/pull/46', origin: 'derived', at: '2026-12-01T10:00:00Z' }] })]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix findings on PR #46' })).toMatchObject({ runId: 'new-run' });
+    });
+
+    it('a fix never continues a read-only quick-task review of the same PR', async () => {
+      const engine = withPrRuns([readOnlyReview(7)]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix findings on PR #7' })).toMatchObject({ runId: 'new-run' });
+      expect(requests.some((r) => r.path.includes('/runs/ro-7/'))).toBe(false);
+    });
+
+    it('a --pr task records its PR, so the next fix request continues it while it is still queued', async () => {
+      const engine = withPrRuns([mkRun('queued-fix', { title: 'Handle the remaining edge cases', status: 'queued', markerRefs: { pr: 48 } })]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Handle one more edge case', pr: 49 })).toMatchObject({ runId: 'new-run' });
+      expect(requests.find((r) => r.path.endsWith('/runs') && r.method === 'POST')?.body).toMatchObject({ pr: 49 });
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Handle one more edge case', pr: 48 }))
+        .toMatchObject({ runId: 'queued-fix', continued: { kind: 'fix', prNumber: 48 } });
+    });
+
+    it('a failed merge-state lookup treats the PR as open and continues the task', async () => {
+      const engine = makeEngine({
+        projects: async () => [{ ...connected, runs: () => [fixFor(47)] }],
+        request: async (path, init) => {
+          requests.push({ path, method: init?.method ?? 'GET' });
+          if (path.includes('/merge-state')) return Response.json({ error: 'gh failed' }, { status: 502 });
+          if (path.endsWith('/runs')) return Response.json({ id: 'new-run' }, { status: 201 });
+          return Response.json({ ok: true });
+        },
+      });
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix findings on PR #47' }))
+        .toMatchObject({ runId: 'fix-47', continued: { kind: 'fix', prNumber: 47 } });
+      expect(requests.some((r) => r.path.includes('/merge-state'))).toBe(true);
+      expect(created()).toBe(false);
+    });
+
+    it('--pr names the PR explicitly, the output says the task was continued, and --new forces a fresh task', async () => {
+      const engine = withPrRuns([fixFor(44)]);
+      const id = await create(engine);
+      const continued = await engine.createTask(id, { projectId: 'alpha', task: 'Handle the remaining edge cases', pr: 44 });
+      expect(continued).toMatchObject({
+        runId: 'fix-44',
+        continued: { kind: 'fix', prNumber: 44 },
+        notice: expect.stringContaining('instead of creating a new task; pass --new'),
+      });
+      expect(created()).toBe(false);
+
+      const fresh = await engine.createTask(id, { projectId: 'alpha', task: 'Fix review findings on PR #44', new: true });
+      expect(fresh).toMatchObject({ runId: 'new-run' });
+      expect(fresh).not.toHaveProperty('continued');
+    });
+  });
+
+  describe('classifyPrTaskKind', () => {
+    it('takes the PR only from an explicit target', () => {
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix the crash\n\nRelated: PR #7 and #8')).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix the crash from #7')).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix the crash introduced by PR #7')).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix a regression introduced in PR #7')).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, `Fix ${'word '.repeat(5_000)}on PR #7`)).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix review findings on PR #7')).toEqual({ kind: 'fix', prNumber: 7 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Rebase PR #7 onto main')).toEqual({ kind: 'fix', prNumber: 7 });
+      expect(classifyPrTaskKind('quick-task', 'Review PR #7', 'Look at it')).toEqual({ kind: 'review', prNumber: 7 });
+      expect(classifyPrTaskKind('review-pr', undefined, 'https://github.com/org/repo/pull/7')).toEqual({ kind: 'review', prNumber: 7 });
+      expect(classifyPrTaskKind('review-pr', undefined, 'Check the changes\nPR #7')).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Anything at all', 9)).toEqual({ kind: 'fix', prNumber: 9 });
+      expect(classifyPrTaskKind('review-pr', undefined, 'Anything at all', 9)).toEqual({ kind: 'review', prNumber: 9 });
+      expect(classifyPrTaskKind('quick-task', 'Review PR #12', 'Review PR #12', 12)).toEqual({ kind: 'review', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Look at the sorting change', 12, true)).toEqual({ kind: 'review', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix review findings', 12)).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Review the fix for PR #12')).toEqual({ kind: 'review', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Re-review fixes on PR #12')).toEqual({ kind: 'review', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix review findings on PR #12')).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Apply review feedback', 12)).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Handle review comments', 12)).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Code review fixes for PR #12')).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Code review follow-up for PR #12')).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', 'Sorting', 'Please review PR #12')).toEqual({ kind: 'review', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Review comments on PR #12: apply them', 12)).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Review feedback: rename the helper', 12)).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Review findings on PR #12')).toBeUndefined();
+    });
+
+    it('a read-only manager sets only the kind, never how the PR is found', () => {
+      expect(classifyPrTaskKind('quick-task', 'Check whether PR #41 conflicts', 'Compare it with the sorting refactor', undefined, true)).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Check whether PR #41 conflicts with the sorting refactor', undefined, true)).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Review PR #41', undefined, true)).toEqual({ kind: 'review', prNumber: 41 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix findings on PR #41', undefined, true)).toEqual({ kind: 'review', prNumber: 41 });
+      expect(classifyPrTaskKind('review-pr', undefined, 'https://github.com/org/repo/pull/41', undefined, true)).toEqual({ kind: 'review', prNumber: 41 });
     });
   });
 });
