@@ -143,7 +143,7 @@ describe('managerSystemPrompt and "When a task finishes" (spec 2026-12-11 §3)',
 describe('managerSystemPrompt and publishing questions', () => {
   it('shows what would be posted, inherits a relayed preview and passes the kept subset on', () => {
     const prompt = managerSystemPrompt(manager(''), []);
-    expect(prompt).toContain('plus an optional "about" and "preview"');
+    expect(prompt).toContain('plus an optional "about", "assets" and "preview"');
     expect(prompt).toContain('cezar copies a relayed task card\'s "preview" onto yours');
     expect(prompt).toContain('"Post items: 1, 3 · skip: 2": only the kept items are posted');
     expect(prompt).toContain('give every item a short "id" or none of them, never only some');
