@@ -14,6 +14,7 @@ import { excludeWorktreeFromSpotlight } from './spotlight-exclusion.ts';
 import { cloneWorktreeDeps, isStaleDepsStage, removeStaleDepsStage, type DepsCloneOutcome } from './worktree-deps.ts';
 import { worktreeInUse } from './worktree-in-use.ts';
 import { worktreeRemovalVerdict, type WorktreeKeepReason } from './worktree-removal.ts';
+import { fullCheckout, planLightCheckout, populateLightCheckout, reviveSkippedFiles, type LightCheckoutPlan } from './worktree-light.ts';
 
 /**
  * Git worktree per task (spec 006). Each run gets its own branch
@@ -247,6 +248,8 @@ export interface WorktreeInfo {
   baseBranch: string;
   /** Present only when a fresh checkout got `node_modules` cloned in (worktree-deps.ts). */
   deps?: Extract<DepsCloneOutcome, { status: 'cloned' }>;
+  /** Present only when a fresh checkout left large files out (worktree-light.ts). */
+  skippedLarge?: { count: number; bytes: number };
 }
 
 /** Parse `git worktree list --porcelain` without assuming paths contain no spaces. */
@@ -433,11 +436,12 @@ async function materializeWorktree(
       return {...worktreeInfo(byBranch.path, branch, base), materialized: false};
     }
     refuseBelowDiskFloor(absolutePath);
-    const attach = await git(repoRoot, ['worktree', 'add', absolutePath, branch]);
+    const light = await planLightCheckout(repoRoot, branchRef);
+    const attach = await git(repoRoot, ['worktree', 'add', ...(light ? ['--no-checkout'] : []), absolutePath, branch]);
     if (!attach.ok) {
       throw new Error(`git worktree reattach failed: ${attach.stderr.trim() || attach.stdout.trim()}`);
     }
-    return {...worktreeInfo(absolutePath, branch, base), materialized: true};
+    return {...worktreeInfo(absolutePath, branch, base), ...await finishCheckout(absolutePath, light), materialized: true};
   }
 
   // Task branches do not need upstream metadata: every diff/base decision passes
@@ -445,11 +449,29 @@ async function materializeWorktree(
   // tracking keys to the repository-wide config when `base` is origin/<name>,
   // making concurrent task launches contend on the shared config.lock.
   refuseBelowDiskFloor(absolutePath);
-  const create = await git(repoRoot, ['worktree', 'add', '--no-track', '-b', branch, absolutePath, base]);
+  const light = await planLightCheckout(repoRoot, base);
+  const create = await git(repoRoot, ['worktree', 'add', '--no-track', ...(light ? ['--no-checkout'] : []), '-b', branch, absolutePath, base]);
   if (!create.ok) {
     throw new Error(`git worktree add failed: ${create.stderr.trim() || create.stdout.trim()}`);
   }
-  return {...worktreeInfo(absolutePath, branch, base), materialized: true};
+  return {...worktreeInfo(absolutePath, branch, base), ...await finishCheckout(absolutePath, light), materialized: true};
+}
+
+/**
+ * Write the files of a worktree added with `--no-checkout` (worktree-light.ts), leaving the
+ * planned large files out. A failed light checkout falls back to a full one; a failed full one
+ * throws like a failed `git worktree add` would have.
+ */
+async function finishCheckout(
+  worktreePath: string,
+  light: LightCheckoutPlan | null,
+): Promise<{ skippedLarge?: { count: number; bytes: number } }> {
+  if (!light) return {};
+  if (await populateLightCheckout(worktreePath, light)) {
+    return { skippedLarge: { count: light.paths.length, bytes: light.bytes } };
+  }
+  if (!(await fullCheckout(worktreePath))) throw new Error(`git checkout failed in ${worktreePath}`);
+  return {};
 }
 
 export const DU_TIMEOUT_MS = 15 * 60_000;
@@ -642,6 +664,7 @@ export async function autosaveCommit(
   reason: AutosaveReason,
   excludedPaths: readonly string[] = [],
 ): Promise<AutosaveResult> {
+  await reviveSkippedFiles(dir);
   const status = await git(dir, ['status', '--porcelain']);
   if (!status.ok || !status.stdout.trim()) return 'nothing-to-do';
   const unresolved = await unresolvedConflicts(dir, status.stdout);
@@ -694,6 +717,7 @@ export async function autosaveCommit(
  *  retention must never discard on uncertainty (#2215). A directory that is gone holds nothing. */
 export async function worktreeHasUnpreservedWork(dir: string): Promise<boolean> {
   if (!existsSync(dir)) return false;
+  await reviveSkippedFiles(dir);
   const status = await git(dir, ['status', '--porcelain', '--untracked-files=all']);
   return !status.ok || status.stdout.trim().length > 0;
 }
@@ -727,6 +751,7 @@ export async function commitAll(
   message: string,
   excludedPaths: readonly string[] = [],
 ): Promise<{ result: 'committed'; sha: string } | { result: 'nothing' } | { result: 'failed'; error: string }> {
+  await reviveSkippedFiles(dir);
   const status = await git(dir, ['status', '--porcelain']);
   if (!status.ok) return { result: 'failed', error: 'git status failed' };
   if (!status.stdout.trim()) return { result: 'nothing' };

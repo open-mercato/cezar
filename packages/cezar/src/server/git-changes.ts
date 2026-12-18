@@ -10,6 +10,7 @@ import { isSafeGitRef } from '../git-refs.ts';
 import { gitSingleFlight } from '../git-single-flight.ts';
 import { resolveTaskRemotes, splitRemoteRef } from '../git-remotes.ts';
 import { branchesCheckedOutElsewhere, gitHasIdentity, unresolvedConflicts } from '../git-worktree.ts';
+import { reviveSkippedFiles } from '../worktree-light.ts';
 import { FILESYSTEM_LISTING_CONCURRENCY, mapWithConcurrency } from './concurrency.ts';
 
 /**
@@ -292,6 +293,8 @@ export async function collectChanges(
 ): Promise<ChangesResult> {
   if (!isSafeGitRef(baseBranch)) return { ok: false, error: 'refusing option-like base ref' };
   const patchCap = opts.patchCap ?? PATCH_CAP;
+  // A large file a light worktree left out and the agent wrote back must show (worktree-light.ts).
+  await reviveSkippedFiles(dir);
   // `git add -N .` (intent-to-add) makes untracked files appear in the diff, but it MUTATES the
   // index — fine in a task worktree cezar owns, but forbidden on the user's real main tree (a
   // read-only GET must never stage files, #major-index-mutation). When `intentToAdd` is false we
@@ -916,6 +919,7 @@ export type CommitResult = { ok: true; sha: string } | { ok: false; error: strin
  *  so a blind `git add -A` through this manual route cannot commit a
  *  half-resolved merge either (see the #471 incident behind `autosaveCommit`). */
 export async function commitAll(dir: string, message: string): Promise<CommitResult> {
+  await reviveSkippedFiles(dir);
   const status = await git(dir, ['status', '--porcelain']);
   if (!status.ok) return { ok: false, error: gitReason(status, 'git status failed') };
   if (!status.stdout.trim()) {

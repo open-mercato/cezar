@@ -166,7 +166,7 @@ export class WorktreeLifecycleCoordinator {
     }
   }
   /** Caller already holds normal task admission. No second slot is acquired for setup. */
-  async prepare(runId: string, base: string, pendingLaunch: LifecyclePendingLaunch, signal?: AbortSignal, choice: LifecycleBranchChoice = {}): Promise<{ready: boolean; path: string; branch: string; baseBranch: string; operationId?: string; seeded?: string[]; deps?: WorktreeInfo['deps']}> {
+  async prepare(runId: string, base: string, pendingLaunch: LifecyclePendingLaunch, signal?: AbortSignal, choice: LifecycleBranchChoice = {}): Promise<{ready: boolean; path: string; branch: string; baseBranch: string; operationId?: string; seeded?: string[]; deps?: WorktreeInfo['deps']; skippedLarge?: WorktreeInfo['skippedLarge']}> {
     const initialBranch = choice.branch ?? branchFor(runId);
     this.runs.flush();
     const prior = await this.readRecord(runId);

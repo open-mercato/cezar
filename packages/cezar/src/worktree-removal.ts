@@ -7,6 +7,7 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, 
 import { join } from 'node:path';
 import { isSafeGitRef } from './git-refs.ts';
 import { holderOf, worktreeHolders, type WorktreeHolder } from './worktree-in-use.ts';
+import { reviveSkippedFiles } from './worktree-light.ts';
 
 /** Regenerable output directories — builds, caches, test reports, browser caches. Slimming a kept
  *  tree deletes these when git ignores them. */
@@ -26,6 +27,10 @@ export const DEPENDENCY_DIRS: ReadonlySet<string> = new Set(['node_modules', '.v
 const REGENERABLE_FILES: readonly RegExp[] = [
   /^\.DS_Store$/, /^Thumbs\.db$/, /\.tsbuildinfo$/, /^\.eslintcache$/, /^\.stylelintcache$/, /\.py[co]$/,
   /^\.metadata_never_index$/, /^(npm|yarn|pnpm)-(debug|error)\.log/, /^next-env\.d\.ts$/, /^\.coverage$/,
+  // AppleDouble sidecars macOS writes beside every file with metadata on exFAT/FAT/SMB volumes. On a
+  // media repo on an external exFAT disk every checked-out file gets one, and counting them as the
+  // user's files kept every task tree forever (disk guard freed 0 bytes with 250 GB of trees).
+  /^\._./,
 ];
 
 /** A team skill cezar copied into the tree (`skills-remote.ts` `materializeSkillDir`). */
@@ -217,6 +222,8 @@ export async function worktreeRemovalVerdict(path: string, opts: WorktreeRemoval
       if (leftovers === null || leftovers.length > 0) keep('unreadable', `not a git checkout and holds ${leftovers?.slice(0, 3).join(', ') ?? 'unreadable files'}`);
       return { remove: reasons.length === 0, reasons, details };
     }
+    // A large file a light checkout left out and the agent wrote back is work too (worktree-light.ts).
+    await reviveSkippedFiles(path);
     const status = await git(path, ['status', '--porcelain', '--untracked-files=all']);
     if (!status.ok) { keep('unreadable', 'git status failed'); return { remove: false, reasons, details }; }
     const lines = status.stdout.split('\n').filter((l) => l.trim());
