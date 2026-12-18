@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Make a routine cheaper: prototype</title>
+<style>
+:root{--bg:#0f1012;--panel:#16171a;--raised:#1c1d21;--border:#2a2c31;--fg:#e8e8ea;--muted:#9a9ca3;--soft:#6d7078;--primary:#7aa2ff;--ok:#5fc48a;--warn:#e0b25a;--danger:#ee6b6b;--chip:#23252a;--code:#121316}
+@media (prefers-color-scheme: light){:root{--bg:#f7f7f8;--panel:#fff;--raised:#fafafa;--border:#e4e4e7;--fg:#18181b;--muted:#5f6068;--soft:#8b8d94;--primary:#3b64d8;--ok:#1d8a4f;--warn:#a06b00;--danger:#c42f2f;--chip:#f0f0f2;--code:#f4f4f5}}
+:root[data-theme=dark]{--bg:#0f1012;--panel:#16171a;--raised:#1c1d21;--border:#2a2c31;--fg:#e8e8ea;--muted:#9a9ca3;--soft:#6d7078;--primary:#7aa2ff;--ok:#5fc48a;--warn:#e0b25a;--danger:#ee6b6b;--chip:#23252a;--code:#121316}
+:root[data-theme=light]{--bg:#f7f7f8;--panel:#fff;--raised:#fafafa;--border:#e4e4e7;--fg:#18181b;--muted:#5f6068;--soft:#8b8d94;--primary:#3b64d8;--ok:#1d8a4f;--warn:#a06b00;--danger:#c42f2f;--chip:#f0f0f2;--code:#f4f4f5}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+button{font:inherit;color:inherit;cursor:pointer}
+code,pre{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+a{color:var(--primary);text-decoration:none}a:hover{text-decoration:underline}
+.top{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--panel);position:sticky;top:0;z-index:5}
+.brand{font-weight:600}.brand span{color:var(--soft);font-weight:400}
+.seg{display:flex;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:none;padding:5px 11px;color:var(--muted)}
+.seg button[aria-pressed=true]{background:var(--chip);color:var(--fg)}
+.seg button+button{border-left:1px solid var(--border)}
+.spacer{flex:1}
+.ghost{border:1px solid var(--border);background:none;border-radius:7px;padding:4px 10px;color:var(--muted)}
+.ghost:hover{color:var(--fg)}
+.btn{border:1px solid var(--border);background:var(--raised);border-radius:7px;padding:5px 12px}
+.btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+.btn.danger{color:var(--danger)}
+.btn:disabled{opacity:.5;cursor:default}
+.link{border:0;background:none;padding:0;color:var(--primary)}
+.layout{display:grid;grid-template-columns:220px 1fr;min-height:calc(100vh - 49px)}
+.side{border-right:1px solid var(--border);padding:12px 8px;background:var(--panel)}
+.side h4{margin:14px 8px 6px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--soft);font-weight:500}
+.nav{display:block;width:100%;text-align:left;border:0;background:none;padding:6px 8px;border-radius:6px;color:var(--muted)}
+.nav[aria-current=true]{background:var(--chip);color:var(--fg)}
+.nav small{float:right;color:var(--soft)}
+.main{padding:20px 24px;min-width:0}
+.cols{display:grid;grid-template-columns:minmax(320px,420px) 1fr;gap:20px;align-items:start}
+h1{font-size:18px;margin:0 0 2px;font-weight:600}
+h2{font-size:14px;margin:0 0 8px;font-weight:600}
+h3{font-size:13px;margin:16px 0 6px;font-weight:600}
+.sub{color:var(--muted);margin:0 0 16px}
+.card{border:1px solid var(--border);border-radius:12px;background:var(--panel);padding:12px 14px}
+.row{border:1px solid var(--border);border-radius:12px;padding:10px 12px;background:var(--panel);margin-bottom:8px;cursor:pointer}
+.row[aria-selected=true]{border-color:var(--primary)}
+.row .t{display:flex;align-items:center;gap:8px}
+.row .t b{font-weight:500;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meta{color:var(--muted);font-size:12px}
+.soft{color:var(--soft)}
+.pill{display:inline-block;padding:0 7px;border-radius:99px;background:var(--chip);font-size:11px;color:var(--muted);line-height:18px}
+.pill.ok{color:var(--ok)}.pill.warn{color:var(--warn)}.pill.danger{color:var(--danger)}.pill.primary{color:var(--primary)}
+.hint{margin-top:6px;font-size:12px;color:var(--muted);display:flex;gap:6px;align-items:baseline}
+.hint .dot{width:6px;height:6px;border-radius:50%;background:var(--primary);flex:none;transform:translateY(-1px)}
+.hint.warn .dot{background:var(--warn)}.hint.ok .dot{background:var(--ok)}.hint.danger .dot{background:var(--danger)}
+.tabs{display:flex;gap:16px;border-bottom:1px solid var(--border);margin:12px 0 14px}
+.tabs button{border:0;background:none;padding:6px 0;color:var(--muted);border-bottom:2px solid transparent}
+.tabs button[aria-selected=true]{color:var(--fg);border-color:var(--fg)}
+.big{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
+.stats{display:flex;gap:28px;margin:4px 0 12px}
+.stats div span{display:block;color:var(--muted);font-size:12px}
+pre{background:var(--code);border:1px solid var(--border);border-radius:8px;padding:10px;overflow:auto;margin:6px 0;white-space:pre-wrap;word-break:break-word}
+.diff{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.diff h5{margin:0 0 4px;font-size:11px;color:var(--soft);font-weight:500;text-transform:uppercase;letter-spacing:.05em}
+table{border-collapse:collapse;width:100%}
+td:first-child{white-space:nowrap}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:top}
+th{font-weight:500;color:var(--soft);font-size:12px}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.danger{color:var(--danger)}
+.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}
+details{margin-top:10px;border-top:1px solid var(--border);padding-top:8px}
+summary{cursor:pointer;color:var(--muted)}
+.steps{list-style:none;padding:0;margin:8px 0}
+.steps li{padding:3px 0;color:var(--soft)}.steps li.done{color:var(--muted)}.steps li.done::before{content:"✓ ";color:var(--ok)}
+.steps li.now{color:var(--fg)}.steps li.now::before{content:"● ";color:var(--primary)}
+.steps li.todo::before{content:"○ "}
+.bar{height:4px;background:var(--chip);border-radius:4px;overflow:hidden;margin:8px 0}.bar i{display:block;height:100%;background:var(--primary);transition:width .4s}
+.spark{display:flex;align-items:flex-end;gap:3px;height:56px;margin:8px 0 2px;position:relative;border-bottom:1px solid var(--border)}
+.spark i{flex:1;background:var(--primary);border-radius:2px 2px 0 0;min-height:1px;opacity:.85}
+.spark i.fail{background:var(--warn)}
+.spark .base{position:absolute;left:0;right:0;border-top:1px dashed var(--soft)}
+.chat{display:flex;flex-direction:column;height:calc(100vh - 110px);border:1px solid var(--border);border-radius:12px;background:var(--panel)}
+.chat .log{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:10px}
+.msg{max-width:88%}.msg.user{align-self:flex-end;background:var(--chip);border-radius:12px;padding:7px 11px}
+.msg.mgr{align-self:flex-start}
+.msg .who{font-size:11px;color:var(--soft);margin-bottom:2px}
+.chat .compose{border-top:1px solid var(--border);padding:10px;display:flex;gap:8px}
+.chat .compose input{flex:1;background:var(--raised);border:1px solid var(--border);border-radius:8px;padding:6px 10px;color:var(--fg)}
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-start;justify-content:center;padding:40px 20px;z-index:20;overflow:auto}
+.modal{width:min(860px,100%);background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:18px 20px}
+.stepper{display:flex;gap:18px;margin:6px 0 14px;color:var(--soft)}.stepper .on{color:var(--fg);font-weight:500}.stepper .done{color:var(--ok)}
+textarea{width:100%;background:var(--raised);border:1px solid var(--border);border-radius:8px;padding:8px;color:var(--fg);font:inherit;min-height:60px}
+.menu{position:relative;display:inline-block}
+.menu-pop{position:absolute;right:0;top:24px;background:var(--panel);border:1px solid var(--border);border-radius:9px;padding:4px;min-width:190px;z-index:10;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+.menu-pop button{display:block;width:100%;text-align:left;border:0;background:none;padding:6px 9px;border-radius:6px}
+.menu-pop button:hover{background:var(--chip)}
+.icon{border:0;background:none;color:var(--soft);padding:0 4px;font-size:16px;line-height:1}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:7px 14px;border-radius:8px;z-index:30}
+.banner{border:1px dashed var(--border);border-radius:10px;padding:8px 12px;color:var(--muted);margin-bottom:14px;font-size:12px}
+.demo{border:1px dashed var(--soft);border-radius:6px;background:none;color:var(--soft);padding:2px 8px;font-size:11px}
+.kv{display:grid;grid-template-columns:120px 1fr;gap:4px 10px;font-size:12px}.kv span{color:var(--soft)}
+label.check{display:flex;gap:8px;align-items:flex-start;margin-top:10px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+/* Synthetic data only. Prototype for .ai/specs/2026-12-18-automation-to-script.md */
+const KEY = 'cez-proto-automation-to-script:v1'
+const GOALS = [
+  { id: 'g1', name: 'Keep dependencies healthy' },
+  { id: 'g2', name: 'Release hygiene' },
+]
+const R = [
+ { id:'r1', goal:'g1', name:'Nightly dependency audit', when:'Every day at 03:00', perWeek:7, kind:'schedule', projects:['web-app'], suggest:'Ran 14 times in two weeks, changed something 3 times. A script could check first.',
+   prompt:"Run a security audit of the production dependencies. If there are high or critical advisories, upgrade the affected packages to the nearest safe version, run the tests, and open a pull request that lists each advisory. If there is nothing to fix, say so and stop.",
+   runs:[['Dec 17','nothing',37],['Dec 16','nothing',41],['Dec 15','acted',104,'PR: bump 2 packages'],['Dec 14','nothing',38],['Dec 13','nothing',36],['Dec 12','nothing',40],['Dec 11','nothing',39],['Dec 10','acted',112,'PR: bump 1 package'],['Dec 9','acted',88,'PR: fixed a moderate advisory'],['Dec 8','nothing',37]],
+   commands:['npm audit --json --omit=dev','jq','npm install <pkg>@<ver>','npm test','gh pr create'],
+   p:{ choice:'gate', converter:58, now:39, after:[7,14], conf:'high', depends:'how often new advisories appear (3 of the last 10 nights)', sideEffects:false,
+     summary:'A short audit command checks for high and critical advisories first. The agent starts only when it finds some, and gets the list instead of running the audit itself.',
+     run:"npm audit --json --omit=dev \\\n  | jq -c '[.vulnerabilities[]\n      | select(.severity==\"high\" or .severity==\"critical\")\n      | {name, severity, range, fix: .fixAvailable}]'",
+     output:'json', agentWhen:'always', files:[],
+     newPrompt:"These production dependencies have high or critical advisories:\n\n{{script.output}}\n\nUpgrade each to the nearest version that fixes it, run npm test, and open a pull request that lists each advisory. If the script failed, run the audit yourself and do the same.",
+     predict:{ 'Dec 9':['nothing','The agent fixed a moderate advisory; the script only reports high and critical.'] },
+     risks:['A moderate advisory the agent chose to fix on Dec 9 would now be skipped. It was optional work.','npm audit needs the registry; an offline night now fails and wakes the agent with the error.'] } },
+ { id:'r2', goal:'g1', name:'Outdated packages, per repo', when:'Mondays at 08:00', perWeek:3, kind:'schedule', script:'Script → agent', projects:['web-app','api','worker'],
+   prompt:"A package in this repository is out of date by a major version. Check which packages are outdated, read their changelogs, upgrade the one listed below, fix any breaking changes, run the tests, and open a pull request.\n\n{{script.output}}",
+   runs:[['Dec 15 · web-app','acted',71,'PR: upgrade router to 7'],['Dec 15 · api','acted',58,'PR: upgrade validator to 4'],['Dec 15 · worker','acted',66,'PR: upgrade queue client to 3'],['Dec 8 · web-app','acted',62,'PR: upgrade test runner to 3'],['Dec 8 · api','acted',69,'PR: upgrade orm to 6'],['Dec 1 · worker','acted',57,'PR: upgrade logger to 9']],
+   commands:['npm outdated --json (re-run by the agent every time)','curl changelog pages for every outdated package','npm install','npm test','gh pr create'],
+   p:{ choice:'trim', converter:44, now:64, after:[30,38], conf:'medium', depends:'how large the upgrades are; the breaking-change work itself stays the same', sideEffects:false,
+     summary:'The script already picks one package per task, but the agent re-ran npm outdated and read every changelog. The new prompt hands it the package, both versions and one changelog link.',
+     multi:true, newPrompt:"Upgrade {{item.vars.package}} from {{item.vars.from}} to {{item.vars.to}} in this repository. Read {{item.vars.changelog}} only for the versions in between. Fix what breaks, run npm test, and open a pull request titled \"Upgrade {{item.vars.package}} to {{item.vars.to}}\". Do not upgrade anything else.",
+     predict:{}, risks:['If the script ever lists a package without a changelog link, the agent has less to go on. The script falls back to the npm page.','Script, pins and per-project approval are unchanged; only the prompt changes.'] } },
+ { id:'r8', goal:'g1', name:'Morning status digest', when:'Weekdays at 09:00', perWeek:5, kind:'job', projects:['web-app'],
+   prompt:"Summarise what changed in this goal since yesterday: tasks that finished, failed or are waiting on me, and pull requests that need a review. Keep it to five lines. If nothing changed, say so.",
+   runs:[['Dec 17','acted',24,'4 lines'],['Dec 16','nothing',19,'No changes since yesterday.'],['Dec 15','acted',27,'5 lines'],['Dec 12','nothing',18,'No changes since yesterday.'],['Dec 11','nothing',19,'No changes since yesterday.'],['Dec 10','acted',23,'3 lines'],['Dec 9','nothing',18,'No changes since yesterday.'],['Dec 8','nothing',20,'No changes since yesterday.'],['Dec 5','acted',25,'5 lines'],['Dec 4','nothing',19,'No changes since yesterday.']],
+   commands:['(chat turns: no command log)'],
+   p:{ choice:'gate', converter:21, now:21, after:[8,11], conf:'medium', depends:'how many mornings have changes (4 of the last 10)', sideEffects:false,
+     summary:'This manager job becomes a scheduled routine under the same goal. A script checks for task changes since the last digest; with none, no chat turn runs.',
+     job:true, run:"node \"$CEZ_BIN\" task list --json --since \"$CEZ_LAST_RUN_AT\" | jq -c 'select(length > 0)'", output:'json', agentWhen:'output', files:[],
+     newPrompt:"Summarise these changes for the goal in at most five lines: finished, failed, waiting on me, and pull requests that need a review.\n\n{{script.output}}",
+     predict:{}, risks:['Needs a goal-scoped "changed since" list (open question 6 in the spec).','The job is paused on apply; reverting resumes it and pauses the routine.'] } },
+ { id:'r10', goal:'g1', name:'License header check', when:'Every day at 06:00', perWeek:7, kind:'schedule', projects:['web-app'],
+   prompt:"Check that every source file has the license header. Add it where it is missing and open a pull request.",
+   runs:[], commands:[], appliedDaysAgo:14,
+   p:{ choice:'gate', converter:33, now:18, after:[1,3], conf:'high', sideEffects:false, summary:'A grep finds files without the header; the agent starts only when there are some.',
+     run:"grep -rL 'SPDX-License-Identifier' src --include='*.ts' | head -50", output:'text', agentWhen:'always', files:[], newPrompt:"Add the license header to these files and open a pull request:\n\n{{script.output}}", predict:{}, risks:[] },
+   seedAfter:[0,0,0,21,0,0,0,0,0,0,0,0,0,0] },
+ { id:'r3', goal:'g2', name:'Stale branch cleanup', when:'Sundays at 22:00', perWeek:1, kind:'schedule', projects:['web-app'],
+   prompt:"Delete remote branches that are fully merged into main and have had no commits for 30 days. Never delete main or a branch with an open pull request. Report which branches you deleted.",
+   runs:[['Dec 14','acted',29,'Deleted 4 branches'],['Dec 7','acted',26,'Deleted 2 branches'],['Nov 30','acted',31,'Deleted 6 branches'],['Nov 23','nothing',22,'Nothing to delete'],['Nov 16','acted',27,'Deleted 3 branches'],['Nov 9','acted',25,'Deleted 1 branch']],
+   commands:['git fetch --prune','git for-each-ref refs/remotes/origin','git merge-base --is-ancestor','gh pr list --state open --json headRefName','git push origin --delete'],
+   p:{ choice:'script', converter:36, now:27, after:[0,2], conf:'high', depends:'only failures wake the agent', sideEffects:true,
+     summary:'Every run made the same mechanical decision. A script deletes merged, untouched branches and lists them in Runs. The agent starts only if the script fails.',
+     run:"cutoff=$(date -v-30d +%s 2>/dev/null || date -d '30 days ago' +%s)\nopen=$(gh pr list --state open --json headRefName -q '.[].headRefName')\ngit fetch --prune origin\ngit for-each-ref --format='%(refname:lstrip=3) %(committerdate:unix)' refs/remotes/origin |\nwhile read -r b t; do\n  case \"$b\" in main|HEAD) continue;; esac\n  [ \"$t\" -lt \"$cutoff\" ] || continue\n  echo \"$open\" | grep -qx \"$b\" && continue\n  git merge-base --is-ancestor \"origin/$b\" origin/main || continue\n  if [ -n \"$CEZ_REPLAY\" ]; then echo \"would delete $b\"; continue; fi\n  git push origin --delete \"$b\" && echo \"deleted $b\"\ndone",
+     output:'text', agentWhen:'failure', files:[],
+     newPrompt:"The branch cleanup script failed. Its error is below. Do the original job yourself: delete remote branches fully merged into main with no commits for 30 days, never main or a branch with an open pull request, and report what you deleted.",
+     predict:{}, risks:['Deletes remote branches, as the agent did, and only under the same rules.','A branch protection error now wakes the agent instead of being skipped silently.'] } },
+ { id:'r4', goal:'g2', name:'Weekly changelog draft', when:'Fridays at 16:00', perWeek:1, kind:'schedule', projects:['web-app'],
+   prompt:"Look at every pull request merged into main since last Friday. Read each one and write a changelog draft for users, grouped into Features, Fixes and Internal. Save it as docs/changelog/draft.md and open a pull request.",
+   runs:[['Dec 12','acted',76,'PR: changelog draft (14 PRs)'],['Dec 5','acted',69,'PR: changelog draft (9 PRs)'],['Nov 28','acted',81,'PR: changelog draft (17 PRs)'],['Nov 21','acted',64,'PR: changelog draft (8 PRs)'],['Nov 14','acted',71,'PR: changelog draft (11 PRs)']],
+   commands:['gh pr list --state merged --search "merged:>=…" --json …','gh pr view <n> (once per PR)','gh pr diff <n> (2 PRs with no description)','git checkout -b','gh pr create'],
+   p:{ choice:'gate', converter:62, now:72, after:[18,26], conf:'medium', depends:'how many PRs merge in a week', sideEffects:false,
+     summary:'Writing the changelog needs judgement, so the agent stays. A script collects the merged pull requests with titles, labels and the first lines of each description, so the agent only writes.',
+     run:'sh .ai/cezar/scripts/changelog-prs.sh', output:'json', agentWhen:'always',
+     files:[{ path:'.ai/cezar/scripts/changelog-prs.sh', pr:'#1842', body:"#!/bin/sh\n# Merged PRs since the last changelog, as JSON for the agent.\nset -eu\nsince=\"${CEZ_LAST_WORK_AT:-$(date -v-7d -u +%Y-%m-%dT%H:%M:%SZ)}\"\ngh pr list --state merged --base main --limit 100 \\\n  --search \"merged:>=$since\" \\\n  --json number,title,labels,body,author \\\n  | jq -c 'map({number, title, author: .author.login,\n      labels: [.labels[].name],\n      body: (.body // \"\" | split(\"\\n\") | .[0:6] | join(\"\\n\"))})'" }],
+     newPrompt:"Write this week's changelog draft from the merged pull requests below. Group them into Features, Fixes and Internal, one plain line each for users; leave out Internal unless it changes behaviour. Save it as docs/changelog/draft.md and open a pull request.\n\n{{script.output}}",
+     predict:{}, risks:['A pull request with an empty description now gives the agent its title only; it used to open the diff (2 of 59 PRs last month).'] } },
+ { id:'r9', goal:'g2', name:'Flaky test tally', when:'Every day at 07:00', perWeek:7, kind:'schedule', projects:['web-app'], suggest:'Ran 14 times in two weeks, changed something once. A script could check first.',
+   prompt:"Look at yesterday's CI runs on main. Count the tests that failed and then passed on a rerun. Keep a running tally and tell me which tests are the flakiest this week. If a test has been flaky for five days in a row, open an issue for it.",
+   runs:[['Dec 17','nothing',33,'Tally updated, top: checkout totals'],['Dec 16','nothing',31,'Tally updated'],['Dec 15','acted',58,'Opened issue: flaky upload retry test'],['Dec 14','nothing',30,'Tally updated'],['Dec 13','nothing',34,'Tally updated'],['Dec 12','nothing',29,'Tally updated'],['Dec 11','nothing',32,'Tally updated'],['Dec 10','nothing',31,'Tally updated'],['Dec 9','nothing',30,'Tally updated'],['Dec 8','nothing',33,'Tally updated']],
+   commands:['gh run list --branch main --json …','gh run view --log-failed','jq','(Dec 15) gh issue create'],
+   p:{ choice:'script', converter:49, now:33, after:[0,1], conf:'medium', depends:'whether issues for long-flaky tests still need writing', sideEffects:false, judgement:true,
+     summary:'Counting reruns is mechanical. A script keeps the tally in its state folder and prints the top five to Runs.',
+     run:'sh .ai/cezar/scripts/flaky-tally.sh', output:'text', agentWhen:'failure',
+     files:[{ path:'.ai/cezar/scripts/flaky-tally.sh', pr:'#1843', body:"#!/bin/sh\nset -eu\nstate=\"$CEZ_STATE_DIR/tally.json\"; [ -f \"$state\" ] || echo '{}' > \"$state\"\ngh run list --branch main --created \">=$(date -v-1d -u +%F)\" --json databaseId,attempt \\\n  | jq -r '.[] | select(.attempt > 1) | .databaseId' \\\n  | while read -r id; do gh run view \"$id\" --log-failed | grep -o 'FAIL [^ ]*' ; done \\\n  | sort | uniq -c > \"$CEZ_STATE_DIR/today.txt\"\n# merge today into the tally, print the top five\njq -R -s --slurpfile t \"$state\" -f .ai/cezar/scripts/flaky-merge.jq \"$CEZ_STATE_DIR/today.txt\" > \"$state.new\"\nmv \"$state.new\" \"$state\"\njq -r 'to_entries | sort_by(-.value.week) | .[0:5][] | \"\\(.value.week)  \\(.key)\"' \"$state\"" }],
+     newPrompt:"The flaky test tally script failed. Its error is below. Rebuild the tally from yesterday's CI runs on main and report the five flakiest tests.",
+     gatePrompt:"These tests have been flaky for five days in a row:\n\n{{script.output}}\n\nOpen one issue per test with the failing log lines, unless an open issue already names it.",
+     predict:{ 'Dec 15':['script-only','The agent opened an issue for a test flaky five days in a row. The script would only count it.'] },
+     risks:['Writing the issue needs judgement. The script cannot do it, so the Dec 15 behaviour would be lost.'] } },
+ { id:'r5', goal:'g2', name:'Release notes sync', when:'Every day at 18:00', perWeek:7, kind:'schedule', projects:['web-app'],
+   prompt:"Copy the latest release notes from the releases page into docs/releases.md if they are not there yet, and open a pull request.",
+   runs:[], commands:[], appliedDaysAgo:6, failing:true,
+   p:{ choice:'script', converter:28, now:40, after:[0,2], conf:'high', sideEffects:false, summary:'A script appends missing release notes to docs/releases.md.',
+     run:'sh .ai/cezar/scripts/release-notes-sync.sh', output:'text', agentWhen:'failure', files:[{path:'.ai/cezar/scripts/release-notes-sync.sh', pr:'#1790', body:'#!/bin/sh\n# (approved 6 days ago)'}], newPrompt:"The release notes sync script failed. Its error is below. Do the original job yourself.", predict:{}, risks:[] },
+   seedAfter:[0,0,0,41,44,39], seedFail:[0,0,0,1,1,1], failErr:'gh: release list: HTTP 401 (token expired)' },
+ { id:'r7', goal:'g2', name:'Docs link check', when:'Mondays at 07:00', perWeek:1, kind:'schedule', projects:['web-app'], script:'Script → agent',
+   prompt:"The link checker found broken links in the docs, listed below. Fix each one or remove it, and open a pull request.\n\n{{script.output}}",
+   runs:[['Dec 15','nothing',0,'Nothing to do (script)'],['Dec 8','acted',3,'PR: fixed 1 link'],['Dec 1','nothing',0,'Nothing to do (script)'],['Nov 24','nothing',0,'Nothing to do (script)']],
+   commands:['(script) lychee docs --format json'],
+   p:{ choice:'keep', converter:9, now:1, after:[1,1], conf:'high', sideEffects:false, summary:'Already cheap: the script skips the agent on clean weeks, and a fix costs about 3 k tokens. Nothing to change.', predict:{}, risks:[] } },
+ { id:'r6', goal:null, name:'Triage new issues', when:'When an issue is opened', perWeek:12, kind:'github', projects:['web-app'],
+   prompt:"A new issue was opened. Read it carefully. Read the README, CONTRIBUTING.md and the last 20 closed issues to understand our conventions. Decide whether it is a bug, a feature request or a question. Add exactly one of the labels bug, enhancement or question, and the area label that fits (area:web, area:api, area:docs). If it is a duplicate, comment with a link to the original and close it. Be polite and brief. Do not change any code.",
+   runs:[['Dec 17','acted',29,'Labelled bug, area:web'],['Dec 17','acted',33,'Labelled question'],['Dec 16','acted',31,'Closed as duplicate'],['Dec 16','acted',28,'Labelled enhancement, area:api'],['Dec 15','acted',34,'Labelled bug, area:api'],['Dec 14','acted',30,'Labelled question, area:docs']],
+   commands:['cat README.md','cat CONTRIBUTING.md','gh issue list --state closed --limit 20 (every run)','gh issue edit --add-label','gh issue comment / close'],
+   p:{ choice:'trim', converter:26, now:31, after:[14,19], conf:'high', depends:'issue length', sideEffects:false, poll:true, model:['claude-sonnet-5-5','claude-haiku-5-5'],
+     summary:'Issue polls cannot run a script yet, so the agent stays. The prompt drops the README and the 20 closed issues it read every time, and names the labels and the duplicate search directly.',
+     newPrompt:"Label this new issue. Add one of bug, enhancement or question, and one of area:web, area:api or area:docs. Search open and closed issues for its key words (gh issue list --search, 10 results). If one is the same problem, comment with its link and close this one. Be brief. Do not change code.",
+     predict:{}, risks:['The agent no longer reads CONTRIBUTING.md. All six runs labelled correctly without needing it.'] } },
+]
+const BY = Object.fromEntries(R.map((r) => [r.id, r]))
+const ANALYSE_MS = 4200, REPLAY_STEP = 380
+const STEPS = ['Reading the definition and the last runs','Finding the commands every run repeated','Separating judgement from mechanical work','Writing the cheaper version','Predicting each past run','Estimating tokens']
+
+function fresh() {
+  const r = {}
+  for (const x of R) {
+    r[x.id] = { status:'agent', dismissed:false, replay:null, after:[], fail:[], useGate:false, model:false, note:'', revised:0, approved:false, landed:false, revertedSaved:0 }
+    if (x.appliedDaysAgo) Object.assign(r[x.id], { status:'applied', approved:true, landed:true, appliedAt:Date.now() - x.appliedDaysAgo * 864e5, after:[...x.seedAfter], fail:x.seedFail ? [...x.seedFail] : x.seedAfter.map(() => 0) })
+  }
+  return { variant:'A', page:'goal', goal:'g1', sel:'r1', tab:'cost', r, chat:{ g1:[], g2:[] }, modal:null, theme:'system' }
+}
+let S
+try { S = JSON.parse(localStorage.getItem(KEY)) } catch {}
+if (!S || !S.r || Object.keys(S.r).length !== R.length) S = fresh()
+let menu = null, toastMsg = null, toastT
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)) } catch {} }
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]))
+const k = (n) => n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, '') + ' M' : Math.round(n) + ' k'
+const toast = (m) => { toastMsg = m; clearTimeout(toastT); toastT = setTimeout(() => { toastMsg = null; render() }, 2600) }
+const st = (id) => S.r[id]
+const CHOICE = { script:'Script only', gate:'Script checks first', trim:'Slimmer prompt', keep:'Keep as is' }
+const CHOICE_LONG = { script:'A script does the job. The agent starts only if the script fails.', gate:'A script checks first and hands the agent only what it needs. The agent still decides.', trim:'The agent stays, with a shorter prompt and less to read.', keep:'Already cheap. Nothing to change.' }
+
+function effChoice(x) { return st(x.id).useGate ? 'gate' : x.p.choice }
+function weekTokens(x) { const s = st(x.id); if (s.status === 'applied') { const w = s.after.slice(-x.perWeek); return w.length ? Math.round(w.reduce((a, v) => a + v, 0) / w.length * x.perWeek) : Math.round(afterMid(x) * x.perWeek) } return x.runs.length ? Math.round(x.runs.reduce((a, r) => a + r[2], 0) / x.runs.length * x.perWeek) : x.p.now * x.perWeek }
+function afterMid(x) { const s = st(x.id); if (s.useGate) return 12; return (x.p.after[0] + x.p.after[1]) / 2 }
+function pct(x) { return x.p.choice === 'keep' ? 0 : Math.round((1 - afterMid(x) / x.p.now) * 100) }
+function saved(x) { const s = st(x.id); const sum = s.after.reduce((a, v) => a + Math.max(0, x.p.now - v), 0); return Math.max(0, sum - x.p.converter) }
+function nothingShare(x) { if (!x.runs.length) return null; return Math.round(x.runs.filter((r) => r[1] === 'nothing').length / x.runs.length * 100) }
+
+function tick() {
+  let busy = false
+  for (const x of R) {
+    const s = st(x.id)
+    if (s.status === 'analysing') { if (Date.now() - s.startedAt >= ANALYSE_MS) { s.status = 'proposal'; onProposal(x) } else busy = true }
+    if (s.replay && !s.replay.done) { const n = Math.floor((Date.now() - s.replay.startedAt) / REPLAY_STEP); if (n >= rows(x).length) { s.replay.done = true } else busy = true }
+  }
+  save(); render()
+  if (busy) setTimeout(tick, 300)
+}
+function onProposal(x) {
+  if (x.goal && S.chat[x.goal] && S.chat[x.goal].some((m) => m.pending === x.id)) {
+    S.chat[x.goal] = S.chat[x.goal].filter((m) => m.pending !== x.id)
+    S.chat[x.goal].push({ who:'mgr', card:x.id })
+  }
+}
+function startConvert(id, from) {
+  const s = st(id); const x = BY[id]
+  Object.assign(s, { status:'analysing', startedAt:Date.now(), replay:null, useGate:false, dismissed:true })
+  if (from === 'chat' && x.goal) {
+    S.chat[x.goal].push({ who:'user', text:`Make “${x.name}” cheaper.` })
+    S.chat[x.goal].push({ who:'mgr', text:`Starting a converter task. It reads the last ${x.runs.length || 10} runs and proposes a cheaper version. Nothing changes until you apply it.`, pending:id })
+  }
+  tick()
+}
+function rows(x) {
+  if (x.p.multi) return x.projects.map((p) => [`Dec 15 · ${p}`, 'acted', 0, 'task per item', p])
+  return x.runs
+}
+function predicted(x, r) {
+  const s = st(x.id); const c = effChoice(x); const ov = x.p.predict[r[0]]
+  if (ov && !(s.useGate && x.p.judgement)) return { pred:ov[0], match:false, note:ov[1] }
+  if (x.p.choice === 'trim') return { pred:'agent', match:true, note:'Same task, shorter prompt' }
+  if (c === 'script') return { pred:'script-only', match:true, note:'' }
+  if (s.useGate && x.p.judgement) return { pred:r[1] === 'acted' ? 'agent' : 'nothing', match:true, note:r[1] === 'acted' ? 'Script finds the 5-day test; the agent writes the issue' : '' }
+  return { pred:r[1] === 'acted' ? 'agent' : 'nothing', match:true, note:'' }
+}
+const PRED = { agent:'agent starts', nothing:'nothing to do', 'script-only':'script only', failed:'fails' }
+const ACT = { acted:'changed something', nothing:'nothing to do', failed:'failed' }
+
+/* ---------- shared pieces ---------- */
+function rowHint(x) {
+  const s = st(x.id)
+  if (s.status === 'analysing') return `<div class="hint"><i class="dot"></i>Looking for a cheaper version…</div>`
+  if (s.status === 'proposal' && x.p.choice === 'keep') return `<div class="hint ok"><i class="dot"></i>Already cheap</div>`
+  if (s.status === 'proposal') return `<div class="hint"><i class="dot"></i>Cheaper version ready · ~${pct(x)} % fewer tokens</div>`
+  if (s.status === 'waitfile') return `<div class="hint warn"><i class="dot"></i>Waiting for ${esc(x.p.files[0].path.split('/').pop())} to land on main</div>`
+  if (s.status === 'approve') return `<div class="hint warn"><i class="dot"></i>Script waits for your approval</div>`
+  if (s.status === 'applied' && x.failing && s.fail.slice(-3).every(Boolean)) return `<div class="hint danger"><i class="dot"></i>Script failing since Dec 15 · the agent took over 3 times</div>`
+  if (s.status === 'applied') return `<div class="hint ok"><i class="dot"></i>Saved ~${k(saved(x))} tokens since conversion</div>`
+  if (s.status === 'reverted') return `<div class="hint"><i class="dot" style="background:var(--soft)"></i>Back on the agent version</div>`
+  if (x.suggest && !s.dismissed) return `<div class="hint"><i class="dot"></i><span>${esc(x.suggest)} <button class="link" data-act="convert" data-id="${x.id}">Make cheaper</button> · <button class="link" style="color:var(--soft)" data-act="dismiss" data-id="${x.id}">Not now</button></span></div>`
+  return ''
+}
+function kindLine(x) {
+  const s = st(x.id)
+  let what = x.kind === 'job' ? 'Manager job' : x.kind === 'github' ? 'Issue poll' : (x.script || 'Agent')
+  if (s.status === 'applied') what = CHOICE[effChoice(x)]
+  return `${esc(x.when)} · ${what}${x.projects.length > 1 ? ` · ${x.projects.length} projects` : ''}`
+}
+function routineRow(x, selectable) {
+  const s = st(x.id)
+  return `<div class="row" ${selectable ? `aria-selected="${S.sel === x.id}" data-act="select" data-id="${x.id}"` : ''}>
+    <div class="t"><span class="soft">↻</span><b>${esc(x.name)}</b>${menuBtn(x)}</div>
+    <div class="meta">${kindLine(x)} · ${k(weekTokens(x))} tokens/wk</div>${rowHint(x)}</div>`
+}
+function menuBtn(x) {
+  const open = menu === x.id
+  const s = st(x.id)
+  const label = x.kind === 'github' ? 'Make the prompt cheaper' : 'Make cheaper'
+  const items = []
+  if (s.status === 'agent' || s.status === 'reverted') items.push(`<button data-act="${S.variant === 'B' ? 'convert-chat' : 'convert'}" data-id="${x.id}">${label}</button>`)
+  if (s.status === 'applied') items.push(`<button data-act="revert" data-id="${x.id}">Revert to agent version</button>`)
+  items.push(`<button data-act="noop">Edit what runs</button><button data-act="noop">Open in Routines</button>`)
+  return `<span class="menu"><button class="icon" aria-label="More" data-act="menu" data-id="${x.id}">⋯</button>${open ? `<div class="menu-pop">${items.join('')}</div>` : ''}</span>`
+}
+function analysing(x, compact) {
+  const s = st(x.id); const f = Math.min(1, (Date.now() - s.startedAt) / ANALYSE_MS); const n = Math.floor(f * STEPS.length)
+  return `<div><h2>Looking for a cheaper version</h2><p class="meta">A converter task is reading “${esc(x.name)}”. It changes nothing; you review what it proposes.</p>
+    <div class="bar"><i style="width:${Math.round(f * 100)}%"></i></div>
+    ${compact ? '' : `<ul class="steps">${STEPS.map((t, i) => `<li class="${i < n ? 'done' : i === n ? 'now' : 'todo'}">${t}</li>`).join('')}</ul>`}
+    <p class="meta">Converter task <a href="#" data-act="noop">#${x.id}-convert</a> · one-time cost ≈ ${k(x.p.converter)} tokens</p></div>`
+}
+function headline(x) {
+  const s = st(x.id); const c = effChoice(x)
+  if (x.p.choice === 'keep') return `<h2>Already cheap</h2><p>${esc(x.p.summary)}</p>`
+  const after = s.useGate ? [8, 16] : x.p.after
+  return `<div class="meta">${s.revised ? 'Revised after your note · ' : ''}Proposal from <a href="#" data-act="noop">the converter task</a></div>
+    <h2 style="margin-top:4px">${CHOICE[c]}</h2><p style="margin:0 0 10px">${esc(s.useGate && x.p.judgement ? 'The script keeps the tally and checks for tests flaky five days in a row. The agent starts only then, and writes the issue.' : x.p.summary)}</p>
+    <div class="stats"><div><span>Now, per run</span><b class="big">${k(x.p.now)}</b></div><div><span>After, per run</span><b class="big">${k(after[0])}–${k(after[1])}</b></div><div><span>Fewer tokens</span><b class="big ok">~${pct(x)} %</b></div><div><span>Confidence</span><b class="big" style="font-size:15px">${s.useGate ? 'medium' : x.p.conf}</b></div></div>
+    <p class="meta">${x.p.depends ? 'Depends on ' + esc(x.p.depends) + '. ' : ''}The conversion itself cost ${k(x.p.converter)} tokens${x.p.now > after[1] ? `, repaid in about ${Math.max(1, Math.ceil(x.p.converter / ((x.p.now - after[1]) * x.perWeek / 7)))} days` : ''}.</p>`
+}
+function changeView(x) {
+  const s = st(x.id); const c = effChoice(x); const p = x.p
+  const prompt = s.useGate && p.gatePrompt ? p.gatePrompt : p.newPrompt
+  const run = p.run ? `<h5>Script ${p.sideEffects ? '<span class="pill warn">changes things · honours CEZ_REPLAY</span>' : ''}</h5><pre>${esc(p.run)}</pre>${(p.files || []).map((f) => `<div class="meta">${esc(f.path)} · in pull request <a href="#" data-act="noop">${esc(f.pr)}</a></div><pre>${esc(f.body)}</pre>`).join('')}
+    <div class="kv"><span>Output</span><div>${p.output === 'json' ? 'JSON' : 'text'}</div><span>Agent starts</span><div>${c === 'script' ? 'only if it fails (with the original job as its prompt)' : c === 'gate' ? (p.agentWhen === 'always' || s.useGate ? 'when it prints something or fails' : 'when it prints something') : ''}</div>${p.job ? '<span>Replaces</span><div>the manager job, paused on apply</div>' : ''}</div>` : ''
+  return `<div class="diff"><div><h5>Now · agent prompt</h5><pre>${esc(x.prompt)}</pre></div><div>${run}${c !== 'script' || p.newPrompt ? `<h5>${c === 'script' ? 'Fallback prompt (on failure)' : 'New prompt'}</h5><pre>${esc(c === 'script' ? p.newPrompt : prompt)}</pre>` : ''}</div></div>
+    ${p.model ? `<label class="check"><input type="checkbox" data-act="model" data-id="${x.id}" ${s.model ? 'checked' : ''}> Also switch to a smaller model (${esc(p.model[0])} → ${esc(p.model[1])}). Every run read was routine labelling.</label>` : ''}`
+}
+function replayView(x, compact) {
+  const s = st(x.id); const list = rows(x)
+  const shown = s.replay ? Math.min(list.length, Math.floor((Date.now() - s.replay.startedAt) / REPLAY_STEP)) : 0
+  const body = list.map((r, i) => {
+    const pr = predicted(x, r); const ran = s.replay && (s.replay.done || i < shown)
+    const cls = pr.match ? 'ok' : 'warn'
+    const scriptNote = x.p.sideEffects && ran ? ` · <span class="soft">${r[1] === 'acted' ? 'would delete ' + (r[3].match(/\d+/) || [1])[0] + ' branches' : 'would delete nothing'}</span>` : ''
+    return `<tr><td>${esc(r[0])}</td><td>${x.p.multi ? 'task started' : ACT[r[1]]}${r[3] && !x.p.multi ? `<div class="soft">${esc(r[3])}</div>` : ''}</td><td>${x.p.multi ? 'task started, shorter prompt' : PRED[pr.pred]}${pr.note ? `<div class="soft">${esc(pr.note)}</div>` : ''}</td><td class="num">${x.p.multi ? '' : r[2] + ' k'}</td><td class="${cls}">${ran || !s.replay ? (pr.match ? '✓' : '⚠') : '…'}${scriptNote}</td></tr>`
+  }).join('')
+  const matches = list.filter((r) => predicted(x, r).match).length
+  const canReplay = x.p.run && x.p.choice !== 'trim'
+  return `<p class="meta" style="margin:0 0 6px">${matches} of ${list.length} recent runs match. ${s.replay?.done ? 'Script replayed against today’s checkout with each run’s dates' + (x.p.sideEffects ? ' and CEZ_REPLAY=1 (nothing was changed)' : '') + '.' : 'Predictions from the converter.'} ${canReplay && !s.replay ? `<button class="link" data-act="replay" data-id="${x.id}">Run replay</button>` : ''}${s.replay && !s.replay.done ? 'Replaying…' : ''}</p>
+    ${compact ? '' : `<table><thead><tr><th>Run</th><th>What happened</th><th>New version</th><th class="num">Tokens</th><th></th></tr></thead><tbody>${body}</tbody></table>`}`
+}
+function risksView(x) {
+  const r = [...x.p.risks]
+  return r.length ? `<ul style="margin:4px 0 0;padding-left:18px">${r.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : '<p class="meta">None found.</p>'
+}
+function proposalActions(x, where) {
+  const s = st(x.id)
+  if (x.p.choice === 'keep') return `<div class="actions"><button class="btn" data-act="keep" data-id="${x.id}">OK</button></div>`
+  const judge = x.p.judgement && !s.useGate
+  return `<div class="actions">${judge ? `<button class="btn primary" data-act="usegate" data-id="${x.id}">Use as gate instead</button><button class="btn" data-act="apply" data-id="${x.id}">Apply script only</button>` : `<button class="btn primary" data-act="apply" data-id="${x.id}">Apply${x.p.run && x.p.choice !== 'trim' ? '…' : ''}</button>`}
+    <button class="btn" data-act="ask" data-id="${x.id}">Ask for changes</button><button class="ghost" data-act="discard" data-id="${x.id}">Not now</button></div>
+    ${s.asking ? `<div style="margin-top:10px"><textarea data-id="${x.id}" id="note-${x.id}" placeholder="What should the converter change? For example: keep fixing moderate advisories too.">${esc(s.note)}</textarea><div class="actions"><button class="btn primary" data-act="sendnote" data-id="${x.id}">Send to the converter</button><button class="ghost" data-act="ask" data-id="${x.id}">Cancel</button></div></div>` : ''}`
+}
+function approvalView(x) {
+  const p = x.p; const s = st(x.id)
+  if (s.status === 'waitfile') return `<h2>Waiting for the script file</h2><p>The script is longer than an inline command, so it lives in the repository. The converter opened pull request <a href="#" data-act="noop">${esc(p.files[0].pr)}</a> with <code>${esc(p.files[0].path)}</code>. Apply continues once the file is on main with the same contents, because approval pins it there.</p>
+    <div class="actions"><button class="btn" data-act="noop">Open pull request</button><button class="demo" data-act="land" data-id="${x.id}">demo: merge it</button><button class="ghost" data-act="cancelapply" data-id="${x.id}">Cancel</button></div>`
+  return `<h2>Approve the script</h2><p class="meta">The routine is saved and paused. This is the existing script approval: the command, the files it runs and their contents as they are on main now.</p>
+    <pre>${esc(p.run)}</pre>
+    <div class="kv"><span>Runs in</span><div>${x.projects.join(', ')} (project checkout)</div><span>Pinned files</span><div>${p.files?.length ? p.files.map((f) => `${esc(f.path)} · sha256 4be1…9c0e`).join('<br>') : 'None named. The command itself is pinned by revision.'}</div><span>Agent starts</span><div>${effChoice(x) === 'script' ? 'only if it fails' : 'when it prints something or fails'}</div></div>
+    <div class="actions"><button class="btn primary" data-act="approve" data-id="${x.id}">Approve and turn on</button><button class="ghost" data-act="cancelapply" data-id="${x.id}">Keep paused</button></div>`
+}
+function savingsView(x) {
+  const s = st(x.id); const max = Math.max(x.p.now, ...s.after, 1)
+  const failing = x.failing && s.fail.slice(-3).every(Boolean)
+  return `${failing ? `<div class="card" style="border-color:var(--danger);margin-bottom:12px"><b class="danger">The script failed 3 rounds in a row.</b><p style="margin:4px 0 0">Each time the agent took over and did the job (≈${k(41)} tokens each), so nothing was missed. Last error:</p><pre>${esc(x.failErr)}</pre><div class="actions"><button class="btn primary" data-act="fix" data-id="${x.id}">Fix script</button><button class="btn" data-act="revert" data-id="${x.id}">Revert to agent version</button></div></div>` : ''}
+    <div class="meta">${CHOICE[effChoice(x)]} since ${new Date(s.appliedAt).toLocaleDateString(undefined, { month:'short', day:'numeric' })} · ${s.after.length} runs</div>
+    <div class="stats" style="margin-top:6px"><div><span>Saved, net of the conversion</span><b class="big ok">${k(saved(x))}</b></div><div><span>Before, per run</span><b class="big">${k(x.p.now)}</b></div><div><span>Now, per run (avg)</span><b class="big">${k(s.after.length ? s.after.reduce((a, b) => a + b, 0) / s.after.length : 0)}</b></div><div><span>Agent runs</span><b class="big">${s.after.filter((v) => v > 0).length} / ${s.after.length}</b></div></div>
+    <div class="spark">${s.after.map((v, i) => `<i class="${s.fail[i] ? 'fail' : ''}" style="height:${Math.max(2, v / max * 100)}%" title="${v} k${s.fail[i] ? ' (script failed, agent took over)' : ''}"></i>`).join('')}<div class="base" style="bottom:${x.p.now / max * 100}%"></div></div>
+    <div class="meta">Bars: tokens per run since conversion (amber: script failed, agent took over). Dashed line: the agent version's median.</div>
+    <div class="actions"><button class="demo" data-act="week" data-id="${x.id}">demo: let a week pass</button>${failing ? '' : `<button class="ghost" data-act="revert" data-id="${x.id}">Revert to agent version</button>`}</div>
+    <details><summary>What runs now</summary>${changeView(x)}</details>`
+}
+function costPanel(x) {
+  const s = st(x.id)
+  if (s.status === 'analysing') return analysing(x)
+  if (s.status === 'proposal') return `${headline(x)}${x.p.choice === 'keep' ? '' : `<h3>What changes</h3>${changeView(x)}<h3>Replay on recent runs</h3>${replayView(x)}<h3>Risks</h3>${risksView(x)}`}${proposalActions(x)}`
+  if (s.status === 'waitfile' || s.status === 'approve') return approvalView(x)
+  if (s.status === 'applied') return savingsView(x)
+  const ns = nothingShare(x)
+  return `${s.status === 'reverted' ? `<div class="banner">Back on the agent version. While converted it saved ~${k(s.revertedSaved)} tokens. The converted version is kept in the routine's history.</div>` : ''}
+    <div class="stats"><div><span>Tokens this week</span><b class="big">${k(weekTokens(x))}</b></div><div><span>Per run</span><b class="big">${k(x.p.now)}</b></div>${ns !== null ? `<div><span>Found nothing to do</span><b class="big">${ns} %</b></div>` : ''}</div>
+    <p>${x.kind === 'github' ? 'Issue polls cannot run a script yet. A converter can still cut the prompt.' : 'A converter task reads the last runs and proposes a cheaper version: a script, a script that checks first, or a slimmer prompt. Nothing changes until you apply it.'}</p>
+    <div class="actions"><button class="btn primary" data-act="convert" data-id="${x.id}">${x.kind === 'github' ? 'Make the prompt cheaper' : 'Make cheaper'}</button><span class="meta">One-time cost ≈ ${k(x.p.converter)} tokens</span></div>
+    <details><summary>Recent runs</summary><table><tbody>${x.runs.map((r) => `<tr><td>${esc(r[0])}</td><td>${ACT[r[1]]}<div class="soft">${esc(r[3] || '')}</div></td><td class="num">${r[2]} k</td></tr>`).join('')}</tbody></table><div class="meta">Commands seen: ${x.commands.map(esc).join(' · ')}</div></details>`
+}
+
+/* ---------- variants ---------- */
+function goalList() {
+  const g = GOALS.find((g) => g.id === S.goal)
+  const list = g ? R.filter((x) => x.goal === g.id) : R
+  return { g, list }
+}
+function variantA() {
+  const { g, list } = goalList()
+  if (!list.some((x) => x.id === S.sel)) S.sel = list[0].id
+  const x = BY[S.sel]
+  return `<div class="cols"><div><h1>${g ? esc(g.name) : 'Routines'}</h1><p class="sub">${g ? 'Goal' : 'All routines in this project'} · ${list.length} routines</p>${list.map((x) => routineRow(x, true)).join('')}</div>
+    <div class="card" style="padding:16px 18px"><div class="t" style="display:flex;align-items:center;gap:8px"><h1 style="flex:1">${esc(x.name)}</h1>${menuBtn(x)}</div><div class="meta">${kindLine(x)}${x.projects.length > 1 ? ' · ' + x.projects.join(', ') : ''}</div>
+    <div class="tabs" role="tablist">${['overview', 'cost', 'runs'].map((t) => `<button role="tab" aria-selected="${S.tab === t}" data-act="tab" data-tab="${t}">${t === 'cost' ? 'Cost' : t[0].toUpperCase() + t.slice(1)}${t === 'cost' && ['proposal', 'approve', 'waitfile'].includes(st(x.id).status) ? ' <span class="pill primary">1</span>' : ''}</button>`).join('')}</div>
+    ${S.tab === 'cost' ? costPanel(x) : S.tab === 'overview' ? `<h3>What runs</h3><pre>${esc(x.prompt)}</pre><div class="meta">Project ${x.projects.join(', ')} · ${esc(x.when)}</div>` : `<table><tbody>${x.runs.map((r) => `<tr><td>${esc(r[0])}</td><td>${ACT[r[1]]}</td><td class="num">${r[2]} k</td></tr>`).join('') || '<tr><td class="meta">See Cost for runs since conversion.</td></tr>'}</tbody></table>`}</div></div>`
+}
+function chatCard(x) {
+  const s = st(x.id)
+  if (s.status === 'analysing') return `<div class="card">${analysing(x, true)}</div>`
+  if (s.status === 'proposal') return `<div class="card">${headline(x)}${x.p.choice === 'keep' ? '' : `${replayView(x, true)}<details ${s.open ? 'open' : ''}><summary data-act="opencard" data-id="${x.id}">Details: what changes, replay, risks</summary>${changeView(x)}<h3>Replay</h3>${replayView(x)}<h3>Risks</h3>${risksView(x)}</details>`}${proposalActions(x)}</div>`
+  if (s.status === 'approve' || s.status === 'waitfile') return `<div class="card">${approvalView(x)}</div>`
+  if (s.status === 'applied') return `<div class="card"><b>${esc(x.name)}</b> is ${CHOICE[effChoice(x)].toLowerCase()} now. Saved ~${k(saved(x))} tokens so far. <button class="link" data-act="revert" data-id="${x.id}">Revert</button></div>`
+  if (s.status === 'reverted') return `<div class="card meta">Reverted “${esc(x.name)}” to the agent version.</div>`
+  return `<div class="card meta">Proposal for “${esc(x.name)}” closed.</div>`
+}
+function variantB() {
+  const { g, list } = goalList()
+  const gid = g ? g.id : 'g1'
+  const log = S.chat[gid] || []
+  return `<div class="cols"><div><h1>${g ? esc(g.name) : 'Routines'}</h1><p class="sub">Goal · routines</p>${list.map((x) => routineRow(x, false)).join('')}</div>
+   <div class="chat"><div class="log">${log.length ? '' : `<p class="meta" style="margin:auto;text-align:center">Goal chat. Use ⋯ › Make cheaper on a routine, or ask:<br><button class="link" data-act="chatask" data-id="${list.find((x) => x.kind !== 'github')?.id}">“Make ${esc(list[0].name.toLowerCase())} cheaper”</button></p>`}
+   ${log.map((m) => m.card ? `<div class="msg mgr" style="max-width:100%"><div class="who">Manager</div>${chatCard(BY[m.card])}</div>` : `<div class="msg ${m.who}">${m.who === 'mgr' ? '<div class="who">Manager</div>' : ''}${esc(m.text)}</div>`).join('')}</div>
+   <div class="compose"><input placeholder="Ask this goal… (prototype: try “make the nightly audit cheaper”)" id="chatin"><button class="btn" data-act="chatsend">Send</button></div></div></div>`
+}
+function variantC() {
+  const list = R.filter((x) => true).sort((a, b) => (weekTokens(b) * pct(b)) - (weekTokens(a) * pct(a)))
+  const total = R.reduce((a, x) => a + (st(x.id).status === 'applied' ? (st(x.id).after.slice(-x.perWeek).reduce((p, v) => p + v, 0)) : weekTokens(x)), 0)
+  const potential = R.filter((x) => st(x.id).status !== 'applied').reduce((a, x) => a + weekTokens(x) * pct(x) / 100, 0)
+  return `<h1>Savings review</h1><p class="sub">Every routine in this workspace, ranked by what a cheaper version could save.</p>
+   <div class="stats"><div><span>Tokens a week now</span><b class="big">${k(total)}</b></div><div><span>Could save a week (estimate)</span><b class="big ok">~${k(potential)}</b></div><div><span>Converted</span><b class="big">${R.filter((x) => st(x.id).status === 'applied').length}</b></div></div>
+   <div class="card" style="padding:0"><table><thead><tr><th>Routine</th><th>Goal</th><th class="num">Runs/wk</th><th class="num">Nothing to do</th><th class="num">Tokens/wk</th><th>Likely outcome</th><th></th></tr></thead><tbody>
+   ${list.map((x) => { const s = st(x.id); const ns = nothingShare(x); return `<tr><td><b style="font-weight:500">${esc(x.name)}</b><div class="soft">${esc(x.when)}</div></td><td class="meta">${esc(GOALS.find((g) => g.id === x.goal)?.name || '—')}</td><td class="num">${x.perWeek}</td><td class="num">${ns === null ? '—' : ns + ' %'}</td><td class="num">${k(weekTokens(x))}</td><td>${s.status === 'applied' ? `<span class="pill ok">Converted · saved ${k(saved(x))}</span>` : `<span class="meta">${x.kind === 'github' ? 'Slimmer prompt' : x.p.choice === 'keep' ? 'Already cheap' : nothingShare(x) > 50 ? 'Script checks first' : 'Look closer'}</span>`}</td><td style="text-align:right">${s.status === 'applied' ? `<button class="ghost" data-act="modal" data-id="${x.id}">Open</button>` : `<button class="btn" data-act="modal" data-id="${x.id}">${s.status === 'proposal' ? 'Review' : s.status === 'analysing' ? 'Analysing…' : 'Convert'}</button>`}</td></tr>` }).join('')}
+   </tbody></table></div>`
+}
+function modal() {
+  const x = BY[S.modal]; if (!x) return ''
+  const s = st(x.id)
+  const step = s.status === 'analysing' ? 0 : s.status === 'proposal' ? 1 : ['approve', 'waitfile'].includes(s.status) ? 2 : s.status === 'applied' ? 3 : -1
+  const names = ['Analyse', 'Review', 'Apply', 'Done']
+  let body
+  if (step === -1) body = `${costPanel(x)}`
+  else if (step === 0) body = analysing(x)
+  else if (step === 1) body = `${headline(x)}${x.p.choice === 'keep' ? '' : `<div class="tabs">${['change', 'replay', 'risks'].map((t) => `<button aria-selected="${(s.mtab || 'change') === t}" data-act="mtab" data-id="${x.id}" data-tab="${t}">${t === 'change' ? 'What changes' : t === 'replay' ? 'Replay' : 'Risks'}</button>`).join('')}</div>${(s.mtab || 'change') === 'change' ? changeView(x) : s.mtab === 'replay' ? replayView(x) : risksView(x)}`}${proposalActions(x)}`
+  else if (step === 2) body = approvalView(x)
+  else body = savingsView(x)
+  return `<div class="overlay" data-act="close"><div class="modal" data-stop><div style="display:flex;align-items:center"><h1 style="flex:1">${esc(x.name)}</h1><button class="icon" data-act="close" aria-label="Close">×</button></div>
+    ${step >= 0 ? `<div class="stepper">${names.map((n, i) => `<span class="${i === step ? 'on' : i < step ? 'done' : ''}">${i < step ? '✓ ' : ''}${n}</span>`).join('')}</div>` : ''}${body}</div></div>`
+}
+
+/* ---------- shell ---------- */
+function render() {
+  document.documentElement.dataset.theme = S.theme === 'system' ? '' : S.theme
+  const counts = (gid) => R.filter((x) => x.goal === gid && ['proposal', 'approve', 'waitfile'].includes(st(x.id).status)).length
+  const side = `<h4>Goals</h4>${GOALS.map((g) => `<button class="nav" aria-current="${S.page === 'goal' && S.goal === g.id}" data-act="goal" data-id="${g.id}">${esc(g.name)}${counts(g.id) ? `<small>${counts(g.id)}</small>` : ''}</button>`).join('')}
+    <h4>Project</h4><button class="nav" aria-current="${S.page === 'goal' && S.goal === null}" data-act="goal" data-id="">Routines</button>
+    ${S.variant === 'C' ? `<button class="nav" aria-current="${S.page === 'review'}" data-act="review">Savings review</button>` : ''}`
+  const note = { A:'<b>A · Cost panel (recommended).</b> The action, proposal, review and savings live on the routine itself. Rows show one line and lead there.', B:'<b>B · Goal chat.</b> “Make cheaper” asks the goal’s manager; the proposal and approval arrive as chat cards.', C:'<b>C · Savings review.</b> A workspace-wide list ranks routines by possible savings; Convert opens a guided dialog.' }[S.variant]
+  const page = S.variant === 'C' && S.page === 'review' ? variantC() : S.variant === 'B' ? variantB() : variantA()
+  document.getElementById('app').innerHTML = `<div class="top"><div class="brand">cezar <span>· prototype: make a routine cheaper</span></div>
+    <div class="seg" role="group" aria-label="Variant">${['A', 'B', 'C'].map((v) => `<button aria-pressed="${S.variant === v}" data-act="variant" data-v="${v}">${v} · ${{ A:'Cost panel ★', B:'Goal chat', C:'Savings review' }[v]}</button>`).join('')}</div>
+    <span class="spacer"></span><button class="ghost" data-act="theme">Theme: ${S.theme}</button><button class="ghost" data-act="reset">Reset demo</button></div>
+    <div class="layout"><nav class="side">${side}</nav><main class="main"><div class="banner">${note} Synthetic data. State is saved in this browser.</div>${page}</main></div>
+    ${S.modal ? modal() : ''}${toastMsg ? `<div class="toast">${esc(toastMsg)}</div>` : ''}`
+}
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]')
+  if (!el) { if (menu) { menu = null; render() } return }
+  if (el.dataset.act === 'close' && e.target.closest('[data-stop]') && el.classList.contains('overlay')) return
+  const act = el.dataset.act, id = el.dataset.id, x = BY[id], s = id ? st(id) : null
+  if (act !== 'menu') menu = null
+  if (act !== 'model') e.preventDefault()
+  switch (act) {
+    case 'variant': S.variant = el.dataset.v; if (S.variant === 'C') S.page = 'review'; else S.page = 'goal'; if (S.goal === undefined) S.goal = 'g1'; break
+    case 'goal': S.page = 'goal'; S.goal = id || null; if (S.variant === 'B' && !id) S.goal = 'g1'; break
+    case 'review': S.page = 'review'; break
+    case 'select': if (!e.target.closest('button')) { S.sel = id; S.tab = ['proposal', 'approve', 'waitfile', 'applied'].includes(s.status) || x.suggest ? 'cost' : S.tab } break
+    case 'tab': S.tab = el.dataset.tab; break
+    case 'menu': menu = menu === id ? null : id; break
+    case 'theme': S.theme = { system:'dark', dark:'light', light:'system' }[S.theme]; break
+    case 'reset': if (confirm('Reset the prototype to its starting state?')) { S = fresh() } break
+    case 'dismiss': s.dismissed = true; toast('Hidden for 30 days'); break
+    case 'convert': if (S.variant === 'B') { startConvert(id, 'chat') } else { S.sel = id; S.tab = 'cost'; if (S.variant === 'C') S.modal = id; startConvert(id) } return
+    case 'convert-chat': startConvert(id, 'chat'); return
+    case 'chatask': startConvert(id, 'chat'); return
+    case 'chatsend': { const v = document.getElementById('chatin').value.toLowerCase(); const hit = R.find((r) => r.goal === (S.goal || 'g1') && v.split(/\s+/).filter((w) => w.length > 3).some((w) => r.name.toLowerCase().includes(w))); if (hit && /cheap|script|token/.test(v)) startConvert(hit.id, 'chat'); else { S.chat[S.goal || 'g1'].push({ who:'user', text:v || '…' }, { who:'mgr', text:'In this prototype the goal chat only handles “make <routine> cheaper”.' }) } break }
+    case 'replay': s.replay = { startedAt:Date.now(), done:false }; tick(); return
+    case 'usegate': s.useGate = true; s.replay = null; toast('Switched to a gate: the agent writes the issue when needed'); break
+    case 'model': s.model = el.checked; save(); return
+    case 'ask': s.asking = !s.asking; break
+    case 'sendnote': s.note = document.getElementById('note-' + id).value; s.asking = false; s.revised = 1; s.status = 'analysing'; s.startedAt = Date.now(); s.replay = null; tick(); return
+    case 'discard': s.status = 'agent'; s.replay = null; toast('Proposal closed. The routine is unchanged.'); break
+    case 'keep': s.status = 'agent'; s.dismissed = true; toast('Not suggested again for 90 days'); break
+    case 'apply':
+      if (x.p.choice === 'trim') { Object.assign(s, { status:'applied', appliedAt:Date.now(), after:[], fail:[] }); toast('Saved. The new prompt runs from the next occurrence.') }
+      else if (x.p.files?.length && !s.landed) s.status = 'waitfile'
+      else s.status = 'approve'
+      break
+    case 'land': s.landed = true; s.status = 'approve'; toast(`${x.p.files[0].pr} merged`); break
+    case 'cancelapply': s.status = 'proposal'; toast('Kept paused. The proposal stays here.'); break
+    case 'approve': Object.assign(s, { status:'applied', approved:true, appliedAt:Date.now(), after:[], fail:[] }); toast(`“${x.name}” is on, ${CHOICE[effChoice(x)].toLowerCase()}`); break
+    case 'week': { // deterministic: an agent run every Nth occurrence, sized so the average lands on the estimate
+      const c = effChoice(x); const every = c === 'script' ? 20 : 5
+      for (let i = 0; i < x.perWeek; i++) { const n = s.after.length + 1; const v = c === 'trim' ? afterMid(x) + ((n % 3) - 1) * (x.p.after[1] - x.p.after[0]) / 3 : n % every === 0 ? afterMid(x) * every : 0; s.after.push(Math.round(v)); s.fail.push(0) } break }
+    case 'revert': s.revertedSaved = saved(x); Object.assign(s, { status:'reverted', after:[], fail:[], useGate:false, replay:null }); toast(`“${x.name}” runs the agent version again`); break
+    case 'fix': s.status = 'analysing'; s.startedAt = Date.now(); s.replay = null; x.failing = false; s.fail = s.fail.map(() => 0); toast('A converter task is fixing the script with the last 3 errors'); tick(); return
+    case 'modal': S.modal = id; if (s.status === 'agent' || s.status === 'reverted') { startConvert(id) ; return } break
+    case 'mtab': s.mtab = el.dataset.tab; break
+    case 'opencard': s.open = !s.open; save(); return
+    case 'close': S.modal = null; break
+    case 'noop': toast('Not part of this prototype'); break
+  }
+  save(); render()
+})
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.modal) { S.modal = null; save(); render() } if (e.key === 'Enter' && e.target.id === 'chatin') document.querySelector('[data-act=chatsend]').click() })
+tick()
+</script>
+</body>
+</html>
