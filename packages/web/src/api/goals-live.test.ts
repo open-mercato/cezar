@@ -60,6 +60,26 @@ describe('goal live updates', () => {
     expect(stale(query, goalQueryKeys.list('m1'))).toBe(true)
     expect(stale(query, goalQueryKeys.detail('m1', 'g1'))).toBe(false)
   })
+  it('re-reads the goal of a dispatched child that is in neither its task refs nor its attention (#2924 review)', () => {
+    const query = client()
+    // The child's parent is g1's task: its settle refreshes g1, not g2.
+    noteGoalTaskChanged(query, 'p1', 'child', ['parent-is-not-listed', 'r1'])
+    vi.advanceTimersByTime(400)
+    expect(stale(query, goalQueryKeys.detail('m1', 'g1'))).toBe(true)
+    expect(stale(query, goalQueryKeys.list('m1'))).toBe(true)
+    expect(stale(query, goalQueryKeys.detail('m1', 'g2'))).toBe(false)
+  })
+  it('a lineage in another project, or a deleted child, refreshes only the goal whose rows list it', () => {
+    const query = client()
+    query.setQueryData(goalQueryKeys.detail('m1', 'g2'), { goal: { id: 'g2', taskRefs: [] }, tasks: [{ projectId: 'p2', runId: 'gone' }] })
+    noteGoalTaskChanged(query, 'p2', 'kid', ['r1'])
+    vi.advanceTimersByTime(400)
+    expect(stale(query, goalQueryKeys.detail('m1', 'g1'))).toBe(false)
+    noteGoalTaskChanged(query, 'p2', 'gone')
+    vi.advanceTimersByTime(400)
+    expect(stale(query, goalQueryKeys.detail('m1', 'g2'))).toBe(true)
+    expect(stale(query, goalQueryKeys.detail('m1', 'g1'))).toBe(false)
+  })
   it('ignores a run no goal lists, and a malformed event', () => {
     const query = client()
     noteGoalTaskChanged(query, 'p9', 'r9')

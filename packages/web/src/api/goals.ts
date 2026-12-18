@@ -631,18 +631,21 @@ export function applyGoalChange(client: QueryClient, data: string): void {
 /**
  * A run changed (created, its state moved, it finished): the goals and open branch-sessions tabs
  * that list it re-read, so their task panel, sessions ledger, dots and counts follow without
- * waiting for a poll.
+ * waiting for a poll. A dispatched child is in no goal's taskRefs: `lineage` (its dispatch parent and
+ * root) finds the goal that tracks it, and a goal's own task rows name it once listed.
  */
-export function noteGoalTaskChanged(client: QueryClient, projectId: string, runId: string): void {
+export function noteGoalTaskChanged(client: QueryClient, projectId: string, runId: string, lineage: readonly (string | undefined)[] = []): void {
+  const ids = new Set([runId, ...lineage.filter((id): id is string => Boolean(id))])
   const same = (ref: { projectId: string; runId: string } | undefined) => ref?.projectId === projectId && ref.runId === runId
+  const tracks = (ref: { projectId: string; runId: string } | undefined) => ref?.projectId === projectId && ids.has(ref.runId)
   const names = (goal: Pick<GoalSummary, 'taskRefs' | 'attention'>) =>
-    goal.taskRefs.some(same) || goal.attention?.tasks.some(same)
+    goal.taskRefs.some(tracks) || goal.attention?.tasks.some(same)
   const keys: QueryKey[] = []
   const matchedGoals = new Set<string>()
   const branchSessionQueries: Array<[QueryKey, GoalBranchSessionsResponse]> = []
   for (const [key, data] of client.getQueriesData<GoalDetailResponse | GoalListResponse | GoalBranchSessionsResponse>({ queryKey: ['workspace', 'managers'] })) {
     if (key[3] !== 'goals' || !data) continue
-    if (key.length === 5 && 'goal' in data && names(data.goal)) {
+    if (key.length === 5 && 'goal' in data && (names(data.goal) || data.tasks?.some(same))) {
       keys.push(key, goalQueryKeys.list(String(key[2])))
       matchedGoals.add(`${String(key[2])}/${String(key[4])}`)
     }
