@@ -9,6 +9,7 @@ import { keepForYouAction, reopenForYouAction, useForYouHistory } from '@/api/fo
 import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { toast } from '@/components/ui/toaster'
 import { inlineReferenceText } from '@/lib/managers'
@@ -192,19 +193,28 @@ function Filters({ changeableCount, changeable, goal, kind, goals, onChange, onC
         Still changeable · {changeableCount}
       </button>
       {goals.length > 1 || goal ? (
-        <select aria-label="Goal" value={goal ?? ''} className={chip(goal !== undefined)} onChange={(event) => onChange('goal', event.target.value || undefined)}>
-          <option value="">All goals</option>
-          {goals.map((entry) => <option key={`${entry.workspaceId}~${entry.goalId}`} value={`${entry.workspaceId}~${entry.goalId}`}>{inlineReferenceText(entry.title)}</option>)}
-        </select>
+        <Select value={goal ?? ALL} onValueChange={(next) => onChange('goal', next === ALL ? undefined : next)}>
+          <SelectTrigger size="sm" aria-label="Goal" className={chip(goal !== undefined)}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>All goals</SelectItem>
+            {goals.map((entry) => <SelectItem key={`${entry.workspaceId}~${entry.goalId}`} value={`${entry.workspaceId}~${entry.goalId}`}>{inlineReferenceText(entry.title)}</SelectItem>)}
+          </SelectContent>
+        </Select>
       ) : null}
-      <select aria-label="Kind" value={kind ?? ''} className={chip(kind !== undefined)} onChange={(event) => onChange('kind', event.target.value || undefined)}>
-        <option value="">All kinds</option>
-        {KIND_GROUPS.map((group) => <option key={group.id} value={group.id}>{group.label}</option>)}
-      </select>
+      <Select value={kind ?? ALL} onValueChange={(next) => onChange('kind', next === ALL ? undefined : next)}>
+        <SelectTrigger size="sm" aria-label="Kind" className={chip(kind !== undefined)}><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL}>All kinds</SelectItem>
+          {KIND_GROUPS.map((group) => <SelectItem key={group.id} value={group.id}>{group.label}</SelectItem>)}
+        </SelectContent>
+      </Select>
       {changeable || goal || kind ? <button type="button" className={chip(false)} onClick={onClear}>Clear</button> : null}
     </div>
   )
 }
+
+/** Radix Select reserves the empty string, so "all" needs a value of its own. */
+const ALL = '__all__'
 
 function Timeline({ entries, selectedId, onSelect }: { entries: readonly ForYouHistoryEntry[]; selectedId: string | undefined; onSelect: (id: string) => void }) {
   const now = new Date()
@@ -219,7 +229,7 @@ function Timeline({ entries, selectedId, onSelect }: { entries: readonly ForYouH
     <div data-slot="for-you-timeline">
       {days.map((day) => (
         <section key={day.label} aria-label={day.label} className="mb-4">
-          <h3 className="mb-1 flex justify-between text-micro font-semibold tracking-wide text-soft-foreground uppercase">
+          <h3 className="mb-1 flex justify-between eyebrow text-soft-foreground">
             <span>{day.label}</span><span>{day.entries.length}</span>
           </h3>
           <ul>
@@ -262,7 +272,7 @@ function Receipt({ entry, all, onSelect }: { entry: ForYouHistoryEntry; all: rea
   const source = chatHref(entry, entry.source?.messageId)
   return (
     <div data-slot="for-you-receipt" className="text-ui">
-      <p className={cn('text-micro font-bold tracking-wide uppercase', KIND_TONE[entry.kind].split(' ').at(-1))}>
+      <p className={cn('eyebrow', KIND_TONE[entry.kind].split(' ').at(-1))}>
         {KIND_NAME[entry.kind]} · {dayLabel(entry.at).split(' · ')[0]} {time(entry.at)}
       </p>
       <h2 className="mt-1 pr-8 text-lead leading-snug font-semibold wrap-anywhere text-foreground">{inlineReferenceText(entry.title)}</h2>
@@ -300,7 +310,7 @@ function Receipt({ entry, all, onSelect }: { entry: ForYouHistoryEntry; all: rea
 function Section({ title, children }: { title: string; last?: boolean; children: React.ReactNode }) {
   return (
     <section className="mt-3 border-t border-border pt-3">
-      <h3 className="mb-1.5 text-micro font-semibold tracking-wide text-soft-foreground uppercase">{title}</h3>
+      <h3 className="mb-1.5 eyebrow text-soft-foreground">{title}</h3>
       {children}
     </section>
   )

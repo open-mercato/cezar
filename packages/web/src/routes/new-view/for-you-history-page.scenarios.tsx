@@ -25,10 +25,10 @@ const at = (hours: number, minutes: number, daysAgo = 0) => {
 }
 
 const merged: ForYouHistoryEntry = {
-  id: 'act_merge', at: at(11, 24), itemKey: 'approval:merge-412', kind: 'approve', title: 'Merge PR #412 · Lazy-load the product gallery', device: 'phone',
-  workspace: ada, goal: checkout, source: { messageId: 'msg-412' }, task: { projectId: 'shop', runId: 'run-gallery' }, decision: { decision: 'approve' },
+  id: 'act_merge', at: at(11, 24), itemKey: 'approval:merge-58', kind: 'approve', title: 'Merge PR #58 · Lazy-load the product gallery', device: 'phone',
+  workspace: ada, goal: checkout, source: { messageId: 'msg-58' }, task: { projectId: 'shop', runId: 'run-gallery' }, decision: { decision: 'approve' },
   outcomes: [
-    { type: 'merge', ref: '#412', state: 'merged', label: 'Lazy-load the product gallery', at: at(11, 25) },
+    { type: 'merge', ref: '#58', state: 'merged', label: 'Lazy-load the product gallery', at: at(11, 25) },
     { type: 'task', ref: 'run-cdn', state: 'started', label: 'Image cache on the CDN', task: { projectId: 'shop', runId: 'run-cdn' }, at: at(11, 31) },
   ],
   change: { changeable: false, why: 'Approved; it went ahead', next: 'revert-request' },

@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from 'vitest'
 import type { ForYouHistoryEntry, ForYouHistoryResponse } from '@open-mercato/cezar-api-client'
 
 const state = vi.hoisted(() => ({
@@ -152,16 +152,23 @@ describe('ForYouHistoryPage', () => {
     await vi.waitFor(() => expect(state.keep).toHaveBeenCalledWith('act_try'))
   })
 
+  // The filters are the repo's Select: open the trigger, click the option. jsdom has no scrollIntoView.
+  beforeAll(() => { Element.prototype.scrollIntoView = () => {} })
+  const pick = (name: string, option: string) => {
+    fireEvent.click(screen.getByRole('combobox', { name }))
+    fireEvent.click(screen.getByRole('option', { name: option }))
+  }
+
   it('filters by Still changeable and goal on the server, and by kind on the page', () => {
     view()
     fireEvent.click(screen.getByRole('button', { name: 'Still changeable · 2' }))
     expect(state.filters.at(-1)).toEqual({ changeable: true })
-    fireEvent.change(screen.getByRole('combobox', { name: 'Goal' }), { target: { value: 'w1~g2' } })
+    pick('Goal', 'Invoice CSV export')
     expect(state.filters.at(-1)).toEqual({ goal: 'w1~g2', changeable: true })
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
-    fireEvent.change(screen.getByRole('combobox', { name: 'Kind' }), { target: { value: 'reviews' } })
+    pick('Kind', 'Reviews')
     expect(screen.getAllByRole('button', { name: /Posted a review|Answered|Tried it/ }).map((row) => row.textContent)).toEqual([expect.stringContaining('Posted a review')])
-    fireEvent.change(screen.getByRole('combobox', { name: 'Kind' }), { target: { value: 'restarts' } })
+    pick('Kind', 'Restarts')
     expect(screen.getByText('Nothing matches')).toBeTruthy()
   })
 

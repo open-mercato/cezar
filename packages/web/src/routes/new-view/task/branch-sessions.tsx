@@ -248,7 +248,7 @@ export function BranchSessionsView({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded border border-border px-1.5 py-px text-[11px] text-muted-foreground">
+                        <span className="rounded border border-border px-1.5 py-px text-micro text-muted-foreground">
                           {ROLE_LABEL[session.role]}
                         </span>
                         <span
@@ -261,15 +261,15 @@ export function BranchSessionsView({
                           {session.title}
                         </span>
                         {session.state === 'waiting' ? (
-                          <span data-slot="branch-session-state" className="rounded-full bg-warning/15 px-2 py-px text-[11px] font-medium text-warning">
+                          <span data-slot="branch-session-state" className="rounded-full bg-warning/15 px-2 py-px text-micro font-medium text-warning">
                             Waiting
                           </span>
                         ) : session.state === 'failed' ? (
-                          <span data-slot="branch-session-state" className="rounded-full bg-danger/15 px-2 py-px text-[11px] font-medium text-danger">
+                          <span data-slot="branch-session-state" className="rounded-full bg-danger/15 px-2 py-px text-micro font-medium text-danger">
                             Failed
                           </span>
                         ) : session.state === 'idle' ? (
-                          <span data-slot="branch-session-state" className="rounded-full bg-muted px-2 py-px text-[11px] font-medium text-muted-foreground">
+                          <span data-slot="branch-session-state" className="rounded-full bg-muted px-2 py-px text-micro font-medium text-muted-foreground">
                             Idle
                           </span>
                         ) : null}

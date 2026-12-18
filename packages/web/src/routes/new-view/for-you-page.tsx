@@ -142,7 +142,7 @@ function Progress({ done, open }: { done: number; open: number }) {
 
 function Kind({ item }: { item: ForYouItem }) {
   const meta = KIND[item.kind]
-  return <p className={cn('text-micro font-bold tracking-wide uppercase', meta.tone)}>{item.kind === 'branch' && item.branchNeed ? BRANCH_LABEL[item.branchNeed] : meta.label}</p>
+  return <p className={cn('eyebrow', meta.tone)}>{item.kind === 'branch' && item.branchNeed ? BRANCH_LABEL[item.branchNeed] : meta.label}</p>
 }
 
 function useActed(item: ForYouItem) {
@@ -274,7 +274,7 @@ function Actions({ item }: { item: ForYouItem }) {
       return (
         <>
           <Button size="sm" disabled={busy} data-slot="for-you-approve" data-armed={armed || undefined}
-            className={armed ? 'bg-success text-white hover:bg-success/90' : undefined}
+            className={armed ? 'bg-success text-primary-foreground hover:bg-success/90' : undefined}
             onClick={() => {
               if (!armed) { setArmed(true); return }
               setArmed(false)
@@ -390,7 +390,7 @@ function PublishSheet({ item, forYou, open, onOpenChange, onDone }: { item: ForY
 function UpNext({ items, later }: { items: readonly ForYouItem[]; later: readonly string[] }) {
   return (
     <section data-slot="for-you-up-next" aria-labelledby="for-you-up-next" className="mt-6">
-      <h3 id="for-you-up-next" className="mb-1 text-micro font-semibold tracking-wide text-soft-foreground uppercase">Up next</h3>
+      <h3 id="for-you-up-next" className="mb-1 eyebrow text-soft-foreground">Up next</h3>
       <ul>
         {items.map((item) => (
           <li key={item.key} className="border-b border-border last:border-b-0">

@@ -19,10 +19,10 @@ const mail = { id: 'g-mail', title: 'Welcome email series' }
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
 
 const merge: ForYouItem = {
-  key: 'approval:merge-412', kind: 'approve', title: 'Merge PR #412 · Lazy-load the product gallery', since: ago(48),
+  key: 'approval:merge-58', kind: 'approve', title: 'Merge PR #58 · Lazy-load the product gallery', since: ago(48),
   detail: 'All 12 checks pass. First paint on the product page drops from 2.1 s to 1.3 s.',
-  workspace: ada, goal: checkout, source: { messageId: 'msg-412' },
-  attention: { key: 'approval:merge-412', kind: 'approval', title: 'Merge PR #412', since: ago(48), counted: true, managerId: ada.id, actionId: 'msg-412' },
+  workspace: ada, goal: checkout, source: { messageId: 'msg-58' },
+  attention: { key: 'approval:merge-58', kind: 'approval', title: 'Merge PR #58', since: ago(48), counted: true, managerId: ada.id, actionId: 'msg-58' },
 }
 const cache: ForYouItem = {
   key: 'question:cache', kind: 'ask', title: 'Where should product images be cached?', since: ago(35),
