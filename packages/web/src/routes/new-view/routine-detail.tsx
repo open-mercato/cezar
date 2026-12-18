@@ -32,12 +32,7 @@ import { automationSettingsPath, newRoutinePath, routinePath, workflowPath, work
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
 import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
-<<<<<<< HEAD
-import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
-=======
-import { RoutineCostSection } from './routine-cost'
 import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RoutineStep, type RunReference, type WorkspaceRoutines } from './routines-source'
->>>>>>> 9f0dbd8 (fix(routines): load a paused script routine's review offline and show its inline steps (#2953))
 
 const NEW_RECURRING_GOAL = '__new_goal__'
 /** A routine that serves no goal reports to the workspace itself (`goalId: null`). */
