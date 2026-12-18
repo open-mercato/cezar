@@ -41,9 +41,8 @@ routines that need you ("2 to look at"), and a goal with one gets the attention 
 The Cost section always shows the routine's numbers: tokens this week, tokens per run and how often
 it found nothing to do. **Make cheaper…** appears only when cezar suspects a cheaper version exists.
 It is a plain text link after a one-line reason, never a primary button. When no signal fires (the
-routine is already cheap, or every run did different work), there is no action. The box says so in
-one calm line instead: *"✓ Nothing to optimise. No sign that a script or a shorter prompt would help."*
-When the routine is already cheap, the line gives that reason instead.
+routine is already cheap, or every run did different work), the box shows only its numbers: no
+action and no explanatory line.
 
 **Savings signals.** They are computed from data cezar already has (`automationStats`, run records
 and the event log) and cost no tokens. Each one also needs the routine to spend ≥ 20 k tokens a week.
