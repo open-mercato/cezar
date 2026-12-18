@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { goalItemRemovalIdSchema, goalItemRemovalSchema } from './goal-item-removal.ts';
 import {
   goalCompletionEvidenceSchema,
+  goalMessageAboutItemSchema,
   managerMemoryKeySchema,
   managerMessageSchema,
   type ManagerMessage,
@@ -38,6 +39,9 @@ export type GoalMergeProposalsSetting = z.infer<typeof goalMergeProposalsSetting
 export const goalAutonomySettingSchema = z.union([z.literal('inherit'), workspaceAutonomySchema]);
 export type GoalAutonomySetting = z.infer<typeof goalAutonomySettingSchema>;
 
+export const goalMergeWaitForChecksSettingSchema = z.enum(['inherit', 'on', 'off']);
+export type GoalMergeWaitForChecksSetting = z.infer<typeof goalMergeWaitForChecksSettingSchema>;
+
 export const goalNotifyModeSettingSchema = z.union([z.literal('inherit'), workspaceNotifyModeSchema]);
 export type GoalNotifyModeSetting = z.infer<typeof goalNotifyModeSettingSchema>;
 
@@ -48,6 +52,10 @@ export type GoalColor = z.infer<typeof goalColorSchema>;
 
 export const goalSettingsSchema = z.object({
   mergeProposals: goalMergeProposalsSettingSchema.optional(),
+  /** Overrides the workspace's `mergeWithoutReview` for this goal's merges. Absent = inherit. */
+  mergeWithoutReview: z.boolean().optional(),
+  /** Overrides the workspace's `mergeWaitForChecks` for this goal's merges. Absent = `inherit`. */
+  mergeWaitForChecks: goalMergeWaitForChecksSettingSchema.optional(),
   autonomy: goalAutonomySettingSchema.optional(),
   notifyMode: goalNotifyModeSettingSchema.optional(),
 });
@@ -76,6 +84,8 @@ export const goalRoutineRefSchema = z.discriminatedUnion('kind', [
     kind: z.literal('automation'),
     projectId: boundedId,
     automationId: boundedId,
+    /** A routine across projects: every project its tasks start in (spec 2026-12-16 § 2). */
+    projectIds: z.array(boundedId).max(20).optional(),
     pausedWithGoal: z.boolean().optional(),
     linkedAt: z.string(),
   }),
@@ -195,7 +205,8 @@ export type GoalChecklistUserItem = z.infer<typeof goalChecklistUserItemSchema>;
 /** Per-goal What's left state (prototype #uc=left-prs/left-none/left-gap): uncovered gaps, user items, ticks and dismissals. */
 export const goalChecklistSchema = z.object({
   gaps: z.array(goalChecklistGapSchema).max(50).optional(),
-  mine: z.array(goalChecklistUserItemSchema).max(100).optional(),
+  /** Uncapped: a goal holds any number of items (cost is kept down at render time). */
+  mine: z.array(goalChecklistUserItemSchema).optional(),
   ticked: z.record(z.string().max(120), z.boolean()).optional(),
   /** Server-stamped ticks on derived rows. Legacy ticks can lack dates. */
   tickedAt: z.record(z.string().max(120), z.string()).optional(),
@@ -419,7 +430,7 @@ export const goalTaskEntrySchema = z.object({
   awaitingAnswerSince: z.string().optional(),
   costUsd: z.number().optional(),
   /** The checklist items (`checklist.mine`) this task works on. */
-  items: z.array(z.object({ id: z.string(), title: z.string() })).max(100).optional(),
+  items: z.array(z.object({ id: z.string(), title: z.string() })).optional(),
   /** Reached the goal only through a checklist item, never linked itself. */
   viaItem: z.literal(true).optional(),
   /** The goal's own task (in `taskRefs`) that dispatched it, nearest first, for a `viaItem` task. */
@@ -535,6 +546,19 @@ export const goalTryVerdictInputSchema = z.object({
 });
 export type GoalTryVerdictInput = z.infer<typeof goalTryVerdictInputSchema>;
 
+/** How long Mark as done's Undo is offered; the manager hears of the tick only after it (plus a grace). */
+export const GOAL_ITEM_DONE_UNDO_MS = 5_000;
+
+/**
+ * `POST …/items/:itemId/mark-done` and `…/reopen` (user only): `title` is the row as the user saw it,
+ * for the goal-chat notice. Mark as done ticks now and tells the manager after the Undo window;
+ * reopen unticks, and cancels that notice when it has not gone out yet.
+ */
+export const goalItemDoneInputSchema = z.object({
+  title: z.string().trim().min(1).max(500),
+});
+export type GoalItemDoneInput = z.infer<typeof goalItemDoneInputSchema>;
+
 
 /** `POST …/goals/:goalId/items`: `fromMessageId` is a user message of this goal's chat, or `last`. */
 export const addGoalChecklistItemInputSchema = z.object({
@@ -563,6 +587,14 @@ export const goalRoutineLinkParamSchema = z.object({
   routineId: z.string().min(1).max(500),
 });
 
+const openingLines = z.array(z.string().trim().min(1).max(300)).max(10).optional();
+/** A new goal's opening summary: its first steps, what the user will be asked, what done means. */
+export const goalOpeningSchema = z.object({ steps: openingLines, asks: openingLines, done: openingLines });
+export type GoalOpening = z.infer<typeof goalOpeningSchema>;
+
+/** Id prefix of a goal's server-written opening message (#2779). */
+export const OPENING_BRIEF_ID_PREFIX = 'opening-brief:';
+
 export const createGoalInputSchema = z.object({
   title: z.string().trim().min(1).max(160),
   purpose: z.string().trim().max(2000).optional(),
@@ -571,6 +603,8 @@ export const createGoalInputSchema = z.object({
   settings: goalSettingsSchema.optional(),
   /** A manager turn's `cez-manager goal create --from-message`: the user's message the goal files (item-a7bf0f). */
   fromMessage: z.string().trim().min(1).max(200).optional(),
+  /** A manager turn's `--step/--ask/--done`: the goal's opening message, in one fixed shape. */
+  opening: goalOpeningSchema.optional(),
 });
 export type CreateGoalInput = z.infer<typeof createGoalInputSchema>;
 
@@ -626,7 +660,7 @@ export type UndoMoveGoalResponse = z.infer<typeof undoMoveGoalResponseSchema>;
 
 export const completeGoalInputSchema = z.object({
   /** Titles of checklist items that were still open when the user chose "Mark done anyway". */
-  openChecklistItems: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+  openChecklistItems: z.array(z.string().trim().min(1).max(200)).optional(),
 });
 export type CompleteGoalInput = z.infer<typeof completeGoalInputSchema>;
 
@@ -663,6 +697,8 @@ export const linkGoalRoutineInputSchema = z.discriminatedUnion('kind', [
     kind: z.literal('automation'),
     projectId: boundedId,
     automationId: boundedId,
+    /** A routine across projects: the projects its tasks start in, so the goal reads their runs. */
+    projectIds: z.array(boundedId).max(20).optional(),
   }),
 ]);
 export type LinkGoalRoutineInput = z.infer<typeof linkGoalRoutineInputSchema>;
@@ -678,6 +714,8 @@ export const sendGoalMessageInputSchema = z.object({
   // Sent to a paused workspace: stored and held for Resume, never resuming it (item-7d3375).
   hold: z.literal(true).optional(),
   taskDefaults: sayTaskDefaultsSchema.optional(),
+  // A checklist row's Ask for status or Mark as done notice: the message links to that item.
+  aboutItem: goalMessageAboutItemSchema.optional(),
 }).refine((input) => input.text !== '' || (input.images?.length ?? 0) > 0, {
   message: 'write a message or attach a file',
   path: ['text'],
@@ -700,6 +738,13 @@ export const goalResponseSchema = z.object({
 });
 export type GoalResponse = z.infer<typeof goalResponseSchema>;
 
+/** `…/reopen`: `undone` when it cancelled a Mark as done notice still waiting, so the manager never heard of it. */
+export const goalItemReopenResponseSchema = z.object({
+  goal: goalSummarySchema,
+  undone: z.boolean(),
+});
+export type GoalItemReopenResponse = z.infer<typeof goalItemReopenResponseSchema>;
+
 export const goalChecklistItemResponseSchema = z.object({
   goal: goalSummarySchema,
   item: goalChecklistUserItemSchema,
@@ -718,6 +763,16 @@ export const goalMessageResponseSchema = z.object({
   routing: managerMessageSchema.optional(),
 });
 export type GoalMessageResponse = z.infer<typeof goalMessageResponseSchema>;
+
+/** `GET …/managers/:id/chat-messages/:messageId`: where a checklist item's `fromMessageId` lives. */
+export const chatMessageLocationSchema = z.object({
+  message: managerMessageSchema,
+  thread: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('workspace') }),
+    z.object({ kind: z.literal('goal'), goalId: goalIdSchema }),
+  ]),
+});
+export type ChatMessageLocation = z.infer<typeof chatMessageLocationSchema>;
 
 // ---- a task's own goal items (`cez task items`, `cez task item link`, `cez task create --goal-item`) ----
 

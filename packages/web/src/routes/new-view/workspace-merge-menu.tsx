@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
 
-import { doneGoalsPath, NEW_VIEW_NOW, routinesPath, workspacePath, workspaceSettingsPath } from './paths'
+import { doneGoalsPath, NEW_VIEW_NOW, routinesPath, workspaceChatPath, workspaceSettingsPath } from './paths'
 import { RowMenu, type RowMenuItem } from './row-menu'
 import { useNewViewPhone } from './new-view-shell'
 
@@ -143,7 +143,7 @@ export function useWorkspaceMenu(workspace: ManagerSummary, workspaces: readonly
       setMergeOpen(false)
       setTargetId('')
       await invalidateBoth(sourceId, destinationId)
-      void navigate(workspacePath(destinationId), { replace: true })
+      void navigate(workspaceChatPath(destinationId), { replace: true })
       toast(`Merged ${sourceName} into ${targetName}.`, {
         durationMs: UNDO_TOAST_MS,
         action: {
@@ -152,7 +152,7 @@ export function useWorkspaceMenu(workspace: ManagerSummary, workspaces: readonly
             void undoMergeWorkspace(res.undoToken)
               .then(async () => {
                 await invalidateBoth(sourceId, destinationId)
-                void navigate(workspacePath(sourceId), { replace: true })
+                void navigate(workspaceChatPath(sourceId), { replace: true })
                 toast('Undone.')
               })
               .catch((error: unknown) => {

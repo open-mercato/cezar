@@ -1,4 +1,4 @@
-import { stripControlLines } from '@open-mercato/cezar-api-client'
+import { scheduleSentence, stripControlLines, type AutomationSchedule } from '@open-mercato/cezar-api-client'
 import type {
   ManagerTurnKind,
   ManagerAccess,
@@ -151,6 +151,13 @@ export function actionTitle(action: ManagerActionRequest): string {
     case 'goal-proposal': return goalProposalQuestion(action)
     case 'handoff': return handoffQuestion(action)
     case 'complete-goal': return `“${action.goalTitle}” looks reached. Mark it as done?`
+    case 'cleanup-goals': {
+      const n = action.goalIds.length
+      const noun = `${n} ${n === 1 ? 'goal' : 'goals'}`
+      if (action.mode === 'delete') return `Delete ${n} empty ${n === 1 ? 'goal' : 'goals'}?`
+      const target = action.targetGoalTitle ? `“${action.targetGoalTitle}”` : action.targetGoalId ?? 'the target goal'
+      return action.mode === 'merge-and-delete' ? `Merge and delete ${noun} into ${target}?` : `Merge ${noun} into ${target}?`
+    }
   }
 }
 
@@ -450,6 +457,13 @@ export function everyLabel(minutes: number): string {
   if (minutes % 1440 === 0) return minutes === 1440 ? 'daily' : `every ${minutes / 1440} days`
   if (minutes % 60 === 0) return minutes === 60 ? 'hourly' : `every ${minutes / 60} hours`
   return `every ${minutes} min`
+}
+
+/** A job's cadence: its schedule's sentence when it has one (spec 2026-12-15-cron-schedules), else its interval. */
+export function jobCadenceLabel(job: { everyMinutes: number; schedules?: AutomationSchedule[] | undefined; timeZone?: string | undefined }): string {
+  if (!job.schedules?.length) return everyLabel(job.everyMinutes)
+  const sentence = scheduleSentence({ schedules: job.schedules })
+  return job.timeZone ? `${sentence} (${job.timeZone})` : sentence
 }
 
 /** Every task the loaded replies carded, newest reply first, once each (the Watching panel's

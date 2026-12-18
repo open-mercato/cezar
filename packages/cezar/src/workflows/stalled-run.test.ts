@@ -144,6 +144,15 @@ describe('a running task that goes silent (live run 78b662fd)', () => {
     expect(store.getRun(runId)?.status).not.toBe('failed');
   });
 
+  it('keeps the user’s hand-picked account across a stall restart on it', async () => {
+    const runId = await busyRun('pinned', (id) => store.updateRun(id, { accountPinnedByUser: true }));
+    const t0 = Date.now();
+    manager!.checkStalls(t0);
+    manager!.checkStalls(t0 + 11 * MIN);
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
+    expect(store.getRun(runId)?.accountPinnedByUser).toBe(true);
+  });
+
   it('parks a run that stalls again after its restart as needs-you, never failed', async () => {
     const runId = await busyRun();
     store.updateRun(runId, { stalledAt: new Date().toISOString() });

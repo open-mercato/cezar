@@ -69,7 +69,7 @@ export function AttachmentPreview({ items, onRemove, slots, className }: {
 
   if (onRemove) {
     return (
-      <div data-slot="attachment-preview" className={cn('flex flex-col gap-2', className)}>
+      <div data-slot="attachment-row" className={cn('flex flex-col gap-2', className)}>
         <div className="flex flex-wrap items-center gap-1.5">
           {items.map((item, index) => (
             <span key={item.key} className="inline-flex h-7 max-w-[240px] items-center overflow-hidden rounded-md border border-border bg-muted/40 text-xs text-muted-foreground">
@@ -96,7 +96,7 @@ export function AttachmentPreview({ items, onRemove, slots, className }: {
   }
 
   return (
-    <div data-slot="attachment-preview" className={cn('flex flex-wrap items-center gap-1.5', className)}>
+    <div data-slot="attachment-row" className={cn('flex flex-wrap items-center gap-1.5', className)}>
       {items.map((item) => {
         if (item.isImage && item.src) return thumbnails[imageNumber(item) - 1]
         return (

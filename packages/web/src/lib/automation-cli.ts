@@ -1,4 +1,4 @@
-import { cronOf, hm, normalizeSchedule, type AutomationDefinition, type AutomationDispatch, type AutomationEvent, type AutomationFilters, type AutomationSchedule } from '@open-mercato/cezar-api-client'
+import { cronOf, hm, normalizeSchedule, type AutomationDefinition, type AutomationDispatch, type AutomationEvent, type AutomationFilters, type AutomationSchedule, type PrepareInput } from '@open-mercato/cezar-api-client'
 
 /**
  * The editor's "Copy as CLI" card (spec 2026-09-14-automations-redesign Q1): the flag form of
@@ -16,9 +16,13 @@ export interface CliDefinition {
   trackerTrigger?: AutomationDefinition['trackerTrigger']
   schedule?: AutomationSchedule
   schedules?: AutomationSchedule[]
+  /** A pinned IANA zone (`--tz`). */
+  timeZone?: string
   events?: AutomationEvent[]
   intervalSeconds?: number
   filters?: Partial<AutomationFilters>
+  /** A prepare script (spec 2026-12-15-automation-prepare-scripts); always printed as JSON. */
+  prepare?: PrepareInput
   task: {
     prompt: string
     workflow?: string
@@ -47,8 +51,9 @@ export function everyFlag(seconds: number): string {
 }
 
 export function flagExpressible(definition: CliDefinition): boolean {
-  if (definition.schedules && definition.schedules.length > 1) return false
-  if (definition.kind === 'tracker') return false
+  // Several recurring schedules are one repeated `--cron`; a one-time run is `--at` and stands alone.
+  if (definition.schedules && definition.schedules.length > 1 && definition.schedules.some((s) => s.type === 'once')) return false
+  if (definition.kind === 'tracker' || definition.prepare) return false
   if (definition.kind === 'schedule') return !!definition.schedule && (definition.schedule.type !== 'once' || !!definition.schedule.date)
   if (!definition.events?.length) return false
   const filters = definition.filters ?? {}
@@ -66,13 +71,15 @@ export function cliFlagsOf(definition: CliDefinition): string {
     const s = normalizeSchedule(definition.schedule)
     parts.push(`--at ${shellQuote(`${s.date} ${hm(s.hour, s.minute)}`)}`)
   } else if (definition.kind === 'schedule' && definition.schedule) {
-    parts.push(`--cron ${shellQuote(cronOf(definition.schedule))}`)
+    const schedules = definition.schedules?.length ? definition.schedules : [definition.schedule]
+    for (const schedule of schedules) parts.push(`--cron ${shellQuote(cronOf(schedule))}`)
   } else {
     parts.push(`--on ${(definition.events ?? []).join(',')}`)
     parts.push(`--every ${everyFlag(definition.intervalSeconds ?? 300)}`)
     for (const label of definition.filters?.anyLabels ?? []) parts.push(`--label ${shellQuote(label)}`)
     for (const author of definition.filters?.authors ?? []) parts.push(`--author ${shellQuote(author)}`)
   }
+  if (definition.kind === 'schedule' && definition.timeZone) parts.push(`--tz ${shellQuote(definition.timeZone)}`)
   const { task } = definition
   if (task.workflow) parts.push(`--workflow ${shellQuote(task.workflow)}`)
   if (task.runner) parts.push(`--runner ${shellQuote(task.runner)}`)
@@ -95,10 +102,11 @@ export function cliJsonOf(definition: CliDefinition): string {
     name: definition.name || 'untitled',
     kind: definition.kind,
     ...(definition.kind === 'schedule'
-      ? { schedule: definition.schedule, ...(definition.schedules ? { schedules: definition.schedules } : {}) }
+      ? { schedule: definition.schedule, ...(definition.schedules ? { schedules: definition.schedules } : {}), ...(definition.timeZone ? { timeZone: definition.timeZone } : {}) }
       : definition.kind === 'tracker'
         ? { trackerTrigger: definition.trackerTrigger ? { ...definition.trackerTrigger, access: { version: 1, writes: [] } } : undefined, intervalSeconds: definition.intervalSeconds ?? 1800, filters: { lookbackDays: 7, maxRecords: 25, ...definition.filters } }
         : { events: definition.events, intervalSeconds: definition.intervalSeconds ?? 300, filters: { lookbackDays: 7, maxRecords: 25, ...definition.filters } }),
+    ...(definition.prepare ? { prepare: definition.prepare } : {}),
     task: definition.task,
     ...(definition.enable && !trackerCliNeedsReview(definition) ? { enable: true } : {}),
   }

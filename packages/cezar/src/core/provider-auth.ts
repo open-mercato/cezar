@@ -15,6 +15,7 @@ import { agentHomePaths } from '../paths.ts';
 import { installHintCommand, locateInstalledCli, planUpdate, type CommandPlan, type InstallEnv, type InstalledCli } from './agent-install.ts';
 import { resolveKimiExecutable } from './kimi-runner.ts';
 import { spawnableCommand } from './windows-shim.ts';
+import { isMacOsQuarantined, macOsQuarantineHint } from './macos-quarantine.ts';
 import { geminiHasCredentials } from './gemini-credentials.ts';
 import { GEMINI_AUTH_HINT } from './gemini-ui-mapper.ts';
 
@@ -267,9 +268,55 @@ const RUNTIME_API_KEY_FAILURE_PATTERNS = [
   /(?:^|\r?\n)\s*(?:error\s*[:=-]\s*)?(?:(?:http\s+)?401\b[\s:=-]*)?(?:(?:revoked|expired|invalid)\s+(?:api[-\s]?key|x-api-key)|(?:api[-\s]?key|x-api-key)\s+(?:(?:is|was|has been)\s+)?(?:revoked|expired|invalid))\s*(?:[.!]|$)/im,
 ] as const;
 
-export function isRuntimeProviderAuthFailure(message: string): boolean {
+/** Claude Code losing the OAuth refresh race to another of its processes on the same login
+ *  (204c5e03): "…another Claude Code process is refreshing it…" and, since 2.1.3xx,
+ *  `OAuthRefreshLockTimeoutError`'s "…another Claude Code process is holding the refresh lock". */
+const OAUTH_REFRESH_RACE_PATTERN = /\banother claude code process is (?:refreshing|holding the refresh lock)\b/i;
+
+/** Whether Claude Code lost the OAuth refresh race: transient, the stored login is untouched. */
+export function isOauthRefreshContention(message: string): boolean {
+  return OAUTH_REFRESH_RACE_PATTERN.test(message);
+}
+
+/** `OAuthRefreshStoreRefusedError`: the refreshed login could not be written to the Keychain. */
+const OAUTH_REFRESH_KEYCHAIN_PATTERN = /\bcould not be refreshed: can'?t save to the macos keychain\b/i;
+/** `OAuthRefreshDiskFullError`: the disk holding the config dir is full. */
+const OAUTH_REFRESH_DISK_FULL_PATTERN = /\bcould not be refreshed: the disk\b[^\n|]{0,120}\bis full\b/i;
+
+/** Claude Code could not store its refreshed login in the macOS Keychain (locked, or sandboxed). */
+export function isOauthRefreshKeychainFailure(message: string): boolean {
+  return OAUTH_REFRESH_KEYCHAIN_PATTERN.test(message);
+}
+
+/** Claude Code could not store its refreshed login because the disk is full. */
+export function isOauthRefreshDiskFull(message: string): boolean {
+  return OAUTH_REFRESH_DISK_FULL_PATTERN.test(message);
+}
+
+/** A refresh Claude Code lost, never sent or could not store: the stored login is untouched, and
+ *  signing in again fixes none of them. */
+const LOCAL_REFRESH_FAILURE_PATTERNS = [
+  OAUTH_REFRESH_RACE_PATTERN,
+  OAUTH_REFRESH_KEYCHAIN_PATTERN,
+  OAUTH_REFRESH_DISK_FULL_PATTERN,
+] as const;
+
+/** One error can carry several CLI lines: `claudeExitMessage` joins the stderr tail with " | ". */
+const MESSAGE_SEGMENT_SEPARATOR = /\r?\n|\s\|\s/;
+
+function matchesRuntimeAuthPattern(text: string): boolean {
   return [...RUNTIME_AUTH_FAILURE_PATTERNS, ...RUNTIME_API_KEY_FAILURE_PATTERNS]
-    .some((pattern) => pattern.test(message));
+    .some((pattern) => pattern.test(text));
+}
+
+export function isRuntimeProviderAuthFailure(message: string): boolean {
+  if (isDefinitiveProviderAuthFailure(message)) return true;
+  // Claude Code wraps local refresh failures in "Failed to authenticate: …", which would otherwise
+  // latch a live login. Only those lines are exempt: a real rejection beside one still latches.
+  const segments = message.split(MESSAGE_SEGMENT_SEPARATOR);
+  const exempt = (segment: string): boolean => LOCAL_REFRESH_FAILURE_PATTERNS.some((pattern) => pattern.test(segment));
+  if (!segments.some(exempt)) return matchesRuntimeAuthPattern(message);
+  return matchesRuntimeAuthPattern(segments.filter((segment) => !exempt(segment)).join('\n'));
 }
 
 export function isDefinitiveProviderAuthFailure(message: string): boolean {
@@ -960,6 +1007,10 @@ function wasInterrupted(result: ProviderCommandResult): boolean {
   return !result.timedOut && (result.signal !== undefined || isSignalTerminationExit(result.exitCode));
 }
 
+function isSigkillTermination(result: ProviderCommandResult): boolean {
+  return result.signal === 'SIGKILL' || result.exitCode === 137;
+}
+
 function isSilentSuccess(result: ProviderCommandResult): boolean {
   return result.exitCode === 0 && !result.errorCode && !result.timedOut
     && result.stdout.trim() === '' && result.stderr.trim() === '';
@@ -1010,6 +1061,7 @@ export class ProviderAuthService {
    *  only {@link bridgeTimeout} reads it. */
   private readonly lastConnected = new Map<string, { status: ProviderStatus; at: number; configDir: string | null }>();
   private readonly locateCli: (executable: string, platform: NodeJS.Platform) => InstalledCli;
+  private readonly isQuarantined: (executable: string) => boolean;
 
   constructor(options?: {
     runCommand?: RunProviderCommand;
@@ -1030,6 +1082,8 @@ export class ProviderAuthService {
     /** Where an agent's binary is and how it was installed; injected so an update test does not
      *  read the developer's own PATH. */
     locateCli?: (executable: string, platform: NodeJS.Platform) => InstalledCli;
+    /** Whether `executable` is blocked by unapproved macOS Gatekeeper quarantine (#2801). */
+    isQuarantined?: (executable: string) => boolean;
   }) {
     this.onInconclusive = options?.onInconclusive;
     this.locateCli = options?.locateCli ?? ((executable, platform) => locateInstalledCli(executable, platform));
@@ -1037,6 +1091,10 @@ export class ProviderAuthService {
     this.env = options?.env ?? process.env;
     this.now = options?.now ?? Date.now;
     this.platform = options?.platform ?? process.platform;
+    this.isQuarantined = options?.isQuarantined
+      ?? (options?.runCommand
+        ? () => false
+        : (executable) => isMacOsQuarantined(executable, { platform: this.platform, env: this.env }));
     this.createAuthFailureId = options?.createAuthFailureId ?? randomUUID;
     // Bounded to the SAME budget every other provider's status probe respects (#M2 review) — the
     // discovery module's own 15s default exists for the explicit "Check again" / model-picker
@@ -1439,6 +1497,13 @@ export class ProviderAuthService {
   }
 
   private async probe(descriptor: ProviderDescriptor, configDir?: string | null): Promise<ProviderStatus> {
+    const precheck = descriptor.precheck?.();
+    if (precheck !== undefined) return { provider: descriptor.id, status: precheck };
+    const executable = descriptor.executable();
+    // Never spawn an unapproved macOS-quarantined Mach-O in background auth probes (#2801).
+    if (this.isQuarantined(executable)) {
+      return { provider: descriptor.id, status: 'unknown', hint: macOsQuarantineHint(executable) };
+    }
     // Junie exposes no read-only auth status command. Its prompt-free model probe establishes
     // both authentication and model access; invoking `junie --version` cannot establish either.
     if (descriptor.id === 'junie') {
@@ -1461,15 +1526,12 @@ export class ProviderAuthService {
         };
       }
     }
-    const precheck = descriptor.precheck?.();
-    if (precheck !== undefined) return { provider: descriptor.id, status: precheck };
     let result: ProviderCommandResult;
     // The default profile is probed with the SAME three-argument call it always was — no
     // trailing `undefined`. `runCommand` is an injected seam, and handing every existing
     // implementation an extra argument it never asked for would be a change in the zero-config
     // path for no gain.
     const env = configDir ? profileEnv(descriptor.id, configDir) : undefined;
-    const executable = descriptor.executable();
     const inconclusive = (
       reason: InconclusiveProbeReason,
       hint: string,
@@ -1501,7 +1563,15 @@ export class ProviderAuthService {
       // --json` does this intermittently (telemetry 35838a52). Ask once more before giving up.
       if (isSilentSuccess(result) && descriptor.parse(result, parseContext) === null) result = await run();
       // A signal meant for someone else (or the OOM killer) is not an answer: ask once more.
-      if (wasInterrupted(result) && descriptor.parse(result, parseContext) === null) result = await run();
+      // On macOS, Gatekeeper / AMFI policy kills blocked binaries with SIGKILL; retrying immediately
+      // pops a second modal dialog right after Cancel (#2801).
+      if (
+        wasInterrupted(result)
+        && !(this.platform === 'darwin' && isSigkillTermination(result))
+        && descriptor.parse(result, parseContext) === null
+      ) {
+        result = await run();
+      }
       const fallback = descriptor.parse(result, parseContext) === null ? descriptor.fallbackArgs?.(result) : undefined;
       if (fallback) result = await run(fallback);
     } catch (error) {

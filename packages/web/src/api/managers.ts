@@ -9,6 +9,7 @@ import {
   type GoalReviewReceiptResponse,
   type ManagerDeltaEvent,
   type ManagerActionDecisionInput,
+  type ManagerResolveConflictsInput,
   type ManagerConnectorsResponse,
   type ManagerMemoryResponse,
   type PutManagerMemoryInput,
@@ -280,6 +281,17 @@ export async function decideManagerAction(id: string, actionId: string, decision
   )
 }
 
+/** A merge card's Resolve conflicts: start it, retry it, or change Merge when resolved. */
+export async function resolveManagerConflicts(id: string, actionId: string, input: ManagerResolveConflictsInput) {
+  return unwrap(
+    await managers()[':id'].actions[':actionId']['resolve-conflicts'].$post({
+      param: { ...managerParam(id), actionId: encodeURIComponent(actionId) },
+      json: input,
+    }, input.mergeWhenResolved ? desktopForgeOptions() : undefined),
+    managerPath(id, `/actions/${encodeURIComponent(actionId)}/resolve-conflicts`),
+  )
+}
+
 export async function getManagerConnectors(id: string, opts?: { signal?: AbortSignal }): Promise<ManagerConnectorsResponse> {
   return unwrap(await managers()[':id'].connectors.$get({ param: managerParam(id) }, { init: { signal: opts?.signal } }), managerPath(id, '/connectors'))
 }
@@ -361,16 +373,21 @@ export function applyManagerChange(
 export function applyManagerMessage(pages: MessagePages | undefined, message: ManagerMessage): MessagePages | undefined {
   if (!pages || pages.pages.length === 0) return pages
   let replaced = false
+  let movedToNewest = false
   const next = pages.pages.map((page) => {
     const at = page.messages.findIndex((row) => row.id === message.id)
     if (at === -1) return page
     replaced = true
+    if (message.seq > page.messages[at]!.seq) {
+      movedToNewest = true
+      return { ...page, messages: page.messages.filter((row) => row.id !== message.id) }
+    }
     const messages = [...page.messages]
     messages[at] = message
     return { ...page, messages }
   })
-  if (replaced) return { ...pages, pages: next }
-  const [newest, ...older] = pages.pages
+  if (replaced && !movedToNewest) return { ...pages, pages: next }
+  const [newest, ...older] = replaced ? next : pages.pages
   return { ...pages, pages: [{ ...newest!, messages: [...newest!.messages, message] }, ...older] }
 }
 

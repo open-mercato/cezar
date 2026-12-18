@@ -15,6 +15,7 @@ import {
 } from './composer-attachments'
 import { resetStaging } from './attachment-staging'
 import { Composer, type ComposerProps } from './composer'
+import { decodeTextPreview, TEXT_PREVIEW_LIMIT } from './attachment-preview'
 
 beforeAll(() => {
   // cmdk scrolls the selected item into view; jsdom has no scrollIntoView.
@@ -277,6 +278,92 @@ describe('focus never falls to the page', () => {
     expect(document.activeElement).toBe(textarea)
   })
 
+  it('clicking a thumbnail opens its preview and keeps the attachment', async () => {
+    const { textarea } = renderComposer()
+    fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
+    fireEvent.click(await screen.findByLabelText('Preview a.png'))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.querySelector('img[alt="a.png"]')).toBeTruthy()
+    expect(screen.getByLabelText('Remove a.png')).toBeTruthy()
+  })
+
+  it('ignores a file dropped onto an open preview', async () => {
+    const { textarea } = renderComposer()
+    fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
+    fireEvent.click(await screen.findByLabelText('Preview a.png'))
+    const dialog = await screen.findByRole('dialog')
+    const root = document.querySelector<HTMLElement>('[data-slot="composer"]')!
+    fireEvent.dragEnter(dialog, { dataTransfer: { files: [pngFile('b.png')], types: ['Files'] } })
+    expect(root.dataset.dragging).toBeUndefined()
+    fireEvent.drop(dialog, { dataTransfer: { files: [pngFile('b.png')] } })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByLabelText('Remove b.png')).toBeNull()
+    expect(screen.getAllByLabelText(/^Remove /)).toHaveLength(1)
+  })
+
+  it('closing the preview returns focus to the field, so Esc-and-keep-typing works', async () => {
+    const { textarea } = renderComposer()
+    fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
+    textarea.focus()
+    fireEvent.click(await screen.findByLabelText('Preview a.png'))
+    fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(document.activeElement).toBe(textarea)
+  })
+
+  it('on a touch screen, closing the preview returns focus to the thumbnail, not the keyboard-raising field', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      media: query,
+      matches: query === '(pointer: coarse) and (hover: none)',
+      addEventListener() {},
+      removeEventListener() {},
+    }))
+    const { textarea } = renderComposer()
+    fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
+    fireEvent.click(await screen.findByLabelText('Preview a.png'))
+    fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(document.activeElement).toBe(screen.getByLabelText('Preview a.png'))
+  })
+
+  it('releases the previewed attachment once the close animation has run', async () => {
+    const { textarea } = renderComposer()
+    paste(textarea, [textFile('notes.md', 'text/markdown', '# synthetic release check')])
+    fireEvent.click(await screen.findByLabelText('Preview notes.md'))
+    expect((await screen.findByRole('dialog')).textContent).toContain('# synthetic release check')
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(document.querySelector('[data-slot="attachment-preview"]')).toBeNull())
+    expect(document.body.textContent).not.toContain('# synthetic release check')
+    // The attachment itself stays staged: closing the preview is not removing it.
+    expect(screen.getByLabelText('Remove notes.md')).toBeTruthy()
+  })
+
+  it('says a binary file has no preview', async () => {
+    const { textarea } = renderComposer()
+    paste(textarea, [textFile('report.pdf', 'application/pdf', '%PDF')])
+    fireEvent.click(await screen.findByLabelText('Preview report.pdf'))
+    expect((await screen.findByRole('dialog')).textContent).toContain('No preview for this file type')
+  })
+
+  it('cuts a long text preview at 20 KB and says so', async () => {
+    const { textarea } = renderComposer()
+    paste(textarea, [textFile('build.log', 'text/plain', 'x'.repeat(TEXT_PREVIEW_LIMIT + 500))])
+    fireEvent.click(await screen.findByLabelText('Preview build.log'))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.querySelector('pre')!.textContent).toHaveLength(TEXT_PREVIEW_LIMIT)
+    expect(dialog.querySelector('[data-slot="attachment-preview-truncated"]')).toBeTruthy()
+  })
+
+  it('previews a text attachment\'s contents', async () => {
+    const { textarea } = renderComposer()
+    paste(textarea, [textFile('notes.md', 'text/markdown', '# synthetic heading')])
+    fireEvent.click(await screen.findByLabelText('Preview notes.md'))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('# synthetic heading')
+    expect(dialog.querySelector('[data-slot="attachment-preview-truncated"]')).toBeNull()
+    expect(screen.getByLabelText('Remove notes.md')).toBeTruthy()
+  })
+
   it('removing a thumbnail while typing keeps focus in the field', async () => {
     const { textarea } = renderComposer()
     fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png'), pngFile('b.png')] } })
@@ -447,20 +534,6 @@ describe('attachments — attach, paste, thumbnails, caps (legacy parity)', () =
     await waitFor(() => expect(screen.queryByLabelText('Remove pasted image')).toBeNull())
   })
 
-  it('a pasted image gets an `image #1` chip and a thumbnail that opens the lightbox', async () => {
-    const { textarea } = renderComposer()
-    paste(textarea, [pngFile('shot.png', [9, 9])])
-    const chip = await screen.findByLabelText('Remove pasted image')
-    expect(chip.textContent).toBe('image #1')
-    fireEvent.click(screen.getByRole('button', { name: 'Preview image #1' }))
-    const shown = document.querySelector('[data-slot="image-lightbox"] img')
-    expect(shown?.getAttribute('src')).toBe(`data:image/png;base64,${btoa(String.fromCharCode(9, 9))}`)
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
-    expect(document.querySelector('[data-slot="image-lightbox"]')).toBeNull()
-    // Previewing never removes it.
-    expect(screen.getByLabelText('Remove pasted image')).toBeTruthy()
-  })
-
   it('a single paste adds exactly ONE thumbnail under StrictMode (#double-paste regression)', async () => {
     // StrictMode double-invokes state updaters in dev; the earlier addFiles ran its async encode
     // inside the setImages updater, so one paste appended the image twice. Render under
@@ -538,7 +611,8 @@ describe('attachments — attach, paste, thumbnails, caps (legacy parity)', () =
   it('a pasted markdown file becomes a named chip and rides the submit', async () => {
     const { onSubmit, textarea } = renderComposer()
     paste(textarea, [textFile('brief.md', 'text/markdown', '# hi')])
-    const chip = await screen.findByLabelText('Remove brief.md')
+    await screen.findByLabelText('Remove brief.md')
+    const chip = screen.getByLabelText('Preview brief.md')
     // A chip, not a thumbnail: there is nothing to look at.
     expect(chip.querySelector('img')).toBeNull()
     expect(chip.textContent).toContain('brief.md')
@@ -1146,5 +1220,25 @@ describe('host seams (R4: the /new hero)', () => {
   it('without autoFocus the composer never steals focus', () => {
     const { textarea } = renderComposer()
     expect(document.activeElement).not.toBe(textarea)
+  })
+})
+
+describe('decodeTextPreview', () => {
+  const b64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)))
+
+  it('drops a multibyte character cut at the limit instead of mangling it', () => {
+    // 'é' is two bytes; one byte short of the limit puts its second byte past the cut.
+    const preview = decodeTextPreview({ mediaType: 'text/plain', data: b64('a'.repeat(TEXT_PREVIEW_LIMIT - 1) + 'é' + 'tail') })!
+    expect(preview.truncated).toBe(true)
+    expect(preview.text).toBe('a'.repeat(TEXT_PREVIEW_LIMIT - 1))
+    expect(preview.text).not.toContain('\uFFFD')
+  })
+
+  it('keeps a short file whole', () => {
+    expect(decodeTextPreview({ mediaType: 'text/plain', data: b64('héllo') })).toEqual({ text: 'héllo', truncated: false })
+  })
+
+  it('has no text preview for a binary type', () => {
+    expect(decodeTextPreview({ mediaType: 'application/pdf', data: b64('%PDF') })).toBeNull()
   })
 })

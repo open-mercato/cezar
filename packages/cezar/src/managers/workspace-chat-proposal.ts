@@ -143,14 +143,15 @@ export function proposalTitle(raw: string): string {
 const candidates = (goals: readonly GoalLike[]) => goals.filter((goal) => goal.status !== 'done' && goal.title !== QUICK_TASKS_TITLE);
 
 /**
- * A message's requests (prototype `wcSegments`): sentences, lines and "…, and the …" each make one, but
- * "Give it to checkout." stays with the sentence before it, and a pasted log is one request.
+ * A message's requests (prototype `wcSegments`): single-line sentences and "…, and the …" can each
+ * make one, while "Give it to checkout." stays with the sentence before it, and multi-line text
+ * (pasted chats, paragraphs, lists, logs) always stays a single request.
  */
 export function workspaceChatSegments(rawText: string): string[] {
   const text = rawText.trim();
-  if (!text || LOG.test(text)) return [text];
+  if (!text || LOG.test(text) || /\r?\n/.test(text)) return [text];
   const raw = text
-    .split(/(?:[.!]\s+|;\s+|\n+|,?\s+and\s+(?=(?:also\s+)?(?:the|bump|fix|add|update|write|release|make|move|drop|close)\b))/i)
+    .split(/(?:[.!]\s+|;\s+|,?\s+and\s+(?=(?:also\s+)?(?:the|bump|fix|add|update|write|release|make|move|drop|close)\b))/i)
     .map((part) => part.trim().replace(/[.!]$/, ''))
     .filter(Boolean);
   const out: string[] = [];
@@ -168,10 +169,14 @@ export function workspaceChatSegments(rawText: string): string[] {
 export function planWorkspaceChat(goals: readonly GoalLike[], rawText: string, others: readonly WorkspaceChatOther[] = []): Array<{ text: string; plan: WorkspaceChatPlan }> {
   const segments = workspaceChatSegments(rawText);
   if (segments.length < 2) return [{ text: rawText.trim(), plan: planWorkspaceChatMessage(goals, rawText, others) }];
-  return segments.map((segment, index) => {
+  const planned = segments.map((segment, index) => {
     const plan = planWorkspaceChatMessage(goals, segment, others);
     return { text: segment, plan: plan.kind === 'propose' ? { ...plan, segment: index } : plan };
   });
+  // One user message never spawns multiple new goals: multi-sentence descriptions of one piece of work stay whole.
+  const newGoals = planned.filter((entry) => entry.plan.kind === 'propose' && entry.plan.proposalKind === 'new-goal').length;
+  if (newGoals > 1) return [{ text: rawText.trim(), plan: planWorkspaceChatMessage(goals, rawText, others) }];
+  return planned;
 }
 
 /**

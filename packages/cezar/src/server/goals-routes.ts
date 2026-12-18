@@ -22,6 +22,9 @@ import {
   goalItemRemovalRequestInputSchema,
   goalItemRemovalCompleteInputSchema,
   goalTryVerdictInputSchema,
+  goalItemDoneInputSchema,
+  goalItemRemovalParamSchema as goalItemDoneParamSchema,
+  type GoalItemReopenResponse,
   type GoalItemRemovalRequestResponse,
   type GoalItemRemovalCompleteResponse,
   goalChecklistOutcome,
@@ -40,9 +43,13 @@ import {
   legacyGoalChecklistPrNumber,
   MANAGER_TURN_TOKEN_HEADER,
   linkGoalRoutineInputSchema,
+  combineGoalRoutinesInputSchema,
+  type CombineGoalRoutinesInput,
+  type CombineGoalRoutinesResponse,
   linkGoalTaskInputSchema,
   managerIdParamSchema,
   managerMessagesQuerySchema,
+  managerReviewReceiptParamSchema,
   mergeGoalInputSchema,
   moveGoalInputSchema,
   proposeGoalCompletionInputSchema,
@@ -60,12 +67,14 @@ import {
   type GoalDetailResponse,
   type GoalLifecycleResponse,
   type GoalListResponse,
+  type ChatMessageLocation,
   type GoalMessageResponse,
   type GoalResponse,
   type GoalReviewReceiptResponse,
   type Manager,
   type ManagerMessage,
   type SayTaskDefaults,
+  type GoalMessageAboutItem,
   type MergeGoalResponse,
   type MoveGoalResponse,
   type RoutinesResponse,
@@ -82,6 +91,7 @@ import type { GoalRoutineReconciler } from '../managers/goal-routine-reconcile.t
 import { goalChecklistPriorities, reorderableGoalChecklistIds } from '../managers/goal-priorities.ts';
 import { cachedGoalPrContext, loadGoalPrContext, type GoalPrContext, type GoalRunsByProject } from '../managers/goal-prs.ts';
 import { readGoalItemRemovals } from '../managers/goal-item-removal.ts';
+import { GoalItemDoneNotices, isGoalItemTicked, markedDoneNotice, reopenedNotice, tickGoalItem } from '../managers/goal-item-done.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import {
@@ -103,6 +113,8 @@ import { jsonZodValidator, paramZodValidator, queryZodValidator } from './valida
 
 export interface GoalsRoutesDeps {
   requireManagers: (c: Context, next: Next) => Promise<Response | void>;
+  /** Server teardown: Mark as done's pending notices are cleared with it. */
+  onDispose?: (cleanup: () => void) => void;
   /** Skipped cards (item-cfec0d): left out of a goal's open cards and its banner. */
   attentionSkips?: Pick<AttentionSkipStore, 'snapshot'>;
   managerStore: ManagerStore;
@@ -111,6 +123,10 @@ export interface GoalsRoutesDeps {
   projectSources: (manager: Manager, projectIds?: ReadonlySet<string>) => Promise<ProjectRoutineSource[]>;
   /** Pause or enable a linked project automation; returns true if its state actually changed. */
   setAutomationEnabled: (projectId: string, automationId: string, enabled: boolean) => Promise<boolean>;
+  /** A project routine was filed under a goal: its reports go to that manager unless it already reports somewhere (spec § 3.4). */
+  routineLinked?: (managerId: string, projectId: string, automationId: string) => Promise<void>;
+  /** Combine per-project script routines into one routine across projects (spec 2026-12-16-multi-project-automations). */
+  combineRoutines?: (managerId: string, goalId: string, input: CombineGoalRoutinesInput) => Promise<CombineGoalRoutinesResponse | { error: string; status: 400 | 403 | 404 | 409 }>;
   goalWriteRefusal: ManagerEngine['goalWriteRefusal'];
   /** A manager turn created a goal (`cez-manager goal create`): the engine files the user's message under it. */
   goalCreatedByTurn?: ManagerEngine['goalCreatedByTurn'];
@@ -119,6 +135,7 @@ export interface GoalsRoutesDeps {
   memoryInstructions?: ManagerEngine['memoryInstructions'];
   proposeGoalCompletion?: ManagerEngine['proposeGoalCompletion'];
   settleGoalCompletion?: ManagerEngine['settleGoalCompletion'];
+  mergeGoal?: ManagerEngine['mergeGoal'];
   /** Blind publish cards in a goal's thread take the drafts their task already stored (#2616). */
   withStoredDrafts?: (managerId: string, messages: readonly ManagerMessage[]) => Promise<ManagerMessage[]>;
   reconcileReviewAsks?: (managerId: string, goalId: string, messages: readonly ManagerMessage[]) => Promise<Map<string, ManagerMessage>>;
@@ -137,6 +154,7 @@ export interface GoalsRoutesDeps {
     fromAgent?: boolean,
     hold?: boolean,
     taskDefaults?: SayTaskDefaults,
+    aboutItem?: GoalMessageAboutItem,
   ) => ManagerMessage | GoalMessageResponse | ManagerRefusal | Promise<ManagerMessage | GoalMessageResponse | ManagerRefusal>;
   /** A message's attachments read back (staged uploads included), or the refusal: the workspace route's own reader. */
   readAttachments?: (entries: AttachmentEntry[]) => AttachmentInput[] | string;
@@ -199,8 +217,9 @@ async function withFixedItems(
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
   at: string,
   prContext: GoalPrContext,
+  caller: object = {},
 ): Promise<Goal> {
-  return applyDetectedFixes(goalsStore, managerId, goal, runsByProject, (projectId) => roots.get(projectId), at, prContext);
+  return applyDetectedFixes(goalsStore, managerId, goal, runsByProject, (projectId) => roots.get(projectId), at, prContext, undefined, caller);
 }
 
 export type RoutineToggleDeps = Pick<GoalsRoutesDeps, 'managerStore' | 'setAutomationEnabled' | 'onManagerJobsChanged'>;
@@ -274,6 +293,14 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     summarizeGoal(manager, goal, deps.goalsStore, runs, cachedGoalPrContext(projectRootsOf(sources)), undefined,
       workspaceDecisions(manager.id), skippedIn(manager.id));
   const sendReceipts = new MessageReceipts<GoalMessageResponse>();
+  const doneNotices = new GoalItemDoneNotices();
+  deps.onDispose?.(() => doneNotices.dispose());
+  // Said as the user about the item, so the manager reads it on its turn; a paused workspace holds it.
+  const sayAboutItem = async (manager: Manager, goalId: string, text: string, aboutItem: GoalMessageAboutItem) => {
+    if (!deps.goalsStore.get(manager.id, goalId)) return;
+    const sent = await deps.sendGoalMessage?.(manager.id, goalId, text, undefined, [], false, manager.inactive !== undefined, undefined, aboutItem);
+    if (!sent || (!('kind' in sent) && 'error' in sent)) deps.goalsStore.appendUserMessage(manager.id, goalId, text, iso());
+  };
   const reorg =
     deps.reorg ??
     new WorkspaceReorg({
@@ -443,8 +470,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const roots = projectRootsOf(sources);
       const prContext = cachedGoalPrContext(roots);
       const at = iso();
+      // One turn-taker for the whole list, so a goal page opened meanwhile gets every other git slot.
+      const listRead = {};
       const stored = await Promise.all(
-        goalsToSummarize.map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, roots, runsByProject, at, prContext)),
+        goalsToSummarize.map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, roots, runsByProject, at, prContext, listRead)),
       );
       const routineMatches = routineReads.match(sources, runsByProject);
       const decisions = workspaceDecisions(manager.id);
@@ -474,9 +503,9 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const token = c.req.header(MANAGER_TURN_TOKEN_HEADER);
         const refused = token === undefined ? undefined : refuseGoalWrite(c, manager.id);
         if (refused) return refused;
-        const { fromMessage, ...input } = c.req.valid('json');
+        const { fromMessage, opening, ...input } = c.req.valid('json');
         const created = deps.goalsStore.create(manager.id, input, iso());
-        if (token !== undefined) deps.goalCreatedByTurn?.(manager.id, created, token, fromMessage);
+        if (token !== undefined) deps.goalCreatedByTurn?.(manager.id, created, token, fromMessage, opening);
         const sources = await deps.projectSources(manager);
         const body: GoalResponse = {
           goal: summarize(manager, created, sources),
@@ -551,7 +580,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       }
         const updated = deps.goalsStore.update(id, goalId, input, iso());
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
-        if (input.settings?.mergeProposals !== undefined) deps.withdrawMergeProposals?.(id);
+        if (input.settings?.mergeProposals !== undefined || input.settings?.mergeWaitForChecks !== undefined) deps.withdrawMergeProposals?.(id);
         const body: GoalResponse = {
         goal: summarize(manager, updated, sources ?? await deps.projectSources(manager)),
         };
@@ -644,10 +673,14 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         if (goalId === targetGoalId) return c.json({ error: 'cannot merge a goal into itself' }, 400);
-        const result = deps.goalsStore.merge(id, goalId, targetGoalId, iso());
+        const result = deps.mergeGoal
+          ? deps.mergeGoal(id, goalId, targetGoalId, iso())
+          : deps.goalsStore.merge(id, goalId, targetGoalId, iso());
         if (!result) return c.json(GOAL_NOT_FOUND, 404);
-        const pending = deps.goalsStore.pendingCompletion(id, goalId);
-        if (pending) deps.settleGoalCompletion?.(id, goalId, pending, 'dismissed', 'Goal merged');
+        if (!deps.mergeGoal) {
+          const pending = deps.goalsStore.pendingCompletion(id, goalId);
+          if (pending) deps.settleGoalCompletion?.(id, goalId, pending, 'dismissed', 'Goal merged');
+        }
         const sources = await deps.projectSources(manager);
         const runs = runsMapOf(sources);
         const body: MergeGoalResponse = {
@@ -964,6 +997,102 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         return c.json(body);
       },
     )
+    // A checklist row's Mark as done: the user's tick now, the manager told once the Undo window passed.
+    .post(
+      '/workspace/managers/:id/goals/:goalId/items/:itemId/mark-done',
+      paramZodValidator(goalItemDoneParamSchema),
+      jsonZodValidator(goalItemDoneInputSchema),
+      async (c) => {
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) {
+          return c.json({ error: 'Only the user can mark a checklist item done.' }, 403);
+        }
+        const { id, goalId, itemId } = c.req.valid('param');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const { title } = c.req.valid('json');
+        const updated = tickGoalItem(deps.goalsStore, id, goalId, itemId, true, iso());
+        if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
+        if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
+        if (updated === 'too-long') return c.json({ error: 'this checklist row cannot be ticked' }, 400);
+        // Already done (a repeated click): the manager was or will be told once.
+        if (updated.changed) {
+          doneNotices.schedule(id, goalId, itemId, async () => {
+            const current = deps.managerStore.get(id);
+            if (current && isGoalItemTicked(deps.goalsStore, id, goalId, itemId)) {
+              await sayAboutItem(current, goalId, markedDoneNotice(title), { id: itemId, title });
+            }
+          });
+        }
+        const sources = await deps.projectSources(manager);
+        const body: GoalResponse = { goal: summarize(manager, deps.goalsStore.get(id, goalId) ?? updated.goal, sources) };
+        return c.json(body);
+      },
+    )
+    // Undo and Done's Reopen: a notice still waiting is cancelled; one already sent is followed by a reopen.
+    .post(
+      '/workspace/managers/:id/goals/:goalId/items/:itemId/reopen',
+      paramZodValidator(goalItemDoneParamSchema),
+      jsonZodValidator(goalItemDoneInputSchema),
+      async (c) => {
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) {
+          return c.json({ error: 'Only the user can reopen a checklist item.' }, 403);
+        }
+        const { id, goalId, itemId } = c.req.valid('param');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const { title } = c.req.valid('json');
+        const updated = tickGoalItem(deps.goalsStore, id, goalId, itemId, false, iso());
+        if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
+        if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
+        if (updated === 'too-long') return c.json({ error: 'this checklist row cannot be ticked' }, 400);
+        const undone = doneNotices.cancel(id, goalId, itemId);
+        // Already open (a double-clicked Undo, a second Reopen): nothing new to tell.
+        if (updated.changed && !undone) await sayAboutItem(manager, goalId, reopenedNotice(title), { id: itemId, title });
+        const sources = await deps.projectSources(manager);
+        const body: GoalItemReopenResponse = { goal: summarize(manager, deps.goalsStore.get(id, goalId) ?? updated.goal, sources), undone };
+        return c.json(body);
+      },
+    )
+    // `cez manager goal item done` on a derived row (routine, PR, task, gap): a manager turn's tick, no notice.
+    .post(
+      '/workspace/managers/:id/goals/:goalId/items/:itemId/tick',
+      paramZodValidator(goalItemDoneParamSchema),
+      async (c) => {
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) === undefined) {
+          return c.json({ error: 'Only a manager turn ticks here; the user uses Mark as done.' }, 403);
+        }
+        const { id, goalId, itemId } = c.req.valid('param');
+        const refusal = refuseGoalWrite(c, id);
+        if (refusal) return refusal;
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const stored = deps.goalsStore.get(id, goalId);
+        if (!stored) return c.json(GOAL_NOT_FOUND, 404);
+        // Only a row the goal shows now (or one already ticked, which the list drops): never a stray `ticked` key.
+        const routineReads = goalRoutineReads(manager, [stored], deps.goalsStore, () => deps.managerStore.messages(id));
+        const sources = await deps.projectSources(manager, new Set([...goalProjectIds([stored]), ...routineReads.projectIds]));
+        const runs = runsMapOf(sources);
+        const match = routineReads.match(sources, runs).get(goalId);
+        const prContext = await loadChecklistPrContext(stored, match, projectRootsOf(sources), runs);
+        const routine = match && projectRoutine(stored, match, runs, prContext);
+        const rows = goalChecklistPriorities(stored, runs, {
+          prContext,
+          ...(routine ? { routineItems: routine.items, tasks: resolveGoalTasks(stored, runs, prContext, routine.tasks) } : {}),
+        });
+        const known = stored.checklist?.ticked?.[itemId] === true || stored.checklist?.mine?.some((item) => item.id === itemId)
+          || rows.some((row) => row.id === itemId);
+        if (!known) return c.json(ITEM_NOT_FOUND, 404);
+        const currentRefusal = refuseGoalWrite(c, id);
+        if (currentRefusal) return currentRefusal;
+        const updated = tickGoalItem(deps.goalsStore, id, goalId, itemId, true, iso(), 'manager');
+        if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
+        if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
+        if (updated === 'too-long') return c.json({ error: 'this checklist row cannot be ticked' }, 400);
+        const body: GoalResponse = { goal: summarizeGoal(manager, deps.goalsStore.get(id, goalId) ?? updated.goal, deps.goalsStore, runs, prContext, routine,
+          workspaceDecisions(id), skippedIn(id)) };
+        return c.json(body);
+      },
+    )
     .post(
       '/workspace/managers/:id/goals/:goalId/complete-item-removal',
       paramZodValidator(goalParamSchema),
@@ -1010,10 +1139,26 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const updated = deps.goalsStore.linkRoutine(id, goalId, input, iso());
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         if ('error' in updated) return c.json({ error: updated.error }, updated.status);
+        if (input.kind === 'automation') await deps.routineLinked?.(id, input.projectId, input.automationId);
         const body: GoalResponse = {
           goal: summarize(manager, updated, sources),
         };
         return c.json(body);
+      },
+    )
+    .post(
+      '/workspace/managers/:id/goals/:goalId/routines/combine',
+      paramZodValidator(goalParamSchema),
+      jsonZodValidator(combineGoalRoutinesInputSchema),
+      async (c) => {
+        const { id, goalId } = c.req.valid('param');
+        if (!deps.combineRoutines) return c.json({ error: 'Combining routines is unavailable.' }, 409);
+        const refusal = refuseGoalWrite(c, id);
+        if (refusal) return refusal;
+        const result = await deps.combineRoutines(id, goalId, c.req.valid('json'));
+        if ('error' in result) return c.json({ error: result.error }, result.status);
+        const body: CombineGoalRoutinesResponse = result;
+        return c.json(body, 200);
       },
     )
     .delete(
@@ -1079,6 +1224,26 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       return 'error' in result ? c.json({ error: result.error }, result.status) : c.json(result);
     })
     .get(
+      '/workspace/managers/:id/chat-messages/:messageId',
+      paramZodValidator(managerReviewReceiptParamSchema),
+      (c) => {
+        const { id, messageId } = c.req.valid('param');
+        if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
+        // A checklist item's fromMessageId is a user message. It may have moved to another goal
+        // or the workspace chat, and the paged thread route cannot answer "this id" on its own.
+        for (const goal of deps.goalsStore.list(id)) {
+          const message = deps.goalsStore.message(id, goal.id, messageId);
+          if (!message) continue;
+          const body: ChatMessageLocation = { message, thread: { kind: 'goal', goalId: goal.id } };
+          return c.json(body);
+        }
+        const workspace = deps.managerStore.message(id, messageId);
+        if (!workspace) return c.json({ error: 'message not found' }, 404);
+        const body: ChatMessageLocation = { message: workspace, thread: { kind: 'workspace' } };
+        return c.json(body);
+      },
+    )
+    .get(
       '/workspace/managers/:id/goals/:goalId/messages',
       paramZodValidator(goalParamSchema),
       queryZodValidator(managerMessagesQuerySchema),
@@ -1133,7 +1298,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       jsonZodValidator(sendGoalMessageInputSchema),
       async (c) => {
         const { id, goalId } = c.req.valid('param');
-        const { text, images, askId, idempotencyKey, hold, taskDefaults } = c.req.valid('json');
+        const { text, images, askId, idempotencyKey, hold, taskDefaults, aboutItem } = c.req.valid('json');
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         const receipt = idempotencyKey ? await sendReceipts.claim(`${id}:${goalId}:${idempotencyKey}`) : undefined;
@@ -1153,7 +1318,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
           if (deps.sendGoalMessage) {
             const fromAgent = c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined;
-            const sent = await deps.sendGoalMessage(id, goalId, text, askId, attachments, fromAgent, hold === true && !fromAgent, fromAgent ? undefined : taskDefaults);
+            const sent = await deps.sendGoalMessage(id, goalId, text, askId, attachments, fromAgent, hold === true && !fromAgent, fromAgent ? undefined : taskDefaults, fromAgent ? undefined : aboutItem);
             if ('kind' in sent) return c.json((landed = { message: sent }), 201);
             if ('error' in sent) return c.json({ error: sent.error }, sent.status);
             return c.json((landed = sent), 201);

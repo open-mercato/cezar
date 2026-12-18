@@ -125,4 +125,24 @@ describe('goal attention projection', () => {
     expect(project('off', [{ ...makeAsk('direct', 1), askClosed: { reason: 'retracted', at } }]).openCards)
       .toEqual({ questions: 0, approvals: 0, messageIds: [] });
   });
+
+  it('counts pending merge proposals matched via action.goalId or checklist fixedIn.goalPr, and excludes ones homed to another goal', () => {
+    const goal: Goal = {
+      id: 'print', managerId: 'stamps', title: 'Print samples', kind: 'once', status: 'active', projects: ['paper'],
+      taskRefs: [], routineRefs: [], createdAt: at, updatedAt: at,
+      checklist: {
+        mine: [{ id: 'item-1', title: 'Ship PR 22', done: false, fixedIn: { at, goalPr: { projectId: 'paper', number: 22 } } }],
+      },
+    };
+    const runs = new Map<string, Map<string, RunRecord>>();
+    const workspaceMessages: ManagerMessage[] = [
+      { kind: 'action', id: 'by-goal-id', seq: 1, at, status: 'pending', action: { type: 'merge-pr', number: 99, projectId: 'paper', goalId: 'print' } },
+      { kind: 'action', id: 'by-checklist', seq: 2, at, status: 'pending', action: { type: 'merge-pr', number: 22, projectId: 'paper' } },
+      { kind: 'action', id: 'other-goal', seq: 3, at, status: 'pending', action: { type: 'merge-pr', number: 22, projectId: 'paper', goalId: 'other' } },
+    ];
+    const projected = projectGoalAttention(goal, [], runs, undefined, [], undefined, {
+      decisions: openGoalDecisions(workspaceMessages, 'card'), mergeStyle: 'card', projects: ['paper'],
+    });
+    expect(projected.openCards).toEqual({ questions: 0, approvals: 2, messageIds: ['by-goal-id', 'by-checklist'] });
+  });
 });

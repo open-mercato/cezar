@@ -36,8 +36,9 @@ export function SaySomethingHost() {
       event.preventDefault()
       openSaySomething()
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    // Capture phase: claim `C` before the global new-task `c` (command palette) sees it and navigates.
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [])
   const open = useSaySomethingOpen()
   const [loaded, setLoaded] = useState(open)

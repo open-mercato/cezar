@@ -1,8 +1,10 @@
 import { ROUTINE_FOLLOW_UPS_MAX, routineFollowUpSchema } from './routine-follow-up.ts';
 import { z } from 'zod';
+import { automationSchedulesSchema } from './automation-schedule.ts';
 import { goalItemRemovalMailboxSchema } from './goal-item-removal.ts';
 import { attachmentListSchema } from './runs.ts';
 import { runnerSchema } from './runners.ts';
+import { runArtifactKindSchema } from './artifacts.ts';
 import { questionAboutSchema, questionCardReplaces, questionPreviewSchema, questionPrEndedSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
 import { taskStateSchema } from './task-state.ts';
 import { githubMergeMethodSchema, githubMergeOutcomeSchema } from './github.ts';
@@ -38,6 +40,13 @@ export const sayTaskDefaultsSchema = z.strictObject({
   workflow: boundedId.optional(),
 });
 export type SayTaskDefaults = z.infer<typeof sayTaskDefaultsSchema>;
+
+/** A goal-chat message the user sent from a checklist row's menu: the item it asks about or marked done. */
+export const goalMessageAboutItemSchema = z.object({
+  id: z.string().min(1).max(500),
+  title: z.string().trim().min(1).max(500),
+});
+export type GoalMessageAboutItem = z.infer<typeof goalMessageAboutItemSchema>;
 
 export const managerTaskAgentSchema = z.object({
   runner: runnerSchema,
@@ -140,12 +149,18 @@ export const managerJobSchema = z.object({
   name: z.string().trim().min(1).max(80),
   prompt: z.string().trim().min(1).max(20_000),
   everyMinutes: z.number().int().min(5).max(10_080),
+  /** Wall-clock schedules (spec 2026-12-15-cron-schedules); when present they replace `everyMinutes`. */
+  schedules: automationSchedulesSchema.optional(),
+  /** IANA zone the schedules run in; absent = the machine's own. */
+  timeZone: z.string().max(100).optional(),
   enabled: z.boolean(),
   lastRunAt: z.string().optional(),
+  /** When its current schedule was set (server-owned): a scheduled job counts from here, never from before it existed. */
+  scheduledSince: z.string().optional(),
 });
 export type ManagerJob = z.infer<typeof managerJobSchema>;
 
-export const managerJobInputSchema = managerJobSchema.omit({ id: true, lastRunAt: true }).extend({
+export const managerJobInputSchema = managerJobSchema.omit({ id: true, lastRunAt: true, scheduledSince: true }).extend({
   id: z.string().min(1).max(64).optional(),
 });
 
@@ -264,8 +279,11 @@ export const managerBashDenialSchema = z.object({
 });
 export type ManagerBashDenial = z.infer<typeof managerBashDenialSchema>;
 
-/** How a workspace proposes pull request merges in the manager view. Absent defaults to `card`. */
-export const mergeProposalsModeSchema = z.enum(['card', 'chip', 'off']);
+/**
+ * How a workspace handles pull request merges in the manager view. Absent defaults to `card`.
+ * `auto` merges as the user through gh, and falls back to a card when GitHub blocks it.
+ */
+export const mergeProposalsModeSchema = z.enum(['card', 'chip', 'off', 'auto']);
 export type MergeProposalsMode = z.infer<typeof mergeProposalsModeSchema>;
 /** A merge card's result when switching merge proposals off withdrew it: the cockpit shows nothing for it. */
 export const MERGE_PROPOSALS_OFF_RESULT = 'Withdrawn: merge proposals were turned off';
@@ -326,8 +344,12 @@ export const managerSchema = z.object({
   followUp: z.boolean().optional(),
   /** The branch the new view's first run picked per project. Recorded only; task launches do not read it yet. */
   projectBranches: managerProjectBranchesSchema.optional(),
-  /** How this workspace proposes merges (`card`, `chip`, `off`). Absent = `card`. */
+  /** How this workspace handles merges (`card`, `chip`, `off`, `auto`). Absent = `card`. */
   mergeProposals: mergeProposalsModeSchema.optional(),
+  /** true: an automatic merge may go past a missing review approval (gh --admin, when GitHub allows it). Absent = false. */
+  mergeWithoutReview: z.boolean().optional(),
+  /** true: no merge is proposed or made while a pull request's checks are running. Absent = false. */
+  mergeWaitForChecks: z.boolean().optional(),
   /** How much this workspace does alone (`ask`, `routine`, `all`). Absent = `routine`. */
   autonomy: workspaceAutonomySchema.optional(),
   /** Granular notification mode (`decisions`, `everything`, `off`). Absent = `decisions`. */
@@ -363,6 +385,8 @@ export type ManagerStatus = z.infer<typeof managerStatusSchema>;
 /** A manager plus what the sidebar row and the chat header show. */
 export const managerSummarySchema = managerSchema.extend({
   status: managerStatusSchema,
+  /** Goal ids with a manager turn currently running or queued. */
+  workingGoalIds: z.array(z.string()).optional(),
   /** The registered projects `projects` resolves to right now — `all` included. */
   connectedProjectIds: z.array(z.string()),
   lastActivityAt: z.string().optional(),
@@ -423,6 +447,8 @@ export const createManagerInputSchema = z.object({
   mascot: managerMascotSchema.optional(),
   connectors: managerConnectorsSchema.optional(),
   mergeProposals: mergeProposalsModeSchema.optional(),
+  mergeWithoutReview: z.boolean().optional(),
+  mergeWaitForChecks: z.boolean().optional(),
   autonomy: workspaceAutonomySchema.optional(),
   notifyMode: workspaceNotifyModeSchema.optional(),
   projectBranches: managerProjectBranchesSchema.optional(),
@@ -457,6 +483,8 @@ export const updateManagerInputSchema = z.object({
   notify: z.boolean().optional(),
   followUp: z.boolean().optional(),
   mergeProposals: mergeProposalsModeSchema.optional(),
+  mergeWithoutReview: z.boolean().optional(),
+  mergeWaitForChecks: z.boolean().optional(),
   autonomy: workspaceAutonomySchema.optional(),
   notifyMode: workspaceNotifyModeSchema.optional(),
   /** Replaces the whole map. */
@@ -519,6 +547,8 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     /** Stamped by the server at proposal: a push after it makes the approval refuse, not merge. */
     headSha: z.string().max(200).optional(),
     prUrl: z.string().max(2048).optional(),
+    /** Goal thread this merge card is surfaced in (when proposed or re-homed from a goal chat or routine). */
+    goalId: splitGoalId.optional(),
   }),
   z.object({
     type: z.literal('enable-automation'),
@@ -535,6 +565,11 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     name: z.string().trim().min(1).max(80),
     prompt: z.string().trim().min(1).max(20_000),
     everyMinutes: z.number().int().min(5).max(10_080),
+    /** `cez manager job add --cron`: wall-clock schedules that replace `everyMinutes`. */
+    schedules: automationSchedulesSchema.optional(),
+    timeZone: z.string().max(100).optional(),
+    /** The goal it serves: approval links the new job into that goal's `routineRefs`. */
+    goalId: splitGoalId.optional(),
   }),
   /** One connector write call; on approval the server runs exactly this call, nothing else. */
   z.object({
@@ -565,6 +600,8 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     /** Stamped by the server at proposal: the titles the card shows. */
     goalTitle: z.string().max(160).optional(),
     targetTitle: z.string().max(160).optional(),
+    /** Stamped by the server: the goal the proposing turn created under this title; own-goal reuses it. */
+    turnGoalId: splitGoalId.optional(),
   }),
   /**
    * A goal manager's handoff (#uc=handoff, OPEN-QUESTIONS nv-handoff-card): a fix in a project its own
@@ -637,6 +674,22 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     /** Set when `resultGoalId` is in another workspace (a `pass-to-workspace` pick). */
     resultWorkspaceId: managerIdSchema.optional(),
   }),
+  /**
+   * Consolidating or removing duplicate/empty goals from a goal or workspace chat.
+   * Always requires user confirmation on a card before modifying or deleting goals.
+   */
+  z.object({
+    type: z.literal('cleanup-goals'),
+    mode: z.enum(['merge', 'merge-and-delete', 'delete']),
+    /** Goal thread where the cleanup was proposed (so the confirmation card appears in that goal chat). */
+    goalId: splitGoalId.optional(),
+    /** Source/duplicate goals to merge and/or remove. */
+    goalIds: z.array(splitGoalId).min(1).max(100),
+    goalTitles: z.array(z.string().max(160)).max(100).optional(),
+    /** Target goal that receives tasks, routines and checklist items (required for 'merge' and 'merge-and-delete'). */
+    targetGoalId: splitGoalId.optional(),
+    targetGoalTitle: z.string().max(160).optional(),
+  }),
 ]);
 export type ManagerActionRequest = z.infer<typeof managerActionRequestSchema>;
 
@@ -683,6 +736,27 @@ export const managerTaskSourceSchema = z.object({
 });
 export type ManagerTaskSource = z.infer<typeof managerTaskSourceSchema>;
 
+/** A merge card's Resolve conflicts run: the task merging the base in, and what it came to. */
+export const managerResolveConflictsSchema = z.object({
+  projectId: z.string(),
+  runId: z.string(),
+  startedAt: z.string(),
+  /** The PR's existing task took it; absent: a new task was started. */
+  continued: z.literal(true).optional(),
+  /** Merge as the user once the PR merges cleanly and its checks pass. */
+  mergeWhenResolved: z.literal(true).optional(),
+  method: githubMergeMethodSchema.optional(),
+  /** GitHub reported the PR mergeable again. */
+  resolvedAt: z.string().optional(),
+  /** The head the resolving task's branch was on when it ended: the only head Merge when resolved merges. */
+  pushedHead: z.string().max(200).optional(),
+  /** The card's `autoMergeHeld` is this resolve's (GitHub's head was not `pushedHead`): a new push by the task lifts it. */
+  held: z.literal(true).optional(),
+  /** The task ended with the PR still conflicting. */
+  failed: z.object({ reason: z.string().max(1000), at: z.string() }).optional(),
+});
+export type ManagerResolveConflicts = z.infer<typeof managerResolveConflictsSchema>;
+
 const managerMessageBase = {
   id: z.string(), seq: z.number().int().min(0), at: z.string(),
   /** Task context carried by the turn, independent of the model's wording. */
@@ -725,10 +799,14 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     /** The approval is displayed on its receipt in the goal transcript. */
     reviewReceiptAnswer: z.literal(true).optional(),
     checklistRemoval: goalItemRemovalMailboxSchema.optional(),
+    /** Sent from a checklist row's menu (Ask for status, Mark as done): its chip links back to the item. */
+    aboutItem: goalMessageAboutItemSchema.optional(),
     /** Say something's Options: the runner, model and workflow for any task this message's turn starts. */
     taskDefaults: sayTaskDefaultsSchema.optional(),
     /** Where the manager's turn filed this message's work (item-a7bf0f): its outcome line links there. */
     landed: managerMessageLandingSchema.optional(),
+    /** A new goal's opening request, said elsewhere first ("the workspace chat", a goal's title). */
+    via: z.string().trim().min(1).max(200).optional(),
   }),
   z.object({
     ...managerMessageBase,
@@ -805,6 +883,12 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     }).optional(),
     /** The owning goal when an instruction was routed to a goal chat or filed task. */
     routedGoal: z.object({ workspaceId: managerIdSchema, goalId: splitGoalId }).optional(),
+    /** Tasks started when this goal opened or during this turn: rendered as live clickable chips. */
+    startedTasks: z.array(z.object({
+      projectId: boundedId,
+      runId: boundedId,
+      title: z.string().max(200).optional(),
+    })).max(20).optional(),
     /** Posted by the server when a task this manager follows settles or needs the user, with no
      *  model turn (`turn: 'watch'`, the card in `text`, so an older cockpit still renders it). */
     taskReport: z.object({
@@ -823,6 +907,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     ...managerMessageBase,
     kind: z.literal('action'),
     action: managerActionRequestSchema,
+    /** When the card was first proposed. `at` moves forward when a user turn surfaces it, so a goal thread (sorted by `at`) shows it at the bottom. */
+    proposedAt: z.string().optional(),
     /** The manager's reason, shown on the approval card. */
     reason: z.string().optional(),
     status: managerActionStatusSchema,
@@ -830,6 +916,12 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     result: z.string().optional(),
     /** GitHub's outcome for a merge approval, independently of the action's completion. */
     mergeOutcome: githubMergeOutcomeSchema.optional(),
+    /** GitHub's refusal of the user's last merge attempt: the card stays pending with a Retry. */
+    mergeError: z.object({ reason: z.string().max(1000), at: z.string() }).optional(),
+    /** An automatic merge met new commits: the card moved to the new head and watch checks no longer retry it (#2769). */
+    autoMergeHeld: z.literal(true).optional(),
+    /** The user's Resolve conflicts on a conflicting merge card: the task doing it and how it went. */
+    resolveConflicts: managerResolveConflictsSchema.optional(),
   }),
   /** A quiet system line: "Connected to meblohand", "Merged #12". */
   z.object({
@@ -941,6 +1033,21 @@ export type SendManagerMessageInput = z.input<typeof sendManagerMessageInputSche
 
 export const managerSplitChoiceSchema = z.enum(['own-goal', 'move']);
 export type ManagerSplitChoice = z.infer<typeof managerSplitChoiceSchema>;
+
+
+/** `POST …/actions/:actionId/resolve-conflicts`: start (or retry) it, or only change Merge when resolved. */
+export const managerResolveConflictsInputSchema = z.strictObject({
+  mergeWhenResolved: z.boolean().optional(),
+  method: githubMergeMethodSchema.optional(),
+  /** Change the Merge when resolved choice of a running resolve; starts nothing. */
+  optionsOnly: z.boolean().optional(),
+});
+export type ManagerResolveConflictsInput = z.infer<typeof managerResolveConflictsInputSchema>;
+export const managerResolveConflictsResponseSchema = z.object({
+  resolveConflicts: managerResolveConflictsSchema,
+  notice: z.string().optional(),
+});
+export type ManagerResolveConflictsResponse = z.infer<typeof managerResolveConflictsResponseSchema>;
 
 export const managerActionDecisionInputSchema = z.object({
   decision: z.enum(['approve', 'reject', 'dismiss']),
@@ -1062,6 +1169,8 @@ export const managerSnapshotPrSchema = z.object({
   draft: z.boolean().optional(),
   status: z.string().optional(),
   mergeable: z.boolean().optional(),
+  /** false: a fork that refuses maintainer edits, so only its author can resolve conflicts. */
+  pushable: z.boolean().optional(),
 });
 export type ManagerSnapshotPr = z.infer<typeof managerSnapshotPrSchema>;
 
@@ -1288,6 +1397,15 @@ export const managerProposeActionResponseSchema = z.object({
   alsoWaitingIn: z.array(z.string()).optional(),
   /** A repeat handoff for the same goal and workspace: the waiting card took the new words, no new card. */
   updated: z.literal(true).optional(),
+  /** A repeat merge proposal re-homed or re-surfaced an existing pending card into the requesting thread. */
+  surfaced: z.literal(true).optional(),
+  /** Merges wait for checks here and the PR's checks are running: no card yet, it comes once they finish. */
+  waitingOnChecks: z.literal(true).optional(),
+  /** Merges set to `auto`: what the automatic merge did. `fallback` means it left the card above for the user. */
+  autoMerge: z.object({
+    outcome: z.enum(['merged', 'queued', 'already-merged', 'fallback']),
+    result: z.string(),
+  }).optional(),
 });
 
 export const managerTaskDetailQuerySchema = z.object({
@@ -1299,8 +1417,58 @@ export const managerTaskDetailSchema = z.object({
   /** The tail of the task's assistant text — what the manager quotes back. */
   lastMessage: z.string().optional(),
   children: z.array(managerSnapshotTaskSchema),
+  /** The task's worktree, when it still exists on disk: Read/Grep work under it. */
+  worktreePath: z.string().optional(),
+  branch: z.string().optional(),
+  /** The commit the worktree sits on. */
+  head: z.string().optional(),
+  /** What the task published for the user (its Assets view), each with an absolute path to Read. */
+  assets: z.array(z.object({
+    name: z.string(),
+    kind: runArtifactKindSchema,
+    title: z.string().optional(),
+    path: z.string(),
+    updatedAt: z.string(),
+  })).optional(),
 });
 export type ManagerTaskDetail = z.infer<typeof managerTaskDetailSchema>;
+
+/** `GET /workspace/managers/:id/task-files`: what the task changed vs its base, committed or not. */
+export const managerTaskFilesSchema = z.object({
+  runId: z.string(),
+  worktreePath: z.string(),
+  base: z.string(),
+  head: z.string().optional(),
+  files: z.array(z.object({
+    /** Repo-relative. */
+    path: z.string(),
+    /** Absolute, for Read. */
+    absolutePath: z.string(),
+    /** git's name-status letter; `?` for untracked. */
+    status: z.string(),
+  })),
+  truncated: z.boolean().optional(),
+});
+export type ManagerTaskFiles = z.infer<typeof managerTaskFilesSchema>;
+
+export const managerTaskLogQuerySchema = managerTaskDetailQuerySchema.extend({
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  grep: z.string().min(1).max(200).optional(),
+});
+/** `GET /workspace/managers/:id/task-log`: the task's messages, oldest first. */
+export const managerTaskLogSchema = z.object({
+  runId: z.string(),
+  messages: z.array(z.object({
+    /** `user` for what was sent to the task, `assistant` for what its agent said. */
+    role: z.enum(['user', 'assistant']),
+    text: z.string(),
+    at: z.string().optional(),
+    truncated: z.literal(true).optional(),
+  })),
+  /** Older matching messages left out by `limit`. */
+  omitted: z.number().int().optional(),
+});
+export type ManagerTaskLog = z.infer<typeof managerTaskLogSchema>;
 
 // ---- live events ------------------------------------------------------------
 

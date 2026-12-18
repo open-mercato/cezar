@@ -59,7 +59,7 @@ import { GoalAttentionDot } from './goal-attention-dot'
 import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { SaySomethingButton, useSayFlashClass } from './say-something-button'
-import { DESKTOP_FOR_YOU, doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_FOR_YOU, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspacePath } from './paths'
+import { DESKTOP_FOR_YOU, doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_FOR_YOU, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspaceChatPath } from './paths'
 import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, subRowSize } from './sidebar-density'
 import { useSwitchView } from './view-preference'
@@ -200,12 +200,12 @@ function ForYouNavRow({ current, onNavigate }: { current: boolean; onNavigate?: 
 // The hover ⋯ sits over the row's right edge, like Classic's manager rows (design § 02).
 const ROW_MENU = 'absolute top-1/2 right-1 -translate-y-1/2 bg-muted'
 
-function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavigate }: { workspace: ManagerSummary; workspaces: readonly ManagerSummary[]; current: boolean; pathname: string; dense: boolean; onNavigate?: (() => void) | undefined }) {
+export function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavigate }: { workspace: ManagerSummary; workspaces: readonly ManagerSummary[]; current: boolean; pathname: string; dense: boolean; onNavigate?: (() => void) | undefined }) {
   const menu = useRowMenu()
   const { items, dialog } = useWorkspaceMenu(workspace, workspaces)
   const attention = workspace.closed ? null : managerAttention(workspace)
   const needsYou = attention === 'needs-you'
-  const home = workspacePath(workspace.id)
+  const home = workspaceChatPath(workspace.id)
   const preview = workspace.closed ? `Closed · ${workspace.closed.reason}` : managerRowPreview(workspace)
   const flash = useSayFlashClass(workspace.id, undefined, current)
   return (
@@ -240,7 +240,7 @@ function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavig
 
 function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: ManagerSummary; pathname: string; onNavigate?: (() => void) | undefined }) {
   const workspaceId = workspace.id
-  const { goals } = useWorkspaceGoals(workspaceId, true)
+  const { goals } = useWorkspaceGoals(workspaceId, true, workspace.workingGoalIds)
   const routines = useRoutinesNavCount(workspace)
   const onRoutines = pathname === routinesPath(workspaceId)
   const currentGoal = goalIdOf(pathname)
@@ -273,11 +273,12 @@ export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: {
           aria-current={current ? 'page' : undefined}
           aria-description={goal.attentionReason ?? undefined}
           data-slot="new-view-goal"
+          data-working={goal.working || undefined}
           className={cn(SUB_ROW, subRowSize(dense).row, 'pr-8', current && 'bg-muted', flash, goal.hasOpenCard ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
         >
           <GoalIcon kind={goal.kind} color={goal.color} className="size-3" tone="text-soft-foreground" label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate">{goal.title}</span>
+            <span className={cn('truncate', goal.working && 'shimmer checklist-shimmer', goal.working && goal.hasOpenCard && 'shimmer-emphasis')}>{goal.title}</span>
             {goal.unread || (!goal.hasOpenCard && goal.attentionReason) ? <GoalAttentionDot unread={goal.unread} /> : null}
           </span>
         </Link>

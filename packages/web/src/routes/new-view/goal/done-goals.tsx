@@ -63,7 +63,7 @@ export function DoneGoals({ workspaceId }: { workspaceId: string }) {
   )
 }
 
-/** `/ws/:id/done`: the shell's sub-page header ("‹ Overview · Done goals") over the list. */
+/** `/ws/:id/done`: the shell's sub-page header ("‹ Chat · Done goals") over the list. */
 export function DoneGoalsPage({ workspaceId, back }: { workspaceId: string; back: { to: string; label: string } }) {
   const crumb = useWorkspaceCrumb(workspaceId, 'Done goals')
   return (

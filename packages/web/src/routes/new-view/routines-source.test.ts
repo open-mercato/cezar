@@ -141,6 +141,46 @@ describe('useRoutineActions', () => {
     return renderHook(() => useRoutineActions(withJobs), { wrapper }).result.current
   }
 
+  it('changes and removes a project routine’s script without approving it implicitly', async () => {
+    const definition = { id: 'a1', revision: 3, name: 'Sample audit', kind: 'schedule', enabled: true,
+      schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Review the samples', workflow: 'triage', autonomous: true } }
+    const writes: unknown[] = []
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(new URL(String(input), 'http://cockpit.test'), init)
+      expect(new URL(request.url).pathname).toBe('/api/v1/p/p1/automations/a1')
+      if (request.method === 'PUT') writes.push(await request.json())
+      return Response.json({ automation: definition })
+    })
+    try {
+      const { edit } = actions()
+      const routine = routineFromReadModel(automationRoutine(), workspace, names)
+      const prepare = { run: 'bash scripts/sample-audit.sh', agentWhen: 'never' as const }
+      await act(async () => { await edit(routine, { prepare }) })
+      await act(async () => { await edit(routine, { prepare: null }) })
+      expect(writes[0]).toMatchObject({ enabled: false, expectedRevision: 3, prepare, task: definition.task })
+      expect(writes[1]).toMatchObject({ enabled: true, expectedRevision: 3, task: definition.task })
+      expect(writes[1]).not.toHaveProperty('prepare')
+    } finally { fetchMock.mockRestore() }
+  })
+
+  it('leaves an enabled script routine on when editing just its prompt and workflow', async () => {
+    const prepare = { run: 'bash scripts/sample-audit.sh', pins: [] }
+    const definition = { id: 'a1', revision: 3, name: 'Sample audit', kind: 'schedule', enabled: true,
+      schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Review the samples' }, prepare }
+    const writes: unknown[] = []
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(new URL(String(input), 'http://cockpit.test'), init)
+      if (request.method === 'PUT') writes.push(await request.json())
+      return Response.json({ automation: definition })
+    })
+    try {
+      const { edit } = actions()
+      await act(async () => edit(routineFromReadModel(automationRoutine(), workspace, names), { prompt: 'Review the latest samples', workflow: 'triage' }))
+      expect(writes).toMatchObject([{ enabled: true, prepare: { run: prepare.run }, task: { workflow: 'triage', prompt: 'Review the latest samples' } }])
+      expect(writes[0]).not.toHaveProperty('prepare.pins')
+    } finally { fetchMock.mockRestore() }
+  })
+
   it('keeps every pause when a merge pauses several jobs from one render', async () => {
     const { setOn } = actions()
     await act(async () => {
@@ -329,18 +369,27 @@ describe('sheet edits on the Classic editor’s draft', () => {
     expect(applyChange(draft, { prompt: 'q' })).toEqual({ ...draft, prompt: 'q' })
   })
 
-  it('changes only a job’s interval and prompt', () => {
+  it('changes a job’s interval, schedule and prompt; an interval drops the schedule', () => {
     const job = { id: 'j', name: 'j', prompt: 'p', everyMinutes: 60, enabled: true }
-    expect(applyJobChange(job, { when: { k: 'daily', at: '09:00' } })).toEqual(job)
-    expect(applyJobChange(job, { when: { k: 'every', minutes: 30 }, prompt: 'q' })).toEqual({ ...job, everyMinutes: 30, prompt: 'q' })
+    const scheduled = applyJobChange(job, { when: { k: 'schedule', schedules: [{ type: 'cron', expr: '0 9 L * *' }], timeZone: 'Asia/Tokyo' } })
+    expect(scheduled).toMatchObject({ schedules: [{ type: 'cron', expr: '0 9 L * *' }], timeZone: 'Asia/Tokyo' })
+    expect(scheduled.everyMinutes).toBeGreaterThanOrEqual(5)
+    expect(applyJobChange(scheduled, { when: { k: 'every', minutes: 30 }, prompt: 'q' })).toEqual({ ...job, everyMinutes: 30, prompt: 'q' })
   })
 
-  it('reads the picker’s value from the read model, and offers it only for one schedule or a job', () => {
+  it('stores the Builder’s list and zone on the draft, and unpins without one', () => {
+    const next = applyChange({ ...draft, timeZone: 'Asia/Tokyo' }, { when: { k: 'schedule', schedules: [{ type: 'daily', hour: 7, minute: 0 }, { type: 'cron', expr: '0 19 L * *' }] } })
+    expect(next).toMatchObject({ schedule: { type: 'daily', hour: 7, minute: 0 }, schedules: [{ type: 'daily', hour: 7, minute: 0 }, { type: 'cron', expr: '0 19 L * *' }] })
+    expect(next.timeZone).toBeUndefined()
+  })
+
+  it('reads the picker’s value from the read model, for any schedule list or a job', () => {
     const daily = routineFromReadModel(automationRoutine({ trigger: { kind: 'schedule', schedules: [{ type: 'daily', hour: 7, minute: 45 }], label: 'every day at 07:45' } }), workspace, names)
     expect(daily.whenValue).toEqual({ k: 'daily', at: '07:45' })
     expect(editableWhen(daily)).toBe(true)
     const twice = routineFromReadModel(automationRoutine({ trigger: { kind: 'schedule', schedules: [{ type: 'daily', hour: 7 }, { type: 'daily', hour: 19 }], label: 'twice a day' } }), workspace, names)
-    expect(editableWhen(twice)).toBe(false)
+    expect(twice.whenValue).toEqual({ k: 'schedule', schedules: [{ type: 'daily', hour: 7 }, { type: 'daily', hour: 19 }] })
+    expect(editableWhen(twice)).toBe(true)
     expect(editableWhen(routineFromReadModel(jobRoutine(), workspace, names))).toBe(true)
   })
 })

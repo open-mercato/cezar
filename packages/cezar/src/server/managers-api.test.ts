@@ -424,7 +424,8 @@ describe('the managers routes', () => {
     const response = await request(path, { method: 'POST', body: { ...body, runner: 'codex' } });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ...body, notice: 'Switched task agent' });
-    expect(switchAgent).toHaveBeenCalledWith(run.id, { runner: 'codex', agentProfile: 'default', changedBy: 'Release Manager' }, 'claude');
+    // An explicit switch is the user's (delegated) Continue: it releases a settled run's schedule (PR #2862).
+    expect(switchAgent).toHaveBeenCalledWith(run.id, { runner: 'codex', agentProfile: 'default', changedBy: 'Release Manager' }, 'claude', undefined, { byUser: true });
   });
 
   it('a fallback entry’s model crosses POST /runs, with the manager token, into the run’s input', async () => {
@@ -562,10 +563,52 @@ describe('the managers routes', () => {
     }, { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } });
     expect(await decided.json()).toEqual({ ok: true });
     const { messages } = (await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; result?: string }> };
-    expect(messages.find((message) => message.id === actionId)).toMatchObject({ status: 'done', result: 'Merged #128' });
+    expect(messages.find((message) => message.id === actionId)).toMatchObject({ status: 'done', result: 'Merged #128 (merge commit abcdef0)' });
 
     const again = await runInRelayScope({ deviceId: 'fixture' }, approve);
     expect(again.status).toBe(409);
+  });
+
+  it('resolve conflicts that will merge needs the computer, even when the request keeps the earlier setting', async () => {
+    const { id, connectedProjectIds } = await createManager();
+    const [projectId] = connectedProjectIds;
+    const proposed = await request(`${BASE}/${id}/actions`, { method: 'POST', body: { action: { type: 'merge-pr', projectId, number: 130 } } });
+    const { actionId } = (await proposed.json()) as { actionId: string };
+    const path = `${BASE}/${id}/actions/${actionId}/resolve-conflicts`;
+    const trusted = (body: unknown) => app.request(path, {
+      method: 'POST',
+      headers: { ...JSON_HEADERS, origin: 'http://127.0.0.1', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' },
+      body: JSON.stringify(body),
+    }, { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } });
+
+    expect((await request(path, { method: 'POST', body: { mergeWhenResolved: true } })).status).toBe(403);
+    const started = await trusted({ mergeWhenResolved: true, method: 'squash' });
+    expect(started.status).toBe(200);
+    expect(await started.json()).toMatchObject({ resolveConflicts: { projectId, mergeWhenResolved: true, method: 'squash' } });
+    // Omitting the field keeps the merge on, so it still needs the computer.
+    expect((await request(path, { method: 'POST', body: { optionsOnly: true, method: 'merge' } })).status).toBe(403);
+    const off = await request(path, { method: 'POST', body: { optionsOnly: true, mergeWhenResolved: false } });
+    expect(off.status).toBe(200);
+    expect(((await off.json()) as { resolveConflicts: { mergeWhenResolved?: boolean } }).resolveConflicts.mergeWhenResolved).toBeUndefined();
+  });
+
+  it('answers 409 with GitHub’s reason when the approved merge is refused (#2763)', async () => {
+    const { id, connectedProjectIds } = await createManager();
+    const [projectId] = connectedProjectIds;
+    const proposed = await request(`${BASE}/${id}/actions`, { method: 'POST', body: { action: { type: 'merge-pr', projectId, number: 129 } } });
+    const { actionId } = (await proposed.json()) as { actionId: string };
+    // Access lowered while the card waited: the merge is refused, and no Retry could change that.
+    expect((await request(`${BASE}/${id}`, { method: 'PATCH', body: { access: 'read' } })).status).toBe(200);
+    const decided = await app.request(`${BASE}/${id}/actions/${actionId}/decision`, {
+      method: 'POST',
+      headers: { ...JSON_HEADERS, origin: 'http://127.0.0.1', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' },
+      body: JSON.stringify({ decision: 'approve', mergeMethod: 'rebase' }),
+    }, { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } });
+    expect(decided.status).toBe(409);
+    expect(await decided.json()).toEqual({ error: expect.any(String) });
+    const { messages } = (await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; kind: string; text?: string }> };
+    expect(messages.find((message) => message.id === actionId)).toMatchObject({ status: 'failed' });
+    expect(messages.some((message) => message.kind === 'notice' && message.text?.startsWith('Couldn’t merge #129'))).toBe(true);
   });
 
   it('a forged decision from another origin never reaches the engine', async () => {

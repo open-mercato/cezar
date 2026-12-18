@@ -251,6 +251,27 @@ describe('the finished task header on Changes', () => {
   })
 })
 
+describe('a task record that does not arrive', () => {
+  it('replaces the skeleton with a message and Retry, and opens once the record answers', async () => {
+    stubFetch({ run: { ...RUN, status: 'queued' } })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    let hold = true
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      hold && String(input) === `/api/v1/runs/${RUN.id}` ? new Promise<Response>(() => {}) : answered(input, init))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      renderWorkspace()
+      await act(async () => { await vi.advanceTimersByTimeAsync(8_000) })
+      expect(screen.getByText(/Still loading this task — it may be starting or switching agents/)).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+    hold = false
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
+  })
+})
+
 describe('the task workspace (main)', () => {
   it('opens on Chat, with the layout strip in place of the route tabs', async () => {
     stubFetch()

@@ -51,7 +51,6 @@ vi.mock('@/api/new-view-runs', () => ({
   ScopedRunReferences: { Provider: ({ children }: { children: ReactNode }) => children },
 }))
 vi.mock('./cold-routes', () => ({
-  briefRoute: { Route: () => null },
 }))
 vi.mock('./new-view-sidebar', () => ({
   NewViewSidebar: () => null,
@@ -119,7 +118,7 @@ describe('NewViewTabBar', () => {
     expect([...nav.querySelectorAll('a')].map((link) => link.textContent)).toEqual(['For you8', 'Tasks3', 'Workspaces'])
     expect(within(nav).getByRole('button', { name: 'Do something' })).not.toBeNull()
     expect(tab('todos').getAttribute('href')).toBe('/w/for-you')
-    expect(tab('tasks').getAttribute('href')).toBe('/w/running')
+    expect(tab('tasks').getAttribute('href')).toBe('/w/tasks')
     expect(tab('workspaces').getAttribute('href')).toBe('/w/workspaces')
     expect(tab('todos').getAttribute('aria-current')).toBe('page')
     expect(tab('todos').getAttribute('aria-label')).toBe('For you, 8 things need you')
@@ -140,7 +139,7 @@ describe('NewViewTabBar', () => {
     ['/w/now', 'todos'],
     ['/w/tasks', 'tasks'],
     ['/w/workspaces', 'workspaces'],
-    ['/ws/m1', 'workspaces'],
+    ['/ws/m1/chat', 'workspaces'],
     ['/ws/m1/goals/g1', 'workspaces'],
   ])('marks %s as the %s tab', (path, id) => {
     renderShell(path)
@@ -152,15 +151,20 @@ describe('NewViewTabBar', () => {
     expect(tab('workspaces').textContent).toBe('Workspaces')
     cleanup()
     sessionStorage.clear()
-    renderShell('/ws/m1')
+    renderShell('/ws/m1/goals')
     expect(tab('workspaces').textContent).toBe('Workspaces')
     expect(tab('workspaces').getAttribute('href')).toBe('/w/workspaces')
+    cleanup()
+    sessionStorage.clear()
+    renderShell('/ws/m1/chat')
+    expect(tab('workspaces').textContent).toBe('cezar')
+    expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1/goals')
     expect(tab('tasks').textContent).toBe('Tasks3')
     cleanup()
     sessionStorage.clear()
     renderShell('/ws/m1/goals/g1')
     expect(tab('workspaces').textContent).toBe('cezar')
-    expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1')
+    expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1/goals')
     expect(tab('tasks').textContent).toBe('Checklist4')
     expect(tab('tasks').getAttribute('href')).toBe('/ws/m1/goals/g1')
     cleanup()
@@ -182,7 +186,7 @@ describe('NewViewTabBar', () => {
   })
 
   it('opening the Checklist pushes, so Back or closing the sheet returns to the goal, not past it', () => {
-    render(createElement(MemoryRouter, { initialEntries: ['/ws/m1', '/ws/m1/goals/g1'], initialIndex: 1 }, createElement(NewViewShell, null, createElement(Page))))
+    render(createElement(MemoryRouter, { initialEntries: ['/ws/m1/chat', '/ws/m1/goals/g1'], initialIndex: 1 }, createElement(NewViewShell, null, createElement(Page))))
     tap(tab('tasks'))
     expect(tab('tasks').getAttribute('aria-current')).toBe('page')
     tap(document.getElementById('go-back')!)
@@ -191,7 +195,7 @@ describe('NewViewTabBar', () => {
   })
 
   it('gives every tab the same fixed slot, whatever its label (item-0f5839)', () => {
-    for (const path of ['/w/for-you', '/ws/m1', '/ws/m1/goals/g1']) {
+    for (const path of ['/w/for-you', '/ws/m1/chat', '/ws/m1/goals/g1']) {
       renderShell(path)
       for (const id of ['todos', 'tasks', 'workspaces']) {
         expect(tab(id).className, `${path} ${id}`).toContain('flex-[1_1_0]')
@@ -205,7 +209,7 @@ describe('NewViewTabBar', () => {
   it('goes up one level when the Workspaces tab is tapped again', () => {
     renderShell('/ws/m1/goals/g1')
     tap(tab('workspaces'))
-    expect(at()).toBe('/ws/m1')
+    expect(at()).toBe('/ws/m1/goals')
     tap(tab('workspaces'))
     expect(at()).toBe('/w/workspaces')
     expect(tab('workspaces').textContent).toBe('Workspaces')
@@ -232,7 +236,7 @@ describe('NewViewTabBar', () => {
   })
 
   it('puts + on every phone screen and opens the global Do something sheet, first run included', () => {
-    for (const path of ['/w/for-you', '/w/tasks', '/w/workspaces', '/ws/m1', '/ws/m1/goals/g1', '/w/welcome', '/w/more']) {
+    for (const path of ['/w/for-you', '/w/tasks', '/w/workspaces', '/ws/m1/chat', '/ws/m1/goals/g1', '/w/welcome', '/w/more']) {
       renderShell(path)
       expect(document.querySelector('[data-slot="phone-say-sheet"]'), path).toBeNull()
       tap(within(bar()!).getByRole('button', { name: 'Do something' }))
@@ -242,7 +246,7 @@ describe('NewViewTabBar', () => {
   })
 
   it('keeps the phone header to the title and ⋯: no Back on a goal, a workspace, a task or a tab root (item-a85792)', () => {
-    for (const path of ['/ws/m1/goals/g1', '/ws/m1', '/w/tasks/p1/r1', '/w/for-you']) {
+    for (const path of ['/ws/m1/goals/g1', '/ws/m1/chat', '/w/tasks/p1/r1', '/w/for-you']) {
       renderShell(path, createElement(NewViewPage, { title: 'Page', back: { to: '/w/workspaces', label: 'Back to Workspaces' } }))
       const header = document.querySelector('[data-slot="new-view-header"]')!
       expect(header.querySelector('[data-slot="new-view-back"]'), path).toBeNull()
@@ -254,7 +258,7 @@ describe('NewViewTabBar', () => {
 
   it.each([
     ['For you', '/w/for-you', false],
-    ['Tasks', '/w/running', false],
+    ['Tasks', '/w/tasks', false],
     ['a goal', '/ws/m1/goals/g1', true],
     ['a task', '/w/tasks/p1/r1', false],
     ['a goal’s task', '/ws/m1/goals/g1/tasks/p1/r1', true],
@@ -267,7 +271,7 @@ describe('NewViewTabBar', () => {
     // The ⋯ does not link More to itself.
     expect(within(document.querySelector('[data-slot="new-view-header"]')!).queryByRole('link', { name: 'More' })).toBeNull()
     const rows = [...document.querySelectorAll('[data-slot="new-view-body"] a, [data-slot="new-view-body"] button')].map((row) => row.textContent)
-    const full = ['Switch to Classic viewYou can come back any time', 'All tasks', 'Agents and accounts', 'Search everything', 'Settings for cezar', 'Add a repo to cezar', 'Global settings', 'New workspace']
+    const full = ['Switch to Classic viewYou can come back any time', 'Agents and accounts', 'Search everything', 'Settings for cezar', 'Add a repo to cezar', 'Global settings', 'New workspace']
     expect(rows).toEqual(inWorkspace ? ['Workspace chat', 'Done goals', 'Routines', ...full] : full)
     expect(document.querySelector('[data-slot="more-screen-actions"]')?.textContent?.startsWith('This workspace · cezar') ?? false).toBe(inWorkspace)
     tap(document.querySelector('[data-slot="new-view-back"]')!)
@@ -282,13 +286,14 @@ describe('NewViewTabBar', () => {
   })
 
   it('links every More row where it did', () => {
-    renderShell('/ws/m1', createElement(MoreOrPage))
+    renderShell('/ws/m1/chat', createElement(MoreOrPage))
     tap(within(document.querySelector('[data-slot="new-view-header"]')!).getByRole('link', { name: 'More' }))
     const href = (text: string) => [...document.querySelectorAll('a')].find((anchor) => anchor.textContent === text)?.getAttribute('href')
     expect(href('Workspace chat')).toBe('/ws/m1/chat')
     expect(href('Done goals')).toBe('/ws/m1/done')
     expect(href('Routines')).toBe('/ws/m1/routines')
-    expect(href('All tasks')).toBe('/w/tasks')
+    // All tasks opens from a goal's task list and the Tasks tab, never from More.
+    expect(href('All tasks')).toBeUndefined()
     expect(href('Agents and accounts')).toBe('/settings/global/agents')
     expect(href('Settings for cezar')).toBe('/ws/m1/settings')
     expect(href('Global settings')).toBe('/settings/global')
@@ -296,7 +301,7 @@ describe('NewViewTabBar', () => {
   })
 
   it('sets --phone-bar on the phone shell and keeps main from scrolling sideways', () => {
-    renderShell('/ws/m1')
+    renderShell('/ws/m1/chat')
     const shell = document.querySelector<HTMLElement>('[data-slot="new-view-shell"]')!
     expect(shell.style.getPropertyValue('--phone-bar')).toBe('3.5rem')
     expect(document.querySelector('[data-slot="main"]')!.className).toContain('overflow-x-hidden')
@@ -304,7 +309,7 @@ describe('NewViewTabBar', () => {
 
   it('does not grow a tab bar or --phone-bar on desktop', () => {
     mocks.phone = false
-    renderShell('/ws/m1')
+    renderShell('/ws/m1/chat')
     expect(bar()).toBeNull()
     expect(document.querySelector<HTMLElement>('[data-slot="new-view-shell"]')!.style.getPropertyValue('--phone-bar')).toBe('')
   })

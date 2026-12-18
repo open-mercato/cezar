@@ -45,7 +45,7 @@ import {
   type AttachmentsChangeReason,
   type PendingAttachment,
 } from './composer-attachments'
-import { AttachmentPreview } from '@/components/chat/attachment-preview'
+import { AttachmentPreviewDialog } from './attachment-preview'
 import { releaseStaged, sendWithStaged, stageAttachment } from './attachment-staging'
 import { ComposerOptions, type ComposerOptionRow, type ComposerOptionSummary } from './composer-options'
 import { applyCompletion, detectTrigger, insertMarkdownQuote, type TriggerState } from './composer-text'
@@ -295,6 +295,8 @@ export function Composer({
   const dragDepth = useRef(0)
   // The thumbnail to focus once a removal has re-rendered the row (-1: the field).
   const pendingThumbFocus = useRef<number | null>(null)
+  const [previewing, setPreviewing] = useState<PendingAttachment | null>(null)
+  const previewTrigger = useRef<HTMLElement | null>(null)
   const pendingCaretRef = useRef<number | null>(null)
   const quoteCaretRef = useRef<number | null>(null)
   const menuItemRefs = useRef<Map<string, HTMLElement>>(new Map())
@@ -517,6 +519,11 @@ export function Composer({
   const onDrop = (event: DragEvent) => {
     dragDepth.current = 0
     setDragging(false)
+    // The preview dialog is portalled but still bubbles here through React: a drop on it attaches nothing.
+    if (previewing) {
+      event.preventDefault()
+      return
+    }
     const files = [...(event.dataTransfer?.files ?? [])]
     if (files.length === 0) return
     event.preventDefault()
@@ -539,7 +546,7 @@ export function Composer({
     const at = pendingThumbFocus.current
     if (at === null) return
     pendingThumbFocus.current = null
-    const thumbs = rootRef.current?.querySelectorAll<HTMLElement>('[data-slot="attachment-remove"]')
+    const thumbs = rootRef.current?.querySelectorAll<HTMLElement>('[data-slot="composer-thumb"]')
     const target = (at >= 0 ? thumbs?.[at] : undefined) ?? textareaRef.current
     target?.focus({ preventScroll: true })
   }, [images])
@@ -945,7 +952,7 @@ export function Composer({
           onDrop={onDrop}
           onDragOver={(event) => event.preventDefault()}
           onDragEnter={(event) => {
-            if (!acceptsDrop || !carriesFiles(event)) return
+            if (!acceptsDrop || previewing || !carriesFiles(event)) return
             dragDepth.current += 1
             setDragging(true)
           }}
@@ -979,19 +986,63 @@ export function Composer({
             {newlineOnEnter ? 'Return adds a new line. Use the Send button to send.' : 'Enter sends. Shift+Enter adds a new line.'}
           </span>
           {images.length > 0 || draftItems ? (
-            <div data-slot="composer-thumbs" className="flex flex-col gap-2 px-4 pt-3">
-              {draftItems ? <div className="flex flex-wrap items-center gap-2">{draftItems}</div> : null}
-              <AttachmentPreview
-                items={images.map((attachment, index) => ({
-                  key: `${attachment.name}-${index}`,
-                  name: attachment.name,
-                  isImage: attachment.isImage,
-                  src: attachment.preview,
-                }))}
-                onRemove={removeAttachment}
-              />
+            <div data-slot="composer-thumbs" className="flex flex-wrap items-center gap-2 px-4 pt-3">
+              {draftItems}
+              {images.map((attachment, index) => (
+                <div key={`${attachment.name}-${index}`} className="group/thumb relative">
+                  {/* A click opens the attachment; removing it is the corner ✕ alone. */}
+                  <button
+                    type="button"
+                    data-slot="composer-thumb-open"
+                    aria-label={`Preview ${attachment.name}`}
+                    title={attachment.name}
+                    className={cn(
+                      'overflow-hidden rounded-md border border-border outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
+                      attachment.isImage
+                        ? 'block size-12 cursor-zoom-in'
+                        : 'flex h-12 max-w-[200px] items-center gap-1.5 bg-muted/40 pr-6 pl-2.5 text-xs text-muted-foreground',
+                    )}
+                    onClick={(event) => {
+                      previewTrigger.current = event.currentTarget
+                      setPreviewing(attachment)
+                    }}
+                  >
+                    {/* An image shows a thumbnail; a file (#950) shows its own name instead. */}
+                    {attachment.isImage ? (
+                      <img src={attachment.preview} alt="" className="size-full object-cover" />
+                    ) : (
+                      <>
+                        <PaperclipIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                        <span className="truncate">{attachment.name}</span>
+                      </>
+                    )}
+                  </button>
+                  {/* Shown, and clickable, only on hover or focus, so a click near the corner never
+                      removes an attachment unseen; always on a touch screen, which has no hover.
+                      The hit target is 24 px around a 20 px badge. */}
+                  <button
+                    type="button"
+                    data-slot="composer-thumb"
+                    aria-label={`Remove ${attachment.name}`}
+                    title="Remove"
+                    className="group/remove pointer-events-none absolute -top-2 -right-2 flex size-6 items-center justify-center rounded-full opacity-0 outline-none group-focus-within/thumb:pointer-events-auto group-focus-within/thumb:opacity-100 group-hover/thumb:pointer-events-auto group-hover/thumb:opacity-100 no-hover:pointer-events-auto no-hover:opacity-100"
+                    onClick={(event) => removeAttachment(index, event.currentTarget)}
+                  >
+                    <span className="flex size-5 items-center justify-center rounded-full border border-border bg-background text-foreground shadow-sm group-hover/remove:bg-muted group-focus-visible/remove:ring-[3px] group-focus-visible/remove:ring-ring/50">
+                      <XIcon aria-hidden="true" className="size-3" />
+                    </span>
+                  </button>
+                </div>
+              ))}
             </div>
           ) : null}
+          <AttachmentPreviewDialog
+            attachment={previewing}
+            onOpenChange={(open) => { if (!open) setPreviewing(null) }}
+            // Back to the field where Esc-and-keep-typing is the norm; to the thumbnail on a touch
+            // screen, where focusing the field would raise the keyboard.
+            returnFocusTo={() => (newlineOnEnter ? previewTrigger.current : textareaRef.current)}
+          />
 
           {compact ? (
             <div data-slot="composer-compact-row" className="flex flex-wrap items-end gap-1.5 p-2 md:flex-nowrap md:gap-1 md:px-1.5 md:py-1">

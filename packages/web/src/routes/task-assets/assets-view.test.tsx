@@ -410,6 +410,32 @@ describe('AssetsView — comments on HTML elements', () => {
     expect(document.querySelector('[data-action="assets-open"]')?.getAttribute('href')).toBe('/api/v1/runs/r1/artifacts/demo.html')
   })
 
+  it('on a phone, says tap and stops on a Done button instead of Esc', async () => {
+    const matchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(pointer: coarse) and (hover: none)' || query === '(pointer: coarse)',
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia
+    try {
+      mount('/tasks/r1/assets/demo.html', true, RUN)
+      const toggle = await waitFor(() => {
+        const button = document.querySelector<HTMLButtonElement>('[data-action="assets-comment"]')
+        if (!button || button.disabled) throw new Error('not ready')
+        return button
+      })
+      fireEvent.click(toggle)
+      expect(screen.getByText('Tap an element to comment')).toBeTruthy()
+      expect(screen.queryByText(/Esc to stop/)).toBeNull()
+      fireEvent.click(document.querySelector('[data-action="assets-comment-done"]')!)
+      expect(toggle.getAttribute('aria-pressed')).toBe('false')
+      expect(document.querySelector('[data-slot="assets-comment-hint"]')).toBeNull()
+    } finally {
+      window.matchMedia = matchMedia
+    }
+  })
+
   it('changes nothing for other asset kinds, or without the run', async () => {
     mount('/tasks/r1/assets/notes.md', true, RUN)
     await waitFor(() => expect(document.querySelector('[data-slot="assets-markdown"]')).not.toBeNull())

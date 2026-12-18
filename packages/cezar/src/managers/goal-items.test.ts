@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { goalItemWorkSchema, type Goal, type GoalChecklistUserItem } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
-import { applyDetectedFixes, childLandedInParent, clearChildLandedCache, detectFixedItems, itemWorkOf } from './goal-items.ts';
+import { applyDetectedFixes, childLandedInParent, clearChildLandedCache, createFairLimiter, dedupeGoalChecklist, detectFixedItems, itemWorkOf, type GitRunner } from './goal-items.ts';
+import { goalChecklistPriorities } from './goal-priorities.ts';
 import type { GoalPrContext } from './goal-prs.ts';
 import { withLandedChecklist } from './routines.ts';
 
@@ -20,6 +21,22 @@ function run(over: Partial<RunRecord> = {}): RunRecord {
     createdAt: '2026-12-01T09:00:00.000Z',
     ...over,
   } as RunRecord;
+}
+
+/** Real git that records every call; `fail` makes a call fail as a timeout would (no exit code). */
+function countingGit(fail?: (args: string[]) => boolean) {
+  const calls: string[][] = [];
+  const runner: GitRunner = async (cwd, args) => {
+    calls.push(args);
+    if (fail?.(args)) return { ok: false, stdout: '', code: null };
+    try {
+      return { ok: true, stdout: execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'pipe'] }), code: 0 };
+    } catch (error) {
+      const failed = error as { stdout?: unknown; status?: unknown };
+      return { ok: false, stdout: String(failed.stdout ?? ''), code: typeof failed.status === 'number' ? failed.status : null };
+    }
+  };
+  return { calls, runner, commands: () => calls.map(([command]) => command) };
 }
 
 const lead = run({
@@ -135,6 +152,103 @@ describe('childLandedInParent against a real repository', () => {
     expect(await childLandedInParent(repo, 'cez/child', 'cez/lead')).toEqual({ landed: true, sha: merge });
     expect(await childLandedInParent(repo, 'cez/idle', 'cez/lead')).toEqual({ landed: false });
     expect(await childLandedInParent(repo, '--evil', 'cez/lead')).toEqual({ landed: false });
+  });
+
+  const landChild = () => {
+    git('checkout', '-q', 'cez/child');
+    commitFile('b.txt');
+    git('checkout', '-q', 'cez/lead');
+    git('merge', '-q', '--no-ff', '-m', 'merge child', 'cez/child');
+    return git('rev-parse', 'HEAD');
+  };
+
+  it('shares one check between reads that ask at once', async () => {
+    git('checkout', '-q', 'cez/child');
+    commitFile('b.txt');
+    git('checkout', '-q', 'cez/lead');
+    const alone = countingGit();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', alone.runner, 0)).toEqual({ landed: false });
+    clearChildLandedCache();
+    const both = countingGit();
+    const answers = await Promise.all([
+      childLandedInParent(repo, 'cez/child', 'cez/lead', both.runner, 0),
+      childLandedInParent(repo, 'cez/child', 'cez/lead', both.runner, 0),
+    ]);
+    expect(answers).toEqual([{ landed: false }, { landed: false }]);
+    expect(both.calls).toEqual(alone.calls);
+  });
+
+  it('reuses a landed answer past the TTL while the tips and the reflog stay, and checks again once a tip moves', async () => {
+    const merge = landChild();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', countingGit().runner, 0)).toEqual({ landed: true, sha: merge });
+    const later = countingGit();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', later.runner, 60_000)).toEqual({ landed: true, sha: merge });
+    expect(later.commands().sort()).toEqual(['reflog', 'rev-parse', 'rev-parse']);
+    commitFile('lead-more.txt');
+    const moved = countingGit();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', moved.runner, 120_000)).toEqual({ landed: true, sha: merge });
+    expect(moved.commands()).toContain('merge-base');
+  });
+
+  it('keeps no answer from a failed git call: a read past the TTL sees the landing', async () => {
+    const merge = landChild();
+    let failures = 1;
+    const flaky = countingGit((args) => args[0] === 'merge-base' && failures-- > 0);
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', flaky.runner, 0)).toEqual({ landed: false });
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', flaky.runner, 60_000)).toEqual({ landed: true, sha: merge });
+  });
+
+  it('checks again when the child branch is recreated at the same commit (a new reflog)', async () => {
+    const merge = landChild();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', countingGit().runner, 0)).toEqual({ landed: true, sha: merge });
+    const tip = git('rev-parse', 'cez/child');
+    git('branch', '-D', 'cez/child');
+    git('branch', 'cez/child', tip);
+    // A fresh check finds no commit the child made, so the old "landed" must not come back.
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', countingGit().runner, 60_000)).toEqual({ landed: false });
+  });
+
+  it('reads no reflog for a deleted child branch: a missing tip is "not landed" already', async () => {
+    const counted = countingGit();
+    expect(await childLandedInParent(repo, 'cez/gone', 'cez/lead', counted.runner, 0)).toEqual({ landed: false });
+    expect(counted.commands()).toEqual(['rev-parse', 'rev-parse']);
+    const listed = countingGit();
+    const refs = new Map([['refs/heads/cez/lead', git('rev-parse', 'cez/lead')]]);
+    expect(await childLandedInParent(repo, 'cez/gone', 'cez/lead', listed.runner, 0, 'x', async () => refs)).toEqual({ landed: false });
+    expect(listed.commands()).toEqual([]);
+  });
+
+  it('reads both tips from the shared ref list, and falls back to rev-parse without one', async () => {
+    const merge = landChild();
+    const refs = new Map([['refs/heads/cez/child', git('rev-parse', 'cez/child')], ['refs/heads/cez/lead', merge]]);
+    const listed = countingGit();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', listed.runner, 0, undefined, async () => refs)).toEqual({ landed: true, sha: merge });
+    expect(listed.commands()).not.toContain('rev-parse');
+    clearChildLandedCache();
+    const fallback = countingGit();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', fallback.runner, 0, undefined, async () => undefined)).toEqual({ landed: true, sha: merge });
+    expect(fallback.commands().filter((command) => command === 'rev-parse')).toHaveLength(2);
+  });
+
+  it.each([
+    ['one for-each-ref per repository', undefined, 'for-each-ref'],
+    ['rev-parse when for-each-ref fails', (args: string[]) => args[0] === 'for-each-ref', 'rev-parse'],
+  ])('detects a fix reading the tips with %s', async (_label, fail, tipCommand) => {
+    const merge = landChild();
+    git('branch', 'cez/other', 'cez/child');
+    const goal = {
+      id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      checklist: { mine: [item('done-child', 'child'), item('other-child', 'other')] },
+    } satisfies Goal;
+    const runs = new Map([['p1', new Map<string, RunRecord>([
+      ['lead', lead], ['child', child('child', { status: 'done' })], ['other', child('other', { status: 'done' })],
+    ])]]);
+    const counted = countingGit(fail);
+    expect(await detectFixedItems(goal, runs, () => repo, counted.runner)).toEqual([{ itemId: 'done-child', runId: 'child', sha: merge }]);
+    expect(counted.commands().filter((command) => command === 'for-each-ref')).toHaveLength(1);
+    expect(counted.commands()).toContain(tipCommand);
+    if (!fail) expect(counted.commands()).not.toContain('rev-parse');
   });
 
   it('detects the fixed items of finished children only', async () => {
@@ -336,6 +450,79 @@ describe('childLandedInParent against a real repository', () => {
   });
 });
 
+describe('createFairLimiter', () => {
+  it('runs at most its limit at once and answers each call with its own result, in order', async () => {
+    const limit = createFairLimiter(2)({});
+    let active = 0;
+    let peak = 0;
+    const releases: Array<() => void> = [];
+    const results = Promise.all([0, 1, 2, 3, 4].map((n) => limit(async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise<void>((resolve) => releases.push(resolve));
+      active--;
+      return n * 10;
+    })));
+    // Release out of order, one at a time, until all five have run.
+    for (let done = 0; done < 5; done++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(active).toBeLessThanOrEqual(2);
+      releases.splice(releases.length - 1, 1)[0]!();
+    }
+    expect(await results).toEqual([0, 10, 20, 30, 40]);
+    expect(peak).toBe(2);
+  });
+
+  it('frees the slot when a function rejects, so the next waiter still starts', async () => {
+    const limit = createFairLimiter(1)({});
+    let fail!: (error: Error) => void;
+    const first = limit(() => new Promise<never>((_, reject) => { fail = reject; }));
+    let started = false;
+    const second = limit(async () => { started = true; return 'second'; });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toBe(false);
+    fail(new Error('synthetic git failure'));
+    await expect(first).rejects.toThrow('synthetic git failure');
+    expect(await second).toBe('second');
+    expect(started).toBe(true);
+  });
+
+  it('gives a caller who arrives behind a long backlog the next free slot, within the same total', async () => {
+    const limit = createFairLimiter(2);
+    const list = limit({});
+    const page = limit({});
+    const started: string[] = [];
+    const releases = new Map<string, () => void>();
+    let active = 0;
+    let peak = 0;
+    const task = (name: string) => async () => {
+      started.push(name);
+      peak = Math.max(peak, ++active);
+      await new Promise<void>((resolve) => releases.set(name, resolve));
+      active--;
+    };
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const all = [...Array.from({ length: 6 }, (_, n) => list(task(`list-${n}`))), page(task('page'))];
+    await settle();
+    expect(started).toEqual(['list-0', 'list-1']);
+    releases.get('list-0')!();
+    await settle();
+    // First come, first served would start list-2 here; the page's turn comes first.
+    expect(started).toEqual(['list-0', 'list-1', 'page']);
+    // Drain the rest: every task runs once, never more than two at a time.
+    while (releases.size) {
+      for (const [name, release] of releases) {
+        releases.delete(name);
+        release();
+      }
+      await settle();
+    }
+    await Promise.all(all);
+    expect(started.slice(3)).toEqual(['list-2', 'list-3', 'list-4', 'list-5']);
+    expect(peak).toBe(2);
+  });
+});
+
 describe('a goal shipped as one PR ticks items once their work is pushed into it (#2616)', () => {
   let repo: string;
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', timeout: 5_000 }).trim();
@@ -455,6 +642,19 @@ describe('a goal shipped as one PR ticks items once their work is pushed into it
     expect(ticks(stamp(goal, fixes), runs, context)).toEqual([['lead-item', true, 'goal-pr'], ['sibling', false, undefined], ['lead-item-2', false, undefined]]);
   });
 
+  it('reads the trailers of one pushed head once for all the items on it', async () => {
+    git('checkout', '-q', 'cez/lead');
+    writeFileSync(join(repo, 'fix.ts'), 'fix\n');
+    git('add', 'fix.ts');
+    git('commit', '-qm', 'fix: the lead item\n\nGoal-Item: g1/lead-item');
+    const fix = git('rev-parse', 'HEAD');
+    const goal = goalWith([item('lead-item', 'lead'), item('sibling', 'lead'), item('lead-item-2', 'lead')]);
+    const counted = countingGit();
+    const fixes = await detectFixedItems(goal, runsOf(), () => repo, counted.runner, contextOf({ headSha: fix }));
+    expect(fixes).toEqual([{ itemId: 'lead-item', runId: 'lead', sha: fix, goalPr: { projectId: 'p1', number: 2616 } }]);
+    expect(counted.calls.filter(([command, flag]) => command === 'log' && flag === '--regexp-ignore-case')).toHaveLength(1);
+  });
+
   it('reopens a lead item the old rule stamped from untagged lead commits, and keeps a trailer-proven one', async () => {
     git('checkout', '-q', 'cez/lead');
     commitFile('lead.ts');
@@ -545,6 +745,15 @@ describe('a goal shipped as one PR ticks items once their work is pushed into it
     expect(ticks(stamp(goal, fixes), runs, merged)).toEqual([['child-item', true, 'goal-pr'], ['separate-item', true, 'landed']]);
   });
 
+  it('keeps the manager merge gate while a child item that lands in the goal PR is still open', () => {
+    const runs = runsOf(child('child', { status: 'running' }));
+    const goal = goalWith([
+      item('child-item', 'child', { addedBy: 'manager' }),
+      item('merge-gate', 'lead', { title: 'Merge the goal PR', finalRole: 'merge', addedBy: 'manager' }),
+    ]);
+    expect(ticks(goal, runs, contextOf()).map(([id]) => id)).toEqual(['child-item', 'merge-gate']);
+  });
+
   it('never ticks review or merge gates from the goal PR', async () => {
     git('checkout', '-q', 'cez/review');
     commitFile('review-fix.ts');
@@ -563,5 +772,169 @@ describe('a goal shipped as one PR ticks items once their work is pushed into it
     expect(ticks(goal, runs, context)).toEqual([['review-gate', false, undefined], ['merge-gate', false, undefined]]);
     // The merge gate ticks only on the real merge.
     expect(ticks(goal, runs, contextOf({ status: 'merged', headSha: head }))).toEqual([['review-gate', false, undefined], ['merge-gate', true, 'landed']]);
+  });
+});
+
+describe('dedupeGoalChecklist', () => {
+  const at = '2026-12-01T10:00:00Z';
+  const baseGoal = (overrides: Partial<Goal> = {}): Goal => ({
+    id: 'g-syn', managerId: 'm1', title: 'Synthetic release', kind: 'once', status: 'active',
+    taskRefs: [], routineRefs: [], createdAt: at, updatedAt: at, ...overrides,
+  });
+
+  it('merges a pure duplicate pr: item into the open item carrying the same PR and keeps order', () => {
+    const task = { projectId: 'p1', runId: 'r1' };
+    const runs = new Map([['p1', new Map([
+      ['r1', run({ id: 'r1', pullRequestUrl: 'https://github.com/acme/repo/pull/77' })],
+    ])]]);
+    const goal = baseGoal({
+      checklistOrder: ['pr:p1#77', 'item-other'],
+      checklist: {
+        mine: [
+          { id: 'item-work', title: 'Fix billing export', done: false, task, addedBy: 'user' },
+          { id: 'pr:p1#77', title: 'Fix billing export', done: false, finalRole: 'merge', addedBy: 'manager' },
+          { id: 'item-other', title: 'Update release notes', done: false, addedBy: 'user' },
+        ],
+      },
+    });
+    const deduped = dedupeGoalChecklist(goal, runs);
+    expect(deduped.checklist?.mine?.map((entry) => entry.id)).toEqual(['item-work', 'item-other']);
+    expect(deduped.checklistOrder).toEqual(['item-work', 'item-other']);
+  });
+
+  it('keeps user-added pr: items, reopened pr: items, items with their own history, and standalone pr: items', () => {
+    const task = { projectId: 'p1', runId: 'r1' };
+    const runs = new Map([['p1', new Map([
+      ['r1', run({ id: 'r1', pullRequestUrl: 'https://github.com/acme/repo/pull/88' })],
+      ['r2', run({ id: 'r2', pullRequestUrl: 'https://github.com/acme/repo/pull/89' })],
+    ])]]);
+    const goal = baseGoal({
+      checklist: {
+        mine: [
+          { id: 'item-work', title: 'Refactor ledger', done: false, task, addedBy: 'user' },
+          { id: 'pr:p1#88', title: 'User-added PR row', done: false, task, addedBy: 'user' },
+          { id: 'pr:p1#89', title: 'Standalone PR', done: false, finalRole: 'merge', task: { projectId: 'p1', runId: 'r2' }, addedBy: 'manager' },
+        ],
+      },
+    });
+    expect(dedupeGoalChecklist(goal, runs).checklist?.mine?.map((entry) => entry.id)).toEqual([
+      'item-work', 'pr:p1#88', 'pr:p1#89',
+    ]);
+
+    const reopenedGoal = baseGoal({
+      checklist: {
+        mine: [
+          { id: 'item-work', title: 'Refactor ledger', done: false, task, addedBy: 'user' },
+          { id: 'pr:p1#88', title: 'Reopened PR row', done: false, task, reopened: true, addedBy: 'manager' },
+        ],
+      },
+    });
+    expect(dedupeGoalChecklist(reopenedGoal, runs).checklist?.mine?.map((entry) => entry.id)).toEqual([
+      'item-work', 'pr:p1#88',
+    ]);
+    // Also preserved on load without runsByProject.
+    expect(dedupeGoalChecklist(reopenedGoal).checklist?.mine?.map((entry) => entry.id)).toEqual([
+      'item-work', 'pr:p1#88',
+    ]);
+
+    const withHistoryGoal = baseGoal({
+      checklist: {
+        mine: [
+          { id: 'item-work', title: 'Refactor ledger', done: false, task, addedBy: 'user' },
+          { id: 'pr:p1#88', title: 'Raised in chat', done: false, task, fromMessageId: 'msg-1', addedBy: 'manager' },
+        ],
+      },
+    });
+    expect(dedupeGoalChecklist(withHistoryGoal, runs).checklist?.mine?.map((entry) => entry.id)).toEqual([
+      'item-work', 'pr:p1#88',
+    ]);
+  });
+
+  it('keeps a goal-PR merge gate on the load path, where no runs are known', () => {
+    const goal = baseGoal({
+      checklist: {
+        mine: [
+          { id: 'pr:p1#90', title: 'PR #90', done: false, task: { projectId: 'p1', runId: 'lead' }, addedBy: 'manager' },
+          { id: 'item-merge-gate', title: 'Merge goal PR', done: false, task: { projectId: 'p1', runId: 'child' }, finalRole: 'merge', addedBy: 'manager', fixedIn: { at, goalPr: { projectId: 'p1', number: 90 } } },
+        ],
+      },
+    });
+    expect(dedupeGoalChecklist(goal).checklist?.mine?.map((entry) => entry.id)).toEqual(['pr:p1#90', 'item-merge-gate']);
+  });
+
+  it('never folds a manager merge gate for the goal PR into a child item or review gate', () => {
+    const leadRun = run({ id: 'lead', pullRequestUrl: 'https://github.com/acme/repo/pull/90' });
+    const childRun = run({
+      id: 'child-1',
+      dispatch: { rootRunId: 'lead', parentRunId: 'lead' },
+    });
+    const reviewRun = run({ id: 'rev-1', workflow: 'review-pr', readOnly: true });
+    const runs = new Map([['p1', new Map([
+      ['lead', leadRun],
+      ['child-1', childRun],
+      ['rev-1', reviewRun],
+    ])]]);
+    const goal = baseGoal({
+      taskRefs: [{ projectId: 'p1', runId: 'lead', linkedAt: at }],
+      checklist: {
+        mine: [
+          { id: 'item-child', title: 'Fix billing retry', done: false, task: { projectId: 'p1', runId: 'child-1' }, fixedIn: { at, goalPr: { projectId: 'p1', number: 90 } }, addedBy: 'user' },
+          { id: 'item-review', title: 'Review PR #90', done: false, task: { projectId: 'p1', runId: 'rev-1' }, finalRole: 'review', addedBy: 'manager' },
+          { id: 'item-merge-gate', title: 'Merge goal PR', done: false, task: { projectId: 'p1', runId: 'lead' }, finalRole: 'merge', addedBy: 'manager' },
+        ],
+      },
+    });
+    const shown = withLandedChecklist(goal, runs);
+    expect(shown.checklist?.mine?.map((entry) => entry.id)).toEqual(['item-child', 'item-review', 'item-merge-gate']);
+    expect(shown.checklist?.mine?.find((entry) => entry.id === 'item-merge-gate')?.done).toBe(false);
+
+    // Once the goal PR merges, the manager merge gate ticks as landed.
+    const mergedRuns = new Map([['p1', new Map([
+      ['lead', run({ id: 'lead', pullRequestUrl: 'https://github.com/acme/repo/pull/90', prEnded: { number: 90, state: 'merged', at } })],
+      ['child-1', childRun],
+      ['rev-1', reviewRun],
+    ])]]);
+    const merged = withLandedChecklist(goal, mergedRuns);
+    expect(merged.checklist?.mine?.find((entry) => entry.id === 'item-merge-gate')).toMatchObject({ done: true, doneBy: 'landed' });
+  });
+
+  it('keeps the standalone pr: row for a review run linked to the PR, and lets an implementing item take over and tick on merge', () => {
+    const url = 'https://github.com/acme/repo/pull/95';
+    const reviewRun = run({ id: 'rev-95', title: 'Review PR #95', workflow: 'review-pr', readOnly: true, pullRequestUrl: url });
+    const implRun = run({ id: 'impl-95', title: 'Implement invoice export', workflow: 'quick-task', pullRequestUrl: url });
+    const reviewGoal = baseGoal({
+      taskRefs: [{ projectId: 'p1', runId: 'rev-95', linkedAt: at }],
+      checklist: {
+        mine: [{ id: 'item-rev', title: 'Check invoice export PR', done: false, task: { projectId: 'p1', runId: 'rev-95' }, addedBy: 'user' }],
+      },
+    });
+    const reviewRunsOpen = new Map([['p1', new Map([['rev-95', reviewRun]])]]);
+    expect(goalChecklistPriorities(reviewGoal, reviewRunsOpen).map(({ id, finalRole, done }) => [id, finalRole, done])).toEqual([
+      ['item-rev', undefined, false],
+      ['pr:p1#95', 'merge', false],
+    ]);
+    const reviewRunsMerged = new Map([['p1', new Map([['rev-95', { ...reviewRun, prEnded: { number: 95, state: 'merged' as const, at } }]])]]);
+    // Once PR #95 merges, pr:p1#95 settles out of open priorities while the review item stays open.
+    expect(goalChecklistPriorities(reviewGoal, reviewRunsMerged).map(({ id, done }) => [id, done])).toEqual([
+      ['item-rev', false],
+    ]);
+    expect(withLandedChecklist(reviewGoal, reviewRunsMerged).checklist?.mine?.[0]?.done).toBe(false);
+
+    // An implementing item takes over pr:p1#95, keeps finalRole: 'merge', and ticks when the PR merges.
+    const implGoal = baseGoal({
+      taskRefs: [{ projectId: 'p1', runId: 'impl-95', linkedAt: at }],
+      checklist: {
+        mine: [{ id: 'item-impl', title: 'Implement invoice export', done: false, task: { projectId: 'p1', runId: 'impl-95' }, addedBy: 'user' }],
+      },
+    });
+    const implRunsOpen = new Map([['p1', new Map([['impl-95', implRun]])]]);
+    expect(goalChecklistPriorities(implGoal, implRunsOpen).map(({ id, finalRole, done }) => [id, finalRole, done])).toEqual([
+      ['item-impl', 'merge', false],
+    ]);
+    const implRunsMerged = new Map([['p1', new Map([['impl-95', { ...implRun, prEnded: { number: 95, state: 'merged' as const, at } }]])]]);
+    expect(withLandedChecklist(implGoal, implRunsMerged).checklist?.mine?.[0]).toMatchObject({ id: 'item-impl', done: true, doneBy: 'landed' });
+    expect(goalChecklistPriorities(implGoal, implRunsMerged).map(({ id, done }) => [id, done])).toEqual([
+      ['item-impl', true],
+    ]);
   });
 });

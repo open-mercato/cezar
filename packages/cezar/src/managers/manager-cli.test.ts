@@ -11,6 +11,9 @@ const snapshot = {
 
 let workflows: unknown = { workflows: [] };
 
+/** What `POST /actions` answers; the default is a new pending card. */
+let actionsReply: unknown;
+
 function harness(env: Record<string, string> = {}, manager: Record<string, unknown> = {}, pending: Array<{ id: string; at: string }> = [], extra: Partial<ManagerCliIo> = {}) {
   const calls: Array<{ url: string; method: string; body?: unknown }> = [];
   const logs: string[] = [];
@@ -25,7 +28,7 @@ function harness(env: Record<string, string> = {}, manager: Record<string, unkno
       if (String(url).endsWith('/snapshot')) return Response.json(snapshot);
       if (String(url).endsWith('/managers/m1')) return Response.json({ id: 'm1', ...manager });
       if (String(url).includes('/messages?pending=1')) return Response.json({ messages: pending, hasMore: false });
-      if (String(url).endsWith('/actions')) return Response.json({ actionId: 'a1', status: 'pending' }, { status: 201 });
+      if (String(url).endsWith('/actions')) return Response.json(actionsReply ?? { actionId: 'a1', status: 'pending' }, { status: 201 });
       if (String(url).endsWith('/tasks')) return Response.json({ projectId: 'alpha', runId: 'new', ...(body?.fromMessage ? { forwarded: { messageId: 'u1', chars: 20_000, attachments: 1, skipped: ['huge.mov'] } } : {}), ...(body?.dispatch ? { notice: 'dispatch ignored: alpha runs tasks in place' } : {}) }, { status: 201 });
       if (String(url).endsWith('/task-message')) return Response.json({ ok: true, ...(body?.fromMessage ? { forwarded: { messageId: 'u1', chars: 20_000, attachments: 0 } } : {}) });
       if (String(url).endsWith('/task-cancel')) return Response.json({ runId: body?.runId, cancelled: true, status: 'cancelled', children: ['c1', 'c2'] });
@@ -107,6 +110,35 @@ describe('cez manager', () => {
     expect((await harness().run('task', 'needs-you', '--help'))).toBe(0);
   });
 
+  it('task files and task log read a task\'s changed files and messages, finding its project', async () => {
+    const files = { runId: 'r1', worktreePath: '/w/r1', base: 'abc123', head: 'def456', files: [{ path: 'a.ts', absolutePath: '/w/r1/a.ts', status: 'M' }, { path: 'b.md', absolutePath: '/w/r1/b.md', status: '?' }] };
+    const log = { runId: 'r1', messages: [{ role: 'user', text: 'Add the scenarios', at: 't1' }, { role: 'assistant', text: 'Added two scenarios', at: 't2' }], omitted: 3 };
+    const { run, calls, logs, errors } = harness({}, {}, [], {
+      fetch: vi.fn(async (url: string | URL | Request) => {
+        calls.push({ url: String(url), method: 'GET' });
+        if (String(url).endsWith('/snapshot')) return Response.json(snapshot);
+        if (String(url).includes('/task-files?')) return Response.json(files);
+        if (String(url).includes('/task-log?')) return Response.json(log);
+        return Response.json({});
+      }) as typeof fetch,
+    });
+    expect(await run('task', 'files', 'r1')).toBe(0);
+    expect(calls.at(-1)?.url).toBe('http://x/api/v1/workspace/managers/m1/task-files?projectId=alpha&runId=r1');
+    expect(logs).toContain('M  /w/r1/a.ts');
+    expect(logs).toContain('?  /w/r1/b.md');
+    expect(await run('task', 'log', '--limit', '2', '--grep', 'scenario', 'r1')).toBe(0);
+    expect(calls.at(-1)?.url).toBe('http://x/api/v1/workspace/managers/m1/task-log?projectId=alpha&runId=r1&limit=2&grep=scenario');
+    expect(logs.at(-1)).toBe('[t2 assistant] Added two scenarios');
+    expect(logs.join('\n')).toContain('3 older messages not shown');
+    const before = calls.length;
+    expect(await run('task', 'log', '--limit', '0', 'r1')).toBe(1);
+    expect(errors.at(-1)).toContain('--limit');
+    expect(await run('task', 'files')).toBe(1);
+    expect(errors.at(-1)).toContain('usage: cez manager task files');
+    expect(calls.slice(before).some((call) => call.url.includes('/task-'))).toBe(false);
+    expect(await run('task', 'files', '--help')).toBe(0);
+  });
+
   it('follows and unfollows a task, finding its project from the snapshot', async () => {
     const { run, calls, logs, errors } = harness();
     expect(await run('task', 'follow', 'r1')).toBe(0);
@@ -170,6 +202,26 @@ describe('cez manager', () => {
     expect(withGoal.logs.at(-1)).toContain('filed under goal “Docs” (g2)');
   });
 
+  it('goal create sends --step/--ask/--done as the opening summary, blank lines dropped', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ url: String(url), method: init?.method ?? 'GET', ...(body !== undefined ? { body } : {}) });
+      return Response.json({ goal: { id: 'g9', title: 'Weekly digest' } }, { status: 201 });
+    }) as typeof fetch;
+    const { run, errors } = harness({}, {}, [], { fetch: fetcher });
+    expect(await run('goal', 'create', '--title', 'Weekly digest', '--purpose', 'Leads get a Monday digest.', '--step', 'Collect PRs', '--step', ' ', '--step', 'Draft it', '--ask', 'Approve the test email', '--done', 'It arrives on Mondays')).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({
+      title: 'Weekly digest',
+      purpose: 'Leads get a Monday digest.',
+      opening: { steps: ['Collect PRs', 'Draft it'], asks: ['Approve the test email'], done: ['It arrives on Mondays'] },
+    });
+    expect(await run('goal', 'create', '--title', 'Plain goal')).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({ title: 'Plain goal' });
+    expect(await run('goal', 'create', '--title', 'Too long', '--step', 'x'.repeat(301))).toBe(1);
+    expect(errors.at(-1)).toContain('each --step is up to 300 characters');
+  });
+
   it('goal list, link and unlink file an existing task under a goal, completing a short run id', async () => {
     const calls: Array<{ url: string; method: string; body?: unknown }> = [];
     const tasks = [{ runId: 'ab12cd34-0000-4000-8000-000000000001', title: 'Shell', status: 'running', workflow: 'w', childCount: 0 }];
@@ -228,6 +280,26 @@ describe('cez manager', () => {
     const watch = harness({ CEZ_MANAGER_TURN: 'watch' }, {}, [], { fetch: fetcher });
     expect(await watch.run('goal', 'create', '--title', 'X')).toBe(1);
     expect(watch.errors.at(-1)).toContain('read-only');
+  });
+
+  it('goal propose-cleanup posts a cleanup-goals confirmation card using CEZ_GOAL_ID as default target', async () => {
+    const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
+    const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method, ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}) });
+      if (String(url).includes('/messages')) return Response.json({ messages: [] });
+      return Response.json({ actionId: 'act-clean', status: 'pending' }, { status: 201 });
+    }) as typeof fetch;
+    const { run, errors } = harness({ CEZ_GOAL_ID: 'example-goal-a' }, {}, [], { fetch: fetcher });
+    expect(await run('goal', 'propose-cleanup', '--mode', 'merge-and-delete', '--goals', 'example-goal-b,example-goal-c', '--reason', 'Consolidate duplicates')).toBe(0);
+    expect(calls.at(-1)).toMatchObject({
+      method: 'POST',
+      body: {
+        action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: ['example-goal-b', 'example-goal-c'], targetGoalId: 'example-goal-a', goalId: 'example-goal-a' },
+        reason: 'Consolidate duplicates',
+      },
+    });
+    expect(await run('goal', 'propose-cleanup', '--mode', 'invalid', '--goals', 'example-goal-b')).toBe(1);
+    expect(errors.at(-1)).toContain('--mode must be');
   });
 
   it('in a goal chat turn on the user\'s message, goal link|unlink keep that goal\'s task there without --approved', async () => {
@@ -537,6 +609,34 @@ describe('cez manager', () => {
     expect(logs.join()).toContain('approval');
   });
 
+  it.each([
+    [{ outcome: 'merged', result: 'Merged #4 automatically' }, /^Merged #4 automatically: merges are automatic/],
+    [{ outcome: 'fallback', result: 'Checks are still running' }, /^not merged automatically: Checks are still running\./],
+  ])('reports an automatic merge %j', async (autoMerge, said) => {
+    actionsReply = { actionId: 'a1', status: autoMerge.outcome === 'fallback' ? 'pending' : 'done', autoMerge };
+    const { run, logs } = harness();
+    try {
+      expect(await run('merge', '--project', 'alpha', '4')).toBe(0);
+    } finally {
+      actionsReply = undefined;
+    }
+    expect(logs[0]).toMatch(said);
+    expect(logs).toHaveLength(autoMerge.outcome === 'fallback' ? 2 : 1);
+  });
+
+  it('says CI is still running when the merge waits on checks', async () => {
+    actionsReply = { actionId: 'h1', status: 'pending', waitingOnChecks: true };
+    const { run, logs } = harness();
+    try {
+      expect(await run('merge', '--project', 'alpha', '4')).toBe(0);
+    } finally {
+      actionsReply = undefined;
+    }
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatch(/^waiting on checks: merging #4 has CI still running/);
+    expect(logs[0]).toContain('Tell the user CI is still running');
+  });
+
   it('says so when the proposal is already waiting, instead of claiming a new card', async () => {
     const { run, logs } = harness({}, {}, [{ id: 'a1', at: '2026-11-10T02:00:00.000Z' }]);
     expect(await run('merge', '--project', 'alpha', '4')).toBe(0);
@@ -545,6 +645,19 @@ describe('cez manager', () => {
     const fresh = harness({}, {}, [{ id: 'other', at: '2026-11-10T02:00:00.000Z' }]);
     expect(await fresh.run('merge', '--project', 'alpha', '4')).toBe(0);
     expect(fresh.logs.at(-1)).toMatch(/^proposed a1: merging #4 waits/);
+  });
+
+  it('passes CEZ_GOAL_ID on merge and reports when an existing pending card was surfaced in this chat', async () => {
+    actionsReply = { actionId: 'a1', status: 'pending', surfaced: true };
+    const { run, calls, logs } = harness({ CEZ_GOAL_ID: 'goal-alpha' }, {}, [{ id: 'a1', at: '2026-11-10T02:00:00.000Z' }]);
+    try {
+      expect(await run('merge', '--project', 'alpha', '4')).toBe(0);
+    } finally {
+      actionsReply = undefined;
+    }
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { action: { type: 'merge-pr', projectId: 'alpha', number: 4, goalId: 'goal-alpha' } } });
+    expect(logs.at(-1)).toMatch(/^surfaced a1: merging #4 now waits for the user's approval in this chat/);
+    expect(logs.at(-1)).toContain('no duplicate');
   });
 
   describe('automations', () => {
@@ -633,6 +746,29 @@ describe('cez manager', () => {
     expect(await run('job', 'add', '--name', 'Digest', '--every', '60', 'Summarize')).toBe(0);
     expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { action: { type: 'add-job', name: 'Digest', everyMinutes: 60, prompt: 'Summarize' } } });
     expect(logs.join()).toContain('approval');
+    expect(logs.join()).toContain('Pass --goal <goal id>');
+  });
+
+  it('job add --cron proposes wall-clock schedules, and refuses a bad one before any request', async () => {
+    const { run, calls } = harness();
+    expect(await run('job', 'add', '--name', 'Report', '--cron', '0 18 L * *', '--cron', '0 9 * * 1-5', '--tz', 'Europe/Warsaw', 'Summarize')).toBe(0);
+    expect(calls.at(-1)?.body).toMatchObject({ action: { type: 'add-job', everyMinutes: 1440, timeZone: 'Europe/Warsaw',
+      schedules: [{ type: 'cron', expr: '0 18 L * *' }, { type: 'weekdays', hour: 9, minute: 0 }] } });
+    const bad = harness();
+    expect(await bad.run('job', 'add', '--name', 'R', '--cron', '* * * * *', 'x')).toBe(1);
+    expect(await bad.run('job', 'add', '--name', 'R', '--cron', '0 9 * * 1', '--every', '60', 'x')).toBe(1);
+    expect(bad.errors.join('\n')).toMatch(/every 5 minutes[\s\S]*not both/);
+    expect(bad.calls.filter((call) => call.method === 'POST')).toEqual([]);
+  });
+
+  it('job add carries the goal it serves: --goal, else this goal chat', async () => {
+    const named = harness();
+    expect(await named.run('job', 'add', '--name', 'Digest', '--every', '60', '--goal', 'deps-goal', 'Summarize')).toBe(0);
+    expect(named.calls.at(-1)?.body).toMatchObject({ action: { type: 'add-job', goalId: 'deps-goal' } });
+    const inGoal = harness({ CEZ_GOAL_ID: 'g1' });
+    expect(await inGoal.run('job', 'add', '--name', 'Digest', '--every', '60', 'Summarize')).toBe(0);
+    expect(inGoal.calls.at(-1)?.body).toMatchObject({ action: { type: 'add-job', goalId: 'g1' } });
+    expect(inGoal.logs.join()).not.toContain('no goal named');
   });
 
   it('task create prints the card', async () => {
@@ -851,7 +987,7 @@ describe('cez manager', () => {
     it('an unknown subcommand fails instead of being read as a run id', async () => {
       const { run, calls, errors } = harness();
       expect(await run('task', 'foo')).toBe(1);
-      expect(errors.at(-1)).toContain("unknown subcommand 'foo' for 'task'. Valid: create, say, switch, cancel, retry, follow, unfollow, needs-you, retrying, clear-call, or a run id");
+      expect(errors.at(-1)).toContain("unknown subcommand 'foo' for 'task'. Valid: create, files, log, say, switch, cancel, retry, follow, unfollow, needs-you, retrying, clear-call, or a run id");
       expect(await run('job', 'frob')).toBe(1);
       expect(errors.at(-1)).toContain("unknown subcommand 'frob' for 'job'. Valid: add, list, run, remove");
       expect(calls).toEqual([]);

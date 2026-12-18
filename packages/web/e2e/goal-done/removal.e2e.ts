@@ -56,6 +56,9 @@ test('checklist status stays passive and only row-menu confirmation asks the man
     await browser.keyboard.press('Tab')
     await expect(actions('open', openTitle)).toBeFocused()
     await browser.keyboard.press('Enter')
+    await expect(menu(openTitle)).toBeVisible()
+    // Ask for status and Mark as done come first in the menu (#2758): move to Remove explicitly.
+    await remove(openTitle).focus()
     await expect(remove(openTitle)).toBeFocused()
     await browser.keyboard.press('Enter')
   } else {
@@ -76,10 +79,13 @@ test('checklist status stays passive and only row-menu confirmation asks the man
     ['cancelled', 'Review the billing copy', 'Cancelled'],
     ['idle', 'Review the receipt history', 'Closed after inactivity · write to reopen it'],
   ] as const) {
-    const status = row(id).getByRole('image', 'Open')
-    await expect(status).toHaveAttribute('data-task-state', 'queued')
-    if (phone) await status.tap({ position: { x: 6, y: 6 } })
+    // Open rows carry no status circle; the title's description still says Open.
+    await expect(row(id).getByRole('image', 'Open')).toHaveCount(0)
     const titleButton = row(id).getByRole('button', title)
+    expect(await browser.evaluate((rowId) => {
+      const button = document.querySelector(`[data-slot="whats-left-item-${rowId}"] [data-slot="checklist-item-expand"]`)!
+      return document.getElementById(button.getAttribute('aria-describedby')!)!.textContent
+    }, id)).toBe('Open')
     await expect(titleButton).toHaveAttribute('aria-expanded', 'false')
     await titleButton.tap()
     const detail = browser.locator(`[data-slot="whats-left-item-${id}"] [data-slot="checklist-item-detail"]`)
@@ -120,7 +126,7 @@ test('checklist status stays passive and only row-menu confirmation asks the man
   await remove(openTitle).tap()
   await screen.getByRole('button', 'Ask manager to remove').tap()
   await expectPending('open', openTitle)
-  await expect(row('open').getByRole('image', 'Open')).toBeVisible()
+  await expect(row('open').getByRole('button', openTitle)).toBeVisible()
   expect(await writes()).toBe('1')
 
   await screen.getByRole('button', 'Done (5)').tap()

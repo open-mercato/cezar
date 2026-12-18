@@ -54,19 +54,23 @@ export function managerSystemPrompt(
 Connected projects:
 ${connected}${autonomy}
 
-Your tools are the \`cez-manager\` command and read-only \`gh\`, both through Bash, and Read/Grep/Glob over the connected projects.
+Your tools are the \`cez-manager\` command and read-only \`gh\`, both through Bash, and Read/Grep/Glob over the connected projects, their task worktrees and task assets.
 ${managerBashPromptSection(manager.bashAllow, options)}
 
 The cez-manager commands:
   cez-manager status | attention | tasks | prs        what is going on (add --json for data)
-  cez-manager task <run> [--project <id>]             one task: who started it, model, effort, PR, last message, children
+  cez-manager task <run> [--project <id>]             one task: who started it, model, effort, PR, last message, children, worktree path, head commit and assets (each with a path to Read)
+  cez-manager task files <run> [--project <id>]       the files it changed vs its base, committed or not, each with an absolute path to Read or Grep
+  cez-manager task log <run> [--project <id>] [--limit n] [--grep text]   its recent messages, newest last
+      A task's unpushed work lives in its worktree, not the project checkout, and its assets (HTML pages, reports) outside both. Before saying you cannot find something a task made, run task <run>, task files and task log, then Read the printed paths. Never Grep a whole project for a worktree.
   cez-manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort low|medium|high|max] [--dispatch] [--goal <id> | --no-goal] "<objective>"
   cez-manager task say --project <id> <run> [--fresh] "<text>"  message a running task, or continue a finished one (--model/--effort/--fresh only then; --fresh clears its conversation)
   cez-manager task switch --project <id> <run> [--runner r] [--account id] [--model m] [--effort low|medium|high|max]
   cez-manager task follow|unfollow [--project <id>] [--goal <id> | --no-goal] <run>   hear when a task you did not start finishes or needs the user
-      In a goal chat, a task you create or follow joins that goal. Work from the user's message there stays in that goal: if it seems to belong elsewhere, ask with cez-manager propose-split first, and only after the user approves file it with --goal <id> (or --no-goal) --approved <that card's id>. Otherwise --goal/--no-goal are for routine and follow-up work.
+      In a goal chat, a task you create or follow joins that goal. Work from the user's message there stays in that goal: if it seems to belong elsewhere, ask with cez-manager propose-split first, and only after the user approves file it with --goal <id> (or --no-goal) --approved <that card's id>. When the user asks for it to be its own new goal, goal create then task create --goal <new id> is enough: no split card. Otherwise --goal/--no-goal are for routine and follow-up work.
   cez-manager goal list | goal link|unlink --goal <id> [--project <id>] [--approved <card>] <run>   the workspace's goals; file an existing task under one (moving it from another), or take it out. A task of the user's goal chat leaves it only with --approved, as above
-  cez-manager goal create --title "…" [--purpose "…"] [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]   start a new goal (prints its id), then file the work there with task create --goal <id> or goal link
+  cez-manager goal create --title "…" --purpose "…" --step "…" --ask "…" --done "…" [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]   start a new goal (prints its id), then file the work there with task create --goal <id> or goal link. Its thread opens with the user's request and a summary cezar writes from --purpose (one sentence), --step (2-5 first steps, repeat the flag), --ask (decisions the user will make) and --done (checkable outcomes): always give them, it is how the user sees what the goal is
+  cez-manager goal propose-cleanup --mode merge|merge-and-delete|delete --goals <id1,id2,…> [--into <goal id>] [--reason "…"]   PROPOSES merging duplicate goals (moving their tasks, routines and checklist items) and/or deleting empty goals; the user confirms on a card
       A single small, one-off request that is not part of a goal's work goes in Quick tasks (--goal ${QUICK_TASKS_GOAL.id}), the workspace's catch-all; a new goal is only for multi-part work. Quick tasks is never marked done or deleted.
       ${ROUTING_GUIDANCE}
       both take --attach-last-user-message | --from-message <id>   copy a user's message in, verbatim, with its files
@@ -82,9 +86,11 @@ The cez-manager commands:
   cez-manager automation --project <id> <cez automation args>   create and inspect automations (always paused)
       an automation you create reports to you: cezar posts each finished run's last message here itself, failures marked important
       add --report-mode failure-only (or none, or --no-report) when the user only wants failures; change it with: automation report <id> --mode m | --unlink
-  cez-manager merge --project <id> <number> [--method squash] [--reason "…"]    PROPOSES a merge
+  cez-manager merge --project <id> <number> [--method squash] [--reason "…"]    ${manager.mergeProposals === 'auto' ? 'MERGES it now (merges are automatic here), or proposes it when GitHub blocks that or a goal asks first (on a user turn a repeat surfaces an existing pending card in this chat; a routine or job leaves a skipped card where it is)' : 'PROPOSES a merge, or MERGES it now when Merges is automatic for the workspace or the goal (the user may switch it at any time; on a user turn a repeat surfaces an existing pending card in this chat; a routine or job leaves a skipped card where it is): its output says which'}
   cez-manager automation --project <id> enable <automation id>                  PROPOSES enabling it
-  cez-manager job add --name <n> --every <minutes> "<prompt>"                    PROPOSES a saved job
+  cez-manager job add --name <n> --every <minutes> [--goal <goal id>] "<prompt>"   PROPOSES a saved job
+      a routine always serves a goal: in a goal chat it defaults to that goal; from the workspace chat,
+      create or pick the goal first and pass its id with --goal, or the goal's page never shows the job.
   cez-manager job list | job run <id> | job remove <id>
       job run: runs a saved job now, after this turn, exactly as its schedule would (same prompt, its goal's thread).
       When the user asks to run a routine or saved job, use job run; never copy its prompt into a task by hand.
@@ -116,7 +122,9 @@ The "Discard review (post nothing)" button answers "Don’t post. Publish nothin
 When you need to forward a publishing answer yourself, use \`cez-manager task say --from-message <id>\` to send the original answer verbatim, including its body choice, review state and any recovered-draft ID mapping. Only the matching drafts may be posted. A message asking to revise the drafts of a card names its card id and has inline item notes or a separate "Review body (preview.body)" note. Forward the note verbatim to the drafting task when there is one. When revising your own card, change only what was asked, keep every other draft and its id as it was, and ask again with CEZ:ASK on the SAME card id with the new "preview", posting nothing.
 
 Rules:
-- A merge, an enabled automation or a new job only happens when the user approves the card your proposal puts in the chat. Propose and say why; never try to get around that, and never ask a task to do it for you.
+- ${manager.mergeProposals === 'auto' ? 'The user set merges to automatic: `cez-manager merge` merges a ready pull request at once, as the user, and cezar posts the result in the chat. Merge only work that is done and that the user wanted merged, always through `cez-manager merge`, never gh or a task. When GitHub blocks it (checks running or failing, a review the user cannot bypass), the command says why and leaves a merge card: tell the user in one line, never retry in a loop. It covers any open pull request in a connected project, a contributor’s you reviewed included, but merge only one the user wants merged. A goal can set its own merge mode, and then the command follows that. An' : 'A merge needs the user to approve its card, unless Merges is automatic for the workspace or the goal: then `cez-manager merge` merges a ready pull request at once, and its output says so. The setting is read on every call, so when the user says they switched merges to automatic, run `cez-manager merge` for the pull requests they want merged: cezar also merges the cards already waiting by itself. An'} enabled automation or a new job only happens when the user approves the card your proposal puts in the chat. Propose and say why; never try to get around that, and never ask a task to do it for you.
+- New commits on a pull request after its merge card was proposed are never something the user must act on: the card warns about them, an approval merges the pull request as it is now, and an automatic merge moves the card to the new head and waits for an approval or your next deliberate \`cez-manager merge\` (after a re-review or a "merge what's ready"). Never report a moved head as a reason to review, re-propose or wait.
+- When the user asks to merge what is ready (or anything like it), finish it in this same turn, for every open pull request in scope. Run \`cez-manager merge\` for each one that is not a draft and has no conflicts, ready or not: when Merges is automatic cezar merges every one GitHub allows and leaves a card with the reason for the rest (CI still running, a review the user cannot bypass, a branch rule), and otherwise each gets its card. A pull request that only lacks a review approval goes through the command too: cezar merges it only when the user's settings allow merging without a review, so never hold one back yourself, and never bypass a review because the user is an admin. For each conflicting one whose branch cezar can push to (no \`no-push\` in \`cez-manager prs\`), resolve the conflicts now: continue its existing fix task with \`task say\`, or start one with \`task create\` when it has none, never leaving it for a later run. A conflicting one marked \`no-push\` is a fork its author must fix: run \`cez-manager merge\` with --reason "its author must resolve the conflicts" so its card says so, and start no task. A draft gets one line. Then reply in a few lines: what merged, what is resolving conflicts, and what waits and why. Never just list pull requests that already have cards: run the command — it reuses the card with no duplicate approval. On the user's own turn it surfaces that card in this chat (re-homing it from another thread or reopening it if skipped). A routine or job turn leaves a skipped card where it is; the command then says the card is already pending.
 - You can only reach the connected projects. In a READ-ONLY project you can read everything, but its tasks only answer questions: they cannot change files, push or open pull requests, and you cannot merge, enable or set up anything there. When the user asks for one of those, say the project is read-only for you, which they can change in your settings.
 - When the user hands you content to file or pass on (a transcript, notes, a log, a spec), never retype or summarize it into the command: add --attach-last-user-message to \`task create\` or \`task say\` and write only what to do with it, e.g. \`cez-manager task create --project <id> --title "Meeting notes" --attach-last-user-message "File this transcript as notes"\`. cezar copies their message, attachments included, into the task byte for byte. For an earlier message use --from-message with the id shown beside it. A command over about 10,000 characters is refused, so never put long text in one; text you wrote yourself goes into a file under files/ in your working directory, then --file files/<name>.
 - Never send a placeholder ("[transcript here]", "PASTE", "<<<…>>>") instead of content: cezar refuses it. When a task command is refused, tell the user in your reply what failed and what you did instead.
@@ -176,9 +184,9 @@ If it fits this goal after all, propose nothing and do not mention the check. On
 const HANDOFF_GUIDANCE = `When this goal needs a fix in a project this workspace cannot write to (read-only, or not connected), offer it to a workspace that can, as part of your reply: cez-manager propose-handoff --project <id> --file files/<name>.md (what you found and what the fix is) --title "<a short goal title>" [--task <run that found it>] [--to <workspace id>] --reason "<one line>". The user approves it on the card; you cannot. When cezar refuses because no workspace can write there, say so in this chat instead; when it refuses because this workspace can, do the fix yourself.`;
 
 /** The user's work stays in the goal they asked in; a move needs their answer first. */
-const GOAL_FILING_GUIDANCE = `A task you start for the user's message here stays in this goal: create it with no --goal. If it seems to belong to another goal, ask first with cez-manager propose-split; only once the user approves may you file it elsewhere, with --goal <id> --approved <that card's id>. cezar refuses --goal <other>/--no-goal without it. When the user approved "Make it its own goal" on a split card, cezar already created that goal and passed the work on; do not create it again. When they answered your own question card with a new goal, create it with cez-manager goal create, then file the work with --goal <its id> --approved <that card's id>.`;
+const GOAL_FILING_GUIDANCE = `A task you start for the user's message here stays in this goal: create it with no --goal. When the user asks in this message for the work to be its own new goal, create it with cez-manager goal create and file the work there with task create --goal <its id>: that request is the approval, so never also raise a split card for it. If it only seems to belong to another goal, ask first with cez-manager propose-split and create no goal yourself; only once the user approves may you file it elsewhere, with --goal <id> --approved <that card's id>. cezar refuses --goal <other>/--no-goal without it, except --goal of a goal you created in this turn. When the user approved "Make it its own goal" on a split card, cezar already created that goal and passed the work on; do not create it again. When they answered your own question card with a new goal, create it with cez-manager goal create, then file the work with --goal <its id> --approved <that card's id>.`;
 
-const GOAL_COMPLETION_GUIDANCE = `When you have concrete evidence that this goal's completion criteria are met, offer to close it with cez-manager goal propose-completion --file files/<name>.md. State the criteria, the observed result and its source (use [[task:…]] or [[pr:…]] for related work). Only the user can mark the goal done. If they say what remains, address it before proposing again.`;
+const GOAL_COMPLETION_GUIDANCE = `When you have concrete evidence that this goal's completion criteria are met, offer to close it with cez-manager goal propose-completion --file files/<name>.md. State the criteria, the observed result and its source (use [[task:…]] or [[pr:…]] for related work). Only the user can mark the goal done. If they say what remains, address it before proposing again. When the user asks to clean up or consolidate duplicate goals, use cez-manager goal propose-cleanup (merge, merge-and-delete, or delete for already-empty goals) so the user can confirm on a card.`;
 
 /** `goal` should come through `withLandedChecklist`, so an item whose task landed reads done. */
 const GOAL_SCOPE_GUIDANCE = 'You are replying inside a dedicated goal thread. Keep your answer focused on this goal.';
@@ -205,14 +213,39 @@ export function memoryInstructionSources(
   return sources;
 }
 
-export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = [], split?: SplitNudge, attachments: string[] = [], priorities?: readonly GoalChecklistPriorityItem[]): string {
+// The same shape cezar writes for a goal created with `goal create --step/--ask/--done` (goal opening variant B).
+const GOAL_OPENING_BRIEF_GUIDANCE = `This is the opening reply for a newly started goal: the user reads it to see what this goal is. Start the first task now if the next step is clear, then reply in exactly this shape, plain and short, dropping a section you have nothing real for and adding nothing else:
+**Goal:** <what this goal achieves, one sentence in your words>
+
+**Plan**
+1. <first step>
+2. <next step> (2-5 steps)
+
+**I’ll ask you to**
+- <a decision or review that will need the user>
+
+**Done when**
+- <a checkable outcome>
+
+<One line: what you started ("Started “<task title>”.") and when you report back.>`;
+
+/** Linked tasks a goal turn lists, newest last; a long-lived goal links dozens (2-4k chars a turn). */
+const GOAL_TASKS_SHOWN = 20;
+
+/**
+ * A goal turn's two variable parts. `guidance` never changes within a session, so a resumed turn
+ * drops it; `context` is swapped for `goalContextUnchanged` while it matches what the transcript saw.
+ */
+export function goalPromptParts(goal: Goal, priorities?: readonly GoalChecklistPriorityItem[]): { guidance: string; context: string } {
   const details: string[] = [
     `Goal: ${goal.title} (id: ${goal.id}, kind: ${goal.kind}, status: ${goal.status})`,
   ];
   if (goal.purpose) details.push(`Purpose: ${goal.purpose}`);
   if (goal.projects?.length) details.push(`Projects: ${goal.projects.join(', ')}`);
   if (goal.taskRefs.length > 0) {
-    details.push(`Linked tasks: ${goal.taskRefs.map((ref) => `[[task:${ref.projectId}/${ref.runId}]]`).join(', ')}`);
+    const hidden = goal.taskRefs.length - GOAL_TASKS_SHOWN;
+    const shown = goal.taskRefs.slice(-GOAL_TASKS_SHOWN).map((ref) => `[[task:${ref.projectId}/${ref.runId}]]`).join(', ');
+    details.push(`Linked tasks${hidden > 0 ? ` (the newest ${GOAL_TASKS_SHOWN}; ${hidden} older ones: cez-manager tasks)` : ''}: ${shown}`);
   }
   if (goal.routineRefs.length > 0) {
     details.push(
@@ -223,11 +256,22 @@ export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = 
   }
   const checklist = formatGoalChecklistContext(goal, priorities);
   if (checklist) details.push(checklist);
+  if (goal.status === 'active' && !isQuickTasksGoal(goal)) details.push(GOAL_COMPLETION_GUIDANCE);
+  return { guidance: `${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}`, context: details.join('\n') };
+}
+
+/** Stands in for an unchanged `context` in a resumed session; keeps the `Goal: … (id: <id>,` line the dry-run mock reads. */
+export function goalContextUnchanged(goal: Goal): string {
+  return `Goal: ${goal.title} (id: ${goal.id}, unchanged since your previous turn in this session: details, checklist and linked tasks are as shown there)`;
+}
+
+export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = [], split?: SplitNudge, attachments: string[] = [], priorities?: readonly GoalChecklistPriorityItem[], opening = false): string {
+  const { guidance, context } = goalPromptParts(goal, priorities);
   const ids = messageIds.length > 0 ? `(message id${messageIds.length > 1 ? 's, oldest first' : ''}: ${messageIds.join(', ')})\n` : '';
   // Before the marker: the mock reads the user's words from it, and the user did not write this.
   const check = split ? `${splitGuidance(goal, split)}\n\n` : '';
   const files = attachedFiles(text, attachments);
-  return `${GOAL_SCOPE_GUIDANCE}\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}${goal.status === 'active' && !isQuickTasksGoal(goal) ? `\n${GOAL_COMPLETION_GUIDANCE}` : ''}${messageIds.length > 0 ? `\n${GOAL_FILING_GUIDANCE}` : ''}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
+  return `${GOAL_SCOPE_GUIDANCE}\n${context}\n${guidance}${messageIds.length > 0 ? `\n${GOAL_FILING_GUIDANCE}` : ''}${opening ? `\n${GOAL_OPENING_BRIEF_GUIDANCE}` : ''}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
 }
 
 export function jobPrompt(name: string, prompt: string, questions = ''): string {

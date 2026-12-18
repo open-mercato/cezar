@@ -14,6 +14,7 @@ import type {
 } from './agent-runner.ts';
 import { assertReasoningEffortSupported, prependSystemPrompt, trackChildExit } from './agent-runner.ts';
 import { buildChildEnv } from './agent-env.ts';
+import { explainAntigravityModelError } from './agent-errors.ts';
 import { disclaimedCommand } from './disclaim-spawn.ts';
 import { readNdjson } from './ndjson.ts';
 import { createAntigravityUiState, mapAntigravityMessage } from './antigravity-ui-mapper.ts';
@@ -227,8 +228,12 @@ export class AntigravityRunner implements AgentRunner {
           }
           const mapped = mapAntigravityMessage(frame, state);
           state = mapped.state;
-          for (const event of mapped.events) opts.onUiEvent?.(event);
-          for (const event of mapped.agentEvents) emit(event);
+          for (const event of mapped.events) {
+            opts.onUiEvent?.(event.type === 'session.error' ? { ...event, message: explainAntigravityModelError(event.message, spec.model) } : event);
+          }
+          for (const event of mapped.agentEvents) {
+            emit(event.type === 'error' ? { ...event, message: explainAntigravityModelError(event.message, spec.model) } : event);
+          }
           if ((frame as { event?: unknown } | null)?.event === 'result') {
             turnInFlight = false;
             emit({ type: 'turn-end' });

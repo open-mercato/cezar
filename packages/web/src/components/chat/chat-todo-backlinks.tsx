@@ -11,22 +11,40 @@ import { ChatOriginContext } from './chat-reference-scope'
 
 /** `landed`: ticked because its work landed (item-7979b2). */
 export type TodoBacklinkStatus = 'open' | 'done' | 'landed'
-export type TodoBacklink = { workspaceId: string; goalId: string; itemId: string; title: string; status: TodoBacklinkStatus }
+/** `about`: a message sent from the item's ⋯ menu (Ask for status, Mark as done), not one that raised it. */
+export type TodoBacklink = { workspaceId: string; goalId: string; itemId: string; title: string; status: TodoBacklinkStatus; about?: true }
 export type TodoBacklinkIndex = ReadonlyMap<string, readonly TodoBacklink[]>
 
 type GoalWithChecklist = Pick<GoalSummary, 'id' | 'checklist'>
 
-/** The checklist items each user message raised (`fromMessageId`), from goals already loaded. */
-export function todoBacklinkIndex(workspaceId: string, goals: readonly GoalWithChecklist[]): TodoBacklinkIndex {
+type AboutItemMessage = { id: string; kind: string; aboutItem?: { id: string; title: string } | undefined }
+
+/**
+ * The checklist items each user message raised (`fromMessageId`), from goals already loaded, plus
+ * the item a goal's own message was sent about (`aboutItem`, from the row's ⋯ menu).
+ */
+export function todoBacklinkIndex(
+  workspaceId: string,
+  goals: readonly GoalWithChecklist[],
+  goalMessages?: { goalId: string; messages: readonly AboutItemMessage[] },
+): TodoBacklinkIndex {
   const index = new Map<string, TodoBacklink[]>()
+  const add = (messageId: string, link: TodoBacklink) => index.set(messageId, [...index.get(messageId) ?? [], link])
   for (const goal of goals) {
     for (const item of goal.checklist?.mine ?? []) {
       if (!item.fromMessageId) continue
       const status: TodoBacklinkStatus = !item.done ? 'open' : item.doneBy === 'landed' ? 'landed' : 'done'
-      const links = index.get(item.fromMessageId) ?? []
-      links.push({ workspaceId, goalId: goal.id, itemId: item.id, title: item.title, status })
-      index.set(item.fromMessageId, links)
+      add(item.fromMessageId, { workspaceId, goalId: goal.id, itemId: item.id, title: item.title, status })
     }
+  }
+  const goal = goalMessages && goals.find((entry) => entry.id === goalMessages.goalId)
+  for (const message of goal ? goalMessages.messages : []) {
+    if (message.kind !== 'user' || !message.aboutItem) continue
+    const { id, title } = message.aboutItem
+    const stored = goal!.checklist?.mine?.find((item) => item.id === id)
+    const done = stored ? stored.done : goal!.checklist?.ticked?.[id] === true
+    const status: TodoBacklinkStatus = !done ? 'open' : stored?.doneBy === 'landed' ? 'landed' : 'done'
+    add(message.id, { workspaceId, goalId: goal!.id, itemId: id, title: stored?.title ?? title, status, about: true })
   }
   return index
 }
@@ -61,7 +79,7 @@ function TodoChip({ link }: { link: TodoBacklink }) {
       state={state}
       data-slot="chat-todo-backlink"
       data-status={link.status}
-      title={`Checklist item raised from this message · ${label}`}
+      title={`${link.about ? 'Checklist item this message is about' : 'Checklist item raised from this message'} · ${label}`}
       aria-label={`Checklist: ${link.title} (${label})`}
       className={CHAT_CHIP_CLASS}
     >

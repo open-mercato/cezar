@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { AUTOMATION_ACTIONS, AUTOMATION_DEFINITIONS, definitionRows } from '../automations/store.ts';
 import { routineSteps, settleDeclaredOnDonePrs, settleMineOnRoutineRows } from './goal-routine-settle.ts';
 import { join } from 'node:path';
 import {
@@ -6,7 +7,9 @@ import {
   goalChecklistOutcome,
   isAutomaticDoneBy,
   legacyGoalChecklistPrNumber,
+  localTimeZone,
   routineIdOf,
+  scheduleSentence,
   schedulesOf,
   type AutomationDefinition,
   type AutomationLogRecord,
@@ -28,6 +31,7 @@ import {
   type RoutineTrigger,
   type RoutineWeekStats,
   stripControlLines,
+  scriptNeedsApproval,
 } from '@open-mercato/cezar-contract';
 import {
   automationDefinitionsFileSchema,
@@ -35,8 +39,9 @@ import {
   automationStateFileSchema,
 } from '../automations/types.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
+import { jobIsScheduled, scheduledJobBase, scheduledJobDueAt } from './job-schedule.ts';
 import type { RunRecord } from '../runs/store.ts';
-import { automaticChecklistItemTitle, canFixChecklistItem, goalItemWork, hasImplementationFiles, taskChecklistOutcome } from './goal-items.ts';
+import { automaticChecklistItemTitle, canFixChecklistItem, dedupeGoalChecklist, goalItemWork, hasImplementationFiles, taskChecklistOutcome } from './goal-items.ts';
 import type { GoalRoutineProjection, GoalRoutineTask } from './goal-routine-checklist.ts';
 import { withRoutineChecklistIds } from './goal-tick-history.ts';
 import { goalPrOf, goalRunBranch, goalRunTaskState, goalTaskPr, isGoalPr, ownedGoalPrs, type GoalPr, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
@@ -71,16 +76,18 @@ export interface ProjectAutomationSnapshot {
 
 /** Read-only snapshot of a project's automations, state, and log without opening or mutating stores. */
 export function readProjectAutomationsFromDisk(dataDir: string): ProjectAutomationSnapshot {
-  let definitions: AutomationDefinition[] = [];
-  const defsPath = join(dataDir, 'automations.json');
-  if (existsSync(defsPath)) {
+  const definitionFile = (name: string) => {
     try {
-      const parsed = automationDefinitionsFileSchema.safeParse(JSON.parse(readFileSync(defsPath, 'utf8')));
-      if (parsed.success) definitions = parsed.data.automations as AutomationDefinition[];
+      const parsed = automationDefinitionsFileSchema.safeParse(JSON.parse(readFileSync(join(dataDir, name), 'utf8')));
+      if (parsed.success) return parsed.data;
     } catch {
-      // unreadable definitions file degrades to empty
+      // An unreadable snapshot degrades to empty.
     }
-  }
+  };
+  const definitions = definitionRows(
+    definitionFile(AUTOMATION_DEFINITIONS) ?? { version: 1, automations: [] },
+    definitionFile(AUTOMATION_ACTIONS),
+  ) as AutomationDefinition[];
 
   let states: Record<string, AutomationRuntimeState> = {};
   const statePath = join(dataDir, 'automation-state.json');
@@ -156,10 +163,13 @@ function formatAutomationTrigger(def: AutomationDefinition): RoutineTrigger {
         case 'once':
           label = `Once on ${first.date ?? ''} at ${at}`.trim();
           break;
+        case 'cron':
+          break;
       }
-      if (schedules.length > 1) label += ` (+${schedules.length - 1} more)`;
+      if (schedules.some((schedule) => schedule.type === 'cron')) label = scheduleSentence({ schedules });
+      else if (schedules.length > 1) label += ` (+${schedules.length - 1} more)`;
     }
-    return { kind: 'schedule', schedules, label };
+    return { kind: 'schedule', schedules, ...(def.timeZone ? { timeZone: def.timeZone } : {}), label };
   }
   if (def.kind === 'tracker') {
     const events = def.trackerTrigger?.events ?? [];
@@ -349,7 +359,7 @@ function mapAutomationLogToRoutineRun(
   let outcome: RoutineOutcome;
   let summary: string;
 
-  if (log.result === 'no-match' || log.result === 'duplicate') {
+  if (log.result === 'no-match' || log.result === 'duplicate' || log.result === 'nothing-to-do') {
     outcome = 'nothing';
     // Older logs say "A durable receipt already exists…": internal words, never shown.
     summary = log.result === 'duplicate' ? 'Already handled' : log.reason ?? 'Nothing to do';
@@ -440,7 +450,7 @@ function mapAutomationLogToRoutineRun(
   } else {
     destination = {
       kind: 'none',
-      label: outcome === 'nothing' ? 'Nothing to do' : 'Nothing posted',
+      label: log.script ? 'Script' : outcome === 'nothing' ? 'Nothing to do' : 'Nothing posted',
     };
   }
 
@@ -557,11 +567,15 @@ export function buildWorkspaceRoutines(params: {
     // Mirrors the engine's `jobDueAt`: a job that never ran is due now, unless a reactivation holds it back.
     const every = job.everyMinutes * 60_000;
     const activeSince = manager.activeSince ? Date.parse(manager.activeSince) || 0 : 0;
+    const scheduled = jobIsScheduled(job);
+    const scheduledBase = scheduledJobBase(job, manager);
     const nextRunAt =
       job.enabled && !manager.inactive
-        ? new Date(job.lastRunAt
-          ? Math.max(Date.parse(job.lastRunAt) || nowMs, activeSince) + every
-          : Math.max(nowMs, activeSince ? activeSince + every : 0)).toISOString()
+        ? new Date(scheduled
+          ? Math.max(nowMs, scheduledJobDueAt(job, scheduledBase, nowMs, localTimeZone()))
+          : job.lastRunAt
+            ? Math.max(Date.parse(job.lastRunAt) || nowMs, activeSince) + every
+            : Math.max(nowMs, activeSince ? activeSince + every : 0)).toISOString()
         : undefined;
 
     const routine: Routine = {
@@ -572,11 +586,9 @@ export function buildWorkspaceRoutines(params: {
       name: job.name,
       enabled: job.enabled,
       pausedWithGoal: link?.pausedWithGoal ?? false,
-      trigger: {
-        kind: 'interval',
-        everyMinutes: job.everyMinutes,
-        label: formatIntervalLabel(job.everyMinutes),
-      },
+      trigger: scheduled
+        ? { kind: 'schedule', schedules: job.schedules!, ...(job.timeZone ? { timeZone: job.timeZone } : {}), label: scheduleSentence({ schedules: job.schedules! }) }
+        : { kind: 'interval', everyMinutes: job.everyMinutes, label: formatIntervalLabel(job.everyMinutes) },
       target: { kind: 'ask-manager', prompt: job.prompt },
       reportMode: 'every',
       ...(nextRunAt !== undefined ? { nextRunAt } : {}),
@@ -589,9 +601,21 @@ export function buildWorkspaceRoutines(params: {
   }
 
   // 2. Project automations across connected projects
+  // Built once per project: a fan-out log row reads another project's runs.
+  const fallbackRuns = new Map<string, ReadonlyMap<string, RunRecord>>();
+  const runsOf = (projectId: string): ReadonlyMap<string, RunRecord> => {
+    const given = runsByProject?.get(projectId);
+    if (given) return given;
+    let built = fallbackRuns.get(projectId);
+    if (!built) {
+      built = new Map(projects.find((other) => other.projectId === projectId)?.runs.map((row) => [row.id, row]) ?? []);
+      fallbackRuns.set(projectId, built);
+    }
+    return built;
+  };
   for (const project of projects) {
     const snap = readProjectAutomationsFromDisk(project.dataDir);
-    const runById = runsByProject?.get(project.projectId) ?? new Map(project.runs.map((run) => [run.id, run]));
+    const runById = runsOf(project.projectId);
     const logsByAuto = new Map<string, AutomationLogRecord[]>();
     for (const log of snap.logs) {
       const list = logsByAuto.get(log.automationId);
@@ -617,13 +641,16 @@ export function buildWorkspaceRoutines(params: {
       const results = new Map<string, RoutineResult>();
       const seenTasks = new Set<string>();
       for (const log of rawLogs) {
-        const run = log.runId ? runById.get(log.runId) : undefined;
+        // A fan-out item's task runs in the project that printed it (spec 2026-12-16 § 5).
+        const elsewhere = log.projectId && log.projectId !== project.projectId ? log.projectId : undefined;
+        const ownRuns = elsewhere ? runsOf(elsewhere) : runById;
+        const run = log.runId ? ownRuns.get(log.runId) : undefined;
         const origin = run?.automation ?? run?.automationTracker ?? run?.automationTrigger;
         if (findAutomationRun && origin && (origin.automationId !== def.id || (log.receiptId && origin.receiptId !== log.receiptId))) continue;
-        const external = !run && log.runId && log.receiptId ? findAutomationRun?.(project.projectId, log) : undefined;
+        const external = !run && !elsewhere && log.runId && log.receiptId ? findAutomationRun?.(project.projectId, log) : undefined;
         const mapped = mapAutomationLogToRoutineRun(
           log,
-          external?.projectId ?? project.projectId,
+          external?.projectId ?? elsewhere ?? project.projectId,
           run ?? external?.run,
           reportMapForProject,
           manager.id,
@@ -636,7 +663,7 @@ export function buildWorkspaceRoutines(params: {
         if (!log.runId || seenTasks.has(log.runId) || !['launched', 'manual', 'catch-up'].includes(log.result)) continue;
         if (origin && (origin.automationId !== def.id || (log.receiptId && origin.receiptId !== log.receiptId))) continue;
         seenTasks.add(log.runId);
-        addWeeklyResults(results, runById, log.runId, nowMs);
+        addWeeklyResults(results, ownRuns, log.runId, nowMs);
       }
 
       const nextRunAt = def.enabled ? (state?.nextRunAt ?? state?.nextCheckAt) : undefined;
@@ -656,12 +683,17 @@ export function buildWorkspaceRoutines(params: {
         ...(def.description !== undefined ? { description: def.description } : {}),
         enabled: def.enabled,
         pausedWithGoal: link?.pausedWithGoal ?? false,
+        createdAt: def.createdAt,
+        ...(def.replacedBy ? { replacedBy: routineIdOf({ kind: 'automation', projectId: def.replacedBy.projectId, automationId: def.replacedBy.automationId }) } : {}),
         trigger: formatAutomationTrigger(def),
         target: {
           kind: 'run-task',
           projectId: project.projectId,
           workflow: def.task.workflow ?? 'quick-task',
           prompt: def.task.prompt,
+          ...(def.prepare ? { prepareMode: def.prepare.agentWhen === 'never' ? 'script' as const : 'script-agent' as const, prepareRun: def.prepare.run, ...(def.prepare.output === 'json' ? { prepareJson: true as const } : {}) } : {}),
+          ...(def.projects && def.projects.length > 1 ? { projectIds: [project.projectId, ...def.projects.filter((other) => other !== project.projectId)] } : {}),
+          ...(scriptNeedsApproval(def.prepare, state?.scriptChange) ? { scriptApprovalRequired: true as const } : {}),
           ...(def.task.runner !== undefined ? { runner: def.task.runner } : {}),
           ...(def.task.model !== undefined ? { model: def.task.model } : {}),
         },
@@ -749,12 +781,31 @@ export function resolveGoalTasks(
     ownByProject.set(ref.projectId, set);
   }
   const routineKeys = new Set(routineTasks.map((task) => `${task.projectId}/${task.runId}`));
+  // A review run for a PR may lack its own `prEnded` stamp even though another run in the same
+  // project already recorded the PR as merged. Reuse that verified merge state when unresolved.
+  const mergedPrByProject = new Map<string, Map<number, string>>();
+  const mergedEndOf = (projectId: string, prNumber: number): string | undefined => {
+    let byNumber = mergedPrByProject.get(projectId);
+    if (!byNumber) {
+      byNumber = new Map();
+      for (const candidate of runsByProject.get(projectId)?.values() ?? []) {
+        if (candidate.prEnded?.state === 'merged') {
+          const existing = byNumber.get(candidate.prEnded.number);
+          if (!existing || candidate.prEnded.at > existing) byNumber.set(candidate.prEnded.number, candidate.prEnded.at);
+        }
+      }
+      mergedPrByProject.set(projectId, byNumber);
+    }
+    return byNumber.get(prNumber);
+  };
   for (const ref of goalRunRefs(goal, routineTasks)) {
     const runs = runsByProject.get(ref.projectId);
     const run = runs?.get(ref.runId);
     if (!run) continue;
     const source = context?.get(ref.projectId);
-    const pr = goalTaskPr(run, source);
+    const rawPr = goalTaskPr(run, source);
+    const mergedAt = rawPr && !rawPr.status ? mergedEndOf(ref.projectId, rawPr.number) : undefined;
+    const pr = rawPr && mergedAt ? { ...rawPr, status: 'merged' as const, endedAt: rawPr.endedAt ?? mergedAt } : rawPr;
     const title = run.titleSummary ?? run.title;
     const taskOutcome = goalChecklistOutcome([title], pr?.number) ? undefined : taskChecklistOutcome(run, pr?.number);
     const branch = goalRunBranch(run, source);
@@ -834,13 +885,14 @@ export function withLandedChecklist(
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
   context?: GoalPrContext,
 ): Goal {
-  const mine = goal.checklist?.mine;
-  if (!mine?.length) return goal;
+  const deduped = dedupeGoalChecklist(goal, runsByProject, context);
+  const mine = deduped.checklist?.mine;
+  if (!mine?.length) return deduped;
   let goalPr: GoalPr | undefined | null = null;
-  const goalPrNow = () => goalPr === null ? (goalPr = goalPrOf(goal, runsByProject, context)) : goalPr;
+  const goalPrNow = () => goalPr === null ? (goalPr = goalPrOf(deduped, runsByProject, context)) : goalPr;
   const next = mine.map((stored) => {
     const item = stored.addedBy === 'manager' && legacyGoalChecklistPrNumber(stored.title) !== undefined
-      ? { ...stored, title: automaticChecklistItemTitle(goal, stored, runsByProject, context), finalRole: 'merge' as const }
+      ? { ...stored, title: automaticChecklistItemTitle(deduped, stored, runsByProject, context), finalRole: 'merge' as const }
       : stored;
     const runs = item.task && runsByProject.get(item.task.projectId);
     const run = item.task && runs?.get(item.task.runId);
@@ -879,12 +931,30 @@ export function withLandedChecklist(
     if (!at) return item;
     return { ...item, done: true, doneAt: at, doneBy: 'landed' as const };
   });
-  return next.some((item, index) => item !== mine[index]) ? { ...goal, checklist: { ...goal.checklist, mine: next } } : goal;
+  return next.some((item, index) => item !== mine[index]) ? { ...deduped, checklist: { ...deduped.checklist, mine: next } } : deduped;
 }
 
 export function mergeRoutineChecklistHistory(items: readonly GoalRoutineItem[] = [], history: readonly GoalRoutineItem[] = []): GoalRoutineItem[] {
   const ids = new Set(items.map((item) => item.id));
-  return [...items, ...history.filter((item) => !ids.has(item.id))];
+  const prKey = (item: GoalRoutineItem) =>
+    item.subject?.kind === 'pr'
+      ? (item.subject.url?.toLowerCase() ?? (item.task ? `${item.task.projectId}#${item.subject.number}` : undefined))
+      : undefined;
+  const seenPrs = new Set(items.flatMap((item) => {
+    const key = prKey(item);
+    return key ? [key] : [];
+  }));
+  return [
+    ...items,
+    ...history.filter((item) => {
+      if (ids.has(item.id)) return false;
+      const key = prKey(item);
+      if (key && seenPrs.has(key)) return false;
+      ids.add(item.id);
+      if (key) seenPrs.add(key);
+      return true;
+    }),
+  ];
 }
 
 /** A row whose card the user skipped is settled, as an answered one is (item-226b11). */
@@ -949,8 +1019,10 @@ export function summarizeGoal(
   const nextRoutineRunAt = goal.status === 'done' || manager.inactive ? undefined : goal.routineRefs.flatMap((ref) => {
     const job = ref.kind === 'manager-job' ? manager.jobs.find((entry) => entry.id === ref.jobId) : undefined;
     if (!job?.enabled) return [];
+    if (jobIsScheduled(job)) return [new Date(scheduledJobDueAt(job, scheduledJobBase(job, manager), Date.now(), localTimeZone())).toISOString()];
     const last = job.lastRunAt ? Date.parse(job.lastRunAt) : NaN;
-    return Number.isFinite(last) ? [new Date(last + job.everyMinutes * 60_000).toISOString()] : [];
+    if (!Number.isFinite(last)) return [];
+    return [new Date(last + job.everyMinutes * 60_000).toISOString()];
   }).sort()[0];
   return {
     ...landed,

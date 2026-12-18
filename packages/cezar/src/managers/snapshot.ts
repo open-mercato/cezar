@@ -351,6 +351,7 @@ async function projectPrs(
           // Absent list = nothing known about mergeability, never "no conflicts".
           ...(reference !== undefined ? { status: reference } : pr.checks === 'failing' ? { status: 'checks-failing' } : {}),
           ...(conflicts ? { mergeable: !conflicts.includes(pr.number) } : {}),
+          ...(pr.pushable !== undefined ? { pushable: pr.pushable } : {}),
         };
       }),
     };

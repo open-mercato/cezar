@@ -2,6 +2,8 @@ import { ChevronLeftIcon, ChevronRightIcon, XIcon } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import type { KeyboardEvent, MouseEvent } from 'react'
 
+import { usePortalContainer } from '@/components/ui/portal-container'
+
 export interface LightboxImage {
   src: string
   alt: string
@@ -20,6 +22,7 @@ export function ImageLightbox({ images, index, onIndexChange, onClose }: {
   onIndexChange?: (index: number) => void
   onClose: () => void
 }) {
+  const portalContainer = usePortalContainer()
   const image = index === null ? undefined : images[index]
   const many = images.length > 1 && onIndexChange !== undefined
   const step = (delta: number) => {
@@ -37,7 +40,7 @@ export function ImageLightbox({ images, index, onIndexChange, onClose }: {
 
   return (
     <DialogPrimitive.Root open={image !== undefined} onOpenChange={(open) => { if (!open) onClose() }}>
-      <DialogPrimitive.Portal>
+      <DialogPrimitive.Portal container={portalContainer}>
         <DialogPrimitive.Overlay className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm" />
         <DialogPrimitive.Content
           data-slot="image-lightbox"

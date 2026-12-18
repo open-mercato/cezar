@@ -41,8 +41,9 @@ export function ManagerCard({
       className={cn('w-full overflow-hidden rounded-xl border bg-card text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', TONE[tone], className)}
     >
       <div data-slot="manager-card-header" className="flex items-center gap-2 border-b border-border px-3.5 py-2.5 font-semibold">
-        {icon}
-        <span className="min-w-0 truncate">{title}</span>
+        {/* The icon keeps its size; a long title truncates instead. */}
+        {icon ? <span data-slot="manager-card-icon" className="flex shrink-0 items-center [&_svg]:shrink-0">{icon}</span> : null}
+        <span className="min-w-0 flex-1 truncate">{title}</span>
         {status ? (
           <span data-slot="manager-card-status" className="ml-auto flex shrink-0 items-center gap-1.5 text-xs font-normal text-muted-foreground">{status}</span>
         ) : null}

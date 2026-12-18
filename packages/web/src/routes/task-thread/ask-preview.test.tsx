@@ -238,7 +238,8 @@ describe('a publishing question shows what it would post', () => {
   })
 
   it('keeps every item by default, and asking for more info decides nothing', () => {
-    mount(PREVIEW)
+    // A review card asks for more through Revise; a plain drafts card keeps Need more info.
+    mount({ ...PREVIEW, kind: 'comment', recommendation: undefined })
     fireEvent.click(screen.getByRole('button', { name: 'Need more info' }))
     expect(send).toHaveBeenLastCalledWith(expect.not.stringContaining('Post items:'))
     cleanup()
@@ -402,7 +403,7 @@ describe('a bare hunk', () => {
 })
 
 describe('a publishing card answers with fixed actions', () => {
-  it('replaces the task-written options with a publish action, discard and the review state, keeping Other…', () => {
+  it('replaces the task-written options with a publish action, discard and the review state, without Other… or Need more info', () => {
     mount(PREVIEW)
     for (const label of ['Comment only, inline (recommended)', 'Approve with inline comments']) {
       expect(screen.queryByRole('button', { name: label })).toBeNull()
@@ -410,7 +411,12 @@ describe('a publishing card answers with fixed actions', () => {
     expect(document.querySelectorAll('[data-slot="ask-choice"]')).toHaveLength(0)
     expect(screen.getByRole('button', { name: 'Comment with 3 comments' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Discard review (post nothing)' }).dataset.slot).toBe('ask-dont-post')
-    expect(screen.getByRole('button', { name: 'Other…' })).toBeTruthy()
+    // The reply field answers in words and Revise asks for more (#2818).
+    expect(screen.queryByRole('button', { name: 'Other…' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Need more info' })).toBeNull()
+    // The header chip gives way to the pull request's own chip.
+    expect(document.querySelector('[data-slot="ask-header"]')).toBeNull()
+    expect(screen.getByRole('link', { name: /pull request/i }).getAttribute('href')).toBe('https://github.com/o/r/pull/466')
     const group = screen.getByRole('radiogroup', { name: 'Review state' })
     expect(within(group).getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['Comment', 'Approve', 'Request changes'])
     // Preset to the recommendation.
@@ -511,13 +517,12 @@ describe('a publishing card answers with fixed actions', () => {
     expect(discard().disabled).toBe(false)
   })
 
-  it('sends an Other reply without a review posting selection', () => {
-    mount(preview)
-    fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
+  it('an Other reply on a plain drafts card carries the drafts it keeps', () => {
+    mount({ ...preview, kind: 'comment', recommendation: undefined })
     fireEvent.click(screen.getByRole('button', { name: 'Other…' }))
     fireEvent.change(screen.getByRole('textbox', { name: /Your own answer/ }), { target: { value: 'Hold this until tomorrow.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
-    expect(send).toHaveBeenCalledExactlyOnceWith('466 POST: Hold this until tomorrow.')
+    expect(send).toHaveBeenCalledExactlyOnceWith('466 POST: Hold this until tomorrow.\nPost items: first, second')
   })
 
   it('does not count the preview description or a blank body as selected review content', () => {

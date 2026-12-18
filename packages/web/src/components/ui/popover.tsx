@@ -12,6 +12,7 @@ import {
   type PopoverSide,
 } from "@/lib/popover-placement"
 import { cn } from "@/lib/utils"
+import { usePortalContainer } from "@/components/ui/portal-container"
 
 type Padding = NonNullable<React.ComponentProps<typeof PopoverPrimitive.Content>["collisionPadding"]>
 
@@ -188,7 +189,7 @@ function PopoverContent({
   const room = placement?.maxHeight ?? null
   const clamp = room !== null && room < natural ? { maxHeight: room, overflowY: "auto" as const } : null
   return (
-    <PopoverPrimitive.Portal>
+    <PopoverPrimitive.Portal container={usePortalContainer()}>
       <PopoverPrimitive.Content
         data-slot="popover-content"
         ref={composed}

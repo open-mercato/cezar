@@ -127,3 +127,27 @@ describe('GoalColorPicker', () => {
     }
   })
 })
+
+describe('GoalColorPicker on a goal with a routine (variant C)', () => {
+  afterEach(() => cleanup())
+
+  it('jumps to the routine instead of opening colors; the goal menu opens the colors here', () => {
+    const onJump = vi.fn()
+    const { rerender } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <GoalColorPicker managerId="m1" goalId="g1" kind="ongoing" color={undefined} routine={{ label: 'Runs every hour · next 14:00', onJump }} open={false} />
+      </QueryClientProvider>,
+    )
+    const jump = screen.getByRole('button', { name: /Show its routine/ })
+    expect(jump.getAttribute('title')).toBe('Runs every hour · next 14:00')
+    fireEvent.click(jump)
+    expect(onJump).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('radiogroup', { name: 'Goal color' })).toBeNull()
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <GoalColorPicker managerId="m1" goalId="g1" kind="ongoing" color={undefined} routine={{ label: 'Runs every hour', onJump }} open />
+      </QueryClientProvider>,
+    )
+    expect(screen.getByRole('radiogroup', { name: 'Goal color' })).toBeTruthy()
+  })
+})

@@ -43,7 +43,7 @@ describe('Now decision destinations', () => {
 
   it('opens a workspace message in its goal, else the workspace', () => {
     const message = item({ kind: 'message', key: 'message:delivery:m9', questionKey: undefined })
-    expect(nowItemHref(message)).toBe('/ws/delivery')
+    expect(nowItemHref(message)).toBe('/ws/delivery/chat')
     expect(nowItemHref({ ...message, goalId: 'ship-checkout' }, true)).toBe('/ws/delivery/goals/ship-checkout')
   })
 

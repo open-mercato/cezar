@@ -25,6 +25,7 @@ import {
   cardedTasks,
   checkFailureCause,
   everyLabel,
+  jobCadenceLabel,
   lastCheckResult,
   managerRailSummary,
   needsYouCount,
@@ -397,6 +398,8 @@ describe('the screen around the chat', () => {
     expect(everyLabel(60)).toBe('hourly')
     expect(everyLabel(120)).toBe('every 2 hours')
     expect(everyLabel(1440)).toBe('daily')
+    expect(jobCadenceLabel({ everyMinutes: 60 })).toBe('hourly')
+    expect(jobCadenceLabel({ everyMinutes: 60, schedules: [{ type: 'cron', expr: '30 8 * * 1' }], timeZone: 'Europe/Lisbon' })).toBe('Mondays at 08:30 (Europe/Lisbon)')
   })
 
   it('lists the tasks the replies carded, newest first and once each', () => {
@@ -422,6 +425,14 @@ describe('the screen around the chat', () => {
 
 describe('parseInlineReferences', () => {
   const projects = [{ id: 'alpha', repoUrl: 'https://github.com/o/alpha' }, { id: 'beta' }]
+
+  it('still chips a number inside markdown link syntax, since card text is plain', () => {
+    expect(parseInlineReferences('See [PR #12](https://example.com/pull/12)', [{ id: 'alpha' }])).toEqual([
+      { kind: 'text', text: 'See [PR ' },
+      { kind: 'pr', projectId: 'alpha', number: 12 },
+      { kind: 'text', text: '](https://example.com/pull/12)' },
+    ])
+  })
 
   it('splits markers out of plain text', () => {
     expect(parseInlineReferences('Assess [[pr:alpha/2897]] for [[task:beta/run-1]].', projects)).toEqual([

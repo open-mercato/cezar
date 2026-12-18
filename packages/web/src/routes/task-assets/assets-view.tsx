@@ -32,6 +32,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { useEnterInsertsNewline } from '@/lib/enter-key'
 import { shortAge } from '@/lib/format'
 import { useNavigate } from '@/lib/project-router'
 import { holdSidebarRail } from '@/lib/sidebar-rail'
@@ -105,6 +106,8 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
   const commentable = run !== undefined && current?.kind === 'html' && viewing === undefined
   const [commenting, setCommenting] = useState<{ name: string } | null>(null)
   const commentMode = commentable && commenting?.name === current?.name
+  // Touch-primary (a phone): no Esc key and no click, so the hint says tap and offers a Done.
+  const touch = useEnterInsertsNewline()
   const setCommentMode = useCallback(
     (on: boolean) => setCommenting(on && current ? { name: current.name } : null),
     [current],
@@ -275,7 +278,24 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
             active={commentMode}
             onActiveChange={setCommentMode}
           />
-          {commentMode ? (
+          {commentMode && touch ? (
+            <div
+              data-slot="assets-comment-hint"
+              className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-background/95 py-1 pr-1 pl-3 text-label whitespace-nowrap text-muted-foreground shadow-sm"
+            >
+              Tap an element to comment
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-action="assets-comment-done"
+                className="h-8 rounded-full px-3"
+                onClick={() => setCommentMode(false)}
+              >
+                Done
+              </Button>
+            </div>
+          ) : commentMode ? (
             <p
               data-slot="assets-comment-hint"
               className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-background/95 px-3 py-1 text-label whitespace-nowrap text-muted-foreground shadow-sm"

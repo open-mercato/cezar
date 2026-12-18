@@ -11,7 +11,7 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
-import { MERGE_PROPOSALS_OFF_RESULT, askReplaces, isReviewPreview, newerAskCardId, reviewCardMatchesGoal, supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { MERGE_PROPOSALS_OFF_RESULT, askReplaces, isReviewPreview, newerAskCardId, reviewCardMatchesGoal, supersededAskIds, type AttachmentEntry, type GoalChecklist, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 import { Link } from 'react-router'
 
 import { isRereviewingAskId, rereviewingQuestionKeys, syncRereviewAgainstOpen, useRereviewTick } from '@/routes/task-thread/publish-revise'
@@ -36,7 +36,9 @@ const heldReview = (message: Assistant, settling: ReadonlySet<string>): boolean 
   if (!receipt || message.reviewPublishAdvanced === true) return false
   return receipt.status === 'posting' || receipt.status === 'failed' || settling.has(message.id)
 }
-const pendingAction = (message: ManagerMessage): message is Action => message.kind === 'action' && message.status === 'pending'
+// A merge being run keeps its card in the reply line, so the click is never silent (#2760).
+const pendingAction = (message: ManagerMessage): message is Action => message.kind === 'action'
+  && (message.status === 'pending' || (message.status === 'running' && message.action.type === 'merge-pr'))
 
 /** A later card with a preview, about the same drafting task: the re-ask the blind card asked for. */
 function reasksWithDrafts(newer: Decision, older: Assistant): boolean {
@@ -48,14 +50,30 @@ function reasksWithDrafts(newer: Decision, older: Assistant): boolean {
   return was !== undefined && now !== undefined && was.projectId === now.projectId && was.runId === now.runId
 }
 
+function goalPrKeys(tasks: readonly GoalTask[], checklist?: GoalChecklist): Set<string> {
+  const prs = new Set(tasks.flatMap((task) => (task.prNumber ? [`${task.projectId}#${task.prNumber}`] : [])))
+  for (const item of checklist?.mine ?? []) {
+    if (item.fixedIn?.goalPr) prs.add(`${item.fixedIn.goalPr.projectId}#${item.fixedIn.goalPr.number}`)
+  }
+  return prs
+}
+
+function mergeMatchesGoal(action: Extract<Action['action'], { type: 'merge-pr' }>, prs: ReadonlySet<string>, goalId?: string): boolean {
+  if (action.goalId) return goalId !== undefined && action.goalId === goalId
+  return prs.has(`${action.projectId}#${action.number}`)
+}
+
 /**
  * What waits on the user in this goal, oldest first (prototype `openDecs`): the goal's own open
  * questions and approvals, plus the workspace's that name one of its tasks or pull requests.
  * Until the engine files decisions under goals, that naming is the link [nv-goal-decisions].
  */
-export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], workspaceMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string, settling: ReadonlySet<string> = NONE): Decision[] {
-  const prs = new Set(tasks.flatMap((task) => (task.prNumber ? [`${task.projectId}#${task.prNumber}`] : [])))
-  const prNumbers = new Set(tasks.flatMap((task) => (task.prNumber ? [task.prNumber] : [])))
+export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], workspaceMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string, settling: ReadonlySet<string> = NONE, checklist?: GoalChecklist): Decision[] {
+  const prs = goalPrKeys(tasks, checklist)
+  const prNumbers = new Set([
+    ...tasks.flatMap((task) => (task.prNumber ? [task.prNumber] : [])),
+    ...(checklist?.mine ?? []).flatMap((item) => (item.fixedIn?.goalPr ? [item.fixedIn.goalPr.number] : [])),
+  ])
   const runs = new Set(tasks.map((task) => `${task.projectId}/${task.runId}`))
   const workspace = new Map<string, ManagerMessage>()
   for (const message of workspaceMessages) workspace.set(message.id, message)
@@ -63,9 +81,10 @@ export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: re
   const superseded = supersededAskIds(all)
   const mine = (message: ManagerMessage): message is Decision => {
     if (pendingAction(message)) {
-      // A split or a handoff names the goal it was raised in.
+      // A split, handoff or goal cleanup names the goal it was raised in.
       if (message.action.type === 'split' || message.action.type === 'handoff') return message.action.goalId === goalId
-      return message.action.type === 'merge-pr' && prs.has(`${message.action.projectId}#${message.action.number}`)
+      if (message.action.type === 'cleanup-goals') return message.action.goalId === goalId || message.action.targetGoalId === goalId
+      return message.action.type === 'merge-pr' && mergeMatchesGoal(message.action, prs, goalId)
     }
     if (message.kind !== 'assistant' || !heldReview(message, settling) && (!openAsk(message) || superseded.has(message.id))) return false
     if (message.reviewPublishReceipt || isReviewPreview(message.ask?.preview) || (message.ask && publishesBlind(message.ask))) {
@@ -111,7 +130,7 @@ export function decisionSuccessor(goalMessages: readonly ManagerMessage[], works
 /** How far the workspace chat read has come. */
 export type WorkspaceChatRead = { isPending: boolean; isFetching: boolean; isFetchedAfterMount: boolean; refetch: () => Promise<unknown> }
 
-export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string): { decisions: Decision[]; merges: MergeAction[]; withdrawn: ReadonlySet<string>; successor: (id: string) => string | undefined; workspaceChat?: WorkspaceChatRead } {
+export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string, checklist?: GoalChecklist): { decisions: Decision[]; merges: MergeAction[]; withdrawn: ReadonlySet<string>; successor: (id: string) => string | undefined; workspaceChat?: WorkspaceChatRead } {
   const chat = useManagerChat(manager.id)
   const pending = useQuery({
     queryKey: managerKeys.approvals(manager.id),
@@ -138,11 +157,11 @@ export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTa
       if (message.kind === 'assistant' && message.reviewPublishReceipt?.status === 'posting') settling.current.add(message.id)
     }
     const withdrawn = new Set(workspace.flatMap((message) => (isMergeAction(message) && message.result === MERGE_PROPOSALS_OFF_RESULT ? [message.id] : [])))
-    const decisions = selectGoalDecisions(tasks, goalMessages, workspace, mergeStyle, goalId, settling.current)
+    const decisions = selectGoalDecisions(tasks, goalMessages, workspace, mergeStyle, goalId, settling.current, checklist)
       .filter((decision) => decision.kind !== 'assistant' || !isRereviewingAskId(decision.ask?.id ?? decision.id, decision.ask?.preview))
     const successor = (id: string) => decisionSuccessor(goalMessages, workspace, decisions, id)
-    return { decisions, merges: selectGoalMerges(tasks, workspace), withdrawn, successor }
-  }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId, draftsAsked, rereviewTick])
+    return { decisions, merges: selectGoalMerges(tasks, workspace, goalId, checklist), withdrawn, successor }
+  }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId, checklist, draftsAsked, rereviewTick])
   const { isPending, isFetching, isFetchedAfterMount, refetch } = chat
   // The workspace chat may hold a goal's card: a page opening one waits for this read too (item-845533).
   const workspaceChat = useMemo(() => ({ isPending, isFetching, isFetchedAfterMount, refetch }), [isPending, isFetching, isFetchedAfterMount, refetch])
@@ -167,11 +186,11 @@ const isMergeAction = (message: ManagerMessage): message is MergeAction => messa
  * Every merge card about one of the goal's pull requests, whatever its state: a pending one is the
  * Propose merge question (or, with proposals off, a "Ready to merge" line); a settled one, its outcome.
  */
-export function selectGoalMerges(tasks: readonly GoalTask[], workspaceMessages: readonly ManagerMessage[]): MergeAction[] {
-  const prs = new Set(tasks.flatMap((task) => (task.prNumber ? [`${task.projectId}#${task.prNumber}`] : [])))
+export function selectGoalMerges(tasks: readonly GoalTask[], workspaceMessages: readonly ManagerMessage[], goalId?: string, checklist?: GoalChecklist): MergeAction[] {
+  const prs = goalPrKeys(tasks, checklist)
   const byId = new Map<string, MergeAction>()
   for (const message of workspaceMessages) {
-    if (!isMergeAction(message) || !prs.has(`${message.action.projectId}#${message.action.number}`)) continue
+    if (!isMergeAction(message) || !mergeMatchesGoal(message.action, prs, goalId)) continue
     // Withdrawn by switching merge proposals off: it leaves no trace in the goal.
     if (message.result === MERGE_PROPOSALS_OFF_RESULT) { byId.delete(message.id); continue }
     // The chat and the approvals list may both hold it: the later read wins (it carries the status).
@@ -183,7 +202,7 @@ export function selectGoalMerges(tasks: readonly GoalTask[], workspaceMessages: 
 type SplitAction = Action & { action: Extract<Action['action'], { type: 'split' }> }
 export const isSplitDecision = (message: ManagerMessage): message is SplitAction => message.kind === 'action' && message.action.type === 'split'
 
-const MERGE_OUTCOME: Partial<Record<Action['status'], string>> = { done: 'Merged', rejected: 'You chose not to merge', running: 'Merging' }
+const MERGE_OUTCOME: Partial<Record<Action['status'], string>> = { rejected: 'You chose not to merge', running: 'Merging' }
 
 /**
  * A merge card's quiet line in the stream: its outcome once settled, or, with merge proposals off,
@@ -194,8 +213,10 @@ export function MergeLine({ decision, task, settingsHref }: { decision: MergeAct
   const chip = <ReferenceChip reference={{ kind: 'PR', number, ...(task?.prUrl ? { url: task.prUrl } : {}) }} taskTitle={title ?? `#${number}`} projectId={projectId} />
   const pending = decision.status === 'pending'
   const queued = decision.mergeOutcome === 'queued'
+  // The chip already says "#7": a done line reads "Merged automatically", "Merged (bypassed …)" (#2763).
+  const merged = decision.status === 'done' ? `Merged${decision.result?.replace(/^Merged #\d+/, '') ?? ''}` : undefined
   const text = pending ? 'Ready to merge' : queued ? 'Queued to merge'
-    : decision.mergeOutcome === 'already-merged' ? 'Already merged' : MERGE_OUTCOME[decision.status] ?? decision.result ?? 'Closed'
+    : decision.mergeOutcome === 'already-merged' ? 'Already merged' : merged ?? MERGE_OUTCOME[decision.status] ?? decision.result ?? 'Closed'
   return (
     <p data-slot={pending ? 'goal-merge-ready' : 'goal-merge-outcome'} data-decision={decision.id} className="flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
       {pending || queued ? <GitMergeIcon aria-hidden="true" className="size-3.5" /> : decision.status === 'done' || decision.mergeOutcome === 'already-merged' ? <CheckCircle2Icon aria-hidden="true" className="size-3.5 text-success" /> : <XIcon aria-hidden="true" className="size-3.5" />}
@@ -203,6 +224,7 @@ export function MergeLine({ decision, task, settingsHref }: { decision: MergeAct
       <span className={pending ? 'text-foreground' : undefined}>{text}</span>
       {pending ? <span>· merge proposals are off in <Link to={settingsHref} className="underline underline-offset-2 hover:text-foreground">settings</Link></span> : null}
       {decision.status === 'failed' && decision.result ? <span>· {decision.result}</span> : null}
+      {pending && decision.mergeError ? <span data-slot="goal-merge-error-line" className="text-danger">· {decision.mergeError.reason}</span> : null}
     </p>
   )
 }

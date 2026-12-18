@@ -16,6 +16,7 @@ export const REGENERABLE_OUTPUT_DIRS: ReadonlySet<string> = new Set([
   '.turbo', '.vite', '.cache', '.parcel-cache', '.eslintcache',
   '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.gradle', 'target',
   'ms-playwright', '.playwright',
+  '.build', 'DerivedData', // SwiftPM and Xcode (#842)
 ]);
 
 /** Installed dependencies: regenerable by an install, but slimmed only when a re-clone is cheap. */

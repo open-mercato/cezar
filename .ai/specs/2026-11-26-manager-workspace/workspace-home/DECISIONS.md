@@ -1,5 +1,21 @@
 # Workspace home — decisions
 
+## Round 3 (2026-12-11): the workspace home is removed
+
+The user: "remove this screen from workspace, leave only open manager chat instead."
+
+- **Opening a workspace shows its manager chat**, on desktop and phone. The home page is gone: the Today
+  line (changes since you last looked, Mark as seen), its "What do you want done?" box and the
+  "N questions waiting · open" link, and the phone's home (Questions entry, activity, recent goals).
+- `/ws/:id` stays a working URL: it redirects to `/ws/:id/chat`, search and hash kept. Every link that
+  led to the home (sidebar rows, the phone's Workspaces list and tab, the palette, back links, deep links,
+  onboarding, merges) goes to the chat directly. The sub-page crumb reads "‹ Chat · Routines".
+- The desktop chat carries the workspace's header actions (⋯ menu, settings); its way back is Workspaces.
+- A workspace id with no manager behind it shows a calm empty state with *Open a workspace* and
+  *New workspace*, never a blank page.
+- The Do something composer and its next-action box (Round 2) stay in the ＋ modal, unchanged.
+
+
 ## Round 2 (2026-12-06, after trying it on the phone)
 
 The user, from a phone screenshot: "Remove this from manager view. It meant to be additionally added to

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { goalDetailResponseSchema, goalListResponseSchema, goalReviewReceiptResponseSchema, MANAGER_TURN_TOKEN_HEADER, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { chatMessageLocationSchema, goalDetailResponseSchema, goalListResponseSchema, goalReviewReceiptResponseSchema, MANAGER_TURN_TOKEN_HEADER, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
 import type { AgentRunner, AgentRunSpec } from '../core/agent-runner.ts';
 import { ManagerEngine } from '../managers/engine.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
@@ -26,6 +26,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
   let goalsStore: GoalsStore;
   let automationEnabled: Record<string, boolean>;
   let app: ReturnType<typeof goalsRoutinesRoutes>;
+  let baseDeps: GoalsRoutesDeps;
   const goalWriteRefusal = vi.fn<GoalsRoutesDeps['goalWriteRefusal']>();
   const projectSources = vi.fn<GoalsRoutesDeps['projectSources']>();
   const deliverReview = vi.fn<NonNullable<ReviewPublishDeps['deliver']>>();
@@ -94,7 +95,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     deliverReview.mockReset().mockResolvedValue(undefined);
     reviewEvidence.mockReset().mockResolvedValue({});
     projectSources.mockReset().mockResolvedValue([{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }]);
-    app = goalsRoutinesRoutes({
+    baseDeps = {
       requireManagers: async (_c, next) => {
         await next();
       },
@@ -126,6 +127,30 @@ describe('goalsRoutinesRoutes HTTP API', () => {
         verify: async (_receipt, url) => url,
       }),
       now: () => new Date('2026-12-01T12:00:00.000Z'),
+    };
+    app = goalsRoutinesRoutes(baseDeps);
+  });
+
+  describe('routines across projects (spec 2026-12-16-multi-project-automations)', () => {
+    it('refuses Combine in a read-only watch turn before combining anything', async () => {
+      const combineRoutines = vi.fn<NonNullable<GoalsRoutesDeps['combineRoutines']>>();
+      app = goalsRoutinesRoutes({ ...baseDeps, combineRoutines });
+      const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+      goalWriteRefusal.mockReturnValueOnce({ error: 'a watch check is read-only', status: 409 });
+      const refused = await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines/combine`, { method: 'POST', body: { routineIds: ['automation:p1:a1', 'automation:p2:b1'], script: 'template' }, token: 'watch-token' });
+      expect(refused).toEqual({ status: 409, body: { error: 'a watch check is read-only' } });
+      expect(combineRoutines).not.toHaveBeenCalled();
+    });
+
+    it('makes the goal the report target when a project routine is filed under it', async () => {
+      const routineLinked = vi.fn<NonNullable<GoalsRoutesDeps['routineLinked']>>(async () => {});
+      app = goalsRoutinesRoutes({ ...baseDeps, routineLinked });
+      const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+      const linked = await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines`, { method: 'POST', body: { kind: 'automation', projectId: 'p1', automationId: 'a1' } });
+      expect(linked.status).toBe(200);
+      expect(routineLinked).toHaveBeenCalledWith('m1', 'p1', 'a1');
+      await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines`, { method: 'POST', body: { kind: 'manager-job', jobId: 'j1' } });
+      expect(routineLinked).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1213,5 +1238,29 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     });
     expect(unknownProjectTask.status).toBe(403);
     expect(goalsStore.get('m1', goal.id)?.taskRefs).toEqual([]);
+  });
+
+  it('loads a chat message by id from a goal thread or the workspace chat', async () => {
+    const at = '2026-12-01T12:00:00.000Z';
+    const goal = goalsStore.create('m1', { title: 'Checkout notes' }, at);
+    const other = goalsStore.create('m1', { title: 'Billing notes' }, at);
+    const user = (id: string, seq: number, text: string): ManagerMessage => ({ id, seq, at, kind: 'user', text });
+    goalsStore.persistMessage('m1', goal.id, user('raised-here', 4, 'The totals drift on retry'));
+    goalsStore.persistMessage('m1', other.id, user('raised-there', 1, 'Round the invoice'));
+    managerStore.persistMessage('m1', user('raised-workspace', 2, 'File this on the workspace chat'));
+
+    const here = await jsonReq('/workspace/managers/m1/chat-messages/raised-here');
+    expect(here.status).toBe(200);
+    expect(chatMessageLocationSchema.parse(here.body)).toMatchObject({
+      message: { id: 'raised-here', text: 'The totals drift on retry' },
+      thread: { kind: 'goal', goalId: goal.id },
+    });
+    const there = await jsonReq('/workspace/managers/m1/chat-messages/raised-there');
+    expect(chatMessageLocationSchema.parse(there.body).thread).toEqual({ kind: 'goal', goalId: other.id });
+    const workspace = await jsonReq('/workspace/managers/m1/chat-messages/raised-workspace');
+    expect(chatMessageLocationSchema.parse(workspace.body).thread).toEqual({ kind: 'workspace' });
+    expect((await jsonReq('/workspace/managers/m1/chat-messages/missing-message')).status).toBe(404);
+    expect((await jsonReq('/workspace/managers/m1/chat-messages/missing-message')).body).toEqual({ error: 'message not found' });
+    expect((await jsonReq('/workspace/managers/nobody/chat-messages/raised-here')).status).toBe(404);
   });
 });
