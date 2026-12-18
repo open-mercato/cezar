@@ -100,13 +100,53 @@ textarea{width:100%;background:var(--raised);border:1px solid var(--border);bord
 .demo{border:1px dashed var(--soft);border-radius:6px;background:none;color:var(--soft);padding:2px 8px;font-size:11px}
 .kv{display:grid;grid-template-columns:120px 1fr;gap:4px 10px;font-size:12px}.kv span{color:var(--soft)}
 label.check{display:flex;gap:8px;align-items:flex-start;margin-top:10px;color:var(--muted)}
+.shell{display:grid;grid-template-columns:232px minmax(0,1fr) 340px;height:calc(100vh - 49px)}
+.shell.nopanel{grid-template-columns:232px minmax(0,1fr)}
+.sbar{border-right:1px solid var(--border);padding:12px 8px;overflow:auto;background:var(--panel)}
+.sbar .lbl{font-size:11px;color:var(--soft);margin:4px 8px 6px}
+.ws{display:flex;gap:8px;align-items:center;padding:6px 8px;border-radius:8px;color:var(--muted)}
+.ws.on{background:var(--chip);color:var(--fg);font-weight:500}
+.ws i{width:14px;height:14px;border-radius:50%;background:#4b9bff;flex:none}
+.tree{margin:2px 0 6px 15px;border-left:1px solid var(--border);padding-left:6px}
+.nav .amber{float:right;color:var(--warn);font-size:11px}
+.adot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--warn);margin-left:6px;vertical-align:middle}
+.center{display:flex;flex-direction:column;min-width:0;min-height:0}
+.thread{flex:1;overflow:auto;padding:22px 24px}
+.thread .inner{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+.composer{padding:8px 24px 16px}.composer .inner{max-width:760px;margin:0 auto;display:flex;gap:8px;border:1px solid var(--border);border-radius:14px;padding:8px 10px;background:var(--raised)}
+.composer input{flex:1;background:none;border:0;color:var(--fg);outline:none;font:inherit}
+.gpanel{border-left:1px solid var(--border);display:flex;flex-direction:column;min-height:0;background:var(--panel)}
+.gpanel .scroll{flex:1;overflow:auto;padding:12px 16px;min-height:120px}
+.gpanel .dock{max-height:62%;overflow:auto;border-top:1px solid var(--border);padding:8px 12px}
+.gpanel .foot{border-top:1px solid var(--border);padding:8px 16px;color:var(--muted)}
+.sec{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--soft);margin:4px 0 8px}.sec b{color:var(--fg);font-weight:500}
+.citem{display:flex;gap:8px;align-items:center;padding:4px 0}
+.citem .box{width:14px;height:14px;border:1px solid var(--soft);border-radius:4px;font-size:10px;display:flex;align-items:center;justify-content:center;flex:none}
+.citem .box.done{background:var(--ok);border-color:var(--ok);color:#fff}
+.rcard{border:1px solid var(--border);border-radius:12px;padding:9px 11px;margin-bottom:8px;cursor:pointer;background:var(--panel)}
+.rcard:hover{border-color:var(--soft)}.rcard.on{border-color:var(--primary)}
+.rcard .t{display:flex;align-items:center;gap:8px}.rcard .t b{font-weight:500;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.state{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted);margin:3px 0 1px}.state i{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.state.warn i{background:var(--warn)}.state.danger i{background:var(--danger)}
+.runbtn{border:1px solid var(--border);background:none;border-radius:99px;padding:1px 9px;font-size:12px;margin-top:6px;color:var(--muted)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.sheet{position:fixed;top:49px;right:0;bottom:0;width:min(640px,62vw);background:var(--panel);border-left:1px solid var(--border);overflow:auto;padding:18px 22px 40px;z-index:8;box-shadow:-16px 0 32px rgba(0,0,0,.3)}
+.sheet .diff{grid-template-columns:1fr}
+.eyebrow{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--soft)}
+.chip{display:inline-block;border:1px solid var(--border);border-radius:99px;padding:1px 10px;background:var(--raised)}
+.sent{line-height:2.2;font-size:14px;margin:10px 0}.sent .arrow{color:var(--soft);margin:0 5px}
+.toggle{display:inline-block;width:32px;height:18px;border-radius:99px;background:var(--primary);position:relative}.toggle::after{content:"";position:absolute;right:2px;top:2px;width:14px;height:14px;border-radius:50%;background:#fff}
+.toggle.off{background:var(--chip)}.toggle.off::after{right:auto;left:2px}
+.costbox{border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin:14px 0 4px}
+.costbox.attn{border-color:var(--primary)}
+.thread .banner{margin:0 0 4px}
 </style>
 </head>
 <body>
 <div id="app"></div>
 <script>
 /* Synthetic data only. Prototype for .ai/specs/2026-12-18-automation-to-script.md */
-const KEY = 'cez-proto-automation-to-script:v1'
+const KEY = 'cez-proto-automation-to-script:v2'
 const GOALS = [
   { id: 'g1', name: 'Keep dependencies healthy' },
   { id: 'g2', name: 'Release hygiene' },
@@ -208,7 +248,7 @@ function fresh() {
     r[x.id] = { status:'agent', dismissed:false, replay:null, after:[], fail:[], useGate:false, model:false, note:'', revised:0, approved:false, landed:false, revertedSaved:0 }
     if (x.appliedDaysAgo) Object.assign(r[x.id], { status:'applied', approved:true, landed:true, appliedAt:Date.now() - x.appliedDaysAgo * 864e5, after:[...x.seedAfter], fail:x.seedFail ? [...x.seedFail] : x.seedAfter.map(() => 0) })
   }
-  return { variant:'A', page:'goal', goal:'g1', sel:'r1', tab:'cost', r, chat:{ g1:[], g2:[] }, modal:null, theme:'system' }
+  return { variant:'A', view:'goal', goal:'g1', sheet:null, r, chat:{ g1:[], g2:[] }, modal:null, theme:'system' }
 }
 let S
 try { S = JSON.parse(localStorage.getItem(KEY)) } catch {}
@@ -289,18 +329,12 @@ function kindLine(x) {
   if (s.status === 'applied') what = CHOICE[effChoice(x)]
   return `${esc(x.when)} · ${what}${x.projects.length > 1 ? ` · ${x.projects.length} projects` : ''}`
 }
-function routineRow(x, selectable) {
-  const s = st(x.id)
-  return `<div class="row" ${selectable ? `aria-selected="${S.sel === x.id}" data-act="select" data-id="${x.id}"` : ''}>
-    <div class="t"><span class="soft">↻</span><b>${esc(x.name)}</b>${menuBtn(x)}</div>
-    <div class="meta">${kindLine(x)} · ${k(weekTokens(x))} tokens/wk</div>${rowHint(x)}</div>`
-}
 function menuBtn(x) {
   const open = menu === x.id
   const s = st(x.id)
   const label = x.kind === 'github' ? 'Make the prompt cheaper' : 'Make cheaper'
   const items = []
-  if (s.status === 'agent' || s.status === 'reverted') items.push(`<button data-act="${S.variant === 'B' ? 'convert-chat' : 'convert'}" data-id="${x.id}">${label}</button>`)
+  if (s.status === 'agent' || s.status === 'reverted') items.push(`<button data-act="convert" data-id="${x.id}">${label}</button>`)
   if (s.status === 'applied') items.push(`<button data-act="revert" data-id="${x.id}">Revert to agent version</button>`)
   items.push(`<button data-act="noop">Edit what runs</button><button data-act="noop">Open in Routines</button>`)
   return `<span class="menu"><button class="icon" aria-label="More" data-act="menu" data-id="${x.id}">⋯</button>${open ? `<div class="menu-pop">${items.join('')}</div>` : ''}</span>`
@@ -385,34 +419,90 @@ function costPanel(x) {
   return `${s.status === 'reverted' ? `<div class="banner">Back on the agent version. While converted it saved ~${k(s.revertedSaved)} tokens. The converted version is kept in the routine's history.</div>` : ''}
     <div class="stats"><div><span>Tokens this week</span><b class="big">${k(weekTokens(x))}</b></div><div><span>Per run</span><b class="big">${k(x.p.now)}</b></div>${ns !== null ? `<div><span>Found nothing to do</span><b class="big">${ns} %</b></div>` : ''}</div>
     <p>${x.kind === 'github' ? 'Issue polls cannot run a script yet. A converter can still cut the prompt.' : 'A converter task reads the last runs and proposes a cheaper version: a script, a script that checks first, or a slimmer prompt. Nothing changes until you apply it.'}</p>
-    <div class="actions"><button class="btn primary" data-act="convert" data-id="${x.id}">${x.kind === 'github' ? 'Make the prompt cheaper' : 'Make cheaper'}</button><span class="meta">One-time cost ≈ ${k(x.p.converter)} tokens</span></div>
-    <details><summary>Recent runs</summary><table><tbody>${x.runs.map((r) => `<tr><td>${esc(r[0])}</td><td>${ACT[r[1]]}<div class="soft">${esc(r[3] || '')}</div></td><td class="num">${r[2]} k</td></tr>`).join('')}</tbody></table><div class="meta">Commands seen: ${x.commands.map(esc).join(' · ')}</div></details>`
+    <div class="actions"><button class="btn primary" data-act="convert" data-id="${x.id}">${x.kind === 'github' ? 'Make the prompt cheaper' : 'Make cheaper'}</button><span class="meta">One-time cost ≈ ${k(x.p.converter)} tokens</span></div>`
 }
 
-/* ---------- variants ---------- */
-function goalList() {
-  const g = GOALS.find((g) => g.id === S.goal)
-  const list = g ? R.filter((x) => x.goal === g.id) : R
-  return { g, list }
+/* ---------- the real shell: sidebar · goal chat · goal panel · routine sheet ---------- */
+const THREAD = {
+  g1: [['user', 'Keep our dependencies current in web-app, api and worker: a nightly audit, weekly upgrades, and a short morning digest.'], ['mgr', 'Set up four routines for this goal: the nightly audit, outdated packages per repo, the morning digest and the license header check. Failures land here.'], ['mgr', 'This week outdated packages opened 3 pull requests: router 7, validator 4 and queue client 3. Two are green, one waits on a test fix.']],
+  g2: [['user', 'Keep releases tidy: a changelog draft every Friday, old branches cleaned up, flaky tests tracked.'], ['mgr', 'Five routines run for this goal. Release notes sync runs as a script since last week.'], ['mgr', 'Friday’s changelog draft is open as a pull request with 14 entries.']],
 }
-function variantA() {
-  const { g, list } = goalList()
-  if (S.view === 'routine' && BY[S.sel]) return routinePage(BY[S.sel], g)
-  return `<div class="cols"><div><h1>${g ? esc(g.name) : 'Routines'}</h1><p class="sub">${g ? 'Goal panel · Routines section (as today, plus one status line per row)' : 'Workspace · Routines page (as today)'}</p>${list.map((x) => routineRow(x, true)).join('')}
-    <p class="meta" style="margin-top:12px">Click a routine to open its page. ⋯ › Make cheaper opens the same page and starts the converter.</p></div>
-    <div class="card soft" style="min-height:300px;display:flex;align-items:center;justify-content:center;text-align:center">${g ? 'Goal chat, tasks and notes<br>(unchanged, not part of this prototype)' : 'Routine list (unchanged)'}</div></div>`
+const CHECKLIST = {
+  g1: [['Upgrade router to 7', 'PR open', false], ['Upgrade validator to 4', 'merged', true], ['No open high advisories', 'this week', true]],
+  g2: [['Changelog for the next release', 'draft PR', false], ['Fix the flaky upload retry test', 'issue open', false], ['Delete merged branches older than 30 days', 'weekly', true]],
 }
-function routinePage(x, g) {
+const needsYou = (x) => { const s = st(x.id); return ['proposal', 'approve', 'waitfile'].includes(s.status) || (s.status === 'applied' && x.failing && s.fail.slice(-3).every(Boolean)) }
+function stateLine(x) {
   const s = st(x.id)
-  const pending = ['proposal', 'approve', 'waitfile', 'analysing'].includes(s.status)
-  const runsTable = `<table><tbody>${x.runs.map((r) => `<tr><td>${esc(r[0])}</td><td>${ACT[r[1]]}<div class="soft">${esc(r[3] || '')}</div></td><td class="num">${r[2]} k</td></tr>`).join('') || '<tr><td class="meta">Runs since conversion are in Cost above.</td></tr>'}</tbody></table>`
-  return `<div style="max-width:980px"><div class="meta" style="margin-bottom:10px"><button class="link" data-act="back">← ${g ? esc(g.name) : 'Routines'}</button> <span class="soft">/ Routines / ${esc(x.name)}</span></div>
-    <div style="display:flex;align-items:center;gap:8px"><h1 style="flex:1">${esc(x.name)}</h1>${menuBtn(x)}</div>
-    <p class="sub">${kindLine(x)} · in ${x.projects.join(', ')}. <span class="soft">The existing routine page: header, what runs, Runs.</span></p>
-    <h3 style="display:flex;gap:8px;align-items:center">Cost <span class="pill primary">new section</span>${pending && s.status !== 'analysing' ? '<span class="pill warn">needs you</span>' : ''}</h3>
-    <div class="card" style="padding:16px 18px">${costPanel(x)}</div>
-    <h3>Runs</h3><div class="card">${runsTable}</div>
-    <h3>What runs</h3><div class="card"><pre style="margin:0">${esc(x.prompt)}</pre></div></div>`
+  if (s.status === 'approve' || s.status === 'waitfile') return '<div class="state warn"><i></i>Paused · waits for your approval</div>'
+  if (s.status === 'applied' && x.failing && s.fail.slice(-3).every(Boolean)) return '<div class="state danger"><i></i>Script failing</div>'
+  return '<div class="state"><i></i>Active</div>'
+}
+function routineRow(x) {
+  return `<div class="rcard ${S.sheet === x.id ? 'on' : ''}" data-act="open" data-id="${x.id}">
+    <div class="t"><span class="soft">↻</span><b>${esc(x.name)}</b>${menuBtn(x)}</div>${stateLine(x)}
+    <div class="meta">${kindLine(x)}</div>${rowHint(x)}
+    <button class="runbtn" data-act="noop">▷ Run now</button></div>`
+}
+function whatChip(x) {
+  const s = st(x.id)
+  if (s.status === 'applied') return { script:'run a script', gate:'run a script → agent', trim:'run an agent', keep:'run an agent' }[effChoice(x)]
+  return x.kind === 'job' ? 'ask the manager' : x.script ? 'run a script → agent' : 'run an agent'
+}
+function sheet(x) {
+  const s = st(x.id)
+  const runs = x.runs.length ? `<div class="meta">Last ${x.runs.length} runs · ${k(x.runs.reduce((a, r) => a + r[2], 0))} tokens</div>
+    <div class="spark" style="height:28px">${x.runs.slice().reverse().map((r) => `<i class="${r[1] === 'failed' ? 'fail' : ''}" style="height:${Math.max(4, r[2] / 120 * 100)}%;opacity:${r[1] === 'acted' ? 1 : .45}"></i>`).join('')}</div>
+    <table><tbody>${x.runs.map((r) => `<tr><td>${esc(r[0])}</td><td>${esc(r[3] || ACT[r[1]])}<div class="soft">${r[1] === 'nothing' ? 'agent found nothing to do' : 'agent'}</div></td><td class="num">${r[2]} k</td></tr>`).join('')}</tbody></table>`
+    : '<p class="meta">Runs since the conversion are summarised in Cost above.</p>'
+  let cost
+  if (S.variant === 'A') cost = `<div class="costbox ${needsYou(x) ? 'attn' : ''}"><div class="sec" style="margin-top:0"><b>Cost</b><span class="pill primary">new</span></div>${costPanel(x)}</div>`
+  else if (S.variant === 'B') cost = `<div class="costbox"><div class="sec" style="margin-top:0"><b>Cost</b><span class="pill primary">new · B</span></div><p class="meta" style="margin:0">${k(weekTokens(x))} tokens this week. ${['analysing', 'proposal', 'approve', 'waitfile'].includes(s.status) ? 'The proposal is in the goal chat.' : 'Make cheaper asks the goal’s manager in the chat.'}</p>
+    <div class="actions" style="margin-top:8px">${['analysing', 'proposal', 'approve', 'waitfile'].includes(s.status) ? `<button class="btn" data-act="closesheet">Show in chat</button>` : s.status === 'applied' ? `<span class="meta">Saved ~${k(saved(x))} tokens</span><button class="ghost" data-act="revert" data-id="${x.id}">Revert</button>` : `<button class="btn primary" data-act="convert" data-id="${x.id}">Make cheaper</button>`}</div></div>`
+  else cost = `<div class="costbox"><div class="sec" style="margin-top:0"><b>Cost</b><span class="pill primary">new · C</span></div><p class="meta" style="margin:0">${k(weekTokens(x))} tokens this week. Ranked in the savings review on the Routines page.</p><div class="actions" style="margin-top:8px"><button class="btn" data-act="modal" data-id="${x.id}">${s.status === 'applied' ? 'Open' : s.status === 'proposal' ? 'Review' : 'Convert'}</button></div></div>`
+  const owner = x.kind === 'job' ? 'a manager job' : `the ${x.projects[0]} project · an automation`
+  return `<aside class="sheet" aria-label="Routine"><div style="display:flex"><div class="eyebrow" style="flex:1">Routine</div><button class="icon" data-act="closesheet" aria-label="Close">×</button></div>
+    <h1 style="font-size:20px;margin-top:4px">${esc(x.name)}</h1>
+    <div class="meta" style="margin-top:6px">Serves <span class="chip" style="font-size:12px">${x.goal ? 'Its goal' : 'No goal'} ▾</span> &nbsp;Owned by ${esc(owner)}</div>
+    <div class="sent"><span class="chip">${esc(x.when)}</span><span class="arrow">→</span><span class="chip">${whatChip(x)}</span> <span class="soft">in</span> <span class="chip">${esc(x.projects.join(', '))}</span><br><span class="chip" style="font-style:italic">“${esc(x.prompt.slice(0, 54))}…”</span><span class="arrow">→</span><span class="soft">tell me</span> <span class="chip">failures only</span></div>
+    <div style="display:flex;align-items:center;gap:8px"><span class="toggle ${s.status === 'approve' || s.status === 'waitfile' ? 'off' : ''}"></span><span class="meta">${s.status === 'approve' || s.status === 'waitfile' ? 'Off until you approve the script' : 'On'}</span><span class="spacer"></span><button class="ghost" data-act="noop">▷ Run now</button><button class="ghost" data-act="noop">Delete</button></div>
+    ${cost}
+    <div class="sec" style="margin-top:14px"><b>Runs</b></div>${runs}
+    <details><summary>More settings</summary><pre>${esc(x.prompt)}</pre></details></aside>`
+}
+function goalView(g) {
+  const log = S.chat[g.id] || []
+  const list = R.filter((x) => x.goal === g.id)
+  const thread = THREAD[g.id].map(([who, text]) => `<div class="msg ${who}">${who === 'mgr' ? '<div class="who">Manager</div>' : ''}${esc(text)}</div>`).join('')
+  const dyn = log.map((m) => m.card ? `<div class="msg mgr" style="max-width:100%;width:100%"><div class="who">Manager</div>${chatCard(BY[m.card])}</div>` : `<div class="msg ${m.who}">${m.who === 'mgr' ? '<div class="who">Manager</div>' : ''}${esc(m.text)}</div>`).join('')
+  const center = `<section class="center"><div class="thread"><div class="inner"><div class="banner">${NOTE[S.variant]}</div><h1>${esc(g.name)}</h1>${thread}${dyn}</div></div>
+    <div class="composer"><div class="inner"><input id="chatin" placeholder="${S.variant === 'B' ? 'Ask this goal… try “make the nightly audit cheaper”' : 'Message this goal'}"><button class="btn" data-act="chatsend">Send</button></div></div></section>`
+  const panel = `<aside class="gpanel" aria-label="Checklist and tasks of this goal"><div class="scroll">
+    <div class="sec"><b>Checklist</b>${CHECKLIST[g.id].length}</div>${CHECKLIST[g.id].map(([t, m, done]) => `<div class="citem"><span class="box ${done ? 'done' : ''}">${done ? '✓' : ''}</span><span style="flex:1">${esc(t)}</span><span class="soft">${esc(m)}</span></div>`).join('')}
+    <div class="sec" style="margin-top:14px"><b>Tasks</b>3 running</div><div class="meta">web-app · upgrade router to 7<br>api · upgrade validator to 4<br>worker · upgrade queue client to 3</div></div>
+    <div class="dock"><div class="sec"><b>Routines</b>${list.length}<span class="spacer"></span><button class="link" data-act="noop">+ Routine</button></div>${list.map(routineRow).join('')}</div>
+    <div class="foot">All tasks</div></aside>`
+  return center + panel
+}
+function routinesView() {
+  const groups = [...GOALS.map((g) => [g.name, R.filter((x) => x.goal === g.id)]), ['Not in a goal yet', R.filter((x) => !x.goal)]]
+  return `<section class="center"><div class="thread"><div class="inner" style="max-width:980px"><div class="banner">${NOTE[S.variant]}</div><h1>Routines</h1><p class="sub">Every routine in Widget shop.</p>
+    ${S.variant === 'C' ? `<h2 style="margin-top:6px">Savings review <span class="pill primary">C</span></h2>${variantC()}<h2 style="margin-top:22px">All routines</h2>` : ''}
+    ${groups.map(([n, l]) => `<div class="sec" style="margin-top:12px"><b>${esc(n)}</b>${l.length}</div><div class="grid2">${l.map(routineRow).join('')}</div>`).join('')}</div></div></section>`
+}
+const NOTE = {
+  A:'<b>A · Cost section in the routine sheet (recommended).</b> Goal panel › Routines › click a routine. Its sheet gains a Cost section with the action, the proposal, review and savings. Each card shows one status line.',
+  B:'<b>B · Goal chat.</b> ⋯ › Make cheaper, or ask in the chat. The proposal and approval arrive as chat cards; the routine sheet only points here.',
+  C:'<b>C · Savings review.</b> The Routines page ranks every routine by possible savings; Convert opens a guided dialog.',
+}
+function variantC() {
+  const list = R.slice().sort((a, b) => (weekTokens(b) * pct(b)) - (weekTokens(a) * pct(a)))
+  const total = R.reduce((a, x) => a + weekTokens(x), 0)
+  const potential = R.filter((x) => st(x.id).status !== 'applied').reduce((a, x) => a + weekTokens(x) * pct(x) / 100, 0)
+  return `<div class="stats"><div><span>Tokens a week now</span><b class="big">${k(total)}</b></div><div><span>Could save a week (estimate)</span><b class="big ok">~${k(potential)}</b></div><div><span>Converted</span><b class="big">${R.filter((x) => st(x.id).status === 'applied').length}</b></div></div>
+   <div class="card" style="padding:0"><table><thead><tr><th>Routine</th><th class="num">Runs/wk</th><th class="num">Nothing to do</th><th class="num">Tokens/wk</th><th>Likely outcome</th><th></th></tr></thead><tbody>
+   ${list.map((x) => { const s = st(x.id); const ns = nothingShare(x); return `<tr><td><b style="font-weight:500">${esc(x.name)}</b><div class="soft">${esc(x.when)}</div></td><td class="num">${x.perWeek}</td><td class="num">${ns === null ? '—' : ns + ' %'}</td><td class="num">${k(weekTokens(x))}</td><td>${s.status === 'applied' ? `<span class="pill ok">Converted · saved ${k(saved(x))}</span>` : `<span class="meta">${x.kind === 'github' ? 'Slimmer prompt' : x.p.choice === 'keep' ? 'Already cheap' : ns > 50 ? 'Script checks first' : 'Look closer'}</span>`}</td><td style="text-align:right">${s.status === 'applied' ? `<button class="ghost" data-act="modal" data-id="${x.id}">Open</button>` : `<button class="btn" data-act="modal" data-id="${x.id}">${s.status === 'proposal' ? 'Review' : s.status === 'analysing' ? 'Analysing…' : 'Convert'}</button>`}</td></tr>` }).join('')}
+   </tbody></table></div>`
 }
 function chatCard(x) {
   const s = st(x.id)
@@ -423,32 +513,13 @@ function chatCard(x) {
   if (s.status === 'reverted') return `<div class="card meta">Reverted “${esc(x.name)}” to the agent version.</div>`
   return `<div class="card meta">Proposal for “${esc(x.name)}” closed.</div>`
 }
-function variantB() {
-  const { g, list } = goalList()
-  const gid = g ? g.id : 'g1'
-  const log = S.chat[gid] || []
-  return `<div class="cols"><div><h1>${g ? esc(g.name) : 'Routines'}</h1><p class="sub">Goal · routines</p>${list.map((x) => routineRow(x, false)).join('')}</div>
-   <div class="chat"><div class="log">${log.length ? '' : `<p class="meta" style="margin:auto;text-align:center">Goal chat. Use ⋯ › Make cheaper on a routine, or ask:<br><button class="link" data-act="chatask" data-id="${list.find((x) => x.kind !== 'github')?.id}">“Make ${esc(list[0].name.toLowerCase())} cheaper”</button></p>`}
-   ${log.map((m) => m.card ? `<div class="msg mgr" style="max-width:100%"><div class="who">Manager</div>${chatCard(BY[m.card])}</div>` : `<div class="msg ${m.who}">${m.who === 'mgr' ? '<div class="who">Manager</div>' : ''}${esc(m.text)}</div>`).join('')}</div>
-   <div class="compose"><input placeholder="Ask this goal… (prototype: try “make the nightly audit cheaper”)" id="chatin"><button class="btn" data-act="chatsend">Send</button></div></div></div>`
-}
-function variantC() {
-  const list = R.filter((x) => true).sort((a, b) => (weekTokens(b) * pct(b)) - (weekTokens(a) * pct(a)))
-  const total = R.reduce((a, x) => a + (st(x.id).status === 'applied' ? (st(x.id).after.slice(-x.perWeek).reduce((p, v) => p + v, 0)) : weekTokens(x)), 0)
-  const potential = R.filter((x) => st(x.id).status !== 'applied').reduce((a, x) => a + weekTokens(x) * pct(x) / 100, 0)
-  return `<h1>Savings review</h1><p class="sub">Every routine in this workspace, ranked by what a cheaper version could save.</p>
-   <div class="stats"><div><span>Tokens a week now</span><b class="big">${k(total)}</b></div><div><span>Could save a week (estimate)</span><b class="big ok">~${k(potential)}</b></div><div><span>Converted</span><b class="big">${R.filter((x) => st(x.id).status === 'applied').length}</b></div></div>
-   <div class="card" style="padding:0"><table><thead><tr><th>Routine</th><th>Goal</th><th class="num">Runs/wk</th><th class="num">Nothing to do</th><th class="num">Tokens/wk</th><th>Likely outcome</th><th></th></tr></thead><tbody>
-   ${list.map((x) => { const s = st(x.id); const ns = nothingShare(x); return `<tr><td><b style="font-weight:500">${esc(x.name)}</b><div class="soft">${esc(x.when)}</div></td><td class="meta">${esc(GOALS.find((g) => g.id === x.goal)?.name || '—')}</td><td class="num">${x.perWeek}</td><td class="num">${ns === null ? '—' : ns + ' %'}</td><td class="num">${k(weekTokens(x))}</td><td>${s.status === 'applied' ? `<span class="pill ok">Converted · saved ${k(saved(x))}</span>` : `<span class="meta">${x.kind === 'github' ? 'Slimmer prompt' : x.p.choice === 'keep' ? 'Already cheap' : nothingShare(x) > 50 ? 'Script checks first' : 'Look closer'}</span>`}</td><td style="text-align:right">${s.status === 'applied' ? `<button class="ghost" data-act="modal" data-id="${x.id}">Open</button>` : `<button class="btn" data-act="modal" data-id="${x.id}">${s.status === 'proposal' ? 'Review' : s.status === 'analysing' ? 'Analysing…' : 'Convert'}</button>`}</td></tr>` }).join('')}
-   </tbody></table></div>`
-}
 function modal() {
   const x = BY[S.modal]; if (!x) return ''
   const s = st(x.id)
   const step = s.status === 'analysing' ? 0 : s.status === 'proposal' ? 1 : ['approve', 'waitfile'].includes(s.status) ? 2 : s.status === 'applied' ? 3 : -1
   const names = ['Analyse', 'Review', 'Apply', 'Done']
   let body
-  if (step === -1) body = `${costPanel(x)}`
+  if (step === -1) body = costPanel(x)
   else if (step === 0) body = analysing(x)
   else if (step === 1) body = `${headline(x)}${x.p.choice === 'keep' ? '' : `<div class="tabs">${['change', 'replay', 'risks'].map((t) => `<button aria-selected="${(s.mtab || 'change') === t}" data-act="mtab" data-id="${x.id}" data-tab="${t}">${t === 'change' ? 'What changes' : t === 'replay' ? 'Replay' : 'Risks'}</button>`).join('')}</div>${(s.mtab || 'change') === 'change' ? changeView(x) : s.mtab === 'replay' ? replayView(x) : risksView(x)}`}${proposalActions(x)}`
   else if (step === 2) body = approvalView(x)
@@ -456,21 +527,23 @@ function modal() {
   return `<div class="overlay" data-act="close"><div class="modal" data-stop><div style="display:flex;align-items:center"><h1 style="flex:1">${esc(x.name)}</h1><button class="icon" data-act="close" aria-label="Close">×</button></div>
     ${step >= 0 ? `<div class="stepper">${names.map((n, i) => `<span class="${i === step ? 'on' : i < step ? 'done' : ''}">${i < step ? '✓ ' : ''}${n}</span>`).join('')}</div>` : ''}${body}</div></div>`
 }
-
-/* ---------- shell ---------- */
 function render() {
   document.documentElement.dataset.theme = S.theme === 'system' ? '' : S.theme
-  const counts = (gid) => R.filter((x) => x.goal === gid && ['proposal', 'approve', 'waitfile'].includes(st(x.id).status)).length
-  const side = `<h4>Goals</h4>${GOALS.map((g) => `<button class="nav" aria-current="${S.page === 'goal' && S.goal === g.id}" data-act="goal" data-id="${g.id}">${esc(g.name)}${counts(g.id) ? `<small>${counts(g.id)}</small>` : ''}</button>`).join('')}
-    <h4>Project</h4><button class="nav" aria-current="${S.page === 'goal' && S.goal === null}" data-act="goal" data-id="">Routines</button>
-    ${S.variant === 'C' ? `<button class="nav" aria-current="${S.page === 'review'}" data-act="review">Savings review</button>` : ''}`
-  const note = { A:'<b>A · Cost section on the routine page (recommended).</b> Goal → routine row → the routine’s existing page (Routines / routine). That page gains a Cost section: the action, the proposal, review and savings. Rows in the goal show one status line that leads there.', B:'<b>B · Goal chat.</b> “Make cheaper” asks the goal’s manager; the proposal and approval arrive as chat cards.', C:'<b>C · Savings review.</b> A workspace-wide list ranks routines by possible savings; Convert opens a guided dialog.' }[S.variant]
-  const page = S.variant === 'C' && S.page === 'review' ? variantC() : S.variant === 'B' ? variantB() : variantA()
+  const attn = (gid) => R.filter((x) => x.goal === gid && needsYou(x)).length
+  const look = R.filter(needsYou).length
+  const side = `<div class="lbl">Workspaces</div><div class="ws on"><i></i>Widget shop</div><div class="tree">
+    ${GOALS.map((g) => `<button class="nav" aria-current="${S.view === 'goal' && S.goal === g.id}" data-act="goal" data-id="${g.id}"><span class="soft">◎</span> ${esc(g.name)}${attn(g.id) ? '<span class="adot"></span>' : ''}</button>`).join('')}
+    <button class="nav" data-act="noop"><span class="soft">✓</span> Done <small>2</small></button>
+    <button class="nav" aria-current="${S.view === 'routines'}" data-act="routines"><span class="soft">↻</span> Routines${look ? `<span class="amber">${look} to look at</span>` : ''}</button></div>
+    <div class="ws"><i style="background:#a77b5a"></i>Docs site</div><div class="ws"><i style="background:#5e6068"></i>Research lab</div>`
+  const g = GOALS.find((g) => g.id === S.goal) || GOALS[0]
+  const body = S.view === 'routines' ? routinesView() : goalView(g)
   document.getElementById('app').innerHTML = `<div class="top"><div class="brand">cezar <span>· prototype: make a routine cheaper</span></div>
-    <div class="seg" role="group" aria-label="Variant">${['A', 'B', 'C'].map((v) => `<button aria-pressed="${S.variant === v}" data-act="variant" data-v="${v}">${v} · ${{ A:'Routine page ★', B:'Goal chat', C:'Savings review' }[v]}</button>`).join('')}</div>
+    <div class="seg" role="group" aria-label="Variant">${['A', 'B', 'C'].map((v) => `<button aria-pressed="${S.variant === v}" data-act="variant" data-v="${v}">${v} · ${{ A:'Routine sheet ★', B:'Goal chat', C:'Savings review' }[v]}</button>`).join('')}</div>
     <span class="spacer"></span><button class="ghost" data-act="theme">Theme: ${S.theme}</button><button class="ghost" data-act="reset">Reset demo</button></div>
-    <div class="layout"><nav class="side">${side}</nav><main class="main"><div class="banner">${note} Synthetic data. State is saved in this browser.</div>${page}</main></div>
-    ${S.modal ? modal() : ''}${toastMsg ? `<div class="toast">${esc(toastMsg)}</div>` : ''}`
+    <div class="shell ${S.view === 'routines' ? 'nopanel' : ''}"><nav class="sbar">${side}</nav>${body}</div>
+    ${S.sheet && BY[S.sheet] ? sheet(BY[S.sheet]) : ''}${S.modal ? modal() : ''}${toastMsg ? `<div class="toast">${esc(toastMsg)}</div>` : ''}`
+  const t = document.querySelector('.thread'); if (t && S.scrollEnd) { t.scrollTop = t.scrollHeight; S.scrollEnd = false }
 }
 
 document.addEventListener('click', (e) => {
@@ -481,20 +554,22 @@ document.addEventListener('click', (e) => {
   if (act !== 'menu') menu = null
   if (act !== 'model') e.preventDefault()
   switch (act) {
-    case 'variant': S.variant = el.dataset.v; S.view = 'list'; if (S.variant === 'C') S.page = 'review'; else S.page = 'goal'; if (S.goal === undefined) S.goal = 'g1'; break
-    case 'goal': S.view = 'list'; S.page = 'goal'; S.goal = id || null; if (S.variant === 'B' && !id) S.goal = 'g1'; break
-    case 'review': S.page = 'review'; break
-    case 'select': if (!e.target.closest('button')) { S.sel = id; S.view = 'routine'; scrollTo(0, 0) } break
-    case 'back': S.view = 'list'; break
-    case 'tab': S.tab = el.dataset.tab; break
+    case 'variant': S.variant = el.dataset.v; S.sheet = null; S.view = S.variant === 'C' ? 'routines' : 'goal'; break
+    case 'goal': S.view = 'goal'; S.goal = id; S.sheet = null; break
+    case 'routines': S.view = 'routines'; S.sheet = null; break
+    case 'open': if (!e.target.closest('button')) S.sheet = S.sheet === id ? null : id; break
+    case 'closesheet': S.sheet = null; break
     case 'menu': menu = menu === id ? null : id; break
     case 'theme': S.theme = { system:'dark', dark:'light', light:'system' }[S.theme]; break
     case 'reset': if (confirm('Reset the prototype to its starting state?')) { S = fresh() } break
     case 'dismiss': s.dismissed = true; toast('Hidden for 30 days'); break
-    case 'convert': if (S.variant === 'B') { startConvert(id, 'chat') } else { S.sel = id; if (S.variant === 'C') S.modal = id; else S.view = 'routine'; startConvert(id) } return
-    case 'convert-chat': startConvert(id, 'chat'); return
+    case 'convert':
+      if (S.variant === 'B') { if (!x.goal) { toast('No goal, so no goal chat: the gap in variant B'); break } S.view = 'goal'; S.goal = x.goal; S.sheet = null; S.scrollEnd = true; startConvert(id, 'chat') }
+      else if (S.variant === 'C') { S.modal = id; startConvert(id) }
+      else { S.sheet = id; startConvert(id) }
+      return
     case 'chatask': startConvert(id, 'chat'); return
-    case 'chatsend': { const v = document.getElementById('chatin').value.toLowerCase(); const hit = R.find((r) => r.goal === (S.goal || 'g1') && v.split(/\s+/).filter((w) => w.length > 3).some((w) => r.name.toLowerCase().includes(w))); if (hit && /cheap|script|token/.test(v)) startConvert(hit.id, 'chat'); else { S.chat[S.goal || 'g1'].push({ who:'user', text:v || '…' }, { who:'mgr', text:'In this prototype the goal chat only handles “make <routine> cheaper”.' }) } break }
+    case 'chatsend': { const v = document.getElementById('chatin').value.toLowerCase(); const hit = R.find((r) => r.goal === S.goal && v.split(/\s+/).filter((w) => w.length > 3).some((w) => r.name.toLowerCase().includes(w))); S.scrollEnd = true; if (hit && /cheap|script|token/.test(v)) { startConvert(hit.id, 'chat'); return } S.chat[S.goal].push({ who:'user', text:v || '…' }, { who:'mgr', text:'In this prototype the goal chat only handles “make <routine> cheaper”.' }); break }
     case 'replay': { if (x.p.sideEffects && !confirm('This script can change things (it may delete or push). It promises to change nothing under CEZ_REPLAY=1, but cezar cannot check that. Run replay?')) return; s.replay = { startedAt:Date.now(), done:false }; tick(); return }
     case 'usegate': s.useGate = true; s.replay = null; toast('Switched to a gate: the agent writes the issue when needed'); break
     case 'model': s.model = el.checked; save(); return
@@ -515,7 +590,7 @@ document.addEventListener('click', (e) => {
       for (let i = 0; i < x.perWeek; i++) { const n = s.after.length + 1; const v = c === 'trim' ? afterMid(x) + ((n % 3) - 1) * (x.p.after[1] - x.p.after[0]) / 3 : n % every === 0 ? afterMid(x) * every : 0; s.after.push(Math.round(v)); s.fail.push(0) } break }
     case 'revert': s.revertedSaved = saved(x); Object.assign(s, { status:'reverted', after:[], fail:[], useGate:false, replay:null }); toast(`“${x.name}” runs the agent version again`); break
     case 'fix': s.status = 'analysing'; s.startedAt = Date.now(); s.replay = null; x.failing = false; s.fail = s.fail.map(() => 0); toast('A converter task is fixing the script with the last 3 errors'); tick(); return
-    case 'modal': S.modal = id; if (s.status === 'agent' || s.status === 'reverted') { startConvert(id) ; return } break
+    case 'modal': S.modal = id; if (s.status === 'agent' || s.status === 'reverted') { startConvert(id); return } break
     case 'mtab': s.mtab = el.dataset.tab; break
     case 'opencard': s.open = !s.open; save(); return
     case 'close': S.modal = null; break
@@ -523,7 +598,10 @@ document.addEventListener('click', (e) => {
   }
   save(); render()
 })
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.modal) { S.modal = null; save(); render() } if (e.key === 'Enter' && e.target.id === 'chatin') document.querySelector('[data-act=chatsend]').click() })
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { if (S.modal) S.modal = null; else S.sheet = null; save(); render() }
+  if (e.key === 'Enter' && e.target.id === 'chatin') document.querySelector('[data-act=chatsend]').click()
+})
 tick()
 </script>
 </body>

@@ -31,11 +31,12 @@ flow from #2876 is the only path to a scheduled script.
 
 ## 1. Where the action lives
 
-One action, three entry points. They all lead to the same place: a new **Cost** section on the
-routine's existing page. That page is the workspace Routines page opened on one routine
-(`routinePath`, `?routine=<id>`, `routine-detail.tsx`), which a routine row in the goal panel
-already links to. The section sits above **Runs**. Path: goal → Routines section → routine row →
-routine page → Cost.
+One action, three entry points. They all lead to the same place: a new **Cost** section in the
+routine's existing sheet (`routine-detail.tsx`). The sheet opens on the right over the goal when you
+click a card in the goal panel's Routines dock, and over the Routines page (`routinePath`,
+`?routine=<id>`). The section sits between the On/Run now row and **Runs**. The path is: goal chat →
+goal panel (right) › Routines → routine card → sheet › Cost. The sidebar's **Routines** entry counts
+routines that need you ("2 to look at"), and a goal with one gets the attention dot.
 
 | Entry point | When it shows |
 | --- | --- |
@@ -196,7 +197,7 @@ in `store.ts`, so an older cezar keeps the row it can read and drops nothing it 
 - **Saved** = Σ(baseline − actual) over occurrences since apply, never below 0 per occurrence.
   Shown as tokens, plus dollars when `costMetrics` is on. Absent, not 0, when it is off. The
   converter's own run is subtracted once, so the number means net savings.
-- Where it shows: the routine page's Cost section (sparkline per occurrence: baseline line vs actual
+- Where it shows: the routine sheet's Cost section (sparkline per occurrence: baseline line vs actual
   bars), one phrase on the routine row (*"saved ~310 k tokens since Dec 4"*), and the existing stats
   strip, which gains **tokens saved this week** next to *agent runs avoided*.
 - All derived in `automationStats`, never stored, like every other number there.
@@ -272,8 +273,9 @@ has a key matching the redaction patterns is refused.
 
 ## 7. Variants (prototype)
 
-- **A — Cost section on the routine page (recommended).** The action, the proposal, the review and
-  the savings all live in one new section on the routine's existing page (goal → routine row → page). The goal panel and the routine list show one line
+- **A — Cost section in the routine sheet (recommended).** The action, the proposal, the review and
+  the savings all live in one new section of the routine's existing sheet (goal panel › Routines →
+  card → sheet). The goal panel and the routine list show one line
   and link to it. One place to look; the machinery (replay, diff, the converter task) is one click
   away. It works the same for goal routines and classic automations.
 - **B — Goal chat.** **Make cheaper** sends the instruction to the goal's chat. The manager starts the
