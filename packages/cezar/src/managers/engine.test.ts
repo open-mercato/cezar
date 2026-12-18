@@ -2128,6 +2128,16 @@ describe('ManagerEngine', () => {
       expect(goals.list(id).filter((candidate) => candidate.taskRefs.some((ref) => ref.runId === 'theirs')).map((candidate) => candidate.id)).toEqual([goal.id]);
     });
 
+    it('following from a goal chat whose goal was deleted moves nothing and names the goal it stays in', async () => {
+      const { goals, engine, id, goal, other, refs, inGoalTurn } = await setup();
+      goals.linkTask(id, other.id, { projectId: 'alpha', runId: 'theirs' }, at);
+      await inGoalTurn(async () => {
+        goals.remove(id, goal.id);
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs' })).toMatchObject({ following: true, goal: { id: other.id } });
+      });
+      expect(refs(other.id)).toEqual(['alpha/theirs']);
+    });
+
     it('outside a goal chat, following a task already in a goal keeps it there (#2616)', async () => {
       const { goals, engine, id, other, refs } = await setup();
       goals.linkTask(id, other.id, { projectId: 'alpha', runId: 'theirs' }, at);
