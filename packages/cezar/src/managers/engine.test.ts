@@ -9246,6 +9246,25 @@ describe('ManagerEngine', () => {
       expect(requests.some((r) => r.path.includes('/runs/fix-43/'))).toBe(false);
     });
 
+    const readOnlyReview = (n: number) =>
+      mkRun(`ro-${n}`, { title: `Review PR #${n}`, workflow: 'quick-task', readOnly: true, enforceReadOnly: true, markerRefs: { pr: n } });
+
+    it('a read-only manager\'s repeated quick-task review continues its read-only review task', async () => {
+      const engine = withPrRuns([readOnlyReview(7)]);
+      const created = await engine.create({ instructions: '', projects: ['alpha'], access: 'read' });
+      if ('error' in created) throw created;
+      expect(await engine.createTask(created.id, { projectId: 'alpha', task: 'Review PR #7' }))
+        .toMatchObject({ runId: 'ro-7', continued: { kind: 'review', prNumber: 7 } });
+      expect(requests.some((r) => r.path.endsWith('/runs') && r.method === 'POST')).toBe(false);
+    });
+
+    it('a fix never continues a read-only quick-task review of the same PR', async () => {
+      const engine = withPrRuns([readOnlyReview(7)]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix findings on PR #7' })).toMatchObject({ runId: 'new-run' });
+      expect(requests.some((r) => r.path.includes('/runs/ro-7/'))).toBe(false);
+    });
+
     it('--pr names the PR explicitly, the output says the task was continued, and --new forces a fresh task', async () => {
       const engine = withPrRuns([fixFor(44)]);
       const id = await create(engine);
@@ -9268,6 +9287,8 @@ describe('ManagerEngine', () => {
       expect(classifyPrTaskKind('quick-task', undefined, 'Fix the crash\n\nRelated: PR #7 and #8')).toBeUndefined();
       expect(classifyPrTaskKind('quick-task', undefined, 'Fix the crash from #7')).toBeUndefined();
       expect(classifyPrTaskKind('quick-task', undefined, 'Fix the crash introduced by PR #7')).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix a regression introduced in PR #7')).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, `Fix ${'word '.repeat(5_000)}on PR #7`)).toBeUndefined();
       expect(classifyPrTaskKind('quick-task', undefined, 'Fix review findings on PR #7')).toEqual({ kind: 'fix', prNumber: 7 });
       expect(classifyPrTaskKind('quick-task', undefined, 'Rebase PR #7 onto main')).toEqual({ kind: 'fix', prNumber: 7 });
       expect(classifyPrTaskKind('quick-task', 'Review PR #7', 'Look at it')).toEqual({ kind: 'review', prNumber: 7 });

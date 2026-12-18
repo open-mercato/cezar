@@ -7731,7 +7731,7 @@ async function someAsync<T>(items: T[], test: (item: T) => Promise<boolean>): Pr
 const PR_REF = String.raw`(?:\[\[pr:[^\]/\s]+\/(\d+)\]\]|https?:\/\/\S+?\/pull\/(\d+)|\b(?:PR|pull\s+request)\s*#?\s*(\d+)\b)`;
 // The verb must act ON the PR ("fix findings on PR #12", "rebase PR #12"), not cite it ("fix a bug from PR #12").
 const onPr = (verbs: string) =>
-  new RegExp(String.raw`\b(?:${verbs})\b\s+(?:[^\n.;]*?\b(?:on|in|for|to|of)\s+)?(?:the\s+)?${PR_REF}`, 'i');
+  new RegExp(String.raw`\b(?:${verbs})\b\s+(?:[^\n.;]*?\b(?:on|for|to|of)\s+)?(?:the\s+)?${PR_REF}`, 'i');
 const PR_FIX_TARGET_RE = onPr(String.raw`fix(?:es|ed|ing)?|address(?:es|ed|ing)?|follow-?up|rebase(?:d|s|ing)?|resolve(?:s|d)?\s+(?:the\s+)?conflicts?|autofix`);
 const PR_REVIEW_TARGET_RE = onPr(String.raw`(?:re-?)?review(?:s|ed|ing)?`);
 const PR_REF_RE = new RegExp(PR_REF, 'i');
@@ -7741,7 +7741,12 @@ const refNumber = (match: RegExpExecArray | null): number | undefined => {
   return Number.isSafeInteger(n) && n > 0 ? n : undefined;
 };
 
-const isReviewWorkflowRun = (run: RunRecord): boolean => /review/i.test(run.workflow) || run.dispatch?.kind === 'review';
+// A read-only task counts as a review: a read-only manager can only start `quick-task`, and such a task never opened the PR.
+const isReviewWorkflowRun = (run: RunRecord): boolean =>
+  /review/i.test(run.workflow) || run.dispatch?.kind === 'review' || run.enforceReadOnly === true;
+
+// Caps the line the lazy target regexes scan, which grow quadratically with it.
+const HEAD_LIMIT = 500;
 
 /**
  * Whether a task request is a review or fix OF one PR, so it may continue that PR's task. Only an
@@ -7757,7 +7762,7 @@ export function classifyPrTaskKind(
   const review = /review/i.test(workflowName);
   if (pr !== undefined) return { kind: review ? 'review' : 'fix', prNumber: pr };
   const firstLine = task.split(/\r?\n/, 1)[0] ?? '';
-  const head = `${title ?? ''}\n${firstLine}`;
+  const head = `${(title ?? '').slice(0, HEAD_LIMIT)}\n${firstLine.slice(0, HEAD_LIMIT)}`;
   if (review) {
     const prNumber = refNumber(PR_REF_RE.exec(head));
     return prNumber === undefined ? undefined : { kind: 'review', prNumber };
@@ -7782,7 +7787,8 @@ export function findExistingPrTask(
     if (run.archived || run.status === 'failed' || run.status === 'cancelled') return false;
     if (readOnly && !run.enforceReadOnly) return false;
     const review = isReviewWorkflowRun(run);
-    if (kind === 'review' ? !review : review) return false;
+    // A fix goes only to a task that can push to the PR, as `resolveOwnerRun` picks it.
+    if (kind === 'review' ? !review : review || run.readOnly || isReviewRun(run)) return false;
     return prTie(run, prNumber) !== undefined
       || runPrNumber(run) === prNumber
       || (review && extractPrNumber(run.titleSummary ?? run.title) === prNumber);
