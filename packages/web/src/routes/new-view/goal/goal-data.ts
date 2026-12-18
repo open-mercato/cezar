@@ -109,7 +109,7 @@ function useGoalWrite<I, O = unknown>(managerId: string, goalId: string, fn: (in
 
 /** Mark done, naming the branches still open (`openBranchNames`) so the manager hears about them. */
 export function useMarkGoalDone(managerId: string, goalId: string) {
-  return useGoalWrite<readonly string[] | undefined>(managerId, goalId, (openBranches) =>
+  return useGoalWrite<readonly string[] | undefined, Awaited<ReturnType<typeof markGoalDone>>>(managerId, goalId, (openBranches) =>
     markGoalDone(managerId, goalId, openBranches))
 }
 

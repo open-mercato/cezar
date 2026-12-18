@@ -9,7 +9,7 @@ const PROJECT = 'widget'
 const at = '2026-12-04T09:00:00.000Z'
 const shell = (label: string, busy: boolean | null, exitCode: number | null = null) => ({
   id: `term-${label.length}`, runId: 'run', cwd: '/tmp/design/widget-parser', shell: '/bin/zsh', cols: 120, rows: 30, startedAt: at,
-  exitCode, label, busy,
+  exitCode, label, busy, topic: `terminal:${label.length}`,
 })
 
 const STATES: Record<string, TerminalState> = {

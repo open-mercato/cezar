@@ -44,7 +44,7 @@ const QUESTION: QuestionItem = {
   }],
 }
 
-const questionsOf = (open: QuestionItem[]): QuestionsResponse => ({ open, closed: [], counts: { live: open.length, older: 0 } })
+const questionsOf = (open: QuestionItem[]): QuestionsResponse => ({ open, closed: [], counts: { live: open.length, older: 0 }, olderAfterDays: 7 })
 const seedQuestions = (open: QuestionItem[]) => (queryClient: QueryClient) => queryClient.setQueryData(questionKeys.all, questionsOf(open))
 
 function api({ method, path }: DesignApiRequest): unknown {
