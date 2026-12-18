@@ -147,6 +147,7 @@ Prompt placeholders, substituted per launch — GitHub poll: {{github.kind}} (is
 An optional "report": { "managerId": "<manager id>", "mode": "post-result" | "notify-on-failure" | "none" } posts each finished run to that manager's chat (create only; change it later with cez automation report <id>). A manager's own create sets it to itself.
 
 The server-owned "deferredStart" field marks a scheduled task from the composer; it is not accepted by automation create/update JSON. Manage those starts in Tasks.
+The server-owned "conversion" field records the previous definition and metadata when a routine is converted to a cheaper version; it is not accepted by automation create/update JSON.
 
 A new automation is PAUSED unless created with --enable. Enabling a GitHub poll establishes a current-time baseline: only pull requests and issues that appear AFTER it are ever launched, never the backlog. Enabling a schedule arms its next occurrence. Editing a definition never re-considers what an earlier revision already saw.`;
 

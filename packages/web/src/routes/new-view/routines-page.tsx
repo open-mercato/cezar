@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronUpIcon, CopyIcon, ExternalLinkIcon, FolderIcon, HomeIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, PlusIcon, RepeatIcon, RotateCwIcon, TargetIcon } from 'lucide-react'
+import { ChevronDownIcon, ChevronUpIcon, CopyIcon, ExternalLinkIcon, FolderIcon, HomeIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, PlusIcon, RepeatIcon, RotateCwIcon, SparklesIcon, TargetIcon, Undo2Icon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 
@@ -14,6 +14,8 @@ import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
 import { goalPath } from './paths'
 import { RoutineSheet } from './routine-detail'
+import { RoutineConversionHint, dismissRoutineSuggestion } from './routine-cost'
+import { revertAutomationConversion, startAutomationConvert } from './routines-source'
 import { RunNowButton } from './run-now-button'
 import { RowMenu, useRowMenu, type RowMenuItem } from './row-menu'
 import {
@@ -470,6 +472,30 @@ export function routineMenuItems(routine: Routine, actions: RoutineActions, onOp
       ? { key: 'pause', label: 'Pause', icon: PauseIcon, slot: 'routine-menu-pause', disabled: actions.busy, separated: true, onSelect: run(() => actions.setOn(routine, false), `“${routine.title}” is paused.`, 'Could not pause it') }
       : { key: 'resume', label: script ? 'Review script' : 'Turn on', icon: PlayIcon, slot: 'routine-menu-resume', disabled: actions.busy, separated: true, onSelect: script ? () => onOpen('edit') : run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on') })
   }
+  const conv = routine.conversion
+  if (routine.source.kind === 'automation' && conv?.signal && (conv.status === 'idle' || conv.status === 'reverted')) {
+    const src = routine.source
+    const label = src.automationKind === 'schedule' ? 'Make cheaper' : 'Make the prompt cheaper'
+    items.push({
+      key: 'make-cheaper',
+      label,
+      icon: SparklesIcon,
+      slot: 'routine-menu-make-cheaper',
+      disabled: actions.busy,
+      onSelect: run(async () => { await startAutomationConvert(src.projectId, src.automationId); onOpen() }, 'Started converter task. Nothing changes until you apply its proposal.', 'Could not start converter'),
+    })
+  }
+  if (routine.source.kind === 'automation' && conv?.status === 'applied') {
+    const src = routine.source
+    items.push({
+      key: 'revert',
+      label: 'Revert to agent version',
+      icon: Undo2Icon,
+      slot: 'routine-menu-revert',
+      disabled: actions.busy,
+      onSelect: run(() => revertAutomationConversion(src.projectId, src.automationId), 'Reverted to the agent version.', 'Could not revert'),
+    })
+  }
   return items
 }
 
@@ -490,6 +516,25 @@ function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: R
         </span>
         <RoutineLine routine={routine} actions={actions} />
         {attention ? <span className={cn('mt-0.5 inline-block text-xs', TONE_TEXT[attention.tone])}>{attention.short}</span> : null}
+        {!attention ? (
+          <RoutineConversionHint
+            routine={routine}
+            workspaceId=""
+            onStartConvert={routine.source.kind === 'automation' ? () => {
+              const src = routine.source as Extract<Routine['source'], { kind: 'automation' }>
+              void startAutomationConvert(src.projectId, src.automationId).then(() => {
+                toast('Started converter task. Nothing changes until you apply its proposal.')
+                onOpen()
+              }, (err: unknown) => toast(err instanceof Error ? err.message : 'Could not start converter', { tone: 'danger' }))
+            } : undefined}
+            onDismissSuggest={routine.source.kind === 'automation' ? () => {
+              const src = routine.source as Extract<Routine['source'], { kind: 'automation' }>
+              void dismissRoutineSuggestion(src.projectId, src.automationId).then(() => {
+                toast('Suggestion hidden for 30 days.')
+              }, (err: unknown) => toast(err instanceof Error ? err.message : 'Could not dismiss suggestion', { tone: 'danger' }))
+            } : undefined}
+          />
+        ) : null}
         <RowButtons routine={routine} actions={actions} phone={phone} onOpen={onOpen} />
       </span>
       <span className="pointer-events-none relative flex max-w-[42%] shrink-0 flex-col items-end gap-1">

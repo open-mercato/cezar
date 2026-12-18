@@ -103,6 +103,15 @@ expression and may repeat (≤16), `--tz <zone>` pins `add --cron/--at` and `man
 `automation cron "<expr>"… [--tz] [--count N]` previews offline (exit 0; 2 on a bad
 expression, an unknown flag, or a list that runs more often than every 5 minutes or never). An `add --cron` shape the old flag refused (exit 2) is now accepted.
 
+- Automation-to-script conversion (additive): `GET/PUT/DELETE /api/v1/automations/:id/proposal`,
+  `POST /api/v1/automations/:id/convert`, `POST /api/v1/automations/:id/proposal/apply`,
+  `POST /api/v1/automations/:id/revert`, and `POST /api/v1/automations/:id/conversion/dismiss-suggestion`
+  (plus their `/api/v1/p/:projectId` aliases). `POST /api/v1/automations/prepare/try` accepts optional
+  `occurrenceAt`, `lastRunAt`, `lastWorkAt`, and `replay` (setting `CEZ_REPLAY=1` only when true).
+  Definitions optionally store `conversion` (under `action` when `prepare` is present, top-level
+  otherwise); proposals live in `.ai/cezar/automation-proposals.json` (gitignored, never required).
+  CLI adds `cez automation propose <id> --file <json>` (sending `x-cez-run` when `CEZ_TASK_ID` is set)
+  and `cez goal tasks <goalId> [--since <iso>] [--json]`.
 - Webhook receiver `format` accepts `cezar.json.v1` (default), `slack.v1`, and `discord.v1`.
   An omitted format means cezar JSON. Create/edit requests validate chat URLs for the selected
   format. Delivery records snapshot the format; provider rendering uses the public event schema.

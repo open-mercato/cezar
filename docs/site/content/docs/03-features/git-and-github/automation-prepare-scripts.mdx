@@ -52,4 +52,10 @@ The equivalent JSON for `cez automation create --file <file>` is:
 }
 ```
 
+A script also receives `CEZ_API_URL` and `CEZ_PROJECT_ID`, so it can read a goal's tasks with `node "$CEZ_BIN" goal tasks <goalId> --since "$CEZ_LAST_RUN_AT" --json`. During a proposal replay `CEZ_REPLAY=1` is set: a script that changes anything should print what it would do and change nothing.
+
+## Make an agent routine cheaper
+
+The routine sheet's **Cost** section shows this week's tokens, tokens per run and how often runs found nothing to do. When a pattern suggests a script could do the cheap part, it offers **Make cheaper…**. That starts a converter task, which reads the last runs and proposes one of four options: a script, a script gate in front of the agent, a trimmed prompt, or keeping the routine as it is. Nothing changes until you review the proposal and choose **Apply**. A script proposal is saved paused, so you still approve its command before it runs. **Revert to agent version** restores the previous prompt, model and script. GitHub and tracker polls can only trim the prompt.
+
 > **Good to know**: Enabling records the hashes of literal repository file arguments in the selected checkout. If one appears, changes or disappears, the automation pauses and the local editor shows what changed. Enable it again to approve the change. Shell expansions and files loaded by the script are outside this check. The default timeout is 300 seconds (maximum 3600). The default output cap is 8 KB (maximum 20 KB).
