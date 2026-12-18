@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GoalTaskEntry } from '@open-mercato/cezar-api-client'
 
 import { GoalBranchList } from '@/routes/new-view/goal/goal-branch-list'
@@ -155,6 +155,33 @@ describe('ChatBranchChips', () => {
     expect(chip.textContent).toContain('cez/shared')
     expect(chip.getAttribute('title')).toBe('Task lead · cez/shared')
     expect(chip.getAttribute('aria-current')).toBe('page')
+  })
+
+  it('a pointer crossing the keyboard-focused chip keeps its warm-up; leaving an unfocused one cancels it', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return new Response(JSON.stringify({ files: [] }), { headers: { 'content-type': 'application/json' } })
+    }))
+    try {
+      renderChips(['a', 'b'].map((id) => task(id, { branch: `cez/${id}`, hasBranchChanges: true, fromMessageIds: ['m1'] })))
+      const [first, second] = document.querySelectorAll<HTMLAnchorElement>('[data-slot="chat-branch-chip"]')
+      // Tabbed to, so it matches :focus-visible whatever the earlier tests clicked.
+      fireEvent.keyDown(document.body, { key: 'Tab' })
+      act(() => { first!.focus() })
+      fireEvent.pointerLeave(first!)
+      const runOf = (chip: HTMLAnchorElement) => chip.getAttribute('href')!.split('/').at(-1)
+      await waitFor(() => expect(urls.some((url) => url.endsWith(`/runs/${runOf(first!)}/changes`))).toBe(true))
+      fireEvent.pointerEnter(second!)
+      fireEvent.pointerLeave(second!)
+      // A clicked chip is focused but not focus-visible: leaving it cancels too.
+      fireEvent.pointerEnter(second!)
+      fireEvent.mouseDown(second!)
+      act(() => { second!.focus() })
+      fireEvent.pointerLeave(second!)
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(urls.some((url) => url.endsWith(`/runs/${runOf(second!)}/changes`))).toBe(false)
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('three or more fold to the first and "+N branches", which expands', () => {

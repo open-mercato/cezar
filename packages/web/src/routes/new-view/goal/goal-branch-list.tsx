@@ -8,7 +8,7 @@ import { TASK_STATE_META } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 
 import { goalTaskPath } from '../paths'
-import { usePrefetchBranch } from './prefetch-branch'
+import { cancelBranchPrefetch, usePrefetchBranch, usePreloadBranchPane } from './prefetch-branch'
 import { useBusyTerminals } from '../task/branch-terminal'
 import { GoalBranchAction } from './goal-branch-action'
 import { GoalBranchMenu, useOpeningPr } from './goal-branch-menu'
@@ -96,6 +96,7 @@ export function GoalBranchList(props: ListProps) {
   const branches = useMemo(() => groupGoalBranches(tasks), [tasks])
   const { live, closed, openClosed } = useMemo(() => splitClosedBranches(branches, prStatuses, open), [branches, prStatuses, open])
   const [closedOpen, setClosedOpen] = useState(false)
+  usePreloadBranchPane(branches.length > 0)
   // A dot on a branch whose terminal is running something, even while it is closed (item-7bc3d4).
   // Only rows on show ask: each read is a request polled every 10 s, and Closed can hold dozens.
   const shown = closedOpen ? branches : openClosed ? [...live, openClosed] : live
@@ -156,6 +157,8 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
         data-slot="goal-branch-link"
         onPointerEnter={warm}
         onFocus={warm}
+        onPointerLeave={(event) => { if (!event.currentTarget.matches(':focus-visible')) cancelBranchPrefetch(task.runId) }}
+        onBlur={() => cancelBranchPrefetch(task.runId)}
         title={`${branchTitle(task)} · ${TASK_STATE_META[task.taskState].label}`}
         className={cn('flex min-h-11 min-w-0 items-center rounded-lg py-2.5 pr-11 pl-3 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', (task.prNumber || branchLine) && 'min-h-0 pb-0')}
       >

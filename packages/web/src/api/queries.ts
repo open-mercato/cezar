@@ -1612,8 +1612,15 @@ export function useRunChanges(id: string | undefined, live = false) {
     // task's Changes tab re-fetches instead of serving the last, possibly-empty snapshot.
     refetchOnWindowFocus: true,
     staleTime: 0,
+    // A diff fetched moments ago (a branch row's hover prefetch) is not recomputed on mount,
+    // unless something invalidated it since (a `false` here would skip even that refetch).
+    refetchOnMount: (query) =>
+      query.state.isInvalidated || Date.now() - query.state.dataUpdatedAt > CHANGES_REUSE_MS,
   })
 }
+
+/** How long a just-fetched diff serves a mounting Changes view without a second `git diff`. */
+export const CHANGES_REUSE_MS = 5_000
 
 /** What the run's worktree has not published yet — the header's one git button reads it on
  *  every tab, so it is the cheap `git status` answer rather than `/changes` and its patches.

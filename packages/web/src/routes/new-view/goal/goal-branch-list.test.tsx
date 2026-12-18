@@ -194,6 +194,34 @@ describe('GoalBranchList (item-879fef)', () => {
     expect(branchNeed(task('c', { branch: 'cez/c', prNumber: 3 }), { conflicting: true })).toBeUndefined()
   })
 
+  it('a pointer crossing the keyboard-focused row keeps its warm-up; leaving an unfocused row cancels it', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return new Response(JSON.stringify({ files: [] }), { headers: { 'content-type': 'application/json' } })
+    }))
+    try {
+      const { container } = renderList([task('r1', { hasWorktree: true, branch: 'cez/r1' }), task('r2', { hasWorktree: true, branch: 'cez/r2', createdAt: at(1), lastActivityAt: at(1) })])
+      const links = [...container.querySelectorAll<HTMLElement>('[data-slot="goal-branch-link"]')]
+      const first = links.find((link) => link.getAttribute('href')?.endsWith('/r1'))
+      const second = links.find((link) => link.getAttribute('href')?.endsWith('/r2'))
+      // Tabbed to, so it matches :focus-visible whatever the earlier tests clicked.
+      fireEvent.keyDown(document.body, { key: 'Tab' })
+      act(() => { first!.focus() })
+      fireEvent.pointerLeave(first!)
+      await waitFor(() => expect(urls.some((url) => url.endsWith('/runs/r1/changes'))).toBe(true))
+      fireEvent.pointerEnter(second!)
+      fireEvent.pointerLeave(second!)
+      // A clicked row is focused but not focus-visible: leaving it cancels too.
+      fireEvent.pointerEnter(second!)
+      fireEvent.mouseDown(second!)
+      act(() => { second!.focus() })
+      fireEvent.pointerLeave(second!)
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(urls.some((url) => url.endsWith('/runs/r2/changes'))).toBe(false)
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('says so when the goal has no branch yet', () => {
     renderList([task('review', {})])
     expect(document.querySelector('[data-slot="goal-branches-empty"]')).toBeTruthy()

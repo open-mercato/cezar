@@ -8,7 +8,7 @@ import {
   TerminalIcon,
   XIcon,
 } from 'lucide-react'
-import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Suspense, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { useHealth, useRunArtifacts } from '@/api/queries'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
@@ -25,6 +25,7 @@ import { DiffStatLabel } from '@/components/diff-stat'
 import { BranchChip } from '@/routes/task-git/diff-controls'
 import { GitToolbarSwitchContext } from '@/routes/task-git/git-toolbar'
 import { cn } from '@/lib/utils'
+import { preloadableRoute } from '@/lib/telemetry'
 import { TOOL_BAND } from '../layout-bands'
 import { rememberViewState } from '@/lib/view-memory'
 import { ChangesView } from '@/routes/task-git/task-changes'
@@ -46,15 +47,18 @@ import { taskTerminalScope } from '@/routes/task-workspace/terminal-scope'
 
 import { useNewViewPhone } from '../new-view-shell'
 import { BranchModeContext } from './branch-mode'
+import { readBranchPane, writeBranchPane } from './branch-pane-memory'
 import { BranchPlaceholder } from './branch-placeholder'
 import { BranchSessionsView } from './branch-sessions'
 import { TerminalStatusBar } from './branch-terminal'
 import { useTaskApp, WorkCards } from './work-cards'
 
-const TerminalDrawer = lazy(() =>
-  import('@/routes/task-workspace/terminal-drawer').then((m) => ({ default: m.TerminalDrawer })),
-)
-const AssetsView = lazy(() => import('@/routes/task-assets/assets-view').then((m) => ({ default: m.AssetsView })))
+// Preloadable: a chunk already loaded renders at once, never through a Suspense fallback and
+// React's 300 ms reveal throttle (#perf-instant-branch). Both are warmed once the task mounts.
+const terminalDrawer = preloadableRoute('new-view/terminal-drawer', () => import('@/routes/task-workspace/terminal-drawer').then((m) => m.TerminalDrawer))
+const TerminalDrawer = terminalDrawer.Route
+const assetsView = preloadableRoute('new-view/assets-view', () => import('@/routes/task-assets/assets-view').then((m) => m.AssetsView))
+const AssetsView = assetsView.Route
 
 /** What can open beside the chat. Changes, Commits and Files share one pane behind a switch. */
 export type TaskPane = 'changes' | 'commits' | 'files' | 'app' | 'assets' | 'sessions' | 'notes'
@@ -142,6 +146,19 @@ export function ChatFirstTask({
     if (deskBranch) writeBranchPane(run.id, pane)
   }, [deskBranch, pane, run.id])
   const closePane = useCallback(() => (branch ? branch.onClose() : setPane(null)), [branch, setPane])
+
+  useEffect(() => {
+    const warm = () => {
+      void assetsView.preload().catch(() => undefined)
+      if (terminalAllowed) void terminalDrawer.preload().catch(() => undefined)
+    }
+    const idle = window.requestIdleCallback?.(warm, { timeout: 2000 })
+    const timer = idle === undefined ? window.setTimeout(warm, 500) : undefined
+    return () => {
+      if (idle !== undefined) window.cancelIdleCallback?.(idle)
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [terminalAllowed])
 
   const [browser, setBrowser] = useState<BrowserState>(() => emptyBrowserState())
   const openApp = useCallback((url?: string) => {
@@ -679,27 +696,4 @@ function IconRail({
 /** A desktop branch with no tool picked yet (item-6ee25b): the strip above names them. */
 function PaneLoading({ title }: { title: string }) {
   return <CenteredState icon={<LoaderCircleIcon className="motion-safe:animate-spin" />} tone="neutral" heading="h2" title={title} />
-}
-
-/** Which tool a desktop branch was left on, per task, across visits (item-79b9d1). Notes are a
- *  detour from the ⋯ menu, so leaving on them reopens Changes. */
-const branchPaneKey = (runId: string) => `cez-branch-pane:${runId}`
-const REMEMBERED_PANES: readonly TaskPane[] = ['changes', 'commits', 'files', 'app', 'assets', 'sessions']
-
-function readBranchPane(runId: string): TaskPane | null {
-  try {
-    const value = localStorage.getItem(branchPaneKey(runId))
-    return REMEMBERED_PANES.find((pane) => pane === value) ?? null
-  } catch {
-    return null
-  }
-}
-
-function writeBranchPane(runId: string, pane: TaskPane | null) {
-  try {
-    if (pane && REMEMBERED_PANES.includes(pane)) localStorage.setItem(branchPaneKey(runId), pane)
-    else localStorage.removeItem(branchPaneKey(runId))
-  } catch {
-    // Private mode or a full quota: the branch opens on Changes next time.
-  }
 }

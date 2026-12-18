@@ -20,7 +20,7 @@ import { usePhoneBack } from '../phone-back'
 import { PhoneWorkspaceMenu } from '../phone-workspace-chrome'
 import { HeaderGitButton } from '../task/header-git-button'
 import { BranchModeContext, type BranchMode } from '../task/branch-mode'
-import { loadTaskWorkspace } from './prefetch-branch'
+import { taskWorkspace } from './prefetch-branch'
 import { BranchPlaceholder } from '../task/branch-placeholder'
 
 /** The task workspace's views (`layout-state.ts` `ViewId`). */
@@ -30,8 +30,8 @@ export type TaskView = 'session' | 'changes' | 'commits' | 'files' | 'browser' |
 const TaskNotes = lazy(() => import('@/routes/task-thread/task-notes').then((m) => ({ default: m.TaskNotesRoute })))
 
 /** The task workspace in its chat-first arrangement (spec 2026-12-11-chat-first-task-view § 2),
- *  lazy: the goal page should not pay for its diff and terminal chunks. */
-const TaskWorkspace = lazy(() => loadTaskWorkspace().then((m) => ({ default: m.ChatFirstTaskRoute })))
+ *  lazy: the goal page's first paint does not wait for it; the branch list preloads it at idle. */
+const TaskWorkspace = taskWorkspace.Route
 
 /**
  * A goal's task, opened in place of the goal's chat (prototype `taskView`, scenario `taskview`):

@@ -9,7 +9,7 @@ import type { GoalTaskEntry as GoalTask } from '@/api/goals'
 import { groupGoalBranches } from '@/routes/new-view/goal/goal-branch-list'
 import { isReviewTask } from '@/routes/new-view/goal/goal-panel'
 import { goalTaskPath } from '@/routes/new-view/paths'
-import { usePrefetchBranch } from '@/routes/new-view/goal/prefetch-branch'
+import { cancelBranchPrefetch, usePrefetchBranch } from '@/routes/new-view/goal/prefetch-branch'
 import { queueWaitShort } from '@/lib/queue-wait-label'
 
 /** The one quiet chip under a chat message: branch chips and goal task updates (item-f3b833). */
@@ -244,6 +244,8 @@ function BranchChipLink({ chip, open }: { chip: BranchChip; open: string | undef
       data-slot="chat-branch-chip"
       onPointerEnter={warm}
       onFocus={warm}
+      onPointerLeave={(event) => { if (!event.currentTarget.matches(':focus-visible')) cancelBranchPrefetch(chip.task.runId) }}
+      onBlur={() => cancelBranchPrefetch(chip.task.runId)}
       data-kind={chip.kind}
       data-tone={state.tone}
       aria-current={current ? 'page' : undefined}
