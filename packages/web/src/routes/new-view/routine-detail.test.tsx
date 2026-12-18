@@ -123,6 +123,15 @@ function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selec
 describe('routine sheet: every chip of the sentence is editable', () => {
   afterEach(cleanup)
 
+  it('names the inline steps an automation runs instead of the quick-task fallback', () => {
+    vi.mocked(projectWorkflows).mockClear()
+    const { chip } = open(brief({ target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: 'Summarise the notes.',
+      steps: [{ id: 'sum', name: 'Summarise', skill: 'sample-summary' }, { id: 'test', check: true }] } }))
+    expect(chip('routine-chip-workflow').textContent).toBe('run its 2 steps')
+    expect(document.querySelector('[data-slot="routine-steps"]')?.textContent).toContain('1. Summarise · sample-summary2. test · check')
+    expect(projectWorkflows).not.toHaveBeenCalled()
+  })
+
   it('reads a goal routine with no saved report as a summary', () => {
     const { chip } = open(brief())
     expect(chip('routine-chip-report').textContent).toBe('a summary of every run')

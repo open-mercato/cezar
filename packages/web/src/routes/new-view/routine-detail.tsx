@@ -408,7 +408,7 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
           <><Chip>ask the manager</Chip> {promptChip}</>
         ) : (
           <>
-            <Chip on={part === 'workflow'} onClick={automation ? () => toggle('workflow') : undefined} slot="routine-chip-workflow">{scriptMode === 'script' ? 'run a script' : scriptMode === 'script-agent' ? 'run a script → agent' : `run workflow ${what.workflow}`}</Chip>{' '}
+            <Chip on={part === 'workflow'} onClick={automation ? () => toggle('workflow') : undefined} slot="routine-chip-workflow">{scriptMode === 'script' ? 'run a script' : scriptMode === 'script-agent' ? 'run a script → agent' : what.steps ? `run ${what.steps.length === 1 ? 'its step' : `its ${what.steps.length} steps`}` : `run workflow ${what.workflow}`}</Chip>{' '}
             <W>in</W> <Chip on={part === 'proj'} onClick={automation ? () => toggle('proj') : undefined} slot="routine-chip-project">{what.project}</Chip> {scriptMode === 'script' ? null : promptChip}
           </>
         )}{' '}
@@ -490,14 +490,21 @@ function StepsBlock({ steps }: { steps: RoutineStep[] }) {
   return (
     <div data-slot="routine-steps" className="rounded-xl border border-border px-3 py-2.5 text-meta">
       <p className="text-soft-foreground">Its steps</p>
-      <ol className="mt-1.5 flex flex-wrap gap-1.5">
-        {steps.map((step, index) => (
-          <li key={step.id} className="rounded-full border border-border px-2 text-xs">
-            {index + 1}. {step.name ?? step.id}{step.check ? ' · check' : step.skill ? ` · ${step.skill}` : ''}
-          </li>
-        ))}
-      </ol>
+      <StepList steps={steps} />
     </div>
+  )
+}
+
+/** A workflow's or an automation's own steps, one pill each: a check, or the skill it uses. */
+function StepList({ steps }: { steps: Array<{ id: string; name?: string | undefined; skill?: string | undefined; check?: boolean | undefined }> }) {
+  return (
+    <ol className="mt-1.5 flex flex-wrap gap-1.5">
+      {steps.map((step, index) => (
+        <li key={step.id} className="rounded-full border border-border px-2 text-xs">
+          {index + 1}. {step.name ?? step.id}{step.check ? ' · check' : step.skill ? ` · ${step.skill}` : ''}
+        </li>
+      ))}
+    </ol>
   )
 }
 
@@ -510,13 +517,7 @@ function WorkflowFacts({ workflow }: { workflow: WorkflowCatalogEntry }) {
   return (
     <>
       {workflow.description ? <p className="mt-1 text-muted-foreground">{workflow.description}</p> : null}
-      <ol className="mt-1.5 flex flex-wrap gap-1.5">
-        {workflow.steps.map((step, index) => (
-          <li key={step.id} className="rounded-full border border-border px-2 text-xs">
-            {index + 1}. {step.name ?? step.id}{step.command ? ' · check' : step.skill ? ` · ${step.skill}` : ''}
-          </li>
-        ))}
-      </ol>
+      <StepList steps={workflow.steps.map((step) => ({ id: step.id, name: step.name, skill: step.skill, check: !!step.command }))} />
       <p className="mt-1.5"><span className="text-soft-foreground">It may </span>{may.length ? may.join(', ') : 'change files in its own worktree only; it pushes nothing'}.</p>
     </>
   )
