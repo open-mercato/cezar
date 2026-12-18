@@ -1,7 +1,7 @@
 # Make an automation cheaper: convert an agent routine into a script
 
 Date: 2026-12-18 · Status: design, for approval · Builds on: `2026-12-15-automation-prepare-scripts.md`,
-`2026-12-16-multi-project-automations` (fan-out, `projects`), `2026-09-14-automations-redesign.md` (stats)
+#2888 (multi-project routines: fan-out, `projects`), `2026-09-14-automations-redesign.md` (stats)
 
 Clickable prototype: `2026-12-18-automation-to-script/prototype.html` (three variants, state in `localStorage`).
 
@@ -24,8 +24,10 @@ occurrences, and risks. **Apply** saves the new definition paused and opens the 
 approval (pins). The previous definition is kept on the routine, so **Revert to agent** is one
 click for as long as the user wants. Savings are measured afterwards from the runs themselves.
 
-Nothing new runs a script that the user did not approve. The converter writes nothing to the
-routine. The approval and pin flow from #2876 is the only path to a running script.
+No script runs on a schedule, by Run now or by Retry until the user approved it with pins. The only
+earlier run is **Run replay**, which the user clicks after the script is shown in full, the same
+way *Try it* works today (§ 3). The converter writes nothing to the routine. The approval and pin
+flow from #2876 is the only path to a scheduled script.
 
 ## 1. Where the action lives
 
@@ -153,6 +155,11 @@ on the routine row (*"Cheaper version ready · ~85 % fewer tokens"*). Opening it
    the scratch state. It runs against today's checkout, so the panel says that replay shows the
    script works and gates the way the converter expected, not that it reproduces the past exactly.
    A mismatch is a yellow row with the converter's note, never a blocker.
+   *Try it* checks no pins, so replay runs a script nobody has approved yet. Three rules keep
+   that safe. The button sits under the full script, never before it. When the proposal says
+   `sideEffects: true`, replay starts off: the rows show predictions only, and **Run replay
+   anyway** asks once, naming what the script may change, before it runs. The `CEZ_REPLAY` check
+   is the script's promise, not cezar's guard, so the panel never says replay is harmless.
 4. **Risks**, one line each.
 5. **Apply** / **Not now** / **Ask for changes** (a note that starts a new converter run on the same
    proposal).
@@ -202,8 +209,9 @@ in `store.ts`, so an older cezar keeps the row it can read and drops nothing it 
   reverts automatically: reverting silently would hide a broken script behind token spend.
 - **Script file in the repo.** A script longer than the inline limit lives in the converter's branch.
   Apply then needs that file in the project checkout, because pins hash it there. The panel shows
-  *"Waiting for .ai/cezar/scripts/x.sh to land on main"* with the PR link (the converter opens it as
-  a normal task PR). Apply unlocks when the file is present with the same hash.
+  *"Waiting for .ai/cezar/scripts/x.sh to land on main"*. A task does not open PRs on its own, so
+  the panel offers **Open PR** on the converter task, which is the task's ordinary push-as-PR
+  action, and then shows the PR link. Apply unlocks when the file is present with the same hash.
 - **Routine changed during conversion.** `baseRevision` mismatch: the proposal is marked stale and
   **Refresh proposal** reruns the converter.
 - **Not enough history** (< 3 runs). The action is still available. The converter is told that the
@@ -223,6 +231,27 @@ data. Scripts run only after the existing user approval with pins, on the local 
 Run now or Retry still require that approval. The replay uses *Try it*, which is local-only and runs
 under the overlap guard. The proposal never carries env values. A proposal whose `change.prepare.env`
 has a key matching the redaction patterns is refused.
+
+## 6a. Storage, routes and env
+
+- **Proposals** live in one file per project, `.ai/cezar/automation-proposals.json` (atomic
+  tmp/rename, zod-validated, corrupt → empty). It joins the `ensureDataGitignore` allowlist in the
+  same change. Deleting a routine deletes its proposal; a proposal whose routine is gone is dropped
+  on load. It is never required: delete the file and the routine just has no proposal.
+- **Routes**, chained into the automations family, schemas in `packages/contract`
+  (`automationConversionProposalSchema`), each inventoried in `BACKWARD_COMPATIBILITY.md` § 2:
+  `PUT /automations/:id/proposal` (the converter's `cez automation propose`, the only write an
+  agent request may make), `GET /automations/:id/proposal`, `DELETE /automations/:id/proposal`
+  (**Not now**), and `POST /automations/:id/proposal/apply` and `POST /automations/:id/revert`
+  (local cockpit only, refused with `x-cez-agent`).
+- **CLI**: `cez automation propose <id> --file <json>` and, for open question 6,
+  `cez goal tasks <goalId> --since <iso> --json`.
+- **Env**: `CEZ_REPLAY=1` is a new variable cezar sets for a replay run only. It goes into the
+  prepare-script block of `.env.example` and the prepare env table in `docs/reference.md` in the
+  same commit as the code.
+- **Tests** the implementation must add: the panel never starts replay of a `sideEffects: true`
+  proposal without the confirmation (cockpit unit test); an agent request cannot apply, revert or
+  touch any routine field; a stale `baseRevision` is refused; revert restores `previous` exactly.
 
 ## 7. Variants (prototype)
 
@@ -255,5 +284,7 @@ manager calls the same action).
    separate checkbox in the review so the user can take the prompt cut without the model change.
 5. **Polls.** Recommend shipping trim-only for polls now, and full conversion when prepare supports
    polls (prepare spec § Later).
-6. **Goal-scoped task reads for job gates.** Recommend adding `--since` and `--goal` to
-   `cez task list --json`, rather than making scripts call the HTTP API.
+6. **Goal-scoped task reads for job gates.** `cez task list` cannot serve: it lists only the
+   calling task's tree and needs `CEZ_TASK_ID`, which a prepare script does not have. Recommend a
+   new read-only `cez goal tasks <goalId> --since <iso> --json` that needs no task id (the tasks
+   filed under the goal that changed since then), rather than making scripts call the HTTP API.

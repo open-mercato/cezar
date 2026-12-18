@@ -340,7 +340,7 @@ function replayView(x, compact) {
   }).join('')
   const matches = list.filter((r) => predicted(x, r).match).length
   const canReplay = x.p.run && x.p.choice !== 'trim'
-  return `<p class="meta" style="margin:0 0 6px">${matches} of ${list.length} recent runs match. ${s.replay?.done ? 'Script replayed against today’s checkout with each run’s dates' + (x.p.sideEffects ? ' and CEZ_REPLAY=1 (nothing was changed)' : '') + '.' : 'Predictions from the converter.'} ${canReplay && !s.replay ? `<button class="link" data-act="replay" data-id="${x.id}">Run replay</button>` : ''}${s.replay && !s.replay.done ? 'Replaying…' : ''}</p>
+  return `<p class="meta" style="margin:0 0 6px">${matches} of ${list.length} recent runs match. ${s.replay?.done ? 'Script replayed against today’s checkout with each run’s dates' + (x.p.sideEffects ? ' and CEZ_REPLAY=1 (the script promises to change nothing; cezar cannot check that)' : '') + '.' : 'Predictions from the converter.'} ${canReplay && !s.replay ? (x.p.sideEffects ? `Replay is off because this script changes things. <button class="link" data-act="replay" data-id="${x.id}">Run replay anyway, with CEZ_REPLAY=1</button>` : `<button class="link" data-act="replay" data-id="${x.id}">Run replay</button>`) : ''}${s.replay && !s.replay.done ? 'Replaying…' : ''}</p>
     ${compact ? '' : `<table><thead><tr><th>Run</th><th>What happened</th><th>New version</th><th class="num">Tokens</th><th></th></tr></thead><tbody>${body}</tbody></table>`}`
 }
 function risksView(x) {
