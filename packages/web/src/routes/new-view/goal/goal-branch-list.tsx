@@ -92,10 +92,12 @@ type ListProps = {
 export function GoalBranchList(props: ListProps) {
   const { tasks, prStatuses, open } = props
   const branches = useMemo(() => groupGoalBranches(tasks), [tasks])
-  // A dot on a branch whose terminal is running something, even while it is closed (item-7bc3d4).
-  const busy = useBusyTerminals(useMemo(() => branches.map((row) => row.task), [branches]))
-  const { live, closed, openClosed } = splitClosedBranches(branches, prStatuses, open)
+  const { live, closed, openClosed } = useMemo(() => splitClosedBranches(branches, prStatuses, open), [branches, prStatuses, open])
   const [closedOpen, setClosedOpen] = useState(false)
+  // A dot on a branch whose terminal is running something, even while it is closed (item-7bc3d4).
+  // Only rows on show ask: each read is a request polled every 10 s, and Closed can hold dozens.
+  const shown = closedOpen ? branches : openClosed ? [...live, openClosed] : live
+  const busy = useBusyTerminals(useMemo(() => shown.map((row) => row.task), [shown]))
   const row = (entry: GoalBranchRow) => <BranchRow key={entry.key} row={entry} busy={busy} {...props} />
 
   return (

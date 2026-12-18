@@ -9802,8 +9802,9 @@ export function createAppParts(deps: ServerDeps) {
     const refusal = terminalPolicyRefusal(capabilities());
     if (refusal) return terminalStateSchema.parse({ available: false, reason: refusal, sessions: [] });
     const binding = await loadPty();
-    // One `ps` reading names every tab and answers "is anything running" for all of them.
-    terminalSessions.observe(await processSnapshot());
+    // One `ps` reading names every tab and answers "is anything running" for all of them. An owner
+    // with no live shell has nothing to name: the branch list polls every row, most of them shell-less.
+    if (terminalSessions.listFor(owner).some((session) => session.exitCode === null)) terminalSessions.observe(await processSnapshot());
     return terminalStateSchema.parse({
       available: binding.available,
       ...(binding.available ? {} : { reason: binding.reason }),

@@ -84,6 +84,19 @@ describe('GoalBranchList (item-879fef)', () => {
     expect(mocks.getRunTerminal).toHaveBeenCalledWith('dev', 'beta')
   })
 
+  it('reads no terminal for a folded Closed branch, so a long Closed list costs no requests (#2924 loading)', async () => {
+    mocks.terminal = true
+    renderList(
+      [task('live', { branch: 'cez/live', hasBranchChanges: true, prNumber: 7 }), task('gone', { branch: 'cez/gone', hasBranchChanges: true, prNumber: 8, status: 'done', taskState: 'done' })],
+      undefined,
+      { prStatuses: new Map([['alpha#8', 'merged']]) },
+    )
+    await waitFor(() => expect(mocks.getRunTerminal).toHaveBeenCalledWith('live', 'alpha'))
+    expect(mocks.getRunTerminal).not.toHaveBeenCalledWith('gone', 'alpha')
+    fireEvent.click(document.querySelector('[data-slot="goal-branches-closed-toggle"]')!)
+    await waitFor(() => expect(mocks.getRunTerminal).toHaveBeenCalledWith('gone', 'alpha'))
+  })
+
   it('reads no terminal where the host has none', () => {
     renderList([task('dev', { branch: 'cez/dev' })])
     expect(mocks.getRunTerminal).not.toHaveBeenCalled()

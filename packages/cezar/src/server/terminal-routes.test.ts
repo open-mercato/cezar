@@ -9,6 +9,12 @@ import { createApp, type ServerDeps } from './server.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import type { PtyBinding, PtyProcess, PtySpawnOptions } from './terminal/pty-module.ts';
 import { TerminalSessions } from './terminal/sessions.ts';
+import { processSnapshot } from './terminal/foreground.ts';
+
+vi.mock('./terminal/foreground.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./terminal/foreground.ts')>();
+  return { ...actual, processSnapshot: vi.fn(async () => []) };
+});
 
 /**
  * The workspace terminal's HTTP surface (spec `.ai/specs/2026-10-07-task-workspace.md` §6).
@@ -247,6 +253,17 @@ describe('the workspace terminal routes', () => {
         body: '{}',
       });
       expect(res.status).toBe(404);
+    });
+
+    it('reads no process table for a task with no live shell: the branch list polls every row (#2924 loading)', async () => {
+      const idle = seedRun();
+      const busy = seedRun();
+      await openSession(busy);
+      vi.mocked(processSnapshot).mockClear();
+      expect((await apiRequest(makeApp(), `/api/v1/runs/${idle}/terminal`)).status).toBe(200);
+      expect(processSnapshot).not.toHaveBeenCalled();
+      expect((await apiRequest(makeApp(), `/api/v1/runs/${busy}/terminal`)).status).toBe(200);
+      expect(processSnapshot).toHaveBeenCalledTimes(1);
     });
 
     it('lists only this task’s sessions', async () => {
