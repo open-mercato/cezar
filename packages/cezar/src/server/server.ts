@@ -96,7 +96,7 @@ import {
   workspaceLayoutsResponseSchema,
   workspaceLayoutsSchema,
 } from '@open-mercato/cezar-contract';
-import { describeAction, ManagerEngine, MANAGER_INACTIVE, taskAgentsOf, type ManagerEngineDeps } from '../managers/engine.ts';
+import { describeAction, ManagerEngine, MANAGER_INACTIVE, managerTaskRouting, type ManagerEngineDeps } from '../managers/engine.ts';
 import { answerDecision, forYouActionLine, ForYouActionLog } from '../managers/for-you-history.ts';
 import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
@@ -1972,16 +1972,7 @@ export function createAppParts(deps: ServerDeps) {
   // Workspace-level, shared by the managers family and the automation report link.
   const managerStore = new ManagerStore();
   // A manager task's fallback follows the manager's list as it is now (deleted or Automatic = withdrawn).
-  setManagerTaskAccountsLookup((managerId) => {
-    const manager = managerStore.get(managerId);
-    const agents = manager ? taskAgentsOf(manager) : undefined;
-    if (!agents) return null;
-    return {
-      agents,
-      ...(manager!.taskLimitSwitch ? { limitSwitch: manager!.taskLimitSwitch } : {}),
-      ...(manager!.taskBusyAt !== undefined ? { maxRunning: manager!.taskBusyAt } : {}),
-    };
-  });
+  setManagerTaskAccountsLookup((managerId) => managerTaskRouting(managerStore.get(managerId)));
   // Last-known project roots, so a fan-out item receipt can be checked against a project not open yet.
   const knownRoots = new Map<string, string>();
   const contextProjects = async () => {

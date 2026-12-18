@@ -484,6 +484,39 @@ describe('automatic agent fallback', () => {
       expect(store.getRun(started.id)?.agentProfile).toBe('second');
     }, 40_000);
 
+    it('a dispatched child of a workspace-routed automation run keeps the workspace policy', async () => {
+      registerAccounts(['second']);
+      await enable([{ provider: 'claude', profileId: 'second' }]);
+      manager = new RunManager(store, repoRoot);
+      const parent = manager.startRun(workflow, {
+        task: 'mock:monitoring waiting on my tasks',
+        managerAgent: { managerId: 'm1', note: 'chosen', fallback: [{ provider: 'claude', profileId: 'second' }] },
+      });
+      expect(store.getRun(parent.id)?.startedByManager).toBeUndefined();
+      store.updateRun(parent.id, { dispatch: { rootRunId: parent.id } });
+      await until(() => store.getRun(parent.id)?.activity === 'monitoring', 'parent parked');
+      const child = manager.dispatch(parent.id, { objective: 'mock:done child' });
+      if ('refused' in child) throw new Error(child.refused);
+      expect(store.getRun(child.id)?.fallbackPolicy).toEqual(store.getRun(parent.id)?.fallbackPolicy);
+      expect(store.getRun(child.id)?.fallbackPolicy).toMatchObject({ source: 'manager', managerId: 'm1', enabled: true });
+    }, 40_000);
+
+    it.each([
+      { modelExplicit: undefined, expected: 'opus' },
+      { modelExplicit: true, expected: 'opus' },
+      { modelExplicit: false, expected: 'sonnet' },
+    ])('a mid-run handover takes the live row model only when the model was not explicit ($modelExplicit)', async ({ modelExplicit, expected }) => {
+      registerAccounts(['second']);
+      setManagerTaskAccountsLookup(() => [{ runner: 'claude', agentProfile: 'default' }, { runner: 'claude', agentProfile: 'second', model: 'sonnet' }]);
+      manager = new RunManager(store, repoRoot);
+      const started = manager.startRun(workflow, {
+        task: 'fix the bug mock:limit', worktree: false, model: 'opus', startedByManager,
+        managerAgent: { note: 'chosen', fallback: [{ provider: 'claude', profileId: 'second', model: 'opus' }], ...(modelExplicit !== undefined ? { modelExplicit } : {}) },
+      });
+      await until(() => store.getRun(started.id)?.fallbackEpisode?.current !== undefined, 'successor reserved');
+      expect(store.getRun(started.id)).toMatchObject({ agentProfile: 'second', model: expected });
+    }, 40_000);
+
     it('a dispatched child keeps the manager policy, never the project one', async () => {
       registerAccounts(['second']);
       await enable([{ provider: 'claude', profileId: 'second' }]);

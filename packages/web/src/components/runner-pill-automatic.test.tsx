@@ -3,6 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
+import { EnginePills, type EnginePick } from '@/components/engine-pills'
 import { RunnerPill } from '@/components/picker-pill'
 
 /** An automation's runner pill can stay unpinned, so its tasks follow the workspace's accounts. */
@@ -45,5 +46,32 @@ describe('RunnerPill · Automatic', () => {
     mount({})
     await waitFor(() => expect(screen.getByRole('menuitemradio', { name: /codex/ })).toBeTruthy())
     expect(screen.queryByRole('menuitemradio', { name: /Automatic/ })).toBeNull()
+  })
+})
+
+describe('EnginePills · Automatic', () => {
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+  })
+
+  const mount = (pick: EnginePick) => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {})))
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <EnginePills pick={pick} onChange={() => {}} accounts allowAutomatic />
+      </QueryClientProvider>,
+    )
+  }
+
+  it('hides the model pill while nothing is pinned: routing may land on another agent', () => {
+    mount({ runner: null, account: null, model: null, reasoningEffort: null })
+    expect(document.querySelector('[data-slot="runner-pill"]')).not.toBeNull()
+    expect(document.querySelector('[data-slot="model-pill"]')).toBeNull()
+  })
+
+  it('shows the model pill once a runner is pinned', () => {
+    mount({ runner: 'claude', account: null, model: null, reasoningEffort: null })
+    expect(document.querySelector('[data-slot="model-pill"]')).not.toBeNull()
   })
 })

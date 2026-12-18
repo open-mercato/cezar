@@ -437,6 +437,19 @@ export function taskAgentsOf(manager: Pick<Manager, 'taskAgents' | 'taskRunner' 
   return chain;
 }
 
+/** A workspace's live task routing for the run engine's fallback lookup; `null` = it no longer limits tasks. */
+export function managerTaskRouting(
+  manager: Pick<Manager, 'taskAgents' | 'taskRunner' | 'runner' | 'agentProfile' | 'backups' | 'taskLimitSwitch' | 'taskBusyAt'> | undefined,
+): { agents: ManagerTaskAgent[]; limitSwitch?: NonNullable<Manager['taskLimitSwitch']>; maxRunning?: number } | null {
+  const agents = manager ? taskAgentsOf(manager) : undefined;
+  if (!manager || !agents) return null;
+  return {
+    agents,
+    ...(manager.taskLimitSwitch ? { limitSwitch: manager.taskLimitSwitch } : {}),
+    ...(manager.taskBusyAt !== undefined ? { maxRunning: manager.taskBusyAt } : {}),
+  };
+}
+
 /** Every task it created (followed or not) or follows, newest first. */
 function followedTasks(state: ManagerState): string[] {
   const at = new Map(Object.entries(state.created));

@@ -279,13 +279,15 @@ export function EnginePills({
   const models = modelsForRunner(runner, catalog.data, [pick.model, config.data?.defaultModels?.[runner]])
   const unavailable = disabled || !canRun
   const accountChoices = accounts ? resolved.accounts : []
-  const automatic = allowAutomatic && pick.runner === null && pick.account === null
+  // Automatic = nothing pinned. Routing may land on any agent, so a model picked from one agent's
+  // presets could be dropped (engine resolveAutomationAgent): no model or effort pill while it holds.
+  const automatic = allowAutomatic && pick.runner === null && pick.account === null && !pick.model && !pick.reasoningEffort
   // Shown when there is a choice to make: more than one runner, or — where accounts are offered —
-  // more than one login for one of them, or an explicit pin that can be cleared back to Automatic.
+  // more than one login for one of them, or wherever Automatic is offered (the only agent control then).
   const showRunnerPill =
     runners.length > 1
     || runners.some((id) => hasAccountChoice(accountChoices, id))
-    || (allowAutomatic && !automatic)
+    || allowAutomatic
 
   return (
     <>
@@ -320,30 +322,34 @@ export function EnginePills({
           }
         />
       ) : null}
-      <PickerPill
-        slot="model-pill"
-        ariaLabel="Model"
-        // `resolveModel` only ever returns a member of `models` ('' is the auto preset), so
-        // the lookup cannot miss.
-        label={models.find((m) => m.id === model)!.label}
-        value={model}
-        disabled={unavailable}
-        readOnly={modelsLocked === true}
-        disabledHint={modelsLocked ? 'Model selection is locked to native coding-agent settings.' : undefined}
-        onPick={(next) => onChange({ ...pick, model: next, reasoningEffort: null })}
-        options={models.map((m) => ({ value: m.id, label: m.label, desc: m.desc }))}
-        status={modelCatalogStatus(runner, catalog.data, catalog.isError)}
-        action={refreshModels}
-      />
-      <ReasoningEffortPill
-        runner={runner}
-        model={model}
-        value={reasoningEffort}
-        options={reasoningEfforts}
-        disabled={unavailable}
-        modelsLocked={modelsLocked}
-        onPick={(next) => onChange({ ...pick, reasoningEffort: next || null })}
-      />
+      {automatic ? null : (
+        <>
+          <PickerPill
+            slot="model-pill"
+            ariaLabel="Model"
+            // `resolveModel` only ever returns a member of `models` ('' is the auto preset), so
+            // the lookup cannot miss.
+            label={models.find((m) => m.id === model)!.label}
+            value={model}
+            disabled={unavailable}
+            readOnly={modelsLocked === true}
+            disabledHint={modelsLocked ? 'Model selection is locked to native coding-agent settings.' : undefined}
+            onPick={(next) => onChange({ ...pick, model: next, reasoningEffort: null })}
+            options={models.map((m) => ({ value: m.id, label: m.label, desc: m.desc }))}
+            status={modelCatalogStatus(runner, catalog.data, catalog.isError)}
+            action={refreshModels}
+          />
+          <ReasoningEffortPill
+            runner={runner}
+            model={model}
+            value={reasoningEffort}
+            options={reasoningEfforts}
+            disabled={unavailable}
+            modelsLocked={modelsLocked}
+            onPick={(next) => onChange({ ...pick, reasoningEffort: next || null })}
+          />
+        </>
+      )}
     </>
   )
 }

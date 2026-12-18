@@ -5091,7 +5091,7 @@ export class RunManager {
         continue;
       }
       // Antigravity has no effort flag: a handover carries the task's effort as the closest variant, or drops it.
-      const liveRouting = snapshot.source === 'manager' && !snapshot.modelExplicit ? currentManagerRouting(snapshot) : undefined;
+      const liveRouting = snapshot.source === 'manager' && snapshot.modelExplicit === false ? currentManagerRouting(snapshot) : undefined;
       const liveRowModel = liveRouting?.agents.find((agent) => agent.runner === candidate.provider
         && (accounts ? selectProfile(accounts, { provider: candidate.provider, repoRoot: this.repoRoot, profileId: agent.agentProfile }).id : (agent.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID)) === candidate.profileId)?.model;
       let model = agentModelsLocked(this.repoRoot) ? undefined : (liveRowModel ?? candidate.model);
