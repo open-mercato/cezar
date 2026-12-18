@@ -1331,7 +1331,7 @@ export interface StartRunInput {
   inheritedFallbackPolicy?: RunRecord['fallbackPolicy'];
   /** The manager's agent choice: a timeline note, and its other allowed accounts for a usage limit
    *  (absent: the project's own fallback policy). */
-  managerAgent?: { note: string; routed?: true; modelExplicit?: boolean; fallback?: Array<{ provider: RunnerId; profileId: string; model?: string }> };
+  managerAgent?: { managerId?: string; note: string; routed?: true; modelExplicit?: boolean; fallback?: Array<{ provider: RunnerId; profileId: string; model?: string }> };
   /** Composer opt-out (#worktree-toggle): `false` runs the task in the repo
    *  working tree instead of an isolated worktree. Undefined/`true` keeps the
    *  default per-task worktree. Ignored for variants (they always isolate). */
@@ -2589,9 +2589,9 @@ export class RunManager {
       // Snapshotted only when on: an absent snapshot already means "this task never uses fallback".
       // A manager's task falls back within the manager's own allowed accounts (spec 2026-10-31-managers).
       // An allowed-accounts list never falls back outside itself, so `[]` means no fallback at all.
-      fallbackPolicy: input.startedByManager && input.inheritedFallbackPolicy?.source === 'manager' ? input.inheritedFallbackPolicy
-        : input.startedByManager && input.managerAgent?.fallback
-        ? managerFallbackPolicy(input.managerAgent.fallback, input.startedByManager.id, input.managerAgent.routed === true, input.managerAgent.modelExplicit)
+      fallbackPolicy: input.inheritedFallbackPolicy?.source === 'manager' ? input.inheritedFallbackPolicy
+        : input.managerAgent?.fallback && (input.managerAgent.managerId ?? input.startedByManager?.id)
+        ? managerFallbackPolicy(input.managerAgent.fallback, (input.managerAgent.managerId ?? input.startedByManager!.id), input.managerAgent.routed === true, input.managerAgent.modelExplicit)
         : ((policy) => (policy.enabled ? policy : undefined))(getAgentFallbackPolicySync(this.repoRoot)),
       // The global inbox is the ceiling on the per-run flag (#471). Enforced here rather than
       // at the HTTP route because `cezar run`, the inbox's own "▶ Run" and variants all reach
@@ -2628,7 +2628,7 @@ export class RunManager {
       this.store.updateRun(run.id, { readOnly: true, ...(input.enforceReadOnly ? { enforceReadOnly: true as const } : {}) });
     }
     if (input.subject) this.store.updateRun(run.id, { subject: input.subject });
-    if (input.startedByManager && input.managerAgent) {
+    if ((input.startedByManager || input.managerAgent?.managerId) && input.managerAgent) {
       this.store.appendEvent(run.id, { type: 'lifecycle', tone: 'info', message: input.managerAgent.note });
     }
     if (input.startupFallback) {
@@ -4442,7 +4442,7 @@ export class RunManager {
       task: childTaskEnvelope(order, { id: parentId, branch: parent.branch }, ['{{TREE_PATHS}}']),
       ...(parent.startedByManager ? { startedByManager: { id: parent.startedByManager.id, name: parent.startedByManager.name } } : {}),
       // Never the project's policy: that could move the child to an account outside the manager's list.
-      ...(parent.startedByManager && parent.fallbackPolicy?.source === 'manager'
+      ...(parent.fallbackPolicy?.source === 'manager'
         ? { inheritedFallbackPolicy: childFallbackPolicy(parent.fallbackPolicy, childRunner ?? 'claude', childModel) } : {}),
       ...(deferredBindingActive(parent, runs) ? { deferredBinding: parent.deferredBinding } : {}),
       runner: childRunner,
@@ -5098,7 +5098,10 @@ export class RunManager {
         continue;
       }
       // Antigravity has no effort flag: a handover carries the task's effort as the closest variant, or drops it.
-      let model = candidate.model;
+      const liveRouting = snapshot.source === 'manager' && snapshot.modelExplicit === false ? currentManagerRouting(snapshot) : undefined;
+      const liveRowModel = liveRouting?.agents.find((agent) => agent.runner === candidate.provider
+        && (accounts ? selectProfile(accounts, { provider: candidate.provider, repoRoot: this.repoRoot, profileId: agent.agentProfile }).id : (agent.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID)) === candidate.profileId)?.model;
+      let model = agentModelsLocked(this.repoRoot) ? undefined : (liveRowModel ?? candidate.model);
       let effortNote: string | undefined;
       if (candidate.provider === 'antigravity' && run.reasoningEffort && !agentModelsLocked(this.repoRoot)) {
         const mapped = closestAntigravityEffort({
