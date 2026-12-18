@@ -8,6 +8,8 @@ import { markAnswering, questionKeys, scheduleDismiss, undoDismiss, usePendingDi
 import { queryKeys, useGithubPrMergeState } from '@/api/queries'
 import { reviewReceiptError } from '@/api/review-receipts'
 import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
+import { useInNewViewShell } from '@/routes/new-view/new-view-shell'
+import { isNewViewPathname } from '@/routes/new-view/paths'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -86,13 +88,14 @@ function nextPick(question: UiAskQuestion, answer: AskQuestionAnswer, label: str
 }
 
 /** The asset row of one question, when the card has something to show. */
-function QuestionAssetRow({ ask, index, askingTask, onLook }: {
+function QuestionAssetRow({ ask, index, askingTask, infer, onLook }: {
   ask: AskFormProps['ask']
   index: number
   askingTask: string | undefined
+  infer: boolean
   onLook: () => void
 }) {
-  const target = useAskAssetTarget(ask, index, askingTask)
+  const target = useAskAssetTarget(ask, index, askingTask, { infer })
   return target ? <AskAssetRow target={target} onLook={onLook} /> : null
 }
 
@@ -765,7 +768,10 @@ function AskFormBody({
   // follows the question on screen; its picks are the card's own.
   const [peek, setPeek] = useState<{ index: number; anchor?: string | undefined }>()
   const paneIndex = stepped ? step : peek?.index ?? 0
-  const paneTarget = useAskAssetTarget(ask, paneIndex, askingTask, peek !== undefined && !publish)
+  // Guessing an unnamed asset is the new view's; Classic cards show only what they name (#2924 review).
+  const { hash, pathname } = useLocation()
+  const inferAsset = useInNewViewShell() || isNewViewPathname(pathname)
+  const paneTarget = useAskAssetTarget(ask, paneIndex, askingTask, { enabled: peek !== undefined && !publish, infer: inferAsset })
   const paneQuestion = questions[paneIndex]
   const closePeek = useCallback(() => setPeek(undefined), [])
   const pickFromPane = (label: string, view: string | undefined) => {
@@ -801,7 +807,6 @@ function AskFormBody({
     card.current?.querySelector<HTMLElement>('[data-slot="ask-preview"] [role="group"] input[type="checkbox"]:not(:disabled)')?.focus()
     setFocusSelections(false)
   }, [focusSelections])
-  const { hash } = useLocation()
   useEffect(() => {
     if ((hash !== '#ask' && hash !== `#ask-${encodeURIComponent(ask.id)}`) || !card.current) return
     revealAskCard(card.current)
@@ -868,7 +873,7 @@ function AskFormBody({
             oneTap={oneTap}
             {...(publish ? { fixed: null, extrasBelow: true, prChip: publishPrChip(preview, question.question) } : {})}
             answer={answerOf(index)}
-            assetRow={showsAssetRow(index) ? <QuestionAssetRow ask={ask} index={index} askingTask={askingTask} onLook={() => setPeek({ index })} /> : undefined}
+            assetRow={showsAssetRow(index) ? <QuestionAssetRow ask={ask} index={index} askingTask={askingTask} infer={inferAsset} onLook={() => setPeek({ index })} /> : undefined}
             onView={publish || !declaredAsset(ask, index, askingTask) ? undefined : (view) => setPeek({ index, anchor: view })}
             viewing={peek && paneIndex === index ? peek.anchor : undefined}
             onChange={(answer) => changeAnswer(index, answer)}

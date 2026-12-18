@@ -230,7 +230,10 @@ export async function sendManagerMessage(id: string, text: string, images?: Atta
     })
   const startedAt = Date.now()
   const { entry, reused } = sendKey(fingerprint, id)
-  const key = opts?.idempotencyKey ?? entry.key
+  // A resend after an unanswered send keeps that send's key, even when the outbox entry it rode
+  // was reconciled or dismissed and the caller minted a fresh clientId: it may have landed.
+  if (!reused && opts?.idempotencyKey) entry.key = opts.idempotencyKey
+  const key = entry.key
   entry.inFlight += 1
   const sent = await send({ ...base, idempotencyKey: key, ...(askId ? { askId } : {}) })
     .catch((failure: unknown) => {

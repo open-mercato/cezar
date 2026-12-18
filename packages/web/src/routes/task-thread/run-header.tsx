@@ -651,7 +651,8 @@ function HeaderActions({
         <DropdownMenuContent
           align="end"
           data-slot="run-actions-menu"
-          className="w-72 max-w-[calc(100vw-2rem)]"
+          // Classic keeps its content-sized menu; the new view's fixed width lets prose details wrap.
+          className={newView ? 'w-72 max-w-[calc(100vw-2rem)]' : 'min-w-56'}
           onCloseAutoFocus={(event) => {
             if (!focusElsewhere.current) return
             focusElsewhere.current = false
@@ -666,6 +667,7 @@ function HeaderActions({
                 <MenuCommand
                   key={command.id}
                   command={command}
+                  wrapDetail={newView}
                   pending={pending[command.id] === true}
                   shortcut={shortcutOf(command, bindings)}
                 />
@@ -694,11 +696,11 @@ function shortcutOf(command: TaskCommand, bindings: ReadonlyMap<string, string>)
 /** One palette command as a menu row — its label, its icon (filled when the toggle is ON), its
  *  shortcut, and a second line: why a greyed row is unavailable (a `title` never shows on a
  *  disabled item), else the command's own detail. Git steps keep `data-action`. */
-function MenuCommand({ command, pending, shortcut }: { command: TaskCommand; pending: boolean; shortcut: string | undefined }) {
+function MenuCommand({ command, pending, shortcut, wrapDetail = false }: { command: TaskCommand; pending: boolean; shortcut: string | undefined; wrapDetail?: boolean }) {
   const blocked = command.unavailable !== undefined
   const detail = command.unavailable ?? (command.detail ? (
-    // A command line truncates (its `title` shows it whole); prose wraps in the fixed-width menu.
-    <span className={cn('block', command.detail.mono ? 'truncate font-mono' : 'text-pretty')} title={command.detail.text}>
+    // A command line truncates (its `title` shows it whole); prose wraps in the new view's fixed-width menu.
+    <span className={cn('block', command.detail.mono || !wrapDetail ? 'truncate' : 'text-pretty', command.detail.mono && 'font-mono')} title={command.detail.text}>
       {command.detail.text}
     </span>
   ) : undefined)

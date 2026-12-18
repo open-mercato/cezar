@@ -146,8 +146,10 @@ export function TaskWorkspaceRoute({ view, arrangement: Arrangement, pending }: 
     id,
   ])
 
-  // A record that never arrives must not hold the page on a skeleton.
-  if (run.isPending && stalledRun) {
+  // A record that never arrives must not hold the page on a skeleton. The new view calls a long
+  // wait a failure; Classic keeps #2847's slow-start line (a task mid-start or mid-switch).
+  const newView = Arrangement !== undefined || pending !== undefined
+  if (run.isPending && stalledRun && newView) {
     return (
       <div data-route="task-workspace" className="flex min-h-full flex-col">
         <div className="px-4"><ManagerBackLink runId={id ?? ''} /></div>
@@ -166,7 +168,7 @@ export function TaskWorkspaceRoute({ view, arrangement: Arrangement, pending }: 
     return (
       <div data-route="task-workspace" className="flex min-h-full flex-col">
         <div className="px-4"><ManagerBackLink runId={id ?? ''} /></div>
-        <StillLoading onRetry={retryRun} message="Still loading this task — the server has not answered yet." className="flex-1 px-4" />
+        <StillLoading onRetry={retryRun} message="Still loading this task — it may be starting or switching agents." className="flex-1 px-4" />
       </div>
     )
   }

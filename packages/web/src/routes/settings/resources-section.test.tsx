@@ -444,7 +444,32 @@ describe('Settings → Resources → Worktrees (spec 2026-11-19-worktree-disk-us
     await waitFor(() => expect(trigger.dataset.value).toBe('draft-pr'))
   })
 
-  it('renders and saves the two task history pools separately', async () => {
+  it('a refused "When a task finishes" save toasts once and leaves no unhandled rejection', async () => {
+    serve()
+    const served = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (init?.method === 'PUT') return new Response(JSON.stringify({ error: 'Synthetic refusal' }), { status: 400, headers: { 'content-type': 'application/json' } })
+      return served(input, init)
+    })
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      renderResources()
+      const trigger = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>('[data-slot="resources-task-finish"]')
+        expect(el).not.toBeNull()
+        return el!
+      })
+      await pick(trigger, 'Open a draft PR')
+      expect(await screen.findByText('Synthetic refusal')).toBeTruthy()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
+    it('renders and saves the two task history pools separately', async () => {
     serve({ runsKept: 800, automationRunsKept: 120 })
     renderResources()
     await waitFor(() => expect(field('resources-runs-kept')).not.toBeNull())

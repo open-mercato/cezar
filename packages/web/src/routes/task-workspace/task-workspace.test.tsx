@@ -309,7 +309,7 @@ describe('a task record that does not arrive', () => {
     try {
       renderWorkspace()
       await act(async () => { await vi.advanceTimersByTimeAsync(8_000) })
-      expect(screen.getByText(/Still loading this task — the server has not answered yet/)).toBeTruthy()
+      expect(screen.getByText(/Still loading this task — it may be starting or switching agents/)).toBeTruthy()
     } finally {
       vi.useRealTimers()
     }
@@ -318,7 +318,7 @@ describe('a task record that does not arrive', () => {
     await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
   })
 
-  it('a read that never answers turns into an error with Retry instead of spinning forever', async () => {
+  it('in the new view a read that never answers turns into an error with Retry instead of spinning forever', async () => {
     stubFetch({ run: RUN })
     const answered = vi.mocked(fetch).getMockImplementation()!
     let hold = true
@@ -326,7 +326,15 @@ describe('a task record that does not arrive', () => {
       hold && String(input) === `/api/v1/runs/${RUN.id}` ? new Promise<Response>(() => {}) : answered(input, init))
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
-      renderWorkspace()
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <MemoryRouter initialEntries={['/tasks/r1']}>
+            <Routes>
+              <Route path="/tasks/:id" element={<TaskWorkspaceRoute pending={(notice) => <div data-testid="summary">{notice}</div>} />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
       await act(async () => { await vi.advanceTimersByTimeAsync(RUN_STALLED_MS) })
       expect(screen.getByText('Could not load this task')).toBeTruthy()
       expect(screen.queryByText(/Still loading/)).toBeNull()
@@ -336,6 +344,22 @@ describe('a task record that does not arrive', () => {
     hold = false
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
+  })
+
+  it('Classic keeps the slow-start line past the stall window (#2847)', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input) === `/api/v1/runs/${RUN.id}` ? new Promise<Response>(() => {}) : answered(input, init))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      renderWorkspace()
+      await act(async () => { await vi.advanceTimersByTimeAsync(RUN_STALLED_MS) })
+      expect(screen.getByText(/Still loading this task — it may be starting or switching agents/)).toBeTruthy()
+      expect(screen.queryByText('Could not load this task')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a failed read says so and offers Retry', async () => {

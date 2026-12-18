@@ -2,6 +2,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ReactNode } from 'react'
 
 import { ProjectScopeProvider } from '@/api/project-scope-context'
 import { queryKeys } from '@/api/queries'
@@ -2789,5 +2790,55 @@ describe('the runs list (#2924 loading)', () => {
     const sent = stubFetch()
     renderSimple(run('queued'))
     await waitFor(() => expect(listReads(sent)).toHaveLength(1))
+  })
+})
+
+describe('the goal view\'s branch strip, and Classic beside it (#2924 review)', () => {
+  const pushable = () => run('done', { worktreePath: '/tmp/wt/r1', branch: 'cez/r1', pullRequestUrl: 'https://github.com/open-mercato/cezar/pull/1311' })
+  const stubPushable = () => stubFetch({
+    '/api/v1/runs/r1/git/status': () => jsonResponse({ uncommitted: 0, unpushed: 1 }),
+    '/api/v1/health': () => jsonResponse({ forge: { kind: 'github', available: true } }),
+  })
+  const renderAt = (path: string, pattern: string, header: ReactNode) => render(
+    <QueryClientProvider client={createQueryClient()}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path={pattern} element={header} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+
+  it('the strip draws its own tools and end, with no git step and no ⋯ menu', async () => {
+    const sent = stubPushable()
+    renderAt('/tasks/r1', '/tasks/:id', <RunHeader run={pushable()} strip={{ start: <span data-testid="strip-start" />, end: <button type="button">Close branch</button> }} />)
+    expect(document.querySelector('[data-slot="run-header"]')?.hasAttribute('data-strip')).toBe(true)
+    expect(document.querySelector('[data-slot="strip-tools"] [data-testid="strip-start"]')).not.toBeNull()
+    expect(within(document.querySelector('[data-slot="strip-end"]') as HTMLElement).getByRole('button', { name: 'Close branch' })).toBeTruthy()
+    await waitFor(() => expect(sent.some((request) => request.path === '/api/v1/runs/r1/git/status')).toBe(true))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(document.querySelector('[data-slot="git-button"]')).toBeNull()
+    expect(document.querySelector('[data-slot="run-primary"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'More actions' })).toBeNull()
+    expect(document.querySelector('[data-slot="run-title-row"]')).toBeNull()
+  })
+
+  it('Classic, with no strip, keeps the git step and its content-sized ⋯ menu', async () => {
+    stubPushable()
+    renderAt('/tasks/r1', '/tasks/:id', <RunHeader run={pushable()} />)
+    await waitFor(() => expect(document.querySelector('[data-slot="git-button"] [data-action="push"]')).not.toBeNull())
+    await openMenu()
+    const menu = document.querySelector('[data-slot="run-actions-menu"]')!
+    expect(menu.className).toContain('min-w-56')
+    expect(menu.className).not.toContain('w-72')
+  })
+
+  it('the new view\'s ⋯ menu takes the fixed width', async () => {
+    stubPushable()
+    renderAt('/w/tasks/r1', '/w/tasks/:id', <RunHeader run={pushable()} simple />)
+    await openMenu()
+    const menu = document.querySelector('[data-slot="run-actions-menu"]')!
+    expect(menu.className).toContain('w-72')
+    expect(menu.className).not.toContain('min-w-56')
   })
 })

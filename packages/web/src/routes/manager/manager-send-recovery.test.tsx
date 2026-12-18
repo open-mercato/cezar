@@ -87,6 +87,17 @@ describe('resending a message the server may already have', () => {
     expect(b).toBe(a)
   })
 
+  it('keeps the interrupted send\'s outbox key when the resend comes with a fresh one', async () => {
+    // The echo reconciled the failed outbox entry, so the composer's resend minted a new clientId.
+    const fetchMock = stubFetch(new Set([1]))
+    const first = sendManagerMessage('g', 'ship it', undefined, undefined, { idempotencyKey: 'outbox-1' }).catch(() => undefined)
+    await act(async () => { await vi.advanceTimersByTimeAsync(MANAGER_SEND_TIMEOUT_MS) })
+    await first
+    await sendManagerMessage('g', 'ship it', undefined, undefined, { idempotencyKey: 'outbox-2' })
+    await sendManagerMessage('g', 'ship it', undefined, undefined, { idempotencyKey: 'outbox-3' })
+    expect(sentKeys(fetchMock)).toEqual(['outbox-1', 'outbox-1', 'outbox-3'])
+  })
+
   it('gives a message sent after one that landed a key of its own', async () => {
     const fetchMock = stubFetch(new Set())
     await sendManagerMessage('g', 'ok')

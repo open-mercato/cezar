@@ -4,6 +4,8 @@ import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { MediaWidthContext } from '@/lib/use-media-query'
+
 import { AskForm } from './ask-card'
 import { resetAskSelections } from './ask-selections'
 
@@ -31,11 +33,13 @@ const layoutAsk = {
 }
 
 let queryClient: QueryClient
-const wrap = (node: ReactNode) => (
+const wrap = (node: ReactNode, path = '/') => (
   <QueryClientProvider client={queryClient}>
-    <MemoryRouter>{node}</MemoryRouter>
+    <MemoryRouter initialEntries={[path]}>{node}</MemoryRouter>
   </QueryClientProvider>
 )
+/** A card in the new view, the only place an unnamed asset is guessed. */
+const wrapNew = (node: ReactNode) => wrap(node, '/w/now')
 
 beforeEach(() => {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -151,7 +155,7 @@ describe('question card asset row and pane', () => {
 
   it('a card that names nothing guesses the newest page written before it asked', async () => {
     const ask = { id: 'flow-card', askedAt: '2026-01-03T00:00:00.000Z', questions: [{ header: 'Flow', question: 'Which flow should stay?', options: [{ label: 'One page' }, { label: 'Steps' }] }] }
-    render(wrap(<AskForm ask={ask} askingTask="proj-a/run-1" ownerId="o2" delivery={delivery()} asker="The agent is asking" />))
+    render(wrapNew(<AskForm ask={ask} askingTask="proj-a/run-1" ownerId="o2" delivery={delivery()} asker="The agent is asking" />))
     await waitFor(() => expect(document.querySelector('[data-slot="ask-asset-row"]')?.textContent).toContain('flows.html'))
     expect(document.querySelector('[data-slot="ask-asset-guessed"]')).toBeTruthy()
     // Only a named asset gives an option its View.
@@ -160,9 +164,39 @@ describe('question card asset row and pane', () => {
 
   it('a file the question names wins over the newest page', async () => {
     const ask = { id: 'named-card', questions: [{ header: 'Flow', question: 'In old.html, which flow should stay?', options: [{ label: 'One' }, { label: 'Two' }] }] }
-    render(wrap(<AskForm ask={ask} askingTask="proj-a/run-1" ownerId="o3" delivery={delivery()} asker="The agent is asking" />))
+    render(wrapNew(<AskForm ask={ask} askingTask="proj-a/run-1" ownerId="o3" delivery={delivery()} asker="The agent is asking" />))
     await waitFor(() => expect(document.querySelector('[data-slot="ask-asset-row"]')?.textContent).toContain('old.html'))
     expect(document.querySelector('[data-slot="ask-asset-guessed"]')).toBeNull()
+  })
+
+  it('a Classic card that names nothing lists no assets and guesses no row (#2924 review)', async () => {
+    const ask = { id: 'classic-card', askedAt: '2026-01-03T00:00:00.000Z', questions: [{ header: 'Flow', question: 'In old.html, which flow should stay?', options: [{ label: 'One page' }, { label: 'Steps' }] }] }
+    render(wrap(<AskForm ask={ask} askingTask="proj-a/run-1" ownerId="o8" delivery={delivery()} asker="The agent is asking" />))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/artifacts'))).toBe(false)
+    expect(document.querySelector('[data-slot="ask-asset-row"]')).toBeNull()
+  })
+
+  it('the phone sheet takes focus on Back and hands it back to View on close (#2924 review)', () => {
+    render(wrap(<MediaWidthContext.Provider value={375}><AskForm ask={layoutAsk} askingTask="proj-a/run-1" ownerId="o9" delivery={delivery()} asker="The agent is asking" /></MediaWidthContext.Provider>))
+    const view = screen.getByRole('button', { name: 'View B: One column' })
+    view.focus()
+    fireEvent.click(view)
+    const back = document.querySelector<HTMLButtonElement>('[data-slot="ask-asset-back"]')!
+    expect(document.activeElement).toBe(back)
+    fireEvent.click(back)
+    expect(document.querySelector('[data-slot="ask-asset-pane"]')).toBeNull()
+    expect(document.activeElement).toBe(view)
+  })
+
+  it('the desktop pane hands focus back to Look on close', () => {
+    render(wrap(<AskForm ask={layoutAsk} askingTask="proj-a/run-1" ownerId="o10" delivery={delivery()} asker="The agent is asking" />))
+    const look = document.querySelector<HTMLButtonElement>('[data-slot="ask-asset-row"]')!
+    look.focus()
+    fireEvent.click(look)
+    screen.getByRole('button', { name: 'Close' }).focus()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(document.activeElement).toBe(look)
   })
 
   it('a card about a pull request links its changes; a card about nothing has no row', async () => {

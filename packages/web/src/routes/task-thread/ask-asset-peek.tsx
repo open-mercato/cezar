@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeftIcon, FileTextIcon, XIcon } from 'lucide-react'
-import { useEffect, useLayoutEffect, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router'
 
@@ -32,21 +32,25 @@ function useTaskRun(task: AskTaskRef | undefined) {
   })
 }
 
-/** What question `index` of the card is about: named, inferred, a PR's changes, or nothing. */
-export function useAskAssetTarget(card: AskAssetCard, index: number, askingTask: string | undefined, enabled = true): AskAssetTarget | undefined {
+/**
+ * What question `index` of the card is about: named, inferred, a PR's changes, or nothing.
+ * `infer` (the new view only) lists the task's assets to guess one the card does not name;
+ * Classic shows only what the card names itself (#2924 review).
+ */
+export function useAskAssetTarget(card: AskAssetCard, index: number, askingTask: string | undefined, { enabled = true, infer }: { enabled?: boolean; infer: boolean }): AskAssetTarget | undefined {
   const declared = declaredAsset(card, index, askingTask)
   const task = cardTask(card, askingTask)
   const listing = useQuery({
     queryKey: [task?.projectId ?? '', 'runs', 'artifacts', task?.runId ?? '', 'ask-asset'] as const,
     queryFn: ({ signal }) => getProjectRunArtifacts(task!.projectId, task!.runId, { signal }),
-    enabled: enabled && !declared && task !== undefined,
+    enabled: enabled && infer && !declared && task !== undefined,
     retry: false,
     staleTime: 30_000,
   })
   if (!enabled) return undefined
   if (declared) return declared
   // Never trust the listing's shape: a card must render whatever the endpoint answers.
-  const artifacts = Array.isArray(listing.data?.artifacts) ? listing.data.artifacts : undefined
+  const artifacts = infer && Array.isArray(listing.data?.artifacts) ? listing.data.artifacts : undefined
   const inferred = task && artifacts ? inferredAsset(artifacts, card.questions[index]?.question ?? '', card.askedAt) : undefined
   if (task && inferred) return { kind: 'asset', task, file: inferred.file, ...(inferred.guessed ? { guessed: true } : {}) }
   const pr = cardPr(card)
@@ -124,6 +128,17 @@ export interface AskAssetPaneProps {
 export function AskAssetPane({ target, anchor, phone, step, header, options, disabled, onPick, onClose, cardRef }: AskAssetPaneProps) {
   const theme = useResolvedTheme()
   const run = useTaskRun(target.task).data
+  const back = useRef<HTMLButtonElement>(null)
+  // The phone sheet is modal, so focus moves in; closing either pane hands it back to Look/View.
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    if (phone) back.current?.focus()
+    return () => {
+      if (opener?.isConnected) opener.focus()
+    }
+  // The opener is whatever had focus when the pane opened, not when it re-rendered.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   // Beside, not over: the card's own scroller makes room for the pane. Never the body or the shell:
   // the shell measures its width to pick its phone layout, and a narrower shell went phone (#2924 smoke).
   useLayoutEffect(() => {
@@ -206,7 +221,7 @@ export function AskAssetPane({ target, anchor, phone, step, header, options, dis
     <div role="dialog" aria-modal="true" aria-label={target.file} data-slot="ask-asset-pane" data-phone="true"
       className="fixed inset-0 z-50 flex flex-col bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       <div className="flex min-w-0 items-center gap-2 border-b border-border px-3 py-2 text-label">
-        <button type="button" data-slot="ask-asset-back" onClick={onClose} className="inline-flex min-h-11 items-center gap-1 font-medium text-info">
+        <button ref={back} type="button" data-slot="ask-asset-back" onClick={onClose} className="inline-flex min-h-11 items-center gap-1 font-medium text-info">
           <ArrowLeftIcon aria-hidden="true" className="size-4" />Question{step ? ` ${step.replace(/^Question /, '')}` : ''}
         </button>
         <span className="flex-1" />

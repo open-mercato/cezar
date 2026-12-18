@@ -490,7 +490,7 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
           <Select
             value={taskFinishDefault}
             disabled={save.isPending}
-            onValueChange={(value) => void save.mutateAsync({ resources: { taskFinishDefault: value as typeof taskFinishDefault } })}
+            onValueChange={(value) => save.mutate({ resources: { taskFinishDefault: value as typeof taskFinishDefault } })}
           >
             <SelectTrigger size="sm" aria-label="When a task finishes" data-slot="resources-task-finish" data-value={taskFinishDefault} className="w-44">
               <SelectValue />
