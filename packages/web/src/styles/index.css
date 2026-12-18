@@ -909,4 +909,6 @@
    desktop, as wide as the pane. The shell keeps its width, so it stays desktop. */
 [data-slot="main"][data-ask-pane-open] {
   padding-right: clamp(360px, 40vw, 640px);
+  /* The column's left edge as it was before the pane opened (set by the pane). */
+  padding-left: var(--ask-pane-hold, 0px);
 }

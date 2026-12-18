@@ -96,6 +96,37 @@ describe('question card asset row and pane', () => {
     expect(main.hasAttribute('data-ask-pane-open')).toBe(false)
   })
 
+  it('keeps the card column where it was: only the pane\'s room narrows it, nothing slides under the bare footer', () => {
+    render(wrap(<main data-slot="main"><AskForm ask={layoutAsk} askingTask="proj-a/run-1" ownerId="o6" delivery={delivery()} asker="The agent is asking" /></main>))
+    const main = document.querySelector<HTMLElement>('main[data-slot="main"]')!
+    // A centred column: room on the right drags it from x=314 to x=26 unless the left edge is held.
+    let base = 314
+    const left = () => main.hasAttribute('data-ask-pane-open') ? 26 + (Number.parseFloat(main.style.getPropertyValue('--ask-pane-hold')) || 0) : base
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ left: left(), right: 0, top: 0, bottom: 0, width: 0, height: 0, x: left(), y: 0, toJSON: () => ({}) }) as DOMRect)
+    try {
+      fireEvent.click(document.querySelector('[data-slot="ask-asset-row"]')!)
+      expect(main.hasAttribute('data-ask-pane-open')).toBe(true)
+      expect(main.style.getPropertyValue('--ask-pane-hold')).toBe('288px')
+      expect(left()).toBe(314)
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(main.style.getPropertyValue('--ask-pane-hold')).toBe('')
+      // A narrow window, where the bare footer (to x=260 here) reaches under the column: the pane keeps it clear.
+      base = 202
+      const foot = document.createElement('div')
+      foot.setAttribute('data-slot', 'new-view-bare-foot')
+      document.body.append(foot)
+      rect.mockImplementation(function (this: HTMLElement) {
+        const x = this === foot ? 0 : left()
+        return { left: x, right: this === foot ? 260 : 0, top: 0, bottom: 0, width: 0, height: 0, x, y: 0, toJSON: () => ({}) } as DOMRect
+      })
+      fireEvent.click(document.querySelector('[data-slot="ask-asset-row"]')!)
+      expect(left()).toBe(268)
+      foot.remove()
+    } finally {
+      rect.mockRestore()
+    }
+  })
+
   it('a card that names nothing guesses the newest page written before it asked', async () => {
     const ask = { id: 'flow-card', askedAt: '2026-01-03T00:00:00.000Z', questions: [{ header: 'Flow', question: 'Which flow should stay?', options: [{ label: 'One page' }, { label: 'Steps' }] }] }
     render(wrap(<AskForm ask={ask} askingTask="proj-a/run-1" ownerId="o2" delivery={delivery()} asker="The agent is asking" />))

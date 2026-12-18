@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeftIcon, FileTextIcon, XIcon } from 'lucide-react'
-import { useEffect, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router'
 
@@ -125,12 +125,35 @@ export function AskAssetPane({ target, anchor, phone, step, header, options, dis
   const run = useTaskRun(target.task).data
   // Beside, not over: the card's own scroller makes room for the pane. Never the body or the shell:
   // the shell measures its width to pick its phone layout, and a narrower shell went phone (#2924 smoke).
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (phone) return
-    const scroller = cardRef?.current?.closest<HTMLElement>('[data-slot="main"]')
-    if (!scroller) return
-    scroller.setAttribute('data-ask-pane-open', '')
-    return () => scroller.removeAttribute('data-ask-pane-open')
+    const card = cardRef?.current
+    const scroller = card?.closest<HTMLElement>('[data-slot="main"]')
+    if (!card || !scroller) return
+    // A centred column would re-centre in the narrower room and slide left, under the bare shell's
+    // footer icons (#2924 smoke): hold its left edge, so only the pane's room narrows it.
+    const place = () => {
+      scroller.removeAttribute('data-ask-pane-open')
+      scroller.style.removeProperty('--ask-pane-hold')
+      // …and clear of the bare footer's icons, which a narrow window already puts under the reply box.
+      const foot = document.querySelector('[data-slot="new-view-bare-foot"]')?.getBoundingClientRect().right
+      const left = Math.max(card.getBoundingClientRect().left, foot === undefined ? 0 : foot + 8)
+      scroller.setAttribute('data-ask-pane-open', '')
+      let hold = 0
+      for (let pass = 0; pass < 6; pass += 1) {
+        const drift = left - card.getBoundingClientRect().left
+        if (Math.abs(drift) < 1) break
+        hold = Math.max(0, hold + drift)
+        scroller.style.setProperty('--ask-pane-hold', `${Math.round(hold)}px`)
+      }
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => {
+      window.removeEventListener('resize', place)
+      scroller.removeAttribute('data-ask-pane-open')
+      scroller.style.removeProperty('--ask-pane-hold')
+    }
   }, [phone, cardRef])
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
