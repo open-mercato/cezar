@@ -7522,7 +7522,7 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: `path is not in the repository index: ${query.path}` }, 409);
         }
       }
-      const result = await readWorktreePath(workingDirectory, query.path ?? '');
+      const result = await readWorktreePath(workingDirectory, query.path ?? '', undefined, wantsRaw);
       if (result.kind === 'invalid' || result.kind === 'missing') {
         return c.json({ error: result.error }, 409);
       }
@@ -7560,8 +7560,9 @@ export function createAppParts(deps: ServerDeps) {
             return c.json({ error }, 409);
           }
         } else {
-          const bytes = await readFile(join(workingDirectory, result.path));
-          return c.body(new Uint8Array(bytes).buffer as ArrayBuffer, 200, {
+          // Read through the validated descriptor, never by reopening the path (#2006).
+          if (!result.bytes) return c.json({ error: `file unreadable: ${result.path}` }, 409);
+          return c.body(new Uint8Array(result.bytes).buffer as ArrayBuffer, 200, {
             'content-type': mime,
             'x-content-type-options': 'nosniff',
             'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
@@ -9352,7 +9353,7 @@ export function createAppParts(deps: ServerDeps) {
         // on disk, which is the very thing this guard exists to keep quiet about.
         return c.json({ error: `path is not in the repository index: ${query.path}` }, 409);
       }
-      const result = await readWorktreePath(info.root, query.path);
+      const result = await readWorktreePath(info.root, query.path, undefined, wantsRaw);
       if (result.kind === 'invalid' || result.kind === 'missing') {
         return c.json({ error: result.error }, 409);
       }
@@ -9375,8 +9376,9 @@ export function createAppParts(deps: ServerDeps) {
             return c.json({ error }, 409);
           }
         } else {
-          const bytes = await readFile(join(info.root, result.path));
-          return c.body(new Uint8Array(bytes).buffer as ArrayBuffer, 200, {
+          // Read through the validated descriptor, never by reopening the path (#2006).
+          if (!result.bytes) return c.json({ error: `file unreadable: ${result.path}` }, 409);
+          return c.body(new Uint8Array(result.bytes).buffer as ArrayBuffer, 200, {
             'content-type': mime,
             'x-content-type-options': 'nosniff',
             'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
