@@ -194,7 +194,29 @@ export async function buildGoalBranchSessions(opts: {
   }
 
   const branchRunIds = new Set(runItems.map(({ projectId: pid, run }) => `${pid}/${run.id}`));
-  const mainKey = mainTask ? `${mainTask.projectId}/${mainTask.runId}` : targetKey;
+
+  // "Main" is the task that created the branch: the oldest top-level non-review task on it.
+  // Later non-review tasks on the same branch are labeled "fix".
+  let mainKey: string | undefined;
+  let mainSortKey: readonly [string, string, string] | undefined;
+  for (const { projectId: pid, run, entry } of runItems) {
+    const key = `${pid}/${run.id}`;
+    const parentId = run.dispatch?.parentRunId;
+    if (parentId && branchRunIds.has(`${pid}/${parentId}`)) continue;
+    const title = entry?.title ?? run.titleSummary ?? run.title;
+    if (isReviewTask({ workflow: run.workflow, title })) continue;
+    const createdAt = run.createdAt ?? run.startedAt ?? entry?.createdAt ?? '';
+    const startedAt = computeRunActiveTiming(run).startedAt ?? run.startedAt ?? createdAt;
+    const sortKey: readonly [string, string, string] = [createdAt, startedAt, key];
+    if (
+      mainSortKey === undefined ||
+      sortKey[0] < mainSortKey[0] ||
+      (sortKey[0] === mainSortKey[0] && (sortKey[1] < mainSortKey[1] || (sortKey[1] === mainSortKey[1] && sortKey[2] < mainSortKey[2])))
+    ) {
+      mainKey = key;
+      mainSortKey = sortKey;
+    }
+  }
 
   const sessions: BranchSessionEntry[] = await Promise.all(
     runItems.map(async ({ projectId: pid, run, entry }) => {

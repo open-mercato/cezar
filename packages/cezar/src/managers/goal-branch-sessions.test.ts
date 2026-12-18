@@ -219,6 +219,93 @@ describe('buildGoalBranchSessions', () => {
     });
   });
 
+  it('labels the oldest non-review task as main when a newer session is running on the same branch', async () => {
+    const originalBuild = makeRun('build-1', {
+      title: 'Implement cache eviction',
+      branch: 'cez/evict',
+      status: 'done',
+      createdAt: '2026-12-10T09:00:00.000Z',
+      startedAt: '2026-12-10T09:00:00.000Z',
+      finishedAt: '2026-12-10T09:10:00.000Z',
+    });
+    const review = makeRun('rev-2', {
+      title: 'Review PR 512 cache eviction',
+      workflow: 'review-pr',
+      branch: 'cez/rev2',
+      status: 'done',
+      createdAt: '2026-12-10T09:15:00.000Z',
+      startedAt: '2026-12-10T09:15:00.000Z',
+      finishedAt: '2026-12-10T09:20:00.000Z',
+    });
+    const laterRunning = makeRun('later-3', {
+      title: 'Address follow-up on cache eviction',
+      branch: 'cez/evict',
+      status: 'running',
+      createdAt: '2026-12-10T09:30:00.000Z',
+      startedAt: '2026-12-10T09:30:00.000Z',
+    });
+    const child = makeRun('child-4', {
+      title: 'Benchmark eviction map',
+      branch: 'cez/child4',
+      status: 'done',
+      createdAt: '2026-12-10T09:02:00.000Z',
+      startedAt: '2026-12-10T09:02:00.000Z',
+      finishedAt: '2026-12-10T09:05:00.000Z',
+      dispatch: { rootRunId: 'build-1', parentRunId: 'build-1' },
+    });
+
+    const runsByProject = new Map([
+      ['acme', new Map([originalBuild, review, laterRunning, child].map((r) => [r.id, r]))],
+    ]);
+    const tasks: GoalTaskEntry[] = [
+      makeGoalTask('later-3', {
+        title: laterRunning.title,
+        branch: 'cez/evict',
+        prNumber: 512,
+        hasBranchChanges: true,
+        status: 'running',
+        taskState: 'in_progress',
+        createdAt: laterRunning.createdAt,
+        lastActivityAt: '2026-12-10T09:40:00.000Z',
+      }),
+      makeGoalTask('build-1', {
+        title: originalBuild.title,
+        branch: 'cez/evict',
+        prNumber: 512,
+        hasBranchChanges: true,
+        status: 'done',
+        taskState: 'done',
+        createdAt: originalBuild.createdAt,
+        lastActivityAt: '2026-12-10T09:10:00.000Z',
+      }),
+      makeGoalTask('rev-2', {
+        title: review.title,
+        workflow: 'review-pr',
+        branch: 'cez/rev2',
+        prNumber: 512,
+        hasBranchChanges: false,
+        status: 'done',
+        taskState: 'done',
+        createdAt: review.createdAt,
+        lastActivityAt: '2026-12-10T09:20:00.000Z',
+      }),
+    ];
+
+    const res = await buildGoalBranchSessions({
+      tasks,
+      projectId: 'acme',
+      runId: 'later-3',
+      runsByProject,
+    });
+
+    expect(res.sessions.map((s) => [s.runId, s.role, s.parentRunId ?? null])).toEqual([
+      ['build-1', 'main', null],
+      ['child-4', 'child', 'build-1'],
+      ['later-3', 'fix', null],
+      ['rev-2', 'review', null],
+    ]);
+  });
+
   it('aggregates cacheReadTokens and cacheCreationTokens in RunStore.updateStep', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cez-store-cache-'));
     dirs.push(dir);
