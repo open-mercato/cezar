@@ -252,6 +252,53 @@ describe('the finished task header on Changes', () => {
 })
 
 describe('a task record that does not arrive', () => {
+  it('draws the caller\'s summary from the first frame while the record loads, then the task (#2924 loading)', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input) === `/api/v1/runs/${RUN.id}` ? held.then(() => answered(input, init)) : answered(input, init))
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={['/tasks/r1']}>
+          <Routes>
+            <Route path="/tasks/:id" element={<TaskWorkspaceRoute pending={(notice) => <div data-testid="summary">{notice ?? 'no notice'}</div>} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByTestId('summary').textContent).toBe('no notice')
+    expect(document.querySelector('[data-slot="loading-state"]')).toBeNull()
+    release()
+    await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
+    expect(screen.queryByTestId('summary')).toBeNull()
+  })
+
+  it('a slow record keeps the summary and adds the slow line with Retry under it', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input) === `/api/v1/runs/${RUN.id}` ? new Promise<Response>(() => {}) : answered(input, init))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <MemoryRouter initialEntries={['/tasks/r1']}>
+            <Routes>
+              <Route path="/tasks/:id" element={<TaskWorkspaceRoute pending={(notice) => <div data-testid="summary">{notice}</div>} />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      await act(async () => { await vi.advanceTimersByTimeAsync(8_000) })
+      expect(within(screen.getByTestId('summary')).getByText(/Still loading this task/)).toBeTruthy()
+      expect(within(screen.getByTestId('summary')).getByRole('button', { name: 'Retry' })).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('replaces the skeleton with a message and Retry, and opens once the record answers', async () => {
     stubFetch({ run: { ...RUN, status: 'queued' } })
     const answered = vi.mocked(fetch).getMockImplementation()!

@@ -1,5 +1,6 @@
 import { createContext, type ReactNode } from 'react'
 
+import type { GoalTask } from '../goal/goal-data'
 import type { TaskActivityStore } from '../goal/goal-working-line'
 
 /**
@@ -15,6 +16,8 @@ export interface BranchMode {
   goalId?: string | undefined
   /** The goal's single `/workspace/activity` stream; only its readers re-render on a live step. */
   activityFeeds?: TaskActivityStore | undefined
+  /** The goal's own summary of the task: the pane draws it at once while the record loads. */
+  summary?: GoalTask | undefined
   /** Jump to the goal's chat with this session referenced in the composer. */
   onAskSession?: ((session: { projectId: string; runId: string; title: string }) => void) | undefined
 }

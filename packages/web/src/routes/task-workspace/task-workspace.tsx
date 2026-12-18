@@ -107,7 +107,12 @@ const GraphColumn = lazy(() =>
  *  2026-12-11-chat-first-task-view § 2). Classic passes none and gets the workspace below. */
 export type TaskArrangement = ComponentType<{ run: ApiRun; deepLinkView?: ViewId; onMarkedUnread: (runId: string) => void }>
 
-export function TaskWorkspaceRoute({ view, arrangement: Arrangement }: { view?: ViewId; arrangement?: TaskArrangement }) {
+export function TaskWorkspaceRoute({ view, arrangement: Arrangement, pending }: {
+  view?: ViewId
+  arrangement?: TaskArrangement
+  /** Drawn while the record loads, in place of the skeleton; `notice` is the slow-load line. */
+  pending?: ((notice: ReactNode) => ReactNode) | undefined
+}) {
   const { id } = useParams<{ id: string }>()
   const run = useRun(id)
   const queryClient = useQueryClient()
@@ -156,6 +161,7 @@ export function TaskWorkspaceRoute({ view, arrangement: Arrangement }: { view?: 
       </div>
     )
   }
+  if (run.isPending && pending) return pending(slowRun ? <StillLoading onRetry={retryRun} message="Still loading this task — the server has not answered yet." className="px-4" /> : null)
   if (run.isPending && slowRun) {
     return (
       <div data-route="task-workspace" className="flex min-h-full flex-col">

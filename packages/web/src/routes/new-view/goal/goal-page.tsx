@@ -1430,6 +1430,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   goalId,
                   activityFeeds,
                   onAskSession: askAboutSession,
+                  summary: openBranchTask,
                   // The open branch's ⋯ is its row's menu, reachable with the list collapsed (item-5a5a86).
                   // Hand off (#main) rides the strip's pinned end beside it; it shows only when a workspace can take it.
                   ...(openBranchTask ? { menu: (

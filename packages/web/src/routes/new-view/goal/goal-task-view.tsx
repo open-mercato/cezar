@@ -21,6 +21,7 @@ import { PhoneWorkspaceMenu } from '../phone-workspace-chrome'
 import { HeaderGitButton } from '../task/header-git-button'
 import { BranchModeContext, type BranchMode } from '../task/branch-mode'
 import { loadTaskWorkspace } from './prefetch-branch'
+import { BranchPlaceholder } from '../task/branch-placeholder'
 
 /** The task workspace's views (`layout-state.ts` `ViewId`). */
 export type TaskView = 'session' | 'changes' | 'commits' | 'files' | 'browser' | 'graph' | 'assets' | 'terminal'
@@ -120,6 +121,8 @@ export function GoalTaskView({
       </DropdownMenuSub>
     ) : null,
   }
+  // An opening branch shows what its row already said, never a bare spinner.
+  const opening = branch?.summary ? <BranchPlaceholder branch={branch} /> : <LoadingState label="Loading task…" />
   return (
     <div data-slot="goal-task-view" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
       {ownBar ? <div className="flex min-w-0 items-center gap-2 border-b border-border px-4 py-1.5 md:px-6">
@@ -150,7 +153,7 @@ export function GoalTaskView({
         ) : null}
         {phone ? <PhoneWorkspaceMenu /> : null}
       </div> : null}
-      {!projects.data && !projects.isError && !slowProjects && !scopedFallback ? <LoadingState label="Loading task…" /> : (
+      {!projects.data && !projects.isError && !slowProjects && !scopedFallback ? opening : (
         // overflow-clip, not overflow-y-auto: pairing would make this a page-wide horizontal
         // scroller. The workspace columns own vertical scroll.
         <div className="min-h-0 min-w-0 flex-1 overflow-clip">
@@ -161,7 +164,7 @@ export function GoalTaskView({
               <HeaderGitSlotContext.Provider value={HeaderGitButton}>
                 <RunHeaderChromeContext.Provider value={chrome}>
                   <BranchModeContext.Provider value={branch ?? null}>
-                    <Suspense fallback={<LoadingState label="Loading task…" />}>
+                    <Suspense fallback={opening}>
                       {view === 'notes' ? <TaskNotes /> : <TaskWorkspace {...(view ? { view } : {})} />}
                     </Suspense>
                   </BranchModeContext.Provider>

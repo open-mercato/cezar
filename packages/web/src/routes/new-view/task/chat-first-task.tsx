@@ -46,6 +46,7 @@ import { taskTerminalScope } from '@/routes/task-workspace/terminal-scope'
 
 import { useNewViewPhone } from '../new-view-shell'
 import { BranchModeContext } from './branch-mode'
+import { BranchPlaceholder } from './branch-placeholder'
 import { BranchSessionsView } from './branch-sessions'
 import { TerminalStatusBar } from './branch-terminal'
 import { useTaskApp, WorkCards } from './work-cards'
@@ -92,7 +93,10 @@ const EMPTY_TABS = <></>
 /** The new view's task page: `TaskWorkspaceRoute` (its loading, errors and read receipt) with the
  *  chat-first arrangement instead of the layout strip. */
 export function ChatFirstTaskRoute({ view }: { view?: ViewId }) {
-  return <TaskWorkspaceRoute {...(view ? { view } : {})} arrangement={ChatFirstTask} />
+  const branch = useContext(BranchModeContext)
+  // A goal branch draws its row's summary while the record loads (`BranchPlaceholder`).
+  const pending = branch?.summary ? (notice: ReactNode) => <BranchPlaceholder branch={branch} notice={notice} /> : undefined
+  return <TaskWorkspaceRoute {...(view ? { view } : {})} arrangement={ChatFirstTask} {...(pending ? { pending } : {})} />
 }
 
 /**
