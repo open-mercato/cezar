@@ -176,6 +176,8 @@ export interface ReclaimOptions {
   /** The user asked for exactly this now (`cez worktrees reclaim`, Reclaim now): no grace period and
    *  allowed under never-reclaim. Every content and in-use check still applies. */
   explicit?: boolean;
+  /** True once the caller is gone (a disposed project): no further tree is removed. */
+  aborted?: () => boolean;
 }
 
 /** The finished worktrees a running process uses right now, run id → reason. Only probes when
@@ -332,6 +334,7 @@ export async function reclaimRunWorktrees(
   const verdictOf = opts.verdict ?? worktreeRemovalVerdict;
   const reclaimed: string[] = [];
   for (const id of ids) {
+    if (opts.aborted?.()) break;
     // A snapshot taken by the caller is seconds old by now; a run Continued since must keep its tree.
     const runs = store.listRuns();
     const run = runs.find((candidate) => candidate.id === id);
@@ -659,9 +662,12 @@ export async function enforceWorktreeRetention(
   let byLanding: string[] = [];
   if (keep > 0) byLanding = await reclaimLandedWorktrees(repoRoot, store, opts);
   else clearKeptFlags(store);
+  if (opts.aborted?.()) return byLanding;
   const byCount = await reclaimWorktrees(repoRoot, store, keep, opts).catch(() => [] as string[]);
+  if (opts.aborted?.()) return [...byLanding, ...byCount];
   const days = await resolveWorktreeIdleDays(repoRoot).catch(() => 0);
   const byAge = await reclaimIdleWorktrees(repoRoot, store, days, { activity: storeActivity(store), ...opts });
+  if (opts.aborted?.()) return [...byLanding, ...byCount, ...byAge];
   await reclaimIdlePrCheckouts(store, days, { activity: storeActivity(store), isLive: opts.isLive });
   // An archived task's tree goes whatever its age (archive frees disk); this retries one that was
   // still in use when it was archived.

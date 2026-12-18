@@ -149,6 +149,26 @@ describe('reclamation lifecycle gate', () => {
       expect(records.find(record => record.id === 'gated')?.worktreeReclaimedAt).toBeUndefined();
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+
+  it('removes no further tree once the caller aborts (a disposed project)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-retention-abort-'));
+    try {
+      const records = ['oldest', 'older', 'newest'].map((id, index) => {
+        const path = join(root, id); mkdirSync(path);
+        return run({ id, status: 'done', worktreePath: path, finishedAt: `2026-07-0${index + 1}T00:00:00Z` });
+      });
+      const update = vi.fn((id: string, patch: {worktreeReclaimedAt?: string}) => Object.assign(records.find(record => record.id === id)!, patch));
+      let aborted = false;
+      const remove = vi.fn(async (_root: string, path: string) => { rmSync(path, { recursive: true }); aborted = true; });
+      const reclaimed = await reclaimWorktrees(root, { listRuns: () => records, updateRun: update }, 1, {
+        remove, hasUnpreservedWork: async () => false, aborted: () => aborted,
+      });
+      // Two trees were over the keep-count; the abort after the first keeps the second.
+      expect(reclaimed).toHaveLength(1);
+      expect(remove).toHaveBeenCalledOnce();
+      expect(['oldest', 'older', 'newest'].filter((id) => existsSync(join(root, id)))).toHaveLength(2);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
 });
 
 describe('reclaimIdlePrCheckouts', () => {

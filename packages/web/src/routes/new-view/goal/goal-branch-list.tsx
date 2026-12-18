@@ -157,7 +157,7 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
         data-slot="goal-branch-link"
         onPointerEnter={warm}
         onFocus={warm}
-        onPointerLeave={() => cancelBranchPrefetch(task.runId)}
+        onPointerLeave={(event) => { if (document.activeElement !== event.currentTarget) cancelBranchPrefetch(task.runId) }}
         onBlur={() => cancelBranchPrefetch(task.runId)}
         title={`${branchTitle(task)} · ${TASK_STATE_META[task.taskState].label}`}
         className={cn('flex min-h-11 min-w-0 items-center rounded-lg py-2.5 pr-11 pl-3 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', (task.prNumber || branchLine) && 'min-h-0 pb-0')}

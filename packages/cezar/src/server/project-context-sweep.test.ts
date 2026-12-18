@@ -74,19 +74,20 @@ describe('ProjectContexts worktree sweep', () => {
     expect(mocks.enforce).not.toHaveBeenCalled();
   });
 
-  it('treats every run as live once the context is disposed mid-retention', async () => {
+  it('stops retention and treats every run as live once the context is disposed mid-retention', async () => {
     let isLive!: (id: string) => boolean;
+    let aborted!: () => boolean;
     let finish!: () => void;
-    mocks.enforce.mockImplementation((_root: string, _store: unknown, opts: { isLive: (id: string) => boolean }) => {
-      isLive = opts.isLive;
+    mocks.enforce.mockImplementation((_root: string, _store: unknown, opts: { isLive: (id: string) => boolean; aborted: () => boolean }) => {
+      ({ isLive, aborted } = opts);
       return new Promise<void>((resolve) => { finish = resolve; });
     });
     const contexts = contextsFor();
     await contexts.context('a');
     await vi.waitFor(() => expect(mocks.enforce).toHaveBeenCalledOnce(), { timeout: 5000 });
-    expect(isLive('idle-run')).toBe(false);
+    expect([isLive('idle-run'), aborted()]).toEqual([false, false]);
     contexts.dispose('a');
-    expect(isLive('idle-run')).toBe(true);
+    expect([isLive('idle-run'), aborted()]).toEqual([true, true]);
     finish();
   });
 

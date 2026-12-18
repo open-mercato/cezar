@@ -174,8 +174,10 @@ export class ProjectContexts {
     // Runs on a live context now: a task created mid-sweep is in the store, never an orphan (as index.ts).
     await pruneOrphans(ctx.root, new Set(store.listRuns().map((r) => r.id)),
       async (id) => alive() && !store.getRun(id) && await manager.lifecycle.allowOrphanPrune(id)).catch(() => [] as string[]);
-    // Every run counts as live once the context is gone: a disposed project reclaims nothing more.
-    if (alive()) await enforceWorktreeRetention(ctx.root, store, { lifecycle: manager.lifecycle, isLive: (id) => !alive() || manager.isActive(id) });
+    // A disposed project reclaims nothing more: every pass stops, and every run counts as live.
+    if (alive()) await enforceWorktreeRetention(ctx.root, store, {
+      lifecycle: manager.lifecycle, isLive: (id) => !alive() || manager.isActive(id), aborted: () => !alive(),
+    });
   }
 
   /** Preparation may return cleanup, called on failed recovery and normal disposal. */
