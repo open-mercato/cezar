@@ -738,6 +738,12 @@ export function buildWorkspaceRoutines(params: {
           kind: 'run-task',
           projectId: project.projectId,
           workflow: def.task.workflow ?? 'quick-task',
+          ...(def.task.steps?.length ? { steps: def.task.steps.map((step) => ({
+            id: step.id,
+            ...(step.name !== undefined ? { name: step.name } : {}),
+            ...(step.skill !== undefined ? { skill: step.skill } : {}),
+            ...(step.command !== undefined ? { check: true as const } : {}),
+          })) } : {}),
           prompt: def.task.prompt,
           ...(def.prepare ? { prepareMode: def.prepare.agentWhen === 'never' ? 'script' as const : 'script-agent' as const, prepareRun: def.prepare.run, ...(def.prepare.output === 'json' ? { prepareJson: true as const } : {}) } : {}),
           ...(def.projects && def.projects.length > 1 ? { projectIds: [project.projectId, ...def.projects.filter((other) => other !== project.projectId)] } : {}),
