@@ -134,9 +134,13 @@ export function AskAssetPane({ target, anchor, phone, step, header, options, dis
   // The phone sheet is modal, so focus moves in; closing either pane hands it back to Look/View.
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const pane = back.current?.closest('[data-slot="ask-asset-pane"]') ?? null
     if (phone) back.current?.focus()
     return () => {
-      if (opener?.isConnected) opener.focus()
+      // Only focus the pane held (or lost with it): a user who moved on, say to the reply box, stays there.
+      const active = document.activeElement
+      const lost = !active || active === document.body || Boolean(pane?.contains(active))
+      if (lost && opener?.isConnected) opener.focus()
     }
   // The opener is whatever had focus when the pane opened, not when it re-rendered.
   // eslint-disable-next-line react-hooks/exhaustive-deps

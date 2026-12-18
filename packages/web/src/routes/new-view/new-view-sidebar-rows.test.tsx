@@ -110,7 +110,7 @@ describe('sidebar goal rows', () => {
     expect(message).toBe('Goal archived. It is under Done. Paused “Nightly sample”.')
     expect(opts.action.label).toBe('Undo')
     opts.action.onClick()
-    expect(undo.mutateAsync.mock.calls[0]![0]).toBe('paused')
+    expect(undo.mutateAsync.mock.calls[0]![0]).toEqual({ status: 'paused', resumeRoutines: true })
   })
 
   it('says how many routines it paused when their names are not cached', () => {

@@ -13,6 +13,7 @@ import type { DecideAction } from '@/routes/manager/manager-approval'
 import {
   applyGoalMessage,
   decideGoalCompletion,
+  getGoalDetail,
   goalQueryKeys,
   linkTaskToGoal,
   markGoalDone,
@@ -113,10 +114,21 @@ export function useMarkGoalDone(managerId: string, goalId: string) {
     markGoalDone(managerId, goalId, openBranches))
 }
 
-/** Undo a mark done: back to the status it had; a reopen turns on again the routines it paused. */
+export interface UndoGoalDone {
+  status: 'active' | 'paused'
+  /** Turn back on the routines the archive paused; false when it paused none. */
+  resumeRoutines: boolean
+}
+
+/** Undo a mark done, but only while the goal is still done: a later reopen elsewhere wins. */
+export async function undoGoalDone(managerId: string, goalId: string, { status, resumeRoutines }: UndoGoalDone) {
+  const { goal } = await getGoalDetail(managerId, goalId)
+  if (goal.status !== 'done') throw new Error('This goal changed since it was archived, so Undo left it as it is.')
+  return status === 'paused' ? pauseGoal(managerId, goalId) : resumeGoal(managerId, goalId, resumeRoutines ? { resumeRoutines: true } : {})
+}
+
 export function useUndoGoalDone(managerId: string, goalId: string) {
-  return useGoalWrite<'active' | 'paused'>(managerId, goalId, (status) =>
-    status === 'paused' ? pauseGoal(managerId, goalId) : resumeGoal(managerId, goalId, { resumeRoutines: true }))
+  return useGoalWrite<UndoGoalDone>(managerId, goalId, (input) => undoGoalDone(managerId, goalId, input))
 }
 
 export function useGoalCompletionDecision(managerId: string, goalId: string) {

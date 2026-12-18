@@ -1,5 +1,7 @@
 import type { Goal, GoalTaskRef } from '@open-mercato/cezar-contract';
-import { GOAL_TASK_FROM_MESSAGES_MAX } from './goals-store.ts';
+
+/** Cap on a task ref's `fromMessageIds` (contract `goalTaskRefSchema`). Here, not in goals-store, so the two modules import one way only. */
+export const GOAL_TASK_FROM_MESSAGES_MAX = 20;
 
 /**
  * The one-time checklist carry-over (spec 2026-12-17-goal-checklist-removal § Migration). Additive:

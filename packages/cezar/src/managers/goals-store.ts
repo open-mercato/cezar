@@ -31,7 +31,7 @@ import {
 import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
 import { atomicWriteJsonSync } from '../workspace/config.ts';
-import { carryOverChecklist, repairChecklistCarry } from './goal-checklist-carry.ts';
+import { carryOverChecklist, GOAL_TASK_FROM_MESSAGES_MAX, repairChecklistCarry } from './goal-checklist-carry.ts';
 import { readRoutinePrEnds, recordTickHistory, type RoutinePrCheck } from './goal-tick-history.ts';
 import {
   memoryCompaction,
@@ -192,8 +192,7 @@ export const isOpeningBriefId = (id: string): boolean => id.startsWith(OPENING_B
 export const GOAL_TASK_REFS_MAX = 2000;
 export const GOAL_ROUTINE_REFS_MAX = 500;
 export const GOAL_LINKS_FULL = { error: 'goal link limit reached', status: 409 } as const;
-/** Cap on a task ref's `fromMessageIds` (contract `goalTaskRefSchema`). */
-export const GOAL_TASK_FROM_MESSAGES_MAX = 20;
+export { GOAL_TASK_FROM_MESSAGES_MAX };
 
 /** Equal but for `updatedAt`: a write that changes nothing else is a no-op. */
 function sameGoal(a: Goal, b: Goal): boolean {

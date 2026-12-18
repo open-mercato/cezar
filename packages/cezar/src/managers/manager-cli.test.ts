@@ -428,6 +428,8 @@ describe('cez manager', () => {
     expect(await run('goal', 'task', 'try', '--clear', '--target', '/x', 'ab12cd34')).toBe(1);
     expect(await run('goal', 'task', 'try', 'alpha/', '--target', '/x')).toBe(1);
     expect(errors.at(-1)).toContain("'alpha/' names no task");
+    expect(await run('goal', 'task', 'try', '/', '--target', '/x')).toBe(1);
+    expect(errors.at(-1)).toContain("'/' names no task");
     expect(calls.length).toBe(before);
     expect(await run('goal', 'task', 'try', 'zz99', '--target', '/x')).toBe(1);
     expect(errors.at(-1)).toContain('no task zz99 in goal g1');

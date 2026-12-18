@@ -43,7 +43,7 @@ import { uuidv7 } from '@/lib/sid'
 import { bounded } from './bounded'
 import { ApiError, cez, unwrap } from './client'
 import { applyGoalChange, applyGoalMessage, goalQueryKeys } from './goals'
-import { goalThreadKey, managerThreadKey, reconcileOutboxMessage } from './manager-outbox'
+import { aliasOutboxKey, goalThreadKey, managerThreadKey, reconcileOutboxMessage } from './manager-outbox'
 import { cachedAt } from './query-persist'
 
 /**
@@ -234,6 +234,8 @@ export async function sendManagerMessage(id: string, text: string, images?: Atta
   // was reconciled or dismissed and the caller minted a fresh clientId: it may have landed.
   if (!reused && opts?.idempotencyKey) entry.key = opts.idempotencyKey
   const key = entry.key
+  // The echo then carries `key`: let the caller's outbox entry match it.
+  if (reused && opts?.idempotencyKey) aliasOutboxKey(opts.idempotencyKey, key)
   entry.inFlight += 1
   const sent = await send({ ...base, idempotencyKey: key, ...(askId ? { askId } : {}) })
     .catch((failure: unknown) => {

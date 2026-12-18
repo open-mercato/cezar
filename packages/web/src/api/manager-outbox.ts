@@ -160,6 +160,12 @@ export function useThreadOutbox(threadKey: string): readonly OutboxEntry[] {
 }
 
 /** Outbox entries not yet present in `serverMessages` (deduped by `clientId`). */
+/** A resend that rode an earlier send's key lands under that key, not its own clientId. */
+const sentUnder = new Map<string, string>()
+export function aliasOutboxKey(clientId: string, key: string): void {
+  if (clientId !== key) sentUnder.set(clientId, key)
+}
+
 export function pendingOutboxFor(
   serverMessages: readonly ManagerMessage[],
   outbox: readonly OutboxEntry[],
@@ -169,12 +175,13 @@ export function pendingOutboxFor(
   for (const message of serverMessages) {
     if (message.kind === 'user' && message.clientId) landed.add(message.clientId)
   }
-  return outbox.filter((entry) => !landed.has(entry.clientId))
+  return outbox.filter((entry) => !landed.has(entry.clientId) && !landed.has(sentUnder.get(entry.clientId) ?? ''))
 }
 
 /** Test seam. */
 export function resetManagerOutbox(): void {
   const keys = [...byThread.keys()]
   byThread.clear()
+  sentUnder.clear()
   for (const key of keys) notify(key)
 }

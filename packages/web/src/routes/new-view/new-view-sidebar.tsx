@@ -284,7 +284,7 @@ export function GoalRow({ goal, workspace, to, current, dense, onNavigate }: { g
       const routines = queryClient.getQueryData<RoutinesResponse>(goalQueryKeys.routines(workspaceId))?.routines ?? []
       const names = new Map(routines.map((routine) => [routine.id, routine.name]))
       toast(archivedGoalToast(response.pausedRoutineIds, names), {
-        action: { label: 'Undo', onClick: () => void undo.mutateAsync(before).catch(failed) },
+        action: { label: 'Undo', onClick: () => void undo.mutateAsync({ status: before, resumeRoutines: response.pausedRoutineIds.length > 0 }).catch(failed) },
       })
     }, failed)
   }

@@ -228,6 +228,18 @@ describe('question card asset row and pane', () => {
     expect(document.activeElement).toBe(look)
   })
 
+  it('leaves focus where the user moved it when the pane closes', () => {
+    render(wrap(<><AskForm ask={layoutAsk} askingTask="proj-a/run-1" ownerId="o11" delivery={delivery()} asker="The agent is asking" /><button type="button">Elsewhere</button></>))
+    const look = document.querySelector<HTMLButtonElement>('[data-slot="ask-asset-row"]')!
+    look.focus()
+    fireEvent.click(look)
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
+    elsewhere.focus()
+    fireEvent.keyDown(elsewhere, { key: 'Escape' })
+    expect(document.querySelector('[data-slot="ask-asset-pane"]')).toBeNull()
+    expect(document.activeElement).toBe(elsewhere)
+  })
+
   it('a card about a pull request links its changes; a card about nothing has no row', async () => {
     const pr = { id: 'pr-card', about: [{ pr: 41 }, { task: 'proj-b/run-9' }], questions: [{ header: 'Merge', question: 'Merge it?', options: [{ label: 'Yes' }, { label: 'No' }] }] }
     render(wrap(<AskForm ask={pr} ownerId="o4" delivery={delivery()} asker="Your decision" />))
