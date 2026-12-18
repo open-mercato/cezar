@@ -927,6 +927,24 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
     await waitFor(root.id, (r) => r?.status === 'cancelled');
   }, 40_000);
 
+  // ---- the Guard: an autonomous dispatched run never answers its own CEZ:ASK ------------------
+
+  describe('the Guard', () => {
+    it('parks a dispatched run at waiting with the ask card instead of nudging it onward', async () => {
+      reboot({ maxParallel: 1, maxMonitoringSessions: 0 });
+      const record = start('mock:ask which library?', rootOf('m9'), { autonomous: true });
+      await waitFor(record.id, (r) => r?.status === 'waiting');
+      expect(notes(record.id).some((n) => n.includes('autonomous — continuing'))).toBe(false);
+    }, 40_000);
+
+    it('leaves a NON-dispatch autonomous run auto-continuing, exactly as before', async () => {
+      reboot({ maxParallel: 1, maxMonitoringSessions: 0 });
+      const record = start('mock:ask mock:autonomous which library?', undefined, { autonomous: true });
+      await waitFor(record.id, settled);
+      expect(notes(record.id).some((n) => n.includes('autonomous — continuing'))).toBe(true);
+    }, 40_000);
+  });
+
   // ---- the counterweight ---------------------------------------------------------------------
 
   describe('a run with no dispatch is untouched', () => {
