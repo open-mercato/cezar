@@ -9323,6 +9323,11 @@ describe('ManagerEngine', () => {
       expect(classifyPrTaskKind('quick-task', undefined, 'Review the fix for PR #12')).toEqual({ kind: 'review', prNumber: 12 });
       expect(classifyPrTaskKind('quick-task', undefined, 'Re-review fixes on PR #12')).toEqual({ kind: 'review', prNumber: 12 });
       expect(classifyPrTaskKind('quick-task', undefined, 'Fix review findings on PR #12')).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Apply review feedback', 12)).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Handle review comments', 12)).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Code review fixes for PR #12')).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Code review follow-up for PR #12')).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', 'Sorting', 'Please review PR #12')).toEqual({ kind: 'review', prNumber: 12 });
     });
   });
 });

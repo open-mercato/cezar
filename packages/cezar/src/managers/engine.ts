@@ -7736,11 +7736,9 @@ const FIX_VERBS = String.raw`fix(?:es|ed|ing)?|address(?:es|ed|ing)?|follow-?up|
 const REVIEW_VERBS = String.raw`(?:re-?)?review(?:s|ed|ing)?`;
 const PR_FIX_TARGET_RE = onPr(FIX_VERBS);
 const PR_REVIEW_TARGET_RE = onPr(REVIEW_VERBS);
-const FIX_VERB_RE = new RegExp(String.raw`\b(?:${FIX_VERBS})\b`, 'i');
-const REVIEW_VERB_RE = new RegExp(String.raw`\b(?:${REVIEW_VERBS})\b`, 'i');
-// The verb that comes first decides: "Review the fix for PR #12" is a review, "Fix review findings on PR #12" a fix.
-const reviewFirst = (review: RegExpExecArray | null, fix: RegExpExecArray | null): boolean =>
-  review !== null && (fix === null || review.index < fix.index);
+// "Review" decides only as the verb leading a line ("Review the fix for PR #12"); as a noun
+// ("Apply review feedback", "Code review fixes for PR #12") the request stays a fix.
+const LEADING_REVIEW_RE = new RegExp(String.raw`^\s*(?:please\s+)?${REVIEW_VERBS}\b`, 'im');
 const PR_REF_RE = new RegExp(PR_REF, 'i');
 
 const refNumber = (match: RegExpExecArray | null): number | undefined => {
@@ -7771,21 +7769,16 @@ export function classifyPrTaskKind(
   const review = readOnly || /review/i.test(workflowName);
   const firstLine = task.split(/\r?\n/, 1)[0] ?? '';
   const head = `${(title ?? '').slice(0, HEAD_LIMIT)}\n${firstLine.slice(0, HEAD_LIMIT)}`;
-  if (pr !== undefined) {
-    return { kind: review || reviewFirst(REVIEW_VERB_RE.exec(head), FIX_VERB_RE.exec(head)) ? 'review' : 'fix', prNumber: pr };
-  }
+  const leadsWithReview = LEADING_REVIEW_RE.test(head);
+  if (pr !== undefined) return { kind: review || leadsWithReview ? 'review' : 'fix', prNumber: pr };
   if (review) {
     const prNumber = refNumber(PR_REF_RE.exec(head));
     return prNumber === undefined ? undefined : { kind: 'review', prNumber };
   }
-  const fix = PR_FIX_TARGET_RE.exec(head);
-  const reviewed = PR_REVIEW_TARGET_RE.exec(head);
-  if (reviewFirst(reviewed, fix)) {
-    const prNumber = refNumber(reviewed);
-    return prNumber === undefined ? undefined : { kind: 'review', prNumber };
-  }
-  const prNumber = refNumber(fix);
-  return prNumber === undefined ? undefined : { kind: 'fix', prNumber };
+  const fix = leadsWithReview ? undefined : refNumber(PR_FIX_TARGET_RE.exec(head));
+  if (fix !== undefined) return { kind: 'fix', prNumber: fix };
+  const reviewed = refNumber(PR_REVIEW_TARGET_RE.exec(head));
+  return reviewed === undefined ? undefined : { kind: 'review', prNumber: reviewed };
 }
 
 /**
@@ -7803,7 +7796,7 @@ export function findExistingPrTask(
     if (readOnly && !run.enforceReadOnly) return false;
     const review = isReviewWorkflowRun(run);
     // A fix goes only to a task that can push to the PR, as `resolveOwnerRun` picks it.
-    if (kind === 'review' ? !review : review || run.readOnly || isReviewRun(run)) return false;
+    if (kind === 'review' ? !review : review || run.readOnly || run.enforceReadOnly || isReviewRun(run)) return false;
     const tie = prTie(run, prNumber);
     if (kind === 'fix') return tie === 0 || tie === 1;
     return tie !== undefined || runPrNumber(run) === prNumber || extractPrNumber(run.titleSummary ?? run.title) === prNumber;
