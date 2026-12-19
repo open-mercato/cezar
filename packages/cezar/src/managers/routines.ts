@@ -313,6 +313,25 @@ function weekWithResults(runs: readonly RoutineRun[], nowMs: number, results: Re
   return week;
 }
 
+const RESULT_WORDS: Record<RoutineResult['kind'], string> = {
+  'review-posted': 'Review posted',
+  'pr-merged': 'PR merged',
+  'issue-fixed': 'Issue fixed',
+  'alert-handled': 'Alert handled',
+};
+
+/** What a finished task run came to, as one line: its chat report, else a verified result, else its error. */
+function taskResultLine(run: RunRecord, outcome: RoutineOutcome, reportMsg: ManagerMessage | undefined): string | undefined {
+  if (outcome === 'running' || outcome === 'queued') return undefined;
+  const latest = (run.routineResults ?? []).slice().sort((a, b) => b.at.localeCompare(a.at))[0];
+  // A failure leads: a run that posted a review and then failed must not read as a success.
+  const error = outcome === 'failed' && run.error ? clipLine(run.error) : '';
+  if (error) return latest ? `${RESULT_WORDS[latest.kind]}, then failed: ${error}` : error;
+  const reported = reportMsg?.kind === 'assistant' ? clipLine(reportMsg.text) : '';
+  if (reported) return reported;
+  return latest ? RESULT_WORDS[latest.kind] : undefined;
+}
+
 function outcomeFromRun(run: RunRecord): RoutineOutcome {
   const state = deriveTaskState(run);
   switch (state) {
@@ -416,6 +435,7 @@ function mapAutomationLogToRoutineRun(
     });
   }
   const reportMsg = log.runId ? reportMsgByRunId.get(log.runId) : undefined;
+  const result = run ? taskResultLine(run, outcome, reportMsg) : undefined;
   if (reportMsg) {
     refs.push({
       kind: 'message',
@@ -466,6 +486,10 @@ function mapAutomationLogToRoutineRun(
     destination,
     // A schedule launched by Run now.
     ...(run?.automationTrigger?.trigger === 'manual' ? { manual: true } : {}),
+    ...(run?.finishedAt && outcome !== 'running' && outcome !== 'queued' ? { finishedAt: run.finishedAt } : {}),
+    ...(result ? { result } : {}),
+    // One schedule fire, for the goal thread's grouping; a GitHub poll records none.
+    ...(run?.automationTrigger ? { fire: `${run.automationTrigger.trigger}:${run.automationTrigger.occurrenceAt}` } : {}),
     ...(outcome === 'queued' && run?.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
   };
 }
