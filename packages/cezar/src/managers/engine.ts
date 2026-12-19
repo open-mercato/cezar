@@ -929,6 +929,8 @@ export class ManagerEngine {
   private readonly conflictRearmCheckedAt = new Map<string, number>();
   /** Sibling PRs whose mergeability was `unknown` right after a base-branch merge; bounded re-checks. */
   private readonly siblingRechecks = new Map<string, PendingSiblingRecheck>();
+  /** Card-less sibling PRs already reported as conflicting, by `projectId\0number` → head sha. */
+  private readonly reportedSiblingConflicts = new Map<string, string>();
   /** Background post-merge sibling follow-through; tests await it. */
   pendingMergeFollowThrough: Promise<void> = Promise.resolve();
   private started = false;
@@ -7828,6 +7830,15 @@ export class ManagerEngine {
               if (!otherPrs.has(prNumber) || this.disposed) continue;
               const state = await this.mergeStateOf(projectId, prNumber, false);
               if (!state || state.state !== 'open' || state.baseRef !== baseRef || state.mergeable !== 'conflicting') continue;
+              // Once per head: a PR that stays conflicting is not news on the next merge into its base.
+              const reportedKey = `${projectId}\0${prNumber}`;
+              if (this.reportedSiblingConflicts.get(reportedKey) === state.headSha) continue;
+              this.reportedSiblingConflicts.delete(reportedKey);
+              this.reportedSiblingConflicts.set(reportedKey, state.headSha);
+              if (this.reportedSiblingConflicts.size > SIBLING_REPORTED_MAX) {
+                const oldest = this.reportedSiblingConflicts.keys().next().value;
+                if (oldest !== undefined) this.reportedSiblingConflicts.delete(oldest);
+              }
               const owner = resolveOwnerRun(runs, prNumber);
               for (const manager of managers) {
                 const goalId = owner ? this.goalOfTask(manager.id, projectId, [owner.id]) : undefined;
@@ -8400,6 +8411,7 @@ const BLOCKED_CONFLICTS_REASON = 'Blocked: conflicts';
 const CONFLICT_ERROR_RE = /\bconflicts?\b|cannot be cleanly created/i;
 const SIBLING_RECHECK_MS = 15_000;
 const SIBLING_RECHECK_MAX = 3;
+const SIBLING_REPORTED_MAX = 500;
 
 /** A pending merge card blocked or failed for conflicts that should re-arm once a new mergeable head lands. */
 function conflictRearmWatched(message: Extract<ManagerMessage, { kind: 'action' }>): boolean {

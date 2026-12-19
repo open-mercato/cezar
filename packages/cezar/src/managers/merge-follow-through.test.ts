@@ -237,6 +237,40 @@ describe('Merge-card follow-through', () => {
     expect(conflictFollowups[0]?.line).not.toContain('demo#203');
   });
 
+  it('reports a card-less conflicting sibling once per head, not again on the next merge', async () => {
+    const prs = new Map<number, SyntheticPr>([
+      [211, { number: 211, baseRef: 'release/2.x', headSha: 'a'.repeat(40), state: 'open', mergeable: 'mergeable' }],
+      [212, { number: 212, baseRef: 'release/2.x', headSha: 'b'.repeat(40), state: 'open', mergeable: 'conflicting' }],
+      [213, { number: 213, baseRef: 'release/2.x', headSha: 'c'.repeat(40), state: 'open', mergeable: 'mergeable' }],
+    ]);
+    const { engine, store } = buildHarness({ prs, listPrs: [211, 212, 213], refConflicts: () => [212] });
+    const created = await engine.create({ name: 'Workspace', instructions: 'Manage synthetic PRs', projects: ['demo'], cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    const id = created.id;
+    const sibling = () => store.state(id).followups.filter((f) => f.ledger.startsWith('sibling-conflicts:'));
+
+    const p211 = await engine.propose(id, { action: { type: 'merge-pr', projectId: 'demo', number: 211, method: 'squash' } });
+    if ('error' in p211) throw new Error(p211.error);
+    await engine.decide(id, p211.actionId, 'approve');
+    await engine.pendingMergeFollowThrough;
+    expect(sibling()).toHaveLength(1);
+    expect(sibling()[0]?.line).toContain('demo#212');
+
+    // The follow-up was delivered; #212 stays conflicting at the same head while #213 merges.
+    store.updateState(id, (current) => ({ ...current, followups: [] }));
+    const p213 = await engine.propose(id, { action: { type: 'merge-pr', projectId: 'demo', number: 213, method: 'squash' } });
+    if ('error' in p213) throw new Error(p213.error);
+    await engine.decide(id, p213.actionId, 'approve');
+    await engine.pendingMergeFollowThrough;
+    expect(sibling()).toHaveLength(0);
+
+    // A new head on #212 that still conflicts is news again.
+    prs.get(212)!.headSha = 'd'.repeat(40);
+    engine.pullRequestMerged('demo', 999, 'release/2.x');
+    await engine.pendingMergeFollowThrough;
+    expect(sibling()).toHaveLength(1);
+  });
+
   it('automatically retries an approved conflict-failed card once a new mergeable head lands', async () => {
     const prs = new Map<number, SyntheticPr>([
       [301, { number: 301, baseRef: 'release/3.x', headSha: '1'.repeat(40), state: 'open', mergeable: 'conflicting' }],
