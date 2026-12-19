@@ -17,7 +17,8 @@ export function branchNeeds(task: GoalTaskEntry): string | undefined {
 }
 
 export function describeBranch(task: GoalTaskEntry): string {
-  const pr = task.prNumber !== undefined ? `PR #${task.prNumber} ${task.prStatus ?? 'open'}` : task.landed ? 'landed' : 'no PR';
+  const pr = (task.prNumber !== undefined ? `PR #${task.prNumber} ${task.prStatus ?? 'open'}` : task.landed ? 'landed' : 'no PR')
+    + (task.earlierPrs?.length ? ` (earlier ${task.earlierPrs.map((p) => `PR #${p.number}${p.status ? ` ${p.status}` : ''}`).join(', ')})` : '');
   const needs = branchNeeds(task);
   return `${task.title}  [[task:${task.projectId}/${task.runId}]]  ${task.branch ? `branch ${task.branch}, ` : ''}${pr}, ${task.taskState.replace(/_/g, ' ')}`
     + (needs ? `  needs: ${needs}` : '')

@@ -6,7 +6,7 @@ import type { GoalTaskEntry } from '@open-mercato/cezar-api-client'
 
 import { GoalBranchList } from '@/routes/new-view/goal/goal-branch-list'
 
-import { BranchChipsContext, branchChipIndex, branchChipLabel, branchChipState, ChatBranchChips } from './chat-branch-chips'
+import { BranchChipsContext, branchChipIndex, branchChipLabel, branchChipState, ChatBranchChips, chipPrs } from './chat-branch-chips'
 
 afterEach(cleanup)
 
@@ -70,6 +70,13 @@ describe('branchChipIndex (R1)', () => {
     expect(branchChipState(pr, { status: 'merged' })).toMatchObject({ word: 'Merged', tone: 'merged' })
     expect(branchChipState(pr, { status: 'closed' }).word).toBe('Closed')
     expect(branchChipState(pr, { conflicting: true }).word).toBe('Conflicts')
+  })
+
+  it('a task continued after its PR merged reads Working, and its hover names every PR', () => {
+    const [chip] = branchChipIndex([task('a', { branch: 'cez/a', hasBranchChanges: true, prNumber: 4, prStatus: 'merged', fromMessageIds: ['m1'] })], scope).get('m1')!
+    expect(branchChipState(chip!, { status: 'merged' })).toMatchObject({ word: 'Working', tone: 'working' })
+    expect(chipPrs({ prNumber: 6, prStatus: 'ready', earlierPrs: [{ number: 4, status: 'merged' }] })).toEqual(['#6 ready', '#4 merged'])
+    expect(chipPrs({ prNumber: 6 })).toEqual([])
   })
 
   it('several branches from one message: one chip each; tasks sharing a branch make one', () => {

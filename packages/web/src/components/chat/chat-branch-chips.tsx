@@ -187,8 +187,11 @@ export function branchChipState(chip: Pick<BranchChip, 'kind' | 'task' | 'movedT
     if (chip.kind === 'branch' && task.hasWorktree === true) return { word: 'Ready', tone: 'muted' }
     return { word: 'No changes', tone: 'muted' }
   }
-  if (status === 'merged') return { word: 'Merged', tone: 'merged' }
-  if (status === 'closed') return { word: 'Closed', tone: 'muted' }
+  // Continued after its PR ended: the running work speaks, not the old PR. A wait the merge
+  // overtook still reads Merged (the server settles it as done).
+  const live = task.taskState === 'in_progress' || task.taskState === 'queued'
+  if (status === 'merged' && !live) return { word: 'Merged', tone: 'merged' }
+  if (status === 'closed' && !live) return { word: 'Closed', tone: 'muted' }
   if (pr.conflicting) return { word: 'Conflicts', tone: 'need' }
   if (task.taskState === 'waiting_on_you') return { word: 'Needs you', tone: 'need' }
   // A queued continuation on a branch with commits waits too: same words as the row and the footer.
@@ -231,6 +234,12 @@ function usePrState(task: GoalTask) {
   return { status: entry.status ?? task.prStatus, conflicting: entry.conflicting }
 }
 
+/** The chip's hover names every PR the branch produced, the earlier ones with their state. */
+export function chipPrs(task: Pick<GoalTask, 'prNumber' | 'prStatus' | 'earlierPrs'>): string[] {
+  const prs = [...(task.prNumber !== undefined ? [{ number: task.prNumber, status: task.prStatus }] : []), ...(task.earlierPrs ?? [])]
+  return prs.length > 1 ? prs.map((pr) => `#${pr.number}${pr.status ? ` ${pr.status}` : ''}`) : []
+}
+
 function BranchChipLink({ chip, open }: { chip: BranchChip; open: string | undefined }) {
   const state = branchChipState(chip, usePrState(chip.task))
   const label = branchChipLabel(chip)
@@ -249,7 +258,7 @@ function BranchChipLink({ chip, open }: { chip: BranchChip; open: string | undef
       data-kind={chip.kind}
       data-tone={state.tone}
       aria-current={current ? 'page' : undefined}
-      title={[chip.task.title, chip.task.branch].filter(Boolean).join(' · ')}
+      title={[chip.task.title, chip.task.branch, ...chipPrs(chip.task)].filter(Boolean).join(' · ')}
       aria-label={`${label.text}: ${state.word}`}
       className={cn(CHAT_CHIP_CLASS, 'max-w-[340px]', current && 'border-muted-foreground bg-muted text-foreground')}
     >

@@ -578,6 +578,32 @@ describe('the Closed group (panel variant A)', () => {
     )
     expect(names(document)).toEqual(['Secondary worktree', 'Shipped PR'])
   })
+
+  it('a task continued after its PR merged is live again: open, on its branch, the merged PR kept beside it', () => {
+    const resumed = task('again', { branch: 'fix/resumed', hasBranchChanges: true, landed: true, prNumber: 7, prStatus: 'merged', lastActivityAt: at(9) })
+    renderList([resumed], undefined, { prStatuses: new Map([['alpha#7', 'merged']]) })
+    expect(document.querySelector('[data-slot="goal-branches-closed"]')).toBeNull()
+    const row = document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!
+    expect(row.querySelector('[data-slot="goal-branch-ref"]')!.textContent).toBe('fix/resumed')
+    expect(row.querySelector('[data-slot="goal-branch-working"]')).not.toBeNull()
+    expect(row.querySelector('[data-slot="goal-branch-earlier-pr"]')!.textContent).toContain('7')
+  })
+
+  it('keeps every PR a task produced: the new one current, the merged one beside it', () => {
+    const next = task('again', {
+      branch: 'fix/resumed', hasBranchChanges: true, status: 'review', taskState: 'waiting_on_you', prNumber: 9, prStatus: 'ready',
+      earlierPrs: [{ number: 7, status: 'merged' }], lastActivityAt: at(9),
+    })
+    renderList([next], undefined, { prStatuses: new Map([['alpha#9', 'ready'], ['alpha#7', 'merged']]) })
+    const line = document.querySelector<HTMLElement>('[data-slot="goal-branch-pr"]')!
+    expect(line.textContent).toContain('9')
+    expect(line.querySelector('[data-slot="goal-branch-earlier-pr"]')!.textContent).toContain('7')
+  })
+
+  it('folds into Closed again once the continued work settles', () => {
+    const settled = task('again', { branch: 'fix/resumed', hasBranchChanges: true, status: 'done', taskState: 'done', prNumber: 7, lastActivityAt: at(9) })
+    expect(isClosedBranch(groupGoalBranches([settled])[0]!, new Map([['alpha#7', 'merged']]))).toBe(true)
+  })
 })
 
 describe('the branch ⋯ rules (audit R7)', () => {
@@ -667,7 +693,7 @@ describe('openBranchCount (phone Branches N)', () => {
       task('child', { branch: 'cez/child', hasBranchChanges: true, leadRunId: 'lead' }),
       task('empty', { branch: 'cez/empty', hasBranchChanges: false }),
       task('fresh', { branch: 'cez/fresh' }),
-      task('merged', { branch: 'cez/merged', prNumber: 9, prStatus: 'merged' }),
+      task('merged', { branch: 'cez/merged', status: 'done', taskState: 'done', prNumber: 9, prStatus: 'merged' }),
     ])).toBe(1)
   })
 })

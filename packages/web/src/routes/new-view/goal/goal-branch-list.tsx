@@ -48,9 +48,16 @@ export function openGoalBranches(tasks: readonly GoalTask[], prStatuses: Readonl
   return names
 }
 
-/** A row's work is over (merged/closed PR, or landed without a PR): it folds into Closed. */
+/** The row's own task is working or waiting again, e.g. continued after its PR merged. */
+const isLiveRow = (row: GoalBranchRow) => !row.task.archived && LIVE_STATES.has(row.task.taskState)
+
+/**
+ * A row's work is over (merged/closed PR, or landed without a PR): it folds into Closed. A task
+ * continued after its PR merged is live again and stays open.
+ */
 export function isClosedBranch(row: GoalBranchRow, prStatuses: ReadonlyMap<string, ReferenceStatus>): boolean {
   const { task } = row
+  if (isLiveRow(row)) return false
   if (task.prNumber === undefined) return task.landed === true
   const status = prStatuses.get(goalPrKey(task)) ?? task.prStatus
   return status === 'merged' || status === 'closed'
@@ -145,8 +152,28 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
   // The row's own task waits in the queue: the line under the title says why, never "Working".
   const queued = task.status === 'queued'
   const progress = queued ? <QueuedWord task={task} /> : <WorkingWord />
+  // Continued after its PR merged or closed: new work on the branch, the ended PR kept beside it.
+  const currentStatus = status ?? task.prStatus
+  const resumed = task.prNumber !== undefined && (currentStatus === 'merged' || currentStatus === 'closed') && isLiveRow(row)
+  const history = [
+    ...(resumed ? [{ number: task.prNumber!, url: task.prUrl, status: currentStatus, title: task.prTitle }] : []),
+    ...(task.earlierPrs ?? []),
+  ]
+  const prNumber = resumed ? undefined : task.prNumber
   // No PR yet: the line under the title names the branch; Create PR sits in the ⋯ menu (R7).
-  const branchLine = !task.prNumber && (openingPr || (task.branch && (task.hasBranchChanges === true || task.hasWorktree === true)))
+  const branchLine = !prNumber && (openingPr || resumed || (task.branch && (task.hasBranchChanges === true || task.hasWorktree === true)))
+  const earlier = history.map((pr) => (
+    <span key={pr.number} data-slot="goal-branch-earlier-pr" className="inline-flex opacity-75">
+      <ReferenceChip
+        reference={{ kind: 'PR', number: pr.number, ...(pr.url ? { url: pr.url } : {}) }}
+        projectId={task.projectId}
+        taskTitle={pr.title ?? task.title}
+        {...(pr.status ? { status: pr.status } : {})}
+        compact
+        className="bg-background text-label"
+      />
+    </span>
+  ))
   const prefetch = usePrefetchBranch()
   const warm = () => prefetch(task)
   return (
@@ -160,7 +187,7 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
         onPointerLeave={(event) => { if (!event.currentTarget.matches(':focus-visible')) cancelBranchPrefetch(task.runId) }}
         onBlur={() => cancelBranchPrefetch(task.runId)}
         title={`${branchTitle(task)} · ${TASK_STATE_META[task.taskState].label}`}
-        className={cn('flex min-h-11 min-w-0 items-center rounded-lg py-2.5 pr-11 pl-3 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', (task.prNumber || branchLine) && 'min-h-0 pb-0')}
+        className={cn('flex min-h-11 min-w-0 items-center rounded-lg py-2.5 pr-11 pl-3 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', (prNumber || branchLine) && 'min-h-0 pb-0')}
       >
         <span data-slot="goal-branch-name" className={cn('min-w-0 flex-1 truncate text-label text-foreground', working && 'shimmer working-shimmer')}>{branchTitle(task)}</span>
         {busy.has(key) ? (
@@ -169,11 +196,11 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
           </span>
         ) : null}
       </Link>
-      {task.prNumber && !openingPr ? (
+      {prNumber && !openingPr ? (
         // Its own line under the title, outside the row's link: the chip is a link to the PR.
         <div data-slot="goal-branch-pr" className="flex min-w-0 flex-wrap items-center gap-2 px-3 pt-2 pb-3">
           <ReferenceChip
-            reference={{ kind: 'PR', number: task.prNumber, ...(task.prUrl ? { url: task.prUrl } : {}) }}
+            reference={{ kind: 'PR', number: prNumber, ...(task.prUrl ? { url: task.prUrl } : {}) }}
             projectId={task.projectId}
             taskTitle={task.prTitle ?? task.title}
             {...(status ? { status } : {})}
@@ -182,6 +209,7 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
           />
           <GoalBranchAction task={task} status={status} />
           {working ? progress : null}
+          {earlier}
         </div>
       ) : branchLine ? (
         <div data-slot="goal-branch-pr" className="flex min-w-0 flex-wrap items-center gap-2 px-3 pt-2 pb-3">
@@ -194,6 +222,7 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
             </span>
           )}
           {working && !openingPr ? progress : null}
+          {earlier}
         </div>
       ) : null}
       {/* Beside the link, never inside it: opening the menu does not open the branch. */}
