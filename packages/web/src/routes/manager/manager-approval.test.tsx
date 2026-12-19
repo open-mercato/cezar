@@ -209,6 +209,16 @@ describe('ActionCard', () => {
     expect(card.querySelector('[data-slot="manager-card-header"]')?.textContent).toBe('Merge pull requestBlocked: conflicts')
   })
 
+  it('shows Blocked: conflicts in the header when GitHub refused an approved merge for conflicts', () => {
+    renderCard(actionMessage(1, {
+      action: merge,
+      mergeError: { reason: 'Merge conflict: resolve the conflicts before merging.', at: '2026-12-04T08:01:00.000Z' },
+      conflictRearm: { headSha: 'a'.repeat(40), retryMode: 'approved' },
+    }))
+    const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
+    expect(card.querySelector('[data-slot="manager-card-header"]')?.textContent).toBe('Merge pull requestBlocked: conflicts')
+  })
+
   it('requires a method when the proposal omits its suggestion', () => {
     renderCard(actionMessage(1, { action: { type: 'merge-pr', projectId: 'gone', number: 12 } }))
     expect((screen.getByRole('button', { name: /^Merge$/ }) as HTMLButtonElement).disabled).toBe(true)

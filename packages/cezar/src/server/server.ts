@@ -9151,8 +9151,14 @@ export function createAppParts(deps: ServerDeps) {
         const projectStillMatches = forgeProjectApproval(projectId, repoRoot);
         const forge = await mergeForge(repoRoot);
         if (!forge?.mergePR) return c.json({ error: 'GitHub merge is unavailable' }, 409);
-        const result = await forge.mergePR(parsedNumber.data.number, body.data,
+        // One merge per base branch at a time, shared with the managers' merges (#2971).
+        const known = capabilities().managers !== false
+          ? await forge.prMergeState?.(parsedNumber.data.number, { refresh: false }).catch(() => undefined)
+          : undefined;
+        const mergeBase = known?.available ? known.mergeState.baseRef : undefined;
+        const merge = () => forge.mergePR!(parsedNumber.data.number, body.data,
           () => relayApprovalCurrent() && projectStillMatches());
+        const result = mergeBase ? await managerEngine.withBaseMergeLock(projectId, mergeBase, merge) : await merge();
         if (result.merged) {
           // We just changed this pull request, so what the ref-status cache holds about it is now
           // known-stale — and its TTL would keep every chip showing the PRE-merge status for up to
@@ -9160,7 +9166,7 @@ export function createAppParts(deps: ServerDeps) {
           // the forge, gets `merged`, and then stops polling it at all.
           forgetRefStatus(repoRoot, parsedNumber.data.number);
           if ('outcome' in result && result.outcome === 'merged' && capabilities().managers !== false) {
-            managerEngine.pullRequestMerged(projectId, parsedNumber.data.number);
+            managerEngine.pullRequestMerged(projectId, parsedNumber.data.number, mergeBase);
           }
         }
         if ('outcome' in result) return c.json(result);
@@ -10739,7 +10745,7 @@ export function createAppParts(deps: ServerDeps) {
     projects: workspaceProjectSources,
     github: {
       list: (root) => fetchGithub(root, false, 30),
-      refStatus: (root, prs) => fetchGithubRefStatus(root, { prs: prs.slice(0, GH_REF_STATUS_MAX), issues: [] }),
+      refStatus: (root, prs, checkedAfter) => fetchGithubRefStatus(root, { prs: prs.slice(0, GH_REF_STATUS_MAX), issues: [] }, undefined, checkedAfter),
     },
     workPullRequest: fetchPrRoutingInfo,
     defaultRunner: async () => (await loadConfig(bootRoot)).defaultRunner,

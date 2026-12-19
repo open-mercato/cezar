@@ -422,13 +422,25 @@ type MergeAttempt = {
   conflicting?: boolean;
 };
 type PendingSiblingRecheck = {
+  key: string;
   projectId: string;
-  number: number;
   baseRef: string;
   mergedNumber: number;
+  /** One card PR, or the card-less task-owned PRs still unsettled (read in one batch). */
+  numbers: number[];
+  cardless: boolean;
   nextAt: number;
   attempts: number;
 };
+/** managerId → goalId → newly conflicting PR numbers: one coalesced follow-up per goal. */
+type ConflictsByManager = Map<string, Map<string | undefined, Set<number>>>;
+function addConflict(into: ConflictsByManager, managerId: string, goalId: string | undefined, prNumber: number): void {
+  let byGoal = into.get(managerId);
+  if (!byGoal) { byGoal = new Map(); into.set(managerId, byGoal); }
+  let prs = byGoal.get(goalId);
+  if (!prs) { prs = new Set(); byGoal.set(goalId, prs); }
+  prs.add(prNumber);
+}
 
 /** By event identity, never text: the same task waiting again mid-turn reads the same and is still news. */
 const withoutHeard = (pending: PendingFollowup[], heard: PendingFollowup[]): PendingFollowup[] => {
@@ -943,6 +955,8 @@ export class ManagerEngine {
   private readonly siblingRechecks = new Map<string, PendingSiblingRecheck>();
   /** `projectId\0pr` → the head whose card-less sibling conflict was last reported (one report per head). */
   private readonly siblingConflictReported = new Map<string, string>();
+  /** `projectId\0pr` → when its post-merge follow-through was scheduled. */
+  private readonly mergeFollowThroughAt = new Map<string, number>();
   /** Background post-merge sibling follow-through; tests await it. */
   pendingMergeFollowThrough: Promise<void> = Promise.resolve();
   private started = false;
@@ -7625,6 +7639,7 @@ export class ManagerEngine {
     // A settled card decides nothing more: its follow-up brake goes with it (#2763), and its retry reason.
     this.mergeFollowupTurns.delete(message.id);
     this.autoMergeBlocked.delete(message.id);
+    this.conflictRearmCheckedAt.delete(message.id);
     // Deleted while the action ran: writing the result would recreate its directory.
     if (!this.deps.store.get(id)) return;
     // A settled card has no refusal left to retry (#2763).
@@ -7819,14 +7834,16 @@ export class ManagerEngine {
         return { ok: false, result: text, ...meta, ...moved(refusal.code), ...(isConflict(text) ? { conflicting: true } : {}) };
       };
       // If `baseRef` wasn't known beforehand, serialize the write on the discovered base branch.
-      if (!action.baseRef && baseRef) return this.withBaseMergeLock(action.projectId, baseRef, runWrite);
+      if (locked && !action.baseRef && baseRef) return this.withBaseMergeLock(action.projectId, baseRef, runWrite);
       return runWrite();
     };
-    return action.baseRef ? this.withBaseMergeLock(action.projectId, action.baseRef, executeMerge) : executeMerge();
+    // Without `deps.merge` the write goes through the PR merge route, which takes this lock itself.
+    const locked = this.deps.merge !== undefined;
+    return locked && action.baseRef ? this.withBaseMergeLock(action.projectId, action.baseRef, executeMerge) : executeMerge();
   }
 
-  /** Serializes merges targeting the same `(projectId, baseRef)` so sibling cascades don't race. */
-  private async withBaseMergeLock<T>(projectId: string, baseRef: string | undefined, work: () => Promise<T>): Promise<T> {
+  /** Serializes merges targeting the same `(projectId, baseRef)` so sibling cascades don't race; the PR merge route takes it too. */
+  async withBaseMergeLock<T>(projectId: string, baseRef: string | undefined, work: () => Promise<T>): Promise<T> {
     if (!baseRef) return work();
     const key = `${projectId}\0${baseRef}`;
     const previous = this.baseMergeQueues.get(key) ?? Promise.resolve();
@@ -7853,6 +7870,12 @@ export class ManagerEngine {
 
   private scheduleAfterMerge(projectId: string, number: number, baseRef?: string): void {
     if (this.disposed) return;
+    // One merge reaches here twice when a standalone engine merges through the route, which reports it too.
+    const now = this.now();
+    for (const [key, at] of this.mergeFollowThroughAt) if (now - at >= MERGE_FOLLOW_THROUGH_DEDUPE_MS) this.mergeFollowThroughAt.delete(key);
+    const key = `${projectId}\0${number}`;
+    if (this.mergeFollowThroughAt.has(key)) return;
+    this.mergeFollowThroughAt.set(key, now);
     this.pendingMergeFollowThrough = this.pendingMergeFollowThrough
       .then(() => this.afterMerge(projectId, number, baseRef))
       .catch(() => undefined);
@@ -7860,12 +7883,14 @@ export class ManagerEngine {
 
   private async afterMerge(projectId: string, mergedNumber: number, knownBaseRef?: string): Promise<void> {
     if (this.disposed) return;
-    const managers = this.deps.store.list().filter((manager) => manager.projects === 'all' || manager.projects.includes(projectId));
+    // Anything cached before the merge describes the old base: read newer than this.
+    const mergedAt = this.now();
+    const managers = this.managersOf(projectId);
     if (managers.length === 0) return;
     const baseRef = knownBaseRef ?? (await this.mergeStateOf(projectId, mergedNumber, false))?.baseRef;
     if (!baseRef) return;
 
-    // 1. Collect sibling PRs that already have a pending merge card in any connected manager.
+    // 1. Sibling PRs that already have a pending merge card in any connected manager.
     const cardPrNumbers = new Set<number>();
     for (const manager of managers) {
       for (const message of this.deps.store.messages(manager.id)) {
@@ -7876,16 +7901,7 @@ export class ManagerEngine {
       }
     }
 
-    const newlyConflicting = new Map<string, Map<string | undefined, Set<number>>>();
-    const recordConflict = (managerId: string, goalId: string | undefined, prNumber: number) => {
-      let byGoal = newlyConflicting.get(managerId);
-      if (!byGoal) { byGoal = new Map(); newlyConflicting.set(managerId, byGoal); }
-      let prs = byGoal.get(goalId);
-      if (!prs) { prs = new Set(); byGoal.set(goalId, prs); }
-      prs.add(prNumber);
-    };
-
-    // Re-check card PRs directly (bounded to pending merge cards on this base).
+    const newlyConflicting: ConflictsByManager = new Map();
     for (const prNumber of cardPrNumbers) {
       if (this.disposed) return;
       const state = await this.mergeStateOf(projectId, prNumber, true);
@@ -7903,69 +7919,96 @@ export class ManagerEngine {
       }
       if (state.baseRef !== baseRef) continue;
       if (state.mergeable === 'unknown') {
-        const key = `${projectId}\0${prNumber}`;
-        if (!this.siblingRechecks.has(key)) {
-          this.siblingRechecks.set(key, { projectId, number: prNumber, baseRef, mergedNumber, nextAt: this.now() + SIBLING_RECHECK_MS, attempts: 1 });
-          this.reschedule();
-        }
+        this.queueSiblingRecheck({ key: `card:${projectId}\0${prNumber}`, projectId, baseRef, mergedNumber, numbers: [prNumber], cardless: false, nextAt: this.now() + SIBLING_RECHECK_MS, attempts: 1 });
         continue;
       }
       if (state.mergeable === 'conflicting') {
-        this.siblingRechecks.delete(`${projectId}\0${prNumber}`);
+        this.siblingRechecks.delete(`card:${projectId}\0${prNumber}`);
         for (const manager of managers) {
-          const marked = this.markConflictBlocked(manager, projectId, prNumber, state);
-          for (const goalId of marked) recordConflict(manager.id, goalId, prNumber);
+          for (const goalId of this.markConflictBlocked(manager, projectId, prNumber, state)) addConflict(newlyConflicting, manager.id, goalId, prNumber);
         }
       }
     }
-
-    // 2. Also check open PRs a workspace task owns but no card covers, in one batched refStatus.
-    const source = (await this.deps.projects()).find((candidate) => candidate.id === projectId && candidate.available);
-    if (source && !this.disposed) {
-      const runs = source.runs();
-      const otherPrs = new Set<number>();
-      for (const run of runs) {
-        if (run.archived) continue;
-        const n = runPrNumber(run);
-        if (n !== undefined && n !== mergedNumber && !cardPrNumbers.has(n) && !prKnownEnded(runs, n)) otherPrs.add(n);
-      }
-      if (otherPrs.size > 0) {
-        try {
-          const status = await this.deps.github.refStatus(source.root, [...otherPrs]);
-          if (status.available && status.conflicts?.length) {
-            for (const prNumber of status.conflicts) {
-              if (!otherPrs.has(prNumber) || this.disposed) continue;
-              const state = await this.mergeStateOf(projectId, prNumber, false);
-              if (!state || state.state !== 'open' || state.baseRef !== baseRef || state.mergeable !== 'conflicting') continue;
-              // A conflict that was already there (or already reported) at this head is not news.
-              const reportKey = `${projectId}\0${prNumber}`;
-              if (this.siblingConflictReported.get(reportKey) === state.headSha) continue;
-              this.siblingConflictReported.delete(reportKey);
-              this.siblingConflictReported.set(reportKey, state.headSha);
-              if (this.siblingConflictReported.size > SIBLING_CONFLICT_REPORTED_MAX) {
-                const oldest = this.siblingConflictReported.keys().next().value;
-                if (oldest !== undefined) this.siblingConflictReported.delete(oldest);
-              }
-              const owner = resolveOwnerRun(runs, prNumber);
-              for (const manager of managers) {
-                const goalId = owner ? this.goalOfTask(manager.id, projectId, [owner.id]) : undefined;
-                recordConflict(manager.id, goalId, prNumber);
-              }
-            }
-          }
-        } catch {
-          // Degrade quietly when refStatus is unavailable.
-        }
-      }
-    }
-
     this.queueSiblingConflictFollowups(projectId, mergedNumber, baseRef, newlyConflicting);
+
+    // 2. Open PRs a workspace task owns but no card covers: one batched ref-status read.
+    const source = (await this.deps.projects()).find((candidate) => candidate.id === projectId && candidate.available);
+    if (!source || this.disposed) return;
+    const runs = source.runs();
+    const owned = new Set<number>();
+    for (const run of runs) {
+      if (run.archived) continue;
+      const n = runPrNumber(run);
+      if (n !== undefined && n !== mergedNumber && !cardPrNumbers.has(n) && !prKnownEnded(runs, n)) owned.add(n);
+    }
+    if (owned.size > 0) await this.checkCardlessSiblings(projectId, baseRef, mergedNumber, [...owned], mergedAt, 1);
+  }
+
+  private managersOf(projectId: string): Manager[] {
+    return this.deps.store.list().filter((manager) => manager.projects === 'all' || manager.projects.includes(projectId));
+  }
+
+  private queueSiblingRecheck(recheck: PendingSiblingRecheck): void {
+    if (this.siblingRechecks.has(recheck.key) && recheck.attempts === 1) return;
+    this.siblingRechecks.set(recheck.key, recheck);
+    this.reschedule();
+  }
+
+  /**
+   * Card-less task-owned siblings: names each new conflict once per head, and comes back (bounded) for
+   * the ones GitHub has not settled yet, since its mergeability reads UNKNOWN right after a merge.
+   */
+  private async checkCardlessSiblings(projectId: string, baseRef: string, mergedNumber: number, numbers: number[], checkedAfter: number, attempts: number): Promise<void> {
+    const source = (await this.deps.projects()).find((candidate) => candidate.id === projectId && candidate.available);
+    if (!source || this.disposed) return;
+    const key = `cardless:${projectId}\0${baseRef}`;
+    const again = (prs: number[], afterMs: number | null) => {
+      if (prs.length === 0 || attempts >= SIBLING_RECHECK_MAX) return;
+      const delay = Math.min(Math.max(afterMs ?? SIBLING_RECHECK_MS, SIBLING_RECHECK_MIN_MS), SIBLING_RECHECK_MS * 4);
+      this.queueSiblingRecheck({ key, projectId, baseRef, mergedNumber, numbers: prs, cardless: true, nextAt: this.now() + delay, attempts: attempts + 1 });
+    };
+    let status: Awaited<ReturnType<ManagerEngineDeps['github']['refStatus']>>;
+    try {
+      status = await this.deps.github.refStatus(source.root, numbers, checkedAfter);
+    } catch {
+      again(numbers, null);
+      return;
+    }
+    if (!status.available) {
+      again(numbers, status.recheckAfterMs);
+      return;
+    }
+    const conflicts = new Set(status.conflicts ?? []);
+    const runs = source.runs();
+    const managers = this.managersOf(projectId);
+    const newlyConflicting: ConflictsByManager = new Map();
+    for (const prNumber of numbers) {
+      if (!conflicts.has(prNumber) || this.disposed) continue;
+      const state = await this.mergeStateOf(projectId, prNumber, false);
+      if (!state || state.state !== 'open' || state.baseRef !== baseRef || state.mergeable !== 'conflicting') continue;
+      // A conflict already reported at this head is not news.
+      const reportKey = `${projectId}\0${prNumber}`;
+      if (this.siblingConflictReported.get(reportKey) === state.headSha) continue;
+      this.siblingConflictReported.delete(reportKey);
+      this.siblingConflictReported.set(reportKey, state.headSha);
+      if (this.siblingConflictReported.size > SIBLING_CONFLICT_REPORTED_MAX) {
+        const oldest = this.siblingConflictReported.keys().next().value;
+        if (oldest !== undefined) this.siblingConflictReported.delete(oldest);
+      }
+      const owner = resolveOwnerRun(runs, prNumber);
+      for (const manager of managers) {
+        addConflict(newlyConflicting, manager.id, owner ? this.goalOfTask(manager.id, projectId, [owner.id]) : undefined, prNumber);
+      }
+    }
+    this.queueSiblingConflictFollowups(projectId, mergedNumber, baseRef, newlyConflicting);
+    // Neither conflicting nor known clean: GitHub may still be computing it.
+    again(numbers.filter((n) => !conflicts.has(n) && status.mergeReady?.[n] === undefined), status.recheckAfterMs);
   }
 
   /**
    * Marks pending merge card(s) for `(projectId, prNumber)` on `manager` as `"Blocked: conflicts"`
-   * with `conflictRearm` preserving the prior approval/auto-merge rules. Returns goalIds for cards
-   * that newly transitioned into conflict-blocked state (so the manager wakes once, not repeatedly).
+   * with `conflictRearm` keeping the prior approval/auto-merge rules. `action.headSha` stays the
+   * proposed head, so the card still counts the commits since. Returns the goals of newly marked cards.
    */
   private markConflictBlocked(
     manager: Manager,
@@ -7984,12 +8027,13 @@ export class ManagerEngine {
       if (alreadyBlockedAtHead) continue;
       const sources = message.sourceTasks ?? [];
       const mode = this.mergeModeFor(manager, sources, message.action);
-      const retryMode = message.conflictRearm?.retryMode === 'approved'
+      const approvedHere = message.conflictRearm?.retryMode === 'approved'
+        && (message.conflictRearm.headSha === undefined || message.conflictRearm.headSha === state.headSha);
+      const retryMode = approvedHere
         ? 'approved' as const
         : mode === 'auto' ? 'auto' as const : 'rearm-only' as const;
       const nextAction: Extract<ManagerActionRequest, { type: 'merge-pr' }> = {
         ...message.action,
-        headSha: state.headSha,
         ...(state.baseRef ? { baseRef: state.baseRef } : {}),
       };
       this.publish(manager.id, {
@@ -8014,7 +8058,7 @@ export class ManagerEngine {
     projectId: string,
     mergedNumber: number,
     baseRef: string,
-    newlyConflicting: Map<string, Map<string | undefined, Set<number>>>,
+    newlyConflicting: ConflictsByManager,
   ): void {
     for (const [managerId, byGoal] of newlyConflicting) {
       const manager = this.deps.store.get(managerId);
@@ -8025,7 +8069,7 @@ export class ManagerEngine {
         const sorted = [...prs].sort((a, b) => a - b);
         const list = sorted.map((n) => `${projectId}#${n}`).join(', ');
         const ledger = `sibling-conflicts:${projectId}:${baseRef}:${goalId ?? 'main'}`;
-        const line = `After ${projectId}#${mergedNumber} merged into ${baseRef}, sibling pull request${sorted.length === 1 ? '' : 's'} now have merge conflicts: ${list}. Route ${sorted.length === 1 ? 'it' : 'each'} to a conflict fix; any merge card is marked "${BLOCKED_CONFLICTS_REASON}" and will re-arm once a new mergeable head lands.`;
+        const line = `After ${projectId}#${mergedNumber} merged into ${baseRef}, sibling pull request${sorted.length === 1 ? '' : 's'} now have merge conflicts: ${list}. Route ${sorted.length === 1 ? 'it' : 'each'} to a conflict fix; any merge card is marked "${BLOCKED_CONFLICTS_REASON}" and re-arms once GitHub reports it mergeable again.`;
         this.deps.store.updateState(managerId, (current) => ({
           ...current,
           followups: [...current.followups.filter((entry) => entry.ledger !== ledger), { ledger, line, ...(goalId ? { goalId } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
@@ -8036,7 +8080,7 @@ export class ManagerEngine {
     }
   }
 
-  /** Re-checks sibling PRs that were `unknown` right after a merge, bounded by `SIBLING_RECHECK_MAX`. */
+  /** Re-checks siblings whose mergeability was still `unknown` after a merge, bounded by `SIBLING_RECHECK_MAX`. */
   private runSiblingRechecks(now: number): void {
     for (const [key, recheck] of this.siblingRechecks) {
       if (recheck.nextAt > now) continue;
@@ -8044,31 +8088,25 @@ export class ManagerEngine {
       this.pendingMergeFollowThrough = this.pendingMergeFollowThrough
         .then(async () => {
           if (this.disposed) return;
-          const managers = this.deps.store.list().filter((m) => m.projects === 'all' || m.projects.includes(recheck.projectId));
-          if (managers.length === 0) return;
-          const state = await this.mergeStateOf(recheck.projectId, recheck.number, true);
-          if (!state || state.state !== 'open' || state.baseRef !== recheck.baseRef) return;
-          if (state.mergeable === 'unknown') {
-            if (recheck.attempts < SIBLING_RECHECK_MAX) {
-              this.siblingRechecks.set(key, { ...recheck, nextAt: this.now() + SIBLING_RECHECK_MS, attempts: recheck.attempts + 1 });
-              this.reschedule();
-            }
+          if (recheck.cardless) {
+            await this.checkCardlessSiblings(recheck.projectId, recheck.baseRef, recheck.mergedNumber, recheck.numbers, this.now(), recheck.attempts);
             return;
           }
-          if (state.mergeable === 'conflicting') {
-            const newlyConflicting = new Map<string, Map<string | undefined, Set<number>>>();
-            for (const manager of managers) {
-              const marked = this.markConflictBlocked(manager, recheck.projectId, recheck.number, state);
-              for (const goalId of marked) {
-                let byGoal = newlyConflicting.get(manager.id);
-                if (!byGoal) { byGoal = new Map(); newlyConflicting.set(manager.id, byGoal); }
-                let prs = byGoal.get(goalId);
-                if (!prs) { prs = new Set(); byGoal.set(goalId, prs); }
-                prs.add(recheck.number);
-              }
-            }
-            this.queueSiblingConflictFollowups(recheck.projectId, recheck.mergedNumber, recheck.baseRef, newlyConflicting);
+          const managers = this.managersOf(recheck.projectId);
+          const number = recheck.numbers[0];
+          if (managers.length === 0 || number === undefined) return;
+          const state = await this.mergeStateOf(recheck.projectId, number, true);
+          if (!state || state.state !== 'open' || state.baseRef !== recheck.baseRef) return;
+          if (state.mergeable === 'unknown') {
+            if (recheck.attempts < SIBLING_RECHECK_MAX) this.queueSiblingRecheck({ ...recheck, nextAt: this.now() + SIBLING_RECHECK_MS, attempts: recheck.attempts + 1 });
+            return;
           }
+          if (state.mergeable !== 'conflicting') return;
+          const newlyConflicting: ConflictsByManager = new Map();
+          for (const manager of managers) {
+            for (const goalId of this.markConflictBlocked(manager, recheck.projectId, number, state)) addConflict(newlyConflicting, manager.id, goalId, number);
+          }
+          this.queueSiblingConflictFollowups(recheck.projectId, recheck.mergedNumber, recheck.baseRef, newlyConflicting);
         })
         .catch(() => undefined);
     }
@@ -8092,14 +8130,18 @@ export class ManagerEngine {
     }
   }
 
-  /** A task in `projectId` ended: check conflict-rearming merge cards in that project right away. */
+  /** A task ended: check the blocked merge cards of its own PR or tasks right away, at most once per debounce window. */
   private checkConflictRearmsOf(projectId: string, run: RunRecord): void {
     const runPr = runPrNumber(run) ?? extractPrNumber(run.titleSummary ?? run.title);
+    const now = this.now();
     for (const manager of this.deps.store.list()) {
       for (const message of this.deps.store.messages(manager.id)) {
         if (message.kind !== 'action' || !conflictRearmWatched(message) || message.action.type !== 'merge-pr') continue;
         if (message.action.projectId !== projectId) continue;
-        if (runPr !== undefined && message.action.number !== runPr && !(message.sourceTasks ?? []).some((s) => s.projectId === projectId && s.runId === run.id)) continue;
+        const ownTask = (message.sourceTasks ?? []).some((s) => s.projectId === projectId && s.runId === run.id);
+        if (!ownTask && (runPr === undefined || message.action.number !== runPr)) continue;
+        if (now - (this.conflictRearmCheckedAt.get(message.id) ?? -Infinity) < CONFLICT_REARM_DEBOUNCE_MS) continue;
+        this.conflictRearmCheckedAt.set(message.id, now);
         this.pendingMergeFollowThrough = this.pendingMergeFollowThrough
           .then(() => this.checkConflictRearm(manager.id, message.id, true))
           .catch(() => undefined);
@@ -8108,9 +8150,10 @@ export class ManagerEngine {
   }
 
   /**
-   * Re-checks a conflict-blocked or conflict-failed merge card. When a new head has landed and
-   * GitHub reports the PR mergeable again, re-arms the card and retries the merge only under the
-   * same approval or automatic-merge rules that applied before (never bypassing a required approval).
+   * Re-checks a conflict-blocked or conflict-failed merge card once GitHub reports the PR mergeable
+   * again, at a new head or the same one (the conflicting change was reverted). The card re-arms and
+   * waits for the user, except an approved card whose head is the one the user approved or the
+   * resolving task's own push (#2769): that one retries, as an ordinary merge that never uses `--admin`.
    */
   async checkConflictRearm(id: string, actionId: string, refresh = false): Promise<void> {
     if (this.conflictRearmChecking.has(actionId) || this.disposed) return;
@@ -8131,8 +8174,7 @@ export class ManagerEngine {
         this.settleAction(id, current, 'dismissed', `#${action.number} was already ${state.state}`);
         return;
       }
-      const priorHead = current.conflictRearm.headSha ?? current.action.headSha;
-      if (!priorHead || state.headSha === priorHead || state.mergeable !== 'mergeable') return;
+      if (state.mergeable !== 'mergeable') return;
       const manager = this.deps.store.get(id);
       if (!manager) return;
       const sources = current.sourceTasks ?? [];
@@ -8141,31 +8183,37 @@ export class ManagerEngine {
         this.settleAction(id, current, 'dismissed', MERGE_PROPOSALS_OFF_RESULT);
         return;
       }
-      const checksRunning = (state.checks ?? []).some((check) => check.state === 'pending' && check.required !== false);
       const { mergeError: _err, conflictRearm: rearm, ...base } = current;
-      const nextAction: Extract<ManagerActionRequest, { type: 'merge-pr' }> = {
-        ...current.action,
-        headSha: state.headSha,
-        ...(state.baseRef ? { baseRef: state.baseRef } : {}),
-      };
-      // Wait for required checks on the new head before retrying the approved merge.
-      if (rearm.retryMode === 'approved' && checksRunning && this.mergeWaitForChecksFor(manager, sources, nextAction)) return;
+      const sameHead = rearm.headSha === undefined || rearm.headSha === state.headSha;
+      const ownPush = current.resolveConflicts?.pushedHead === state.headSha && !current.resolveConflicts.failed;
+      const retry = rearm.retryMode === 'approved' && (sameHead || ownPush);
+      const checksRunning = (state.checks ?? []).some((check) => check.state === 'pending' && check.required !== false);
+      // Wait for required checks on the head before retrying the approved merge.
+      if (retry && checksRunning && this.mergeWaitForChecksFor(manager, sources, current.action)) return;
       this.autoMergeBlocked.delete(current.id);
       this.conflictRearmCheckedAt.delete(actionId);
-      if (rearm.retryMode === 'approved') {
-        const { autoMergeHeld: _judged, ...approved } = base;
-        const rearmed = { ...approved, action: nextAction };
+      if (retry) {
+        const method = rearm.method ?? current.action.method;
+        const rearmed = { ...base, status: 'running' as const };
         this.publish(id, rearmed, true);
         this.emitChange(id);
-        await this.runApproved(id, manager, rearmed, undefined, undefined, rearm.method ?? nextAction.method);
+        let outcome: MergeAttempt;
+        try {
+          // Not `userApproved`: the click was for an earlier head, so GitHub's branch rules apply in full.
+          outcome = await this.perform(id, { ...current.action, headSha: state.headSha, ...(method ? { method } : {}) }, method);
+        } catch (cause) {
+          outcome = { ok: false, result: cause instanceof Error ? cause.message : String(cause) };
+        }
+        this.mergeDecided(id, { ...base }, outcome, method);
         return;
       }
-      // Nobody judged the new head (#2769): re-pin and hold it for an approval or a deliberate merge.
-      const held = rearm.retryMode === 'auto' || base.autoMergeHeld === true;
-      this.publish(id, { ...base, action: nextAction, ...(held ? { autoMergeHeld: true as const } : {}) }, true);
-      if (held) {
-        this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `#${action.number} is mergeable again at a new head. Its card now points at that head and waits for an approval or the next merge run.` }, true);
-      }
+      // Nobody judged this head (#2769): it waits for an approval or a deliberate merge.
+      const held = mode === 'auto' || rearm.retryMode === 'auto' || base.autoMergeHeld === true;
+      this.publish(id, { ...base, ...(held ? { autoMergeHeld: true as const } : {}) }, true);
+      const text = sameHead
+        ? `#${action.number} no longer has merge conflicts. Its card waits for ${rearm.retryMode === 'approved' ? 'your approval again' : 'an approval or the next merge run'}.`
+        : `#${action.number} is mergeable again at a new head. Its card waits for your approval${held ? ' or the next merge run' : ''}.`;
+      this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text }, true);
       this.emitChange(id);
     } catch {
       // Transient failure; the next tick or task end will check again.
@@ -8517,6 +8565,10 @@ const CONFLICT_ERROR_RE = /\bconflicts?\b|cannot be cleanly created/i;
 const SIBLING_RECHECK_MS = 15_000;
 const SIBLING_RECHECK_MAX = 3;
 const SIBLING_CONFLICT_REPORTED_MAX = 500;
+const SIBLING_RECHECK_MIN_MS = 5_000;
+const MERGE_FOLLOW_THROUGH_DEDUPE_MS = 60_000;
+/** A task end re-reads a blocked card's PR at most this often. */
+const CONFLICT_REARM_DEBOUNCE_MS = 10_000;
 
 /** A pending merge card blocked or failed for conflicts that should re-arm once a new mergeable head lands. */
 function conflictRearmWatched(message: Extract<ManagerMessage, { kind: 'action' }>): boolean {
