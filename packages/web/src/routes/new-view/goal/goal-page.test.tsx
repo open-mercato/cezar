@@ -165,7 +165,7 @@ vi.mock('@/routes/manager/manager-activity', () => ({ useManagerActivityActions:
 vi.mock('../task-hand-off', () => ({ TaskHandOffButton: () => <button type="button" data-slot="test-hand-off">Hand off</button> }))
 
 import { HOLD_RELEASE_MS, type ChatComposerBinding } from '@/components/composer/held-draft'
-import { forgetWorkspaceDrafts } from '@/lib/chat-drafts'
+import { chatDraftKey, forgetWorkspaceDrafts, readChatAttachments } from '@/lib/chat-drafts'
 import { GoalPage, MergeWaitsNote, mergeRunning, replyPager, useAnswered } from './goal-page'
 
 afterEach(() => {
@@ -1404,6 +1404,66 @@ describe('a typed reply holds an incoming question (user, 3 Dec)', () => {
     view.rerender(page('g1'))
     expect(box()?.value).toBe('note while q1 resolves')
     expect(screen.getByRole('button', { name: '1 question waiting' })).toBeTruthy()
+  })
+
+  it('a card that cannot send images leaves them on the chat’s draft, and Back to draft brings them back', () => {
+    mocks.phone = false
+    const view = render(page())
+    fireEvent.change(box()!, { target: { value: 'half a thought' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
+    mocks.decisions = [actionMessage(9, { action: { type: 'complete-goal', goalTitle: 'Ship it', evidence: 'All shipped.' } })]
+    view.rerender(page())
+    fireEvent.click(screen.getByRole('button', { name: '1 question waiting' }))
+
+    const cardKey = chatDraftKey.goalQuestion(chatDraftKey.goal('ws', 'g1'), card()!.getAttribute('data-decision')!)
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Goal completion' }).value).toBe('half a thought')
+    expect(readChatAttachments(cardKey)).toEqual([])
+    expect(readChatAttachments(chatDraftKey.goal('ws', 'g1'))).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to your draft' }))
+    expect(box()?.value).toBe('half a thought')
+    expect(document.querySelector('[data-slot="mock-attachments"]')?.textContent).toBe('1')
+  })
+
+  it('phone: a card opened by direct link borrows the draft, and Back to draft returns it and leaves the link', () => {
+    mocks.phone = true
+    // jsdom has no CSS.escape; the link scrolls its card into view through it.
+    vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (value: string) => value })
+    let where = ''
+    function Harness() {
+      const navigate = useNavigate()
+      const location = useLocation()
+      where = `${location.pathname}${location.hash}`
+      return <button type="button" onClick={() => void navigate('/ws/ws/goals/g1#decision-q1')}>Open the link</button>
+    }
+    const linked = () => (
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={<><Harness /><GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} /></>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    const view = render(linked())
+    fireEvent.change(box()!, { target: { value: 'half a thought' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
+    mocks.decisions = [question('q1', 'Ship it now?')]
+    view.rerender(linked())
+    expect(card()).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open the link' }))
+    expect(card()?.getAttribute('data-decision')).toBe('q1')
+    const cardKey = chatDraftKey.goalQuestion(chatDraftKey.goal('ws', 'g1'), 'q1')
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Needs your answer' }).value).toBe('half a thought')
+    expect(readChatAttachments(cardKey)).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to your draft' }))
+    expect(where).toBe('/ws/ws/goals/g1')
+    expect(box()?.value).toBe('half a thought')
+    expect(document.querySelector('[data-slot="mock-attachments"]')?.textContent).toBe('1')
+    expect(readChatAttachments(cardKey)).toEqual([])
+    vi.unstubAllGlobals()
   })
 })
 
