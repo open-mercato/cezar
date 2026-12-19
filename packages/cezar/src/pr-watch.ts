@@ -61,6 +61,8 @@ export const PR_WATCH_BASE_MS = 15_000;
 export const PR_WATCH_MAX_MS = 30_000;
 /** A failed read (offline, no `gh`) backs off to this, so a dead forge costs nearly nothing. */
 export const PR_WATCH_ERROR_MAX_MS = 5 * 60_000;
+/** Each watched PR stretches the unchanged interval by this, so a hub's steady reads stay under ~30 a minute (#2981). */
+export const PR_WATCH_PER_PR_MS = 2_000;
 
 export type PrWatchRead = () => Promise<PrWatchView | null>;
 /** Starts a push source (`pr-watch-events.ts`) that calls `onEvent` when GitHub says the PR changed; returns the stop. */
@@ -88,9 +90,14 @@ export class PrWatchHub {
   private readonly entries = new Map<string, Entry>();
   private disposed = false;
 
-  constructor(private readonly options: { baseMs?: number; maxMs?: number; errorMaxMs?: number } = {}) {}
+  constructor(private readonly options: { baseMs?: number; maxMs?: number; errorMaxMs?: number; perPrMs?: number } = {}) {}
 
   private get base(): number { return this.options.baseMs ?? PR_WATCH_BASE_MS; }
+
+  /** The unchanged-PR ceiling: `maxMs`, stretched by the number of PRs this hub reads. */
+  private get max(): number {
+    return Math.max(this.options.maxMs ?? PR_WATCH_MAX_MS, this.entries.size * (this.options.perPrMs ?? PR_WATCH_PER_PR_MS));
+  }
 
   /**
    * `key` names the PR (`<root>#<n>`); `read` and `events` are used by the first subscriber of that
@@ -171,7 +178,7 @@ export class PrWatchHub {
       const changed = seen !== entry.last;
       entry.last = seen;
       entry.view = view;
-      entry.delay = changed ? this.base : Math.min(Math.round(entry.delay * 1.5), this.options.maxMs ?? PR_WATCH_MAX_MS);
+      entry.delay = changed ? this.base : Math.min(Math.round(entry.delay * 1.5), this.max);
       for (const listener of [...entry.listeners]) {
         try {
           listener(view, changed);

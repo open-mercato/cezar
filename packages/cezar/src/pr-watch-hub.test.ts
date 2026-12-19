@@ -25,6 +25,20 @@ describe('PrWatchHub', () => {
     hub.dispose();
   });
 
+  it('stretches the quiet interval with the number of PRs, so a large watch set stays under ~30 reads a minute', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const hub = new PrWatchHub();
+    let reads = 0;
+    const read = async () => { reads += 1; return view(); };
+    for (let pr = 1; pr <= 60; pr += 1) hub.subscribe(`r#${pr}`, read, () => undefined);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    reads = 0;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    // 60 PRs at a flat 30 s would be 1200 reads; stretched to 120 s it is 300.
+    expect(reads).toBeLessThanOrEqual(10 * 30 + 60);
+    hub.dispose();
+  });
+
   it('an event pokes a read within seconds instead of waiting out the backoff, and stops with the last subscriber', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const hub = new PrWatchHub();
