@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 import { goalTaskPath } from '../paths'
 import { cancelBranchPrefetch, usePrefetchBranch, usePreloadBranchPane } from './prefetch-branch'
 import { useBusyTerminals } from '../task/branch-terminal'
-import { GoalBranchAction } from './goal-branch-action'
+import { GoalBranchAction, GoalBranchProposeMerge } from './goal-branch-action'
 import { GoalBranchMenu, useOpeningPr } from './goal-branch-menu'
 import type { GoalTask } from './goal-data'
 import { goalPrKey } from './goal-tasks'
@@ -207,6 +207,7 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
             compact
             className="bg-background text-label"
           />
+          <GoalBranchProposeMerge task={task} status={status} workspaceId={workspaceId} goalId={goalId} onGoToMessage={onGoToMessage} />
           <GoalBranchAction task={task} status={status} />
           {working ? progress : null}
           {earlier}

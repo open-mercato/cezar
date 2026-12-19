@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { branchesNeedingYou } from '@open-mercato/cezar-api-client'
 import type { GoalTask } from './goal-data'
-import { branchNeed } from './goal-branch-action'
+import { branchNeed, canProposeMerge } from './goal-branch-action'
 import { GoalBranchList, groupGoalBranches, isClosedBranch, openGoalBranches } from './goal-branch-list'
 import { branchDeleteText, branchMenuEntries, markOpeningPr, useOpeningPr } from './goal-branch-menu'
 
@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   askArgs: vi.fn(),
   toast: vi.fn(),
   startRunNow: vi.fn(),
+  proposeMerge: vi.fn(),
+  mergeMode: undefined as 'off' | 'card' | 'auto' | undefined,
 }))
 vi.mock('@/components/ui/toaster', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/components/ui/toaster')>()),
@@ -34,6 +36,14 @@ vi.mock('@/api/client', async (importOriginal) => ({
   getConfig: mocks.getConfig,
   getBusyTerminals: mocks.getBusyTerminals,
   startRunNow: mocks.startRunNow,
+}))
+vi.mock('@/api/managers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/managers')>()),
+  proposeManagerMerge: mocks.proposeMerge,
+}))
+vi.mock('@/api/goals', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/goals')>()),
+  useGoalDetail: () => ({ data: mocks.mergeMode ? { goal: { effectiveMergeProposals: mocks.mergeMode } } : undefined }),
 }))
 vi.mock('@/api/queries', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/queries')>()),
@@ -62,6 +72,8 @@ beforeEach(() => {
   mocks.terminal = false
   mocks.askArgs.mockReset()
   mocks.toast.mockReset()
+  mocks.proposeMerge.mockReset().mockResolvedValue({ actionId: 'card-1', status: 'pending' })
+  mocks.mergeMode = undefined
   mocks.getBusyTerminals.mockReset().mockResolvedValue({ runIds: [] })
 })
 afterEach(cleanup)
@@ -625,6 +637,39 @@ describe('the Closed group (panel variant A)', () => {
   })
 })
 
+describe('Propose merge beside the PR chip', () => {
+  it('shows only for an open PR (drafts included), never where merges are off', () => {
+    for (const status of ['open', 'ready', 'draft', 'checks-failing'] as const) expect(canProposeMerge(status, 'card')).toBe(true)
+    for (const status of ['merged', 'closed', undefined] as const) expect(canProposeMerge(status, 'card')).toBe(false)
+    expect(canProposeMerge('ready', 'off')).toBe(false)
+    expect(canProposeMerge('ready', 'auto')).toBe(true)
+    expect(canProposeMerge('ready', undefined)).toBe(true)
+  })
+
+  it('proposes the row PR through the manager merge path and offers to show the card', async () => {
+    const onGoToMessage = vi.fn()
+    renderList([
+      task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7, lastActivityAt: at(5) }),
+      task('done', { branch: 'cez/done', status: 'review', taskState: 'waiting_on_you', prNumber: 8, lastActivityAt: at(4) }),
+      task('nopr', { branch: 'cez/nopr', status: 'done', taskState: 'done', hasBranchChanges: true, lastActivityAt: at(3) }),
+    ], undefined, { onGoToMessage, prStatuses: new Map([['alpha#7', 'ready'], ['alpha#8', 'merged']]) })
+    const buttons = document.querySelectorAll<HTMLButtonElement>('[data-slot="goal-branch-propose-merge"]')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]!.closest('[data-slot="goal-branch-pr"]')!.textContent).toContain('#7')
+    fireEvent.click(buttons[0]!)
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('Merge card for #7 is in the chat.', expect.anything()))
+    expect(mocks.proposeMerge).toHaveBeenCalledWith('ws', { projectId: 'alpha', number: 7, goalId: 'g1' })
+    mocks.toast.mock.calls[0]![1].action.onClick()
+    expect(onGoToMessage).toHaveBeenCalledWith('card-1')
+  })
+
+  it('hides where the goal turned merges off', () => {
+    mocks.mergeMode = 'off'
+    renderList([task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7 })], undefined, { prStatuses: new Map([['alpha#7', 'ready']]) })
+    expect(document.querySelector('[data-slot="goal-branch-propose-merge"]')).toBeNull()
+  })
+})
+
 describe('the branch ⋯ rules (audit R7)', () => {
   const ctx = { hasMessage: true, canMove: true }
   const by = (entries: ReturnType<typeof branchMenuEntries>) => Object.fromEntries(entries.map((entry) => [entry.command, entry]))
@@ -643,19 +688,6 @@ describe('the branch ⋯ rules (audit R7)', () => {
     expect(by(branchMenuEntries(settled, { ...ctx, prStatus: 'closed' }))['update-branch']).toMatchObject({ disabled: true, detail: 'Closed' })
     expect(by(branchMenuEntries(settled, { ...ctx, conflicting: true }))['update-branch']).toMatchObject({ disabled: false, detail: 'Fixes conflicts' })
     expect(by(branchMenuEntries(task('b', { branch: 'cez/b', status: 'running', prNumber: 3 }), ctx))['update-branch']).toMatchObject({ disabled: true, detail: 'Still working' })
-  })
-
-  it('Propose merge only for an open PR (drafts included); off when the goal turned merges off', () => {
-    const withPr = task('a', { branch: 'cez/a', status: 'review', prNumber: 3 })
-    for (const prStatus of ['open', 'ready', 'draft', 'checks-pending'] as const) {
-      expect(by(branchMenuEntries(withPr, { ...ctx, prStatus }))['propose-merge']).toMatchObject({ disabled: false, label: 'Propose merge' })
-    }
-    for (const prStatus of ['merged', 'closed', undefined] as const) {
-      expect(by(branchMenuEntries(withPr, { ...ctx, prStatus }))['propose-merge']).toBeUndefined()
-    }
-    expect(by(branchMenuEntries(task('a', { branch: 'cez/a', status: 'done', hasBranchChanges: true }), { ...ctx, prStatus: 'open' }))['propose-merge']).toBeUndefined()
-    expect(by(branchMenuEntries(withPr, { ...ctx, prStatus: 'open', mergeProposals: 'off' }))['propose-merge']).toMatchObject({ disabled: true, detail: 'Merges are off for this goal' })
-    expect(by(branchMenuEntries(withPr, { ...ctx, prStatus: 'open', mergeProposals: 'auto' }))['propose-merge']).toMatchObject({ disabled: false, detail: 'Merges automatically' })
   })
 
   it('Stop only while working; Archive and Delete wait for it; Go to the message needs one', () => {
