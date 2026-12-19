@@ -1771,6 +1771,8 @@ export type GithubRefStatusData =
        *  never folded into a status. Optional on the wire, and absent means "nothing is known"
        *  rather than "no conflicts"; see `conflicts` in the contract. */
       conflicts?: number[];
+      /** The OPEN pull requests whose mergeability GitHub is still computing (UNKNOWN). */
+      mergeUnknown?: number[];
       mergeReady?: Record<number, string>;
       /** When to ask again, or `null` when nothing here can change. See `recheckAfterMs` in the
        *  contract for why the SERVER answers this. */
@@ -2749,12 +2751,14 @@ export async function fetchGithubRefStatus(
   // The second axis, and a list rather than a map because it is nearly always empty: only the
   // pull requests the forge actively called CONFLICTING are named (see `mergeabilityOf`).
   const conflicts: number[] = [];
+  const mergeUnknown: number[] = [];
   const mergeReady: Record<number, string> = {};
   const file = (number: number, entry: ResolvedReference | null, unknownSince?: number) => {
     rechecks.push(refStatusRecheckAfter(entry, unknownSince));
     if (!entry) return;
     resolved[entry.kind === 'pr' ? 'prs' : 'issues'][number] = entry.status;
     if (entry.mergeable === 'conflicting') conflicts.push(number);
+    if (entry.mergeable === 'unknown') mergeUnknown.push(number);
     if (entry.mergeReady && entry.url) mergeReady[number] = entry.url;
   };
   const key = (n: number) => exactRepo ? exactPrStatusKey(repoRoot, exactRepo, n) : refStatusKey(repoRoot, n);
@@ -2771,6 +2775,7 @@ export async function fetchGithubRefStatus(
       prs: resolved.prs,
       issues: resolved.issues,
       conflicts,
+      ...(mergeUnknown.length > 0 ? { mergeUnknown } : {}),
       mergeReady,
       recheckAfterMs: batchRecheckAfter(rechecks),
     };
@@ -2849,6 +2854,7 @@ export async function fetchGithubRefStatus(
       prs: resolved.prs,
       issues: resolved.issues,
       conflicts,
+      ...(mergeUnknown.length > 0 ? { mergeUnknown } : {}),
       mergeReady,
       recheckAfterMs: batchRecheckAfter(rechecks),
     };

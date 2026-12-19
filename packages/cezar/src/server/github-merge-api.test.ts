@@ -110,6 +110,29 @@ describe('the GitHub merge API', () => {
     expect(await stale.json()).toMatchObject({ code: 'stale-head', current: { number: 128 } });
   });
 
+  it('merges into one base branch one pull request at a time', async () => {
+    const events: string[] = [];
+    let secondStarted!: () => void;
+    const second = new Promise<void>((resolve) => { secondStarted = resolve; });
+    let firstStarted!: () => void;
+    const first = new Promise<void>((resolve) => { firstStarted = resolve; });
+    mergeFixture.mockImplementation(async (number) => {
+      events.push(`start:${number}`);
+      if (number === 128) {
+        firstStarted();
+        // Hold the merge until the other one starts, or long enough to know it is waiting.
+        await Promise.race([second, new Promise((resolve) => setTimeout(resolve, 1_000))]);
+      } else secondStarted();
+      events.push(`end:${number}`);
+      return { outcome: 'merged', merged: true, number, url: target, method: 'squash' };
+    });
+    const merging = merge('/api/v1/github/prs/128/merge');
+    await first;
+    // Both PRs share the dry-run base branch: the second waits for the first.
+    await Promise.all([merging, merge('/api/v1/github/prs/129/merge')]);
+    expect(events).toEqual(['start:128', 'end:128', 'start:129', 'end:129']);
+  });
+
   it('keeps the existing origin guard in front of the merge mutation', async () => {
     const response = await merge(undefined, { ...sameOrigin, origin: 'http://127.0.0.1:4322' });
     expect(response.status).toBe(403);
