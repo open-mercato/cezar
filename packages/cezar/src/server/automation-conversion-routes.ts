@@ -318,9 +318,12 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         cost = subject.job.cost;
       } else {
         // Two weeks uncapped, like the read model: a gate every 5 minutes logs ~2 000 rounds a week.
-        const logs = project.automationStore.logsSince(new Date(Date.now() - 14 * DAY_MS).toISOString())
-          .filter((row) => row.automationId === id)
-          .reverse();
+        // Plus the newest 100 older rows, so an infrequent (weekly, monthly) routine keeps its history.
+        const since = new Date(Date.now() - 14 * DAY_MS).toISOString();
+        const logs = [
+          ...project.automationStore.logsSince(since).filter((row) => row.automationId === id).reverse(),
+          ...project.automationStore.logs({ automationId: id, limit: 100 }).filter((row) => row.ts < since),
+        ];
         const runs = project.store.listRuns();
         const commandsByRunId = new Map<string, string[]>();
         // The signals read the newest agent runs, not the quiet checks between them.

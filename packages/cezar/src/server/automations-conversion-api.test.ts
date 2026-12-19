@@ -171,6 +171,18 @@ describe('automation API — conversion to script', () => {
     expect(body.cost.perWeek).toBe(151);
   });
 
+  it('keeps an infrequent routine\'s older runs in Cost', async () => {
+    const server = app();
+    const created = await create(server);
+    const automations = AutomationStore.open(join(root, '.ai/cezar'));
+    const run = store.createRun({ title: 'Monthly report', workflow: 'quick-task', task: 'prompt', steps: [] });
+    store.updateRun(run.id, { status: 'done', tokensUsed: 90_000 });
+    automations.appendLog({ automationId: created.id, revision: created.revision, result: 'launched', runId: run.id, ts: new Date(Date.now() - 30 * 24 * 60 * 60_000).toISOString() });
+    const body = (await (await apiRequest(server, `/api/v1/automations/${created.id}/proposal`)).json()) as AutomationProposalResponse;
+    expect(body.cost.tokensPerRun).toBe(90_000);
+    expect(body.cost.trend.runs).toHaveLength(1);
+  });
+
   it('refuses stale baseRevision and secret-named env keys in proposals', async () => {
     const server = app();
     const created = await create(server);
