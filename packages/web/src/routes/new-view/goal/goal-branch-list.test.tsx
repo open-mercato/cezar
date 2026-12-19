@@ -663,6 +663,17 @@ describe('Propose merge beside the PR chip', () => {
     expect(onGoToMessage).toHaveBeenCalledWith('card-1')
   })
 
+  it('says when an automatic merge was held to a card because this device may not merge', async () => {
+    mocks.mergeMode = 'auto'
+    mocks.proposeMerge.mockResolvedValue({ actionId: 'card-2', status: 'pending', autoMerge: { outcome: 'fallback', result: 'Your computer is unavailable to merge this pull request' } })
+    renderList([task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7 })], undefined, { onGoToMessage: vi.fn(), prStatuses: new Map([['alpha#7', 'ready']]) })
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-slot="goal-branch-propose-merge"]')!)
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
+      'Couldn’t merge #7 automatically: Your computer is unavailable to merge this pull request. Its merge card waits in the chat.',
+      expect.objectContaining({ action: expect.objectContaining({ label: 'Show' }) }),
+    ))
+  })
+
   it('hides where the goal turned merges off', () => {
     mocks.mergeMode = 'off'
     renderList([task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7 })], undefined, { prStatuses: new Map([['alpha#7', 'ready']]) })

@@ -601,6 +601,28 @@ describe('the managers routes', () => {
     expect(again.status).toBe(409);
   });
 
+  it('a cockpit Propose merge under automatic merges needs the computer, or it leaves the card', async () => {
+    const { id, connectedProjectIds } = await createManager({ instructions: 'Watch', projects: 'all', mergeProposals: 'auto' });
+    const [projectId] = connectedProjectIds;
+    const click = (number: number, socket?: true) => app.request(`${BASE}/${id}/actions`, {
+      method: 'POST',
+      headers: { ...JSON_HEADERS, origin: 'http://127.0.0.1', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' },
+      body: JSON.stringify({ action: { type: 'merge-pr', projectId, number } }),
+    }, socket ? { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } } : undefined);
+
+    const held = await click(140);
+    expect(held.status).toBe(201);
+    const card = (await held.json()) as { actionId: string; status: string; autoMerge?: { outcome: string; result: string } };
+    expect(card).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback', result: 'Your computer is unavailable to merge this pull request' } });
+    // A second click reuses the waiting card.
+    expect(((await (await click(140)).json()) as { actionId: string }).actionId).toBe(card.actionId);
+
+    const merged = (await (await click(141, true)).json()) as { autoMerge?: { outcome: string } };
+    expect(merged.autoMerge?.outcome).not.toBe('fallback');
+    const { messages } = (await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string }> };
+    expect(messages.find((message) => message.id === card.actionId)).toMatchObject({ status: 'pending' });
+  });
+
   it('resolve conflicts that will merge needs the computer, even when the request keeps the earlier setting', async () => {
     const { id, connectedProjectIds } = await createManager();
     const [projectId] = connectedProjectIds;
