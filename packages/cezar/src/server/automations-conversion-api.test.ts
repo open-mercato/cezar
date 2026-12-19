@@ -220,6 +220,60 @@ describe('automation API — conversion to script', () => {
     expect(reverted.conversion.revertedAt).toBeTruthy();
   });
 
+  describe('revert guard on the applied prompt', () => {
+    const trim = (id: string, revision: number) => json(sampleProposal(id, revision, { choice: 'trim', change: { prompt: 'Trimmed sample prompt' } }), 'PUT');
+    const applyTrim = async (server: ReturnType<typeof app>) => {
+      const created = await create(server);
+      expect((await apiRequest(server, `/api/v1/automations/${created.id}/proposal`, trim(created.id, created.revision))).status).toBe(200);
+      const applied = ((await (await apiRequest(server, `/api/v1/automations/${created.id}/proposal/apply`, json({}))).json()) as any).automation;
+      expect(applied.conversion.appliedPrompt).toBe('Trimmed sample prompt');
+      return applied;
+    };
+    const revert = (server: ReturnType<typeof app>, id: string) => apiRequest(server, `/api/v1/automations/${id}/revert`, { method: 'POST' });
+
+    it('reverts a trim when nothing changed since the apply', async () => {
+      const server = app();
+      const applied = await applyTrim(server);
+      const res = await revert(server, applied.id);
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as any).automation.task.prompt).toBe(baseSchedule.task.prompt);
+    });
+
+    it('refuses to revert over a prompt edited after the apply', async () => {
+      const server = app();
+      const applied = await applyTrim(server);
+      const edited = await apiRequest(server, `/api/v1/automations/${applied.id}`, json({ ...baseSchedule, task: { ...applied.task, prompt: 'Hand-edited sample prompt' }, expectedRevision: applied.revision }, 'PUT'));
+      expect(edited.status).toBe(200);
+      const res = await revert(server, applied.id);
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as any).error).toMatch(/prompt changed/i);
+      const after = ((await (await apiRequest(server, `/api/v1/automations/${applied.id}`)).json()) as any).automation;
+      expect(after.task.prompt).toBe('Hand-edited sample prompt');
+      expect(after.conversion.revertedAt).toBeUndefined();
+    });
+
+    it('still reverts after enabling the routine or approving its script', async () => {
+      const server = app();
+      const applied = await applyTrim(server);
+      expect((await apiRequest(server, `/api/v1/automations/${applied.id}/enable`, json({}))).status).toBe(200);
+      const trimRevert = await revert(server, applied.id);
+      expect(trimRevert.status).toBe(200);
+      expect(((await trimRevert.json()) as any).automation.task.prompt).toBe(baseSchedule.task.prompt);
+
+      // A script conversion is applied paused; approving its script bumps the revision too.
+      const created = await create(server);
+      await apiRequest(server, `/api/v1/automations/${created.id}/proposal`, json(sampleProposal(created.id, created.revision), 'PUT'));
+      const scripted = ((await (await apiRequest(server, `/api/v1/automations/${created.id}/proposal/apply`, json({}))).json()) as any).automation;
+      const { files } = (await (await apiRequest(server, `/api/v1/automations/${created.id}/script`)).json()) as any;
+      const approved = await apiRequest(server, `/api/v1/automations/${created.id}/enable`, json({ scriptReview: { revision: scripted.revision, pins: files.map(({ path, sha256 }: any) => ({ path, sha256 })) } }));
+      expect(approved.status).toBe(200);
+      expect(((await approved.json()) as any).automation.revision).toBeGreaterThan(scripted.revision);
+      const scriptRevert = await revert(server, created.id);
+      expect(scriptRevert.status).toBe(200);
+      expect(((await scriptRevert.json()) as any).automation.task.prompt).toBe(baseSchedule.task.prompt);
+    });
+  });
+
   it('applies a trigger-to-schedule proposal for a pull request poll and reverts to the poll', async () => {
     const server = app();
     const poll = await create(server, {
