@@ -21,9 +21,11 @@ import {
   collectRunCommands,
   computeAutomationCost,
   HISTORY_SAMPLE_LIMIT,
+  isScriptGate,
+  sampleAgentRows,
 } from '../automations/conversion-signals.ts';
 import { buildConverterPrompt, type ConverterRunContext } from '../automations/conversion-prompt.ts';
-import type { AutomationDefinition } from '../automations/types.ts';
+import type { AutomationDefinition, AutomationLogRecord } from '../automations/types.ts';
 import type { ProjectContext } from './project-context.ts';
 import { AGENT_HEADER, fromAgent, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { jsonZodValidator } from './validators.ts';
@@ -221,6 +223,23 @@ export type AutomationConversionApp = ReturnType<typeof automationConversionRout
 
 export function automationConversionRoutes(deps: AutomationConversionRouteDeps) {
   const hosts = () => deps.jobHosts?.() ?? new JobConversionHosts();
+  /** Two weeks uncapped, like the read model (a 5-minute gate logs ~2 000 rounds a week), plus the
+   *  newest 100 older rows and the newest older agent runs, so an infrequent routine or a gate after
+   *  a quiet fortnight keeps a history. Newest first. */
+  const costHistory = (project: ProjectContext, id: string): AutomationLogRecord[] => {
+    const since = new Date(Date.now() - 14 * DAY_MS).toISOString();
+    const recent: AutomationLogRecord[] = [];
+    const olderAgent: AutomationLogRecord[] = [];
+    for (const row of project.automationStore.logsSince('')) {
+      if (row.automationId !== id) continue;
+      if (row.ts >= since) recent.push(row);
+      else if (row.runId) olderAgent.push(row);
+    }
+    const older = project.automationStore.logs({ automationId: id, limit: 100 }).filter((row) => row.ts < since);
+    const seen = new Set(older.map((row) => row.seq));
+    const extra = olderAgent.reverse().filter((row) => !seen.has(row.seq)).slice(0, HISTORY_SAMPLE_LIMIT);
+    return [...recent.reverse(), ...older, ...extra];
+  };
   // Starts awaiting their run, so a double click cannot start two converters before either is recorded.
   const starting = new Set<string>();
   /** An automation, or a job asked for through its host project (review of #2982, item 1). */
@@ -317,10 +336,12 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       if (subject.kind === 'job') {
         cost = subject.job.cost;
       } else {
-        const logs = project.automationStore.logs({ automationId: id, limit: 100 });
+        const logs = costHistory(project, id);
         const runs = project.store.listRuns();
+        const runIds = new Set(runs.map((run) => run.id));
         const commandsByRunId = new Map<string, string[]>();
-        for (const row of logs.slice(0, HISTORY_SAMPLE_LIMIT)) {
+        // The same newest agent runs the signals judge, not the quiet checks between them.
+        for (const row of sampleAgentRows(automation, logs, (runId) => runIds.has(runId))) {
           if (!row.runId || commandsByRunId.has(row.runId)) continue;
           const { commands: cmds } = collectRunCommands(project.store, row.runId, 200, runs);
           if (cmds.length) commandsByRunId.set(row.runId, cmds);
@@ -431,7 +452,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         deps.onAutomationChanged(project, id, automation.revision);
         return c.json({ runId: started.runId, projectId: project.id, ...(started.branch ? { branch: started.branch } : {}) }, 201);
       }
-      const logs = project.automationStore.logs({ automationId: id, limit: 60 });
+      const logs = costHistory(project, id);
       const now = Date.now();
       const since14d = now - 14 * DAY_MS;
 
@@ -445,9 +466,13 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         }
       }
 
-      const recentLogs = logs
-        .filter((row) => ['launched', 'manual', 'catch-up', 'nothing-to-do', 'script-ok', 'failed'].includes(row.result))
-        .slice(0, HISTORY_SAMPLE_LIMIT);
+      // A gate's newest rows are quiet checks: the converter reads its agent runs, as the signals do.
+      const ctxOf = (row: AutomationLogRecord) => (row.projectId ? projectContexts.get(row.projectId) : undefined) ?? project;
+      const recentLogs = isScriptGate(automation)
+        ? sampleAgentRows(automation, logs, (runId, row) => Boolean(ctxOf(row).store.getRun(runId)))
+        : logs
+          .filter((row) => ['launched', 'manual', 'catch-up', 'nothing-to-do', 'script-ok', 'failed'].includes(row.result))
+          .slice(0, HISTORY_SAMPLE_LIMIT);
 
       const runContexts: ConverterRunContext[] = recentLogs.map((row) => {
         const ctx = (row.projectId ? projectContexts.get(row.projectId) : undefined) ?? project;

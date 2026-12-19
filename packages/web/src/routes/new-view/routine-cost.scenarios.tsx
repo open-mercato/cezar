@@ -128,6 +128,8 @@ export default defineScenarios({
   themes: ['dark'],
   scenarios: [
     { id: 'idle', group: 'Automation', label: 'Idle with a savings signal', render: () => frame(automation, data()) },
+    { id: 'gate', group: 'Automation', label: 'Already a script gate, quiet checks cost nothing', render: () => frame(automation, data({ cost: cost({ tokensThisWeek: 5_220_000, tokensPerRun: 130_500, nothingShare: 93, perWeek: 572, perAgentRun: true, agentRunsSampled: 40, signal: null }) })) },
+    { id: 'gate-quiet', group: 'Automation', label: 'Script gate that has not started an agent yet', render: () => frame(automation, data({ cost: cost({ tokensThisWeek: 0, tokensPerRun: 0, nothingShare: 100, perWeek: 2_016, perAgentRun: true, agentRunsSampled: 0, signal: null }) })) },
     { id: 'confirm', group: 'Automation', label: 'Confirm before starting', render: () => frame(automation, data(), 1) },
     { id: 'analysing', group: 'Automation', label: 'Converter running, live steps', render: () => frame(automation, data({ analysing })) },
     { id: 'proposal', group: 'Automation', label: 'Proposal ready', render: () => frame(automation, data({ proposal: proposal() })) },

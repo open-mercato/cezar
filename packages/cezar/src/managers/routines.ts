@@ -41,6 +41,7 @@ import {
 } from '../automations/types.ts';
 import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
 import { computeAutomationCost, computeManagerJobCost } from '../automations/conversion-signals.ts';
+import { foldRepeatDuplicates, logRoundKind } from '../automations/log-outcome.ts';
 import { inspectScriptFile } from '../automations/conversion-script-file.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import { jobIsScheduled, scheduledJobBase, scheduledJobDueAt } from './job-schedule.ts';
@@ -242,18 +243,6 @@ function listedRuns(runs: readonly RoutineRun[]): RoutineRun[] {
   return runs.filter((run) => keep.has(run));
 }
 
-/** An already-handled item re-read on every poll is one entry, not one per tick (older logs). */
-function foldRepeatDuplicates(logs: readonly AutomationLogRecord[]): AutomationLogRecord[] {
-  const seen = new Set<string>();
-  return logs.filter((log) => {
-    if (log.result !== 'duplicate') return true;
-    const key = `${log.event ?? ''}|${log.githubNumber ?? ''}|${log.trackerKey ?? ''}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
 function tallyWeek(runs: readonly RoutineRun[], nowMs: number): RoutineWeekStats {
   const stats: RoutineWeekStats = {
     runs: 0,
@@ -377,20 +366,21 @@ function mapAutomationLogToRoutineRun(
   managerId: string,
   goalId: string | null,
 ): RoutineRun | undefined {
-  if (log.result === 'baseline' || log.result === 'preview') return undefined;
+  // One classification with Cost (`computeAutomationCost`), so both count the same rounds.
+  const kind = logRoundKind(log);
+  if (!kind) return undefined;
 
   let outcome: RoutineOutcome;
   let summary: string;
 
-  if (log.result === 'no-match' || log.result === 'duplicate' || log.result === 'nothing-to-do') {
+  if (log.result === 'skipped') {
+    outcome = kind === 'cancelled' ? 'cancelled' : 'nothing';
+    summary = log.reason ? `Skipped: ${log.reason}` : 'Skipped';
+  } else if (kind === 'quiet') {
     outcome = 'nothing';
     // Older logs say "A durable receipt already exists…": internal words, never shown.
     summary = log.result === 'duplicate' ? 'Already handled' : log.reason ?? 'Nothing to do';
-  } else if (log.result === 'skipped') {
-    // A skip started no task: a quiet check, not a cancelled run.
-    outcome = log.runId ? 'cancelled' : 'nothing';
-    summary = log.reason ? `Skipped: ${log.reason}` : 'Skipped';
-  } else if (log.result === 'error' || log.result === 'failed' || log.result === 'rate-limited') {
+  } else if (kind === 'failed') {
     outcome = 'failed';
     summary = log.reason ?? (log.result === 'rate-limited' ? 'GitHub rate limit reached' : 'Failed');
   } else {
