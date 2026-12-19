@@ -134,6 +134,36 @@ describe('Merges › Wait for checks to finish', () => {
     expect(mergeCalls).toEqual([42]);
   });
 
+  it('a click this device may not merge stays a card through watch passes and finished checks', async () => {
+    const { engine, store, pr, mergeCalls, id } = await setup({ mergeProposals: 'auto', mergeWaitForChecks: true });
+    pr.checks = ['pending'];
+    const hold = { holdAutoMerge: 'Your computer is unavailable to merge this pull request' };
+    expect(await engine.propose(id, { action: merge42 }, undefined, hold)).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback' } });
+    expect(mergeCards(store, id)).toEqual([expect.objectContaining({ status: 'pending', autoMergeHeld: true })]);
+
+    await engine.checksTick();
+    pr.checks = ['passing'];
+    await engine.checksTick();
+    await (engine as unknown as { mergeWaitingCards(id: string): Promise<void> }).mergeWaitingCards(id);
+    expect(mergeCalls).toEqual([]);
+    expect(mergeCards(store, id).filter((card) => card.status === 'pending')).toEqual([expect.objectContaining({ autoMergeHeld: true })]);
+  });
+
+  it('a held click on a waiting card holds it, never releases it', async () => {
+    const { engine, store, pr, mergeCalls, id } = await setup({ mergeProposals: 'auto' });
+    // GitHub refuses the manager's automatic merge: the card waits for the next watch pass.
+    pr.checks = ['failing'];
+    await engine.propose(id, { action: merge42 });
+    const [card] = mergeCards(store, id);
+    expect(card).toMatchObject({ status: 'pending' });
+    expect(card).not.toHaveProperty('autoMergeHeld');
+    pr.checks = ['passing'];
+    expect(await engine.propose(id, { action: merge42 }, undefined, { holdAutoMerge: 'Unavailable here' })).toMatchObject({ actionId: card!.id, status: 'pending' });
+    await (engine as unknown as { mergeWaitingCards(id: string): Promise<void> }).mergeWaitingCards(id);
+    expect(mergeCalls).toEqual([]);
+    expect(mergeCards(store, id)).toEqual([expect.objectContaining({ id: card!.id, status: 'pending', autoMergeHeld: true })]);
+  });
+
   it('a shown card steps back when checks restart, and new commits come back as a card, not a merge', async () => {
     const { engine, store, pr, mergeCalls, id } = await setup({ mergeProposals: 'auto', mergeWaitForChecks: true });
     pr.checks = ['failing'];

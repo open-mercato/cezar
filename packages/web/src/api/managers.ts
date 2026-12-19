@@ -288,6 +288,16 @@ export async function decideManagerAction(id: string, actionId: string, decision
   )
 }
 
+/** A merge card for an open PR, through `cez manager merge`'s own route: the workspace's or goal's Merges setting decides card or merge. */
+export async function proposeManagerMerge(id: string, input: { projectId: string; number: number; goalId?: string | undefined }) {
+  const action = { type: 'merge-pr' as const, projectId: input.projectId, number: input.number, ...(input.goalId ? { goalId: input.goalId } : {}) }
+  return unwrap(
+    // The desktop shell signs the click, as for a card approval: an automatic merge needs it (#2984).
+    await managers()[':id'].actions.$post({ param: managerParam(id), json: { action } }, desktopForgeOptions()),
+    managerPath(id, '/actions'),
+  )
+}
+
 /** A merge card's Resolve conflicts: start it, retry it, or change Merge when resolved. */
 export async function resolveManagerConflicts(id: string, actionId: string, input: ManagerResolveConflictsInput) {
   return unwrap(

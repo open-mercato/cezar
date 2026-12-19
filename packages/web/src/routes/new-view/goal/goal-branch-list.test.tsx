@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { branchesNeedingYou } from '@open-mercato/cezar-api-client'
 import type { GoalTask } from './goal-data'
-import { branchNeed } from './goal-branch-action'
+import { branchNeed, canProposeMerge } from './goal-branch-action'
 import { GoalBranchList, groupGoalBranches, isClosedBranch, openGoalBranches } from './goal-branch-list'
 import { branchDeleteText, branchMenuEntries, markOpeningPr, useOpeningPr } from './goal-branch-menu'
 
@@ -21,6 +21,9 @@ const mocks = vi.hoisted(() => ({
   askArgs: vi.fn(),
   toast: vi.fn(),
   startRunNow: vi.fn(),
+  proposeMerge: vi.fn(),
+  mergeMode: undefined as 'off' | 'card' | 'auto' | undefined,
+  goalLoading: false,
 }))
 vi.mock('@/components/ui/toaster', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/components/ui/toaster')>()),
@@ -34,6 +37,14 @@ vi.mock('@/api/client', async (importOriginal) => ({
   getConfig: mocks.getConfig,
   getBusyTerminals: mocks.getBusyTerminals,
   startRunNow: mocks.startRunNow,
+}))
+vi.mock('@/api/managers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/managers')>()),
+  proposeManagerMerge: mocks.proposeMerge,
+}))
+vi.mock('@/api/goals', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/goals')>()),
+  useGoalDetail: () => ({ data: mocks.goalLoading ? undefined : { goal: mocks.mergeMode ? { effectiveMergeProposals: mocks.mergeMode } : {} } }),
 }))
 vi.mock('@/api/queries', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/queries')>()),
@@ -62,6 +73,9 @@ beforeEach(() => {
   mocks.terminal = false
   mocks.askArgs.mockReset()
   mocks.toast.mockReset()
+  mocks.proposeMerge.mockReset().mockResolvedValue({ actionId: 'card-1', status: 'pending' })
+  mocks.mergeMode = undefined
+  mocks.goalLoading = false
   mocks.getBusyTerminals.mockReset().mockResolvedValue({ runIds: [] })
 })
 afterEach(cleanup)
@@ -622,6 +636,56 @@ describe('the Closed group (panel variant A)', () => {
   it('folds into Closed again once the continued work settles', () => {
     const settled = task('again', { branch: 'fix/resumed', hasBranchChanges: true, status: 'done', taskState: 'done', prNumber: 7, lastActivityAt: at(9) })
     expect(isClosedBranch(groupGoalBranches([settled])[0]!, new Map([['alpha#7', 'merged']]))).toBe(true)
+  })
+})
+
+describe('Propose merge beside the PR chip', () => {
+  it('shows only for an open PR (drafts included), never where merges are off', () => {
+    for (const status of ['open', 'ready', 'draft', 'checks-failing'] as const) expect(canProposeMerge(status, 'card')).toBe(true)
+    for (const status of ['merged', 'closed', undefined] as const) expect(canProposeMerge(status, 'card')).toBe(false)
+    expect(canProposeMerge('ready', 'off')).toBe(false)
+    expect(canProposeMerge('ready', 'auto')).toBe(true)
+    expect(canProposeMerge('ready', undefined)).toBe(true)
+  })
+
+  it('proposes the row PR through the manager merge path and offers to show the card', async () => {
+    const onGoToMessage = vi.fn()
+    renderList([
+      task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7, lastActivityAt: at(5) }),
+      task('done', { branch: 'cez/done', status: 'review', taskState: 'waiting_on_you', prNumber: 8, lastActivityAt: at(4) }),
+      task('nopr', { branch: 'cez/nopr', status: 'done', taskState: 'done', hasBranchChanges: true, lastActivityAt: at(3) }),
+    ], undefined, { onGoToMessage, prStatuses: new Map([['alpha#7', 'ready'], ['alpha#8', 'merged']]) })
+    const buttons = document.querySelectorAll<HTMLButtonElement>('[data-slot="goal-branch-propose-merge"]')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]!.closest('[data-slot="goal-branch-pr"]')!.textContent).toContain('#7')
+    fireEvent.click(buttons[0]!)
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('Merge card for #7 is in the chat.', expect.anything()))
+    expect(mocks.proposeMerge).toHaveBeenCalledWith('ws', { projectId: 'alpha', number: 7, goalId: 'g1' })
+    mocks.toast.mock.calls[0]![1].action.onClick()
+    expect(onGoToMessage).toHaveBeenCalledWith('card-1')
+  })
+
+  it('says when an automatic merge was held to a card because this device may not merge', async () => {
+    mocks.mergeMode = 'auto'
+    mocks.proposeMerge.mockResolvedValue({ actionId: 'card-2', status: 'pending', autoMerge: { outcome: 'fallback', result: 'Your computer is unavailable to merge this pull request' } })
+    renderList([task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7 })], undefined, { onGoToMessage: vi.fn(), prStatuses: new Map([['alpha#7', 'ready']]) })
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-slot="goal-branch-propose-merge"]')!)
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
+      'Couldn’t merge #7 automatically: Your computer is unavailable to merge this pull request. Its merge card waits in the chat.',
+      expect.objectContaining({ action: expect.objectContaining({ label: 'Show' }) }),
+    ))
+  })
+
+  it('hides until the goal has loaded', () => {
+    mocks.goalLoading = true
+    renderList([task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7 })], undefined, { prStatuses: new Map([['alpha#7', 'ready']]) })
+    expect(document.querySelector('[data-slot="goal-branch-propose-merge"]')).toBeNull()
+  })
+
+  it('hides where the goal turned merges off', () => {
+    mocks.mergeMode = 'off'
+    renderList([task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7 })], undefined, { prStatuses: new Map([['alpha#7', 'ready']]) })
+    expect(document.querySelector('[data-slot="goal-branch-propose-merge"]')).toBeNull()
   })
 })
 

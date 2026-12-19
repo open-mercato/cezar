@@ -6840,7 +6840,7 @@ export class ManagerEngine {
    * `checksDone`: the checks of a held merge finished. `judgedHead` is the head the manager proposed;
    * `unjudged` marks a held card whose new commits nobody judged.
    */
-  async propose(id: string, input: ManagerProposeActionInput, turnToken?: string, options?: { checksDone?: { judgedHead?: string; unjudged?: true } }): Promise<ProposeResult | ManagerRefusal> {
+  async propose(id: string, input: ManagerProposeActionInput, turnToken?: string, options?: { checksDone?: { judgedHead?: string; unjudged?: true }; holdAutoMerge?: string }): Promise<ProposeResult | ManagerRefusal> {
     const scope = await this.toolScope(id, actionProject(input.action), true);
     if ('error' in scope) return scope;
     const refused = accessRefusal(scope.manager, input.action);
@@ -6860,6 +6860,8 @@ export class ManagerEngine {
       : stamped;
     let fallback: { outcome: 'fallback'; result: string } | undefined;
     let fallbackConflict: { headSha?: string } | undefined;
+    // A click this device may not merge holds the card (`autoMergeHeld`), so no later watch or checks pass merges it.
+    let clickHeld = false;
     // Commits pushed while a held merge waited: nobody judged them, so they get a card, never an automatic merge.
     const unjudged = action.type === 'merge-pr' && (options?.checksDone?.unjudged === true
       || (options?.checksDone?.judgedHead !== undefined && options.checksDone.judgedHead !== action.headSha));
@@ -6869,12 +6871,17 @@ export class ManagerEngine {
       if (mode === 'off') {
         return { error: `merge proposals are off here: don't propose merging #${action.number}, the pull request shows as ready to merge`, status: 409 };
       }
-      if (!options?.checksDone && this.mergeWaitForChecksFor(scope.manager, sources, action)) {
+      const hold = mode === 'auto' ? options?.holdAutoMerge : undefined;
+      clickHeld = hold !== undefined;
+      // A held click never waits for checks: the wait would end in an automatic merge nobody could approve.
+      if (!options?.checksDone && hold === undefined && this.mergeWaitForChecksFor(scope.manager, sources, action)) {
         const checks = await this.prChecks(action.projectId, action.number);
         if (checks?.running) return this.holdForChecks(id, action, input.reason, sources, false);
       }
       // Any open PR in a connected project, the user's own or a contributor's they review (#2755).
-      if (mode === 'auto' && !unjudged) {
+      // A click from a device that may not merge (the card approval's own check) gets the card, never the merge.
+      if (hold !== undefined && !unjudged) fallback = { outcome: 'fallback', result: hold };
+      else if (mode === 'auto' && !unjudged) {
         const auto = await this.autoMerge(id, action, input.reason, sources);
         if (!('fallback' in auto)) return auto;
         fallback = { outcome: 'fallback', result: auto.fallback };
@@ -6905,8 +6912,12 @@ export class ManagerEngine {
         // A job or routine reuses it in place, even across goals. `proposedAt` is the first proposal time.
         const userTurn = this.userAskedToSurfaceMerge(id, turnToken);
         if (!userTurn) {
+          if (clickHeld && !pending.autoMergeHeld) {
+            this.publish(id, { ...pending, autoMergeHeld: true }, true);
+            this.emitChange(id);
+          }
           // A repeat merge is still a judgement of the head, so a held card may merge on the next watch.
-          if (pending.autoMergeHeld) {
+          if (pending.autoMergeHeld && !clickHeld) {
             const { autoMergeHeld: _judged, ...released } = pending;
             this.publish(id, released, true);
             this.emitChange(id);
@@ -6922,6 +6933,7 @@ export class ManagerEngine {
         };
         const surfacedMessage: Extract<ManagerMessage, { kind: 'action' }> = {
           ...base,
+          ...(clickHeld ? { autoMergeHeld: true as const } : {}),
           seq: this.deps.store.nextSeq(id),
           at: this.iso(),
           proposedAt: pending.proposedAt ?? pending.at,
@@ -6963,7 +6975,7 @@ export class ManagerEngine {
       action,
       ...(input.reason ? { reason: input.reason } : {}),
       status: 'pending',
-      ...(unjudged ? { autoMergeHeld: true as const } : {}),
+      ...(unjudged || clickHeld ? { autoMergeHeld: true as const } : {}),
       ...(fallbackConflict ? {
         mergeError: { reason: BLOCKED_CONFLICTS_REASON, at: this.iso() },
         conflictRearm: { ...(fallbackConflict.headSha ? { headSha: fallbackConflict.headSha } : {}), retryMode: 'auto' as const },
