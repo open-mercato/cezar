@@ -86,7 +86,7 @@ import { scheduleLine } from './goal-routine-model'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { SkippedCardsLink, skippedRows, useSkippedDecisions, type SkippedRow } from './skipped-cards'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
-import { AskedLine, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
+import { AskedLine, cardTakesImages, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
 import { useQuestionCursor } from './question-nav'
 import { chatMessageHash, highlightChatMessage, SEEK_CHAT_MESSAGE, seekChatMessage } from './chat-message-href'
 import { useSeekGoalMessage } from './goal-message-seek'
@@ -774,6 +774,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const replyingCardId = replying ? (inQuestionStack ? replying.id : cursor.key ?? replying.id) : undefined
   const replyingDraftKey = replyingCardId ? chatDraftKey.goalQuestion(chat.key, replyingCardId) : undefined
   const [carriedCardKey, setCarriedCardKey] = useState<string | undefined>(undefined)
+  const replyingTakesImages = replying ? cardTakesImages(replying) : true
   const cardHasDraft = useHasChatDraft(replyingDraftKey)
   const carriedHasDraft = useHasChatDraft(carriedCardKey)
   const composerMode: 'opening' | 'card' | 'normal' = goal?.status === 'done'
@@ -808,7 +809,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         if (carriedCardKey && carriedCardKey !== prev.cardDraftKey) carryChatDraft(carriedCardKey, chat.key)
         setCarriedCardKey(undefined)
       } else if (prev.mode === 'normal' && composerMode === 'card' && replyingDraftKey) {
-        if (!hasChatDraft(replyingDraftKey) && carryChatDraft(chat.key, replyingDraftKey)) setCarriedCardKey(replyingDraftKey)
+        // A card that cannot send images leaves them on the chat's draft, for Back to draft.
+        if (!hasChatDraft(replyingDraftKey) && carryChatDraft(chat.key, replyingDraftKey, { attachments: replyingTakesImages })) {
+          setCarriedCardKey(replyingDraftKey)
+        }
       } else if (
         prev.mode === 'card'
         && composerMode === 'card'
@@ -830,7 +834,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           cardId: replying?.id,
           cardDraftKey: replyingDraftKey,
         }
-  }, [carriedCardKey, chat.key, composerMode, replying?.id, replyingDraftKey, shown, successor])
+  }, [carriedCardKey, chat.key, composerMode, replying?.id, replyingDraftKey, replyingTakesImages, shown, successor])
   useLayoutEffect(() => {
     const pending = quoteCaret.current
     if (!pending) return

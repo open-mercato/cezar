@@ -12,10 +12,13 @@ import {
 import {
   chatDraftKey,
   hydrateChatAttachments,
+  markChatDraftSynced,
   readChatAttachments,
   readChatDraft,
+  readChatDraftStamp,
   writeChatAttachments,
   writeChatDraft,
+  writeChatDraftStamp,
 } from '@/lib/chat-drafts'
 import {
   fallbackAttachmentName,
@@ -91,6 +94,7 @@ function forgetSyncedBackup(localKey: string, body: { text: string; images: stri
   if (held.some((image) => image.id === undefined || !body.images.includes(image.id))) return
   writeChatDraft(localKey, '')
   writeChatAttachments(localKey, [])
+  writeChatDraftStamp(localKey, undefined)
 }
 
 /** Metadata for the query cache: what the server would answer for the images we hold. */
@@ -123,6 +127,7 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
   // Optional at both levels on purpose: `data` is whatever came back over the wire, and a body
   // that is not a draft listing must leave the thread working with an empty composer.
   const entry = drafts.data?.surfaces?.[surface]
+  const listed = drafts.data !== undefined
 
   const [text, setTextState] = useState(() => (localKey ? readChatDraft(localKey) : ''))
   const [images, setImagesState] = useState<PendingAttachment[]>(() => (localKey ? readChatAttachments(localKey) : []))
@@ -208,6 +213,8 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
   const write = useCallback(
     (forProjectId: string, forRunId: string, forSurface: string, body: { text: string; images: string[] }, keepalive?: boolean) => {
       if (!liveRef.current) return
+      const at = Date.now()
+      const forLocalKey = chatDraftKey.task(forProjectId, forRunId, forSurface)
       chain.current = chain.current
         .catch(() => {})
         .then(() => putRunDraft(forRunId, forSurface, body, { ...(keepalive ? { keepalive: true } : {}), projectId: forProjectId }))
@@ -216,8 +223,11 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
         // typing could land afterwards and leave the cache holding the PREVIOUS draft — which a
         // remount later in the session would then seed, resurrecting text the user replaced.
         .then((written) => {
+          // The browser copy is only an offline fallback: once the server holds this edit, the
+          // server listing wins on the next visit.
+          markChatDraftSynced(forLocalKey, at)
           cacheRef.current(forProjectId, forRunId, forSurface, written)
-          forgetSyncedBackup(chatDraftKey.task(forProjectId, forRunId, forSurface), body)
+          forgetSyncedBackup(forLocalKey, body)
         })
         .catch(() => {})
     },
@@ -263,12 +273,14 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
 
   /** Local edit → persistent browser backup + optimistic cache → debounced server write. */
   const record = useCallback(
-    (nextText: string, nextImages: readonly PendingAttachment[]) => {
+    (nextText: string, nextImages: readonly PendingAttachment[], imagesChanged = true) => {
       dirty.current = true
       if (!liveRef.current) return
       if (localKey) {
         writeChatDraft(localKey, nextText)
-        writeChatAttachments(localKey, [...nextImages])
+        // The list can be megabytes of base64: re-save it only when it changed, never per keystroke.
+        if (imagesChanged) writeChatAttachments(localKey, [...nextImages])
+        writeChatDraftStamp(localKey, { at: Date.now(), synced: false })
       }
       cache(projectId, runId, surface, { text: nextText, images: draftImages(nextImages) })
       schedule()
@@ -280,7 +292,7 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
     (next: string) => {
       setTextState(next)
       latest.current = { ...latest.current, text: next }
-      record(next, latest.current.images)
+      record(next, latest.current.images, false)
     },
     [record],
   )
@@ -351,6 +363,7 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
     if (localKey) {
       writeChatDraft(localKey, '')
       writeChatAttachments(localKey, [])
+      writeChatDraftStamp(localKey, undefined)
     }
     cache(projectId, runId, surface, null)
     // An empty PUT is the delete — one path for "the user emptied it" and "the message went",
@@ -428,56 +441,87 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
   // ---- seeding -------------------------------------------------------------------------------
 
   useEffect(() => {
-    if (seeded.current === key || entry === undefined) return
+    if (seeded.current === key || !listed) return
     seeded.current = key
     if (dirty.current) return // the user got here first; never fight them
     // Read defensively: `entry` is whatever the wire carried. A body that is not a draft entry
     // must leave the input empty and working, never take the thread down with it.
-    const seedText = typeof entry.text === 'string' ? entry.text : ''
-    const seedImages = Array.isArray(entry.images) ? entry.images : []
-    if (latest.current.text === '' && seedText !== '') {
-      setTextState(seedText)
-      latest.current = { ...latest.current, text: seedText }
-    }
-    if (seedImages.length === 0 || latest.current.images.length > 0) return
+    const seedText = typeof entry?.text === 'string' ? entry.text : ''
+    const seedImages = Array.isArray(entry?.images) ? entry.images : []
+    const serverAt = typeof entry?.updatedAt === 'string' ? Date.parse(entry.updatedAt) : Number.NaN
     let active = true
     const forProjectId = projectId
-    void Promise.all(
-      seedImages.slice(0, MAX_ATTACHMENTS).map(async (image): Promise<PendingAttachment | null> => {
-        try {
-          const blob = await getRunDraftImage(runId, surface, image.id, { projectId: forProjectId })
-          const isImage = isImageMediaType(blob.mediaType)
-          // The store keeps ONE name — the chip's label — so a restored attachment has to say
-          // again whether that label is a filename the user's upload carried or the generated
-          // `pasted.<ext>` fallback. Only the first is sent on the wire and filed in the
-          // attachment library under (#929); without this, leaving a task and coming back —
-          // which is the whole point of drafts — would quietly turn `alpha-brief.pdf` into
-          // another `pasted.pdf` in the library while the chip still read `alpha-brief.pdf`.
-          const carried =
-            blob.name !== '' && blob.name !== fallbackAttachmentName(blob.mediaType, isImage)
-          return {
-            id: blob.id,
-            mediaType: blob.mediaType,
-            data: blob.data,
-            name: blob.name || fallbackAttachmentName(blob.mediaType, isImage),
-            ...(carried ? { originalName: blob.name } : {}),
-            ...(isImage ? { preview: `data:${blob.mediaType};base64,${blob.data}` } : {}),
-            isImage,
+    const forLocalKey = localKey
+    const stale = () => !active || dirty.current || latest.current.localKey !== forLocalKey
+    // The browser copy is an offline fallback only: it wins solely when it holds an edit the server
+    // never received and that edit is newer than the server's. Otherwise the server listing wins,
+    // so a draft sent or changed on another device is never written back over it.
+    void (forLocalKey ? hydrateChatAttachments(forLocalKey) : Promise.resolve()).then(() => {
+      if (stale()) return
+      const stamp = forLocalKey ? readChatDraftStamp(forLocalKey) : undefined
+      const localText = forLocalKey ? readChatDraft(forLocalKey) : ''
+      const localImages = forLocalKey ? readChatAttachments(forLocalKey) : []
+      const localWins = (localText !== '' || localImages.length > 0)
+        && stamp !== undefined
+        && !stamp.synced
+        && (Number.isNaN(serverAt) || stamp.at > serverAt)
+      if (localWins) {
+        setTextState(localText)
+        latest.current = { ...latest.current, text: localText }
+        // Push the unsent edit; `setImages` also uploads any image the server never stored.
+        setImages(localImages)
+        return
+      }
+      setTextState(seedText)
+      latest.current = { ...latest.current, text: seedText }
+      if (forLocalKey) {
+        if (localText !== seedText) writeChatDraft(forLocalKey, seedText)
+        writeChatDraftStamp(forLocalKey, undefined)
+      }
+      if (seedImages.length === 0) {
+        setImagesState([])
+        latest.current = { ...latest.current, images: [] }
+        if (forLocalKey && localImages.length > 0) writeChatAttachments(forLocalKey, [])
+        return
+      }
+      void Promise.all(
+        seedImages.slice(0, MAX_ATTACHMENTS).map(async (image): Promise<PendingAttachment | null> => {
+          try {
+            const blob = await getRunDraftImage(runId, surface, image.id, { projectId: forProjectId })
+            const isImage = isImageMediaType(blob.mediaType)
+            // The store keeps ONE name — the chip's label — so a restored attachment has to say
+            // again whether that label is a filename the user's upload carried or the generated
+            // `pasted.<ext>` fallback. Only the first is sent on the wire and filed in the
+            // attachment library under (#929); without this, leaving a task and coming back —
+            // which is the whole point of drafts — would quietly turn `alpha-brief.pdf` into
+            // another `pasted.pdf` in the library while the chip still read `alpha-brief.pdf`.
+            const carried =
+              blob.name !== '' && blob.name !== fallbackAttachmentName(blob.mediaType, isImage)
+            return {
+              id: blob.id,
+              mediaType: blob.mediaType,
+              data: blob.data,
+              name: blob.name || fallbackAttachmentName(blob.mediaType, isImage),
+              ...(carried ? { originalName: blob.name } : {}),
+              ...(isImage ? { preview: `data:${blob.mediaType};base64,${blob.data}` } : {}),
+              isImage,
+            }
+          } catch {
+            return null // a blob that is gone simply does not come back
           }
-        } catch {
-          return null // a blob that is gone simply does not come back
-        }
-      }),
-    ).then((restored) => {
-      const kept = restored.filter((image): image is PendingAttachment => image !== null)
-      if (!active || kept.length === 0 || dirty.current || latest.current.images.length > 0) return
-      setImagesState(kept)
-      latest.current = { ...latest.current, images: kept }
+        }),
+      ).then((restored) => {
+        if (stale()) return
+        const kept = restored.filter((image): image is PendingAttachment => image !== null)
+        setImagesState(kept)
+        latest.current = { ...latest.current, images: kept }
+        if (forLocalKey) writeChatAttachments(forLocalKey, kept)
+      })
     })
     return () => {
       active = false
     }
-  }, [entry, key, projectId, runId, surface])
+  }, [entry, key, listed, localKey, projectId, runId, setImages, surface])
 
   // ---- flushes -------------------------------------------------------------------------------
 

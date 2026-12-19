@@ -8,6 +8,7 @@ import type { PendingAttachment } from '@/components/composer/composer-attachmen
  */
 const PREFIX = 'cez-chat-draft:'
 const ATTACHMENTS_PREFIX = 'cez-chat-draft-attachments:'
+const STAMP_PREFIX = 'cez-chat-draft-stamp:'
 const IDB_NAME = 'cez-chat-drafts'
 const IDB_STORE = 'attachments'
 const MAX_FALLBACK_ATTACHMENT_CHARS = 512 * 1024
@@ -174,12 +175,21 @@ function writeFallbackAttachments(key: string, list: PendingAttachment[]): void 
       localStorage.removeItem(ATTACHMENTS_PREFIX + key)
       return
     }
-    const serialized = JSON.stringify(list)
-    if (serialized.length <= MAX_FALLBACK_ATTACHMENT_CHARS) {
+    // Save the longest prefix that fits; an older, larger list must never outlive this one.
+    for (let count = list.length; count > 0; count--) {
+      const serialized = JSON.stringify(list.slice(0, count))
+      if (serialized.length > MAX_FALLBACK_ATTACHMENT_CHARS) continue
       localStorage.setItem(ATTACHMENTS_PREFIX + key, serialized)
+      return
     }
+    localStorage.removeItem(ATTACHMENTS_PREFIX + key)
   } catch {
-    // Private mode or quota full: keep in-memory copy.
+    // Private mode or quota full: keep in-memory copy, and drop the stored one so it cannot resurrect.
+    try {
+      localStorage.removeItem(ATTACHMENTS_PREFIX + key)
+    } catch {
+      // Storage unavailable.
+    }
   }
 }
 
@@ -247,6 +257,43 @@ export function hydrateChatAttachments(key: string): Promise<void> {
   return task
 }
 
+function attachmentsSettled(key: string): boolean {
+  return !hasIndexedDb() || touchedAttachments.has(key) || hydratedAttachments.has(key)
+}
+
+/** When the draft was last edited locally, and whether that edit has reached the server since. */
+export interface ChatDraftStamp {
+  at: number
+  synced: boolean
+}
+
+export function readChatDraftStamp(key: string): ChatDraftStamp | undefined {
+  try {
+    const raw = localStorage.getItem(STAMP_PREFIX + key)
+    if (!raw) return undefined
+    const parsed = JSON.parse(raw) as Partial<ChatDraftStamp>
+    if (typeof parsed.at !== 'number' || typeof parsed.synced !== 'boolean') return undefined
+    return { at: parsed.at, synced: parsed.synced }
+  } catch {
+    return undefined
+  }
+}
+
+export function writeChatDraftStamp(key: string, stamp: ChatDraftStamp | undefined): void {
+  try {
+    if (stamp === undefined) localStorage.removeItem(STAMP_PREFIX + key)
+    else localStorage.setItem(STAMP_PREFIX + key, JSON.stringify(stamp))
+  } catch {
+    // Without a stamp the server copy wins, which is the safe side.
+  }
+}
+
+/** A server write of the local edit made at `at` landed: mark it synced unless edited since. */
+export function markChatDraftSynced(key: string, at: number): void {
+  const stamp = readChatDraftStamp(key)
+  if (stamp && stamp.at <= at && !stamp.synced) writeChatDraftStamp(key, { at: stamp.at, synced: true })
+}
+
 export function hasChatDraft(key: string): boolean {
   return readChatDraft(key) !== '' || readChatAttachments(key).length > 0
 }
@@ -280,23 +327,43 @@ function mergeDraftAttachments(target: readonly PendingAttachment[], incoming: r
 }
 
 /**
- * Carry an unsent draft (text and attachments) from one composer target to another when the
- * composer changes mode (card answer <-> normal). Never drops existing content on either side.
+ * Carry an unsent draft from one composer target to another when the composer changes mode (card
+ * answer <-> normal). Never drops existing content on either side. Text moves at once; attachments
+ * move once both keys are hydrated, so a reload's not-yet-read images are never written over.
+ * `attachments: false` leaves them on the source (a card that cannot send images).
+ * Returns whether anything was, or may still be, carried.
  */
-export function carryChatDraft(fromKey: string, toKey: string): boolean {
+export function carryChatDraft(fromKey: string, toKey: string, { attachments: withAttachments = true }: { attachments?: boolean } = {}): boolean {
   if (fromKey === toKey) return false
   const fromText = readChatDraft(fromKey)
-  const fromImages = readChatAttachments(fromKey)
-  if (fromText === '' && fromImages.length === 0) return false
-  const toText = readChatDraft(toKey)
-  const toImages = readChatAttachments(toKey)
-  const nextText = mergeDraftText(toText, fromText)
-  const nextImages = mergeDraftAttachments(toImages, fromImages)
-  writeChatDraft(toKey, nextText)
-  writeChatAttachments(toKey, nextImages)
-  writeChatDraft(fromKey, '')
-  writeChatAttachments(fromKey, [])
+  if (fromText !== '') {
+    writeChatDraft(toKey, mergeDraftText(readChatDraft(toKey), fromText))
+    writeChatDraft(fromKey, '')
+  }
+  if (!withAttachments) return fromText !== ''
+  const carryImages = (): boolean => {
+    const fromImages = readChatAttachments(fromKey)
+    if (fromImages.length === 0) return false
+    writeChatAttachments(toKey, mergeDraftAttachments(readChatAttachments(toKey), fromImages))
+    writeChatAttachments(fromKey, [])
+    return true
+  }
+  if (attachmentsSettled(fromKey) && attachmentsSettled(toKey)) return carryImages() || fromText !== ''
+  return carryChatDraftAttachmentsAfterHydration(fromKey, toKey, carryImages)
+}
+
+const pendingCarries = new Set<Promise<unknown>>()
+
+function carryChatDraftAttachmentsAfterHydration(fromKey: string, toKey: string, carry: () => boolean): boolean {
+  const task = Promise.all([hydrateChatAttachments(fromKey), hydrateChatAttachments(toKey)]).then(carry)
+  pendingCarries.add(task)
+  void task.finally(() => pendingCarries.delete(task))
   return true
+}
+
+/** Test seam: resolves once every carry waiting on hydration has landed. */
+export async function settleChatDraftCarries(): Promise<void> {
+  while (pendingCarries.size > 0) await Promise.all([...pendingCarries])
 }
 
 /** Forget every draft of chats matching `matches` (a deleted goal, or a workspace and its goals). */
@@ -326,6 +393,8 @@ function forget(matches: (key: string) => boolean): void {
         const key = stored.slice(ATTACHMENTS_PREFIX.length)
         localStorage.removeItem(stored)
         forgotten.add(key)
+      } else if (stored.startsWith(STAMP_PREFIX) && matches(stored.slice(STAMP_PREFIX.length))) {
+        localStorage.removeItem(stored)
       }
     }
   } catch {
@@ -348,6 +417,12 @@ export function forgetWorkspaceDrafts(workspaceId: string): void {
   forget((candidate) => own.has(candidate) || candidate.startsWith(goals))
 }
 
+/** A deleted or archived task: every surface's draft, so unsent screenshots do not linger. */
+export function forgetTaskDrafts(projectId: string, runId: string): void {
+  const prefix = chatDraftKey.task(projectId, runId, '')
+  forget((candidate) => candidate.startsWith(prefix))
+}
+
 /** Test seam: drop in-memory caches while keeping browser storage, as a page reload does. */
 export function resetChatDraftMemory(): void {
   attachments.clear()
@@ -355,4 +430,6 @@ export function resetChatDraftMemory(): void {
   touchedAttachments.clear()
   hydratedAttachments.clear()
   hydratingAttachments.clear()
+  pendingCarries.clear()
+  dbPromise = null
 }

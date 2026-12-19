@@ -239,6 +239,7 @@ import type { AppType } from '@open-mercato/cezar/app-type'
 import type { CreateTaskTagInput, PatchTaskTagInput, RunTagsDeltaInput, RunTagsResponse, TaskTag, TaskTagsList } from '@open-mercato/cezar-api-client'
 import { SID_HEADER, sid, uuidv7 } from '@/lib/sid'
 import { noteFailedRequest } from '@/lib/failed-request'
+import { forgetTaskDrafts } from '@/lib/chat-drafts'
 import { BUILD_HEADER, diskBuildFromHeaders, noteServerBuild } from '@/lib/build-identity'
 import { answeredByCezar, connectionStatus, nativeConnectionStatus } from './connection-status'
 
@@ -1886,13 +1887,17 @@ export async function startRunNow(id: string, projectId = queryScope()): Promise
 
 /** Archives by default; pass `false` to bring a run back into the live list. */
 export async function archiveRun(id: string, archived = true, surface?: TaskActionSurface): Promise<RunRecord> {
-  return unwrap(
+  const projectId = queryScope()
+  const record = await unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].archive.$post({
-      param: { projectId: queryScope(), id: encodeURIComponent(id) },
+      param: { projectId, id: encodeURIComponent(id) },
       json: { archived, ...(surface ? { surface } : {}) },
     }),
     runPath(id, '/archive'),
   )
+  // Its unsent drafts go with it, screenshots included.
+  if (archived) forgetTaskDrafts(projectId, id)
+  return record
 }
 
 /** Pins by default; pass `false` to drop the task back into its ordinary bucket (#935). */
@@ -1940,13 +1945,15 @@ export async function archiveProjectRun(
   archived = true,
   surface?: TaskActionSurface,
 ): Promise<RunRecord> {
-  return unwrap(
+  const record = await unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].archive.$post({
       param: { projectId, id: encodeURIComponent(id) },
       json: { archived, ...(surface ? { surface } : {}) },
     }),
     runPath(id, '/archive'),
   )
+  if (archived) forgetTaskDrafts(projectId, id)
+  return record
 }
 
 /**
@@ -2187,12 +2194,14 @@ export async function patchRun(id: string, patch: PatchRunInput): Promise<RunRec
 
 /** Deletes the run, its transcript, its worktree and its branch. 409 while it is still active. */
 export async function deleteRun(id: string, projectScope = queryScope()): Promise<DeleteRunResponse> {
-  return unwrap(
+  const deleted = await unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].$delete({
       param: { projectId: projectScope, id: encodeURIComponent(id) },
     }),
     runPath(id),
   )
+  forgetTaskDrafts(projectScope, id)
+  return deleted
 }
 
 /** Inbox "Dismiss" (spec 007): check the follow-up off — the server deletes the entry. */
