@@ -89,7 +89,8 @@ export function cachedColdRunsReader(): (dataDir: string) => RunRecord[] {
 
 export interface ManagerGithubFacts {
   list(root: string): Promise<GithubData>;
-  refStatus(root: string, prs: number[]): Promise<GithubRefStatusData>;
+  /** `checkedAfter`: ignore cached answers older than this (ms epoch). */
+  refStatus(root: string, prs: number[], checkedAfter?: number): Promise<GithubRefStatusData>;
 }
 
 const TASK_LIMIT = 50;

@@ -35,6 +35,8 @@ const dataSchema = z.object({
   /** The PR chip's status. */
   prStatus: z.enum(['ready', 'checks-failing', 'checks-pending', 'review-required', 'changes-requested', 'draft', 'merged', 'closed']),
   conflicts: z.boolean(),
+  /** The card waits to re-arm once GitHub reports the PR mergeable again (`conflictRearm`). */
+  rearmAfterConflicts: z.boolean(),
   /** A task that opened the PR, shown in the Tasks row. */
   withTask: z.boolean(),
   /** What Merge does in the preview: merge, merge past branch rules, or GitHub refuses. */
@@ -55,6 +57,7 @@ const base: Data = {
   mergeError: '',
   prStatus: 'ready',
   conflicts: false,
+  rearmAfterConflicts: false,
   withTask: true,
   approveOutcome: 'merged',
 }
@@ -88,6 +91,7 @@ function messageOf(data: Data): ActionMessage {
     ...(data.result ? { result: data.result } : {}),
     ...(data.mergeOutcome === 'none' ? {} : { mergeOutcome: data.mergeOutcome }),
     ...(data.mergeError ? { mergeError: { reason: data.mergeError, at: '2026-12-01T10:05:00Z' } } : {}),
+    ...(data.rearmAfterConflicts ? { conflictRearm: { headSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', retryMode: 'approved' as const } } : {}),
   } as ActionMessage
 }
 
@@ -266,6 +270,12 @@ export default defineScenarios<Data>({
       label: 'Merge refused by GitHub',
       group: 'Failed',
       data: { ...base, prStatus: 'checks-failing', mergeError: 'Required status check “unit-tests” is failing.', approveOutcome: 'refused' },
+    },
+    {
+      id: 'merge-refused-conflicts',
+      label: 'Approved merge refused for conflicts',
+      group: 'Failed',
+      data: { ...base, conflicts: true, mergeError: 'Merge conflict: resolve the conflicts before merging.', rearmAfterConflicts: true, approveOutcome: 'refused' },
     },
     {
       id: 'merge-failed',
