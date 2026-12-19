@@ -1,5 +1,5 @@
 import { execFile } from '../core/process-launch.ts';
-import { ghEnv } from '../core/gh-env.ts';
+import { ghCommand, ghEnv } from '../core/gh-env.ts';
 import { z } from 'zod';
 import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts';
 import { parseRemote, resolveTaskRemotes } from '../git-remotes.ts';
@@ -69,7 +69,8 @@ export function prHeadRef(number: number): string {
 
 export const runCommand: CommandRunner = (command, args, cwd) =>
   new Promise((resolve) => {
-    execFile(command, args, { cwd, maxBuffer: 4 * 1024 * 1024, timeout: 120_000, env: ghEnv() }, (error, stdout, stderr) => {
+    const [file, argv]: [string, string[]] = command === 'gh' ? ghCommand(args) : [command, [...args]];
+    execFile(file, argv, { cwd, maxBuffer: 4 * 1024 * 1024, timeout: 120_000, env: ghEnv() }, (error, stdout, stderr) => {
       resolve({ ok: !error, stdout: String(stdout), stderr: String(stderr || (error ? error.message : '')) });
     });
   });

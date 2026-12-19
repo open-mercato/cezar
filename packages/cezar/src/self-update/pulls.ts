@@ -10,7 +10,7 @@
  */
 
 import { execFile } from '../core/process-launch.ts';
-import { ghEnv } from '../core/gh-env.ts';
+import { ghCommand, ghEnv } from '../core/gh-env.ts';
 import { promisify } from 'node:util';
 
 import { z } from 'zod';
@@ -62,8 +62,7 @@ const restRowSchema = z.object({
 
 async function viaGh(repo: string): Promise<OpenPull[]> {
   const { stdout } = await exec(
-    'gh',
-    ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,author,headRefName,isDraft,updatedAt,url'],
+    ...ghCommand(['pr', 'list', '--repo', repo, '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,author,headRefName,isDraft,updatedAt,url']),
     { timeout: TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, env: ghEnv() },
   );
   return z

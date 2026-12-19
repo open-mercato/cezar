@@ -8,7 +8,7 @@ import {
   githubReviewPrRef, hasReviewDraftBody, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, reviewPublishChoice, staleCommentsMessage, reviewPublishThreadsSchema, reviewRunPrPin,
   type GithubReviewThreads, type ReviewPublishFailure, type RunRecord,
 } from '@open-mercato/cezar-contract';
-import { ghEnv } from '../../core/gh-env.ts';
+import { ghCommand, ghEnv } from '../../core/gh-env.ts';
 import { execFile } from '../../core/process-launch.ts';
 import { reviewPublishDir } from '../../runs/store.ts';
 import { isGithubHost } from '../../github-hosts.ts';
@@ -253,7 +253,7 @@ function retryAfter(headers: string) {
 function forgeRequest(host: string, method: 'GET' | 'POST', endpoint: string, body?: object): Promise<string> {
   const args = ['api', '--include', '--method', method, '--hostname', host, endpoint, ...(body ? ['--input', '-'] : [])];
   return new Promise((resolve, reject) => {
-    const child = execFile('gh', args, {
+    const child = execFile(...ghCommand(args), {
       env: { ...ghEnv(), GH_PROMPT_DISABLED: '1' },
       timeout: 15_000, maxBuffer: 2 * 1024 * 1024,
     }, (error, stdout, stderr) => {

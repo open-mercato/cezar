@@ -1,6 +1,6 @@
 import { execFile } from '../../core/process-launch.ts';
 import { promisify } from 'node:util';
-import { ghEnv } from '../../core/gh-env.ts';
+import { ghBin, ghCommand, ghEnv } from '../../core/gh-env.ts';
 import { isGithubAttachmentUrl, type GithubAssetResponse } from '@open-mercato/cezar-contract';
 
 const exec = promisify(execFile);
@@ -25,6 +25,15 @@ function rasterType(bytes: Buffer): string | null {
   return null;
 }
 
+/** With `CEZ_GH_BIN` the token stays inside `gh`: it fetches the attachment itself and drops its
+ *  credential on the cross-host redirect. The published type comes from the bytes alone (#2842). */
+async function loadThroughGh(root: string, url: URL): Promise<GithubAssetResponse> {
+  const { stdout } = await exec(...ghCommand(['api', url.href]),
+    { cwd: root, env: { ...ghEnv(), GH_PROMPT_DISABLED: '1' }, encoding: 'buffer', timeout: 15_000, maxBuffer: GITHUB_ASSET_MAX_BYTES });
+  const mime = rasterType(stdout);
+  return mime ? { available: true, dataUrl: `data:${mime};base64,${stdout.toString('base64')}` } : { available: false };
+}
+
 /** Kept injectable for credential/redirect tests; production always uses gh's existing identity. */
 export async function loadGithubAsset(root: string, source: string, deps: {
   fetch?: typeof fetch;
@@ -37,13 +46,14 @@ export async function loadGithubAsset(root: string, source: string, deps: {
   const signal = AbortSignal.timeout(15_000);
   try {
     let url = new URL(source);
+    if (url.hostname === 'github.com' && ghBin() !== 'gh') return allowedHop(url) ? await loadThroughGh(root, url) : unavailable;
     let token: string | undefined;
     const fetchImage = deps.fetch ?? fetch;
     for (let hop = 0; hop <= 3; hop++) {
       if (!allowedHop(url)) return unavailable;
       const headers: Record<string, string> = { Accept: 'image/png,image/jpeg,image/gif,image/webp,image/avif' };
       if (url.hostname === 'github.com') {
-        token ??= (await (deps.token?.() ?? exec('gh', ['auth', 'token', '--hostname', 'github.com'],
+        token ??= (await (deps.token?.() ?? exec(...ghCommand(['auth', 'token', '--hostname', 'github.com']),
           { cwd: root, env: ghEnv(), timeout: 5_000, maxBuffer: 16 * 1024 }).then(({ stdout }) => stdout).catch(() => ''))).trim();
         if (token) headers.Authorization = `Bearer ${token}`;
       }

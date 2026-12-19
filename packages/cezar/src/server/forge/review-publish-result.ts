@@ -1,7 +1,7 @@
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { githubReviewPrRef, type ReviewPublishReceipt } from '@open-mercato/cezar-contract';
-import { ghEnv } from '../../core/gh-env.ts';
+import { ghCommand, ghEnv } from '../../core/gh-env.ts';
 import { execFile } from '../../core/process-launch.ts';
 import { isGithubHost } from '../../github-hosts.ts';
 
@@ -21,7 +21,7 @@ export async function readPublishedReview(
   receipt: Exclude<ReviewPublishReceipt, { status: 'discarded' }>,
   url: string,
   read: (host: string, endpoint: string) => Promise<string> = async (host, endpoint) => {
-    const { stdout } = await exec('gh', ['api', '--method', 'GET', '--hostname', host, endpoint], {
+    const { stdout } = await exec(...ghCommand(['api', '--method', 'GET', '--hostname', host, endpoint]), {
       env: { ...ghEnv(), GH_PROMPT_DISABLED: '1' },
       timeout: 10_000,
       maxBuffer: 256 * 1024,

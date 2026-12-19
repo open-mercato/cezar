@@ -4,7 +4,7 @@ import {
   githubReviewPrRef, githubReviewThreadSchema, reviewRunPrPin,
   type GithubReviewThread, type GithubReviewThreads, type RunRecord,
 } from '@open-mercato/cezar-contract';
-import { ghEnv } from '../../core/gh-env.ts';
+import { ghCommand, ghEnv } from '../../core/gh-env.ts';
 import { execFile } from '../../core/process-launch.ts';
 import { parseRemote } from '../../git-remotes.ts';
 import { isGithubHost } from '../../github-hosts.ts';
@@ -83,11 +83,11 @@ export async function fetchGithubReviewThreads(repoRoot: string, run: RunRecord,
   if (!resolved.available) return resolved;
   const { target, headSha } = resolved;
   return readGithubReviewThreads(target, headSha, async (after) => {
-    const { stdout } = await exec('gh', [
+    const { stdout } = await exec(...ghCommand([
       'api', 'graphql', '--hostname', target.host, '-f', `query=${QUERY}`,
       '-f', `owner=${target.owner}`, '-f', `repo=${target.repo}`, '-F', `number=${target.number}`,
       ...(after ? ['-f', `after=${after}`] : []),
-    ], { cwd: repoRoot, env: { ...ghEnv(), GH_PROMPT_DISABLED: '1' }, timeout: 6000, maxBuffer: 2 * 1024 * 1024 });
+    ]), { cwd: repoRoot, env: { ...ghEnv(), GH_PROMPT_DISABLED: '1' }, timeout: 6000, maxBuffer: 2 * 1024 * 1024 });
     return stdout;
   });
 }
