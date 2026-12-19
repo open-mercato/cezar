@@ -16,7 +16,9 @@ import {
   type GoalSummary,
   type GoalTaskEntry,
   type Manager,
+  type ManagerJob,
   type ManagerMessage,
+  jobConversionId,
   type MergeProposalsMode,
   type Routine,
   type RoutineConversionSummary,
@@ -37,7 +39,7 @@ import {
   automationLogRecordSchema,
   automationStateFileSchema,
 } from '../automations/types.ts';
-import { AutomationConversionStore } from '../automations/conversion-store.ts';
+import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
 import { computeAutomationCost, computeManagerJobCost } from '../automations/conversion-signals.ts';
 import { inspectScriptFile } from '../automations/conversion-script-file.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
@@ -468,6 +470,85 @@ function mapAutomationLogToRoutineRun(
   };
 }
 
+type JobTurn = Extract<ManagerMessage, { kind: 'assistant' }>;
+
+/** A job's turns: linked jobs run in their goal's chat, so the caller passes both chats' messages. */
+export function managerJobTurns(messages: readonly ManagerMessage[], job: Pick<ManagerJob, 'id' | 'name'>): JobTurn[] {
+  return messages.filter(
+    (m): m is JobTurn =>
+      m.kind === 'assistant' && m.turn === 'job' && (m.jobId ? m.jobId === job.id : m.jobName === job.name) && m.automationReport === undefined,
+  );
+}
+
+/** Cost of a manager job: its turns' tokens plus the tasks they started. */
+export function managerJobCostOf(
+  turns: readonly JobTurn[],
+  taskRun: (projectId: string, runId: string) => RunRecord | undefined,
+  nowMs: number,
+): ReturnType<typeof computeManagerJobCost> {
+  return computeManagerJobCost({
+    jobId: turns[0]?.jobId ?? '',
+    runs: turns.map((msg) => ({
+      id: msg.id,
+      at: msg.at,
+      text: msg.text,
+      ...(msg.error ? { error: msg.error } : {}),
+      ...(msg.streaming ? { streaming: true } : {}),
+      ...(msg.tokensUsed !== undefined ? { tokensUsed: msg.tokensUsed } : {}),
+      commands: msg.commands ?? [],
+      startedTasks: (msg.jobStartedTasks ?? []).map((ref) => {
+        const run = taskRun(ref.projectId, ref.runId);
+        return { key: `${ref.projectId}/${ref.runId}`, ...(run ? { run } : {}) };
+      }),
+    })),
+    now: nowMs,
+    timeZone: localTimeZone(),
+  });
+}
+
+const TERMINAL_RUN = new Set(['review', 'done', 'failed', 'cancelled']);
+
+/** Where a job's conversion stands: the project that holds its converter, proposal or record
+ *  hosts it; with none yet, the first connected project will. */
+export function jobConversionStatus(
+  projects: readonly ProjectRoutineSource[],
+  id: string,
+  recordedHost: string | undefined = new JobConversionHosts().get(id),
+): Pick<RoutineConversionSummary, 'status' | 'hostProjectId' | 'converterRunId' | 'converterProjectId' | 'converterStep' | 'proposalChoice' | 'pctSaved' | 'appliedChoice' | 'appliedAt' | 'revertedAt'> {
+  // The recorded host is the only one (review of #2982): a host outside this list still owns it.
+  if (recordedHost && !projects.some((project) => project.projectId === recordedHost)) return { status: 'idle', hostProjectId: recordedHost };
+  for (const project of recordedHost ? projects.filter((candidate) => candidate.projectId === recordedHost) : projects) {
+    const snap = new AutomationConversionStore(project.dataDir).snapshot();
+    const active = snap.activeConverters[id];
+    const proposal = snap.proposals[id];
+    const record = snap.jobConversions[id];
+    if (!active && !proposal && !record) continue;
+    const hostProjectId = project.projectId;
+    const activeRun = active ? project.runs.find((run) => run.id === active.runId) : undefined;
+    if (active && (!activeRun || !TERMINAL_RUN.has(activeRun.status))) {
+      return { status: 'analysing', hostProjectId, converterRunId: active.runId, converterProjectId: hostProjectId, ...(active.step ? { converterStep: active.step } : {}) };
+    }
+    if (proposal) {
+      const pct = proposal.choice !== 'keep' && proposal.estimate.tokensPerOccurrenceNow > 0
+        ? Math.max(0, Math.round((1 - ((proposal.estimate.tokensPerOccurrenceAfter[0] + proposal.estimate.tokensPerOccurrenceAfter[1]) / 2) / proposal.estimate.tokensPerOccurrenceNow) * 100))
+        : undefined;
+      return { status: 'proposal', hostProjectId, proposalChoice: proposal.choice, converterRunId: proposal.converterRunId, converterProjectId: hostProjectId, ...(pct !== undefined ? { pctSaved: pct } : {}) };
+    }
+    if (record) {
+      return {
+        status: record.revertedAt ? 'reverted' : 'applied',
+        hostProjectId,
+        appliedChoice: record.choice,
+        appliedAt: record.appliedAt,
+        ...(record.revertedAt ? { revertedAt: record.revertedAt } : {}),
+      };
+    }
+    return { status: 'idle', hostProjectId };
+  }
+  const host = recordedHost ?? projects[0]?.projectId;
+  return { status: 'idle', ...(host ? { hostProjectId: host } : {}) };
+}
+
 export function buildWorkspaceRoutines(params: {
   manager: Manager;
   goals: readonly Goal[];
@@ -523,12 +604,7 @@ export function buildWorkspaceRoutines(params: {
     const goalId = link?.goalId ?? null;
     const goalTitle = goalId ? goalTitleById.get(goalId) : undefined;
 
-    const jobMessages = messages
-      .filter(
-        (m): m is Extract<ManagerMessage, { kind: 'assistant' }> =>
-          m.kind === 'assistant' && m.turn === 'job' && (m.jobId ? m.jobId === job.id : m.jobName === job.name) && m.automationReport === undefined,
-      )
-      .slice()
+    const jobMessages = managerJobTurns(messages, job)
       // A linked job can move between goal and workspace chats, which have separate sequences.
       .sort((a, b) => (latestEnabledOnly ? 0 : b.at.localeCompare(a.at)) || b.seq - a.seq);
 
@@ -585,26 +661,9 @@ export function buildWorkspaceRoutines(params: {
             : Math.max(nowMs, activeSince ? activeSince + every : 0)).toISOString()
         : undefined;
 
-    const jobCost = computeManagerJobCost({
-      jobId: job.id,
-      runs: jobMessages.map((msg) => ({
-        id: msg.id,
-        at: msg.at,
-        text: msg.text,
-        ...(msg.error ? { error: msg.error } : {}),
-        ...(msg.streaming ? { streaming: true } : {}),
-        ...(msg.tokensUsed !== undefined ? { tokensUsed: msg.tokensUsed } : {}),
-        commands: msg.commands ?? [],
-        startedTasks: (msg.jobStartedTasks ?? []).map((ref) => {
-          const run = jobTaskRun(ref.projectId, ref.runId);
-          return { key: `${ref.projectId}/${ref.runId}`, ...(run ? { run } : {}) };
-        }),
-      })),
-      now: nowMs,
-      timeZone: localTimeZone(),
-    });
+    const jobCost = managerJobCostOf(jobMessages, jobTaskRun, nowMs);
     const jobConversion: RoutineConversionSummary = {
-      status: 'idle',
+      ...jobConversionStatus(projects, jobConversionId(manager.id, job.id)),
       tokensThisWeek: jobCost.tokensThisWeek,
       tokensPerRun: jobCost.tokensPerRun,
       nothingShare: jobCost.nothingShare,
@@ -741,7 +800,7 @@ export function buildWorkspaceRoutines(params: {
         signal: cost.signal,
         ...(proposal ? { proposalChoice: proposal.choice } : {}),
         ...(pctSaved !== undefined ? { pctSaved } : {}),
-        ...(analysingNow && activeConv ? { converterRunId: activeConv.runId, converterProjectId: activeConv.projectId } : proposal ? { converterRunId: proposal.converterRunId, converterProjectId: project.projectId } : {}),
+        ...(analysingNow && activeConv ? { converterRunId: activeConv.runId, converterProjectId: activeConv.projectId, ...(activeConv.step ? { converterStep: activeConv.step } : {}) } : proposal ? { converterRunId: proposal.converterRunId, converterProjectId: project.projectId } : {}),
         ...(proposal?.scriptFiles?.[0] ? { scriptFile: proposal.scriptFiles[0].path } : {}),
         ...(def.conversion ? { appliedChoice: def.conversion.choice, appliedAt: def.conversion.appliedAt } : {}),
         ...(def.conversion?.revertedAt ? { revertedAt: def.conversion.revertedAt } : {}),

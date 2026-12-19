@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AutomationProposalResponse, Manager } from '@open-mercato/cezar-contract';
 import { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import { AutomationConversionStore } from '../automations/conversion-store.ts';
@@ -9,11 +9,15 @@ import { AutomationStore } from '../automations/store.ts';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { runGoalCommand } from '../managers/goal-cli.ts';
 import { buildWorkspaceRoutines } from '../managers/routines.ts';
+import { ManagerStore } from '../managers/store.ts';
+import { GoalsStore } from '../managers/goals-store.ts';
+import { JobConversionHosts } from '../automations/conversion-store.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { inspectScriptFile } from '../automations/conversion-script-file.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
+import { jobRevision } from './automation-conversion-routes.ts';
 
 describe('automation API — conversion to script', () => {
   let root: string;
@@ -563,5 +567,264 @@ describe('automation API — conversion to script', () => {
       messages: [],
     });
     expect(after[0]?.conversion?.status).toBe('proposal');
+  });
+  it('converts a manager job through a real converter task: live steps, a script routine on apply, and revert', async () => {
+    const managers = new ManagerStore(() => {});
+    const at = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
+    managers.mutate(() => [{
+      id: 'm1', name: 'Sample workspace', instructions: '', avatar: 0, projects: 'all', cronMinutes: 0, mergeProposals: 'chip',
+      jobs: [{ id: 'j1', name: 'Dependency check-in', prompt: 'Summarise new dependency releases.', everyMinutes: 240, enabled: true }],
+      createdAt: at, updatedAt: at,
+    }] as unknown as Manager[]);
+    for (const [seq, tokensUsed] of [[1, 90_000], [2, 110_000]] as const) {
+      managers.persistMessage('m1', { kind: 'assistant', id: `turn-${seq}`, seq, at, text: 'No new releases.', turn: 'job', jobId: 'j1', jobName: 'Dependency check-in', tokensUsed, streaming: false } as never);
+    }
+    const fakeManager = {
+      startRun: () => store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [] }),
+    } as unknown as RunManager;
+    const server = createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle });
+    const id = 'job~m1~j1';
+    const base = `/api/v1/automations/${encodeURIComponent(id)}`;
+
+    const idle = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
+    expect(idle.job).toEqual({ managerId: 'm1', jobId: 'j1', goalId: null });
+    expect(idle.cost.tokensThisWeek).toBe(200_000);
+    expect(idle.converterEstimate).toBe(26_000);
+
+    const started = await apiRequest(server, `${base}/convert`, json({}));
+    expect(started.status).toBe(201);
+    const { runId } = (await started.json()) as { runId: string };
+    expect(store.getRun(runId)?.title).toBe('Make “Dependency check-in” cheaper');
+    expect(store.getRun(runId)?.task ?? '').not.toContain('Optimize the manager job');
+
+    // Only the converter itself reports a step; the Cost section reads it back.
+    expect((await apiRequest(server, `${base}/proposal/progress`, json({ step: 3 }))).status).toBe(409);
+    expect((await apiRequest(server, `${base}/proposal/progress`, json({ step: 3 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': runId }))).status).toBe(200);
+    const working = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
+    expect(working.analysing).toMatchObject({ runId, step: 3 });
+    // The routine card reads the same state: which project hosts it, and the step.
+    const [jobRoutine] = buildWorkspaceRoutines({
+      manager: managers.get('m1')!, goals: [], messages: managers.messages('m1'),
+      projects: [{ projectId: working.analysing!.projectId, dataDir: join(root, '.ai/cezar'), runs: store.listRuns() }],
+    });
+    expect(jobRoutine?.conversion).toMatchObject({ status: 'analysing', hostProjectId: working.analysing!.projectId, converterStep: 3, tokensThisWeek: 200_000 });
+
+    const jobRev = () => jobRevision({ ...managers.get('m1')!.jobs[0]!, schedules: undefined, timeZone: undefined });
+    const put = await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, jobRev(), {
+      change: { prepare: { run: 'echo "release"', output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
+    }), 'PUT', { 'x-cez-agent': 'task', 'x-cez-run': runId }));
+    expect(put.status).toBe(200);
+
+    const applied = await apiRequest(server, `${base}/proposal/apply`, json({}));
+    expect(applied.status).toBe(200);
+    const { automation: replacement, needsApproval } = (await applied.json()) as { automation: { id: string; enabled: boolean; kind: string; conversion: { previous: { replacedJob?: unknown } } }; needsApproval: boolean };
+    expect(needsApproval).toBe(true);
+    expect(replacement).toMatchObject({ enabled: false, kind: 'schedule', conversion: { previous: { replacedJob: { managerId: 'm1', jobId: 'j1' } } } });
+    expect(managers.get('m1')?.jobs[0]?.enabled).toBe(false);
+    const after = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
+    expect(after.job?.replacedBy?.automationId).toBe(replacement.id);
+    expect(after.conversion?.choice).toBe('gate');
+
+    const reverted = await apiRequest(server, `${base}/revert`, json({}));
+    expect(reverted.status).toBe(200);
+    expect(managers.get('m1')?.jobs[0]?.enabled).toBe(true);
+    const back = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
+    expect(back.conversion?.revertedAt).toBeTruthy();
+    expect(back.job?.replacedBy).toBeUndefined();
+
+    // A trim rewrites the job's own prompt, and its revert restores it.
+    await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, jobRev(), { choice: 'trim', change: { prompt: 'List new releases in one line each.' } }), 'PUT'));
+    expect((await apiRequest(server, `${base}/proposal/apply`, json({}))).status).toBe(200);
+    expect(managers.get('m1')?.jobs[0]?.prompt).toBe('List new releases in one line each.');
+    expect((await apiRequest(server, `${base}/revert`, json({}))).status).toBe(200);
+    expect(managers.get('m1')?.jobs[0]?.prompt).toBe('Summarise new dependency releases.');
+
+    // A job edited after the proposal was made: the proposal is stale and cannot overwrite the edit.
+    await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, jobRev(), { choice: 'trim', change: { prompt: 'Shorter.' } }), 'PUT'));
+    managers.mutate((all) => all.map((m) => ({ ...m, jobs: m.jobs.map((j) => ({ ...j, prompt: 'Edited by hand.' })) })));
+    const stale = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
+    expect(stale.stale).toBe(true);
+    expect((await apiRequest(server, `${base}/proposal/apply`, json({}))).status).toBe(409);
+    expect(managers.get('m1')?.jobs[0]?.prompt).toBe('Edited by hand.');
+  });
+  describe('a manager job (review of #2982)', () => {
+    const jobId = 'job~m1~j1';
+    const base = `/api/v1/automations/${encodeURIComponent(jobId)}`;
+    const at = () => new Date(Date.now() - 60 * 60_000).toISOString();
+    const seed = (over: { enabled?: boolean; projects?: 'all' | string[] } = {}) => {
+      const managers = new ManagerStore(() => {});
+      managers.mutate(() => [{
+        id: 'm1', name: 'Sample workspace', instructions: '', avatar: 0, projects: over.projects ?? 'all', cronMinutes: 0, mergeProposals: 'chip',
+        jobs: [{ id: 'j1', name: 'Release digest', prompt: 'Summarise new releases.', everyMinutes: 240, enabled: over.enabled ?? true }],
+        createdAt: at(), updatedAt: at(),
+      }] as unknown as Manager[]);
+      managers.persistMessage('m1', { kind: 'assistant', id: 'turn-1', seq: 1, at: at(), text: 'Nothing new.', turn: 'job', jobId: 'j1', jobName: 'Release digest', tokensUsed: 80_000, streaming: false } as never);
+      return managers;
+    };
+    const server = () => createApp({
+      repoRoot: root, store, version: 'test', prepareLifecycle: lifecycle,
+      manager: { startRun: () => store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [] }) } as unknown as RunManager,
+    });
+    const gate = (revision: number, extra: Record<string, unknown> = {}) => sampleProposal(jobId, revision, {
+      change: { prepare: { run: 'echo "release"', output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
+      ...extra,
+    });
+    const revisionOf = async (app: ReturnType<typeof server>) => {
+      const body = (await (await apiRequest(app, `${base}/proposal`)).json()) as AutomationProposalResponse;
+      return body;
+    };
+    const startAndPropose = async (app: ReturnType<typeof server>, extra: Record<string, unknown> = {}, prompt = 'Summarise new releases.') => {
+      const { runId } = (await (await apiRequest(app, `${base}/convert`, json({}))).json()) as { runId: string };
+      const converter = { 'x-cez-agent': 'task', 'x-cez-run': runId };
+      // The converter's revision is the one in its prompt: read it back from the stand-in definition.
+      const revision = jobRevision({ prompt, everyMinutes: 240 });
+      const put = await apiRequest(app, `${base}/proposal`, json(gate(revision, extra), 'PUT', converter));
+      return { runId, converter, revision, put };
+    };
+
+    it('has one host: a start from another project is refused, and a disconnected project cannot see the job', async () => {
+      seed();
+      new JobConversionHosts().claim(jobId, 'another-project');
+      const app = server();
+      expect((await apiRequest(app, `${base}/convert`, json({}))).status).toBe(409);
+      expect((await apiRequest(app, `${base}/proposal`)).status).toBe(409);
+      new JobConversionHosts().release(jobId);
+      seed({ projects: ['another-project'] });
+      expect((await apiRequest(app, `${base}/proposal`)).status).toBe(404);
+    });
+
+    it('files the converter under the job’s goal, reports steps through the CLI, and refuses another run’s step', async () => {
+      seed();
+      const goal = new GoalsStore(() => {}).create('m1', { title: 'Keep releases visible' }, at());
+      new GoalsStore(() => {}).linkRoutine('m1', goal.id, { kind: 'manager-job', jobId: 'j1' }, at());
+      const app = server();
+      const { runId } = (await (await apiRequest(app, `${base}/convert`, json({}))).json()) as { runId: string };
+      expect(new GoalsStore(() => {}).list('m1').find((g) => g.id === goal.id)?.taskRefs.some((ref) => ref.runId === runId)).toBe(true);
+      expect((await revisionOf(app)).job?.goalId).toBe(goal.id);
+
+      expect((await apiRequest(app, `${base}/proposal/progress`, json({ step: 2 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': 'some-other-run' }))).status).toBe(409);
+      const errors: string[] = [];
+      const code = await runAutomationCommand(['progress', jobId, '4'], { CEZ_API_URL: 'http://127.0.0.1:4321', CEZ_TASK_ID: runId }, {
+        fetch: (input, init) => { const url = new URL(String(input)); return apiRequest(app, url.pathname + url.search, init); },
+        log: () => {},
+        error: (line) => errors.push(line),
+      });
+      expect(errors).toEqual([]);
+      expect(code).toBe(0);
+      expect((await revisionOf(app)).analysing?.step).toBe(4);
+    });
+
+    it('refuses a stale proposal after the job changed, and waits for a script file like an automation', async () => {
+      const managers = seed();
+      const app = server();
+      const { put } = await startAndPropose(app);
+      expect(put.status).toBe(200);
+      managers.update('m1', (m) => ({ ...m, jobs: m.jobs.map((j) => ({ ...j, prompt: 'Summarise new releases and security notes.' })) }));
+      expect((await apiRequest(app, `${base}/proposal/apply`, json({}))).status).toBe(409);
+
+      store.updateRun((await revisionOf(app)).proposal!.converterRunId, { status: 'done' });
+      const { put: withFile } = await startAndPropose(app, { scriptFiles: [{ path: '.ai/cezar/scripts/release-digest.sh', branch: 'cez/missing' }] }, 'Summarise new releases and security notes.');
+      expect(withFile.status).toBe(200);
+      const waiting = await apiRequest(app, `${base}/proposal/apply`, json({}));
+      expect(waiting.status).toBe(409);
+      expect(((await waiting.json()) as { error: string }).error).toContain('release-digest.sh');
+    });
+
+    it('reverts both sides from the replacement routine, unlinks it from the goal, and leaves a paused job paused', async () => {
+      const managers = seed({ enabled: false });
+      const goal = new GoalsStore(() => {}).create('m1', { title: 'Keep releases visible' }, at());
+      new GoalsStore(() => {}).linkRoutine('m1', goal.id, { kind: 'manager-job', jobId: 'j1' }, at());
+      const app = server();
+      await startAndPropose(app);
+      const applied = (await (await apiRequest(app, `${base}/proposal/apply`, json({}))).json()) as { automation: { id: string } };
+      const replacementId = applied.automation.id;
+      const linked = () => new GoalsStore(() => {}).list('m1').find((g) => g.id === goal.id)!.routineRefs.some((ref) => 'automationId' in ref && ref.automationId === replacementId);
+      expect(linked()).toBe(true);
+
+      expect((await apiRequest(app, `/api/v1/automations/${replacementId}/revert`, json({}))).status).toBe(200);
+      expect(managers.get('m1')?.jobs[0]?.enabled).toBe(false);
+      expect(linked()).toBe(false);
+      expect((await revisionOf(app)).conversion?.revertedAt).toBeTruthy();
+      const replacement = ((await (await apiRequest(app, `/api/v1/automations/${replacementId}`)).json()) as { automation: { enabled: boolean; prepare?: unknown; conversion?: { revertedAt?: string } } }).automation;
+      expect(replacement).toMatchObject({ enabled: false });
+      expect(replacement.prepare).toBeUndefined();
+      expect(replacement.conversion?.revertedAt).toBeTruthy();
+      // Already reverted from the other side: the job's own Revert has nothing left to do.
+      expect((await apiRequest(app, `${base}/revert`, json({}))).status).toBe(409);
+    });
+
+    it('answers 503 and keeps everything when the job cannot be read, and cleans up only a deleted job', async () => {
+      const managers = seed();
+      const app = server();
+      await startAndPropose(app);
+      const read = vi.spyOn(ManagerStore.prototype, 'messages').mockImplementation(() => { throw new Error('disk busy'); });
+      try {
+        expect((await apiRequest(app, `${base}/proposal`)).status).toBe(503);
+      } finally {
+        read.mockRestore();
+      }
+      const kept = await revisionOf(app);
+      expect(kept.proposal).toBeTruthy();
+      expect(new JobConversionHosts().get(jobId)).toBeTruthy();
+
+      managers.update('m1', (m) => ({ ...m, jobs: [] }));
+      expect((await apiRequest(app, `${base}/proposal`)).status).toBe(404);
+      expect(new JobConversionHosts().get(jobId)).toBeUndefined();
+      seed();
+      expect((await revisionOf(app)).proposal).toBeNull();
+    });
+
+    it('refuses a trim revert over a later prompt edit, and a revert answers the restored revision', async () => {
+      const managers = seed();
+      const app = server();
+      const trim = (revision: number) => sampleProposal(jobId, revision, { choice: 'trim', change: { prompt: 'One line per release.' } });
+      const { converter } = await startAndPropose(app);
+      expect((await apiRequest(app, `${base}/proposal`, json(trim(jobRevision({ prompt: 'Summarise new releases.', everyMinutes: 240 })), 'PUT', converter))).status).toBe(200);
+      expect((await apiRequest(app, `${base}/proposal/apply`, json({}))).status).toBe(200);
+      managers.update('m1', (m) => ({ ...m, jobs: m.jobs.map((j) => ({ ...j, prompt: 'Edited after the trim.' })) }));
+      expect((await apiRequest(app, `${base}/revert`, json({}))).status).toBe(409);
+      expect(managers.get('m1')?.jobs[0]?.prompt).toBe('Edited after the trim.');
+
+      managers.update('m1', (m) => ({ ...m, jobs: m.jobs.map((j) => ({ ...j, prompt: 'One line per release.' })) }));
+      const reverted = await apiRequest(app, `${base}/revert`, json({}));
+      expect(reverted.status).toBe(200);
+      const { automation } = (await reverted.json()) as { automation: { revision: number } };
+      expect(automation.revision).toBe(jobRevision({ prompt: 'Summarise new releases.', everyMinutes: 240 }));
+      expect(managers.get('m1')?.jobs[0]?.prompt).toBe('Summarise new releases.');
+    });
+
+    it('lets a host the job no longer connects read and drop its proposal, but not start or apply', async () => {
+      seed();
+      const app = server();
+      await startAndPropose(app);
+      seed({ projects: ['another-project'] });
+      expect((await apiRequest(app, `${base}/proposal`)).status).toBe(200);
+      expect((await apiRequest(app, `${base}/convert`, json({}))).status).toBe(404);
+      expect((await apiRequest(app, `${base}/proposal/apply`, json({}))).status).toBe(404);
+      expect((await apiRequest(app, `${base}/conversion/dismiss-suggestion`, json({}))).status).toBe(404);
+      expect((await apiRequest(app, `${base}/proposal`, json({}, 'DELETE'))).status).toBe(200);
+    });
+
+    it('drops the conversion state and host claim when the job is deleted', async () => {
+      seed();
+      const app = server();
+      await startAndPropose(app);
+      expect(new JobConversionHosts().get(jobId)).toBeTruthy();
+      expect((await apiRequest(app, '/api/v1/workspace/managers/m1/jobs/j1', { method: 'DELETE' })).status).toBe(200);
+      expect(new JobConversionHosts().get(jobId)).toBeUndefined();
+      expect(new AutomationConversionStore(join(root, '.ai/cezar')).getProposal(jobId)).toBeNull();
+    });
+
+    it('reverts the replacement routine too when the job side starts it', async () => {
+      const managers = seed();
+      const app = server();
+      await startAndPropose(app);
+      const applied = (await (await apiRequest(app, `${base}/proposal/apply`, json({}))).json()) as { automation: { id: string } };
+      expect((await apiRequest(app, `${base}/revert`, json({}))).status).toBe(200);
+      expect(managers.get('m1')?.jobs[0]?.enabled).toBe(true);
+      const replacement = ((await (await apiRequest(app, `/api/v1/automations/${applied.automation.id}`)).json()) as { automation: { conversion?: { revertedAt?: string }; prepare?: unknown } }).automation;
+      expect(replacement.conversion?.revertedAt).toBeTruthy();
+      expect(replacement.prepare).toBeUndefined();
+    });
   });
 });

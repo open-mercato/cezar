@@ -1,5 +1,6 @@
 import type { AutomationDefinition, AutomationLogRecord } from './types.ts';
 import type { RunRecord } from '../runs/store.ts';
+import { AUTOMATION_CONVERTER_STEPS } from '@open-mercato/cezar-contract';
 import { HISTORY_SAMPLE_LIMIT, type RunStepCommands } from './conversion-signals.ts';
 
 /**
@@ -27,6 +28,8 @@ export interface BuildConverterPromptInput {
   definition: AutomationDefinition;
   runs: ConverterRunContext[];
   stats14d: {
+    /** Heading for these numbers; absent = the last 14 days. */
+    label?: string;
     totalOccurrences: number;
     agentRuns: number;
     tokensTotal: number;
@@ -44,6 +47,8 @@ export interface BuildConverterPromptInput {
     managerId: string;
     jobId: string;
     goalId?: string | null;
+    /** The job's interval when it has no schedules. */
+    everyMinutes?: number;
     recentAnswers: Array<{ at: string; text: string }>;
   };
 }
@@ -104,6 +109,10 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
     'your version (agent runs you expect per week × tokens per agent run you expect). Give a range',
     'and your confidence (low, medium, high), and say what it depends on.',
     '',
+    '**Progress.** The user watches your steps on the routine. When you start each one, run',
+    `\`node "$CEZ_BIN" automation progress ${input.automationId} <n>\`:`,
+    ...AUTOMATION_CONVERTER_STEPS.map((step, index) => `${index + 1}. ${step}`),
+    '',
     `**Report** with \`node "$CEZ_BIN" automation propose ${input.automationId} --file proposal.json\` and nothing else.`,
     'The proposal holds: the choice, a two-sentence summary a busy person can read, the new',
     'definition fields, the per-run comparison, the estimate, and the risks, each in one line.',
@@ -137,7 +146,7 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
   }
   if (input.managerJob) {
     extraNotes.push(
-      `**Manager job conversion:** This is a manager job (manager \`${input.managerJob.managerId}\`, job \`${input.managerJob.jobId}\`). A \`script\` or \`gate\` result will become a scheduled script routine under the same goal, and the job will be paused on apply. For goal-scoped task reads, scripts may call \`node "$CEZ_BIN" goal tasks ${input.managerJob.goalId ?? '<goalId>'} --since "$CEZ_LAST_RUN_AT" --json\`.`
+      `**Manager job conversion:** This is a manager job (manager \`${input.managerJob.managerId}\`, job \`${input.managerJob.jobId}\`). It runs ${input.managerJob.everyMinutes && !input.definition.schedules?.length ? `every ${input.managerJob.everyMinutes} minutes` : 'on the schedules in its definition'}; its runs below are its chat turns and the tasks they started. A \`script\` or \`gate\` result will become a scheduled script routine under the same goal (give \`change.schedules\`), and the job will be paused on apply. A \`trim\` rewrites the job's prompt. For goal-scoped task reads, scripts may call \`node "$CEZ_BIN" goal tasks ${input.managerJob.goalId ?? '<goalId>'} --since "$CEZ_LAST_RUN_AT" --json\`.`
     );
   }
 
@@ -197,7 +206,7 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
     '```',
     ...(input.workflow ? ['', `## Workflow "${input.workflow.name}" steps`, '```json', JSON.stringify(input.workflow.steps, null, 2), '```'] : []),
     '',
-    '## 14-day stats',
+    `## ${input.stats14d.label ?? '14-day stats'}`,
     `- Occurrences: ${input.stats14d.totalOccurrences}`,
     `- Agent runs: ${input.stats14d.agentRuns}`,
     `- Total tokens: ${input.stats14d.tokensTotal}`,

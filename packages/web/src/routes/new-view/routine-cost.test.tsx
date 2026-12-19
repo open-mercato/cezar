@@ -1,12 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { AutomationProposalResponse } from '@open-mercato/cezar-api-client'
 
 import * as routinesSource from './routines-source'
-import * as goalsApi from '@/api/goals'
-import { ManagerJobCostSection, managerJobOptimizeAsk, RoutineCostSection } from './routine-cost'
+import { RoutineConversionHint, RoutineCostSection } from './routine-cost'
 import { attentionOf, needItems } from './routines-model'
 import type { Routine } from './routines-source'
 
@@ -75,6 +74,7 @@ describe('RoutineCostSection', () => {
           cost: baseCost({ tokensThisWeek: 3_000, tokensPerRun: 1_000, nothingShare: 0, signal: null }),
           conversion: null,
           stale: false,
+          converterEstimate: 58_000,
         }}
       />,
     )
@@ -100,6 +100,7 @@ describe('RoutineCostSection', () => {
           cost: baseCost({ tokensThisWeek: 3_000, tokensPerRun: 1_000, nothingShare: 0, signal: null }),
           conversion: null,
           stale: false,
+          converterEstimate: 58_000,
         }}
       />,
     )
@@ -111,10 +112,12 @@ describe('RoutineCostSection', () => {
 
   it('acts on Optimize usage in every state: confirm to optimize again when applied, scroll to work in progress or a proposal', () => {
     const scroll = vi.fn()
+    const original = Element.prototype.scrollIntoView
     Element.prototype.scrollIntoView = scroll
+    onTestFinished(() => { Element.prototype.scrollIntoView = original })
     const response = (extra: Partial<AutomationProposalResponse>): AutomationProposalResponse => ({
-      proposal: null, analysing: null, scriptFilesStatus: [], cost: baseCost(), conversion: null, stale: false, ...extra,
-    })
+      proposal: null, analysing: null, scriptFilesStatus: [], cost: baseCost(), conversion: null, stale: false, converterEstimate: 58_000, ...extra,
+    }) as AutomationProposalResponse
     const section = (data: AutomationProposalResponse, request: number) => (
       <RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts currentPrompt="Run checks." initialData={data} requestConfirm={request} />
     )
@@ -164,6 +167,7 @@ describe('RoutineCostSection', () => {
           }),
           conversion: null,
           stale: false,
+          converterEstimate: 58_000,
         }}
       />,
     )
@@ -187,6 +191,7 @@ describe('RoutineCostSection', () => {
           }),
           conversion: null,
           stale: false,
+          converterEstimate: 58_000,
         }}
       />,
     )
@@ -244,6 +249,7 @@ describe('RoutineCostSection', () => {
           cost: baseCost(),
           conversion: null,
           stale: false,
+          converterEstimate: 58_000,
         }}
       />,
     )
@@ -299,6 +305,7 @@ describe('RoutineCostSection', () => {
             proposalRunId: 'conv-1',
           },
           stale: false,
+          converterEstimate: 58_000,
         }}
       />,
     )
@@ -317,6 +324,7 @@ describe('RoutineCostSection', () => {
       cost: baseCost(),
       conversion: { previous: { prompt: 'Original prompt' }, appliedAt: '2026-12-14T00:00:00.000Z', appliedRevision: 2, choice, proposalRunId: 'conv-1' },
       stale: false,
+      converterEstimate: 58_000,
     })
     const { unmount } = wrap(
       <RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts={false} currentPrompt="Short prompt" initialData={applied('trim')} />,
@@ -362,9 +370,101 @@ describe('RoutineCostSection', () => {
     const items = needItems([withProposal, withFailing], map, [])
     expect(items).toEqual(['Optimization ready · ~75 % fewer tokens', 'Script failing'])
   })
+
+  it('shows the script approval it is handed in every state: loading, failed read, analysing and a new proposal', async () => {
+    const approval = <button type="button">Approve and turn on</button>
+    const approveShown = () => document.querySelector('[data-slot="routine-cost-approve"]') !== null
+    const props = { routine: makeRoutine(), workspaceId: 'mgr-1', canEditScripts: true, currentPrompt: 'Run checks.', approval }
+
+    vi.spyOn(routinesSource, 'fetchAutomationProposal').mockReturnValueOnce(new Promise(() => {}))
+    const loading = wrap(<RoutineCostSection {...props} />)
+    expect(approveShown()).toBe(true)
+    loading.unmount()
+
+    vi.spyOn(routinesSource, 'fetchAutomationProposal').mockRejectedValueOnce(new Error('offline'))
+    const failed = wrap(<RoutineCostSection {...props} />)
+    await waitFor(() => expect(routinesSource.fetchAutomationProposal).toHaveBeenCalled())
+    expect(approveShown()).toBe(true)
+    failed.unmount()
+
+    const data = (extra: Partial<AutomationProposalResponse>): AutomationProposalResponse => ({
+      proposal: null, analysing: null, scriptFilesStatus: [], cost: baseCost(), conversion: null, stale: false, converterEstimate: 58_000, ...extra,
+    })
+    const analysing = wrap(<RoutineCostSection {...props} initialData={data({ analysing: { runId: 'conv-1', projectId: 'proj-1', step: 2 } })} />)
+    expect(screen.getByText('Looking for a cheaper version')).toBeTruthy()
+    expect(approveShown()).toBe(true)
+    analysing.unmount()
+
+    wrap(<RoutineCostSection {...props} initialData={data({
+      proposal: {
+        automationId: 'auto-1', baseRevision: 1, choice: 'gate', summary: 'A cheap check gates the agent.',
+        change: { prepare: { run: 'node scripts/check.mjs', output: 'text', agentWhen: 'output' }, prompt: 'Run checks.' },
+        replay: [],
+        estimate: { tokensPerOccurrenceNow: 40_000, tokensPerOccurrenceAfter: [0, 4_000], agentRunsPerWeekAfter: 1, confidence: 'high' },
+        risks: [], sideEffects: false, converterRunId: 'conv-1', createdAt: '2026-12-14T00:00:00.000Z',
+      },
+    })} />)
+    expect(approveShown()).toBe(true)
+    expect(screen.getByRole('button', { name: 'Approve and turn on' })).toBeTruthy()
+  })
 })
 
-describe('ManagerJobCostSection', () => {
+describe('RoutineCostSection while the script waits for approval', () => {
+  const applied = { status: 'applied' as const, appliedChoice: 'script' as const, appliedAt: '2026-12-14T00:00:00.000Z', tokensThisWeek: 0, tokensPerRun: 0, nothingShare: null, signal: null }
+
+  it('says the script waits for approval in the row hint, in warning colour', () => {
+    wrap(<RoutineConversionHint routine={makeRoutine({ on: false, canRunNow: false, conversion: applied })} workspaceId="mgr-1" />)
+    const hint = document.querySelector('[data-slot="routine-conversion-hint"]')!
+    expect(hint.textContent).toBe('Script waits for your approval')
+    expect(hint.className).toContain('text-warning')
+    cleanup()
+    wrap(<RoutineConversionHint routine={makeRoutine({ on: true, conversion: applied })} workspaceId="mgr-1" />)
+    expect(document.querySelector('[data-slot="routine-conversion-hint"]')!.textContent).toContain('since')
+  })
+
+  it('highlights the approval when Optimize usage is asked for, loaded or not', () => {
+    vi.spyOn(routinesSource, 'fetchAutomationProposal').mockReturnValue(new Promise(() => {}))
+    const approval = <button type="button">Approve and turn on</button>
+    const view = (request: number) => (
+      <RoutineCostSection routine={makeRoutine({ on: false, conversion: applied })} workspaceId="mgr-1" canEditScripts currentPrompt="" approval={approval} requestConfirm={request} />
+    )
+    const { rerender } = wrap(view(0))
+    expect(document.querySelector('[data-slot="routine-cost-approve"][data-flash]')).toBeNull()
+    rerender(<QueryClientProvider client={new QueryClient()}><MemoryRouter>{view(1)}</MemoryRouter></QueryClientProvider>)
+    expect(document.querySelector('[data-slot="routine-cost-approve"][data-flash]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="routine-cost-confirm"]')).toBeNull()
+  })
+})
+
+describe('RoutineCostSection waiting for the script file', () => {
+  it('scrolls to and highlights the wait-file card when Optimize usage is asked for', () => {
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    const data: AutomationProposalResponse = {
+      proposal: {
+        automationId: 'auto-1', baseRevision: 1, choice: 'script', summary: 'A script lists advisories.',
+        change: { prepare: { run: 'bash .ai/cezar/scripts/audit.sh', output: 'text', agentWhen: 'failure' }, prompt: 'Fix advisories.' },
+        scriptFiles: [{ path: '.ai/cezar/scripts/audit.sh', branch: 'cez/sample' }],
+        replay: [],
+        estimate: { tokensPerOccurrenceNow: 40_000, tokensPerOccurrenceAfter: [0, 4_000], agentRunsPerWeekAfter: 0, confidence: 'high' },
+        risks: [], sideEffects: false, converterRunId: 'conv-1', createdAt: '2026-12-14T00:00:00.000Z',
+      },
+      analysing: null,
+      scriptFilesStatus: [{ path: '.ai/cezar/scripts/audit.sh', branch: 'cez/sample', landed: false }],
+      cost: baseCost(), conversion: null, stale: false, converterEstimate: 58_000,
+    }
+    const view = (request: number) => <RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts currentPrompt="Run checks." initialData={data} requestConfirm={request} />
+    const { rerender } = wrap(view(0))
+    expect(document.querySelector('[data-slot="routine-cost-waitfile"][data-flash]')).toBeNull()
+    rerender(<QueryClientProvider client={new QueryClient()}><MemoryRouter>{view(1)}</MemoryRouter></QueryClientProvider>)
+    const card = document.querySelector('[data-slot="routine-cost-waitfile"]')
+    expect(card?.hasAttribute('data-flash')).toBe(true)
+    expect(scroll.mock.contexts[0]).toBe(card)
+    expect(document.querySelector('[data-slot="routine-cost-confirm"]')).toBeNull()
+  })
+})
+
+describe('RoutineCostSection for a manager job', () => {
   const jobRoutine = (conversion: Routine['conversion']): Routine => makeRoutine({
     id: 'job:job-1',
     title: 'Daily PR review',
@@ -372,47 +472,85 @@ describe('ManagerJobCostSection', () => {
     what: { kind: 'ask', prompt: 'Review open PRs.' } as Routine['what'],
     ...(conversion ? { conversion } : {}),
   })
+  const jobData = (extra: Partial<AutomationProposalResponse> = {}): AutomationProposalResponse => ({
+    proposal: null,
+    analysing: null,
+    scriptFilesStatus: [],
+    cost: baseCost({ tokensThisWeek: 8_400_000, tokensPerRun: 1_200_000, nothingShare: 0, signal: { kind: 'high-cost', reason: 'Uses about 8.4 M tokens a week.' } }),
+    conversion: null,
+    stale: false,
+    converterEstimate: 46_000,
+    job: { managerId: 'mgr-1', jobId: 'job-1', goalId: 'goal-1' },
+    ...extra,
+  })
 
-  it('shows a manager job’s cost and its high-cost signal, and asks its chat for a slimmer prompt', async () => {
-    const send = vi.spyOn(goalsApi, 'sendGoalMessage').mockResolvedValue({} as never)
+  it('starts a real converter task on the job’s host project, not a chat message', async () => {
+    const start = vi.spyOn(routinesSource, 'startAutomationConvert').mockResolvedValue({ runId: 'conv-1', projectId: 'proj-1' })
     wrap(
-      <ManagerJobCostSection
+      <RoutineCostSection
         workspaceId="mgr-1"
-        routine={jobRoutine({
-          status: 'idle',
-          tokensThisWeek: 8_400_000,
-          tokensPerRun: 1_200_000,
-          nothingShare: 0,
-          signal: { kind: 'high-cost', reason: 'Uses about 8.4 M tokens a week.' },
-          estimated: true,
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'idle', hostProjectId: 'proj-1', tokensThisWeek: 8_400_000, tokensPerRun: 1_200_000, nothingShare: 0, signal: { kind: 'high-cost', reason: 'Uses about 8.4 M tokens a week.' }, estimated: true })}
+        initialData={jobData()}
+      />,
+    )
+    expect(screen.getByText('about 8.4 M')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Optimize automation…' }))
+    expect(screen.getByText(/the job pauses when you apply it/)).toBeTruthy()
+    expect(screen.getByText(/About 46 k tokens, once\./)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(start).toHaveBeenCalledWith('proj-1', 'job~mgr-1~job-1', {}))
+  })
+
+  it('shows the converter’s reported step, the branch link and the one-time cost', () => {
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-1', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({ analysing: { runId: 'conv-1', projectId: 'proj-1', step: 3 } })}
+      />,
+    )
+    expect(screen.getByText('Looking for a cheaper version')).toBeTruthy()
+    const steps = [...document.querySelectorAll('[data-slot="routine-cost-steps"] li')].map((li) => li.getAttribute('data-state'))
+    expect(steps).toEqual(['done', 'done', 'now', 'todo', 'todo', 'todo'])
+    expect(screen.getByRole('link', { name: 'its branch in the goal panel' }).getAttribute('href')).toContain('conv-1')
+    expect(screen.getByText(/one-time cost ≈ 46 k tokens/)).toBeTruthy()
+  })
+
+  it('says which routine replaced an applied job and offers Revert; renders nothing without a host project', () => {
+    const { unmount } = wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'applied', hostProjectId: 'proj-1', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({
+          conversion: { previous: { prompt: 'Review open PRs.' }, appliedAt: '2026-12-01T00:00:00.000Z', appliedRevision: 1, choice: 'gate', proposalRunId: 'conv-1' },
+          job: { managerId: 'mgr-1', jobId: 'job-1', goalId: 'goal-1', replacedBy: { projectId: 'proj-1', automationId: 'auto-9' } },
         })}
       />,
     )
-    expect(screen.getByText('Tokens this week')).toBeTruthy()
-    expect(screen.getByText('about 8.4 M')).toBeTruthy()
-    expect(screen.getByText('about 1.2 M')).toBeTruthy()
-    expect(screen.getByText(/Uses about 8\.4 M tokens a week\./)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Optimize automation…' }))
-    expect(screen.getByText(/a project routine on a schedule with a script that finds the work/)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
-    await waitFor(() => expect(send).toHaveBeenCalledWith('mgr-1', 'goal-1', { text: managerJobOptimizeAsk('Daily PR review') }))
-    expect(managerJobOptimizeAsk('Daily PR review')).toMatch(/project routine on a cron schedule/)
+    expect(screen.getByText(/A scheduled routine under the same goal does this job now/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Revert to agent version' })).toBeTruthy()
+    unmount()
+    wrap(<RoutineCostSection workspaceId="mgr-1" canEditScripts currentPrompt="" routine={jobRoutine(undefined)} />)
+    expect(document.querySelector('[data-slot="routine-cost"]')).toBeNull()
   })
 
-  it('shows only numbers on a cheap manager job, opens the confirm from the menu, and renders nothing without cost data', () => {
-    const { unmount } = wrap(
-      <ManagerJobCostSection
-        workspaceId="mgr-1"
-        routine={jobRoutine({ status: 'idle', tokensThisWeek: 4_000, tokensPerRun: 1_000, nothingShare: null, signal: null })}
-        requestConfirm={1}
-      />,
-    )
-    expect(screen.getByText('4 k')).toBeTruthy()
-    expect(screen.queryByText(/^about/)).toBeNull()
-    expect(screen.queryByRole('button', { name: /Optimize automation/ })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Ask' })).toBeTruthy()
-    unmount()
-    wrap(<ManagerJobCostSection workspaceId="mgr-1" routine={jobRoutine(undefined)} />)
-    expect(document.querySelector('[data-slot="routine-cost"]')).toBeNull()
+  it('highlights the replaced job when Optimize usage is asked for, instead of a confirm it cannot draw', () => {
+    const data = jobData({
+      conversion: { previous: { prompt: 'Review open PRs.' }, appliedAt: '2026-12-01T00:00:00.000Z', appliedRevision: 1, choice: 'gate', proposalRunId: 'conv-1' },
+      job: { managerId: 'mgr-1', jobId: 'job-1', goalId: 'goal-1', replacedBy: { projectId: 'proj-1', automationId: 'auto-9' } },
+    })
+    const routine = jobRoutine({ status: 'applied', hostProjectId: 'proj-1', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })
+    const view = (request: number) => <RoutineCostSection workspaceId="mgr-1" canEditScripts currentPrompt="Review open PRs." routine={routine} initialData={data} requestConfirm={request} />
+    const { rerender } = wrap(view(0))
+    expect(document.querySelector('[data-slot="routine-cost-applied"][data-flash]')).toBeNull()
+    rerender(<QueryClientProvider client={new QueryClient()}><MemoryRouter>{view(1)}</MemoryRouter></QueryClientProvider>)
+    expect(document.querySelector('[data-slot="routine-cost-applied"][data-flash]')).toBeTruthy()
+    expect(screen.getByText(/optimize the routine that does it now/)).toBeTruthy()
   })
 })

@@ -107,7 +107,7 @@ import { isReviewRun } from '../managers/existing-work.ts';
 import { REVIEW_WORKFLOW } from '../managers/pr-review.ts';
 import { routeSay } from '../managers/say-route.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
-import { goalRunRefs, resolveGoalTasks } from '../managers/routines.ts';
+import { goalRunRefs, managerJobCostOf, managerJobTurns, resolveGoalTasks } from '../managers/routines.ts';
 import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewApprovalError, REVIEW_COCKPIT_ERROR } from './review-approval.ts';
 import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ApprovedReview, type ReviewReceiptScope, type ReviseCard, type RevisionStart } from '../managers/review-publish-receipts.ts';
 import {
@@ -135,7 +135,7 @@ import { createQuestionInbox } from '../questions/inbox.ts';
 import { questionsTopic } from '../questions/topic.ts';
 import type { QuestionProvider } from '../questions/types.ts';
 import type { GithubLoginState, InitProjectGitResponse, PublishProjectGithubResponse, RepoSuggestionsResponse } from '@open-mercato/cezar-contract';
-import { publishProjectGithubInputSchema } from '@open-mercato/cezar-contract';
+import { jobConversionId, publishProjectGithubInputSchema } from '@open-mercato/cezar-contract';
 import { automationReportSchema, setAutomationReportInputSchema, automationsExportQuerySchema, automationImportPreviewInputSchema, automationImportInputSchema, configBundleExportQuerySchema, configBundlePreviewInputSchema, configBundleImportInputSchema, type SecretEntry } from '@open-mercato/cezar-contract';
 import { deleteRunLayouts, readRunLayouts, writeRunLayouts } from '../runs/layouts.ts';
 import { discoverCommands, installCommand } from './terminal/commands.ts';
@@ -162,8 +162,9 @@ import { PrepareLifecycle, samePrepareRun, sweepPreparePreviews } from '../autom
 import { combineRoutines } from '../automations/combine.ts';
 import { routineIdOf, type CombineGoalRoutinesInput, type CombineGoalRoutinesResponse } from '@open-mercato/cezar-contract';
 import { AGENT_HEADER, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
+import type { ConverterRunContext } from '../automations/conversion-prompt.ts';
 import { automationConversionRoutes, type AutomationConversionApp, CONVERTER_WRITE_REFUSAL, isConverterRequest, RUN_HEADER } from './automation-conversion-routes.ts';
-import { AutomationConversionStore } from '../automations/conversion-store.ts';
+import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
 import { applyConfigBundle, buildConfigBundle, planConfigBundle, projectRemote, type BundleEnv } from '../transfer/config-bundle.ts';
 import { automationEditableSchema, automationInputIssue, automationKindIssue, oncePassedIssue, prepareIssue, type AutomationEditableBody } from '../automations/validate-input.ts';
 import { AutomationLaunchOutcome, launchAutomationRun, launchScheduledRun, launchTrackerAutomationRun, rebaselineIdleAutomations, reconcileAutomationReceipts, validateAutomationPrompt, type ResolveAutomationAgent } from '../automations/task-template.ts';
@@ -5563,7 +5564,8 @@ export function createAppParts(deps: ServerDeps) {
     })
     .use('/automations/*', async (c, next) => {
       const isProposalPut = c.req.method === 'PUT' && c.req.path.endsWith('/proposal');
-      if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && !isProposalPut) {
+      const isProgress = c.req.method === 'POST' && c.req.path.endsWith('/proposal/progress');
+      if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && !isProposalPut && !isProgress) {
         if (isConverterRequest(c.get('project'), c.req.header(RUN_HEADER))) {
           return c.json({ error: CONVERTER_WRITE_REFUSAL }, 409);
         }
@@ -11135,11 +11137,29 @@ export function createAppParts(deps: ServerDeps) {
     await next();
   };
   const MANAGER_NOT_FOUND = { error: 'manager not found' } as const;
+  /** A deleted job's conversion state lives in its host project only; drop it with the host claim. */
+  const forgetJobConversions = async (managerId: string, jobIds: readonly string[]): Promise<void> => {
+    const hosts = new JobConversionHosts();
+    for (const jobId of jobIds) {
+      const id = jobConversionId(managerId, jobId);
+      const host = hosts.get(id);
+      if (!host) continue;
+      const ctx = host === bootContext.id ? bootContext : await automationContextById(host).catch(() => undefined);
+      if (ctx) new AutomationConversionStore(ctx.automationStore.dataDir).deleteForAutomation(id);
+      hosts.release(id);
+    }
+  };
+  const removeManagerWithJobs = async (id: string, opts?: Parameters<typeof managerEngine.remove>[1]) => {
+    const jobIds = managerStore.get(id)?.jobs.map((job) => job.id) ?? [];
+    const removed = await managerEngine.remove(id, opts);
+    if (removed) await forgetJobConversions(id, jobIds).catch(() => {});
+    return removed;
+  };
 
   const workspaceReorg = new WorkspaceReorg({
     managerStore,
     goalsStore,
-    removeManager: (id) => managerEngine.remove(id),
+    removeManager: (id) => removeManagerWithJobs(id),
     connectedProjectIds: async (manager) => {
       const all = await workspaceProjectSources();
       return (manager.projects === 'all' ? all : all.filter((s) => manager.projects.includes(s.id)))
@@ -11215,7 +11235,7 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(body);
     })
     .delete('/workspace/managers/:id', paramZodValidator(managerIdParamSchema), async (c) =>
-      (await managerEngine.remove(c.req.valid('param').id, { sid: deviceSid(c.req.header('x-cezar-sid')) })) ? c.json({ ok: true as const }) : c.json(MANAGER_NOT_FOUND, 404))
+      (await removeManagerWithJobs(c.req.valid('param').id, { sid: deviceSid(c.req.header('x-cezar-sid')) })) ? c.json({ ok: true as const }) : c.json(MANAGER_NOT_FOUND, 404))
     .get('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), queryZodValidator(managerMessagesQuerySchema), async (c) => {
       const { id } = c.req.valid('param');
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
@@ -11451,6 +11471,7 @@ export function createAppParts(deps: ServerDeps) {
     .delete('/workspace/managers/:id/jobs/:jobId', paramZodValidator(managerJobParamSchema), async (c) => {
       const { id, jobId } = c.req.valid('param');
       const removed = await managerEngine.removeJob(id, jobId);
+      if (!('error' in removed)) await forgetJobConversions(id, [jobId]).catch(() => {});
       return 'error' in removed ? c.json({ error: removed.error }, removed.status) : c.json(removed);
     });
 
@@ -12207,6 +12228,8 @@ export function createAppParts(deps: ServerDeps) {
   // mounts its `use('*')` scope resolver over the whole prefix, and Hono runs matched middleware
   // in registration order. `/health` in particular answers for the workspace, has no project to
   // resolve, and is the CORS-open discovery route — it must not sit behind the resolver.
+  // One job's converter history by its newest turn: the Cost poll re-reads nothing until a new turn lands.
+  const jobHistoryCache = new Map<string, { at: number; cost: ReturnType<typeof managerJobCostOf>; turns: ConverterRunContext[]; recentAnswers: Array<{ at: string; text: string }> }>();
   return {
     app,
     v1,
@@ -12220,13 +12243,18 @@ export function createAppParts(deps: ServerDeps) {
         emitAutomationChange(project, automationId, revision);
         automationsChanged();
       },
-      startConverterRun: async (project, automation, prompt, title) => {
+      startConverterRun: async (project, automation, prompt, title, jobGoal) => {
         const { workflows } = await loadWorkflows(project.root);
         const workflow = workflows.find((w) => w.name === 'quick-task') ?? workflows[0];
         if (!workflow) throw new Error('No workflow available to run the converter task.');
         const rid = routineIdOf({ kind: 'automation', projectId: project.id, automationId: automation.id });
         let goalLink: { managerId: string; goalId: string; runner?: RunnerId; model?: string; agentProfile?: string } | undefined;
-        for (const m of managerStore.list()) {
+        const jobManager = jobGoal ? managerStore.get(jobGoal.managerId) : undefined;
+        if (jobGoal && jobManager) {
+          const runner = jobManager.taskRunner ?? jobManager.runner;
+          goalLink = { ...jobGoal, ...(runner && isRunnerId(runner) ? { runner } : {}), model: jobManager.model, agentProfile: jobManager.agentProfile };
+        }
+        for (const m of goalLink ? [] : managerStore.list()) {
           const g = goalsStore.list(m.id).find((goal) => goal.routineRefs.some((ref) => routineIdOf(ref) === rid));
           if (g) {
             const runner = m.taskRunner ?? m.runner;
@@ -12251,6 +12279,89 @@ export function createAppParts(deps: ServerDeps) {
           ...mgr,
           jobs: mgr.jobs.map((j) => (j.id === jobId ? { ...j, enabled: true } : j)),
         }));
+        workspaceEvents.emit('goal-change', { managerId });
+      },
+      pauseManagerJob: async (managerId, jobId) => {
+        managerStore.update(managerId, (mgr) => ({
+          ...mgr,
+          jobs: mgr.jobs.map((j) => (j.id === jobId ? { ...j, enabled: false } : j)),
+        }));
+        workspaceEvents.emit('goal-change', { managerId });
+      },
+      setManagerJobPrompt: async (managerId, jobId, prompt) => {
+        managerStore.update(managerId, (mgr) => ({
+          ...mgr,
+          jobs: mgr.jobs.map((j) => (j.id === jobId ? { ...j, prompt } : j)),
+        }));
+        workspaceEvents.emit('goal-change', { managerId });
+      },
+      linkRoutineToGoal: (managerId, goalId, projectId, automationId) => {
+        goalsStore.linkRoutine(managerId, goalId, { kind: 'automation', projectId, automationId }, new Date().toISOString());
+        workspaceEvents.emit('goal-change', { managerId });
+      },
+      unlinkRoutineFromGoal: (managerId, projectId, automationId) => {
+        const rid = routineIdOf({ kind: 'automation', projectId, automationId });
+        for (const goal of goalsStore.list(managerId)) {
+          if (goal.routineRefs.some((ref) => routineIdOf(ref) === rid)) goalsStore.unlinkRoutine(managerId, goal.id, rid, new Date().toISOString());
+        }
+        workspaceEvents.emit('goal-change', { managerId });
+      },
+      managerJob: async (managerId, jobId) => {
+        const manager = managerStore.get(managerId);
+        const job = manager?.jobs.find((j) => j.id === jobId);
+        if (!manager || !job) return undefined;
+        const rid = routineIdOf({ kind: 'manager-job', jobId });
+        const goals = goalsStore.list(managerId);
+        const goal = goals.find((g) => g.routineRefs.some((ref) => routineIdOf(ref) === rid));
+        const messages = [
+          ...managerStore.messages(managerId),
+          ...goals.filter((g) => g.routineRefs.length > 0)
+            .flatMap((g) => goalsStore.allMessages(managerId, g.id).filter((m) => m.kind === 'assistant' && m.turn === 'job')),
+        ];
+        const turns = managerJobTurns(messages, job).sort((a, b) => b.at.localeCompare(a.at));
+        // The Cost poll asks every 3 s while a converter works: the history only changes with a new turn.
+        const historyKey = `${managerId}/${jobId}/${turns.length}/${turns[0]?.id ?? ''}/${turns[0]?.streaming ? 's' : ''}`;
+        let history = jobHistoryCache.get(historyKey);
+        if (!history || Date.now() - history.at > 60_000) {
+          // Only the projects its turns started tasks in, not every project of the manager.
+          const taskProjects = new Set(turns.flatMap((turn) => (turn.jobStartedTasks ?? []).map((ref) => ref.projectId)));
+          const sources = taskProjects.size ? await goalProjectSources(manager, taskProjects) : [];
+          const taskRun = (projectId: string, runId: string) => sources.find((src) => src.projectId === projectId)?.runs.find((run) => run.id === runId);
+          const sampled = turns.filter((turn) => !turn.streaming).slice(0, 10);
+          history = {
+            at: Date.now(),
+            cost: managerJobCostOf(turns, taskRun, Date.now()),
+            turns: sampled.map((turn) => {
+              const started = (turn.jobStartedTasks ?? []).map((ref) => taskRun(ref.projectId, ref.runId)).filter((run) => run !== undefined);
+              return {
+                occurrenceAt: turn.at,
+                result: turn.error ? 'failed' as const : 'launched' as const,
+                ...(turn.tokensUsed !== undefined ? { tokensUsed: turn.tokensUsed + started.reduce((sum, run) => sum + run.tokensUsed, 0) } : {}),
+                finalMessage: turn.error ?? turn.text,
+                commands: (turn.commands ?? []).map((cmd) => `${cmd.tool}: ${cmd.summary.split('\n')[0]!.slice(0, 200)}`),
+                ...(started.length ? { diffStat: `started ${started.length} task${started.length === 1 ? '' : 's'}` } : {}),
+              };
+            }),
+            recentAnswers: sampled.slice(0, 5).map((turn) => ({ at: turn.at, text: turn.text })),
+          };
+          for (const key of jobHistoryCache.keys()) if (key.startsWith(`${managerId}/${jobId}/`)) jobHistoryCache.delete(key);
+          jobHistoryCache.set(historyKey, history);
+        }
+        return {
+          managerId,
+          jobId,
+          goalId: goal?.id ?? null,
+          name: job.name,
+          prompt: job.prompt,
+          enabled: job.enabled,
+          ...(job.schedules?.length ? { schedules: job.schedules } : {}),
+          ...(job.timeZone ? { timeZone: job.timeZone } : {}),
+          everyMinutes: job.everyMinutes,
+          connectedProjects: manager.projects,
+          cost: history.cost,
+          turns: history.turns,
+          recentAnswers: history.recentAnswers,
+        };
       },
     }) as AutomationConversionApp,
     finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {

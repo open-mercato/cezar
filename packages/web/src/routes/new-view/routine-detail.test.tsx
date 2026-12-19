@@ -14,7 +14,7 @@ import { RoutineSheet, RoutineWhen } from './routine-detail'
 import type { Attention } from './routines-model'
 import { RoutinesPage } from './routines-page'
 import { GoalRoutineSidecard, goalRoutineHref } from './goal/goal-routines'
-import { projectWorkflows, readRoutineAutomation, routineFromReadModel, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
+import { fetchAutomationProposal, projectWorkflows, readRoutineAutomation, routineFromReadModel, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
 
 vi.mock('@open-mercato/cezar-api-client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@open-mercato/cezar-api-client')>()
@@ -35,6 +35,8 @@ vi.mock('@/api/queries', async (importOriginal) => ({ ...(await importOriginal<o
 vi.mock('./routines-source', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readRoutineAutomation: vi.fn(),
+  // Pending unless a case answers it: the Cost section stays out of the other cases' way.
+  fetchAutomationProposal: vi.fn(() => new Promise(() => {})),
   useRoutineActions: vi.fn(),
   useWorkspaceRoutines: vi.fn(),
   projectWorkflows: vi.fn(async () => ({
@@ -109,12 +111,12 @@ async function pick(label: string, option: string) {
   await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
 }
 
-function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selected: string = routine.id, options: { goalId?: string; canEditScripts?: boolean; attention?: Attention } = {}) {
+function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selected: string = routine.id, options: { goalId?: string; canEditScripts?: boolean; attention?: Attention; onClose?: () => void } = {}) {
   const data: WorkspaceRoutines = { routines: [routine], loading: false, automationsOff: false, canEditScripts: options.canEditScripts ?? true, projects: [{ id: 'notes', name: 'notes' }, { id: 'site', name: 'site' }] }
   render(
     <QueryClientProvider client={createQueryClient()}>
       <MemoryRouter>
-        <RoutineSheet workspace={workspace} data={data} actions={actions} selected={selected} goalId={options.goalId ?? null} attention={options.attention ?? null} onClose={() => {}} onOpen={onOpen} onShowOverlap={() => {}} />
+        <RoutineSheet workspace={workspace} data={data} actions={actions} selected={selected} goalId={options.goalId ?? null} attention={options.attention ?? null} onClose={options.onClose ?? (() => {})} onOpen={onOpen} onShowOverlap={() => {}} />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -558,6 +560,27 @@ describe('goal routine scripts', () => {
     }))
   })
 
+  it('moves the approval of a converted, paused script routine into Cost', async () => {
+    const sha256 = 'b'.repeat(64)
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'bash scripts/sample.sh', agentWhen: 'never' }, '', false))
+    vi.mocked(getAutomationScript).mockResolvedValueOnce({ files: [{ path: 'scripts/sample.sh', sha256, content: 'echo sample', changed: false }] })
+    const onClose = vi.fn()
+    const { actions } = open(brief({
+      enabled: false,
+      target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script', scriptApprovalRequired: true },
+      conversion: { status: 'applied', appliedChoice: 'script', appliedAt: '2026-12-14T00:00:00.000Z', tokensThisWeek: 0, tokensPerRun: 0, nothingShare: null, signal: null },
+    } as Partial<ReadModelRoutine>), undefined, undefined, undefined, { onClose })
+    expect(document.querySelector('[data-slot="routine-cost-approve"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="routine-enable"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Approve script' })).toBeNull()
+    expect(await screen.findByText('bash scripts/sample.sh')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Approve and turn on' })).toBeTruthy()
+    expect(document.querySelector('[data-slot="routine-cost-agent-starts"]')?.textContent).toBe('Agent starts never (script only)')
+    fireEvent.click(screen.getByRole('button', { name: 'Keep paused' }))
+    expect(onClose).toHaveBeenCalled()
+    expect(actions.setOn).not.toHaveBeenCalled()
+  })
+
   it('approves a script automation with a skill step in another project while the browser reports offline', async () => {
     // The cockpit is on loopback: a browser "offline" must not pause its reads as an endless "Reading…".
     onlineManager.setOnline(false)
@@ -863,13 +886,19 @@ describe('routine action editor navigation', () => {
       source: { kind: 'manager-job', managerId: 'm1', jobId: 'j1' },
       trigger: { kind: 'interval', everyMinutes: 240, label: 'every 4 hours' },
       target: { kind: 'ask-manager', prompt: 'check my PRs' },
-      conversion: { status: 'idle', tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, signal: null },
+      conversion: { status: 'idle', hostProjectId: 'proj-1', tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, signal: null },
+    })
+    vi.mocked(fetchAutomationProposal).mockResolvedValue({
+      proposal: null, analysing: null, scriptFilesStatus: [], conversion: null, stale: false, converterEstimate: 26_000,
+      cost: { tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, runsSampled: 6, perWeek: 42, signal: null, trend: { weeks: [], runs: [] }, consecutiveScriptFailures: 0 },
+      job: { managerId: 'm1', jobId: 'j1', goalId: null },
     })
     renderPage([costly], mockActions(), false, '?routine=job:j1&tab=all&action=optimize')
     const sheet = screen.getByRole('dialog')
-    expect(within(sheet).queryByRole('button', { name: 'Ask' })).toBeNull()
+    expect(within(sheet).queryByRole('button', { name: 'Start' })).toBeNull()
     fireEvent.click(screen.getByTestId('switch-location'))
-    expect(await within(sheet).findByRole('button', { name: 'Ask' })).toBeTruthy()
+    expect(await within(sheet).findByRole('button', { name: 'Start' })).toBeTruthy()
+    expect(vi.mocked(fetchAutomationProposal)).toHaveBeenCalledWith('proj-1', 'job~m1~j1', expect.anything())
     await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('action='))
     expect(screen.getByRole('dialog')).toBe(sheet)
   })
@@ -894,10 +923,16 @@ describe('goal routine side card (opened in the manager, not the Routines page)'
     source: { kind: 'manager-job', managerId: 'm1', jobId: id.slice(4) },
     trigger: { kind: 'interval', everyMinutes: 240, label: 'every 4 hours' },
     target: { kind: 'ask-manager', prompt: 'check my PRs' },
-    conversion: { status: 'idle', tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, signal: null },
+    conversion: { status: 'idle', hostProjectId: 'proj-1', tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, signal: null },
   })
 
   function renderGoal(routines: Routine[], search: string, actions = mockActions()) {
+    // A job's Cost reads its conversion from the host project, like an automation's.
+    vi.mocked(fetchAutomationProposal).mockResolvedValue({
+      proposal: null, analysing: null, scriptFilesStatus: [], conversion: null, stale: false, converterEstimate: 26_000,
+      cost: { tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, runsSampled: 6, perWeek: 42, signal: null, trend: { weeks: [], runs: [] }, consecutiveScriptFailures: 0 },
+      job: { managerId: 'm1', jobId: 'j1', goalId: null },
+    })
     vi.mocked(useRoutineActions).mockReturnValue(actions)
     vi.mocked(useWorkspaceRoutines).mockReturnValue({ routines, projects: [], canEditScripts: true, loading: false, automationsOff: false })
     function Goal() {
@@ -922,7 +957,7 @@ describe('goal routine side card (opened in the manager, not the Routines page)'
     renderGoal([costly('job:j1', 'First synthetic job')], '?routine=job:j1')
     const sheet = screen.getByRole('dialog')
     expect(within(sheet).getByText('First synthetic job')).toBeTruthy()
-    expect(within(sheet).getByRole('heading', { name: 'Cost' })).toBeTruthy()
+    expect(await within(sheet).findByRole('heading', { name: 'Cost' })).toBeTruthy()
     expect(within(sheet).getByRole('link', { name: 'Open in Routines' }).getAttribute('href')).toBe('/ws/m1/routines?routine=job%3Aj1')
     expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily?routine=job:j1')
     fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }))
@@ -936,7 +971,7 @@ describe('goal routine side card (opened in the manager, not the Routines page)'
     fireEvent.click(screen.getByTestId('deep-link'))
     const sheet = screen.getByRole('dialog')
     expect(await within(sheet).findByText('Second synthetic job')).toBeTruthy()
-    expect(await within(sheet).findByRole('button', { name: 'Ask' })).toBeTruthy()
+    expect(await within(sheet).findByRole('button', { name: 'Start' })).toBeTruthy()
     await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily?routine=job%3Aj2'))
   })
 
