@@ -1374,12 +1374,13 @@ export async function getGithubRefStatus(
 export async function getGithubReviewComments(
   number: number,
   opts?: ReadOptions,
+  head?: string,
 ): Promise<GithubReviewCommentsData> {
   return unwrap(
     await cez.api.v1.p[':projectId'].github.prs[':number']['review-comments'].$get(
       {
         param: { projectId: queryScope(), number: String(number) },
-        query: {},
+        query: head === undefined ? {} : { head },
       },
       init(opts),
     ),
