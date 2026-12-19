@@ -690,10 +690,18 @@ function FoldedBar({ decision, label, onUnfold }: { decision: Decision; label: s
  * question and the manager's reason, its choices, and your own words in its input. Nothing is
  * stacked on it; the stream keeps a quiet "Asked you" marker where it was asked.
  */
-/** Whether a card's free-text answer carries attachments: a blind ask and a goal completion do not. */
-export function cardTakesImages(decision: Decision): boolean {
-  if (decision.kind === 'assistant' && decision.ask) return !publishesBlind(decision.ask)
-  return !(decision.kind === 'action' && decision.action.type === 'complete-goal')
+/**
+ * What a card's own reply box takes, mirroring `GoalReplyLine`: nothing (an old-style review receipt
+ * in a goal, a goal completion without its controls), text only (a blind ask, a goal completion),
+ * or text and attachments.
+ */
+export function cardReplyAccepts(decision: Decision, { inGoal, completion }: { inGoal: boolean; completion: boolean }): 'none' | 'text' | 'full' {
+  if (decision.kind === 'assistant' && decision.ask) {
+    if (inGoal && decision.reviewPublishReceipt) return 'none'
+    return publishesBlind(decision.ask) ? 'text' : 'full'
+  }
+  if (decision.kind === 'action' && decision.action.type === 'complete-goal') return completion ? 'text' : 'none'
+  return 'full'
 }
 
 export function GoalReplyLine({ decision, position, total, waiting, movable, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend, onPrev, onNext, draftKey, completion }: {

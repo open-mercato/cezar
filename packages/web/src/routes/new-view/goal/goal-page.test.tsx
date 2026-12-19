@@ -165,7 +165,7 @@ vi.mock('@/routes/manager/manager-activity', () => ({ useManagerActivityActions:
 vi.mock('../task-hand-off', () => ({ TaskHandOffButton: () => <button type="button" data-slot="test-hand-off">Hand off</button> }))
 
 import { HOLD_RELEASE_MS, type ChatComposerBinding } from '@/components/composer/held-draft'
-import { chatDraftKey, forgetWorkspaceDrafts, readChatAttachments } from '@/lib/chat-drafts'
+import { chatDraftKey, forgetWorkspaceDrafts, readChatAttachments, readChatDraft, resetChatDraftMemory } from '@/lib/chat-drafts'
 import { GoalPage, MergeWaitsNote, mergeRunning, replyPager, useAnswered } from './goal-page'
 
 afterEach(() => {
@@ -1404,6 +1404,31 @@ describe('a typed reply holds an incoming question (user, 3 Dec)', () => {
     view.rerender(page('g1'))
     expect(box()?.value).toBe('note while q1 resolves')
     expect(screen.getByRole('button', { name: '1 question waiting' })).toBeTruthy()
+  })
+
+  it('lent words come back after a reload once the borrowing card was answered elsewhere', () => {
+    const view = typeThenAsk()
+    fireEvent.click(screen.getByRole('button', { name: '1 question waiting' }))
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Needs your answer' }).value).toBe('half a thought')
+    view.unmount()
+
+    // A reload, then the card is answered on another device and is gone from the goal.
+    resetChatDraftMemory()
+    mocks.decisions = []
+    render(page())
+    expect(box()?.value).toBe('half a thought')
+    expect(readChatDraft(chatDraftKey.goalQuestion(chatDraftKey.goal('ws', 'g1'), 'q1'))).toBe('')
+  })
+
+  it('lent words survive a goal switch and come back when the card resolves', () => {
+    const view = typeThenAsk()
+    fireEvent.click(screen.getByRole('button', { name: '1 question waiting' }))
+    // The decisions mock is shared by every goal: the other goal shows none, and q1 resolves meanwhile.
+    mocks.decisions = []
+    view.rerender(page('g2'))
+    expect(box()?.value).toBe('')
+    view.rerender(page('g1'))
+    expect(box()?.value).toBe('half a thought')
   })
 
   it('a card that cannot send images leaves them on the chat’s draft, and Back to draft brings them back', () => {
