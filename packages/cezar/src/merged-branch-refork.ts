@@ -95,11 +95,21 @@ async function hasTrackedChanges(cwd: string): Promise<boolean> {
   return !status.ok || status.stdout.trim().length > 0;
 }
 
-/** The commit the branch was created at, from its reflog; undefined when git kept no reflog. */
-async function branchCreatedAt(cwd: string, branch: string): Promise<string | undefined> {
-  const log = await git(cwd, ['reflog', 'show', '--format=%H', `refs/heads/${branch}`]);
+/**
+ * Whether the branch's reflog shows a commit made on it that `tip` still holds; undefined when git
+ * kept no reflog. A branch only fast-forwarded to the base (merge/pull) has none.
+ */
+async function branchHasOwnCommits(cwd: string, branch: string, tip: string): Promise<boolean | undefined> {
+  const log = await git(cwd, ['reflog', 'show', '--format=%H %gs', `refs/heads/${branch}`]);
   if (!log.ok) return undefined;
-  return log.stdout.trim().split('\n').filter(Boolean).at(-1);
+  const entries = lines(log.stdout);
+  if (!entries.length) return undefined;
+  for (const entry of entries) {
+    const [sha, ...subject] = entry.split(' ');
+    if (!sha || !/^(commit|cherry-pick|revert)\b/.test(subject.join(' '))) continue;
+    if (await isAncestor(cwd, sha, tip)) return true;
+  }
+  return false;
 }
 
 export async function reforkMergedBranch(input: {
@@ -155,10 +165,10 @@ export async function reforkMergedBranch(input: {
     skippedMerges = lines(merges.stdout).length;
   } else {
     // No PR answer: only a branch whose own commits all reached the base counts as merged. A
-    // branch that never moved from its fork point is fresh work, not merged work.
+    // branch with no commits of its own (never moved, or only fast-forwarded) is fresh work.
     if (!(await isAncestor(worktree, tip, baseTip))) return { kind: 'keep' };
-    const created = await branchCreatedAt(worktree, branch);
-    if (created ? created === tip : prNumber === undefined) return { kind: 'keep' };
+    const own = await branchHasOwnCommits(worktree, branch, tip);
+    if (own === undefined ? prNumber === undefined : !own) return { kind: 'keep' };
     why = 'contained';
   }
 

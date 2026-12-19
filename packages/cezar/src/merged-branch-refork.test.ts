@@ -270,6 +270,20 @@ describe('reforkMergedBranch', () => {
       .toMatchObject({ kind: 'reforked', why: 'contained', to: `${BRANCH}-followup` });
   });
 
+  it('without a PR answer, leaves a branch only fast-forwarded to the base alone, even when dirty', async () => {
+    const { task, squashMerge } = fixture();
+    squashMerge();
+    git(task, 'fetch', '-q', 'origin');
+    git(task, 'checkout', '-q', '-b', 'cez/ffonly01', 'origin/main~2');
+    git(task, 'merge', '-q', '--ff-only', 'origin/main');
+    writeFileSync(join(task, 'base.txt'), 'uncommitted edit\n');
+    const outcome = await reforkMergedBranch({
+      worktree: task, run: { ...run, branch: 'cez/ffonly01' }, lookupPr: async () => null,
+    });
+    expect(outcome).toEqual({ kind: 'keep' });
+    expect(git(task, 'symbolic-ref', '--short', 'HEAD')).toBe('cez/ffonly01');
+  });
+
   it('leaves a fresh branch with no commits of its own alone', async () => {
     const { task } = fixture();
     git(task, 'checkout', '-q', '-b', 'cez/fresh0001', 'origin/main');
