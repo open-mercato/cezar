@@ -165,6 +165,22 @@ describe('Merges › Wait for checks to finish', () => {
     expect(mergeCalls).toEqual([42]);
   });
 
+  it('a click after the PR moved replaces the stale card with a held one for the current head', async () => {
+    const { engine, store, pr, mergeCalls, id } = await setup({ mergeProposals: 'auto' });
+    pr.checks = ['failing'];
+    await engine.propose(id, { action: merge42 });
+    const [stale] = mergeCards(store, id);
+    pr.head = 'c'.repeat(40);
+    pr.checks = ['passing'];
+    const clicked = await engine.propose(id, { action: merge42 }, undefined, { holdAutoMerge: 'Approve this merge in the cockpit' });
+    if ('error' in clicked) throw new Error(clicked.error);
+    expect(clicked.actionId).not.toBe(stale!.id);
+    expect(store.message(id, stale!.id)).toMatchObject({ status: 'dismissed' });
+    expect(store.message(id, clicked.actionId)).toMatchObject({ status: 'pending', autoMergeHeld: true, action: { headSha: 'c'.repeat(40) } });
+    await (engine as unknown as { mergeWaitingCards(id: string): Promise<void> }).mergeWaitingCards(id);
+    expect(mergeCalls).toEqual([]);
+  });
+
   it('a click while the manager’s merge waits for checks leaves that hold as it is', async () => {
     const { engine, store, pr, mergeCalls, id } = await setup({ mergeProposals: 'auto', mergeWaitForChecks: true });
     pr.checks = ['pending'];

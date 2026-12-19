@@ -6873,10 +6873,12 @@ export class ManagerEngine {
         return { error: `merge proposals are off here: don't propose merging #${action.number}, the pull request shows as ready to merge`, status: 409 };
       }
       if (options?.holdAutoMerge !== undefined) {
-        // An existing card or checks hold for the PR is surfaced as it is: the manager's judgement, a running
-        // resolve-then-merge or an earlier hold stays exactly as it was.
+        // An existing card for this head, or one whose Resolve conflicts is in flight, or a checks hold, is surfaced
+        // as it is: the manager's judgement, a running resolve-then-merge or an earlier hold stays exactly as it was.
+        // A card for an older head falls through and is replaced by one for the current head.
         const card = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending'
-          && cardSubject(message.action) === cardSubject(action));
+          && (actionKey(message.action) === actionKey(action)
+            || (cardSubject(message.action) === cardSubject(action) && message.resolveConflicts !== undefined && !message.resolveConflicts.failed)));
         if (card) return { actionId: card.id, status: 'pending' };
         const held = this.deps.store.state(id).checksHolds.find((other) => sameHoldPr(other.action, action));
         if (held) return { actionId: held.id, status: 'pending', waitingOnChecks: true };
@@ -6921,8 +6923,8 @@ export class ManagerEngine {
         // A job or routine reuses it in place, even across goals. `proposedAt` is the first proposal time.
         const userTurn = this.userAskedToSurfaceMerge(id, turnToken);
         if (!userTurn) {
-          // A repeat merge is still a judgement of the head, so a held card may merge on the next watch.
-          if (pending.autoMergeHeld) {
+          // A repeat merge is still a judgement of the head, so a held card may merge on the next watch; a click never is.
+          if (pending.autoMergeHeld && !clickHeld) {
             const { autoMergeHeld: _judged, ...released } = pending;
             this.publish(id, released, true);
             this.emitChange(id);
