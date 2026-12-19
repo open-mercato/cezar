@@ -1354,6 +1354,57 @@ describe('a typed reply holds an incoming question (user, 3 Dec)', () => {
     render(page('g1'))
     expect(box()?.value).toBe('for the first goal')
   })
+
+  it.each([false, true])('carries text and attachments from a resolved merge card back to the normal composer (phone: %s)', async (phone) => {
+    mocks.phone = phone
+    const mergeCard = {
+      id: 'merge-1',
+      seq: 1,
+      at: '2026-12-03T08:00:00.000Z',
+      kind: 'action' as const,
+      status: 'pending' as const,
+      reason: 'Checks are green.',
+      action: { type: 'merge-pr' as const, projectId: 'p1', number: 42, title: 'Fix billing retry', method: 'squash' as const },
+    }
+    mocks.decisions = [mergeCard]
+    const view = render(page('g1'))
+    const cardInput = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Propose merge' })
+    fireEvent.change(cardInput(), { target: { value: 'also verify the webhook logs' } })
+    const file = new File(['png-bytes'], 'evidence.png', { type: 'image/png' })
+    const fileInput = document.querySelector<HTMLInputElement>('[data-slot="goal-reply-input"] input[type="file"]')!
+    fireEvent.change(fileInput, { target: { files: [file] } })
+    await waitFor(() => expect(document.querySelectorAll('[data-slot="goal-reply-input"] [data-slot="composer-thumb"]')).toHaveLength(1))
+
+    // Merge resolves and the composer switches back to normal mode.
+    mocks.decisions = []
+    view.rerender(page('g1'))
+    expect(box()?.value).toBe('also verify the webhook logs')
+    expect(document.querySelector('[data-slot="mock-attachments"]')?.textContent).toBe('1')
+  })
+
+  it.each([false, true])('carries a draft from normal mode into an opened card and back when edited (phone: %s)', (phone) => {
+    mocks.phone = phone
+    const view = typeThenAsk()
+    fireEvent.click(screen.getByRole('button', { name: '1 question waiting' }))
+    const cardInput = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Needs your answer' })
+    expect(cardInput.value).toBe('half a thought')
+    fireEvent.change(cardInput, { target: { value: 'half a thought — updated in card' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Back to your draft' }))
+    expect(box()?.value).toBe('half a thought — updated in card')
+  })
+
+  it('carries an unsent note from a resolved card to normal mode even when another card is still waiting', () => {
+    mocks.decisions = [question('q1', 'Merge first?'), question('q2', 'Deploy next?')]
+    const view = render(page('g1'))
+    const cardInput = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Needs your answer' })
+    fireEvent.change(cardInput, { target: { value: 'note while q1 resolves' } })
+
+    // q1 resolves while q2 remains open: the note moves to normal mode and holds q2 behind the hint.
+    mocks.decisions = [question('q2', 'Deploy next?')]
+    view.rerender(page('g1'))
+    expect(box()?.value).toBe('note while q1 resolves')
+    expect(screen.getByRole('button', { name: '1 question waiting' })).toBeTruthy()
+  })
 })
 
 describe('GoalPage your-messages navigator (item-131d7d)', () => {

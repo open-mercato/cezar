@@ -10,6 +10,7 @@ import {
   type PendingAttachment,
 } from '@/components/composer/composer-attachments'
 
+import { resetChatDraftMemory } from '@/lib/chat-drafts'
 import { DRAFT_WRITE_DEBOUNCE_MS, useDraft } from './thread-draft'
 
 /**
@@ -76,6 +77,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  localStorage.clear()
+  resetChatDraftMemory()
   fetchMock.mockReset()
   vi.unstubAllGlobals()
   vi.useRealTimers()
@@ -490,6 +493,52 @@ describe('useDraft', () => {
 
       expect(calls).toHaveLength(0)
       expect(result.current.text).toBe('typed into an inert surface')
+    })
+  })
+
+  describe('local persistence across task switch and reload', () => {
+    it('restores text and attachments per task across switches and reload even when server writes fail', async () => {
+      failWrites = true
+      const shot: PendingAttachment = {
+        mediaType: 'image/png',
+        data: 'QUFB',
+        name: 'trace.png',
+        preview: 'data:image/png;base64,QUFB',
+        isImage: true,
+      }
+
+      const first = renderHook(({ id }: { id: string }) => useDraft(id, 'composer'), {
+        wrapper: wrapper(),
+        initialProps: { id: 'r1' },
+      })
+      act(() => {
+        first.result.current.setText('draft for task one')
+        first.result.current.setImages([shot])
+      })
+
+      // Switch to another task and draft there too.
+      first.rerender({ id: 'r2' })
+      expect(first.result.current.text).toBe('')
+      expect(first.result.current.images).toEqual([])
+      act(() => first.result.current.setText('draft for task two'))
+
+      // Switch back to task one: both text and attachment return immediately.
+      first.rerender({ id: 'r1' })
+      expect(first.result.current.text).toBe('draft for task one')
+      expect(first.result.current.images).toEqual([shot])
+      first.unmount()
+
+      // Simulate a full page reload (fresh QueryClient + cleared in-memory draft cache).
+      resetChatDraftMemory()
+      const reloaded = renderHook(({ id }: { id: string }) => useDraft(id, 'composer'), {
+        wrapper: wrapper(),
+        initialProps: { id: 'r1' },
+      })
+      expect(reloaded.result.current.text).toBe('draft for task one')
+      expect(reloaded.result.current.images).toEqual([shot])
+      reloaded.rerender({ id: 'r2' })
+      expect(reloaded.result.current.text).toBe('draft for task two')
+      expect(reloaded.result.current.images).toEqual([])
     })
   })
 })

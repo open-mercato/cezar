@@ -2484,7 +2484,7 @@ export async function putRunDraft(
   body: SetRunDraftInput,
   // `keepalive` is what makes the tab-close flush real: a page hidden mid-sentence dispatches one
   // last write, and the browser is allowed to finish it after the document is gone.
-  opts?: { keepalive?: boolean },
+  opts?: { keepalive?: boolean; projectId?: string },
 ): Promise<DraftEntry> {
   // …but only while the body fits. Above the cap an ordinary request is strictly better: a tab
   // that is merely hidden (the common case) completes it normally, where `keepalive` would have
@@ -2494,7 +2494,7 @@ export async function putRunDraft(
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].drafts[':surface'].$put(
       {
-        param: { projectId: queryScope(), id: encodeURIComponent(id), surface },
+        param: { projectId: opts?.projectId ?? queryScope(), id: encodeURIComponent(id), surface },
         json: body,
       },
       { init: { keepalive } },
@@ -2518,10 +2518,11 @@ export async function postRunDraftImage(
   id: string,
   surface: string,
   image: DraftImageInput,
+  opts?: { projectId?: string },
 ): Promise<DraftImage> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].drafts[':surface'].images.$post({
-      param: { projectId: queryScope(), id: encodeURIComponent(id), surface },
+      param: { projectId: opts?.projectId ?? queryScope(), id: encodeURIComponent(id), surface },
       json: image,
     }),
     runPath(id, `/drafts/${surface}/images`),
@@ -2546,11 +2547,11 @@ export async function getRunDraftImage(
   id: string,
   surface: string,
   imageId: string,
-  opts?: ReadOptions,
+  opts?: ReadOptions & { projectId?: string },
 ): Promise<DraftImageContent> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].drafts[':surface'].images[':imageId'].$get(
-      { param: { projectId: queryScope(), id: encodeURIComponent(id), surface, imageId } },
+      { param: { projectId: opts?.projectId ?? queryScope(), id: encodeURIComponent(id), surface, imageId } },
       init(opts),
     ),
     runPath(id, `/drafts/${surface}/images/${imageId}`),
@@ -2561,10 +2562,11 @@ export async function deleteRunDraftImage(
   id: string,
   surface: string,
   imageId: string,
+  opts?: { projectId?: string },
 ): Promise<DeleteDraftResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].drafts[':surface'].images[':imageId'].$delete({
-      param: { projectId: queryScope(), id: encodeURIComponent(id), surface, imageId },
+      param: { projectId: opts?.projectId ?? queryScope(), id: encodeURIComponent(id), surface, imageId },
     }),
     runPath(id, `/drafts/${surface}/images/${imageId}`),
   )

@@ -26,7 +26,7 @@ import { TaskStateDot } from '@/components/task-state-dot'
 import { CenteredState } from '@/components/centered-state'
 import type { ComposerHandle } from '@/components/composer/composer'
 import { insertMarkdownQuote } from '@/components/composer/composer-text'
-import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatComposer } from '@/components/composer/held-draft'
+import { BackToDraft, carryChatDraft, chatDraftKey, hasChatDraft, HeldQuestionsHint, useChatComposer, useHasChatDraft } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { LinesSkeleton, LoadingState } from '@/components/loading-state'
@@ -771,6 +771,62 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const retryOpening = useCallback(() => Promise.allSettled([refetchMessages(), refetchWorkspaceChat?.()]), [refetchMessages, refetchWorkspaceChat])
   const { hold } = chat
   const held = hold.held && !exact
+  const replyingCardId = replying ? (inQuestionStack ? replying.id : cursor.key ?? replying.id) : undefined
+  const replyingDraftKey = replyingCardId ? chatDraftKey.goalQuestion(chat.key, replyingCardId) : undefined
+  const [carriedCardKey, setCarriedCardKey] = useState<string | undefined>(undefined)
+  const cardHasDraft = useHasChatDraft(replyingDraftKey)
+  const carriedHasDraft = useHasChatDraft(carriedCardKey)
+  const composerMode: 'opening' | 'card' | 'normal' = goal?.status === 'done'
+    ? 'normal'
+    : openingId !== undefined
+      ? 'opening'
+      : replying && !held
+        ? 'card'
+        : 'normal'
+  const prevComposerRef = useRef<{
+    goalKey: string
+    mode: 'opening' | 'card' | 'normal'
+    cardId: string | undefined
+    cardDraftKey: string | undefined
+  } | null>(null)
+  // Carry unsent text and attachments across card-answer <-> normal composer mode switches within
+  // the same goal so resolving a merge/decision card or toggling modes never discards user input.
+  useLayoutEffect(() => {
+    const prev = prevComposerRef.current
+    let settledNormal = false
+    if (prev && prev.goalKey !== chat.key) {
+      setCarriedCardKey(undefined)
+    } else if (prev && prev.goalKey === chat.key) {
+      if (prev.mode === 'card' && composerMode === 'normal') {
+        if (prev.cardDraftKey) carryChatDraft(prev.cardDraftKey, chat.key)
+        if (carriedCardKey && carriedCardKey !== prev.cardDraftKey) carryChatDraft(carriedCardKey, chat.key)
+        setCarriedCardKey(undefined)
+      } else if (prev.mode === 'normal' && composerMode === 'card' && replyingDraftKey) {
+        if (carryChatDraft(chat.key, replyingDraftKey)) setCarriedCardKey(replyingDraftKey)
+      } else if (
+        prev.mode === 'card'
+        && composerMode === 'card'
+        && prev.cardDraftKey
+        && prev.cardDraftKey !== replyingDraftKey
+      ) {
+        const prevStillOpen = prev.cardId !== undefined
+          && shown.some((decision) => decision.id === prev.cardId || decision.id === successor(prev.cardId!))
+        if (!prevStillOpen && hasChatDraft(prev.cardDraftKey)) {
+          carryChatDraft(prev.cardDraftKey, chat.key)
+          if (carriedCardKey === prev.cardDraftKey) setCarriedCardKey(undefined)
+          settledNormal = true
+        }
+      }
+    }
+    prevComposerRef.current = settledNormal
+      ? { goalKey: chat.key, mode: 'normal', cardId: undefined, cardDraftKey: undefined }
+      : {
+          goalKey: chat.key,
+          mode: composerMode,
+          cardId: replying?.id,
+          cardDraftKey: replyingDraftKey,
+        }
+  }, [carriedCardKey, chat.key, composerMode, replying?.id, replyingDraftKey, shown, successor])
   useLayoutEffect(() => {
     const pending = quoteCaret.current
     if (!pending) return
@@ -1409,8 +1465,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               ) : !done && replying && !held ? (
                 <GoalReplyLine
                   // One mount across a card's revisions: the same review, at the same scroll (item-cefad9).
-                  key={inQuestionStack ? replying.id : cursor.key ?? replying.id}
-                  draftKey={chatDraftKey.goalQuestion(chat.key, inQuestionStack ? replying.id : cursor.key ?? replying.id)}
+                  key={replyingCardId}
+                  draftKey={replyingDraftKey}
                   decision={replying}
                   {...(inQuestionStack ? { position: 1, total: 1, movable: false } : replyPager(shown, cursor.index, answered))}
                   onPrev={inQuestionStack ? undefined : cursor.prev}
@@ -1452,7 +1508,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   onReopen={startReopen}
                 />
               )}
-              {!done && (hold.peeking || exact && hold.held) ? <BackToDraft onBack={() => {
+              {!done && (hold.peeking || (hold.peeked && (cardHasDraft || carriedHasDraft)) || exact && (hold.held || cardHasDraft || carriedHasDraft)) ? <BackToDraft onBack={() => {
+                if (replyingDraftKey) carryChatDraft(replyingDraftKey, chat.key)
+                if (carriedCardKey && carriedCardKey !== replyingDraftKey) carryChatDraft(carriedCardKey, chat.key)
+                setCarriedCardKey(undefined)
                 if (exact) void navigate(goalHref, { replace: true })
                 hold.back()
               }} /> : null}
