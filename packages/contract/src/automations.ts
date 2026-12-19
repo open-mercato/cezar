@@ -32,9 +32,10 @@ import { automationConversionRecordSchema } from './automation-conversion.ts';
 
 // ---- the definition ------------------------------------------------------------------------
 
-/** The GitHub activity an automation reacts to. Eleven events, all bounded polls — never a webhook. */
+/** The GitHub activity an automation reacts to. Twelve events, all bounded polls — never a webhook. */
 export const automationEventSchema = z.enum([
   'pull_request.opened',
+  'pull_request.ready_for_review',
   'issue.opened',
   'issue.labeled',
   'issue.unlabeled',
@@ -47,6 +48,10 @@ export const automationEventSchema = z.enum([
   'pull_request.merged',
 ]);
 export type AutomationEvent = z.infer<typeof automationEventSchema>;
+
+/** How draft pull requests are handled by a GitHub automation's filter. */
+export const automationDraftFilterSchema = z.enum(['include', 'exclude', 'only']);
+export type AutomationDraftFilter = z.infer<typeof automationDraftFilterSchema>;
 
 export const trackerTriggerSchema = z.object({
   access: trackerAccessSchema.optional(),
@@ -87,6 +92,10 @@ export const automationFiltersSchema = z.object({
    *  requested reviewer for the two `review_requested` events. Optional: an empty filter means
    *  "any reviewer". */
   reviewers: z.array(z.string()).optional(),
+  /** How draft pull requests are matched: `'include'` (default / omitted) matches both drafts and
+   *  ready PRs, `'exclude'` skips draft PRs, `'only'` matches only draft PRs. Ignored for issue
+   *  events. */
+  drafts: automationDraftFilterSchema.optional(),
   status: z.string().optional(),
   lookbackDays: z.number(),
   maxRecords: z.number(),
