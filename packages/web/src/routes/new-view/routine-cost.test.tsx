@@ -616,6 +616,61 @@ describe('RoutineCostSection for a manager job', () => {
     await waitFor(() => expect(start).toHaveBeenCalledWith('proj-1', 'job~mgr-1~job-1', {}))
   })
 
+  it('advances the steps as the converter reports them for a job hosted in another project', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    const reported = (step: number) => jobData({ analysing: { runId: 'conv-2', projectId: 'proj-2', status: 'running', step } })
+    const fetch = vi.spyOn(routinesSource, 'fetchAutomationProposal').mockResolvedValueOnce(reported(1)).mockResolvedValue(reported(3))
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-2', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+      />,
+    )
+    const now = () => document.querySelector('[data-slot="routine-cost-steps"] li[data-state="now"]')?.textContent
+    await waitFor(() => expect(now()).toBe('Reading the definition and the last runs'))
+    expect(fetch).toHaveBeenCalledWith('proj-2', 'job~mgr-1~job-1', expect.anything())
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100) })
+    await waitFor(() => expect(now()).toBe('Separating judgement from mechanical work'))
+  })
+
+  it('shows a queued converter as not started: no step under way, and why it waits', () => {
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-2', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({ analysing: { runId: 'conv-2', projectId: 'proj-2', status: 'queued', queueWaitReason: { kind: 'usage-reset', until: '2026-12-20T00:01:00.000Z', timeZone: 'UTC' } } })}
+      />,
+    )
+    expect(document.querySelector('[data-slot="routine-cost-analysing"]')?.getAttribute('data-state')).toBe('queued')
+    expect(document.querySelector('[data-slot="routine-cost-queued"]')?.textContent).toBe('Not started yet · Waiting for usage limit reset · 00:01 · UTC')
+    expect([...document.querySelectorAll('[data-slot="routine-cost-steps"] li')].map((li) => li.getAttribute('data-state'))).toEqual(Array(6).fill('todo'))
+    expect(document.querySelector('[data-slot="routine-cost-steps"] .shimmer')).toBeNull()
+    expect(document.querySelector('[data-slot="routine-cost-progress-fill"]')?.classList.contains('progress-active')).toBe(false)
+  })
+
+  it('moves on from the converter’s own progress call in its activity before the report lands', () => {
+    const activity = {
+      subscribe: () => () => {},
+      get: () => ({ 'proj-2/conv-2': { recent: [{ text: 'Ran node "$CEZ_BIN" automation progress job~mgr-1~job-1 4', at: 0 }], heardAt: 0 } }),
+    }
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-2', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({ analysing: { runId: 'conv-2', projectId: 'proj-2', status: 'running', step: 2 } })}
+        activity={activity}
+      />,
+    )
+    expect(document.querySelector('[data-slot="routine-cost-steps"] li[data-state="now"]')?.textContent).toContain('Writing the cheaper version')
+  })
+
   it('shows the converter’s reported step, the branch link and the one-time cost', () => {
     wrap(
       <RoutineCostSection
