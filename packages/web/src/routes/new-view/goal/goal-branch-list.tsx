@@ -74,6 +74,10 @@ export function splitClosedBranches(rows: readonly GoalBranchRow[], prStatuses: 
   return { live, closed, openClosed }
 }
 
+// Above the card's stretched link: only PR chips, links and buttons take clicks; the rest (branch
+// name, Opening PR…, Queued text) falls through to the link.
+const LINE = 'pointer-events-none relative z-10 flex min-w-0 flex-wrap items-center gap-2 px-3 pt-2 pb-3 [&_a]:pointer-events-auto [&_button]:pointer-events-auto [&_[data-slot=pr-chip]]:pointer-events-auto'
+
 const rowHas = (row: GoalBranchRow, key: string) => row.allTasks.some((t) => `${t.projectId}/${t.runId}` === key)
 
 type ListProps = {
@@ -149,9 +153,8 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
   const status = task.prNumber ? prStatuses.get(goalPrKey(task)) : undefined
   const openingPr = useOpeningPr(task)
   const working = row.allTasks.some((entry) => !entry.archived && (entry.status === 'running' || entry.status === 'queued'))
-  // The row's own task waits in the queue: the line under the title says why, never "Working".
-  const queued = task.status === 'queued'
-  const progress = queued ? <QueuedWord task={task} /> : <WorkingWord />
+  // The shimmering title already says it works; only a queued wait gets a line saying why.
+  const progress = task.status === 'queued' ? <QueuedWord task={task} /> : null
   // Continued after its PR merged or closed: new work on the branch, the ended PR kept beside it.
   const currentStatus = status ?? task.prStatus
   const resumed = task.prNumber !== undefined && (currentStatus === 'merged' || currentStatus === 'closed') && isLiveRow(row)
@@ -187,9 +190,11 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
         onPointerLeave={(event) => { if (!event.currentTarget.matches(':focus-visible')) cancelBranchPrefetch(task.runId) }}
         onBlur={() => cancelBranchPrefetch(task.runId)}
         title={`${branchTitle(task)} · ${TASK_STATE_META[task.taskState].label}`}
-        className={cn('flex min-h-11 min-w-0 items-center rounded-lg py-2.5 pr-11 pl-3 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', (prNumber || branchLine) && 'min-h-0 pb-0')}
+        // Its ::after stretches over the whole card, so a click anywhere opens the task (one focus stop).
+        className={cn("flex min-h-11 min-w-0 items-center rounded-lg py-2.5 pr-11 pl-3 outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50", (prNumber || branchLine) && 'min-h-0 pb-0')}
       >
         <span data-slot="goal-branch-name" className={cn('min-w-0 flex-1 truncate text-label text-foreground', working && 'shimmer working-shimmer')}>{branchTitle(task)}</span>
+        {working ? <span data-slot="goal-branch-working" className="sr-only">, working</span> : null}
         {busy.has(key) ? (
           <span data-slot="goal-branch-terminal-dot" title="A command is running in its terminal" className="ml-2 size-1.5 shrink-0 rounded-full bg-success">
             <span className="sr-only">Terminal running</span>
@@ -198,7 +203,7 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
       </Link>
       {prNumber && !openingPr ? (
         // Its own line under the title, outside the row's link: the chip is a link to the PR.
-        <div data-slot="goal-branch-pr" className="flex min-w-0 flex-wrap items-center gap-2 px-3 pt-2 pb-3">
+        <div data-slot="goal-branch-pr" className={LINE}>
           <ReferenceChip
             reference={{ kind: 'PR', number: prNumber, ...(task.prUrl ? { url: task.prUrl } : {}) }}
             projectId={task.projectId}
@@ -213,7 +218,7 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
           {earlier}
         </div>
       ) : branchLine ? (
-        <div data-slot="goal-branch-pr" className="flex min-w-0 flex-wrap items-center gap-2 px-3 pt-2 pb-3">
+        <div data-slot="goal-branch-pr" className={LINE}>
           {openingPr ? (
             <span data-slot="goal-branch-opening-pr" className="text-meta text-foreground"><span className="shimmer working-shimmer">Opening PR…</span></span>
           ) : (
@@ -264,15 +269,6 @@ function QueuedWord({ task }: { task: GoalTask }) {
           Start now
         </button>
       ) : null}
-    </span>
-  )
-}
-
-function WorkingWord() {
-  return (
-    <span data-slot="goal-branch-working" className="inline-flex items-center gap-1 text-meta text-foreground">
-      <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-success" />
-      Working
     </span>
   )
 }
