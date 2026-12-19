@@ -32,6 +32,8 @@ const foreign = [
   { id: 'ses_old_same_dir', title: 'cezar task', location: { directory: process.cwd() } },
   { id: 'ses_user_same_dir', title: 'my own work', location: { directory: process.cwd() } },
   { id: 'ses_other_dir', title: 'cezar task', location: { directory: '/somewhere/else' } },
+  // MOCK_FOREIGN_LIVE: another dir's root that shares this mock's session id, i.e. a live runner's.
+  ...(process.env.MOCK_FOREIGN_LIVE ? [{ id: sessionID, title: 'cezar task', location: { directory: '/somewhere/else' } }] : []),
 ];
 // Sessions a resume can reopen (GET /api/session/:id), shaped like 2.2.6 answers; any other id is a 404.
 const stored = {
