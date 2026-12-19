@@ -49,11 +49,7 @@ vi.mock('@/api/managers', async (load) => ({
 
 import { selectGoalDecisions, type Decision } from './goal-reply'
 import { GoalScopeContext } from './goal-panel'
-<<<<<<< HEAD
-import { GoalReplyLine } from './goal-reply-line'
-=======
-import { cardReplyAccepts, GoalReplyLine, replyPlaceholder } from './goal-reply-line'
->>>>>>> e0f35ff (fix(web): compact phone layout for the propose-merge card (#2987))
+import { GoalReplyLine, replyPlaceholder } from './goal-reply-line'
 import { isRereviewingAskId } from '@/routes/task-thread/publish-revise'
 
 beforeEach(() => {

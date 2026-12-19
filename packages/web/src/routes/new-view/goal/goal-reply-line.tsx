@@ -106,12 +106,7 @@ export function AskedLine({ decision, held = false }: { decision: Decision; held
 /** The reply line's own input: your words answer the question (prototype `.compose.in`). */
 type Draft = readonly [string, (text: string) => void]
 
-<<<<<<< HEAD
-function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = false }: {
-=======
-/** The card's own-words box: the chat's composer, so a pasted or dropped image goes with the answer. */
-function ReplyInput({ placeholder, shortPlaceholder, label, onSend, draftKey, draft, locked = false, images = true }: {
->>>>>>> e0f35ff (fix(web): compact phone layout for the propose-merge card (#2987))
+function ReplyInput({ placeholder, shortPlaceholder, label, onSend, draftKey, draft, locked = false }: {
   placeholder: string
   /** A phone's one-line input shows this instead. */
   shortPlaceholder?: string | undefined
@@ -122,12 +117,12 @@ function ReplyInput({ placeholder, shortPlaceholder, label, onSend, draftKey, dr
   draft?: Draft | undefined
   locked?: boolean
 }) {
-<<<<<<< HEAD
   const own = useChatDraft(draft ? undefined : draftKey)
   const [text, setText] = draft ?? own
   const latest = useRef(text)
   latest.current = text
   const [busy, setBusy] = useState(false)
+  const phone = useMediaQuery(PHONE_QUERY)
   const send = () => {
     const value = text.trim()
     if (!value || busy || locked) return
@@ -146,7 +141,7 @@ function ReplyInput({ placeholder, shortPlaceholder, label, onSend, draftKey, dr
         rows={1}
         value={text}
         aria-label={label}
-        placeholder={placeholder}
+        placeholder={phone && shortPlaceholder ? shortPlaceholder : placeholder}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -155,33 +150,6 @@ function ReplyInput({ placeholder, shortPlaceholder, label, onSend, draftKey, dr
           }
         }}
         className="max-h-40 min-h-8 flex-1 resize-none bg-transparent py-1.5 text-body outline-none placeholder:text-soft-foreground field-sizing-content"
-=======
-  const [ownText, setOwnText] = useChatDraft(draft ? undefined : draftKey)
-  const [ownImages, setOwnImages] = useChatAttachments(draft ? undefined : draftKey)
-  const text = draft ? draft.text : ownText
-  const setText = draft ? draft.setText : setOwnText
-  const pendingImages = draft ? draft.images : ownImages
-  const setPendingImages = draft ? draft.setImages : setOwnImages
-  const phone = useMediaQuery(PHONE_QUERY)
-  return (
-    <div data-slot="goal-reply-input">
-      <Composer
-        compact
-        oneRow
-        dictation={false}
-        attachments={images}
-        value={text}
-        onValueChange={setText}
-        images={pendingImages}
-        onImagesChange={setPendingImages}
-        {...(draftKey ? { draftKey } : {})}
-        onSubmit={(value, attachments) => onSend(value, attachments)}
-        submitDisabled={locked}
-        placeholder={phone && shortPlaceholder ? shortPlaceholder : placeholder}
-        ariaLabel={label}
-        sendShortcut="↵"
-        sendHint={false}
->>>>>>> e0f35ff (fix(web): compact phone layout for the propose-merge card (#2987))
       />
       <Button type="button" size="icon-sm" variant="ghost" aria-label="Send" disabled={busy || locked || !text.trim()} onClick={send}>
         <SendIcon aria-hidden="true" />
@@ -875,11 +843,7 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
           {/* The reply line stays while folded: words typed here answer the card (item-42de31). */}
           {freeSend ? (
             <div data-slot="goal-reply-folded-input" className="px-3.5 pb-2.5">
-<<<<<<< HEAD
-              <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={freeSend} locked={locked} />
-=======
-              <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} shortPlaceholder={replyPlaceholder(decision, true)} label={`Answer: ${replyLabel(decision)}`} onSend={freeSend} locked={locked} images={freeImages} />
->>>>>>> e0f35ff (fix(web): compact phone layout for the propose-merge card (#2987))
+              <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} shortPlaceholder={replyPlaceholder(decision, true)} label={`Answer: ${replyLabel(decision)}`} onSend={freeSend} locked={locked} />
             </div>
           ) : null}
         </>
@@ -922,11 +886,7 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
           {input === null ? buttons : (
             <>
               <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}{decision.kind === 'action' && decision.action.type !== 'merge-pr' && onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : null}</div>
-<<<<<<< HEAD
-              {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} />}
-=======
-              {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} shortPlaceholder={replyPlaceholder(decision, true)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} images={freeImages} />}
->>>>>>> e0f35ff (fix(web): compact phone layout for the propose-merge card (#2987))
+              {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} shortPlaceholder={replyPlaceholder(decision, true)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} />}
             </>
           )}
         </AskStatusSlotContext.Provider>
