@@ -3112,7 +3112,7 @@ describe('ManagerEngine', () => {
         expect(provider.owns('r:p:r:q')).toBe(false);
       });
 
-      it('lists goal-chat and Quick tasks cards with their goal, and answers and dismisses them in that chat (item-cfec0d)', async () => {
+      it('lists goal-chat cards with their goal, and answers and dismisses them in that chat (item-cfec0d)', async () => {
         const goalsStore = new GoalsStore(() => {});
         const engine = makeEngine({ goalsStore });
         const id = await create(engine, 0);
@@ -3121,19 +3121,19 @@ describe('ManagerEngine', () => {
         provider.onChange((change) => changes.push(change));
         const at = new Date().toISOString();
         const goal = goalsStore.create(id, { title: 'Ship the widget' }, at);
-        const quick = goalsStore.ensureQuickTasks(id, at);
+        const small = goalsStore.create(id, { title: 'Footer year', kind: 'once' }, at);
         const done = goalsStore.create(id, { title: 'Old goal' }, at);
         const card = (askId: string, header: string) => ({ id: askId, seq: 1, at, kind: 'assistant' as const, turn: 'chat' as const, text: '', streaming: false, commands: [], ask: ask(header) });
         goalsStore.persistMessage(id, goal.id, card('g-card', 'Rollout'));
-        goalsStore.persistMessage(id, quick.id, card('q-card', 'Footer'));
+        goalsStore.persistMessage(id, small.id, card('q-card', 'Footer'));
         goalsStore.persistMessage(id, done.id, card('d-card', 'Leftover'));
         goalsStore.setLifecycle(id, done.id, 'done', at);
         persistCard(id, 'w-card', ask('Tone'));
 
         const items = await provider.list();
-        expect(items.map((item) => item.key).sort()).toEqual([`m:${id}:g-card:${goal.id}`, `m:${id}:q-card:quick-tasks`, `m:${id}:w-card`].sort());
+        expect(items.map((item) => item.key).sort()).toEqual([`m:${id}:g-card:${goal.id}`, `m:${id}:q-card:${small.id}`, `m:${id}:w-card`].sort());
         expect(items.find((item) => item.key.includes(':g-card'))).toMatchObject({ goalId: goal.id, goalTitle: 'Ship the widget', source: { kind: 'manager', managerId: id } });
-        expect(items.find((item) => item.key.includes(':q-card'))).toMatchObject({ goalId: 'quick-tasks', goalTitle: 'Quick tasks' });
+        expect(items.find((item) => item.key.includes(':q-card'))).toMatchObject({ goalId: small.id, goalTitle: 'Footer year' });
         expect(items.find((item) => item.key === `m:${id}:w-card`)?.goalId).toBeUndefined();
 
         backend.scripts.push(say('ok'));
@@ -3145,8 +3145,8 @@ describe('ManagerEngine', () => {
         expect(changes).toContainEqual({ closedItem: expect.objectContaining({ key: `m:${id}:g-card:${goal.id}` }) });
         await settled(engine);
 
-        expect(await provider.dismiss(`m:${id}:q-card:quick-tasks`)).toMatchObject({ ok: true, item: { closed: { reason: 'dismissed' } } });
-        expect(await provider.dismiss(`m:${id}:q-card:quick-tasks`)).toMatchObject({ ok: false, status: 409 });
+        expect(await provider.dismiss(`m:${id}:q-card:${small.id}`)).toMatchObject({ ok: true, item: { closed: { reason: 'dismissed' } } });
+        expect(await provider.dismiss(`m:${id}:q-card:${small.id}`)).toMatchObject({ ok: false, status: 409 });
         expect(await provider.close(`m:${id}:nope:${goal.id}`, { reason: 'expired', at })).toMatchObject({ ok: false, status: 404 });
         expect((await provider.list()).filter((item) => !item.closed).map((item) => item.key)).toEqual([`m:${id}:w-card`]);
       });
@@ -4560,8 +4560,7 @@ describe('ManagerEngine', () => {
     describe('handoff cards (#uc=handoff)', () => {
       const at = '2026-12-01T10:00:00.000Z';
       const startedRuns = () => requests.filter((request) => request.method === 'POST' && request.path.endsWith('/runs'));
-      /** Every new workspace starts with its pinned Quick tasks goal (item-3ce5f2). */
-      const ownGoals = (goals: GoalsStore, workspaceId: string) => goals.list(workspaceId).filter((goal) => goal.id !== 'quick-tasks');
+      const ownGoals = (goals: GoalsStore, workspaceId: string) => goals.list(workspaceId);
       /** Triage reads alpha only; Delivery writes there. */
       const setup = async () => {
         const goals = new GoalsStore(() => {});
@@ -4686,7 +4685,7 @@ describe('ManagerEngine', () => {
         expect(store.message(id, card!.id)).toMatchObject({ status: 'done', result: 'Added to “Ship the checkout redesign”, a task started', action: { projectId: 'alpha', runId: 'new-run', resultGoalId: checkout.id } });
       });
 
-      it('a new goal is made and hears the words; a quick task lands in Quick tasks (#uc=wcj-idea)', async () => {
+      it('a new goal is made and hears the words; a small request gets a small goal of its own (#uc=wcj-idea)', async () => {
         const { goals, engine, id, proposalOf, said } = await setup();
         const idea = proposalOf(said('We should make the product pages feel faster on phones.').id)!;
         expect(idea.action).toMatchObject({ proposalKind: 'new-goal', title: 'Make the product pages feel faster on phones' });
@@ -4698,11 +4697,13 @@ describe('ManagerEngine', () => {
         await settled(engine);
 
         const bump = proposalOf(said('Bump vite in storefront').id)!;
-        expect(bump.action).toMatchObject({ proposalKind: 'quick-task' });
+        expect(bump.action).toMatchObject({ proposalKind: 'new-goal' });
         await engine.decide(id, bump.id, 'approve');
-        const quick = goals.list(id).find((goal) => goal.title === 'Quick tasks');
-        expect(quick?.taskRefs.map((ref) => ref.runId)).toEqual(['new-run']);
-        expect(store.message(id, bump.id)).toMatchObject({ result: 'Started as a quick task', action: { resultGoalId: quick!.id } });
+        const small = goals.list(id).find((goal) => goal.title === 'Bump vite in storefront');
+        expect(small).toMatchObject({ kind: 'once', status: 'active' });
+        expect(goals.list(id).some((goal) => goal.title === 'Quick tasks')).toBe(false);
+        expect(store.message(id, bump.id)).toMatchObject({ result: 'New goal “Bump vite in storefront”, tracking it', action: { resultGoalId: small!.id } });
+        await settled(engine);
       });
 
       it('done and close go through the goal route; keep leaves it (#uc=wcj-shipped, wcj-drop)', async () => {
@@ -4735,23 +4736,25 @@ describe('ManagerEngine', () => {
         expect(requests.some((request) => request.path.endsWith('/runs'))).toBe(false);
       });
 
-      it('a pasted failure starts an investigating task with the whole paste (#uc=wcj-log)', async () => {
-        const { engine, id, proposalOf, said } = await setup();
+      it('a pasted failure starts an investigating task with the whole paste in a small goal (#uc=wcj-log)', async () => {
+        const { goals, engine, id, proposalOf, said } = await setup();
         const log = 'FAIL tests/cart.spec.ts › cart badge shows 0 after reload\n  Expected: 1\n  Received: 0';
         const card = proposalOf(said(log).id)!;
-        expect(card.action).toMatchObject({ proposalKind: 'quick-task', title: 'Investigate: cart badge shows 0 after reload', failure: 'cart badge shows 0 after reload' });
+        expect(card.action).toMatchObject({ proposalKind: 'new-goal', title: 'Investigate: cart badge shows 0 after reload', failure: 'cart badge shows 0 after reload' });
         await engine.decide(id, card.id, 'approve');
         expect(requests.find((request) => request.path.endsWith('/runs'))?.body).toMatchObject({ task: `Investigate this failure and fix it:\n\n${log}` });
-        expect(store.message(id, card.id)).toMatchObject({ status: 'done', result: 'Started as a quick task' });
+        const small = goals.list(id).find((goal) => goal.title === 'Investigate: cart badge shows 0 after reload');
+        expect(small).toMatchObject({ kind: 'once', purpose: 'Investigate: cart badge shows 0 after reload', taskRefs: [{ runId: 'new-run' }] });
+        expect(store.message(id, card.id)).toMatchObject({ status: 'done', result: 'New goal “Investigate: cart badge shows 0 after reload”, a task started', action: { resultGoalId: small!.id } });
       });
 
       it('two requests in one message get a proposal each; a question beside them gets the turn alone (#uc=wcj-multi)', async () => {
         const { engine, id, checkout, said } = await setup();
-        const message = said('Bump vite in storefront, and the coupon field on checkout rejects lowercase codes.');
+        const message = said('Ship the checkout redesign: the coupon field rejects lowercase codes, and bump vite in storefront.');
         const cards = actions(id).filter((card) => card.action.type === 'goal-proposal' && card.action.sourceMessageId === message.id);
         expect(cards.map((card) => card.action)).toMatchObject([
-          { proposalKind: 'quick-task', title: 'Bump vite in storefront', text: 'Bump vite in storefront', segment: 0 },
-          { proposalKind: 'new-goal', goalId: checkout.id, text: 'The coupon field on checkout rejects lowercase codes', segment: 1 },
+          { proposalKind: 'add-to-goal', goalId: checkout.id, text: 'Ship the checkout redesign: the coupon field rejects lowercase codes', segment: 0 },
+          { proposalKind: 'new-goal', title: 'Bump vite in storefront', text: 'Bump vite in storefront', segment: 1 },
         ]);
         await settled(engine);
         expect(backend.specs).toHaveLength(0);
@@ -4770,18 +4773,18 @@ describe('ManagerEngine', () => {
 
       it('a move re-files the named tasks under the goal, saying so in both goals (#uc=wcj-move)', async () => {
         const { goals, engine, id, checkout, proposalOf } = await setup();
-        const quick = goals.create(id, { title: 'Quick tasks', kind: 'ongoing' }, '2026-12-01T10:00:00.000Z');
-        goals.linkTask(id, quick.id, { projectId: 'alpha', runId: 'r1' }, '2026-12-01T10:00:00.000Z');
-        const move = { projectId: 'alpha', runId: 'r1', title: 'Fix the cart drawer spacing', fromGoalId: quick.id, fromGoalTitle: 'Quick tasks' };
-        const chatGoals = goals.list(id).map((goal) => (goal.id === quick.id ? { ...goal, tasks: [{ projectId: 'alpha', runId: 'r1', title: move.title, live: true }] } : goal));
+        const misc = goals.create(id, { title: 'Misc chores', kind: 'ongoing' }, '2026-12-01T10:00:00.000Z');
+        goals.linkTask(id, misc.id, { projectId: 'alpha', runId: 'r1' }, '2026-12-01T10:00:00.000Z');
+        const move = { projectId: 'alpha', runId: 'r1', title: 'Fix the cart drawer spacing', fromGoalId: misc.id, fromGoalTitle: 'Misc chores' };
+        const chatGoals = goals.list(id).map((goal) => (goal.id === misc.id ? { ...goal, tasks: [{ projectId: 'alpha', runId: 'r1', title: move.title, live: true }] } : goal));
         engine.send(id, 'Move the cart tasks to the checkout goal.', [], undefined, { propose: true, goals: chatGoals });
         const card = proposalOf(store.messages(id).filter((message) => message.kind === 'user').at(-1)!.id)!;
-        expect(card).toMatchObject({ reason: 'Fix the cart drawer spacing (from Quick tasks)', action: { proposalKind: 'move-tasks', goalId: checkout.id, tasks: [move] } });
+        expect(card).toMatchObject({ reason: 'Fix the cart drawer spacing (from Misc chores)', action: { proposalKind: 'move-tasks', goalId: checkout.id, tasks: [move] } });
         await engine.decide(id, card.id, 'approve', {}, false, undefined, 'move-tasks');
         expect(goals.get(id, checkout.id)?.taskRefs.map((ref) => ref.runId)).toEqual(['r1']);
-        expect(goals.get(id, quick.id)?.taskRefs).toEqual([]);
+        expect(goals.get(id, misc.id)?.taskRefs).toEqual([]);
         expect(store.message(id, card.id)).toMatchObject({ status: 'done', result: 'Moved one task to “Ship the checkout redesign”', action: { resultGoalId: checkout.id } });
-        expect(goals.allMessages(id, quick.id).at(-1)).toMatchObject({ kind: 'notice', text: 'One task moved to “Ship the checkout redesign”.' });
+        expect(goals.allMessages(id, misc.id).at(-1)).toMatchObject({ kind: 'notice', text: 'One task moved to “Ship the checkout redesign”.' });
         expect(requests.some((request) => request.path.endsWith('/runs'))).toBe(false);
       });
 

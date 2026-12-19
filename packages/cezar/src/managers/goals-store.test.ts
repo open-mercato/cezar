@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -38,40 +38,44 @@ describe('GoalsStore', () => {
     expect(changed).toHaveLength(5);
   });
 
-  describe('ensureQuickTasks (item-3ce5f2)', () => {
+  describe('retiring the old Quick tasks goal', () => {
     const at = '2026-12-04T10:00:00Z';
+    const legacy = (id: string, title: string, extra: Record<string, unknown> = {}) => ({
+      id, managerId: 'm1', title, kind: 'ongoing', status: 'active', taskRefs: [], routineRefs: [], createdAt: at, updatedAt: at, ...extra,
+    });
+    const writeLegacy = (goals: unknown[]) => {
+      mkdirSync(join(home, 'managers', 'm1'), { recursive: true });
+      writeFileSync(join(home, 'managers', 'm1', 'goals.json'), JSON.stringify({ version: 1, goals }));
+    };
 
-    it('creates the pinned goal on an empty workspace, and a second ensure writes nothing', () => {
-      const changed: string[] = [];
-      const watched = new GoalsStore(() => {}, (managerId) => changed.push(managerId));
-      const quick = watched.ensureQuickTasks('m1', at);
-      expect(quick).toMatchObject({ id: 'quick-tasks', title: 'Quick tasks', kind: 'ongoing', status: 'active', purpose: 'Small one-off tasks you asked for.' });
-      expect(watched.list('m1')).toHaveLength(1);
-      expect(changed).toEqual(['m1']);
-      expect(watched.ensureQuickTasks('m1', '2026-12-04T11:00:00Z')).toEqual(quick);
-      expect(watched.list('m1')).toHaveLength(1);
-      expect(changed).toEqual(['m1']);
+    it('drops it once, leaving its tasks and routines unfiled and keeping its chat on disk', () => {
+      writeLegacy([
+        legacy('quick-tasks', 'Quick tasks', {
+          taskRefs: [{ projectId: 'p1', runId: 'r1', linkedAt: at }],
+          routineRefs: [{ kind: 'manager-job', jobId: 'j1', linkedAt: at }],
+        }),
+        legacy('ship-it', 'Ship it', { kind: 'once' }),
+      ]);
+      const chatDir = join(home, 'managers', 'm1', 'goals', 'quick-tasks');
+      mkdirSync(chatDir, { recursive: true });
+      writeFileSync(join(chatDir, 'chat.ndjson'), '');
+
+      expect(store.list('m1').map((goal) => goal.id)).toEqual(['ship-it']);
+      expect(existsSync(chatDir)).toBe(false);
+      expect(readdirSync(join(home, 'managers', 'm1', 'goals')).some((name) => name.startsWith('quick-tasks.retired-'))).toBe(true);
+      expect(JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8')).quickTasksRetired).toBe(true);
     });
 
-    it('reuses a hand-made Quick tasks goal with a suffixed id instead of adding another', () => {
-      store.create('m1', { title: 'Quick tasks' }, at);
-      store.create('m1', { title: 'Quick tasks' }, at);
-      const existing = store.list('m1').find((goal) => goal.id !== 'quick-tasks')!;
-      store.remove('m1', 'quick-tasks');
-      expect(store.ensureQuickTasks('m1', at).id).toBe(existing.id);
-      expect(store.list('m1').filter((goal) => goal.title === 'Quick tasks')).toHaveLength(1);
+    it('retires one titled Quick tasks from before the id was pinned', () => {
+      writeLegacy([legacy('quick-tasks-2', 'Quick tasks'), legacy('ship-it', 'Ship it')]);
+      expect(store.list('m1').map((goal) => goal.id)).toEqual(['ship-it']);
     });
 
-    it('reuses the pinned id whatever its title, and reopens a done or paused one', () => {
-      const made = store.create('m1', { title: 'Quick tasks', kind: 'ongoing' }, at);
+    it('never touches a goal of that name made after the change', () => {
+      store.create('m1', { title: 'Ship it' }, at);
+      const made = store.create('m1', { title: 'Quick tasks' }, at);
       expect(made.id).toBe('quick-tasks');
-      store.setLifecycle('m1', made.id, 'done', at);
-      const reopened = store.ensureQuickTasks('m1', '2026-12-04T12:00:00Z');
-      expect(reopened).toMatchObject({ id: 'quick-tasks', status: 'active', updatedAt: '2026-12-04T12:00:00Z' });
-      expect(reopened.doneAt).toBeUndefined();
-      store.setLifecycle('m1', made.id, 'paused', at);
-      expect(store.ensureQuickTasks('m1', at).status).toBe('active');
-      expect(store.list('m1')).toHaveLength(1);
+      expect(new GoalsStore(() => {}).list('m1').map((goal) => goal.id)).toEqual(['ship-it', 'quick-tasks']);
     });
   });
 
