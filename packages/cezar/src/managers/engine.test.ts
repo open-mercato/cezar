@@ -9286,6 +9286,34 @@ describe('ManagerEngine', () => {
       expect(goals.list(id).map((goal) => [goal.title, goal.taskRefs.map((ref) => ref.runId)])).toEqual([['Release', ['rev-2463']]]);
     });
 
+    it('a PR task that cannot be continued from the workspace chat starts a fresh run in the goal that owns the PR', async () => {
+      const existing = mkRun('rev-2463', { title: 'Review PR #2463', workflow: 'review-pr', prRefs: [{ number: 2463, url: 'https://github.com/org/repo/pull/2463', origin: 'derived' }] });
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({
+        goalsStore: goals,
+        projects: async () => [{ ...connected, runs: () => [existing] }],
+        request: async (path, init) => {
+          requests.push({ path, method: init?.method ?? 'GET' });
+          if (path.endsWith('/messages') || path.endsWith('/continue')) return Response.json({ error: 'cannot continue' }, { status: 409 });
+          if (path.endsWith('/runs')) return Response.json({ id: 'new-run' }, { status: 201 });
+          return Response.json({ ok: true });
+        },
+      });
+      const id = await create(engine);
+      const release = goals.create(id, { title: 'Release' }, '2026-12-01T10:00:00.000Z');
+      goals.linkTask(id, release.id, { projectId: 'alpha', runId: 'rev-2463' }, '2026-12-01T10:00:00.000Z');
+      backend.scripts.push({ hold: true });
+      engine.send(id, 'Re-review PR #2463');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      const res = await engine.createTask(id, { projectId: 'alpha', task: 'Re-review PR #2463 at c07881ab8', workflow: 'review-pr' });
+      backend.open[0]?.finish();
+      await settled(engine);
+      expect(requests.some((r) => r.path.endsWith('/runs/rev-2463/continue'))).toBe(true);
+      expect(res).toMatchObject({ runId: 'new-run', goal: { id: release.id } });
+      expect(res).not.toHaveProperty('continued');
+      expect(goals.list(id).map((goal) => [goal.title, goal.taskRefs.map((ref) => ref.runId)])).toEqual([['Release', ['rev-2463', 'new-run']]]);
+    });
+
     it('continues an existing fix task for a PR and creates a new task when the PR has none', async () => {
       const existingFix = mkRun('fix-2463', {
         title: 'Let managers switch agents',

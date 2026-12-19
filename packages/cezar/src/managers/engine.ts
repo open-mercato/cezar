@@ -5298,6 +5298,7 @@ export class ManagerEngine {
       const existing = candidate && prTask && !(await this.prStateOf(input.projectId, prTask.prNumber)) ? candidate : undefined;
       if (prTask && existing) {
         // A continued task already filed in a goal stays there: no small goal, no move (item-a7bf0f).
+        // If continuing fails, the fresh run below joins that goal too, on purpose: it owns the PR's work.
         if (picked === NEW_SMALL_GOAL) goal = this.deps.goalsStore?.list(id).find((candidate) => candidate.taskRefs.some((ref) => ref.projectId === input.projectId && ref.runId === existing.id));
         const requestedAt = this.iso();
         const msgBody = { text: composed.text, ...(forward && forward.images.length > 0 ? { images: forward.images } : {}) };
