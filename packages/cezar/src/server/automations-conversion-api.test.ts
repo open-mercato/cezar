@@ -15,6 +15,7 @@ import type { RunManager } from '../workflows/run.ts';
 import { inspectScriptFile } from '../automations/conversion-script-file.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
+import { jobRevision } from './automation-conversion-routes.ts';
 
 describe('automation API — conversion to script', () => {
   let root: string;
@@ -606,7 +607,8 @@ describe('automation API — conversion to script', () => {
     });
     expect(jobRoutine?.conversion).toMatchObject({ status: 'analysing', hostProjectId: 'sample-project', converterStep: 3, tokensThisWeek: 200_000 });
 
-    const put = await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, 1, {
+    const jobRev = () => jobRevision({ ...managers.get('m1')!.jobs[0]!, schedules: undefined, timeZone: undefined });
+    const put = await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, jobRev(), {
       change: { prepare: { run: 'echo "release"', output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
     }), 'PUT', { 'x-cez-agent': 'task', 'x-cez-run': runId }));
     expect(put.status).toBe(200);
@@ -629,10 +631,18 @@ describe('automation API — conversion to script', () => {
     expect(back.job?.replacedBy).toBeUndefined();
 
     // A trim rewrites the job's own prompt, and its revert restores it.
-    await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, 1, { choice: 'trim', change: { prompt: 'List new releases in one line each.' } }), 'PUT'));
+    await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, jobRev(), { choice: 'trim', change: { prompt: 'List new releases in one line each.' } }), 'PUT'));
     expect((await apiRequest(server, `${base}/proposal/apply`, json({}))).status).toBe(200);
     expect(managers.get('m1')?.jobs[0]?.prompt).toBe('List new releases in one line each.');
     expect((await apiRequest(server, `${base}/revert`, json({}))).status).toBe(200);
     expect(managers.get('m1')?.jobs[0]?.prompt).toBe('Summarise new dependency releases.');
+
+    // A job edited after the proposal was made: the proposal is stale and cannot overwrite the edit.
+    await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, jobRev(), { choice: 'trim', change: { prompt: 'Shorter.' } }), 'PUT'));
+    managers.mutate((all) => all.map((m) => ({ ...m, jobs: m.jobs.map((j) => ({ ...j, prompt: 'Edited by hand.' })) })));
+    const stale = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
+    expect(stale.stale).toBe(true);
+    expect((await apiRequest(server, `${base}/proposal/apply`, json({}))).status).toBe(409);
+    expect(managers.get('m1')?.jobs[0]?.prompt).toBe('Edited by hand.');
   });
 });

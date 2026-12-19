@@ -76,13 +76,20 @@ export interface ManagerJobConversionSource {
   recentAnswers: Array<{ at: string; text: string }>;
 }
 
-const JOB_REVISION = 1;
+/** A job has no revision counter: this one changes whenever what the converter read changes,
+ *  so a proposal made before an edit shows as stale and cannot overwrite it on apply. */
+export function jobRevision(job: Pick<ManagerJobConversionSource, 'prompt' | 'schedules' | 'timeZone' | 'everyMinutes'>): number {
+  const text = JSON.stringify([job.prompt, job.schedules ?? null, job.timeZone ?? null, job.everyMinutes]);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  return (hash >>> 0) % 2_000_000_000 + 1;
+}
 
 /** A job has no definition: this stands in for it in the converter prompt and the checks. */
 function jobDefinition(id: string, job: ManagerJobConversionSource): AutomationDefinition {
   return {
     id,
-    revision: JOB_REVISION,
+    revision: jobRevision(job),
     name: job.name,
     enabled: job.enabled,
     kind: 'schedule',
@@ -332,7 +339,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           ...(started.branch ? { branch: started.branch } : {}),
           ...(body.note ? { note: body.note } : {}),
         });
-        deps.onAutomationChanged(project, id, JOB_REVISION);
+        deps.onAutomationChanged(project, id, automation.revision);
         return c.json({ runId: started.runId, projectId: project.id, ...(started.branch ? { branch: started.branch } : {}) }, 201);
       }
       const logs = project.automationStore.logs({ automationId: id, limit: 60 });
@@ -488,7 +495,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       if (!runId || !conversionStore.setConverterStep(id, runId, step)) {
         return c.json({ error: 'Only the converter task looking at this routine reports its progress.' }, 409);
       }
-      deps.onAutomationChanged(project, id, project.automationStore.get(id)?.revision ?? JOB_REVISION);
+      deps.onAutomationChanged(project, id, project.automationStore.get(id)?.revision ?? 1);
       return c.json({ step });
     })
 
@@ -557,11 +564,13 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         const { job } = subject;
         const appliedAt = new Date().toISOString();
         if (!isScriptChange) {
-          await deps.setManagerJobPrompt?.(job.managerId, job.jobId, proposal.change?.prompt ?? job.prompt);
-          conversionStore.setJobConversion(id, { previous: { prompt: job.prompt }, appliedAt, appliedRevision: JOB_REVISION, choice: effectiveChoice, proposalRunId: proposal.converterRunId });
+          const prompt = proposal.change?.prompt ?? job.prompt;
+          const appliedRevision = jobRevision({ ...job, prompt });
+          await deps.setManagerJobPrompt?.(job.managerId, job.jobId, prompt);
+          conversionStore.setJobConversion(id, { previous: { prompt: job.prompt }, appliedAt, appliedRevision, choice: effectiveChoice, proposalRunId: proposal.converterRunId });
           conversionStore.deleteProposal(id);
           conversionStore.clearActiveConverter(id);
-          deps.onAutomationChanged(project, id, JOB_REVISION);
+          deps.onAutomationChanged(project, id, appliedRevision);
           return c.json({ automation, needsApproval: false });
         }
         const schedules = toSchedules ?? job.schedules;
@@ -594,7 +603,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         conversionStore.setJobConversion(id, {
           previous: { prompt: job.prompt, replacedJob: { managerId: job.managerId, jobId: job.jobId } },
           appliedAt,
-          appliedRevision: JOB_REVISION,
+          appliedRevision: automation.revision,
           choice: effectiveChoice,
           proposalRunId: proposal.converterRunId,
           replacedBy: { projectId: project.id, automationId: created.id },
@@ -602,7 +611,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         conversionStore.deleteProposal(id);
         conversionStore.clearActiveConverter(id);
         deps.onAutomationChanged(project, created.id, created.revision);
-        deps.onAutomationChanged(project, id, JOB_REVISION);
+        deps.onAutomationChanged(project, id, automation.revision);
         return c.json({ automation: created, needsApproval: true });
       }
 
@@ -693,7 +702,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           await deps.setManagerJobPrompt?.(job.managerId, job.jobId, record.previous.prompt);
         }
         conversionStore.setJobConversion(id, { ...record, revertedAt: new Date().toISOString() });
-        deps.onAutomationChanged(project, id, JOB_REVISION);
+        deps.onAutomationChanged(project, id, subject.automation.revision);
         return c.json({ automation: subject.automation });
       }
       const { automation } = subject;
