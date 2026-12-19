@@ -33,6 +33,8 @@ const mocks = vi.hoisted(() => ({
   goalRoutine: false,
   goalProjects: [] as Array<{ id: string; name: string }>,
   goalRoutineWhen: 'Every hour',
+  goalRoutineAutomation: false,
+  goalRoutineRuns: [] as unknown[],
   markDone: vi.fn(),
   branchSeen: [] as unknown[],
 }))
@@ -155,9 +157,11 @@ vi.mock('@/api/attention-skips', async (importOriginal) => {
 vi.mock('../routines-source', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useWorkspaceRoutines: () => ({ loading: false, automationsOff: false, projects: mocks.goalProjects, routines: mocks.goalRoutine ? [{
-    id: 'job:j1', title: 'Nightly sweep', source: { kind: 'job', managerId: 'ws', job: { id: 'j1', name: 'Nightly sweep', prompt: 'p', everyMinutes: 60, enabled: true } },
+    id: 'job:j1', title: 'Nightly sweep', source: mocks.goalRoutineAutomation
+      ? { kind: 'automation', projectId: 'p1', projectName: 'p1', automationId: 'a1', automationKind: 'schedule' }
+      : { kind: 'job', managerId: 'ws', job: { id: 'j1', name: 'Nightly sweep', prompt: 'p', everyMinutes: 60, enabled: true } },
     goalId: 'g1', on: true, pausedWithGoal: false, pending: false, when: mocks.goalRoutineWhen, what: { kind: 'ask', prompt: 'p' }, report: 'every',
-    whenValue: { k: 'every', minutes: 60 }, raw: 'every 60m', triggerKind: 'schedule', runs7d: 0, runs: [], canRunNow: true,
+    whenValue: { k: 'every', minutes: 60 }, raw: 'every 60m', triggerKind: 'schedule', runs7d: 0, runs: mocks.goalRoutineRuns, canRunNow: true,
   }] : [] }),
   useRoutineActions: () => ({ busy: false, setOn: vi.fn(), runNow: vi.fn(), remove: vi.fn(), edit: vi.fn() }),
 }))
@@ -180,6 +184,8 @@ afterEach(() => {
   mocks.goalRoutine = false
   mocks.goalProjects = []
   mocks.goalRoutineWhen = 'Every hour'
+  mocks.goalRoutineAutomation = false
+  mocks.goalRoutineRuns = []
   mocks.refetchMessages.mockClear()
   mocks.refetch.mockReset()
   forgetWorkspaceDrafts('ws')
@@ -292,6 +298,21 @@ describe('GoalPage while its detail still loads', () => {
     expect(document.querySelector('[data-slot="goal-branches-loading"]')).toBeTruthy()
     expect(document.querySelector('[data-slot="goal-branches"]')).toBeNull()
     expect(screen.queryByRole('status', { name: 'Loading goal…' })).toBeNull()
+  })
+
+  it('draws a routine run as a row instead of the empty state, and never a job run, which is its own chat message', () => {
+    mocks.phone = false
+    mocks.tasks = []
+    mocks.goalRoutine = true
+    mocks.goalRoutineRuns = [{ id: 'run:t1', at: '2026-05-10T09:00:00.000Z', state: 'running', text: 'Sample task', dest: { label: 'Task', task: { projectId: 'p1', runId: 't1' } } }]
+    mocks.goalRoutineAutomation = true
+    const view = page()
+    expect(document.querySelector('[data-slot="goal-run-row"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeNull()
+    mocks.goalRoutineAutomation = false
+    view.rerender(tree())
+    expect(document.querySelector('[data-slot="goal-run-row"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeTruthy()
   })
 
   it('offers no starter prompts and shows placeholders until it knows which tasks run, then offers them', () => {

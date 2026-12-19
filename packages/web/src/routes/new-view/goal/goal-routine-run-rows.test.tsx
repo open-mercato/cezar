@@ -1,11 +1,11 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup } from '@testing-library/react'
 
 import type { Routine, RoutineRun } from '../routines-source'
-import { GoalRoutineRunRows, type RunRowsContext } from './goal-routine-run-rows'
+import { GoalRoutineRunRows, useOpenRuns, type RunRowsContext } from './goal-routine-run-rows'
 import { runEntries, type ThreadRun } from './goal-routine-runs'
+import type { TaskActivityStore } from './goal-working-line'
 
 vi.mock('@/components/reference-chip', () => ({
   ReferenceChip: ({ reference }: { reference: { number: number } }) => <a href="#pr" data-slot="test-chip">#{reference.number}</a>,
@@ -13,46 +13,71 @@ vi.mock('@/components/reference-chip', () => ({
 vi.mock('../run-now-button', () => ({ RunNowButton: ({ idleLabel }: { idleLabel: string }) => <button type="button">{idleLabel}</button> }))
 
 const at = (hhmm: string, seconds = 0) => new Date(2026, 4, 10, Number(hhmm.slice(0, 2)), Number(hhmm.slice(3, 5)), seconds).toISOString()
-const routine = { id: 'job:review', title: 'Self-review PRs', canRunNow: true } as Routine
-const context: RunRowsContext = { workspaceId: 'ws', routines: new Map([[routine.id, routine]]), actions: { runNow: vi.fn() } }
-const pr = (number: number): Pick<RoutineRun, 'dest'> => ({ dest: { label: 'Task', to: '/task/t1', openLabel: 'Open its task', extra: [{ label: `#${number}`, reference: { kind: 'PR', number, url: `https://example.test/pull/${number}` } }] } })
-const item = (run: Partial<RoutineRun> & Pick<RoutineRun, 'id' | 'at'>): ThreadRun => ({ routine, run: { state: 'done', text: 'Reviewed: approved, merge-queue label added', dest: { label: 'Task' }, ...run } })
+const routine = { id: 'automation:p1:review', title: 'Self-review PRs', canRunNow: true } as Routine
+/** A task run on a PR: its text is the task's title, its line the result. */
+const pr = (number: number): Pick<RoutineRun, 'dest' | 'text'> => ({
+  text: `Review PR #${number}: sample title`,
+  dest: { label: 'Task', to: '/task/t1', openLabel: 'Open its task', task: { projectId: 'p1', runId: `t${number}` }, extra: [{ label: `#${number}`, reference: { kind: 'PR', number, url: `https://example.test/pull/${number}` } }] },
+})
+const item = (run: Partial<RoutineRun> & Pick<RoutineRun, 'id' | 'at'>): ThreadRun => ({ routine, run: { state: 'done', text: 'Sample', dest: { label: 'Task' }, ...run } })
+const activity: TaskActivityStore = { subscribe: () => () => {}, get: () => ({ 'p1/t45': { recent: [{ text: 'Run npm test -- sample.test.ts', at: 0 }] } }) }
 
-const draw = (items: ThreadRun[]) => render(<MemoryRouter><GoalRoutineRunRows entries={runEntries(items)} context={context} /></MemoryRouter>)
+function Rows({ items }: { items: ThreadRun[] }) {
+  const open = useOpenRuns()
+  const context: RunRowsContext = { workspaceId: 'ws', routines: new Map([[routine.id, routine]]), actions: { runNow: vi.fn() }, activity, ...open }
+  return <MemoryRouter><GoalRoutineRunRows entries={runEntries(items)} context={context} /></MemoryRouter>
+}
+const draw = (items: ThreadRun[]) => render(<Rows items={items} />)
 
 afterEach(cleanup)
 
 describe('GoalRoutineRunRows', () => {
   it('draws a finished run as one row with its time, PR chip and outcome, details one click away', () => {
-    draw([item({ id: 'a', at: at('10:05'), finishedAt: at('10:11'), ...pr(41) })])
+    draw([item({ id: 'a', at: at('10:05'), finishedAt: at('10:11'), result: 'Reviewed: approved, merge-queue label added', ...pr(41) })])
     const row = screen.getByText('Reviewed: approved, merge-queue label added').closest('[data-slot="goal-run-row"]') as HTMLElement
     expect(within(row).getByText(new Date(at('10:05')).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))).toBeTruthy()
     expect(within(row).getByText('#41')).toBeTruthy()
+    expect(within(row).queryByText(/sample title/)).toBeNull()
     expect(row.getAttribute('data-live')).toBeNull()
     fireEvent.click(within(row).getByRole('button', { name: /Show details/ }))
-    const details = screen.getByText(/Self-review PRs/).closest('[data-slot="goal-run-details"]') as HTMLElement
+    const details = document.querySelector('[data-slot="goal-run-details"]') as HTMLElement
     expect(within(details).getByText(/for 6m/)).toBeTruthy()
+    expect(within(details).getByText('Review PR #41: sample title')).toBeTruthy()
     expect(within(details).getByRole('link', { name: 'Open its task →' }).getAttribute('href')).toBe('/task/t1')
     expect(within(details).getByRole('link', { name: /Open PR/ }).getAttribute('href')).toBe('https://example.test/pull/41')
     expect(within(details).getByRole('link', { name: 'Routine settings' })).toBeTruthy()
   })
 
-  it('pulses a live run in place and offers Run again after a failure', () => {
-    const { rerender } = draw([item({ id: 'a', at: at('13:20'), state: 'running', text: 'Reviewing', said: 'Reviewing', ...pr(45) })])
-    expect(screen.getByText('Reviewing…').closest('[data-slot="goal-run-row"]')!.getAttribute('data-live')).toBe('true')
-    rerender(<MemoryRouter><GoalRoutineRunRows entries={runEntries([item({ id: 'a', at: at('13:20'), state: 'failed', text: 'Review failed: CI timed out', ...pr(45) })])} context={context} /></MemoryRouter>)
-    expect(screen.queryByText('Reviewing…')).toBeNull()
+  it('pulses a live run in place, says what its task is doing, and offers Run routine again after a failure', () => {
+    const { rerender } = draw([item({ id: 'a', at: at('13:20'), state: 'running', ...pr(45) })])
+    const live = screen.getByText('Working…').closest('[data-slot="goal-run-row"]') as HTMLElement
+    expect(live.getAttribute('data-live')).toBe('true')
+    fireEvent.click(within(live).getByRole('button', { name: /Show details/ }))
+    expect(screen.getByText(/still working/)).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-run-activity"]')!.textContent).toBe('Run npm test -- sample.test.ts')
+    rerender(<Rows items={[item({ id: 'a', at: at('13:20'), state: 'failed', result: 'Sample failure: CI timed out', ...pr(45) })]} />)
+    expect(screen.queryByText('Working…')).toBeNull()
     expect(document.querySelectorAll('[data-slot="goal-run-row"]')).toHaveLength(1)
-    fireEvent.click(screen.getByText('Review failed: CI timed out'))
-    expect(screen.getByRole('button', { name: 'Run again' })).toBeTruthy()
+    // The details stayed open through the update.
+    expect(screen.getByRole('button', { name: 'Run routine again' })).toBeTruthy()
+  })
+
+  it('keeps a run’s details open when a second run of its fire arrives', () => {
+    const first = item({ id: 'a', at: at('10:05'), fire: 'schedule:1', result: 'Reviewed: approved', ...pr(41) })
+    const { rerender } = draw([first])
+    fireEvent.click(screen.getByText('Reviewed: approved'))
+    expect(document.querySelector('[data-slot="goal-run-details"]')).not.toBeNull()
+    rerender(<Rows items={[first, item({ id: 'b', at: at('10:05', 30), fire: 'schedule:1', result: 'Reviewed: 2 findings fixed', ...pr(42) })]} />)
+    expect(document.querySelector('[data-slot="goal-run-fire"]')).not.toBeNull()
+    expect(within(document.querySelector('[data-slot="goal-run-details"]') as HTMLElement).getByText('Review PR #41: sample title')).toBeTruthy()
   })
 
   it('folds nothing-to-do runs into one line and groups one fire under a header', () => {
     draw([
       item({ id: 'n1', at: at('09:00'), state: 'nothing', text: 'Nothing to do: no new ready PRs' }),
       item({ id: 'n2', at: at('09:15'), state: 'nothing', text: 'Nothing to do: no new ready PRs' }),
-      item({ id: 'a', at: at('10:05'), ...pr(41) }),
-      item({ id: 'b', at: at('10:05', 20), text: 'Reviewed: 2 findings fixed', ...pr(42) }),
+      item({ id: 'a', at: at('10:05'), result: 'Reviewed: approved', ...pr(41) }),
+      item({ id: 'b', at: at('10:05', 20), result: 'Reviewed: 2 findings fixed', ...pr(42) }),
     ])
     const idle = document.querySelector('[data-slot="goal-run-idle"]') as HTMLElement
     expect(idle.textContent).toMatch(/2 runs · nothing to do/)

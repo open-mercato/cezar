@@ -311,6 +311,23 @@ function weekWithResults(runs: readonly RoutineRun[], nowMs: number, results: Re
   return week;
 }
 
+const RESULT_WORDS: Record<RoutineResult['kind'], string> = {
+  'review-posted': 'Review posted',
+  'pr-merged': 'PR merged',
+  'issue-fixed': 'Issue fixed',
+  'alert-handled': 'Alert handled',
+};
+
+/** What a finished task run came to, as one line: its chat report, else a verified result, else its error. */
+function taskResultLine(run: RunRecord, outcome: RoutineOutcome, reportMsg: ManagerMessage | undefined): string | undefined {
+  if (outcome === 'running' || outcome === 'queued') return undefined;
+  const reported = reportMsg?.kind === 'assistant' ? clipLine(reportMsg.text) : '';
+  if (reported) return reported;
+  const latest = (run.routineResults ?? []).slice().sort((a, b) => b.at.localeCompare(a.at))[0];
+  if (latest) return RESULT_WORDS[latest.kind];
+  return outcome === 'failed' && run.error ? clipLine(run.error) || undefined : undefined;
+}
+
 function outcomeFromRun(run: RunRecord): RoutineOutcome {
   const state = deriveTaskState(run);
   switch (state) {
@@ -414,6 +431,7 @@ function mapAutomationLogToRoutineRun(
     });
   }
   const reportMsg = log.runId ? reportMsgByRunId.get(log.runId) : undefined;
+  const result = run ? taskResultLine(run, outcome, reportMsg) : undefined;
   if (reportMsg) {
     refs.push({
       kind: 'message',
@@ -465,6 +483,9 @@ function mapAutomationLogToRoutineRun(
     // A schedule launched by Run now.
     ...(run?.automationTrigger?.trigger === 'manual' ? { manual: true } : {}),
     ...(run?.finishedAt && outcome !== 'running' && outcome !== 'queued' ? { finishedAt: run.finishedAt } : {}),
+    ...(result ? { result } : {}),
+    // One schedule fire, for the goal thread's grouping; a GitHub poll records none.
+    ...(run?.automationTrigger ? { fire: `${run.automationTrigger.trigger}:${run.automationTrigger.occurrenceAt}` } : {}),
     ...(outcome === 'queued' && run?.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
   };
 }

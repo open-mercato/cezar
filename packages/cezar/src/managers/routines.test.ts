@@ -181,6 +181,27 @@ describe('routine read model & goal projections', () => {
     expect(sweep?.runs.find((run) => run.id === 'run:live-run')).not.toHaveProperty('finishedAt');
   });
 
+  it('a finished task run carries its result line and the fire that launched it', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Sample sweep', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Sweep' } }, 'sweep');
+    for (const id of ['merged-run', 'failed-run', 'live-run']) store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: id, reason: 'Started a task' });
+    const trigger = { automationId: 'sweep', automationRevision: 1, receiptId: 'r1', trigger: 'schedule' as const, occurrenceAt: '2026-12-01T05:00:00.000Z' };
+    const runs = [
+      makeRun({ id: 'merged-run', status: 'done', title: 'Review PR #41: sample title', automationTrigger: trigger,
+        routineResults: [{ kind: 'pr-merged', at: '2026-12-01T05:20:00.000Z', url: 'https://example.test/pull/41' }] }),
+      makeRun({ id: 'failed-run', status: 'failed', title: 'Review PR #42: sample title', error: 'Sample failure: CI timed out', automationTrigger: trigger }),
+      makeRun({ id: 'live-run', status: 'running', title: 'Review PR #43: sample title' }),
+    ];
+    const routines = buildWorkspaceRoutines({ manager: makeManager(), goals: [], messages: [], projects: [{ projectId: 'p1', dataDir, runs }], now });
+    const sweep = routines.find((routine) => routine.id === 'automation:p1:sweep');
+    const byId = (id: string) => sweep?.runs.find((run) => run.id === `run:${id}`);
+    expect(byId('merged-run')).toMatchObject({ summary: 'Review PR #41: sample title', result: 'PR merged', fire: 'schedule:2026-12-01T05:00:00.000Z' });
+    expect(byId('failed-run')).toMatchObject({ result: 'Sample failure: CI timed out', fire: 'schedule:2026-12-01T05:00:00.000Z' });
+    expect(byId('live-run')).not.toHaveProperty('result');
+    expect(byId('live-run')).not.toHaveProperty('fire');
+  });
+
   it('projects goal-linked script actions and counts empty output as nothing to do', () => {
     const now = new Date('2026-12-01T12:00:00.000Z');
     const store = AutomationStore.open(dataDir, { now: () => now });

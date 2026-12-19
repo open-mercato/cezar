@@ -1,5 +1,5 @@
 import { ChevronRightIcon, CheckCircle2Icon, CircleMinusIcon, CircleXIcon, ExternalLinkIcon, GitMergeIcon, LoaderCircleIcon, XIcon } from 'lucide-react'
-import { useState, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { ReferenceChip } from '@/components/reference-chip'
@@ -8,13 +8,39 @@ import { cn } from '@/lib/utils'
 import { routinePath } from '../paths'
 import type { Routine, RoutineActions, RoutineRun } from '../routines-source'
 import { RunNowButton } from '../run-now-button'
-import { clockTime, fireCount, isLive, runDuration, runLine, runReference, runTaskTo, type RunEntry, type ThreadRun } from './goal-routine-runs'
+import { useActivityFeeds, type TaskActivityStore } from './goal-working-line'
+import { clockTime, fireCount, isLive, msUntilTomorrow, runDuration, runLine, runReference, runTask, runTaskTo, type RunEntry, type ThreadRun } from './goal-routine-runs'
 
-/** Shared by the thread's run rows: the routines they belong to, by id, and what Run again needs. */
+/** Shared by the thread's run rows. Open details live here, by run id, so a row that joins a fire keeps them open. */
 export interface RunRowsContext {
   workspaceId: string
   routines: ReadonlyMap<string, Routine>
   actions: Pick<RoutineActions, 'runNow'>
+  open: ReadonlySet<string>
+  toggle: (runId: string) => void
+  /** Live steps of the goal's running tasks: a live run's details say what its task is doing. */
+  activity?: TaskActivityStore | undefined
+}
+
+/** The open details of a thread's run rows, by run id. */
+export function useOpenRuns(): Pick<RunRowsContext, 'open' | 'toggle'> {
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set())
+  const [toggle] = useState(() => (runId: string) => setOpen((was) => {
+    const next = new Set(was)
+    if (!next.delete(runId)) next.add(runId)
+    return next
+  }))
+  return { open, toggle }
+}
+
+/** Today's date, which changes at midnight so "Today" and "Yesterday" move on with it. */
+export function useToday(): string {
+  const [today, setToday] = useState(() => new Date().toDateString())
+  useEffect(() => {
+    const timer = setTimeout(() => setToday(new Date().toDateString()), msUntilTomorrow() + 1_000)
+    return () => clearTimeout(timer)
+  }, [today])
+  return today
 }
 
 function RunIcon({ run }: { run: RoutineRun }) {
@@ -23,7 +49,7 @@ function RunIcon({ run }: { run: RoutineRun }) {
   if (run.state === 'failed') return <CircleXIcon aria-hidden="true" className={cn(className, 'text-danger')} />
   if (run.state === 'cancelled') return <XIcon aria-hidden="true" className={className} />
   if (run.state === 'nothing') return <CircleMinusIcon aria-hidden="true" className={className} />
-  if (/^merged\b/i.test(run.text)) return <GitMergeIcon aria-hidden="true" className={cn(className, 'text-violet')} />
+  if (/\bmerged\b/i.test(runLine(run))) return <GitMergeIcon aria-hidden="true" className={cn(className, 'text-violet')} />
   return <CheckCircle2Icon aria-hidden="true" className={cn(className, 'text-success')} />
 }
 
@@ -31,8 +57,10 @@ function RunIcon({ run }: { run: RoutineRun }) {
 const fromControl = (event: MouseEvent) => (event.target as HTMLElement).closest('a, button') !== null
 
 /** One quiet line in the merge-result style (`MergeLine`), with its time; a click opens the details. */
-function RowLine({ label, time, icon, chip, text, live = false, open, onToggle, slot }: {
+function RowLine({ label, hint, time, icon, chip, text, live = false, open, onToggle, slot }: {
   label: string
+  /** The routine's name, on hover (the design's row tooltip). */
+  hint: string
   time: string | null
   icon: ReactNode
   chip?: ReactNode
@@ -46,13 +74,14 @@ function RowLine({ label, time, icon, chip, text, live = false, open, onToggle, 
     <div
       data-slot={slot}
       data-live={live || undefined}
+      title={hint}
       onClick={(event) => { if (!fromControl(event)) onToggle() }}
       className="-mx-1.5 flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-meta text-muted-foreground hover:bg-muted/50 pointer-coarse:min-h-9"
     >
       {time !== null ? <span className="min-w-10 shrink-0 whitespace-nowrap tabular-nums text-soft-foreground">{time}</span> : null}
       {icon}
       {chip ? <span className={cn('flex shrink-0', live && 'animate-pulse motion-reduce:animate-none')}>{chip}</span> : null}
-      <span className={cn('min-w-0 flex-1 truncate', live && 'animate-pulse motion-reduce:animate-none')} title={text}>{text}</span>
+      <span className={cn('min-w-0 flex-1 truncate', live && 'animate-pulse motion-reduce:animate-none')}>{text}</span>
       <button
         type="button"
         aria-expanded={open}
@@ -73,6 +102,16 @@ function RunChip({ run }: { run: RoutineRun }) {
 }
 
 const LINK = 'rounded-sm text-violet underline-offset-2 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50'
+const DETAILS = 'mb-1 ml-12 flex min-w-0 flex-col gap-0.5 border-l border-border py-1 pl-3 text-meta text-muted-foreground max-md:ml-6'
+
+/** What a live run's task is doing now: its newest step, else its title. */
+function ActivityLine({ run, store }: { run: RoutineRun; store: TaskActivityStore | undefined }) {
+  const feeds = useActivityFeeds(store)
+  const task = runTask(run)
+  const step = task ? feeds[`${task.projectId}/${task.runId}`]?.recent.at(-1)?.text : undefined
+  const line = step ?? (task ? run.text : undefined)
+  return line ? <p data-slot="goal-run-activity" className="break-words">{line}</p> : null
+}
 
 function RunDetails({ item, context }: { item: ThreadRun; context: RunRowsContext }) {
   const { run } = item
@@ -80,11 +119,21 @@ function RunDetails({ item, context }: { item: ThreadRun; context: RunRowsContex
   const taskTo = runTaskTo(run)
   const reference = runReference(run)
   const duration = runDuration(run)
-  const when = isLive(run) ? `started ${clockTime(run.at)}, still working` : `ran ${clockTime(run.at)}${duration ? ` for ${duration}` : ''}`
+  const live = isLive(run)
+  const when = live ? `started ${clockTime(run.at)}, still working` : `ran ${clockTime(run.at)}${duration ? ` for ${duration}` : ''}`
+  // A task run's text is its title; any other run's text is already its row's line.
+  const title = runTask(run) ? run.text : undefined
+  const line = runLine(run)
   return (
-    <div data-slot="goal-run-details" className="mb-1 ml-12 flex min-w-0 flex-col gap-0.5 border-l border-border py-1 pl-3 text-meta text-muted-foreground max-md:ml-6">
+    <div data-slot="goal-run-details" className={DETAILS}>
       <p><span className="text-foreground/90">{item.routine.title}</span> · {when}</p>
-      {!isLive(run) && run.text ? <p className="break-words">{run.text}</p> : null}
+      {live ? <ActivityLine run={run} store={context.activity} /> : (
+        <>
+          {title ? <p className="break-words">{title}</p> : null}
+          {run.text && run.text !== line && !title ? <p className="break-words">{run.text}</p> : null}
+          {line ? <p className="break-words">{line}</p> : null}
+        </>
+      )}
       <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
         {taskTo ? <Link to={taskTo} className={LINK}>Open its task →</Link> : null}
         {reference?.url ? (
@@ -92,7 +141,8 @@ function RunDetails({ item, context }: { item: ThreadRun; context: RunRowsContex
             Open {reference.kind === 'PR' ? 'PR' : 'issue'}<ExternalLinkIcon aria-hidden="true" className="size-3" />
           </a>
         ) : null}
-        {run.state === 'failed' && routine?.canRunNow ? <RunNowButton routine={routine} actions={context.actions} idleLabel="Run again" /> : null}
+        {/* Retrying one item needs its receipt, which only the routine page reads: this runs the routine. */}
+        {run.state === 'failed' && routine?.canRunNow ? <RunNowButton routine={routine} actions={context.actions} idleLabel="Run routine again" /> : null}
         <Link to={routinePath(context.workspaceId, item.routine.id)} className={LINK}>Routine settings</Link>
       </p>
     </div>
@@ -100,37 +150,40 @@ function RunDetails({ item, context }: { item: ThreadRun; context: RunRowsContex
 }
 
 function RunRow({ item, context, showTime = true }: { item: ThreadRun; context: RunRowsContext; showTime?: boolean }) {
-  const [open, setOpen] = useState(false)
   const { run } = item
   const text = runLine(run)
+  const open = context.open.has(run.id)
   return (
     <>
       <RowLine
         slot="goal-run-row"
         label={`${clockTime(run.at)}, ${item.routine.title}: ${text}`}
+        hint={item.routine.title}
         time={showTime ? clockTime(run.at) : null}
         icon={<RunIcon run={run} />}
         chip={<RunChip run={run} />}
         text={text}
         live={isLive(run)}
         open={open}
-        onToggle={() => setOpen((was) => !was)}
+        onToggle={() => context.toggle(run.id)}
       />
       {open ? <RunDetails item={item} context={context} /> : null}
     </>
   )
 }
 
-function IdleRow({ items }: { items: readonly ThreadRun[] }) {
-  const [open, setOpen] = useState(false)
+function IdleRow({ items, context }: { items: readonly ThreadRun[]; context: RunRowsContext }) {
+  const head = items[0]!.run.id
+  const open = context.open.has(head)
   const first = clockTime(items[0]!.run.at)
   const last = clockTime(items.at(-1)!.run.at)
   const text = `${items.length} runs · nothing to do · ${first}–${last}`
+  const names = [...new Set(items.map((item) => item.routine.title))].join(', ')
   return (
     <>
-      <RowLine slot="goal-run-idle" label={text} time={last} icon={<CircleMinusIcon aria-hidden="true" className="size-3.5 shrink-0" />} text={text} open={open} onToggle={() => setOpen((was) => !was)} />
+      <RowLine slot="goal-run-idle" label={text} hint={names} time={last} icon={<CircleMinusIcon aria-hidden="true" className="size-3.5 shrink-0" />} text={text} open={open} onToggle={() => context.toggle(head)} />
       {open ? (
-        <ul data-slot="goal-run-details" className="mb-1 ml-12 flex flex-col gap-0.5 border-l border-border py-1 pl-3 text-meta text-muted-foreground max-md:ml-6">
+        <ul data-slot="goal-run-details" className={DETAILS}>
           {items.map((item) => (
             <li key={item.run.id} className="break-words">
               <span className="tabular-nums text-foreground/90">{clockTime(item.run.at)}</span> {item.routine.title} · {item.run.text}
@@ -148,7 +201,7 @@ export function GoalRoutineRunRows({ entries, context }: { entries: readonly Run
   return (
     <div data-slot="goal-run-rows" className="flex min-w-0 flex-col">
       {entries.map((entry) => {
-        if (entry.kind === 'idle') return <IdleRow key={entry.key} items={entry.items} />
+        if (entry.kind === 'idle') return <IdleRow key={entry.key} items={entry.items} context={context} />
         if (entry.kind === 'run') return <RunRow key={entry.key} item={entry.item} context={context} />
         const head = entry.items[0]!
         return (

@@ -18,16 +18,23 @@ export type RunEntry =
   /** Back-to-back nothing-to-do runs: "3 runs · nothing to do · 09:00–09:30". */
   | { kind: 'idle'; key: string; items: ThreadRun[] }
 
-/** Items a fan-out routine launches from one fire land within seconds of each other. */
+/** Without a recorded fire (a GitHub poll), items launched together land within seconds. */
 export const FIRE_WINDOW_MS = 60_000
 
 const ms = (iso: string) => new Date(iso).getTime()
 
-/** Every run of the goal's routines, oldest first. */
-export function threadRuns(routines: ReadonlyArray<Pick<Routine, 'id' | 'title' | 'runs'>>): ThreadRun[] {
+/** The chat messages a run posted. */
+const messageIds = (run: RoutineRun) => [run.dest.messageId, ...(run.dest.extra ?? []).map((ref) => ref.messageId)].filter((id): id is string => !!id)
+
+/**
+ * Every run the thread does not already show, oldest first. A manager job's run IS its chat
+ * message, and an automation's chat report is one too: those stay messages, never a second row.
+ */
+export function threadRuns(routines: ReadonlyArray<Pick<Routine, 'id' | 'title' | 'runs'> & { source?: Pick<Routine['source'], 'kind'> }>, shown: ReadonlySet<string> = new Set()): ThreadRun[] {
   return routines
+    .filter((routine) => routine.source?.kind !== 'job')
     .flatMap((routine) => routine.runs.map((run) => ({ routine: { id: routine.id, title: routine.title }, run })))
-    .filter((entry) => Number.isFinite(ms(entry.run.at)))
+    .filter((entry) => Number.isFinite(ms(entry.run.at)) && !messageIds(entry.run).some((id) => shown.has(id)))
     .sort((a, b) => ms(a.run.at) - ms(b.run.at))
 }
 
@@ -46,26 +53,33 @@ export function placeRuns(times: readonly string[], runs: readonly ThreadRun[]):
   return slots
 }
 
-/** One slot's runs as thread entries. */
+/** Two runs of one routine came from one fire: the same recorded fire, else close together and both by hand or both not. */
+function sameFire(head: ThreadRun, item: ThreadRun): boolean {
+  if (head.routine.id !== item.routine.id) return false
+  if (head.run.fire || item.run.fire) return head.run.fire === item.run.fire
+  return !head.run.manual === !item.run.manual && ms(item.run.at) - ms(head.run.at) <= FIRE_WINDOW_MS
+}
+
+/** One slot's runs as thread entries. An entry is keyed by its first run, so a fire that grows keeps its key. */
 export function runEntries(runs: readonly ThreadRun[]): RunEntry[] {
   const entries: RunEntry[] = []
   for (const item of runs) {
     const last = entries.at(-1)
     if (item.run.state === 'nothing') {
       if (last?.kind === 'idle') last.items.push(item)
-      else entries.push({ kind: 'idle', key: `idle-${item.run.id}`, items: [item] })
+      else entries.push({ kind: 'idle', key: `run-${item.run.id}`, items: [item] })
       continue
     }
     const head = last?.kind === 'fire' ? last.items[0]! : last?.kind === 'run' ? last.item : undefined
-    if (last && head && last.kind !== 'idle' && head.routine.id === item.routine.id && ms(item.run.at) - ms(head.run.at) <= FIRE_WINDOW_MS) {
+    if (last && head && sameFire(head, item)) {
       if (last.kind === 'fire') last.items.push(item)
-      else entries[entries.length - 1] = { kind: 'fire', key: `fire-${head.run.id}`, items: [head, item] }
+      else entries[entries.length - 1] = { kind: 'fire', key: last.key, items: [head, item] }
       continue
     }
     entries.push({ kind: 'run', key: `run-${item.run.id}`, item })
   }
   // A lone nothing-to-do run is an ordinary row.
-  return entries.map((entry) => (entry.kind === 'idle' && entry.items.length === 1 ? { kind: 'run', key: `run-${entry.items[0]!.run.id}`, item: entry.items[0]! } : entry))
+  return entries.map((entry) => (entry.kind === 'idle' && entry.items.length === 1 ? { kind: 'run', key: entry.key, item: entry.items[0]! } : entry))
 }
 
 /** The pull request (or issue) a run is about, drawn as its chip. */
@@ -74,6 +88,11 @@ export function runReference(run: RoutineRun): RunReference | undefined {
 }
 
 /** The task the run started, when it started one. */
+export function runTask(run: RoutineRun): { projectId: string; runId: string } | undefined {
+  return run.dest.task ?? run.dest.extra?.find((ref) => ref.task)?.task
+}
+
+/** The task's page, when the run started a task. */
 export function runTaskTo(run: RoutineRun): string | undefined {
   if (run.dest.openLabel === 'Open its task') return run.dest.to
   return run.dest.extra?.find((ref) => ref.openLabel === 'Open its task')?.to
@@ -81,11 +100,23 @@ export function runTaskTo(run: RoutineRun): string | undefined {
 
 export const isLive = (run: RoutineRun) => run.state === 'running' || run.state === 'queued'
 
-/** The row's one line: the outcome, or what the run is doing while it works. */
+const TASK_OUTCOME: Record<RoutineRun['state'], string> = {
+  done: 'Finished',
+  nothing: 'Nothing to do',
+  cancelled: 'Cancelled',
+  failed: 'Failed',
+  running: 'Working…',
+  queued: 'Queued…',
+}
+
+/**
+ * The row's one line: what the run came to, or that it is working. A task run's `text` is the
+ * task's title, so its line is the recorded result, else a word for its state.
+ */
 export function runLine(run: RoutineRun): string {
-  if (run.state === 'queued') return 'Queued…'
-  if (run.state === 'running') return run.said ? `${run.text.replace(/[.…]+$/, '')}…` : 'Working…'
-  return run.text
+  if (isLive(run)) return TASK_OUTCOME[run.state]
+  if (run.result) return run.result
+  return runTask(run) ? TASK_OUTCOME[run.state] : run.text
 }
 
 /** "6m", "40s", "1h 5m". */
@@ -158,3 +189,14 @@ export function threadPlan(times: readonly string[], runs: readonly ThreadRun[],
   })
   return steps
 }
+
+/** The run ids after the thread's last row, newest last: the chat's tail follows them (review of #2977). */
+export function trailingRunIds(steps: readonly ThreadStep[]): string[] {
+  let lastRow = -1
+  steps.forEach((step, index) => { if (step.kind === 'row') lastRow = index })
+  const after = steps.slice(lastRow + 1)
+  return after.flatMap((step) => (step.kind !== 'runs' ? [] : step.entries.flatMap((entry) => (entry.kind === 'run' ? [entry.item] : entry.items).map((item) => item.run.id))))
+}
+
+/** Midnight to midnight: the day dividers' "Today" moves on with the clock. */
+export const msUntilTomorrow = (now: Date = new Date()) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime()
