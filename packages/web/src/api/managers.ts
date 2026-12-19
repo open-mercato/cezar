@@ -292,7 +292,8 @@ export async function decideManagerAction(id: string, actionId: string, decision
 export async function proposeManagerMerge(id: string, input: { projectId: string; number: number; goalId?: string | undefined }) {
   const action = { type: 'merge-pr' as const, projectId: input.projectId, number: input.number, ...(input.goalId ? { goalId: input.goalId } : {}) }
   return unwrap(
-    await managers()[':id'].actions.$post({ param: managerParam(id), json: { action } }),
+    // The desktop shell signs the click, as for a card approval: an automatic merge needs it (#2984).
+    await managers()[':id'].actions.$post({ param: managerParam(id), json: { action } }, desktopForgeOptions()),
     managerPath(id, '/actions'),
   )
 }

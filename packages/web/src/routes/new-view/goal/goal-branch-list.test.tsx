@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   startRunNow: vi.fn(),
   proposeMerge: vi.fn(),
   mergeMode: undefined as 'off' | 'card' | 'auto' | undefined,
+  goalLoading: false,
 }))
 vi.mock('@/components/ui/toaster', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/components/ui/toaster')>()),
@@ -43,7 +44,7 @@ vi.mock('@/api/managers', async (importOriginal) => ({
 }))
 vi.mock('@/api/goals', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/goals')>()),
-  useGoalDetail: () => ({ data: mocks.mergeMode ? { goal: { effectiveMergeProposals: mocks.mergeMode } } : undefined }),
+  useGoalDetail: () => ({ data: mocks.goalLoading ? undefined : { goal: mocks.mergeMode ? { effectiveMergeProposals: mocks.mergeMode } : {} } }),
 }))
 vi.mock('@/api/queries', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/queries')>()),
@@ -74,6 +75,7 @@ beforeEach(() => {
   mocks.toast.mockReset()
   mocks.proposeMerge.mockReset().mockResolvedValue({ actionId: 'card-1', status: 'pending' })
   mocks.mergeMode = undefined
+  mocks.goalLoading = false
   mocks.getBusyTerminals.mockReset().mockResolvedValue({ runIds: [] })
 })
 afterEach(cleanup)
@@ -672,6 +674,12 @@ describe('Propose merge beside the PR chip', () => {
       'Couldn’t merge #7 automatically: Your computer is unavailable to merge this pull request. Its merge card waits in the chat.',
       expect.objectContaining({ action: expect.objectContaining({ label: 'Show' }) }),
     ))
+  })
+
+  it('hides until the goal has loaded', () => {
+    mocks.goalLoading = true
+    renderList([task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7 })], undefined, { prStatuses: new Map([['alpha#7', 'ready']]) })
+    expect(document.querySelector('[data-slot="goal-branch-propose-merge"]')).toBeNull()
   })
 
   it('hides where the goal turned merges off', () => {

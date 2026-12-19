@@ -92,7 +92,8 @@ export function GoalBranchProposeMerge({ task, status, workspaceId, goalId, onGo
   const goal = useGoalDetail(workspaceId, goalId).data?.goal
   const [sending, setSending] = useState(false)
   const number = task.prNumber
-  if (number === undefined || !canProposeMerge(status ?? entry.status ?? task.prStatus, goal?.effectiveMergeProposals)) return null
+  // Hidden until the goal loads: its Merges setting decides whether the button may show at all.
+  if (number === undefined || !goal || !canProposeMerge(status ?? entry.status ?? task.prStatus, goal.effectiveMergeProposals)) return null
   const propose = async () => {
     setSending(true)
     try {
