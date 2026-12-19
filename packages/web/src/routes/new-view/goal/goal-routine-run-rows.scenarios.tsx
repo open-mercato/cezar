@@ -30,7 +30,7 @@ const nothing = (id: string, when: string) => run(REVIEW, id, when, { state: 'no
 const THREAD: Array<{ at: string; mine: boolean; text: string }> = [
   { at: at('18:31', 1), mine: true, text: 'Please keep reviewing new PRs every 15 minutes and queue the ones that pass.' },
   { at: at('18:33', 1), mine: false, text: 'Done. Self-review PRs now runs every 15 minutes, and Merge when green merges a queued PR once CI passes.' },
-  { at: at('12:40'), mine: true, text: 'Why did #4131 fail?' },
+  { at: at('12:40'), mine: true, text: 'Why did PR 4131 fail?' },
   { at: at('12:41'), mine: false, text: 'The integration job hung on a flaky upload test. I re-ran CI; the next review run picks it up once it is green.' },
 ]
 

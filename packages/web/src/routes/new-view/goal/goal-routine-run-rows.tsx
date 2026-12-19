@@ -223,7 +223,7 @@ export function GoalRoutineRunRows({ entries, context }: { entries: readonly Run
 /** "Yesterday", "Today": where the thread crosses into a new day. */
 export function DayDivider({ label }: { label: string }) {
   return (
-    <div data-slot="goal-day-divider" role="separator" aria-label={label} className="flex items-center gap-3 text-xs uppercase tracking-wide text-soft-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">
+    <div data-slot="goal-day-divider" role="separator" aria-label={label} className="flex items-center gap-3 eyebrow text-soft-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">
       {label}
     </div>
   )
