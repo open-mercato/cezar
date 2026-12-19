@@ -45,18 +45,18 @@ describe('phone Questions', () => {
   })
 
   it('opens a goal-keyed card in its own goal even before the goal summary projects it, once (item-cfec0d)', () => {
-    const quick = goal('quick-tasks', { attention: { unread: false, tasks: [], pullRequests: [], decisions: [],
+    const footerGoal = goal('print-run', { attention: { unread: false, tasks: [], pullRequests: [], decisions: [],
       openCards: { questions: 1, approvals: 0, messageIds: ['footer'] } } })
-    const footer: QuestionItem = { ...question('footer'), key: 'm:m:footer:quick-tasks', goalId: 'quick-tasks', goalTitle: 'Quick tasks' }
+    const footer: QuestionItem = { ...question('footer'), key: 'm:m:footer:print-run', goalId: 'print-run', goalTitle: 'Print run' }
     const rollout: QuestionItem = { ...question('rollout'), key: 'm:m:rollout:paper', goalId: 'paper' }
-    expect(phoneQuestions(workspace, [quick, goal('paper')], [], [footer, rollout]))
+    expect(phoneQuestions(workspace, [footerGoal, goal('paper')], [], [footer, rollout]))
       .toEqual([
-        { id: footer.key, goalId: 'quick-tasks', href: '/ws/m/goals/quick-tasks#decision-footer' },
+        { id: footer.key, goalId: 'print-run', href: '/ws/m/goals/print-run#decision-footer' },
         { id: rollout.key, goalId: 'paper', href: '/ws/m/goals/paper#decision-rollout' },
       ])
     // Without an inbox read the attention row and the goal projection name one card, not two.
-    const row: AttentionItem = { ...ambient('question'), key: `question:${footer.key}`, questionKey: footer.key, goalId: 'quick-tasks' }
-    expect(phoneQuestions(workspace, [quick], [row], undefined).map((card) => card.id)).toEqual([footer.key])
+    const row: AttentionItem = { ...ambient('question'), key: `question:${footer.key}`, questionKey: footer.key, goalId: 'print-run' }
+    expect(phoneQuestions(workspace, [footerGoal], [row], undefined).map((card) => card.id)).toEqual([footer.key])
   })
 
   it('rejects settled cards, closed task relays and questions outside the workspace', () => {

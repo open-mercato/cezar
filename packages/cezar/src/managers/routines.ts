@@ -879,7 +879,7 @@ export function resolveGoalTasks(
   for (const ref of goalRunRefs(goal, routineTasks)) {
     const key = `${ref.projectId}/${ref.runId}`;
     const isOwn = ownByProject.get(ref.projectId)?.has(ref.runId) ?? false;
-    // Never leak a task filed under another goal (or Quick tasks) via a routine.
+    // Never leak a task filed under another goal via a routine.
     if (!isOwn && otherGoalTasks?.has(key)) continue;
     const runs = runsByProject.get(ref.projectId);
     const run = runs?.get(ref.runId);

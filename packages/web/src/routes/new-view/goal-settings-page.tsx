@@ -41,7 +41,6 @@ import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import {
-  isQuickTasksGoal,
   type GoalAutonomySetting,
   type GoalKind,
   type GoalMergeProposalsSetting,
@@ -527,18 +526,16 @@ function GoalSettingsBody({
                 <PauseIcon className="size-3.5" aria-hidden="true" />
                 Pause
               </Button>
-              {isQuickTasksGoal(goal) ? null : (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={lifecycleMutation.isPending}
-                  onClick={() => lifecycleMutation.mutate('done')}
-                >
-                  <CheckIcon className="size-3.5" aria-hidden="true" />
-                  Mark done
-                </Button>
-              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={lifecycleMutation.isPending}
+                onClick={() => lifecycleMutation.mutate('done')}
+              >
+                <CheckIcon className="size-3.5" aria-hidden="true" />
+                Mark done
+              </Button>
             </>
           ) : (
             <Button
@@ -552,18 +549,16 @@ function GoalSettingsBody({
               Reopen this goal
             </Button>
           )}
-          {isQuickTasksGoal(goal) ? null : (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="ml-auto text-danger hover:text-danger"
-              onClick={() => setDeleteOpen(true)}
-            >
-              <Trash2Icon className="size-3.5" aria-hidden="true" />
-              Delete…
-            </Button>
-          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="ml-auto text-danger hover:text-danger"
+            onClick={() => setDeleteOpen(true)}
+          >
+            <Trash2Icon className="size-3.5" aria-hidden="true" />
+            Delete…
+          </Button>
         </div>
       </PopoverSection>
 

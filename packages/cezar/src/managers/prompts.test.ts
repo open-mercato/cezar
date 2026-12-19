@@ -230,20 +230,21 @@ describe('goal branches (spec 2026-12-17-goal-checklist-removal)', () => {
   });
 });
 
-describe('Quick tasks guidance (item-3ce5f2)', () => {
-  it('files a single small request in Quick tasks and keeps new goals for multi-part work', () => {
+describe('filing new work (no catch-all goal)', () => {
+  it('files work in an existing goal only when clearly its work, else in a new goal, small ones included', () => {
     const prompt = managerSystemPrompt(manager(''), []);
-    expect(prompt).toContain('A single small, one-off request that is not part of a goal\'s work goes in Quick tasks (--goal quick-tasks)');
-    expect(prompt).toContain('a new goal is only for multi-part work');
+    expect(prompt).not.toMatch(/quick tasks/i);
+    expect(prompt).toContain('New work that is not clearly an existing goal\'s gets a new goal: a small, one-off request gets a small one (--kind once) with its one task.');
+    expect(prompt).toContain('otherwise in a new goal you create (goal create, then task create --goal <new id> --attach-last-user-message); a small one-off request gets a small goal (--kind once), never a catch-all goal.');
+    expect(prompt).toContain('else a review goal, else a new goal, and runs');
   });
 
-  it('never offers to complete the Quick tasks goal itself', () => {
+  it('offers to complete any open goal', () => {
     const base: Goal = {
       id: 'quick-tasks', managerId: 'm', title: 'Quick tasks', kind: 'ongoing', status: 'active', taskRefs: [], routineRefs: [],
       createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
     };
-    expect(goalChatPrompt(base, 'Fix the typo')).not.toContain('goal propose-completion');
-    expect(goalChatPrompt({ ...base, id: 'ship', title: 'Ship' }, 'Fix the typo')).toContain('goal propose-completion');
+    expect(goalChatPrompt(base, 'Fix the typo')).toContain('goal propose-completion');
   });
 });
 

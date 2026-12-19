@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { QUICK_TASKS_GOAL, type Goal, type Manager } from '@open-mercato/cezar-contract';
+import type { Goal, Manager } from '@open-mercato/cezar-contract';
 
 import { routeSay, type SayWorkspace } from './say-route.ts';
 
@@ -14,7 +14,6 @@ const ws = (m: Manager, goals: Goal[] = [], lastUsedAt = AT): SayWorkspace => ({
 
 const shop = ws(manager('shop', 'Storefront', { projects: ['shop-web'] }), [
   goal('shop', 'checkout', 'Ship checkout redesign'),
-  goal('shop', 'quick-tasks', QUICK_TASKS_GOAL.title),
 ], '2026-12-03T10:00:00.000Z');
 const notes = ws(manager('notes', 'Notes app', { projects: ['notes'] }), [
   goal('notes', 'empty', 'Friendlier empty states'),

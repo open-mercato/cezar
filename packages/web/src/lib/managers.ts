@@ -175,11 +175,12 @@ const short = (title: string) => (title.length > 34 ? `${title.slice(0, 33).trim
 /** The reply line's question (prototype `wcProposal`). */
 export function goalProposalQuestion(action: GoalProposal): string {
   const goal = action.goalTitle ?? 'that goal'
-  if (action.failure) return action.proposalKind === 'add-to-goal' ? `Add this failure to “${goal}”?` : 'Investigate this failure as a quick task?'
+  if (action.failure) return action.proposalKind === 'add-to-goal' ? `Add this failure to “${goal}”?` : 'Investigate this failure in a new goal?'
   switch (action.proposalKind) {
     case 'add-to-goal': return `Add this to “${goal}”?`
     case 'new-goal': return `Start a goal: “${action.title}”?`
-    case 'quick-task': return `Start “${action.title}” as a quick task?`
+    // Only on cards from before Quick tasks was removed.
+    case 'quick-task': return `Start “${action.title}” in a small goal of its own?`
     case 'complete-goal': return `Mark “${goal}” as done?`
     case 'close-goal': return `Close “${goal}”?`
     case 'pass-to-goal': return `Pass this to “${goal}”?`
@@ -204,13 +205,13 @@ export function goalProposalOptions(action: GoalProposal): { pick: GoalProposalP
   const addTo = goal ? [{ pick: 'add-to-goal' as const, label: `Add to “${goal}”` }] : []
   if (action.failure) {
     return action.proposalKind === 'add-to-goal'
-      ? [{ pick: 'add-to-goal', label: `Add it to “${goal ?? 'that goal'}”` }, { pick: 'quick-task', label: 'Investigate as a quick task' }, { pick: 'keep', label: 'Ignore it' }]
-      : [{ pick: 'quick-task', label: 'Investigate it' }, { pick: 'new-goal', label: 'Start a goal for it' }, { pick: 'keep', label: 'Ignore it' }]
+      ? [{ pick: 'add-to-goal', label: `Add it to “${goal ?? 'that goal'}”` }, { pick: 'new-goal', label: 'Investigate it in a new goal' }, { pick: 'keep', label: 'Ignore it' }]
+      : [{ pick: 'new-goal', label: 'Investigate it in a new goal' }, { pick: 'keep', label: 'Ignore it' }]
   }
   switch (action.proposalKind) {
-    case 'add-to-goal': return [...addTo, { pick: 'quick-task', label: 'Make it a quick task' }, { pick: 'new-goal', label: 'Start a new goal' }]
-    case 'new-goal': return [{ pick: 'new-goal', label: 'Start the goal and track it' }, ...addTo, { pick: 'quick-task', label: 'Just a quick task' }]
-    case 'quick-task': return [{ pick: 'quick-task', label: 'Start the quick task' }, ...addTo, { pick: 'new-goal', label: 'Make it a goal' }]
+    case 'add-to-goal': return [...addTo, { pick: 'new-goal', label: 'Start a new goal' }]
+    case 'new-goal': return [{ pick: 'new-goal', label: 'Start the goal and track it' }, ...addTo]
+    case 'quick-task': return [{ pick: 'quick-task', label: 'Start it in a small goal' }, ...addTo, { pick: 'new-goal', label: 'Make it a goal' }]
     case 'complete-goal': return [{ pick: 'complete-goal', label: 'Mark it done' }, { pick: 'keep', label: 'Keep it open' }]
     case 'close-goal': return [{ pick: 'close-goal', label: 'Close it' }, { pick: 'pause-goal', label: 'Pause it instead' }, { pick: 'keep', label: 'Keep it going' }]
     case 'pass-to-goal': return [{ pick: 'pass-to-goal', label: 'Pass it on' }, { pick: 'add-to-goal', label: 'Make it a separate task' }, { pick: 'new-goal', label: 'Start a new goal' }]

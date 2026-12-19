@@ -49,7 +49,7 @@ const named = (title: string) => `“${title}”`
 /**
  * The say line's chips, from the workspace's own state (prototype `SAY_EX`: a question about a goal,
  * a routine, upkeep in a repository). A workspace with no goals yet gets none: nothing to point at.
- * `skip` names goals that are not the user's own (the Quick tasks catch-all).
+ * `skip` names goals to leave out.
  */
 export function saySuggestions(goals: readonly SuggestionGoal[], projects: readonly SayProject[], skip: readonly string[] = []): string[] {
   const live = goals.filter((goal) => goal.status !== 'done' && !skip.includes(goal.title))

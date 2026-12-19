@@ -161,30 +161,21 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it('gives every workspace one pinned Quick tasks goal on load, and refuses to delete or finish it (item-3ce5f2)', async () => {
+  it('lists no catch-all goal, and any goal can be finished or deleted', async () => {
     const first = await jsonReq('/workspace/managers/m1/goals');
     expect(first.status).toBe(200);
-    const quick = (first.body.goals as Array<{ id: string; title: string; kind: string; status: string }>).filter((goal) => goal.title === 'Quick tasks');
-    expect(quick).toEqual([expect.objectContaining({ id: 'quick-tasks', kind: 'ongoing', status: 'active' })]);
-    const again = await jsonReq('/workspace/managers/m1/goals');
-    expect((again.body.goals as unknown[]).length).toBe(1);
+    expect(first.body.goals).toEqual([]);
 
-    const deleted = await jsonReq('/workspace/managers/m1/goals/quick-tasks', { method: 'DELETE' });
-    expect(deleted.status).toBe(409);
-    const done = await jsonReq('/workspace/managers/m1/goals/quick-tasks/done', { method: 'POST', body: {} });
-    expect(done.status).toBe(409);
-    expect(goalsStore.get('m1', 'quick-tasks')?.status).toBe('active');
+    const small = goalsStore.create('m1', { title: 'Bump the footer year', kind: 'once' }, '2026-12-01T12:00:00.000Z');
+    expect((await jsonReq(`/workspace/managers/m1/goals/${small.id}/done`, { method: 'POST', body: {} })).status).toBe(200);
+    expect((await jsonReq(`/workspace/managers/m1/goals/${small.id}`, { method: 'DELETE' })).status).toBe(200);
+    expect(goalsStore.get('m1', small.id)).toBeUndefined();
   });
 
-  it('reuses an existing workspace’s hand-made Quick tasks goal on load instead of adding a second', async () => {
-    goalsStore.create('m1', { title: 'Quick tasks' }, '2026-12-01T12:00:00.000Z');
-    const suffixed = goalsStore.create('m1', { title: 'Quick tasks' }, '2026-12-01T12:00:00.000Z');
-    goalsStore.remove('m1', 'quick-tasks');
-    expect(suffixed.id).toMatch(/^quick-tasks-/);
-    const listed = await jsonReq('/workspace/managers/m1/goals');
-    const quick = (listed.body.goals as Array<{ id: string; title: string }>).filter((goal) => goal.title === 'Quick tasks');
-    expect(quick.map((goal) => goal.id)).toEqual([suffixed.id]);
-    expect((await jsonReq(`/workspace/managers/m1/goals/${suffixed.id}`, { method: 'DELETE' })).status).toBe(409);
+  it('a Move to the old Quick tasks id is an unknown goal, not a new one', async () => {
+    const moved = await jsonReq('/workspace/managers/m1/goals/quick-tasks/tasks', { method: 'POST', body: { projectId: 'p1', runId: 'moved' } });
+    expect(moved.status).toBe(404);
+    expect(goalsStore.list('m1')).toEqual([]);
   });
 
   it('projects only open cards for the scoped chat in both goal reads', async () => {
@@ -401,10 +392,6 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(
       (await jsonReq(`/workspace/managers/m1/goals/${goal.id}/tasks`, { method: 'POST', body: { projectId: 'p1', runId: 'r1' } })).status,
     ).toBe(200);
-    // A Move to Quick tasks before it exists makes it and moves the task there (item-a7bf0f).
-    const quick = await jsonReq(`/workspace/managers/m1/goals/quick-tasks/tasks`, { method: 'POST', body: { projectId: 'p1', runId: 'moved' } });
-    expect(quick.status).toBe(200);
-    expect(quick.body.goal).toMatchObject({ id: 'quick-tasks', title: 'Quick tasks', taskRefs: [{ projectId: 'p1', runId: 'moved' }] });
     expect(
       (await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines`, { method: 'POST', body: { kind: 'manager-job', jobId: 'j1' } })).status,
     ).toBe(200);
@@ -627,7 +614,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
       makeBranchRun('task-a'),
       makeBranchRun('child-a', { pullRequestUrl: undefined, dispatch: { rootRunId: 'task-a', parentRunId: 'task-a' } }),
       makeBranchRun('task-b'),
-      makeBranchRun('task-quick'),
+      makeBranchRun('task-small'),
       makeBranchRun('task-unfiled'),
     ];
     app = goalsRoutinesRoutes({
@@ -642,10 +629,10 @@ describe('goalsRoutinesRoutes HTTP API', () => {
 
     const goalA = goalsStore.create('m1', { title: 'Example goal A' }, at);
     const goalB = goalsStore.create('m1', { title: 'Example goal B' }, at);
-    const quick = goalsStore.create('m1', { title: 'Quick tasks' }, at);
+    const small = goalsStore.create('m1', { title: 'Example small goal' }, at);
     goalsStore.linkTask('m1', goalA.id, { projectId: 'p1', runId: 'task-a' }, at);
     goalsStore.linkTask('m1', goalB.id, { projectId: 'p1', runId: 'task-b' }, at);
-    goalsStore.linkTask('m1', quick.id, { projectId: 'p1', runId: 'task-quick' }, at);
+    goalsStore.linkTask('m1', small.id, { projectId: 'p1', runId: 'task-small' }, at);
     goalsStore.linkTask('m1', goalA.id, { projectId: 'p1', runId: 'child-a' }, at);
 
     const detailA = goalDetailResponseSchema.parse((await jsonReq(`/workspace/managers/m1/goals/${goalA.id}`)).body);
