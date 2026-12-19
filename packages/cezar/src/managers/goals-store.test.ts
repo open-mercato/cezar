@@ -1,9 +1,22 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routineIdOf } from '@open-mercato/cezar-contract';
 import { GoalsStore } from './goals-store.ts';
+
+/** Makes every goals.json write throw, as a read-only home does. */
+const failGoalWrites = vi.hoisted(() => ({ on: false }));
+vi.mock('../workspace/config.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../workspace/config.ts')>();
+  return {
+    ...actual,
+    atomicWriteJsonSync: (path: string, value: unknown) => {
+      if (failGoalWrites.on && path.endsWith('goals.json')) throw new Error('EROFS: read-only file system');
+      return actual.atomicWriteJsonSync(path, value);
+    },
+  };
+});
 import { memoryResponse, readMemory, setMemoryEntry, writeMemory } from './memory.ts';
 
 describe('GoalsStore', () => {
@@ -38,40 +51,110 @@ describe('GoalsStore', () => {
     expect(changed).toHaveLength(5);
   });
 
-  describe('ensureQuickTasks (item-3ce5f2)', () => {
+  describe('retiring the old Quick tasks goal', () => {
     const at = '2026-12-04T10:00:00Z';
+    const legacy = (id: string, title: string, extra: Record<string, unknown> = {}) => ({
+      id, managerId: 'm1', title, kind: 'ongoing', status: 'active', taskRefs: [], routineRefs: [], createdAt: at, updatedAt: at, ...extra,
+    });
+    const writeLegacy = (goals: unknown[]) => {
+      mkdirSync(join(home, 'managers', 'm1'), { recursive: true });
+      writeFileSync(join(home, 'managers', 'm1', 'goals.json'), JSON.stringify({ version: 1, goals }));
+    };
 
-    it('creates the pinned goal on an empty workspace, and a second ensure writes nothing', () => {
-      const changed: string[] = [];
-      const watched = new GoalsStore(() => {}, (managerId) => changed.push(managerId));
-      const quick = watched.ensureQuickTasks('m1', at);
-      expect(quick).toMatchObject({ id: 'quick-tasks', title: 'Quick tasks', kind: 'ongoing', status: 'active', purpose: 'Small one-off tasks you asked for.' });
-      expect(watched.list('m1')).toHaveLength(1);
-      expect(changed).toEqual(['m1']);
-      expect(watched.ensureQuickTasks('m1', '2026-12-04T11:00:00Z')).toEqual(quick);
-      expect(watched.list('m1')).toHaveLength(1);
-      expect(changed).toEqual(['m1']);
+    it('drops it once, leaving its tasks and routines unfiled and keeping its chat on disk', () => {
+      writeLegacy([
+        legacy('quick-tasks', 'Quick tasks', {
+          taskRefs: [{ projectId: 'p1', runId: 'r1', linkedAt: at }],
+          routineRefs: [{ kind: 'manager-job', jobId: 'j1', linkedAt: at }],
+        }),
+        legacy('ship-it', 'Ship it', { kind: 'once' }),
+      ]);
+      const chatDir = join(home, 'managers', 'm1', 'goals', 'quick-tasks');
+      mkdirSync(chatDir, { recursive: true });
+      writeFileSync(join(chatDir, 'chat.ndjson'), '');
+
+      expect(store.list('m1').map((goal) => goal.id)).toEqual(['ship-it']);
+      expect(existsSync(chatDir)).toBe(false);
+      expect(readdirSync(join(home, 'managers', 'm1', 'goals')).some((name) => name.startsWith('quick-tasks.retired-'))).toBe(true);
+      expect(JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8')).quickTasksRetired).toBe(true);
     });
 
-    it('reuses a hand-made Quick tasks goal with a suffixed id instead of adding another', () => {
-      store.create('m1', { title: 'Quick tasks' }, at);
-      store.create('m1', { title: 'Quick tasks' }, at);
-      const existing = store.list('m1').find((goal) => goal.id !== 'quick-tasks')!;
-      store.remove('m1', 'quick-tasks');
-      expect(store.ensureQuickTasks('m1', at).id).toBe(existing.id);
-      expect(store.list('m1').filter((goal) => goal.title === 'Quick tasks')).toHaveLength(1);
+    it('retires one titled Quick tasks from before the id was pinned', () => {
+      writeLegacy([legacy('quick-tasks-2', 'Quick tasks'), legacy('ship-it', 'Ship it')]);
+      expect(store.list('m1').map((goal) => goal.id)).toEqual(['ship-it']);
     });
 
-    it('reuses the pinned id whatever its title, and reopens a done or paused one', () => {
-      const made = store.create('m1', { title: 'Quick tasks', kind: 'ongoing' }, at);
+    it('retires it when the first touch after upgrade is a write', () => {
+      writeLegacy([legacy('quick-tasks', 'Quick tasks'), legacy('ship-it', 'Ship it')]);
+      store.create('m1', { title: 'Bump the footer year', kind: 'once' }, at);
+      const file = JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8'));
+      expect(file.goals.map((goal: { id: string }) => goal.id)).toEqual(['ship-it', 'bump-the-footer-year']);
+      expect(file.quickTasksRetired).toBe(true);
+    });
+
+    it('keeps the goal and its chat, unstamped, when its chat cannot be moved aside, and retires it later', () => {
+      writeLegacy([legacy('quick-tasks', 'Quick tasks'), legacy('ship-it', 'Ship it')]);
+      const goalsDir = join(home, 'managers', 'm1', 'goals');
+      const chatDir = join(goalsDir, 'quick-tasks');
+      mkdirSync(chatDir, { recursive: true });
+      writeFileSync(join(chatDir, 'chat.ndjson'), '');
+      // A non-empty directory already at the target name makes the rename fail.
+      vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+      const blocker = join(goalsDir, 'quick-tasks.retired-1700000000000');
+      mkdirSync(blocker, { recursive: true });
+      writeFileSync(join(blocker, 'keep'), '');
+      const warn = vi.fn();
+      const failing = new GoalsStore(warn);
+
+      expect(failing.list('m1').map((goal) => goal.id)).toEqual(['quick-tasks', 'ship-it']);
+      failing.create('m1', { title: 'Bump the footer year' }, at);
+      const file = JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8'));
+      expect(file.quickTasksRetired).toBeUndefined();
+      expect(file.goals.map((goal: { id: string }) => goal.id)).toContain('quick-tasks');
+      expect(existsSync(join(chatDir, 'chat.ndjson'))).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not retire the Quick tasks goal'));
+
+      vi.mocked(Date.now).mockReturnValue(1_700_000_000_001);
+      expect(new GoalsStore(() => {}).list('m1').map((goal) => goal.id)).toEqual(['ship-it', 'bump-the-footer-year']);
+      expect(existsSync(chatDir)).toBe(false);
+      expect(JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8')).quickTasksRetired).toBe(true);
+      vi.restoreAllMocks();
+    });
+
+    it('stops retrying on reads when goals.json cannot be written, and the next write finishes it', () => {
+      writeLegacy([legacy('quick-tasks', 'Quick tasks'), legacy('ship-it', 'Ship it')]);
+      const chatDir = join(home, 'managers', 'm1', 'goals', 'quick-tasks');
+      mkdirSync(chatDir, { recursive: true });
+      const warn = vi.fn();
+      const readOnly = new GoalsStore(warn);
+      const mutate = vi.spyOn(readOnly, 'mutate');
+      failGoalWrites.on = true;
+      try {
+        expect(readOnly.list('m1').map((goal) => goal.id)).toEqual(['quick-tasks', 'ship-it']);
+        expect(readOnly.list('m1').map((goal) => goal.id)).toEqual(['quick-tasks', 'ship-it']);
+        expect(mutate).toHaveBeenCalledTimes(1);
+        expect(existsSync(chatDir)).toBe(false);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not retire the Quick tasks goal'));
+      } finally {
+        failGoalWrites.on = false;
+      }
+      readOnly.create('m1', { title: 'Bump the footer year' }, at);
+      const file = JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8'));
+      expect(file.goals.map((goal: { id: string }) => goal.id)).toEqual(['ship-it', 'bump-the-footer-year']);
+      expect(file.quickTasksRetired).toBe(true);
+    });
+
+    it('never gives a new goal the id of a goal directory left on disk', () => {
+      store.create('m1', { title: 'Ship it' }, at);
+      mkdirSync(join(home, 'managers', 'm1', 'goals', 'quick-tasks'), { recursive: true });
+      expect(store.create('m1', { title: 'Quick tasks' }, at).id).not.toBe('quick-tasks');
+    });
+
+    it('never touches a goal of that name made after the change', () => {
+      store.create('m1', { title: 'Ship it' }, at);
+      const made = store.create('m1', { title: 'Quick tasks' }, at);
       expect(made.id).toBe('quick-tasks');
-      store.setLifecycle('m1', made.id, 'done', at);
-      const reopened = store.ensureQuickTasks('m1', '2026-12-04T12:00:00Z');
-      expect(reopened).toMatchObject({ id: 'quick-tasks', status: 'active', updatedAt: '2026-12-04T12:00:00Z' });
-      expect(reopened.doneAt).toBeUndefined();
-      store.setLifecycle('m1', made.id, 'paused', at);
-      expect(store.ensureQuickTasks('m1', at).status).toBe('active');
-      expect(store.list('m1')).toHaveLength(1);
+      expect(new GoalsStore(() => {}).list('m1').map((goal) => goal.id)).toEqual(['ship-it', 'quick-tasks']);
     });
   });
 

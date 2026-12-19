@@ -38,7 +38,7 @@ import {
   automationStateFileSchema,
 } from '../automations/types.ts';
 import { AutomationConversionStore } from '../automations/conversion-store.ts';
-import { computeAutomationCost } from '../automations/conversion-signals.ts';
+import { computeAutomationCost, computeManagerJobCost } from '../automations/conversion-signals.ts';
 import { inspectScriptFile } from '../automations/conversion-script-file.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import { jobIsScheduled, scheduledJobBase, scheduledJobDueAt } from './job-schedule.ts';
@@ -511,6 +511,10 @@ export function buildWorkspaceRoutines(params: {
   const runsByProject = latestEnabledOnly ? undefined
     : new Map(projects.map((project) => [project.projectId, new Map(project.runs.map((run) => [run.id, run]))]));
 
+  const jobTaskRuns = new Map(projects.map((project) => [project.projectId, project.runs] as const));
+  const jobTaskRun = (projectId: string, runId: string): RunRecord | undefined =>
+    runsByProject?.get(projectId)?.get(runId) ?? jobTaskRuns.get(projectId)?.find((run) => run.id === runId);
+
   // 1. Manager jobs
   for (const job of manager.jobs) {
     if (latestEnabledOnly && !job.enabled) continue;
@@ -581,6 +585,33 @@ export function buildWorkspaceRoutines(params: {
             : Math.max(nowMs, activeSince ? activeSince + every : 0)).toISOString()
         : undefined;
 
+    const jobCost = computeManagerJobCost({
+      jobId: job.id,
+      runs: jobMessages.map((msg) => ({
+        id: msg.id,
+        at: msg.at,
+        text: msg.text,
+        ...(msg.error ? { error: msg.error } : {}),
+        ...(msg.streaming ? { streaming: true } : {}),
+        ...(msg.tokensUsed !== undefined ? { tokensUsed: msg.tokensUsed } : {}),
+        commands: msg.commands ?? [],
+        startedTasks: (msg.jobStartedTasks ?? []).map((ref) => {
+          const run = jobTaskRun(ref.projectId, ref.runId);
+          return { key: `${ref.projectId}/${ref.runId}`, ...(run ? { run } : {}) };
+        }),
+      })),
+      now: nowMs,
+      timeZone: localTimeZone(),
+    });
+    const jobConversion: RoutineConversionSummary = {
+      status: 'idle',
+      tokensThisWeek: jobCost.tokensThisWeek,
+      tokensPerRun: jobCost.tokensPerRun,
+      nothingShare: jobCost.nothingShare,
+      signal: jobCost.signal,
+      ...(jobCost.estimated ? { estimated: true } : {}),
+    };
+
     const routine: Routine = {
       id,
       source: { kind: 'manager-job', managerId: manager.id, jobId: job.id },
@@ -598,6 +629,7 @@ export function buildWorkspaceRoutines(params: {
       ...(job.lastRunAt !== undefined ? { lastRunAt: job.lastRunAt } : {}),
       runs: listedRuns(allRuns),
       week: weekWithResults(allRuns, nowMs, results),
+      conversion: jobConversion,
     };
     routines.push(routine);
     onRuns?.(routine, allRuns);
@@ -879,7 +911,7 @@ export function resolveGoalTasks(
   for (const ref of goalRunRefs(goal, routineTasks)) {
     const key = `${ref.projectId}/${ref.runId}`;
     const isOwn = ownByProject.get(ref.projectId)?.has(ref.runId) ?? false;
-    // Never leak a task filed under another goal (or Quick tasks) via a routine.
+    // Never leak a task filed under another goal via a routine.
     if (!isOwn && otherGoalTasks?.has(key)) continue;
     const runs = runsByProject.get(ref.projectId);
     const run = runs?.get(ref.runId);

@@ -6,7 +6,7 @@ import type { AutomationConversionProposal } from '@open-mercato/cezar-contract'
 import type { RunRecord } from '../runs/store.ts';
 import type { AutomationDefinition, AutomationLogRecord } from './types.ts';
 import { AutomationConversionStore } from './conversion-store.ts';
-import { computeAutomationCost, extractRunCommands, SIGNAL_MIN_TOKENS_PER_WEEK } from './conversion-signals.ts';
+import { collectRunCommands, computeAutomationCost, computeManagerJobCost, extractRunCommands, SIGNAL_MIN_TOKENS_PER_WEEK } from './conversion-signals.ts';
 import { buildConverterPrompt } from './conversion-prompt.ts';
 import { prepareEnv } from './prepare.ts';
 
@@ -233,6 +233,127 @@ describe('computeAutomationCost', () => {
     const cost2 = computeAutomationCost({ definition: def, logs, runs, commandsByRunId: mechCmds, now, timeZone: 'UTC' });
     expect(cost2.signal?.kind).toBe('mechanical-outcome');
   });
+
+  it('fires a high-cost signal for an expensive routine that acts on every run', () => {
+    const def = baseDefinition({ schedule: { type: 'hours', every: 1 } });
+    const runs: RunRecord[] = [];
+    const logs: AutomationLogRecord[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      const ts = new Date(now - (i + 1) * 60 * 60_000).toISOString();
+      runs.push(makeRun(`h${i}`, 2_400_000, `Opened PR ${i}`, ts));
+      logs.push(makeLog(i + 1, ts, `h${i}`));
+    }
+    const cost = computeAutomationCost({ definition: def, logs, runs, commandsByRunId: new Map(), now, timeZone: 'UTC' });
+    expect(cost.nothingShare).toBe(0);
+    expect(cost.signal).toEqual({ kind: 'high-cost', reason: 'Uses about 24 M tokens a week.' });
+
+    // A rarely-run but heavy routine is caught by the per-run bound.
+    const sparse = computeAutomationCost({
+      definition: def,
+      logs: logs.slice(0, 2).map((l, i) => ({ ...l, ts: new Date(now - (i + 8) * 24 * 60 * 60_000).toISOString() })),
+      runs: runs.slice(0, 2).map((r) => ({ ...r, tokensUsed: 400_000 })),
+      now,
+      timeZone: 'UTC',
+    });
+    expect(sparse.signal?.kind).toBe('high-cost');
+    expect(sparse.signal?.reason).toBe('Uses about 400 k tokens a run.');
+  });
+
+  it('collects commands from workflow step child runs so signals 2 and 3 fire', () => {
+    const root = (id: string, ts: string) => makeRun(id, 30_000, `Opened PR ${id}`, ts);
+    const child = (id: string, parent: string, ts: string) =>
+      ({ ...makeRun(id, 0, 'step', ts), title: 'collect', dispatch: { rootRunId: parent, parentRunId: parent, kind: 'implement' } }) as unknown as RunRecord;
+    const ts = ['2026-12-15T03:00:00.000Z', '2026-12-16T03:00:00.000Z', '2026-12-17T03:00:00.000Z'];
+    const runs = ts.flatMap((t, i) => [root(`w${i}`, t), child(`w${i}-a`, `w${i}`, t), child(`w${i}-b`, `w${i}`, t)]);
+    const events = new Map<string, any[]>();
+    for (let i = 0; i < 3; i += 1) {
+      // Root has no tool calls of its own; one child is linked via step-start, one only via dispatch.
+      events.set(`w${i}`, [{ type: 'step-start', stepId: 'gather', name: 'Gather', childRunId: `w${i}-a` }]);
+      events.set(`w${i}-a`, [{ type: 'tool-call', tool: 'Bash', input: { command: 'gh pr list --json number' } }]);
+      events.set(`w${i}-b`, [{ type: 'tool-call', tool: 'Bash', input: { command: 'gh pr comment 1 --body ok' } }]);
+    }
+    const source = { readEvents: (id: string) => events.get(id) ?? [], listRuns: () => runs };
+    const collected = collectRunCommands(source as any, 'w0');
+    expect(collected.rootCommands).toEqual([]);
+    expect(collected.commands).toEqual(['gh pr list --json number', 'gh pr comment 1 --body ok']);
+    expect(collected.steps.map((s) => s.label)).toEqual(['Gather', 'collect']);
+    expect(collectRunCommands(source as any, 'w0', 1).commands).toEqual(['gh pr list --json number']);
+
+    const commandsByRunId = new Map(ts.map((_, i) => [`w${i}`, collectRunCommands(source as any, `w${i}`).commands]));
+    const logs = ts.map((t, i) => makeLog(i + 1, t, `w${i}`));
+    const cost = computeAutomationCost({ definition: baseDefinition(), logs, runs, commandsByRunId, now, timeZone: 'UTC' });
+    expect(cost.signal?.kind).toBe('repeated-collection');
+
+    // Mechanical outcome: the same non-read-only commands, again only in the child runs.
+    for (let i = 0; i < 3; i += 1) {
+      events.set(`w${i}-a`, [{ type: 'tool-call', tool: 'Bash', input: { command: 'custom-sync --apply' } }]);
+      events.set(`w${i}-b`, [{ type: 'tool-call', tool: 'Bash', input: { command: 'notify-team --channel ops' } }]);
+    }
+    const mech = new Map(ts.map((_, i) => [`w${i}`, collectRunCommands(source as any, `w${i}`).commands]));
+    expect(mech.get('w1')).toEqual(['custom-sync --apply', 'notify-team --channel ops']);
+    const cost2 = computeAutomationCost({ definition: baseDefinition(), logs, runs, commandsByRunId: mech, now, timeZone: 'UTC' });
+    expect(cost2.signal?.kind).toBe('mechanical-outcome');
+  });
+});
+
+describe('computeManagerJobCost', () => {
+  const now = Date.parse('2026-12-18T12:00:00.000Z');
+  const day = (n: number) => new Date(now - n * 24 * 60 * 60_000).toISOString();
+
+  it('counts each job turn’s own tokens plus its started tasks once, and fires high-cost', () => {
+    const task = makeRun('task-1', 900_000, 'Opened PR', day(1));
+    const cost = computeManagerJobCost({
+      jobId: 'job-1',
+      now,
+      timeZone: 'UTC',
+      runs: [1, 2, 3, 4, 5, 6].map((n) => ({
+        id: `m${n}`,
+        at: day(n),
+        text: `Reviewed ${n} PRs and left comments.`,
+        tokensUsed: 300_000,
+        // The same task listed twice is counted once.
+        startedTasks: n <= 2 ? [{ key: 'proj-1/task-1', run: task }] : [],
+      })),
+    });
+    expect(cost.tokensThisWeek).toBe(6 * 300_000 + 900_000);
+    expect(cost.tokensPerRun).toBe(Math.round((6 * 300_000 + 900_000) / 6));
+    expect(cost.nothingShare).toBe(0);
+    expect(cost.signal).toEqual({ kind: 'high-cost', reason: 'Uses about 2.7 M tokens a week.' });
+    expect(cost.estimated).toBe(false);
+  });
+
+  it('flags turns recorded without tokens as estimated and skips a still-streaming turn', () => {
+    const cost = computeManagerJobCost({
+      jobId: 'job-1',
+      now,
+      timeZone: 'UTC',
+      runs: [
+        { id: 'live', at: day(0), text: '', streaming: true },
+        { id: 'old', at: day(2), text: 'Nothing new to review.' },
+        { id: 'new', at: day(1), text: 'Nothing new to review.', tokensUsed: 12_000 },
+      ],
+    });
+    expect(cost.runsSampled).toBe(2);
+    expect(cost.tokensThisWeek).toBe(12_000);
+    expect(cost.estimated).toBe(true);
+    expect(cost.signal).toBeNull();
+  });
+
+  it('says "about" when an untokenized turn this week sits beyond the 10 sampled turns', () => {
+    const recent = Array.from({ length: 10 }, (_, i) => ({ id: `t${i}`, at: new Date(now - (i + 1) * 60 * 60_000).toISOString(), text: 'Reviewed.', tokensUsed: 5_000 }));
+    const cost = computeManagerJobCost({
+      jobId: 'job-1',
+      now,
+      timeZone: 'UTC',
+      runs: [...recent, { id: 'older', at: day(3), text: 'Reviewed.' }],
+    });
+    expect(cost.runsSampled).toBe(10);
+    expect(cost.tokensThisWeek).toBe(50_000);
+    expect(cost.estimated).toBe(true);
+
+    const allTokenized = computeManagerJobCost({ jobId: 'job-1', now, timeZone: 'UTC', runs: [...recent, { id: 'old', at: day(20), text: 'Reviewed.' }] });
+    expect(allTokenized.estimated).toBe(false);
+  });
 });
 
 describe('buildConverterPrompt & prepareEnv', () => {
@@ -246,6 +367,48 @@ describe('buildConverterPrompt & prepareEnv', () => {
     expect(prompt).toContain('You are making a recurring routine cheaper without changing what it does.');
     expect(prompt).toContain('automation propose auto-1 --file proposal.json');
     expect(prompt).toContain('Limited history');
+  });
+
+  it('leans toward a cron schedule with a script check, and offers it to event-triggered routines', () => {
+    const schedule = buildConverterPrompt({
+      automationId: 'auto-1',
+      definition: baseDefinition(),
+      runs: [],
+      stats14d: { totalOccurrences: 0, agentRuns: 0, tokensTotal: 0 },
+    });
+    expect(schedule).toContain('**Prefer a schedule with a script check.**');
+    expect(schedule).not.toContain('**Event or poll trigger:**');
+
+    const poll = buildConverterPrompt({
+      automationId: 'auto-2',
+      definition: baseDefinition({ id: 'auto-2', kind: 'github', events: ['pull_request.opened'], schedule: undefined } as Partial<AutomationDefinition>),
+      runs: [],
+      stats14d: { totalOccurrences: 0, agentRuns: 0, tokensTotal: 0 },
+    });
+    expect(poll).toContain('**Event or poll trigger:**');
+    expect(poll).toContain('change.schedules');
+    expect(poll).not.toContain('You may only propose `trim` or `keep`');
+  });
+
+  it('gives the converter the step workflow and each step run’s commands', () => {
+    const prompt = buildConverterPrompt({
+      automationId: 'auto-1',
+      definition: baseDefinition({ task: { prompt: 'Review open PRs.', workflow: 'review-flow' } }),
+      workflow: { name: 'review-flow', steps: [{ id: 'gather', prompt: 'Collect PRs' }, { id: 'review', prompt: 'Review them' }] },
+      runs: [{
+        occurrenceAt: '2026-12-17T03:00:00.000Z',
+        result: 'launched',
+        runId: 'w1',
+        commands: [],
+        steps: [{ runId: 'w1-a', label: 'Gather', commands: ['gh pr list --json number'] }],
+      }],
+      stats14d: { totalOccurrences: 1, agentRuns: 1, tokensTotal: 2_400_000 },
+    });
+    expect(prompt).toContain('**Workflow routine.**');
+    expect(prompt).toContain('## Workflow "review-flow" steps');
+    expect(prompt).toContain('"id": "gather"');
+    expect(prompt).toContain('- Step "Gather" (run w1-a) commands (1):');
+    expect(prompt).toContain('`gh pr list --json number`');
   });
 
   it('sets CEZ_REPLAY=1 only when replay is true, plus CEZ_API_URL and CEZ_PROJECT_ID', () => {

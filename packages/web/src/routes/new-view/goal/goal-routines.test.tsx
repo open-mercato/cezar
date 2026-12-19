@@ -184,7 +184,7 @@ describe('GoalRoutines (variant C)', () => {
     state.routines = [routine({ runs: [run('done', 'Opened 1 PR')] })]
     renderSection()
     const items = await openMenu()
-    expect(items.map((item) => item.textContent)).toEqual(['Pause', 'Edit schedule', 'Open in Routines', 'Remove…'])
+    expect(items.map((item) => item.textContent)).toEqual(['Pause', 'Edit schedule', 'Optimize usage', 'Open in Routines', 'Remove…'])
     fireEvent.click(screen.getByRole('menuitem', { name: 'Pause' }))
     expect(state.setOn).toHaveBeenCalledWith(expect.objectContaining({ id: 'job:j1' }), false)
   })
@@ -290,7 +290,7 @@ describe('GoalRoutines (variant C)', () => {
     expect(document.querySelector('[data-slot="goal-routine-inactive"]')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull()
     const items = await openMenu()
-    expect(items.map((item) => item.textContent)).toEqual(['Edit schedule', 'Open in Routines', 'Remove…'])
+    expect(items.map((item) => item.textContent)).toEqual(['Edit schedule', 'Optimize usage', 'Open in Routines', 'Remove…'])
   })
 
   it('Resume on a job paused by hand in an inactive workspace says it runs once the workspace is active again', async () => {

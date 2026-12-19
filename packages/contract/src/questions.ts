@@ -376,7 +376,7 @@ export const questionItemSchema = z.object({
   /** `m:<managerId>:<messageId>[:<goalId>]` or `r:<projectId>:<runId>:<requestId>` (`questionKey`). */
   key: z.string(),
   source: questionSourceSchema,
-  /** A manager card asked in a goal's chat (Quick tasks included), and that goal's title (item-cfec0d). */
+  /** A manager card asked in a goal's chat, and that goal's title (item-cfec0d). */
   goalId: z.string().optional(),
   goalTitle: z.string().optional(),
   cardId: z.string().optional(),

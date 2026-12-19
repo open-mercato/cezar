@@ -4,8 +4,6 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
-  isQuickTasksGoal,
-  QUICK_TASKS_GOAL,
   goalSchema,
   managerMessageSchema,
   routineIdOf,
@@ -63,6 +61,12 @@ const goalsFileSchema = z
     goals: z.array(z.unknown()).catch([]),
   })
   .passthrough();
+
+/** Set on every write once Quick tasks is retired, so a later goal of that name is never touched. */
+const QUICK_TASKS_RETIRED_KEY = 'quickTasksRetired';
+
+/** The old pinned catch-all (item-3ce5f2): its pinned id, or its title from before the id was pinned. */
+const isRetiredQuickTasks = (goal: Goal) => goal.id === 'quick-tasks' || goal.title.trim() === 'Quick tasks';
 
 interface GoalRow {
   raw: Record<string, unknown>;
@@ -205,17 +209,19 @@ function needsChecklistCarry(goal: Goal): boolean {
   return goal.checklistCarriedAt === undefined || goal.checklistCarryRepairedAt === undefined;
 }
 
-function makeGoalId(title: string, existingIds: ReadonlySet<string>): string {
+/** `onDisk` also refuses an id whose directory is still on disk, so no new goal inherits an old chat. */
+function makeGoalId(title: string, existingIds: ReadonlySet<string>, onDisk: (id: string) => boolean = () => false): string {
+  const free = (id: string) => !existingIds.has(id) && !onDisk(id);
   const base = title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48)
     .replace(/-+$/, '') || 'goal';
-  if (!existingIds.has(base)) return base;
+  if (free(base)) return base;
   for (let i = 0; i < 16; i += 1) {
     const candidate = `${base.slice(0, 55)}-${randomBytes(3).toString('hex')}`;
-    if (!existingIds.has(candidate)) return candidate;
+    if (free(candidate)) return candidate;
   }
   return `goal-${randomBytes(6).toString('hex')}`;
 }
@@ -340,9 +346,54 @@ export class GoalsStore {
   }
 
   list(managerId: string): Goal[] {
-    const goals = this.readRows(managerId).rows.flatMap((row) => (row.goal ? [row.goal] : []));
+    const { file, rows } = this.readRows(managerId);
+    let goals = rows.flatMap((row) => (row.goal ? [row.goal] : []));
+    // A read retires the old Quick tasks goal too; `mutate` does the work, as on every write.
+    if (file[QUICK_TASKS_RETIRED_KEY] !== true && goals.some(isRetiredQuickTasks) && !this.retireFailed.has(managerId) && !this.retireReadFailed.has(managerId)) {
+      try {
+        goals = this.mutate(managerId, (current) => current);
+      } catch {
+        // goals.json could not be written (a read-only home): reads stop retrying, the next real write tries again.
+        this.retireReadFailed.add(managerId);
+        this.warnOnce(`[cezar] Could not retire the Quick tasks goal of workspace ${managerId}`);
+      }
+    }
     return goals.some(needsChecklistCarry) ? this.carryOverChecklists(managerId, goals) : goals;
   }
+
+  /**
+   * The one-time removal of the Quick tasks goal, run by every write until it succeeds: its tasks and
+   * routines stay, unfiled, and its chat moves aside to `<id>.retired-<ms>` FIRST, so the file is
+   * stamped retired only once no goal directory of that id is left. A failed move keeps the goal.
+   */
+  private retireQuickTasks(managerId: string, file: Record<string, unknown>, goals: Goal[]): { goals: Goal[]; retired: boolean } {
+    if (file[QUICK_TASKS_RETIRED_KEY] === true) return { goals, retired: true };
+    const retiring = goals.filter(isRetiredQuickTasks);
+    if (!retiring.length) return { goals, retired: true };
+    if (this.retireFailed.has(managerId)) return { goals, retired: false };
+    try {
+      for (const { id: goalId } of retiring) {
+        const dir = this.goalDir(managerId, goalId);
+        if (existsSync(dir)) {
+          assertCezarHomeWriteIsSandboxed(dir);
+          renameSync(dir, `${dir}.retired-${Date.now()}`);
+        }
+        const prefix = this.livePrefix(managerId, goalId);
+        for (const key of this.live.keys()) if (key.startsWith(prefix)) this.live.delete(key);
+        this.chatCache.delete(this.chatPath(managerId, goalId));
+      }
+    } catch {
+      this.retireFailed.add(managerId);
+      this.warnOnce(`[cezar] Could not retire the Quick tasks goal of workspace ${managerId}`);
+      return { goals, retired: false };
+    }
+    const ids = new Set(retiring.map((goal) => goal.id));
+    return { goals: goals.filter((goal) => !ids.has(goal.id)), retired: true };
+  }
+
+  private readonly retireFailed = new Set<string>();
+  /** Workspaces whose read-path retirement could not write goals.json; only a write retries them. */
+  private readonly retireReadFailed = new Set<string>();
 
   private readonly carrying = new Set<string>();
   /** A workspace whose carry-over failed (a read-only home) is not retried on every read. */
@@ -447,14 +498,19 @@ export class GoalsStore {
     if (corrupt && existsSync(path)) renameSync(path, `${path}.corrupt-${Date.now()}`);
     const invalid = rows.filter((row) => !row.goal);
     const byId = new Map(rows.flatMap((row) => (row.goal ? [[row.goal.id, row] as const] : [])));
-    const current = rows.flatMap((row) => (row.goal ? [row.goal] : []));
+    const stored = rows.flatMap((row) => (row.goal ? [row.goal] : []));
+    const retirement = this.retireQuickTasks(managerId, file, stored);
+    const current = retirement.goals;
     const next = change(current);
     // A refused or no-op change returns the same goals: no rewrite, no change event (#2616 review).
-    if (!corrupt && next.length === current.length && next.every((goal, index) => sameGoal(goal, current[index]!))) return current;
+    const unchanged = next.length === current.length && next.every((goal, index) => sameGoal(goal, current[index]!));
+    // Nothing retired either: the stamp waits for the next real write.
+    if (!corrupt && unchanged && current.length === stored.length) return current;
     this.ensureDir(this.managerDir(managerId));
     atomicWriteJsonSync(path, {
       ...file,
       version: 1,
+      ...(retirement.retired ? { [QUICK_TASKS_RETIRED_KEY]: true } : {}),
       goals: [...next.map((goal) => mergeGoalRow({ raw: byId.get(goal.id)?.raw ?? {}, goal })), ...invalid.map(mergeGoalRow)],
     });
     this.onChange?.(managerId);
@@ -465,7 +521,7 @@ export class GoalsStore {
     let created!: Goal;
     this.mutate(managerId, (goals) => {
       const existingIds = new Set(goals.map((g) => g.id));
-      const id = makeGoalId(input.title, existingIds);
+      const id = makeGoalId(input.title, existingIds, (candidate) => existsSync(this.goalDir(managerId, candidate)));
       created = {
         id,
         managerId,
@@ -483,42 +539,6 @@ export class GoalsStore {
       return [...goals, created];
     });
     return created;
-  }
-
-  /**
-   * The workspace's pinned Quick tasks goal, created when missing and reopened when done or paused
-   * (item-3ce5f2). A goal already titled `Quick tasks` is reused whatever its id; an active one is no write.
-   */
-  ensureQuickTasks(managerId: string, at: string): Goal {
-    let found!: Goal;
-    this.mutate(managerId, (goals) => {
-      const match = goals.find((goal) => goal.id === QUICK_TASKS_GOAL.id)
-        ?? goals.find((goal) => isQuickTasksGoal(goal) && goal.status === 'active')
-        ?? goals.find((goal) => isQuickTasksGoal(goal));
-      if (match?.status === 'active') {
-        found = match;
-        return goals;
-      }
-      if (match) {
-        const { doneAt: _d, pausedAt: _p, ...base } = match;
-        found = { ...base, status: 'active', updatedAt: at };
-        return goals.map((goal) => (goal.id === match.id ? found : goal));
-      }
-      found = {
-        id: QUICK_TASKS_GOAL.id,
-        managerId,
-        title: QUICK_TASKS_GOAL.title,
-        purpose: QUICK_TASKS_GOAL.purpose,
-        kind: 'ongoing',
-        status: 'active',
-        taskRefs: [],
-        routineRefs: [],
-        createdAt: at,
-        updatedAt: at,
-      };
-      return [...goals, found];
-    });
-    return found;
   }
 
   update(managerId: string, goalId: string, input: UpdateGoalInput, at: string): Goal | undefined {
@@ -1351,7 +1371,7 @@ export class GoalsStore {
         ? desired
         : candidateFrom && !existingIds.has(candidateFrom)
           ? candidateFrom
-          : makeGoalId(originalGoal.title, existingIds);
+          : makeGoalId(originalGoal.title, existingIds, (candidate) => existsSync(this.goalDir(toManagerId, candidate)));
       const routineRefs = opts.routineJobIdRemap?.size
         ? originalGoal.routineRefs.map((ref) =>
             ref.kind === 'manager-job' && opts.routineJobIdRemap!.has(ref.jobId)

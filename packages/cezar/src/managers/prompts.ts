@@ -5,7 +5,6 @@ import { branchNeeds, goalBranches } from './goal-branches.ts';
 import type { MemoryInstructionSource } from './memory.ts';
 import { recentTasks } from './snapshot.ts';
 import type { Goal, GoalTaskEntry, Manager, ManagerAccess, ManagerAttentionItem, ManagerMessage, ManagerSnapshot, TaskFinish } from '@open-mercato/cezar-contract';
-import { isQuickTasksGoal, QUICK_TASKS_GOAL } from '@open-mercato/cezar-contract';
 
 /** A watch reply meaning "nothing deserves the user"; that turn leaves no message. */
 export const MANAGER_QUIET = 'MANAGER:QUIET';
@@ -20,7 +19,7 @@ const AUTONOMY_GUIDANCE = {
 } satisfies Record<NonNullable<Manager['autonomy']>, string>;
 
 /** Where the user's work goes (item-a7bf0f): it always lands, and the manager files it itself. */
-const ROUTING_GUIDANCE = `Everything the user asks you to do lands somewhere, and you file it yourself in the same turn: in one of this workspace's goals only when the user named it or it is clearly that goal's work, its title near word for word (task create --goal <id>); sharing a few words with a goal is not enough, and never file into another workspace's goal on your own; in Quick tasks when it is one small task, in a task that already does it (task say), or in a new goal you create (goal create, then task create --goal <new id> --attach-last-user-message). Decide where it goes yourself and start it; do not ask the user where work belongs, and use propose-split only when it truly could be two goals' work. A pull request review goes to the goal whose tasks already reference that PR, else a review goal, else Quick tasks, and runs in the project whose GitHub remote owns the PR's repository, with the review-pr workflow (the PR URL as the objective). You can create goals: never tell the user to create one in the cockpit, and never leave their work unfiled. When you did ask and the user picks a new goal, create it right then. cezar shows the user where it landed, with a link.`;
+const ROUTING_GUIDANCE = `Everything the user asks you to do lands somewhere, and you file it yourself in the same turn: in one of this workspace's goals only when the user named it or it is clearly that goal's work, its title near word for word (task create --goal <id>); sharing a few words with a goal is not enough, and never file into another workspace's goal on your own; in a task that already does it (task say), or otherwise in a new goal you create (goal create, then task create --goal <new id> --attach-last-user-message); a small one-off request gets a small goal (--kind once), never a catch-all goal. Decide where it goes yourself and start it; do not ask the user where work belongs, and use propose-split only when it truly could be two goals' work. A pull request review goes to the goal whose tasks already reference that PR, else a review goal, else a new goal, and runs in the project whose GitHub remote owns the PR's repository, with the review-pr workflow (the PR URL as the objective). You can create goals: never tell the user to create one in the cockpit, and never leave their work unfiled. When you did ask and the user picks a new goal, create it right then. cezar shows the user where it landed, with a link.`;
 
 /** Lead the prompt so the dry-run mock can script the turn; harmless to a real model. */
 export const turnMarker = (kind: 'chat' | 'watch' | 'job' | 'followup'): string => `[cez-manager:${kind}]`;
@@ -78,7 +77,7 @@ The cez-manager commands:
   cez-manager goal list | goal link|unlink --goal <id> [--project <id>] [--approved <card>] <run>   the workspace's goals; file an existing task under one (moving it from another), or take it out. A task of the user's goal chat leaves it only with --approved, as above
   cez-manager goal create --title "…" --purpose "…" --step "…" --ask "…" --done "…" [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]   start a new goal (prints its id), then file the work there with task create --goal <id> or goal link. Its thread opens with the user's request and a summary cezar writes from --purpose (one sentence), --step (2-5 first steps, repeat the flag), --ask (decisions the user will make) and --done (checkable outcomes): always give them, it is how the user sees what the goal is
   cez-manager goal propose-cleanup --mode merge|merge-and-delete|delete --goals <id1,id2,…> [--into <goal id>] [--reason "…"]   PROPOSES merging duplicate goals (moving their tasks and routines) and/or deleting empty goals; the user confirms on a card
-      A single small, one-off request that is not part of a goal's work goes in Quick tasks (--goal ${QUICK_TASKS_GOAL.id}), the workspace's catch-all; a new goal is only for multi-part work. Quick tasks is never marked done or deleted.
+      New work that is not clearly an existing goal's gets a new goal: a small, one-off request gets a small one (--kind once) with its one task.
       ${ROUTING_GUIDANCE}
       both take --attach-last-user-message | --from-message <id>   copy a user's message in, verbatim, with its files
       and --file <path> | --stdin                                  read the text from a file or stdin
@@ -271,7 +270,7 @@ export function goalPromptParts(goal: Goal, tasks?: readonly GoalTaskEntry[]): {
         .join(', ')}`,
     );
   }
-  if (goal.status === 'active' && !isQuickTasksGoal(goal)) details.push(GOAL_COMPLETION_GUIDANCE);
+  if (goal.status === 'active') details.push(GOAL_COMPLETION_GUIDANCE);
   return { guidance: `${HANDOFF_GUIDANCE}\n${GOAL_TASK_GUIDANCE}`, context: details.join('\n') };
 }
 

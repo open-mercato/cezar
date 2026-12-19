@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { automationPrepareSchema, prepareInputSchema } from './automation-prepare.ts';
+import { automationSchedulesSchema } from './automation-schedule.ts';
 
 /**
  * Make a routine cheaper: converting an agent automation into a script, a script gate, or a
@@ -60,6 +61,11 @@ export const automationConversionChangeSchema = z.object({
   model: z.string().min(1).max(200).optional(),
   /** Optional prompt used if the user switches a `script` proposal to a gate instead. */
   gatePrompt: z.string().max(100_000).optional(),
+  /** Run on these schedules instead of the current trigger (an event or poll becomes a scheduled
+   *  routine whose script finds the items to handle). */
+  schedules: automationSchedulesSchema.optional(),
+  /** The schedules' IANA zone; absent = the machine's. */
+  timeZone: z.string().max(100).optional(),
 });
 export type AutomationConversionChange = z.infer<typeof automationConversionChangeSchema>;
 
@@ -96,6 +102,9 @@ export const automationConversionPreviousSchema = z.object({
   prompt: z.string(),
   model: z.string().optional(),
   prepare: automationPrepareSchema.optional(),
+  /** JSON of the trigger a proposal moved onto a schedule (its kind and trigger keys), for Revert.
+   *  Opaque here: the trigger schemas live in automations.ts, which imports this file. */
+  trigger: z.string().max(50_000).optional(),
   /** Reserved for converting a manager job (a later variant); Variant A never writes it. */
   replacedJob: z.object({
     managerId: z.string(),
@@ -120,7 +129,7 @@ export const automationConversionRecordStoredSchema: z.ZodType<
 > = automationConversionRecordSchema.passthrough();
 
 export const automationSavingsSignalSchema = z.object({
-  kind: z.enum(['often-idle', 'repeated-collection', 'mechanical-outcome']),
+  kind: z.enum(['often-idle', 'repeated-collection', 'mechanical-outcome', 'high-cost']),
   reason: z.string(),
   /** Quiet suggestion line shown on the routine row when costly & repetitive. */
   suggest: z.string().optional(),
@@ -171,6 +180,8 @@ export const routineConversionSummarySchema = z.object({
   revertedAt: z.string().optional(),
   consecutiveScriptFailures: z.number().int().min(0).optional(),
   failingSince: z.string().optional(),
+  /** Part of the token figures is unknown (a manager job turn recorded before turns kept tokens). */
+  estimated: z.boolean().optional(),
 });
 export type RoutineConversionSummary = z.infer<typeof routineConversionSummarySchema>;
 
