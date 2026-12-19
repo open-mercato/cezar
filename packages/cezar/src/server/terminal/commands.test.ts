@@ -9,7 +9,7 @@ describe('parsePackageScripts', () => {
   it('offers each script as the command a user would type, in file order', () => {
     const text = JSON.stringify({ scripts: { dev: 'vite', 'test:unit': 'vitest run' } });
     expect(parsePackageScripts(text)).toEqual([
-      { command: 'npm run dev', source: 'package.json', detail: 'vite' },
+      { command: 'npm run dev', source: 'package.json', detail: 'vite', start: true },
       { command: 'npm run test:unit', source: 'package.json', detail: 'vitest run' },
     ]);
   });
@@ -62,8 +62,8 @@ describe('discoverCommands', () => {
     writeFileSync(join(worktree, 'package.json'), JSON.stringify({ scripts: { dev: 'vite' } }));
     writeFileSync(join(worktree, 'Makefile'), 'serve:\n\techo serving\n');
     expect(await discoverCommands(worktree)).toEqual([
-      { command: 'npm run dev', source: 'package.json', detail: 'vite' },
-      { command: 'make serve', source: 'Makefile' },
+      { command: 'npm run dev', source: 'package.json', detail: 'vite', start: true },
+      { command: 'make serve', source: 'Makefile', start: true },
     ]);
   });
 
@@ -96,13 +96,27 @@ describe('installCommand', () => {
     expect(await installCommand(worktree)).toBeNull();
   });
 
-  it('picks the tool from the lockfile, and npm install without one', async () => {
+  it('picks the tool from the lockfile, and guesses none without one (#2645)', async () => {
     writeFileSync(join(worktree, 'package.json'), '{}');
-    expect(await installCommand(worktree)).toBe('npm install');
+    expect(await installCommand(worktree)).toBeNull();
     writeFileSync(join(worktree, 'package-lock.json'), '{}');
     expect(await installCommand(worktree)).toBe('npm ci');
     writeFileSync(join(worktree, 'pnpm-lock.yaml'), '');
     expect(await installCommand(worktree)).toBe('pnpm install --frozen-lockfile');
+  });
+
+  it('follows packageManager when there is no lockfile', async () => {
+    writeFileSync(join(worktree, 'package.json'), JSON.stringify({ packageManager: 'yarn@4.1.0' }));
+    expect(await installCommand(worktree)).toBe('yarn install');
+  });
+
+  it('chains the installs of a PHP + JS project, each from its own manifest', async () => {
+    writeFileSync(join(worktree, 'composer.json'), '{}');
+    writeFileSync(join(worktree, 'package.json'), '{}');
+    writeFileSync(join(worktree, 'yarn.lock'), '');
+    expect(await installCommand(worktree)).toBe('yarn install --frozen-lockfile && composer install');
+    mkdirSync(join(worktree, 'vendor'));
+    expect(await installCommand(worktree)).toBe('yarn install --frozen-lockfile');
   });
 
   it('counts a node_modules holding only caches as not installed, and a real one as installed', async () => {
