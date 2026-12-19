@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagerMessage } from '@open-mercato/cezar-contract';
+import type { RunRecord } from '../runs/store.ts';
 import { ManagerEngine } from './engine.ts';
 import { GoalsStore } from './goals-store.ts';
 import { ManagerStore } from './store.ts';
@@ -37,6 +38,7 @@ describe('Merge-card follow-through', () => {
   function buildHarness(options: {
     prs: Map<number, SyntheticPr>;
     listPrs?: number[];
+    runs?: RunRecord[];
     refConflicts?: () => number[];
     mergeImpl?: (
       number: number,
@@ -49,12 +51,13 @@ describe('Merge-card follow-through', () => {
     const mergeCalls: number[] = [];
     const mergeStateReads: Array<{ number: number; refresh: boolean }> = [];
     const refStatusCalls: number[][] = [];
+    const tracked: string[] = [];
 
     engine = new ManagerEngine({
       store,
       goalsStore,
       emit: () => {},
-      projects: async () => [{ id: 'demo', name: 'Demo', root: home, available: true, runs: () => [], automationFailures: () => [] }],
+      projects: async () => [{ id: 'demo', name: 'Demo', root: home, available: true, runs: () => options.runs ?? [], automationFailures: () => [] }],
       github: {
         list: async () => ({
           available: true,
@@ -136,13 +139,19 @@ describe('Merge-card follow-through', () => {
           mergeCommitSha: 'f'.repeat(40),
         };
       },
+      telemetry: { track: (name: string, label?: string) => { tracked.push(`${name}:${label ?? ''}`); }, timing: () => {} } as never,
       costVisible: () => false,
       now: () => clock,
       followupCoalesceMs: 60_000,
     });
 
-    return { engine, store, goalsStore, mergeCalls, mergeStateReads, refStatusCalls };
+    return { engine, store, goalsStore, mergeCalls, mergeStateReads, refStatusCalls, tracked };
   }
+
+  const ownedRun = (id: string, number: number, status = 'running') => ({
+    id, title: `Synthetic task ${id}`, status, workflow: 'quick-task', createdAt: '2026-12-01T09:00:00.000Z', steps: [], tokensUsed: 0,
+    prRefs: [{ number, origin: 'marker', at: '2026-12-01T09:00:00.000Z' }],
+  }) as unknown as RunRecord;
 
   const mergeCard = (store: ManagerStore, id: string, number: number) =>
     store.messages(id).find((m): m is Extract<ManagerMessage, { kind: 'action' }> =>
@@ -201,21 +210,25 @@ describe('Merge-card follow-through', () => {
     expect(conflictFollowups[0]?.line).toContain('demo#103');
   });
 
-  it('wakes the manager for a workspace open PR without a merge card that conflicts on the same base', async () => {
+  it('wakes the manager once per head for a task-owned PR without a merge card that conflicts on the same base', async () => {
     const prs = new Map<number, SyntheticPr>([
       [201, { number: 201, baseRef: 'release/2.x', headSha: 'a'.repeat(40), state: 'open', mergeable: 'mergeable' }],
       [202, { number: 202, baseRef: 'release/2.x', headSha: 'b'.repeat(40), state: 'open', mergeable: 'mergeable' }],
       [203, { number: 203, baseRef: 'main', headSha: 'c'.repeat(40), state: 'open', mergeable: 'conflicting' }],
+      [204, { number: 204, baseRef: 'release/2.x', headSha: 'd'.repeat(40), state: 'open', mergeable: 'mergeable' }],
+      [205, { number: 205, baseRef: 'release/2.x', headSha: 'e'.repeat(40), state: 'open', mergeable: 'conflicting' }],
     ]);
     let conflicts: number[] = [];
     const { engine, store, refStatusCalls } = buildHarness({
       prs,
-      listPrs: [201, 202, 203],
+      // #205 is a contributor's PR no workspace task owns: never swept.
+      listPrs: [201, 202, 203, 204, 205],
+      runs: [ownedRun('task-202', 202), ownedRun('task-203', 203)],
       refConflicts: () => conflicts,
       mergeImpl: async (number) => {
         if (number === 201) {
           prs.get(202)!.mergeable = 'conflicting';
-          conflicts = [202, 203];
+          conflicts = [202, 203, 205];
         }
         return { ok: true };
       },
@@ -230,11 +243,25 @@ describe('Merge-card follow-through', () => {
     await engine.decide(id, p201.actionId, 'approve');
     await engine.pendingMergeFollowThrough;
 
-    expect(refStatusCalls).toHaveLength(1);
-    const conflictFollowups = store.state(id).followups.filter((f) => f.ledger.startsWith('sibling-conflicts:'));
-    expect(conflictFollowups).toHaveLength(1);
-    expect(conflictFollowups[0]?.line).toContain('demo#202');
-    expect(conflictFollowups[0]?.line).not.toContain('demo#203');
+    expect(refStatusCalls).toEqual([[202, 203]]);
+    const conflictFollowups = () => store.state(id).followups.filter((f) => f.ledger.startsWith('sibling-conflicts:'));
+    expect(conflictFollowups()).toHaveLength(1);
+    expect(conflictFollowups()[0]?.line).toContain('demo#202');
+    expect(conflictFollowups()[0]?.line).not.toContain('demo#203');
+    expect(conflictFollowups()[0]?.line).not.toContain('demo#205');
+
+    // A later merge on the same base: #202 still conflicts at the same head, so it is not reported again.
+    store.updateState(id, (current) => ({ ...current, followups: [] }));
+    engine.pullRequestMerged('demo', 204, 'release/2.x');
+    await engine.pendingMergeFollowThrough;
+    expect(conflictFollowups()).toHaveLength(0);
+
+    // A new head that conflicts again is news.
+    prs.get(202)!.headSha = 'f'.repeat(40);
+    engine.pullRequestMerged('demo', 204, 'release/2.x');
+    await engine.pendingMergeFollowThrough;
+    expect(conflictFollowups()).toHaveLength(1);
+    expect(conflictFollowups()[0]?.line).toContain('demo#202');
   });
 
   it('reports a card-less conflicting sibling once per head, not again on the next merge', async () => {
@@ -243,7 +270,7 @@ describe('Merge-card follow-through', () => {
       [212, { number: 212, baseRef: 'release/2.x', headSha: 'b'.repeat(40), state: 'open', mergeable: 'conflicting' }],
       [213, { number: 213, baseRef: 'release/2.x', headSha: 'c'.repeat(40), state: 'open', mergeable: 'mergeable' }],
     ]);
-    const { engine, store } = buildHarness({ prs, listPrs: [211, 212, 213], refConflicts: () => [212] });
+    const { engine, store } = buildHarness({ prs, runs: [ownedRun('task-212', 212)], refConflicts: () => [212] });
     const created = await engine.create({ name: 'Workspace', instructions: 'Manage synthetic PRs', projects: ['demo'], cronMinutes: 0 });
     if ('error' in created) throw new Error(created.error);
     const id = created.id;
@@ -275,7 +302,7 @@ describe('Merge-card follow-through', () => {
     const prs = new Map<number, SyntheticPr>([
       [301, { number: 301, baseRef: 'release/3.x', headSha: '1'.repeat(40), state: 'open', mergeable: 'conflicting' }],
     ]);
-    const { engine, store, mergeCalls } = buildHarness({ prs });
+    const { engine, store, mergeCalls, tracked } = buildHarness({ prs });
     const created = await engine.create({ name: 'Workspace', instructions: 'Manage synthetic PRs', projects: ['demo'], cronMinutes: 0 });
     if ('error' in created) throw new Error(created.error);
     const id = created.id;
@@ -307,6 +334,8 @@ describe('Merge-card follow-through', () => {
     expect(mergeCard(store, id, 301)).toMatchObject({ status: 'done' });
     expect(mergeCard(store, id, 301)?.mergeError).toBeUndefined();
     expect(mergeCard(store, id, 301)?.conflictRearm).toBeUndefined();
+    // Only the user's one click counts as a decision.
+    expect(tracked.filter((entry) => entry.startsWith('manager_action_decided:'))).toEqual(['manager_action_decided:merge:approve']);
   });
 
   it('re-arms an unapproved conflict-blocked card on a new mergeable head without bypassing approval', async () => {
@@ -347,44 +376,129 @@ describe('Merge-card follow-through', () => {
     expect(mergeCard(store, id, 402)?.conflictRearm).toBeUndefined();
   });
 
-  it('re-arms and auto-merges a conflict-blocked auto-mode card on a new mergeable head, unless switched to card mode', async () => {
+  it('re-pins and holds a conflict-blocked auto-mode card on a new mergeable head instead of merging it', async () => {
     const prs = new Map<number, SyntheticPr>([
       [501, { number: 501, baseRef: 'release/5.x', headSha: '1'.repeat(40), state: 'open', mergeable: 'conflicting' }],
-      [502, { number: 502, baseRef: 'release/5.x', headSha: '2'.repeat(40), state: 'open', mergeable: 'conflicting' }],
     ]);
     const { engine, store, mergeCalls } = buildHarness({ prs });
-    const created = await engine.create({
-      name: 'Workspace',
-      instructions: 'Manage synthetic PRs',
-      projects: ['demo'],
-      cronMinutes: 0,
-      mergeProposals: 'auto',
-    });
+    const created = await engine.create({ name: 'Workspace', instructions: 'Manage synthetic PRs', projects: ['demo'], cronMinutes: 0, mergeProposals: 'auto' });
     if ('error' in created) throw new Error(created.error);
     const id = created.id;
 
     const p501 = await engine.propose(id, { action: { type: 'merge-pr', projectId: 'demo', number: 501, method: 'squash' } });
-    const p502 = await engine.propose(id, { action: { type: 'merge-pr', projectId: 'demo', number: 502, method: 'squash' } });
-    if ('error' in p501 || 'error' in p502) throw new Error('propose failed');
+    if ('error' in p501) throw new Error(p501.error);
     expect(mergeCard(store, id, 501)?.conflictRearm?.retryMode).toBe('auto');
-    expect(mergeCard(store, id, 502)?.conflictRearm?.retryMode).toBe('auto');
 
-    // #501 gets a new mergeable head while still in auto mode -> merges automatically.
+    // The fix push is a head nobody judged: the card points at it and waits, it never merges itself.
     prs.get(501)!.headSha = 'a'.repeat(40);
     prs.get(501)!.mergeable = 'mergeable';
     await engine.checkConflictRearm(id, p501.actionId, false);
     await engine.pendingMergeFollowThrough;
-    expect(mergeCard(store, id, 501)?.status).toBe('done');
-    expect(mergeCalls.filter((n) => n === 501)).toHaveLength(2);
+    expect(mergeCalls).toEqual([501]);
+    expect(mergeCard(store, id, 501)).toMatchObject({ status: 'pending', autoMergeHeld: true, action: { headSha: 'a'.repeat(40) } });
+    expect(mergeCard(store, id, 501)?.mergeError).toBeUndefined();
+    expect(mergeCard(store, id, 501)?.conflictRearm).toBeUndefined();
 
-    // Switch workspace to card mode before #502 gets its new head -> re-arms without auto-merging.
-    await engine.update(id, { mergeProposals: 'card' });
-    prs.get(502)!.headSha = 'b'.repeat(40);
-    prs.get(502)!.mergeable = 'mergeable';
-    await engine.checkConflictRearm(id, p502.actionId, false);
-    expect(mergeCard(store, id, 502)?.status).toBe('pending');
-    expect(mergeCard(store, id, 502)?.mergeError).toBeUndefined();
-    expect(mergeCalls.filter((n) => n === 502)).toHaveLength(1);
+    // Approving it merges.
+    await engine.decide(id, p501.actionId, 'approve');
+    expect(mergeCalls).toEqual([501, 501]);
+    expect(mergeCard(store, id, 501)?.status).toBe('done');
+  });
+
+  it('keeps a held card held through a sibling conflict and its fix push', async () => {
+    const prs = new Map<number, SyntheticPr>([
+      [701, { number: 701, baseRef: 'release/7.x', headSha: '1'.repeat(40), state: 'open', mergeable: 'mergeable' }],
+    ]);
+    const { engine, store, mergeCalls } = buildHarness({ prs });
+    const created = await engine.create({ name: 'Workspace', instructions: 'Manage synthetic PRs', projects: ['demo'], cronMinutes: 0, mergeProposals: 'auto' });
+    if ('error' in created) throw new Error(created.error);
+    const id = created.id;
+
+    // New commits nobody judged: the card is held, not merged.
+    const p701 = await engine.propose(id, { action: { type: 'merge-pr', projectId: 'demo', number: 701, method: 'squash' } }, undefined, { checksDone: { unjudged: true } });
+    if ('error' in p701) throw new Error(p701.error);
+    expect(mergeCard(store, id, 701)).toMatchObject({ status: 'pending', autoMergeHeld: true });
+
+    // A sibling merges and #701 now conflicts.
+    prs.get(701)!.mergeable = 'conflicting';
+    engine.pullRequestMerged('demo', 700, 'release/7.x');
+    await engine.pendingMergeFollowThrough;
+    expect(mergeCard(store, id, 701)).toMatchObject({ mergeError: { reason: 'Blocked: conflicts' }, conflictRearm: { retryMode: 'auto' }, autoMergeHeld: true });
+
+    // A fix push makes it mergeable: blocked clears, the head is re-pinned, and it stays held.
+    prs.get(701)!.headSha = '2'.repeat(40);
+    prs.get(701)!.mergeable = 'mergeable';
+    await engine.checkConflictRearm(id, p701.actionId, false);
+    await engine.pendingMergeFollowThrough;
+    expect(mergeCalls).toEqual([]);
+    expect(mergeCard(store, id, 701)).toMatchObject({ status: 'pending', autoMergeHeld: true, action: { headSha: '2'.repeat(40) } });
+    expect(mergeCard(store, id, 701)?.mergeError).toBeUndefined();
+  });
+
+  it('re-checks a sibling whose mergeability is still unknown after the merge', async () => {
+    const prs = new Map<number, SyntheticPr>([
+      [801, { number: 801, baseRef: 'release/8.x', headSha: '1'.repeat(40), state: 'open', mergeable: 'mergeable' }],
+      [802, { number: 802, baseRef: 'release/8.x', headSha: '2'.repeat(40), state: 'open', mergeable: 'mergeable' }],
+    ]);
+    const { engine, store } = buildHarness({
+      prs,
+      mergeImpl: async (number) => {
+        if (number === 801) prs.get(802)!.mergeable = 'unknown';
+        return { ok: true };
+      },
+    });
+    const created = await engine.create({ name: 'Workspace', instructions: 'Manage synthetic PRs', projects: ['demo'], cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    const id = created.id;
+    const p801 = await engine.propose(id, { action: { type: 'merge-pr', projectId: 'demo', number: 801, method: 'squash' } });
+    await engine.propose(id, { action: { type: 'merge-pr', projectId: 'demo', number: 802, method: 'squash' } });
+    if ('error' in p801) throw new Error(p801.error);
+
+    await engine.decide(id, p801.actionId, 'approve');
+    await engine.pendingMergeFollowThrough;
+    expect(mergeCard(store, id, 802)?.mergeError).toBeUndefined();
+
+    // Not due yet: nothing changes.
+    engine.tick();
+    await engine.pendingMergeFollowThrough;
+    expect(mergeCard(store, id, 802)?.mergeError).toBeUndefined();
+
+    // GitHub settles on conflicting; the delayed re-check marks the card and wakes the manager.
+    prs.get(802)!.mergeable = 'conflicting';
+    clock += 20_000;
+    engine.tick();
+    await engine.pendingMergeFollowThrough;
+    expect(mergeCard(store, id, 802)).toMatchObject({ mergeError: { reason: 'Blocked: conflicts' }, conflictRearm: { headSha: '2'.repeat(40) } });
+    const conflictFollowups = store.state(id).followups.filter((f) => f.ledger.startsWith('sibling-conflicts:'));
+    expect(conflictFollowups).toHaveLength(1);
+    expect(conflictFollowups[0]?.line).toContain('demo#802');
+  });
+
+  it('re-checks a conflict-failed card as soon as the task fixing its PR ends', async () => {
+    const prs = new Map<number, SyntheticPr>([
+      [901, { number: 901, baseRef: 'release/9.x', headSha: '1'.repeat(40), state: 'open', mergeable: 'conflicting' }],
+    ]);
+    const { engine, store, mergeCalls } = buildHarness({ prs });
+    const created = await engine.create({ name: 'Workspace', instructions: 'Manage synthetic PRs', projects: ['demo'], cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    const id = created.id;
+    const p901 = await engine.propose(id, { action: { type: 'merge-pr', projectId: 'demo', number: 901, method: 'squash' } });
+    if ('error' in p901) throw new Error(p901.error);
+    await engine.decide(id, p901.actionId, 'approve');
+    expect(mergeCard(store, id, 901)?.conflictRearm?.retryMode).toBe('approved');
+
+    // The fix lands; a still-running task triggers nothing.
+    prs.get(901)!.headSha = '2'.repeat(40);
+    prs.get(901)!.mergeable = 'mergeable';
+    engine.taskChanged('demo', join(home, '.ai', 'cezar'), ownedRun('fix-901', 901, 'running'), () => undefined);
+    await engine.pendingMergeFollowThrough;
+    expect(mergeCalls).toEqual([901]);
+
+    // The task ends: the card re-arms and the approved merge is retried without a tick.
+    engine.taskChanged('demo', join(home, '.ai', 'cezar'), ownedRun('fix-901', 901, 'done'), () => undefined);
+    await engine.pendingMergeFollowThrough;
+    expect(mergeCalls).toEqual([901, 901]);
+    expect(mergeCard(store, id, 901)?.status).toBe('done');
   });
 
   it('serializes concurrent merges on the same base branch while allowing different bases in parallel', async () => {
