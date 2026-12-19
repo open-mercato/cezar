@@ -26,7 +26,7 @@ import { TaskStateDot } from '@/components/task-state-dot'
 import { CenteredState } from '@/components/centered-state'
 import type { ComposerHandle } from '@/components/composer/composer'
 import { insertMarkdownQuote } from '@/components/composer/composer-text'
-import { BackToDraft, carryChatDraft, chatDraftKey, hasChatDraft, HeldQuestionsHint, useChatComposer, useHasChatDraft } from '@/components/composer/held-draft'
+import { BackToDraft, carryChatDraft, chatDraftKey, hasChatDraft, HeldQuestionsHint, useChatComposer, useChatDraftBorrow, useHasChatDraft } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { LinesSkeleton, LoadingState } from '@/components/loading-state'
@@ -86,7 +86,7 @@ import { scheduleLine } from './goal-routine-model'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { SkippedCardsLink, skippedRows, useSkippedDecisions, type SkippedRow } from './skipped-cards'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
-import { AskedLine, cardTakesImages, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
+import { AskedLine, cardReplyAccepts, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
 import { useQuestionCursor } from './question-nav'
 import { chatMessageHash, highlightChatMessage, SEEK_CHAT_MESSAGE, seekChatMessage } from './chat-message-href'
 import { useSeekGoalMessage } from './goal-message-seek'
@@ -773,8 +773,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const held = hold.held && !exact
   const replyingCardId = replying ? (inQuestionStack ? replying.id : cursor.key ?? replying.id) : undefined
   const replyingDraftKey = replyingCardId ? chatDraftKey.goalQuestion(chat.key, replyingCardId) : undefined
-  const [carriedCardKey, setCarriedCardKey] = useState<string | undefined>(undefined)
-  const replyingTakesImages = replying ? cardTakesImages(replying) : true
+  // Persisted with the drafts: a reload or a goal switch must not forget which card holds the chat's words.
+  const [borrow, setBorrow] = useChatDraftBorrow(chat.key)
+  const carriedCardKey = borrow?.cardKey
+  const replyingAccepts = replying ? cardReplyAccepts(replying, { inGoal: true, completion: isGoalCompletion(replying) }) : 'full'
   const cardHasDraft = useHasChatDraft(replyingDraftKey)
   const carriedHasDraft = useHasChatDraft(carriedCardKey)
   const composerMode: 'opening' | 'card' | 'normal' = goal?.status === 'done'
@@ -799,19 +801,18 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     let settledNormal = false
     const stillOpen = (cardId: string | undefined) => cardId !== undefined
       && shown.some((decision) => decision.id === cardId || decision.id === successor(cardId))
-    if (prev && prev.goalKey !== chat.key) {
-      setCarriedCardKey(undefined)
-    } else if (prev && prev.goalKey === chat.key) {
+    if (prev && prev.goalKey === chat.key) {
       if (prev.mode === 'card' && composerMode === 'normal') {
         if (prev.cardDraftKey && (prev.cardDraftKey === carriedCardKey || !stillOpen(prev.cardId))) {
           carryChatDraft(prev.cardDraftKey, chat.key)
         }
         if (carriedCardKey && carriedCardKey !== prev.cardDraftKey) carryChatDraft(carriedCardKey, chat.key)
-        setCarriedCardKey(undefined)
-      } else if (prev.mode === 'normal' && composerMode === 'card' && replyingDraftKey) {
-        // A card that cannot send images leaves them on the chat's draft, for Back to draft.
-        if (!hasChatDraft(replyingDraftKey) && carryChatDraft(chat.key, replyingDraftKey, { attachments: replyingTakesImages })) {
-          setCarriedCardKey(replyingDraftKey)
+        setBorrow(undefined)
+      } else if (prev.mode === 'normal' && composerMode === 'card' && replyingDraftKey && replying?.id && replyingAccepts !== 'none') {
+        // Never into a card with no reply box, where the words would be hidden. A card that cannot
+        // send images leaves them on the chat's draft, for Back to draft.
+        if (!hasChatDraft(replyingDraftKey) && carryChatDraft(chat.key, replyingDraftKey, { attachments: replyingAccepts === 'full' })) {
+          setBorrow({ cardKey: replyingDraftKey, cardId: replying.id })
         }
       } else if (
         prev.mode === 'card'
@@ -821,7 +822,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       ) {
         if (!stillOpen(prev.cardId) && hasChatDraft(prev.cardDraftKey)) {
           carryChatDraft(prev.cardDraftKey, chat.key)
-          if (carriedCardKey === prev.cardDraftKey) setCarriedCardKey(undefined)
+          if (carriedCardKey === prev.cardDraftKey) setBorrow(undefined)
           settledNormal = true
         }
       }
@@ -834,7 +835,14 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           cardId: replying?.id,
           cardDraftKey: replyingDraftKey,
         }
-  }, [carriedCardKey, chat.key, composerMode, replying?.id, replyingDraftKey, replyingTakesImages, shown, successor])
+  }, [carriedCardKey, chat.key, composerMode, replying?.id, replyingDraftKey, replyingAccepts, setBorrow, shown, successor])
+  // A borrowing card that resolved or vanished, here or on another device, hands the words back.
+  useEffect(() => {
+    if (!borrow || historyLoading || composerMode === 'opening') return
+    if (shown.some((decision) => decision.id === borrow.cardId || decision.id === successor(borrow.cardId))) return
+    carryChatDraft(borrow.cardKey, chat.key)
+    setBorrow(undefined)
+  }, [borrow, chat.key, composerMode, historyLoading, setBorrow, shown, successor])
   useLayoutEffect(() => {
     const pending = quoteCaret.current
     if (!pending) return
@@ -1517,7 +1525,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               )}
               {!done && (hold.peeking || (hold.peeked && (cardHasDraft || carriedHasDraft)) || exact && (hold.held || cardHasDraft || carriedHasDraft)) ? <BackToDraft onBack={() => {
                 if (carriedCardKey) carryChatDraft(carriedCardKey, chat.key)
-                setCarriedCardKey(undefined)
+                setBorrow(undefined)
                 if (exact) void navigate(goalHref, { replace: true })
                 hold.back()
               }} /> : null}

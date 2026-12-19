@@ -10,7 +10,11 @@ import {
   hydrateChatAttachments,
   readChatAttachments,
   readChatDraft,
+  readChatDraftBorrow,
   subscribeChatDraft,
+  subscribeChatDraftBorrow,
+  writeChatDraftBorrow,
+  type ChatDraftBorrow,
   writeChatAttachments,
   writeChatDraft,
 } from '@/lib/chat-drafts'
@@ -68,6 +72,25 @@ export function useChatAttachments(key: string | undefined): [PendingAttachment[
     setState({ key, images })
   }, [key])
   return [current.images, setImages]
+}
+
+/** The card a chat's draft is lent to, persisted with the drafts so a reload or a chat switch keeps it. */
+export function useChatDraftBorrow(key: string): [ChatDraftBorrow | undefined, (borrow: ChatDraftBorrow | undefined) => void] {
+  const [state, setState] = useState(() => ({ key, borrow: readChatDraftBorrow(key) }))
+  const current = state.key === key ? state : { key, borrow: readChatDraftBorrow(key) }
+  if (current !== state) setState(current)
+  useEffect(() => {
+    const sync = () => {
+      const stored = readChatDraftBorrow(key)
+      setState((prev) => (prev.key === key && prev.borrow?.cardKey === stored?.cardKey && prev.borrow?.cardId === stored?.cardId
+        ? prev
+        : { key, borrow: stored }))
+    }
+    sync()
+    return subscribeChatDraftBorrow(key, sync)
+  }, [key])
+  const set = useCallback((borrow: ChatDraftBorrow | undefined) => writeChatDraftBorrow(key, borrow), [key])
+  return [current.borrow, set]
 }
 
 /** Reactive check for whether a draft target currently holds unsent text or attachments. */

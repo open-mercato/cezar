@@ -35,6 +35,8 @@ let stored: Record<string, RunDraftsResponse>
 let storedBlobs: Record<string, { id: string; mediaType: string; name: string; bytes: number; data: string }>
 /** When set, the draft GET waits on it — the "slow fetch, user typed first" case. */
 let holdGet: Promise<void> | null
+/** When set, every image upload waits on it — the "left before the upload finished" case. */
+let holdUpload: Promise<void> | null
 /** When set, every draft WRITE rejects — the silent-failure case the hook promises to survive. */
 let failWrites: boolean
 
@@ -43,6 +45,7 @@ beforeEach(() => {
   stored = {}
   storedBlobs = {}
   holdGet = null
+  holdUpload = null
   failWrites = false
   fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
@@ -55,6 +58,7 @@ beforeEach(() => {
       return json(stored[listing[1]!] ?? { surfaces: {} })
     }
     if (/\/drafts\/[^/]+\/images$/.test(url) && method === 'POST') {
+      if (holdUpload !== null) await holdUpload
       return json({ id: 'img1', mediaType: 'image/png', name: 'shot.png', bytes: 12 })
     }
     const blob = /\/drafts\/[^/]+\/images\/([^/]+)$/.exec(url)
@@ -528,6 +532,10 @@ describe('useDraft', () => {
       first.rerender({ id: 'r1' })
       expect(first.result.current.text).toBe('draft for task one')
       expect(first.result.current.images).toEqual([shot])
+      // Let the cached server copy (which never got the write) apply: the local draft must survive it.
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(first.result.current.text).toBe('draft for task one')
+      expect(first.result.current.images.map((image) => image.name)).toEqual(['trace.png'])
       first.unmount()
 
       // Simulate a full page reload (fresh QueryClient + cleared in-memory draft cache).
@@ -537,7 +545,7 @@ describe('useDraft', () => {
         initialProps: { id: 'r1' },
       })
       expect(reloaded.result.current.text).toBe('draft for task one')
-      expect(reloaded.result.current.images).toEqual([shot])
+      expect(reloaded.result.current.images.map((image) => image.name)).toEqual(['trace.png'])
       reloaded.rerender({ id: 'r2' })
       expect(reloaded.result.current.text).toBe('draft for task two')
       expect(reloaded.result.current.images).toEqual([])
@@ -614,17 +622,77 @@ describe('useDraft', () => {
       expect(writes().filter((c) => (c.body as { text?: string }).text === 'older offline words')).toHaveLength(1)
     })
 
-    it('an unsent local edit newer than the server is kept and pushed', async () => {
+    it('an unsent local edit is kept and pushed while the server has not changed since it', async () => {
+      stored.r1 = { surfaces: { composer: entry('what the server had before') } }
       failWrites = true
       await typeAndLeave('written offline')
       failWrites = false
-      stored.r1 = { surfaces: { composer: entry('what the server had before') } }
 
       const reloaded = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
       await waitFor(() => expect(writes().at(-1)?.body).toMatchObject({ text: 'written offline' }))
       expect(reloaded.result.current.text).toBe('written offline')
       await waitFor(() => expect(readChatDraft(localKey)).toBe(''))
       expect(readChatDraftStamp(localKey)).toBeUndefined()
+    })
+
+    it('one clock: a server change wins even when its time reads older than the local edit', async () => {
+      stored.r1 = { surfaces: { composer: entry('the base version') } }
+      failWrites = true
+      await typeAndLeave('stale offline words')
+      expect(readChatDraftStamp(localKey)?.base).toBe('2026-08-30T00:00:00.000Z')
+      failWrites = false
+      // The phone edited it; the server's clock runs years behind this browser's.
+      stored.r1 = { surfaces: { composer: { text: 'phone words', images: [], updatedAt: '2020-01-01T00:00:00.000Z' } } }
+
+      const reloaded = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
+      await waitFor(() => expect(reloaded.result.current.text).toBe('phone words'))
+      await new Promise((resolve) => setTimeout(resolve, DRAFT_WRITE_DEBOUNCE_MS + 50))
+      expect(writes().filter((c) => (c.body as { text?: string }).text === 'stale offline words')).toHaveLength(1)
+    })
+
+    it('keeps an attachment whose upload never finished when switching back to its task', async () => {
+      let finishUpload!: () => void
+      holdUpload = new Promise<void>((resolve) => {
+        finishUpload = resolve
+      })
+      const shot: PendingAttachment = { mediaType: 'image/png', data: 'QUFB', name: 'trace.png', isImage: true }
+      const view = renderHook(({ id }: { id: string }) => useDraft(id, 'composer'), {
+        wrapper: wrapper(),
+        initialProps: { id: 'r1' },
+      })
+      await waitFor(() => expect(view.result.current.ready).toBe(true))
+      act(() => {
+        view.result.current.setText('words with a screenshot')
+        view.result.current.setImages([shot])
+      })
+      view.rerender({ id: 'r2' }) // leaves before the upload answers; the text still syncs
+      await waitFor(() => expect(writes().some((c) => (c.body as { text?: string }).text === 'words with a screenshot')).toBe(true))
+      finishUpload()
+
+      view.rerender({ id: 'r1' })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(view.result.current.text).toBe('words with a screenshot')
+      expect(view.result.current.images.map((image) => image.name)).toEqual(['trace.png'])
+      expect(readChatAttachments(localKey).map((image) => image.name)).toEqual(['trace.png'])
+      // …and it is uploaded again, so the server copy catches up.
+      await waitFor(() => expect(view.result.current.images[0]?.id).toBe('img1'))
+    })
+
+    it('a seed survives a re-run that cancels its wait for saved attachments', async () => {
+      const idb = createFakeIndexedDb()
+      vi.stubGlobal('indexedDB', idb.factory)
+      stored.r1 = { surfaces: { composer: entry('first listing') } }
+      const client = createQueryClient()
+      const local = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      const release = idb.pauseReads()
+      const { result } = renderHook(() => useDraft('r1', 'composer'), { wrapper: local })
+      await waitFor(() => expect(client.getQueryData(['default', 'runs', 'drafts', 'r1'])).toBeDefined())
+      // The listing changes while the seed waits on IndexedDB: the effect re-runs and cancels it.
+      act(() => {
+        client.setQueryData(['default', 'runs', 'drafts', 'r1'], { surfaces: { composer: entry('second listing') } })
+      })
+      release()
+      await waitFor(() => expect(result.current.text).toBe('second listing'))
     })
 
     it('a keystroke rewrites the text, not the attachment list', async () => {

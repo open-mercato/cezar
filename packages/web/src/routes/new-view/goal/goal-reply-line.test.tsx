@@ -49,7 +49,7 @@ vi.mock('@/api/managers', async (load) => ({
 
 import { selectGoalDecisions, type Decision } from './goal-reply'
 import { GoalScopeContext } from './goal-panel'
-import { GoalReplyLine } from './goal-reply-line'
+import { cardReplyAccepts, GoalReplyLine } from './goal-reply-line'
 import { isRereviewingAskId } from '@/routes/task-thread/publish-revise'
 
 beforeEach(() => {
@@ -1028,5 +1028,20 @@ describe('a publish refused for stale comments (#2818)', () => {
     expect(document.querySelector('[data-slot="goal-review-revision-error"]')?.textContent)
       .toBe('Revising failed: The review task failed: synthetic crash. Revise again to retry. Nothing was posted.')
     expect(screen.getByRole('button', { name: 'Revise comments for the new changes' })).toBeTruthy()
+  })
+})
+
+describe('cardReplyAccepts: what a card’s reply box can take a lent draft into', () => {
+  const ask = { questions: [{ header: 'Pick', question: 'Ship it?', options: [{ label: 'Yes' }, { label: 'No' }] }] }
+  const base = { id: 'd1', seq: 1, at: '2026-12-03T08:00:00.000Z' }
+  it('has no box on a goal’s old-style review receipt, or a goal completion without its controls', () => {
+    const receipt = { ...base, kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: 'Synthetic.', ask, reviewPublishReceipt: { status: 'posted' } } as unknown as Decision
+    expect(cardReplyAccepts(receipt, { inGoal: true, completion: false })).toBe('none')
+    expect(cardReplyAccepts(receipt, { inGoal: false, completion: false })).toBe('full')
+    const completion = { ...base, kind: 'action', status: 'pending', action: { type: 'complete-goal', goalTitle: 'Ship it', evidence: 'Done.' } } as unknown as Decision
+    expect(cardReplyAccepts(completion, { inGoal: true, completion: false })).toBe('none')
+    expect(cardReplyAccepts(completion, { inGoal: true, completion: true })).toBe('text')
+    const merge = { ...base, kind: 'action', status: 'pending', action: { type: 'merge-pr', projectId: 'p1', number: 7 } } as unknown as Decision
+    expect(cardReplyAccepts(merge, { inGoal: true, completion: false })).toBe('full')
   })
 })
