@@ -586,7 +586,8 @@ describe('useDraft', () => {
 
     it('server cleared, local stale: a copy the server already had gives way to the empty listing', async () => {
       await typeAndLeave('sent from another device later')
-      await waitFor(() => expect(readChatDraftStamp(localKey)?.synced).toBe(true))
+      // Once the server held it, the browser copy was dropped: nothing local can outrank the server.
+      await waitFor(() => expect(readChatDraft(localKey)).toBe(''))
       stored.r1 = { surfaces: {} }
 
       const reloaded = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
@@ -622,7 +623,8 @@ describe('useDraft', () => {
       const reloaded = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
       await waitFor(() => expect(writes().at(-1)?.body).toMatchObject({ text: 'written offline' }))
       expect(reloaded.result.current.text).toBe('written offline')
-      await waitFor(() => expect(readChatDraftStamp(localKey)?.synced).toBe(true))
+      await waitFor(() => expect(readChatDraft(localKey)).toBe(''))
+      expect(readChatDraftStamp(localKey)).toBeUndefined()
     })
 
     it('a keystroke rewrites the text, not the attachment list', async () => {
