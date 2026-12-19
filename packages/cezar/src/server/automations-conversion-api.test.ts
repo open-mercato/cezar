@@ -738,6 +738,34 @@ describe('automation API — conversion to script', () => {
     delete process.env.CEZ_REMOTE;
   });
 
+  it('runs the converter on the workspace’s task accounts and their models, with the list as its limit fallback', async () => {
+    const inputs: Array<Record<string, any>> = [];
+    const fakeManager = {
+      startRun: (_wf: unknown, input: Record<string, any>) => {
+        inputs.push(input);
+        return store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [], runner: input.runner, model: input.model } as never);
+      },
+    } as unknown as RunManager;
+    const server = createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle });
+    const created = await create(server);
+    const managers = new ManagerStore(() => {});
+    managers.mutate(() => [{
+      id: 'm1', name: 'Sample workspace', instructions: '', avatar: 0, projects: 'all', cronMinutes: 0, mergeProposals: 'chip', jobs: [], runner: 'codex',
+      taskAgents: [{ runner: 'codex', model: 'gpt-5.2' }, { runner: 'claude', model: 'claude-opus-4-5' }],
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    }] as unknown as Manager[]);
+
+    const res = await apiRequest(server, `/api/v1/automations/${created.id}/convert`, json({}));
+    expect(res.status).toBe(201);
+    const input = inputs[0]!;
+    // The routine's own model (claude-sonnet-4-5) is for its runs, not for the converter.
+    expect(input).toMatchObject({ runner: 'codex', model: 'gpt-5.2' });
+    expect(input.managerAgent.managerId).toBe('m1');
+    expect(input.managerAgent.fallback.map((entry: any) => [entry.provider, entry.model])).toEqual([['codex', 'gpt-5.2'], ['claude', 'claude-opus-4-5']]);
+    const body = (await (await apiRequest(server, `/api/v1/automations/${created.id}/proposal`)).json()) as AutomationProposalResponse;
+    expect(body.analysing).toMatchObject({ runner: 'codex', model: 'gpt-5.2' });
+  });
+
   it('transitions routine read model from waitfile to proposal once script file lands', async () => {
     const server = app();
     const created = await create(server);
