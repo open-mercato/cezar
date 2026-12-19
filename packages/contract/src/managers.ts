@@ -6,6 +6,7 @@ import { runnerSchema } from './runners.ts';
 import { runArtifactKindSchema } from './artifacts.ts';
 import { questionAboutSchema, questionAssetsSchema, questionCardReplaces, questionPreviewSchema, questionPrEndedSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
 import { taskStateSchema } from './task-state.ts';
+import { taskNotifyKindSchema } from './dispatch.ts';
 import { forYouActionContextSchema } from './for-you-history.ts';
 import { githubMergeMethodSchema, githubMergeOutcomeSchema } from './github.ts';
 
@@ -27,6 +28,12 @@ export const managerActionParamSchema = z.object({ id: managerIdSchema, actionId
 export const managerJobParamSchema = z.object({ id: managerIdSchema, jobId: z.string().min(1).max(64) });
 
 const boundedId = z.string().min(1).max(200);
+
+/** What a manager's PR watch waits for (`cez-manager watch add`): each fires once per PR head. */
+export const PR_WATCH_CONDITIONS = ['ci-green', 'ci-failed', 'mergeable', 'conflicting', 'review-submitted', 'merged-or-closed'] as const;
+export const prWatchConditionSchema = z.enum(PR_WATCH_CONDITIONS);
+export type PrWatchCondition = z.infer<typeof prWatchConditionSchema>;
+
 const runnerInput = z.string().max(64);
 const modelInput = z.string().max(200);
 
@@ -540,6 +547,8 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     method: githubMergeMethodSchema.optional(),
     /** Stamped by the server at proposal: a push after it makes the approval refuse, not merge. */
     headSha: z.string().max(200).optional(),
+    /** Stamped by the server at proposal: the PR's base branch, for sibling conflict follow-through. */
+    baseRef: z.string().max(200).optional(),
     prUrl: z.string().max(2048).optional(),
     /** Goal thread this merge card is surfaced in (when proposed or re-homed from a goal chat or routine). */
     goalId: splitGoalId.optional(),
@@ -636,7 +645,7 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
    */
   z.object({
     type: z.literal('goal-proposal'),
-    /** The recommended move; the card offers its alternatives too. */
+    /** The recommended move; the card offers its alternatives too. `quick-task` is only on cards from before Quick tasks was removed. */
     proposalKind: z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal', 'pass-to-goal', 'move-tasks', 'pass-to-workspace']),
     /** The user message it answers: its quiet outcome line sits under that message. */
     sourceMessageId: z.string().min(1).max(200).optional(),
@@ -773,8 +782,9 @@ export const managerActivityNoticeSchema = z.object({
 export type ManagerActivityNotice = z.infer<typeof managerActivityNoticeSchema>;
 
 /**
- * Where a manager turn filed the work of the user's message (item-a7bf0f): a goal it created, an
- * existing goal, or Quick tasks, and the task it started there. Stamped by the server, never the agent.
+ * Where a manager turn filed the work of the user's message (item-a7bf0f): a goal it created or an
+ * existing goal, and the task it started there. Stamped by the server, never the agent; `quick-task`
+ * is only on messages from before Quick tasks was removed.
  */
 export const managerMessageLandingSchema = z.object({
   kind: z.enum(['new-goal', 'goal', 'quick-task']),
@@ -814,6 +824,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     jobId: z.string().optional(),
     /** Tasks successfully created by this job turn, recorded by the server. */
     jobStartedTasks: z.array(managerTaskSourceSchema).optional(),
+    /** A job turn's own tokens, as its runner reported them; tasks it started bill to those tasks. */
+    tokensUsed: z.number().int().min(0).optional(),
     routineFollowUps: z.array(routineFollowUpSchema).max(ROUTINE_FOLLOW_UPS_MAX).optional().catch(undefined),
     /** A job turn queued by Run now (the routine's button or `cez manager job run`). */
     manual: z.boolean().optional(),
@@ -898,6 +910,31 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
       /** On a main-chat pointer only: the goal whose chat holds the card (item-f3b833). */
       goal: z.object({ id: splitGoalId, title: z.string().max(160) }).optional(),
     }).optional(),
+    /** Posted by the server when a followed task that is still running notifies (`cez task notify`). */
+    taskNotify: z.object({
+      projectId: z.string(),
+      runId: z.string(),
+      kind: taskNotifyKindSchema,
+      pr: z.number().int().positive().optional(),
+      head: z.string().optional(),
+      note: z.string().max(500).optional(),
+      /** Set when the run is a dispatched child: the followed root it belongs to. */
+      rootRunId: z.string().optional(),
+      /** On a main-chat pointer only: the goal whose chat holds the card. */
+      goal: z.object({ id: splitGoalId, title: z.string().max(160) }).optional(),
+    }).optional(),
+    /** Posted by the server when a PR the manager watches (`cez-manager watch add`) meets a condition. */
+    prWatch: z.object({
+      projectId: z.string(),
+      watchId: z.string(),
+      pr: z.number().int().positive(),
+      conditions: z.array(prWatchConditionSchema).min(1),
+      head: z.string(),
+      /** The watch ended with this card: the PR merged or closed. */
+      ended: z.enum(['merged', 'closed']).optional(),
+      /** On a main-chat pointer only: the goal whose chat holds the card. */
+      goal: z.object({ id: splitGoalId, title: z.string().max(160) }).optional(),
+    }).optional(),
   }),
   z.object({
     ...managerMessageBase,
@@ -914,6 +951,14 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     mergeOutcome: githubMergeOutcomeSchema.optional(),
     /** GitHub's refusal of the user's last merge attempt: the card stays pending with a Retry. */
     mergeError: z.object({ reason: z.string().max(1000), at: z.string() }).optional(),
+    /** Set when a merge card failed or was blocked for conflicts, so a new mergeable head re-arms it automatically. */
+    conflictRearm: z.object({
+      headSha: z.string().max(200).optional(),
+      retryMode: z.enum(['approved', 'auto', 'rearm-only']),
+      method: githubMergeMethodSchema.optional(),
+      /** GitHub itself reported this head CONFLICTING, not only a refusal's wording: only then may it retry at the same head. */
+      sawConflicting: z.literal(true).optional(),
+    }).optional(),
     /** An automatic merge met new commits: the card moved to the new head and watch checks no longer retry it (#2769). */
     autoMergeHeld: z.literal(true).optional(),
     /** The user's Resolve conflicts on a conflicting merge card: the task doing it and how it went. */
@@ -987,7 +1032,7 @@ export const managerMessagesResponseSchema = z.object({
 });
 export type ManagerMessagesResponse = z.infer<typeof managerMessagesResponseSchema>;
 
-/** A goal proposal's pick: `reject` is its "Keep it" / "Not now". */
+/** A goal proposal's pick: `reject` is its "Keep it" / "Not now". `quick-task` (an older card's) starts a small goal. */
 export const managerGoalProposalChoiceSchema = z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal', 'pause-goal', 'pass-to-goal', 'move-tasks', 'pass-to-workspace']);
 export type ManagerGoalProposalChoice = z.infer<typeof managerGoalProposalChoiceSchema>;
 
@@ -1331,6 +1376,48 @@ export const managerFollowTaskResponseSchema = z.object({
   notice: z.string().optional(),
 });
 export type ManagerFollowTaskResponse = z.infer<typeof managerFollowTaskResponseSchema>;
+
+/** A manager's subscription to one pull request; it ends when the PR merges or closes. */
+export const managerPrWatchSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  pr: z.number().int().positive(),
+  conditions: z.array(prWatchConditionSchema).min(1),
+  /** The goal whose chat the wake reaches; absent: the main chat. */
+  goalId: z.string().optional(),
+  createdAt: z.string(),
+  /** The head the last read saw. */
+  head: z.string().optional(),
+  /** When GitHub was last read for it. */
+  checkedAt: z.string().optional(),
+});
+export type ManagerPrWatch = z.infer<typeof managerPrWatchSchema>;
+
+export const managerPrWatchInputSchema = z.object({
+  projectId: boundedId,
+  pr: z.number().int().positive(),
+  conditions: z.array(prWatchConditionSchema).min(1).max(PR_WATCH_CONDITIONS.length),
+  /** The goal chat the wake reaches; absent in a goal chat turn means that goal. */
+  goalId: splitGoalId.optional(),
+  noGoal: z.boolean().optional(),
+});
+export type ManagerPrWatchInput = z.infer<typeof managerPrWatchInputSchema>;
+
+export const managerPrWatchResponseSchema = z.object({
+  watch: managerPrWatchSchema,
+  /** Conditions that already hold at the current head: they will not fire for it, so act on them now. */
+  holdsNow: z.array(prWatchConditionSchema),
+  /** Set when GitHub could not be read when it was added; the watch still runs. */
+  unread: z.literal(true).optional(),
+});
+export type ManagerPrWatchResponse = z.infer<typeof managerPrWatchResponseSchema>;
+
+export const managerPrWatchListResponseSchema = z.object({ watches: z.array(managerPrWatchSchema) });
+export type ManagerPrWatchListResponse = z.infer<typeof managerPrWatchListResponseSchema>;
+
+export const managerPrWatchParamSchema = z.object({ id: managerIdSchema, watchId: z.string().min(1).max(64) });
+export const managerPrWatchRemoveResponseSchema = z.object({ removed: z.boolean() });
+export type ManagerPrWatchRemoveResponse = z.infer<typeof managerPrWatchRemoveResponseSchema>;
 
 /** `cez manager goal link|unlink`: files a task under a goal (moving it from any other) or takes it out. */
 export const managerGoalTaskInputSchema = z.object({

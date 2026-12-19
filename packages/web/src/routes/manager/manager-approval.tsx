@@ -68,7 +68,11 @@ const statusOf = (message: ActionMessage) => {
   const base = ACTION_STATUS[message.status]
   if (message.action.type === 'merge-pr' && message.mergeOutcome === 'queued') return { tone: 'pending' as const, label: 'Queued to merge' }
   if (message.action.type === 'merge-pr' && message.mergeOutcome === 'already-merged') return { ...base, label: 'Already merged' }
-  if (message.action.type === 'merge-pr' && message.status === 'pending' && message.mergeError) return { tone: 'danger' as const, label: 'Not merged' }
+  if (message.action.type === 'merge-pr' && message.status === 'pending' && message.mergeError) {
+    // A card waiting to re-arm after conflicts, whether a sibling merge or GitHub's refusal put it there.
+    const blockedConflicts = message.conflictRearm !== undefined || /^blocked:\s*conflicts\b/i.test(message.mergeError.reason)
+    return { tone: 'danger' as const, label: blockedConflicts ? 'Blocked: conflicts' : 'Not merged' }
+  }
   const merge = message.action.type === 'merge-pr' ? MERGE_STATUS[message.status] : undefined
   return merge ? { ...base, label: merge } : base
 }

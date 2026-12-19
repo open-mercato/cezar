@@ -126,7 +126,10 @@ import {
   worktreeDiffBase,
   worktreeShortstat,
 } from '../git-worktree.ts';
-import { commentOnIssue, commentOnPr, fetchPrHeadChecks, fetchPrWatchFingerprint, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
+import { reforkMergedBranch, reforkPromptNote, type PrEndLookup } from '../merged-branch-refork.ts';
+import { newlyHeld, prWatchKey, PrWatchHub, TASK_WAIT_CONDITIONS, type PrWatchView } from '../pr-watch.ts';
+import { listenPrEvents } from '../pr-watch-events.ts';
+import { commentOnIssue, commentOnPr, fetchPrEndState, fetchPrHeadChecks, fetchPrWatchFingerprint, fetchPrWatchView, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
 import { createDraftPr } from '../server/pr.ts';
 import { baseDivergence, createOrSwitchBranch } from '../server/git-changes.ts';
 import { grantsFileWrites, isReadOnlyWorkflow, readOnlyWorkflowRefusal, workflowSupportsBackend } from './capabilities.ts';
@@ -189,7 +192,7 @@ import {
   sweepAgentTmpDirs,
 } from '../runs/agent-tmpdir.ts';
 import { extractTaskRefs, refineTaskRefs, titleRefNumber } from '../runs/task-refs.ts';
-import { parseTaskMarkers, stripTaskMarkers } from '../runs/task-markers.ts';
+import { parseNotifyMarkers, parseTaskMarkers, stripTaskMarkers } from '../runs/task-markers.ts';
 import { mergeRoutineFollowUps, readRoutineFollowUps, routineFollowUpInstructions } from '../managers/routine-follow-up.ts';
 import { autoNamingActive, generateRunName, liveTitleUpdatesEnabled, NAMER_TIMEOUT_MS, postValidateTitle } from '../runs/auto-name.ts';
 import { assessedWithoutChanges, diffHasChanges, reviewGateEnabled } from '../runs/review-gate.ts';
@@ -432,7 +435,7 @@ const MONITORING_MARKER_RE = /CEZ:MONITORING\s*$/;
  * on purpose: a mistyped reference line is still the agent talking protocol, and the
  * failure it must not cause is burying the turn-end marker behind it.
  */
-const TRAILING_TASK_MARKER_LINES_RE = /(?:(?:^|\n)[ \t]*CEZ:(?:PR|ISSUE|TITLE)=[^\n]*)+$/;
+const TRAILING_TASK_MARKER_LINES_RE = /(?:(?:^|\n)[ \t]*CEZ:(?:(?:PR|ISSUE|TITLE)=|NOTIFY[ \t])[^\n]*)+$/;
 /**
  * The text a turn-end marker is matched against: the accumulated turn text with
  * trailing whitespace and trailing task-reference lines removed.
@@ -1024,9 +1027,23 @@ interface MonitoringPrWatch {
 }
 /** Reads a PR's watch fingerprint (`fetchPrWatchFingerprint`); `null` when it cannot tell. */
 export type PrWatchProbe = (repoRoot: string, pr: number) => Promise<string | null>;
+/** A parked run's CI wait on its PR: the hub's subscription and the condition keys already seen. */
+interface MonitoringPrEvents {
+  pr: number;
+  off: () => void;
+  /** An event woke the run; the next park re-opens it. */
+  waking: boolean;
+}
+/** The condition keys a run's PR events already woke it for; `fired` is undefined until the first read, the baseline. */
+interface MonitoringPrFired {
+  pr: number;
+  fired?: Set<string>;
+}
 /** Consecutive unchanged checks before a wake-up runs anyway (#2040): a park on a PR run may be
  *  waiting on something the fingerprint cannot see, so it still gets a turn every ~30 min at 5. */
 export const MONITORING_PR_QUIET_CHECKS = 5;
+const heldKeys = (view: PrWatchView): Set<string> =>
+  new Set(TASK_WAIT_CONDITIONS.flatMap((condition) => { const key = prWatchKey(view, condition); return key ? [key] : []; }));
 /** A PR probe that has not answered by then reads as unavailable: with an interval configured
  *  the pending check is the park's only exit, so it must settle. */
 export const MONITORING_PR_PROBE_TIMEOUT_MS = 60_000;
@@ -1865,6 +1882,8 @@ export class RunManager {
   // registering in `active`, so parallel-slot counting is never racy.
   // Order: "Run First" promotions first (newest first), then arrival — see `enqueue()`.
   private readonly queue: string[] = [];
+  /** Reads a PR's state for the merged-branch refork on Continue; replaced in tests. */
+  prEndLookup: PrEndLookup = fetchPrEndState;
   private readonly starting = new Set<string>();
   // Runs cancelled inside that window: there is no `ActiveRun` to flag yet, so the starter checks
   // here once it has one to build (`abandonCancelledStart`).
@@ -2006,6 +2025,11 @@ export class RunManager {
 
   /** See the constructor option of the same name. */
   private readonly prWatchProbe: PrWatchProbe;
+  /** Event-driven CI waits: one GitHub poll per PR a parked run waits on (`pr-watch.ts`). */
+  private readonly prWatchHub: PrWatchHub;
+  private readonly prWatchRead: (repoRoot: string, pr: number) => Promise<PrWatchView | null>;
+  private readonly monitoringPrEvents = new Map<string, MonitoringPrEvents>();
+  private readonly monitoringPrFired = new Map<string, MonitoringPrFired>();
   private readonly hosted: () => boolean;
   private readonly parkOnAuth: boolean;
 
@@ -2039,6 +2063,9 @@ export class RunManager {
       branchNameWaitMs?: number;
       /** Reads a monitored PR's fingerprint (#2040); tests inject a fake forge. */
       prWatchProbe?: PrWatchProbe;
+      /** A parked run's PR read and its poller; tests inject a fake forge and fake time. */
+      prWatchRead?: (repoRoot: string, pr: number) => Promise<PrWatchView | null>;
+      prWatchHub?: PrWatchHub;
       /** A hosted cockpit (`capabilities().localHandoff` false): `bypassPermissions` stays off. */
       hosted?: () => boolean;
       /** Park a rejected login for a reconnect (spec 2026-11-18-inline-account-reconnect). Off for a
@@ -2057,6 +2084,8 @@ export class RunManager {
     this.parkOnAuth = options.parkOnAuth ?? true;
     this.branchNameWaitMs = options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS;
     this.prWatchProbe = options.prWatchProbe ?? fetchPrWatchFingerprint;
+    this.prWatchRead = options.prWatchRead ?? fetchPrWatchView;
+    this.prWatchHub = options.prWatchHub ?? new PrWatchHub();
     this.projectId = options.projectId;
     this.secrets = options.secrets ?? new SecretStore();
     this.semaphore = options.semaphore ?? new WorkspaceSemaphore();
@@ -2161,6 +2190,9 @@ export class RunManager {
    */
   dispose(): void {
     this.disposed = true;
+    this.prWatchHub.dispose();
+    this.monitoringPrEvents.clear();
+    this.monitoringPrFired.clear();
     for (const id of this.handoffWriters.keys()) this.closeHandoffWriter(id);
     ++this.queueReasonRevision;
     this.store.off('run', this.onRunHoldInputs);
@@ -2846,6 +2878,78 @@ export class RunManager {
     else this.unitParents.delete(runId);
     const state = this.active.get(runId);
     if (state) this.armMonitoringLivenessTimer(runId, state);
+    this.watchMonitoredPrEvents(runId);
+  }
+
+  /**
+   * A park on a run with a PR waits for GitHub events, not only for the wake timer: the hub reads the
+   * PR with backoff and a check run finishing, a conflict, a review or a merge wakes the run within a
+   * minute (`CEZ_MONITORING_PR_WATCH=0` turns it off with the #2040 watch). Each (head, condition) wakes once.
+   */
+  private watchMonitoredPrEvents(runId: string): void {
+    const existing = this.monitoringPrEvents.get(runId);
+    if (existing) {
+      existing.waking = false;
+      return;
+    }
+    // Park mode (Re-check off) never reads GitHub, as the #2040 watch: only an interval arms one.
+    if (process.env.CEZ_MONITORING_PR_WATCH === '0' || this.disposed || this.semaphore.monitoringWakeIntervalMinutes() === null) return;
+    const record = this.store.getRun(runId);
+    const pr = record?.prNumber;
+    if (pr === undefined) return;
+    const key = `${this.repoRoot}#${pr}`;
+    // What already fired survives the wake that left this park, so a condition that started holding
+    // during the agent's own turn still wakes the next park.
+    let seen = this.monitoringPrFired.get(runId);
+    if (seen?.pr !== pr) {
+      const current = this.prWatchHub.current(key);
+      seen = { pr, ...(current ? { fired: heldKeys(current) } : {}) };
+      this.monitoringPrFired.set(runId, seen);
+    }
+    const watch: MonitoringPrEvents = { pr, off: () => undefined, waking: false };
+    const url = record?.prRefs?.find((ref) => ref.number === pr)?.url ?? record?.pullRequestUrl;
+    watch.off = this.prWatchHub.subscribe(key, () => this.prWatchRead(this.repoRoot, pr), (view) => this.monitoredPrEvent(runId, watch, view),
+      url ? (onEvent) => listenPrEvents(url, onEvent) : undefined);
+    this.monitoringPrEvents.set(runId, watch);
+  }
+
+  /** Stops the reads; the fired keys stay until the run is dropped (`forgetMonitoredPr`). */
+  private stopMonitoredPrEvents(runId: string): void {
+    this.monitoringPrEvents.get(runId)?.off();
+    this.monitoringPrEvents.delete(runId);
+  }
+
+  private forgetMonitoredPr(runId: string): void {
+    this.stopMonitoredPrEvents(runId);
+    this.monitoringPrFired.delete(runId);
+  }
+
+  private monitoredPrEvent(runId: string, watch: MonitoringPrEvents, view: PrWatchView): void {
+    if (this.monitoringPrEvents.get(runId) !== watch) return;
+    const seen = this.monitoringPrFired.get(runId);
+    if (!seen || seen.pr !== watch.pr) return;
+    if (!seen.fired) {
+      seen.fired = heldKeys(view);
+      return;
+    }
+    const news = newlyHeld(view, TASK_WAIT_CONDITIONS, seen.fired);
+    // Keys are consumed only by a wake: one that cannot happen now fires at the next park.
+    if (news.length === 0 || watch.waking) return;
+    const state = this.active.get(runId);
+    if (!this.monitoring.has(runId) || !state?.session?.open || state.cancelled) return;
+    if (this.semaphore.monitoringWakeIntervalMinutes() === null) return;
+    // A commander's children report on their own (A15): a PR event must not pre-empt them.
+    if (this.supervisedChildCount(runId) > 0) return;
+    for (const item of news) seen.fired.add(item.key);
+    watch.waking = true;
+    this.store.appendEvent(runId, {
+      type: 'note',
+      message: `PR #${watch.pr} changed on GitHub: ${news.map((item) => item.condition).join(', ')} at head ${view.head.slice(0, 12)}`,
+    });
+    // The event is this wake: the timer and its fingerprint re-arm from the next park.
+    this.clearMonitoringWakeTimer(state, runId);
+    state.monitoringPrWatch = undefined;
+    this.monitoringWake(runId, state);
   }
 
   /**
@@ -2859,6 +2963,7 @@ export class RunManager {
   private leaveMonitoring(runId: string): void {
     this.monitoring.delete(runId);
     this.unitParents.delete(runId);
+    this.stopMonitoredPrEvents(runId);
     const state = this.active.get(runId);
     if (state) {
       this.clearMonitoringLivenessTimer(state);
@@ -3535,6 +3640,7 @@ export class RunManager {
     if (state) state.cancellationTimer = undefined;
     this.waiting.delete(runId);
     this.leaveMonitoring(runId);
+    this.monitoringPrFired.delete(runId);
     if (state) this.clearMonitoringWakeTimer(state, runId);
     // The terminal rescan: whatever the last turn wrote after its own turn end still shows up.
     state?.artifactsWatch?.close();
@@ -6490,7 +6596,7 @@ export class RunManager {
     state.releaseWorktree?.();
     state.releaseRepoRoot?.();
     this.active.delete(runId); this.starting.delete(runId); this.waiting.delete(runId);
-    this.monitoring.delete(runId); this.unitParents.delete(runId);
+    this.monitoring.delete(runId); this.unitParents.delete(runId); this.forgetMonitoredPr(runId);
     this.store.updateRun(runId, {status: 'waiting', error: `Worktree scripts need attention${operationId ? ` (${operationId})` : ''}`});
     this.store.appendEvent(runId, {type: 'note', message: `Worktree preparation paused${operationId ? ` — operation ${operationId}` : ''}; use Worktrees settings to Retry, Start task anyway, or Cancel task.`});
     this.releaseSlot();
@@ -8216,6 +8322,37 @@ export class RunManager {
       return;
     }
     const continuationTools = resolveAgentStepTools(state, toolsStep, savedTools);
+    // The task's PR ended since its last turn: start this one on a fresh branch off the base,
+    // before the session opens, never under a live turn.
+    let reforkNote: string | undefined;
+    // A dispatched child's branch is its parent's to merge, not a PR's, and a read-only task opens
+    // none, so both are left alone. `startRun` never gives a worktree task `readOnly` today: that
+    // check is a defensive guard, not a live path.
+    if (record?.worktreePath && state.cwd === record.worktreePath && state.cwd !== this.repoRoot && !record.readOnly
+      && !record.dispatch?.parentRunId && !workflowChecksOutPr(record.workflowDef)) {
+      const refork = await reforkMergedBranch({
+        worktree: state.cwd, run: this.store.getRun(runId) ?? record, lookupPr: this.prEndLookup,
+      });
+      if (this.disposed || state.cancelled || this.active.get(runId) !== state) {
+        this.dropActive(runId, state);
+        return;
+      }
+      if (refork.kind === 'blocked') {
+        failBeforeSpawn(refork.message);
+        return;
+      }
+      if (refork.kind === 'reforked') {
+        // The old PR stays in `prRefs`; clearing the created URL lets the next open-pr open a new one.
+        this.store.updateRun(runId, { branch: refork.to, baseBranch: refork.base, pullRequestUrl: undefined, diffStat: undefined });
+        this.store.appendEvent(runId, {
+          type: 'note',
+          message: `${refork.why === 'contained' ? `${refork.from} is already in ${refork.base}` : `PR #${refork.prNumber} merged`} — continuing on a fresh branch ${refork.to} off ${refork.base}`
+            + (refork.carried ? `; carried ${refork.carried} later commit(s)` : '')
+            + (refork.skippedMerges ? `; ${refork.skippedMerges} merge commit(s) left on ${refork.from}` : ''),
+        });
+        reforkNote = reforkPromptNote(refork);
+      }
+    }
     // Re-export the PR head BEFORE `workflowLaunchSpec` checks whether `prCheckoutDir` exists:
     // `github.pr-checkout` only runs at workflow start, so a continued, fresh-continued, retried
     // or switched review task would otherwise read a stale head (or no checkout at all).
@@ -8317,6 +8454,7 @@ export class RunManager {
     if (continueSkills.missingShared.length) this.store.appendEvent(runId, missingSharedSkillsEvent(stepId, continueSkills.missingShared));
     const expandedPrompt = [
       continueProfile.trackerContext,
+      reforkNote,
       prCheckoutNote,
       expandRegistrySlashSkillText(prompt, state.skills ?? [], continueBackend, continueSkills.missingShared),
       ...taskSkillNotes(continueSkills),
@@ -11481,6 +11619,9 @@ export class RunManager {
    */
   private applyTurnMarkers(runId: string, run: RunRecord, turnText: string): void {
     const markers = parseTaskMarkers(turnText);
+    // `CEZ:NOTIFY {…}`: the turn-end twin of `cez task notify`, through the same store event.
+    // Gated like `POST /runs/:id/notify`, so CEZ_DISPATCH=0 turns both off.
+    if (this.dispatchEnabled()) for (const notify of parseNotifyMarkers(turnText)) this.store.notifyManager(runId, notify);
     if (markers.pr !== undefined || markers.issue !== undefined) {
       this.store.applyMarkerRefs(runId, { pr: markers.pr, issue: markers.issue });
     }

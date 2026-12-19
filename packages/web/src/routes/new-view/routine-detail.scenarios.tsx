@@ -6,7 +6,9 @@ import { queryKeys } from '@/api/queries'
 import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 
 import { defineScenarios } from '../../../design/types'
-import { GoalRoutines } from './goal/goal-routines'
+import { useNavigate } from 'react-router'
+
+import { GoalRoutineSidecard, GoalRoutines, goalRoutineHref } from './goal/goal-routines'
 import { NewViewPhoneProvider } from './new-view-shell'
 import { RoutineSheet } from './routine-detail'
 import { routineFromReadModel, type RoutineActions, type WorkspaceRoutines } from './routines-source'
@@ -113,6 +115,24 @@ function Preview({ selected, editAction = false, demo = 'edit', goal }: { select
   )
 }
 
+const costlyJob: ReadModelRoutine = { ...job, conversion: { status: 'idle', tokensThisWeek: 42_000, tokensPerRun: 7_000, nothingShare: null, signal: null } }
+
+/** The goal page's side card: a routine link opens it in place (`?routine=`), not on the Routines page. */
+function SidecardPreview({ action }: { action?: 'optimize' }) {
+  const phone = useMediaQuery(PHONE_QUERY)
+  const navigate = useNavigate()
+  useEffect(() => { void navigate(goalRoutineHref('/ws/sample/goals/dependencies', '', costlyJob.id, action), { replace: true }) }, [navigate, action])
+  return (
+    <NewViewPhoneProvider value={phone}>
+      <main className="mx-auto min-h-[720px] max-w-3xl p-4 sm:p-8">
+        <h1 className="mb-4 text-xl font-semibold">Keep dependencies current</h1>
+        <GoalRoutines manager={WORKSPACE} goalId={GOAL} />
+      </main>
+      <GoalRoutineSidecard manager={WORKSPACE} />
+    </NewViewPhoneProvider>
+  )
+}
+
 export default defineScenarios({
   component: 'GoalRoutineEditor',
   tags: ['form', 'list', 'editor'],
@@ -143,6 +163,14 @@ export default defineScenarios({
       client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [script, job] })
       client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })
     }, render: () => <Preview /> },
+    { id: 'sidecard', label: 'A routine opened beside the goal', group: 'Goal', seed: client => {
+      client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [script, costlyJob] })
+      client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })
+    }, render: () => <SidecardPreview /> },
+    { id: 'sidecard-optimize', label: 'Optimize usage opened beside the goal', group: 'Goal', seed: client => {
+      client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [script, costlyJob] })
+      client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })
+    }, render: () => <SidecardPreview action="optimize" /> },
     { id: 'attach', label: 'A routine in no goal that does this goal’s work', group: 'Goal', seed: client => {
       client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [review('web', PROJECT, GOAL), review('api', OTHER, null)] })
       client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })

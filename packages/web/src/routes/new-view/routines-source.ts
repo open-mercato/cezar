@@ -58,8 +58,12 @@ export interface RunDestination {
   openLabel?: string
   /** A pull request or issue by number: drawn as cezar's reference chip, not its label. */
   reference?: RunReference
+  /** A chat message it posted: the goal thread already shows that message. */
+  messageId?: string
+  /** The task it started. */
+  task?: { projectId: string; runId: string }
   /** What else the run produced or referenced (a pull request a task opened, its chat report). */
-  extra?: Array<{ label: string; to?: string; href?: string; reference?: RunReference }>
+  extra?: Array<{ label: string; to?: string; href?: string; openLabel?: string; reference?: RunReference; messageId?: string; task?: { projectId: string; runId: string } }>
 }
 
 export interface RunReference {
@@ -83,6 +87,12 @@ export interface RoutineRun {
   handled?: boolean
   /** Started by hand (Run now), not by its schedule or events. */
   manual?: boolean
+  /** When its task finished: the goal thread's run row says how long it took. */
+  finishedAt?: string
+  /** What a finished task run came to; `text` is then the task's title. */
+  result?: string
+  /** The schedule fire that launched it: runs sharing one were one fire. */
+  fire?: string
   retryReceiptId?: string
   /** Why a queued run's task has not started yet. */
   queueWaitReason?: QueueWaitReason
@@ -250,12 +260,20 @@ function referenceOf(ref: { kind: string; number?: number; projectId?: string; u
   return { reference: { kind: ref.kind === 'pr' ? 'PR' : 'Issue', number: ref.number, ...(ref.projectId ? { projectId: ref.projectId } : {}), ...(ref.url ? { url: ref.url } : {}) } }
 }
 
+/** The message or task a destination names, by id. */
+function idsOf(ref: { kind: string; messageId?: string; projectId?: string; runId?: string }): Pick<RunDestination, 'messageId' | 'task'> {
+  if (ref.kind === 'message' && ref.messageId) return { messageId: ref.messageId }
+  if (ref.kind === 'task' && ref.projectId && ref.runId) return { task: { projectId: ref.projectId, runId: ref.runId } }
+  return {}
+}
+
 function destOf(destination: RoutineRunDestination, workspaceId: string): RunDestination {
   return {
     label: destination.label,
     ...linkOf(destination, workspaceId),
     ...referenceOf(destination),
-    ...(destination.refs?.length ? { extra: destination.refs.map((ref) => ({ label: ref.label, ...linkOf(ref, workspaceId), ...referenceOf(ref) })) } : {}),
+    ...idsOf(destination),
+    ...(destination.refs?.length ? { extra: destination.refs.map((ref) => ({ label: ref.label, ...linkOf(ref, workspaceId), ...referenceOf(ref), ...idsOf(ref) })) } : {}),
   }
 }
 
@@ -338,6 +356,9 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
     ...(state === 'failed' || state === 'cancelled' ? { why: run.summary && inlineReferenceText(run.summary) } : {}),
     dest,
     ...manual,
+    ...(run.finishedAt ? { finishedAt: run.finishedAt } : {}),
+    ...(run.result ? { result: inlineReferenceText(run.result) } : {}),
+    ...(run.fire ? { fire: run.fire } : {}),
     ...(state === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
   }
 }

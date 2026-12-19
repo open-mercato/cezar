@@ -288,6 +288,16 @@ export async function decideManagerAction(id: string, actionId: string, decision
   )
 }
 
+/** A merge card for an open PR in the manager chat, through `cez manager merge`'s own route; it never merges on its own. */
+export async function proposeManagerMerge(id: string, input: { projectId: string; number: number; goalId?: string | undefined }) {
+  const action = { type: 'merge-pr' as const, projectId: input.projectId, number: input.number, ...(input.goalId ? { goalId: input.goalId } : {}) }
+  return unwrap(
+    // Unsigned on purpose: proposing only puts the card in the chat; approving it is what merges.
+    await managers()[':id'].actions.$post({ param: managerParam(id), json: { action } }),
+    managerPath(id, '/actions'),
+  )
+}
+
 /** A merge card's Resolve conflicts: start it, retry it, or change Merge when resolved. */
 export async function resolveManagerConflicts(id: string, actionId: string, input: ManagerResolveConflictsInput) {
   return unwrap(

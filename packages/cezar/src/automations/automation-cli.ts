@@ -500,6 +500,21 @@ export async function runAutomationCommand(
         io.log(`filed ${proposal.choice} proposal for automation ${id}: ${proposal.summary}`);
         return 0;
       }
+      case 'progress': {
+        const [id, rawStep] = rest;
+        const step = Number(rawStep);
+        if (!id || !Number.isInteger(step) || step < 1 || step > 6) {
+          io.error('usage: cez automation progress <id> <step 1-6>');
+          return 2;
+        }
+        const response = await json(`${api.scope}/automations/${encodeURIComponent(id)}/proposal/progress`, {
+          method: 'POST',
+          body: JSON.stringify({ step }),
+        });
+        if (!response.ok) throw new Error(`progress refused — ${await readError(response)}`);
+        io.log(`step ${step} of 6`);
+        return 0;
+      }
       case 'create': {
         const { values } = parseArgs({
           args: rest,

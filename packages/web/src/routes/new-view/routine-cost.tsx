@@ -1,14 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { Link } from 'react-router'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { Link, useLocation } from 'react-router'
 
 import { goalQueryKeys } from '@/api/goals'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
+import { queueWaitLabel } from '@/lib/queue-wait-label'
 import { cn } from '@/lib/utils'
 import {
   AUTOMATION_CONVERSION_CHOICE_LABELS,
+  AUTOMATION_CONVERTER_STEPS,
+  jobConversionId,
+  routineIdOf,
   type AutomationConversionProposal,
   type AutomationConversionScriptFileStatus,
   type AutomationCostSummary,
@@ -16,9 +20,12 @@ import {
   type AutomationTokenTrendPoint,
   type PrepareTryResponse,
   type RoutineConversionSummary,
+  scheduleSentence,
 } from '@open-mercato/cezar-api-client'
 
+import { type TaskActivityStore, useActivityFeeds, useTasksActivityStore } from './goal/goal-working-line'
 import { newViewTaskPath } from './paths'
+import { shortenWorktreePaths } from '@/routes/task-thread/thread-paths'
 import {
   applyAutomationProposal,
   discardAutomationProposal,
@@ -38,6 +45,10 @@ export function formatTokensK(tokens: number): string {
     return `${m >= 10 ? Math.round(m) : m.toFixed(1).replace(/\.0$/, '')} M`
   }
   return `${Math.round(kVal)} k`
+}
+
+function capitalizeFirst(text: string): string {
+  return text ? text[0]!.toUpperCase() + text.slice(1) : text
 }
 
 function shortDate(iso?: string): string {
@@ -80,7 +91,7 @@ export function RoutineConversionHint({
     return (
       <p data-slot="routine-conversion-hint" className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
         <span aria-hidden="true" className={dotClass('primary')} />
-        Looking for a cheaper version…
+        Looking for optimizations…
       </p>
     )
   }
@@ -96,7 +107,7 @@ export function RoutineConversionHint({
     return (
       <p data-slot="routine-conversion-hint" className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
         <span aria-hidden="true" className={dotClass('primary')} />
-        Cheaper version ready{conv.pctSaved ? ` · ~${conv.pctSaved} % fewer tokens` : ''}
+        Optimization ready{conv.pctSaved ? ` · ~${conv.pctSaved} % fewer tokens` : ''}
       </p>
     )
   }
@@ -106,6 +117,15 @@ export function RoutineConversionHint({
       <p data-slot="routine-conversion-hint" className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
         <span aria-hidden="true" className={dotClass('warn')} />
         Waiting for {file} to land on main
+      </p>
+    )
+  }
+  // Applied but not yet approved: the saved script is paused until the user approves it (prototype hint).
+  if (conv.status === 'applied' && conv.appliedChoice && conv.appliedChoice !== 'trim' && !routine.on && !routine.canRunNow && !routine.pausedWithGoal) {
+    return (
+      <p data-slot="routine-conversion-hint" className="mt-1 flex items-center gap-1.5 text-xs text-warning">
+        <span aria-hidden="true" className={dotClass('warn')} />
+        Script waits for your approval
       </p>
     )
   }
@@ -133,8 +153,7 @@ export function RoutineConversionHint({
       </p>
     )
   }
-  if (conv.signal?.suggest && routine.source.kind === 'automation') {
-    const isPoll = routine.source.automationKind !== 'schedule'
+  if (conv.signal?.suggest) {
     return (
       <p data-slot="routine-conversion-hint" className="mt-1 flex items-baseline gap-1.5 text-xs text-muted-foreground">
         <span aria-hidden="true" className={dotClass('primary')} />
@@ -147,7 +166,7 @@ export function RoutineConversionHint({
               className="text-primary hover:underline"
               onClick={(e) => { e.stopPropagation(); onStartConvert() }}
             >
-              {isPoll ? 'Make the prompt cheaper' : 'Make cheaper'}
+              Optimize automation
             </button>
           ) : null}
           {onDismissSuggest ? (
@@ -259,7 +278,10 @@ function ProposalReview({
   automationId,
   currentPrompt,
   currentModel,
+  currentTrigger,
   proposal,
+  perWeek = 0,
+  replacesJob = false,
   scriptFilesStatus,
   stale,
   canApply,
@@ -272,7 +294,13 @@ function ProposalReview({
   automationId: string
   currentPrompt: string
   currentModel?: string
+  /** The routine's trigger as the sheet words it, shown beside a proposed schedule. */
+  currentTrigger?: string
   proposal: AutomationConversionProposal
+  /** Runs a week now, to say when the conversion pays for itself. */
+  perWeek?: number
+  /** A manager job: the script becomes a routine and the job pauses. */
+  replacesJob?: boolean
   scriptFilesStatus: AutomationConversionScriptFileStatus[]
   stale: boolean
   canApply: boolean
@@ -304,6 +332,9 @@ function ProposalReview({
   const pctSaved = proposal.estimate.tokensPerOccurrenceNow > 0
     ? Math.max(0, Math.round((1 - afterMid / proposal.estimate.tokensPerOccurrenceNow) * 100))
     : 0
+  // Prototype: days until the per-run saving covers what the converter spent.
+  const savedPerDay = (proposal.estimate.tokensPerOccurrenceNow - proposal.estimate.tokensPerOccurrenceAfter[1]) * perWeek / 7
+  const repaidDays = proposal.converterTokensUsed && savedPerDay > 0 ? Math.max(1, Math.ceil(proposal.converterTokensUsed / savedPerDay)) : 0
   const unlandedFiles = scriptFilesStatus.filter((f) => !f.landed)
   const hasScript = Boolean(proposal.change?.prepare && proposal.choice !== 'trim')
   const canRunReplay = hasScript && unlandedFiles.length === 0 && canApply
@@ -381,13 +412,21 @@ function ProposalReview({
 
       <p className="text-xs text-muted-foreground">
         {proposal.estimate.dependsOn ? `Depends on ${proposal.estimate.dependsOn}. ` : ''}
-        {proposal.converterTokensUsed !== undefined ? `The conversion itself cost ${formatTokensK(proposal.converterTokensUsed)} tokens.` : ''}
+        {proposal.converterTokensUsed !== undefined ? `The conversion itself cost ${formatTokensK(proposal.converterTokensUsed)} tokens${repaidDays ? `, repaid in about ${repaidDays} ${repaidDays === 1 ? 'day' : 'days'}` : ''}.` : ''}
       </p>
 
       {/* What changes — full script always appears ABOVE Replay */}
       <div className="flex flex-col gap-2">
         <h5 className="text-xs font-semibold text-foreground">What changes</h5>
         <div className="flex flex-col gap-2">
+          {proposal.change?.schedules?.length ? (
+            <div data-slot="proposal-trigger-change" className="grid grid-cols-[96px_1fr] gap-x-2 gap-y-0.5 text-xs">
+              <span className="text-soft-foreground">Now runs</span>
+              <span>{currentTrigger ?? 'on its current trigger'}</span>
+              <span className="text-soft-foreground">Would run</span>
+              <span>{capitalizeFirst(scheduleSentence({ schedules: proposal.change.schedules }))}{proposal.change.timeZone ? ` (${proposal.change.timeZone})` : ''}, and the script finds what to handle</span>
+            </div>
+          ) : null}
           <div>
             <span className="eyebrow block text-soft-foreground">Now · agent prompt</span>
             <pre className="mt-1 max-h-36 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">{currentPrompt}</pre>
@@ -426,6 +465,12 @@ function ProposalReview({
                     ? 'only if it fails (with the original job as its prompt)'
                     : 'when it prints something or fails (agent still decides; script only checks first)'}
                 </span>
+                {replacesJob ? (
+                  <>
+                    <span className="text-soft-foreground">Replaces</span>
+                    <span>the manager job, paused on apply</span>
+                  </>
+                ) : null}
               </div>
             </div>
           ) : null}
@@ -649,6 +694,132 @@ function ProposalReview({
 
 // ---- Main Cost section inside the Routine sheet ------------------------------------------------
 
+/** Where a routine's conversion lives: an automation's own id, or a job's id in its host project. */
+export function conversionTarget(routine: Routine): { projectId: string; automationId: string } | null {
+  if (routine.source.kind === 'automation') return { projectId: routine.source.projectId, automationId: routine.source.automationId }
+  const host = routine.conversion?.hostProjectId
+  return host ? { projectId: host, automationId: jobConversionId(routine.source.managerId, routine.source.job.id) } : null
+}
+
+/** The same page with another routine's sheet open: Routines and the goal page both read `?routine=`. */
+function sheetFor(location: { pathname: string; search: string }, routineId: string): string {
+  const next = new URLSearchParams(location.search)
+  next.set('routine', routineId)
+  next.delete('action')
+  return `${location.pathname}?${next.toString()}`
+}
+
+function CostStat({ label, value, tone }: { label: string; value: string; tone?: 'ok' }) {
+  return (
+    <div>
+      <span className="block text-xs text-muted-foreground">{label}</span>
+      <b className={cn('text-lg font-semibold tabular-nums', tone === 'ok' && 'text-success')}>{value}</b>
+    </div>
+  )
+}
+
+/** A step title (`Ran cd <worktree> && npm test`) with the worktree noise gone: `Ran npm test`. */
+function shortActivity(text: string): string {
+  const verb = /^(\S+\s+)(cd\s[\s\S]*)$/.exec(text)
+  return verb ? verb[1] + shortenWorktreePaths(verb[2]!) : shortenWorktreePaths(text)
+}
+
+/** The highest step a converter announced with `automation progress <id> <n>` in a shell command it
+ *  ran (`Ran …`), for this routine's id only; every call in a chained command counts. */
+export function stepFromActivity(recent: readonly { text: string }[] | undefined, automationId: string): number {
+  if (!automationId) return 0
+  const id = automationId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const call = new RegExp(`\\bautomation progress\\s+(["']?)${id}\\1\\s+([1-6])(?![\\w.])`, 'g')
+  let step = 0
+  for (const { text } of recent ?? []) {
+    if (!text.startsWith('Ran ')) continue
+    for (const match of text.matchAll(call)) step = Math.max(step, Number(match[2]))
+  }
+  return step
+}
+
+/** The converter at work (prototype `analysing`): its reported step, highlighted in the list. */
+function ConverterProgress({ title, automationId, analysing, estimate, activity }: {
+  title: string
+  /** The id the converter reports progress under (`automation progress <id> <n>`). */
+  automationId: string
+  analysing: NonNullable<AutomationProposalResponse['analysing']>
+  estimate: number
+  activity?: TaskActivityStore
+}) {
+  // A queued converter (usage limit, full slots, an agent fallback) has no step under way.
+  const queued = analysing.status === 'queued'
+  // Its latest step, from the same `/workspace/activity` stream the goal chat's working strip reads;
+  // none is opened while it waits in the queue.
+  const ownActivity = useTasksActivityStore(activity || queued ? [] : [{ projectId: analysing.projectId, runId: analysing.runId }])
+  const recent = useActivityFeeds(activity ?? ownActivity)[`${analysing.projectId}/${analysing.runId}`]?.recent
+  const latest = recent?.at(-1)?.text
+  // The reported step, or the converter's own `automation progress` call seen in its activity before
+  // the report lands. Latched per run: the feed keeps only the last few steps, so a call it drops
+  // must not move the list back.
+  const [peak, setPeak] = useState({ runId: analysing.runId, step: 0 })
+  const latched = peak.runId === analysing.runId ? peak.step : 0
+  const reported = Math.max(latched, analysing.step ?? 0, stepFromActivity(recent, automationId))
+  if (peak.runId !== analysing.runId || reported !== peak.step) setPeak({ runId: analysing.runId, step: reported })
+  // One that has not reported is on its first step; a re-queued one keeps the steps it finished.
+  const current = queued ? 0 : Math.max(1, reported)
+  const doneBefore = queued ? reported : current
+  const fraction = queued ? Math.max(0, reported - 1) / AUTOMATION_CONVERTER_STEPS.length : (current - 0.5) / AUTOMATION_CONVERTER_STEPS.length
+  return (
+    <div data-slot="routine-cost-analysing" data-state={queued ? 'queued' : 'running'} className="flex flex-col gap-2">
+      <p className="text-sm font-semibold">Looking for a cheaper version</p>
+      <p className="text-xs text-muted-foreground">
+        A converter task is reading “{title}”. It changes nothing; you review what it proposes.
+      </p>
+      {queued ? (
+        <p data-slot="routine-cost-queued" title={queueWaitLabel(analysing.queueWaitReason)} className="text-xs text-warning">
+          {reported ? 'Waiting to continue' : 'Not started yet'} · {queueWaitLabel(analysing.queueWaitReason) ?? 'the queue has not reached it'}
+        </p>
+      ) : null}
+      <div className="h-1 w-full overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Converter progress" aria-valuemin={0} aria-valuemax={AUTOMATION_CONVERTER_STEPS.length} aria-valuenow={Math.max(0, doneBefore - 1)}>
+        {/* A light band sweeps the filled part while the converter works (none with reduced motion). */}
+        <div data-slot="routine-cost-progress-fill" className={cn('h-full rounded-full bg-primary transition-[width] duration-500 motion-reduce:transition-none', !queued && 'progress-active')} style={{ width: `${Math.round(fraction * 100)}%` }} />
+      </div>
+      <ol data-slot="routine-cost-steps" className="flex flex-col gap-1 text-xs">
+        {AUTOMATION_CONVERTER_STEPS.map((step, index) => {
+          const state = index + 1 < doneBefore ? 'done' : index + 1 === current ? 'now' : 'todo'
+          return (
+            <li key={step} data-state={state} aria-current={state === 'now' ? 'step' : undefined} className={cn('flex min-w-0 items-start gap-2',
+              state === 'done' && 'text-muted-foreground',
+              state === 'now' && 'font-medium text-foreground',
+              state === 'todo' && 'text-soft-foreground')}>
+              <span aria-hidden="true" className={cn('mt-px inline-flex size-3.5 shrink-0 items-center justify-center rounded-full border text-[9px]',
+                state === 'done' && 'border-success bg-success/15 text-success',
+                state === 'now' && 'border-primary bg-primary/20',
+                state === 'todo' && 'border-border')}>
+                {state === 'done' ? '✓' : state === 'now' ? <span className="size-1.5 animate-pulse rounded-full bg-primary motion-reduce:animate-none" /> : null}
+              </span>
+              {/* The manager's "thinking" sweep; reduced motion keeps the plain foreground text. */}
+              {state === 'now' ? (
+                <span className="flex min-w-0 flex-col">
+                  <span><span className="shimmer working-shimmer shimmer-emphasis">{step}</span></span>
+                  {latest ? (
+                    <span data-slot="routine-cost-step-activity" title={latest} className="min-w-0 truncate font-normal text-muted-foreground">
+                      {shortActivity(latest)}
+                    </span>
+                  ) : null}
+                </span>
+              ) : step}
+            </li>
+          )
+        })}
+      </ol>
+      <p className="text-xs text-muted-foreground">
+        The converter runs as{' '}
+        <Link to={newViewTaskPath(analysing.projectId, analysing.runId)} className="text-primary hover:underline">
+          its branch in the goal panel
+        </Link>
+        {' '}· one-time cost ≈ {formatTokensK(estimate)} tokens
+      </p>
+    </div>
+  )
+}
+
 export function RoutineCostSection({
   routine,
   workspaceId,
@@ -656,7 +827,10 @@ export function RoutineCostSection({
   currentPrompt,
   currentModel,
   currentPrepareRun,
+  approval,
   initialData,
+  requestConfirm = 0,
+  activity,
 }: {
   routine: Routine
   workspaceId: string
@@ -664,241 +838,328 @@ export function RoutineCostSection({
   currentPrompt: string
   currentModel?: string
   currentPrepareRun?: string
+  /** The sheet's script approval, shown here while a converted routine waits for it. */
+  approval?: ReactNode
   /** Optional test/SSR override so unit tests can render directly without mocking fetch. */
   initialData?: AutomationProposalResponse
+  /** Bumped by the routine's "Optimize usage" menu item, whatever the state (see the effect below). */
+  requestConfirm?: number
+  /** Optional test/scenario store for the converter's live activity; omitted, it opens its own. */
+  activity?: TaskActivityStore
 }) {
   const queryClient = useQueryClient()
+  const location = useLocation()
   const [confirmStart, setConfirmStart] = useState(false)
+  const sectionRef = useRef<HTMLElement>(null)
+  const [handledRequest, setHandledRequest] = useState(0)
+  // A state with no confirm to open (approval, replaced job) is highlighted instead, so the click shows.
+  const [flash, setFlash] = useState<'approve' | 'applied' | 'waitfile' | null>(null)
+  useEffect(() => {
+    if (!flash) return
+    const timer = setTimeout(() => setFlash(null), 2500)
+    return () => clearTimeout(timer)
+  }, [flash])
 
-  const source = routine.source.kind === 'automation' ? routine.source : null
+  const target = conversionTarget(routine)
+  const isJob = routine.source.kind === 'job'
   const query = useQuery({
-    queryKey: source ? routineKeys.proposal(source.projectId, source.automationId) : ['noop-proposal'],
-    queryFn: ({ signal }) => fetchAutomationProposal(source!.projectId, source!.automationId, signal),
-    enabled: Boolean(source) && !initialData,
+    queryKey: target ? routineKeys.proposal(target.projectId, target.automationId) : ['noop-proposal'],
+    queryFn: ({ signal }) => fetchAutomationProposal(target!.projectId, target!.automationId, signal),
+    enabled: Boolean(target) && !initialData,
     initialData,
-    refetchInterval: (q) => (q.state.data?.analysing ? 4000 : false),
+    // The converter reports each step: poll while it works.
+    refetchInterval: (q) => (q.state.data?.analysing ? 3000 : false),
   })
 
+  // "Optimize usage" acts on what the section shows: running or proposed work is scrolled to, a waiting
+  // script file, approval or replaced job is also highlighted; idle, reverted and applied routines open the confirm.
+  const loaded = query.data
+  useEffect(() => {
+    if (requestConfirm <= handledRequest || !loaded && !approval) return
+    setHandledRequest(requestConfirm)
+    const applied = Boolean(loaded?.conversion && !loaded.conversion.revertedAt)
+    const busyWith = !loaded ? 'approve'
+      : loaded.analysing ? 'analysing'
+      : loaded.proposal && loaded.scriptFilesStatus.some((f) => !f.landed) ? 'waitfile'
+      : loaded.proposal ? 'proposal'
+      : approval && applied ? 'approve'
+      : loaded.job?.replacedBy && applied ? 'applied'
+      : null
+    if (!busyWith) setConfirmStart(true)
+    if (busyWith === 'approve' || busyWith === 'applied' || busyWith === 'waitfile') setFlash(busyWith)
+    const found = busyWith ? sectionRef.current?.querySelector(`[data-slot="routine-cost-${busyWith}"], [data-slot="routine-cost-keep"]`) : sectionRef.current
+    found?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+  }, [requestConfirm, handledRequest, loaded, approval])
+
   const invalidate = () => {
-    if (!source) return
-    void queryClient.invalidateQueries({ queryKey: routineKeys.proposal(source.projectId, source.automationId) })
-    void queryClient.invalidateQueries({ queryKey: routineKeys.automation(source.projectId, source.automationId) })
+    if (!target) return
+    void queryClient.invalidateQueries({ queryKey: routineKeys.proposal(target.projectId, target.automationId) })
+    if (!isJob) void queryClient.invalidateQueries({ queryKey: routineKeys.automation(target.projectId, target.automationId) })
     void queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(workspaceId).slice(0, 4) })
   }
 
   const startMutation = useMutation({
     mutationFn: (opts: { note?: string; fixFailures?: boolean }) =>
-      startAutomationConvert(source!.projectId, source!.automationId, opts),
+      startAutomationConvert(target!.projectId, target!.automationId, opts),
     onSuccess: () => {
       setConfirmStart(false)
-      toast('Started converter task. Nothing changes until you apply its proposal.')
       invalidate()
     },
-    onError: (err) => toast(err instanceof Error ? err.message : 'Could not start converter', { tone: 'danger' }),
+    onError: (err) => toast(err instanceof Error ? err.message : 'Could not start the converter', { tone: 'danger' }),
   })
 
   const applyMutation = useMutation({
     mutationFn: (opts: { useGate?: boolean; applyModel?: boolean }) =>
-      applyAutomationProposal(source!.projectId, source!.automationId, opts),
+      applyAutomationProposal(target!.projectId, target!.automationId, opts),
     onSuccess: (res) => {
-      toast(res.needsApproval ? 'Saved paused. Approve the script above to turn it back on.' : 'Applied cheaper version.')
+      toast(isJob && res.needsApproval
+        ? `Saved “${res.automation.name}” as a paused routine under the same goal, and paused the job. Approve its script to turn it on.`
+        : res.needsApproval ? 'Saved and paused. Approve the script to turn it on.' : 'Applied the optimization.')
       invalidate()
     },
-    onError: (err) => toast(err instanceof Error ? err.message : 'Could not apply proposal', { tone: 'danger' }),
+    onError: (err) => toast(err instanceof Error ? err.message : 'Could not apply the proposal', { tone: 'danger' }),
   })
 
   const discardMutation = useMutation({
-    mutationFn: () => discardAutomationProposal(source!.projectId, source!.automationId),
-    onSuccess: () => {
-      toast('Proposal dismissed.')
-      invalidate()
-    },
-    onError: (err) => toast(err instanceof Error ? err.message : 'Could not dismiss proposal', { tone: 'danger' }),
+    mutationFn: () => discardAutomationProposal(target!.projectId, target!.automationId),
+    onSuccess: invalidate,
+    onError: (err) => toast(err instanceof Error ? err.message : 'Could not dismiss the proposal', { tone: 'danger' }),
   })
 
   const revertMutation = useMutation({
-    mutationFn: () => revertAutomationConversion(source!.projectId, source!.automationId),
+    mutationFn: () => revertAutomationConversion(target!.projectId, target!.automationId),
     onSuccess: () => {
-      toast('Reverted to the agent version.')
+      toast('Back on the agent version.')
       invalidate()
     },
     onError: (err) => toast(err instanceof Error ? err.message : 'Could not revert', { tone: 'danger' }),
   })
 
-  if (!source) return null
+  // The sheet hides its own approval when it passes one here, so Cost shows it in every state,
+  // loading and failed reads included (review of #2982, item 6).
+  const approvalBlock = approval ? (
+    <div data-slot="routine-cost-approve" data-flash={flash === 'approve' || undefined} className={cn('flex flex-col gap-2 rounded-lg transition-shadow', flash === 'approve' && 'ring-2 ring-primary/60 ring-offset-2 ring-offset-background')}>
+      <p className="text-sm font-semibold">Approve the script</p>
+      <p className="text-xs text-muted-foreground">
+        The routine is saved and paused. This is the existing script approval: the command, the files it runs and their contents as they are on main now.
+      </p>
+      {approval}
+    </div>
+  ) : null
+  const frame = (content: ReactNode, attention: boolean) => (
+    <section
+      ref={sectionRef}
+      data-slot="routine-cost"
+      className={cn(
+        'flex flex-col gap-3 rounded-xl border px-3.5 py-3',
+        attention ? 'border-primary/60' : 'border-border',
+      )}
+    >
+      <div className="flex items-center gap-2">
+        <h3 className="text-meta font-semibold text-foreground">Cost</h3>
+        <span className="rounded-full bg-muted px-1.5 text-micro leading-[18px] text-primary">new</span>
+      </div>
+      {content}
+    </section>
+  )
+
   const data = query.data
-  if (!data) return null
+  if (!target || !data) return approvalBlock ? frame(approvalBlock, true) : null
 
   const { proposal, analysing, scriptFilesStatus, cost, conversion, stale } = data
   const isApplied = Boolean(conversion && !conversion.revertedAt)
   const isReverted = Boolean(conversion?.revertedAt)
   const isFailing = isApplied && cost.consecutiveScriptFailures >= 3
-  const needsAttention = Boolean((proposal && proposal.choice !== 'keep') || isFailing || scriptFilesStatus.some((f) => !f.landed))
-  const isPoll = source.automationKind !== 'schedule'
+  const awaitingApproval = Boolean(approvalBlock)
+  const unlanded = scriptFilesStatus.filter((f) => !f.landed)
+  const needsAttention = Boolean((proposal && proposal.choice !== 'keep') || isFailing || awaitingApproval || unlanded.length)
+  const isPoll = routine.source.kind === 'automation' && routine.source.automationKind !== 'schedule'
   // Mirrors the server: only a revert that touches a prepare script needs the local cockpit.
   const canRevert = canEditScripts || (conversion?.choice === 'trim' && !currentPrepareRun)
   const busy = startMutation.isPending || applyMutation.isPending || discardMutation.isPending || revertMutation.isPending
-
-  return (
-    <section
-      data-slot="routine-cost"
-      className={cn(
-        'flex flex-col gap-3 rounded-xl border px-3.5 py-3',
-        needsAttention ? 'border-primary/60' : 'border-border',
-      )}
+  const about = isJob && routine.conversion?.estimated ? 'about ' : ''
+  const replacedBy = data.job?.replacedBy
+  const confirmBox = confirmStart ? (
+    <div data-slot="routine-cost-confirm" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs">
+      <span className="flex-1 text-muted-foreground">
+        {isPoll ? 'For an event or poll it may propose a schedule with a script that finds the work. ' : ''}
+        {isJob ? 'A script result becomes a scheduled routine under the same goal, and the job pauses when you apply it. ' : ''}
+        A converter task reads the last {cost.runsSampled || 10} runs and proposes a cheaper version. Nothing changes until you apply it.
+        {isApplied ? ' The current version stays until you apply a new one.' : ''}
+        {' '}About {formatTokensK(data.converterEstimate)} tokens, once.
+      </span>
+      <Button size="sm" variant="outline" data-slot="routine-cost-start" disabled={busy} onClick={() => startMutation.mutate({})}>
+        Start
+      </Button>
+      <button type="button" className="text-muted-foreground hover:underline" onClick={() => setConfirmStart(false)}>
+        Cancel
+      </button>
+    </div>
+  ) : null
+  const optimizeLink = (
+    <button
+      type="button"
+      data-slot="routine-cost-optimize"
+      className="text-primary hover:underline"
+      onClick={() => setConfirmStart((v) => !v)}
     >
-      <div className="flex items-center gap-2">
-        <h3 className="text-meta font-semibold text-foreground">Cost</h3>
+      Optimize automation…
+    </button>
+  )
+
+  let body: ReactNode
+  if (analysing) {
+    body = <ConverterProgress title={routine.title} automationId={target?.automationId ?? ''} analysing={analysing} estimate={data.converterEstimate} activity={activity} />
+  } else if (proposal && unlanded.length) {
+    const file = unlanded[0]!
+    body = (
+      <div data-slot="routine-cost-waitfile" data-flash={flash === 'waitfile' || undefined} className={cn('flex flex-col gap-2 rounded-lg transition-shadow', flash === 'waitfile' && 'ring-2 ring-primary/60 ring-offset-2 ring-offset-background')}>
+        <p className="text-sm font-semibold">Waiting for the script file</p>
+        <p className="text-xs text-muted-foreground">
+          The script is longer than an inline command, so it lives in the repository. The converter{' '}
+          {file.prNumber && file.prUrl ? <>opened pull request <a href={file.prUrl} target="_blank" rel="noreferrer" className="text-primary hover:underline">#{file.prNumber}</a></> : <Link to={newViewTaskPath(target.projectId, proposal.converterRunId)} className="text-primary hover:underline">wrote it on its branch</Link>}
+          {' '}with <code className="font-mono">{file.path}</code>. Apply continues once the file is on main with the same contents, because approval pins it there.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          {file.prUrl ? <Button size="sm" variant="outline" asChild><a href={file.prUrl} target="_blank" rel="noreferrer">Open pull request</a></Button> : null}
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => discardMutation.mutate()}>Cancel</Button>
+        </div>
       </div>
-
-      {analysing ? (
-        <div data-slot="routine-cost-analysing" className="flex flex-col gap-2">
-          <p className="text-sm font-medium">Looking for a cheaper version</p>
-          <p className="text-xs text-muted-foreground">
-            A converter task is reading “{routine.title}”. It changes nothing; you review what it proposes.
-          </p>
-          <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
-            <div className="h-full w-1/2 animate-pulse rounded-full bg-primary" />
-          </div>
-          <p className="text-xs text-muted-foreground">
-            The converter runs as{' '}
-            <Link to={newViewTaskPath(analysing.projectId, analysing.runId)} className="text-primary hover:underline">
-              its branch in the goal panel
-            </Link>
-            .
-          </p>
+    )
+  } else if (proposal) {
+    body = (
+      <ProposalReview
+        projectId={target.projectId}
+        automationId={target.automationId}
+        currentPrompt={currentPrompt}
+        currentModel={currentModel}
+        currentTrigger={routine.when}
+        proposal={proposal}
+        perWeek={cost.perWeek}
+        replacesJob={isJob}
+        scriptFilesStatus={scriptFilesStatus}
+        stale={stale}
+        canApply={canEditScripts || proposal.choice === 'trim'}
+        onApplied={(opts) => applyMutation.mutate(opts)}
+        onDiscarded={() => discardMutation.mutate()}
+        onStartConvert={(opts) => startMutation.mutate(opts)}
+        busy={busy}
+      />
+    )
+  } else if (approvalBlock && isApplied) {
+    body = approvalBlock
+  } else if (isApplied && replacedBy) {
+    body = (
+      <div data-slot="routine-cost-applied" data-flash={flash === 'applied' || undefined} className={cn('flex flex-col gap-2 rounded-lg transition-shadow', flash === 'applied' && 'ring-2 ring-primary/60 ring-offset-2 ring-offset-background')}>
+        {flash === 'applied' ? <p className="text-xs text-foreground">This job is already replaced: optimize the routine that does it now.</p> : null}
+        <p className="text-xs text-muted-foreground">
+          {conversion ? `${AUTOMATION_CONVERSION_CHOICE_LABELS[conversion.choice]} since ${shortDate(conversion.appliedAt)}. ` : ''}
+          A scheduled routine under the same goal does this job now; the job stays paused.{' '}
+          <Link to={sheetFor(location, routineIdOf({ kind: 'automation', projectId: replacedBy.projectId, automationId: replacedBy.automationId }))} className="text-primary hover:underline">
+            Open the routine
+          </Link>
+        </p>
+        <div>
+          <button type="button" data-slot="routine-cost-revert" disabled={busy} className="text-xs text-muted-foreground hover:text-foreground hover:underline" onClick={() => revertMutation.mutate()}>
+            Revert to agent version
+          </button>
         </div>
-      ) : proposal ? (
-        <ProposalReview
-          projectId={source.projectId}
-          automationId={source.automationId}
-          currentPrompt={currentPrompt}
-          currentModel={currentModel}
-          proposal={proposal}
-          scriptFilesStatus={scriptFilesStatus}
-          stale={stale}
-          canApply={canEditScripts || proposal.choice === 'trim'}
-          onApplied={(opts) => applyMutation.mutate(opts)}
-          onDiscarded={() => discardMutation.mutate()}
-          onStartConvert={(opts) => startMutation.mutate(opts)}
-          busy={busy}
-        />
-      ) : isApplied ? (
-        <div data-slot="routine-cost-applied" className="flex flex-col gap-3">
-          {isFailing ? (
-            <div data-slot="routine-cost-failing" className="flex flex-col gap-2 rounded-lg border border-danger/50 bg-danger/5 p-3 text-xs">
-              <b className="text-danger-strong">The script failed {cost.consecutiveScriptFailures} rounds in a row.</b>
-              <p className="text-muted-foreground">Each time the agent took over and did the job, so nothing was missed. Last error:</p>
-              {cost.lastScriptError ? (
-                <pre className="overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs">{cost.lastScriptError}</pre>
-              ) : null}
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <Button size="sm" variant="primary" disabled={busy} onClick={() => startMutation.mutate({ fixFailures: true })}>
-                  Fix script
-                </Button>
-                <Button size="sm" variant="outline" disabled={busy || !canRevert} onClick={() => revertMutation.mutate()}>
-                  Revert to agent version
-                </Button>
-              </div>
-            </div>
-          ) : null}
-
-          <TokenTrendChart
-            trend={cost.trend}
-            appliedChoice={conversion?.choice}
-            appliedAt={conversion?.appliedAt}
-          />
-
-          {!isFailing && canRevert ? (
-            <div>
-              <button
-                type="button"
-                data-slot="routine-cost-revert"
-                disabled={busy}
-                className="text-xs text-muted-foreground hover:text-foreground hover:underline"
-                onClick={() => revertMutation.mutate()}
-              >
+      </div>
+    )
+  } else if (isApplied) {
+    body = (
+      <div data-slot="routine-cost-applied" className="flex flex-col gap-3">
+        {isFailing ? (
+          <div data-slot="routine-cost-failing" className="flex flex-col gap-2 rounded-lg border border-danger/50 bg-danger/5 p-3 text-xs">
+            <b className="text-danger-strong">The script failed {cost.consecutiveScriptFailures} rounds in a row.</b>
+            <p className="text-muted-foreground">Each time the agent took over and did the job, so nothing was missed. Last error:</p>
+            {cost.lastScriptError ? (
+              <pre className="overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs">{cost.lastScriptError}</pre>
+            ) : null}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Button size="sm" variant="primary" disabled={busy} onClick={() => startMutation.mutate({ fixFailures: true })}>
+                Fix script
+              </Button>
+              <Button size="sm" variant="outline" disabled={busy || !canRevert} onClick={() => revertMutation.mutate()}>
                 Revert to agent version
-              </button>
+              </Button>
             </div>
-          ) : null}
+          </div>
+        ) : null}
 
-          <details className="border-t border-border pt-2 text-xs">
-            <summary className="cursor-pointer text-muted-foreground">What runs now</summary>
-            <div className="mt-2 flex flex-col gap-2">
-              {currentPrepareRun ? (
-                <div>
-                  <span className="eyebrow block text-soft-foreground">Script</span>
-                  <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">{currentPrepareRun}</pre>
-                </div>
-              ) : null}
-              <div>
-                <span className="eyebrow block text-soft-foreground">Prompt</span>
-                <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">{currentPrompt}</pre>
-              </div>
-            </div>
-          </details>
-        </div>
-      ) : (
-        /* Idle / Reverted state */
-        <div data-slot="routine-cost-idle" className="flex flex-col gap-2">
-          {isReverted ? (
-            <p className="rounded-lg border border-dashed border-border px-2.5 py-1.5 text-xs text-muted-foreground">
-              Back on the agent version. The converted version is kept in the routine’s history.
-            </p>
-          ) : null}
+        {confirmBox}
 
-          <div className="flex flex-wrap gap-6">
-            <div>
-              <span className="block text-xs text-muted-foreground">Tokens this week</span>
-              <b className="text-lg font-semibold tabular-nums">{formatTokensK(cost.tokensThisWeek)}</b>
-            </div>
-            <div>
-              <span className="block text-xs text-muted-foreground">Per run</span>
-              <b className="text-lg font-semibold tabular-nums">{formatTokensK(cost.tokensPerRun)}</b>
-            </div>
-            {cost.nothingShare !== null && cost.nothingShare > 0 ? (
+        <TokenTrendChart trend={cost.trend} appliedChoice={conversion?.choice} appliedAt={conversion?.appliedAt} />
+
+        {!isFailing && canRevert ? (
+          <div>
+            <button
+              type="button"
+              data-slot="routine-cost-revert"
+              disabled={busy}
+              className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+              onClick={() => revertMutation.mutate()}
+            >
+              Revert to agent version
+            </button>
+          </div>
+        ) : null}
+
+        <details className="border-t border-border pt-2 text-xs">
+          <summary className="cursor-pointer text-muted-foreground">What runs now</summary>
+          <div className="mt-2 flex flex-col gap-2">
+            {currentPrepareRun ? (
               <div>
-                <span className="block text-xs text-muted-foreground">Found nothing to do</span>
-                <b className="text-lg font-semibold tabular-nums">{cost.nothingShare} %</b>
+                <span className="eyebrow block text-soft-foreground">Script</span>
+                <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">{currentPrepareRun}</pre>
               </div>
             ) : null}
-          </div>
-
-          {/* Only show the Make cheaper line when a savings signal fires; otherwise show ONLY the numbers */}
-          {cost.signal ? (
-            <div data-slot="routine-cost-signal" className="flex flex-col gap-2">
-              <p className="text-xs text-muted-foreground">
-                {cost.signal.reason}{' '}
-                <button
-                  type="button"
-                  data-slot="routine-cost-make-cheaper"
-                  className="text-primary hover:underline"
-                  onClick={() => setConfirmStart((v) => !v)}
-                >
-                  {isPoll ? 'Make the prompt cheaper…' : 'Make cheaper…'}
-                </button>
-              </p>
-              {confirmStart ? (
-                <div data-slot="routine-cost-confirm" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs">
-                  <span className="flex-1 text-muted-foreground">
-                    {isPoll ? 'Polls cannot run a script yet, so this only trims the prompt. ' : ''}
-                    A converter task reads the last {cost.runsSampled || 10} runs and proposes a cheaper version. Nothing changes until you apply it.
-                  </span>
-                  <Button size="sm" variant="outline" data-slot="routine-cost-start" disabled={busy} onClick={() => startMutation.mutate({})}>
-                    Start
-                  </Button>
-                  <button type="button" className="text-muted-foreground hover:underline" onClick={() => setConfirmStart(false)}>
-                    Cancel
-                  </button>
-                </div>
-              ) : null}
+            <div>
+              <span className="eyebrow block text-soft-foreground">Prompt</span>
+              <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">{currentPrompt}</pre>
             </div>
-          ) : null}
+          </div>
+        </details>
+      </div>
+    )
+  } else {
+    body = (
+      <div data-slot="routine-cost-idle" className="flex flex-col gap-2">
+        {isReverted ? (
+          <p className="rounded-lg border border-dashed border-border px-2.5 py-1.5 text-xs text-muted-foreground">
+            Back on the agent version. The converted version is kept in the routine’s history.
+          </p>
+        ) : null}
+        <div className="flex flex-wrap gap-6">
+          <CostStat label="Tokens this week" value={`${about}${formatTokensK(cost.tokensThisWeek)}`} />
+          {cost.perAgentRun && cost.agentRunsSampled === 0 ? (
+            <CostStat label="Per agent run" value={cost.agentRunsBeforeScript ? 'No agent runs since the script was added' : 'No agent runs yet'} />
+          ) : (
+            <CostStat label={cost.perAgentRun ? 'Per agent run' : 'Per run'} value={`${about}${formatTokensK(cost.tokensPerRun)}`} />
+          )}
+          {cost.nothingShare !== null && cost.nothingShare > 0 ? <CostStat label="Found nothing to do" value={`${cost.nothingShare} %`} /> : null}
         </div>
-      )}
-    </section>
-  )
+        {cost.perAgentRun && !isApplied ? (
+          <p data-slot="routine-cost-gate" className="text-xs text-muted-foreground">Its script checks first: quiet checks start no agent and cost nothing.</p>
+        ) : null}
+        {isJob ? (
+          <p className="text-xs text-muted-foreground">
+            The manager’s turns plus the tasks they started{routine.conversion?.estimated ? '; older turns recorded no token count' : ''}.
+          </p>
+        ) : null}
+        {/* A gate's agent runs start only when its script found work: never "often idle" (#2990). */}
+        {cost.signal && !(cost.perAgentRun && cost.signal.kind === 'often-idle') ? (
+          <p data-slot="routine-cost-signal" className="text-xs text-muted-foreground">
+            {cost.signal.reason} {optimizeLink}
+          </p>
+        ) : null}
+        {confirmBox}
+      </div>
+    )
+  }
+
+  // Approval waits on top while a new converter runs or a new proposal waits.
+  return frame(approvalBlock && body !== approvalBlock ? <>{approvalBlock}{body}</> : body, needsAttention)
 }
 
 /** Helper to dismiss a suggestion from a routine card. */

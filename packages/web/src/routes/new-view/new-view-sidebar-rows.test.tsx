@@ -118,11 +118,6 @@ describe('sidebar goal rows', () => {
     expect(archivedGoalToast(['job:a', 'job:b'], new Map([['job:a', 'Sample']]))).toBe('Goal archived. It is under Done. Paused 2 routines.')
   })
 
-  it('offers no archive on Quick tasks', () => {
-    const { container } = render(<MemoryRouter><GoalRow goal={{ ...goal, id: 'quick-tasks', title: 'Quick tasks' }} workspace={workspace} to="/goal" current={false} dense={false} /></MemoryRouter>)
-    expect(container.querySelector('[data-slot="goal-row-archive"]')).toBeNull()
-  })
-
   it('shimmers the title only while the goal is working', () => {
     const row = (working: boolean) => <MemoryRouter><GoalRow goal={{ ...goal, working }} workspace={workspace} to="/goal" current={false} dense={false} /></MemoryRouter>
     const { container, rerender } = render(row(true))

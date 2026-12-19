@@ -3,6 +3,7 @@
  * the server's For you list (spec 2026-12-18-for-you-next-up) so both read one rule. Pure: no I/O.
  */
 import type { GoalTaskEntry } from './goals.ts';
+import { waitBeganAfter } from './task-state.ts';
 
 type Task = GoalTaskEntry;
 
@@ -44,6 +45,18 @@ export function branchNeed(task: Task, pr: { status?: Task['prStatus'] | undefin
     return undefined;
   }
   return task.hasBranchChanges === true && (task.status === 'review' || task.status === 'done') ? 'create-pr' : undefined;
+}
+
+/**
+ * The task works again after its own PR ended: queued or running, or a wait that began after the
+ * PR's end (a continuation asking something). A wait from before the end is stale, or the end is
+ * not recorded yet: the PR speaks. Shared by the goal panel and the chat chips.
+ */
+export function liveAfterPrEnd(task: Pick<Task, 'taskState' | 'archived' | 'prEndedAt' | 'waitingSince' | 'awaitingAnswerSince' | 'finishedAt'>): boolean {
+  if (task.archived) return false;
+  if (task.taskState === 'queued' || task.taskState === 'in_progress') return true;
+  // The server's own rule (`supersedingPrEnd`), so the two cannot drift.
+  return task.taskState === 'waiting_on_you' && task.prEndedAt !== undefined && waitBeganAfter(task, task.prEndedAt);
 }
 
 const byNewest = (a: Task, b: Task) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt);

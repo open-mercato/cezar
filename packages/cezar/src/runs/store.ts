@@ -45,7 +45,7 @@ import { askClosedEvent } from '../core/ui-events.ts';
 import { workflowDefSchema } from '../workflows/types.ts';
 // A contract VALUE, like `workspaceUiStateSchema` in `workspace/migrations.ts`: the persisted
 // `dispatch` object and its wire half are literally the same schema, so they cannot drift.
-import type { DispatchReport, RunArtifact, RunArtifactVersion } from '@open-mercato/cezar-contract';
+import type { DispatchReport, RunArtifact, RunArtifactVersion, TaskNotifyInput } from '@open-mercato/cezar-contract';
 import { ROUTINE_FOLLOW_UPS_MAX, RUN_TAGS_MAX, routineFollowUpSchema, routineResultSchema, runStartedByManagerSchema, runTagSchema } from '@open-mercato/cezar-contract';
 import { dispatchSchema, runParkedSchema, runSubjectSchema, trackerAssociationSchema, trackerAutomationEventSchema, webhookAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
 
@@ -2791,6 +2791,20 @@ export class RunStore extends EventEmitter {
     this.observeLifecycle(run.id, run);
     this.scheduleSave();
     this.emit('run', run);
+  }
+
+  /**
+   * A running task told the manager that follows it something (`cez task notify`, `CEZ:NOTIFY`):
+   * noted on the run's log, and emitted as `('notify', run, input)` for the manager bridge
+   * (`managers/task-reports.ts`). False when the run is unknown.
+   */
+  notifyManager(runId: string, input: TaskNotifyInput): boolean {
+    const run = this.runs.get(runId);
+    if (!run) return false;
+    const what = [input.kind, input.pr !== undefined ? `PR #${input.pr}` : undefined, input.head ? `head ${input.head}` : undefined].filter(Boolean).join(', ');
+    this.appendEvent(runId, { type: 'note', message: `notified its manager: ${what}${input.note ? ` — ${input.note}` : ''}` });
+    this.emit('notify', run, input);
+    return true;
   }
 
   /** Forget a run, and remember that we did. Every removal path funnels through this boundary,

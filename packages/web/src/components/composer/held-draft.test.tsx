@@ -1,7 +1,14 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { forgetGoalDrafts, forgetWorkspaceDrafts, readChatAttachments, writeChatAttachments } from '@/lib/chat-drafts'
+import {
+  carryChatDraft,
+  forgetGoalDrafts,
+  forgetWorkspaceDrafts,
+  readChatAttachments,
+  resetChatDraftMemory,
+  writeChatAttachments,
+} from '@/lib/chat-drafts'
 
 import type { PendingAttachment } from './composer-attachments'
 import {
@@ -10,6 +17,7 @@ import {
   HOLD_RELEASE_MS,
   readChatDraft,
   SEND_HOLD_MAX_MS,
+  useChatAttachments,
   useChatComposer,
   useChatDraft,
   useHeldQuestions,
@@ -20,6 +28,7 @@ import {
 afterEach(() => {
   cleanup()
   localStorage.clear()
+  resetChatDraftMemory()
 })
 
 describe('useChatDraft', () => {
@@ -173,5 +182,58 @@ describe('HeldQuestionsHint', () => {
     expect(onOpen).toHaveBeenCalledOnce()
     rerender(<HeldQuestionsHint count={0} onOpen={onOpen} />)
     expect(screen.queryByRole('button')).toBeNull()
+  })
+})
+
+const sampleAttachment = (name: string, data = 'QUFB'): PendingAttachment => ({
+  mediaType: 'image/png',
+  data,
+  name,
+  preview: `data:image/png;base64,${data}`,
+  isImage: true,
+})
+
+describe('attachment persistence and mode carryover', () => {
+  it('persists attachments per target across a simulated page reload', () => {
+    const key = chatDraftKey.goal('ws', 'g1')
+    const shot = sampleAttachment('diagram.png')
+    const first = renderHook(() => useChatAttachments(key))
+    act(() => first.result.current[1]([shot]))
+    first.unmount()
+
+    // Drop in-memory caches as a full browser reload would.
+    resetChatDraftMemory()
+
+    const reloaded = renderHook(() => useChatAttachments(key))
+    expect(reloaded.result.current[0]).toEqual([shot])
+  })
+
+  it('carries text and attachments between card-answer and normal modes without losing existing content', () => {
+    const normalKey = chatDraftKey.goal('ws', 'g1')
+    const cardKey = chatDraftKey.goalQuestion(normalKey, 'dec-1')
+    const shotA = sampleAttachment('before.png', 'QUFB')
+    const shotB = sampleAttachment('after.png', 'QkJC')
+
+    const normal = renderHook(() => useChatComposer(normalKey, undefined))
+    writeChatDraft(cardKey, 'note typed on merge card')
+    writeChatAttachments(cardKey, [shotA])
+
+    // Card -> normal updates the mounted normal composer reactively.
+    act(() => {
+      expect(carryChatDraft(cardKey, normalKey)).toBe(true)
+    })
+    expect(normal.result.current.composer.value).toBe('note typed on merge card')
+    expect(normal.result.current.composer.images).toEqual([shotA])
+    expect(readChatDraft(cardKey)).toBe('')
+    expect(readChatAttachments(cardKey)).toEqual([])
+
+    // Merging non-empty drafts keeps both text and deduplicated attachments.
+    writeChatDraft(cardKey, 'extra card note')
+    writeChatAttachments(cardKey, [shotA, shotB])
+    act(() => {
+      expect(carryChatDraft(cardKey, normalKey)).toBe(true)
+    })
+    expect(normal.result.current.composer.value).toBe('note typed on merge card\n\nextra card note')
+    expect(normal.result.current.composer.images).toEqual([shotA, shotB])
   })
 })

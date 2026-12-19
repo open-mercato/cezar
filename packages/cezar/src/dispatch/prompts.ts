@@ -9,7 +9,7 @@
  * The CLI contract below is the ONLY place an agent is told the `cez task` commands, so it
  * restates the flags of `dispatchInputSchema` and `dispatchReportSchema` key for key.
  */
-import { DISPATCH_MAX_IN_FLIGHT, type DispatchIntent, type DispatchKind } from '@open-mercato/cezar-contract';
+import { DISPATCH_MAX_IN_FLIGHT, TASK_NOTIFY_KINDS, type DispatchIntent, type DispatchKind } from '@open-mercato/cezar-contract';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
 
 export const DISPATCH_PROMPT = `Dispatching tasks. cezar can run other cezar tasks for you, each in its own git worktree forked off YOUR branch as you last committed it, each reporting back into this session when it settles. Use it for work that is genuinely INDEPENDENT of what you are doing — several unrelated fixes, a review of a branch by a fresh pair of eyes, a wide read-only investigation, work on disjoint parts of the repository — and NOT for one tightly coupled change: splitting coupled work across tasks makes it slower, more expensive and inconsistent, and the evidence on that is clear. When in doubt, do it yourself.
@@ -35,6 +35,12 @@ Reporting. When YOUR assignment is settled and you were dispatched by another ta
   cez task report --status done|partial|failed|blocked --result "<what you did and the state now>" [--evidence "…" …] [--verdict approve|changes|reject] [--suggestions "…" …] [--confidence 0.8]
 
 Be honest: a done that is not done costs your parent a whole extra round trip to discover. Evidence is commands you ran and what they printed, files you changed, tests that passed. Suggestions are what the ROOT of the tree should know that lies outside your order — cezar forwards them there; suggest, never redefine the objective.
+
+Notifying your manager. A manager that follows this task hears from it only when it settles or waits on the user — never from your log while you keep working. When something it is waiting on happens mid-run (a PR became conflict-free, its CI went green, it is ready to merge, a decision is needed), tell it at once and keep working:
+
+  cez task notify --kind ${TASK_NOTIFY_KINDS.join('|')} [--pr <number>] [--head <head sha>] [--note "<one line>"]
+
+Pass --pr and --head whenever the report is about a pull request, so a manager can tell a stale report after the head moved. One notify per PR per state change; never notify for routine progress. If your task order asks you to notify on a condition, that notify is part of the assignment. Where you cannot run it, a line CEZ:NOTIFY {"kind":"ready-for-merge","pr":<number>,"head":"<sha>"} on its own line in your message does the same, but only when your turn ends; put it above any CEZ:DONE / CEZ:MONITORING line, which always comes last.
 
 Processes. Put a time limit on anything that could hang (timeout 300 <test binary>). Stop a process you started by its pid, never with pkill -f on a generic pattern — it can match your own shell. Before you report, check ps for anything you started that is still running and stop it; cezar stops what is left when the task settles.
 

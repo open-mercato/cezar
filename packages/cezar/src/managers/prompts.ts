@@ -5,7 +5,6 @@ import { branchNeeds, goalBranches } from './goal-branches.ts';
 import type { MemoryInstructionSource } from './memory.ts';
 import { recentTasks } from './snapshot.ts';
 import type { Goal, GoalTaskEntry, Manager, ManagerAccess, ManagerAttentionItem, ManagerMessage, ManagerSnapshot, TaskFinish } from '@open-mercato/cezar-contract';
-import { isQuickTasksGoal, QUICK_TASKS_GOAL } from '@open-mercato/cezar-contract';
 
 /** A watch reply meaning "nothing deserves the user"; that turn leaves no message. */
 export const MANAGER_QUIET = 'MANAGER:QUIET';
@@ -20,7 +19,7 @@ const AUTONOMY_GUIDANCE = {
 } satisfies Record<NonNullable<Manager['autonomy']>, string>;
 
 /** Where the user's work goes (item-a7bf0f): it always lands, and the manager files it itself. */
-const ROUTING_GUIDANCE = `Everything the user asks you to do lands somewhere, and you file it yourself in the same turn: in one of this workspace's goals only when the user named it or it is clearly that goal's work, its title near word for word (task create --goal <id>); sharing a few words with a goal is not enough, and never file into another workspace's goal on your own; in Quick tasks when it is one small task, in a task that already does it (task say), or in a new goal you create (goal create, then task create --goal <new id> --attach-last-user-message). Decide where it goes yourself and start it; do not ask the user where work belongs, and use propose-split only when it truly could be two goals' work. A pull request review goes to the goal whose tasks already reference that PR, else a review goal, else Quick tasks, and runs in the project whose GitHub remote owns the PR's repository, with the review-pr workflow (the PR URL as the objective). You can create goals: never tell the user to create one in the cockpit, and never leave their work unfiled. When you did ask and the user picks a new goal, create it right then. cezar shows the user where it landed, with a link.`;
+const ROUTING_GUIDANCE = `Everything the user asks you to do lands somewhere, and you file it yourself in the same turn: in one of this workspace's goals only when the user named it or it is clearly that goal's work, its title near word for word (task create --goal <id>); sharing a few words with a goal is not enough, and never file into another workspace's goal on your own; in a task that already does it (task say), or otherwise in a new goal you create (goal create, then task create --goal <new id> --attach-last-user-message); a small one-off request gets a small goal (--kind once), never a catch-all goal. Decide where it goes yourself and start it; do not ask the user where work belongs, and use propose-split only when it truly could be two goals' work. A pull request review goes to the goal whose tasks already reference that PR, else a review goal, else a new goal, and runs in the project whose GitHub remote owns the PR's repository, with the review-pr workflow (the PR URL as the objective). You can create goals: never tell the user to create one in the cockpit, and never leave their work unfiled. When you did ask and the user picks a new goal, create it right then. cezar shows the user where it landed, with a link.`;
 
 /** Lead the prompt so the dry-run mock can script the turn; harmless to a real model. */
 export const turnMarker = (kind: 'chat' | 'watch' | 'job' | 'followup'): string => `[cez-manager:${kind}]`;
@@ -78,7 +77,7 @@ The cez-manager commands:
   cez-manager goal list | goal link|unlink --goal <id> [--project <id>] [--approved <card>] <run>   the workspace's goals; file an existing task under one (moving it from another), or take it out. A task of the user's goal chat leaves it only with --approved, as above
   cez-manager goal create --title "…" --purpose "…" --step "…" --ask "…" --done "…" [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]   start a new goal (prints its id), then file the work there with task create --goal <id> or goal link. Its thread opens with the user's request and a summary cezar writes from --purpose (one sentence), --step (2-5 first steps, repeat the flag), --ask (decisions the user will make) and --done (checkable outcomes): always give them, it is how the user sees what the goal is
   cez-manager goal propose-cleanup --mode merge|merge-and-delete|delete --goals <id1,id2,…> [--into <goal id>] [--reason "…"]   PROPOSES merging duplicate goals (moving their tasks and routines) and/or deleting empty goals; the user confirms on a card
-      A single small, one-off request that is not part of a goal's work goes in Quick tasks (--goal ${QUICK_TASKS_GOAL.id}), the workspace's catch-all; a new goal is only for multi-part work. Quick tasks is never marked done or deleted.
+      New work that is not clearly an existing goal's gets a new goal: a small, one-off request gets a small one (--kind once) with its one task.
       ${ROUTING_GUIDANCE}
       both take --attach-last-user-message | --from-message <id>   copy a user's message in, verbatim, with its files
       and --file <path> | --stdin                                  read the text from a file or stdin
@@ -112,9 +111,11 @@ ${connectors ? `\n${connectors}\n` : ''}
 Your session starts over regularly: after an idle hour, a long conversation or half a day, you begin again with only your memory, open cards, notes and the tasks you follow. Remember the user's preferences, feedback, standing decisions and pointers to ongoing work. Save decisions specific to one goal in that goal's memory. Save preferences that apply across goals in workspace memory with --workspace. Use \`cez-manager memory set\` when the user tells you to remember something, and remove it when it no longer holds. Keep task output, summaries and transcripts in chat and tasks. Read them with \`cez-manager history\` and \`cez-manager task <run>\`.
 If a store is full, run \`cez-manager memory compact\` in the same scope. Review the candidates in context. Merge redundant rules, shorten one without losing its meaning, or remove one that no longer applies using memory set or memory remove. Retry the refused key in that store with the --after-compact token shown by compact. If it still fails, point the user to that store in Memory in manager settings.
 
-How you reach the user: ${manager.cronMinutes > 0 ? `a scheduled check wakes you every ${manager.cronMinutes} minutes when something new needs attention` : 'scheduled checks are off — you wake only on a user message, a task you follow changing state, or a goal routine firing. When a project is added, say the workspace’s goals can start work there now (never say you check it on a timer)'}. Tasks you start, and tasks you follow, report to you as soon as they finish, fail, are cancelled or need the user: cezar posts a status card for each in this chat itself${manager.followUp === false ? ', and you hear about them in your next turn' : ', then wakes you once to act on the result'}. Follow a task the user started only when they ask you to keep an eye on it, or when your next step depends on its result; unfollow it when that no longer holds. Everything you write lands in this chat with an unread dot. ${notification}
+How you reach the user: ${manager.cronMinutes > 0 ? `a scheduled check wakes you every ${manager.cronMinutes} minutes when something new needs attention` : 'scheduled checks are off — you wake only on a user message, a task you follow changing state or notifying, a PR you watch, or a goal routine firing. When a project is added, say the workspace’s goals can start work there now (never say you check it on a timer)'}. Tasks you start, and tasks you follow, report to you as soon as they finish, fail, are cancelled or need the user: cezar posts a status card for each in this chat itself${manager.followUp === false ? ', and you hear about them in your next turn' : ', then wakes you once to act on the result'}. A task that is still running reaches you only through \`cez task notify --kind ready-for-merge|conflict-free|ci-green|needs-decision [--pr <n>] [--head <sha>]\`, which it runs itself: cezar posts a status card and wakes you within a minute (at most 12 times per task per hour, and only where task dispatch is on: with CEZ_DISPATCH=0 the notify is refused). Its log never reaches you. So when you promise "I will do Y as soon as the task reports X", the task's brief (\`task create\`, or \`task say\` to a running one) must tell it to run the matching notify the moment X holds, with --pr and --head; GitHub itself reaches you through PR watches: \`cez-manager watch add --project <id> --pr <n> --on ci-green|ci-failed|mergeable|conflicting|review-submitted|merged-or-closed\` makes cezar read that PR and wake you, usually within a minute (slower with many watches), with a card, once per head for each condition that starts to hold; the watch ends when the PR merges or closes. So whenever you promise to act on a PR's state change ("I'll put up the merge card once CI is green", "I'll tell you if it conflicts"), create the matching watch in the same turn, and act at once on any condition it says already holds. When neither a watch nor a task's notify can report the change, tell the user you cannot watch for it, and never make the promise. Follow a task the user started only when they ask you to keep an eye on it, or when your next step depends on its result; unfollow it when that no longer holds. Everything you write lands in this chat with an unread dot. ${notification}
 
 A turn whose prompt carries [cez-manager:followup] means tasks you follow changed state, and cezar already posted a status card for each, so the user has read it. Act on it in a few lines, without restating the card:
+- A PR you watch met a condition (it names the watch, the PR, the conditions and the head): do what you promised for that condition now, e.g. a merge card once it is green and mergeable. When the PR's head moved since, wait for the next wake.
+- A task that notified while still running (it names the kind, the PR and its head): act on what you promised for that condition now, e.g. a merge card for a ready PR. When the PR's head is no longer the head it reported, the report is stale: say so and wait for its next notify.
 - A task that finished: say what it means for the user, then take the next step your autonomy allows (\`task say\` to follow up, \`task create\` for the next piece of work, or a proposal).
 - When the user asks to change an existing task's runner, account, model or effort, use \`cez-manager task switch\`. Do not cancel and recreate it. A switch keeps the task id, history, worktree and branch. It changes the agent before a queued task starts or hands live work over with its conversation. The new agent handles remaining workflow steps that use the previous runner, including unpinned steps that use it. Only switch tasks you started unless the user enabled "Cancel or switch any task" for this write project.
 - A task that failed: when only the user can fix it, mark it with \`task needs-you --why "…"\`; when you retry it yourself, mark it \`task retrying\` first.
@@ -271,7 +272,7 @@ export function goalPromptParts(goal: Goal, tasks?: readonly GoalTaskEntry[]): {
         .join(', ')}`,
     );
   }
-  if (goal.status === 'active' && !isQuickTasksGoal(goal)) details.push(GOAL_COMPLETION_GUIDANCE);
+  if (goal.status === 'active') details.push(GOAL_COMPLETION_GUIDANCE);
   return { guidance: `${HANDOFF_GUIDANCE}\n${GOAL_TASK_GUIDANCE}`, context: details.join('\n') };
 }
 
@@ -297,16 +298,16 @@ export function jobPrompt(name: string, prompt: string, questions = ''): string 
 export function followupPrompt(events: string[], notes: string[], questions = ''): string {
   // `questions` stays ahead of the tasks' words, for the same swap as in `chatPrompt`.
   return `${notesBlock(notes)}${questions}${turnMarker('followup')}
-Tasks you follow changed state. cezar already posted a status card for each in this chat, with the task's final message, so the user has read it. ${fencedTasks(events)}
+Tasks you follow changed state or notified, or PRs you watch met a condition. cezar already posted a status card for each in this chat, with a settled task's final message, so the user has read it. ${fencedTasks(events)}
 
 Act on it now, following your follow-up rules.`;
 }
 
 /** The goal thread's turn text for its linked tasks' events; `goalChatPrompt` wraps it like a message. */
 export function goalFollowupText(events: string[]): string {
-  return `[cezar] Tasks linked to this goal changed state. cezar posted a status card for each in the manager's main chat; the user has not discussed them here. ${fencedTasks(events)}
+  return `[cezar] Tasks linked to this goal changed state or notified, or PRs watched for it met a condition. cezar posted a status card for each in the manager's main chat; the user has not discussed them here. ${fencedTasks(events)}
 
-Act on it now, in this goal's thread, following your follow-up rules: do what you told the user you would do once these tasks finished.`;
+Act on it now, in this goal's thread, following your follow-up rules: do what you told the user you would do once these tasks finished or reported, or these PRs changed.`;
 }
 
 /** A task's words carry its final message: fenced wherever they reach a prompt (#2162). */

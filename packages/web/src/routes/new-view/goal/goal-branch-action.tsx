@@ -1,12 +1,14 @@
-import { GitMergeIcon, WrenchIcon } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { GitMergeIcon, GitPullRequestArrowIcon, WrenchIcon } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
 
+import { useGoalDetail } from '@/api/goals'
+import { proposeManagerMerge } from '@/api/managers'
 import { useReferenceStatus } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { useAskAnswer } from '@/routes/task-thread/ask-answer'
 import { fixChecksPrompt, resolveConflictsPrompt } from '@/routes/task-thread/run-actions'
-import type { ApiRun, ReferenceStatus } from '@open-mercato/cezar-api-client'
+import type { ApiRun, MergeProposalsMode, ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { useBranchRun } from './goal-branch-menu'
 import type { GoalTask } from './goal-data'
@@ -63,6 +65,65 @@ function SendButton({ run, task, need }: { run: ApiRun; task: GoalTask; need: Pr
     >
       {icon}
       {label}
+    </Button>
+  )
+}
+
+const ENDED: ReadonlySet<ReferenceStatus> = new Set(['merged', 'closed', 'completed', 'not-planned'])
+
+/** Propose merge shows for an open PR only (drafts too: the merge path decides), never where the goal's merges are off. */
+export function canProposeMerge(status: ReferenceStatus | undefined, mergeProposals: MergeProposalsMode | undefined): boolean {
+  return status !== undefined && !ENDED.has(status) && mergeProposals !== 'off'
+}
+
+/**
+ * A branch row's Propose merge, beside its PR chip: puts the PR's merge card in the manager chat through
+ * `cez manager merge`'s route and shows it. It never merges and needs no signature or task computer;
+ * approving the card merges. A waiting card is reused, and Wait for checks still holds it back.
+ */
+export function GoalBranchProposeMerge({ task, status, workspaceId, goalId, onGoToMessage }: {
+  task: GoalTask
+  status?: ReferenceStatus | undefined
+  workspaceId: string
+  goalId: string
+  onGoToMessage?: ((messageId: string) => void) | undefined
+}) {
+  const entry = useReferenceStatus('PR', task.prNumber, task.projectId)
+  const goal = useGoalDetail(workspaceId, goalId).data?.goal
+  const [sending, setSending] = useState(false)
+  const number = task.prNumber
+  // Hidden until the goal loads: its Merges setting decides whether the button may show at all.
+  if (number === undefined || !goal || !canProposeMerge(status ?? entry.status ?? task.prStatus, goal.effectiveMergeProposals)) return null
+  const propose = async () => {
+    setSending(true)
+    try {
+      const result = await proposeManagerMerge(workspaceId, { projectId: task.projectId, number, goalId })
+      if (result.waitingOnChecks) {
+        toast(`Checks are still running on #${number}: its merge card comes once they finish.`)
+        return
+      }
+      // The card is the whole outcome: show it in the chat.
+      onGoToMessage?.(result.actionId)
+      toast(`Merge card for #${number} is in the chat.`)
+    } catch (error) {
+      toast(`Couldn’t propose merging #${number}: ${(error instanceof Error ? error.message : String(error)).replace(/[.\s]+$/, '')}.`, { tone: 'danger' })
+    } finally {
+      setSending(false)
+    }
+  }
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      data-slot="goal-branch-propose-merge"
+      disabled={sending}
+      title="Adds a merge card to the chat"
+      className="h-7 shrink-0 bg-background px-2 text-label"
+      onClick={() => void propose()}
+    >
+      <GitPullRequestArrowIcon aria-hidden="true" />
+      Propose merge
     </Button>
   )
 }

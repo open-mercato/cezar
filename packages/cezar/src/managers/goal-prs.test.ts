@@ -15,7 +15,8 @@ vi.mock('../server/forge/github.ts', () => ({
   readCachedPrStatus: () => undefined,
 }));
 
-import { cachedGoalPrContext, loadGoalPrContext } from './goal-prs.ts';
+import { cachedGoalPrContext, goalTaskEarlierPrs, goalTaskPr, loadGoalPrContext } from './goal-prs.ts';
+import { describeBranch } from './goal-branches.ts';
 
 const run = (id: string, extra: Partial<RunRecord> = {}): RunRecord => ({
   id,
@@ -79,5 +80,35 @@ describe('loadGoalPrContext & cachedGoalPrContext checkedWorktrees', () => {
     const expired = cachedGoalPrContext(roots).get('p1')!;
     expect(expired.branches).toBeUndefined();
     expect(expired.checkedWorktrees).toBeUndefined();
+  });
+});
+
+describe('goalTaskEarlierPrs (a task continued after its PR merged)', () => {
+  const continued = run('again', {
+    status: 'running',
+    prRefs: [
+      { number: 7, url: 'https://github.com/acme/app/pull/7', origin: 'created', at: '2026-12-01T09:05:00.000Z' },
+      { number: 9, url: 'https://github.com/acme/app/pull/9', origin: 'created', at: '2026-12-02T09:05:00.000Z' },
+    ],
+    prEnded: { number: 7, state: 'merged', at: '2026-12-01T10:00:00.000Z' },
+  });
+
+  it('the new PR is current and the merged one stays listed', () => {
+    const current = goalTaskPr(continued)!;
+    expect(current.number).toBe(9);
+    expect(goalTaskEarlierPrs(continued, current)).toEqual([{ number: 7, url: 'https://github.com/acme/app/pull/7', status: 'merged' }]);
+  });
+
+  it('a task with one PR has no earlier ones', () => {
+    const single = run('one', { prRefs: [{ number: 7, url: 'https://github.com/acme/app/pull/7', origin: 'created', at: '2026-12-01T09:05:00.000Z' }] });
+    expect(goalTaskEarlierPrs(single, goalTaskPr(single)!)).toEqual([]);
+  });
+
+  it('the manager branch line names the earlier PR', () => {
+    const line = describeBranch({
+      projectId: 'alpha', runId: 'again', linkedAt: '', title: 'Synthetic task', status: 'running', taskState: 'in_progress', workflow: 'quick-task',
+      lastActivityAt: '', createdAt: '', branch: 'fix/resumed', prNumber: 9, prStatus: 'ready', earlierPrs: [{ number: 7, status: 'merged' }],
+    });
+    expect(line).toContain('PR #9 ready (earlier PR #7 merged)');
   });
 });

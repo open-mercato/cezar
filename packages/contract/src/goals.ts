@@ -171,14 +171,6 @@ export function routineIdOf(ref: { kind: 'manager-job'; jobId: string } | { kind
   return ref.kind === 'manager-job' ? `job:${ref.jobId}` : `automation:${ref.projectId}:${ref.automationId}`;
 }
 
-/** Every workspace's pinned catch-all for small one-off requests (item-3ce5f2). */
-export const QUICK_TASKS_GOAL = { id: 'quick-tasks', title: 'Quick tasks', purpose: 'Small one-off tasks you asked for.' } as const;
-
-/** The pinned id, or a goal titled `Quick tasks` from before the id was pinned. */
-export function isQuickTasksGoal(goal: { id: string; title: string }): boolean {
-  return goal.id === QUICK_TASKS_GOAL.id || goal.title.trim() === QUICK_TASKS_GOAL.title;
-}
-
 export const goalChecklistGapSchema = z.object({
   id: z.string().min(1).max(80),
   title: z.string().trim().min(1).max(200),
@@ -405,6 +397,13 @@ export const goalTaskEntrySchema = z.object({
   prTitle: z.string().optional(),
   /** The unique open PR whose head is this PR's base ref, verified in the same repository. */
   prBase: z.object({ number: z.number().int().positive(), url: z.string().url() }).optional(),
+  /** The task's other own PRs, newest first: a task continued after its PR merged keeps it here. */
+  earlierPrs: z.array(z.object({
+    number: z.number().int().positive(),
+    url: z.string().optional(),
+    status: referenceStatusSchema.optional(),
+    title: z.string().optional(),
+  })).optional(),
   /** A short task objective for branch rows when the PR title is unavailable. */
   taskOutcome: z.string().optional(),
   lastActivityAt: z.string(),
@@ -412,6 +411,8 @@ export const goalTaskEntrySchema = z.object({
   finishedAt: z.string().optional(),
   idleClosedAt: z.string().optional(),
   awaitingAnswerSince: z.string().optional(),
+  /** When the run's current wait began; dates a wait against its PR's end (`liveAfterPrEnd`). */
+  waitingSince: z.string().optional(),
   /** Why a queued task has not started yet; only while `status` is `queued`. */
   queueWaitReason: queueWaitReasonSchema.optional(),
   costUsd: z.number().optional(),

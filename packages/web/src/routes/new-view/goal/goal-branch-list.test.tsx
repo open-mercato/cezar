@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { branchesNeedingYou } from '@open-mercato/cezar-api-client'
 import type { GoalTask } from './goal-data'
-import { branchNeed } from './goal-branch-action'
+import { branchNeed, canProposeMerge } from './goal-branch-action'
 import { GoalBranchList, groupGoalBranches, isClosedBranch, openGoalBranches } from './goal-branch-list'
 import { branchDeleteText, branchMenuEntries, markOpeningPr, useOpeningPr } from './goal-branch-menu'
 
@@ -21,6 +21,9 @@ const mocks = vi.hoisted(() => ({
   askArgs: vi.fn(),
   toast: vi.fn(),
   startRunNow: vi.fn(),
+  proposeMerge: vi.fn(),
+  mergeMode: undefined as 'off' | 'card' | 'auto' | undefined,
+  goalLoading: false,
 }))
 vi.mock('@/components/ui/toaster', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/components/ui/toaster')>()),
@@ -34,6 +37,14 @@ vi.mock('@/api/client', async (importOriginal) => ({
   getConfig: mocks.getConfig,
   getBusyTerminals: mocks.getBusyTerminals,
   startRunNow: mocks.startRunNow,
+}))
+vi.mock('@/api/managers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/managers')>()),
+  proposeManagerMerge: mocks.proposeMerge,
+}))
+vi.mock('@/api/goals', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/goals')>()),
+  useGoalDetail: () => ({ data: mocks.goalLoading ? undefined : { goal: mocks.mergeMode ? { effectiveMergeProposals: mocks.mergeMode } : {} } }),
 }))
 vi.mock('@/api/queries', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/queries')>()),
@@ -62,6 +73,9 @@ beforeEach(() => {
   mocks.terminal = false
   mocks.askArgs.mockReset()
   mocks.toast.mockReset()
+  mocks.proposeMerge.mockReset().mockResolvedValue({ actionId: 'card-1', status: 'pending' })
+  mocks.mergeMode = undefined
+  mocks.goalLoading = false
   mocks.getBusyTerminals.mockReset().mockResolvedValue({ runIds: [] })
 })
 afterEach(cleanup)
@@ -578,6 +592,145 @@ describe('the Closed group (panel variant A)', () => {
     )
     expect(names(document)).toEqual(['Secondary worktree', 'Shipped PR'])
   })
+
+  it('a task continued after its PR merged is live again: open, on its branch, the merged PR kept beside it', () => {
+    const resumed = task('again', { branch: 'fix/resumed', hasBranchChanges: true, landed: true, prNumber: 7, prStatus: 'merged', lastActivityAt: at(9) })
+    renderList([resumed], undefined, { prStatuses: new Map([['alpha#7', 'merged']]) })
+    expect(document.querySelector('[data-slot="goal-branches-closed"]')).toBeNull()
+    const row = document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!
+    expect(row.querySelector('[data-slot="goal-branch-ref"]')!.textContent).toBe('fix/resumed')
+    expect(row.querySelector('[data-slot="goal-branch-name"]')!.className).toContain('working-shimmer')
+    // No visible pill: the working state is announced through the link only.
+    expect(row.querySelector('[data-slot="goal-branch-working"]')!.className).toBe('sr-only')
+    expect(row.querySelector('[data-slot="goal-branch-link"]')!.textContent).toContain('working')
+    expect(row.querySelector('[data-slot="goal-branch-earlier-pr"]')!.textContent).toContain('7')
+  })
+
+  it('the whole card opens the task through one stretched link; its chips and buttons sit above it', () => {
+    renderList([task('carded', { branch: 'fix/card', hasBranchChanges: true, prNumber: 8, lastActivityAt: at(9) })])
+    const row = document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!
+    const link = row.querySelector<HTMLElement>('[data-slot="goal-branch-link"]')!
+    expect(link.className).toContain('after:inset-0')
+    expect(row.className).toContain('relative')
+    // Chips and the ⋯ menu sit beside the link, never inside it.
+    expect(link.contains(row.querySelector('[data-slot="pr-chip"]'))).toBe(false)
+    expect(link.contains(row.querySelector('[data-slot="goal-branch-menu"]'))).toBe(false)
+    expect(link.querySelectorAll('a, button')).toHaveLength(0)
+    const line = row.querySelector<HTMLElement>('[data-slot="goal-branch-pr"]')!
+    expect(line.className).toContain('pointer-events-none')
+    expect(line.className).toContain('z-10')
+    // Only interactive pieces take clicks back; a blanket direct-child re-enable would swallow text.
+    expect(line.className).not.toContain('*:pointer-events-auto')
+    expect(line.className).toContain('[&_[data-slot=pr-chip]]:pointer-events-auto')
+    expect(line.className).toContain('[&_button]:pointer-events-auto')
+  })
+
+  it('the branch name and queued text on the line under the title fall through to the card link', () => {
+    renderList([task('queued-card', { branch: 'fix/queued-card', hasBranchChanges: true, status: 'queued', taskState: 'queued', lastActivityAt: at(9) })])
+    const row = document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!
+    for (const slot of ['goal-branch-ref', 'goal-branch-queued']) {
+      const el = row.querySelector<HTMLElement>(`[data-slot="${slot}"]`)!
+      // Nothing on the chain up to the line re-enables pointer events for a non-interactive piece.
+      for (let node: HTMLElement | null = el; node && node.dataset.slot !== 'goal-branch-pr'; node = node.parentElement) {
+        expect(node.className).not.toContain('pointer-events-auto')
+      }
+    }
+  })
+
+  it('keeps every PR a task produced: the new one current, the merged one beside it', () => {
+    const next = task('again', {
+      branch: 'fix/resumed', hasBranchChanges: true, status: 'review', taskState: 'waiting_on_you', prNumber: 9, prStatus: 'ready',
+      earlierPrs: [{ number: 7, status: 'merged' }], lastActivityAt: at(9),
+    })
+    renderList([next], undefined, { prStatuses: new Map([['alpha#9', 'ready'], ['alpha#7', 'merged']]) })
+    const line = document.querySelector<HTMLElement>('[data-slot="goal-branch-pr"]')!
+    expect(line.textContent).toContain('9')
+    expect(line.querySelector('[data-slot="goal-branch-earlier-pr"]')!.textContent).toContain('7')
+  })
+
+  it('a wait from before the merge (or with no end recorded) folds into Closed; one that starts after the merge stays open', () => {
+    const statuses = new Map([['alpha#7', 'merged']] as const)
+    const waiting = { branch: 'fix/resumed', hasBranchChanges: true, status: 'review', taskState: 'waiting_on_you', prNumber: 7, prStatus: 'merged' } as const
+    const stale = task('stale', { ...waiting, finishedAt: at(5), prEndedAt: at(6) })
+    const unrecorded = task('unrecorded', { ...waiting, finishedAt: at(5) })
+    const asking = task('asking', { ...waiting, finishedAt: at(8), prEndedAt: at(6) })
+    expect(isClosedBranch(groupGoalBranches([stale])[0]!, statuses)).toBe(true)
+    expect(isClosedBranch(groupGoalBranches([unrecorded])[0]!, statuses)).toBe(true)
+    expect(isClosedBranch(groupGoalBranches([asking])[0]!, statuses)).toBe(false)
+    // A plain `waiting` park has no finishedAt: its waitingSince dates it, as on the server.
+    const parked = task('parked', { ...waiting, status: 'waiting', waitingSince: at(8), prEndedAt: at(6) })
+    const parkedBefore = task('parked-before', { ...waiting, status: 'waiting', waitingSince: at(5), prEndedAt: at(6) })
+    expect(isClosedBranch(groupGoalBranches([parked])[0]!, statuses)).toBe(false)
+    expect(isClosedBranch(groupGoalBranches([parkedBefore])[0]!, statuses)).toBe(true)
+    renderList([asking], undefined, { prStatuses: new Map(statuses) })
+    expect(document.querySelector('[data-slot="goal-branch-ref"]')!.textContent).toBe('fix/resumed')
+    expect(document.querySelector('[data-slot="goal-branch-earlier-pr"]')!.textContent).toContain('7')
+  })
+
+  it('folds into Closed again once the continued work settles', () => {
+    const settled = task('again', { branch: 'fix/resumed', hasBranchChanges: true, status: 'done', taskState: 'done', prNumber: 7, lastActivityAt: at(9) })
+    expect(isClosedBranch(groupGoalBranches([settled])[0]!, new Map([['alpha#7', 'merged']]))).toBe(true)
+  })
+})
+
+describe('Propose merge beside the PR chip', () => {
+  it('shows only for an open PR (drafts included), never where merges are off', () => {
+    for (const status of ['open', 'ready', 'draft', 'checks-failing'] as const) expect(canProposeMerge(status, 'card')).toBe(true)
+    for (const status of ['merged', 'closed', undefined] as const) expect(canProposeMerge(status, 'card')).toBe(false)
+    expect(canProposeMerge('ready', 'off')).toBe(false)
+    expect(canProposeMerge('ready', 'auto')).toBe(true)
+    expect(canProposeMerge('ready', undefined)).toBe(true)
+  })
+
+  it('proposes the row PR through the manager merge path and shows its card in the chat', async () => {
+    const onGoToMessage = vi.fn()
+    renderList([
+      task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7, lastActivityAt: at(5) }),
+      task('done', { branch: 'cez/done', status: 'review', taskState: 'waiting_on_you', prNumber: 8, lastActivityAt: at(4) }),
+      task('nopr', { branch: 'cez/nopr', status: 'done', taskState: 'done', hasBranchChanges: true, lastActivityAt: at(3) }),
+    ], undefined, { onGoToMessage, prStatuses: new Map([['alpha#7', 'ready'], ['alpha#8', 'merged']]) })
+    const buttons = document.querySelectorAll<HTMLButtonElement>('[data-slot="goal-branch-propose-merge"]')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]!.closest('[data-slot="goal-branch-pr"]')!.textContent).toContain('#7')
+    fireEvent.click(buttons[0]!)
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('Merge card for #7 is in the chat.'))
+    expect(mocks.proposeMerge).toHaveBeenCalledWith('ws', { projectId: 'alpha', number: 7, goalId: 'g1' })
+    expect(onGoToMessage).toHaveBeenCalledWith('card-1')
+  })
+
+  it('a review task row proposes merging its PR, and a refusal speaks of merging', async () => {
+    const onGoToMessage = vi.fn()
+    renderList([task('rev', { branch: 'cez/rev', workflow: 'review', hasBranchChanges: true, status: 'review', taskState: 'waiting_on_you', prNumber: 9 })], undefined, { onGoToMessage, prStatuses: new Map([['alpha#9', 'ready']]) })
+    const button = () => document.querySelector<HTMLButtonElement>('[data-slot="goal-branch-propose-merge"]')!
+    fireEvent.click(button())
+    await waitFor(() => expect(onGoToMessage).toHaveBeenCalledWith('card-1'))
+    expect(mocks.proposeMerge).toHaveBeenCalledWith('ws', { projectId: 'alpha', number: 9, goalId: 'g1' })
+
+    mocks.proposeMerge.mockRejectedValueOnce(new Error('Synthetic refusal.'))
+    fireEvent.click(button())
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('Couldn’t propose merging #9: Synthetic refusal.', { tone: 'danger' }))
+  })
+
+  it('says the card comes once checks finish, and jumps to nothing meanwhile', async () => {
+    const onGoToMessage = vi.fn()
+    mocks.proposeMerge.mockResolvedValue({ actionId: 'hold-1', status: 'pending', waitingOnChecks: true })
+    renderList([task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7 })], undefined, { onGoToMessage, prStatuses: new Map([['alpha#7', 'ready']]) })
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-slot="goal-branch-propose-merge"]')!)
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('Checks are still running on #7: its merge card comes once they finish.'))
+    expect(onGoToMessage).not.toHaveBeenCalled()
+  })
+
+  it('hides until the goal has loaded', () => {
+    mocks.goalLoading = true
+    renderList([task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7 })], undefined, { prStatuses: new Map([['alpha#7', 'ready']]) })
+    expect(document.querySelector('[data-slot="goal-branch-propose-merge"]')).toBeNull()
+  })
+
+  it('hides where the goal turned merges off', () => {
+    mocks.mergeMode = 'off'
+    renderList([task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7 })], undefined, { prStatuses: new Map([['alpha#7', 'ready']]) })
+    expect(document.querySelector('[data-slot="goal-branch-propose-merge"]')).toBeNull()
+  })
 })
 
 describe('the branch ⋯ rules (audit R7)', () => {
@@ -667,7 +820,7 @@ describe('openBranchCount (phone Branches N)', () => {
       task('child', { branch: 'cez/child', hasBranchChanges: true, leadRunId: 'lead' }),
       task('empty', { branch: 'cez/empty', hasBranchChanges: false }),
       task('fresh', { branch: 'cez/fresh' }),
-      task('merged', { branch: 'cez/merged', prNumber: 9, prStatus: 'merged' }),
+      task('merged', { branch: 'cez/merged', status: 'done', taskState: 'done', prNumber: 9, prStatus: 'merged' }),
     ])).toBe(1)
   })
 })

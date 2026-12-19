@@ -112,6 +112,19 @@ describe('row Run now', () => {
     expect(routineMenuItems({ ...routine, pending: true }, actions, vi.fn(), vi.fn()).some((item) => item.label === 'Run now')).toBe(false)
   })
 
+  it('offers Optimize usage in the menu without a savings signal, for automations and manager jobs', () => {
+    const onOpen = vi.fn()
+    const automation = routineMenuItems(brief(), actionsWith(), onOpen, vi.fn())
+    const optimize = automation.find((item) => item.label === 'Optimize usage')
+    expect(optimize).toBeTruthy()
+    optimize!.onSelect()
+    expect(onOpen).toHaveBeenCalledWith('optimize')
+    expect(automation.some((item) => /Make cheaper|Make the prompt cheaper/.test(item.label))).toBe(false)
+
+    const job = brief({ id: 'job:j1', source: { kind: 'manager-job', managerId: 'm1', jobId: 'j1' }, target: { kind: 'ask-manager', prompt: 'Review open PRs.' } } as Partial<ReadModelRoutine>)
+    expect(routineMenuItems(job, actionsWith(), vi.fn(), vi.fn()).some((item) => item.label === 'Optimize usage')).toBe(true)
+  })
+
   it('offers Run now on a manager job that never ran, on desktop and phone', async () => {
     const runNow = row(job(), false)
     fireEvent.click(screen.getByRole('button', { name: 'Run now' }))

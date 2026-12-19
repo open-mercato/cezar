@@ -5,7 +5,7 @@ const goals = [
   { id: 'checkout', title: 'Ship the checkout redesign', purpose: 'Customers check out on one page: coupon field, pay button and footer layout.', status: 'active' as const },
   { id: 'search', title: 'Make search faster', purpose: 'Search filters answer in under 300ms.', status: 'active' as const },
   { id: 'offline', title: 'Design offline mode', purpose: 'The mobile app works without a connection.', status: 'active' as const },
-  { id: 'quick', title: 'Quick tasks', status: 'active' as const },
+  { id: 'misc', title: 'Misc chores', status: 'active' as const },
   { id: 'old', title: 'Ship the old checkout', status: 'done' as const },
 ];
 
@@ -35,8 +35,8 @@ describe('planWorkspaceChatMessage', () => {
     expect(planWorkspaceChatMessage(goals, 'Add offline mode with background sync for tablets and phones everywhere')).toMatchObject({ proposalKind: 'new-goal', goalId: 'offline' });
   });
 
-  it('proposes a quick task for small work with no goal', () => {
-    expect(planWorkspaceChatMessage(goals, 'Bump vite in storefront')).toMatchObject({ kind: 'propose', proposalKind: 'quick-task', title: 'Bump vite in storefront' });
+  it('proposes a small goal of its own for small work with no goal', () => {
+    expect(planWorkspaceChatMessage(goals, 'Bump vite in storefront')).toMatchObject({ kind: 'propose', proposalKind: 'new-goal', title: 'Bump vite in storefront', reason: 'Small and on its own: it gets a small goal of its own and ends at review, as usual.' });
   });
 
   it('proposes marking a goal done when the user says it shipped (#uc=wcj-shipped)', () => {
@@ -59,14 +59,14 @@ describe('planWorkspaceChatMessage', () => {
     expect(planWorkspaceChatMessage(goals, 'Search filters ignore the brand facet')).toMatchObject({ proposalKind: 'new-goal', goalId: 'search' });
   });
 
-  it('a pasted failure goes to the goal whose work it names, else a quick task (#uc=wcj-log)', () => {
+  it('a pasted failure goes to the goal whose work it names, else a small goal of its own (#uc=wcj-log)', () => {
     const log = 'FAIL tests/cart.spec.ts › cart badge shows 0 after reload\n  Expected: 1\n  Received: 0\n    at tests/cart.spec.ts:42:18'
     const green = { id: 'green', title: 'Keep main green', status: 'active' as const, tasks: [{ projectId: 'app', runId: 'n1', title: 'Nightly tests: cart badge failed', live: false }] }
     expect(planWorkspaceChatMessage([...goals, green], log)).toMatchObject({
       kind: 'propose', proposalKind: 'add-to-goal', goalId: 'green', title: 'Investigate: cart badge shows 0 after reload', failure: 'cart badge shows 0 after reload',
       reason: '“cart badge shows 0 after reload” failed, and that goal works on it.',
     });
-    expect(planWorkspaceChatMessage(goals, log)).toMatchObject({ proposalKind: 'quick-task', failure: 'cart badge shows 0 after reload', reason: 'No goal here covers it yet.' });
+    expect(planWorkspaceChatMessage(goals, log)).toMatchObject({ proposalKind: 'new-goal', failure: 'cart badge shows 0 after reload', reason: 'No goal here covers it yet: it gets a small goal of its own.' });
     expect(planWorkspaceChatMessage(goals, "TypeError: Cannot read properties of undefined (reading 'id')\n    at render (src/app.tsx:12:5)")).toMatchObject({ failure: "Cannot read properties of undefined (reading 'id')" });
     // Several plain lines are not a log.
     expect(planWorkspaceChatMessage(goals, 'Bump vite\nin storefront\nplease')).not.toHaveProperty('failure');
@@ -92,8 +92,7 @@ describe('planWorkspaceChatMessage', () => {
     expect(planWorkspaceChatMessage(goals, 'thanks!')).toEqual({ kind: 'answer' });
   });
 
-  it('never lands work in Quick tasks or a done goal by topic', () => {
-    expect(planWorkspaceChatMessage(goals, 'Quick tasks are piling up in the old checkout flow somewhere big')).not.toMatchObject({ goalId: 'quick' });
+  it('never lands work in a done goal by topic', () => {
     expect(planWorkspaceChatMessage(goals, 'Rework the old checkout')).not.toMatchObject({ goalId: 'old' });
   });
 });
@@ -114,10 +113,12 @@ describe('workspaceChatSegments (#uc=wcj-multi)', () => {
   });
 
   it('plans each request, numbered', () => {
-    expect(planWorkspaceChat(goals, 'Bump vite in storefront, and the coupon field on checkout rejects lowercase codes.').map((entry) => entry.plan)).toMatchObject([
-      { kind: 'propose', proposalKind: 'quick-task', segment: 0 },
-      { kind: 'propose', proposalKind: 'new-goal', goalId: 'checkout', segment: 1 },
+    expect(planWorkspaceChat(goals, 'Ship the checkout redesign: the coupon field rejects lowercase codes, and bump vite in storefront.').map((entry) => entry.plan)).toMatchObject([
+      { kind: 'propose', proposalKind: 'add-to-goal', goalId: 'checkout', segment: 0 },
+      { kind: 'propose', proposalKind: 'new-goal', segment: 1 },
     ]);
+    // Two requests that would each start a goal stay one request: a message never spawns two goals.
+    expect(planWorkspaceChat(goals, 'Bump vite in storefront, and the coupon field on checkout rejects lowercase codes.')).toHaveLength(1);
     expect(planWorkspaceChat(goals, 'Bump vite in storefront.')).toEqual([{ text: 'Bump vite in storefront.', plan: expect.not.objectContaining({ segment: expect.anything() }) }]);
   });
 
@@ -159,13 +160,12 @@ describe('moving work from the chat (#uc=wcj-move)', () => {
     { ...goals[3]!, tasks: [task('badge', 'Rename CartBadge to CartCount', true), task('drawer', 'Fix the cart drawer spacing on small screens'), task('vite', 'Bump vite')] },
   ];
 
-  it('the goal after “to”, the tasks before it, loose quick tasks first', () => {
-    expect(moveSpec(withTasks, 'Move the cart tasks to the checkout goal.')).toMatchObject({ target: { id: 'checkout' }, tasks: [{ runId: 'badge', fromGoalId: 'quick' }, { runId: 'drawer', fromGoalId: 'quick', fromGoalTitle: 'Quick tasks' }] });
+  it('the goal after “to”, the tasks before it', () => {
+    expect(moveSpec(withTasks, 'Move the cart tasks to the checkout goal.')).toMatchObject({ target: { id: 'checkout' }, tasks: [{ runId: 'badge', fromGoalId: 'misc' }, { runId: 'drawer', fromGoalId: 'misc', fromGoalTitle: 'Misc chores' }] });
     expect(planWorkspaceChatMessage(withTasks, 'Move the cart tasks to the checkout goal.')).toMatchObject({
       kind: 'propose', proposalKind: 'move-tasks', goalId: 'checkout', goalTitle: 'Ship the checkout redesign', title: 'Move two tasks to “Ship the checkout redesign”',
-      reason: 'Rename CartBadge to CartCount (from Quick tasks) · Fix the cart drawer spacing on small screens (from Quick tasks)',
+      reason: 'Rename CartBadge to CartCount (from Misc chores) · Fix the cart drawer spacing on small screens (from Misc chores)',
     });
-    // Loose tasks go first; with none loose, any goal's.
     expect(moveSpec(withTasks, 'Move the suggestions work to offline mode')).toMatchObject({ target: { id: 'offline' }, tasks: [{ runId: 'cache', fromGoalId: 'search' }] });
   });
 
@@ -187,7 +187,7 @@ describe('work another workspace tracks (#uc=route, handoff)', () => {
       title: 'The release notes for 2.15 need the new payment SDK', reason: 'Docs already tracks that work.', sure: false,
     });
     expect(planWorkspaceChat(goals, 'Bump vite in storefront, and the release notes for 2.15 need the new payment SDK.', others).map((entry) => entry.plan)).toMatchObject([
-      { proposalKind: 'quick-task', segment: 0 }, { proposalKind: 'pass-to-workspace', workspaceId: 'docs', segment: 1 },
+      { proposalKind: 'new-goal', segment: 0 }, { proposalKind: 'pass-to-workspace', workspaceId: 'docs', segment: 1 },
     ]);
   });
 
@@ -201,15 +201,15 @@ describe('work another workspace tracks (#uc=route, handoff)', () => {
 });
 
 describe('“where is…” (#uc=palette)', () => {
-  const withTasks = [...goals, { ...goals[3]!, id: 'quick2', tasks: [{ projectId: 'storefront', runId: 'badge', title: 'Rename CartBadge to CartCount', live: true }] }];
+  const withTasks = [...goals, { ...goals[3]!, id: 'misc2', tasks: [{ projectId: 'storefront', runId: 'badge', title: 'Rename CartBadge to CartCount', live: true }] }];
 
   it('lists the goals it names, done ones too, and proposes nothing', () => {
     expect(planWorkspaceChatMessage(goals, 'Where is the offline work?')).toEqual({ kind: 'find', text: 'This one:', goals: [{ id: 'offline', title: 'Design offline mode', done: false }], tasks: [] });
     expect(planWorkspaceChatMessage(goals, 'Find the checkout goals')).toMatchObject({ kind: 'find', text: 'Two goals match:', goals: [{ id: 'checkout' }, { id: 'old', done: true }] });
   });
 
-  it('a task whose goal is not listed, and a miss', () => {
-    expect(planWorkspaceChatMessage(withTasks, 'Where is the CartBadge rename?')).toMatchObject({ kind: 'find', text: 'This one:', goals: [], tasks: [{ runId: 'badge', fromGoalTitle: 'Quick tasks' }] });
+  it('the goal holding a task it names, and a miss', () => {
+    expect(planWorkspaceChatMessage(withTasks, 'Where is the CartBadge rename?')).toMatchObject({ kind: 'find', text: 'This one:', goals: [{ id: 'misc2', title: 'Misc chores' }], tasks: [] });
     expect(planWorkspaceChatMessage(goals, 'Where is the billing migration?')).toEqual({ kind: 'find', text: 'No goal matches “Where is the billing migration?”. Say it as work, and I will propose one.', goals: [], tasks: [] });
     expect(findText('x', 1, 2)).toBe('These match:');
   });

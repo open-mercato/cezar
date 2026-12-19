@@ -374,11 +374,12 @@ function AssistantMessage({
   /** This reply's plan-limit estimate; absent when the ledger has none (never shown as 0). */
   planUsage?: ReplyUsage | undefined
 }) {
+  const goalPointer = message.taskReport?.goal ?? message.taskNotify?.goal ?? message.prWatch?.goal
   return (
     <article data-slot="manager-assistant" data-message-id={message.id} className="min-w-0">
       <p data-slot="manager-message-meta" className="mb-1 flex items-baseline gap-2 text-xs text-muted-foreground">
         {message.turn === 'job' && message.jobName ? <span className="font-medium">{message.automationReport ? 'Automation' : 'Job'}: {message.jobName}</span> : null}
-        {message.taskReport ? <span className="font-medium">Task update</span> : message.turn === 'watch' ? <span className="font-medium">Watch check</span> : null}
+        {message.taskReport || message.taskNotify ? <span className="font-medium">Task update</span> : message.prWatch ? <span className="font-medium">PR watch</span> : message.turn === 'watch' ? <span className="font-medium">Watch check</span> : null}
         <time dateTime={message.at} title={new Date(message.at).toLocaleString()}>{managerMessageTime(message.at)}</time>
         <ReplyAgentLabel message={message} />
       </p>
@@ -395,16 +396,16 @@ function AssistantMessage({
       </ClampedBody>
       {/* A task no user message started (an opening brief) chips under the reply that started it. */}
       <ChatBranchChips messageId={message.id} align="start" />
-      {message.taskReport?.goal ? (
+      {goalPointer ? (
         // The card lives in the goal's chat (item-f3b833): this is only the way there.
         <Link
-          to={`${goalPath(origin.id, message.taskReport.goal.id)}#message-${encodeURIComponent(message.id)}`}
+          to={`${goalPath(origin.id, goalPointer.id)}#message-${encodeURIComponent(message.id)}`}
           data-slot="manager-task-report-goal"
-          aria-label={`Open the update in the goal chat ${message.taskReport.goal.title}`}
+          aria-label={`Open the update in the goal chat ${goalPointer.title}`}
           className={cn(CHAT_CHIP_CLASS, 'mt-1.5')}
         >
           <span className="shrink-0">→ Goal:</span>
-          <span className="min-w-0 truncate">{message.taskReport.goal.title}</span>
+          <span className="min-w-0 truncate">{goalPointer.title}</span>
         </Link>
       ) : null}
       {message.stackedAsks?.map((stacked, index) => (

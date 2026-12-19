@@ -186,6 +186,71 @@ describe('automation API: a routine across projects', () => {
     expect(AutomationStore.open(join(web, '.ai/cezar')).receiptFor('self-review', eventId)).toMatchObject({ status: 'launched', runId: 'api-run' });
   });
 
+  /** A task the routine started in `dir`'s project, with optional Bash commands and parent. */
+  const seedRuns = (dir: string, runs: Array<{ id: string; tokensUsed: number; commands?: string[]; parent?: string }>) => {
+    mkdirSync(join(dir, '.ai/cezar/runs'), { recursive: true });
+    writeFileSync(join(dir, '.ai/cezar/runs.json'), JSON.stringify(runs.map(({ id, tokensUsed, parent }) => ({
+      id, title: 'Self-review', task: 'Review an item', workflow: 'quick-task', status: 'done', steps: [], tokensUsed,
+      createdAt: new Date(Date.now() - 60 * 60_000).toISOString(), ...(parent ? { dispatch: { rootRunId: parent, parentRunId: parent } } : {}),
+    }))));
+    for (const { id, commands = [] } of runs) {
+      writeFileSync(join(dir, '.ai/cezar/runs', `${id}.ndjson`), commands.map((command, index) => JSON.stringify({ seq: index + 1, ts: new Date().toISOString(), type: 'tool-call', id: `${id}-${index}`, tool: 'Bash', input: { command } })).join('\n'));
+    }
+  };
+  /** A gate round in web's log whose task ran in `projectId`. */
+  const gateRound = (seq: number, runId: string, projectId: string) => AutomationStore.open(join(web, '.ai/cezar')).appendLog({
+    automationId: 'self-review', revision: 1, result: 'launched', runId, projectId, itemKey: `item-${seq}`,
+    script: { verdict: 'work', exitCode: 0, durationMs: 40, agentStarted: true }, ts: new Date(Date.now() - seq * 60 * 60_000).toISOString(),
+  });
+
+  it('reads the commands of an agent run in the project where it ran, so Cost can nudge', async () => {
+    routine();
+    seedRuns(api, [1, 2, 3].map((n) => ({ id: `api-review-${n}`, tokensUsed: 20_000, commands: ['npm outdated --json', 'git status'] })));
+    for (const n of [1, 2, 3]) gateRound(n, `api-review-${n}`, apiId);
+    const cost = (await read(app(), '/api/v1/automations/self-review/proposal')).body.cost;
+    expect(cost.agentRunsSampled).toBe(3);
+    expect(cost.signal?.kind).toBe('repeated-collection');
+  });
+
+  it('samples a gone project’s rows from this project, as Cost and /convert do, and loads no project it does not need', async () => {
+    routine();
+    seedRuns(web, [1, 2, 3].map((n) => ({ id: `web-review-${n}`, tokensUsed: 20_000, commands: ['npm outdated --json', 'git status'] })));
+    for (const n of [1, 2, 3]) gateRound(n, `web-review-${n}`, 'gone-project');
+    // api is covered by the routine, but no row's task ran there.
+    AutomationStore.open(join(web, '.ai/cezar')).appendLog({ automationId: 'self-review', revision: 1, result: 'nothing-to-do', projectId: apiId, ts: new Date().toISOString() });
+    store = RunStore.open(join(web, '.ai/cezar'));
+    const cost = (await read(app(), '/api/v1/automations/self-review/proposal')).body.cost;
+    expect(cost.agentRunsSampled).toBe(3);
+    expect(cost.signal?.kind).toBe('repeated-collection');
+    expect(contexts.peek(apiId)).toBeUndefined();
+  });
+
+  it('counts sub-tasks in the row’s own project, even one since removed from the routine, and never this one’s', async () => {
+    routine();
+    const third = temp('cezar-fan-out-third-');
+    project(third, 'echo []\n');
+    const thirdId = (await registerProject(third)).id;
+    seedRuns(third, [{ id: 'third-review', tokensUsed: 10_000 }, { id: 'third-child', tokensUsed: 5_000, parent: 'third-review' }]);
+    gateRound(1, 'third-review', thirdId);
+    // A row naming a project that no longer exists: its run id also sits here, with a child that is not its own.
+    const here = store.createRun({ title: 'Local review', workflow: 'quick-task', task: 'prompt', steps: [] });
+    store.updateRun(here.id, { status: 'done', tokensUsed: 7_000 });
+    const child = store.createRun({ title: 'Local child', workflow: 'quick-task', task: 'prompt', steps: [] });
+    store.updateRun(child.id, { status: 'done', tokensUsed: 900_000, dispatch: { parentRunId: here.id } } as never);
+    gateRound(2, here.id, 'gone-project');
+    store.flush();
+    let brief = '';
+    contexts = new ProjectContexts({ listProjects });
+    const built = contexts;
+    cleanups.push(() => built.shutdownAll());
+    const manager = { startRun: (_wf: unknown, input: { task?: string }) => { brief = input.task ?? ''; return store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [] }); } } as unknown as RunManager;
+    const server = createApp({ repoRoot: web, bootProjectId: webId, store, manager, version: 'test', contexts, prepareLifecycle: lifecycle });
+    expect((await read(server, '/api/v1/automations/self-review/convert', json({}))).status).toBe(201);
+    expect(brief).toContain('- Tokens: 15000');
+    expect(brief).toContain('- Tokens: 7000');
+    expect(brief).toContain('- Total tokens: 22000');
+  });
+
   it('refuses Combine from a hosted cockpit, where scripts cannot be written', async () => {
     const managers = new ManagerStore(() => {});
     managers.mutate(() => [{

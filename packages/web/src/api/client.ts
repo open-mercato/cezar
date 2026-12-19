@@ -239,6 +239,7 @@ import type { AppType } from '@open-mercato/cezar/app-type'
 import type { CreateTaskTagInput, PatchTaskTagInput, RunTagsDeltaInput, RunTagsResponse, TaskTag, TaskTagsList } from '@open-mercato/cezar-api-client'
 import { SID_HEADER, sid, uuidv7 } from '@/lib/sid'
 import { noteFailedRequest } from '@/lib/failed-request'
+import { forgetTaskDrafts } from '@/lib/chat-drafts'
 import { BUILD_HEADER, diskBuildFromHeaders, noteServerBuild } from '@/lib/build-identity'
 import { answeredByCezar, connectionStatus, nativeConnectionStatus } from './connection-status'
 
@@ -1376,12 +1377,13 @@ export async function getGithubRefStatus(
 export async function getGithubReviewComments(
   number: number,
   opts?: ReadOptions,
+  head?: string,
 ): Promise<GithubReviewCommentsData> {
   return unwrap(
     await cez.api.v1.p[':projectId'].github.prs[':number']['review-comments'].$get(
       {
         param: { projectId: queryScope(), number: String(number) },
-        query: {},
+        query: head === undefined ? {} : { head },
       },
       init(opts),
     ),
@@ -1886,13 +1888,17 @@ export async function startRunNow(id: string, projectId = queryScope()): Promise
 
 /** Archives by default; pass `false` to bring a run back into the live list. */
 export async function archiveRun(id: string, archived = true, surface?: TaskActionSurface): Promise<RunRecord> {
-  return unwrap(
+  const projectId = queryScope()
+  const record = await unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].archive.$post({
-      param: { projectId: queryScope(), id: encodeURIComponent(id) },
+      param: { projectId, id: encodeURIComponent(id) },
       json: { archived, ...(surface ? { surface } : {}) },
     }),
     runPath(id, '/archive'),
   )
+  // Its unsent drafts go with it, screenshots included.
+  if (archived) forgetTaskDrafts(projectId, id)
+  return record
 }
 
 /** Pins by default; pass `false` to drop the task back into its ordinary bucket (#935). */
@@ -1940,13 +1946,15 @@ export async function archiveProjectRun(
   archived = true,
   surface?: TaskActionSurface,
 ): Promise<RunRecord> {
-  return unwrap(
+  const record = await unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].archive.$post({
       param: { projectId, id: encodeURIComponent(id) },
       json: { archived, ...(surface ? { surface } : {}) },
     }),
     runPath(id, '/archive'),
   )
+  if (archived) forgetTaskDrafts(projectId, id)
+  return record
 }
 
 /**
@@ -2187,12 +2195,14 @@ export async function patchRun(id: string, patch: PatchRunInput): Promise<RunRec
 
 /** Deletes the run, its transcript, its worktree and its branch. 409 while it is still active. */
 export async function deleteRun(id: string, projectScope = queryScope()): Promise<DeleteRunResponse> {
-  return unwrap(
+  const deleted = await unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].$delete({
       param: { projectId: projectScope, id: encodeURIComponent(id) },
     }),
     runPath(id),
   )
+  forgetTaskDrafts(projectScope, id)
+  return deleted
 }
 
 /** Inbox "Dismiss" (spec 007): check the follow-up off — the server deletes the entry. */
@@ -2484,7 +2494,7 @@ export async function putRunDraft(
   body: SetRunDraftInput,
   // `keepalive` is what makes the tab-close flush real: a page hidden mid-sentence dispatches one
   // last write, and the browser is allowed to finish it after the document is gone.
-  opts?: { keepalive?: boolean },
+  opts?: { keepalive?: boolean; projectId?: string },
 ): Promise<DraftEntry> {
   // …but only while the body fits. Above the cap an ordinary request is strictly better: a tab
   // that is merely hidden (the common case) completes it normally, where `keepalive` would have
@@ -2494,7 +2504,7 @@ export async function putRunDraft(
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].drafts[':surface'].$put(
       {
-        param: { projectId: queryScope(), id: encodeURIComponent(id), surface },
+        param: { projectId: opts?.projectId ?? queryScope(), id: encodeURIComponent(id), surface },
         json: body,
       },
       { init: { keepalive } },
@@ -2518,10 +2528,11 @@ export async function postRunDraftImage(
   id: string,
   surface: string,
   image: DraftImageInput,
+  opts?: { projectId?: string },
 ): Promise<DraftImage> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].drafts[':surface'].images.$post({
-      param: { projectId: queryScope(), id: encodeURIComponent(id), surface },
+      param: { projectId: opts?.projectId ?? queryScope(), id: encodeURIComponent(id), surface },
       json: image,
     }),
     runPath(id, `/drafts/${surface}/images`),
@@ -2546,11 +2557,11 @@ export async function getRunDraftImage(
   id: string,
   surface: string,
   imageId: string,
-  opts?: ReadOptions,
+  opts?: ReadOptions & { projectId?: string },
 ): Promise<DraftImageContent> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].drafts[':surface'].images[':imageId'].$get(
-      { param: { projectId: queryScope(), id: encodeURIComponent(id), surface, imageId } },
+      { param: { projectId: opts?.projectId ?? queryScope(), id: encodeURIComponent(id), surface, imageId } },
       init(opts),
     ),
     runPath(id, `/drafts/${surface}/images/${imageId}`),
@@ -2561,10 +2572,11 @@ export async function deleteRunDraftImage(
   id: string,
   surface: string,
   imageId: string,
+  opts?: { projectId?: string },
 ): Promise<DeleteDraftResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].drafts[':surface'].images[':imageId'].$delete({
-      param: { projectId: queryScope(), id: encodeURIComponent(id), surface, imageId },
+      param: { projectId: opts?.projectId ?? queryScope(), id: encodeURIComponent(id), surface, imageId },
     }),
     runPath(id, `/drafts/${surface}/images/${imageId}`),
   )

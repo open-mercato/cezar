@@ -10,7 +10,7 @@
  */
 import { parseArgs } from 'node:util';
 import { missingCockpitMessage } from '../cockpit-address.ts';
-import { TASK_TAG_ID_RE } from '@open-mercato/cezar-contract';
+import { TASK_NOTIFY_KINDS, TASK_TAG_ID_RE } from '@open-mercato/cezar-contract';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
 
 export interface TaskCliEnv {
@@ -35,6 +35,8 @@ const USAGE = `cez task — dispatch cezar tasks from inside a task (on by defau
   cez task report --status done|partial|failed|blocked --result "…" [--evidence "…"]…
                   [--verdict approve|changes|reject] [--suggestions "…"]… [--confidence <0-1>]
                   [--side-effect "…"]… [--error "…"]… [--next "…"]
+  cez task notify --kind ${TASK_NOTIFY_KINDS.join('|')} [--pr <n>] [--head <sha>] [--note "…"]
+                                      wake the manager following this task now; the task keeps running
   cez task tag [<run id>] [--add <name|id>]… [--remove <name|id>]…
                                       edit a task's tags (default: this task); prints the result
   cez task list                       the tree this task belongs to, with status and cost
@@ -194,6 +196,31 @@ export async function runTaskCommand(
         });
         if (!response.ok) throw new Error(`report refused — ${await readError(response)}`);
         io.log(`report recorded — status ${values.status}${values.verdict ? `, verdict ${values.verdict}` : ''}. It is delivered to your parent when this task settles.`);
+        return 0;
+      }
+      case 'notify': {
+        const { values } = parseArgs({
+          args: rest,
+          allowPositionals: false,
+          options: { kind: { type: 'string' }, pr: { type: 'string' }, head: { type: 'string' }, note: { type: 'string' } },
+        });
+        if (!values.kind || !(TASK_NOTIFY_KINDS as readonly string[]).includes(values.kind)) {
+          throw new Error(`--kind is required: one of ${TASK_NOTIFY_KINDS.join(', ')}`);
+        }
+        if (!env.CEZ_TASK_ID) throw new Error('CEZ_TASK_ID is not set — only a running task can notify');
+        const body = {
+          kind: values.kind,
+          ...(values.pr !== undefined ? { pr: number(values.pr.replace(/^#/, ''), 'pr') } : {}),
+          ...(values.head ? { head: values.head.trim() } : {}),
+          ...(values.note ? { note: values.note } : {}),
+        };
+        const response = await io.fetch(`${api.scope}/runs/${encodeURIComponent(env.CEZ_TASK_ID)}/notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!response.ok) throw new Error(`notify refused — ${await readError(response)}`);
+        io.log(`notified — ${values.kind}${values.pr ? ` for PR ${values.pr}` : ''}. A manager following this task, if any, hears it now; keep working.`);
         return 0;
       }
       case 'tag': {

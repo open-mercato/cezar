@@ -165,6 +165,47 @@ describe('routine read model & goal projections', () => {
     expect(sweep?.runs.find((run) => run.id === 'run:started-run')).not.toHaveProperty('queueWaitReason');
   });
 
+  it('a finished run carries when its task finished; a running one does not', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Sample sweep', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Sweep' } }, 'sweep');
+    store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: 'done-run', reason: 'Started a task' });
+    store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: 'live-run', reason: 'Started a task' });
+    const runs = [
+      makeRun({ id: 'done-run', status: 'done', finishedAt: '2026-12-01T11:06:00.000Z' }),
+      makeRun({ id: 'live-run', status: 'running', finishedAt: '2026-12-01T11:07:00.000Z' }),
+    ];
+    const routines = buildWorkspaceRoutines({ manager: makeManager(), goals: [], messages: [], projects: [{ projectId: 'p1', dataDir, runs }], now });
+    const sweep = routines.find((routine) => routine.id === 'automation:p1:sweep');
+    expect(sweep?.runs.find((run) => run.id === 'run:done-run')).toMatchObject({ finishedAt: '2026-12-01T11:06:00.000Z' });
+    expect(sweep?.runs.find((run) => run.id === 'run:live-run')).not.toHaveProperty('finishedAt');
+  });
+
+  it('a finished task run carries its result line and the fire that launched it', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Sample sweep', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Sweep' } }, 'sweep');
+    for (const id of ['merged-run', 'failed-run', 'posted-then-failed', 'live-run']) store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: id, reason: 'Started a task' });
+    const trigger = { automationId: 'sweep', automationRevision: 1, receiptId: 'r1', trigger: 'schedule' as const, occurrenceAt: '2026-12-01T05:00:00.000Z' };
+    const runs = [
+      makeRun({ id: 'merged-run', status: 'done', title: 'Review PR #41: sample title', automationTrigger: trigger,
+        routineResults: [{ kind: 'pr-merged', at: '2026-12-01T05:20:00.000Z', url: 'https://example.test/pull/41' }] }),
+      makeRun({ id: 'failed-run', status: 'failed', title: 'Review PR #42: sample title', error: 'Sample failure: CI timed out', automationTrigger: trigger }),
+      makeRun({ id: 'posted-then-failed', status: 'failed', title: 'Review PR #44: sample title', error: 'Sample failure: push rejected',
+        routineResults: [{ kind: 'review-posted', at: '2026-12-01T05:10:00.000Z', url: 'https://example.test/pull/44', headSha: 'a'.repeat(40) }] }),
+      makeRun({ id: 'live-run', status: 'running', title: 'Review PR #43: sample title' }),
+    ];
+    const routines = buildWorkspaceRoutines({ manager: makeManager(), goals: [], messages: [], projects: [{ projectId: 'p1', dataDir, runs }], now });
+    const sweep = routines.find((routine) => routine.id === 'automation:p1:sweep');
+    const byId = (id: string) => sweep?.runs.find((run) => run.id === `run:${id}`);
+    expect(byId('merged-run')).toMatchObject({ summary: 'Review PR #41: sample title', result: 'PR merged', fire: 'schedule:2026-12-01T05:00:00.000Z' });
+    expect(byId('failed-run')).toMatchObject({ result: 'Sample failure: CI timed out', fire: 'schedule:2026-12-01T05:00:00.000Z' });
+    // A failure leads, so a run that posted a review and then failed never reads as a success.
+    expect(byId('posted-then-failed')).toMatchObject({ outcome: 'failed', result: 'Review posted, then failed: Sample failure: push rejected' });
+    expect(byId('live-run')).not.toHaveProperty('result');
+    expect(byId('live-run')).not.toHaveProperty('fire');
+  });
+
   it('projects goal-linked script actions and counts empty output as nothing to do', () => {
     const now = new Date('2026-12-01T12:00:00.000Z');
     const store = AutomationStore.open(dataDir, { now: () => now });
@@ -490,6 +531,39 @@ describe('a goal task names its live pull request', () => {
       prEnded: { number: 2597, state: 'closed', at: '2026-12-01T01:00:00.000Z' },
     } as Partial<RunRecord>);
     expect(resolveGoalTasks(goal, new Map([['p1', new Map([['lead', lead]])]]))[0]).toMatchObject({ prNumber: 2616 });
+  });
+
+  it('a lead that opened a second PR after its first merged keeps the first as earlierPrs; its dispatched child gets none', () => {
+    const goal = {
+      id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', routineRefs: [],
+      taskRefs: [
+        { projectId: 'p1', runId: 'lead', linkedAt: '2026-12-01T00:00:00.000Z' },
+        { projectId: 'p1', runId: 'child', linkedAt: '2026-12-02T00:00:00.000Z' },
+      ],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+    } satisfies Goal;
+    const lead = makeRun({
+      id: 'lead',
+      prRefs: [
+        { number: 31, url: 'https://github.com/o/r/pull/31', origin: 'created', at: '2026-12-01T00:00:00.000Z' },
+        { number: 35, url: 'https://github.com/o/r/pull/35', origin: 'created', at: '2026-12-02T00:00:00.000Z' },
+      ],
+      prEnded: { number: 31, state: 'merged', at: '2026-12-01T01:00:00.000Z' },
+    } as Partial<RunRecord>);
+    const child = makeRun({
+      id: 'child',
+      dispatch: { parentRunId: 'lead' },
+      prRefs: [
+        { number: 33, url: 'https://github.com/o/r/pull/33', origin: 'created', at: '2026-12-01T12:00:00.000Z' },
+        { number: 34, url: 'https://github.com/o/r/pull/34', origin: 'created', at: '2026-12-02T12:00:00.000Z' },
+      ],
+    } as Partial<RunRecord>);
+    const tasks = resolveGoalTasks(goal, new Map([['p1', new Map([['lead', lead], ['child', child]])]]));
+    const leadEntry = tasks.find((task) => task.runId === 'lead')!;
+    const childEntry = tasks.find((task) => task.runId === 'child')!;
+    expect(leadEntry).toMatchObject({ prNumber: 35, earlierPrs: [{ number: 31, url: 'https://github.com/o/r/pull/31', status: 'merged' }] });
+    expect(childEntry.leadRunId).toBe('lead');
+    expect(childEntry.earlierPrs).toBeUndefined();
   });
 });
 

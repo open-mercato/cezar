@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { discoverCommands, installCommand, parseMakefileTargets, parsePackageScripts } from './commands.ts';
+import { detectPackageManager, discoverCommands, installCommand, parseMakefileTargets, parsePackageScripts } from './commands.ts';
 
 describe('parsePackageScripts', () => {
   it('offers each script as the command a user would type, in file order', () => {
@@ -28,6 +28,38 @@ describe('parsePackageScripts', () => {
   it('caps a generated manifest so the picker stays a picker', () => {
     const scripts = Object.fromEntries(Array.from({ length: 200 }, (_, n) => [`s${n}`, 'x']));
     expect(parsePackageScripts(JSON.stringify({ scripts })).length).toBeLessThanOrEqual(40);
+  });
+});
+
+describe('detectPackageManager', () => {
+  const pkg = (packageManager?: string) => JSON.stringify(packageManager ? { packageManager } : {});
+
+  it('defaults to npm with no field and no lockfile, and for junk', () => {
+    expect(detectPackageManager(pkg(), new Set())).toEqual({ name: 'npm', berry: false });
+    expect(detectPackageManager('not json', new Set())).toEqual({ name: 'npm', berry: false });
+    expect(detectPackageManager(null, new Set())).toEqual({ name: 'npm', berry: false });
+  });
+
+  it('falls back to the lockfile', () => {
+    expect(detectPackageManager(pkg(), new Set(['yarn.lock'])).name).toBe('yarn');
+    expect(detectPackageManager(pkg(), new Set(['pnpm-lock.yaml'])).name).toBe('pnpm');
+    expect(detectPackageManager(pkg(), new Set(['bun.lockb'])).name).toBe('bun');
+    expect(detectPackageManager(pkg(), new Set(['package-lock.json'])).name).toBe('npm');
+  });
+
+  it('lets packageManager win over a stray lockfile', () => {
+    expect(detectPackageManager(pkg('pnpm@9.1.0'), new Set(['package-lock.json'])).name).toBe('pnpm');
+  });
+
+  it('tells yarn berry from classic by the declared major, else by .yarnrc.yml', () => {
+    expect(detectPackageManager(pkg('yarn@4.18.0'), new Set(['yarn.lock']))).toEqual({ name: 'yarn', berry: true });
+    expect(detectPackageManager(pkg('yarn@1.22.22'), new Set(['yarn.lock', '.yarnrc.yml']))).toEqual({ name: 'yarn', berry: false });
+    expect(detectPackageManager(pkg(), new Set(['yarn.lock', '.yarnrc.yml']))).toEqual({ name: 'yarn', berry: true });
+    expect(detectPackageManager(pkg(), new Set(['yarn.lock']))).toEqual({ name: 'yarn', berry: false });
+  });
+
+  it('ignores a packageManager it does not know', () => {
+    expect(detectPackageManager(pkg('deno@2'), new Set(['yarn.lock'])).name).toBe('yarn');
   });
 });
 
@@ -67,6 +99,17 @@ describe('discoverCommands', () => {
     ]);
   });
 
+  it('runs scripts through the project\'s own package manager', async () => {
+    writeFileSync(join(worktree, 'package.json'), JSON.stringify({ packageManager: 'yarn@4.18.0', scripts: { setup: 'node x' } }));
+    writeFileSync(join(worktree, 'yarn.lock'), '');
+    expect(await discoverCommands(worktree)).toEqual([{ command: 'yarn run setup', source: 'package.json', detail: 'node x' }]);
+    rmSync(join(worktree, 'package.json'));
+    writeFileSync(join(worktree, 'package.json'), JSON.stringify({ scripts: { dev: 'vite' } }));
+    rmSync(join(worktree, 'yarn.lock'));
+    writeFileSync(join(worktree, 'pnpm-lock.yaml'), '');
+    expect((await discoverCommands(worktree)).map((entry) => entry.command)).toEqual(['pnpm run dev']);
+  });
+
   it('offers nothing, rather than failing, for a project with neither', async () => {
     expect(await discoverCommands(worktree)).toEqual([]);
   });
@@ -101,6 +144,23 @@ describe('installCommand', () => {
     expect(await installCommand(worktree)).toBe('npm install');
     writeFileSync(join(worktree, 'package-lock.json'), '{}');
     expect(await installCommand(worktree)).toBe('npm ci');
+    writeFileSync(join(worktree, 'pnpm-lock.yaml'), '');
+    expect(await installCommand(worktree)).toBe('pnpm install --frozen-lockfile');
+  });
+
+  it('uses --immutable for yarn berry and --frozen-lockfile for classic', async () => {
+    writeFileSync(join(worktree, 'package.json'), JSON.stringify({ packageManager: 'yarn@4.18.0' }));
+    writeFileSync(join(worktree, 'yarn.lock'), '');
+    expect(await installCommand(worktree)).toBe('yarn install --immutable');
+    writeFileSync(join(worktree, 'package.json'), JSON.stringify({ packageManager: 'yarn@1.22.22' }));
+    expect(await installCommand(worktree)).toBe('yarn install --frozen-lockfile');
+  });
+
+  it('follows packageManager, frozen only when its own lockfile is there', async () => {
+    writeFileSync(join(worktree, 'package.json'), JSON.stringify({ packageManager: 'pnpm@9.0.0' }));
+    expect(await installCommand(worktree)).toBe('pnpm install');
+    writeFileSync(join(worktree, 'package-lock.json'), '{}');
+    expect(await installCommand(worktree)).toBe('pnpm install');
     writeFileSync(join(worktree, 'pnpm-lock.yaml'), '');
     expect(await installCommand(worktree)).toBe('pnpm install --frozen-lockfile');
   });

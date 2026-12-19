@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { automationPrepareSchema, prepareInputSchema } from './automation-prepare.ts';
+import { automationSchedulesSchema } from './automation-schedule.ts';
+import { queueWaitReasonSchema } from './deferred-start-state.ts';
 
 /**
  * Make a routine cheaper: converting an agent automation into a script, a script gate, or a
@@ -16,6 +18,32 @@ export const AUTOMATION_CONVERSION_CHOICE_LABELS: Record<AutomationConversionCho
   trim: 'Slimmer prompt',
   keep: 'Keep as is',
 };
+
+/** The converter's steps, reported live with `cez automation progress <id> <n>` (1-based). */
+export const AUTOMATION_CONVERTER_STEPS = [
+  'Reading the definition and the last runs',
+  'Finding the commands every run repeated',
+  'Separating judgement from mechanical work',
+  'Writing the cheaper version',
+  'Predicting each past run',
+  'Estimating tokens',
+] as const;
+
+/** What one converter task costs: a fixed part plus reading each sampled run. */
+export function converterTokenEstimate(runsSampled: number): number {
+  return 18_000 + 4_000 * Math.min(10, Math.max(0, runsSampled));
+}
+
+/** A manager job converts through the same routes under this id, hosted by one of its projects. */
+export const JOB_CONVERSION_PREFIX = 'job~';
+export function jobConversionId(managerId: string, jobId: string): string {
+  return `${JOB_CONVERSION_PREFIX}${managerId}~${jobId}`;
+}
+export function parseJobConversionId(id: string): { managerId: string; jobId: string } | null {
+  if (!id.startsWith(JOB_CONVERSION_PREFIX)) return null;
+  const [managerId, jobId, ...rest] = id.slice(JOB_CONVERSION_PREFIX.length).split('~');
+  return managerId && jobId && rest.length === 0 ? { managerId, jobId } : null;
+}
 
 export const automationConversionReplayItemSchema = z.object({
   occurrenceAt: z.string(),
@@ -60,6 +88,11 @@ export const automationConversionChangeSchema = z.object({
   model: z.string().min(1).max(200).optional(),
   /** Optional prompt used if the user switches a `script` proposal to a gate instead. */
   gatePrompt: z.string().max(100_000).optional(),
+  /** Run on these schedules instead of the current trigger (an event or poll becomes a scheduled
+   *  routine whose script finds the items to handle). */
+  schedules: automationSchedulesSchema.optional(),
+  /** The schedules' IANA zone; absent = the machine's. */
+  timeZone: z.string().max(100).optional(),
 });
 export type AutomationConversionChange = z.infer<typeof automationConversionChangeSchema>;
 
@@ -96,10 +129,15 @@ export const automationConversionPreviousSchema = z.object({
   prompt: z.string(),
   model: z.string().optional(),
   prepare: automationPrepareSchema.optional(),
-  /** Reserved for converting a manager job (a later variant); Variant A never writes it. */
+  /** JSON of the trigger a proposal moved onto a schedule (its kind and trigger keys), for Revert.
+   *  Opaque here: the trigger schemas live in automations.ts, which imports this file. */
+  trigger: z.string().max(50_000).optional(),
+  /** The manager job a script routine replaced, paused on apply. */
   replacedJob: z.object({
     managerId: z.string(),
     jobId: z.string(),
+    /** Whether the job was on when replaced: Revert turns it back on only then. */
+    enabled: z.boolean().optional(),
   }).optional(),
 });
 export type AutomationConversionPrevious = z.infer<typeof automationConversionPreviousSchema>;
@@ -108,6 +146,8 @@ export const automationConversionRecordSchema = z.object({
   previous: automationConversionPreviousSchema,
   appliedAt: z.string(),
   appliedRevision: z.number().int().positive(),
+  /** The prompt the apply wrote: Revert refuses once the prompt no longer matches it. Absent on older records. */
+  appliedPrompt: z.string().optional(),
   choice: automationConversionChoiceSchema,
   proposalRunId: z.string(),
   revertedAt: z.string().optional(),
@@ -120,7 +160,7 @@ export const automationConversionRecordStoredSchema: z.ZodType<
 > = automationConversionRecordSchema.passthrough();
 
 export const automationSavingsSignalSchema = z.object({
-  kind: z.enum(['often-idle', 'repeated-collection', 'mechanical-outcome']),
+  kind: z.enum(['often-idle', 'repeated-collection', 'mechanical-outcome', 'high-cost']),
   reason: z.string(),
   /** Quiet suggestion line shown on the routine row when costly & repetitive. */
   suggest: z.string().optional(),
@@ -141,6 +181,12 @@ export const automationCostSummarySchema = z.object({
   tokensPerRun: z.number().int().min(0),
   nothingShare: z.number().int().min(0).max(100).nullable(),
   runsSampled: z.number().int().min(0),
+  /** A script gate: `tokensPerRun` averages only the runs that started the agent; quiet checks cost nothing. */
+  perAgentRun: z.literal(true).optional(),
+  /** With `perAgentRun`: how many agent runs that average covers; 0 means none yet. */
+  agentRunsSampled: z.number().int().min(0).optional(),
+  /** With `agentRunsSampled: 0`: agent runs exist, but every one predates the script. */
+  agentRunsBeforeScript: z.literal(true).optional(),
   perWeek: z.number().min(0),
   signal: automationSavingsSignalSchema.nullable(),
   trend: z.object({
@@ -165,12 +211,18 @@ export const routineConversionSummarySchema = z.object({
   pctSaved: z.number().int().optional(),
   converterRunId: z.string().optional(),
   converterProjectId: z.string().optional(),
+  /** The converter's current step (1-based) while analysing. */
+  converterStep: z.number().int().min(1).max(6).optional(),
+  /** A manager job's conversion lives in this project (its routes take `jobConversionId`). */
+  hostProjectId: z.string().optional(),
   scriptFile: z.string().optional(),
   appliedChoice: automationConversionChoiceSchema.optional(),
   appliedAt: z.string().optional(),
   revertedAt: z.string().optional(),
   consecutiveScriptFailures: z.number().int().min(0).optional(),
   failingSince: z.string().optional(),
+  /** Part of the token figures is unknown (a manager job turn recorded before turns kept tokens). */
+  estimated: z.boolean().optional(),
 });
 export type RoutineConversionSummary = z.infer<typeof routineConversionSummarySchema>;
 
@@ -195,13 +247,38 @@ export const automationProposalResponseSchema = z.object({
     startedAt: z.string().optional(),
     branch: z.string().optional(),
     status: z.string().optional(),
+    /** 1-based step the converter last reported; absent until it reports one. */
+    step: z.number().int().min(1).max(6).optional(),
+    tokensUsed: z.number().int().min(0).optional(),
+    /** Why a converter that has not started yet is still queued (a usage limit, a full slot). */
+    queueWaitReason: queueWaitReasonSchema.optional(),
   }).nullable(),
+  /** About what one converter task costs, once. */
+  converterEstimate: z.number().int().min(0),
+  /** Set when the id names a manager job. */
+  job: z.object({
+    managerId: z.string(),
+    jobId: z.string(),
+    goalId: z.string().nullable(),
+    /** The scheduled routine a script or gate apply created in place of the job. */
+    replacedBy: z.object({ projectId: z.string(), automationId: z.string() }).optional(),
+  }).optional(),
   scriptFilesStatus: z.array(automationConversionScriptFileStatusSchema),
   cost: automationCostSummarySchema,
   conversion: automationConversionRecordSchema.nullable(),
   stale: z.boolean(),
 });
 export type AutomationProposalResponse = z.infer<typeof automationProposalResponseSchema>;
+
+export const automationConversionProgressInputSchema = z.object({
+  step: z.number().int().min(1).max(6),
+});
+export type AutomationConversionProgressInput = z.infer<typeof automationConversionProgressInputSchema>;
+
+export const automationConversionProgressResponseSchema = z.object({
+  step: z.number().int().min(1).max(6),
+});
+export type AutomationConversionProgressResponse = z.infer<typeof automationConversionProgressResponseSchema>;
 
 export const automationProposalApplyInputSchema = z.object({
   baseRevision: z.number().int().positive().optional(),

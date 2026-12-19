@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { CheckCircle2Icon, ExternalLinkIcon, GitMergeIcon, XIcon } from 'lucide-react'
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useEffect, useMemo, useRef, type ReactNode, type Ref } from 'react'
 
 import { getPendingManagerActions, managerKeys, useManagerChat } from '@/api/managers'
 import { markAnswering, useQuestions } from '@/api/questions'
@@ -11,13 +11,10 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
-import type { SayTaskDefaults } from '@open-mercato/cezar-api-client'
 import { MERGE_PROPOSALS_OFF_RESULT, askReplaces, isReviewPreview, newerAskCardId, reviewCardMatchesGoal, supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 import { Link } from 'react-router'
 
 import { isRereviewingAskId, rereviewingQuestionKeys, syncRereviewAgainstOpen, useRereviewTick } from '@/routes/task-thread/publish-revise'
-import { useSayOptionRows } from '../say-options'
-import { NO_SAY_OPTIONS, sayTaskDefaults, type SayOptions } from '../say-send'
 import { draftingTask, heldForDrafts, publishesBlind, readDraftsAsked, useDraftsAskedVersion } from './drafts-missing'
 import { GoalScopeContext, taskHref } from './goal-panel'
 import type { GoalSummary, GoalTask, MergeProposalsMode, SplitAnswer } from './goal-data'
@@ -234,24 +231,17 @@ export const isHandoffDecision = (message: ManagerMessage): message is HandoffAc
  * The goal's reply box: its composer, and nothing stacked on it. While a question or approval is open the
  * reply line (`GoalReplyLine`) takes its place. A done goal shows its done line with Reopen instead.
  */
-export function GoalReplyBox({ goal, workspace, decisions, composer, composerRef, held, onSend, onReopen }: {
+export function GoalReplyBox({ goal, decisions, composer, composerRef, held, onSend, onReopen }: {
   goal: GoalSummary
-  /** Scopes the Options' workflows to the goal's workspace. */
-  workspace?: ManagerSummary
   decisions: readonly Decision[]
   /** The goal's unsent reply and attachments (`useChatComposer`): they outlive the box while a question is opened early. */
   composer: ChatComposerBinding
   composerRef?: Ref<ComposerHandle>
   /** Questions waiting behind the draft, shown as a quiet hint under the box. */
   held?: ReactNode
-  /** `taskDefaults`: the Options' runner, model and workflow for any task this message starts. */
-  onSend: (text: string, attachments: AttachmentEntry[], taskDefaults?: SayTaskDefaults) => Promise<unknown>
+  onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
   onReopen: () => void
 }) {
-  // Like Do something's Options: they reset once a message carried them (item-b6c4c3).
-  const [options, setOptions] = useState<SayOptions>(NO_SAY_OPTIONS)
-  const [optionsOpen, setOptionsOpen] = useState(false)
-  const optionRows = useSayOptionRows(options, setOptions, workspace, optionsOpen)
   if (goal.status === 'done') {
     return (
       <div data-slot="goal-done-bar" className="flex items-center gap-3 rounded-xl border border-border bg-muted/50 px-4 py-3 text-ui">
@@ -270,19 +260,7 @@ export function GoalReplyBox({ goal, workspace, decisions, composer, composerRef
         ref={composerRef}
         dictation={false}
         {...composer}
-        onSubmit={async (text, attachments) => {
-          const result = await onSend(text, attachments, sayTaskDefaults(options))
-          setOptions(NO_SAY_OPTIONS)
-          return result
-        }}
-        options={{
-          eyebrow: 'Options · for tasks this message starts',
-          rows: optionRows.rows,
-          summary: optionRows.summary,
-          onReset: () => setOptions(NO_SAY_OPTIONS),
-          open: optionsOpen,
-          onOpenChange: setOptionsOpen,
-        }}
+        onSubmit={(text, attachments) => onSend(text, attachments)}
         placeholder={placeholderFor(decisions[0], goal)}
         ariaLabel={`Write about ${goal.title}`}
         sendShortcut="↵"

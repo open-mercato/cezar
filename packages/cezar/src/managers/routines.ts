@@ -16,7 +16,9 @@ import {
   type GoalSummary,
   type GoalTaskEntry,
   type Manager,
+  type ManagerJob,
   type ManagerMessage,
+  jobConversionId,
   type MergeProposalsMode,
   type Routine,
   type RoutineConversionSummary,
@@ -37,15 +39,16 @@ import {
   automationLogRecordSchema,
   automationStateFileSchema,
 } from '../automations/types.ts';
-import { AutomationConversionStore } from '../automations/conversion-store.ts';
-import { computeAutomationCost } from '../automations/conversion-signals.ts';
+import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
+import { computeAutomationCost, computeManagerJobCost } from '../automations/conversion-signals.ts';
+import { foldRepeatDuplicates, logRoundKind, runBelongsElsewhere } from '../automations/log-outcome.ts';
 import { inspectScriptFile } from '../automations/conversion-script-file.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import { jobIsScheduled, scheduledJobBase, scheduledJobDueAt } from './job-schedule.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { taskOutcome as runTaskOutcome } from './run-can-implement.ts';
 import type { GoalRoutineProjection, GoalRoutineTask } from './goal-routine-checklist.ts';
-import { goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
+import { goalRunBranch, goalRunTaskState, goalTaskEarlierPrs, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
 import type { GoalsStore } from './goals-store.ts';
 import { openGoalDecisions, projectGoalAttention } from './goal-attention.ts';
 
@@ -240,18 +243,6 @@ function listedRuns(runs: readonly RoutineRun[]): RoutineRun[] {
   return runs.filter((run) => keep.has(run));
 }
 
-/** An already-handled item re-read on every poll is one entry, not one per tick (older logs). */
-function foldRepeatDuplicates(logs: readonly AutomationLogRecord[]): AutomationLogRecord[] {
-  const seen = new Set<string>();
-  return logs.filter((log) => {
-    if (log.result !== 'duplicate') return true;
-    const key = `${log.event ?? ''}|${log.githubNumber ?? ''}|${log.trackerKey ?? ''}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
 function tallyWeek(runs: readonly RoutineRun[], nowMs: number): RoutineWeekStats {
   const stats: RoutineWeekStats = {
     runs: 0,
@@ -311,6 +302,25 @@ function weekWithResults(runs: readonly RoutineRun[], nowMs: number, results: Re
   return week;
 }
 
+const RESULT_WORDS: Record<RoutineResult['kind'], string> = {
+  'review-posted': 'Review posted',
+  'pr-merged': 'PR merged',
+  'issue-fixed': 'Issue fixed',
+  'alert-handled': 'Alert handled',
+};
+
+/** What a finished task run came to, as one line: its chat report, else a verified result, else its error. */
+function taskResultLine(run: RunRecord, outcome: RoutineOutcome, reportMsg: ManagerMessage | undefined): string | undefined {
+  if (outcome === 'running' || outcome === 'queued') return undefined;
+  const latest = (run.routineResults ?? []).slice().sort((a, b) => b.at.localeCompare(a.at))[0];
+  // A failure leads: a run that posted a review and then failed must not read as a success.
+  const error = outcome === 'failed' && run.error ? clipLine(run.error) : '';
+  if (error) return latest ? `${RESULT_WORDS[latest.kind]}, then failed: ${error}` : error;
+  const reported = reportMsg?.kind === 'assistant' ? clipLine(reportMsg.text) : '';
+  if (reported) return reported;
+  return latest ? RESULT_WORDS[latest.kind] : undefined;
+}
+
 function outcomeFromRun(run: RunRecord): RoutineOutcome {
   const state = deriveTaskState(run);
   switch (state) {
@@ -356,20 +366,21 @@ function mapAutomationLogToRoutineRun(
   managerId: string,
   goalId: string | null,
 ): RoutineRun | undefined {
-  if (log.result === 'baseline' || log.result === 'preview') return undefined;
+  // One classification with Cost (`computeAutomationCost`), so both count the same rounds.
+  const kind = logRoundKind(log);
+  if (!kind) return undefined;
 
   let outcome: RoutineOutcome;
   let summary: string;
 
-  if (log.result === 'no-match' || log.result === 'duplicate' || log.result === 'nothing-to-do') {
+  if (log.result === 'skipped') {
+    outcome = kind === 'cancelled' ? 'cancelled' : 'nothing';
+    summary = log.reason ? `Skipped: ${log.reason}` : 'Skipped';
+  } else if (kind === 'quiet') {
     outcome = 'nothing';
     // Older logs say "A durable receipt already exists…": internal words, never shown.
     summary = log.result === 'duplicate' ? 'Already handled' : log.reason ?? 'Nothing to do';
-  } else if (log.result === 'skipped') {
-    // A skip started no task: a quiet check, not a cancelled run.
-    outcome = log.runId ? 'cancelled' : 'nothing';
-    summary = log.reason ? `Skipped: ${log.reason}` : 'Skipped';
-  } else if (log.result === 'error' || log.result === 'failed' || log.result === 'rate-limited') {
+  } else if (kind === 'failed') {
     outcome = 'failed';
     summary = log.reason ?? (log.result === 'rate-limited' ? 'GitHub rate limit reached' : 'Failed');
   } else {
@@ -414,6 +425,7 @@ function mapAutomationLogToRoutineRun(
     });
   }
   const reportMsg = log.runId ? reportMsgByRunId.get(log.runId) : undefined;
+  const result = run ? taskResultLine(run, outcome, reportMsg) : undefined;
   if (reportMsg) {
     refs.push({
       kind: 'message',
@@ -464,8 +476,91 @@ function mapAutomationLogToRoutineRun(
     destination,
     // A schedule launched by Run now.
     ...(run?.automationTrigger?.trigger === 'manual' ? { manual: true } : {}),
+    ...(run?.finishedAt && outcome !== 'running' && outcome !== 'queued' ? { finishedAt: run.finishedAt } : {}),
+    ...(result ? { result } : {}),
+    // One schedule fire, for the goal thread's grouping; a GitHub poll records none.
+    ...(run?.automationTrigger ? { fire: `${run.automationTrigger.trigger}:${run.automationTrigger.occurrenceAt}` } : {}),
     ...(outcome === 'queued' && run?.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
   };
+}
+
+type JobTurn = Extract<ManagerMessage, { kind: 'assistant' }>;
+
+/** A job's turns: linked jobs run in their goal's chat, so the caller passes both chats' messages. */
+export function managerJobTurns(messages: readonly ManagerMessage[], job: Pick<ManagerJob, 'id' | 'name'>): JobTurn[] {
+  return messages.filter(
+    (m): m is JobTurn =>
+      m.kind === 'assistant' && m.turn === 'job' && (m.jobId ? m.jobId === job.id : m.jobName === job.name) && m.automationReport === undefined,
+  );
+}
+
+/** Cost of a manager job: its turns' tokens plus the tasks they started. */
+export function managerJobCostOf(
+  turns: readonly JobTurn[],
+  taskRun: (projectId: string, runId: string) => RunRecord | undefined,
+  nowMs: number,
+): ReturnType<typeof computeManagerJobCost> {
+  return computeManagerJobCost({
+    jobId: turns[0]?.jobId ?? '',
+    runs: turns.map((msg) => ({
+      id: msg.id,
+      at: msg.at,
+      text: msg.text,
+      ...(msg.error ? { error: msg.error } : {}),
+      ...(msg.streaming ? { streaming: true } : {}),
+      ...(msg.tokensUsed !== undefined ? { tokensUsed: msg.tokensUsed } : {}),
+      commands: msg.commands ?? [],
+      startedTasks: (msg.jobStartedTasks ?? []).map((ref) => {
+        const run = taskRun(ref.projectId, ref.runId);
+        return { key: `${ref.projectId}/${ref.runId}`, ...(run ? { run } : {}) };
+      }),
+    })),
+    now: nowMs,
+    timeZone: localTimeZone(),
+  });
+}
+
+const TERMINAL_RUN = new Set(['review', 'done', 'failed', 'cancelled']);
+
+/** Where a job's conversion stands: the project that holds its converter, proposal or record
+ *  hosts it; with none yet, the first connected project will. */
+export function jobConversionStatus(
+  projects: readonly ProjectRoutineSource[],
+  id: string,
+  recordedHost: string | undefined = new JobConversionHosts().get(id),
+): Pick<RoutineConversionSummary, 'status' | 'hostProjectId' | 'converterRunId' | 'converterProjectId' | 'converterStep' | 'proposalChoice' | 'pctSaved' | 'appliedChoice' | 'appliedAt' | 'revertedAt'> {
+  // The recorded host is the only one (review of #2982): a host outside this list still owns it.
+  if (recordedHost && !projects.some((project) => project.projectId === recordedHost)) return { status: 'idle', hostProjectId: recordedHost };
+  for (const project of recordedHost ? projects.filter((candidate) => candidate.projectId === recordedHost) : projects) {
+    const snap = new AutomationConversionStore(project.dataDir).snapshot();
+    const active = snap.activeConverters[id];
+    const proposal = snap.proposals[id];
+    const record = snap.jobConversions[id];
+    if (!active && !proposal && !record) continue;
+    const hostProjectId = project.projectId;
+    const activeRun = active ? project.runs.find((run) => run.id === active.runId) : undefined;
+    if (active && (!activeRun || !TERMINAL_RUN.has(activeRun.status))) {
+      return { status: 'analysing', hostProjectId, converterRunId: active.runId, converterProjectId: hostProjectId, ...(active.step ? { converterStep: active.step } : {}) };
+    }
+    if (proposal) {
+      const pct = proposal.choice !== 'keep' && proposal.estimate.tokensPerOccurrenceNow > 0
+        ? Math.max(0, Math.round((1 - ((proposal.estimate.tokensPerOccurrenceAfter[0] + proposal.estimate.tokensPerOccurrenceAfter[1]) / 2) / proposal.estimate.tokensPerOccurrenceNow) * 100))
+        : undefined;
+      return { status: 'proposal', hostProjectId, proposalChoice: proposal.choice, converterRunId: proposal.converterRunId, converterProjectId: hostProjectId, ...(pct !== undefined ? { pctSaved: pct } : {}) };
+    }
+    if (record) {
+      return {
+        status: record.revertedAt ? 'reverted' : 'applied',
+        hostProjectId,
+        appliedChoice: record.choice,
+        appliedAt: record.appliedAt,
+        ...(record.revertedAt ? { revertedAt: record.revertedAt } : {}),
+      };
+    }
+    return { status: 'idle', hostProjectId };
+  }
+  const host = recordedHost ?? projects[0]?.projectId;
+  return { status: 'idle', ...(host ? { hostProjectId: host } : {}) };
 }
 
 export function buildWorkspaceRoutines(params: {
@@ -511,6 +606,10 @@ export function buildWorkspaceRoutines(params: {
   const runsByProject = latestEnabledOnly ? undefined
     : new Map(projects.map((project) => [project.projectId, new Map(project.runs.map((run) => [run.id, run]))]));
 
+  const jobTaskRuns = new Map(projects.map((project) => [project.projectId, project.runs] as const));
+  const jobTaskRun = (projectId: string, runId: string): RunRecord | undefined =>
+    runsByProject?.get(projectId)?.get(runId) ?? jobTaskRuns.get(projectId)?.find((run) => run.id === runId);
+
   // 1. Manager jobs
   for (const job of manager.jobs) {
     if (latestEnabledOnly && !job.enabled) continue;
@@ -519,12 +618,7 @@ export function buildWorkspaceRoutines(params: {
     const goalId = link?.goalId ?? null;
     const goalTitle = goalId ? goalTitleById.get(goalId) : undefined;
 
-    const jobMessages = messages
-      .filter(
-        (m): m is Extract<ManagerMessage, { kind: 'assistant' }> =>
-          m.kind === 'assistant' && m.turn === 'job' && (m.jobId ? m.jobId === job.id : m.jobName === job.name) && m.automationReport === undefined,
-      )
-      .slice()
+    const jobMessages = managerJobTurns(messages, job)
       // A linked job can move between goal and workspace chats, which have separate sequences.
       .sort((a, b) => (latestEnabledOnly ? 0 : b.at.localeCompare(a.at)) || b.seq - a.seq);
 
@@ -581,6 +675,16 @@ export function buildWorkspaceRoutines(params: {
             : Math.max(nowMs, activeSince ? activeSince + every : 0)).toISOString()
         : undefined;
 
+    const jobCost = managerJobCostOf(jobMessages, jobTaskRun, nowMs);
+    const jobConversion: RoutineConversionSummary = {
+      ...jobConversionStatus(projects, jobConversionId(manager.id, job.id)),
+      tokensThisWeek: jobCost.tokensThisWeek,
+      tokensPerRun: jobCost.tokensPerRun,
+      nothingShare: jobCost.nothingShare,
+      signal: jobCost.signal,
+      ...(jobCost.estimated ? { estimated: true } : {}),
+    };
+
     const routine: Routine = {
       id,
       source: { kind: 'manager-job', managerId: manager.id, jobId: job.id },
@@ -598,6 +702,7 @@ export function buildWorkspaceRoutines(params: {
       ...(job.lastRunAt !== undefined ? { lastRunAt: job.lastRunAt } : {}),
       runs: listedRuns(allRuns),
       week: weekWithResults(allRuns, nowMs, results),
+      conversion: jobConversion,
     };
     routines.push(routine);
     onRuns?.(routine, allRuns);
@@ -649,8 +754,10 @@ export function buildWorkspaceRoutines(params: {
         const elsewhere = log.projectId && log.projectId !== project.projectId ? log.projectId : undefined;
         const ownRuns = elsewhere ? runsOf(elsewhere) : runById;
         const run = log.runId ? ownRuns.get(log.runId) : undefined;
-        const origin = run?.automation ?? run?.automationTracker ?? run?.automationTrigger;
-        if (findAutomationRun && origin && (origin.automationId !== def.id || (log.receiptId && origin.receiptId !== log.receiptId))) continue;
+        // A run another automation or receipt started is not this routine's round. Skipped always,
+        // with or without `findAutomationRun`, so the Runs list counts what Cost counts.
+        const elsewhereRun = runBelongsElsewhere(log, run, def.id);
+        if (elsewhereRun) continue;
         const external = !run && !elsewhere && log.runId && log.receiptId ? findAutomationRun?.(project.projectId, log) : undefined;
         const mapped = mapAutomationLogToRoutineRun(
           log,
@@ -665,7 +772,6 @@ export function buildWorkspaceRoutines(params: {
           if (latestEnabledOnly) break;
         }
         if (!log.runId || seenTasks.has(log.runId) || !['launched', 'manual', 'catch-up'].includes(log.result)) continue;
-        if (origin && (origin.automationId !== def.id || (log.receiptId && origin.receiptId !== log.receiptId))) continue;
         seenTasks.add(log.runId);
         addWeeklyResults(results, ownRuns, log.runId, nowMs);
       }
@@ -677,6 +783,8 @@ export function buildWorkspaceRoutines(params: {
         definition: def,
         logs: rawLogs,
         runs: project.runs,
+        // A multi-project routine's tasks run in the projects it covers (spec 2026-12-16 § 5).
+        runsInProject: (projectId) => projects.find((other) => other.projectId === projectId)?.runs,
         now: nowMs,
         timeZone: localTimeZone(),
         dismissedUntil: convSnap.dismissedUntil[def.id],
@@ -709,7 +817,7 @@ export function buildWorkspaceRoutines(params: {
         signal: cost.signal,
         ...(proposal ? { proposalChoice: proposal.choice } : {}),
         ...(pctSaved !== undefined ? { pctSaved } : {}),
-        ...(analysingNow && activeConv ? { converterRunId: activeConv.runId, converterProjectId: activeConv.projectId } : proposal ? { converterRunId: proposal.converterRunId, converterProjectId: project.projectId } : {}),
+        ...(analysingNow && activeConv ? { converterRunId: activeConv.runId, converterProjectId: activeConv.projectId, ...(activeConv.step ? { converterStep: activeConv.step } : {}) } : proposal ? { converterRunId: proposal.converterRunId, converterProjectId: project.projectId } : {}),
         ...(proposal?.scriptFiles?.[0] ? { scriptFile: proposal.scriptFiles[0].path } : {}),
         ...(def.conversion ? { appliedChoice: def.conversion.choice, appliedAt: def.conversion.appliedAt } : {}),
         ...(def.conversion?.revertedAt ? { revertedAt: def.conversion.revertedAt } : {}),
@@ -879,7 +987,7 @@ export function resolveGoalTasks(
   for (const ref of goalRunRefs(goal, routineTasks)) {
     const key = `${ref.projectId}/${ref.runId}`;
     const isOwn = ownByProject.get(ref.projectId)?.has(ref.runId) ?? false;
-    // Never leak a task filed under another goal (or Quick tasks) via a routine.
+    // Never leak a task filed under another goal via a routine.
     if (!isOwn && otherGoalTasks?.has(key)) continue;
     const runs = runsByProject.get(ref.projectId);
     const run = runs?.get(ref.runId);
@@ -912,6 +1020,7 @@ export function resolveGoalTasks(
     const previewReady = 'previewReady' in ref ? ref.previewReady : undefined;
     const handedBack = 'handedBack' in ref ? ref.handedBack : undefined;
     const landedAt = taskWorkLandedAt(run, source, runs);
+    const earlierPrs = pr && !leadRunId ? goalTaskEarlierPrs(run, pr, source, runs) : [];
     entries.push({
       projectId: ref.projectId,
       runId: ref.runId,
@@ -933,12 +1042,14 @@ export function resolveGoalTasks(
       ...(pr?.endedAt ? { prEndedAt: pr.endedAt } : {}),
       ...(pr?.title ? { prTitle: pr.title } : {}),
       ...(pr?.basePr ? { prBase: pr.basePr } : {}),
+      ...(earlierPrs.length ? { earlierPrs } : {}),
       ...(taskOutcome ? { taskOutcome } : {}),
       lastActivityAt: lastActivityAt(run),
       createdAt: run.createdAt,
       ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
       ...(run.idleClosedAt !== undefined ? { idleClosedAt: run.idleClosedAt } : {}),
       ...(run.awaitingAnswerSince !== undefined ? { awaitingAnswerSince: run.awaitingAnswerSince } : {}),
+      ...(run.waitingSince !== undefined ? { waitingSince: run.waitingSince } : {}),
       ...(run.status === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
       ...(run.costUsd !== undefined ? { costUsd: run.costUsd } : {}),
       ...(leadRunId ? { leadRunId } : {}),

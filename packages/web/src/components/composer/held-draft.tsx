@@ -3,7 +3,21 @@ import { useCallback, useEffect, useState } from 'react'
 
 import type { AttachmentEntry } from '@open-mercato/cezar-api-client'
 
-import { chatDraftKey, readChatAttachments, readChatDraft, writeChatAttachments, writeChatDraft } from '@/lib/chat-drafts'
+import {
+  carryChatDraft,
+  chatDraftKey,
+  hasChatDraft,
+  hydrateChatAttachments,
+  readChatAttachments,
+  readChatDraft,
+  readChatDraftBorrow,
+  subscribeChatDraft,
+  subscribeChatDraftBorrow,
+  writeChatDraftBorrow,
+  type ChatDraftBorrow,
+  writeChatAttachments,
+  writeChatDraft,
+} from '@/lib/chat-drafts'
 
 import type { PendingAttachment } from './composer-attachments'
 
@@ -12,7 +26,9 @@ import type { PendingAttachment } from './composer-attachments'
  * or attachments, or its message is still on the way, an incoming question never takes its place; it
  * waits behind a quiet hint until the box is empty (sent or cleared), or the hint opens it early.
  */
-export { chatDraftKey, readChatDraft, writeChatDraft }
+export { carryChatDraft, chatDraftKey, hasChatDraft, readChatDraft, writeChatDraft }
+
+const EMPTY_ATTACHMENTS: PendingAttachment[] = []
 
 /** The draft for one chat: restored on mount and on a chat switch, written on every edit, empty once sent. */
 export function useChatDraft(key: string | undefined): [string, (text: string) => void] {
@@ -20,6 +36,15 @@ export function useChatDraft(key: string | undefined): [string, (text: string) =
   // Adjusted during render, so one frame never shows the previous chat's words in this one.
   const current = state.key === key ? state : { key, text: key === undefined ? '' : readChatDraft(key) }
   if (current !== state) setState(current)
+  useEffect(() => {
+    if (key === undefined) return
+    const sync = () => {
+      const stored = readChatDraft(key)
+      setState((prev) => (prev.key === key && prev.text === stored ? prev : { key, text: stored }))
+    }
+    sync()
+    return subscribeChatDraft(key, sync)
+  }, [key])
   const setText = useCallback((text: string) => {
     if (key !== undefined) writeChatDraft(key, text)
     setState({ key, text })
@@ -27,16 +52,60 @@ export function useChatDraft(key: string | undefined): [string, (text: string) =
   return [current.text, setText]
 }
 
-/** The same for the chat's attachments, held for the tab only. */
-function useChatAttachments(key: string): [PendingAttachment[], (images: PendingAttachment[]) => void] {
-  const [state, setState] = useState(() => ({ key, images: readChatAttachments(key) }))
-  const current = state.key === key ? state : { key, images: readChatAttachments(key) }
+/** The same for the chat's attachments, persisted in IndexedDB and synced in memory for the tab. */
+export function useChatAttachments(key: string | undefined): [PendingAttachment[], (images: PendingAttachment[]) => void] {
+  const [state, setState] = useState(() => ({ key, images: key === undefined ? EMPTY_ATTACHMENTS : readChatAttachments(key) }))
+  const current = state.key === key ? state : { key, images: key === undefined ? EMPTY_ATTACHMENTS : readChatAttachments(key) }
   if (current !== state) setState(current)
+  useEffect(() => {
+    if (key === undefined) return
+    const sync = () => {
+      const stored = readChatAttachments(key)
+      setState((prev) => (prev.key === key && prev.images === stored ? prev : { key, images: stored }))
+    }
+    sync()
+    void hydrateChatAttachments(key)
+    return subscribeChatDraft(key, sync)
+  }, [key])
   const setImages = useCallback((images: PendingAttachment[]) => {
-    writeChatAttachments(key, images)
+    if (key !== undefined) writeChatAttachments(key, images)
     setState({ key, images })
   }, [key])
   return [current.images, setImages]
+}
+
+/** The card a chat's draft is lent to, persisted with the drafts so a reload or a chat switch keeps it. */
+export function useChatDraftBorrow(key: string): [ChatDraftBorrow | undefined, (borrow: ChatDraftBorrow | undefined) => void] {
+  const [state, setState] = useState(() => ({ key, borrow: readChatDraftBorrow(key) }))
+  const current = state.key === key ? state : { key, borrow: readChatDraftBorrow(key) }
+  if (current !== state) setState(current)
+  useEffect(() => {
+    const sync = () => {
+      const stored = readChatDraftBorrow(key)
+      setState((prev) => (prev.key === key && prev.borrow?.cardKey === stored?.cardKey && prev.borrow?.cardId === stored?.cardId
+        ? prev
+        : { key, borrow: stored }))
+    }
+    sync()
+    return subscribeChatDraftBorrow(key, sync)
+  }, [key])
+  const set = useCallback((borrow: ChatDraftBorrow | undefined) => writeChatDraftBorrow(key, borrow), [key])
+  return [current.borrow, set]
+}
+
+/** Reactive check for whether a draft target currently holds unsent text or attachments. */
+export function useHasChatDraft(key: string | undefined): boolean {
+  const [present, setPresent] = useState(() => (key === undefined ? false : hasChatDraft(key)))
+  useEffect(() => {
+    if (key === undefined) {
+      setPresent(false)
+      return
+    }
+    const sync = () => setPresent(hasChatDraft(key))
+    sync()
+    return subscribeChatDraft(key, sync)
+  }, [key])
+  return key === undefined ? false : present
 }
 
 /** How long an emptied box keeps holding: a select-all and delete mid-edit must not swap the question in. */
@@ -75,11 +144,13 @@ export function useHeldQuestions(draft: string | DraftPresence, questionId: stri
     return () => clearTimeout(timer)
   }, [lingerUntil])
   const present = typed || sending || lingerUntil > Date.now()
-  const held = questionId !== undefined && present && peekId !== questionId
-  const peeking = questionId !== undefined && peekId === questionId && (typed || sending)
+  const peeked = questionId !== undefined && peekId === questionId
+  const held = questionId !== undefined && present && !peeked
+  const peeking = peeked && (typed || sending)
   return {
     held,
     peeking,
+    peeked,
     open: () => setPeekId(questionId),
     back: () => setPeekId(undefined),
   }

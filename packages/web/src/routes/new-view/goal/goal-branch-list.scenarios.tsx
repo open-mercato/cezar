@@ -57,6 +57,14 @@ export default defineScenarios({
     { id: 'branches', label: 'Open branches, Closed folded', group: 'Branches', seed, render: () => <List tasks={[...LIVE, ...CLOSED]} /> },
     { id: 'open-row', label: 'The open branch', group: 'Branches', seed, render: () => <List tasks={[...LIVE, ...CLOSED]} open={`${DESIGN_PROJECT}/a1`} /> },
     { id: 'no-pr', label: 'Branches without a PR', group: 'Branches', seed, render: () => <List tasks={[LIVE[1]!, task('f6', { title: 'Tidy the widget logs', branch: 'cez/widget-logs' })]} /> },
+    {
+      id: 'continued', label: 'Continued after its PR merged', group: 'Branches', seed,
+      render: () => <List tasks={[
+        task('g7', { title: 'Polish the widget cache', status: 'running', taskState: 'in_progress', prNumber: 20105, prStatus: 'merged', branch: 'fix/widget-cache', lastActivityAt: at(9) }),
+        task('h8', { title: 'Harden the gadget import', prNumber: 20101, branch: 'fix/gadget-import', earlierPrs: [{ number: 20107, status: 'closed' }], lastActivityAt: at(8) }),
+        ...CLOSED,
+      ]} />,
+    },
     { id: 'closed-open', label: 'A closed branch open beside the chat', group: 'Closed', seed, render: () => <List tasks={[...LIVE, ...CLOSED]} open={`${DESIGN_PROJECT}/d4`} /> },
     { id: 'all-closed', label: 'Only closed branches', group: 'Closed', seed, render: () => <List tasks={CLOSED} /> },
   ],

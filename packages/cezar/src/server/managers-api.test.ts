@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagerMessage } from '@open-mercato/cezar-contract';
 import { agentProfileResponseSchema, MANAGER_TURN_TOKEN_HEADER, runnerSchema } from '@open-mercato/cezar-contract';
 import { ClaudeCliRunner } from '../core/claude-cli-runner.ts';
-import type { AgentEvent } from '../core/agent-runner.ts';
+import type { AgentEvent, AgentRunner, AgentRunResult, AgentRunSpec } from '../core/agent-runner.ts';
 import type { ManagerEngine } from '../managers/engine.ts';
 import type { RunnerModelCatalog } from '../core/runner-model-catalog.ts';
 import { eligibleFallbackCandidates, fallbackConsentCurrent, managerFallbackPolicy } from '../workspace/agent-fallback.ts';
@@ -599,6 +599,70 @@ describe('the managers routes', () => {
 
     const again = await runInRelayScope({ deviceId: 'fixture' }, approve);
     expect(again.status).toBe(409);
+  });
+
+  it('a Propose merge from outside a manager turn only puts a held card in the chat, even under automatic merges', async () => {
+    const { id, connectedProjectIds } = await createManager({ instructions: 'Watch', projects: 'all', mergeProposals: 'auto' });
+    const [projectId] = connectedProjectIds;
+    const propose = (number: number, headers: Record<string, string>, socket?: true) => app.request(`${BASE}/${id}/actions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: { type: 'merge-pr', projectId, number } }),
+    }, socket ? { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } } : undefined);
+    const cockpit = { ...JSON_HEADERS, origin: 'http://127.0.0.1', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' };
+    const read = async () => ((await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; autoMergeHeld?: true }> }).messages;
+
+    // A trusted cockpit click, an unsigned one, a terminal call and a made-up turn token all leave the card, never a merge.
+    const cards: string[] = [];
+    for (const [headers, socket] of [[cockpit, true], [cockpit, undefined], [JSON_HEADERS, undefined], [{ ...JSON_HEADERS, [MANAGER_TURN_TOKEN_HEADER]: 'not-a-turn' }, undefined]] as const) {
+      const response = await propose(140, headers, socket);
+      expect(response.status).toBe(201);
+      const card = (await response.json()) as { actionId: string };
+      // The first creates the held card; later ones surface it as it is.
+      expect(card).toMatchObject(cards.length === 0
+        ? { status: 'pending', autoMerge: { outcome: 'fallback', result: 'Approve this merge in the cockpit' } }
+        : { status: 'pending' });
+      cards.push(card.actionId);
+    }
+    // One card, reused by every click.
+    expect(new Set(cards).size).toBe(1);
+
+    // A watch pass never merges it; only approving the card would.
+    await (engine as unknown as { mergeWaitingCards(id: string): Promise<void> }).mergeWaitingCards(id);
+    expect((await read()).find((message) => message.id === cards[0])).toMatchObject({ status: 'pending', autoMergeHeld: true });
+  });
+
+  it('the manager’s own running turn still merges on proposing under automatic merges', async () => {
+    let spec: AgentRunSpec | undefined;
+    let built: ManagerEngine | undefined;
+    const startSession: AgentRunner['startSession'] = (runSpec) => {
+      spec = runSpec;
+      let resolve!: (value: AgentRunResult) => void;
+      const result = new Promise<AgentRunResult>((settle) => { resolve = settle; });
+      const end = () => resolve({ text: 'Done.', toolCalls: [], tokensUsed: 0 });
+      return { result, end, interrupt: end, sendMessage: () => false, open: true };
+    };
+    const turnApp = createApp({
+      repoRoot: root,
+      version: 'test',
+      store,
+      manager: { isActive: () => false } as unknown as RunManager,
+      managerRunnerFor: () => ({ backend: 'claude', startSession }) as AgentRunner,
+      workspaceEvents: new WorkspaceEventBus(),
+      onManagerEngine: (engine) => { built = engine; },
+    });
+    try {
+      const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+        turnApp.request(`${BASE}${path}`, { method: 'POST', headers: { ...JSON_HEADERS, ...headers }, body: JSON.stringify(body) });
+      const created = (await (await post('', { instructions: 'Watch', projects: 'all', mergeProposals: 'auto', cronMinutes: 0 })).json()) as { id: string; connectedProjectIds: string[] };
+      expect((await post(`/${created.id}/messages`, { text: 'Merge the synthetic PR.' })).ok).toBe(true);
+      await vi.waitFor(() => expect(spec?.env?.CEZ_MANAGER_TURN_TOKEN).toBeTruthy());
+      const proposed = await post(`/${created.id}/actions`, { action: { type: 'merge-pr', projectId: created.connectedProjectIds[0], number: 143 } },
+        { [MANAGER_TURN_TOKEN_HEADER]: spec!.env!.CEZ_MANAGER_TURN_TOKEN! });
+      expect(await proposed.json()).toMatchObject({ status: 'done', autoMerge: { outcome: 'merged' } });
+    } finally {
+      await built?.shutdown();
+    }
   });
 
   it('resolve conflicts that will merge needs the computer, even when the request keeps the earlier setting', async () => {

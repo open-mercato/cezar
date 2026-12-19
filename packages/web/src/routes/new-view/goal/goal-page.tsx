@@ -26,7 +26,7 @@ import { TaskStateDot } from '@/components/task-state-dot'
 import { CenteredState } from '@/components/centered-state'
 import type { ComposerHandle } from '@/components/composer/composer'
 import { insertMarkdownQuote } from '@/components/composer/composer-text'
-import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatComposer } from '@/components/composer/held-draft'
+import { BackToDraft, carryChatDraft, chatDraftKey, hasChatDraft, HeldQuestionsHint, useChatComposer, useChatDraftBorrow, useHasChatDraft } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { LinesSkeleton, LoadingState } from '@/components/loading-state'
@@ -50,7 +50,7 @@ import { useChatAway, useChatMyMessages } from '@/components/my-messages/use-cha
 import { ManagerMessageRow, OptimisticUserMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import { isQuickTasksGoal, messageSkipCard, OPENING_BRIEF_ID_PREFIX, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary, type SayTaskDefaults } from '@open-mercato/cezar-api-client'
+import { messageSkipCard, OPENING_BRIEF_ID_PREFIX, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
@@ -59,7 +59,10 @@ import { questionStackWorkspace } from '../phone-navigation'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { GoalTaskView, type TaskView } from './goal-task-view'
 import { GoalAttentionBar } from './goal-attention-bar'
-import { GoalWorkingLine, useTasksActivityStore } from './goal-working-line'
+import { GoalWorkingLine, useTasksActivityStore, type TaskActivityStore } from './goal-working-line'
+import { useRoutineActions, type Routine } from '../routines-source'
+import { DayDivider, GoalRoutineRunRows, useOpenRuns, useToday, type RunRowsContext } from './goal-routine-run-rows'
+import { threadPlan, threadRuns, trailingRunIds } from './goal-routine-runs'
 import { GoalSettingsPopover } from '../goal-settings-page'
 import { GoalColorPicker } from '../goal-icon'
 import {
@@ -81,12 +84,12 @@ import {
   type GoalTask,
 } from './goal-data'
 import { AllTasksView, GoalPanel, GoalScopeContext, GoalTaskListOriginContext, type GoalTaskListOrigin, type PhoneGoalList } from './goal-panel'
-import { ATTACH_ROUTINE_PARAM, GOAL_ROUTINES_ID, GoalAttachExisting, GoalRoutines, useGoalRoutines, useOutsideProjects } from './goal-routines'
+import { ATTACH_ROUTINE_PARAM, GOAL_ROUTINES_ID, GoalAttachExisting, GoalRoutineSidecard, GoalRoutines, useGoalRoutines, useOutsideProjects } from './goal-routines'
 import { scheduleLine } from './goal-routine-model'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { SkippedCardsLink, skippedRows, useSkippedDecisions, type SkippedRow } from './skipped-cards'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
-import { AskedLine, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
+import { AskedLine, cardReplyAccepts, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
 import { useQuestionCursor } from './question-nav'
 import { chatMessageHash, highlightChatMessage, SEEK_CHAT_MESSAGE, seekChatMessage } from './chat-message-href'
 import { useSeekGoalMessage } from './goal-message-seek'
@@ -175,6 +178,7 @@ const taskOfMerge = (tasks: readonly GoalTask[], message: MergeCard) =>
   message.action.type === 'merge-pr' ? tasks.find((task) => message.action.type === 'merge-pr' && task.projectId === message.action.projectId && task.prNumber === message.action.number) : undefined
 
 const EMPTY_GOAL_HISTORY: readonly ManagerMessage[] = []
+const NO_ROUTINES: readonly Routine[] = []
 const DECISION_HASH = '#decision-'
 
 /** Where a goal's open question sits, for links such as "Merge? In the chat". */
@@ -194,8 +198,12 @@ const GOAL_STARTER_PROMPTS = [
  * (prototype `responseArea`, F1 #2600); where it was asked the stream keeps a quiet "Asked you"
  * marker. A settled merge, or one with proposals off, is one quiet line.
  */
-function GoalChat({ box, manager, goal, messages, loading = false, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false, visible, scrollPosition, skipped = NO_SKIPPED, jumpToEnd, managerWorking = false, runningTaskCount = 0, tasksLoading = false, paused = false, sending = false, onSendStarter }: {
+function GoalChat({ box, manager, goal, messages, loading = false, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false, visible, scrollPosition, skipped = NO_SKIPPED, jumpToEnd, managerWorking = false, runningTaskCount = 0, tasksLoading = false, paused = false, sending = false, onSendStarter, routines = NO_ROUTINES, activity }: {
   box: RefObject<HTMLElement | null>
+  /** The goal's routines: their runs join the thread as quiet rows (design routine-run-rows.html, variant B). */
+  routines?: readonly Routine[]
+  /** Live steps of the goal's running tasks, for a live run's details. */
+  activity?: TaskActivityStore | undefined
   manager: ManagerSummary
   goal: GoalSummary
   messages: readonly ManagerMessage[]
@@ -228,6 +236,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   onSendStarter?: (prompt: string) => void
 }) {
   const { hash, key: locationKey } = useLocation()
+  const routineActions = useRoutineActions(manager)
   const jumped = useRef<string | undefined>(undefined)
   const highlighted = useRef<string | null>(null)
   const [seekTick, setSeekTick] = useState(0)
@@ -251,6 +260,14 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   }, [history, decisions, merges, open, tasks])
   // A run of goal task updates reads as one row of quiet chips, as the TODO backlinks do (item-f3b833).
   const rows = useMemo(() => groupTaskUpdates(stream, open), [stream, open])
+  // A run the thread already shows as a message (a job's reply, an automation's report) stays that message.
+  const runs = useMemo(() => threadRuns(routines, new Set(stream.map((message) => message.id))), [routines, stream])
+  const today = useToday()
+  const plan = useMemo(() => threadPlan(rows.map((row) => ('reports' in row ? row.reports[0]!.at : row.at)), runs, new Date(today)), [rows, runs, today])
+  const { open: openRuns, toggle: toggleRun } = useOpenRuns()
+  const runContext = useMemo<RunRowsContext>(() => ({
+    workspaceId: manager.id, routines: new Map(routines.map((routine) => [routine.id, routine])), actions: routineActions, open: openRuns, toggle: toggleRun, activity,
+  }), [manager.id, routines, routineActions, openRuns, toggleRun, activity])
   const outbox = useThreadOutbox(goalThreadKey(manager.id, goal.id))
   const pendingOutbox = useMemo(() => pendingOutboxFor(stream, outbox), [stream, outbox])
   // The last streaming assistant message: any user message after it is saved on the server and queued for the next turn.
@@ -276,8 +293,10 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   const scroll = useChatAway(box, goal.id)
   const tail = useMemo(() => [
     ...stream.map((message) => ({ id: message.kind === 'user' && message.clientId ? message.clientId : message.id, mine: message.kind === 'user' })),
+    // A run row after the last message is new at the tail too (review of #2977).
+    ...trailingRunIds(plan).map((id) => ({ id, mine: false })),
     ...pendingOutbox.filter((entry) => entry.status === 'sending').map((entry) => ({ id: entry.clientId, mine: true })),
-  ], [stream, pendingOutbox])
+  ], [stream, plan, pendingOutbox])
   const { settle, sync } = scroll
   useLayoutEffect(() => {
     const node = box.current
@@ -337,7 +356,8 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   // Only while the manager has this goal queued or running: a kickoff lost to a restart must not plan forever.
   const showPlanning = !loading && goal.status !== 'done' && managerWorking && !hasStreamingAssistant && !hasAssistantReply
   // Running tasks are unknown until the detail lands: never offer starters over them.
-  const showWaitingEmpty = !loading && !tasksLoading && !managerWorking && runningTaskCount === 0 && decisions.length === 0 && !hasConversationMessages
+  // A routine run is activity: never "Nothing is running" over its row.
+  const showWaitingEmpty = !loading && !tasksLoading && !managerWorking && runningTaskCount === 0 && decisions.length === 0 && !hasConversationMessages && runs.length === 0
   const starters = showWaitingEmpty && goal.status !== 'done' ? GOAL_STARTER_PROMPTS : []
   return (
     <>
@@ -381,7 +401,11 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
             ) : null}
           </article>
         ) : null}
-        {rows.map((message, index) => {
+        {plan.map((step) => {
+          if (step.kind === 'divider') return <DayDivider key={step.key} label={step.label} />
+          if (step.kind === 'runs') return <GoalRoutineRunRows key={step.key} entries={step.entries} context={runContext} />
+          const index = step.index
+          const message = rows[index]!
           if ('reports' in message) {
             return <TaskReportCards key={message.id} reports={message.reports} workspaceId={manager.id} goalId={goal.id} tasks={tasks} />
           }
@@ -771,6 +795,78 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const retryOpening = useCallback(() => Promise.allSettled([refetchMessages(), refetchWorkspaceChat?.()]), [refetchMessages, refetchWorkspaceChat])
   const { hold } = chat
   const held = hold.held && !exact
+  const replyingCardId = replying ? (inQuestionStack ? replying.id : cursor.key ?? replying.id) : undefined
+  const replyingDraftKey = replyingCardId ? chatDraftKey.goalQuestion(chat.key, replyingCardId) : undefined
+  // Persisted with the drafts: a reload or a goal switch must not forget which card holds the chat's words.
+  const [borrow, setBorrow] = useChatDraftBorrow(chat.key)
+  const carriedCardKey = borrow?.cardKey
+  const replyingAccepts = replying ? cardReplyAccepts(replying, { inGoal: true, completion: isGoalCompletion(replying) }) : 'full'
+  const cardHasDraft = useHasChatDraft(replyingDraftKey)
+  const carriedHasDraft = useHasChatDraft(carriedCardKey)
+  const composerMode: 'opening' | 'card' | 'normal' = goal?.status === 'done'
+    ? 'normal'
+    : openingId !== undefined
+      ? 'opening'
+      : replying && !held
+        ? 'card'
+        : 'normal'
+  const prevComposerRef = useRef<{
+    goalKey: string
+    mode: 'opening' | 'card' | 'normal'
+    cardId: string | undefined
+    cardDraftKey: string | undefined
+  } | null>(null)
+  // Carry unsent text and attachments across card-answer <-> normal composer mode switches within
+  // the same goal so resolving a merge/decision card or toggling modes never discards user input.
+  // A card that is only held or peeked keeps its own answer: only a resolved card's words, or words
+  // the goal draft lent to the card, move back (reply-quote-hosts pins the held case).
+  useLayoutEffect(() => {
+    const prev = prevComposerRef.current
+    let settledNormal = false
+    const stillOpen = (cardId: string | undefined) => cardId !== undefined
+      && shown.some((decision) => decision.id === cardId || decision.id === successor(cardId))
+    if (prev && prev.goalKey === chat.key) {
+      if (prev.mode === 'card' && composerMode === 'normal') {
+        if (prev.cardDraftKey && (prev.cardDraftKey === carriedCardKey || !stillOpen(prev.cardId))) {
+          carryChatDraft(prev.cardDraftKey, chat.key)
+        }
+        if (carriedCardKey && carriedCardKey !== prev.cardDraftKey) carryChatDraft(carriedCardKey, chat.key)
+        setBorrow(undefined)
+      } else if (prev.mode === 'normal' && composerMode === 'card' && replyingDraftKey && replying?.id && replyingAccepts !== 'none') {
+        // Never into a card with no reply box, where the words would be hidden. A card that cannot
+        // send images leaves them on the chat's draft, for Back to draft.
+        if (!hasChatDraft(replyingDraftKey) && carryChatDraft(chat.key, replyingDraftKey, { attachments: replyingAccepts === 'full' })) {
+          setBorrow({ cardKey: replyingDraftKey, cardId: replying.id })
+        }
+      } else if (
+        prev.mode === 'card'
+        && composerMode === 'card'
+        && prev.cardDraftKey
+        && prev.cardDraftKey !== replyingDraftKey
+      ) {
+        if (!stillOpen(prev.cardId) && hasChatDraft(prev.cardDraftKey)) {
+          carryChatDraft(prev.cardDraftKey, chat.key)
+          if (carriedCardKey === prev.cardDraftKey) setBorrow(undefined)
+          settledNormal = true
+        }
+      }
+    }
+    prevComposerRef.current = settledNormal
+      ? { goalKey: chat.key, mode: 'normal', cardId: undefined, cardDraftKey: undefined }
+      : {
+          goalKey: chat.key,
+          mode: composerMode,
+          cardId: replying?.id,
+          cardDraftKey: replyingDraftKey,
+        }
+  }, [carriedCardKey, chat.key, composerMode, replying?.id, replyingDraftKey, replyingAccepts, setBorrow, shown, successor])
+  // A borrowing card that resolved or vanished, here or on another device, hands the words back.
+  useEffect(() => {
+    if (!borrow || historyLoading || composerMode === 'opening') return
+    if (shown.some((decision) => decision.id === borrow.cardId || decision.id === successor(borrow.cardId))) return
+    carryChatDraft(borrow.cardKey, chat.key)
+    setBorrow(undefined)
+  }, [borrow, chat.key, composerMode, historyLoading, setBorrow, shown, successor])
   useLayoutEffect(() => {
     const pending = quoteCaret.current
     if (!pending) return
@@ -851,7 +947,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const replyLineOccupied = !done && (openingId !== undefined || Boolean(replying && !held))
   const hasAssistantReply = goalMessages.some((message) => message.kind === 'assistant')
   // Mark done sits in the ⋯ menu for every goal: the header has no status button (item-5f900f).
-  const canMarkDone = !done && !isQuickTasksGoal(goal)
+  const canMarkDone = !done
   // The header's loop icon jumps to the goal panel's Routines section (variant C).
   const firstRoutine = goalRoutines.routines[0]
   const routineJump = goalRoutines.routines.length + goalRoutines.proposals.length > 0 ? {
@@ -1028,7 +1124,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const completionOpenBranches = !detailLoading && replying && isGoalCompletion(replying) && goal.kind !== 'ongoing'
     ? openGoalBranches(tasks, taskView.prStatuses)
     : []
-  const sendToGoal = async (text: string, answering?: Decision, askId?: string, attachments: AttachmentEntry[] = [], taskDefaults?: SayTaskDefaults, existingClientId?: string) => {
+  const sendToGoal = async (text: string, answering?: Decision, askId?: string, attachments: AttachmentEntry[] = [], existingClientId?: string) => {
     const threadKey = goalThreadKey(manager.id, goalId)
     const optimistic = askId === undefined
     let clientId: string | undefined
@@ -1037,12 +1133,12 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         text,
         attachments: optimisticAttachmentsOf(attachments),
         ...(existingClientId ? { clientId: existingClientId } : {}),
-        retry: () => sendToGoal(text, answering, askId, attachments, taskDefaults, clientId),
+        retry: () => sendToGoal(text, answering, askId, attachments, clientId),
       })
     }
     // Your own words on a merge send it back, with this note (prototype `respondFree`).
     try {
-      const sent = await send.mutateAsync({ text, ...(askId ? { askId } : {}), ...(clientId ? { idempotencyKey: clientId } : {}), ...(attachments.length > 0 ? { images: attachments } : {}), ...(taskDefaults ? { taskDefaults } : {}) })
+      const sent = await send.mutateAsync({ text, ...(askId ? { askId } : {}), ...(clientId ? { idempotencyKey: clientId } : {}), ...(attachments.length > 0 ? { images: attachments } : {}) })
       if (clientId) reconcileOutboxMessage(threadKey, clientId)
       // A handoff answered in your own words is a "Not now" too (prototype `respondFree` `handoff`).
       if (answering && (isMergeDecision(answering) || isHandoffDecision(answering))) await decide(answering.id, 'reject').catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
@@ -1382,7 +1478,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             <div hidden={!chatVisible} data-slot="goal-chat-column" className="flex min-h-28 min-w-0 flex-1 flex-col">
               {chatVisible && !done ? <ReplySelection key={chat.key} scope={{ within: transcript }} {...replyQuotes} /> : null}
               {chatVisible && !done && !inQuestionStack ? <GoalAttentionBar workspaceId={manager.id} goalId={goalId} openingId={openingId} /> : null}
-              <GoalChat box={transcript} visible={chatVisible} scrollPosition={scrollPosition} jumpToEnd={toChatEnd ? location.key : undefined} manager={manager} goal={goal} messages={goalMessages} loading={messages.isPending} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} skipped={skippedIds} managerWorking={managerWorkingOnGoal} runningTaskCount={runningTaskCount} tasksLoading={detailLoading} paused={paused} sending={send.isPending} onSendStarter={(prompt) => { void sendToGoal(prompt).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })) }} />
+              <GoalChat box={transcript} routines={goalRoutines.routines} activity={activityFeeds} visible={chatVisible} scrollPosition={scrollPosition} jumpToEnd={toChatEnd ? location.key : undefined} manager={manager} goal={goal} messages={goalMessages} loading={messages.isPending} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} skipped={skippedIds} managerWorking={managerWorkingOnGoal} runningTaskCount={runningTaskCount} tasksLoading={detailLoading} paused={paused} sending={send.isPending} onSendStarter={(prompt) => { void sendToGoal(prompt).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })) }} />
             </div>
             {openMerge && compact ? (
               <div className="mx-auto w-full min-w-0 max-w-[860px] px-3 pt-2 md:px-6">
@@ -1409,8 +1505,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               ) : !done && replying && !held ? (
                 <GoalReplyLine
                   // One mount across a card's revisions: the same review, at the same scroll (item-cefad9).
-                  key={inQuestionStack ? replying.id : cursor.key ?? replying.id}
-                  draftKey={chatDraftKey.goalQuestion(chat.key, inQuestionStack ? replying.id : cursor.key ?? replying.id)}
+                  key={replyingCardId}
+                  draftKey={replyingDraftKey}
                   decision={replying}
                   {...(inQuestionStack ? { position: 1, total: 1, movable: false } : replyPager(shown, cursor.index, answered))}
                   onPrev={inQuestionStack ? undefined : cursor.prev}
@@ -1447,12 +1543,13 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   composer={chat.composer}
                   composerRef={composer}
                   held={held ? <HeldQuestionsHint count={shown.length} onOpen={hold.open} /> : null}
-                  workspace={manager}
-                  onSend={chat.track((text, attachments, taskDefaults) => sendToGoal(text, undefined, undefined, attachments, taskDefaults))}
+                  onSend={chat.track((text, attachments) => sendToGoal(text, undefined, undefined, attachments))}
                   onReopen={startReopen}
                 />
               )}
-              {!done && (hold.peeking || exact && hold.held) ? <BackToDraft onBack={() => {
+              {!done && (hold.peeking || (hold.peeked && (cardHasDraft || carriedHasDraft)) || exact && (hold.held || cardHasDraft || carriedHasDraft)) ? <BackToDraft onBack={() => {
+                if (carriedCardKey) carryChatDraft(carriedCardKey, chat.key)
+                setBorrow(undefined)
                 if (exact) void navigate(goalHref, { replace: true })
                 hold.back()
               }} /> : null}
@@ -1518,6 +1615,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       </ChatOriginContext.Provider>
       {phone ? goalSettings : null}
       <GoalAttachExisting manager={manager} goalId={goalId} goalTitle={goal.title} />
+      <GoalRoutineSidecard manager={manager} />
       <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
         <DialogContent data-slot="goal-rename-dialog" className="max-w-md">
           <DialogHeader>

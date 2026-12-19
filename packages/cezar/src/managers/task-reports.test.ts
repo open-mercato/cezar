@@ -70,4 +70,20 @@ describe('followed-task events', () => {
     off();
     expect(store.listenerCount('deleted')).toBe(0);
   });
+
+  it('hands a running task\'s notify to the engine, with no state change', async () => {
+    const store = Object.assign(new EventEmitter(), { listRuns: () => [], getRun: () => undefined }) as unknown as RunStore;
+    const notified: string[] = [];
+    const off = watchTaskReports({
+      projectId: () => 'alpha',
+      dataDir: '/data',
+      store,
+      engine: { taskChanged: () => undefined, reconcileProject: () => undefined, taskNotified: (project, notifiedRun, input) => notified.push(`${project}/${notifiedRun.id}:${input.kind}:${input.pr}`) },
+      enabled: () => true,
+    });
+    store.emit('notify', run({ id: 'r' }), { kind: 'ready-for-merge', pr: 7 });
+    await vi.waitFor(() => expect(notified).toEqual(['alpha/r:ready-for-merge:7']));
+    off();
+    expect(store.listenerCount('notify')).toBe(0);
+  });
 });

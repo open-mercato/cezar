@@ -33,6 +33,8 @@ const mocks = vi.hoisted(() => ({
   goalRoutine: false,
   goalProjects: [] as Array<{ id: string; name: string }>,
   goalRoutineWhen: 'Every hour',
+  goalRoutineAutomation: false,
+  goalRoutineRuns: [] as unknown[],
   markDone: vi.fn(),
   branchSeen: [] as unknown[],
 }))
@@ -155,9 +157,11 @@ vi.mock('@/api/attention-skips', async (importOriginal) => {
 vi.mock('../routines-source', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useWorkspaceRoutines: () => ({ loading: false, automationsOff: false, projects: mocks.goalProjects, routines: mocks.goalRoutine ? [{
-    id: 'job:j1', title: 'Nightly sweep', source: { kind: 'job', managerId: 'ws', job: { id: 'j1', name: 'Nightly sweep', prompt: 'p', everyMinutes: 60, enabled: true } },
+    id: 'job:j1', title: 'Nightly sweep', source: mocks.goalRoutineAutomation
+      ? { kind: 'automation', projectId: 'p1', projectName: 'p1', automationId: 'a1', automationKind: 'schedule' }
+      : { kind: 'job', managerId: 'ws', job: { id: 'j1', name: 'Nightly sweep', prompt: 'p', everyMinutes: 60, enabled: true } },
     goalId: 'g1', on: true, pausedWithGoal: false, pending: false, when: mocks.goalRoutineWhen, what: { kind: 'ask', prompt: 'p' }, report: 'every',
-    whenValue: { k: 'every', minutes: 60 }, raw: 'every 60m', triggerKind: 'schedule', runs7d: 0, runs: [], canRunNow: true,
+    whenValue: { k: 'every', minutes: 60 }, raw: 'every 60m', triggerKind: 'schedule', runs7d: 0, runs: mocks.goalRoutineRuns, canRunNow: true,
   }] : [] }),
   useRoutineActions: () => ({ busy: false, setOn: vi.fn(), runNow: vi.fn(), remove: vi.fn(), edit: vi.fn() }),
 }))
@@ -165,7 +169,7 @@ vi.mock('@/routes/manager/manager-activity', () => ({ useManagerActivityActions:
 vi.mock('../task-hand-off', () => ({ TaskHandOffButton: () => <button type="button" data-slot="test-hand-off">Hand off</button> }))
 
 import { HOLD_RELEASE_MS, type ChatComposerBinding } from '@/components/composer/held-draft'
-import { forgetWorkspaceDrafts } from '@/lib/chat-drafts'
+import { chatDraftKey, forgetWorkspaceDrafts, readChatAttachments, readChatDraft, resetChatDraftMemory } from '@/lib/chat-drafts'
 import { GoalPage, MergeWaitsNote, mergeRunning, replyPager, useAnswered } from './goal-page'
 
 afterEach(() => {
@@ -180,6 +184,8 @@ afterEach(() => {
   mocks.goalRoutine = false
   mocks.goalProjects = []
   mocks.goalRoutineWhen = 'Every hour'
+  mocks.goalRoutineAutomation = false
+  mocks.goalRoutineRuns = []
   mocks.refetchMessages.mockClear()
   mocks.refetch.mockReset()
   forgetWorkspaceDrafts('ws')
@@ -292,6 +298,21 @@ describe('GoalPage while its detail still loads', () => {
     expect(document.querySelector('[data-slot="goal-branches-loading"]')).toBeTruthy()
     expect(document.querySelector('[data-slot="goal-branches"]')).toBeNull()
     expect(screen.queryByRole('status', { name: 'Loading goal…' })).toBeNull()
+  })
+
+  it('draws a routine run as a row instead of the empty state, and never a job run, which is its own chat message', () => {
+    mocks.phone = false
+    mocks.tasks = []
+    mocks.goalRoutine = true
+    mocks.goalRoutineRuns = [{ id: 'run:t1', at: '2026-05-10T09:00:00.000Z', state: 'running', text: 'Sample task', dest: { label: 'Task', task: { projectId: 'p1', runId: 't1' } } }]
+    mocks.goalRoutineAutomation = true
+    const view = page()
+    expect(document.querySelector('[data-slot="goal-run-row"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeNull()
+    mocks.goalRoutineAutomation = false
+    view.rerender(tree())
+    expect(document.querySelector('[data-slot="goal-run-row"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeTruthy()
   })
 
   it('offers no starter prompts and shows placeholders until it knows which tasks run, then offers them', () => {
@@ -1353,6 +1374,142 @@ describe('a typed reply holds an incoming question (user, 3 Dec)', () => {
     view.unmount()
     render(page('g1'))
     expect(box()?.value).toBe('for the first goal')
+  })
+
+  it.each([false, true])('carries text and attachments from a resolved merge card back to the normal composer (phone: %s)', async (phone) => {
+    mocks.phone = phone
+    const mergeCard = {
+      id: 'merge-1',
+      seq: 1,
+      at: '2026-12-03T08:00:00.000Z',
+      kind: 'action' as const,
+      status: 'pending' as const,
+      reason: 'Checks are green.',
+      action: { type: 'merge-pr' as const, projectId: 'p1', number: 42, title: 'Fix billing retry', method: 'squash' as const },
+    }
+    mocks.decisions = [mergeCard]
+    const view = render(page('g1'))
+    const cardInput = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Propose merge' })
+    fireEvent.change(cardInput(), { target: { value: 'also verify the webhook logs' } })
+    const file = new File(['png-bytes'], 'evidence.png', { type: 'image/png' })
+    const fileInput = document.querySelector<HTMLInputElement>('[data-slot="goal-reply-input"] input[type="file"]')!
+    fireEvent.change(fileInput, { target: { files: [file] } })
+    await waitFor(() => expect(document.querySelectorAll('[data-slot="goal-reply-input"] [data-slot="composer-thumb"]')).toHaveLength(1))
+
+    // Merge resolves and the composer switches back to normal mode.
+    mocks.decisions = []
+    view.rerender(page('g1'))
+    expect(box()?.value).toBe('also verify the webhook logs')
+    expect(document.querySelector('[data-slot="mock-attachments"]')?.textContent).toBe('1')
+  })
+
+  it.each([false, true])('carries a draft from normal mode into an opened card and back when edited (phone: %s)', (phone) => {
+    mocks.phone = phone
+    const view = typeThenAsk()
+    fireEvent.click(screen.getByRole('button', { name: '1 question waiting' }))
+    const cardInput = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Needs your answer' })
+    expect(cardInput.value).toBe('half a thought')
+    fireEvent.change(cardInput, { target: { value: 'half a thought — updated in card' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Back to your draft' }))
+    expect(box()?.value).toBe('half a thought — updated in card')
+  })
+
+  it('carries an unsent note from a resolved card to normal mode even when another card is still waiting', () => {
+    mocks.decisions = [question('q1', 'Merge first?'), question('q2', 'Deploy next?')]
+    const view = render(page('g1'))
+    const cardInput = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Needs your answer' })
+    fireEvent.change(cardInput, { target: { value: 'note while q1 resolves' } })
+
+    // q1 resolves while q2 remains open: the note moves to normal mode and holds q2 behind the hint.
+    mocks.decisions = [question('q2', 'Deploy next?')]
+    view.rerender(page('g1'))
+    expect(box()?.value).toBe('note while q1 resolves')
+    expect(screen.getByRole('button', { name: '1 question waiting' })).toBeTruthy()
+  })
+
+  it('lent words come back after a reload once the borrowing card was answered elsewhere', () => {
+    const view = typeThenAsk()
+    fireEvent.click(screen.getByRole('button', { name: '1 question waiting' }))
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Needs your answer' }).value).toBe('half a thought')
+    view.unmount()
+
+    // A reload, then the card is answered on another device and is gone from the goal.
+    resetChatDraftMemory()
+    mocks.decisions = []
+    render(page())
+    expect(box()?.value).toBe('half a thought')
+    expect(readChatDraft(chatDraftKey.goalQuestion(chatDraftKey.goal('ws', 'g1'), 'q1'))).toBe('')
+  })
+
+  it('lent words survive a goal switch and come back when the card resolves', () => {
+    const view = typeThenAsk()
+    fireEvent.click(screen.getByRole('button', { name: '1 question waiting' }))
+    // The decisions mock is shared by every goal: the other goal shows none, and q1 resolves meanwhile.
+    mocks.decisions = []
+    view.rerender(page('g2'))
+    expect(box()?.value).toBe('')
+    view.rerender(page('g1'))
+    expect(box()?.value).toBe('half a thought')
+  })
+
+  it('a card that cannot send images leaves them on the chat’s draft, and Back to draft brings them back', () => {
+    mocks.phone = false
+    const view = render(page())
+    fireEvent.change(box()!, { target: { value: 'half a thought' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
+    mocks.decisions = [actionMessage(9, { action: { type: 'complete-goal', goalTitle: 'Ship it', evidence: 'All shipped.' } })]
+    view.rerender(page())
+    fireEvent.click(screen.getByRole('button', { name: '1 question waiting' }))
+
+    const cardKey = chatDraftKey.goalQuestion(chatDraftKey.goal('ws', 'g1'), card()!.getAttribute('data-decision')!)
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Goal completion' }).value).toBe('half a thought')
+    expect(readChatAttachments(cardKey)).toEqual([])
+    expect(readChatAttachments(chatDraftKey.goal('ws', 'g1'))).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to your draft' }))
+    expect(box()?.value).toBe('half a thought')
+    expect(document.querySelector('[data-slot="mock-attachments"]')?.textContent).toBe('1')
+  })
+
+  it('phone: a card opened by direct link borrows the draft, and Back to draft returns it and leaves the link', () => {
+    mocks.phone = true
+    // jsdom has no CSS.escape; the link scrolls its card into view through it.
+    vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (value: string) => value })
+    let where = ''
+    function Harness() {
+      const navigate = useNavigate()
+      const location = useLocation()
+      where = `${location.pathname}${location.hash}`
+      return <button type="button" onClick={() => void navigate('/ws/ws/goals/g1#decision-q1')}>Open the link</button>
+    }
+    const linked = () => (
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={<><Harness /><GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} /></>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    const view = render(linked())
+    fireEvent.change(box()!, { target: { value: 'half a thought' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
+    mocks.decisions = [question('q1', 'Ship it now?')]
+    view.rerender(linked())
+    expect(card()).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open the link' }))
+    expect(card()?.getAttribute('data-decision')).toBe('q1')
+    const cardKey = chatDraftKey.goalQuestion(chatDraftKey.goal('ws', 'g1'), 'q1')
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Needs your answer' }).value).toBe('half a thought')
+    expect(readChatAttachments(cardKey)).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to your draft' }))
+    expect(where).toBe('/ws/ws/goals/g1')
+    expect(box()?.value).toBe('half a thought')
+    expect(document.querySelector('[data-slot="mock-attachments"]')?.textContent).toBe('1')
+    expect(readChatAttachments(cardKey)).toEqual([])
+    vi.unstubAllGlobals()
   })
 })
 
