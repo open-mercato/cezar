@@ -58,7 +58,7 @@ const MESSAGES: Record<string, ManagerMessage> = {
   taskNotify: assistant('task-notify:sync', {
     turn: 'watch',
     taskNotify: { projectId: PROJECT, runId: 'run-sync', kind: 'ready-for-merge', pr: 4821, head: 'a1b2c3d4' },
-    text: `[[task:${PROJECT}/run-sync]]\n\n**Ready for merge: PR #4821 at head a1b2c3d4** (still running)`,
+    text: `[[task:${PROJECT}/run-sync]]\n\n**Ready for merge: [[pr:${PROJECT}/4821]] at head a1b2c3d4** (still running)`,
   }),
   taskNotifyGoal: assistant('task-notify:cache', {
     turn: 'watch', important: true, headline: 'Choose a cache for the gadget API: needs a decision',
