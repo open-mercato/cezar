@@ -171,6 +171,67 @@ describe('repo sync — the main checkout against a local bare origin', () => {
       expect(((await res.json()) as RepoSync)).toMatchObject({ branch: 'main', ahead: 1, behind: 0 });
     });
 
+    it('checks out a fetched branch with tracking and preserves a same-name local branch', async () => {
+      g(peer, 'checkout', '-q', '-b', 'feature/remote');
+      commit(peer, 'remote.txt', 'remote work');
+      g(peer, 'push', '-q', 'origin', 'feature/remote');
+      const ref = 'refs/remotes/origin/feature/remote';
+
+      expect((await repoSyncStatus(repo)).remoteBranches).not.toContainEqual(expect.objectContaining({ ref }));
+      expect((await fetchRepo(repo)).ok).toBe(true);
+      const status = await apiRequest(app, '/api/v1/repo/sync');
+      expect(await status.json()).toMatchObject({
+        remoteBranches: [
+          { ref, remote: 'origin', name: 'feature/remote' },
+          { ref: 'refs/remotes/origin/main', remote: 'origin', name: 'main' },
+        ],
+      });
+
+      const checkout = (name: string, track = ref) => apiRequest(app, '/api/v1/repo/branch', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name, track }),
+      });
+      const local = g(repo, 'rev-parse', 'HEAD');
+      g(repo, 'branch', 'feature/remote');
+      expect((await checkout('feature/remote')).status).toBe(409);
+      expect(g(repo, 'rev-parse', 'HEAD')).toBe(local);
+      expect((await checkout('from-symbolic', 'refs/remotes/origin/HEAD')).status).toBe(409);
+
+      const response = await checkout('feature/remote-review');
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ branch: 'feature/remote-review', created: true });
+      expect(g(repo, 'rev-parse', 'HEAD')).toBe(g(peer, 'rev-parse', 'HEAD'));
+      expect(g(repo, 'rev-parse', 'refs/heads/feature/remote')).toBe(local);
+      expect(await repoSyncStatus(repo)).toMatchObject({
+        branch: 'feature/remote-review', upstream: 'origin/feature/remote', ahead: 0, behind: 0,
+      });
+    });
+
+    it('rejects explicit Create when a fetched branch matches on another remote', async () => {
+      g(peer, 'push', '-q', 'origin', 'HEAD:refs/heads/example-feature');
+      g(repo, 'remote', 'add', 'upstream', remote);
+      g(repo, 'fetch', '-q', 'upstream');
+      const branch = (input: { name: string; create?: true }) => apiRequest(app, '/api/v1/repo/branch', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+
+      const head = g(repo, 'rev-parse', 'HEAD');
+      const refused = await branch({ name: 'example-feature', create: true });
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ error: expect.stringContaining('upstream/example-feature') });
+      expect(g(repo, 'rev-parse', 'HEAD')).toBe(head);
+      expect(g(repo, 'branch', '--list', 'example-feature')).toBe('');
+
+      g(repo, 'branch', 'example-feature');
+      expect(await (await branch({ name: 'example-feature' })).json())
+        .toEqual({ branch: 'example-feature', created: false });
+      expect(await (await branch({ name: 'fresh-idea', create: true })).json())
+        .toEqual({ branch: 'fresh-idea', created: true });
+    });
+
     it('POST /api/v1/repo/push returns the fresh status; a predictable failure is a 409', async () => {
       const res = await apiRequest(app, '/api/v1/repo/push', { method: 'POST' });
       expect(res.status).toBe(200);

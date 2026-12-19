@@ -141,12 +141,13 @@ describe('the repo view against the live dry-run server', () => {
     expect(repo.branches.length).toBeGreaterThan(0)
 
     browser.goto(`${baseUrl}${scoped('/git/branches')}`)
-    browser.waitForFunction(`document.querySelector('[data-slot="repo-branch-list"]') !== null`)
+    const sync = await api<{ branches: { name: string }[] }>('/api/v1/repo/sync')
+    browser.waitForFunction(`document.querySelector('[data-slot="repo-branch-list"][aria-busy="false"]') !== null`)
 
-    expect(browser.count('[data-slot="branch-row"]')).toBe(repo.branches.length)
+    expect(browser.count('[data-slot="branch-row"]')).toBe(sync.branches.length)
     // An attached checkout marks exactly its current branch. CI may run this suite from a
     // detached task worktree; then git honestly reports no branch and no row may be marked.
-    const expectedCurrent = repo.info?.branch && repo.branches.includes(repo.info.branch) ? 1 : 0
+    const expectedCurrent = repo.info?.branch && sync.branches.some(({ name }) => name === repo.info?.branch) ? 1 : 0
     expect(browser.count('[data-slot="branch-current"]')).toBe(expectedCurrent)
     if (expectedCurrent === 1 && repo.info) {
       expect(
