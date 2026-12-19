@@ -369,7 +369,9 @@ const PENDING_FOLLOWUP_LIMIT = 20;
 /** Enough for a task's questions and its summary; the card keeps the whole message. */
 const FOLLOWUP_EXCERPT_LIMIT = 4_000;
 const FINAL_MESSAGE_MARK = '\nIts final message:\n';
-const followupHeadline = (entry: string): string => entry.split(FINAL_MESSAGE_MARK)[0] ?? entry;
+/** A still-running task's `cez task notify --note`: fenced like a final message, labelled as what it is. */
+const NOTE_MARK = '\nIts note:\n';
+const followupHeadline = (entry: string): string => entry.split(FINAL_MESSAGE_MARK)[0]!.split(NOTE_MARK)[0] ?? entry;
 /** At most this many events owed a follow-up turn per followed task per window; past it, cards and notes only. */
 const FOLLOWUP_TURNS_PER_TASK = 5;
 const FOLLOWUP_TURN_WINDOW_MS = 60 * 60_000;
@@ -3698,7 +3700,7 @@ export class ManagerEngine {
     const stale = input.head && input.pr !== undefined
       ? ` Before acting, check PR #${input.pr}'s head is still ${input.head}: if it moved, the report is stale.`
       : '';
-    // cezar's own words; the task's note joins only the queued follow-up, behind the fence (`FINAL_MESSAGE_MARK`).
+    // cezar's own words; the task's note joins only the queued follow-up, behind the fence (`NOTE_MARK`).
     const line = `${card} "${title}"${under} is still running and notified: ${input.kind}${subject ? ` for ${subject}` : ''}.${stale}${note ? ' It left a note on the card.' : ''}`;
     if (manager.followUp === false || this.inactive(id)) {
       this.addNote(id, `Task notify, posted to the chat by cezar: ${line}`);
@@ -3713,7 +3715,7 @@ export class ManagerEngine {
     store.updateState(id, (current) => ({
       ...current,
       follows: current.follows[follow] ? { ...current.follows, [follow]: { ...current.follows[follow], notifyTurns: [...recent, this.iso()] } } : current.follows,
-      followups: [...current.followups.filter((entry) => entry.ledger !== ledger), { ledger, line: note ? `${line}${FINAL_MESSAGE_MARK}${note}` : line, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
+      followups: [...current.followups.filter((entry) => entry.ledger !== ledger), { ledger, line: note ? `${line}${NOTE_MARK}${note}` : line, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
     }));
     this.scheduleFollowup(id);
   }
