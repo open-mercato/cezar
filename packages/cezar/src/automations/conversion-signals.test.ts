@@ -273,6 +273,46 @@ describe('computeAutomationCost', () => {
     expect(sparse.signal?.reason).toBe('Uses about 400 k tokens a run.');
   });
 
+  describe('a script gate that starts an agent', () => {
+    // Every 5 minutes for a week: 572 rounds, 40 of them found work and started a review task.
+    const gate = (agentTokens: number) => {
+      const def = baseDefinition({
+        schedule: { type: 'cron', expr: '*/5 * * * *' },
+        prepare: { run: 'node scripts/sample-gate.mjs', output: 'json', agentWhen: 'output' },
+      } as Partial<AutomationDefinition>);
+      const runs: RunRecord[] = [];
+      const logs: AutomationLogRecord[] = [];
+      for (let i = 0; i < 572; i += 1) {
+        const ts = new Date(now - (i + 1) * 17 * 60_000).toISOString();
+        // The newest rounds are quiet: the 40 agent runs sit further back.
+        if (i >= 20 && i < 60) {
+          runs.push(makeRun(`review-${i}`, agentTokens, 'No issues found.', ts));
+          logs.push(makeLog(i + 1, ts, `review-${i}`, 'launched', { script: { verdict: 'work', exitCode: 0 } } as Partial<AutomationLogRecord>));
+        } else {
+          logs.push(makeLog(i + 1, ts, undefined, 'nothing-to-do'));
+        }
+      }
+      // One review dispatched a sub-task: its tokens belong to this routine too.
+      runs.push({ ...makeRun('review-20-child', 20_000, 'Fixed a finding.', runs[0]!.createdAt), dispatch: { parentRunId: 'review-20' } } as RunRecord);
+      return computeAutomationCost({ definition: def, logs, runs, commandsByRunId: new Map(), now, timeZone: 'UTC' });
+    };
+
+    it('counts the agent tasks it started, per agent run, and the quiet checks as nothing to do', () => {
+      const cost = gate(130_000);
+      expect(cost.tokensThisWeek).toBe(40 * 130_000 + 20_000);
+      expect(cost.tokensPerRun).toBe(Math.round((40 * 130_000 + 20_000) / 40));
+      expect(cost.perAgentRun).toBe(true);
+      // 532 of 572 rounds were quiet; the 40 that started an agent did something.
+      expect(cost.nothingShare).toBe(93);
+      expect(cost.perWeek).toBe(572);
+    });
+
+    it('does not nudge a gate for its weekly total, only for an expensive agent run', () => {
+      expect(gate(130_000).signal).toBeNull();
+      expect(gate(400_000).signal).toEqual({ kind: 'high-cost', reason: 'Uses about 401 k tokens each time the agent starts.' });
+    });
+  });
+
   it('collects commands from workflow step child runs so signals 2 and 3 fire', () => {
     const root = (id: string, ts: string) => makeRun(id, 30_000, `Opened PR ${id}`, ts);
     const child = (id: string, parent: string, ts: string) =>

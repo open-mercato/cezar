@@ -85,6 +85,31 @@ describe('RoutineCostSection', () => {
     expect(document.querySelector('[data-slot="routine-cost-confirm"]')).toBeNull()
   })
 
+  it('shows a script gate per agent run, with its quiet checks as nothing to do and no Optimize nudge', () => {
+    wrap(
+      <RoutineCostSection
+        routine={makeRoutine()}
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review the pull request."
+        initialData={{
+          proposal: null,
+          analysing: null,
+          scriptFilesStatus: [],
+          cost: baseCost({ tokensThisWeek: 5_220_000, tokensPerRun: 130_500, nothingShare: 93, perWeek: 572, perAgentRun: true, signal: null }),
+          conversion: null,
+          stale: false,
+          converterEstimate: 58_000,
+        }}
+      />,
+    )
+    expect(screen.getByText('Per agent run')).toBeTruthy()
+    expect(screen.getByText('131 k')).toBeTruthy()
+    expect(screen.getByText('93 %')).toBeTruthy()
+    expect(document.querySelector('[data-slot="routine-cost-gate"]')?.textContent).toContain('quiet checks start no agent and cost nothing')
+    expect(screen.queryByRole('button', { name: /Optimize automation/ })).toBeNull()
+  })
+
   it('opens the confirm from the Optimize usage menu request with no signal', () => {
     wrap(
       <RoutineCostSection

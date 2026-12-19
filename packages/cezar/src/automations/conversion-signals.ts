@@ -171,35 +171,56 @@ export function computeAutomationCost(input: ComputeAutomationCostInput): Automa
   const since14d = now - TWO_WEEKS_MS;
   const appliedAtIso = definition.conversion?.appliedAt;
   const appliedAtMs = appliedAtIso ? Date.parse(appliedAtIso) : NaN;
+  // A script gate: quiet checks start no agent and cost nothing, so per run means per agent run.
+  const gated = Boolean(definition.prepare && definition.prepare.agentWhen !== 'never');
+
+  // A run's tokens include the tasks it dispatched (`dispatch.parentRunId`), bounded.
+  const childrenOf = new Map<string, RunRecord[]>();
+  for (const run of input.runs) {
+    const parent = run.dispatch?.parentRunId;
+    if (!parent) continue;
+    const list = childrenOf.get(parent);
+    if (list) list.push(run);
+    else childrenOf.set(parent, [run]);
+  }
+  const runTokens = (run: RunRecord | undefined): number => {
+    if (!run) return 0;
+    let total = 0;
+    const seen = new Set<string>();
+    const queue = [run];
+    while (queue.length && seen.size < CHILD_RUN_COMMAND_LIMIT) {
+      const next = queue.shift()!;
+      if (seen.has(next.id)) continue;
+      seen.add(next.id);
+      total += typeof next.tokensUsed === 'number' ? next.tokensUsed : 0;
+      queue.push(...(childrenOf.get(next.id) ?? []));
+    }
+    return total;
+  };
+  const startedAgent = (row: AutomationLogRecord) => Boolean(row.runId && runsById.has(row.runId));
+  const rowTokens = (row: AutomationLogRecord) => (row.runId ? runTokens(runsById.get(row.runId)) : 0);
 
   // Token usage in the last 7 days
   let tokensThisWeek = 0;
-  let runsIn7d = 0;
+  const weekRows: AutomationLogRecord[] = [];
   for (const row of defLogs) {
     const ts = Date.parse(row.ts);
     if (!Number.isFinite(ts) || ts < since7d) continue;
-    runsIn7d += 1;
-    const run = row.runId ? runsById.get(row.runId) : undefined;
-    if (run && typeof run.tokensUsed === 'number') {
-      tokensThisWeek += run.tokensUsed;
-    }
+    weekRows.push(row);
+    tokensThisWeek += rowTokens(row);
   }
+  const runsIn7d = weekRows.length;
 
-  // Last N=10 occurrences for per-run average, nothing-to-do share, and signals
-  const sampled = defLogs.slice(0, HISTORY_SAMPLE_LIMIT);
-  const agentSampled = sampled.filter((row) => row.runId && runsById.has(row.runId));
-  const totalSampledTokens = sampled.reduce((sum, row) => {
-    const run = row.runId ? runsById.get(row.runId) : undefined;
-    return sum + (run?.tokensUsed ?? 0);
-  }, 0);
-  const tokensPerRun = sampled.length ? Math.round(totalSampledTokens / sampled.length) : 0;
-
-  let nothingCount = 0;
-  for (const row of sampled) {
-    const run = row.runId ? runsById.get(row.runId) : undefined;
-    if (runFoundNothing(run, row)) nothingCount += 1;
-  }
-  const nothingShare = sampled.length ? Math.round((nothingCount / sampled.length) * 100) : null;
+  // Per run and the nothing-to-do share read the whole week, like the Runs list: a frequent gate's
+  // newest rows are all quiet checks. A quiet week falls back to the newest occurrences.
+  const windowRows = weekRows.length ? weekRows : defLogs.slice(0, HISTORY_SAMPLE_LIMIT);
+  const agentRows = windowRows.filter(startedAgent);
+  const tokensPerRun = agentRows.length ? Math.round(agentRows.reduce((sum, row) => sum + rowTokens(row), 0) / agentRows.length) : 0;
+  // A gate's agent run started because its script found work: it did something.
+  const quiet = (row: AutomationLogRecord) => row.result === 'nothing-to-do' || (!gated && runFoundNothing(row.runId ? runsById.get(row.runId) : undefined, row));
+  const nothingShare = windowRows.length ? Math.round((windowRows.filter(quiet).length / windowRows.length) * 100) : null;
+  // Signals judge the newest agent runs, not the quiet checks between them.
+  const agentSampled = defLogs.filter(startedAgent).slice(0, HISTORY_SAMPLE_LIMIT);
 
   // Estimate weekly cadence from 14d logs
   const runsIn14d = defLogs.filter((row) => {
@@ -209,7 +230,8 @@ export function computeAutomationCost(input: ComputeAutomationCostInput): Automa
   const perWeek = runsIn7d > 0 ? runsIn7d : Math.round((runsIn14d.length / 2) * 10) / 10;
 
   // Effective weekly tokens (use 7d actual, or project from sampled runs if 7d window is sparse)
-  const effectiveWeeklyTokens = tokensThisWeek > 0 ? tokensThisWeek : Math.round(tokensPerRun * perWeek);
+  const agentShare = windowRows.length ? agentRows.length / windowRows.length : 0;
+  const effectiveWeeklyTokens = tokensThisWeek > 0 ? tokensThisWeek : Math.round(tokensPerRun * agentShare * perWeek);
 
   // Consecutive script failures (after conversion / prepare script; stop at appliedAt so Fix script clears old failures)
   let consecutiveScriptFailures = 0;
@@ -237,7 +259,7 @@ export function computeAutomationCost(input: ComputeAutomationCostInput): Automa
   const isConverted = Boolean(definition.conversion && !definition.conversion.revertedAt);
   let signal: AutomationSavingsSignal | null = null;
 
-  if (!isConverted && effectiveWeeklyTokens >= SIGNAL_MIN_TOKENS_PER_WEEK && sampled.length >= 2) {
+  if (!isConverted && effectiveWeeklyTokens >= SIGNAL_MIN_TOKENS_PER_WEEK && windowRows.length >= 2) {
     const agentRuns14d = runsIn14d.filter((row) => row.runId && runsById.has(row.runId));
     const agentNothing14d = agentRuns14d.filter((row) => runFoundNothing(runsById.get(row.runId!), row)).length;
     const isDismissed = Boolean(dismissedUntil && Date.parse(dismissedUntil) > now);
@@ -258,7 +280,8 @@ export function computeAutomationCost(input: ComputeAutomationCostInput): Automa
 
     // Signal 1: Often idle (>= 50% of sampled runs found nothing to do)
     const agentNothingSampled = agentSampled.filter((row) => runFoundNothing(runsById.get(row.runId!), row)).length;
-    if (agentSampled.length >= 2 && agentNothingSampled / agentSampled.length >= OFTEN_IDLE_MIN_SHARE) {
+    // A gate's script already decided there was work, so its agent runs are never "idle".
+    if (!gated && agentSampled.length >= 2 && agentNothingSampled / agentSampled.length >= OFTEN_IDLE_MIN_SHARE) {
       const suggest = buildSuggest();
       signal = {
         kind: 'often-idle',
@@ -313,11 +336,12 @@ export function computeAutomationCost(input: ComputeAutomationCostInput): Automa
 
     // Signal 4: High cost — expensive enough that a cheaper version is worth asking for even
     // when every run acts (the more specific signals above give a better reason, so they win).
+    // A gate already skips the agent on quiet checks: only an expensive agent run is worth a nudge (prototype r7).
     if (!signal) {
-      if (effectiveWeeklyTokens >= HIGH_COST_MIN_TOKENS_PER_WEEK) {
+      if (!gated && effectiveWeeklyTokens >= HIGH_COST_MIN_TOKENS_PER_WEEK) {
         signal = { kind: 'high-cost', reason: `Uses about ${formatTokenAmount(effectiveWeeklyTokens)} tokens a week.` };
       } else if (tokensPerRun >= HIGH_COST_MIN_TOKENS_PER_RUN) {
-        signal = { kind: 'high-cost', reason: `Uses about ${formatTokenAmount(tokensPerRun)} tokens a run.` };
+        signal = { kind: 'high-cost', reason: `Uses about ${formatTokenAmount(tokensPerRun)} tokens ${gated ? 'each time the agent starts' : 'a run'}.` };
       }
     }
   }
@@ -327,7 +351,7 @@ export function computeAutomationCost(input: ComputeAutomationCostInput): Automa
   const runPoints: AutomationTokenTrendPoint[] = chronological.map((row) => {
     const ts = Date.parse(row.ts);
     const run = row.runId ? runsById.get(row.runId) : undefined;
-    const tokens = row.result === 'nothing-to-do' || row.result === 'script-ok' ? 0 : (run?.tokensUsed ?? 0);
+    const tokens = row.result === 'nothing-to-do' || row.result === 'script-ok' ? 0 : runTokens(run);
     const postConversion = Number.isFinite(appliedAtMs) && Number.isFinite(ts) && ts >= appliedAtMs;
     const failed = row.script?.verdict === 'failed';
     return {
@@ -372,7 +396,8 @@ export function computeAutomationCost(input: ComputeAutomationCostInput): Automa
     tokensThisWeek,
     tokensPerRun,
     nothingShare,
-    runsSampled: sampled.length,
+    runsSampled: Math.min(HISTORY_SAMPLE_LIMIT, windowRows.length),
+    ...(gated ? { perAgentRun: true as const } : {}),
     perWeek,
     signal,
     trend: {

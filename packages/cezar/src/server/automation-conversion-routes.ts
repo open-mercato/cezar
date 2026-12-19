@@ -317,10 +317,14 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       if (subject.kind === 'job') {
         cost = subject.job.cost;
       } else {
-        const logs = project.automationStore.logs({ automationId: id, limit: 100 });
+        // Two weeks uncapped, like the read model: a gate every 5 minutes logs ~2 000 rounds a week.
+        const logs = project.automationStore.logsSince(new Date(Date.now() - 14 * DAY_MS).toISOString())
+          .filter((row) => row.automationId === id)
+          .reverse();
         const runs = project.store.listRuns();
         const commandsByRunId = new Map<string, string[]>();
-        for (const row of logs.slice(0, HISTORY_SAMPLE_LIMIT)) {
+        // The signals read the newest agent runs, not the quiet checks between them.
+        for (const row of logs.filter((r) => r.runId).slice(0, HISTORY_SAMPLE_LIMIT)) {
           if (!row.runId || commandsByRunId.has(row.runId)) continue;
           const { commands: cmds } = collectRunCommands(project.store, row.runId, 200, runs);
           if (cmds.length) commandsByRunId.set(row.runId, cmds);

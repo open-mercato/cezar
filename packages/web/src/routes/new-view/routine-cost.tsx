@@ -1072,9 +1072,12 @@ export function RoutineCostSection({
         ) : null}
         <div className="flex flex-wrap gap-6">
           <CostStat label="Tokens this week" value={`${about}${formatTokensK(cost.tokensThisWeek)}`} />
-          <CostStat label="Per run" value={`${about}${formatTokensK(cost.tokensPerRun)}`} />
+          <CostStat label={cost.perAgentRun ? 'Per agent run' : 'Per run'} value={`${about}${formatTokensK(cost.tokensPerRun)}`} />
           {cost.nothingShare !== null && cost.nothingShare > 0 ? <CostStat label="Found nothing to do" value={`${cost.nothingShare} %`} /> : null}
         </div>
+        {cost.perAgentRun && !isApplied ? (
+          <p data-slot="routine-cost-gate" className="text-xs text-muted-foreground">Its script checks first: quiet checks start no agent and cost nothing.</p>
+        ) : null}
         {isJob ? (
           <p className="text-xs text-muted-foreground">
             The manager’s turns plus the tasks they started{routine.conversion?.estimated ? '; older turns recorded no token count' : ''}.

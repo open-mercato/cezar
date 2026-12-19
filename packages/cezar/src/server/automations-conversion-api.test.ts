@@ -153,6 +153,24 @@ describe('automation API — conversion to script', () => {
     expect(otherTaskUpdate.status).toBe(200);
   });
 
+  it('reads the whole week for Cost, not only the newest 100 log rows', async () => {
+    const server = app();
+    const created = await create(server);
+    const automations = AutomationStore.open(join(root, '.ai/cezar'));
+    const now = Date.now();
+    const run = store.createRun({ title: 'Sample review', workflow: 'quick-task', task: 'prompt', steps: [] });
+    store.updateRun(run.id, { status: 'done', tokensUsed: 120_000 });
+    // The agent run sits behind 150 quiet checks, all within the week.
+    automations.appendLog({ automationId: created.id, revision: created.revision, result: 'launched', runId: run.id, ts: new Date(now - 2 * 24 * 60 * 60_000).toISOString() });
+    for (let i = 150; i > 0; i -= 1) {
+      automations.appendLog({ automationId: created.id, revision: created.revision, result: 'nothing-to-do', ts: new Date(now - i * 5 * 60_000).toISOString() });
+    }
+    const body = (await (await apiRequest(server, `/api/v1/automations/${created.id}/proposal`)).json()) as AutomationProposalResponse;
+    expect(body.cost.tokensThisWeek).toBe(120_000);
+    expect(body.cost.tokensPerRun).toBe(120_000);
+    expect(body.cost.perWeek).toBe(151);
+  });
+
   it('refuses stale baseRevision and secret-named env keys in proposals', async () => {
     const server = app();
     const created = await create(server);

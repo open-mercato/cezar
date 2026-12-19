@@ -180,6 +180,8 @@ export const automationCostSummarySchema = z.object({
   tokensPerRun: z.number().int().min(0),
   nothingShare: z.number().int().min(0).max(100).nullable(),
   runsSampled: z.number().int().min(0),
+  /** A script gate: `tokensPerRun` averages only the runs that started the agent; quiet checks cost nothing. */
+  perAgentRun: z.literal(true).optional(),
   perWeek: z.number().min(0),
   signal: automationSavingsSignalSchema.nullable(),
   trend: z.object({
