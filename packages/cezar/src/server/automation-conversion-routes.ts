@@ -11,8 +11,8 @@ import { isCredentialName } from '../core/secret-redaction.ts';
 import { AutomationConversionStore } from '../automations/conversion-store.ts';
 import { inspectScriptFile, isSafeScriptRelPath } from '../automations/conversion-script-file.ts';
 import {
+  collectRunCommands,
   computeAutomationCost,
-  extractRunCommands,
   HISTORY_SAMPLE_LIMIT,
 } from '../automations/conversion-signals.ts';
 import { buildConverterPrompt, type ConverterRunContext } from '../automations/conversion-prompt.ts';
@@ -20,6 +20,7 @@ import type { AutomationDefinition } from '../automations/types.ts';
 import type { ProjectContext } from './project-context.ts';
 import { AGENT_HEADER, fromAgent, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { jsonZodValidator } from './validators.ts';
+import { loadWorkflows } from '../workflows/load.ts';
 
 export const RUN_HEADER = 'x-cez-run';
 export const CONVERTER_WRITE_REFUSAL =
@@ -79,7 +80,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const commandsByRunId = new Map<string, string[]>();
       for (const row of logs.slice(0, HISTORY_SAMPLE_LIMIT)) {
         if (!row.runId || commandsByRunId.has(row.runId)) continue;
-        const cmds = extractRunCommands(project.store.readEvents(row.runId), 200);
+        const { commands: cmds } = collectRunCommands(project.store, row.runId, 200, runs);
         if (cmds.length) commandsByRunId.set(row.runId, cmds);
       }
 
@@ -164,7 +165,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const runContexts: ConverterRunContext[] = recentLogs.map((row) => {
         const ctx = (row.projectId ? projectContexts.get(row.projectId) : undefined) ?? project;
         const run = row.runId ? ctx.store.getRun(row.runId) : undefined;
-        const commands = row.runId ? extractRunCommands(ctx.store.readEvents(row.runId), 200) : [];
+        const collected = row.runId ? collectRunCommands(ctx.store, row.runId, 200) : undefined;
         return {
           occurrenceAt: row.ts,
           result: row.result,
@@ -174,7 +175,8 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           ...(typeof run?.costUsd === 'number' ? { costUsd: run.costUsd } : {}),
           ...(run?.titleSummary ?? row.reason ? { finalMessage: run?.titleSummary ?? row.reason } : {}),
           ...(run?.diffStat ? { diffStat: `${run.diffStat.files} files (+${run.diffStat.adds} -${run.diffStat.dels})` } : {}),
-          commands,
+          commands: collected?.rootCommands ?? [],
+          ...(collected?.steps.length ? { steps: collected.steps } : {}),
           ...(row.script?.verdict === 'failed' ? { scriptError: row.script.stderrTail ?? row.reason ?? `exit ${row.script.exitCode}` } : {}),
         };
       });
@@ -192,10 +194,19 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         }
       }
 
+      let workflow: { name: string; steps: unknown } | undefined;
+      if (automation.task.workflow) {
+        const found = await loadWorkflows(project.root)
+          .then(({ workflows }) => workflows.find((w) => w.name === automation.task.workflow))
+          .catch(() => undefined);
+        if (found) workflow = { name: found.name, steps: found.steps ?? found.skills ?? [] };
+      }
+
       const prior = conversionStore.getProposal(id);
       const prompt = buildConverterPrompt({
         automationId: id,
         definition: automation,
+        ...(workflow ? { workflow } : {}),
         runs: runContexts,
         stats14d: {
           totalOccurrences: logs14d.length,

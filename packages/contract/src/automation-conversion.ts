@@ -120,7 +120,7 @@ export const automationConversionRecordStoredSchema: z.ZodType<
 > = automationConversionRecordSchema.passthrough();
 
 export const automationSavingsSignalSchema = z.object({
-  kind: z.enum(['often-idle', 'repeated-collection', 'mechanical-outcome']),
+  kind: z.enum(['often-idle', 'repeated-collection', 'mechanical-outcome', 'high-cost']),
   reason: z.string(),
   /** Quiet suggestion line shown on the routine row when costly & repetitive. */
   suggest: z.string().optional(),

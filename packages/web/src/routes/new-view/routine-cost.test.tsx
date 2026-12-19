@@ -60,7 +60,7 @@ function baseCost(overrides: Partial<AutomationProposalResponse['cost']> = {}): 
 }
 
 describe('RoutineCostSection', () => {
-  it('shows only the numbers when no savings signal fires (nothing to optimise)', () => {
+  it('shows the numbers and only a quiet manual Make cheaper link when no signal fires', () => {
     wrap(
       <RoutineCostSection
         routine={makeRoutine()}
@@ -79,8 +79,38 @@ describe('RoutineCostSection', () => {
     )
     expect(screen.getByText('Tokens this week')).toBeTruthy()
     expect(screen.getByText('3 k')).toBeTruthy()
-    expect(screen.queryByText(/Make cheaper/i)).toBeNull()
     expect(screen.queryByText(/Nothing to optimise/i)).toBeNull()
+    const link = screen.getByRole('button', { name: 'Make cheaper…' })
+    expect(link.closest('[data-slot="routine-cost-manual"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="routine-cost-signal"]')).toBeNull()
+    fireEvent.click(link)
+    expect(screen.getByRole('button', { name: 'Start' })).toBeTruthy()
+  })
+
+  it('offers Make cheaper with the high-cost reason for an expensive routine that acts every run', () => {
+    wrap(
+      <RoutineCostSection
+        routine={makeRoutine()}
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Triage new issues."
+        initialData={{
+          proposal: null,
+          analysing: null,
+          scriptFilesStatus: [],
+          cost: baseCost({
+            tokensThisWeek: 220_000_000,
+            tokensPerRun: 2_400_000,
+            nothingShare: 0,
+            signal: { kind: 'high-cost', reason: 'Uses about 220 M tokens a week.' },
+          }),
+          conversion: null,
+          stale: false,
+        }}
+      />,
+    )
+    expect(screen.getByText(/Uses about 220 M tokens a week\./)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Make cheaper…' }).closest('[data-slot="routine-cost-signal"]')).toBeTruthy()
   })
 
   it('shows subtle Make cheaper link and inline confirmation when a savings signal fires', () => {

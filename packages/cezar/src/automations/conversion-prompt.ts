@@ -1,6 +1,6 @@
 import type { AutomationDefinition, AutomationLogRecord } from './types.ts';
 import type { RunRecord } from '../runs/store.ts';
-import { HISTORY_SAMPLE_LIMIT } from './conversion-signals.ts';
+import { HISTORY_SAMPLE_LIMIT, type RunStepCommands } from './conversion-signals.ts';
 
 /**
  * The verbatim converter task instruction (spec § 2) plus the structured routine history
@@ -16,6 +16,8 @@ export interface ConverterRunContext {
   costUsd?: number;
   finalMessage?: string;
   commands: string[];
+  /** Commands of the run's workflow step child runs, by step. */
+  steps?: RunStepCommands[];
   diffStat?: string;
   scriptError?: string;
 }
@@ -35,6 +37,8 @@ export interface BuildConverterPromptInput {
   fixFailures?: boolean;
   /** Optional prior proposal JSON when revising. */
   priorProposalJson?: string;
+  /** The named workflow the routine runs (inline `task.steps` are already in the definition). */
+  workflow?: { name: string; steps: unknown };
   /** Optional manager job context when converting a manager job. */
   managerJob?: {
     managerId: string;
@@ -121,6 +125,12 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
   if (input.revisionNote) {
     extraNotes.push(`**User requested changes to the previous proposal:**\n${input.revisionNote}`);
   }
+  const stepsWorkflow = Boolean(input.workflow || input.definition.task.steps?.length);
+  if (stepsWorkflow) {
+    extraNotes.push(
+      '**Workflow routine.** Each occurrence runs a multi-step workflow; its steps are listed below and every run shows the commands of each step. You cannot edit the steps themselves: a `script` or `gate` runs before the whole workflow (it decides whether the workflow starts and hands it the data), and a `trim` rewrites the task text the steps receive as `{{task}}`. Look for steps that only collect data a script could fetch first.',
+    );
+  }
   if (input.managerJob) {
     extraNotes.push(
       `**Manager job conversion:** This is a manager job (manager \`${input.managerJob.managerId}\`, job \`${input.managerJob.jobId}\`). A \`script\` or \`gate\` result will become a scheduled script routine under the same goal, and the job will be paused on apply. For goal-scoped task reads, scripts may call \`node "$CEZ_BIN" goal tasks ${input.managerJob.goalId ?? '<goalId>'} --since "$CEZ_LAST_RUN_AT" --json\`.`
@@ -139,6 +149,7 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
           ...(r.diffStat ? [`- Diff stat: ${r.diffStat}`] : []),
           ...(r.finalMessage ? [`- Final message: ${r.finalMessage.slice(0, 600)}`] : []),
           ...(r.commands.length ? [`- Commands (${r.commands.length}):\n${r.commands.slice(0, 200).map((c) => `  - \`${c}\``).join('\n')}`] : []),
+          ...(r.steps ?? []).map((st) => `- Step "${st.label}" (run ${st.runId}) commands (${st.commands.length}):\n${st.commands.map((c) => `  - \`${c}\``).join('\n')}`),
         ];
         return lines.join('\n');
       }).join('\n\n')
@@ -179,6 +190,7 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
     '```json',
     JSON.stringify(input.definition, null, 2),
     '```',
+    ...(input.workflow ? ['', `## Workflow "${input.workflow.name}" steps`, '```json', JSON.stringify(input.workflow.steps, null, 2), '```'] : []),
     '',
     '## 14-day stats',
     `- Occurrences: ${input.stats14d.totalOccurrences}`,

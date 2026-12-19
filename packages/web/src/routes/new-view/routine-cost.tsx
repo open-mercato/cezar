@@ -865,15 +865,15 @@ export function RoutineCostSection({
             ) : null}
           </div>
 
-          {/* Only show the Make cheaper line when a savings signal fires; otherwise show ONLY the numbers */}
-          {cost.signal ? (
-            <div data-slot="routine-cost-signal" className="flex flex-col gap-2">
+          {/* A signal names the reason and highlights the link; without one the same link stays
+              one quiet step away, so a proposal is never unreachable. */}
+          <div data-slot={cost.signal ? 'routine-cost-signal' : 'routine-cost-manual'} className="flex flex-col gap-2">
               <p className="text-xs text-muted-foreground">
-                {cost.signal.reason}{' '}
+                {cost.signal ? <>{cost.signal.reason}{' '}</> : null}
                 <button
                   type="button"
                   data-slot="routine-cost-make-cheaper"
-                  className="text-primary hover:underline"
+                  className={cost.signal ? 'text-primary hover:underline' : 'text-muted-foreground hover:text-foreground hover:underline'}
                   onClick={() => setConfirmStart((v) => !v)}
                 >
                   {isPoll ? 'Make the prompt cheaper…' : 'Make cheaper…'}
@@ -893,8 +893,7 @@ export function RoutineCostSection({
                   </button>
                 </div>
               ) : null}
-            </div>
-          ) : null}
+          </div>
         </div>
       )}
     </section>

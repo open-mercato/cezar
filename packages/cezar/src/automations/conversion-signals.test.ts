@@ -6,7 +6,7 @@ import type { AutomationConversionProposal } from '@open-mercato/cezar-contract'
 import type { RunRecord } from '../runs/store.ts';
 import type { AutomationDefinition, AutomationLogRecord } from './types.ts';
 import { AutomationConversionStore } from './conversion-store.ts';
-import { computeAutomationCost, extractRunCommands, SIGNAL_MIN_TOKENS_PER_WEEK } from './conversion-signals.ts';
+import { collectRunCommands, computeAutomationCost, extractRunCommands, SIGNAL_MIN_TOKENS_PER_WEEK } from './conversion-signals.ts';
 import { buildConverterPrompt } from './conversion-prompt.ts';
 import { prepareEnv } from './prepare.ts';
 
@@ -233,6 +233,63 @@ describe('computeAutomationCost', () => {
     const cost2 = computeAutomationCost({ definition: def, logs, runs, commandsByRunId: mechCmds, now, timeZone: 'UTC' });
     expect(cost2.signal?.kind).toBe('mechanical-outcome');
   });
+
+  it('fires a high-cost signal for an expensive routine that acts on every run', () => {
+    const def = baseDefinition({ schedule: { type: 'interval', everyMinutes: 60 } as AutomationDefinition['schedule'] });
+    const runs: RunRecord[] = [];
+    const logs: AutomationLogRecord[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      const ts = new Date(now - (i + 1) * 60 * 60_000).toISOString();
+      runs.push(makeRun(`h${i}`, 2_400_000, `Opened PR ${i}`, ts));
+      logs.push(makeLog(i + 1, ts, `h${i}`));
+    }
+    const cost = computeAutomationCost({ definition: def, logs, runs, commandsByRunId: new Map(), now, timeZone: 'UTC' });
+    expect(cost.nothingShare).toBe(0);
+    expect(cost.signal).toEqual({ kind: 'high-cost', reason: 'Uses about 24 M tokens a week.' });
+
+    // A rarely-run but heavy routine is caught by the per-run bound.
+    const sparse = computeAutomationCost({
+      definition: def,
+      logs: logs.slice(0, 2).map((l, i) => ({ ...l, ts: new Date(now - (i + 8) * 24 * 60 * 60_000).toISOString() })),
+      runs: runs.slice(0, 2).map((r) => ({ ...r, tokensUsed: 400_000 })),
+      now,
+      timeZone: 'UTC',
+    });
+    expect(sparse.signal?.kind).toBe('high-cost');
+    expect(sparse.signal?.reason).toBe('Uses about 400 k tokens a run.');
+  });
+
+  it('collects commands from workflow step child runs so signals 2 and 3 fire', () => {
+    const root = (id: string, ts: string) => makeRun(id, 30_000, `Opened PR ${id}`, ts);
+    const child = (id: string, parent: string, ts: string) =>
+      ({ ...makeRun(id, 0, 'step', ts), title: 'collect', dispatch: { rootRunId: parent, parentRunId: parent, kind: 'implement' } }) as unknown as RunRecord;
+    const ts = ['2026-12-15T03:00:00.000Z', '2026-12-16T03:00:00.000Z', '2026-12-17T03:00:00.000Z'];
+    const runs = ts.flatMap((t, i) => [root(`w${i}`, t), child(`w${i}-a`, `w${i}`, t), child(`w${i}-b`, `w${i}`, t)]);
+    const events = new Map<string, any[]>();
+    for (let i = 0; i < 3; i += 1) {
+      // Root has no tool calls of its own; one child is linked via step-start, one only via dispatch.
+      events.set(`w${i}`, [{ type: 'step-start', stepId: 'gather', name: 'Gather', childRunId: `w${i}-a` }]);
+      events.set(`w${i}-a`, [{ type: 'tool-call', tool: 'Bash', input: { command: 'gh pr list --json number' } }]);
+      events.set(`w${i}-b`, [{ type: 'tool-call', tool: 'Bash', input: { command: 'gh pr comment 1 --body ok' } }]);
+    }
+    const source = { readEvents: (id: string) => events.get(id) ?? [], listRuns: () => runs };
+    const collected = collectRunCommands(source as any, 'w0');
+    expect(collected.rootCommands).toEqual([]);
+    expect(collected.commands).toEqual(['gh pr list --json number', 'gh pr comment 1 --body ok']);
+    expect(collected.steps.map((s) => s.label)).toEqual(['Gather', 'collect']);
+    expect(collectRunCommands(source as any, 'w0', 1).commands).toEqual(['gh pr list --json number']);
+
+    const commandsByRunId = new Map(ts.map((_, i) => [`w${i}`, collectRunCommands(source as any, `w${i}`).commands]));
+    const logs = ts.map((t, i) => makeLog(i + 1, t, `w${i}`));
+    const cost = computeAutomationCost({ definition: baseDefinition(), logs, runs, commandsByRunId, now, timeZone: 'UTC' });
+    expect(cost.signal?.kind).toBe('repeated-collection');
+
+    const mech = new Map(ts.map((_, i) => [`w${i}`, ['custom-sync --apply']]));
+    for (let i = 0; i < 3; i += 1) events.set(`w${i}-a`, [{ type: 'tool-call', tool: 'Bash', input: { command: 'custom-sync --apply' } }]);
+    expect(collectRunCommands(source as any, 'w1').commands[0]).toBe('custom-sync --apply');
+    const cost2 = computeAutomationCost({ definition: baseDefinition(), logs, runs, commandsByRunId: mech, now, timeZone: 'UTC' });
+    expect(cost2.signal?.kind).toBe('mechanical-outcome');
+  });
 });
 
 describe('buildConverterPrompt & prepareEnv', () => {
@@ -246,6 +303,27 @@ describe('buildConverterPrompt & prepareEnv', () => {
     expect(prompt).toContain('You are making a recurring routine cheaper without changing what it does.');
     expect(prompt).toContain('automation propose auto-1 --file proposal.json');
     expect(prompt).toContain('Limited history');
+  });
+
+  it('gives the converter the step workflow and each step run’s commands', () => {
+    const prompt = buildConverterPrompt({
+      automationId: 'auto-1',
+      definition: baseDefinition({ task: { prompt: 'Review open PRs.', workflow: 'review-flow' } }),
+      workflow: { name: 'review-flow', steps: [{ id: 'gather', prompt: 'Collect PRs' }, { id: 'review', prompt: 'Review them' }] },
+      runs: [{
+        occurrenceAt: '2026-12-17T03:00:00.000Z',
+        result: 'launched',
+        runId: 'w1',
+        commands: [],
+        steps: [{ runId: 'w1-a', label: 'Gather', commands: ['gh pr list --json number'] }],
+      }],
+      stats14d: { totalOccurrences: 1, agentRuns: 1, tokensTotal: 2_400_000 },
+    });
+    expect(prompt).toContain('**Workflow routine.**');
+    expect(prompt).toContain('## Workflow "review-flow" steps');
+    expect(prompt).toContain('"id": "gather"');
+    expect(prompt).toContain('- Step "Gather" (run w1-a) commands (1):');
+    expect(prompt).toContain('`gh pr list --json number`');
   });
 
   it('sets CEZ_REPLAY=1 only when replay is true, plus CEZ_API_URL and CEZ_PROJECT_ID', () => {
