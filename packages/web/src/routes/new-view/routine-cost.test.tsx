@@ -131,6 +131,12 @@ describe('RoutineCostSection', () => {
     wrap(view({ tokensThisWeek: 0, tokensPerRun: 0, agentRunsSampled: 0, signal: null }))
     // The stat says so instead of a misleading 0 k.
     expect(screen.getByText('No agent runs yet').previousElementSibling?.textContent).toBe('Per agent run')
+    cleanup()
+
+    // Agent runs exist, but all from before the script: say that instead of "yet".
+    wrap(view({ tokensThisWeek: 0, tokensPerRun: 0, agentRunsSampled: 0, agentRunsBeforeScript: true, signal: null }))
+    expect(screen.getByText('No agent runs since the script was added').previousElementSibling?.textContent).toBe('Per agent run')
+    expect(screen.queryByText('No agent runs yet')).toBeNull()
   })
 
   it('opens the confirm from the Optimize usage menu request with no signal', () => {

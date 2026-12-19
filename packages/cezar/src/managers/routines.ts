@@ -41,7 +41,7 @@ import {
 } from '../automations/types.ts';
 import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
 import { computeAutomationCost, computeManagerJobCost } from '../automations/conversion-signals.ts';
-import { foldRepeatDuplicates, logRoundKind } from '../automations/log-outcome.ts';
+import { foldRepeatDuplicates, logRoundKind, runBelongsElsewhere } from '../automations/log-outcome.ts';
 import { inspectScriptFile } from '../automations/conversion-script-file.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import { jobIsScheduled, scheduledJobBase, scheduledJobDueAt } from './job-schedule.ts';
@@ -754,8 +754,8 @@ export function buildWorkspaceRoutines(params: {
         const elsewhere = log.projectId && log.projectId !== project.projectId ? log.projectId : undefined;
         const ownRuns = elsewhere ? runsOf(elsewhere) : runById;
         const run = log.runId ? ownRuns.get(log.runId) : undefined;
-        const origin = run?.automation ?? run?.automationTracker ?? run?.automationTrigger;
-        if (findAutomationRun && origin && (origin.automationId !== def.id || (log.receiptId && origin.receiptId !== log.receiptId))) continue;
+        const elsewhereRun = runBelongsElsewhere(log, run, def.id);
+        if (findAutomationRun && elsewhereRun) continue;
         const external = !run && !elsewhere && log.runId && log.receiptId ? findAutomationRun?.(project.projectId, log) : undefined;
         const mapped = mapAutomationLogToRoutineRun(
           log,
@@ -770,7 +770,7 @@ export function buildWorkspaceRoutines(params: {
           if (latestEnabledOnly) break;
         }
         if (!log.runId || seenTasks.has(log.runId) || !['launched', 'manual', 'catch-up'].includes(log.result)) continue;
-        if (origin && (origin.automationId !== def.id || (log.receiptId && origin.receiptId !== log.receiptId))) continue;
+        if (elsewhereRun) continue;
         seenTasks.add(log.runId);
         addWeeklyResults(results, ownRuns, log.runId, nowMs);
       }
@@ -782,6 +782,8 @@ export function buildWorkspaceRoutines(params: {
         definition: def,
         logs: rawLogs,
         runs: project.runs,
+        // A multi-project routine's tasks run in the projects it covers (spec 2026-12-16 § 5).
+        runsInProject: (projectId) => projects.find((other) => other.projectId === projectId)?.runs,
         now: nowMs,
         timeZone: localTimeZone(),
         dismissedUntil: convSnap.dismissedUntil[def.id],
