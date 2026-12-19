@@ -14,6 +14,7 @@ import { resolveKimiExecutable } from './kimi-runner.ts';
 import { ghEnv } from './gh-env.ts';
 import { isMacOsQuarantined, macOsQuarantineHint } from './macos-quarantine.ts';
 import { spawnableCommand } from './windows-shim.ts';
+import { probePiSessionIdFlag } from './pi-runner.ts';
 
 /** Quarantined answers are never reused: the xattr check is memoized and spawns nothing, and an
  *  approval in Gatekeeper should show on the next health tick (#2801, #2849). */
@@ -273,6 +274,8 @@ async function probePi(): Promise<BackendCheck> {
   if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
+    // Warms the runner's flag cache so the first session does not start cold (#2556); not awaited.
+    void probePiSessionIdFlag(bin, process.env);
     return {
       name: 'pi',
       available: true,

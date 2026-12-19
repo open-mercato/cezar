@@ -1,4 +1,4 @@
-import { spawn as nodeSpawn, spawnSync } from './process-launch.ts';
+import { execFile, spawn as nodeSpawn } from './process-launch.ts';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { disclaimedCommand } from './disclaim-spawn.ts';
 import { spawnableCommand } from './windows-shim.ts';
@@ -333,23 +333,41 @@ export function buildPiArgs(spec: AgentRunSpec, caps: PiCaps = { sessionIdFlag: 
 }
 
 const sessionIdSupport = new Map<string, boolean>();
+const sessionIdProbes = new Map<string, Promise<void>>();
 
-/** Probes `pi --help` once per binary per process; any doubt assumes the current flag. */
+/**
+ * Never blocks (#2556). Unprobed answers false: no flag / `--session` works on old and new pi,
+ * while old pi rejects `--session-id`. The probe it starts serves the next session.
+ */
 export function piSupportsSessionId(bin: string, env: NodeJS.ProcessEnv): boolean {
   if (process.env.CEZ_DRY_RUN === '1') return true;
   const cached = sessionIdSupport.get(bin);
-  if (cached !== undefined) return cached;
-  let supported = true;
-  try {
-    const [file, argv] = spawnableCommand(bin, ['--help'], { env });
-    const out = spawnSync(file, argv, { env, encoding: 'utf8', timeout: 5000, input: '', windowsHide: true });
-    const text = `${out.stdout ?? ''}${out.stderr ?? ''}`;
-    if (out.status === 0 && text.includes('--session')) supported = text.includes('--session-id');
-  } catch {
-    /* keep the default */
+  if (cached === undefined) void probePiSessionIdFlag(bin, env);
+  return cached ?? false;
+}
+
+/** Runs `pi --help` once per binary; only a readable answer is cached. Never rejects. */
+export function probePiSessionIdFlag(bin: string, env: NodeJS.ProcessEnv): Promise<void> {
+  if (process.env.CEZ_DRY_RUN === '1' || sessionIdSupport.has(bin)) return Promise.resolve();
+  let probe = sessionIdProbes.get(bin);
+  if (!probe) {
+    probe = new Promise<void>((resolve) => {
+      try {
+        const [file, argv] = spawnableCommand(bin, ['--help'], { env });
+        const child = execFile(file, argv, { env, encoding: 'utf8', timeout: 5000, windowsHide: true }, (error, stdout, stderr) => {
+          const text = `${stdout}${stderr}`;
+          if (!error && text.includes('--session')) sessionIdSupport.set(bin, text.includes('--session-id'));
+          resolve();
+        });
+        child.stdin?.on('error', () => {});
+        child.stdin?.end();
+      } catch {
+        resolve();
+      }
+    }).finally(() => sessionIdProbes.delete(bin));
+    sessionIdProbes.set(bin, probe);
   }
-  sessionIdSupport.set(bin, supported);
-  return supported;
+  return probe;
 }
 
 function piTools(tools: string[], bashAllowlist?: string[]): string[] {
