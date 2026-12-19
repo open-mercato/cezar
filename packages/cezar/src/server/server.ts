@@ -133,7 +133,7 @@ import { createQuestionInbox } from '../questions/inbox.ts';
 import { questionsTopic } from '../questions/topic.ts';
 import type { QuestionProvider } from '../questions/types.ts';
 import type { GithubLoginState, InitProjectGitResponse, PublishProjectGithubResponse, RepoSuggestionsResponse } from '@open-mercato/cezar-contract';
-import { publishProjectGithubInputSchema } from '@open-mercato/cezar-contract';
+import { jobConversionId, publishProjectGithubInputSchema } from '@open-mercato/cezar-contract';
 import { automationReportSchema, setAutomationReportInputSchema, automationsExportQuerySchema, automationImportPreviewInputSchema, automationImportInputSchema, configBundleExportQuerySchema, configBundlePreviewInputSchema, configBundleImportInputSchema, type SecretEntry } from '@open-mercato/cezar-contract';
 import { deleteRunLayouts, readRunLayouts, writeRunLayouts } from '../runs/layouts.ts';
 import { discoverCommands, installCommand } from './terminal/commands.ts';
@@ -162,7 +162,7 @@ import { routineIdOf, type CombineGoalRoutinesInput, type CombineGoalRoutinesRes
 import { AGENT_HEADER, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import type { ConverterRunContext } from '../automations/conversion-prompt.ts';
 import { automationConversionRoutes, type AutomationConversionApp, CONVERTER_WRITE_REFUSAL, isConverterRequest, RUN_HEADER } from './automation-conversion-routes.ts';
-import { AutomationConversionStore } from '../automations/conversion-store.ts';
+import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
 import { applyConfigBundle, buildConfigBundle, planConfigBundle, projectRemote, type BundleEnv } from '../transfer/config-bundle.ts';
 import { automationEditableSchema, automationInputIssue, automationKindIssue, oncePassedIssue, prepareIssue, type AutomationEditableBody } from '../automations/validate-input.ts';
 import { AutomationLaunchOutcome, launchAutomationRun, launchScheduledRun, launchTrackerAutomationRun, rebaselineIdleAutomations, reconcileAutomationReceipts, validateAutomationPrompt, type ResolveAutomationAgent } from '../automations/task-template.ts';
@@ -11135,11 +11135,29 @@ export function createAppParts(deps: ServerDeps) {
     await next();
   };
   const MANAGER_NOT_FOUND = { error: 'manager not found' } as const;
+  /** A deleted job's conversion state lives in its host project only; drop it with the host claim. */
+  const forgetJobConversions = async (managerId: string, jobIds: readonly string[]): Promise<void> => {
+    const hosts = new JobConversionHosts();
+    for (const jobId of jobIds) {
+      const id = jobConversionId(managerId, jobId);
+      const host = hosts.get(id);
+      if (!host) continue;
+      const ctx = host === bootContext.id ? bootContext : await automationContextById(host).catch(() => undefined);
+      if (ctx) new AutomationConversionStore(ctx.automationStore.dataDir).deleteForAutomation(id);
+      hosts.release(id);
+    }
+  };
+  const removeManagerWithJobs = async (id: string, opts?: Parameters<typeof managerEngine.remove>[1]) => {
+    const jobIds = managerStore.get(id)?.jobs.map((job) => job.id) ?? [];
+    const removed = await managerEngine.remove(id, opts);
+    if (removed) await forgetJobConversions(id, jobIds).catch(() => {});
+    return removed;
+  };
 
   const workspaceReorg = new WorkspaceReorg({
     managerStore,
     goalsStore,
-    removeManager: (id) => managerEngine.remove(id),
+    removeManager: (id) => removeManagerWithJobs(id),
     connectedProjectIds: async (manager) => {
       const all = await workspaceProjectSources();
       return (manager.projects === 'all' ? all : all.filter((s) => manager.projects.includes(s.id)))
@@ -11215,7 +11233,7 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(body);
     })
     .delete('/workspace/managers/:id', paramZodValidator(managerIdParamSchema), async (c) =>
-      (await managerEngine.remove(c.req.valid('param').id, { sid: deviceSid(c.req.header('x-cezar-sid')) })) ? c.json({ ok: true as const }) : c.json(MANAGER_NOT_FOUND, 404))
+      (await removeManagerWithJobs(c.req.valid('param').id, { sid: deviceSid(c.req.header('x-cezar-sid')) })) ? c.json({ ok: true as const }) : c.json(MANAGER_NOT_FOUND, 404))
     .get('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), queryZodValidator(managerMessagesQuerySchema), async (c) => {
       const { id } = c.req.valid('param');
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
@@ -11437,6 +11455,7 @@ export function createAppParts(deps: ServerDeps) {
     .delete('/workspace/managers/:id/jobs/:jobId', paramZodValidator(managerJobParamSchema), async (c) => {
       const { id, jobId } = c.req.valid('param');
       const removed = await managerEngine.removeJob(id, jobId);
+      if (!('error' in removed)) await forgetJobConversions(id, [jobId]).catch(() => {});
       return 'error' in removed ? c.json({ error: removed.error }, removed.status) : c.json(removed);
     });
 

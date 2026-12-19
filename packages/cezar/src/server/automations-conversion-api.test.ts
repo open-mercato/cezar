@@ -774,6 +774,47 @@ describe('automation API — conversion to script', () => {
       expect((await revisionOf(app)).proposal).toBeNull();
     });
 
+    it('refuses a trim revert over a later prompt edit, and a revert answers the restored revision', async () => {
+      const managers = seed();
+      const app = server();
+      const trim = (revision: number) => sampleProposal(jobId, revision, { choice: 'trim', change: { prompt: 'One line per release.' } });
+      const { converter } = await startAndPropose(app);
+      expect((await apiRequest(app, `${base}/proposal`, json(trim(jobRevision({ prompt: 'Summarise new releases.', everyMinutes: 240 })), 'PUT', converter))).status).toBe(200);
+      expect((await apiRequest(app, `${base}/proposal/apply`, json({}))).status).toBe(200);
+      managers.update('m1', (m) => ({ ...m, jobs: m.jobs.map((j) => ({ ...j, prompt: 'Edited after the trim.' })) }));
+      expect((await apiRequest(app, `${base}/revert`, json({}))).status).toBe(409);
+      expect(managers.get('m1')?.jobs[0]?.prompt).toBe('Edited after the trim.');
+
+      managers.update('m1', (m) => ({ ...m, jobs: m.jobs.map((j) => ({ ...j, prompt: 'One line per release.' })) }));
+      const reverted = await apiRequest(app, `${base}/revert`, json({}));
+      expect(reverted.status).toBe(200);
+      const { automation } = (await reverted.json()) as { automation: { revision: number } };
+      expect(automation.revision).toBe(jobRevision({ prompt: 'Summarise new releases.', everyMinutes: 240 }));
+      expect(managers.get('m1')?.jobs[0]?.prompt).toBe('Summarise new releases.');
+    });
+
+    it('lets a host the job no longer connects read and drop its proposal, but not start or apply', async () => {
+      seed();
+      const app = server();
+      await startAndPropose(app);
+      seed({ projects: ['another-project'] });
+      expect((await apiRequest(app, `${base}/proposal`)).status).toBe(200);
+      expect((await apiRequest(app, `${base}/convert`, json({}))).status).toBe(404);
+      expect((await apiRequest(app, `${base}/proposal/apply`, json({}))).status).toBe(404);
+      expect((await apiRequest(app, `${base}/conversion/dismiss-suggestion`, json({}))).status).toBe(404);
+      expect((await apiRequest(app, `${base}/proposal`, json({}, 'DELETE'))).status).toBe(200);
+    });
+
+    it('drops the conversion state and host claim when the job is deleted', async () => {
+      seed();
+      const app = server();
+      await startAndPropose(app);
+      expect(new JobConversionHosts().get(jobId)).toBeTruthy();
+      expect((await apiRequest(app, '/api/v1/workspace/managers/m1/jobs/j1', { method: 'DELETE' })).status).toBe(200);
+      expect(new JobConversionHosts().get(jobId)).toBeUndefined();
+      expect(new AutomationConversionStore(join(root, '.ai/cezar')).getProposal(jobId)).toBeNull();
+    });
+
     it('reverts the replacement routine too when the job side starts it', async () => {
       const managers = seed();
       const app = server();

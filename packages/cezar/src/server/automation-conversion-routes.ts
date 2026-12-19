@@ -224,7 +224,9 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
   // Starts awaiting their run, so a double click cannot start two converters before either is recorded.
   const starting = new Set<string>();
   /** An automation, or a job asked for through its host project (review of #2982, item 1). */
-  const subjectOf = async (project: ProjectContext, id: string): Promise<SubjectResult> => {
+  /** `keepDisconnectedHost`: a host the manager no longer connects may still read and revert what it holds,
+   *  but starts, proposals, applies and dismissals need a project the job is connected to. */
+  const subjectOf = async (project: ProjectContext, id: string, { keepDisconnectedHost = false } = {}): Promise<SubjectResult> => {
     const jobRef = parseJobConversionId(id);
     if (!jobRef) {
       const automation = project.automationStore.get(id);
@@ -249,8 +251,9 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
     if (hostProjectId && hostProjectId !== project.id) {
       return { refused: `This job's optimization lives in project ${hostProjectId}; open it there.`, status: 409 };
     }
-    // Before a first start any connected project may host it; a disconnected one never.
-    if (!hostProjectId && job.connectedProjects !== 'all' && !job.connectedProjects.includes(project.id)) {
+    // Any connected project may host it before a first start; a disconnected one never acts on it.
+    const connected = job.connectedProjects === 'all' || job.connectedProjects.includes(project.id);
+    if (!connected && !(keepDisconnectedHost && hostProjectId === project.id)) {
       return { refused: 'not found', status: 404 };
     }
     return { kind: 'job', automation: jobDefinition(id, job), job, hostProjectId };
@@ -300,7 +303,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
     .get('/automations/:id/proposal', async (c) => {
       const project = c.get('project');
       const id = c.req.param('id');
-      const subject = await subjectOf(project, id);
+      const subject = await subjectOf(project, id, { keepDisconnectedHost: true });
       if ('refused' in subject) return c.json({ error: subject.refused }, subject.status);
       const { automation } = subject;
 
@@ -584,7 +587,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
     .delete('/automations/:id/proposal', async (c) => {
       const project = c.get('project');
       const id = c.req.param('id');
-      const subject = await subjectOf(project, id);
+      const subject = await subjectOf(project, id, { keepDisconnectedHost: true });
       if ('refused' in subject) return c.json({ error: subject.refused }, subject.status);
       const { automation } = subject;
 
@@ -766,7 +769,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       }
 
       const id = c.req.param('id');
-      const subject = await subjectOf(project, id);
+      const subject = await subjectOf(project, id, { keepDisconnectedHost: true });
       if ('refused' in subject) return c.json({ error: subject.refused }, subject.status);
       const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
       if (subject.kind === 'job') {
@@ -782,11 +785,16 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           if (record.previous.replacedJob?.enabled !== false) await deps.resumeManagerJob?.(job.managerId, job.jobId);
           conversionStore.setJobConversion(id, { ...record, revertedAt: new Date().toISOString() });
         } else {
+          // A prompt edited after the trim would be lost: refuse, as an automation's stale apply does.
+          if (subject.automation.revision !== record.appliedRevision) {
+            return c.json({ error: 'The job changed since this optimization was applied. Edit it by hand instead.' }, 409);
+          }
           await deps.setManagerJobPrompt?.(job.managerId, job.jobId, record.previous.prompt);
           conversionStore.setJobConversion(id, { ...record, revertedAt: new Date().toISOString() });
         }
-        deps.onAutomationChanged(project, id, subject.automation.revision);
-        return c.json({ automation: subject.automation });
+        const restored = record.replacedBy ? subject.automation : jobDefinition(id, { ...job, prompt: record.previous.prompt });
+        deps.onAutomationChanged(project, id, restored.revision);
+        return c.json({ automation: restored });
       }
       const reverted = await revertAutomation(project, subject.automation, conversionStore);
       if (typeof reverted === 'string') return c.json({ error: reverted }, 409);
