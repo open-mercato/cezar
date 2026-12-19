@@ -18,6 +18,32 @@ export const AUTOMATION_CONVERSION_CHOICE_LABELS: Record<AutomationConversionCho
   keep: 'Keep as is',
 };
 
+/** The converter's steps, reported live with `cez automation progress <id> <n>` (1-based). */
+export const AUTOMATION_CONVERTER_STEPS = [
+  'Reading the definition and the last runs',
+  'Finding the commands every run repeated',
+  'Separating judgement from mechanical work',
+  'Writing the cheaper version',
+  'Predicting each past run',
+  'Estimating tokens',
+] as const;
+
+/** What one converter task costs: a fixed part plus reading each sampled run. */
+export function converterTokenEstimate(runsSampled: number): number {
+  return 18_000 + 4_000 * Math.min(10, Math.max(0, runsSampled));
+}
+
+/** A manager job converts through the same routes under this id, hosted by one of its projects. */
+export const JOB_CONVERSION_PREFIX = 'job~';
+export function jobConversionId(managerId: string, jobId: string): string {
+  return `${JOB_CONVERSION_PREFIX}${managerId}~${jobId}`;
+}
+export function parseJobConversionId(id: string): { managerId: string; jobId: string } | null {
+  if (!id.startsWith(JOB_CONVERSION_PREFIX)) return null;
+  const [managerId, jobId, ...rest] = id.slice(JOB_CONVERSION_PREFIX.length).split('~');
+  return managerId && jobId && rest.length === 0 ? { managerId, jobId } : null;
+}
+
 export const automationConversionReplayItemSchema = z.object({
   occurrenceAt: z.string(),
   runId: z.string().optional(),
@@ -174,6 +200,10 @@ export const routineConversionSummarySchema = z.object({
   pctSaved: z.number().int().optional(),
   converterRunId: z.string().optional(),
   converterProjectId: z.string().optional(),
+  /** The converter's current step (1-based) while analysing. */
+  converterStep: z.number().int().min(1).max(6).optional(),
+  /** A manager job's conversion lives in this project (its routes take `jobConversionId`). */
+  hostProjectId: z.string().optional(),
   scriptFile: z.string().optional(),
   appliedChoice: automationConversionChoiceSchema.optional(),
   appliedAt: z.string().optional(),
@@ -206,13 +236,36 @@ export const automationProposalResponseSchema = z.object({
     startedAt: z.string().optional(),
     branch: z.string().optional(),
     status: z.string().optional(),
+    /** 1-based step the converter last reported; absent until it reports one. */
+    step: z.number().int().min(1).max(6).optional(),
+    tokensUsed: z.number().int().min(0).optional(),
   }).nullable(),
+  /** About what one converter task costs, once. */
+  converterEstimate: z.number().int().min(0),
+  /** Set when the id names a manager job. */
+  job: z.object({
+    managerId: z.string(),
+    jobId: z.string(),
+    goalId: z.string().nullable(),
+    /** The scheduled routine a script or gate apply created in place of the job. */
+    replacedBy: z.object({ projectId: z.string(), automationId: z.string() }).optional(),
+  }).optional(),
   scriptFilesStatus: z.array(automationConversionScriptFileStatusSchema),
   cost: automationCostSummarySchema,
   conversion: automationConversionRecordSchema.nullable(),
   stale: z.boolean(),
 });
 export type AutomationProposalResponse = z.infer<typeof automationProposalResponseSchema>;
+
+export const automationConversionProgressInputSchema = z.object({
+  step: z.number().int().min(1).max(6),
+});
+export type AutomationConversionProgressInput = z.infer<typeof automationConversionProgressInputSchema>;
+
+export const automationConversionProgressResponseSchema = z.object({
+  step: z.number().int().min(1).max(6),
+});
+export type AutomationConversionProgressResponse = z.infer<typeof automationConversionProgressResponseSchema>;
 
 export const automationProposalApplyInputSchema = z.object({
   baseRevision: z.number().int().positive().optional(),

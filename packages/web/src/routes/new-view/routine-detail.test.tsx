@@ -14,7 +14,7 @@ import { RoutineSheet, RoutineWhen } from './routine-detail'
 import type { Attention } from './routines-model'
 import { RoutinesPage } from './routines-page'
 import { GoalRoutineSidecard, goalRoutineHref } from './goal/goal-routines'
-import { projectWorkflows, readRoutineAutomation, routineFromReadModel, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
+import { fetchAutomationProposal, projectWorkflows, readRoutineAutomation, routineFromReadModel, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
 
 vi.mock('@open-mercato/cezar-api-client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@open-mercato/cezar-api-client')>()
@@ -35,6 +35,8 @@ vi.mock('@/api/queries', async (importOriginal) => ({ ...(await importOriginal<o
 vi.mock('./routines-source', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readRoutineAutomation: vi.fn(),
+  // Pending unless a case answers it: the Cost section stays out of the other cases' way.
+  fetchAutomationProposal: vi.fn(() => new Promise(() => {})),
   useRoutineActions: vi.fn(),
   useWorkspaceRoutines: vi.fn(),
   projectWorkflows: vi.fn(async () => ({
@@ -863,13 +865,19 @@ describe('routine action editor navigation', () => {
       source: { kind: 'manager-job', managerId: 'm1', jobId: 'j1' },
       trigger: { kind: 'interval', everyMinutes: 240, label: 'every 4 hours' },
       target: { kind: 'ask-manager', prompt: 'check my PRs' },
-      conversion: { status: 'idle', tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, signal: null },
+      conversion: { status: 'idle', hostProjectId: 'proj-1', tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, signal: null },
+    })
+    vi.mocked(fetchAutomationProposal).mockResolvedValue({
+      proposal: null, analysing: null, scriptFilesStatus: [], conversion: null, stale: false, converterEstimate: 26_000,
+      cost: { tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, runsSampled: 6, perWeek: 42, signal: null, trend: { weeks: [], runs: [] }, consecutiveScriptFailures: 0 },
+      job: { managerId: 'm1', jobId: 'j1', goalId: null },
     })
     renderPage([costly], mockActions(), false, '?routine=job:j1&tab=all&action=optimize')
     const sheet = screen.getByRole('dialog')
-    expect(within(sheet).queryByRole('button', { name: 'Ask' })).toBeNull()
+    expect(within(sheet).queryByRole('button', { name: 'Start' })).toBeNull()
     fireEvent.click(screen.getByTestId('switch-location'))
-    expect(await within(sheet).findByRole('button', { name: 'Ask' })).toBeTruthy()
+    expect(await within(sheet).findByRole('button', { name: 'Start' })).toBeTruthy()
+    expect(vi.mocked(fetchAutomationProposal)).toHaveBeenCalledWith('proj-1', 'job~m1~j1', expect.anything())
     await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('action='))
     expect(screen.getByRole('dialog')).toBe(sheet)
   })

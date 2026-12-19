@@ -105,8 +105,12 @@ expression, an unknown flag, or a list that runs more often than every 5 minutes
 
 - Automation-to-script conversion (additive): `GET/PUT/DELETE /api/v1/automations/:id/proposal`,
   `POST /api/v1/automations/:id/convert`, `POST /api/v1/automations/:id/proposal/apply`,
-  `POST /api/v1/automations/:id/revert`, and `POST /api/v1/automations/:id/conversion/dismiss-suggestion`
-  (plus their `/api/v1/p/:projectId` aliases). `POST /api/v1/automations/prepare/try` accepts optional
+  `POST /api/v1/automations/:id/revert`, `POST /api/v1/automations/:id/conversion/dismiss-suggestion`,
+  and `POST /api/v1/automations/:id/proposal/progress` (the converter's live step, 1–6, and the only
+  write besides `PUT …/proposal` a converter run may make), plus their `/api/v1/p/:projectId` aliases.
+  The same routes take a manager job as `job~<managerId>~<jobId>`, hosted by one of its projects;
+  the proposal response adds `converterEstimate`, `analysing.step`/`tokensUsed` and `job`. CLI, additive:
+  `cez automation progress <id> <step>`. `POST /api/v1/automations/prepare/try` accepts optional
   `occurrenceAt`, `lastRunAt`, `lastWorkAt`, and `replay` (setting `CEZ_REPLAY=1` only when true).
   Definitions optionally store `conversion` (under `action` when `prepare` is present, top-level
   otherwise); proposals live in `.ai/cezar/automation-proposals.json` (gitignored, never required).

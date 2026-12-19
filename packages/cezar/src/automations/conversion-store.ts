@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import {
   automationConversionProposalSchema,
+  automationConversionRecordSchema,
+  JOB_CONVERSION_PREFIX,
   type AutomationConversionProposal,
 } from '@open-mercato/cezar-contract';
 
@@ -20,6 +22,8 @@ const activeConverterSchema = z.object({
   startedAt: z.string(),
   branch: z.string().optional(),
   note: z.string().optional(),
+  /** Last step the converter reported (1-based). */
+  step: z.number().int().min(1).max(6).optional(),
 });
 export type ActiveConverterInfo = z.infer<typeof activeConverterSchema>;
 
@@ -29,7 +33,12 @@ const proposalsFileSchema = z.object({
   activeConverters: z.record(z.string(), activeConverterSchema).default({}),
   /** ISO timestamp until which the quiet suggestion line is hidden (30d on dismiss, 90d on keep). */
   dismissedUntil: z.record(z.string(), z.string()).default({}),
+  /** A manager job has no definition to carry its conversion record, so it lives here. */
+  jobConversions: z.record(z.string(), automationConversionRecordSchema.extend({
+    replacedBy: z.object({ projectId: z.string(), automationId: z.string() }).optional(),
+  })).default({}),
 });
+export type JobConversionRecord = ProposalsFile['jobConversions'][string];
 type ProposalsFile = z.infer<typeof proposalsFileSchema>;
 
 const emptyFile = (): ProposalsFile => ({
@@ -37,6 +46,7 @@ const emptyFile = (): ProposalsFile => ({
   proposals: {},
   activeConverters: {},
   dismissedUntil: {},
+  jobConversions: {},
 });
 
 export class AutomationConversionStore {
@@ -98,6 +108,26 @@ export class AutomationConversionStore {
     this.write(data);
   }
 
+  /** Records the converter's step; false when `runId` is not the active converter. */
+  setConverterStep(automationId: string, runId: string, step: number): boolean {
+    const data = this.read();
+    const active = data.activeConverters[automationId];
+    if (!active || active.runId !== runId) return false;
+    data.activeConverters[automationId] = { ...active, step: Math.max(active.step ?? 0, step) };
+    this.write(data);
+    return true;
+  }
+
+  getJobConversion(id: string): JobConversionRecord | null {
+    return this.read().jobConversions[id] ?? null;
+  }
+
+  setJobConversion(id: string, record: JobConversionRecord): void {
+    const data = this.read();
+    data.jobConversions[id] = record;
+    this.write(data);
+  }
+
   clearActiveConverter(automationId: string): void {
     const data = this.read();
     if (!Object.hasOwn(data.activeConverters, automationId)) return;
@@ -140,15 +170,16 @@ export class AutomationConversionStore {
   /** Drop proposals for automations that no longer exist. */
   pruneMissingAutomations(validIds: ReadonlySet<string>): void {
     const data = this.read();
+    const known = (id: string) => validIds.has(id) || id.startsWith(JOB_CONVERSION_PREFIX);
     let changed = false;
     for (const id of Object.keys(data.proposals)) {
-      if (!validIds.has(id)) { delete data.proposals[id]; changed = true; }
+      if (!known(id)) { delete data.proposals[id]; changed = true; }
     }
     for (const id of Object.keys(data.activeConverters)) {
-      if (!validIds.has(id)) { delete data.activeConverters[id]; changed = true; }
+      if (!known(id)) { delete data.activeConverters[id]; changed = true; }
     }
     for (const id of Object.keys(data.dismissedUntil)) {
-      if (!validIds.has(id)) { delete data.dismissedUntil[id]; changed = true; }
+      if (!known(id)) { delete data.dismissedUntil[id]; changed = true; }
     }
     if (changed) this.write(data);
   }

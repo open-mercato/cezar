@@ -5,8 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AutomationProposalResponse } from '@open-mercato/cezar-api-client'
 
 import * as routinesSource from './routines-source'
-import * as goalsApi from '@/api/goals'
-import { ManagerJobCostSection, managerJobOptimizeAsk, RoutineCostSection } from './routine-cost'
+import { RoutineCostSection } from './routine-cost'
 import { attentionOf, needItems } from './routines-model'
 import type { Routine } from './routines-source'
 
@@ -75,6 +74,7 @@ describe('RoutineCostSection', () => {
           cost: baseCost({ tokensThisWeek: 3_000, tokensPerRun: 1_000, nothingShare: 0, signal: null }),
           conversion: null,
           stale: false,
+          converterEstimate: 58_000,
         }}
       />,
     )
@@ -100,6 +100,7 @@ describe('RoutineCostSection', () => {
           cost: baseCost({ tokensThisWeek: 3_000, tokensPerRun: 1_000, nothingShare: 0, signal: null }),
           conversion: null,
           stale: false,
+          converterEstimate: 58_000,
         }}
       />,
     )
@@ -113,8 +114,8 @@ describe('RoutineCostSection', () => {
     const scroll = vi.fn()
     Element.prototype.scrollIntoView = scroll
     const response = (extra: Partial<AutomationProposalResponse>): AutomationProposalResponse => ({
-      proposal: null, analysing: null, scriptFilesStatus: [], cost: baseCost(), conversion: null, stale: false, ...extra,
-    })
+      proposal: null, analysing: null, scriptFilesStatus: [], cost: baseCost(), conversion: null, stale: false, converterEstimate: 58_000, ...extra,
+    }) as AutomationProposalResponse
     const section = (data: AutomationProposalResponse, request: number) => (
       <RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts currentPrompt="Run checks." initialData={data} requestConfirm={request} />
     )
@@ -164,6 +165,7 @@ describe('RoutineCostSection', () => {
           }),
           conversion: null,
           stale: false,
+          converterEstimate: 58_000,
         }}
       />,
     )
@@ -187,6 +189,7 @@ describe('RoutineCostSection', () => {
           }),
           conversion: null,
           stale: false,
+          converterEstimate: 58_000,
         }}
       />,
     )
@@ -244,6 +247,7 @@ describe('RoutineCostSection', () => {
           cost: baseCost(),
           conversion: null,
           stale: false,
+          converterEstimate: 58_000,
         }}
       />,
     )
@@ -299,6 +303,7 @@ describe('RoutineCostSection', () => {
             proposalRunId: 'conv-1',
           },
           stale: false,
+          converterEstimate: 58_000,
         }}
       />,
     )
@@ -317,6 +322,7 @@ describe('RoutineCostSection', () => {
       cost: baseCost(),
       conversion: { previous: { prompt: 'Original prompt' }, appliedAt: '2026-12-14T00:00:00.000Z', appliedRevision: 2, choice, proposalRunId: 'conv-1' },
       stale: false,
+      converterEstimate: 58_000,
     })
     const { unmount } = wrap(
       <RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts={false} currentPrompt="Short prompt" initialData={applied('trim')} />,
@@ -360,11 +366,11 @@ describe('RoutineCostSection', () => {
       [withFailing.id, attentionOf(withFailing, [])],
     ])
     const items = needItems([withProposal, withFailing], map, [])
-    expect(items).toEqual(['Optimization ready · ~75 % fewer tokens', 'Script failing'])
+    expect(items).toEqual(['Cheaper version ready · ~75 % fewer tokens', 'Script failing'])
   })
 })
 
-describe('ManagerJobCostSection', () => {
+describe('RoutineCostSection for a manager job', () => {
   const jobRoutine = (conversion: Routine['conversion']): Routine => makeRoutine({
     id: 'job:job-1',
     title: 'Daily PR review',
@@ -372,47 +378,71 @@ describe('ManagerJobCostSection', () => {
     what: { kind: 'ask', prompt: 'Review open PRs.' } as Routine['what'],
     ...(conversion ? { conversion } : {}),
   })
+  const jobData = (extra: Partial<AutomationProposalResponse> = {}): AutomationProposalResponse => ({
+    proposal: null,
+    analysing: null,
+    scriptFilesStatus: [],
+    cost: baseCost({ tokensThisWeek: 8_400_000, tokensPerRun: 1_200_000, nothingShare: 0, signal: { kind: 'high-cost', reason: 'Uses about 8.4 M tokens a week.' } }),
+    conversion: null,
+    stale: false,
+    converterEstimate: 46_000,
+    job: { managerId: 'mgr-1', jobId: 'job-1', goalId: 'goal-1' },
+    ...extra,
+  })
 
-  it('shows a manager job’s cost and its high-cost signal, and asks its chat for a slimmer prompt', async () => {
-    const send = vi.spyOn(goalsApi, 'sendGoalMessage').mockResolvedValue({} as never)
+  it('starts a real converter task on the job’s host project, not a chat message', async () => {
+    const start = vi.spyOn(routinesSource, 'startAutomationConvert').mockResolvedValue({ runId: 'conv-1', projectId: 'proj-1' })
     wrap(
-      <ManagerJobCostSection
+      <RoutineCostSection
         workspaceId="mgr-1"
-        routine={jobRoutine({
-          status: 'idle',
-          tokensThisWeek: 8_400_000,
-          tokensPerRun: 1_200_000,
-          nothingShare: 0,
-          signal: { kind: 'high-cost', reason: 'Uses about 8.4 M tokens a week.' },
-          estimated: true,
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'idle', hostProjectId: 'proj-1', tokensThisWeek: 8_400_000, tokensPerRun: 1_200_000, nothingShare: 0, signal: { kind: 'high-cost', reason: 'Uses about 8.4 M tokens a week.' }, estimated: true })}
+        initialData={jobData()}
+      />,
+    )
+    expect(screen.getByText('about 8.4 M')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Optimize automation…' }))
+    expect(screen.getByText(/the job pauses when you apply it/)).toBeTruthy()
+    expect(screen.getByText(/About 46 k tokens, once\./)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(start).toHaveBeenCalledWith('proj-1', 'job~mgr-1~job-1', {}))
+  })
+
+  it('shows the converter’s reported step, the branch link and the one-time cost', () => {
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-1', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({ analysing: { runId: 'conv-1', projectId: 'proj-1', step: 3 } })}
+      />,
+    )
+    expect(screen.getByText('Looking for a cheaper version')).toBeTruthy()
+    const steps = [...document.querySelectorAll('[data-slot="routine-cost-steps"] li')].map((li) => li.getAttribute('data-state'))
+    expect(steps).toEqual(['done', 'done', 'now', 'todo', 'todo', 'todo'])
+    expect(screen.getByRole('link', { name: 'its branch in the goal panel' }).getAttribute('href')).toContain('conv-1')
+    expect(screen.getByText(/one-time cost ≈ 46 k tokens/)).toBeTruthy()
+  })
+
+  it('says which routine replaced an applied job and offers Revert; renders nothing without a host project', () => {
+    const { unmount } = wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'applied', hostProjectId: 'proj-1', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({
+          conversion: { previous: { prompt: 'Review open PRs.' }, appliedAt: '2026-12-01T00:00:00.000Z', appliedRevision: 1, choice: 'gate', proposalRunId: 'conv-1' },
+          job: { managerId: 'mgr-1', jobId: 'job-1', goalId: 'goal-1', replacedBy: { projectId: 'proj-1', automationId: 'auto-9' } },
         })}
       />,
     )
-    expect(screen.getByText('Tokens this week')).toBeTruthy()
-    expect(screen.getByText('about 8.4 M')).toBeTruthy()
-    expect(screen.getByText('about 1.2 M')).toBeTruthy()
-    expect(screen.getByText(/Uses about 8\.4 M tokens a week\./)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Optimize automation…' }))
-    expect(screen.getByText(/a project routine on a schedule with a script that finds the work/)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
-    await waitFor(() => expect(send).toHaveBeenCalledWith('mgr-1', 'goal-1', { text: managerJobOptimizeAsk('Daily PR review') }))
-    expect(managerJobOptimizeAsk('Daily PR review')).toMatch(/project routine on a cron schedule/)
-  })
-
-  it('shows only numbers on a cheap manager job, opens the confirm from the menu, and renders nothing without cost data', () => {
-    const { unmount } = wrap(
-      <ManagerJobCostSection
-        workspaceId="mgr-1"
-        routine={jobRoutine({ status: 'idle', tokensThisWeek: 4_000, tokensPerRun: 1_000, nothingShare: null, signal: null })}
-        requestConfirm={1}
-      />,
-    )
-    expect(screen.getByText('4 k')).toBeTruthy()
-    expect(screen.queryByText(/^about/)).toBeNull()
-    expect(screen.queryByRole('button', { name: /Optimize automation/ })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Ask' })).toBeTruthy()
+    expect(screen.getByText(/A scheduled routine under the same goal does this job now/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Revert to agent version' })).toBeTruthy()
     unmount()
-    wrap(<ManagerJobCostSection workspaceId="mgr-1" routine={jobRoutine(undefined)} />)
+    wrap(<RoutineCostSection workspaceId="mgr-1" canEditScripts currentPrompt="" routine={jobRoutine(undefined)} />)
     expect(document.querySelector('[data-slot="routine-cost"]')).toBeNull()
   })
 })

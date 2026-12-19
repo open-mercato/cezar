@@ -105,7 +105,7 @@ import { isReviewRun } from '../managers/existing-work.ts';
 import { REVIEW_WORKFLOW } from '../managers/pr-review.ts';
 import { routeSay } from '../managers/say-route.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
-import { goalRunRefs, resolveGoalTasks } from '../managers/routines.ts';
+import { goalRunRefs, managerJobCostOf, managerJobTurns, resolveGoalTasks } from '../managers/routines.ts';
 import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewApprovalError, REVIEW_COCKPIT_ERROR } from './review-approval.ts';
 import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ApprovedReview, type ReviewReceiptScope, type ReviseCard, type RevisionStart } from '../managers/review-publish-receipts.ts';
 import {
@@ -5561,7 +5561,8 @@ export function createAppParts(deps: ServerDeps) {
     })
     .use('/automations/*', async (c, next) => {
       const isProposalPut = c.req.method === 'PUT' && c.req.path.endsWith('/proposal');
-      if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && !isProposalPut) {
+      const isProgress = c.req.method === 'POST' && c.req.path.endsWith('/proposal/progress');
+      if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && !isProposalPut && !isProgress) {
         if (isConverterRequest(c.get('project'), c.req.header(RUN_HEADER))) {
           return c.json({ error: CONVERTER_WRITE_REFUSAL }, 409);
         }
@@ -12204,13 +12205,18 @@ export function createAppParts(deps: ServerDeps) {
         emitAutomationChange(project, automationId, revision);
         automationsChanged();
       },
-      startConverterRun: async (project, automation, prompt, title) => {
+      startConverterRun: async (project, automation, prompt, title, jobGoal) => {
         const { workflows } = await loadWorkflows(project.root);
         const workflow = workflows.find((w) => w.name === 'quick-task') ?? workflows[0];
         if (!workflow) throw new Error('No workflow available to run the converter task.');
         const rid = routineIdOf({ kind: 'automation', projectId: project.id, automationId: automation.id });
         let goalLink: { managerId: string; goalId: string; runner?: RunnerId; model?: string; agentProfile?: string } | undefined;
-        for (const m of managerStore.list()) {
+        const jobManager = jobGoal ? managerStore.get(jobGoal.managerId) : undefined;
+        if (jobGoal && jobManager) {
+          const runner = jobManager.taskRunner ?? jobManager.runner;
+          goalLink = { ...jobGoal, ...(runner && isRunnerId(runner) ? { runner } : {}), model: jobManager.model, agentProfile: jobManager.agentProfile };
+        }
+        for (const m of goalLink ? [] : managerStore.list()) {
           const g = goalsStore.list(m.id).find((goal) => goal.routineRefs.some((ref) => routineIdOf(ref) === rid));
           if (g) {
             const runner = m.taskRunner ?? m.runner;
@@ -12235,6 +12241,67 @@ export function createAppParts(deps: ServerDeps) {
           ...mgr,
           jobs: mgr.jobs.map((j) => (j.id === jobId ? { ...j, enabled: true } : j)),
         }));
+        workspaceEvents.emit('goal-change', { managerId });
+      },
+      pauseManagerJob: async (managerId, jobId) => {
+        managerStore.update(managerId, (mgr) => ({
+          ...mgr,
+          jobs: mgr.jobs.map((j) => (j.id === jobId ? { ...j, enabled: false } : j)),
+        }));
+        workspaceEvents.emit('goal-change', { managerId });
+      },
+      setManagerJobPrompt: async (managerId, jobId, prompt) => {
+        managerStore.update(managerId, (mgr) => ({
+          ...mgr,
+          jobs: mgr.jobs.map((j) => (j.id === jobId ? { ...j, prompt } : j)),
+        }));
+        workspaceEvents.emit('goal-change', { managerId });
+      },
+      linkRoutineToGoal: (managerId, goalId, projectId, automationId) => {
+        goalsStore.linkRoutine(managerId, goalId, { kind: 'automation', projectId, automationId }, new Date().toISOString());
+        workspaceEvents.emit('goal-change', { managerId });
+      },
+      managerJob: async (managerId, jobId) => {
+        const manager = managerStore.get(managerId);
+        const job = manager?.jobs.find((j) => j.id === jobId);
+        if (!manager || !job) return undefined;
+        const rid = routineIdOf({ kind: 'manager-job', jobId });
+        const goals = goalsStore.list(managerId);
+        const goal = goals.find((g) => g.routineRefs.some((ref) => routineIdOf(ref) === rid));
+        const sources = await goalProjectSources(manager);
+        const messages = [
+          ...managerStore.messages(managerId),
+          ...goals.filter((g) => g.routineRefs.length > 0)
+            .flatMap((g) => goalsStore.allMessages(managerId, g.id).filter((m) => m.kind === 'assistant' && m.turn === 'job')),
+        ];
+        const turns = managerJobTurns(messages, job).sort((a, b) => b.at.localeCompare(a.at));
+        const taskRun = (projectId: string, runId: string) => sources.find((src) => src.projectId === projectId)?.runs.find((run) => run.id === runId);
+        const cost = managerJobCostOf(turns, taskRun, Date.now());
+        const sampled = turns.filter((turn) => !turn.streaming).slice(0, 10);
+        return {
+          managerId,
+          jobId,
+          goalId: goal?.id ?? null,
+          name: job.name,
+          prompt: job.prompt,
+          enabled: job.enabled,
+          ...(job.schedules?.length ? { schedules: job.schedules } : {}),
+          ...(job.timeZone ? { timeZone: job.timeZone } : {}),
+          everyMinutes: job.everyMinutes,
+          cost,
+          turns: sampled.map((turn) => {
+            const started = (turn.jobStartedTasks ?? []).map((ref) => taskRun(ref.projectId, ref.runId)).filter((run) => run !== undefined);
+            return {
+              occurrenceAt: turn.at,
+              result: turn.error ? 'failed' as const : 'launched' as const,
+              ...(turn.tokensUsed !== undefined ? { tokensUsed: turn.tokensUsed + started.reduce((sum, run) => sum + run.tokensUsed, 0) } : {}),
+              finalMessage: turn.error ?? turn.text,
+              commands: (turn.commands ?? []).map((cmd) => `${cmd.tool}: ${cmd.summary.split('\n')[0]!.slice(0, 200)}`),
+              ...(started.length ? { diffStat: `started ${started.length} task${started.length === 1 ? '' : 's'}` } : {}),
+            };
+          }),
+          recentAnswers: sampled.slice(0, 5).map((turn) => ({ at: turn.at, text: turn.text })),
+        };
       },
     }) as AutomationConversionApp,
     finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {

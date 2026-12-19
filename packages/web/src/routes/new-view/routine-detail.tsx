@@ -33,7 +33,7 @@ import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
 import { RowMenu, type RowMenuItem } from './row-menu'
 import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
-import { ManagerJobCostSection, RoutineCostSection } from './routine-cost'
+import { RoutineCostSection } from './routine-cost'
 import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RoutineStep, type RunReference, type WorkspaceRoutines } from './routines-source'
 
 const NEW_RECURRING_GOAL = '__new_goal__'
@@ -151,6 +151,8 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
   const files = useRoutineScriptFiles(projectAutomation?.projectId, projectAutomation?.automationId, scriptRevision, scriptChange?.at, review && !!savedScript)
   const canApprove = !scriptMode || review && !!savedScript && !script.isError && !script.isFetching && files.isSuccess && !files.isFetching && !scriptReviewBlocked(files.data?.projects)
   const canRun = routine.canRunNow && (!scriptMode || !!savedScript && !scriptNeedsApproval(savedScript, scriptChange))
+  // A converted routine waits for its script approval inside Cost (prototype `approvalView`).
+  const approveInCost = review && !across && routine.conversion?.status === 'applied' && !!routine.conversion.appliedChoice && routine.conversion.appliedChoice !== 'trim'
   useEffect(() => {
     setArmed(current => current === 'enable' ? null : current)
   }, [script.data?.automation.revision, files.dataUpdatedAt])
@@ -255,7 +257,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
       </SheetHeader>
       <div className="flex flex-col gap-3 px-5 pt-3 pb-6">
         {review && scriptChange ? <p role="alert" className="text-meta text-warning">{scriptChange.currentSha256 ? `${scriptChange.path} changed since approval.` : `${scriptChange.path} is missing.`}</p> : null}
-        {review && savedScript && files.data ? <ScriptReview command={savedScript.run} files={files.data.files} {...(files.data.projects ? { projects: files.data.projects } : {})} {...(projectAutomation ? { home: projectAutomation.projectId } : {})} /> : null}
+        {review && savedScript && files.data && !approveInCost ? <ScriptReview command={savedScript.run} files={files.data.files} {...(files.data.projects ? { projects: files.data.projects } : {})} {...(projectAutomation ? { home: projectAutomation.projectId } : {})} /> : null}
         {review && !script.isError && !files.isError && (script.isPending || !!savedScript && !files.data) ? <p className="text-meta text-muted-foreground">Reading the command and repository files…</p> : null}
         {review && script.isSuccess && !savedScript ? <p role="alert" className="text-meta text-danger">This automation has no script to approve. <button type="button" className="underline" onClick={() => void script.refetch()}>Reload script</button></p> : null}
         {review && files.isError ? <p role="alert" className="text-meta text-danger">{files.error.message} <button type="button" className="underline" onClick={() => void files.refetch()}>Reload files</button></p> : null}
@@ -273,7 +275,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             }}>{armed === 'delete-originals' ? 'Press again to delete them' : 'Delete the originals'}</Button>
           </p>
         ) : null}
-        {routine.pausedWithGoal ? <p className="text-meta text-muted-foreground">Paused with its goal. Reopening the goal offers to resume it.</p> : routine.pending || scriptMode && !routine.on ? (
+        {routine.pausedWithGoal ? <p className="text-meta text-muted-foreground">Paused with its goal. Reopening the goal offers to resume it.</p> : routine.pending || scriptMode && !routine.on && !approveInCost ? (
           <p className="flex flex-wrap items-center gap-2 text-ui">
             {routine.pending ? 'Off until you say yes.' : 'Paused.'}
             <Button size="sm" variant={armed === 'enable' ? 'contrast' : 'primary'} disabled={actions.busy || !canApprove} onClick={() => {
@@ -317,25 +319,35 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             void act(async () => { await actions.remove(routine); onClose() }, `Deleted “${routine.title}”. Its past runs stay in All tasks.`)
           }}>{armed === 'delete' ? 'Press again to delete' : 'Delete'}</Button>
         </div>
+        <RoutineCostSection
+          routine={routine}
+          workspaceId={workspace.id}
+          canEditScripts={data.canEditScripts === true}
+          currentPrompt={routine.what.kind === 'task' ? routine.what.prompt : routine.source.kind === 'job' ? routine.source.job.prompt : ''}
+          currentModel={script.data?.automation.task.model}
+          currentPrepareRun={savedScript?.run}
+          approval={approveInCost ? (
+            <div className="flex flex-col gap-2">
+              {savedScript && files.data ? <ScriptReview command={savedScript.run} files={files.data.files} {...(files.data.projects ? { projects: files.data.projects } : {})} {...(projectAutomation ? { home: projectAutomation.projectId } : {})} /> : <p className="text-meta text-muted-foreground">Reading the command and repository files…</p>}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant={armed === 'enable' ? 'contrast' : 'primary'} disabled={actions.busy || !canApprove} data-slot="routine-cost-approve-script" onClick={() => {
+                  if (armed !== 'enable') return setArmed('enable')
+                  setArmed(null)
+                  void act(approve, `“${routine.title}” is on.`)
+                }}>
+                  {armed === 'enable' ? 'Press again to turn it on' : 'Approve and turn on'}
+                </Button>
+              </div>
+            </div>
+          ) : undefined}
+          requestConfirm={optimizeAsk}
+        />
         {routine.source.kind === 'job' ? (
-          <>
-            <ManagerJobCostSection routine={routine} workspaceId={workspace.id} requestConfirm={optimizeAsk} />
-            <p className="text-meta text-muted-foreground">
-              A manager job runs a saved prompt in the manager’s chat. Scripts run in a project routine.{' '}
-              {!data.automationsOff && data.canEditScripts && data.projects.length ? <Link className="text-foreground underline underline-offset-2" to={newRoutinePath(workspace.id, routine.goalId, true)}>Add a project routine</Link> : null}
-            </p>
-          </>
-        ) : (
-          <RoutineCostSection
-            routine={routine}
-            workspaceId={workspace.id}
-            canEditScripts={data.canEditScripts === true}
-            currentPrompt={routine.what.kind === 'task' ? routine.what.prompt : ''}
-            currentModel={script.data?.automation.task.model}
-            currentPrepareRun={savedScript?.run}
-            requestConfirm={optimizeAsk}
-          />
-        )}
+          <p className="text-meta text-muted-foreground">
+            A manager job runs a saved prompt in the manager’s chat. Scripts run in a project routine.{' '}
+            {!data.automationsOff && data.canEditScripts && data.projects.length ? <Link className="text-foreground underline underline-offset-2" to={newRoutinePath(workspace.id, routine.goalId, true)}>Add a project routine</Link> : null}
+          </p>
+        ) : null}
         <Runs routine={routine} workspace={workspace} canRun={canRun} />
         <details className="text-meta">
           <summary className="cursor-pointer text-muted-foreground">More settings</summary>

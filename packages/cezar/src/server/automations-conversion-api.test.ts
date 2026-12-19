@@ -9,6 +9,7 @@ import { AutomationStore } from '../automations/store.ts';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { runGoalCommand } from '../managers/goal-cli.ts';
 import { buildWorkspaceRoutines } from '../managers/routines.ts';
+import { ManagerStore } from '../managers/store.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { inspectScriptFile } from '../automations/conversion-script-file.ts';
@@ -563,5 +564,75 @@ describe('automation API — conversion to script', () => {
       messages: [],
     });
     expect(after[0]?.conversion?.status).toBe('proposal');
+  });
+  it('converts a manager job through a real converter task: live steps, a script routine on apply, and revert', async () => {
+    const managers = new ManagerStore(() => {});
+    const at = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
+    managers.mutate(() => [{
+      id: 'm1', name: 'Sample workspace', instructions: '', avatar: 0, projects: 'all', cronMinutes: 0, mergeProposals: 'chip',
+      jobs: [{ id: 'j1', name: 'Dependency check-in', prompt: 'Summarise new dependency releases.', everyMinutes: 240, enabled: true }],
+      createdAt: at, updatedAt: at,
+    }] as unknown as Manager[]);
+    for (const [seq, tokensUsed] of [[1, 90_000], [2, 110_000]] as const) {
+      managers.persistMessage('m1', { kind: 'assistant', id: `turn-${seq}`, seq, at, text: 'No new releases.', turn: 'job', jobId: 'j1', jobName: 'Dependency check-in', tokensUsed, streaming: false } as never);
+    }
+    const fakeManager = {
+      startRun: () => store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [] }),
+    } as unknown as RunManager;
+    const server = createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle });
+    const id = 'job~m1~j1';
+    const base = `/api/v1/automations/${encodeURIComponent(id)}`;
+
+    const idle = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
+    expect(idle.job).toEqual({ managerId: 'm1', jobId: 'j1', goalId: null });
+    expect(idle.cost.tokensThisWeek).toBe(200_000);
+    expect(idle.converterEstimate).toBe(26_000);
+
+    const started = await apiRequest(server, `${base}/convert`, json({}));
+    expect(started.status).toBe(201);
+    const { runId } = (await started.json()) as { runId: string };
+    expect(store.getRun(runId)?.title).toBe('Make “Dependency check-in” cheaper');
+    expect(store.getRun(runId)?.task ?? '').not.toContain('Optimize the manager job');
+
+    // Only the converter itself reports a step; the Cost section reads it back.
+    expect((await apiRequest(server, `${base}/proposal/progress`, json({ step: 3 }))).status).toBe(409);
+    expect((await apiRequest(server, `${base}/proposal/progress`, json({ step: 3 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': runId }))).status).toBe(200);
+    const working = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
+    expect(working.analysing).toMatchObject({ runId, step: 3 });
+    // The routine card reads the same state: which project hosts it, and the step.
+    const [jobRoutine] = buildWorkspaceRoutines({
+      manager: managers.get('m1')!, goals: [], messages: managers.messages('m1'),
+      projects: [{ projectId: 'sample-project', dataDir: join(root, '.ai/cezar'), runs: store.listRuns() }],
+    });
+    expect(jobRoutine?.conversion).toMatchObject({ status: 'analysing', hostProjectId: 'sample-project', converterStep: 3, tokensThisWeek: 200_000 });
+
+    const put = await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, 1, {
+      change: { prepare: { run: 'echo "release"', output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
+    }), 'PUT', { 'x-cez-agent': 'task', 'x-cez-run': runId }));
+    expect(put.status).toBe(200);
+
+    const applied = await apiRequest(server, `${base}/proposal/apply`, json({}));
+    expect(applied.status).toBe(200);
+    const { automation: replacement, needsApproval } = (await applied.json()) as { automation: { id: string; enabled: boolean; kind: string; conversion: { previous: { replacedJob?: unknown } } }; needsApproval: boolean };
+    expect(needsApproval).toBe(true);
+    expect(replacement).toMatchObject({ enabled: false, kind: 'schedule', conversion: { previous: { replacedJob: { managerId: 'm1', jobId: 'j1' } } } });
+    expect(managers.get('m1')?.jobs[0]?.enabled).toBe(false);
+    const after = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
+    expect(after.job?.replacedBy?.automationId).toBe(replacement.id);
+    expect(after.conversion?.choice).toBe('gate');
+
+    const reverted = await apiRequest(server, `${base}/revert`, json({}));
+    expect(reverted.status).toBe(200);
+    expect(managers.get('m1')?.jobs[0]?.enabled).toBe(true);
+    const back = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
+    expect(back.conversion?.revertedAt).toBeTruthy();
+    expect(back.job?.replacedBy).toBeUndefined();
+
+    // A trim rewrites the job's own prompt, and its revert restores it.
+    await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, 1, { choice: 'trim', change: { prompt: 'List new releases in one line each.' } }), 'PUT'));
+    expect((await apiRequest(server, `${base}/proposal/apply`, json({}))).status).toBe(200);
+    expect(managers.get('m1')?.jobs[0]?.prompt).toBe('List new releases in one line each.');
+    expect((await apiRequest(server, `${base}/revert`, json({}))).status).toBe(200);
+    expect(managers.get('m1')?.jobs[0]?.prompt).toBe('Summarise new dependency releases.');
   });
 });

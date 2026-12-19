@@ -366,6 +366,9 @@ describe('buildConverterPrompt & prepareEnv', () => {
     });
     expect(prompt).toContain('You are making a recurring routine cheaper without changing what it does.');
     expect(prompt).toContain('automation propose auto-1 --file proposal.json');
+    // Each step is reported, so the Cost section can highlight it.
+    expect(prompt).toContain('automation progress auto-1 <n>');
+    expect(prompt).toContain('6. Estimating tokens');
     expect(prompt).toContain('Limited history');
   });
 
