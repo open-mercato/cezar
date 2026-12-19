@@ -43,11 +43,11 @@ export default defineScenarios({
   widths: [375, 1280],
   themes: ['dark', 'light'],
   scenarios: [
-    { id: 'pr-open', label: 'A branch with an open PR', group: 'Desktop', render: () => <Menu entry={task({ prNumber: 20101 })} /> },
+    { id: 'pr-open', label: 'A branch with an open PR', group: 'Desktop', render: () => <Menu entry={task({ prNumber: 20101, prStatus: 'open' })} /> },
     { id: 'no-pr', label: 'Commits, no PR yet', group: 'Desktop', render: () => <Menu entry={task()} /> },
     { id: 'working', label: 'Still working: Stop, git steps wait', group: 'Desktop', render: () => <Menu entry={task({ status: 'running', taskState: 'in_progress' })} /> },
     { id: 'no-message', label: 'Not started from a message', group: 'Desktop', render: () => <Menu entry={task({ fromMessageIds: undefined })} /> },
-    { id: 'phone', label: 'Bottom sheet', group: 'Phone', render: () => <Menu phone entry={task({ prNumber: 20101 })} /> },
+    { id: 'phone', label: 'Bottom sheet', group: 'Phone', render: () => <Menu phone entry={task({ prNumber: 20101, prStatus: 'open' })} /> },
     { id: 'phone-working', label: 'Bottom sheet, still working', group: 'Phone', render: () => <Menu phone entry={task({ status: 'running', taskState: 'in_progress' })} /> },
   ],
 })

@@ -645,6 +645,19 @@ describe('the branch ⋯ rules (audit R7)', () => {
     expect(by(branchMenuEntries(task('b', { branch: 'cez/b', status: 'running', prNumber: 3 }), ctx))['update-branch']).toMatchObject({ disabled: true, detail: 'Still working' })
   })
 
+  it('Propose merge only for an open PR (drafts included); off when the goal turned merges off', () => {
+    const withPr = task('a', { branch: 'cez/a', status: 'review', prNumber: 3 })
+    for (const prStatus of ['open', 'ready', 'draft', 'checks-pending'] as const) {
+      expect(by(branchMenuEntries(withPr, { ...ctx, prStatus }))['propose-merge']).toMatchObject({ disabled: false, label: 'Propose merge' })
+    }
+    for (const prStatus of ['merged', 'closed', undefined] as const) {
+      expect(by(branchMenuEntries(withPr, { ...ctx, prStatus }))['propose-merge']).toBeUndefined()
+    }
+    expect(by(branchMenuEntries(task('a', { branch: 'cez/a', status: 'done', hasBranchChanges: true }), { ...ctx, prStatus: 'open' }))['propose-merge']).toBeUndefined()
+    expect(by(branchMenuEntries(withPr, { ...ctx, prStatus: 'open', mergeProposals: 'off' }))['propose-merge']).toMatchObject({ disabled: true, detail: 'Merges are off for this goal' })
+    expect(by(branchMenuEntries(withPr, { ...ctx, prStatus: 'open', mergeProposals: 'auto' }))['propose-merge']).toMatchObject({ disabled: false, detail: 'Merges automatically' })
+  })
+
   it('Stop only while working; Archive and Delete wait for it; Go to the message needs one', () => {
     const live = by(branchMenuEntries(task('a', { branch: 'cez/a', status: 'running' }), ctx))
     expect(live.stop).toMatchObject({ disabled: false })

@@ -1,9 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArchiveIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, EllipsisIcon, FolderInputIcon, GitPullRequestCreateArrowIcon, GitPullRequestDraftIcon, MessageSquareIcon, RefreshCwIcon, SquareIcon, Trash2Icon } from 'lucide-react'
+import { ArchiveIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, EllipsisIcon, FolderInputIcon, GitMergeIcon, GitPullRequestCreateArrowIcon, GitPullRequestDraftIcon, MessageSquareIcon, RefreshCwIcon, SquareIcon, Trash2Icon } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
 
 import { archiveProjectRun, cancelProjectRun, getConfig, getRun } from '@/api/client'
-import { goalQueryKeys } from '@/api/goals'
+import { goalQueryKeys, useGoalDetail } from '@/api/goals'
+import { proposeManagerMerge } from '@/api/managers'
 import { queryKeys } from '@/api/queries'
 import { useReferenceStatus } from '@/components/reference-status'
 import {
@@ -36,7 +37,7 @@ import { cn } from '@/lib/utils'
 import { useAskAnswer } from '@/routes/task-thread/ask-answer'
 import { createPrPrompt, updateBranchPrompt } from '@/routes/task-thread/run-actions'
 import { deleteRunsCleanup, deleteTaskRun } from '@/routes/task-thread/use-run-actions'
-import type { ApiRun, ReferenceStatus } from '@open-mercato/cezar-api-client'
+import type { ApiRun, MergeProposalsMode, ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from '../new-view-shell'
 import type { GoalTask } from './goal-data'
@@ -88,7 +89,7 @@ export function useOpeningPr(task: Pick<GoalTask, 'projectId' | 'runId' | 'prNum
 
 // ---- the menu's model ----------------------------------------------------------------------------
 
-export type BranchMenuCommand = 'create-pr' | 'create-draft-pr' | 'update-branch' | 'copy-branch' | 'stop' | 'go-to-message' | 'move' | 'archive' | 'delete'
+export type BranchMenuCommand = 'create-pr' | 'create-draft-pr' | 'propose-merge' | 'update-branch' | 'copy-branch' | 'stop' | 'go-to-message' | 'move' | 'archive' | 'delete'
 
 export interface BranchMenuEntry {
   command: BranchMenuCommand
@@ -103,7 +104,8 @@ export interface BranchMenuEntry {
 /**
  * What the ⋯ offers and when each is off (audit R7, prototype `menuHtml`): Create PR only without a
  * PR, off while working or with no commits; Update branch off once the PR ended or while working;
- * Stop only while working; Archive and Delete wait for a stop.
+ * Stop only while working; Archive and Delete wait for a stop. Propose merge only for an open PR
+ * (drafts included: the merge path decides), off when the goal's Merges are off.
  */
 export function branchMenuEntries(task: GoalTask, ctx: {
   /** The task's agent cannot take a git step (no worktree, offline…), or its run is still loading. */
@@ -113,6 +115,9 @@ export function branchMenuEntries(task: GoalTask, ctx: {
   openingPr?: boolean
   hasMessage: boolean
   canMove: boolean
+  /** The goal's effective Merges setting. */
+  mergeProposals?: MergeProposalsMode | undefined
+  proposingMerge?: boolean
 }): BranchMenuEntry[] {
   const live = isRunActive(task.status)
   const status = ctx.prStatus ?? task.prStatus
@@ -124,6 +129,11 @@ export function branchMenuEntries(task: GoalTask, ctx: {
       { command: 'create-pr', group: 'git', label: 'Create PR', detail: blocked, disabled: Boolean(blocked) },
       { command: 'create-draft-pr', group: 'git', label: 'Create draft PR', detail: blocked, disabled: Boolean(blocked) },
     )
+  }
+  if (task.prNumber !== undefined && status !== undefined && isOpenPr(status)) {
+    const off = ctx.mergeProposals === 'off' ? 'Merges are off for this goal' : ctx.proposingMerge ? 'Sending…' : undefined
+    const detail = off ?? (ctx.mergeProposals === 'auto' ? 'Merges automatically' : undefined)
+    entries.push({ command: 'propose-merge', group: 'git', label: 'Propose merge', detail, disabled: Boolean(off) })
   }
   const updateOff = ended ?? (live ? 'Still working' : ctx.gitBlocked)
   entries.push({ command: 'update-branch', group: 'git', label: 'Update branch', detail: updateOff ?? (ctx.conflicting ? 'Fixes conflicts' : undefined), disabled: Boolean(updateOff) })
@@ -139,9 +149,13 @@ export function branchMenuEntries(task: GoalTask, ctx: {
   return entries
 }
 
+const ENDED: ReadonlySet<ReferenceStatus> = new Set(['merged', 'closed', 'completed', 'not-planned'])
+const isOpenPr = (status: ReferenceStatus) => !ENDED.has(status)
+
 const ICON: Record<BranchMenuCommand, ComponentType<{ className?: string; 'aria-hidden'?: 'true' }>> = {
   'create-pr': GitPullRequestCreateArrowIcon,
   'create-draft-pr': GitPullRequestDraftIcon,
+  'propose-merge': GitMergeIcon,
   'update-branch': RefreshCwIcon,
   'copy-branch': CopyIcon,
   stop: SquareIcon,
@@ -269,6 +283,8 @@ export function BranchMenuItems({ task, workspaceId, goalId, open, onClosed, oth
   const pr = useReferenceStatus('PR', task.prNumber, task.projectId)
   const openingPr = useOpeningPr(task)
   const [moveOpen, setMoveOpen] = useState(false)
+  const [proposing, setProposing] = useState(false)
+  const goal = useGoalDetail(workspaceId, goalId).data?.goal
   const messageId = task.fromMessageIds?.at(-1)
   const entries = branchMenuEntries(task, {
     gitBlocked: git.blocked ?? (git.pending ? 'Sending…' : undefined),
@@ -277,6 +293,8 @@ export function BranchMenuItems({ task, workspaceId, goalId, open, onClosed, oth
     openingPr,
     hasMessage: Boolean(messageId && onGoToMessage),
     canMove: otherGoals.length > 0,
+    mergeProposals: goal?.effectiveMergeProposals,
+    proposingMerge: proposing,
   })
   const refresh = () => Promise.allSettled([
     queryClient.invalidateQueries({ queryKey: goalQueryKeys.detail(workspaceId, goalId) }),
@@ -296,8 +314,26 @@ export function BranchMenuItems({ task, workspaceId, goalId, open, onClosed, oth
       void refresh()
     }
   }
+  const proposeMerge = async (number: number) => {
+    setProposing(true)
+    try {
+      const result = await proposeManagerMerge(workspaceId, { projectId: task.projectId, number, goalId })
+      const show = onGoToMessage ? { label: 'Show', onClick: () => onGoToMessage(result.actionId) } : undefined
+      if (result.waitingOnChecks) toast(`Checks are still running on #${number}: its merge card comes once they finish.`)
+      else if (result.autoMerge && result.autoMerge.outcome !== 'fallback') toast(`${result.autoMerge.result.replace(/[.\s]+$/, '')}.`)
+      else if (result.autoMerge) toast(`Couldn’t merge #${number} automatically: ${result.autoMerge.result}. Its merge card waits in the chat.`, show ? { action: show } : undefined)
+      else toast(`Merge card for #${number} is in the chat.`, show ? { action: show } : undefined)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), { tone: 'danger' })
+    } finally {
+      setProposing(false)
+    }
+  }
   const run = (command: BranchMenuCommand) => {
     switch (command) {
+      case 'propose-merge':
+        if (task.prNumber !== undefined) void proposeMerge(task.prNumber)
+        return
       case 'create-pr':
       case 'create-draft-pr':
         markOpeningPr(task)
