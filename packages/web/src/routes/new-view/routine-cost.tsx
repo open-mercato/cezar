@@ -88,7 +88,7 @@ export function RoutineConversionHint({
     return (
       <p data-slot="routine-conversion-hint" className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
         <span aria-hidden="true" className={dotClass('primary')} />
-        Looking for a cheaper version…
+        Looking for optimizations…
       </p>
     )
   }
@@ -104,7 +104,7 @@ export function RoutineConversionHint({
     return (
       <p data-slot="routine-conversion-hint" className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
         <span aria-hidden="true" className={dotClass('primary')} />
-        Cheaper version ready{conv.pctSaved ? ` · ~${conv.pctSaved} % fewer tokens` : ''}
+        Optimization ready{conv.pctSaved ? ` · ~${conv.pctSaved} % fewer tokens` : ''}
       </p>
     )
   }
@@ -830,7 +830,7 @@ export function RoutineCostSection({
     onSuccess: (res) => {
       toast(isJob && res.needsApproval
         ? `Saved “${res.automation.name}” as a paused routine under the same goal, and paused the job. Approve its script to turn it on.`
-        : res.needsApproval ? 'Saved and paused. Approve the script to turn it on.' : 'Applied the cheaper version.')
+        : res.needsApproval ? 'Saved and paused. Approve the script to turn it on.' : 'Applied the optimization.')
       invalidate()
     },
     onError: (err) => toast(err instanceof Error ? err.message : 'Could not apply the proposal', { tone: 'danger' }),

@@ -366,7 +366,7 @@ describe('RoutineCostSection', () => {
       [withFailing.id, attentionOf(withFailing, [])],
     ])
     const items = needItems([withProposal, withFailing], map, [])
-    expect(items).toEqual(['Cheaper version ready · ~75 % fewer tokens', 'Script failing'])
+    expect(items).toEqual(['Optimization ready · ~75 % fewer tokens', 'Script failing'])
   })
 })
 
