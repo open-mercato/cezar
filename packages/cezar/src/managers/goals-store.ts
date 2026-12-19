@@ -349,10 +349,12 @@ export class GoalsStore {
     const { file, rows } = this.readRows(managerId);
     let goals = rows.flatMap((row) => (row.goal ? [row.goal] : []));
     // A read retires the old Quick tasks goal too; `mutate` does the work, as on every write.
-    if (file[QUICK_TASKS_RETIRED_KEY] !== true && goals.some(isRetiredQuickTasks) && !this.retireFailed.has(managerId)) {
+    if (file[QUICK_TASKS_RETIRED_KEY] !== true && goals.some(isRetiredQuickTasks) && !this.retireFailed.has(managerId) && !this.retireReadFailed.has(managerId)) {
       try {
         goals = this.mutate(managerId, (current) => current);
       } catch {
+        // goals.json could not be written (a read-only home): reads stop retrying, the next real write tries again.
+        this.retireReadFailed.add(managerId);
         this.warnOnce(`[cezar] Could not retire the Quick tasks goal of workspace ${managerId}`);
       }
     }
@@ -390,6 +392,8 @@ export class GoalsStore {
   }
 
   private readonly retireFailed = new Set<string>();
+  /** Workspaces whose read-path retirement could not write goals.json; only a write retries them. */
+  private readonly retireReadFailed = new Set<string>();
 
   private readonly carrying = new Set<string>();
   /** A workspace whose carry-over failed (a read-only home) is not retried on every read. */

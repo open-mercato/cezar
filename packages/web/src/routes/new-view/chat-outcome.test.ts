@@ -37,5 +37,6 @@ describe('the outcome line’s Move (item-a7bf0f)', () => {
     expect(movedOutcome(landed!, undefined)).toBe(landed)
     expect(movedOutcome(landed!, [goal('login', 'Login flow', { tasks: [task] })])).toBe(landed)
     expect(movedOutcome(landed!, [goal('login', 'Login flow'), goal('search', 'Search speed', { tasks: [task] })]))
-      .toMatchObject({ text: 'Moved to “Search speed”', goalId: 'search', task })  })
+      .toMatchObject({ text: 'Moved to “Search speed”', goalId: 'search', task })
+  })
 })

@@ -4,6 +4,19 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routineIdOf } from '@open-mercato/cezar-contract';
 import { GoalsStore } from './goals-store.ts';
+
+/** Makes every goals.json write throw, as a read-only home does. */
+const failGoalWrites = vi.hoisted(() => ({ on: false }));
+vi.mock('../workspace/config.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../workspace/config.ts')>();
+  return {
+    ...actual,
+    atomicWriteJsonSync: (path: string, value: unknown) => {
+      if (failGoalWrites.on && path.endsWith('goals.json')) throw new Error('EROFS: read-only file system');
+      return actual.atomicWriteJsonSync(path, value);
+    },
+  };
+});
 import { memoryResponse, readMemory, setMemoryEntry, writeMemory } from './memory.ts';
 
 describe('GoalsStore', () => {
@@ -106,6 +119,29 @@ describe('GoalsStore', () => {
       expect(existsSync(chatDir)).toBe(false);
       expect(JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8')).quickTasksRetired).toBe(true);
       vi.restoreAllMocks();
+    });
+
+    it('stops retrying on reads when goals.json cannot be written, and the next write finishes it', () => {
+      writeLegacy([legacy('quick-tasks', 'Quick tasks'), legacy('ship-it', 'Ship it')]);
+      const chatDir = join(home, 'managers', 'm1', 'goals', 'quick-tasks');
+      mkdirSync(chatDir, { recursive: true });
+      const warn = vi.fn();
+      const readOnly = new GoalsStore(warn);
+      const mutate = vi.spyOn(readOnly, 'mutate');
+      failGoalWrites.on = true;
+      try {
+        expect(readOnly.list('m1').map((goal) => goal.id)).toEqual(['quick-tasks', 'ship-it']);
+        expect(readOnly.list('m1').map((goal) => goal.id)).toEqual(['quick-tasks', 'ship-it']);
+        expect(mutate).toHaveBeenCalledTimes(1);
+        expect(existsSync(chatDir)).toBe(false);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not retire the Quick tasks goal'));
+      } finally {
+        failGoalWrites.on = false;
+      }
+      readOnly.create('m1', { title: 'Bump the footer year' }, at);
+      const file = JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8'));
+      expect(file.goals.map((goal: { id: string }) => goal.id)).toEqual(['ship-it', 'bump-the-footer-year']);
+      expect(file.quickTasksRetired).toBe(true);
     });
 
     it('never gives a new goal the id of a goal directory left on disk', () => {
