@@ -849,10 +849,17 @@ describe('Merge-card follow-through', () => {
     // The route holds the lock while it merges; the engine must not wait on it too.
     let release!: () => void;
     const held = engine.withBaseMergeLock('demo', 'release/9.x', () => new Promise<void>((resolve) => { release = resolve; }));
-    await engine.decide(id, p999.actionId, 'approve');
-    expect(routeMerges).toEqual([999]);
-    expect(mergeCard(store, id, 999)?.status).toBe('done');
+    // A regressed engine would wait on that lock forever: race it against a short deadline so it fails here, clearly.
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const first = await Promise.race([
+      engine.decide(id, p999.actionId, 'approve').then(() => 'merged' as const),
+      new Promise<'waited on the route lock'>((resolve) => { deadline = setTimeout(() => resolve('waited on the route lock'), 250); }),
+    ]);
+    clearTimeout(deadline);
     release();
     await held;
+    expect(first).toBe('merged');
+    expect(routeMerges).toEqual([999]);
+    expect(mergeCard(store, id, 999)?.status).toBe('done');
   });
 });

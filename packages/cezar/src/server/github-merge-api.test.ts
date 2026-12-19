@@ -14,11 +14,21 @@ import { createApp } from './server.ts';
 import type { ForgeDriver } from './forge/types.ts';
 
 const mergeFixture = vi.hoisted(() => vi.fn<NonNullable<ForgeDriver['mergePR']>>());
+/** Told each time the merge route has read a PR's merge state, just before it merges. */
+const mergeStateRead = vi.hoisted(() => ({ hook: (_number: number) => {} }));
 vi.mock('./forge/index.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./forge/index.ts')>();
   return { ...actual, resolveForge: (...args: Parameters<typeof actual.resolveForge>) => {
     const forge = actual.resolveForge(...args);
-    return forge && mergeFixture.getMockImplementation() ? { ...forge, mergePR: mergeFixture } : forge;
+    if (!forge || !mergeFixture.getMockImplementation()) return forge;
+    const prMergeState: ForgeDriver['prMergeState'] = forge.prMergeState
+      ? async (number, opts) => {
+        const state = await forge.prMergeState!(number, opts);
+        mergeStateRead.hook(number);
+        return state;
+      }
+      : undefined;
+    return { ...forge, mergePR: mergeFixture, ...(prMergeState ? { prMergeState } : {}) };
   } };
 });
 
@@ -112,24 +122,30 @@ describe('the GitHub merge API', () => {
 
   it('merges into one base branch one pull request at a time', async () => {
     const events: string[] = [];
-    let secondStarted!: () => void;
-    const second = new Promise<void>((resolve) => { secondStarted = resolve; });
+    let releaseFirst!: () => void;
+    const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve; });
     let firstStarted!: () => void;
     const first = new Promise<void>((resolve) => { firstStarted = resolve; });
+    // Once #129's route has read its base it merges within microtasks unless the lock holds it:
+    // release #128 one macrotask later, so an unlocked #129 has started by then.
+    mergeStateRead.hook = (number) => { if (number === 129) setImmediate(releaseFirst); };
     mergeFixture.mockImplementation(async (number) => {
       events.push(`start:${number}`);
       if (number === 128) {
         firstStarted();
-        // Hold the merge until the other one starts, or long enough to know it is waiting.
-        await Promise.race([second, new Promise((resolve) => setTimeout(resolve, 1_000))]);
-      } else secondStarted();
+        await firstHeld;
+      }
       events.push(`end:${number}`);
       return { outcome: 'merged', merged: true, number, url: target, method: 'squash' };
     });
-    const merging = merge('/api/v1/github/prs/128/merge');
-    await first;
-    // Both PRs share the dry-run base branch: the second waits for the first.
-    await Promise.all([merging, merge('/api/v1/github/prs/129/merge')]);
+    try {
+      const merging = merge('/api/v1/github/prs/128/merge');
+      await first;
+      // Both PRs share the dry-run base branch: the second waits for the first.
+      await Promise.all([merging, merge('/api/v1/github/prs/129/merge')]);
+    } finally {
+      mergeStateRead.hook = () => {};
+    }
     expect(events).toEqual(['start:128', 'end:128', 'start:129', 'end:129']);
   });
 
