@@ -6,6 +6,7 @@ import { basename, join, resolve } from 'node:path';
 import { stripInheritedEndpointEnv } from './core/agent-env.ts';
 import { diskFloorRefusal } from './disk-space.ts';
 import { resolveTaskDiffBase } from './git-diff-base.ts';
+import { SHALLOW_HISTORY_HINT, isAncestryHidden } from './git-shallow.ts';
 import { gitSingleFlight } from './git-single-flight.ts';
 import { PROVISION_SKILL_DIRS } from './skill-dirs.ts';
 import { isSafeGitRef } from './git-refs.ts';
@@ -225,7 +226,12 @@ export async function chooseForkBase(
   // Say so when a diverged default branch's local-only commits are left out of the task.
   if (!keepDiverged && resolved !== currentBranch) {
     const contained = await git(repoRoot, ['merge-base', '--is-ancestor', currentBranch, resolved]);
-    if (!contained.ok) note(`local "${currentBranch}" diverged from "${resolved}" — forking from "${resolved}"; local-only commits are not in this task`);
+    if (!contained.ok) {
+      const hidden = await isAncestryHidden((args) => git(repoRoot, args), currentBranch, resolved);
+      note(hidden
+        ? `forking from "${resolved}": ${SHALLOW_HISTORY_HINT}`
+        : `local "${currentBranch}" diverged from "${resolved}" — forking from "${resolved}"; local-only commits are not in this task`);
+    }
   }
   return resolved;
 }
@@ -1005,6 +1011,7 @@ export async function syncWithBase(
   const files = unmerged.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
   if (files.length) return { result: 'conflict', files };
   await git(dir, ['merge', '--abort']);
+  if (await isAncestryHidden((args) => git(dir, args), 'HEAD', ref)) return { result: 'failed', error: SHALLOW_HISTORY_HINT };
   return { result: 'failed', error: (merge.stderr || merge.stdout).trim().split('\n')[0] || 'git merge failed' };
 }
 

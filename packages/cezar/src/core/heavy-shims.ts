@@ -15,7 +15,7 @@
  */
 // Light on purpose: `heavy-entry.ts` runs this per heavy command, so no zod-backed config load here.
 import { execFileSync, spawn } from './process-launch.ts';
-import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { cezarHomeDir, cezBinPath, workspaceConfigPath } from '../paths.ts';
@@ -186,7 +186,7 @@ function claudeEnvScript(shimDir: string): string {
   return `case ":$PATH" in ${shQuote(`:${shimDir}:`)}*) ;; *) PATH=${shQuote(shimDir)}:"$PATH"; export PATH ;; esac\n`;
 }
 
-function writeIfChanged(path: string, content: string, mode?: number): void {
+export function writeIfChanged(path: string, content: string, mode?: number): void {
   try {
     if (readFileSync(path, 'utf8') === content) return;
   } catch { /* missing */ }
@@ -227,24 +227,40 @@ export function heavyShimEnv(options: { runId?: string; env?: NodeJS.ProcessEnv;
   const rest = (env.PATH ?? '').split(delimiter).filter((entry) => entry && entry !== dir);
   const out: Record<string, string> = { PATH: [dir, ...rest].join(delimiter) };
   if (options.runId && !env.CLAUDE_ENV_FILE) {
-    // Per run: Claude's SessionStart hooks may append to this file, so it is never shared.
-    const envDir = join(dir, '..', 'env');
-    const file = join(envDir, `${options.runId.replace(/[^A-Za-z0-9._-]/g, '_')}.sh`);
-    try {
-      mkdirSync(envDir, { recursive: true });
-      try {
-        // Each session start marks it live, so the prune below never takes a resumed run's file.
-        const now = new Date();
-        utimesSync(file, now, now);
-      } catch {
-        pruneEnvFiles(envDir);
-        // `wx`: never truncate a file another session created meanwhile (no check-then-write race).
-        try { writeFileSync(file, claudeEnvScript(dir), { flag: 'wx' }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-      }
-      out.CLAUDE_ENV_FILE = file;
-    } catch { /* PATH alone still covers every runner that keeps it */ }
+    const file = runEnvFile(options.runId, dir, options.dir);
+    if (file) out.CLAUDE_ENV_FILE = file;
   }
   return out;
+}
+
+/**
+ * The run's CLAUDE_ENV_FILE with a line that keeps `shimDir` first on PATH; undefined when it cannot
+ * be written. Per run: Claude's SessionStart hooks may append to it, so it is never shared.
+ */
+export function runEnvFile(runId: string, shimDir: string, heavyDir = heavyShimsDir()): string | undefined {
+  const envDir = join(heavyDir, '..', 'env');
+  const file = join(envDir, `${runId.replace(/[^A-Za-z0-9._-]/g, '_')}.sh`);
+  const line = claudeEnvScript(shimDir);
+  try {
+    mkdirSync(envDir, { recursive: true });
+    try {
+      // Each session start marks it live, so the prune below never takes a resumed run's file.
+      const now = new Date();
+      utimesSync(file, now, now);
+    } catch {
+      pruneEnvFiles(envDir);
+    }
+    // `wx`: never truncate a file another session created meanwhile (no check-then-write race).
+    try {
+      writeFileSync(file, line, { flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      if (!readFileSync(file, 'utf8').includes(line)) appendFileSync(file, line);
+    }
+    return file;
+  } catch {
+    return undefined; // PATH alone still covers every runner that keeps it.
+  }
 }
 
 /** Drops per-run env files nobody has started a session with for ENV_FILE_MAX_AGE_MS. Never throws. */

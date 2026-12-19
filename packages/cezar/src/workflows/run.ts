@@ -213,7 +213,7 @@ import {
 import { DEFAULT_IDLE_TIMEOUT_MINUTES } from '../workspace/config.ts';
 import { WorkspaceSemaphore, type AccountHolds } from '../workspace/semaphore.ts';
 import { acquireHeavySlot, type HeavySlot } from '../workspace/heavy-slots.ts';
-import { heavyShimEnv } from '../core/heavy-shims.ts';
+import { agentShimEnv } from '../core/git-guard-shim.ts';
 import { SecretStore } from '../workspace/secrets.ts';
 import { loadWorkspaceConfig, PROJECT_ID_RE } from '../workspace/config.ts';
 import type { ProviderId } from '../core/provider-auth.ts';
@@ -1523,6 +1523,17 @@ export function composeSystemPrompt(...parts: Array<string | undefined>): string
     .join('\n\n---\n\n');
 }
 
+/** Shared-history guardrail for task worktrees (#2180), beside the `git` shim (core/git-guard-shim.ts)
+ *  which covers only what goes through PATH. */
+export const SHARED_GIT_HISTORY_PROMPT = [
+  '## Shared Git history',
+  'This worktree shares its Git object store and shallow-state with the main checkout. Never run a depth-limited fetch or pull (`--depth`, `--shallow-since`, `--shallow-exclude`): it would shorten the history of the user\'s own repository and can break their next fast-forward pull. To inspect a pull request or branch use an ordinary fetch (e.g. `git fetch origin pull/<n>/head`) or read it with `gh pr diff` / `gh pr view` / `gh api`. If history looks truncated, run `git fetch --unshallow` instead of resetting anything.',
+].join('\n');
+
+export function sharedGitHistoryPromptPart(cwd: string, repoRoot: string): string | undefined {
+  return resolvePath(cwd) === resolvePath(repoRoot) ? undefined : SHARED_GIT_HISTORY_PROMPT;
+}
+
 /**
  * The DISPATCH prompt part of a run's system prompt (spec 2026-09-10-dispatch) — composed at
  * BOTH session sites, so a task knows how to dispatch and report on its first step, on every
@@ -2353,8 +2364,8 @@ export class RunManager {
       CEZ_BIN: cezBinPath(),
       // The tree directory — brief, notes, inbox — for a run in a dispatch tree only.
       ...(tree ? { CEZ_TREE_DIR: tree } : {}),
-      // Installs, builds and test runners an agent starts wait for a machine-wide heavy slot.
-      ...heavyShimEnv({ runId }),
+      // PATH shims: shared git history stays whole (#2180); heavy runs wait for a machine-wide slot.
+      ...agentShimEnv({ runId }),
     };
   }
 
@@ -8494,6 +8505,7 @@ export class RunManager {
             state.automationsPrompt,
             recordedPrompt.rest,
             artifactsPromptPart(artifactsDir(this.dataDir, runId)),
+            sharedGitHistoryPromptPart(state.cwd, this.repoRoot),
             generateFollowups ? HANDOFF_INSTRUCTIONS : HANDOFF_ONLY_INSTRUCTIONS,
           ),
           userPrompt: attachments.length
@@ -11200,6 +11212,7 @@ export class RunManager {
             stepExtraPrompt.rest,
             routineInstructions,
             artifactsPromptPart(artifactsDir(this.dataDir, runId)),
+            sharedGitHistoryPromptPart(state.cwd, this.repoRoot),
             followupsEnabled() && input.generateFollowups !== false
               ? HANDOFF_INSTRUCTIONS
               : HANDOFF_ONLY_INSTRUCTIONS,
