@@ -77,9 +77,9 @@ export function canProposeMerge(status: ReferenceStatus | undefined, mergePropos
 }
 
 /**
- * A branch row's Propose merge, beside its PR chip: the merge-pr action `cez manager merge` proposes, so
- * the goal's or workspace's Merges setting decides card, automatic merge or a wait for checks, and a
- * waiting card for the PR is reused.
+ * A branch row's Propose merge, beside its PR chip: puts the PR's merge card in the manager chat through
+ * `cez manager merge`'s route and shows it. It never merges and needs no signature or task computer;
+ * approving the card merges. A waiting card is reused, and Wait for checks still holds it back.
  */
 export function GoalBranchProposeMerge({ task, status, workspaceId, goalId, onGoToMessage }: {
   task: GoalTask
@@ -98,13 +98,15 @@ export function GoalBranchProposeMerge({ task, status, workspaceId, goalId, onGo
     setSending(true)
     try {
       const result = await proposeManagerMerge(workspaceId, { projectId: task.projectId, number, goalId })
-      const show = onGoToMessage ? { action: { label: 'Show', onClick: () => onGoToMessage(result.actionId) } } : undefined
-      if (result.waitingOnChecks) toast(`Checks are still running on #${number}: its merge card comes once they finish.`)
-      else if (result.autoMerge && result.autoMerge.outcome !== 'fallback') toast(`${result.autoMerge.result.replace(/[.\s]+$/, '')}.`)
-      else if (result.autoMerge) toast(`Couldn’t merge #${number} automatically: ${result.autoMerge.result}. Its merge card waits in the chat.`, show)
-      else toast(`Merge card for #${number} is in the chat.`, show)
+      if (result.waitingOnChecks) {
+        toast(`Checks are still running on #${number}: its merge card comes once they finish.`)
+        return
+      }
+      // The card is the whole outcome: show it in the chat.
+      onGoToMessage?.(result.actionId)
+      toast(`Merge card for #${number} is in the chat.`)
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), { tone: 'danger' })
+      toast(`Couldn’t propose merging #${number}: ${(error instanceof Error ? error.message : String(error)).replace(/[.\s]+$/, '')}.`, { tone: 'danger' })
     } finally {
       setSending(false)
     }
@@ -116,7 +118,7 @@ export function GoalBranchProposeMerge({ task, status, workspaceId, goalId, onGo
       size="sm"
       data-slot="goal-branch-propose-merge"
       disabled={sending}
-      title={goal?.effectiveMergeProposals === 'auto' ? 'Merges automatically when GitHub allows it' : 'Adds a merge card to the chat'}
+      title="Adds a merge card to the chat"
       className="h-7 shrink-0 bg-background px-2 text-label"
       onClick={() => void propose()}
     >
