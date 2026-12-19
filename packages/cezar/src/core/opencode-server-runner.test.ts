@@ -301,11 +301,11 @@ describe('opencode serve startup', () => {
     expect(events).toContainEqual({ type: 'error', message: 'opencode: opencode serve did not report a listening URL within 30s' });
   });
 
-  it('names the early exit status and keeps the bounded stderr tail in a local note', async () => {
+  it('names the early exit status and carries the bounded stderr tail', async () => {
     const child = silentChild();
     spawnHook.override = () => child;
     const events: AgentEvent[] = [];
-    const session = new OpencodeServerRunner({ bin: 'opencode', timeoutMs: 0 }).startSession(
+    const session = new OpencodeServerRunner({ bin: 'opencode-early-exit', timeoutMs: 0 }).startSession(
       { userPrompt: 'do it', cwd: process.cwd() },
       (event) => events.push(event),
     );
@@ -316,7 +316,7 @@ describe('opencode serve startup', () => {
     (child as unknown as EventEmitter).emit('close', 1, null);
     await session.result.catch(() => undefined);
     expect(events.filter((e) => e.type === 'error')).toEqual([
-      { type: 'error', message: 'opencode: opencode serve exited before it started listening (exit code 1)' },
+      { type: 'error', message: `opencode: opencode serve exited before it started listening (exit code 1) — opencode serve said:\n${'x'.repeat(590)}bad config` },
     ]);
     expect(events).toContainEqual({ type: 'note', message: `opencode serve stderr: ${'x'.repeat(790)}bad config` });
   });
@@ -360,14 +360,14 @@ describe('opencode serve startup', () => {
     let spawns = 0;
     spawnHook.override = () => (spawns += 1, exitingChild('Error: bad config\n'));
     const events: AgentEvent[] = [];
-    const session = new OpencodeServerRunner({ bin: 'opencode', timeoutMs: 0 }).startSession(
+    const session = new OpencodeServerRunner({ bin: 'opencode-bad-config', timeoutMs: 0 }).startSession(
       { userPrompt: 'do it', cwd: process.cwd() },
       (event) => events.push(event),
     );
     await session.result;
     expect(spawns).toBe(1);
     expect(events.filter((e) => e.type === 'error')).toEqual([
-      { type: 'error', message: 'opencode: opencode serve exited before it started listening (exit code 1)' },
+      { type: 'error', message: 'opencode: opencode serve exited before it started listening (exit code 1) — opencode serve said:\nError: bad config' },
     ]);
     expect(events).toContainEqual({ type: 'note', message: 'opencode serve stderr: Error: bad config' });
   });
@@ -376,16 +376,124 @@ describe('opencode serve startup', () => {
     let spawns = 0;
     spawnHook.override = () => (spawns += 1, exitingChild('Error: Unexpected error\n\nServeError\n'));
     const events: AgentEvent[] = [];
-    const session = new OpencodeServerRunner({ bin: 'opencode', timeoutMs: 0 }).startSession(
+    const session = new OpencodeServerRunner({ bin: 'opencode-port-lost', timeoutMs: 0 }).startSession(
       { userPrompt: 'do it', cwd: process.cwd() },
       (event) => events.push(event),
     );
     await session.result;
     expect(spawns).toBe(SERVER_PORT_ATTEMPTS);
     expect(events.filter((e) => e.type === 'error')).toEqual([
-      { type: 'error', message: 'opencode: opencode serve exited before it started listening (exit code 1)' },
+      { type: 'error', message: 'opencode: opencode serve exited before it started listening (exit code 1) — opencode serve said:\nError: Unexpected error\nServeError' },
     ]);
     expect(events.filter((e) => e.type === 'note')).toHaveLength(1);
+  });
+
+  // f5c8a47a: nothing remembered a failed start, so every new session spawned the broken server again.
+  describe('a server that exits on every start', () => {
+    let spawns: number;
+    let now: number;
+    let cwd: string;
+    let healthy: boolean;
+
+    beforeEach(() => {
+      spawns = 0;
+      healthy = false;
+      now = 1_800_000_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      cwd = mkdtempSync(join(tmpdir(), 'cez-opencode-backoff-'));
+      spawnHook.override = () => {
+        if (!healthy) return exitingChild('Error: Invalid config\nexpected object at provider\n');
+        const child = silentChild();
+        setTimeout(() => (child.stdout as PassThrough).write('http://127.0.0.1:5151\n'), 5);
+        return child;
+      };
+      httpHook.override = () => Promise.reject(new Error('no HTTP server behind the fake child'));
+    });
+    afterEach(() => {
+      vi.mocked(Date.now).mockRestore();
+      httpHook.override = null;
+      rmSync(cwd, { recursive: true, force: true });
+    });
+
+    async function attempt(dir = cwd): Promise<string | undefined> {
+      const events: AgentEvent[] = [];
+      let child: EventEmitter | undefined;
+      const inner = spawnHook.override!;
+      let spawned = false;
+      spawnHook.override = (...args) => {
+        spawned = true;
+        return (child = inner(...args) as EventEmitter);
+      };
+      const session = new OpencodeServerRunner({ bin: 'opencode', timeoutMs: 0 }).startSession(
+        { userPrompt: 'do it', cwd: dir },
+        (event) => {
+          events.push(event);
+          // A started server fails on the fake HTTP channel; let its session settle.
+          if (event.type === 'error' && healthy) {
+            Object.assign(child!, { exitCode: 0 });
+            child!.emit('exit', 0, null);
+            child!.emit('close', 0, null);
+          }
+        },
+      );
+      // Counted per session: the first spawn is synchronous, and a port that happens to be taken adds more.
+      if (spawned) spawns += 1;
+      spawnHook.override = (...args) => (child = inner(...args) as EventEmitter);
+      await session.result;
+      spawnHook.override = inner;
+      const error = events.find((e) => e.type === 'error');
+      return error?.type === 'error' ? error.message : undefined;
+    }
+
+    it('stops spawning it after three failed starts and says why', async () => {
+      for (let i = 0; i < 3; i += 1) {
+        expect(await attempt()).toContain('exited before it started listening (exit code 1)');
+        now += 73_000;
+      }
+      expect(spawns).toBe(3);
+      const refused = await attempt();
+      expect(spawns).toBe(3);
+      expect(refused).toMatch(/^opencode: opencode serve keeps exiting before it starts listening \(3 failed starts in a row\), so cezar will not start it again for 1 min\./);
+      expect(refused).toContain('Error: Invalid config\nexpected object at provider');
+    });
+
+    it('tries again after the wait, and waits twice as long after another failure', async () => {
+      for (let i = 0; i < 3; i += 1) await attempt();
+      now += 2 * 60_000;
+      await attempt();
+      expect(spawns).toBe(4);
+      now += 3 * 60_000;
+      await attempt();
+      expect(spawns).toBe(4);
+      now += 60_000;
+      await attempt();
+      expect(spawns).toBe(5);
+    });
+
+    it('spawns at most a handful of times over an hour of attempts every 73 s', async () => {
+      for (let i = 0; i < 50; i += 1) {
+        await attempt();
+        now += 73_000;
+      }
+      expect(spawns).toBeLessThanOrEqual(9);
+    });
+
+    it('covers every worktree of the project and no other project', async () => {
+      for (let i = 0; i < 3; i += 1) await attempt(join(cwd, '.ai', 'cezar', 'worktrees', `run-${i}`));
+      await attempt(join(cwd, '.ai', 'cezar', 'worktrees', 'run-new'));
+      expect(spawns).toBe(3);
+      await attempt(`${cwd}-other`);
+      expect(spawns).toBe(4);
+    });
+
+    it('forgets the failures once the server starts', async () => {
+      for (let i = 0; i < 2; i += 1) await attempt();
+      healthy = true;
+      await attempt();
+      healthy = false;
+      for (let i = 0; i < 3; i += 1) await attempt();
+      expect(spawns).toBe(6);
+    });
   });
 
   // The message is a telemetry group key, so it never carries the elapsed time.

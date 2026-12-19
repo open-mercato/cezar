@@ -120,3 +120,10 @@ describe('accountStateHint', () => {
     expect(accountStateHint('auth', 'mystery')).toMatch(/^The agent is not signed in/);
   });
 });
+
+describe('opencode serve startup output', () => {
+  it('is not read as the reason for the failure', () => {
+    const message = 'opencode: opencode serve exited before it started listening (exit code 1)';
+    expect(classifyAgentFailure(`${message} — opencode serve said:\nAPI error: 503 from the plugin registry`)).toBe('other');
+  });
+});
