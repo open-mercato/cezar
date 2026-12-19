@@ -11462,16 +11462,10 @@ export function createAppParts(deps: ServerDeps) {
       const { id } = c.req.valid('param');
       const input = c.req.valid('json');
       const turnToken = c.req.header(MANAGER_TURN_TOKEN_HEADER);
-      // Anything but the manager's own running turn (a cockpit Propose merge, a terminal call, a stale token) runs the
-      // card approval's merge checks; failing them, an automatic merge stays a held card.
+      // Only the manager's own running turn may merge on proposing; anything else (a cockpit Propose merge, a terminal
+      // call, a stale token) puts the card in the chat, held for the user's approval, which runs the device check.
       const turn = managerEngine.callerTurn(id, turnToken);
-      const checked = input.action.type === 'merge-pr' && (turn === undefined || turn === 'ended');
-      const holdAutoMerge = !checked ? undefined
-        // No Origin is a terminal or script, not a cockpit: the card approval is where it can merge.
-        : c.req.header('origin') === undefined ? 'Approve this merge in the cockpit'
-        : !await canWriteForge(c) ? 'Your computer is unavailable to merge this pull request'
-        : isLocalReviewTrial() && !trialMerge() ? 'Merging is unavailable in this preview'
-        : undefined;
+      const holdAutoMerge = input.action.type === 'merge-pr' && (turn === undefined || turn === 'ended') ? 'Approve this merge in the cockpit' : undefined;
       const proposed = await managerEngine.propose(id, input, turnToken, holdAutoMerge ? { holdAutoMerge } : undefined);
       return 'error' in proposed ? c.json({ error: proposed.error }, proposed.status) : c.json(proposed, 201);
     })
