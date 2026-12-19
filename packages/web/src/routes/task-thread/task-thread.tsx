@@ -451,14 +451,12 @@ export function ThreadView({
           rowModels={rows}
         />
 
-        {thread.turns.length === 0 ? (
-          run.status === 'queued' ? (
-            <QueuedPlaceholder run={run} />
-          ) : (
-            <p data-slot="thread-empty" className="py-6 text-center text-label text-soft-foreground">
-              No session events yet.
-            </p>
-          )
+        {run.status === 'queued' ? (
+          <QueuedPlaceholder run={run} />
+        ) : thread.turns.length === 0 ? (
+          <p data-slot="thread-empty" className="py-6 text-center text-label text-soft-foreground">
+            No session events yet.
+          </p>
         ) : null}
 
         {/* Live session heartbeat: while the engine owns the turn (`running`), a spinner tails
@@ -764,9 +762,7 @@ export function liveTurnStart(run: ApiRun, thread: ThreadState): string | undefi
   return last.completed.ts ?? run.startedAt
 }
 
-/** The queued run's honest empty state (legacy #351): a queued run has emitted nothing, so
- *  instead of a blank thread the placeholder names the parked state and its live position in
- *  the FIFO queue (from the runs list — the same feed the sidebar uses). */
+/** Queue controls stay visible alongside setup notes or earlier session history. */
 function QueuedPlaceholder({ run }: { run: ApiRun }) {
   const runs = useRuns()
   const position = queuePosition(runs.data ?? [], run.id)
