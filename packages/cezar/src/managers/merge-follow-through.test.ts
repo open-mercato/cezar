@@ -42,6 +42,10 @@ describe('Merge-card follow-through', () => {
     refConflicts?: () => number[];
     refReady?: () => number[];
     refRecheckAfterMs?: number | null;
+    /** A merge-state answer cached from before the merge: served until a `refresh=1` read. */
+    stale?: Map<number, Partial<SyntheticPr>>;
+    /** A standalone engine: no `deps.merge`, merges go through the project route. */
+    viaRoute?: boolean;
     mergeImpl?: (
       number: number,
       pr: SyntheticPr,
@@ -56,6 +60,7 @@ describe('Merge-card follow-through', () => {
     const tracked: string[] = [];
     const mergeInputs: Array<{ number: number; admin?: boolean; userApproved?: boolean }> = [];
     const refStatusCheckedAfter: Array<number | undefined> = [];
+    const routeMerges: number[] = [];
 
     engine = new ManagerEngine({
       store,
@@ -85,6 +90,7 @@ describe('Merge-card follow-through', () => {
             prs: Object.fromEntries(prs.map((n) => [n, 'open' as const])),
             issues: {},
             conflicts: options.refConflicts?.() ?? [],
+            mergeUnknown: prs.filter((n) => options.prs.get(n)?.state === 'open' && options.prs.get(n)?.mergeable === 'unknown'),
             ...(options.refReady ? { mergeReady: Object.fromEntries(options.refReady().map((n) => [n, `feat/pr-${n}`])) } : {}),
             recheckAfterMs: options.refRecheckAfterMs ?? null,
           };
@@ -98,8 +104,11 @@ describe('Merge-card follow-through', () => {
           const number = Number(match[1]);
           const refresh = Boolean(match[2]);
           mergeStateReads.push({ number, refresh });
-          const pr = options.prs.get(number);
-          if (!pr) return Response.json({ available: false, reason: 'not found' });
+          const live = options.prs.get(number);
+          if (!live) return Response.json({ available: false, reason: 'not found' });
+          const cached = refresh ? undefined : options.stale?.get(number);
+          if (refresh) options.stale?.delete(number);
+          const pr = { ...live, ...cached };
           return Response.json({
             available: true,
             mergeState: {
@@ -124,9 +133,16 @@ describe('Merge-card follow-through', () => {
             },
           });
         }
+        const routeMerge = /\/github\/prs\/(\d+)\/merge$/.exec(path);
+        if (routeMerge) {
+          const number = Number(routeMerge[1]);
+          routeMerges.push(number);
+          options.prs.get(number)!.state = 'merged';
+          return Response.json({ outcome: 'merged', merged: true });
+        }
         return Response.json({ ok: true });
       },
-      merge: async (_projectId, number, input) => {
+      merge: options.viaRoute ? undefined : async (_projectId, number, input) => {
         mergeCalls.push(number);
         mergeInputs.push({ number, ...(input.admin ? { admin: true } : {}), ...((input as { userApproved?: boolean }).userApproved ? { userApproved: true } : {}) });
         const pr = options.prs.get(number)!;
@@ -152,7 +168,7 @@ describe('Merge-card follow-through', () => {
       followupCoalesceMs: 60_000,
     });
 
-    return { engine, store, goalsStore, mergeCalls, mergeInputs, mergeStateReads, refStatusCalls, refStatusCheckedAfter, tracked };
+    return { engine, store, goalsStore, mergeCalls, mergeInputs, mergeStateReads, refStatusCalls, refStatusCheckedAfter, routeMerges, tracked };
   }
 
   const ownedRun = (id: string, number: number, status = 'running') => ({
@@ -677,5 +693,173 @@ describe('Merge-card follow-through', () => {
     await engine.pendingMergeFollowThrough;
 
     expect(events.indexOf('end:601')).toBeLessThan(events.indexOf('start:602'));
+  });
+
+  it('never retries in a loop at the head a text-only conflict refusal was recorded at', async () => {
+    const prs = new Map<number, SyntheticPr>([
+      [331, { number: 331, baseRef: 'release/3.x', headSha: '1'.repeat(40), state: 'open', mergeable: 'mergeable' }],
+    ]);
+    // GitHub's refusal reads like a conflict, yet its merge state still says mergeable.
+    const { engine, store, mergeCalls } = buildHarness({ prs, mergeImpl: async () => ({ ok: false, error: 'Pull request is not mergeable: merge conflict detected.' }) });
+    const created = await engine.create({ name: 'Workspace', instructions: 'Manage synthetic PRs', projects: ['demo'], cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    const id = created.id;
+    const p331 = await engine.propose(id, { action: { type: 'merge-pr', projectId: 'demo', number: 331, method: 'squash' } });
+    if ('error' in p331) throw new Error(p331.error);
+    await engine.decide(id, p331.actionId, 'approve');
+    expect(mergeCard(store, id, 331)?.conflictRearm).toMatchObject({ retryMode: 'approved' });
+    expect(mergeCard(store, id, 331)?.conflictRearm?.sawConflicting).toBeUndefined();
+
+    for (let i = 0; i < 3; i++) {
+      clock += 61_000;
+      await engine.checkConflictRearm(id, p331.actionId, false);
+      await engine.pendingMergeFollowThrough;
+    }
+    expect(mergeCalls).toEqual([331]);
+    // Handed back to the user once; no stream of refusals.
+    expect(mergeCard(store, id, 331)).toMatchObject({ status: 'pending' });
+    expect(mergeCard(store, id, 331)?.conflictRearm).toBeUndefined();
+    expect(store.messages(id).filter((m) => m.kind === 'notice' && m.text.startsWith('Couldn’t merge #331'))).toHaveLength(1);
+  });
+
+  it('confirms a card-less sibling conflict with a fresh read, not a cached pre-merge answer', async () => {
+    const prs = new Map<number, SyntheticPr>([
+      [971, { number: 971, baseRef: 'release/9.x', headSha: '1'.repeat(40), state: 'merged', mergeable: 'mergeable' }],
+      [972, { number: 972, baseRef: 'release/9.x', headSha: '2'.repeat(40), state: 'open', mergeable: 'conflicting' }],
+    ]);
+    const { engine, store } = buildHarness({
+      prs,
+      runs: [ownedRun('task-972', 972)],
+      refConflicts: () => [972],
+      stale: new Map([[972, { mergeable: 'mergeable' }]]),
+    });
+    const created = await engine.create({ name: 'Workspace', instructions: 'Manage synthetic PRs', projects: ['demo'], cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    engine.pullRequestMerged('demo', 971, 'release/9.x');
+    await engine.pendingMergeFollowThrough;
+    const sibling = store.state(created.id).followups.filter((f) => f.ledger.startsWith('sibling-conflicts:'));
+    expect(sibling).toHaveLength(1);
+    expect(sibling[0]?.line).toContain('demo#972');
+  });
+
+  it('re-checks only siblings whose mergeability GitHub is still computing', async () => {
+    const prs = new Map<number, SyntheticPr>([
+      [975, { number: 975, baseRef: 'release/9.x', headSha: '1'.repeat(40), state: 'merged', mergeable: 'mergeable' }],
+      [976, { number: 976, baseRef: 'release/9.x', headSha: '2'.repeat(40), state: 'open', mergeable: 'mergeable' }],
+      [977, { number: 977, baseRef: 'release/9.x', headSha: '3'.repeat(40), state: 'open', mergeable: 'unknown' }],
+    ]);
+    // #976 is mergeable but not merge-ready (CI running): settled for this question.
+    const { engine, refStatusCalls } = buildHarness({ prs, runs: [ownedRun('task-976', 976), ownedRun('task-977', 977)], refReady: () => [], refRecheckAfterMs: 5_000 });
+    const created = await engine.create({ name: 'Workspace', instructions: 'Manage synthetic PRs', projects: ['demo'], cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    engine.pullRequestMerged('demo', 975, 'release/9.x');
+    await engine.pendingMergeFollowThrough;
+    clock += 6_000;
+    engine.tick();
+    await engine.pendingMergeFollowThrough;
+    expect(refStatusCalls).toEqual([[976, 977], [977]]);
+  });
+
+  it('debounces task-end re-reads apart from timer reads', async () => {
+    const prs = new Map<number, SyntheticPr>([
+      [981, { number: 981, baseRef: 'release/9.x', headSha: '1'.repeat(40), state: 'open', mergeable: 'conflicting' }],
+    ]);
+    const { engine, mergeStateReads } = buildHarness({ prs });
+    const created = await engine.create({ name: 'Workspace', instructions: 'Manage synthetic PRs', projects: ['demo'], cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    const id = created.id;
+    const p981 = await engine.propose(id, { action: { type: 'merge-pr', projectId: 'demo', number: 981, method: 'squash' } });
+    if ('error' in p981) throw new Error(p981.error);
+    await engine.decide(id, p981.actionId, 'approve');
+    const dataDir = join(home, '.ai', 'cezar');
+    const fresh = () => mergeStateReads.filter((r) => r.number === 981 && r.refresh).length;
+
+    // A timer read from the cache just before does not use up the task end's fresh read.
+    await engine.checkConflictRearm(id, p981.actionId, false);
+    const before = fresh();
+    engine.taskChanged('demo', dataDir, ownedRun('fix-981', 981, 'done'), () => undefined);
+    await engine.pendingMergeFollowThrough;
+    expect(fresh()).toBe(before + 1);
+    // A second end report within the window reads nothing more; after it, it reads again.
+    engine.taskChanged('demo', dataDir, ownedRun('fix-981', 981, 'done'), () => undefined);
+    await engine.pendingMergeFollowThrough;
+    expect(fresh()).toBe(before + 1);
+    clock += 11_000;
+    engine.taskChanged('demo', dataDir, ownedRun('fix-981', 981, 'done'), () => undefined);
+    await engine.pendingMergeFollowThrough;
+    expect(fresh()).toBe(before + 2);
+  });
+
+  it('re-arms a card that was never approved when its conflict clears at the same head', async () => {
+    const prs = new Map<number, SyntheticPr>([
+      [991, { number: 991, baseRef: 'release/9.x', headSha: '1'.repeat(40), state: 'open', mergeable: 'mergeable' }],
+    ]);
+    const { engine, store, mergeCalls } = buildHarness({ prs });
+    const created = await engine.create({ name: 'Workspace', instructions: 'Manage synthetic PRs', projects: ['demo'], cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    const id = created.id;
+    const p991 = await engine.propose(id, { action: { type: 'merge-pr', projectId: 'demo', number: 991, method: 'squash' } });
+    if ('error' in p991) throw new Error(p991.error);
+    prs.get(991)!.mergeable = 'conflicting';
+    engine.pullRequestMerged('demo', 990, 'release/9.x');
+    await engine.pendingMergeFollowThrough;
+    expect(mergeCard(store, id, 991)).toMatchObject({ mergeError: { reason: 'Blocked: conflicts' }, conflictRearm: { retryMode: 'rearm-only' } });
+
+    prs.get(991)!.mergeable = 'mergeable';
+    await engine.checkConflictRearm(id, p991.actionId, false);
+    expect(mergeCalls).toEqual([]);
+    expect(mergeCard(store, id, 991)?.status).toBe('pending');
+    expect(mergeCard(store, id, 991)?.mergeError).toBeUndefined();
+    expect(store.messages(id).some((m) => m.kind === 'notice' && m.text.includes('#991 no longer has merge conflicts'))).toBe(true);
+  });
+
+  it.each([['card', 'rearm-only'], ['auto', 'auto']] as const)('downgrades an approved card blocked again at a new head (%s mode → %s)', async (mergeProposals, retryMode) => {
+    const prs = new Map<number, SyntheticPr>([
+      [995, { number: 995, baseRef: 'release/9.x', headSha: '1'.repeat(40), state: 'open', mergeable: 'conflicting' }],
+    ]);
+    const { engine, store } = buildHarness({ prs });
+    const created = await engine.create({ name: 'Workspace', instructions: 'Manage synthetic PRs', projects: ['demo'], cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    const id = created.id;
+    const p995 = await engine.propose(id, { action: { type: 'merge-pr', projectId: 'demo', number: 995, method: 'squash' } });
+    if ('error' in p995) throw new Error(p995.error);
+    await engine.decide(id, p995.actionId, 'approve');
+    expect(mergeCard(store, id, 995)?.conflictRearm?.retryMode).toBe('approved');
+    await engine.update(id, { mergeProposals });
+
+    // Someone pushes a new head that a later sibling merge leaves conflicting: the approval was for the old head.
+    prs.get(995)!.headSha = '2'.repeat(40);
+    engine.pullRequestMerged('demo', 994, 'release/9.x');
+    await engine.pendingMergeFollowThrough;
+    expect(mergeCard(store, id, 995)?.conflictRearm).toMatchObject({ headSha: '2'.repeat(40), retryMode });
+  });
+
+  it('leaves the base-branch lock to the merge route when the engine has no merge executor', async () => {
+    const prs = new Map<number, SyntheticPr>([
+      [999, { number: 999, baseRef: 'release/9.x', headSha: '1'.repeat(40), state: 'open', mergeable: 'mergeable' }],
+    ]);
+    const { engine, store, routeMerges } = buildHarness({ prs, viaRoute: true });
+    const created = await engine.create({ name: 'Workspace', instructions: 'Manage synthetic PRs', projects: ['demo'], cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    const id = created.id;
+    const p999 = await engine.propose(id, { action: { type: 'merge-pr', projectId: 'demo', number: 999, method: 'squash' } });
+    if ('error' in p999) throw new Error(p999.error);
+    expect(mergeCard(store, id, 999)?.action).toMatchObject({ baseRef: 'release/9.x' });
+
+    // The route holds the lock while it merges; the engine must not wait on it too.
+    let release!: () => void;
+    const held = engine.withBaseMergeLock('demo', 'release/9.x', () => new Promise<void>((resolve) => { release = resolve; }));
+    // A regressed engine would wait on that lock forever: race it against a short deadline so it fails here, clearly.
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const first = await Promise.race([
+      engine.decide(id, p999.actionId, 'approve').then(() => 'merged' as const),
+      new Promise<'waited on the route lock'>((resolve) => { deadline = setTimeout(() => resolve('waited on the route lock'), 250); }),
+    ]);
+    clearTimeout(deadline);
+    release();
+    await held;
+    expect(first).toBe('merged');
+    expect(routeMerges).toEqual([999]);
+    expect(mergeCard(store, id, 999)?.status).toBe('done');
   });
 });

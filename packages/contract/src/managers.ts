@@ -938,6 +938,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
       headSha: z.string().max(200).optional(),
       retryMode: z.enum(['approved', 'auto', 'rearm-only']),
       method: githubMergeMethodSchema.optional(),
+      /** GitHub itself reported this head CONFLICTING, not only a refusal's wording: only then may it retry at the same head. */
+      sawConflicting: z.literal(true).optional(),
     }).optional(),
     /** An automatic merge met new commits: the card moved to the new head and watch checks no longer retry it (#2769). */
     autoMergeHeld: z.literal(true).optional(),

@@ -412,6 +412,8 @@ type PendingFollowup = ManagerState['followups'][number];
 type MergeAttempt = {
   ok: boolean;
   result: string;
+  /** GitHub's merge state read CONFLICTING for this attempt (not only the refusal's wording). */
+  conflictSeen?: boolean;
   dismissed?: boolean;
   mergeOutcome?: GithubMergeOutcome;
   final?: boolean;
@@ -951,6 +953,8 @@ export class ManagerEngine {
   /** Merge cards currently checking whether a new mergeable head landed after conflicts. */
   private readonly conflictRearmChecking = new Set<string>();
   private readonly conflictRearmCheckedAt = new Map<string, number>();
+  /** When a task end last asked GitHub afresh about a blocked card: its debounce, apart from timer reads. */
+  private readonly conflictRearmRefreshedAt = new Map<string, number>();
   /** Sibling PRs whose mergeability was `unknown` right after a base-branch merge; bounded re-checks. */
   private readonly siblingRechecks = new Map<string, PendingSiblingRecheck>();
   /** `projectId\0pr` → the head whose card-less sibling conflict was last reported (one report per head). */
@@ -7309,7 +7313,7 @@ export class ManagerEngine {
     const method = mergeMethod ?? message.action.method;
     const conflictHead = outcome.headSha ?? message.action.headSha;
     const conflictRearm = outcome.conflicting
-      ? { ...(conflictHead ? { headSha: conflictHead } : {}), retryMode: 'approved' as const, ...(method ? { method } : {}) }
+      ? { ...(conflictHead ? { headSha: conflictHead } : {}), retryMode: 'approved' as const, ...(method ? { method } : {}), ...(outcome.conflictSeen ? { sawConflicting: true as const } : {}) }
       : undefined;
     this.publish(id, { ...card, status: 'pending', mergeError: { reason, at: this.iso() }, ...(conflictRearm ? { conflictRearm } : {}) }, true);
     if (conflictRearm) this.reschedule();
@@ -7640,6 +7644,7 @@ export class ManagerEngine {
     this.mergeFollowupTurns.delete(message.id);
     this.autoMergeBlocked.delete(message.id);
     this.conflictRearmCheckedAt.delete(message.id);
+    this.conflictRearmRefreshedAt.delete(message.id);
     // Deleted while the action ran: writing the result would recreate its directory.
     if (!this.deps.store.get(id)) return;
     // A settled card has no refusal left to retry (#2763).
@@ -7797,6 +7802,7 @@ export class ManagerEngine {
       // Approved, yet a push landed mid-merge (gh's head pin held): nothing for the user to review, Retry merges it.
       const said = (code: unknown, error: string) => (userApproved && code === 'stale-head' ? 'New commits landed while it merged. Retry merges the current head.' : error);
       const isConflict = (error: string) => body.mergeState?.mergeable === 'conflicting' || CONFLICT_ERROR_RE.test(error);
+      const conflictFlags = (error: string) => (isConflict(error) ? { conflicting: true, ...(body.mergeState?.mergeable === 'conflicting' ? { conflictSeen: true } : {}) } : {});
       const input = {
         method, expectedHeadSha: action.headSha ?? body.mergeState.headSha,
         ...(action.prUrl ? { url: action.prUrl } : {}),
@@ -7814,7 +7820,7 @@ export class ManagerEngine {
           });
           if (!('outcome' in merged)) {
             const text = said(merged.code, merged.error);
-            return { ok: false, result: text, ...meta, ...moved(merged.code), ...(isConflict(text) ? { conflicting: true } : {}) };
+            return { ok: false, result: text, ...meta, ...moved(merged.code), ...conflictFlags(text) };
           }
           return settled(merged.outcome, 'bypassed' in merged && merged.bypassed === true, 'bypassedRules' in merged ? merged.bypassedRules : undefined, 'mergeCommitSha' in merged ? merged.mergeCommitSha : undefined);
         }
@@ -7831,7 +7837,7 @@ export class ManagerEngine {
         }
         const refusal = (await merged.clone().json().catch(() => ({}))) as { code?: unknown };
         const text = said(refusal.code, (await ManagerEngine.refusalOf(merged)).error);
-        return { ok: false, result: text, ...meta, ...moved(refusal.code), ...(isConflict(text) ? { conflicting: true } : {}) };
+        return { ok: false, result: text, ...meta, ...moved(refusal.code), ...conflictFlags(text) };
       };
       // If `baseRef` wasn't known beforehand, serialize the write on the discovered base branch.
       if (locked && !action.baseRef && baseRef) return this.withBaseMergeLock(action.projectId, baseRef, runWrite);
@@ -7984,7 +7990,8 @@ export class ManagerEngine {
     const newlyConflicting: ConflictsByManager = new Map();
     for (const prNumber of numbers) {
       if (!conflicts.has(prNumber) || this.disposed) continue;
-      const state = await this.mergeStateOf(projectId, prNumber, false);
+      // Fresh, like the card path: a cached answer from before the merge would hide the conflict.
+      const state = await this.mergeStateOf(projectId, prNumber, true);
       if (!state || state.state !== 'open' || state.baseRef !== baseRef || state.mergeable !== 'conflicting') continue;
       // A conflict already reported at this head is not news.
       const reportKey = `${projectId}\0${prNumber}`;
@@ -8001,8 +8008,9 @@ export class ManagerEngine {
       }
     }
     this.queueSiblingConflictFollowups(projectId, mergedNumber, baseRef, newlyConflicting);
-    // Neither conflicting nor known clean: GitHub may still be computing it.
-    again(numbers.filter((n) => !conflicts.has(n) && status.mergeReady?.[n] === undefined), status.recheckAfterMs);
+    // Only what GitHub is still computing; a draft or a PR with CI running is settled for this question.
+    const unknown = new Set(status.mergeUnknown ?? []);
+    again(numbers.filter((n) => unknown.has(n)), status.recheckAfterMs);
   }
 
   /**
@@ -8044,6 +8052,7 @@ export class ManagerEngine {
           headSha: state.headSha,
           retryMode,
           ...(message.conflictRearm?.method ? { method: message.conflictRearm.method } : {}),
+          sawConflicting: true,
         },
       }, true);
       this.emitChange(manager.id);
@@ -8140,8 +8149,8 @@ export class ManagerEngine {
         if (message.action.projectId !== projectId) continue;
         const ownTask = (message.sourceTasks ?? []).some((s) => s.projectId === projectId && s.runId === run.id);
         if (!ownTask && (runPr === undefined || message.action.number !== runPr)) continue;
-        if (now - (this.conflictRearmCheckedAt.get(message.id) ?? -Infinity) < CONFLICT_REARM_DEBOUNCE_MS) continue;
-        this.conflictRearmCheckedAt.set(message.id, now);
+        if (now - (this.conflictRearmRefreshedAt.get(message.id) ?? -Infinity) < CONFLICT_REARM_DEBOUNCE_MS) continue;
+        this.conflictRearmRefreshedAt.set(message.id, now);
         this.pendingMergeFollowThrough = this.pendingMergeFollowThrough
           .then(() => this.checkConflictRearm(manager.id, message.id, true))
           .catch(() => undefined);
@@ -8152,8 +8161,9 @@ export class ManagerEngine {
   /**
    * Re-checks a conflict-blocked or conflict-failed merge card once GitHub reports the PR mergeable
    * again, at a new head or the same one (the conflicting change was reverted). The card re-arms and
-   * waits for the user, except an approved card whose head is the one the user approved or the
-   * resolving task's own push (#2769): that one retries, as an ordinary merge that never uses `--admin`.
+   * waits for the user, except an approved card at the head the user approved that GitHub was seen
+   * CONFLICTING at (`sawConflicting`), or at the resolving task's own push (#2769): that one retries,
+   * as an ordinary merge that never uses `--admin`.
    */
   async checkConflictRearm(id: string, actionId: string, refresh = false): Promise<void> {
     if (this.conflictRearmChecking.has(actionId) || this.disposed) return;
@@ -8174,6 +8184,12 @@ export class ManagerEngine {
         this.settleAction(id, current, 'dismissed', `#${action.number} was already ${state.state}`);
         return;
       }
+      const sameHead = current.conflictRearm.headSha === undefined || current.conflictRearm.headSha === state.headSha;
+      if (state.mergeable === 'conflicting' && sameHead && !current.conflictRearm.sawConflicting) {
+        // GitHub confirms the conflict at this head: clearing it later may retry here.
+        this.publish(id, { ...current, conflictRearm: { ...current.conflictRearm, sawConflicting: true } }, true);
+        return;
+      }
       if (state.mergeable !== 'mergeable') return;
       const manager = this.deps.store.get(id);
       if (!manager) return;
@@ -8184,14 +8200,15 @@ export class ManagerEngine {
         return;
       }
       const { mergeError: _err, conflictRearm: rearm, ...base } = current;
-      const sameHead = rearm.headSha === undefined || rearm.headSha === state.headSha;
       const ownPush = current.resolveConflicts?.pushedHead === state.headSha && !current.resolveConflicts.failed;
-      const retry = rearm.retryMode === 'approved' && (sameHead || ownPush);
+      // Never again at the head a refusal was recorded at, unless GitHub was seen to go conflicting → mergeable there.
+      const retry = rearm.retryMode === 'approved' && (sameHead ? rearm.sawConflicting === true : ownPush);
       const checksRunning = (state.checks ?? []).some((check) => check.state === 'pending' && check.required !== false);
       // Wait for required checks on the head before retrying the approved merge.
       if (retry && checksRunning && this.mergeWaitForChecksFor(manager, sources, current.action)) return;
       this.autoMergeBlocked.delete(current.id);
       this.conflictRearmCheckedAt.delete(actionId);
+      this.conflictRearmRefreshedAt.delete(actionId);
       if (retry) {
         const method = rearm.method ?? current.action.method;
         const rearmed = { ...base, status: 'running' as const };
