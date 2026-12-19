@@ -153,13 +153,6 @@ describe('buildChildEnv — least-privilege child env (#427)', () => {
   });
 });
 
-/**
- * #427 review (BLOCKER): Windows spells its essentials `Path`, `SystemRoot`,
- * `ComSpec`, `windir` and has no `HOME`. Exact-case matching dropped every one
- * of them, so the child env had no PATH and the backend binary could not be
- * resolved — every run on win32 broke. Matching is case-insensitive; the
- * original spelling must survive, because Windows tooling reads `Path`.
- */
 describe('buildChildEnv — antigravity over SSH (#2937)', () => {
   const env = {
     SSH_CONNECTION: '10.0.0.2 50000 10.0.0.1 22',
@@ -177,6 +170,13 @@ describe('buildChildEnv — antigravity over SSH (#2937)', () => {
   });
 });
 
+/**
+ * #427 review (BLOCKER): Windows spells its essentials `Path`, `SystemRoot`,
+ * `ComSpec`, `windir` and has no `HOME`. Exact-case matching dropped every one
+ * of them, so the child env had no PATH and the backend binary could not be
+ * resolved — every run on win32 broke. Matching is case-insensitive; the
+ * original spelling must survive, because Windows tooling reads `Path`.
+ */
 describe('buildChildEnv — Windows-shaped env (#427 review)', () => {
   const WIN: NodeJS.ProcessEnv = {
     Path: 'C:\\Windows\\system32;C:\\Program Files\\nodejs',
