@@ -1073,7 +1073,7 @@ export function RoutineCostSection({
         <div className="flex flex-wrap gap-6">
           <CostStat label="Tokens this week" value={`${about}${formatTokensK(cost.tokensThisWeek)}`} />
           {cost.perAgentRun && cost.agentRunsSampled === 0 ? (
-            <CostStat label="Per agent run" value="No agent runs yet" />
+            <CostStat label="Per agent run" value={cost.agentRunsBeforeScript ? 'No agent runs since the script was added' : 'No agent runs yet'} />
           ) : (
             <CostStat label={cost.perAgentRun ? 'Per agent run' : 'Per run'} value={`${about}${formatTokensK(cost.tokensPerRun)}`} />
           )}

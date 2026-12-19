@@ -184,6 +184,8 @@ export const automationCostSummarySchema = z.object({
   perAgentRun: z.literal(true).optional(),
   /** With `perAgentRun`: how many agent runs that average covers; 0 means none yet. */
   agentRunsSampled: z.number().int().min(0).optional(),
+  /** With `agentRunsSampled: 0`: agent runs exist, but every one predates the script. */
+  agentRunsBeforeScript: z.literal(true).optional(),
   perWeek: z.number().min(0),
   signal: automationSavingsSignalSchema.nullable(),
   trend: z.object({

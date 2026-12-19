@@ -171,6 +171,77 @@ describe('automation API — conversion to script', () => {
     expect(body.cost.perWeek).toBe(151);
   });
 
+  it('gives the converter the same tokens as Cost: each run with its dispatched sub-tasks', async () => {
+    let brief = '';
+    const fakeManager = {
+      startRun: (_wf: unknown, input: { task?: string }) => {
+        brief = input.task ?? '';
+        return store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [] });
+      },
+    } as unknown as RunManager;
+    const server = createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle });
+    const created = await create(server);
+    const automations = AutomationStore.open(join(root, '.ai/cezar'));
+    const run = store.createRun({ title: 'Sample review', workflow: 'quick-task', task: 'prompt', steps: [] });
+    store.updateRun(run.id, { status: 'done', tokensUsed: 70_000 });
+    const child = store.createRun({ title: 'Sample sub-task', workflow: 'quick-task', task: 'prompt', steps: [] });
+    store.updateRun(child.id, { status: 'done', tokensUsed: 30_000, dispatch: { parentRunId: run.id } } as never);
+    automations.appendLog({ automationId: created.id, revision: created.revision, result: 'launched', runId: run.id, ts: new Date(Date.now() - 24 * 60 * 60_000).toISOString() });
+
+    const cost = ((await (await apiRequest(server, `/api/v1/automations/${created.id}/proposal`)).json()) as AutomationProposalResponse).cost;
+    expect(cost.tokensThisWeek).toBe(100_000);
+    expect((await apiRequest(server, `/api/v1/automations/${created.id}/convert`, json({}))).status).toBe(201);
+    expect(brief).toContain('- Total tokens: 100000');
+    expect(brief).toContain('- Tokens: 100000');
+  });
+
+  it('counts a round whose polling lease was held elsewhere as quiet, in Cost and the Runs list', async () => {
+    const server = app();
+    const created = await create(server);
+    const automations = AutomationStore.open(join(root, '.ai/cezar'));
+    const row = { automationId: created.id, revision: created.revision };
+    const run = store.createRun({ title: 'Sample review', workflow: 'quick-task', task: 'prompt', steps: [] });
+    store.updateRun(run.id, { status: 'done', tokensUsed: 40_000, titleSummary: 'Opened a pull request.' });
+    automations.appendLog({ ...row, result: 'launched', runId: run.id, ts: new Date(Date.now() - 3 * 60 * 60_000).toISOString() });
+    // What the runner writes when another process held the lease after the script ran (`skipPrepared`).
+    automations.appendLog({ ...row, result: 'skipped', reason: 'Another launch held the automation lease after the script finished. Retry it from the log.', script: { verdict: 'work', exitCode: 0, durationMs: 40, agentStarted: false }, ts: new Date(Date.now() - 2 * 60 * 60_000).toISOString() });
+
+    const cost = ((await (await apiRequest(server, `/api/v1/automations/${created.id}/proposal`)).json()) as AutomationProposalResponse).cost;
+    expect(cost.nothingShare).toBe(50);
+    const [routine] = buildWorkspaceRoutines({
+      manager: { id: 'mgr-1', name: 'Workspace', jobs: [], projects: ['default'] } as unknown as Manager,
+      projects: [{ projectId: 'default', root, dataDir: join(root, '.ai/cezar'), runs: store.listRuns() }],
+      goals: [],
+      messages: [],
+    });
+    expect(routine?.week).toMatchObject({ runs: 2, nothing: 1 });
+  });
+
+  it('leaves out a run another automation started, in Cost and the Runs list alike', async () => {
+    const server = app();
+    const created = await create(server);
+    const automations = AutomationStore.open(join(root, '.ai/cezar'));
+    const row = { automationId: created.id, revision: created.revision };
+    const own = store.createRun({ title: 'Sample review', workflow: 'quick-task', task: 'prompt', steps: [] });
+    store.updateRun(own.id, { status: 'done', tokensUsed: 40_000 });
+    const foreign = store.createRun({ title: 'Other routine', workflow: 'quick-task', task: 'prompt', steps: [] });
+    store.updateRun(foreign.id, { status: 'done', tokensUsed: 900_000, automation: { automationId: 'other-routine', receiptId: 'rcpt-other' } } as never);
+    automations.appendLog({ ...row, result: 'launched', runId: own.id, ts: new Date(Date.now() - 3 * 60 * 60_000).toISOString() });
+    automations.appendLog({ ...row, result: 'launched', runId: foreign.id, ts: new Date(Date.now() - 2 * 60 * 60_000).toISOString() });
+
+    const cost = ((await (await apiRequest(server, `/api/v1/automations/${created.id}/proposal`)).json()) as AutomationProposalResponse).cost;
+    expect(cost).toMatchObject({ tokensThisWeek: 40_000, perWeek: 1 });
+    // No `findAutomationRun` lookup passed: the Runs list still skips it.
+    const [routine] = buildWorkspaceRoutines({
+      manager: { id: 'mgr-1', name: 'Workspace', jobs: [], projects: ['default'] } as unknown as Manager,
+      projects: [{ projectId: 'default', root, dataDir: join(root, '.ai/cezar'), runs: store.listRuns() }],
+      goals: [],
+      messages: [],
+    });
+    expect(routine?.week.runs).toBe(cost.perWeek);
+    expect(routine?.runs).toHaveLength(1);
+  });
+
   it('keeps an infrequent routine\'s older runs in Cost', async () => {
     const server = app();
     const created = await create(server);
