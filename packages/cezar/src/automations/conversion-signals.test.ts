@@ -7,6 +7,7 @@ import type { RunRecord } from '../runs/store.ts';
 import type { AutomationDefinition, AutomationLogRecord } from './types.ts';
 import { AutomationConversionStore } from './conversion-store.ts';
 import { collectRunCommands, computeAutomationCost, computeManagerJobCost, extractRunCommands, SIGNAL_MIN_TOKENS_PER_WEEK } from './conversion-signals.ts';
+import { logRoundKind } from './log-outcome.ts';
 import { buildConverterPrompt } from './conversion-prompt.ts';
 import { prepareEnv } from './prepare.ts';
 
@@ -344,10 +345,86 @@ describe('computeAutomationCost', () => {
       expect(cost.nothingShare).toBe(80);
     });
 
+    it('says the agent has not run since the script was added when only older agent runs exist', () => {
+      const appliedAt = new Date(now - 2 * 24 * 60 * 60_000).toISOString();
+      const def = baseDefinition({
+        prepare: { run: 'node scripts/sample-gate.mjs', output: 'json', agentWhen: 'output' },
+        conversion: { appliedAt, choice: 'gate', previous: {}, appliedRevision: 3 },
+      } as unknown as Partial<AutomationDefinition>);
+      const before = [3, 4].map((d) => makeLog(d, new Date(now - d * 24 * 60 * 60_000).toISOString(), `agent-${d}`));
+      const quiet = makeLog(10, new Date(now - 60 * 60_000).toISOString(), undefined, 'nothing-to-do');
+      const runs = before.map((row) => makeRun(row.runId!, 90_000, 'Reviewed.', row.ts));
+      const cost = computeAutomationCost({ definition: def, logs: [...before, quiet], runs, now, timeZone: 'UTC' });
+      expect(cost.agentRunsSampled).toBe(0);
+      expect(cost.agentRunsBeforeScript).toBe(true);
+      // With no agent run anywhere the card keeps "No agent runs yet".
+      expect(computeAutomationCost({ definition: def, logs: [quiet], runs: [], now, timeZone: 'UTC' }).agentRunsBeforeScript).toBeUndefined();
+    });
+
+    it('counts a round whose polling lease another process held as quiet', () => {
+      const def = baseDefinition({ prepare: { run: 'node scripts/sample-gate.mjs', output: 'json', agentWhen: 'output' } } as Partial<AutomationDefinition>);
+      const logs = [
+        makeLog(1, new Date(now - 3 * 60 * 60_000).toISOString(), 'gate-1', 'launched', { script: { verdict: 'work', exitCode: 0 } } as Partial<AutomationLogRecord>),
+        // The runner logs a round whose lease another process held as a skip with no task.
+        makeLog(2, new Date(now - 2 * 60 * 60_000).toISOString(), undefined, 'skipped', { reason: 'Another launch held the automation lease after the script finished.', script: { verdict: 'work', exitCode: 0, agentStarted: false } } as Partial<AutomationLogRecord>),
+      ];
+      const cost = computeAutomationCost({ definition: def, logs, runs: [makeRun('gate-1', 30_000, 'Reviewed.', logs[0]!.ts)], now, timeZone: 'UTC' });
+      expect(logRoundKind(logs[1]!)).toBe('quiet');
+      expect(cost.nothingShare).toBe(50);
+    });
+
     it('does not nudge a gate for its weekly total, only for an expensive agent run', () => {
       expect(gate(130_000).signal).toBeNull();
       expect(gate(400_000).signal).toEqual({ kind: 'high-cost', reason: 'Uses about 401 k tokens each time the agent starts.' });
     });
+  });
+
+  it('skips a row whose run another automation or receipt started, like the Runs list', () => {
+    const def = baseDefinition();
+    const ts = (d: number) => new Date(now - d * 24 * 60 * 60_000).toISOString();
+    const logs = [makeLog(1, ts(1), 'own', 'launched', { receiptId: 'rcpt-1' }), makeLog(2, ts(2), 'foreign', 'launched', { receiptId: 'rcpt-2' }), makeLog(3, ts(3), 'reused', 'launched', { receiptId: 'rcpt-3' })];
+    const runs = [
+      { ...makeRun('own', 40_000, 'Opened a PR.', ts(1)), automation: { automationId: 'auto-1', receiptId: 'rcpt-1' } },
+      { ...makeRun('foreign', 900_000, 'Opened a PR.', ts(2)), automation: { automationId: 'auto-2', receiptId: 'rcpt-2' } },
+      { ...makeRun('reused', 900_000, 'Opened a PR.', ts(3)), automation: { automationId: 'auto-1', receiptId: 'rcpt-other' } },
+    ] as unknown as RunRecord[];
+    const cost = computeAutomationCost({ definition: def, logs, runs, now, timeZone: 'UTC' });
+    expect(cost.tokensThisWeek).toBe(40_000);
+    expect(cost.perWeek).toBe(1);
+  });
+
+  it('counts a multi-project routine’s runs in the project that printed them, with their sub-tasks', () => {
+    const def = baseDefinition({ projects: ['home', 'other'] } as Partial<AutomationDefinition>);
+    const ts = new Date(now - 24 * 60 * 60_000).toISOString();
+    const logs = [makeLog(1, ts, 'here'), makeLog(2, ts, 'there', 'launched', { projectId: 'other' })];
+    const home = [makeRun('here', 10_000, 'Done.', ts)];
+    const other = [makeRun('there', 50_000, 'Done.', ts), { ...makeRun('there-child', 5_000, 'Done.', ts), dispatch: { parentRunId: 'there' } } as RunRecord];
+    const cost = computeAutomationCost({ definition: def, logs, runs: home, runsInProject: (pid) => (pid === 'other' ? other : undefined), now, timeZone: 'UTC' });
+    expect(cost.tokensThisWeek).toBe(65_000);
+    // Without the other project's runs, its round reads 0 tokens.
+    expect(computeAutomationCost({ definition: def, logs, runs: home, now, timeZone: 'UTC' }).tokensThisWeek).toBe(10_000);
+  });
+
+  it('counts only the run’s own tokens for a row whose project is gone, never this project’s sub-tasks', () => {
+    const def = baseDefinition({ projects: ['home'] } as Partial<AutomationDefinition>);
+    const ts = new Date(now - 24 * 60 * 60_000).toISOString();
+    // The run id is found here, beside a child that is not its own.
+    const home = [makeRun('shared-id', 12_000, 'Done.', ts), { ...makeRun('local-child', 900_000, 'Done.', ts), dispatch: { parentRunId: 'shared-id' } } as RunRecord];
+    const logs = [makeLog(1, ts, 'shared-id', 'launched', { projectId: 'gone-project' })];
+    const cost = computeAutomationCost({ definition: def, logs, runs: home, runsInProject: (pid) => (pid === 'home' ? home : undefined), now, timeZone: 'UTC' });
+    expect(cost.tokensThisWeek).toBe(12_000);
+  });
+
+  it('starts the trend at the start of the week holding the two-week edge', () => {
+    const def = baseDefinition();
+    // 2026-12-18 is a Friday: two weeks back is Friday 2026-12-04, whose week starts Monday 2026-11-30.
+    const days = [1, 15, 17, 19];
+    const logs = days.map((d, i) => makeLog(i + 1, new Date(now - d * 24 * 60 * 60_000).toISOString(), `r-${d}`));
+    const runs = logs.map((row) => makeRun(row.runId!, 1_000, 'Done.', row.ts));
+    const cost = computeAutomationCost({ definition: def, logs: Array.from({ length: 40 }, (_, i) => makeLog(100 + i, new Date(now - 60_000 * (i + 1)).toISOString(), undefined, 'no-match')).concat(logs), runs, now, timeZone: 'UTC' });
+    const weekOf = (iso: string) => cost.trend.weeks.find((w) => w.at.startsWith(iso))?.tokens;
+    expect(weekOf('2026-11-30')).toBe(2_000);
+    expect(cost.trend.weeks.some((w) => w.at < '2026-11-30')).toBe(false);
   });
 
   it('collects commands from workflow step child runs so signals 2 and 3 fire', () => {

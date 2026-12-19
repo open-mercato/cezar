@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { automationPrepareSchema, prepareInputSchema } from './automation-prepare.ts';
 import { automationSchedulesSchema } from './automation-schedule.ts';
+import { queueWaitReasonSchema } from './deferred-start-state.ts';
 
 /**
  * Make a routine cheaper: converting an agent automation into a script, a script gate, or a
@@ -184,6 +185,8 @@ export const automationCostSummarySchema = z.object({
   perAgentRun: z.literal(true).optional(),
   /** With `perAgentRun`: how many agent runs that average covers; 0 means none yet. */
   agentRunsSampled: z.number().int().min(0).optional(),
+  /** With `agentRunsSampled: 0`: agent runs exist, but every one predates the script. */
+  agentRunsBeforeScript: z.literal(true).optional(),
   perWeek: z.number().min(0),
   signal: automationSavingsSignalSchema.nullable(),
   trend: z.object({
@@ -247,6 +250,8 @@ export const automationProposalResponseSchema = z.object({
     /** 1-based step the converter last reported; absent until it reports one. */
     step: z.number().int().min(1).max(6).optional(),
     tokensUsed: z.number().int().min(0).optional(),
+    /** Why a converter that has not started yet is still queued (a usage limit, a full slot). */
+    queueWaitReason: queueWaitReasonSchema.optional(),
   }).nullable(),
   /** About what one converter task costs, once. */
   converterEstimate: z.number().int().min(0),

@@ -1,11 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { AutomationProposalResponse } from '@open-mercato/cezar-api-client'
 
 import * as routinesSource from './routines-source'
-import { RoutineConversionHint, RoutineCostSection } from './routine-cost'
+import { RoutineConversionHint, RoutineCostSection, stepFromActivity } from './routine-cost'
 import { attentionOf, needItems } from './routines-model'
 import type { Routine } from './routines-source'
 
@@ -59,7 +59,72 @@ function baseCost(overrides: Partial<AutomationProposalResponse['cost']> = {}): 
   }
 }
 
+/** The current step sweeps like the manager's thinking line; done steps are checked, later ones plain. */
+function expectWorkingProgress() {
+  const items = [...document.querySelectorAll('[data-slot="routine-cost-steps"] li')]
+  const now = items.find((li) => li.getAttribute('data-state') === 'now')!
+  expect(now.querySelector('.shimmer.working-shimmer.shimmer-emphasis')?.textContent).toBe(now.textContent)
+  for (const li of items.filter((item) => item.getAttribute('data-state') !== 'now')) expect(li.querySelector('.shimmer')).toBeNull()
+  for (const li of items.filter((item) => item.getAttribute('data-state') === 'done')) expect(li.textContent).toContain('✓')
+  expect(document.querySelector('[data-slot="routine-cost-progress-fill"]')?.classList.contains('progress-active')).toBe(true)
+}
+
 describe('RoutineCostSection', () => {
+  it('shows an automation’s converter at work: the current step shines and the bar moves', () => {
+    wrap(
+      <RoutineCostSection
+        routine={makeRoutine()}
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Run checks."
+        initialData={{ proposal: null, analysing: { runId: 'conv-1', projectId: 'proj-1', step: 2 }, scriptFilesStatus: [], cost: baseCost(), conversion: null, stale: false, converterEstimate: 58_000 }}
+      />,
+    )
+    expect([...document.querySelectorAll('[data-slot="routine-cost-steps"] li')].map((li) => li.getAttribute('data-state'))).toEqual(['done', 'now', 'todo', 'todo', 'todo', 'todo'])
+    expectWorkingProgress()
+  })
+
+  it('shows the converter’s latest activity under the current step only, shortened and live', () => {
+    class FakeSource {
+      static all: FakeSource[] = []
+      listeners: ((message: { data: string }) => void)[] = []
+      constructor(readonly url: string) { FakeSource.all.push(this) }
+      addEventListener(_name: string, listener: (message: { data: string }) => void) { this.listeners.push(listener) }
+      close() {}
+      emit(text: string) {
+        const event = { type: 'item.started', ts: new Date().toISOString(), item: { kind: 'tool', id: text, name: 'Bash', toolKind: 'execute', title: text } }
+        act(() => { for (const listener of this.listeners) listener({ data: JSON.stringify({ projectId: 'proj-1', runId: 'conv-1', events: [event] }) }) })
+      }
+    }
+    vi.stubGlobal('EventSource', FakeSource)
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    wrap(
+      <RoutineCostSection
+        routine={makeRoutine()}
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Run checks."
+        initialData={{ proposal: null, analysing: { runId: 'conv-1', projectId: 'proj-1', step: 2 }, scriptFilesStatus: [], cost: baseCost(), conversion: null, stale: false, converterEstimate: 58_000 }}
+      />,
+    )
+    // Nothing heard yet: no line, no placeholder.
+    expect(document.querySelector('[data-slot="routine-cost-step-activity"]')).toBeNull()
+    expect(decodeURIComponent(FakeSource.all[0]!.url)).toContain('runs=proj-1/conv-1')
+
+    FakeSource.all[0]!.emit('Ran cd /tmp/sample-repo/.ai/cezar/worktrees/conv-1 && npm test')
+    const line = () => document.querySelector('[data-slot="routine-cost-step-activity"]')
+    expect(line()?.textContent).toBe('Ran npm test')
+    expect(line()?.closest('li')?.getAttribute('data-state')).toBe('now')
+    expect(line()?.classList.contains('truncate')).toBe(true)
+    expect(line()?.closest('.shimmer')).toBeNull()
+    expect(line()?.querySelector('.shimmer')).toBeNull()
+
+    FakeSource.all[0]!.emit('Read src/sample.ts')
+    expect(line()?.textContent).toBe('Read src/sample.ts')
+    expect(document.querySelectorAll('[data-slot="routine-cost-step-activity"]')).toHaveLength(1)
+  })
+
+
   it('shows only the numbers without a signal, and the Optimize usage menu still opens the confirm', () => {
     wrap(
       <RoutineCostSection
@@ -131,6 +196,12 @@ describe('RoutineCostSection', () => {
     wrap(view({ tokensThisWeek: 0, tokensPerRun: 0, agentRunsSampled: 0, signal: null }))
     // The stat says so instead of a misleading 0 k.
     expect(screen.getByText('No agent runs yet').previousElementSibling?.textContent).toBe('Per agent run')
+    cleanup()
+
+    // Agent runs exist, but all from before the script: say that instead of "yet".
+    wrap(view({ tokensThisWeek: 0, tokensPerRun: 0, agentRunsSampled: 0, agentRunsBeforeScript: true, signal: null }))
+    expect(screen.getByText('No agent runs since the script was added').previousElementSibling?.textContent).toBe('Per agent run')
+    expect(screen.queryByText('No agent runs yet')).toBeNull()
   })
 
   it('opens the confirm from the Optimize usage menu request with no signal', () => {
@@ -551,6 +622,118 @@ describe('RoutineCostSection for a manager job', () => {
     await waitFor(() => expect(start).toHaveBeenCalledWith('proj-1', 'job~mgr-1~job-1', {}))
   })
 
+  it('advances the steps as the converter reports them for a job hosted in another project', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    const reported = (step: number) => jobData({ analysing: { runId: 'conv-2', projectId: 'proj-2', status: 'running', step } })
+    const fetch = vi.spyOn(routinesSource, 'fetchAutomationProposal').mockResolvedValueOnce(reported(1)).mockResolvedValue(reported(3))
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-2', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+      />,
+    )
+    const now = () => document.querySelector('[data-slot="routine-cost-steps"] li[data-state="now"]')?.textContent
+    await waitFor(() => expect(now()).toBe('Reading the definition and the last runs'))
+    expect(fetch).toHaveBeenCalledWith('proj-2', 'job~mgr-1~job-1', expect.anything())
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100) })
+    await waitFor(() => expect(now()).toBe('Separating judgement from mechanical work'))
+  })
+
+  it('shows a queued converter as not started: no step under way, and why it waits', () => {
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-2', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({ analysing: { runId: 'conv-2', projectId: 'proj-2', status: 'queued', queueWaitReason: { kind: 'usage-reset', until: '2026-12-20T00:01:00.000Z', timeZone: 'UTC' } } })}
+      />,
+    )
+    expect(document.querySelector('[data-slot="routine-cost-analysing"]')?.getAttribute('data-state')).toBe('queued')
+    expect(document.querySelector('[data-slot="routine-cost-queued"]')?.textContent).toBe('Not started yet · Waiting for usage limit reset · 00:01 · UTC')
+    expect([...document.querySelectorAll('[data-slot="routine-cost-steps"] li')].map((li) => li.getAttribute('data-state'))).toEqual(Array(6).fill('todo'))
+    expect(document.querySelector('[data-slot="routine-cost-steps"] .shimmer')).toBeNull()
+    expect(document.querySelector('[data-slot="routine-cost-progress-fill"]')?.classList.contains('progress-active')).toBe(false)
+  })
+
+  it('keeps a re-queued converter’s finished steps and says it waits to continue', () => {
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-2', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({ analysing: { runId: 'conv-2', projectId: 'proj-2', status: 'queued', step: 3, queueWaitReason: { kind: 'usage-reset', until: '2026-12-20T00:01:00.000Z', timeZone: 'UTC' } } })}
+      />,
+    )
+    expect(document.querySelector('[data-slot="routine-cost-queued"]')?.textContent).toBe('Waiting to continue · Waiting for usage limit reset · 00:01 · UTC')
+    expect([...document.querySelectorAll('[data-slot="routine-cost-steps"] li')].map((li) => li.getAttribute('data-state'))).toEqual(['done', 'done', 'todo', 'todo', 'todo', 'todo'])
+    expect(document.querySelector('[data-slot="routine-cost-steps"] .shimmer')).toBeNull()
+    expect(document.querySelector('[data-slot="routine-cost-progress-fill"]')?.classList.contains('progress-active')).toBe(false)
+  })
+
+  it('moves on from the converter’s own progress call in its activity before the report lands', () => {
+    const activity = {
+      subscribe: () => () => {},
+      get: () => ({ 'proj-2/conv-2': { recent: [{ text: 'Ran node "$CEZ_BIN" automation progress job~mgr-1~job-1 4', at: 0 }], heardAt: 0 } }),
+    }
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-2', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({ analysing: { runId: 'conv-2', projectId: 'proj-2', status: 'running', step: 2 } })}
+        activity={activity}
+      />,
+    )
+    expect(document.querySelector('[data-slot="routine-cost-steps"] li[data-state="now"]')?.textContent).toContain('Writing the cheaper version')
+  })
+
+  it('never moves back once the progress call drops out of the short activity feed', () => {
+    let feeds = { 'proj-2/conv-2': { recent: [{ text: 'Ran node "$CEZ_BIN" automation progress job~mgr-1~job-1 4', at: 0 }], heardAt: 0 } }
+    const listeners = new Set<() => void>()
+    const activity = { subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }, get: () => feeds }
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-2', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({ analysing: { runId: 'conv-2', projectId: 'proj-2', status: 'running', step: 2 } })}
+        activity={activity}
+      />,
+    )
+    const now = () => document.querySelector('[data-slot="routine-cost-steps"] li[data-state="now"]')?.textContent
+    expect(now()).toContain('Writing the cheaper version')
+    // Four newer steps push the call out of the feed before the 3 s poll reports step 4.
+    feeds = { 'proj-2/conv-2': { recent: ['Read src/a.ts', 'Read src/b.ts', 'Ran git status', 'Thinking'].map((text) => ({ text, at: 1 })), heardAt: 1 } }
+    act(() => { for (const listener of listeners) listener() })
+    expect(document.querySelector('[data-slot="routine-cost-step-activity"]')?.textContent).toBe('Thinking')
+    expect(now()).toContain('Writing the cheaper version')
+    expect(document.querySelector('[data-slot="routine-cost-progress-fill"]')?.getAttribute('style')).toContain(`width: ${Math.round((3.5 / 6) * 100)}%`)
+  })
+
+  it('says a queued converter the queue has not reached yet, and opens no activity stream while it waits', () => {
+    const opened: string[] = []
+    vi.stubGlobal('EventSource', class { constructor(url: string) { opened.push(url) } addEventListener() {} close() {} })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-2', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({ analysing: { runId: 'conv-2', projectId: 'proj-2', status: 'queued' } })}
+      />,
+    )
+    expect(document.querySelector('[data-slot="routine-cost-queued"]')?.textContent).toBe('Not started yet · the queue has not reached it')
+    expect(opened).toEqual([])
+  })
+
   it('shows the converter’s reported step, the branch link and the one-time cost', () => {
     wrap(
       <RoutineCostSection
@@ -564,6 +747,7 @@ describe('RoutineCostSection for a manager job', () => {
     expect(screen.getByText('Looking for a cheaper version')).toBeTruthy()
     const steps = [...document.querySelectorAll('[data-slot="routine-cost-steps"] li')].map((li) => li.getAttribute('data-state'))
     expect(steps).toEqual(['done', 'done', 'now', 'todo', 'todo', 'todo'])
+    expectWorkingProgress()
     expect(screen.getByRole('link', { name: 'its branch in the goal panel' }).getAttribute('href')).toContain('conv-1')
     expect(screen.getByText(/one-time cost ≈ 46 k tokens/)).toBeTruthy()
   })
@@ -600,5 +784,29 @@ describe('RoutineCostSection for a manager job', () => {
     rerender(<QueryClientProvider client={new QueryClient()}><MemoryRouter>{view(1)}</MemoryRouter></QueryClientProvider>)
     expect(document.querySelector('[data-slot="routine-cost-applied"][data-flash]')).toBeTruthy()
     expect(screen.getByText(/optimize the routine that does it now/)).toBeTruthy()
+  })
+})
+
+describe('stepFromActivity', () => {
+  const ran = (command: string) => ({ text: `Ran ${command}` })
+  it('reads only this routine’s progress calls, in shell commands, within 1–6', () => {
+    expect(stepFromActivity([ran('node "$CEZ_BIN" automation progress auto-1 3')], 'auto-1')).toBe(3)
+    // Another routine's id, a longer id sharing the prefix, or a quoted form of it.
+    expect(stepFromActivity([ran('node "$CEZ_BIN" automation progress auto-2 5')], 'auto-1')).toBe(0)
+    expect(stepFromActivity([ran('node "$CEZ_BIN" automation progress auto-10 5')], 'auto-1')).toBe(0)
+    expect(stepFromActivity([ran(`node "$CEZ_BIN" automation progress 'auto-1' 2`)], 'auto-1')).toBe(2)
+    // A read or a search that only mentions the phrase is not a call.
+    expect(stepFromActivity([{ text: 'Read notes mentioning automation progress auto-1 5' }, { text: 'Searched for "automation progress auto-1 6"' }], 'auto-1')).toBe(0)
+    // Out of range.
+    expect(stepFromActivity([ran('node "$CEZ_BIN" automation progress auto-1 7'), ran('node "$CEZ_BIN" automation progress auto-1 0'), ran('node "$CEZ_BIN" automation progress auto-1 12')], 'auto-1')).toBe(0)
+    // Ids with regex characters match literally.
+    expect(stepFromActivity([ran('node "$CEZ_BIN" automation progress job~a.b~c 4')], 'job~a.b~c')).toBe(4)
+    expect(stepFromActivity([ran('node "$CEZ_BIN" automation progress job~axb~c 4')], 'job~a.b~c')).toBe(0)
+  })
+
+  it('takes the highest of every call, chained ones included', () => {
+    expect(stepFromActivity([ran('node "$CEZ_BIN" automation progress auto-1 4 && node "$CEZ_BIN" automation progress auto-1 5'), ran('node "$CEZ_BIN" automation progress auto-1 2')], 'auto-1')).toBe(5)
+    expect(stepFromActivity(undefined, 'auto-1')).toBe(0)
+    expect(stepFromActivity([ran('automation progress  3')], '')).toBe(0)
   })
 })
