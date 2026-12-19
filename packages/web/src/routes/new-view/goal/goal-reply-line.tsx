@@ -9,7 +9,8 @@ import { updateGoalReviewReceipt, useGoalMessages } from '@/api/goals'
 import { answerQuestion, settleQuestion, useQuestions } from '@/api/questions'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { Composer } from '@/components/composer/composer'
-import { useChatDraft } from '@/components/composer/held-draft'
+import type { PendingAttachment } from '@/components/composer/composer-attachments'
+import { useChatAttachments, useChatDraft } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
@@ -95,8 +96,13 @@ export function AskedLine({ decision, held = false }: { decision: Decision; held
   )
 }
 
-/** The reply line's own input: your words answer the question (prototype `.compose.in`). */
-type Draft = readonly [string, (text: string) => void]
+/** The reply line's own input: your words and attachments answer the question (prototype `.compose.in`). */
+type Draft = {
+  text: string
+  setText: (text: string) => void
+  images: PendingAttachment[]
+  setImages: (images: PendingAttachment[]) => void
+}
 
 /** The card's own-words box: the chat's composer, so a pasted or dropped image goes with the answer. */
 function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = false, images = true }: {
@@ -104,14 +110,18 @@ function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = fals
   label: string
   onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
   draftKey: string | undefined
-  /** The card's words, held above the input so they move with it between the card and its folded bar. */
+  /** The card's words and attachments, held above the input so they move with it between the card and its folded bar. */
   draft?: Draft | undefined
   locked?: boolean
   /** Off where the answer goes somewhere that cannot carry images. */
   images?: boolean
 }) {
-  const own = useChatDraft(draft ? undefined : draftKey)
-  const [text, setText] = draft ?? own
+  const [ownText, setOwnText] = useChatDraft(draft ? undefined : draftKey)
+  const [ownImages, setOwnImages] = useChatAttachments(draft ? undefined : draftKey)
+  const text = draft ? draft.text : ownText
+  const setText = draft ? draft.setText : setOwnText
+  const pendingImages = draft ? draft.images : ownImages
+  const setPendingImages = draft ? draft.setImages : setOwnImages
   return (
     <div data-slot="goal-reply-input">
       <Composer
@@ -120,6 +130,8 @@ function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = fals
         attachments={images}
         value={text}
         onValueChange={setText}
+        images={pendingImages}
+        onImagesChange={setPendingImages}
         {...(draftKey ? { draftKey } : {})}
         onSubmit={(value, attachments) => onSend(value, attachments)}
         submitDisabled={locked}
@@ -678,6 +690,12 @@ function FoldedBar({ decision, label, onUnfold }: { decision: Decision; label: s
  * question and the manager's reason, its choices, and your own words in its input. Nothing is
  * stacked on it; the stream keeps a quiet "Asked you" marker where it was asked.
  */
+/** Whether a card's free-text answer carries attachments: a blind ask and a goal completion do not. */
+export function cardTakesImages(decision: Decision): boolean {
+  if (decision.kind === 'assistant' && decision.ask) return !publishesBlind(decision.ask)
+  return !(decision.kind === 'action' && decision.action.type === 'complete-goal')
+}
+
 export function GoalReplyLine({ decision, position, total, waiting, movable, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend, onPrev, onNext, draftKey, completion }: {
   decision: Decision
   position: number
@@ -723,7 +741,12 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
   }
   const content = useRef<HTMLElement>(null)
   const foldSwipe = useFoldSwipe(phone, folded, setFolded, () => content.current)
-  const draft = useChatDraft(draftKey)
+  const [draftText, setDraftText] = useChatDraft(draftKey)
+  const [draftImages, setDraftImages] = useChatAttachments(draftKey)
+  const draft = useMemo<Draft>(
+    () => ({ text: draftText, setText: setDraftText, images: draftImages, setImages: setDraftImages }),
+    [draftText, setDraftText, draftImages, setDraftImages],
+  )
   const blindSend = useRef<(text: string) => Promise<unknown>>(undefined)
   // The card's revision status lands in the sticky head, in sight however far the drafts scroll (item-69c7b5).
   const [statusSlot, setStatusSlot] = useState<HTMLElement | null>(null)

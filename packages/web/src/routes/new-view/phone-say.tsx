@@ -9,7 +9,7 @@ import { useProjects } from '@/api/queries'
 import { routeSay } from '@/api/say-route'
 import { Composer, type ComposerHandle } from '@/components/composer/composer'
 import type { AttachmentsChangeReason, PendingAttachment } from '@/components/composer/composer-attachments'
-import { useChatDraft } from '@/components/composer/held-draft'
+import { useChatAttachments, useChatDraft } from '@/components/composer/held-draft'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { useKeyboardOpen } from '@/lib/keyboard-inset'
@@ -86,7 +86,7 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
     onOpenChange?.(next)
   }
   const [text, setText] = useChatDraft(DRAFT_KEY)
-  const [images, setImages] = useState<PendingAttachment[]>([])
+  const [images, setImages] = useChatAttachments(DRAFT_KEY)
   const imagesRef = useRef(images)
   imagesRef.current = images
   const textRef = useRef(text)

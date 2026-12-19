@@ -23,10 +23,14 @@ import { buildTranscriptRows, mainTranscriptSections } from './session-transcrip
 import { reduceThread, type ThreadTurn } from './thread-state'
 import quotaFailure from './__fixtures__/codex-usage-limit.json'
 import { clearThreadScrollCaches, saveThreadScroll } from './thread-scroll'
+import { resetChatDraftMemory } from '@/lib/chat-drafts'
 
 afterEach(() => {
   act(() => resetToasts())
   cleanup()
+  // A composer's unsynced draft backup outlives the mount by design; never into the next case.
+  localStorage.clear()
+  resetChatDraftMemory()
   vi.unstubAllGlobals()
 })
 

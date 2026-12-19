@@ -4,12 +4,14 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
-import type { DraftEntry, RunDraftsResponse } from '@open-mercato/cezar-api-client'
+import { setApiScope, type DraftEntry, type RunDraftsResponse } from '@open-mercato/cezar-api-client'
 import {
   toAttachmentInput,
   type PendingAttachment,
 } from '@/components/composer/composer-attachments'
 
+import { chatDraftKey, readChatAttachments, readChatDraft, readChatDraftStamp, resetChatDraftMemory } from '@/lib/chat-drafts'
+import { createFakeIndexedDb } from '@/lib/fake-indexed-db.fixtures'
 import { DRAFT_WRITE_DEBOUNCE_MS, useDraft } from './thread-draft'
 
 /**
@@ -47,7 +49,7 @@ beforeEach(() => {
     const method = init?.method ?? 'GET'
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined
     calls.push({ method, url, body })
-    const listing = /^\/api\/v1\/runs\/([^/]+)\/drafts$/.exec(url)
+    const listing = /^\/api\/v1(?:\/p\/[^/]+)?\/runs\/([^/]+)\/drafts$/.exec(url)
     if (listing && method === 'GET') {
       if (holdGet !== null) await holdGet
       return json(stored[listing[1]!] ?? { surfaces: {} })
@@ -76,6 +78,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setApiScope(null)
+  localStorage.clear()
+  resetChatDraftMemory()
   fetchMock.mockReset()
   vi.unstubAllGlobals()
   vi.useRealTimers()
@@ -490,6 +495,195 @@ describe('useDraft', () => {
 
       expect(calls).toHaveLength(0)
       expect(result.current.text).toBe('typed into an inert surface')
+    })
+  })
+
+  describe('local persistence across task switch and reload', () => {
+    it('restores text and attachments per task across switches and reload even when server writes fail', async () => {
+      failWrites = true
+      const shot: PendingAttachment = {
+        mediaType: 'image/png',
+        data: 'QUFB',
+        name: 'trace.png',
+        preview: 'data:image/png;base64,QUFB',
+        isImage: true,
+      }
+
+      const first = renderHook(({ id }: { id: string }) => useDraft(id, 'composer'), {
+        wrapper: wrapper(),
+        initialProps: { id: 'r1' },
+      })
+      act(() => {
+        first.result.current.setText('draft for task one')
+        first.result.current.setImages([shot])
+      })
+
+      // Switch to another task and draft there too.
+      first.rerender({ id: 'r2' })
+      expect(first.result.current.text).toBe('')
+      expect(first.result.current.images).toEqual([])
+      act(() => first.result.current.setText('draft for task two'))
+
+      // Switch back to task one: both text and attachment return immediately.
+      first.rerender({ id: 'r1' })
+      expect(first.result.current.text).toBe('draft for task one')
+      expect(first.result.current.images).toEqual([shot])
+      first.unmount()
+
+      // Simulate a full page reload (fresh QueryClient + cleared in-memory draft cache).
+      resetChatDraftMemory()
+      const reloaded = renderHook(({ id }: { id: string }) => useDraft(id, 'composer'), {
+        wrapper: wrapper(),
+        initialProps: { id: 'r1' },
+      })
+      expect(reloaded.result.current.text).toBe('draft for task one')
+      expect(reloaded.result.current.images).toEqual([shot])
+      reloaded.rerender({ id: 'r2' })
+      expect(reloaded.result.current.text).toBe('draft for task two')
+      expect(reloaded.result.current.images).toEqual([])
+    })
+
+    it('restores a synced draft when switching back from a task with no draft', async () => {
+      const view = renderHook(({ id }: { id: string }) => useDraft(id, 'composer'), {
+        wrapper: wrapper(),
+        initialProps: { id: 'r1' },
+      })
+      act(() => view.result.current.setText('typed on task one'))
+      await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+      await waitFor(() => expect(Object.keys(localStorage).filter((k) => k.startsWith('cez-chat-draft:'))).toEqual([]))
+      view.rerender({ id: 'r2' })
+      await waitFor(() => expect(calls.some((c) => c.method === 'GET' && c.url.includes('/runs/r2/'))).toBe(true))
+      view.rerender({ id: 'r1' })
+      await waitFor(() => expect(view.result.current.text).toBe('typed on task one'))
+    })
+
+    it('drops the browser copy once the server holds the draft, so a later server draft wins after a reload', async () => {
+      const first = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
+      act(() => first.result.current.setText('typed on this computer'))
+      await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+      await waitFor(() => expect(Object.keys(localStorage).filter((k) => k.startsWith('cez-chat-draft:'))).toEqual([]))
+      first.unmount()
+
+      // Another device replaced the draft; this browser reloads with no unsynced edits of its own.
+      stored.r1 = { surfaces: { composer: { text: 'edited on the phone', images: [], updatedAt: '2026-08-30T01:00:00.000Z' } } }
+      resetChatDraftMemory()
+      const reloaded = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
+      await waitFor(() => expect(reloaded.result.current.text).toBe('edited on the phone'))
+    })
+  })
+
+  describe('the browser copy is an offline fallback, not a rival to the server', () => {
+    const localKey = chatDraftKey.task('default', 'r1', 'composer')
+    const typeAndLeave = async (text: string) => {
+      const first = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
+      await waitFor(() => expect(first.result.current.ready).toBe(true))
+      act(() => first.result.current.setText(text))
+      first.unmount()
+      await waitFor(() => expect(writes()).toHaveLength(1))
+      // A reload: fresh query cache, fresh in-memory draft cache, the browser storage kept.
+      resetChatDraftMemory()
+    }
+
+    it('server cleared, local stale: a copy the server already had gives way to the empty listing', async () => {
+      await typeAndLeave('sent from another device later')
+      // Once the server held it, the browser copy was dropped: nothing local can outrank the server.
+      await waitFor(() => expect(readChatDraft(localKey)).toBe(''))
+      stored.r1 = { surfaces: {} }
+
+      const reloaded = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
+      await waitFor(() => expect(reloaded.result.current.text).toBe(''))
+      expect(readChatDraft(localKey)).toBe('')
+      await new Promise((resolve) => setTimeout(resolve, DRAFT_WRITE_DEBOUNCE_MS + 50))
+      // The stale words were never written back over the server.
+      expect(writes().filter((c) => (c.body as { text?: string }).text === 'sent from another device later')).toHaveLength(1)
+    })
+
+    it('server newer than local: the other device’s draft wins over an unsent local edit', async () => {
+      failWrites = true
+      await typeAndLeave('older offline words')
+      expect(readChatDraftStamp(localKey)?.synced).toBe(false)
+      failWrites = false
+      stored.r1 = {
+        surfaces: { composer: { text: 'newer words', images: [], updatedAt: new Date(Date.now() + 60_000).toISOString() } },
+      }
+
+      const reloaded = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
+      await waitFor(() => expect(reloaded.result.current.text).toBe('newer words'))
+      expect(readChatDraft(localKey)).toBe('newer words')
+      await new Promise((resolve) => setTimeout(resolve, DRAFT_WRITE_DEBOUNCE_MS + 50))
+      expect(writes().filter((c) => (c.body as { text?: string }).text === 'older offline words')).toHaveLength(1)
+    })
+
+    it('an unsent local edit newer than the server is kept and pushed', async () => {
+      failWrites = true
+      await typeAndLeave('written offline')
+      failWrites = false
+      stored.r1 = { surfaces: { composer: entry('what the server had before') } }
+
+      const reloaded = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
+      await waitFor(() => expect(writes().at(-1)?.body).toMatchObject({ text: 'written offline' }))
+      expect(reloaded.result.current.text).toBe('written offline')
+      await waitFor(() => expect(readChatDraft(localKey)).toBe(''))
+      expect(readChatDraftStamp(localKey)).toBeUndefined()
+    })
+
+    it('a keystroke rewrites the text, not the attachment list', async () => {
+      const idb = createFakeIndexedDb()
+      vi.stubGlobal('indexedDB', idb.factory)
+      const shot: PendingAttachment = { mediaType: 'image/png', data: 'QUFB', name: 'trace.png', isImage: true }
+      const { result } = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
+      await waitFor(() => expect(result.current.ready).toBe(true))
+      act(() => result.current.setImages([shot]))
+      await waitFor(() => expect(idb.stores.get('attachments')?.get(localKey)).toBeDefined())
+      idb.stores.get('attachments')!.set(localKey, 'sentinel')
+      act(() => result.current.setText('one more word'))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(idb.stores.get('attachments')!.get(localKey)).toBe('sentinel')
+    })
+
+    it('hydrates attachments from IndexedDB after a reload while offline', async () => {
+      const idb = createFakeIndexedDb()
+      vi.stubGlobal('indexedDB', idb.factory)
+      failWrites = true
+      const shot: PendingAttachment = { mediaType: 'image/png', data: 'QUFB', name: 'trace.png', isImage: true }
+      const first = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
+      await waitFor(() => expect(first.result.current.ready).toBe(true))
+      act(() => first.result.current.setImages([shot]))
+      await waitFor(() => expect(idb.stores.get('attachments')?.get(localKey)).toBeDefined())
+      first.unmount()
+      resetChatDraftMemory()
+      expect(readChatAttachments(localKey)).toEqual([])
+      fetchMock.mockImplementation(async () => {
+        throw new Error('offline')
+      })
+
+      const reloaded = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
+      await waitFor(() => expect(reloaded.result.current.images.map((image) => image.name)).toEqual(['trace.png']))
+    })
+  })
+
+  describe('project routing', () => {
+    it('a project switch sends the leaving draft’s writes to the project it was typed in', async () => {
+      setApiScope('alpha')
+      const shot: PendingAttachment = { mediaType: 'image/png', data: 'QUFB', name: 'trace.png', isImage: true }
+      const { result, rerender } = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
+      await waitFor(() => expect(result.current.ready).toBe(true))
+
+      act(() => result.current.setImages([shot]))
+      await waitFor(() => expect(result.current.images[0]?.id).toBe('img1'))
+      act(() => result.current.setImages([]))
+      act(() => result.current.setText('typed in alpha'))
+
+      setApiScope('beta')
+      rerender()
+      expect(result.current.text).toBe('')
+
+      await waitFor(() => expect(writes().some((c) => (c.body as { text?: string }).text === 'typed in alpha')).toBe(true))
+      const alpha = '/api/v1/p/alpha/runs/r1/drafts/composer'
+      expect(calls.find((c) => c.method === 'POST')?.url).toBe(`${alpha}/images`)
+      expect(calls.find((c) => c.method === 'DELETE')?.url).toBe(`${alpha}/images/img1`)
+      expect(writes().find((c) => (c.body as { text?: string }).text === 'typed in alpha')?.url).toBe(alpha)
+      expect(calls.filter((c) => c.method !== 'GET').every((c) => c.url.startsWith('/api/v1/p/alpha/'))).toBe(true)
     })
   })
 })
