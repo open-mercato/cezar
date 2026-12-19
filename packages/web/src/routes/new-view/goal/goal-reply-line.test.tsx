@@ -49,7 +49,11 @@ vi.mock('@/api/managers', async (load) => ({
 
 import { selectGoalDecisions, type Decision } from './goal-reply'
 import { GoalScopeContext } from './goal-panel'
+<<<<<<< HEAD
 import { GoalReplyLine } from './goal-reply-line'
+=======
+import { cardReplyAccepts, GoalReplyLine, replyPlaceholder } from './goal-reply-line'
+>>>>>>> e0f35ff (fix(web): compact phone layout for the propose-merge card (#2987))
 import { isRereviewingAskId } from '@/routes/task-thread/publish-revise'
 
 beforeEach(() => {
@@ -789,6 +793,24 @@ describe('merge proposal card (#2616 item-168879)', () => {
       headSha: 'a'.repeat(40),
     },
   } as unknown as Decision
+
+  it('gives a phone a short one-line placeholder for the merge reply', () => {
+    expect(replyPlaceholder(merge, true)).toBe('What should change first…')
+    expect(replyPlaceholder(merge)).toBe('Or say what should change before it merges…')
+  })
+
+  it('names the PR title once, in the question, not again beside the chip', () => {
+    renderLine(merge)
+    expect(document.querySelector('[data-slot="goal-reply-sub"]')?.textContent).not.toContain('Fix overflow')
+    expect(document.querySelector('[data-slot="goal-reply-question"]')?.textContent).toBe('Merge “Fix overflow”?')
+  })
+
+  it('gives the phone row of quieter choices one even height, touch size on a touch screen', () => {
+    renderLine(merge)
+    // Skip carries its own pointer-coarse:min-h-11, so the row lifts its siblings to match on touch.
+    const row = document.querySelector('[data-slot="goal-merge-secondary"]')!.className.split(/\s+/)
+    expect(row).toEqual(expect.arrayContaining(['max-md:*:h-10', 'pointer-coarse:max-md:*:h-11', 'max-md:*:flex-1']))
+  })
 
   it('wraps the merge question so a phone does not clip it', () => {
     renderLine(merge)

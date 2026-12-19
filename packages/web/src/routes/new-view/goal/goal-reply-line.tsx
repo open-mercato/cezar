@@ -14,6 +14,7 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
+import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 import { preselectMergeMethod, useRememberedMergeMethod } from '@/lib/merge-method-memory'
 import { actionTitle, handoffQuestion, inlineReferenceText } from '@/lib/managers'
 import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, MovedHeadWarning, type DecideAction } from '@/routes/manager/manager-approval'
@@ -63,8 +64,16 @@ export function replyLabel(decision: Decision): string {
   return 'Needs your approval'
 }
 
-/** What its own input says, per kind (prototype `PH`). */
-export function replyPlaceholder(decision: Decision): string {
+/** What its own input says, per kind (prototype `PH`); `short` fits a phone's one-line input. */
+export function replyPlaceholder(decision: Decision, short = false): string {
+  if (short) {
+    if (decision.kind === 'assistant') return 'Answer in your own words…'
+    if (decision.action.type === 'merge-pr') return 'What should change first…'
+    if (decision.action.type === 'split') return 'Where does it go…'
+    if (decision.action.type === 'complete-goal') return 'What is still missing…'
+    if (decision.action.type === 'cleanup-goals') return 'What to keep instead…'
+    return 'What to do instead…'
+  }
   if (decision.kind === 'assistant') return 'Or answer in your own words…'
   if (decision.action.type === 'merge-pr') return 'Or say what should change before it merges…'
   if (decision.action.type === 'split') return 'Or say where it goes…'
@@ -97,8 +106,15 @@ export function AskedLine({ decision, held = false }: { decision: Decision; held
 /** The reply line's own input: your words answer the question (prototype `.compose.in`). */
 type Draft = readonly [string, (text: string) => void]
 
+<<<<<<< HEAD
 function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = false }: {
+=======
+/** The card's own-words box: the chat's composer, so a pasted or dropped image goes with the answer. */
+function ReplyInput({ placeholder, shortPlaceholder, label, onSend, draftKey, draft, locked = false, images = true }: {
+>>>>>>> e0f35ff (fix(web): compact phone layout for the propose-merge card (#2987))
   placeholder: string
+  /** A phone's one-line input shows this instead. */
+  shortPlaceholder?: string | undefined
   label: string
   onSend: (text: string) => Promise<unknown>
   draftKey: string | undefined
@@ -106,6 +122,7 @@ function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = fals
   draft?: Draft | undefined
   locked?: boolean
 }) {
+<<<<<<< HEAD
   const own = useChatDraft(draft ? undefined : draftKey)
   const [text, setText] = draft ?? own
   const latest = useRef(text)
@@ -138,6 +155,33 @@ function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = fals
           }
         }}
         className="max-h-40 min-h-8 flex-1 resize-none bg-transparent py-1.5 text-body outline-none placeholder:text-soft-foreground field-sizing-content"
+=======
+  const [ownText, setOwnText] = useChatDraft(draft ? undefined : draftKey)
+  const [ownImages, setOwnImages] = useChatAttachments(draft ? undefined : draftKey)
+  const text = draft ? draft.text : ownText
+  const setText = draft ? draft.setText : setOwnText
+  const pendingImages = draft ? draft.images : ownImages
+  const setPendingImages = draft ? draft.setImages : setOwnImages
+  const phone = useMediaQuery(PHONE_QUERY)
+  return (
+    <div data-slot="goal-reply-input">
+      <Composer
+        compact
+        oneRow
+        dictation={false}
+        attachments={images}
+        value={text}
+        onValueChange={setText}
+        images={pendingImages}
+        onImagesChange={setPendingImages}
+        {...(draftKey ? { draftKey } : {})}
+        onSubmit={(value, attachments) => onSend(value, attachments)}
+        submitDisabled={locked}
+        placeholder={phone && shortPlaceholder ? shortPlaceholder : placeholder}
+        ariaLabel={label}
+        sendShortcut="↵"
+        sendHint={false}
+>>>>>>> e0f35ff (fix(web): compact phone layout for the propose-merge card (#2987))
       />
       <Button type="button" size="icon-sm" variant="ghost" aria-label="Send" disabled={busy || locked || !text.trim()} onClick={send}>
         <SendIcon aria-hidden="true" />
@@ -198,27 +242,34 @@ function MergeButtons({ decision, task, tasks, managerId, onDecide, skip }: { de
     )
   }
   return (
-    <div data-slot="goal-merge-actions" className="flex min-w-0 max-w-full flex-col gap-2">
+    // Desktop: one row, the status on its own line under it. A phone stacks a small method picker,
+    // a full-width Merge with its status right under it, then one even row of the quieter choices.
+    <div data-slot="goal-merge-actions" className="flex w-full min-w-0 max-w-full flex-col gap-2">
       {conflicts.phase === 'resolved' ? <ConflictsResolvedNote /> : null}
-      <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
-        <MergeMethodSelect method={selectedMethod} onChange={pick} disabled={Boolean(busy)} className="max-md:w-full" />
-        <Button size="sm" disabled={Boolean(busy) || !selectedMethod || checking} data-slot="goal-merge-approve" className="max-md:w-full" onClick={() => decide('approve')}>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div data-slot="goal-merge-method" className="flex min-w-0 items-center gap-2 max-md:basis-full max-md:justify-between">
+          <span className="text-label text-muted-foreground md:hidden">Merge method</span>
+          <MergeMethodSelect method={selectedMethod} onChange={pick} disabled={Boolean(busy)} className="max-md:h-8 max-md:px-2.5 max-md:text-label" />
+        </div>
+        <Button size="sm" disabled={Boolean(busy) || !selectedMethod || checking} data-slot="goal-merge-approve" className="max-md:h-11 max-md:basis-full max-md:text-ui" onClick={() => decide('approve')}>
           <GitMergeIcon aria-hidden="true" />
           {busy === 'approve' ? 'Merging…' : error ? 'Retry merge' : 'Approve and merge'}
         </Button>
-        <Button size="sm" variant="outline" disabled={Boolean(busy)} data-slot="goal-merge-reject" className="max-md:w-full" onClick={() => decide('reject')}>Don’t merge</Button>
-        {task?.prUrl ? (
-          <Button size="sm" variant="ghost" asChild className="max-md:w-full">
-            <a href={task.prUrl} target="_blank" rel="noreferrer" data-slot="goal-merge-github"><ExternalLinkIcon aria-hidden="true" />Open on GitHub</a>
-          </Button>
-        ) : null}
-        {skip}
+        {busy === 'approve' ? <p role="status" data-slot="goal-merge-running" className="basis-full text-meta text-muted-foreground max-md:-mt-1 max-md:text-center md:order-last">Merging on GitHub as you…</p>
+          : error ? <p role="alert" data-slot="goal-merge-error" className="basis-full break-words text-label text-danger max-md:-mt-1 max-md:text-center md:order-last">Not merged: {error}</p>
+            : rejectFailed ? <p role="alert" data-slot="goal-merge-reject-error" className="basis-full break-words text-label text-danger max-md:-mt-1 max-md:text-center md:order-last">Couldn’t close the card: {rejectFailed}</p> : null}
+        <div data-slot="goal-merge-secondary" className="flex basis-full gap-2 md:contents max-md:*:h-10 pointer-coarse:max-md:*:h-11 max-md:*:flex-1 max-md:*:border max-md:*:border-border">
+          <Button size="sm" variant="outline" disabled={Boolean(busy)} data-slot="goal-merge-reject" onClick={() => decide('reject')}>Don’t merge</Button>
+          {task?.prUrl ? (
+            <Button size="sm" variant="ghost" asChild>
+              <a href={task.prUrl} target="_blank" rel="noreferrer" data-slot="goal-merge-github" aria-label="Open on GitHub"><ExternalLinkIcon aria-hidden="true" /><span className="md:hidden">GitHub</span><span className="max-md:hidden">Open on GitHub</span></a>
+            </Button>
+          ) : null}
+          {skip}
+        </div>
       </div>
       {decision.status === 'pending' ? <MovedHeadWarning action={decision.action} className="text-label" /> : null}
       {!selectedMethod ? <p data-slot="goal-merge-method-hint" className="text-meta text-muted-foreground">Choose a merge method first.</p> : null}
-      {busy === 'approve' ? <p role="status" data-slot="goal-merge-running" className="text-meta text-muted-foreground">Merging on GitHub as you…</p>
-        : error ? <p role="alert" data-slot="goal-merge-error" className="break-words text-label text-danger">Not merged: {error}</p>
-          : rejectFailed ? <p role="alert" data-slot="goal-merge-reject-error" className="break-words text-label text-danger">Couldn’t close the card: {rejectFailed}</p> : null}
     </div>
   )
 }
@@ -380,6 +431,7 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
           draftKey={draftKey}
           draft={draft}
           placeholder="Or answer in your own words…"
+          shortPlaceholder="Answer in your own words…"
           label="Answer: Needs your answer"
           onSend={answerReasked}
         />
@@ -780,7 +832,6 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
         <p data-slot="goal-reply-sub" className="mt-0.5 mb-1.5 flex flex-wrap items-center gap-2 text-ui text-muted-foreground">
           <DismissWhenPrCloses message={merge} onDecide={onDecide} />
           <ReferenceChip reference={{ kind: 'PR', number: action.number, ...(task?.prUrl ? { url: task.prUrl } : {}) }} taskTitle={action.title ?? `#${action.number}`} projectId={action.projectId} />
-          {action.title ? <span className="text-foreground">{action.title}</span> : null}
         </p>
       )
       question = `Merge ${action.title ? `“${action.title}”` : `#${action.number}`}?`
@@ -824,7 +875,11 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
           {/* The reply line stays while folded: words typed here answer the card (item-42de31). */}
           {freeSend ? (
             <div data-slot="goal-reply-folded-input" className="px-3.5 pb-2.5">
+<<<<<<< HEAD
               <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={freeSend} locked={locked} />
+=======
+              <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} shortPlaceholder={replyPlaceholder(decision, true)} label={`Answer: ${replyLabel(decision)}`} onSend={freeSend} locked={locked} images={freeImages} />
+>>>>>>> e0f35ff (fix(web): compact phone layout for the propose-merge card (#2987))
             </div>
           ) : null}
         </>
@@ -867,7 +922,11 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
           {input === null ? buttons : (
             <>
               <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}{decision.kind === 'action' && decision.action.type !== 'merge-pr' && onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : null}</div>
+<<<<<<< HEAD
               {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} />}
+=======
+              {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} shortPlaceholder={replyPlaceholder(decision, true)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} images={freeImages} />}
+>>>>>>> e0f35ff (fix(web): compact phone layout for the propose-merge card (#2987))
             </>
           )}
         </AskStatusSlotContext.Provider>

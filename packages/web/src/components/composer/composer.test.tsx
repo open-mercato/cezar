@@ -122,6 +122,27 @@ describe('submit shortcuts', () => {
     expect(classes).toContain('md:text-sm')
   })
 
+  it('oneRow keeps a compact phone input on one row with an icon-only Send, at 16px', () => {
+    const { textarea } = renderComposer({ compact: true, oneRow: true })
+    type(textarea, 'draft')
+    const send = screen.getByLabelText('Send')
+    const row = document.querySelector('[data-slot="composer-compact-row"]')!.className.split(/\s+/)
+    const field = textarea.className.split(/\s+/)
+
+    expect(row).toContain('flex-nowrap')
+    expect(field).toEqual(expect.arrayContaining(['max-md:flex-1', 'max-md:order-none', 'text-base']))
+    expect(field).not.toContain('max-md:text-ui')
+    expect(send.className.split(/\s+/)).toContain('max-md:w-10')
+    expect(send.textContent).toBe('')
+  })
+
+  it('a compact composer without oneRow still wraps and labels its phone Send', () => {
+    const { textarea } = renderComposer({ compact: true })
+    type(textarea, 'draft')
+    expect(document.querySelector('[data-slot="composer-compact-row"]')!.className.split(/\s+/)).not.toContain('flex-nowrap')
+    expect(screen.getByLabelText('Send').textContent).toBe('Send')
+  })
+
   it('autosizing while typing keeps the surrounding scroller where it was', () => {
     const { textarea } = renderComposer()
     const scroller = textarea.parentElement!
