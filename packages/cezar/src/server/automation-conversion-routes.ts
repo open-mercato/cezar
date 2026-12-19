@@ -45,6 +45,58 @@ export interface AutomationConversionRouteDeps {
   resumeManagerJob?: (managerId: string, jobId: string) => Promise<void>;
 }
 
+const TRIGGER_KEYS = ['events', 'intervalSeconds', 'filters', 'trackerTrigger', 'schedule', 'schedules', 'timeZone'] as const;
+type TriggerSnapshot = { kind: AutomationDefinition['kind'] } & Record<string, unknown>;
+
+/** What a trigger-to-schedule apply replaces, so Revert puts the event or poll back. */
+function triggerOf(automation: AutomationDefinition): TriggerSnapshot {
+  const snapshot: TriggerSnapshot = { kind: automation.kind };
+  for (const key of TRIGGER_KEYS) if (automation[key] !== undefined) snapshot[key] = automation[key];
+  if (automation.task.checkout !== undefined) snapshot.checkout = automation.task.checkout;
+  if (automation.task.allowForkHeads !== undefined) snapshot.allowForkHeads = automation.task.allowForkHeads;
+  return snapshot;
+}
+
+/** Explicit `undefined`, not a delete: `AutomationStore.update` merges over the stored definition. */
+function withoutTrigger(automation: AutomationDefinition): AutomationDefinition {
+  const next: Record<string, unknown> = { ...automation };
+  for (const key of TRIGGER_KEYS) next[key] = undefined;
+  return next as AutomationDefinition;
+}
+
+function onSchedules(automation: AutomationDefinition, schedules: NonNullable<AutomationDefinition['schedules']>, timeZone: string | undefined): AutomationDefinition {
+  const zone = timeZone ?? automation.timeZone;
+  return { ...withoutTrigger(automation), kind: 'schedule', schedule: schedules[0], schedules, ...(zone ? { timeZone: zone } : {}) };
+}
+
+function parseTrigger(raw: string): TriggerSnapshot | undefined {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object' && ['github', 'schedule', 'tracker'].includes(String((parsed as { kind?: unknown }).kind))) return parsed as TriggerSnapshot;
+  } catch { /* a damaged snapshot reverts prompt and script only */ }
+  return undefined;
+}
+
+function withTrigger(automation: AutomationDefinition, trigger: TriggerSnapshot): AutomationDefinition {
+  const next: Record<string, unknown> = { ...withoutTrigger(automation), kind: trigger.kind };
+  for (const key of TRIGGER_KEYS) if (trigger[key] !== undefined) next[key] = trigger[key];
+  return next as AutomationDefinition;
+}
+
+/** `checkout`/`allowForkHeads` name a pull request's head: a scheduled run has none. */
+function withoutPrHead<T extends AutomationDefinition['task']>(task: T): T {
+  const { checkout: _checkout, allowForkHeads: _allow, ...rest } = task;
+  return rest as T;
+}
+
+function prHeadOf(trigger: TriggerSnapshot | undefined): Partial<Pick<AutomationDefinition['task'], 'checkout' | 'allowForkHeads'>> {
+  if (!trigger) return {};
+  return {
+    ...(trigger.checkout !== undefined ? { checkout: trigger.checkout as AutomationDefinition['task']['checkout'] } : {}),
+    ...(trigger.allowForkHeads !== undefined ? { allowForkHeads: trigger.allowForkHeads as AutomationDefinition['task']['allowForkHeads'] } : {}),
+  };
+}
+
 /** A converter parked at the review gate is finished too: it proposes or it never will. */
 function isTerminalRun(project: ProjectContext, runId: string): boolean {
   const status = project.store.getRun(runId)?.status;
@@ -199,7 +251,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         const found = await loadWorkflows(project.root)
           .then(({ workflows }) => workflows.find((w) => w.name === automation.task.workflow))
           .catch(() => undefined);
-        if (found) workflow = { name: found.name, steps: found.steps ?? found.skills ?? [] };
+        if (found) workflow = { name: found.name, steps: found.steps };
       }
 
       const prior = conversionStore.getProposal(id);
@@ -244,8 +296,8 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       if (body.baseRevision !== automation.revision) {
         return c.json({ error: 'The routine changed since the converter started. Refresh the proposal.' }, 409);
       }
-      if (automation.kind !== 'schedule' && (body.choice === 'script' || body.choice === 'gate' || body.change?.prepare)) {
-        return c.json({ error: 'GitHub and tracker polls only support prompt trims or keep.' }, 400);
+      if (automation.kind !== 'schedule' && !body.change?.schedules?.length && (body.choice === 'script' || body.choice === 'gate' || body.change?.prepare)) {
+        return c.json({ error: 'A script on a GitHub or tracker poll needs change.schedules: the routine moves onto a schedule whose script finds the items.' }, 400);
       }
       if (body.scriptFiles?.length) {
         if (!deps.scriptWritesAllowed()) {
@@ -327,6 +379,10 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       if (isScriptChange && !proposal.change?.prepare) {
         return c.json({ error: 'The proposal does not include a prepare script.' }, 400);
       }
+      const toSchedules = proposal.change?.schedules?.length ? proposal.change.schedules : undefined;
+      if (isScriptChange && automation.kind !== 'schedule' && !toSchedules) {
+        return c.json({ error: 'A script on a GitHub or tracker poll needs a schedule to move onto.' }, 400);
+      }
 
       // If the proposal references repo script files, they must be present in the checkout so approval can pin them.
       if (proposal.scriptFiles?.length) {
@@ -364,6 +420,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           prompt: automation.task.prompt,
           ...(automation.task.model ? { model: automation.task.model } : {}),
           ...(automation.prepare ? { prepare: automation.prepare } : {}),
+          ...(toSchedules ? { trigger: JSON.stringify(triggerOf(automation)) } : {}),
         },
         appliedAt: new Date().toISOString(),
         appliedRevision: automation.revision + 1,
@@ -375,9 +432,9 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const nextEnabled = isScriptChange ? false : automation.enabled;
 
       const updated = project.automationStore.update(automation.id, automation.revision, {
-        ...automation,
+        ...(toSchedules ? onSchedules(automation, toSchedules, proposal.change?.timeZone) : automation),
         enabled: nextEnabled,
-        task: nextTask,
+        task: toSchedules ? withoutPrHead(nextTask) : nextTask,
         prepare: nextPrepare,
         conversion,
       });
@@ -417,10 +474,12 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         await deps.resumeManagerJob(replacedJob.managerId, replacedJob.jobId);
       }
 
+      const trigger = prev.trigger ? parseTrigger(prev.trigger) : undefined;
+      const restored = trigger ? withTrigger(automation, trigger) : automation;
       const updated = project.automationStore.update(automation.id, automation.revision, {
-        ...automation,
+        ...restored,
         enabled: replacedJob ? false : (prev.prepare ? false : automation.enabled),
-        task: nextTask,
+        task: { ...nextTask, ...prHeadOf(trigger) },
         prepare: prev.prepare,
         conversion: {
           ...automation.conversion,

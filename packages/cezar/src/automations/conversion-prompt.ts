@@ -74,6 +74,10 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
     '   was routine work. Choose this when every run needs judgement and the data is cheap to collect.',
     '4. **keep** — the routine is already cheap, too varied, or too risky to change. Say why.',
     '',
+    '**Prefer a schedule with a script check.** Lean toward a cron schedule at a sensible time plus a',
+    'script that finds the items to handle, so the agent starts only when the script finds work. When',
+    'the routine runs often but its work could wait, propose a calmer schedule (`change.schedules`) too.',
+    '',
     '**Rules.**',
     '- Behaviour must stay the same. For each run you read, say what your version would have done',
     '  (would the agent have started, and with what) and whether that matches what really happened.',
@@ -109,7 +113,7 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
   const extraNotes: string[] = [];
   if (pollOnly) {
     extraNotes.push(
-      '**Constraint (poll automation):** GitHub and tracker polls do not support prepare scripts yet. You may only propose `trim` or `keep`.'
+      '**Event or poll trigger:** this routine starts on an event or poll hook (for example a pull request opened or updated). Prefer moving it onto a cron schedule: propose `script` or `gate` with `change.schedules` (one or more schedules, e.g. `{ "type": "cron", "expr": "0 9 * * 1-5" }` or `{ "type": "hours", "every": 2 }`) at a time that fits how fast the work needs an answer, and a `change.prepare` script that lists the items the trigger used to deliver (with `gh pr list` / `gh issue list` and its filters, or the tracker\'s API) since `$CEZ_LAST_RUN_AT`, printing a JSON list with `key` per item. Without `change.schedules`, a poll can only be trimmed. Say in the risks how much later an item may now be handled.'
     );
   }
   if (input.runs.length < 3) {
@@ -167,6 +171,7 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
     change: {
       prepare: { run: '...', output: 'json', agentWhen: 'always' },
       prompt: '...',
+      schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }],
     },
     replay: [
       { occurrenceAt: '2026-12-17T03:00:00Z', actual: 'nothing', predicted: 'nothing', note: '' },

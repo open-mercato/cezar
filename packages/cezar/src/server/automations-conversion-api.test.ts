@@ -215,6 +215,59 @@ describe('automation API — conversion to script', () => {
     expect(reverted.conversion.revertedAt).toBeTruthy();
   });
 
+  it('applies a trigger-to-schedule proposal for a pull request poll and reverts to the poll', async () => {
+    const server = app();
+    const poll = await create(server, {
+      name: 'Review opened pull requests',
+      kind: 'github',
+      events: ['pull_request.opened'],
+      intervalSeconds: 300,
+      filters: {},
+      task: { prompt: 'Review the opened pull request and leave comments.', checkout: 'pr-head' },
+    });
+    expect(poll?.kind).toBe('github');
+    const gate = (overrides: Record<string, unknown> = {}) => sampleProposal(poll.id, poll.revision, {
+      summary: 'Check new pull requests on weekday mornings; start the agent only for ones that need review.',
+      change: {
+        prepare: { run: 'gh pr list --json number,title --search "review:none"', output: 'json', agentWhen: 'always', fanOut: 'items' },
+        prompt: 'Review this pull request: {{script.output}}',
+        schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }],
+      },
+      ...overrides,
+    });
+
+    // A script on a poll without a schedule to move onto is refused.
+    const bare = await apiRequest(server, `/api/v1/automations/${poll.id}/proposal`, json(gate({ change: { prepare: { run: 'true', output: 'text' } } }), 'PUT'));
+    expect(bare.status).toBe(400);
+
+    const put = await apiRequest(server, `/api/v1/automations/${poll.id}/proposal`, json(gate(), 'PUT'));
+    expect(put.status).toBe(200);
+
+    const applyRes = await apiRequest(server, `/api/v1/automations/${poll.id}/proposal/apply`, json({}));
+    expect(applyRes.status).toBe(200);
+    const applied = ((await applyRes.json()) as any).automation;
+    expect(applied.kind).toBe('schedule');
+    expect(applied.schedules).toEqual([{ type: 'cron', expr: '0 9 * * 1-5' }]);
+    expect(applied.events).toBeUndefined();
+    expect(applied.intervalSeconds).toBeUndefined();
+    expect(applied.task.checkout).toBeUndefined();
+    expect(applied.prepare.run).toContain('gh pr list');
+    expect(applied.enabled).toBe(false);
+    expect(JSON.parse(applied.conversion.previous.trigger)).toMatchObject({ kind: 'github', events: ['pull_request.opened'], checkout: 'pr-head' });
+
+    const revertRes = await apiRequest(server, `/api/v1/automations/${poll.id}/revert`, { method: 'POST' });
+    expect(revertRes.status).toBe(200);
+    const reverted = ((await revertRes.json()) as any).automation;
+    expect(reverted.kind).toBe('github');
+    expect(reverted.events).toEqual(['pull_request.opened']);
+    expect(reverted.intervalSeconds).toBe(300);
+    expect(reverted.schedule).toBeUndefined();
+    expect(reverted.schedules).toBeUndefined();
+    expect(reverted.prepare).toBeUndefined();
+    expect(reverted.task.checkout).toBe('pr-head');
+    expect(reverted.task.prompt).toBe('Review the opened pull request and leave comments.');
+  });
+
   it('passes CEZ_REPLAY=1 and occurrenceAt on /automations/prepare/try when replay is true', async () => {
     const server = app();
     const res = await apiRequest(

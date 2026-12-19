@@ -235,7 +235,7 @@ describe('computeAutomationCost', () => {
   });
 
   it('fires a high-cost signal for an expensive routine that acts on every run', () => {
-    const def = baseDefinition({ schedule: { type: 'interval', everyMinutes: 60 } as AutomationDefinition['schedule'] });
+    const def = baseDefinition({ schedule: { type: 'hours', every: 1 } });
     const runs: RunRecord[] = [];
     const logs: AutomationLogRecord[] = [];
     for (let i = 0; i < 10; i += 1) {
@@ -347,6 +347,27 @@ describe('buildConverterPrompt & prepareEnv', () => {
     expect(prompt).toContain('You are making a recurring routine cheaper without changing what it does.');
     expect(prompt).toContain('automation propose auto-1 --file proposal.json');
     expect(prompt).toContain('Limited history');
+  });
+
+  it('leans toward a cron schedule with a script check, and offers it to event-triggered routines', () => {
+    const schedule = buildConverterPrompt({
+      automationId: 'auto-1',
+      definition: baseDefinition(),
+      runs: [],
+      stats14d: { totalOccurrences: 0, agentRuns: 0, tokensTotal: 0 },
+    });
+    expect(schedule).toContain('**Prefer a schedule with a script check.**');
+    expect(schedule).not.toContain('**Event or poll trigger:**');
+
+    const poll = buildConverterPrompt({
+      automationId: 'auto-2',
+      definition: baseDefinition({ id: 'auto-2', kind: 'github', events: ['pull_request.opened'], schedule: undefined } as Partial<AutomationDefinition>),
+      runs: [],
+      stats14d: { totalOccurrences: 0, agentRuns: 0, tokensTotal: 0 },
+    });
+    expect(poll).toContain('**Event or poll trigger:**');
+    expect(poll).toContain('change.schedules');
+    expect(poll).not.toContain('You may only propose `trim` or `keep`');
   });
 
   it('gives the converter the step workflow and each step run’s commands', () => {
