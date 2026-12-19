@@ -9262,6 +9262,30 @@ describe('ManagerEngine', () => {
       expect(requests.some((r) => r.path.endsWith('/runs/rev-2463/continue'))).toBe(true);
     });
 
+    it('continuing a PR task from the workspace chat keeps it in its goal and makes no small goal (item-a7bf0f)', async () => {
+      const existing = mkRun('rev-2463', { title: 'Review PR #2463', workflow: 'review-pr', prRefs: [{ number: 2463, url: 'https://github.com/org/repo/pull/2463', origin: 'derived' }] });
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({
+        goalsStore: goals,
+        projects: async () => [{ ...connected, runs: () => [existing] }],
+        request: async (path, init) => {
+          requests.push({ path, method: init?.method ?? 'GET' });
+          return path.endsWith('/messages') ? Response.json({ error: 'finished' }, { status: 409 }) : Response.json({ ok: true });
+        },
+      });
+      const id = await create(engine);
+      const release = goals.create(id, { title: 'Release' }, '2026-12-01T10:00:00.000Z');
+      goals.linkTask(id, release.id, { projectId: 'alpha', runId: 'rev-2463' }, '2026-12-01T10:00:00.000Z');
+      backend.scripts.push({ hold: true });
+      engine.send(id, 'Re-review PR #2463');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      const res = await engine.createTask(id, { projectId: 'alpha', task: 'Re-review PR #2463 at c07881ab8', workflow: 'review-pr' });
+      backend.open[0]?.finish();
+      await settled(engine);
+      expect(res).toMatchObject({ runId: 'rev-2463', continued: { kind: 'review', prNumber: 2463 }, goal: { id: release.id } });
+      expect(goals.list(id).map((goal) => [goal.title, goal.taskRefs.map((ref) => ref.runId)])).toEqual([['Release', ['rev-2463']]]);
+    });
+
     it('continues an existing fix task for a PR and creates a new task when the PR has none', async () => {
       const existingFix = mkRun('fix-2463', {
         title: 'Let managers switch agents',

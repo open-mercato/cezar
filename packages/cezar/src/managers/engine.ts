@@ -5091,7 +5091,7 @@ export class ManagerEngine {
     /** The small goal unfiled chat work gets (item-a7bf0f), made at most once and only after every check. */
     let madeGoal: Goal | undefined;
     const makeGoal = (): void => {
-      if (picked !== NEW_SMALL_GOAL || madeGoal || !this.deps.goalsStore) return;
+      if (picked !== NEW_SMALL_GOAL || madeGoal || goal || !this.deps.goalsStore) return;
       madeGoal = this.deps.goalsStore.create(id, { title: proposalTitle(input.title?.trim() || input.task || ''), kind: 'once', projects: [input.projectId] }, this.iso());
       goal = madeGoal;
     };
@@ -5297,6 +5297,8 @@ export class ManagerEngine {
         : undefined;
       const existing = candidate && prTask && !(await this.prStateOf(input.projectId, prTask.prNumber)) ? candidate : undefined;
       if (prTask && existing) {
+        // A continued task already filed in a goal stays there: no small goal, no move (item-a7bf0f).
+        if (picked === NEW_SMALL_GOAL) goal = this.deps.goalsStore?.list(id).find((candidate) => candidate.taskRefs.some((ref) => ref.projectId === input.projectId && ref.runId === existing.id));
         const requestedAt = this.iso();
         const msgBody = { text: composed.text, ...(forward && forward.images.length > 0 ? { images: forward.images } : {}) };
         const runPath = `${prefix}/runs/${encodeURIComponent(existing.id)}`;
@@ -5336,6 +5338,10 @@ export class ManagerEngine {
     makeGoal();
     // Before the request: anything the run does after it starts is news to this manager.
     const followedAt = this.iso();
+    /** A run that never started leaves no small goal behind. */
+    const dropMadeGoal = () => {
+      if (madeGoal) this.deps.goalsStore?.remove(id, madeGoal.id);
+    };
     const response = await this.forward(`${prefix}/runs`, {
       method: 'POST',
       body: {
@@ -5364,9 +5370,12 @@ export class ManagerEngine {
             : {}),
         },
       },
+    }).catch((error: unknown) => {
+      dropMadeGoal();
+      throw error;
     });
     if (!response.ok) {
-      if (madeGoal) this.deps.goalsStore?.remove(id, madeGoal.id);
+      dropMadeGoal();
       return ManagerEngine.refusalOf(response);
     }
     const run = (await response.json()) as { id: string };
