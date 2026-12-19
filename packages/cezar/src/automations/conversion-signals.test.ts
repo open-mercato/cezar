@@ -284,9 +284,13 @@ describe('computeAutomationCost', () => {
     const cost = computeAutomationCost({ definition: baseDefinition(), logs, runs, commandsByRunId, now, timeZone: 'UTC' });
     expect(cost.signal?.kind).toBe('repeated-collection');
 
-    const mech = new Map(ts.map((_, i) => [`w${i}`, ['custom-sync --apply']]));
-    for (let i = 0; i < 3; i += 1) events.set(`w${i}-a`, [{ type: 'tool-call', tool: 'Bash', input: { command: 'custom-sync --apply' } }]);
-    expect(collectRunCommands(source as any, 'w1').commands[0]).toBe('custom-sync --apply');
+    // Mechanical outcome: the same non-read-only commands, again only in the child runs.
+    for (let i = 0; i < 3; i += 1) {
+      events.set(`w${i}-a`, [{ type: 'tool-call', tool: 'Bash', input: { command: 'custom-sync --apply' } }]);
+      events.set(`w${i}-b`, [{ type: 'tool-call', tool: 'Bash', input: { command: 'notify-team --channel ops' } }]);
+    }
+    const mech = new Map(ts.map((_, i) => [`w${i}`, collectRunCommands(source as any, `w${i}`).commands]));
+    expect(mech.get('w1')).toEqual(['custom-sync --apply', 'notify-team --channel ops']);
     const cost2 = computeAutomationCost({ definition: baseDefinition(), logs, runs, commandsByRunId: mech, now, timeZone: 'UTC' });
     expect(cost2.signal?.kind).toBe('mechanical-outcome');
   });
@@ -333,6 +337,22 @@ describe('computeManagerJobCost', () => {
     expect(cost.tokensThisWeek).toBe(12_000);
     expect(cost.estimated).toBe(true);
     expect(cost.signal).toBeNull();
+  });
+
+  it('says "about" when an untokenized turn this week sits beyond the 10 sampled turns', () => {
+    const recent = Array.from({ length: 10 }, (_, i) => ({ id: `t${i}`, at: new Date(now - (i + 1) * 60 * 60_000).toISOString(), text: 'Reviewed.', tokensUsed: 5_000 }));
+    const cost = computeManagerJobCost({
+      jobId: 'job-1',
+      now,
+      timeZone: 'UTC',
+      runs: [...recent, { id: 'older', at: day(3), text: 'Reviewed.' }],
+    });
+    expect(cost.runsSampled).toBe(10);
+    expect(cost.tokensThisWeek).toBe(50_000);
+    expect(cost.estimated).toBe(true);
+
+    const allTokenized = computeManagerJobCost({ jobId: 'job-1', now, timeZone: 'UTC', runs: [...recent, { id: 'old', at: day(20), text: 'Reviewed.' }] });
+    expect(allTokenized.estimated).toBe(false);
   });
 });
 

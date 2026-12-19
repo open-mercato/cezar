@@ -422,7 +422,9 @@ export function computeManagerJobCost(input: {
   let estimated = false;
   const ordered = [...input.runs].filter((r) => !r.streaming).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   for (const [index, msg] of ordered.entries()) {
-    if (index < HISTORY_SAMPLE_LIMIT && msg.tokensUsed === undefined) estimated = true;
+    // Every turn that feeds a shown figure: the sampled ones (per run) and this week's (the total).
+    const shown = index < HISTORY_SAMPLE_LIMIT || Date.parse(msg.at) >= input.now - WEEK_MS;
+    if (shown && msg.tokensUsed === undefined) estimated = true;
     const runId = `job-turn:${msg.id}`;
     let taskTokens = 0;
     let started = 0;
