@@ -648,7 +648,7 @@ describe('Propose merge beside the PR chip', () => {
     expect(canProposeMerge('ready', undefined)).toBe(true)
   })
 
-  it('proposes the row PR through the manager merge path and offers to show the card', async () => {
+  it('proposes the row PR through the manager merge path and shows its card in the chat', async () => {
     const onGoToMessage = vi.fn()
     renderList([
       task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7, lastActivityAt: at(5) }),
@@ -659,21 +659,23 @@ describe('Propose merge beside the PR chip', () => {
     expect(buttons).toHaveLength(1)
     expect(buttons[0]!.closest('[data-slot="goal-branch-pr"]')!.textContent).toContain('#7')
     fireEvent.click(buttons[0]!)
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('Merge card for #7 is in the chat.', expect.anything()))
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('Merge card for #7 is in the chat.'))
     expect(mocks.proposeMerge).toHaveBeenCalledWith('ws', { projectId: 'alpha', number: 7, goalId: 'g1' })
-    mocks.toast.mock.calls[0]![1].action.onClick()
     expect(onGoToMessage).toHaveBeenCalledWith('card-1')
   })
 
-  it('says when an automatic merge was held to a card because this device may not merge', async () => {
+  it('a review task row proposes merging its PR, and a refusal speaks of merging', async () => {
     mocks.mergeMode = 'auto'
-    mocks.proposeMerge.mockResolvedValue({ actionId: 'card-2', status: 'pending', autoMerge: { outcome: 'fallback', result: 'Your computer is unavailable to merge this pull request' } })
-    renderList([task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7 })], undefined, { onGoToMessage: vi.fn(), prStatuses: new Map([['alpha#7', 'ready']]) })
-    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-slot="goal-branch-propose-merge"]')!)
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
-      'Couldn’t merge #7 automatically: Your computer is unavailable to merge this pull request. Its merge card waits in the chat.',
-      expect.objectContaining({ action: expect.objectContaining({ label: 'Show' }) }),
-    ))
+    const onGoToMessage = vi.fn()
+    renderList([task('rev', { branch: 'cez/rev', workflow: 'review', hasBranchChanges: true, status: 'review', taskState: 'waiting_on_you', prNumber: 9 })], undefined, { onGoToMessage, prStatuses: new Map([['alpha#9', 'ready']]) })
+    const button = () => document.querySelector<HTMLButtonElement>('[data-slot="goal-branch-propose-merge"]')!
+    fireEvent.click(button())
+    await waitFor(() => expect(onGoToMessage).toHaveBeenCalledWith('card-1'))
+    expect(mocks.proposeMerge).toHaveBeenCalledWith('ws', { projectId: 'alpha', number: 9, goalId: 'g1' })
+
+    mocks.proposeMerge.mockRejectedValueOnce(new Error('Synthetic refusal.'))
+    fireEvent.click(button())
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('Couldn’t propose merging #9: Synthetic refusal.', { tone: 'danger' }))
   })
 
   it('hides until the goal has loaded', () => {

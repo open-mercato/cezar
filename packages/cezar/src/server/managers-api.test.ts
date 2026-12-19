@@ -601,34 +601,32 @@ describe('the managers routes', () => {
     expect(again.status).toBe(409);
   });
 
-  it('a cockpit Propose merge under automatic merges needs the computer, or it leaves the card', async () => {
+  it('a Propose merge from outside a manager turn only puts a held card in the chat, even under automatic merges', async () => {
     const { id, connectedProjectIds } = await createManager({ instructions: 'Watch', projects: 'all', mergeProposals: 'auto' });
     const [projectId] = connectedProjectIds;
-    const click = (number: number, socket?: true) => app.request(`${BASE}/${id}/actions`, {
+    const propose = (number: number, headers: Record<string, string>, socket?: true) => app.request(`${BASE}/${id}/actions`, {
       method: 'POST',
-      headers: { ...JSON_HEADERS, origin: 'http://127.0.0.1', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' },
+      headers,
       body: JSON.stringify({ action: { type: 'merge-pr', projectId, number } }),
     }, socket ? { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } } : undefined);
-
-    const held = await click(140);
-    expect(held.status).toBe(201);
-    const card = (await held.json()) as { actionId: string; status: string; autoMerge?: { outcome: string; result: string } };
-    expect(card).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback', result: 'Your computer is unavailable to merge this pull request' } });
-    // A second click reuses the waiting card.
-    expect(((await (await click(140)).json()) as { actionId: string }).actionId).toBe(card.actionId);
-
-    // The held card stays a card: a watch pass never merges it.
-    await (engine as unknown as { mergeWaitingCards(id: string): Promise<void> }).mergeWaitingCards(id);
+    const cockpit = { ...JSON_HEADERS, origin: 'http://127.0.0.1', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' };
     const read = async () => ((await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; autoMergeHeld?: true }> }).messages;
-    expect((await read()).find((message) => message.id === card.actionId)).toMatchObject({ status: 'pending', autoMergeHeld: true });
 
-    // Neither a request without Origin nor one with a made-up turn token skips the check; outside the cockpit it says where to merge.
-    for (const headers of [JSON_HEADERS, { ...JSON_HEADERS, [MANAGER_TURN_TOKEN_HEADER]: 'not-a-turn' }]) {
-      const response = await app.request(`${BASE}/${id}/actions`, { method: 'POST', headers, body: JSON.stringify({ action: { type: 'merge-pr', projectId, number: 142 } }) });
-      expect(await response.json()).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback', result: 'Approve this merge in the cockpit' } });
+    // A trusted cockpit click, an unsigned one, a terminal call and a made-up turn token all leave the card, never a merge.
+    const cards: string[] = [];
+    for (const [headers, socket] of [[cockpit, true], [cockpit, undefined], [JSON_HEADERS, undefined], [{ ...JSON_HEADERS, [MANAGER_TURN_TOKEN_HEADER]: 'not-a-turn' }, undefined]] as const) {
+      const response = await propose(140, headers, socket);
+      expect(response.status).toBe(201);
+      const card = (await response.json()) as { actionId: string };
+      expect(card).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback', result: 'Approve this merge in the cockpit' } });
+      cards.push(card.actionId);
     }
+    // One card, reused by every click.
+    expect(new Set(cards).size).toBe(1);
 
-    expect(await (await click(141, true)).json()).toMatchObject({ status: 'done', autoMerge: { outcome: 'merged' } });
+    // A watch pass never merges it; approving it does.
+    await (engine as unknown as { mergeWaitingCards(id: string): Promise<void> }).mergeWaitingCards(id);
+    expect((await read()).find((message) => message.id === cards[0])).toMatchObject({ status: 'pending', autoMergeHeld: true });
   });
 
   it('resolve conflicts that will merge needs the computer, even when the request keeps the earlier setting', async () => {

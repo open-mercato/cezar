@@ -134,16 +134,17 @@ describe('Merges › Wait for checks to finish', () => {
     expect(mergeCalls).toEqual([42]);
   });
 
-  it('a click this device may not merge stays a card through watch passes and finished checks', async () => {
+  it('a held proposal waits for checks like any other, then stays a card through finished checks and watch passes', async () => {
     const { engine, store, pr, mergeCalls, id } = await setup({ mergeProposals: 'auto', mergeWaitForChecks: true });
     pr.checks = ['pending'];
-    const hold = { holdAutoMerge: 'Your computer is unavailable to merge this pull request' };
-    expect(await engine.propose(id, { action: merge42 }, undefined, hold)).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback' } });
-    expect(mergeCards(store, id)).toEqual([expect.objectContaining({ status: 'pending', autoMergeHeld: true })]);
+    const hold = { holdAutoMerge: 'Approve this merge in the cockpit' };
+    expect(await engine.propose(id, { action: merge42 }, undefined, hold)).toMatchObject({ status: 'pending', waitingOnChecks: true });
+    expect(mergeCards(store, id)).toHaveLength(0);
 
     await engine.checksTick();
     pr.checks = ['passing'];
     await engine.checksTick();
+    expect(mergeCards(store, id)).toEqual([expect.objectContaining({ status: 'pending', autoMergeHeld: true })]);
     await (engine as unknown as { mergeWaitingCards(id: string): Promise<void> }).mergeWaitingCards(id);
     expect(mergeCalls).toEqual([]);
     expect(mergeCards(store, id).filter((card) => card.status === 'pending')).toEqual([expect.objectContaining({ autoMergeHeld: true })]);

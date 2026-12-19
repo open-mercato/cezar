@@ -6860,7 +6860,7 @@ export class ManagerEngine {
       : stamped;
     let fallback: { outcome: 'fallback'; result: string } | undefined;
     let fallbackConflict: { headSha?: string } | undefined;
-    // A click this device may not merge holds the card (`autoMergeHeld`), so no later watch or checks pass merges it.
+    // A proposal from outside a manager turn holds its card (`autoMergeHeld`): only the user's approval merges it.
     let clickHeld = false;
     // Commits pushed while a held merge waited: nobody judged them, so they get a card, never an automatic merge.
     const unjudged = action.type === 'merge-pr' && (options?.checksDone?.unjudged === true
@@ -6871,16 +6871,15 @@ export class ManagerEngine {
       if (mode === 'off') {
         return { error: `merge proposals are off here: don't propose merging #${action.number}, the pull request shows as ready to merge`, status: 409 };
       }
-      const hold = mode === 'auto' ? options?.holdAutoMerge : undefined;
+      const hold = options?.holdAutoMerge;
       clickHeld = hold !== undefined;
-      // A held click never waits for checks: the wait would end in an automatic merge nobody could approve.
-      if (!options?.checksDone && hold === undefined && this.mergeWaitForChecksFor(scope.manager, sources, action)) {
+      // A held proposal still honours Wait for checks, and comes back held: its card waits for an approval.
+      if (!options?.checksDone && this.mergeWaitForChecksFor(scope.manager, sources, action)) {
         const checks = await this.prChecks(action.projectId, action.number);
-        if (checks?.running) return this.holdForChecks(id, action, input.reason, sources, false);
+        if (checks?.running) return this.holdForChecks(id, action, input.reason, sources, clickHeld);
       }
       // Any open PR in a connected project, the user's own or a contributor's they review (#2755).
-      // A click from a device that may not merge (the card approval's own check) gets the card, never the merge.
-      if (hold !== undefined && !unjudged) fallback = { outcome: 'fallback', result: hold };
+      if (mode === 'auto' && hold !== undefined && !unjudged) fallback = { outcome: 'fallback', result: hold };
       else if (mode === 'auto' && !unjudged) {
         const auto = await this.autoMerge(id, action, input.reason, sources);
         if (!('fallback' in auto)) return auto;
