@@ -617,10 +617,18 @@ describe('the managers routes', () => {
     // A second click reuses the waiting card.
     expect(((await (await click(140)).json()) as { actionId: string }).actionId).toBe(card.actionId);
 
-    const merged = (await (await click(141, true)).json()) as { autoMerge?: { outcome: string } };
-    expect(merged.autoMerge?.outcome).not.toBe('fallback');
-    const { messages } = (await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string }> };
-    expect(messages.find((message) => message.id === card.actionId)).toMatchObject({ status: 'pending' });
+    // The held card stays a card: a watch pass never merges it.
+    await (engine as unknown as { mergeWaitingCards(id: string): Promise<void> }).mergeWaitingCards(id);
+    const read = async () => ((await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; autoMergeHeld?: true }> }).messages;
+    expect((await read()).find((message) => message.id === card.actionId)).toMatchObject({ status: 'pending', autoMergeHeld: true });
+
+    // Neither a request without Origin nor one with a made-up turn token skips the check.
+    for (const headers of [JSON_HEADERS, { ...JSON_HEADERS, [MANAGER_TURN_TOKEN_HEADER]: 'not-a-turn' }]) {
+      const response = await app.request(`${BASE}/${id}/actions`, { method: 'POST', headers, body: JSON.stringify({ action: { type: 'merge-pr', projectId, number: 142 } }) });
+      expect(await response.json()).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback' } });
+    }
+
+    expect(await (await click(141, true)).json()).toMatchObject({ status: 'done', autoMerge: { outcome: 'merged' } });
   });
 
   it('resolve conflicts that will merge needs the computer, even when the request keeps the earlier setting', async () => {

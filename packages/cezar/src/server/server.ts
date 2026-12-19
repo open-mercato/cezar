@@ -11439,15 +11439,18 @@ export function createAppParts(deps: ServerDeps) {
       return 'error' in created ? c.json({ error: created.error }, created.status) : c.json(created, 201);
     })
     .post('/workspace/managers/:id/actions', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerProposeActionInputSchema), async (c) => {
+      const { id } = c.req.valid('param');
       const input = c.req.valid('json');
       const turnToken = c.req.header(MANAGER_TURN_TOKEN_HEADER);
-      // A cockpit click (Propose merge) runs the card approval's merge checks; failing them, an automatic merge stays a card.
-      const click = input.action.type === 'merge-pr' && turnToken === undefined && c.req.header('origin') !== undefined;
-      const holdAutoMerge = !click ? undefined
+      // Anything but the manager's own running turn (a cockpit Propose merge, a terminal call, a stale token) runs the
+      // card approval's merge checks; failing them, an automatic merge stays a held card.
+      const turn = managerEngine.callerTurn(id, turnToken);
+      const checked = input.action.type === 'merge-pr' && (turn === undefined || turn === 'ended');
+      const holdAutoMerge = !checked ? undefined
         : !await canWriteForge(c) ? 'Your computer is unavailable to merge this pull request'
         : isLocalReviewTrial() && !trialMerge() ? 'Merging is unavailable in this preview'
         : undefined;
-      const proposed = await managerEngine.propose(c.req.valid('param').id, input, turnToken, holdAutoMerge ? { holdAutoMerge } : undefined);
+      const proposed = await managerEngine.propose(id, input, turnToken, holdAutoMerge ? { holdAutoMerge } : undefined);
       return 'error' in proposed ? c.json({ error: proposed.error }, proposed.status) : c.json(proposed, 201);
     })
     .post('/workspace/managers/:id/jobs/:jobId/run', paramZodValidator(managerJobParamSchema), async (c) => {
