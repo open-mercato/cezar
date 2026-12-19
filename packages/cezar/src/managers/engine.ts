@@ -8161,8 +8161,9 @@ export class ManagerEngine {
   /**
    * Re-checks a conflict-blocked or conflict-failed merge card once GitHub reports the PR mergeable
    * again, at a new head or the same one (the conflicting change was reverted). The card re-arms and
-   * waits for the user, except an approved card whose head is the one the user approved or the
-   * resolving task's own push (#2769): that one retries, as an ordinary merge that never uses `--admin`.
+   * waits for the user, except an approved card at the head the user approved that GitHub was seen
+   * CONFLICTING at (`sawConflicting`), or at the resolving task's own push (#2769): that one retries,
+   * as an ordinary merge that never uses `--admin`.
    */
   async checkConflictRearm(id: string, actionId: string, refresh = false): Promise<void> {
     if (this.conflictRearmChecking.has(actionId) || this.disposed) return;
@@ -8207,6 +8208,7 @@ export class ManagerEngine {
       if (retry && checksRunning && this.mergeWaitForChecksFor(manager, sources, current.action)) return;
       this.autoMergeBlocked.delete(current.id);
       this.conflictRearmCheckedAt.delete(actionId);
+      this.conflictRearmRefreshedAt.delete(actionId);
       if (retry) {
         const method = rearm.method ?? current.action.method;
         const rearmed = { ...base, status: 'running' as const };

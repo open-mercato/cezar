@@ -3014,6 +3014,41 @@ describe('fetchGithubRefStatus', () => {
     expect(out.conflicts).toEqual([7]);
   });
 
+  it('lists the open pull requests GitHub is still computing in mergeUnknown, and omits the key when none are', async () => {
+    // The manager re-checks only these after a base-branch merge (#2978); the producer is pinned here,
+    // not only through the engine's faked payload.
+    stubGh(
+      JSON.stringify({
+        data: {
+          repository: {
+            r0: { __typename: 'PullRequest', state: 'OPEN', isDraft: false, reviewDecision: null, mergeable: 'UNKNOWN', commits: { nodes: [] } },
+            r1: { __typename: 'PullRequest', state: 'OPEN', isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE', commits: { nodes: [] } },
+            r2: { __typename: 'PullRequest', state: 'OPEN', isDraft: false, reviewDecision: null, mergeable: 'CONFLICTING', commits: { nodes: [] } },
+          },
+        },
+      }),
+    );
+    const out = await fetchGithubRefStatus('/repo/ref-status-merge-unknown', { prs: [7, 8, 9] });
+    expect(out.available).toBe(true);
+    if (!out.available) throw new Error('expected available');
+    expect(out.mergeUnknown).toEqual([7]);
+    expect(out.conflicts).toEqual([9]);
+
+    stubGh(
+      JSON.stringify({
+        data: {
+          repository: {
+            r0: { __typename: 'PullRequest', state: 'OPEN', isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE', commits: { nodes: [] } },
+          },
+        },
+      }),
+    );
+    const settled = await fetchGithubRefStatus('/repo/ref-status-merge-known', { prs: [7] });
+    expect(settled.available).toBe(true);
+    if (!settled.available) throw new Error('expected available');
+    expect('mergeUnknown' in settled).toBe(false);
+  });
+
   it('remembers the conflict alongside the status, so a cached answer still carries both', async () => {
     // The cache stores the resolved reference, not the payload — a second read that spawns
     // nothing must not quietly lose the axis the first one learned.
