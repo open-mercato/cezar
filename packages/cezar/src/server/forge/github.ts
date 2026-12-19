@@ -3317,7 +3317,8 @@ export async function fetchGithubReviewComments(
     // carries the PR number, so PR 404 or 1404 would read as "not found" (#969's `ghStderr`).
     const stderr = ghStderr(err);
     const missingGh = (err as { code?: unknown } | null)?.code === 'ENOENT' || /\bENOENT\b/.test(message);
-    const notFound = !missingGh && stderr !== undefined && /HTTP 404|\bNot Found\b/i.test(stderr);
+    // The head-first GraphQL call reports a missing PR as `Could not resolve to a PullRequest`.
+    const notFound = !missingGh && stderr !== undefined && /HTTP 404|\bNot Found\b|Could not resolve to a PullRequest/i.test(stderr);
     const reason = missingGh
       ? 'gh CLI not found — install it and run `gh auth login`'
       : notFound
