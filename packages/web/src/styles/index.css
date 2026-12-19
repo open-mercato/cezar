@@ -611,6 +611,28 @@
   color: var(--muted-foreground);
 }
 
+/* A progress fill that is still moving: a soft light band crosses it (the Cost converter steps). */
+.progress-active {
+  background-image: linear-gradient(90deg, transparent 0%, color-mix(in oklab, white 35%, transparent) 50%, transparent 100%);
+  background-size: 50% 100%;
+  background-repeat: no-repeat;
+  animation: progress-sweep 1.6s ease-in-out infinite;
+}
+@keyframes progress-sweep {
+  from {
+    background-position: -100% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress-active {
+    animation: none;
+    background-image: none;
+  }
+}
+
 /* ---------- thread markdown (mockup `.msg-assist`) ----------
  * Chat-scale typography for assistant messages. Streamdown ships document-scale utility
  * classes on its elements (text-2xl headings, prose paddings); these rules are deliberately

@@ -22,7 +22,9 @@ import {
   scheduleSentence,
 } from '@open-mercato/cezar-api-client'
 
+import { type TaskActivityStore, useActivityFeeds, useTasksActivityStore } from './goal/goal-working-line'
 import { newViewTaskPath } from './paths'
+import { shortenWorktreePaths } from '@/routes/task-thread/thread-paths'
 import {
   applyAutomationProposal,
   discardAutomationProposal,
@@ -715,14 +717,24 @@ function CostStat({ label, value, tone }: { label: string; value: string; tone?:
   )
 }
 
+/** A step title (`Ran cd <worktree> && npm test`) with the worktree noise gone: `Ran npm test`. */
+function shortActivity(text: string): string {
+  const verb = /^(\S+\s+)(cd\s[\s\S]*)$/.exec(text)
+  return verb ? verb[1] + shortenWorktreePaths(verb[2]!) : shortenWorktreePaths(text)
+}
+
 /** The converter at work (prototype `analysing`): its reported step, highlighted in the list. */
-function ConverterProgress({ title, analysing, estimate }: {
+function ConverterProgress({ title, analysing, estimate, activity }: {
   title: string
   analysing: NonNullable<AutomationProposalResponse['analysing']>
   estimate: number
+  activity?: TaskActivityStore
 }) {
   // A converter that has not reported yet is on its first step.
   const current = Math.max(1, analysing.step ?? 1)
+  // Its latest step, from the same `/workspace/activity` stream the goal chat's working strip reads.
+  const ownActivity = useTasksActivityStore(activity ? [] : [{ projectId: analysing.projectId, runId: analysing.runId }])
+  const latest = useActivityFeeds(activity ?? ownActivity)[`${analysing.projectId}/${analysing.runId}`]?.recent.at(-1)?.text
   const fraction = (current - 0.5) / AUTOMATION_CONVERTER_STEPS.length
   return (
     <div data-slot="routine-cost-analysing" className="flex flex-col gap-2">
@@ -731,23 +743,34 @@ function ConverterProgress({ title, analysing, estimate }: {
         A converter task is reading “{title}”. It changes nothing; you review what it proposes.
       </p>
       <div className="h-1 w-full overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Converter progress" aria-valuemin={0} aria-valuemax={AUTOMATION_CONVERTER_STEPS.length} aria-valuenow={current - 1}>
-        <div className="h-full rounded-full bg-primary transition-[width] duration-500" style={{ width: `${Math.round(fraction * 100)}%` }} />
+        {/* A light band sweeps the filled part while the converter works (none with reduced motion). */}
+        <div data-slot="routine-cost-progress-fill" className="progress-active h-full rounded-full bg-primary transition-[width] duration-500 motion-reduce:transition-none" style={{ width: `${Math.round(fraction * 100)}%` }} />
       </div>
       <ol data-slot="routine-cost-steps" className="flex flex-col gap-1 text-xs">
         {AUTOMATION_CONVERTER_STEPS.map((step, index) => {
           const state = index + 1 < current ? 'done' : index + 1 === current ? 'now' : 'todo'
           return (
-            <li key={step} data-state={state} aria-current={state === 'now' ? 'step' : undefined} className={cn('flex items-center gap-2',
+            <li key={step} data-state={state} aria-current={state === 'now' ? 'step' : undefined} className={cn('flex min-w-0 items-start gap-2',
               state === 'done' && 'text-muted-foreground',
               state === 'now' && 'font-medium text-foreground',
               state === 'todo' && 'text-soft-foreground')}>
-              <span aria-hidden="true" className={cn('inline-flex size-3.5 shrink-0 items-center justify-center rounded-full border text-[9px]',
+              <span aria-hidden="true" className={cn('mt-px inline-flex size-3.5 shrink-0 items-center justify-center rounded-full border text-[9px]',
                 state === 'done' && 'border-success bg-success/15 text-success',
                 state === 'now' && 'border-primary bg-primary/20',
                 state === 'todo' && 'border-border')}>
-                {state === 'done' ? '✓' : state === 'now' ? <span className="size-1.5 animate-pulse rounded-full bg-primary" /> : null}
+                {state === 'done' ? '✓' : state === 'now' ? <span className="size-1.5 animate-pulse rounded-full bg-primary motion-reduce:animate-none" /> : null}
               </span>
-              {step}
+              {/* The manager's "thinking" sweep; reduced motion keeps the plain foreground text. */}
+              {state === 'now' ? (
+                <span className="flex min-w-0 flex-col">
+                  <span><span className="shimmer working-shimmer shimmer-emphasis">{step}</span></span>
+                  {latest ? (
+                    <span data-slot="routine-cost-step-activity" title={latest} className="min-w-0 truncate font-normal text-muted-foreground">
+                      {shortActivity(latest)}
+                    </span>
+                  ) : null}
+                </span>
+              ) : step}
             </li>
           )
         })}
@@ -773,6 +796,7 @@ export function RoutineCostSection({
   approval,
   initialData,
   requestConfirm = 0,
+  activity,
 }: {
   routine: Routine
   workspaceId: string
@@ -786,6 +810,8 @@ export function RoutineCostSection({
   initialData?: AutomationProposalResponse
   /** Bumped by the routine's "Optimize usage" menu item, whatever the state (see the effect below). */
   requestConfirm?: number
+  /** Optional test/scenario store for the converter's live activity; omitted, it opens its own. */
+  activity?: TaskActivityStore
 }) {
   const queryClient = useQueryClient()
   const location = useLocation()
@@ -949,7 +975,7 @@ export function RoutineCostSection({
 
   let body: ReactNode
   if (analysing) {
-    body = <ConverterProgress title={routine.title} analysing={analysing} estimate={data.converterEstimate} />
+    body = <ConverterProgress title={routine.title} analysing={analysing} estimate={data.converterEstimate} activity={activity} />
   } else if (proposal && unlanded.length) {
     const file = unlanded[0]!
     body = (

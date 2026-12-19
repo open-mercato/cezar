@@ -4,6 +4,7 @@ import { defineScenarios } from '../../../design/types'
 import { Button } from '@/components/ui/button'
 
 import { RoutineConversionHint, RoutineCostSection } from './routine-cost'
+import type { TaskActivityStore } from './goal/goal-working-line'
 import type { Routine } from './routines-source'
 
 // Synthetic fixtures only: one nightly audit routine and one manager job, in every Cost state.
@@ -95,6 +96,11 @@ const data = (extra: Partial<AutomationProposalResponse> = {}): AutomationPropos
 
 const applied = { previous: { prompt: automation.what.prompt }, appliedAt: day(28), appliedRevision: 4, choice: 'gate' as const, proposalRunId: 'conv-run-1' }
 const analysing: AutomationProposalResponse['analysing'] = { runId: 'conv-run-2', projectId: 'widget-kit', startedAt: new Date(NOW - 90_000).toISOString(), branch: 'cez/cheaper-audit', step: 2 }
+// The converter's latest step, as the `/workspace/activity` stream reports it (shown shortened).
+const converterActivity: TaskActivityStore = {
+  subscribe: () => () => {},
+  get: () => ({ 'widget-kit/conv-run-2': { recent: [{ text: 'Ran cd /home/sample/widget-kit/.ai/cezar/worktrees/conv-run-2 && cat .ai/cezar/automations/audit.json', at: NOW - 4_000 }], heardAt: NOW - 4_000 } }),
+}
 
 // Stands in for the sheet's script review, which Cost shows while a converted routine waits for it.
 const approval = (
@@ -109,10 +115,10 @@ const approval = (
   </div>
 )
 
-const frame = (routine: Routine, initial: AutomationProposalResponse, requestConfirm = 0, withApproval = false) => (
+const frame = (routine: Routine, initial: AutomationProposalResponse, requestConfirm = 0, withApproval = false, activity?: TaskActivityStore) => (
   <div className="max-w-[520px] p-4">
     {withApproval ? <div className="mb-3 rounded-lg border border-border px-3 py-2 text-sm">{routine.title}<RoutineConversionHint routine={routine} workspaceId="sample" /></div> : null}
-    <RoutineCostSection routine={routine} workspaceId="sample" canEditScripts currentPrompt={routine.what.kind === 'task' ? routine.what.prompt : routine.source.kind === 'job' ? routine.source.job.prompt : ''} initialData={initial} requestConfirm={requestConfirm} {...(withApproval ? { approval } : {})} />
+    <RoutineCostSection routine={routine} workspaceId="sample" canEditScripts currentPrompt={routine.what.kind === 'task' ? routine.what.prompt : routine.source.kind === 'job' ? routine.source.job.prompt : ''} initialData={initial} requestConfirm={requestConfirm} activity={activity} {...(withApproval ? { approval } : {})} />
   </div>
 )
 
@@ -131,7 +137,7 @@ export default defineScenarios({
     { id: 'gate', group: 'Automation', label: 'Already a script gate, quiet checks cost nothing', render: () => frame(automation, data({ cost: cost({ tokensThisWeek: 5_220_000, tokensPerRun: 130_500, nothingShare: 93, perWeek: 572, perAgentRun: true, agentRunsSampled: 40, signal: null }) })) },
     { id: 'gate-quiet', group: 'Automation', label: 'Script gate that has not started an agent yet', render: () => frame(automation, data({ cost: cost({ tokensThisWeek: 0, tokensPerRun: 0, nothingShare: 100, perWeek: 2_016, perAgentRun: true, agentRunsSampled: 0, signal: null }) })) },
     { id: 'confirm', group: 'Automation', label: 'Confirm before starting', render: () => frame(automation, data(), 1) },
-    { id: 'analysing', group: 'Automation', label: 'Converter running, live steps', render: () => frame(automation, data({ analysing })) },
+    { id: 'analysing', group: 'Automation', label: 'Converter running, live steps', render: () => frame(automation, data({ analysing }), 0, false, converterActivity) },
     { id: 'proposal', group: 'Automation', label: 'Proposal ready', render: () => frame(automation, data({ proposal: proposal() })) },
     { id: 'keep', group: 'Automation', label: 'Already cheap', render: () => frame(automation, data({ proposal: proposal({ choice: 'keep', change: undefined, summary: 'Every run needs judgement and costs little; a script would not help.' }) })) },
     { id: 'applied', group: 'Automation', label: 'Applied, tokens drop in the graph', render: () => frame(automation, data({ conversion: applied, cost: cost({ tokensThisWeek: 42_000, signal: null, trend: { weeks: weeks(273_000, [61_000, 48_000, 42_000]), runs: [], convertedAt: day(28) } }) })) },
@@ -142,7 +148,7 @@ export default defineScenarios({
     { id: 'failed', group: 'Automation', label: 'Script failing three rounds in a row', render: () => frame(automation, data({ conversion: applied, cost: cost({ signal: null, consecutiveScriptFailures: 3, failingSince: day(3), lastScriptError: 'npm ERR! audit endpoint returned 503', trend: { weeks: weeks(273_000, [55_000, 120_000]), runs: [], convertedAt: day(28) } }) })) },
     { id: 'job-idle', group: 'Manager job', label: 'Manager job, idle', render: () => frame(job, jobData()) },
     { id: 'job-confirm', group: 'Manager job', label: 'Manager job, confirm', render: () => frame(job, jobData(), 1) },
-    { id: 'job-analysing', group: 'Manager job', label: 'Manager job, converter running', render: () => frame(job, jobData({ analysing })) },
+    { id: 'job-analysing', group: 'Manager job', label: 'Manager job, converter running', render: () => frame(job, jobData({ analysing }), 0, false, converterActivity) },
     { id: 'job-proposal', group: 'Manager job', label: 'Manager job, proposal to move into a routine', render: () => frame(job, jobData({ proposal: proposal({ automationId: 'job~sample~check-in', summary: 'A weekday script lists new dependency releases; the agent summarises only when there are some.', change: { ...proposal().change, schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] } }) })) },
     { id: 'job-applied', group: 'Manager job', label: 'Manager job, replaced by a script routine', render: () => frame(job, jobData({ conversion: { ...applied, previous: { prompt: 'Summarise the latest dependency updates.', replacedJob: { managerId: 'sample', jobId: 'check-in' } } }, job: { managerId: 'sample', jobId: 'check-in', goalId: 'dependencies', replacedBy: { projectId: 'widget-kit', automationId: 'check-in-script' } } })) },
     { id: 'job-applied-optimize', group: 'Manager job', label: 'Optimize usage on a replaced job', render: () => frame(job, jobData({ conversion: { ...applied, previous: { prompt: 'Summarise the latest dependency updates.', replacedJob: { managerId: 'sample', jobId: 'check-in' } } }, job: { managerId: 'sample', jobId: 'check-in', goalId: 'dependencies', replacedBy: { projectId: 'widget-kit', automationId: 'check-in-script' } } }), 1) },
