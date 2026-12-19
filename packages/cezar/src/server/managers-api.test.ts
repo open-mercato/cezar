@@ -622,10 +622,10 @@ describe('the managers routes', () => {
     const read = async () => ((await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; autoMergeHeld?: true }> }).messages;
     expect((await read()).find((message) => message.id === card.actionId)).toMatchObject({ status: 'pending', autoMergeHeld: true });
 
-    // Neither a request without Origin nor one with a made-up turn token skips the check.
+    // Neither a request without Origin nor one with a made-up turn token skips the check; outside the cockpit it says where to merge.
     for (const headers of [JSON_HEADERS, { ...JSON_HEADERS, [MANAGER_TURN_TOKEN_HEADER]: 'not-a-turn' }]) {
       const response = await app.request(`${BASE}/${id}/actions`, { method: 'POST', headers, body: JSON.stringify({ action: { type: 'merge-pr', projectId, number: 142 } }) });
-      expect(await response.json()).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback' } });
+      expect(await response.json()).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback', result: 'Approve this merge in the cockpit' } });
     }
 
     expect(await (await click(141, true)).json()).toMatchObject({ status: 'done', autoMerge: { outcome: 'merged' } });

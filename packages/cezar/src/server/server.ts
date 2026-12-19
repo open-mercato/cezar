@@ -11447,6 +11447,8 @@ export function createAppParts(deps: ServerDeps) {
       const turn = managerEngine.callerTurn(id, turnToken);
       const checked = input.action.type === 'merge-pr' && (turn === undefined || turn === 'ended');
       const holdAutoMerge = !checked ? undefined
+        // No Origin is a terminal or script, not a cockpit: the card approval is where it can merge.
+        : c.req.header('origin') === undefined ? 'Approve this merge in the cockpit'
         : !await canWriteForge(c) ? 'Your computer is unavailable to merge this pull request'
         : isLocalReviewTrial() && !trialMerge() ? 'Merging is unavailable in this preview'
         : undefined;
