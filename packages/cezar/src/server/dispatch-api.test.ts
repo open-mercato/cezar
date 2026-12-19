@@ -187,10 +187,25 @@ describe('the dispatch routes', () => {
   it('answers 409 on both routes while CEZ_DISPATCH=0, before touching the manager', async () => {
     process.env.CEZ_DISPATCH = '0';
     app = createApp({ repoRoot, store, manager: {} as RunManager, version: '0.0.0-test', providerAuth: connectedProviderAuth() });
-    for (const path of ['/api/v1/runs/p/dispatch', '/api/v1/runs/p/report']) {
-      const res = await apiRequest(app, path, json({ objective: 'x', status: 'done', result: 'r' }));
+    for (const path of ['/api/v1/runs/p/dispatch', '/api/v1/runs/p/report', '/api/v1/runs/p/notify']) {
+      const res = await apiRequest(app, path, json({ objective: 'x', status: 'done', result: 'r', kind: 'ci-green' }));
       expect(res.status).toBe(409);
       expect(((await res.json()) as { error: string }).error).toMatch(/^dispatch is disabled on this cockpit \(CEZ_DISPATCH=0\).*stop and report/);
     }
+  });
+
+  it('notifies the manager of a known run; 400 for a bad body, 404 for an unknown run', async () => {
+    const run = store.createRun({ title: 'worker', workflow: 'w', task: 'work', steps: [] });
+    const heard: unknown[] = [];
+    store.on('notify', (_run, input) => heard.push(input));
+    const body = { kind: 'ready-for-merge', pr: 12, head: 'abc1234' };
+    const res = await apiRequest(app, `/api/v1/runs/${run.id}/notify`, json(body));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(heard).toEqual([body]);
+    expect((await apiRequest(app, `/api/v1/runs/${run.id}/notify`, json({ kind: 'shipped' }))).status).toBe(400);
+    expect((await apiRequest(app, `/api/v1/runs/${run.id}/notify`, json({ kind: 'ci-green', head: 'not a sha' }))).status).toBe(400);
+    expect((await apiRequest(app, '/api/v1/runs/nope/notify', json({ kind: 'ci-green' }))).status).toBe(404);
+    expect(heard).toHaveLength(1);
   });
 });
