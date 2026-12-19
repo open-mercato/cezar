@@ -9,6 +9,7 @@ import type { PendingAttachment } from '@/components/composer/composer-attachmen
 const PREFIX = 'cez-chat-draft:'
 const ATTACHMENTS_PREFIX = 'cez-chat-draft-attachments:'
 const STAMP_PREFIX = 'cez-chat-draft-stamp:'
+const BORROW_PREFIX = 'cez-chat-draft-borrow:'
 const IDB_NAME = 'cez-chat-drafts'
 const IDB_STORE = 'attachments'
 const MAX_FALLBACK_ATTACHMENT_CHARS = 512 * 1024
@@ -263,8 +264,12 @@ function attachmentsSettled(key: string): boolean {
 
 /** When the draft was last edited locally, and whether that edit has reached the server since. */
 export interface ChatDraftStamp {
+  /** Browser clock; compared only with other browser-clock times (`markChatDraftSynced`). */
   at: number
   synced: boolean
+  /** The server's `updatedAt` this edit was based on, `''` for no server draft; absent if unknown.
+   *  Kept on the server's clock, so it is compared only with the server's own `updatedAt`. */
+  base?: string
 }
 
 export function readChatDraftStamp(key: string): ChatDraftStamp | undefined {
@@ -273,7 +278,7 @@ export function readChatDraftStamp(key: string): ChatDraftStamp | undefined {
     if (!raw) return undefined
     const parsed = JSON.parse(raw) as Partial<ChatDraftStamp>
     if (typeof parsed.at !== 'number' || typeof parsed.synced !== 'boolean') return undefined
-    return { at: parsed.at, synced: parsed.synced }
+    return { at: parsed.at, synced: parsed.synced, ...(typeof parsed.base === 'string' ? { base: parsed.base } : {}) }
   } catch {
     return undefined
   }
@@ -291,7 +296,41 @@ export function writeChatDraftStamp(key: string, stamp: ChatDraftStamp | undefin
 /** A server write of the local edit made at `at` landed: mark it synced unless edited since. */
 export function markChatDraftSynced(key: string, at: number): void {
   const stamp = readChatDraftStamp(key)
-  if (stamp && stamp.at <= at && !stamp.synced) writeChatDraftStamp(key, { at: stamp.at, synced: true })
+  if (stamp && stamp.at <= at && !stamp.synced) writeChatDraftStamp(key, { ...stamp, synced: true })
+}
+
+/** Which card a chat's draft was lent to (spec: composer drafts), so it comes back after a reload. */
+export interface ChatDraftBorrow {
+  cardKey: string
+  cardId: string
+}
+
+const borrowListenKey = (key: string) => `borrow\u0000${key}`
+
+export function readChatDraftBorrow(key: string): ChatDraftBorrow | undefined {
+  try {
+    const raw = localStorage.getItem(BORROW_PREFIX + key)
+    if (!raw) return undefined
+    const parsed = JSON.parse(raw) as Partial<ChatDraftBorrow>
+    if (typeof parsed.cardKey !== 'string' || typeof parsed.cardId !== 'string') return undefined
+    return { cardKey: parsed.cardKey, cardId: parsed.cardId }
+  } catch {
+    return undefined
+  }
+}
+
+export function writeChatDraftBorrow(key: string, borrow: ChatDraftBorrow | undefined): void {
+  try {
+    if (borrow === undefined) localStorage.removeItem(BORROW_PREFIX + key)
+    else localStorage.setItem(BORROW_PREFIX + key, JSON.stringify(borrow))
+  } catch {
+    // Unpersisted: the borrow is forgotten on reload, the words stay on the card's draft.
+  }
+  notify(borrowListenKey(key))
+}
+
+export function subscribeChatDraftBorrow(key: string, listener: () => void): () => void {
+  return subscribeChatDraft(borrowListenKey(key), listener)
 }
 
 export function hasChatDraft(key: string): boolean {
@@ -395,6 +434,9 @@ function forget(matches: (key: string) => boolean): void {
         forgotten.add(key)
       } else if (stored.startsWith(STAMP_PREFIX) && matches(stored.slice(STAMP_PREFIX.length))) {
         localStorage.removeItem(stored)
+      } else if (stored.startsWith(BORROW_PREFIX) && matches(stored.slice(BORROW_PREFIX.length))) {
+        localStorage.removeItem(stored)
+        forgotten.add(borrowListenKey(stored.slice(BORROW_PREFIX.length)))
       }
     }
   } catch {

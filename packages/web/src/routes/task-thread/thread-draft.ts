@@ -189,13 +189,15 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
   }
 
   /** Patch the cached draft listing so a remount in this session restores what was typed, even
-   *  if the server write failed. */
+   *  if the server write failed. `updatedAt` stays on the server's clock: an accepted write brings
+   *  the server's own, an optimistic patch keeps the last one the server gave (`''` for none). */
   const cache = useCallback(
-    (forProjectId: string, forRunId: string, forSurface: string, next: { text: string; images: DraftImage[] } | null) => {
+    (forProjectId: string, forRunId: string, forSurface: string, next: { text: string; images: DraftImage[]; updatedAt?: string } | null) => {
       queryClient.setQueryData<RunDraftsResponse>([forProjectId, 'runs', 'drafts', forRunId], (current) => {
         const surfaces = { ...(current?.surfaces ?? {}) }
+        const serverAt = next?.updatedAt ?? surfaces[forSurface]?.updatedAt ?? ''
         if (next === null || (next.text === '' && next.images.length === 0)) delete surfaces[forSurface]
-        else surfaces[forSurface] = { ...next, updatedAt: new Date().toISOString() }
+        else surfaces[forSurface] = { text: next.text, images: next.images, updatedAt: serverAt }
         return { surfaces }
       })
     },
@@ -280,12 +282,15 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
         writeChatDraft(localKey, nextText)
         // The list can be megabytes of base64: re-save it only when it changed, never per keystroke.
         if (imagesChanged) writeChatAttachments(localKey, [...nextImages])
-        writeChatDraftStamp(localKey, { at: Date.now(), synced: false })
+        // The server version this edit builds on, on the server's clock; unknown before the listing.
+        const listing = queryClient.getQueryData<RunDraftsResponse>([projectId, 'runs', 'drafts', runId])
+        const base = listing === undefined ? undefined : listing.surfaces?.[surface]?.updatedAt ?? ''
+        writeChatDraftStamp(localKey, { at: Date.now(), synced: false, ...(base === undefined ? {} : { base }) })
       }
       cache(projectId, runId, surface, { text: nextText, images: draftImages(nextImages) })
       schedule()
     },
-    [cache, localKey, projectId, runId, schedule, surface],
+    [cache, localKey, projectId, queryClient, runId, schedule, surface],
   )
 
   const setText = useCallback(
@@ -441,21 +446,26 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
   // ---- seeding -------------------------------------------------------------------------------
 
   useEffect(() => {
+    // `seeded` is set only once a seed has applied: a re-run that cancels this one's wait (StrictMode,
+    // a listing that changed meanwhile) must still seed.
     if (seeded.current === key || !listed) return
-    seeded.current = key
-    if (dirty.current) return // the user got here first; never fight them
+    if (dirty.current) {
+      seeded.current = key // the user got here first; never fight them
+      return
+    }
     // Read defensively: `entry` is whatever the wire carried. A body that is not a draft entry
     // must leave the input empty and working, never take the thread down with it.
     const seedText = typeof entry?.text === 'string' ? entry.text : ''
     const seedImages = Array.isArray(entry?.images) ? entry.images : []
-    const serverAt = typeof entry?.updatedAt === 'string' ? Date.parse(entry.updatedAt) : Number.NaN
+    const serverAt = typeof entry?.updatedAt === 'string' ? entry.updatedAt : ''
     let active = true
     const forProjectId = projectId
     const forLocalKey = localKey
     const stale = () => !active || dirty.current || latest.current.localKey !== forLocalKey
     // The browser copy is an offline fallback only: it wins solely when it holds an edit the server
-    // never received and that edit is newer than the server's. Otherwise the server listing wins,
-    // so a draft sent or changed on another device is never written back over it.
+    // never received and the server has not changed since the version that edit built on (one
+    // clock: the server's). Otherwise the server listing wins, so a draft sent or changed on
+    // another device is never written back over it.
     void (forLocalKey ? hydrateChatAttachments(forLocalKey) : Promise.resolve()).then(() => {
       if (stale()) return
       const stamp = forLocalKey ? readChatDraftStamp(forLocalKey) : undefined
@@ -464,8 +474,9 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
       const localWins = (localText !== '' || localImages.length > 0)
         && stamp !== undefined
         && !stamp.synced
-        && (Number.isNaN(serverAt) || stamp.at > serverAt)
+        && (stamp.base === undefined || stamp.base === serverAt)
       if (localWins) {
+        seeded.current = key
         setTextState(localText)
         latest.current = { ...latest.current, text: localText }
         // Push the unsent edit; `setImages` also uploads any image the server never stored.
@@ -478,10 +489,18 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
         if (localText !== seedText) writeChatDraft(forLocalKey, seedText)
         writeChatDraftStamp(forLocalKey, undefined)
       }
+      // An attachment the server never stored (offline, or left before its upload finished) has no
+      // other copy: it stays, beside the server's, and is uploaded again.
+      const unstored = localImages.filter((image) => image.id === undefined)
+      const settle = (stored: PendingAttachment[]) => {
+        seeded.current = key
+        setImagesState(stored)
+        latest.current = { ...latest.current, images: stored }
+        if (unstored.length > 0) setImages([...stored, ...unstored].slice(0, MAX_ATTACHMENTS))
+        else if (forLocalKey && (stored.length > 0 || localImages.length > 0)) writeChatAttachments(forLocalKey, stored)
+      }
       if (seedImages.length === 0) {
-        setImagesState([])
-        latest.current = { ...latest.current, images: [] }
-        if (forLocalKey && localImages.length > 0) writeChatAttachments(forLocalKey, [])
+        settle([])
         return
       }
       void Promise.all(
@@ -512,10 +531,7 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
         }),
       ).then((restored) => {
         if (stale()) return
-        const kept = restored.filter((image): image is PendingAttachment => image !== null)
-        setImagesState(kept)
-        latest.current = { ...latest.current, images: kept }
-        if (forLocalKey) writeChatAttachments(forLocalKey, kept)
+        settle(restored.filter((image): image is PendingAttachment => image !== null))
       })
     })
     return () => {
