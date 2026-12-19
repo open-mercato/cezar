@@ -13,6 +13,7 @@ import { toast } from '@/components/ui/toaster'
 import { RoutineSheet, RoutineWhen } from './routine-detail'
 import type { Attention } from './routines-model'
 import { RoutinesPage } from './routines-page'
+import { GoalRoutineSidecard, goalRoutineHref } from './goal/goal-routines'
 import { projectWorkflows, readRoutineAutomation, routineFromReadModel, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
 
 vi.mock('@open-mercato/cezar-api-client', async (importOriginal) => {
@@ -881,5 +882,65 @@ describe('routine action editor navigation', () => {
     const attention = document.querySelector<HTMLElement>('[data-slot="routine-attention"]')!
     fireEvent.click(await within(attention).findByRole('button', { name: 'Run it again' }))
     expect(actions.runNow).toHaveBeenCalledWith(routine)
+  })
+})
+
+describe('goal routine side card (opened in the manager, not the Routines page)', () => {
+  afterEach(cleanup)
+
+  const costly = (id: string, name: string) => brief({
+    id,
+    name,
+    source: { kind: 'manager-job', managerId: 'm1', jobId: id.slice(4) },
+    trigger: { kind: 'interval', everyMinutes: 240, label: 'every 4 hours' },
+    target: { kind: 'ask-manager', prompt: 'check my PRs' },
+    conversion: { status: 'idle', tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, signal: null },
+  })
+
+  function renderGoal(routines: Routine[], search: string) {
+    vi.mocked(useRoutineActions).mockReturnValue(mockActions())
+    vi.mocked(useWorkspaceRoutines).mockReturnValue({ routines, projects: [], canEditScripts: true, loading: false, automationsOff: false })
+    function Goal() {
+      const location = useLocation()
+      const navigate = useNavigate()
+      return <>
+        <output data-testid="location">{location.pathname + location.search}</output>
+        <button data-testid="deep-link" onClick={() => void navigate(goalRoutineHref(location.pathname, location.search, 'job:j2', 'optimize'))}>Deep link</button>
+        <GoalRoutineSidecard manager={workspace} />
+      </>
+    }
+    render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={[`/ws/m1/goals/daily${search}`]}><Goal /></MemoryRouter></QueryClientProvider>)
+  }
+
+  it('builds an in-place link that keeps the goal page and its other params', () => {
+    expect(goalRoutineHref('/ws/m1/goals/daily', '?tab=all&action=edit', 'job:j1')).toBe('/ws/m1/goals/daily?tab=all&routine=job%3Aj1')
+    expect(goalRoutineHref('/ws/m1/goals/daily', '', 'job:j1', 'optimize')).toBe('/ws/m1/goals/daily?routine=job%3Aj1&action=optimize')
+  })
+
+  it('opens the routine beside the goal with Cost and a link to the full page, and closes back to the chat', async () => {
+    renderGoal([costly('job:j1', 'First synthetic job')], '?routine=job:j1')
+    const sheet = screen.getByRole('dialog')
+    expect(within(sheet).getByText('First synthetic job')).toBeTruthy()
+    expect(within(sheet).getByRole('heading', { name: 'Cost' })).toBeTruthy()
+    expect(within(sheet).getByRole('link', { name: 'Open in Routines' }).getAttribute('href')).toBe('/ws/m1/routines?routine=job%3Aj1')
+    expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily?routine=job:j1')
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('switches to another routine and honours ?action=optimize while the card is open', async () => {
+    renderGoal([costly('job:j1', 'First synthetic job'), costly('job:j2', 'Second synthetic job')], '?routine=job:j1')
+    expect(within(screen.getByRole('dialog')).getByText('First synthetic job')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('deep-link'))
+    const sheet = screen.getByRole('dialog')
+    expect(await within(sheet).findByText('Second synthetic job')).toBeTruthy()
+    expect(await within(sheet).findByRole('button', { name: 'Ask' })).toBeTruthy()
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily?routine=job%3Aj2'))
+  })
+
+  it('leaves a new-routine link to the Routines page', () => {
+    renderGoal([costly('job:j1', 'First synthetic job')], '?routine=new')
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })

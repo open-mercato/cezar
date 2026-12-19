@@ -56,6 +56,8 @@ export function RoutineSheet({
   onClose,
   onOpen,
   onShowOverlap,
+  fullPageHref,
+  routineHref,
 }: {
   workspace: ManagerSummary
   data: WorkspaceRoutines
@@ -72,6 +74,10 @@ export function RoutineSheet({
   onClose: () => void
   onOpen: (id: string) => void
   onShowOverlap: (routine: Routine) => void
+  /** Opened in place (the goal's side card): a small link to the same routine on the Routines page. */
+  fullPageHref?: (id: string) => string
+  /** Where a link to another routine goes; defaults to the Routines page. */
+  routineHref?: (id: string) => string
 }) {
   const phone = useNewViewPhone()
   const routine = selected && selected !== 'new' ? data.routines.find((candidate) => candidate.id === selected) : undefined
@@ -86,7 +92,7 @@ export function RoutineSheet({
         {selected === 'new' ? (
           <RoutineEditor key={`${goalId}:${startWithScript}`} startWithScript={startWithScript} workspace={workspace} data={data} actions={actions} goalId={goalId} onCreated={onOpen} onCancel={onClose} />
         ) : routine ? (
-          <RoutineDetail key={routine.id} editAction={editAction} onCloseAction={onCloseAction} optimizeAction={optimizeAction} onCloseOptimize={onCloseOptimize} workspace={workspace} data={data} routine={routine} actions={actions} attention={attention} onClose={onClose} onMoved={onOpen} onShowOverlap={() => onShowOverlap(routine)} />
+          <RoutineDetail key={routine.id} {...(fullPageHref ? { fullPageHref: fullPageHref(routine.id) } : {})} {...(routineHref ? { routineHref } : {})} editAction={editAction} onCloseAction={onCloseAction} optimizeAction={optimizeAction} onCloseOptimize={onCloseOptimize} workspace={workspace} data={data} routine={routine} actions={actions} attention={attention} onClose={onClose} onMoved={onOpen} onShowOverlap={() => onShowOverlap(routine)} />
         ) : null}
       </SheetContent>
     </Sheet>
@@ -95,7 +101,9 @@ export function RoutineSheet({
 
 // ---- one routine ---------------------------------------------------------------------------------
 
-function RoutineDetail({ workspace, data, routine, actions, attention, editAction, onCloseAction, optimizeAction = false, onCloseOptimize, onClose, onMoved, onShowOverlap }: {
+function RoutineDetail({ workspace, data, routine, actions, attention, editAction, onCloseAction, optimizeAction = false, onCloseOptimize, onClose, onMoved, onShowOverlap, fullPageHref, routineHref }: {
+  fullPageHref?: string
+  routineHref?: (id: string) => string
   optimizeAction?: boolean
   onCloseOptimize?: () => void
   workspace: ManagerSummary
@@ -222,7 +230,10 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
   return (
     <div data-slot="routine-detail" className="flex flex-col">
       <SheetHeader className="px-5 pt-5 pb-0">
-        <p className="eyebrow text-soft-foreground">Routine</p>
+        <div className="flex items-center gap-2">
+          <p className="eyebrow flex-1 text-soft-foreground">Routine</p>
+          {fullPageHref ? <Link data-slot="routine-open-full" to={fullPageHref} className="text-meta text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">Open in Routines</Link> : null}
+        </div>
         <SheetTitle className="text-lg">{routine.title}</SheetTitle>
         <SheetDescription asChild>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-meta">
@@ -250,7 +261,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
         {review && files.isError ? <p role="alert" className="text-meta text-danger">{files.error.message} <button type="button" className="underline" onClick={() => void files.refetch()}>Reload files</button></p> : null}
         {scriptMode && !routine.on && !data.canEditScripts ? <p className="text-meta text-muted-foreground">Approve this script in the local cockpit.</p> : null}
         {scriptMode && script.isError ? <p role="alert" className="text-meta text-danger">{script.error.message} <button type="button" className="underline" onClick={() => void script.refetch()}>Reload script</button></p> : null}
-        {routine.replacedBy ? <p data-slot="routine-replaced" className="text-meta text-muted-foreground">Replaced: Combine folded it into <Link className="text-foreground underline underline-offset-2" to={routinePath(workspace.id, routine.replacedBy)}>one routine across projects</Link>. {routine.on ? 'It was turned back on, so both run.' : 'It stays paused and keeps its history.'}</p> : null}
+        {routine.replacedBy ? <p data-slot="routine-replaced" className="text-meta text-muted-foreground">Replaced: Combine folded it into <Link className="text-foreground underline underline-offset-2" to={routineHref ? routineHref(routine.replacedBy) : routinePath(workspace.id, routine.replacedBy)}>one routine across projects</Link>. {routine.on ? 'It was turned back on, so both run.' : 'It stays paused and keeps its history.'}</p> : null}
         {routine.projectIds && routine.projectIds.length > 1 ? <p data-slot="routine-projects" className="text-meta text-muted-foreground">Runs in {routine.what.kind === 'task' ? routine.what.project : routine.projectIds.join(', ')}. The script runs in each; every task starts in its own project and shows in this goal.</p> : null}
         {canDeleteOriginals ? (
           <p data-slot="routine-delete-originals" className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
