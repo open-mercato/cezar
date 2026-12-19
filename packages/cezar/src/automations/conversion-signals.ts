@@ -22,6 +22,12 @@ export const SUGGEST_MIN_RUNS_14D = 5;
 export const SUGGEST_MIN_NOTHING_SHARE = 0.6;
 export const OFTEN_IDLE_MIN_SHARE = 0.5;
 export const HISTORY_SAMPLE_LIMIT = 10;
+/** Cost alone justifies a conversion offer above either bound, even when every run acts. */
+export const HIGH_COST_MIN_TOKENS_PER_WEEK = 1_000_000;
+export const HIGH_COST_MIN_TOKENS_PER_RUN = 250_000;
+/** Bounds for walking a workflow run's step child runs when collecting commands. */
+export const CHILD_RUN_COMMAND_LIMIT = 20;
+const CHILD_RUN_MAX_DEPTH = 3;
 
 const LAUNCH_RESULTS = new Set<AutomationLogRecord['result']>(['launched', 'manual', 'catch-up']);
 const NOTHING_PHRASES = /\b(nothing to do|nothing to fix|nothing to delete|nothing to change|no changes|no new|nothing new|no advisories|all up to date|already up to date|no broken links|no issues found|zero issues)\b/i;
@@ -57,6 +63,79 @@ export function extractRunCommands(events: readonly RunEvent[], maxLines = 200):
     }
   }
   return commands;
+}
+
+export interface RunCommandSource {
+  readEvents(runId: string): readonly RunEvent[];
+  listRuns(): readonly RunRecord[];
+}
+
+export interface RunStepCommands {
+  runId: string;
+  label: string;
+  commands: string[];
+}
+
+/**
+ * Commands of a routine's run AND its workflow step child runs (`dispatch.parentRunId`, found
+ * through the run tree or `step-start.childRunId`), bounded to `maxLines` commands in total.
+ */
+export function collectRunCommands(
+  source: RunCommandSource,
+  rootRunId: string,
+  maxLines = 200,
+  runs: readonly RunRecord[] = source.listRuns(),
+): { commands: string[]; rootCommands: string[]; steps: RunStepCommands[] } {
+  const commands: string[] = [];
+  let rootCommands: string[] = [];
+  const steps: RunStepCommands[] = [];
+  const childrenOf = new Map<string, RunRecord[]>();
+  const byId = new Map<string, RunRecord>();
+  for (const run of runs) {
+    byId.set(run.id, run);
+    const parent = run.dispatch?.parentRunId;
+    if (!parent) continue;
+    const list = childrenOf.get(parent) ?? [];
+    list.push(run);
+    childrenOf.set(parent, list);
+  }
+  const visited = new Set<string>([rootRunId]);
+  const queue: Array<{ runId: string; label?: string; depth: number }> = [{ runId: rootRunId, depth: 0 }];
+  let childCount = 0;
+  while (queue.length && commands.length < maxLines) {
+    const { runId, label, depth } = queue.shift()!;
+    const events = source.readEvents(runId);
+    const own = extractRunCommands(events, maxLines - commands.length);
+    commands.push(...own);
+    if (depth === 0) rootCommands = own;
+    if (depth > 0 && own.length) steps.push({ runId, label: label ?? runId, commands: own });
+    if (depth >= CHILD_RUN_MAX_DEPTH) continue;
+    const labels = new Map<string, string>();
+    for (const event of events) {
+      if (event.type === 'step-start' && typeof event.childRunId === 'string') {
+        labels.set(event.childRunId, String(event.name ?? event.stepId ?? event.childRunId));
+      }
+    }
+    const childIds = [...labels.keys(), ...(childrenOf.get(runId) ?? []).map((r) => r.id)];
+    for (const childId of childIds) {
+      if (visited.has(childId) || childCount >= CHILD_RUN_COMMAND_LIMIT) continue;
+      visited.add(childId);
+      childCount += 1;
+      const child = byId.get(childId);
+      queue.push({ runId: childId, label: labels.get(childId) ?? child?.title ?? childId, depth: depth + 1 });
+    }
+  }
+  return { commands, rootCommands, steps };
+}
+
+/** "220 M" / "640 k" — matches the cockpit's `formatTokensK`. */
+export function formatTokenAmount(tokens: number): string {
+  const k = tokens / 1000;
+  if (k >= 1000) {
+    const m = k / 1000;
+    return `${m >= 10 ? Math.round(m) : m.toFixed(1).replace(/\.0$/, '')} M`;
+  }
+  return `${Math.round(k)} k`;
 }
 
 function commandSignature(cmd: string): string {
@@ -231,6 +310,16 @@ export function computeAutomationCost(input: ComputeAutomationCostInput): Automa
         }
       }
     }
+
+    // Signal 4: High cost — expensive enough that a cheaper version is worth asking for even
+    // when every run acts (the more specific signals above give a better reason, so they win).
+    if (!signal) {
+      if (effectiveWeeklyTokens >= HIGH_COST_MIN_TOKENS_PER_WEEK) {
+        signal = { kind: 'high-cost', reason: `Uses about ${formatTokenAmount(effectiveWeeklyTokens)} tokens a week.` };
+      } else if (tokensPerRun >= HIGH_COST_MIN_TOKENS_PER_RUN) {
+        signal = { kind: 'high-cost', reason: `Uses about ${formatTokenAmount(tokensPerRun)} tokens a run.` };
+      }
+    }
   }
 
   // Trend graph: chronological runs and weekly buckets
@@ -301,4 +390,74 @@ function formatShortDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+
+export interface ManagerJobRunInput {
+  id: string;
+  at: string;
+  text: string;
+  error?: string;
+  streaming?: boolean;
+  /** The job turn's own tokens; absent on turns recorded before turns kept tokens. */
+  tokensUsed?: number;
+  commands?: ReadonlyArray<{ tool: string; summary: string }>;
+  /** Tasks the turn started, each already resolved to its own run (or absent when gone). */
+  startedTasks?: ReadonlyArray<{ key: string; run?: RunRecord }>;
+}
+
+/**
+ * The same cost numbers and signals for a manager job: each job turn is one occurrence costing
+ * its own tokens plus the tokens of the tasks it started (each task counted once).
+ */
+export function computeManagerJobCost(input: {
+  jobId: string;
+  runs: readonly ManagerJobRunInput[];
+  now: number;
+  timeZone: string;
+}): AutomationCostSummary & { estimated: boolean } {
+  const logs: AutomationLogRecord[] = [];
+  const runs: RunRecord[] = [];
+  const commandsByRunId = new Map<string, string[]>();
+  const counted = new Set<string>();
+  let estimated = false;
+  const ordered = [...input.runs].filter((r) => !r.streaming).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  for (const [index, msg] of ordered.entries()) {
+    // Every turn that feeds a shown figure: the sampled ones (per run) and this week's (the total).
+    const shown = index < HISTORY_SAMPLE_LIMIT || Date.parse(msg.at) >= input.now - WEEK_MS;
+    if (shown && msg.tokensUsed === undefined) estimated = true;
+    const runId = `job-turn:${msg.id}`;
+    let taskTokens = 0;
+    let started = 0;
+    for (const task of msg.startedTasks ?? []) {
+      started += 1;
+      if (counted.has(task.key)) continue;
+      counted.add(task.key);
+      taskTokens += task.run?.tokensUsed ?? 0;
+    }
+    runs.push({
+      id: runId,
+      status: msg.error ? 'failed' : 'done',
+      tokensUsed: (msg.tokensUsed ?? 0) + taskTokens,
+      titleSummary: msg.error ?? msg.text,
+      // A turn that started tasks acted, whatever its reply says.
+      ...(started ? { diffStat: { files: started, adds: 0, dels: 0 } } : {}),
+    } as unknown as RunRecord);
+    logs.push({ seq: ordered.length - index, ts: msg.at, automationId: input.jobId, revision: 1, result: 'launched', runId } as AutomationLogRecord);
+    const cmds = (msg.commands ?? [])
+      .filter((c) => /^(bash|shell|run_command|exec)$/i.test(c.tool))
+      .map((c) => c.summary.trim().split('\n')[0]!.slice(0, 200))
+      .filter(Boolean)
+      .slice(0, 200);
+    if (cmds.length) commandsByRunId.set(runId, cmds);
+  }
+  const cost = computeAutomationCost({
+    definition: { id: input.jobId } as AutomationDefinition,
+    logs,
+    runs,
+    commandsByRunId,
+    now: input.now,
+    timeZone: input.timeZone,
+  });
+  // A job has no script to fail, nor a conversion to graph.
+  return { ...cost, trend: { weeks: cost.trend.weeks, runs: cost.trend.runs }, consecutiveScriptFailures: 0, estimated };
 }

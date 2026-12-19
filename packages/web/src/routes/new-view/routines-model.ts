@@ -178,8 +178,8 @@ export function attentionOf(routine: Routine, overlaps: readonly Overlap[], now 
   if (conv?.status === 'proposal' && conv.proposalChoice !== 'keep') {
     return {
       tone: 'ask',
-      short: conv.pctSaved ? `Cheaper version ready · ~${conv.pctSaved} % fewer tokens` : 'Cheaper version ready',
-      text: 'A cheaper version is ready to review in Cost.',
+      short: conv.pctSaved ? `Optimization ready · ~${conv.pctSaved} % fewer tokens` : 'Optimization ready',
+      text: 'An optimization is ready to review in Cost.',
     }
   }
   if (conv?.status === 'waitfile') {

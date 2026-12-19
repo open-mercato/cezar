@@ -21,7 +21,7 @@ import { RowMenu, type RowMenuItem } from '../row-menu'
 import { RunNowButton } from '../run-now-button'
 import { RoutineWhen, whenText } from '../routine-detail'
 import { RoutineConversionHint, dismissRoutineSuggestion } from '../routine-cost'
-import { editableWhen, everyText, revertAutomationConversion, startAutomationConvert, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type RoutineRun } from '../routines-source'
+import { editableWhen, everyText, revertAutomationConversion, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type RoutineRun } from '../routines-source'
 import { attachSuggestions, combineCandidates, readDismissed, unlinkedRoutines, writeDismissed } from './goal-routine-attach'
 import { AttachRoutinesDialog, CombineRoutinesDialog, type OutsideProject, type OutsideRoutine } from './goal-routine-dialogs'
 import { goalJobProposals, goalRoutinePrimary, goalRoutineState, lastFinishedRun, liveRun, scheduleLine, shortTime, STATE_WORDS, type GoalRoutineState, type JobProposal } from './goal-routine-model'
@@ -320,6 +320,7 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
   const primary = goalRoutinePrimary(routine, inactive)
   const open = routinePath(manager.id, routine.id)
   const editAction = `${open}&action=edit`
+  const optimizeAction = `${open}&action=optimize`
   const script = routine.what.kind === 'task' ? routine.what.prepareMode : undefined
   const run = (work: () => Promise<unknown>, done: string, failed: string) => {
     work().then(() => toast(done), (error: unknown) => toast(error instanceof Error ? error.message : failed, { tone: 'danger' }))
@@ -350,27 +351,8 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
     items.push({ key: 'action', label: 'Edit what runs', icon: TerminalIcon, slot: 'goal-routine-menu-action', onSelect: () => void navigate(editAction) })
   }
   const conv = routine.conversion
-  if (source.kind === 'automation' && conv?.signal && (conv.status === 'idle' || conv.status === 'reverted')) {
-    const label = source.automationKind === 'schedule' ? 'Make cheaper' : 'Make the prompt cheaper'
-    items.push({
-      key: 'make-cheaper',
-      label,
-      icon: SparklesIcon,
-      slot: 'goal-routine-menu-make-cheaper',
-      disabled: actions.busy,
-      onSelect: () => {
-        run(
-          async () => {
-            await startAutomationConvert(source.projectId, source.automationId)
-            void queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(manager.id).slice(0, 4) })
-            void navigate(open)
-          },
-          'Started converter task. Nothing changes until you apply its proposal.',
-          'Could not start converter',
-        )
-      },
-    })
-  }
+  // Always offered (signal or not): opens the sheet on the Cost section's confirm.
+  items.push({ key: 'optimize', label: 'Optimize usage', icon: SparklesIcon, slot: 'goal-routine-menu-optimize', onSelect: () => void navigate(optimizeAction) })
   if (source.kind === 'automation' && conv?.status === 'applied') {
     items.push({
       key: 'revert',
@@ -406,17 +388,7 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
       <RoutineConversionHint
         routine={routine}
         workspaceId={manager.id}
-        onStartConvert={source.kind === 'automation' ? () => {
-          run(
-            async () => {
-              await startAutomationConvert(source.projectId, source.automationId)
-              void queryClient.invalidateQueries({ queryKey: goalQueryKeys.routines(manager.id).slice(0, 4) })
-              void navigate(open)
-            },
-            'Started converter task. Nothing changes until you apply its proposal.',
-            'Could not start converter',
-          )
-        } : undefined}
+        onStartConvert={() => void navigate(optimizeAction)}
         onDismissSuggest={source.kind === 'automation' ? () => {
           run(
             async () => {

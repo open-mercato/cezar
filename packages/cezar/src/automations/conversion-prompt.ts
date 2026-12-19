@@ -1,6 +1,6 @@
 import type { AutomationDefinition, AutomationLogRecord } from './types.ts';
 import type { RunRecord } from '../runs/store.ts';
-import { HISTORY_SAMPLE_LIMIT } from './conversion-signals.ts';
+import { HISTORY_SAMPLE_LIMIT, type RunStepCommands } from './conversion-signals.ts';
 
 /**
  * The verbatim converter task instruction (spec § 2) plus the structured routine history
@@ -16,6 +16,8 @@ export interface ConverterRunContext {
   costUsd?: number;
   finalMessage?: string;
   commands: string[];
+  /** Commands of the run's workflow step child runs, by step. */
+  steps?: RunStepCommands[];
   diffStat?: string;
   scriptError?: string;
 }
@@ -35,6 +37,8 @@ export interface BuildConverterPromptInput {
   fixFailures?: boolean;
   /** Optional prior proposal JSON when revising. */
   priorProposalJson?: string;
+  /** The named workflow the routine runs (inline `task.steps` are already in the definition). */
+  workflow?: { name: string; steps: unknown };
   /** Optional manager job context when converting a manager job. */
   managerJob?: {
     managerId: string;
@@ -69,6 +73,10 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
     '   point to the exact files and commands, and name a smaller model only if every run you read',
     '   was routine work. Choose this when every run needs judgement and the data is cheap to collect.',
     '4. **keep** — the routine is already cheap, too varied, or too risky to change. Say why.',
+    '',
+    '**Prefer a schedule with a script check.** Lean toward a cron schedule at a sensible time plus a',
+    'script that finds the items to handle, so the agent starts only when the script finds work. When',
+    'the routine runs often but its work could wait, propose a calmer schedule (`change.schedules`) too.',
     '',
     '**Rules.**',
     '- Behaviour must stay the same. For each run you read, say what your version would have done',
@@ -105,7 +113,7 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
   const extraNotes: string[] = [];
   if (pollOnly) {
     extraNotes.push(
-      '**Constraint (poll automation):** GitHub and tracker polls do not support prepare scripts yet. You may only propose `trim` or `keep`.'
+      '**Event or poll trigger:** this routine starts on an event or poll hook (for example a pull request opened or updated). Prefer moving it onto a cron schedule: propose `script` or `gate` with `change.schedules` (one or more schedules, e.g. `{ "type": "cron", "expr": "0 9 * * 1-5" }` or `{ "type": "hours", "every": 2 }`) at a time that fits how fast the work needs an answer, and a `change.prepare` script that lists the items the trigger used to deliver (with `gh pr list` / `gh issue list` and its filters, or the tracker\'s API) since `$CEZ_LAST_RUN_AT`, printing a JSON list with `key` per item. Without `change.schedules`, a poll can only be trimmed. Say in the risks how much later an item may now be handled.'
     );
   }
   if (input.runs.length < 3) {
@@ -120,6 +128,12 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
   }
   if (input.revisionNote) {
     extraNotes.push(`**User requested changes to the previous proposal:**\n${input.revisionNote}`);
+  }
+  const stepsWorkflow = Boolean(input.workflow || input.definition.task.steps?.length);
+  if (stepsWorkflow) {
+    extraNotes.push(
+      '**Workflow routine.** Each occurrence runs a multi-step workflow; its steps are listed below and every run shows the commands of each step. You cannot edit the steps themselves: a `script` or `gate` runs before the whole workflow (it decides whether the workflow starts and hands it the data), and a `trim` rewrites the task text the steps receive as `{{task}}`. Look for steps that only collect data a script could fetch first.',
+    );
   }
   if (input.managerJob) {
     extraNotes.push(
@@ -139,6 +153,7 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
           ...(r.diffStat ? [`- Diff stat: ${r.diffStat}`] : []),
           ...(r.finalMessage ? [`- Final message: ${r.finalMessage.slice(0, 600)}`] : []),
           ...(r.commands.length ? [`- Commands (${r.commands.length}):\n${r.commands.slice(0, 200).map((c) => `  - \`${c}\``).join('\n')}`] : []),
+          ...(r.steps ?? []).map((st) => `- Step "${st.label}" (run ${st.runId}) commands (${st.commands.length}):\n${st.commands.map((c) => `  - \`${c}\``).join('\n')}`),
         ];
         return lines.join('\n');
       }).join('\n\n')
@@ -156,6 +171,7 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
     change: {
       prepare: { run: '...', output: 'json', agentWhen: 'always' },
       prompt: '...',
+      schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }],
     },
     replay: [
       { occurrenceAt: '2026-12-17T03:00:00Z', actual: 'nothing', predicted: 'nothing', note: '' },
@@ -179,6 +195,7 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
     '```json',
     JSON.stringify(input.definition, null, 2),
     '```',
+    ...(input.workflow ? ['', `## Workflow "${input.workflow.name}" steps`, '```json', JSON.stringify(input.workflow.steps, null, 2), '```'] : []),
     '',
     '## 14-day stats',
     `- Occurrences: ${input.stats14d.totalOccurrences}`,

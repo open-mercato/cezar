@@ -15,7 +15,7 @@ import { useNewViewPhone } from './new-view-shell'
 import { goalPath } from './paths'
 import { RoutineSheet } from './routine-detail'
 import { RoutineConversionHint, dismissRoutineSuggestion } from './routine-cost'
-import { revertAutomationConversion, startAutomationConvert } from './routines-source'
+import { revertAutomationConversion } from './routines-source'
 import { RunNowButton } from './run-now-button'
 import { RowMenu, useRowMenu, type RowMenuItem } from './row-menu'
 import {
@@ -178,7 +178,7 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
   const groups = useMemo(() => groupRoutines(data.routines, goals), [data.routines, goals])
 
   const selected = params.get('routine')
-  const openRoutine = (id: string | null, goal?: string, action?: 'edit') => {
+  const openRoutine = (id: string | null, goal?: string, action?: 'edit' | 'optimize') => {
     const next = new URLSearchParams(params)
     if (id) next.set('routine', id)
     else next.delete('routine')
@@ -195,6 +195,15 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
     const next = new URLSearchParams(current)
     next.delete('action')
     setParams(next, { replace: true })
+  }
+  // Functional: the sheet calls this from its own effect, before `currentParams` catches up.
+  const closeOptimize = () => {
+    setParams((current) => {
+      if (current.get('action') !== 'optimize') return current
+      const next = new URLSearchParams(current)
+      next.delete('action')
+      return next
+    }, { replace: true })
   }
   const showOverlap = (routine: Routine) => {
     const group = groups.find((candidate) => candidate.routines.some((r) => r.id === routine.id))
@@ -275,6 +284,8 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
         goalId={params.get('goal')}
         editAction={params.get('action') === 'edit'}
         onCloseAction={closeActionEditor}
+        optimizeAction={params.get('action') === 'optimize'}
+        onCloseOptimize={closeOptimize}
         startWithScript={params.get('action') === 'script'}
         attention={selected ? attention.get(selected) ?? null : null}
         onClose={() => openRoutine(null)}
@@ -372,7 +383,7 @@ function GoalLine({
   all: readonly Routine[]
   actions: RoutineActions
   phone: boolean
-  onOpen: (id: string, action?: 'edit') => void
+  onOpen: (id: string, action?: 'edit' | 'optimize') => void
   onAdd: () => void
   onMerge: (overlap: Overlap) => Promise<void>
   onKeepApart: (overlap: Overlap) => void
@@ -441,7 +452,7 @@ function GoalLine({
 }
 
 /** A routine row's menu (Routines page, goal rail): the row's own actions, plus pause/resume from its sheet. */
-export function routineMenuItems(routine: Routine, actions: RoutineActions, onOpen: (action?: 'edit') => void, navigate: (to: string) => void): RowMenuItem[] {
+export function routineMenuItems(routine: Routine, actions: RoutineActions, onOpen: (action?: 'edit' | 'optimize') => void, navigate: (to: string) => void): RowMenuItem[] {
   const acts = rowActions(routine, false)
   const script = routine.what.kind === 'task' && !!routine.what.prepareMode
   const run = (work: () => Promise<unknown>, done: string, failed: string) => () => {
@@ -473,18 +484,8 @@ export function routineMenuItems(routine: Routine, actions: RoutineActions, onOp
       : { key: 'resume', label: script ? 'Review script' : 'Turn on', icon: PlayIcon, slot: 'routine-menu-resume', disabled: actions.busy, separated: true, onSelect: script ? () => onOpen('edit') : run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on') })
   }
   const conv = routine.conversion
-  if (routine.source.kind === 'automation' && conv?.signal && (conv.status === 'idle' || conv.status === 'reverted')) {
-    const src = routine.source
-    const label = src.automationKind === 'schedule' ? 'Make cheaper' : 'Make the prompt cheaper'
-    items.push({
-      key: 'make-cheaper',
-      label,
-      icon: SparklesIcon,
-      slot: 'routine-menu-make-cheaper',
-      disabled: actions.busy,
-      onSelect: run(async () => { await startAutomationConvert(src.projectId, src.automationId); onOpen() }, 'Started converter task. Nothing changes until you apply its proposal.', 'Could not start converter'),
-    })
-  }
+  // Always offered (signal or not): it opens the sheet on the Cost section's confirm.
+  items.push({ key: 'optimize', label: 'Optimize usage', icon: SparklesIcon, slot: 'routine-menu-optimize', onSelect: () => onOpen('optimize') })
   if (routine.source.kind === 'automation' && conv?.status === 'applied') {
     const src = routine.source
     items.push({
@@ -499,7 +500,7 @@ export function routineMenuItems(routine: Routine, actions: RoutineActions, onOp
   return items
 }
 
-function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: Routine; attention: Attention | null; actions: RoutineActions; phone: boolean; onOpen: (action?: 'edit') => void }) {
+function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: Routine; attention: Attention | null; actions: RoutineActions; phone: boolean; onOpen: (action?: 'edit' | 'optimize') => void }) {
   const runs = routine.runs.slice(0, 14).reverse()
   const menu = useRowMenu()
   const navigate = useNavigate()
@@ -520,13 +521,7 @@ function RoutineRow({ routine, attention, actions, phone, onOpen }: { routine: R
           <RoutineConversionHint
             routine={routine}
             workspaceId=""
-            onStartConvert={routine.source.kind === 'automation' ? () => {
-              const src = routine.source as Extract<Routine['source'], { kind: 'automation' }>
-              void startAutomationConvert(src.projectId, src.automationId).then(() => {
-                toast('Started converter task. Nothing changes until you apply its proposal.')
-                onOpen()
-              }, (err: unknown) => toast(err instanceof Error ? err.message : 'Could not start converter', { tone: 'danger' }))
-            } : undefined}
+            onStartConvert={() => onOpen('optimize')}
             onDismissSuggest={routine.source.kind === 'automation' ? () => {
               const src = routine.source as Extract<Routine['source'], { kind: 'automation' }>
               void dismissRoutineSuggestion(src.projectId, src.automationId).then(() => {

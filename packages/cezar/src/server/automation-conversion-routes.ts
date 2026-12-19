@@ -1,5 +1,7 @@
 import { Hono } from 'hono';
 import {
+  isValidTimeZone,
+  scheduleTimingIssue,
   automationConversionProposalInputSchema,
   automationConvertStartInputSchema,
   automationProposalApplyInputSchema,
@@ -11,8 +13,8 @@ import { isCredentialName } from '../core/secret-redaction.ts';
 import { AutomationConversionStore } from '../automations/conversion-store.ts';
 import { inspectScriptFile, isSafeScriptRelPath } from '../automations/conversion-script-file.ts';
 import {
+  collectRunCommands,
   computeAutomationCost,
-  extractRunCommands,
   HISTORY_SAMPLE_LIMIT,
 } from '../automations/conversion-signals.ts';
 import { buildConverterPrompt, type ConverterRunContext } from '../automations/conversion-prompt.ts';
@@ -20,6 +22,7 @@ import type { AutomationDefinition } from '../automations/types.ts';
 import type { ProjectContext } from './project-context.ts';
 import { AGENT_HEADER, fromAgent, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { jsonZodValidator } from './validators.ts';
+import { loadWorkflows } from '../workflows/load.ts';
 
 export const RUN_HEADER = 'x-cez-run';
 export const CONVERTER_WRITE_REFUSAL =
@@ -42,6 +45,91 @@ export interface AutomationConversionRouteDeps {
   onAutomationChanged: (project: ProjectContext, automationId: string, revision: number) => void;
   otherProject?: (projectId: string) => Promise<ProjectContext | undefined>;
   resumeManagerJob?: (managerId: string, jobId: string) => Promise<void>;
+}
+
+/** A proposed schedule must be one the editor would save, and only a script may own it: a trim
+ *  or keep that moved the trigger would take effect without the script approval pause. */
+export function proposalScheduleIssue(
+  proposal: Pick<AutomationConversionProposal, 'choice' | 'change'>,
+  automation: AutomationDefinition,
+  machineZone: string,
+): string | null {
+  const change = proposal.change;
+  if (change?.timeZone !== undefined && !isValidTimeZone(change.timeZone)) {
+    return `change.timeZone "${change.timeZone}" is not a known IANA time zone.`;
+  }
+  if (!change?.schedules?.length) return null;
+  if (proposal.choice !== 'script' && proposal.choice !== 'gate') {
+    return 'change.schedules is only accepted with a script or gate proposal.';
+  }
+  const zone = change.timeZone ?? (isValidTimeZone(automation.timeZone) ? automation.timeZone : machineZone);
+  const timing = scheduleTimingIssue({ schedules: change.schedules }, zone);
+  return timing ? `change.schedules: ${timing}` : null;
+}
+
+const TRIGGER_KEYS = ['events', 'intervalSeconds', 'filters', 'trackerTrigger', 'schedule', 'schedules', 'timeZone'] as const;
+type TriggerSnapshot = { kind: AutomationDefinition['kind'] } & Record<string, unknown>;
+
+/** What a trigger-to-schedule apply replaces, so Revert puts the event or poll back. */
+function triggerOf(automation: AutomationDefinition): TriggerSnapshot {
+  const snapshot: TriggerSnapshot = { kind: automation.kind };
+  for (const key of TRIGGER_KEYS) if (automation[key] !== undefined) snapshot[key] = automation[key];
+  if (automation.task.checkout !== undefined) snapshot.checkout = automation.task.checkout;
+  if (automation.task.allowForkHeads !== undefined) snapshot.allowForkHeads = automation.task.allowForkHeads;
+  return snapshot;
+}
+
+/** Explicit `undefined`, not a delete: `AutomationStore.update` merges over the stored definition. */
+function withoutTrigger(automation: AutomationDefinition): AutomationDefinition {
+  const next: Record<string, unknown> = { ...automation };
+  for (const key of TRIGGER_KEYS) next[key] = undefined;
+  return next as AutomationDefinition;
+}
+
+function onSchedules(automation: AutomationDefinition, schedules: NonNullable<AutomationDefinition['schedules']>, timeZone: string | undefined): AutomationDefinition {
+  const zone = timeZone ?? automation.timeZone;
+  return { ...withoutTrigger(automation), kind: 'schedule', schedule: schedules[0], schedules, ...(zone ? { timeZone: zone } : {}) };
+}
+
+function parseTrigger(raw: string): TriggerSnapshot | undefined {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object' && ['github', 'schedule', 'tracker'].includes(String((parsed as { kind?: unknown }).kind))) return parsed as TriggerSnapshot;
+  } catch { /* a damaged snapshot reverts prompt and script only */ }
+  return undefined;
+}
+
+function withTrigger(automation: AutomationDefinition, trigger: TriggerSnapshot): AutomationDefinition {
+  const next: Record<string, unknown> = { ...withoutTrigger(automation), kind: trigger.kind };
+  for (const key of TRIGGER_KEYS) if (trigger[key] !== undefined) next[key] = trigger[key];
+  return next as AutomationDefinition;
+}
+
+/** `checkout`/`allowForkHeads` name a pull request's head: a scheduled run has none. */
+function withoutPrHead<T extends AutomationDefinition['task']>(task: T): T {
+  const { checkout: _checkout, allowForkHeads: _allow, ...rest } = task;
+  return rest as T;
+}
+
+function prHeadOf(trigger: TriggerSnapshot | undefined): Partial<Pick<AutomationDefinition['task'], 'checkout' | 'allowForkHeads'>> {
+  if (!trigger) return {};
+  return {
+    ...(trigger.checkout !== undefined ? { checkout: trigger.checkout as AutomationDefinition['task']['checkout'] } : {}),
+    ...(trigger.allowForkHeads !== undefined ? { allowForkHeads: trigger.allowForkHeads as AutomationDefinition['task']['allowForkHeads'] } : {}),
+  };
+}
+
+function rebaselinePoll(store: ProjectContext['automationStore'], definition: AutomationDefinition): void {
+  const baselineAt = new Date().toISOString();
+  store.setState(definition.id, (state) => ({
+    ...state,
+    revision: definition.revision,
+    baselineAt,
+    checkpoint: undefined,
+    cursor: { timestamp: baselineAt },
+    nextCheckAt: new Date(Date.parse(baselineAt) + (definition.intervalSeconds ?? 300) * 1_000).toISOString(),
+  }));
+  store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'baseline', reason: 'Reverted to its poll from a current-time baseline; records from while it ran on a schedule were not launched.' });
 }
 
 /** A converter parked at the review gate is finished too: it proposes or it never will. */
@@ -79,7 +167,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const commandsByRunId = new Map<string, string[]>();
       for (const row of logs.slice(0, HISTORY_SAMPLE_LIMIT)) {
         if (!row.runId || commandsByRunId.has(row.runId)) continue;
-        const cmds = extractRunCommands(project.store.readEvents(row.runId), 200);
+        const { commands: cmds } = collectRunCommands(project.store, row.runId, 200, runs);
         if (cmds.length) commandsByRunId.set(row.runId, cmds);
       }
 
@@ -164,7 +252,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const runContexts: ConverterRunContext[] = recentLogs.map((row) => {
         const ctx = (row.projectId ? projectContexts.get(row.projectId) : undefined) ?? project;
         const run = row.runId ? ctx.store.getRun(row.runId) : undefined;
-        const commands = row.runId ? extractRunCommands(ctx.store.readEvents(row.runId), 200) : [];
+        const collected = row.runId ? collectRunCommands(ctx.store, row.runId, 200) : undefined;
         return {
           occurrenceAt: row.ts,
           result: row.result,
@@ -174,7 +262,8 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           ...(typeof run?.costUsd === 'number' ? { costUsd: run.costUsd } : {}),
           ...(run?.titleSummary ?? row.reason ? { finalMessage: run?.titleSummary ?? row.reason } : {}),
           ...(run?.diffStat ? { diffStat: `${run.diffStat.files} files (+${run.diffStat.adds} -${run.diffStat.dels})` } : {}),
-          commands,
+          commands: collected?.rootCommands ?? [],
+          ...(collected?.steps.length ? { steps: collected.steps } : {}),
           ...(row.script?.verdict === 'failed' ? { scriptError: row.script.stderrTail ?? row.reason ?? `exit ${row.script.exitCode}` } : {}),
         };
       });
@@ -192,10 +281,19 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         }
       }
 
+      let workflow: { name: string; steps: unknown } | undefined;
+      if (automation.task.workflow) {
+        const found = await loadWorkflows(project.root)
+          .then(({ workflows }) => workflows.find((w) => w.name === automation.task.workflow))
+          .catch(() => undefined);
+        if (found) workflow = { name: found.name, steps: found.steps };
+      }
+
       const prior = conversionStore.getProposal(id);
       const prompt = buildConverterPrompt({
         automationId: id,
         definition: automation,
+        ...(workflow ? { workflow } : {}),
         runs: runContexts,
         stats14d: {
           totalOccurrences: logs14d.length,
@@ -233,8 +331,13 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       if (body.baseRevision !== automation.revision) {
         return c.json({ error: 'The routine changed since the converter started. Refresh the proposal.' }, 409);
       }
-      if (automation.kind !== 'schedule' && (body.choice === 'script' || body.choice === 'gate' || body.change?.prepare)) {
-        return c.json({ error: 'GitHub and tracker polls only support prompt trims or keep.' }, 400);
+      const scheduleIssue = proposalScheduleIssue(body, automation, deps.timeZone());
+      if (scheduleIssue) return c.json({ error: scheduleIssue }, 400);
+      if (automation.kind !== 'schedule' && !body.change?.schedules?.length && (body.choice === 'script' || body.choice === 'gate' || body.change?.prepare)) {
+        return c.json({ error: 'A script on a GitHub or tracker poll needs change.schedules: the routine moves onto a schedule whose script finds the items.' }, 400);
+      }
+      if (automation.kind !== 'schedule' && body.change?.schedules?.length && !body.change.prepare) {
+        return c.json({ error: 'Moving a GitHub or tracker poll onto a schedule needs change.prepare: a script that finds the items.' }, 400);
       }
       if (body.scriptFiles?.length) {
         if (!deps.scriptWritesAllowed()) {
@@ -316,6 +419,17 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       if (isScriptChange && !proposal.change?.prepare) {
         return c.json({ error: 'The proposal does not include a prepare script.' }, 400);
       }
+      // Re-checked here: a stored proposal predates any rule change, and the zone can differ now.
+      const applyScheduleIssue = proposalScheduleIssue(proposal, automation, deps.timeZone());
+      if (applyScheduleIssue) return c.json({ error: applyScheduleIssue }, 400);
+      const toSchedules = proposal.change?.schedules?.length ? proposal.change.schedules : undefined;
+      if (isScriptChange && automation.kind !== 'schedule' && !toSchedules) {
+        return c.json({ error: 'A script on a GitHub or tracker poll needs a schedule to move onto.' }, 400);
+      }
+      // Without a script, a poll moved onto a schedule would run its per-item prompt with no item.
+      if (!isScriptChange && automation.kind !== 'schedule' && toSchedules) {
+        return c.json({ error: 'Moving a GitHub or tracker poll onto a schedule needs a script that finds the items.' }, 400);
+      }
 
       // If the proposal references repo script files, they must be present in the checkout so approval can pin them.
       if (proposal.scriptFiles?.length) {
@@ -353,6 +467,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           prompt: automation.task.prompt,
           ...(automation.task.model ? { model: automation.task.model } : {}),
           ...(automation.prepare ? { prepare: automation.prepare } : {}),
+          ...(toSchedules ? { trigger: JSON.stringify(triggerOf(automation)) } : {}),
         },
         appliedAt: new Date().toISOString(),
         appliedRevision: automation.revision + 1,
@@ -364,9 +479,9 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const nextEnabled = isScriptChange ? false : automation.enabled;
 
       const updated = project.automationStore.update(automation.id, automation.revision, {
-        ...automation,
+        ...(toSchedules ? onSchedules(automation, toSchedules, proposal.change?.timeZone) : automation),
         enabled: nextEnabled,
-        task: nextTask,
+        task: toSchedules ? withoutPrHead(nextTask) : nextTask,
         prepare: nextPrepare,
         conversion,
       });
@@ -406,15 +521,20 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         await deps.resumeManagerJob(replacedJob.managerId, replacedJob.jobId);
       }
 
+      const trigger = prev.trigger ? parseTrigger(prev.trigger) : undefined;
+      const restored = trigger ? withTrigger(automation, trigger) : automation;
       const updated = project.automationStore.update(automation.id, automation.revision, {
-        ...automation,
+        ...restored,
         enabled: replacedJob ? false : (prev.prepare ? false : automation.enabled),
-        task: nextTask,
+        task: { ...nextTask, ...prHeadOf(trigger) },
         prepare: prev.prepare,
         conversion: {
           ...automation.conversion,
           revertedAt: new Date().toISOString(),
         },
+      }, (definition) => {
+        // A restored poll starts from now: its cursor predates the schedule and would launch the backlog.
+        if (trigger && definition.kind !== 'schedule') rebaselinePoll(project.automationStore, definition);
       });
 
       deps.onAutomationChanged(project, id, updated.revision);
