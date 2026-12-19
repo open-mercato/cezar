@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
 import { goalQueryKeys, sendGoalMessage } from '@/api/goals'
@@ -17,6 +17,7 @@ import {
   type AutomationTokenTrendPoint,
   type PrepareTryResponse,
   type RoutineConversionSummary,
+  scheduleSentence,
 } from '@open-mercato/cezar-api-client'
 
 import { goalPath, newViewTaskPath, workspaceChatPath } from './paths'
@@ -39,6 +40,19 @@ export function formatTokensK(tokens: number): string {
     return `${m >= 10 ? Math.round(m) : m.toFixed(1).replace(/\.0$/, '')} M`
   }
   return `${Math.round(kVal)} k`
+}
+
+/** The confirm's open state, reopened whenever the menu bumps `request`. */
+function useConfirmRequest(request: number): [boolean, (next: boolean | ((open: boolean) => boolean)) => void] {
+  const [open, setOpen] = useState(request > 0)
+  useEffect(() => {
+    if (request > 0) setOpen(true)
+  }, [request])
+  return [open, setOpen]
+}
+
+function capitalizeFirst(text: string): string {
+  return text ? text[0]!.toUpperCase() + text.slice(1) : text
 }
 
 function shortDate(iso?: string): string {
@@ -81,7 +95,7 @@ export function RoutineConversionHint({
     return (
       <p data-slot="routine-conversion-hint" className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
         <span aria-hidden="true" className={dotClass('primary')} />
-        Looking for a cheaper version…
+        Looking for optimizations…
       </p>
     )
   }
@@ -97,7 +111,7 @@ export function RoutineConversionHint({
     return (
       <p data-slot="routine-conversion-hint" className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
         <span aria-hidden="true" className={dotClass('primary')} />
-        Cheaper version ready{conv.pctSaved ? ` · ~${conv.pctSaved} % fewer tokens` : ''}
+        Optimization ready{conv.pctSaved ? ` · ~${conv.pctSaved} % fewer tokens` : ''}
       </p>
     )
   }
@@ -135,7 +149,6 @@ export function RoutineConversionHint({
     )
   }
   if (conv.signal?.suggest && routine.source.kind === 'automation') {
-    const isPoll = routine.source.automationKind !== 'schedule'
     return (
       <p data-slot="routine-conversion-hint" className="mt-1 flex items-baseline gap-1.5 text-xs text-muted-foreground">
         <span aria-hidden="true" className={dotClass('primary')} />
@@ -148,7 +161,7 @@ export function RoutineConversionHint({
               className="text-primary hover:underline"
               onClick={(e) => { e.stopPropagation(); onStartConvert() }}
             >
-              {isPoll ? 'Make the prompt cheaper' : 'Make cheaper'}
+              Optimize automation
             </button>
           ) : null}
           {onDismissSuggest ? (
@@ -260,6 +273,7 @@ function ProposalReview({
   automationId,
   currentPrompt,
   currentModel,
+  currentTrigger,
   proposal,
   scriptFilesStatus,
   stale,
@@ -273,6 +287,8 @@ function ProposalReview({
   automationId: string
   currentPrompt: string
   currentModel?: string
+  /** The routine's trigger as the sheet words it, shown beside a proposed schedule. */
+  currentTrigger?: string
   proposal: AutomationConversionProposal
   scriptFilesStatus: AutomationConversionScriptFileStatus[]
   stale: boolean
@@ -389,6 +405,14 @@ function ProposalReview({
       <div className="flex flex-col gap-2">
         <h5 className="text-xs font-semibold text-foreground">What changes</h5>
         <div className="flex flex-col gap-2">
+          {proposal.change?.schedules?.length ? (
+            <div data-slot="proposal-trigger-change" className="grid grid-cols-[96px_1fr] gap-x-2 gap-y-0.5 text-xs">
+              <span className="text-soft-foreground">Now runs</span>
+              <span>{currentTrigger ?? 'on its current trigger'}</span>
+              <span className="text-soft-foreground">Would run</span>
+              <span>{capitalizeFirst(scheduleSentence({ schedules: proposal.change.schedules }))}{proposal.change.timeZone ? ` (${proposal.change.timeZone})` : ''}, and the script finds what to handle</span>
+            </div>
+          ) : null}
           <div>
             <span className="eyebrow block text-soft-foreground">Now · agent prompt</span>
             <pre className="mt-1 max-h-36 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">{currentPrompt}</pre>
@@ -658,6 +682,8 @@ export function RoutineCostSection({
   currentModel,
   currentPrepareRun,
   initialData,
+  requestConfirm = 0,
+  onConfirmClosed,
 }: {
   routine: Routine
   workspaceId: string
@@ -667,9 +693,12 @@ export function RoutineCostSection({
   currentPrepareRun?: string
   /** Optional test/SSR override so unit tests can render directly without mocking fetch. */
   initialData?: AutomationProposalResponse
+  /** Bumped by the routine's "Optimize usage" menu item: opens the confirm, signal or not. */
+  requestConfirm?: number
+  onConfirmClosed?: () => void
 }) {
   const queryClient = useQueryClient()
-  const [confirmStart, setConfirmStart] = useState(false)
+  const [confirmStart, setConfirmStart] = useConfirmRequest(requestConfirm)
 
   const source = routine.source.kind === 'automation' ? routine.source : null
   const query = useQuery({
@@ -692,7 +721,8 @@ export function RoutineCostSection({
       startAutomationConvert(source!.projectId, source!.automationId, opts),
     onSuccess: () => {
       setConfirmStart(false)
-      toast('Started converter task. Nothing changes until you apply its proposal.')
+      onConfirmClosed?.()
+      toast('Started an optimization task. Nothing changes until you apply its proposal.')
       invalidate()
     },
     onError: (err) => toast(err instanceof Error ? err.message : 'Could not start converter', { tone: 'danger' }),
@@ -702,7 +732,7 @@ export function RoutineCostSection({
     mutationFn: (opts: { useGate?: boolean; applyModel?: boolean }) =>
       applyAutomationProposal(source!.projectId, source!.automationId, opts),
     onSuccess: (res) => {
-      toast(res.needsApproval ? 'Saved paused. Approve the script above to turn it back on.' : 'Applied cheaper version.')
+      toast(res.needsApproval ? 'Saved paused. Approve the script above to turn it back on.' : 'Applied the optimization.')
       invalidate()
     },
     onError: (err) => toast(err instanceof Error ? err.message : 'Could not apply proposal', { tone: 'danger' }),
@@ -754,7 +784,7 @@ export function RoutineCostSection({
 
       {analysing ? (
         <div data-slot="routine-cost-analysing" className="flex flex-col gap-2">
-          <p className="text-sm font-medium">Looking for a cheaper version</p>
+          <p className="text-sm font-medium">Looking for optimizations</p>
           <p className="text-xs text-muted-foreground">
             A converter task is reading “{routine.title}”. It changes nothing; you review what it proposes.
           </p>
@@ -775,6 +805,7 @@ export function RoutineCostSection({
           automationId={source.automationId}
           currentPrompt={currentPrompt}
           currentModel={currentModel}
+          currentTrigger={routine.when}
           proposal={proposal}
           scriptFilesStatus={scriptFilesStatus}
           stale={stale}
@@ -866,64 +897,71 @@ export function RoutineCostSection({
             ) : null}
           </div>
 
-          {/* A signal names the reason and highlights the link; without one the same link stays
-              one quiet step away, so a proposal is never unreachable. */}
-          <div data-slot={cost.signal ? 'routine-cost-signal' : 'routine-cost-manual'} className="flex flex-col gap-2">
-              <p className="text-xs text-muted-foreground">
-                {cost.signal ? <>{cost.signal.reason}{' '}</> : null}
-                <button
-                  type="button"
-                  data-slot="routine-cost-make-cheaper"
-                  className={cost.signal ? 'text-primary hover:underline' : 'text-muted-foreground hover:text-foreground hover:underline'}
-                  onClick={() => setConfirmStart((v) => !v)}
-                >
-                  {isPoll ? 'Make the prompt cheaper…' : 'Make cheaper…'}
-                </button>
-              </p>
-              {confirmStart ? (
-                <div data-slot="routine-cost-confirm" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs">
-                  <span className="flex-1 text-muted-foreground">
-                    {isPoll ? 'Polls cannot run a script yet, so this only trims the prompt. ' : ''}
-                    A converter task reads the last {cost.runsSampled || 10} runs and proposes a cheaper version. Nothing changes until you apply it.
-                  </span>
-                  <Button size="sm" variant="outline" data-slot="routine-cost-start" disabled={busy} onClick={() => startMutation.mutate({})}>
-                    Start
-                  </Button>
-                  <button type="button" className="text-muted-foreground hover:underline" onClick={() => setConfirmStart(false)}>
-                    Cancel
-                  </button>
-                </div>
-              ) : null}
-          </div>
+          {cost.signal ? (
+            <p data-slot="routine-cost-signal" className="text-xs text-muted-foreground">
+              {cost.signal.reason}{' '}
+              <button
+                type="button"
+                data-slot="routine-cost-optimize"
+                className="text-primary hover:underline"
+                onClick={() => setConfirmStart((v) => !v)}
+              >
+                Optimize automation…
+              </button>
+            </p>
+          ) : null}
+          {confirmStart ? (
+            <div data-slot="routine-cost-confirm" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs">
+              <span className="flex-1 text-muted-foreground">
+                A converter task reads the last {cost.runsSampled || 10} runs and proposes a cheaper version. Nothing changes until you apply it.
+                {isPoll ? ' For an event or poll trigger it may propose a schedule with a script that finds the work.' : ''}
+              </span>
+              <Button size="sm" variant="outline" data-slot="routine-cost-start" disabled={busy} onClick={() => startMutation.mutate({})}>
+                Start
+              </Button>
+              <button type="button" className="text-muted-foreground hover:underline" onClick={() => { setConfirmStart(false); onConfirmClosed?.() }}>
+                Cancel
+              </button>
+            </div>
+          ) : null}
         </div>
       )}
     </section>
   )
 }
 
-/** The ask a job's Make cheaper sends to its manager: a job cannot run a script, so only the prompt can shrink. */
-export function managerJobTrimAsk(title: string): string {
+/** The ask a job's Optimize automation sends to its manager. A job cannot run a script, so the
+ *  preferred result is a project routine on a cron schedule whose script finds the work. */
+export function managerJobOptimizeAsk(title: string): string {
   return [
-    `Make the manager job “${title}” cheaper without changing what it does.`,
-    'Read its recent answers and the tasks it started, then suggest a slimmer prompt that gets the same results with less reading and fewer steps.',
-    'Reply with the new prompt in one code block and one line on what you removed. Do not change or re-add the job yourself; I will save the prompt.',
+    `Optimize the manager job “${title}”: keep what it does, spend fewer tokens.`,
+    'Read its recent answers and the tasks it started.',
+    'Prefer moving the work into a project routine on a cron schedule at a sensible time, with a script that finds the items to handle so the agent starts only when there is work: draft the schedule, the script and the prompt.',
+    'If the work needs this chat or cannot be found by a script, suggest a slimmer prompt instead.',
+    'Reply with the proposal and one line on what it saves. Do not create, change or remove anything yourself; I will review and apply it.',
   ].join(' ')
 }
 
-/** Cost for a manager job (#2941 follow-up): the same numbers and signal, and a prompt trim asked in the job's chat. */
-export function ManagerJobCostSection({ routine, workspaceId }: { routine: Routine; workspaceId: string }) {
-  const [confirmStart, setConfirmStart] = useState(false)
+/** Cost for a manager job: the same numbers and signal, and an optimization asked in the job's chat. */
+export function ManagerJobCostSection({ routine, workspaceId, requestConfirm = 0, onConfirmClosed }: {
+  routine: Routine
+  workspaceId: string
+  requestConfirm?: number
+  onConfirmClosed?: () => void
+}) {
+  const [confirmStart, setConfirmStart] = useConfirmRequest(requestConfirm)
   const cost = routine.conversion
   const source = routine.source.kind === 'job' ? routine.source : null
   const ask = useMutation({
     mutationFn: async () => {
-      const text = managerJobTrimAsk(routine.title)
+      const text = managerJobOptimizeAsk(routine.title)
       if (routine.goalId) await sendGoalMessage(source!.managerId, routine.goalId, { text })
       else await sendManagerMessage(source!.managerId, text)
     },
     onSuccess: () => {
       setConfirmStart(false)
-      toast('Asked the manager for a slimmer prompt. Its suggestion arrives in the chat.')
+      onConfirmClosed?.()
+      toast('Asked the manager how to optimize it. Its proposal arrives in the chat.')
     },
     onError: (err) => toast(err instanceof Error ? err.message : 'Could not ask the manager', { tone: 'danger' }),
   })
@@ -955,33 +993,28 @@ export function ManagerJobCostSection({ routine, workspaceId }: { routine: Routi
         <p className="text-xs text-muted-foreground">
           The manager’s turns plus the tasks they started{cost.estimated ? '; older turns recorded no token count' : ''}.
         </p>
-        <div data-slot={cost.signal ? 'routine-cost-signal' : 'routine-cost-manual'} className="flex flex-col gap-2">
-          <p className="text-xs text-muted-foreground">
-            {cost.signal ? <>{cost.signal.reason}{' '}</> : null}
-            <button
-              type="button"
-              data-slot="routine-cost-make-cheaper"
-              className={cost.signal ? 'text-primary hover:underline' : 'text-muted-foreground hover:text-foreground hover:underline'}
-              onClick={() => setConfirmStart((v) => !v)}
-            >
-              Make cheaper…
+        {cost.signal ? (
+          <p data-slot="routine-cost-signal" className="text-xs text-muted-foreground">
+            {cost.signal.reason}{' '}
+            <button type="button" data-slot="routine-cost-optimize" className="text-primary hover:underline" onClick={() => setConfirmStart((v) => !v)}>
+              Optimize automation…
             </button>
           </p>
-          {confirmStart ? (
-            <div data-slot="routine-cost-confirm" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs">
-              <span className="flex-1 text-muted-foreground">
-                Asks the manager in <Link className="text-foreground underline underline-offset-2" to={chatTo}>its chat</Link> for a slimmer prompt that keeps the same results. You review it there and save it under Prompt.
-                A manager job can’t run a script, so a script that checks first isn’t offered here yet: for that, move the work into a project routine.
-              </span>
-              <Button size="sm" variant="outline" data-slot="routine-cost-start" disabled={ask.isPending} onClick={() => ask.mutate()}>
-                Ask
-              </Button>
-              <button type="button" className="text-muted-foreground hover:underline" onClick={() => setConfirmStart(false)}>
-                Cancel
-              </button>
-            </div>
-          ) : null}
-        </div>
+        ) : null}
+        {confirmStart ? (
+          <div data-slot="routine-cost-confirm" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs">
+            <span className="flex-1 text-muted-foreground">
+              Asks the manager in <Link className="text-foreground underline underline-offset-2" to={chatTo}>its chat</Link> to read the last runs and propose a cheaper version: a project routine on a schedule with a script that finds the work, or a slimmer prompt. Nothing changes until you apply it.
+              {' '}A manager job can’t run a script itself, so the scheduled routine is set up as a project routine.
+            </span>
+            <Button size="sm" variant="outline" data-slot="routine-cost-start" disabled={ask.isPending} onClick={() => ask.mutate()}>
+              Ask
+            </Button>
+            <button type="button" className="text-muted-foreground hover:underline" onClick={() => { setConfirmStart(false); onConfirmClosed?.() }}>
+              Cancel
+            </button>
+          </div>
+        ) : null}
       </div>
     </section>
   )

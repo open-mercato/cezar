@@ -6,7 +6,7 @@ import type { AutomationProposalResponse } from '@open-mercato/cezar-api-client'
 
 import * as routinesSource from './routines-source'
 import * as goalsApi from '@/api/goals'
-import { ManagerJobCostSection, managerJobTrimAsk, RoutineCostSection } from './routine-cost'
+import { ManagerJobCostSection, managerJobOptimizeAsk, RoutineCostSection } from './routine-cost'
 import { attentionOf, needItems } from './routines-model'
 import type { Routine } from './routines-source'
 
@@ -61,7 +61,7 @@ function baseCost(overrides: Partial<AutomationProposalResponse['cost']> = {}): 
 }
 
 describe('RoutineCostSection', () => {
-  it('shows the numbers and only a quiet manual Make cheaper link when no signal fires', () => {
+  it('shows only the numbers without a signal, and the Optimize usage menu still opens the confirm', () => {
     wrap(
       <RoutineCostSection
         routine={makeRoutine()}
@@ -81,14 +81,38 @@ describe('RoutineCostSection', () => {
     expect(screen.getByText('Tokens this week')).toBeTruthy()
     expect(screen.getByText('3 k')).toBeTruthy()
     expect(screen.queryByText(/Nothing to optimise/i)).toBeNull()
-    const link = screen.getByRole('button', { name: 'Make cheaper…' })
-    expect(link.closest('[data-slot="routine-cost-manual"]')).toBeTruthy()
-    expect(document.querySelector('[data-slot="routine-cost-signal"]')).toBeNull()
-    fireEvent.click(link)
-    expect(screen.getByRole('button', { name: 'Start' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Optimize automation/ })).toBeNull()
+    expect(document.querySelector('[data-slot="routine-cost-confirm"]')).toBeNull()
   })
 
-  it('offers Make cheaper with the high-cost reason for an expensive routine that acts every run', () => {
+  it('opens the confirm from the Optimize usage menu request with no signal', () => {
+    const closed = vi.fn()
+    wrap(
+      <RoutineCostSection
+        routine={makeRoutine({ source: { kind: 'automation', projectId: 'proj-1', projectName: 'web-app', automationId: 'auto-1', automationKind: 'github' } })}
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review the opened pull request."
+        requestConfirm={1}
+        onConfirmClosed={closed}
+        initialData={{
+          proposal: null,
+          analysing: null,
+          scriptFilesStatus: [],
+          cost: baseCost({ tokensThisWeek: 3_000, tokensPerRun: 1_000, nothingShare: 0, signal: null }),
+          conversion: null,
+          stale: false,
+        }}
+      />,
+    )
+    expect(screen.getByText(/A converter task reads the last 10 runs and proposes a cheaper version\. Nothing changes until you apply it\./)).toBeTruthy()
+    expect(screen.getByText(/may propose a schedule with a script that finds the work/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(closed).toHaveBeenCalled()
+    expect(document.querySelector('[data-slot="routine-cost-confirm"]')).toBeNull()
+  })
+
+  it('offers Optimize automation with the high-cost reason for an expensive routine that acts every run', () => {
     wrap(
       <RoutineCostSection
         routine={makeRoutine()}
@@ -111,10 +135,10 @@ describe('RoutineCostSection', () => {
       />,
     )
     expect(screen.getByText(/Uses about 220 M tokens a week\./)).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Make cheaper…' }).closest('[data-slot="routine-cost-signal"]')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Optimize automation…' }).closest('[data-slot="routine-cost-signal"]')).toBeTruthy()
   })
 
-  it('shows subtle Make cheaper link and inline confirmation when a savings signal fires', () => {
+  it('shows subtle Optimize automation link and inline confirmation when a savings signal fires', () => {
     wrap(
       <RoutineCostSection
         routine={makeRoutine()}
@@ -134,7 +158,7 @@ describe('RoutineCostSection', () => {
       />,
     )
     expect(screen.getByText(/Found nothing to do in 7 of 10 runs\./)).toBeTruthy()
-    const link = screen.getByRole('button', { name: 'Make cheaper…' })
+    const link = screen.getByRole('button', { name: 'Optimize automation…' })
     expect(screen.queryByText('Start')).toBeNull()
     fireEvent.click(link)
     expect(screen.getByRole('button', { name: 'Start' })).toBeTruthy()
@@ -303,7 +327,7 @@ describe('RoutineCostSection', () => {
       [withFailing.id, attentionOf(withFailing, [])],
     ])
     const items = needItems([withProposal, withFailing], map, [])
-    expect(items).toEqual(['Cheaper version ready · ~75 % fewer tokens', 'Script failing'])
+    expect(items).toEqual(['Optimization ready · ~75 % fewer tokens', 'Script failing'])
   })
 })
 
@@ -335,22 +359,25 @@ describe('ManagerJobCostSection', () => {
     expect(screen.getByText('about 8.4 M')).toBeTruthy()
     expect(screen.getByText('about 1.2 M')).toBeTruthy()
     expect(screen.getByText(/Uses about 8\.4 M tokens a week\./)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Make cheaper…' }))
-    expect(screen.getByText(/isn’t offered here yet/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Optimize automation…' }))
+    expect(screen.getByText(/a project routine on a schedule with a script that finds the work/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
-    await waitFor(() => expect(send).toHaveBeenCalledWith('mgr-1', 'goal-1', { text: managerJobTrimAsk('Daily PR review') }))
+    await waitFor(() => expect(send).toHaveBeenCalledWith('mgr-1', 'goal-1', { text: managerJobOptimizeAsk('Daily PR review') }))
+    expect(managerJobOptimizeAsk('Daily PR review')).toMatch(/project routine on a cron schedule/)
   })
 
-  it('keeps a quiet manual Make cheaper link on a cheap manager job and renders nothing without cost data', () => {
+  it('shows only numbers on a cheap manager job, opens the confirm from the menu, and renders nothing without cost data', () => {
     const { unmount } = wrap(
       <ManagerJobCostSection
         workspaceId="mgr-1"
         routine={jobRoutine({ status: 'idle', tokensThisWeek: 4_000, tokensPerRun: 1_000, nothingShare: null, signal: null })}
+        requestConfirm={1}
       />,
     )
     expect(screen.getByText('4 k')).toBeTruthy()
-    expect(screen.queryByText(/about/)).toBeNull()
-    expect(screen.getByRole('button', { name: 'Make cheaper…' }).closest('[data-slot="routine-cost-manual"]')).toBeTruthy()
+    expect(screen.queryByText(/^about/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /Optimize automation/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Ask' })).toBeTruthy()
     unmount()
     wrap(<ManagerJobCostSection workspaceId="mgr-1" routine={jobRoutine(undefined)} />)
     expect(document.querySelector('[data-slot="routine-cost"]')).toBeNull()

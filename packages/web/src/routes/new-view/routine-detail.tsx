@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangleIcon, ChevronRightIcon, ExternalLinkIcon } from 'lucide-react'
+import { AlertTriangleIcon, ChevronRightIcon, ExternalLinkIcon, SparklesIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
@@ -31,6 +31,7 @@ import { ASK_EVERY, REPORT_WORDS, askEvery, distinctRuns, isQuiet, runLog, sched
 import { automationSettingsPath, newRoutinePath, routinePath, workflowPath, workspaceChatPath } from './paths'
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
+import { RowMenu, type RowMenuItem } from './row-menu'
 import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
 import { ManagerJobCostSection, RoutineCostSection } from './routine-cost'
 import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RoutineStep, type RunReference, type WorkspaceRoutines } from './routines-source'
@@ -49,6 +50,8 @@ export function RoutineSheet({
   attention,
   editAction = false,
   onCloseAction,
+  optimizeAction = false,
+  onCloseOptimize,
   startWithScript = false,
   onClose,
   onOpen,
@@ -62,6 +65,9 @@ export function RoutineSheet({
   attention: Attention | null
   editAction?: boolean
   onCloseAction?: () => void
+  /** Opened from a row's "Optimize usage": the Cost section starts on its confirm. */
+  optimizeAction?: boolean
+  onCloseOptimize?: () => void
   startWithScript?: boolean
   onClose: () => void
   onOpen: (id: string) => void
@@ -80,7 +86,7 @@ export function RoutineSheet({
         {selected === 'new' ? (
           <RoutineEditor key={`${goalId}:${startWithScript}`} startWithScript={startWithScript} workspace={workspace} data={data} actions={actions} goalId={goalId} onCreated={onOpen} onCancel={onClose} />
         ) : routine ? (
-          <RoutineDetail key={routine.id} editAction={editAction} onCloseAction={onCloseAction} workspace={workspace} data={data} routine={routine} actions={actions} attention={attention} onClose={onClose} onMoved={onOpen} onShowOverlap={() => onShowOverlap(routine)} />
+          <RoutineDetail key={routine.id} editAction={editAction} onCloseAction={onCloseAction} optimizeAction={optimizeAction} onCloseOptimize={onCloseOptimize} workspace={workspace} data={data} routine={routine} actions={actions} attention={attention} onClose={onClose} onMoved={onOpen} onShowOverlap={() => onShowOverlap(routine)} />
         ) : null}
       </SheetContent>
     </Sheet>
@@ -89,7 +95,9 @@ export function RoutineSheet({
 
 // ---- one routine ---------------------------------------------------------------------------------
 
-function RoutineDetail({ workspace, data, routine, actions, attention, editAction, onCloseAction, onClose, onMoved, onShowOverlap }: {
+function RoutineDetail({ workspace, data, routine, actions, attention, editAction, onCloseAction, optimizeAction = false, onCloseOptimize, onClose, onMoved, onShowOverlap }: {
+  optimizeAction?: boolean
+  onCloseOptimize?: () => void
   workspace: ManagerSummary
   data: WorkspaceRoutines
   routine: Routine
@@ -102,6 +110,12 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
   onShowOverlap: () => void
 }) {
   const [armed, setArmed] = useState<'enable' | 'delete' | 'delete-originals' | null>(null)
+  // Bumped by "Optimize usage" (here or a row's menu): the Cost section opens its confirm.
+  const [optimizeAsk, setOptimizeAsk] = useState(optimizeAction ? 1 : 0)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuItems: RowMenuItem[] = [
+    { key: 'optimize', label: 'Optimize usage', icon: SparklesIcon, slot: 'routine-sheet-menu-optimize', onSelect: () => setOptimizeAsk((n) => n + 1) },
+  ]
   // "Start from now" (spec 2026-12-16 § 5): a routine across projects marks today's items as seen when turned on.
   const [startFromNow, setStartFromNow] = useState(true)
   const across = !!routine.projectIds && routine.projectIds.length > 1
@@ -277,6 +291,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
           )}
           <span className="flex-1" />
           {canRun ? <RunNowButton routine={routine} actions={actions} variant="sheet" /> : null}
+          <RowMenu label={`More actions for “${routine.title}”`} title={routine.title} items={menuItems} open={menuOpen} onOpenChange={setMenuOpen} reveal={null} triggerSlot="routine-sheet-menu-trigger" />
           <Button size="sm" variant={armed === 'delete' ? 'destructive' : 'ghost'} disabled={actions.busy} onClick={() => {
             if (armed !== 'delete') return setArmed('delete')
             setArmed(null)
@@ -285,7 +300,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
         </div>
         {routine.source.kind === 'job' ? (
           <>
-            <ManagerJobCostSection routine={routine} workspaceId={workspace.id} />
+            <ManagerJobCostSection routine={routine} workspaceId={workspace.id} requestConfirm={optimizeAsk} {...(onCloseOptimize ? { onConfirmClosed: onCloseOptimize } : {})} />
             <p className="text-meta text-muted-foreground">
               A manager job runs a saved prompt in the manager’s chat. Scripts run in a project routine.{' '}
               {!data.automationsOff && data.canEditScripts && data.projects.length ? <Link className="text-foreground underline underline-offset-2" to={newRoutinePath(workspace.id, routine.goalId, true)}>Add a project routine</Link> : null}
@@ -299,6 +314,8 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             currentPrompt={routine.what.kind === 'task' ? routine.what.prompt : ''}
             currentModel={script.data?.automation.task.model}
             currentPrepareRun={savedScript?.run}
+            requestConfirm={optimizeAsk}
+            {...(onCloseOptimize ? { onConfirmClosed: onCloseOptimize } : {})}
           />
         )}
         <Runs routine={routine} workspace={workspace} canRun={canRun} />
