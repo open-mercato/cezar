@@ -87,4 +87,14 @@ describe('GoalRoutineRunRows', () => {
     expect(within(fire).getByText('Self-review PRs · 2 PRs')).toBeTruthy()
     expect(within(fire).getAllByText(/#4[12]/)).toHaveLength(2)
   })
+
+  it('draws the merge icon only for a merged outcome, never for "Not merged"', () => {
+    draw([
+      item({ id: 'm', at: at('11:20'), result: 'PR merged', ...pr(41) }),
+      item({ id: 'n', at: at('12:20'), result: 'Not merged: sample check failing', ...pr(42) }),
+    ])
+    const icon = (text: string) => screen.getByText(text).closest('[data-slot="goal-run-row"]')!.querySelector('svg.lucide-git-merge')
+    expect(icon('PR merged')).not.toBeNull()
+    expect(icon('Not merged: sample check failing')).toBeNull()
+  })
 })

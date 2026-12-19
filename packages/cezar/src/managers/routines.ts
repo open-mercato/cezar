@@ -321,11 +321,13 @@ const RESULT_WORDS: Record<RoutineResult['kind'], string> = {
 /** What a finished task run came to, as one line: its chat report, else a verified result, else its error. */
 function taskResultLine(run: RunRecord, outcome: RoutineOutcome, reportMsg: ManagerMessage | undefined): string | undefined {
   if (outcome === 'running' || outcome === 'queued') return undefined;
+  const latest = (run.routineResults ?? []).slice().sort((a, b) => b.at.localeCompare(a.at))[0];
+  // A failure leads: a run that posted a review and then failed must not read as a success.
+  const error = outcome === 'failed' && run.error ? clipLine(run.error) : '';
+  if (error) return latest ? `${RESULT_WORDS[latest.kind]}, then failed: ${error}` : error;
   const reported = reportMsg?.kind === 'assistant' ? clipLine(reportMsg.text) : '';
   if (reported) return reported;
-  const latest = (run.routineResults ?? []).slice().sort((a, b) => b.at.localeCompare(a.at))[0];
-  if (latest) return RESULT_WORDS[latest.kind];
-  return outcome === 'failed' && run.error ? clipLine(run.error) || undefined : undefined;
+  return latest ? RESULT_WORDS[latest.kind] : undefined;
 }
 
 function outcomeFromRun(run: RunRecord): RoutineOutcome {

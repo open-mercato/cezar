@@ -49,7 +49,7 @@ function RunIcon({ run }: { run: RoutineRun }) {
   if (run.state === 'failed') return <CircleXIcon aria-hidden="true" className={cn(className, 'text-danger')} />
   if (run.state === 'cancelled') return <XIcon aria-hidden="true" className={className} />
   if (run.state === 'nothing') return <CircleMinusIcon aria-hidden="true" className={className} />
-  if (/\bmerged\b/i.test(runLine(run))) return <GitMergeIcon aria-hidden="true" className={cn(className, 'text-violet')} />
+  if (/^(?:PR )?merged\b/i.test(runLine(run))) return <GitMergeIcon aria-hidden="true" className={cn(className, 'text-violet')} />
   return <CheckCircle2Icon aria-hidden="true" className={cn(className, 'text-success')} />
 }
 

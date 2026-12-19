@@ -34,7 +34,8 @@ export function threadRuns(routines: ReadonlyArray<Pick<Routine, 'id' | 'title' 
   return routines
     .filter((routine) => routine.source?.kind !== 'job')
     .flatMap((routine) => routine.runs.map((run) => ({ routine: { id: routine.id, title: routine.title }, run })))
-    .filter((entry) => Number.isFinite(ms(entry.run.at)) && !messageIds(entry.run).some((id) => shown.has(id)))
+    // A live run keeps its row until it finishes, even if its report lands first.
+    .filter((entry) => Number.isFinite(ms(entry.run.at)) && (isLive(entry.run) || !messageIds(entry.run).some((id) => shown.has(id))))
     .sort((a, b) => ms(a.run.at) - ms(b.run.at))
 }
 
@@ -195,7 +196,9 @@ export function trailingRunIds(steps: readonly ThreadStep[]): string[] {
   let lastRow = -1
   steps.forEach((step, index) => { if (step.kind === 'row') lastRow = index })
   const after = steps.slice(lastRow + 1)
-  return after.flatMap((step) => (step.kind !== 'runs' ? [] : step.entries.flatMap((entry) => (entry.kind === 'run' ? [entry.item] : entry.items).map((item) => item.run.id))))
+  // A nothing-to-do poll is no news: it neither scrolls the tail nor counts as new below.
+  return after.flatMap((step) => (step.kind !== 'runs' ? [] : step.entries.flatMap((entry) => (entry.kind === 'idle' ? [] : entry.kind === 'run' ? [entry.item] : entry.items)
+    .filter((item) => item.run.state !== 'nothing').map((item) => item.run.id))))
 }
 
 /** Midnight to midnight: the day dividers' "Today" moves on with the clock. */

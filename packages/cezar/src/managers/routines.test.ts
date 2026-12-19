@@ -185,12 +185,14 @@ describe('routine read model & goal projections', () => {
     const now = new Date('2026-12-01T12:00:00.000Z');
     const store = AutomationStore.open(dataDir, { now: () => now });
     store.create({ name: 'Sample sweep', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Sweep' } }, 'sweep');
-    for (const id of ['merged-run', 'failed-run', 'live-run']) store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: id, reason: 'Started a task' });
+    for (const id of ['merged-run', 'failed-run', 'posted-then-failed', 'live-run']) store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: id, reason: 'Started a task' });
     const trigger = { automationId: 'sweep', automationRevision: 1, receiptId: 'r1', trigger: 'schedule' as const, occurrenceAt: '2026-12-01T05:00:00.000Z' };
     const runs = [
       makeRun({ id: 'merged-run', status: 'done', title: 'Review PR #41: sample title', automationTrigger: trigger,
         routineResults: [{ kind: 'pr-merged', at: '2026-12-01T05:20:00.000Z', url: 'https://example.test/pull/41' }] }),
       makeRun({ id: 'failed-run', status: 'failed', title: 'Review PR #42: sample title', error: 'Sample failure: CI timed out', automationTrigger: trigger }),
+      makeRun({ id: 'posted-then-failed', status: 'failed', title: 'Review PR #44: sample title', error: 'Sample failure: push rejected',
+        routineResults: [{ kind: 'review-posted', at: '2026-12-01T05:10:00.000Z', url: 'https://example.test/pull/44', headSha: 'a'.repeat(40) }] }),
       makeRun({ id: 'live-run', status: 'running', title: 'Review PR #43: sample title' }),
     ];
     const routines = buildWorkspaceRoutines({ manager: makeManager(), goals: [], messages: [], projects: [{ projectId: 'p1', dataDir, runs }], now });
@@ -198,6 +200,8 @@ describe('routine read model & goal projections', () => {
     const byId = (id: string) => sweep?.runs.find((run) => run.id === `run:${id}`);
     expect(byId('merged-run')).toMatchObject({ summary: 'Review PR #41: sample title', result: 'PR merged', fire: 'schedule:2026-12-01T05:00:00.000Z' });
     expect(byId('failed-run')).toMatchObject({ result: 'Sample failure: CI timed out', fire: 'schedule:2026-12-01T05:00:00.000Z' });
+    // A failure leads, so a run that posted a review and then failed never reads as a success.
+    expect(byId('posted-then-failed')).toMatchObject({ outcome: 'failed', result: 'Review posted, then failed: Sample failure: push rejected' });
     expect(byId('live-run')).not.toHaveProperty('result');
     expect(byId('live-run')).not.toHaveProperty('fire');
   });

@@ -27,9 +27,11 @@ describe('goal routine run rows', () => {
       { ...review, source: automation, runs: [
         run('reported', at(10, '10:00'), { dest: { label: 'Task', extra: [{ label: 'Posted in chat', messageId: 'report-1' }] } }),
         run('elsewhere', at(10, '10:30'), { dest: { label: 'Task', extra: [{ label: 'Posted in chat', messageId: 'report-2' }] } }),
+        // Its report landed before the read model saw it finish: the live row stays until it does.
+        run('still-live', at(10, '11:00'), { state: 'running', dest: { label: 'Task', extra: [{ label: 'Posted in chat', messageId: 'report-3' }] } }),
       ] },
-    ], new Set(['report-1']))
-    expect(list.map((entry) => entry.run.id)).toEqual(['elsewhere'])
+    ], new Set(['report-1', 'report-3']))
+    expect(list.map((entry) => entry.run.id)).toEqual(['elsewhere', 'still-live'])
   })
 
   it('places runs between thread rows by time', () => {
@@ -91,6 +93,10 @@ describe('goal routine run rows', () => {
     const steps = threadPlan([at(10, '12:40')], [item(review, run('a', at(10, '09:00'))), item(review, run('b', at(10, '13:00'))), item(merge, run('c', at(10, '13:05')))])
     expect(trailingRunIds(steps)).toEqual(['b', 'c'])
     expect(trailingRunIds(threadPlan([at(10, '12:40')], [item(review, run('a', at(10, '09:00')))]))).toEqual([])
+    // Nothing-to-do polls, folded or alone, are no news at the tail.
+    const nothing = (id: string, hhmm: string) => item(review, run(id, at(10, hhmm), { state: 'nothing', text: 'Nothing to do' }))
+    expect(trailingRunIds(threadPlan([at(10, '12:40')], [nothing('n1', '13:00'), nothing('n2', '13:15')]))).toEqual([])
+    expect(trailingRunIds(threadPlan([at(10, '12:40')], [nothing('n1', '13:00'), item(merge, run('m', at(10, '13:05')))]))).toEqual(['m'])
   })
 
   it('counts down to the next midnight for the day dividers', () => {
