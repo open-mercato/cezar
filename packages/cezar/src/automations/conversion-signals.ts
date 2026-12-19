@@ -391,3 +391,71 @@ function formatShortDate(iso: string): string {
   if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
+
+export interface ManagerJobRunInput {
+  id: string;
+  at: string;
+  text: string;
+  error?: string;
+  streaming?: boolean;
+  /** The job turn's own tokens; absent on turns recorded before turns kept tokens. */
+  tokensUsed?: number;
+  commands?: ReadonlyArray<{ tool: string; summary: string }>;
+  /** Tasks the turn started, each already resolved to its own run (or absent when gone). */
+  startedTasks?: ReadonlyArray<{ key: string; run?: RunRecord }>;
+}
+
+/**
+ * The same cost numbers and signals for a manager job: each job turn is one occurrence costing
+ * its own tokens plus the tokens of the tasks it started (each task counted once).
+ */
+export function computeManagerJobCost(input: {
+  jobId: string;
+  runs: readonly ManagerJobRunInput[];
+  now: number;
+  timeZone: string;
+}): AutomationCostSummary & { estimated: boolean } {
+  const logs: AutomationLogRecord[] = [];
+  const runs: RunRecord[] = [];
+  const commandsByRunId = new Map<string, string[]>();
+  const counted = new Set<string>();
+  let estimated = false;
+  const ordered = [...input.runs].filter((r) => !r.streaming).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  for (const [index, msg] of ordered.entries()) {
+    if (index < HISTORY_SAMPLE_LIMIT && msg.tokensUsed === undefined) estimated = true;
+    const runId = `job-turn:${msg.id}`;
+    let taskTokens = 0;
+    let started = 0;
+    for (const task of msg.startedTasks ?? []) {
+      started += 1;
+      if (counted.has(task.key)) continue;
+      counted.add(task.key);
+      taskTokens += task.run?.tokensUsed ?? 0;
+    }
+    runs.push({
+      id: runId,
+      status: msg.error ? 'failed' : 'done',
+      tokensUsed: (msg.tokensUsed ?? 0) + taskTokens,
+      titleSummary: msg.error ?? msg.text,
+      // A turn that started tasks acted, whatever its reply says.
+      ...(started ? { diffStat: { files: started, adds: 0, dels: 0 } } : {}),
+    } as unknown as RunRecord);
+    logs.push({ seq: ordered.length - index, ts: msg.at, automationId: input.jobId, revision: 1, result: 'launched', runId } as AutomationLogRecord);
+    const cmds = (msg.commands ?? [])
+      .filter((c) => /^(bash|shell|run_command|exec)$/i.test(c.tool))
+      .map((c) => c.summary.trim().split('\n')[0]!.slice(0, 200))
+      .filter(Boolean)
+      .slice(0, 200);
+    if (cmds.length) commandsByRunId.set(runId, cmds);
+  }
+  const cost = computeAutomationCost({
+    definition: { id: input.jobId } as AutomationDefinition,
+    logs,
+    runs,
+    commandsByRunId,
+    now: input.now,
+    timeZone: input.timeZone,
+  });
+  // A job has no script to fail, nor a conversion to graph.
+  return { ...cost, trend: { weeks: cost.trend.weeks, runs: cost.trend.runs }, consecutiveScriptFailures: 0, estimated };
+}

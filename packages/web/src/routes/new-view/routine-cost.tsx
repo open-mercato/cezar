@@ -2,7 +2,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router'
 
-import { goalQueryKeys } from '@/api/goals'
+import { goalQueryKeys, sendGoalMessage } from '@/api/goals'
+import { sendManagerMessage } from '@/api/managers'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
@@ -18,7 +19,7 @@ import {
   type RoutineConversionSummary,
 } from '@open-mercato/cezar-api-client'
 
-import { newViewTaskPath } from './paths'
+import { goalPath, newViewTaskPath, workspaceChatPath } from './paths'
 import {
   applyAutomationProposal,
   discardAutomationProposal,
@@ -896,6 +897,92 @@ export function RoutineCostSection({
           </div>
         </div>
       )}
+    </section>
+  )
+}
+
+/** The ask a job's Make cheaper sends to its manager: a job cannot run a script, so only the prompt can shrink. */
+export function managerJobTrimAsk(title: string): string {
+  return [
+    `Make the manager job “${title}” cheaper without changing what it does.`,
+    'Read its recent answers and the tasks it started, then suggest a slimmer prompt that gets the same results with less reading and fewer steps.',
+    'Reply with the new prompt in one code block and one line on what you removed. Do not change or re-add the job yourself; I will save the prompt.',
+  ].join(' ')
+}
+
+/** Cost for a manager job (#2941 follow-up): the same numbers and signal, and a prompt trim asked in the job's chat. */
+export function ManagerJobCostSection({ routine, workspaceId }: { routine: Routine; workspaceId: string }) {
+  const [confirmStart, setConfirmStart] = useState(false)
+  const cost = routine.conversion
+  const source = routine.source.kind === 'job' ? routine.source : null
+  const ask = useMutation({
+    mutationFn: async () => {
+      const text = managerJobTrimAsk(routine.title)
+      if (routine.goalId) await sendGoalMessage(source!.managerId, routine.goalId, { text })
+      else await sendManagerMessage(source!.managerId, text)
+    },
+    onSuccess: () => {
+      setConfirmStart(false)
+      toast('Asked the manager for a slimmer prompt. Its suggestion arrives in the chat.')
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : 'Could not ask the manager', { tone: 'danger' }),
+  })
+  if (!source || !cost) return null
+  const about = cost.estimated ? 'about ' : ''
+  const chatTo = routine.goalId ? goalPath(source.managerId ?? workspaceId, routine.goalId) : workspaceChatPath(source.managerId ?? workspaceId)
+  return (
+    <section data-slot="routine-cost" className="flex flex-col gap-3 rounded-xl border border-border px-3.5 py-3">
+      <div className="flex items-center gap-2">
+        <h3 className="text-meta font-semibold text-foreground">Cost</h3>
+      </div>
+      <div data-slot="routine-cost-idle" className="flex flex-col gap-2">
+        <div className="flex flex-wrap gap-6">
+          <div>
+            <span className="block text-xs text-muted-foreground">Tokens this week</span>
+            <b className="text-lg font-semibold tabular-nums">{about}{formatTokensK(cost.tokensThisWeek)}</b>
+          </div>
+          <div>
+            <span className="block text-xs text-muted-foreground">Per run</span>
+            <b className="text-lg font-semibold tabular-nums">{about}{formatTokensK(cost.tokensPerRun)}</b>
+          </div>
+          {cost.nothingShare !== null && cost.nothingShare > 0 ? (
+            <div>
+              <span className="block text-xs text-muted-foreground">Found nothing to do</span>
+              <b className="text-lg font-semibold tabular-nums">{cost.nothingShare} %</b>
+            </div>
+          ) : null}
+        </div>
+        <p className="text-xs text-muted-foreground">
+          The manager’s turns plus the tasks they started{cost.estimated ? '; older turns recorded no token count' : ''}.
+        </p>
+        <div data-slot={cost.signal ? 'routine-cost-signal' : 'routine-cost-manual'} className="flex flex-col gap-2">
+          <p className="text-xs text-muted-foreground">
+            {cost.signal ? <>{cost.signal.reason}{' '}</> : null}
+            <button
+              type="button"
+              data-slot="routine-cost-make-cheaper"
+              className={cost.signal ? 'text-primary hover:underline' : 'text-muted-foreground hover:text-foreground hover:underline'}
+              onClick={() => setConfirmStart((v) => !v)}
+            >
+              Make cheaper…
+            </button>
+          </p>
+          {confirmStart ? (
+            <div data-slot="routine-cost-confirm" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs">
+              <span className="flex-1 text-muted-foreground">
+                Asks the manager in <Link className="text-foreground underline underline-offset-2" to={chatTo}>its chat</Link> for a slimmer prompt that keeps the same results. You review it there and save it under Prompt.
+                A manager job can’t run a script, so a script that checks first isn’t offered here yet: for that, move the work into a project routine.
+              </span>
+              <Button size="sm" variant="outline" data-slot="routine-cost-start" disabled={ask.isPending} onClick={() => ask.mutate()}>
+                Ask
+              </Button>
+              <button type="button" className="text-muted-foreground hover:underline" onClick={() => setConfirmStart(false)}>
+                Cancel
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </div>
     </section>
   )
 }

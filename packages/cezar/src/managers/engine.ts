@@ -561,6 +561,8 @@ interface DriveResult {
   text: string;
   commands: ManagerCommand[];
   costUsd: number;
+  /** The session's reported tokens (cumulative `token-usage`); absent when the runner reported none. */
+  tokensUsed?: number;
   error?: string;
   /** Absent when the turn failed before a runner was picked. */
   runner?: RunnerId;
@@ -765,6 +767,10 @@ const LIMIT_REPLY_MAX = 500;
 
 type TurnOutcome = 'heard' | 'failed' | 'limited';
 
+const sumTokens = (a: DriveResult, b: DriveResult): { tokensUsed?: number } => {
+  const total = (a.tokensUsed ?? 0) + (b.tokensUsed ?? 0);
+  return total > 0 ? { tokensUsed: total } : {};
+};
 const turnFailure = (cause: unknown): DriveResult => ({ text: '', commands: [], costUsd: 0, error: cause instanceof Error ? cause.message : String(cause) });
 
 /** A half-streamed `CEZ:ASK` line is not text yet: parsing it waits for the final frame. */
@@ -2503,6 +2509,7 @@ export class ManagerEngine {
       commands: result.commands,
       ...(goalId && turn.startedGoalTasks?.length ? { startedTasks: turn.startedGoalTasks.slice(0, 20) } : {}),
       ...(turn.jobStartedTasks?.length ? { jobStartedTasks: turn.jobStartedTasks } : {}),
+      ...(kind === 'job' && result.tokensUsed ? { tokensUsed: result.tokensUsed } : {}),
       ...(routine?.followUps.length && !result.error && !turn.stopped ? { routineFollowUps: routine.followUps } : {}),
       ...(turn.timedOut ? { error: TURN_LIMIT_ERROR } : turn.stopped ? { stopped: true } : {}),
       ...(resetAt ? { resumeAt: resetAt.toISOString() } : failed ? { error: failed } : {}),
@@ -4029,10 +4036,10 @@ export class ManagerEngine {
       await new Promise((resolve) => setTimeout(resolve, this.deps.retryDelayMs ?? RETRY_BACKOFF_MS).unref?.());
       if (turn.stopped || !store.get(id)) return { ...first, runner };
       const again = await this.session(id, base, sessionKey, runner, resumeId, turn, onProgress, origin);
-      return { ...again, costUsd: again.costUsd + first.costUsd, runner };
+      return { ...again, costUsd: again.costUsd + first.costUsd, ...sumTokens(again, first), runner };
     }
     const fresh = await this.session(id, { ...base, userPrompt: freshPrompt }, sessionKey, runner, undefined, turn, onProgress, { startedAt: origin.startedAt });
-    return { ...fresh, costUsd: fresh.costUsd + first.costUsd, runner };
+    return { ...fresh, costUsd: fresh.costUsd + first.costUsd, ...sumTokens(fresh, first), runner };
   }
 
   private async session(
@@ -4053,6 +4060,7 @@ export class ManagerEngine {
     let committed = '';
     let draft = '';
     let costUsd = 0;
+    let tokensUsed = 0;
     let error: string | undefined;
     let saved = false;
     let savedId: string | undefined;
@@ -4119,6 +4127,9 @@ export class ManagerEngine {
         }
         case 'cost':
           costUsd += event.usd;
+          break;
+        case 'token-usage':
+          tokensUsed = Math.max(tokensUsed, event.tokensUsed);
           break;
         // The first is the cause; the CLI's "exited with code 1" that follows it is only the effect.
         case 'error':
@@ -4204,7 +4215,7 @@ export class ManagerEngine {
         };
       });
     }
-    return { text: turn.publication.redactText(committed || draft), commands, costUsd, ...(error ? { error } : {}) };
+    return { text: turn.publication.redactText(committed || draft), commands, costUsd, ...(tokensUsed > 0 ? { tokensUsed } : {}), ...(error ? { error } : {}) };
   }
 
   // ---- the timer ---------------------------------------------------------------------------
@@ -4459,13 +4470,15 @@ export class ManagerEngine {
     let row = plan.row;
     let current = prompt;
     let spent = 0;
+    let spentTokens = 0;
     for (;;) {
       attempted.add(row.slot);
       const info = infos[row.slot]!;
       const ran = withRow(manager, row);
       const attempt = await this.drive(id, ran, current, turn, onProgress);
       spent += attempt.costUsd;
-      const result = { ...attempt, costUsd: spent };
+      spentTokens += attempt.tokensUsed ?? 0;
+      const result = { ...attempt, costUsd: spent, ...(spentTokens > 0 ? { tokensUsed: spentTokens } : {}) };
       if (!this.deps.store.get(id)) return { result, ran, ref: info.ref };
       const now = this.now();
       const resetAt = this.usageLimit(result, turn);

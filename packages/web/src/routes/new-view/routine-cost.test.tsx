@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AutomationProposalResponse } from '@open-mercato/cezar-api-client'
 
 import * as routinesSource from './routines-source'
-import { RoutineCostSection } from './routine-cost'
+import * as goalsApi from '@/api/goals'
+import { ManagerJobCostSection, managerJobTrimAsk, RoutineCostSection } from './routine-cost'
 import { attentionOf, needItems } from './routines-model'
 import type { Routine } from './routines-source'
 
@@ -303,5 +304,55 @@ describe('RoutineCostSection', () => {
     ])
     const items = needItems([withProposal, withFailing], map, [])
     expect(items).toEqual(['Cheaper version ready · ~75 % fewer tokens', 'Script failing'])
+  })
+})
+
+describe('ManagerJobCostSection', () => {
+  const jobRoutine = (conversion: Routine['conversion']): Routine => makeRoutine({
+    id: 'job:job-1',
+    title: 'Daily PR review',
+    source: { kind: 'job', managerId: 'mgr-1', job: { id: 'job-1', name: 'Daily PR review', enabled: true, prompt: 'Review open PRs.', everyMinutes: 1440 } } as Routine['source'],
+    what: { kind: 'ask', prompt: 'Review open PRs.' } as Routine['what'],
+    ...(conversion ? { conversion } : {}),
+  })
+
+  it('shows a manager job’s cost and its high-cost signal, and asks its chat for a slimmer prompt', async () => {
+    const send = vi.spyOn(goalsApi, 'sendGoalMessage').mockResolvedValue({} as never)
+    wrap(
+      <ManagerJobCostSection
+        workspaceId="mgr-1"
+        routine={jobRoutine({
+          status: 'idle',
+          tokensThisWeek: 8_400_000,
+          tokensPerRun: 1_200_000,
+          nothingShare: 0,
+          signal: { kind: 'high-cost', reason: 'Uses about 8.4 M tokens a week.' },
+          estimated: true,
+        })}
+      />,
+    )
+    expect(screen.getByText('Tokens this week')).toBeTruthy()
+    expect(screen.getByText('about 8.4 M')).toBeTruthy()
+    expect(screen.getByText('about 1.2 M')).toBeTruthy()
+    expect(screen.getByText(/Uses about 8\.4 M tokens a week\./)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Make cheaper…' }))
+    expect(screen.getByText(/isn’t offered here yet/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    await waitFor(() => expect(send).toHaveBeenCalledWith('mgr-1', 'goal-1', { text: managerJobTrimAsk('Daily PR review') }))
+  })
+
+  it('keeps a quiet manual Make cheaper link on a cheap manager job and renders nothing without cost data', () => {
+    const { unmount } = wrap(
+      <ManagerJobCostSection
+        workspaceId="mgr-1"
+        routine={jobRoutine({ status: 'idle', tokensThisWeek: 4_000, tokensPerRun: 1_000, nothingShare: null, signal: null })}
+      />,
+    )
+    expect(screen.getByText('4 k')).toBeTruthy()
+    expect(screen.queryByText(/about/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Make cheaper…' }).closest('[data-slot="routine-cost-manual"]')).toBeTruthy()
+    unmount()
+    wrap(<ManagerJobCostSection workspaceId="mgr-1" routine={jobRoutine(undefined)} />)
+    expect(document.querySelector('[data-slot="routine-cost"]')).toBeNull()
   })
 })

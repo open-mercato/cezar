@@ -32,7 +32,7 @@ import { automationSettingsPath, newRoutinePath, routinePath, workflowPath, work
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
 import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
-import { RoutineCostSection } from './routine-cost'
+import { ManagerJobCostSection, RoutineCostSection } from './routine-cost'
 import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RoutineStep, type RunReference, type WorkspaceRoutines } from './routines-source'
 
 const NEW_RECURRING_GOAL = '__new_goal__'
@@ -284,10 +284,13 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
           }}>{armed === 'delete' ? 'Press again to delete' : 'Delete'}</Button>
         </div>
         {routine.source.kind === 'job' ? (
-          <p className="text-meta text-muted-foreground">
-            A manager job runs a saved prompt in the manager’s chat. Scripts run in a project routine.{' '}
-            {!data.automationsOff && data.canEditScripts && data.projects.length ? <Link className="text-foreground underline underline-offset-2" to={newRoutinePath(workspace.id, routine.goalId, true)}>Add a project routine</Link> : null}
-          </p>
+          <>
+            <ManagerJobCostSection routine={routine} workspaceId={workspace.id} />
+            <p className="text-meta text-muted-foreground">
+              A manager job runs a saved prompt in the manager’s chat. Scripts run in a project routine.{' '}
+              {!data.automationsOff && data.canEditScripts && data.projects.length ? <Link className="text-foreground underline underline-offset-2" to={newRoutinePath(workspace.id, routine.goalId, true)}>Add a project routine</Link> : null}
+            </p>
+          </>
         ) : (
           <RoutineCostSection
             routine={routine}

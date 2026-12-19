@@ -6,7 +6,7 @@ import type { AutomationConversionProposal } from '@open-mercato/cezar-contract'
 import type { RunRecord } from '../runs/store.ts';
 import type { AutomationDefinition, AutomationLogRecord } from './types.ts';
 import { AutomationConversionStore } from './conversion-store.ts';
-import { collectRunCommands, computeAutomationCost, extractRunCommands, SIGNAL_MIN_TOKENS_PER_WEEK } from './conversion-signals.ts';
+import { collectRunCommands, computeAutomationCost, computeManagerJobCost, extractRunCommands, SIGNAL_MIN_TOKENS_PER_WEEK } from './conversion-signals.ts';
 import { buildConverterPrompt } from './conversion-prompt.ts';
 import { prepareEnv } from './prepare.ts';
 
@@ -289,6 +289,50 @@ describe('computeAutomationCost', () => {
     expect(collectRunCommands(source as any, 'w1').commands[0]).toBe('custom-sync --apply');
     const cost2 = computeAutomationCost({ definition: baseDefinition(), logs, runs, commandsByRunId: mech, now, timeZone: 'UTC' });
     expect(cost2.signal?.kind).toBe('mechanical-outcome');
+  });
+});
+
+describe('computeManagerJobCost', () => {
+  const now = Date.parse('2026-12-18T12:00:00.000Z');
+  const day = (n: number) => new Date(now - n * 24 * 60 * 60_000).toISOString();
+
+  it('counts each job turn’s own tokens plus its started tasks once, and fires high-cost', () => {
+    const task = makeRun('task-1', 900_000, 'Opened PR', day(1));
+    const cost = computeManagerJobCost({
+      jobId: 'job-1',
+      now,
+      timeZone: 'UTC',
+      runs: [1, 2, 3, 4, 5, 6].map((n) => ({
+        id: `m${n}`,
+        at: day(n),
+        text: `Reviewed ${n} PRs and left comments.`,
+        tokensUsed: 300_000,
+        // The same task listed twice is counted once.
+        startedTasks: n <= 2 ? [{ key: 'proj-1/task-1', run: task }] : [],
+      })),
+    });
+    expect(cost.tokensThisWeek).toBe(6 * 300_000 + 900_000);
+    expect(cost.tokensPerRun).toBe(Math.round((6 * 300_000 + 900_000) / 6));
+    expect(cost.nothingShare).toBe(0);
+    expect(cost.signal).toEqual({ kind: 'high-cost', reason: 'Uses about 2.7 M tokens a week.' });
+    expect(cost.estimated).toBe(false);
+  });
+
+  it('flags turns recorded without tokens as estimated and skips a still-streaming turn', () => {
+    const cost = computeManagerJobCost({
+      jobId: 'job-1',
+      now,
+      timeZone: 'UTC',
+      runs: [
+        { id: 'live', at: day(0), text: '', streaming: true },
+        { id: 'old', at: day(2), text: 'Nothing new to review.' },
+        { id: 'new', at: day(1), text: 'Nothing new to review.', tokensUsed: 12_000 },
+      ],
+    });
+    expect(cost.runsSampled).toBe(2);
+    expect(cost.tokensThisWeek).toBe(12_000);
+    expect(cost.estimated).toBe(true);
+    expect(cost.signal).toBeNull();
   });
 });
 

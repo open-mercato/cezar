@@ -171,6 +171,8 @@ export const routineConversionSummarySchema = z.object({
   revertedAt: z.string().optional(),
   consecutiveScriptFailures: z.number().int().min(0).optional(),
   failingSince: z.string().optional(),
+  /** Part of the token figures is unknown (a manager job turn recorded before turns kept tokens). */
+  estimated: z.boolean().optional(),
 });
 export type RoutineConversionSummary = z.infer<typeof routineConversionSummarySchema>;
 
