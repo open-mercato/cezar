@@ -22,11 +22,14 @@ import {
   computeAutomationCost,
   HISTORY_SAMPLE_LIMIT,
   isScriptGate,
+  runTreeTokens,
   sampleAgentRows,
+  trendWindowStart,
 } from '../automations/conversion-signals.ts';
 import { buildConverterPrompt, type ConverterRunContext } from '../automations/conversion-prompt.ts';
 import type { AutomationDefinition, AutomationLogRecord } from '../automations/types.ts';
 import type { ProjectContext } from './project-context.ts';
+import type { RunRecord } from '../runs/store.ts';
 import { AGENT_HEADER, fromAgent, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { jsonZodValidator } from './validators.ts';
 import { loadWorkflows } from '../workflows/load.ts';
@@ -223,22 +226,35 @@ export type AutomationConversionApp = ReturnType<typeof automationConversionRout
 
 export function automationConversionRoutes(deps: AutomationConversionRouteDeps) {
   const hosts = () => deps.jobHosts?.() ?? new JobConversionHosts();
-  /** Two weeks uncapped, like the read model (a 5-minute gate logs ~2 000 rounds a week), plus the
-   *  newest 100 older rows and the newest older agent runs, so an infrequent routine or a gate after
-   *  a quiet fortnight keeps a history. Newest first. */
+  /** This project and the other projects a multi-project routine covers, by id. */
+  const coveredProjects = async (project: ProjectContext, automation: Pick<AutomationDefinition, 'projects'>): Promise<Map<string, ProjectContext>> => {
+    const contexts = new Map<string, ProjectContext>([[project.id, project]]);
+    if (!deps.otherProject || !automation.projects?.length) return contexts;
+    for (const pid of automation.projects) {
+      if (pid === project.id) continue;
+      const other = await deps.otherProject(pid).catch(() => undefined);
+      if (other) contexts.set(pid, other);
+    }
+    return contexts;
+  };
+  /** Two weeks uncapped, like the read model (a 5-minute gate logs ~2 000 rounds a week), from the
+   *  start of that fortnight's first week (the trend's oldest bar), plus the newest 100 older rows and
+   *  the newest older agent runs, so an infrequent routine or a gate after a quiet fortnight keeps a
+   *  history. One pass over the log. Newest first. */
   const costHistory = (project: ProjectContext, id: string): AutomationLogRecord[] => {
-    const since = new Date(Date.now() - 14 * DAY_MS).toISOString();
+    const since = new Date(trendWindowStart(Date.now(), deps.timeZone())).toISOString();
     const recent: AutomationLogRecord[] = [];
-    const olderAgent: AutomationLogRecord[] = [];
-    for (const row of project.automationStore.logsSince('')) {
+    const older: AutomationLogRecord[] = [];
+    const extra: AutomationLogRecord[] = [];
+    const rows = project.automationStore.logsSince('');
+    for (let index = rows.length - 1; index >= 0; index--) {
+      const row = rows[index]!;
       if (row.automationId !== id) continue;
       if (row.ts >= since) recent.push(row);
-      else if (row.runId) olderAgent.push(row);
+      else if (older.length < 100) older.push(row);
+      else if (row.runId && extra.length < HISTORY_SAMPLE_LIMIT) extra.push(row);
     }
-    const older = project.automationStore.logs({ automationId: id, limit: 100 }).filter((row) => row.ts < since);
-    const seen = new Set(older.map((row) => row.seq));
-    const extra = olderAgent.reverse().filter((row) => !seen.has(row.seq)).slice(0, HISTORY_SAMPLE_LIMIT);
-    return [...recent.reverse(), ...older, ...extra];
+    return [...recent, ...older, ...extra];
   };
   // Starts awaiting their run, so a double click cannot start two converters before either is recorded.
   const starting = new Set<string>();
@@ -339,6 +355,11 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         const logs = costHistory(project, id);
         const runs = project.store.listRuns();
         const runIds = new Set(runs.map((run) => run.id));
+        // A multi-project routine's tasks run in the projects it covers (spec 2026-12-16 § 5).
+        const otherRuns = new Map<string, readonly RunRecord[]>();
+        for (const [pid, other] of await coveredProjects(project, automation)) {
+          if (pid !== project.id) otherRuns.set(pid, other.store.listRuns());
+        }
         const commandsByRunId = new Map<string, string[]>();
         // The same newest agent runs the signals judge, not the quiet checks between them.
         for (const row of sampleAgentRows(automation, logs, (runId) => runIds.has(runId))) {
@@ -350,6 +371,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           definition: automation,
           logs,
           runs,
+          runsInProject: (pid) => otherRuns.get(pid),
           commandsByRunId,
           now: Date.now(),
           timeZone: deps.timeZone(),
@@ -457,14 +479,10 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const since14d = now - 14 * DAY_MS;
 
       // Gather runs from this project (and covered projects for multi-project routines)
-      const projectContexts = new Map<string, ProjectContext>([[project.id, project]]);
-      if (deps.otherProject && automation.projects?.length) {
-        for (const pid of automation.projects) {
-          if (pid === project.id) continue;
-          const other = await deps.otherProject(pid).catch(() => undefined);
-          if (other) projectContexts.set(pid, other);
-        }
-      }
+      const projectContexts = await coveredProjects(project, automation);
+      // Each run's tokens with its dispatched tasks, as Cost counts them (`runTreeTokens`).
+      const tokensIn = new Map([...projectContexts].map(([pid, ctx]) => [pid, runTreeTokens(ctx.store.listRuns())] as const));
+      const treeTokens = (row: AutomationLogRecord, run: RunRecord) => (tokensIn.get(row.projectId ?? project.id) ?? tokensIn.get(project.id)!)(run);
 
       // A gate's newest rows are quiet checks: the converter reads its agent runs, as the signals do.
       const ctxOf = (row: AutomationLogRecord) => (row.projectId ? projectContexts.get(row.projectId) : undefined) ?? project;
@@ -483,7 +501,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           result: row.result,
           ...(row.runId ? { runId: row.runId } : {}),
           ...(run?.status ? { status: run.status } : {}),
-          ...(run ? { tokensUsed: run.tokensUsed } : {}),
+          ...(run ? { tokensUsed: treeTokens(row, run) } : {}),
           ...(typeof run?.costUsd === 'number' ? { costUsd: run.costUsd } : {}),
           ...(run?.titleSummary ?? row.reason ? { finalMessage: run?.titleSummary ?? row.reason } : {}),
           ...(run?.diffStat ? { diffStat: `${run.diffStat.files} files (+${run.diffStat.adds} -${run.diffStat.dels})` } : {}),
@@ -502,7 +520,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         const run = ctx.store.getRun(row.runId);
         if (run) {
           agentRuns14d += 1;
-          tokens14d += run.tokensUsed;
+          tokens14d += treeTokens(row, run);
         }
       }
 
