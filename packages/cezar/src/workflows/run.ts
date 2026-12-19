@@ -189,7 +189,7 @@ import {
   sweepAgentTmpDirs,
 } from '../runs/agent-tmpdir.ts';
 import { extractTaskRefs, refineTaskRefs, titleRefNumber } from '../runs/task-refs.ts';
-import { parseTaskMarkers, stripTaskMarkers } from '../runs/task-markers.ts';
+import { parseNotifyMarkers, parseTaskMarkers, stripTaskMarkers } from '../runs/task-markers.ts';
 import { mergeRoutineFollowUps, readRoutineFollowUps, routineFollowUpInstructions } from '../managers/routine-follow-up.ts';
 import { autoNamingActive, generateRunName, liveTitleUpdatesEnabled, NAMER_TIMEOUT_MS, postValidateTitle } from '../runs/auto-name.ts';
 import { assessedWithoutChanges, diffHasChanges, reviewGateEnabled } from '../runs/review-gate.ts';
@@ -11481,6 +11481,8 @@ export class RunManager {
    */
   private applyTurnMarkers(runId: string, run: RunRecord, turnText: string): void {
     const markers = parseTaskMarkers(turnText);
+    // `CEZ:NOTIFY {…}`: the turn-end twin of `cez task notify`, through the same store event.
+    for (const notify of parseNotifyMarkers(turnText)) this.store.notifyManager(runId, notify);
     if (markers.pr !== undefined || markers.issue !== undefined) {
       this.store.applyMarkerRefs(runId, { pr: markers.pr, issue: markers.issue });
     }
