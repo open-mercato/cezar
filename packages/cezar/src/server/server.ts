@@ -249,7 +249,7 @@ import {
   registerProjectInputSchema,
   updateProjectInputSchema,
 } from '@open-mercato/cezar-contract';
-import { dispatchInputSchema, dispatchReportSchema } from '@open-mercato/cezar-contract';
+import { dispatchInputSchema, dispatchReportSchema, taskNotifyInputSchema } from '@open-mercato/cezar-contract';
 import { childrenOf, dispatchCredentialRefusal } from '../dispatch/engine.ts';
 import { phoneDeviceParamSchema, phonePairingParamSchema, renamePhoneInputSchema, setComputerNameInputSchema, setPhonePushGrantInputSchema, setRelayAccountInputSchema, setRelayAddressInputSchema, setRelayKeepAwakeInputSchema, testRelayAddressInputSchema, type PhonePairingEvent, type PhonePushState, type PhoneSignalEvent, type RelayAccountError } from '@open-mercato/cezar-contract';
 import { detectEnvironment, invalidateGithubProbe } from '../core/backend-detect.ts';
@@ -6221,6 +6221,7 @@ export function createAppParts(deps: ServerDeps) {
   const dispatchRoutes = new Hono<ProjectApiEnv>()
     .use('/runs/:id/dispatch', requireDispatch)
     .use('/runs/:id/report', requireDispatch)
+    .use('/runs/:id/notify', requireDispatch)
 
     /** Create ONE child of run `:id`. Refusals (cap, budget, settled parent) are 409 with the
      *  reason — the same text the parent's transcript notes. */
@@ -6268,6 +6269,13 @@ export function createAppParts(deps: ServerDeps) {
       const { manager } = c.get('project');
       const recorded = manager.recordReport(c.req.param('id'), c.req.valid('json'));
       if (!recorded) return c.json({ error: 'run is not accepting a dispatch report' }, 404);
+      return c.json({ ok: true as const });
+    })
+
+    /** Run `:id`, still running, wakes the manager that follows it (`cez task notify`). 404 for an unknown run. */
+    .post('/runs/:id/notify', jsonZodValidator(taskNotifyInputSchema), (c) => {
+      const { store } = c.get('project');
+      if (!store.notifyManager(c.req.param('id'), c.req.valid('json'))) return c.json({ error: 'no such run' }, 404);
       return c.json({ ok: true as const });
     });
 

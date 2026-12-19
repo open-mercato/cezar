@@ -55,6 +55,16 @@ const MESSAGES: Record<string, ManagerMessage> = {
     taskReport: { projectId: PROJECT, runId: 'run-sync', state: 'done' },
     text: [`[[task:${PROJECT}/run-sync]]`, '', ...Array.from({ length: 14 }, (_, i) => `- Step ${i + 1}: adjusted the widget sync client and its tests for case ${i + 1}.`)].join('\n'),
   }),
+  taskNotify: assistant('task-notify:sync', {
+    turn: 'watch',
+    taskNotify: { projectId: PROJECT, runId: 'run-sync', kind: 'ready-for-merge', pr: 4821, head: 'a1b2c3d4' },
+    text: `[[task:${PROJECT}/run-sync]]\n\n**Ready for merge: [[pr:${PROJECT}/4821]] at head a1b2c3d4** (still running)`,
+  }),
+  taskNotifyGoal: assistant('task-notify:cache', {
+    turn: 'watch', important: true, headline: 'Choose a cache for the gadget API: needs a decision',
+    taskNotify: { projectId: PROJECT, runId: 'run-cache', kind: 'needs-decision', goal: { id: 'goal-gadget', title: 'Faster gadget API' } },
+    text: '"Choose a cache for the gadget API" needs a decision: the update is in the goal chat "Faster gadget API".',
+  }),
   question: assistant('question', {
     text: 'Before I start the cache task I need one decision.',
     ask: {
@@ -117,6 +127,8 @@ export default defineScenarios({
     { id: 'task-report', label: 'Task update: ready for review', group: 'Task cards', seed, render: () => row('taskReport') },
     { id: 'task-report-goal', label: 'Task update filed in a goal', group: 'Task cards', seed, render: () => row('taskReportGoal') },
     { id: 'task-report-long', label: 'Long task update, clamped', group: 'Task cards', seed, render: () => row('taskReportLong') },
+    { id: 'task-notify', label: 'Task notify while running', group: 'Task cards', seed, render: () => row('taskNotify') },
+    { id: 'task-notify-goal', label: 'Task notify pointing to a goal', group: 'Task cards', seed, render: () => row('taskNotifyGoal') },
     { id: 'watch-important', label: 'Important watch check', group: 'Task cards', seed, render: () => row('watch') },
     { id: 'question', label: 'Question card', group: 'Questions', seed, render: () => row('question') },
     { id: 'answered', label: 'Answered question', group: 'Questions', seed, render: () => row('answered') },

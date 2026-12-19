@@ -6,6 +6,7 @@ import { runnerSchema } from './runners.ts';
 import { runArtifactKindSchema } from './artifacts.ts';
 import { questionAboutSchema, questionAssetsSchema, questionCardReplaces, questionPreviewSchema, questionPrEndedSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
 import { taskStateSchema } from './task-state.ts';
+import { taskNotifyKindSchema } from './dispatch.ts';
 import { forYouActionContextSchema } from './for-you-history.ts';
 import { githubMergeMethodSchema, githubMergeOutcomeSchema } from './github.ts';
 
@@ -901,6 +902,19 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
       /** The task's title when it reported: a goal chat's chip names it (item-f3b833). */
       title: z.string().max(200).optional(),
       /** On a main-chat pointer only: the goal whose chat holds the card (item-f3b833). */
+      goal: z.object({ id: splitGoalId, title: z.string().max(160) }).optional(),
+    }).optional(),
+    /** Posted by the server when a followed task that is still running notifies (`cez task notify`). */
+    taskNotify: z.object({
+      projectId: z.string(),
+      runId: z.string(),
+      kind: taskNotifyKindSchema,
+      pr: z.number().int().positive().optional(),
+      head: z.string().optional(),
+      note: z.string().max(500).optional(),
+      /** Set when the run is a dispatched child: the followed root it belongs to. */
+      rootRunId: z.string().optional(),
+      /** On a main-chat pointer only: the goal whose chat holds the card. */
       goal: z.object({ id: splitGoalId, title: z.string().max(160) }).optional(),
     }).optional(),
   }),

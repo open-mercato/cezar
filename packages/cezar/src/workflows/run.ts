@@ -190,7 +190,7 @@ import {
   sweepAgentTmpDirs,
 } from '../runs/agent-tmpdir.ts';
 import { extractTaskRefs, refineTaskRefs, titleRefNumber } from '../runs/task-refs.ts';
-import { parseTaskMarkers, stripTaskMarkers } from '../runs/task-markers.ts';
+import { parseNotifyMarkers, parseTaskMarkers, stripTaskMarkers } from '../runs/task-markers.ts';
 import { mergeRoutineFollowUps, readRoutineFollowUps, routineFollowUpInstructions } from '../managers/routine-follow-up.ts';
 import { autoNamingActive, generateRunName, liveTitleUpdatesEnabled, NAMER_TIMEOUT_MS, postValidateTitle } from '../runs/auto-name.ts';
 import { assessedWithoutChanges, diffHasChanges, reviewGateEnabled } from '../runs/review-gate.ts';
@@ -433,7 +433,7 @@ const MONITORING_MARKER_RE = /CEZ:MONITORING\s*$/;
  * on purpose: a mistyped reference line is still the agent talking protocol, and the
  * failure it must not cause is burying the turn-end marker behind it.
  */
-const TRAILING_TASK_MARKER_LINES_RE = /(?:(?:^|\n)[ \t]*CEZ:(?:PR|ISSUE|TITLE)=[^\n]*)+$/;
+const TRAILING_TASK_MARKER_LINES_RE = /(?:(?:^|\n)[ \t]*CEZ:(?:(?:PR|ISSUE|TITLE)=|NOTIFY[ \t])[^\n]*)+$/;
 /**
  * The text a turn-end marker is matched against: the accumulated turn text with
  * trailing whitespace and trailing task-reference lines removed.
@@ -11516,6 +11516,9 @@ export class RunManager {
    */
   private applyTurnMarkers(runId: string, run: RunRecord, turnText: string): void {
     const markers = parseTaskMarkers(turnText);
+    // `CEZ:NOTIFY {…}`: the turn-end twin of `cez task notify`, through the same store event.
+    // Gated like `POST /runs/:id/notify`, so CEZ_DISPATCH=0 turns both off.
+    if (this.dispatchEnabled()) for (const notify of parseNotifyMarkers(turnText)) this.store.notifyManager(runId, notify);
     if (markers.pr !== undefined || markers.issue !== undefined) {
       this.store.applyMarkerRefs(runId, { pr: markers.pr, issue: markers.issue });
     }

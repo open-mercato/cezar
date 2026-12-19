@@ -101,6 +101,8 @@ const stateSchema = z
       created: z.boolean().optional(),
       /** When its recent follow-up turns were owed: bounds a manager↔task ping-pong. */
       turns: z.array(z.string()).optional(),
+      /** When its recent `cez task notify` turns were owed: a separate bound, so notifies never eat a settle's turn. */
+      notifyTurns: z.array(z.string()).optional(),
     })).catch({}),
     /** Tasks it created, `<projectId>/<runId>` → when: kept past an unfollow (the Tasks table's manager facet). */
     created: z.record(z.string(), z.string()).catch({}),

@@ -374,7 +374,7 @@ function textForLegacyMatch(text: string): string {
   if (!trailing.includes('CEZ:')) return trailing
   return trailing
     .split('\n')
-    .filter((line) => !/^CEZ:(?:PR=\d+|ISSUE=\d+|TITLE=.+)\s*$/.test(line))
+    .filter((line) => !/^CEZ:(?:PR=\d+|ISSUE=\d+|TITLE=.+|NOTIFY \{.*\})\s*$/.test(line))
     .join('\n')
 }
 

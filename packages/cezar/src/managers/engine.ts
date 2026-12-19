@@ -1,6 +1,6 @@
 import { deriveTaskState, localTimeZone } from '@open-mercato/cezar-contract';
 import { jobIsScheduled, jobScheduleIssue, scheduledJobBase, scheduledJobDueAt, scheduledJobRunsBetween, stampScheduledSince } from './job-schedule.ts';
-import type { GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeState, GithubPrMergeStateResponse, ManagerResolveConflicts, ManagerResolveConflictsInput, ManagerResolveConflictsResponse } from '@open-mercato/cezar-contract';
+import type { TaskNotifyInput, TaskNotifyKind, GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeState, GithubPrMergeStateResponse, ManagerResolveConflicts, ManagerResolveConflictsInput, ManagerResolveConflictsResponse } from '@open-mercato/cezar-contract';
 import type { ForgeMergeResult } from '../server/forge/types.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
@@ -369,10 +369,14 @@ const PENDING_FOLLOWUP_LIMIT = 20;
 /** Enough for a task's questions and its summary; the card keeps the whole message. */
 const FOLLOWUP_EXCERPT_LIMIT = 4_000;
 const FINAL_MESSAGE_MARK = '\nIts final message:\n';
-const followupHeadline = (entry: string): string => entry.split(FINAL_MESSAGE_MARK)[0] ?? entry;
+/** A still-running task's `cez task notify --note`: fenced like a final message, labelled as what it is. */
+const NOTE_MARK = '\nIts note:\n';
+const followupHeadline = (entry: string): string => entry.split(FINAL_MESSAGE_MARK)[0]!.split(NOTE_MARK)[0] ?? entry;
 /** At most this many events owed a follow-up turn per followed task per window; past it, cards and notes only. */
 const FOLLOWUP_TURNS_PER_TASK = 5;
 const FOLLOWUP_TURN_WINDOW_MS = 60 * 60_000;
+/** At most this many `cez task notify` cards (and turns) per followed task per window; past it they are dropped. */
+const NOTIFY_TURNS_PER_TASK = 12;
 /** A follow-up another cockpit's long turn kept waiting tries again this much later. */
 const FOLLOWUP_LEASE_RETRY_MS = 60_000;
 
@@ -433,6 +437,14 @@ const withoutHeard = (pending: PendingFollowup[], heard: PendingFollowup[]): Pen
 };
 
 const followKey = (projectId: string, runId: string): string => `${projectId}/${runId}`;
+
+/** A `cez task notify` card's bold line, per kind. */
+const TASK_NOTIFY_LINE: Record<TaskNotifyKind, string> = {
+  'ready-for-merge': 'Ready for merge',
+  'conflict-free': 'Conflict-free',
+  'ci-green': 'CI green',
+  'needs-decision': 'Needs a decision',
+};
 
 function withCreated(created: ManagerState['created'], key: string, at: string): ManagerState['created'] {
   const kept = Object.entries(created).filter(([other]) => other !== key)
@@ -3650,6 +3662,98 @@ export class ManagerEngine {
     }));
     this.scheduleFollowup(id);
     return true;
+  }
+
+  /**
+   * A followed task that is still running notified (`cez task notify`, `CEZ:NOTIFY`): a status card in its
+   * goal's chat (else the main chat) at once, then one coalesced follow-up turn, so a promise that waits on an
+   * intermediate report is kept. The head SHA rides along so the turn can tell a stale report.
+   */
+  taskNotified(projectId: string, run: RunRecord, input: TaskNotifyInput, getRun: (runId: string) => RunRecord | undefined = () => undefined): void {
+    if (this.disposed || trialMode()) return;
+    const rootId = run.dispatch?.parentRunId ? run.dispatch.rootRunId : run.id;
+    for (const manager of this.deps.store.list()) {
+      if (!connectedTo(manager, projectId)) continue;
+      const { follows } = this.deps.store.state(manager.id);
+      const key = follows[followKey(projectId, run.id)] ? followKey(projectId, run.id) : rootId !== run.id && follows[followKey(projectId, rootId)] ? followKey(projectId, rootId) : undefined;
+      if (!key) continue;
+      try {
+        this.postTaskNotify(manager, projectId, run, input, key, rootId !== run.id ? getRun(rootId) ?? { id: rootId } : undefined);
+      } catch (error) {
+        console.warn(`[cezar] manager ${manager.id} task notify: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  private postTaskNotify(manager: Manager, projectId: string, run: RunRecord, input: TaskNotifyInput, follow: string, root?: Pick<RunRecord, 'id'> & Partial<RunRecord>): void {
+    const { store } = this.deps;
+    const id = manager.id;
+    // The same report at the same head is one card; without a head every notify is news.
+    const ledger = `notify:${projectId}/${run.id}:${input.kind}:${input.pr ?? ''}:${input.head ? input.head.toLowerCase() : `@${this.now()}`}`;
+    const messageId = `task-notify:${ledger.slice('notify:'.length)}`.slice(0, 200);
+    const goalId = this.goalOfTask(id, projectId, [run.id, run.dispatch?.parentRunId, root?.id].filter((runId): runId is string => runId !== undefined));
+    const goal = goalId ? this.deps.goalsStore?.get(id, goalId) : undefined;
+    if (store.message(id, messageId) || (goal && this.deps.goalsStore?.message(id, goal.id, messageId))) return;
+    // The cap bounds cards and turns alike: a looping agent must not flood the chat or the OS alerts.
+    const now = this.now();
+    const recent = (store.state(id).follows[follow]?.notifyTurns ?? []).filter((at) => now - msOf(at) < FOLLOWUP_TURN_WINDOW_MS);
+    if (recent.length >= NOTIFY_TURNS_PER_TASK) return;
+    store.updateState(id, (current) => ({
+      ...current,
+      follows: current.follows[follow] ? { ...current.follows, [follow]: { ...current.follows[follow], notifyTurns: [...recent, this.iso()] } } : current.follows,
+    }));
+    const title = run.titleSummary ?? run.title;
+    const card = `[[task:${projectId}/${run.id}]]`;
+    const pr = input.pr !== undefined ? `PR #${input.pr}` : undefined;
+    const head = input.head ? `head ${input.head}` : undefined;
+    const subject = [pr, head].filter(Boolean).join(' at ');
+    const note = input.note ? firstLine(input.note, REPORT_REASON_LIMIT) : undefined;
+    const state = `${TASK_NOTIFY_LINE[input.kind]}${subject ? `: ${subject}` : ''}${note ? ` — ${note}` : ''}`;
+    const text = `${card}\n\n**${state}** (still running)`;
+    const important = input.kind === 'needs-decision';
+    // The task's note stays on the card: a headline reaches the OS verbatim and notes reach prompts unfenced.
+    const headline = important ? `${title}: ${TASK_NOTIFY_LINE[input.kind].toLowerCase()}`.slice(0, HEADLINE_LIMIT) : undefined;
+    const taskNotify = {
+      projectId, runId: run.id, kind: input.kind,
+      ...(input.pr !== undefined ? { pr: input.pr } : {}), ...(input.head ? { head: input.head } : {}), ...(input.note ? { note: input.note } : {}),
+      ...(root ? { rootRunId: root.id } : {}),
+    };
+    if (goal && this.deps.goalsStore) {
+      this.publishGoal(id, goal.id, {
+        id: messageId, seq: this.deps.goalsStore.nextSeq(id, goal.id), at: this.iso(), kind: 'assistant', turn: 'watch', text,
+        streaming: false, commands: [], taskNotify, ...(headline ? { important: true, headline } : {}),
+      }, true);
+      // As `postTaskEvent`: only the main chat raises the OS and phone alert, so an important notify points there.
+      if (headline) {
+        this.postDirect(id, {
+          messageId,
+          turn: 'watch',
+          text: `"${title}" ${TASK_NOTIFY_LINE[input.kind].toLowerCase()}: the update is in the goal chat "${goal.title}".`,
+          headline,
+          fields: { taskNotify: { ...taskNotify, goal: { id: goal.id, title: goal.title.slice(0, 160) } } },
+          attentionKeys: [],
+        });
+      } else {
+        this.emitChange(id);
+      }
+    } else {
+      this.postDirect(id, { messageId, turn: 'watch', text, ...(headline ? { headline } : {}), fields: { taskNotify }, attentionKeys: [] });
+    }
+    const under = root ? ` (dispatched under "${root.titleSummary ?? root.title ?? root.id}")` : '';
+    const stale = input.head && input.pr !== undefined
+      ? ` Before acting, check PR #${input.pr}'s head is still ${input.head}: if it moved, the report is stale.`
+      : '';
+    // cezar's own words; the task's note joins only the queued follow-up, behind the fence (`NOTE_MARK`).
+    const line = `${card} "${title}"${under} is still running and notified: ${input.kind}${subject ? ` for ${subject}` : ''}.${stale}${note ? ' It left a note on the card.' : ''}`;
+    if (manager.followUp === false || this.inactive(id)) {
+      this.addNote(id, `Task notify, posted to the chat by cezar: ${line}`);
+      return;
+    }
+    store.updateState(id, (current) => ({
+      ...current,
+      followups: [...current.followups.filter((entry) => entry.ledger !== ledger), { ledger, line: note ? `${line}${NOTE_MARK}${note}` : line, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
+    }));
+    this.scheduleFollowup(id);
   }
 
   /** Coalesced: a burst of events, or a tree settling, is one turn. The queue keeps it behind a chat. */
