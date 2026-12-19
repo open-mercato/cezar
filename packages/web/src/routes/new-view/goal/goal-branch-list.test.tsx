@@ -600,6 +600,20 @@ describe('the Closed group (panel variant A)', () => {
     expect(line.querySelector('[data-slot="goal-branch-earlier-pr"]')!.textContent).toContain('7')
   })
 
+  it('a wait from before the merge (or with no end recorded) folds into Closed; one that starts after the merge stays open', () => {
+    const statuses = new Map([['alpha#7', 'merged']] as const)
+    const waiting = { branch: 'fix/resumed', hasBranchChanges: true, status: 'review', taskState: 'waiting_on_you', prNumber: 7, prStatus: 'merged' } as const
+    const stale = task('stale', { ...waiting, finishedAt: at(5), prEndedAt: at(6) })
+    const unrecorded = task('unrecorded', { ...waiting, finishedAt: at(5) })
+    const asking = task('asking', { ...waiting, finishedAt: at(8), prEndedAt: at(6) })
+    expect(isClosedBranch(groupGoalBranches([stale])[0]!, statuses)).toBe(true)
+    expect(isClosedBranch(groupGoalBranches([unrecorded])[0]!, statuses)).toBe(true)
+    expect(isClosedBranch(groupGoalBranches([asking])[0]!, statuses)).toBe(false)
+    renderList([asking], undefined, { prStatuses: new Map(statuses) })
+    expect(document.querySelector('[data-slot="goal-branch-ref"]')!.textContent).toBe('fix/resumed')
+    expect(document.querySelector('[data-slot="goal-branch-earlier-pr"]')!.textContent).toContain('7')
+  })
+
   it('folds into Closed again once the continued work settles', () => {
     const settled = task('again', { branch: 'fix/resumed', hasBranchChanges: true, status: 'done', taskState: 'done', prNumber: 7, lastActivityAt: at(9) })
     expect(isClosedBranch(groupGoalBranches([settled])[0]!, new Map([['alpha#7', 'merged']]))).toBe(true)

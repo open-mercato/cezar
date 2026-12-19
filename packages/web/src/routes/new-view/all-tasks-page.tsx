@@ -604,7 +604,7 @@ function TaskPeek({ run, phone, goalById, projectNames, parentTitle, actions, on
     ...(agent ? [['Agent', agent] as [string, React.ReactNode]] : []),
     ...(shown.branch ? [['Branch', <span className="font-mono">{shown.branch}</span>] as [string, React.ReactNode]] : []),
     ...(prs.length > 1
-      ? [['Pull requests', <span data-slot="all-tasks-peek-prs" className="flex flex-wrap gap-1">{prs.map((pr) => <TaskReferenceChip key={pr.number} run={shown} reference={pr} projectId={shown.projectId} />)}</span>] as [string, React.ReactNode]]
+      ? [['Pull requests', <span data-slot="all-tasks-peek-prs" className="flex flex-wrap gap-1">{prs.map((pr) => <TaskReferenceChip key={pr.url ?? pr.number} run={shown} reference={pr} projectId={shown.projectId} />)}</span>] as [string, React.ReactNode]]
       : reference ? [[reference.kind === 'PR' ? 'Pull request' : 'Issue', <TaskReferenceChip run={shown} reference={reference} projectId={shown.projectId} />] as [string, React.ReactNode]] : []),
     ...(parentTitle ? [['Dispatched by', parentTitle] as [string, React.ReactNode]] : []),
   ]

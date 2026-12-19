@@ -491,6 +491,39 @@ describe('a goal task names its live pull request', () => {
     } as Partial<RunRecord>);
     expect(resolveGoalTasks(goal, new Map([['p1', new Map([['lead', lead]])]]))[0]).toMatchObject({ prNumber: 2616 });
   });
+
+  it('a lead that opened a second PR after its first merged keeps the first as earlierPrs; its dispatched child gets none', () => {
+    const goal = {
+      id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', routineRefs: [],
+      taskRefs: [
+        { projectId: 'p1', runId: 'lead', linkedAt: '2026-12-01T00:00:00.000Z' },
+        { projectId: 'p1', runId: 'child', linkedAt: '2026-12-02T00:00:00.000Z' },
+      ],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+    } satisfies Goal;
+    const lead = makeRun({
+      id: 'lead',
+      prRefs: [
+        { number: 31, url: 'https://github.com/o/r/pull/31', origin: 'created', at: '2026-12-01T00:00:00.000Z' },
+        { number: 35, url: 'https://github.com/o/r/pull/35', origin: 'created', at: '2026-12-02T00:00:00.000Z' },
+      ],
+      prEnded: { number: 31, state: 'merged', at: '2026-12-01T01:00:00.000Z' },
+    } as Partial<RunRecord>);
+    const child = makeRun({
+      id: 'child',
+      dispatch: { parentRunId: 'lead' },
+      prRefs: [
+        { number: 33, url: 'https://github.com/o/r/pull/33', origin: 'created', at: '2026-12-01T12:00:00.000Z' },
+        { number: 34, url: 'https://github.com/o/r/pull/34', origin: 'created', at: '2026-12-02T12:00:00.000Z' },
+      ],
+    } as Partial<RunRecord>);
+    const tasks = resolveGoalTasks(goal, new Map([['p1', new Map([['lead', lead], ['child', child]])]]));
+    const leadEntry = tasks.find((task) => task.runId === 'lead')!;
+    const childEntry = tasks.find((task) => task.runId === 'child')!;
+    expect(leadEntry).toMatchObject({ prNumber: 35, earlierPrs: [{ number: 31, url: 'https://github.com/o/r/pull/31', status: 'merged' }] });
+    expect(childEntry.leadRunId).toBe('lead');
+    expect(childEntry.earlierPrs).toBeUndefined();
+  });
 });
 
 describe('a goal\'s tasks', () => {

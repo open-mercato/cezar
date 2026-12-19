@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 
 import { ReferenceChip } from '@/components/reference-chip'
-import { groupGoalBranches, type GoalBranchRow, type ReferenceStatus } from '@open-mercato/cezar-api-client'
+import { groupGoalBranches, liveAfterPrEnd, type GoalBranchRow, type ReferenceStatus } from '@open-mercato/cezar-api-client'
 import { TASK_STATE_META } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 
@@ -48,8 +48,8 @@ export function openGoalBranches(tasks: readonly GoalTask[], prStatuses: Readonl
   return names
 }
 
-/** The row's own task is working or waiting again, e.g. continued after its PR merged. */
-const isLiveRow = (row: GoalBranchRow) => !row.task.archived && LIVE_STATES.has(row.task.taskState)
+/** The row's own task works again after its PR ended (the chat chip reads the same rule). */
+const isLiveRow = (row: GoalBranchRow) => liveAfterPrEnd(row.task)
 
 /**
  * A row's work is over (merged/closed PR, or landed without a PR): it folds into Closed. A task

@@ -1,7 +1,7 @@
 import { EyeIcon, GitBranchIcon, GitMergeIcon } from 'lucide-react'
 import { createContext, Fragment, useContext, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
+import { liveAfterPrEnd, type ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { useReferenceStatus } from '@/components/reference-status'
 import { cn } from '@/lib/utils'
@@ -187,9 +187,8 @@ export function branchChipState(chip: Pick<BranchChip, 'kind' | 'task' | 'movedT
     if (chip.kind === 'branch' && task.hasWorktree === true) return { word: 'Ready', tone: 'muted' }
     return { word: 'No changes', tone: 'muted' }
   }
-  // Continued after its PR ended: the running work speaks, not the old PR. A wait the merge
-  // overtook still reads Merged (the server settles it as done).
-  const live = task.taskState === 'in_progress' || task.taskState === 'queued'
+  // Continued after its PR ended: the live work speaks, not the old PR (the panel's rule).
+  const live = liveAfterPrEnd(task)
   if (status === 'merged' && !live) return { word: 'Merged', tone: 'merged' }
   if (status === 'closed' && !live) return { word: 'Closed', tone: 'muted' }
   if (pr.conflicting) return { word: 'Conflicts', tone: 'need' }

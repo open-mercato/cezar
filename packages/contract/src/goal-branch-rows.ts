@@ -46,7 +46,20 @@ export function branchNeed(task: Task, pr: { status?: Task['prStatus'] | undefin
   return task.hasBranchChanges === true && (task.status === 'review' || task.status === 'done') ? 'create-pr' : undefined;
 }
 
-const byNewest = (a: Task, b: Task) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt);
+/**
+ * The task works again after its own PR ended: queued or running, or a wait that began after the
+ * PR's end (a continuation asking something). A wait from before the end is stale, or the end is
+ * not recorded yet: the PR speaks. Shared by the goal panel and the chat chips.
+ */
+export function liveAfterPrEnd(task: Pick<Task, 'taskState' | 'archived' | 'prEndedAt' | 'awaitingAnswerSince' | 'finishedAt'>): boolean {
+  if (task.archived) return false;
+  if (task.taskState === 'queued' || task.taskState === 'in_progress') return true;
+  if (task.taskState !== 'waiting_on_you' || !task.prEndedAt) return false;
+  const since = Date.parse(task.awaitingAnswerSince ?? task.finishedAt ?? '');
+  return Number.isFinite(since) && since > Date.parse(task.prEndedAt);
+}
+
+const byNewest =(a: Task, b: Task) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt);
 
 function pickBranchMain<T extends Task>(candidates: readonly T[]): T | undefined {
   return (

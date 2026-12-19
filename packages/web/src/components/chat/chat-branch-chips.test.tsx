@@ -79,6 +79,14 @@ describe('branchChipIndex (R1)', () => {
     expect(chipPrs({ prNumber: 6 })).toEqual([])
   })
 
+  it('a wait from before the merge reads Merged; a wait that starts after it reads Needs you (the panel rule)', () => {
+    const waiting: Partial<GoalTaskEntry> = { branch: 'cez/a', hasBranchChanges: true, status: 'review', taskState: 'waiting_on_you', prNumber: 4, prStatus: 'merged', fromMessageIds: ['m1'] }
+    const chipOf = (extra: Partial<GoalTaskEntry>) => branchChipIndex([task('a', { ...waiting, ...extra })], scope).get('m1')![0]!
+    expect(branchChipState(chipOf({ finishedAt: at(5), prEndedAt: at(6) }), { status: 'merged' }).word).toBe('Merged')
+    expect(branchChipState(chipOf({ finishedAt: at(5) }), { status: 'merged' }).word).toBe('Merged')
+    expect(branchChipState(chipOf({ finishedAt: at(8), prEndedAt: at(6) }), { status: 'merged' }).word).toBe('Needs you')
+  })
+
   it('several branches from one message: one chip each; tasks sharing a branch make one', () => {
     const index = branchChipIndex([
       task('a', { branch: 'cez/a', hasBranchChanges: true, fromMessageIds: ['m1'], createdAt: at(1) }),
