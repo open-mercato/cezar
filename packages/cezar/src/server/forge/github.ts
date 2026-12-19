@@ -1680,7 +1680,8 @@ const prWatchSchema = z.object({
 const prEndStateSchema = z.object({
   state: z.enum(['OPEN', 'MERGED', 'CLOSED']),
   headRefName: z.string(),
-  headRefOid: z.string(),
+  // Passed to `git fetch` as an argument, so only a full sha may pass.
+  headRefOid: z.string().regex(/^[0-9a-f]{40}$/i),
 });
 export type PrEndState = z.infer<typeof prEndStateSchema>;
 

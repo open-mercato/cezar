@@ -56,6 +56,7 @@ describe('Continue after the task PR merged', { timeout: 30_000 }, () => {
   beforeEach(() => {
     delete process.env.CEZ_DRY_RUN;
     captured.specs.length = 0;
+    lookups = 0;
     root = mkdtempSync(join(tmpdir(), 'cez-continue-refork-'));
     const origin = join(root, 'origin.git');
     git(root, 'init', '-q', '--bare', '-b', 'main', origin);
@@ -80,7 +81,7 @@ describe('Continue after the task PR merged', { timeout: 30_000 }, () => {
   });
 
   /** A settled task with a resumable session, its own worktree and an opened PR #7. */
-  function settledTask(): { id: string; worktree: string } {
+  function settledTask(extra: Parameters<RunStore['updateRun']>[1] = {}): { id: string; worktree: string } {
     const record = store.createRun({
       title: 't', workflow: 'legacy', task: 'do the thing', runner: 'claude',
       steps: [{ id: 'work', name: 'work', kind: 'agent' as const }],
@@ -93,6 +94,8 @@ describe('Continue after the task PR merged', { timeout: 30_000 }, () => {
     store.updateRun(record.id, {
       status: 'review', finishedAt: new Date().toISOString(),
       worktreePath: worktree, branch: BRANCH, baseBranch: 'origin/main', pullRequestUrl: PR_URL,
+      diffStat: { adds: 1, dels: 0, files: 1 },
+      ...extra,
     });
     store.updateStep(record.id, 'work', { status: 'done', sessionId: 'sess-1', backend: 'claude' });
     return { id: record.id, worktree };
@@ -108,8 +111,11 @@ describe('Continue after the task PR merged', { timeout: 30_000 }, () => {
     return git(other, 'rev-parse', 'HEAD');
   }
 
-  const lookup = (state: 'OPEN' | 'MERGED'): PrEndLookup => async (_cwd, number) =>
-    number === 7 ? { state, headRefName: BRANCH, headRefOid: prHead } : null;
+  let lookups = 0;
+  const lookup = (state: 'OPEN' | 'MERGED' | 'CLOSED'): PrEndLookup => async (_cwd, number) => {
+    lookups++;
+    return number === 7 ? { state, headRefName: BRANCH, headRefOid: prHead } : null;
+  };
 
   async function settled(id: string): Promise<void> {
     await expect.poll(() => store.getRun(id)?.status, { timeout: 15_000 })
@@ -134,7 +140,11 @@ describe('Continue after the task PR merged', { timeout: 30_000 }, () => {
 
     const run = store.getRun(id)!;
     expect(run.branch).toBe(`${BRANCH}-followup`);
+    expect(run.baseBranch).toBe('origin/main');
+    expect(run.diffStat).toBeUndefined();
     expect(run.pullRequestUrl).toBeUndefined();
+    expect(store.readEvents(id).some((event) => event.type === 'note'
+      && String(event.message).startsWith(`PR #7 merged — continuing on a fresh branch ${BRANCH}-followup off origin/main`))).toBe(true);
     expect(run.prRefs?.some((ref) => ref.number === 7 && ref.origin === 'created')).toBe(true);
     await settled(id);
   });
@@ -167,5 +177,62 @@ describe('Continue after the task PR merged', { timeout: 30_000 }, () => {
     expect(store.getRun(id)?.branch).toBe(BRANCH);
     // The session survives, so a later Continue still resumes it.
     expect(store.getRun(id)?.steps.some((step) => step.sessionId === 'sess-1')).toBe(true);
+  });
+
+  it('closed, unmerged PR: the task keeps its branch', async () => {
+    const { id, worktree } = settledTask();
+    manager!.prEndLookup = lookup('CLOSED');
+
+    expect(manager!.continueRun(id, { text: 'one more fix' })).toEqual({ ok: true });
+    await expect.poll(() => captured.specs.length, { timeout: 15_000 }).toBe(1);
+    expect(captured.specs[0]!.userPrompt).toBe('one more fix');
+    expect(git(worktree, 'symbolic-ref', '--short', 'HEAD')).toBe(BRANCH);
+    expect(store.getRun(id)?.pullRequestUrl).toBe(PR_URL);
+    await settled(id);
+  });
+
+  const skips: Array<[string, Parameters<RunStore['updateRun']>[1]]> = [
+    ['a dispatched child', { dispatch: { rootRunId: 'root-run', parentRunId: 'root-run' } }],
+    // Defensive guard, not a real path today: `startRun` never makes a worktree task read-only.
+    ['a read-only task', { readOnly: true }],
+    ['a PR-checkout workflow', { workflowDef: { name: 'review-pr', source: 'built-in', steps: [{ id: 'work', name: 'work', prompt: '{{task}}' }] } }],
+  ];
+  it.each(skips)('merged PR on %s: never looked up, branch unchanged', async (_label, extra) => {
+    const { id, worktree } = settledTask(extra);
+    squashMergeOnRemote();
+    manager!.prEndLookup = lookup('MERGED');
+
+    expect(manager!.continueRun(id, { text: 'one more fix' })).toEqual({ ok: true });
+    // The Continue step has run (or failed) past the refork point before anything is asserted.
+    await expect.poll(() => store.getRun(id)?.steps.find((step) => step.id === 'continue-1')?.status, { timeout: 15_000 })
+      .toSatisfy((status) => ['done', 'failed', 'waiting'].includes(String(status)));
+    await settled(id);
+    expect(lookups).toBe(0);
+    expect(git(worktree, 'symbolic-ref', '--short', 'HEAD')).toBe(BRANCH);
+    expect(store.getRun(id)?.branch).toBe(BRANCH);
+  });
+
+  it('merged PR on an in-place task: never looked up, the repository stays on its branch', async () => {
+    const record = store.createRun({
+      title: 't', workflow: 'legacy', task: 'do the thing', runner: 'claude',
+      steps: [{ id: 'work', name: 'work', kind: 'agent' as const }],
+    });
+    git(repoRoot, 'checkout', '-q', '-b', BRANCH);
+    prHead = commit(repoRoot, 'feature.txt', 'feature\n');
+    git(repoRoot, 'push', '-q', 'origin', BRANCH);
+    squashMergeOnRemote();
+    store.updateRun(record.id, {
+      status: 'review', finishedAt: new Date().toISOString(), worktree: false,
+      branch: BRANCH, baseBranch: git(repoRoot, 'rev-parse', 'main'), pullRequestUrl: PR_URL,
+    });
+    store.updateStep(record.id, 'work', { status: 'done', sessionId: 'sess-1', backend: 'claude' });
+    manager!.prEndLookup = lookup('MERGED');
+
+    expect(manager!.continueRun(record.id, { text: 'one more fix' })).toEqual({ ok: true });
+    await expect.poll(() => captured.specs.length, { timeout: 15_000 }).toBe(1);
+    expect(captured.specs[0]!.cwd).toBe(repoRoot);
+    expect(lookups).toBe(0);
+    expect(git(repoRoot, 'symbolic-ref', '--short', 'HEAD')).toBe(BRANCH);
+    await settled(record.id);
   });
 });
