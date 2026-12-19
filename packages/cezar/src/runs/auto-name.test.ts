@@ -70,9 +70,13 @@ describe('crossCheckRefs', () => {
     expect(crossCheckRefs({ pr: 437 }, 'review pr 437', { prNumber: 437 })).toEqual({ prNumber: 437 });
   });
 
-  it('accepts a model classification of an ambiguous number', () => {
-    expect(crossCheckRefs({ pr: 469 }, '469', { ambiguousNumber: 469 })).toEqual({ prNumber: 469 });
-    expect(crossCheckRefs({ issue: 469 }, '469', { ambiguousNumber: 469 })).toEqual({ issueNumber: 469 });
+  it('never takes the kind of an ambiguous number from the model (#2587)', () => {
+    // The text says only `#671`, so the model's pr/issue is a guess; the forge decides the kind.
+    expect(crossCheckRefs({ pr: 469 }, '469', { ambiguousNumber: 469 })).toEqual({});
+    expect(crossCheckRefs({ issue: 469 }, '469', { ambiguousNumber: 469 })).toEqual({});
+    expect(crossCheckRefs({ issue: 671 }, '#671', { ambiguousNumber: 671 })).toEqual({});
+    // The regex layer's own explicit kind still carries through beside it.
+    expect(crossCheckRefs({ issue: 671 }, 'see #671 for pr 12', { prNumber: 12, ambiguousNumber: 671 })).toEqual({ prNumber: 12 });
   });
 
   it('rejects hallucinated numbers not present in the task', () => {
