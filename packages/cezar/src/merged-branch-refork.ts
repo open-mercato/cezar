@@ -28,6 +28,8 @@ export type ReforkOutcome =
     prNumber?: number;
     /** Commits made on the old branch after the PR's merged head, replayed onto the new one. */
     carried: number;
+    /** The old branch diverged from the merged head (e.g. rebased), so its own commits stayed on it. */
+    leftBehind?: true;
   };
 
 type ReforkRun = Pick<RunRecord, 'branch' | 'baseBranch' | 'prRefs' | 'pullRequestUrl' | 'markerRefs'>;
@@ -62,11 +64,21 @@ export async function followupBranchName(cwd: string, branch: string): Promise<s
   return null;
 }
 
-/** The commit the branch was created at, from its reflog; undefined when git kept no reflog. */
-async function branchCreatedAt(cwd: string, branch: string): Promise<string | undefined> {
-  const log = await git(cwd, ['reflog', 'show', '--format=%H', `refs/heads/${branch}`]);
+/**
+ * Whether the branch's reflog shows a commit made on it that `tip` still holds; undefined when git
+ * kept no reflog. A branch only fast-forwarded to the base (merge/pull) has none.
+ */
+async function branchHasOwnCommits(cwd: string, branch: string, tip: string): Promise<boolean | undefined> {
+  const log = await git(cwd, ['reflog', 'show', '--format=%H %gs', `refs/heads/${branch}`]);
   if (!log.ok) return undefined;
-  return log.stdout.trim().split('\n').filter(Boolean).at(-1);
+  const entries = log.stdout.trim().split('\n').filter(Boolean);
+  if (!entries.length) return undefined;
+  for (const entry of entries) {
+    const [sha, ...subject] = entry.split(' ');
+    if (!sha || !/^(commit|cherry-pick|revert)\b/.test(subject.join(' '))) continue;
+    if (await isAncestor(cwd, sha, tip)) return true;
+  }
+  return false;
 }
 
 export async function reforkMergedBranch(input: {
@@ -101,17 +113,21 @@ export async function reforkMergedBranch(input: {
 
   let why: 'merged' | 'closed' | 'contained';
   let carryFrom: string | undefined;
+  let leftBehind = false;
   if (ownPr) {
     why = ownPr.state === 'MERGED' ? 'merged' : 'closed';
     // Commits after the merged head are follow-up work the merge did not take: replay them.
     // A closed PR's work never reached the base, so its branch is kept as it is instead.
-    if (why === 'merged' && ownPr.headRefOid !== tip && await isAncestor(worktree, ownPr.headRefOid, tip)) carryFrom = ownPr.headRefOid;
+    if (why === 'merged' && ownPr.headRefOid !== tip) {
+      if (await isAncestor(worktree, ownPr.headRefOid, tip)) carryFrom = ownPr.headRefOid;
+      else leftBehind = !(await isAncestor(worktree, tip, baseTip));
+    }
   } else {
     // No PR answer: only a branch whose own commits all reached the base counts as merged. A
-    // branch that never moved from its fork point is fresh work, not merged work.
+    // branch with no commits of its own (never moved, or only fast-forwarded) is fresh work.
     if (!(await isAncestor(worktree, tip, baseTip))) return { kind: 'keep' };
-    const created = await branchCreatedAt(worktree, branch);
-    if (created ? created === tip : prNumber === undefined) return { kind: 'keep' };
+    const own = await branchHasOwnCommits(worktree, branch, tip);
+    if (own === undefined ? prNumber === undefined : !own) return { kind: 'keep' };
     why = 'contained';
   }
 
@@ -120,6 +136,12 @@ export async function reforkMergedBranch(input: {
       kind: 'blocked',
       message: `${prNumber !== undefined && why !== 'contained' ? `PR #${prNumber} is ${why}` : `branch ${branch} is already in ${baseRef}`}, `
         + `but the worktree has uncommitted changes, so it was not moved to a fresh branch. Commit or remove them in ${worktree}, then continue again.`,
+    };
+  }
+  if (carryFrom && Number((await git(worktree, ['rev-list', '--merges', '--count', `${carryFrom}..${tip}`])).stdout.trim()) > 0) {
+    return {
+      kind: 'blocked',
+      message: `PR #${prNumber} is ${why}, and the commits made on ${branch} after it include a merge commit, which cezar does not replay; the task stays on ${branch}. Rebase them onto ${baseRef} by hand, then continue again.`,
     };
   }
   const to = await followupBranchName(worktree, branch);
@@ -131,7 +153,7 @@ export async function reforkMergedBranch(input: {
   if (carryFrom) {
     const list = await git(worktree, ['rev-list', '--count', `${carryFrom}..${tip}`]);
     carried = Number(list.stdout.trim()) || 0;
-    const pick = await git(worktree, ['cherry-pick', '--allow-empty', `${carryFrom}..${tip}`]);
+    const pick = await git(worktree, ['cherry-pick', '--keep-redundant-commits', `${carryFrom}..${tip}`]);
     if (!pick.ok) {
       // Back out completely: the old branch still holds everything, untouched.
       await git(worktree, ['cherry-pick', '--abort']);
@@ -143,7 +165,7 @@ export async function reforkMergedBranch(input: {
       };
     }
   }
-  return { kind: 'reforked', from: branch, to, base: baseRef, why, ...(prNumber !== undefined && why !== 'contained' ? { prNumber } : {}), carried };
+  return { kind: 'reforked', from: branch, to, base: baseRef, why, ...(prNumber !== undefined && why !== 'contained' ? { prNumber } : {}), carried, ...(leftBehind ? { leftBehind: true as const } : {}) };
 }
 
 /** What the agent is told at the top of its continue prompt. */
@@ -154,6 +176,7 @@ export function reforkPromptNote(outcome: Extract<ReforkOutcome, { kind: 'refork
       ? `The earlier pull request #${outcome.prNumber} (branch ${outcome.from}) has been merged.`
       : `The earlier pull request #${outcome.prNumber} (branch ${outcome.from}) was closed without merging; its commits stay on ${outcome.from}.`;
   const carried = outcome.carried ? ` The ${outcome.carried} commit(s) made on ${outcome.from} after that pull request were carried over.` : '';
-  return `Note from cezar: ${ended} This task is now on a fresh branch, ${outcome.to}, created from ${outcome.base}.${carried} `
+  const behind = outcome.leftBehind ? ` ${outcome.from} had diverged from the merged pull request, so its commits were not carried over; they stay on ${outcome.from} if any are still needed.` : '';
+  return `Note from cezar: ${ended} This task is now on a fresh branch, ${outcome.to}, created from ${outcome.base}.${carried}${behind} `
     + `${outcome.from} is kept unchanged. Do not push to it or reuse its pull request; open a new pull request from ${outcome.to} if this work needs one.`;
 }

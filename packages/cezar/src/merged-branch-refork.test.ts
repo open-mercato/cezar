@@ -129,6 +129,72 @@ describe('reforkMergedBranch', () => {
       .toMatchObject({ kind: 'reforked', why: 'contained', to: `${BRANCH}-followup` });
   });
 
+  it('without a PR answer, leaves a branch only fast-forwarded to the base alone, even when dirty', async () => {
+    const { task, squashMerge } = fixture();
+    squashMerge();
+    git(task, 'fetch', '-q', 'origin');
+    git(task, 'checkout', '-q', '-b', 'cez/ffonly01', `origin/main~2`);
+    git(task, 'merge', '-q', '--ff-only', 'origin/main');
+    writeFileSync(join(task, 'wip.txt'), 'uncommitted\n');
+    const outcome = await reforkMergedBranch({
+      worktree: task, run: { ...run, branch: 'cez/ffonly01' }, lookupPr: async () => null,
+    });
+    expect(outcome).toEqual({ kind: 'keep' });
+    expect(git(task, 'symbolic-ref', '--short', 'HEAD')).toBe('cez/ffonly01');
+  });
+
+  it('a closed PR moves the task without carrying anything and says its commits stay', async () => {
+    const { task, head } = fixture();
+    const outcome = await reforkMergedBranch({ worktree: task, run, lookupPr: lookup('CLOSED', head) });
+    expect(outcome).toMatchObject({ kind: 'reforked', why: 'closed', prNumber: 7, carried: 0 });
+    expect(git(task, 'rev-parse', BRANCH)).toBe(head);
+    if (outcome.kind !== 'reforked') throw new Error('unreachable');
+    expect(reforkPromptNote(outcome)).toContain('closed without merging; its commits stay on');
+  });
+
+  it('backs out completely when carried commits conflict with the base', async () => {
+    const { task, head, squashMerge } = fixture();
+    squashMerge();
+    const tip = commit(task, 'later.txt', 'conflicting edit\n');
+    const outcome = await reforkMergedBranch({ worktree: task, run, lookupPr: lookup('MERGED', head) });
+    expect(outcome.kind).toBe('blocked');
+    if (outcome.kind === 'blocked') expect(outcome.message).toContain('do not apply cleanly');
+    expect(git(task, 'symbolic-ref', '--short', 'HEAD')).toBe(BRANCH);
+    expect(git(task, 'rev-parse', BRANCH)).toBe(tip);
+    expect(git(task, 'branch', '--list', `${BRANCH}-followup`)).toBe('');
+    expect(git(task, 'status', '--porcelain')).toBe('');
+  });
+
+  it('carries a commit that is already in the base without stopping', async () => {
+    const { task, head, squashMerge } = fixture();
+    squashMerge();
+    commit(task, 'later.txt', 'later\n');
+    const outcome = await reforkMergedBranch({ worktree: task, run, lookupPr: lookup('MERGED', head) });
+    expect(outcome).toMatchObject({ kind: 'reforked', carried: 1 });
+  });
+
+  it('refuses to replay a merge commit and names it', async () => {
+    const { task, head, squashMerge } = fixture();
+    squashMerge();
+    git(task, 'fetch', '-q', 'origin');
+    git(task, 'merge', '-q', '--no-edit', 'origin/main');
+    const outcome = await reforkMergedBranch({ worktree: task, run, lookupPr: lookup('MERGED', head) });
+    expect(outcome.kind).toBe('blocked');
+    if (outcome.kind === 'blocked') expect(outcome.message).toContain('merge commit');
+    expect(git(task, 'symbolic-ref', '--short', 'HEAD')).toBe(BRANCH);
+    expect(git(task, 'branch', '--list', `${BRANCH}-followup`)).toBe('');
+  });
+
+  it('tells the agent when a diverged branch kept commits it did not carry', async () => {
+    const { task, head, squashMerge } = fixture();
+    squashMerge();
+    git(task, 'commit', '-q', '--amend', '-m', 'rewritten after the merge');
+    const outcome = await reforkMergedBranch({ worktree: task, run, lookupPr: lookup('MERGED', head) });
+    expect(outcome).toMatchObject({ kind: 'reforked', carried: 0, leftBehind: true });
+    if (outcome.kind !== 'reforked') throw new Error('unreachable');
+    expect(reforkPromptNote(outcome)).toContain('were not carried over');
+  });
+
   it('leaves a fresh branch with no commits of its own alone', async () => {
     const { task } = fixture();
     git(task, 'checkout', '-q', '-b', 'cez/fresh0001', 'origin/main');
