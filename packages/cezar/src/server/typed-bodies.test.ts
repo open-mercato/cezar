@@ -69,6 +69,7 @@ describe('every mutating route carries a typed body into AppType', () => {
     Assert<HasTypedBody<'/api/v1/workspace/managers/:id/tasks', '$post'>>,
     Assert<HasTypedBody<'/api/v1/workspace/managers/:id/task-message', '$post'>>,
     Assert<HasTypedBody<'/api/v1/workspace/managers/:id/follows', '$post'>>,
+    Assert<HasTypedBody<'/api/v1/workspace/managers/:id/pr-watches', '$post'>>,
     Assert<HasTypedBody<'/api/v1/workspace/managers/:id/task-cancel', '$post'>>,
     Assert<HasTypedBody<'/api/v1/workspace/managers/:id/task-retry', '$post'>>,
     Assert<HasTypedBody<'/api/v1/workspace/managers/:id/actions', '$post'>>,

@@ -1,0 +1,172 @@
+/**
+ * PR watches: what a manager's `cez-manager watch` and a parked task's CI wait read from GitHub,
+ * and the one poller both share. A local cockpit receives no push from GitHub, so the "event" is a
+ * cheap read of the existing merge-state seam with backoff, plus `poke` when cezar itself learns
+ * something changed (a task's notify). Spec `.ai/specs/implemented/2026-10-31-managers.md` § PR watches.
+ */
+import type { GithubPrMergeState, PrWatchCondition } from '@open-mercato/cezar-contract';
+
+/** A PR as a watch compares it: GitHub's text (title, check names) never enters it. */
+export interface PrWatchView {
+  state: 'open' | 'merged' | 'closed';
+  head: string;
+  /** Required checks only, as the merge box gates (`required !== false`). `unknown`: the tier was unreadable. */
+  checks: 'none' | 'pending' | 'passed' | 'failed' | 'unknown';
+  mergeable: 'mergeable' | 'conflicting' | 'unknown';
+  review: GithubPrMergeState['reviewDecision'];
+}
+
+export function prWatchViewOf(state: Pick<GithubPrMergeState, 'state' | 'headSha' | 'mergeable' | 'reviewDecision' | 'checks' | 'checksTier'>): PrWatchView {
+  const gating = state.checks.filter((check) => check.required !== false);
+  const checks: PrWatchView['checks'] = state.checksTier === 'none' ? 'unknown'
+    : gating.some((check) => check.state === 'failing') ? 'failed'
+      : gating.some((check) => check.state === 'pending') ? 'pending'
+        : gating.some((check) => check.state === 'passing') ? 'passed'
+          : 'none';
+  return { state: state.state, head: state.headSha.toLowerCase(), checks, mergeable: state.mergeable, review: state.reviewDecision };
+}
+
+/**
+ * The dedup key a condition holds under at this view, or undefined when it does not hold. A watch
+ * fires once per key, so one per (PR, head, condition); a review also keys on its decision.
+ */
+export function prWatchKey(view: PrWatchView, condition: PrWatchCondition): string | undefined {
+  const at = `${view.head}:${condition}`;
+  switch (condition) {
+    case 'merged-or-closed': return view.state !== 'open' ? `${at}:${view.state}` : undefined;
+    case 'ci-green': return view.state === 'open' && view.checks === 'passed' ? at : undefined;
+    case 'ci-failed': return view.state === 'open' && view.checks === 'failed' ? at : undefined;
+    case 'mergeable': return view.state === 'open' && view.mergeable === 'mergeable' ? at : undefined;
+    case 'conflicting': return view.state === 'open' && view.mergeable === 'conflicting' ? at : undefined;
+    case 'review-submitted': return view.state === 'open' && (view.review === 'approved' || view.review === 'changes-requested') ? `${at}:${view.review}` : undefined;
+  }
+}
+
+/** The keys that hold now and have not fired yet, in condition order. */
+export function newlyHeld(view: PrWatchView, conditions: readonly PrWatchCondition[], fired: ReadonlySet<string>): Array<{ condition: PrWatchCondition; key: string }> {
+  return conditions.flatMap((condition) => {
+    const key = prWatchKey(view, condition);
+    return key && !fired.has(key) ? [{ condition, key }] : [];
+  });
+}
+
+/** Every condition, for a parked task's CI wait: any of them is worth a turn. */
+export const TASK_WAIT_CONDITIONS: readonly PrWatchCondition[] = ['ci-green', 'ci-failed', 'conflicting', 'review-submitted', 'merged-or-closed'];
+
+/** First read after a subscribe or a change; also what `poke` waits before reading. */
+export const PR_WATCH_BASE_MS = 15_000;
+/** An unchanged PR is read less often, never past this: with the 15 s merge-state cache and the 15 s follow-up coalesce, a ready PR wakes the manager within a minute. */
+export const PR_WATCH_MAX_MS = 30_000;
+/** A failed read (offline, no `gh`) backs off to this, so a dead forge costs nearly nothing. */
+export const PR_WATCH_ERROR_MAX_MS = 5 * 60_000;
+
+export type PrWatchRead = () => Promise<PrWatchView | null>;
+/** Every successful read; `changed` is false when it matches the previous one. */
+export type PrWatchListener = (view: PrWatchView, changed: boolean) => void;
+
+interface Entry {
+  read: PrWatchRead;
+  listeners: Set<PrWatchListener>;
+  delay: number;
+  timer?: ReturnType<typeof setTimeout>;
+  reading: boolean;
+  last?: string;
+  view?: PrWatchView;
+}
+
+/**
+ * One poll per PR whatever the number of subscribers. Each listener hears every successful read,
+ * flagged `changed` when it differs from the previous one (the first read included).
+ */
+export class PrWatchHub {
+  private readonly entries = new Map<string, Entry>();
+  private disposed = false;
+
+  constructor(private readonly options: { baseMs?: number; maxMs?: number; errorMaxMs?: number } = {}) {}
+
+  private get base(): number { return this.options.baseMs ?? PR_WATCH_BASE_MS; }
+
+  /** `key` names the PR (`<root>#<n>`); `read` is used by the first subscriber of that key. */
+  subscribe(key: string, read: PrWatchRead, listener: PrWatchListener): () => void {
+    if (this.disposed) return () => undefined;
+    let entry = this.entries.get(key);
+    if (!entry) {
+      entry = { read, listeners: new Set(), delay: this.base, reading: false };
+      this.entries.set(key, entry);
+      this.arm(key, entry, this.base);
+    }
+    entry.listeners.add(listener);
+    return () => {
+      const current = this.entries.get(key);
+      if (!current) return;
+      current.listeners.delete(listener);
+      if (current.listeners.size > 0) return;
+      if (current.timer) clearTimeout(current.timer);
+      this.entries.delete(key);
+    };
+  }
+
+  /** cezar learned the PR may have changed: read it soon instead of after the backoff. */
+  poke(key: string): void {
+    const entry = this.entries.get(key);
+    if (!entry || entry.reading) return;
+    entry.delay = this.base;
+    this.arm(key, entry, Math.min(this.base, 5_000));
+  }
+
+  has(key: string): boolean {
+    return this.entries.has(key);
+  }
+
+  /** The last view read for `key`: a late subscriber's baseline. */
+  current(key: string): PrWatchView | undefined {
+    return this.entries.get(key)?.view;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const entry of this.entries.values()) if (entry.timer) clearTimeout(entry.timer);
+    this.entries.clear();
+  }
+
+  private arm(key: string, entry: Entry, delay: number): void {
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined;
+      void this.tick(key, entry);
+    }, delay);
+    entry.timer.unref?.();
+  }
+
+  private async tick(key: string, entry: Entry): Promise<void> {
+    if (this.disposed || this.entries.get(key) !== entry) return;
+    entry.reading = true;
+    let view: PrWatchView | null = null;
+    try {
+      view = await entry.read();
+    } catch {
+      view = null;
+    } finally {
+      entry.reading = false;
+    }
+    if (this.disposed || this.entries.get(key) !== entry) return;
+    if (!view) {
+      entry.delay = Math.min(Math.max(entry.delay * 2, this.base), this.options.errorMaxMs ?? PR_WATCH_ERROR_MAX_MS);
+    } else {
+      const seen = JSON.stringify(view);
+      const changed = seen !== entry.last;
+      entry.last = seen;
+      entry.view = view;
+      entry.delay = changed ? this.base : Math.min(Math.round(entry.delay * 1.5), this.options.maxMs ?? PR_WATCH_MAX_MS);
+      for (const listener of [...entry.listeners]) {
+        try {
+          listener(view, changed);
+        } catch (error) {
+          console.warn(`[cezar] PR watch: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+    // A listener may have unsubscribed the last of them, or ended the watch on a merge.
+    if (this.entries.get(key) === entry && !this.disposed) this.arm(key, entry, entry.delay);
+  }
+}

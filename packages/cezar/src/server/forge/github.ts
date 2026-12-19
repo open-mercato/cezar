@@ -15,6 +15,7 @@ import { baseDivergence, rewriteLeaseArg } from '../git-changes.ts';
 import { getRepoInfo } from '../git.ts';
 import { fetchIssueMetadata } from './github-issue-metadata.ts';
 import { reportPrClosed, reportPrObservation } from './pr-closed.ts';
+import type { PrWatchView } from '../../pr-watch.ts';
 import {
   applyResolved,
   mockGithubReviewComments,
@@ -1728,6 +1729,38 @@ export async function fetchPrWatchFingerprint(repoRoot: string, number: number):
   } catch {
     return null;
   }
+}
+
+/**
+ * A parked task's CI wait (`PrWatchHub`): the PR as `pr-watch.ts` compares it, from the same
+ * `gh pr view` fields as the fingerprint. The rollup carries no required flag, so every check gates.
+ */
+export async function fetchPrWatchView(repoRoot: string, number: number): Promise<PrWatchView | null> {
+  if (process.env.CEZ_DRY_RUN === '1') return null;
+  try {
+    const raw = await gh(repoRoot, ['pr', 'view', String(number), '--json', 'state,headRefOid,mergeable,reviewDecision,statusCheckRollup']);
+    const parsed = prWatchSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? prWatchViewOfGh(parsed.data) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function prWatchViewOfGh(pr: z.infer<typeof prWatchSchema>): PrWatchView {
+  const states = (pr.statusCheckRollup ?? []).map((check) => (check.conclusion || check.state || check.status || '').toUpperCase());
+  const glyph = states.length === 0 ? null
+    : states.some((state) => ['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'CANCELLED', 'STARTUP_FAILURE'].includes(state)) ? 'failing'
+      : states.some((state) => ['PENDING', 'IN_PROGRESS', 'QUEUED', 'EXPECTED', 'WAITING', 'REQUESTED', ''].includes(state)) ? 'pending'
+        : 'passing';
+  const state = (pr.state ?? '').toUpperCase();
+  const review = (pr.reviewDecision ?? '').toUpperCase();
+  return {
+    state: state === 'MERGED' ? 'merged' : state === 'CLOSED' ? 'closed' : 'open',
+    head: pr.headRefOid.toLowerCase(),
+    checks: glyph === 'failing' ? 'failed' : glyph === 'pending' ? 'pending' : glyph === 'passing' ? 'passed' : 'none',
+    mergeable: pr.mergeable === 'MERGEABLE' ? 'mergeable' : pr.mergeable === 'CONFLICTING' ? 'conflicting' : 'unknown',
+    review: review === 'APPROVED' ? 'approved' : review === 'CHANGES_REQUESTED' ? 'changes-requested' : review === 'REVIEW_REQUIRED' ? 'review-required' : 'unknown',
+  };
 }
 
 /** CEZ_DRY_RUN=1 — glyphs straight from the mock catalog so the offline demo shows checks. */

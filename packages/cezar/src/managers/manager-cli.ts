@@ -7,15 +7,15 @@ import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
-import type { GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskFiles, ManagerTaskLog, ManagerTaskMessageResponse, Routine, RoutinesResponse } from '@open-mercato/cezar-contract';
-import { scheduleFromCron, type AutomationSchedule } from '@open-mercato/cezar-contract';
+import type { ManagerPrWatchListResponse, ManagerPrWatchResponse, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskFiles, ManagerTaskLog, ManagerTaskMessageResponse, Routine, RoutinesResponse } from '@open-mercato/cezar-contract';
+import { PR_WATCH_CONDITIONS, prWatchConditionSchema, scheduleFromCron, type AutomationSchedule, type PrWatchCondition } from '@open-mercato/cezar-contract';
 import { jobScheduleIssue } from './job-schedule.ts';
 import { GOAL_COLORS, goalColorSchema, isGoalTryItTarget, type ManagerFailureCallResponse, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager, type ProposeGoalCompletionResponse } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { parseConnectorTool } from './connectors.ts';
 import { describeBranch, goalBranches } from './goal-branches.ts';
-import { MANAGER_COMMANDS, MANAGER_GOAL_SUBCOMMANDS, MANAGER_JOB_SUBCOMMANDS, MANAGER_MEMORY_SUBCOMMANDS, MANAGER_TASK_SUBCOMMANDS } from './cli-vocabulary.ts';
+import { MANAGER_COMMANDS, MANAGER_GOAL_SUBCOMMANDS, MANAGER_JOB_SUBCOMMANDS, MANAGER_MEMORY_SUBCOMMANDS, MANAGER_TASK_SUBCOMMANDS, MANAGER_WATCH_SUBCOMMANDS } from './cli-vocabulary.ts';
 import { recentTasks } from './snapshot.ts';
 import { sameModel } from '../runs/reported-model.ts';
 
@@ -85,6 +85,11 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
   cez manager job add --name <name> (--every <minutes> | --cron "<expr>" [--tz <zone>]) [--goal <goal id>] "<prompt>"
                                                  proposes a job; the user approves it in the chat
   cez manager job list | job run <id> | job remove <id>
+  cez manager watch add --project <id> --pr <n> --on <condition>[,…] [--goal <id> | --no-goal]
+                                                 wakes you when GitHub reports a PR condition, once per head:
+                                                 ci-green, ci-failed, mergeable, conflicting, review-submitted,
+                                                 merged-or-closed
+  cez manager watch list | watch remove <id>
   cez manager propose-action --connector <key> --tool <tool> --args '<json>' [--reason "…"]
                                                  proposes one connector call (--tool may also be the full
                                                  mcp__<key>__<tool>); the user approves it in the chat and
@@ -149,6 +154,7 @@ function fail(message: string): never {
 const COMMANDS = MANAGER_COMMANDS;
 const TASK_SUBCOMMANDS = MANAGER_TASK_SUBCOMMANDS;
 const JOB_SUBCOMMANDS = MANAGER_JOB_SUBCOMMANDS;
+const WATCH_SUBCOMMANDS = MANAGER_WATCH_SUBCOMMANDS;
 const MEMORY_SUBCOMMANDS = MANAGER_MEMORY_SUBCOMMANDS;
 const GOAL_SUBCOMMANDS = MANAGER_GOAL_SUBCOMMANDS;
 /** `history` prints at most this much: older chat is a lookup, not a reload. */
@@ -317,6 +323,22 @@ Proposes a saved job; the user approves it in the chat.
   'job list': 'cez manager job list\n\nThis manager\'s jobs, as JSON.',
   'job run': 'cez manager job run <id>\n\nRuns a saved job now, as soon as the current turn ends. Its interval restarts from this run.\nOnly from a chat turn, never a job or watch turn, and never a job the user paused.',
   'job remove': 'cez manager job remove <id>\n\nRemoves a job.',
+  watch: `cez manager watch add|list|remove   (each takes --help)
+
+PR watches: cezar reads a pull request on GitHub about every 30 seconds and wakes you, with a card in
+this chat, once per head for each condition that starts to hold. A watch ends when the PR merges or closes.`,
+  'watch add': `cez manager watch add --project <id> --pr <n> --on <condition>[,<condition>…] [--goal <id> | --no-goal]
+
+Wakes you within a minute when the PR meets a condition, once per (PR, head, condition):
+  ci-green          every required check passed      ci-failed      a required check failed
+  mergeable         GitHub can merge it              conflicting    it conflicts with its base
+  review-submitted  a review approved it or asked for changes
+  merged-or-closed  it merged or closed (every watch ends then, with or without this condition)
+Conditions that already hold are printed: they will not fire for this head, so act on them now.
+Adding to a PR you already watch adds the conditions. In a goal chat the wake comes to that goal's chat.
+  --goal <id>      the goal chat the wake reaches       --no-goal   the main chat`,
+  'watch list': 'cez manager watch list [--json]\n\nThe PRs you watch: id, project, PR, conditions, last head read.',
+  'watch remove': 'cez manager watch remove <id>\n\nStops a PR watch.',
   'propose-action': `cez manager propose-action --connector <key> --tool <tool> --args '<json>' [--reason "…"]
 
 Proposes one connector call; the user approves it in the chat and cezar runs exactly that call.
@@ -452,7 +474,7 @@ Earlier messages of this chat, oldest first, ${HISTORY_CHARS} characters at most
 /** The help key for `args`: `task create` when the subcommand is known, else the command. */
 function helpKey(command: string, rest: string[]): string {
   const sub = rest[0];
-  const subs: readonly string[] = command === 'task' ? TASK_SUBCOMMANDS : command === 'job' ? JOB_SUBCOMMANDS : command === 'memory' ? MEMORY_SUBCOMMANDS : command === 'goal' ? GOAL_SUBCOMMANDS : [];
+  const subs: readonly string[] = command === 'task' ? TASK_SUBCOMMANDS : command === 'job' ? JOB_SUBCOMMANDS : command === 'watch' ? WATCH_SUBCOMMANDS : command === 'memory' ? MEMORY_SUBCOMMANDS : command === 'goal' ? GOAL_SUBCOMMANDS : [];
   return sub && subs.includes(sub) ? `${command} ${sub}` : command;
 }
 
@@ -1355,6 +1377,47 @@ export async function runManagerCommand(
         fail(sub === undefined
           ? `usage: cez manager job ${JOB_SUBCOMMANDS.join('|')}`
           : `unknown subcommand '${sub}' for 'job'. Valid: ${JOB_SUBCOMMANDS.join(', ')}. See: cez manager job --help`);
+      }
+      // falls through: `fail` never returns
+
+      case 'watch': {
+        const [sub, ...watchArgs] = rest;
+        if (sub === 'list') {
+          const { values } = parse('watch list', watchArgs, { json: { type: 'boolean' } });
+          const { watches } = await call<ManagerPrWatchListResponse>('/pr-watches');
+          if (values.json) printJson(watches);
+          else if (watches.length === 0) io.log('No PR watches.');
+          else for (const watch of watches) io.log(`${watch.id}  ${watch.projectId} #${watch.pr}  on ${watch.conditions.join(',')}${watch.head ? `  head ${watch.head.slice(0, 12)}` : ''}${watch.goalId ? `  goal ${watch.goalId}` : ''}`);
+          return 0;
+        }
+        if (sub === 'remove') {
+          if (!watchArgs[0]) fail('usage: cez manager watch remove <id>');
+          const { removed } = await call<{ removed: boolean }>(`/pr-watches/${encodeURIComponent(watchArgs[0])}`, { method: 'DELETE' });
+          io.log(removed ? `removed watch ${watchArgs[0]}` : `no watch ${watchArgs[0]}: see cez manager watch list`);
+          return 0;
+        }
+        if (sub === 'add') {
+          const { values } = parse('watch add', watchArgs, { project: { type: 'string' }, pr: { type: 'string' }, on: { type: 'string', multiple: true }, goal: { type: 'string' }, 'no-goal': { type: 'boolean' } });
+          const pr = Number(values.pr);
+          const words = (values.on ?? []).flatMap((value) => value.split(',')).map((word) => word.trim()).filter(Boolean);
+          if (!Number.isInteger(pr) || pr <= 0 || words.length === 0) fail(`usage: cez manager watch add --project <id> --pr <n> --on <${PR_WATCH_CONDITIONS.join('|')}>[,…]`);
+          const unknown = words.filter((word) => !prWatchConditionSchema.safeParse(word).success);
+          if (unknown.length) fail(`unknown condition ${unknown.join(', ')}. Valid: ${PR_WATCH_CONDITIONS.join(', ')}`);
+          const project = await projectOf(values.project);
+          const filing = goalFiling(values, env, false);
+          const added = await call<ManagerPrWatchResponse>('/pr-watches', {
+            method: 'POST',
+            body: { projectId: project.projectId, pr, conditions: [...new Set(words as PrWatchCondition[])], ...(filing.goalId ? { goalId: filing.goalId } : {}), ...(filing.noGoal ? { noGoal: true } : {}) },
+          });
+          const { watch } = added;
+          io.log(`watching ${watch.projectId} #${watch.pr} on ${watch.conditions.join(', ')} (watch ${watch.id}): cezar posts a card ${watch.goalId ? `in goal ${watch.goalId}'s chat` : 'in the main chat'} and wakes you within a minute of each, once per head. It ends when the PR merges or closes.`);
+          if (added.holdsNow.length) io.log(`already true at head ${watch.head?.slice(0, 12) ?? '?'}: ${added.holdsNow.join(', ')}. These will not fire for this head, so act on them now.`);
+          if (added.unread) io.log('GitHub could not be read just now: the watch keeps trying, and a condition that already holds may wake you once.');
+          return 0;
+        }
+        fail(sub === undefined
+          ? `usage: cez manager watch ${WATCH_SUBCOMMANDS.join('|')}`
+          : `unknown subcommand '${sub}' for 'watch'. Valid: ${WATCH_SUBCOMMANDS.join(', ')}. See: cez manager watch --help`);
       }
       // falls through: `fail` never returns
 

@@ -127,7 +127,8 @@ import {
   worktreeShortstat,
 } from '../git-worktree.ts';
 import { reforkMergedBranch, reforkPromptNote, type PrEndLookup } from '../merged-branch-refork.ts';
-import { commentOnIssue, commentOnPr, fetchPrEndState, fetchPrHeadChecks, fetchPrWatchFingerprint, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
+import { newlyHeld, prWatchKey, PrWatchHub, TASK_WAIT_CONDITIONS, type PrWatchView } from '../pr-watch.ts';
+import { commentOnIssue, commentOnPr, fetchPrEndState, fetchPrHeadChecks, fetchPrWatchFingerprint, fetchPrWatchView, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
 import { createDraftPr } from '../server/pr.ts';
 import { baseDivergence, createOrSwitchBranch } from '../server/git-changes.ts';
 import { grantsFileWrites, isReadOnlyWorkflow, readOnlyWorkflowRefusal, workflowSupportsBackend } from './capabilities.ts';
@@ -1025,9 +1026,20 @@ interface MonitoringPrWatch {
 }
 /** Reads a PR's watch fingerprint (`fetchPrWatchFingerprint`); `null` when it cannot tell. */
 export type PrWatchProbe = (repoRoot: string, pr: number) => Promise<string | null>;
+/** A parked run's CI wait on its PR: the hub's subscription and the condition keys already seen. */
+interface MonitoringPrEvents {
+  pr: number;
+  off: () => void;
+  /** Undefined until the first read: that read is the baseline, never a wake. */
+  fired?: Set<string>;
+  /** An event woke the run; the next park re-opens it. */
+  waking: boolean;
+}
 /** Consecutive unchanged checks before a wake-up runs anyway (#2040): a park on a PR run may be
  *  waiting on something the fingerprint cannot see, so it still gets a turn every ~30 min at 5. */
 export const MONITORING_PR_QUIET_CHECKS = 5;
+const heldKeys = (view: PrWatchView): Set<string> =>
+  new Set(TASK_WAIT_CONDITIONS.flatMap((condition) => { const key = prWatchKey(view, condition); return key ? [key] : []; }));
 /** A PR probe that has not answered by then reads as unavailable: with an interval configured
  *  the pending check is the park's only exit, so it must settle. */
 export const MONITORING_PR_PROBE_TIMEOUT_MS = 60_000;
@@ -2009,6 +2021,10 @@ export class RunManager {
 
   /** See the constructor option of the same name. */
   private readonly prWatchProbe: PrWatchProbe;
+  /** Event-driven CI waits: one GitHub poll per PR a parked run waits on (`pr-watch.ts`). */
+  private readonly prWatchHub: PrWatchHub;
+  private readonly prWatchRead: (repoRoot: string, pr: number) => Promise<PrWatchView | null>;
+  private readonly monitoringPrEvents = new Map<string, MonitoringPrEvents>();
   private readonly hosted: () => boolean;
   private readonly parkOnAuth: boolean;
 
@@ -2042,6 +2058,9 @@ export class RunManager {
       branchNameWaitMs?: number;
       /** Reads a monitored PR's fingerprint (#2040); tests inject a fake forge. */
       prWatchProbe?: PrWatchProbe;
+      /** A parked run's PR read and its poller; tests inject a fake forge and fake time. */
+      prWatchRead?: (repoRoot: string, pr: number) => Promise<PrWatchView | null>;
+      prWatchHub?: PrWatchHub;
       /** A hosted cockpit (`capabilities().localHandoff` false): `bypassPermissions` stays off. */
       hosted?: () => boolean;
       /** Park a rejected login for a reconnect (spec 2026-11-18-inline-account-reconnect). Off for a
@@ -2060,6 +2079,8 @@ export class RunManager {
     this.parkOnAuth = options.parkOnAuth ?? true;
     this.branchNameWaitMs = options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS;
     this.prWatchProbe = options.prWatchProbe ?? fetchPrWatchFingerprint;
+    this.prWatchRead = options.prWatchRead ?? fetchPrWatchView;
+    this.prWatchHub = options.prWatchHub ?? new PrWatchHub();
     this.projectId = options.projectId;
     this.secrets = options.secrets ?? new SecretStore();
     this.semaphore = options.semaphore ?? new WorkspaceSemaphore();
@@ -2164,6 +2185,8 @@ export class RunManager {
    */
   dispose(): void {
     this.disposed = true;
+    this.prWatchHub.dispose();
+    this.monitoringPrEvents.clear();
     for (const id of this.handoffWriters.keys()) this.closeHandoffWriter(id);
     ++this.queueReasonRevision;
     this.store.off('run', this.onRunHoldInputs);
@@ -2849,6 +2872,57 @@ export class RunManager {
     else this.unitParents.delete(runId);
     const state = this.active.get(runId);
     if (state) this.armMonitoringLivenessTimer(runId, state);
+    this.watchMonitoredPrEvents(runId);
+  }
+
+  /**
+   * A park on a run with a PR waits for GitHub events, not only for the wake timer: the hub reads the
+   * PR with backoff and a check run finishing, a conflict, a review or a merge wakes the run within a
+   * minute (`CEZ_MONITORING_PR_WATCH=0` turns it off with the #2040 watch). Each (head, condition) wakes once.
+   */
+  private watchMonitoredPrEvents(runId: string): void {
+    const existing = this.monitoringPrEvents.get(runId);
+    if (existing) {
+      existing.waking = false;
+      return;
+    }
+    if (process.env.CEZ_MONITORING_PR_WATCH === '0' || this.disposed) return;
+    const pr = this.store.getRun(runId)?.prNumber;
+    if (pr === undefined) return;
+    const key = `${this.repoRoot}#${pr}`;
+    const seen = this.prWatchHub.current(key);
+    const watch: MonitoringPrEvents = { pr, off: () => undefined, waking: false, ...(seen ? { fired: heldKeys(seen) } : {}) };
+    watch.off = this.prWatchHub.subscribe(key, () => this.prWatchRead(this.repoRoot, pr), (view) => this.monitoredPrEvent(runId, watch, view));
+    this.monitoringPrEvents.set(runId, watch);
+  }
+
+  private stopMonitoredPrEvents(runId: string): void {
+    this.monitoringPrEvents.get(runId)?.off();
+    this.monitoringPrEvents.delete(runId);
+  }
+
+  private monitoredPrEvent(runId: string, watch: MonitoringPrEvents, view: PrWatchView): void {
+    if (this.monitoringPrEvents.get(runId) !== watch) return;
+    if (!watch.fired) {
+      watch.fired = heldKeys(view);
+      return;
+    }
+    const news = newlyHeld(view, TASK_WAIT_CONDITIONS, watch.fired);
+    for (const item of news) watch.fired.add(item.key);
+    if (news.length === 0 || watch.waking) return;
+    const state = this.active.get(runId);
+    if (!this.monitoring.has(runId) || !state?.session?.open || state.cancelled) return;
+    // A commander's children report on their own (A15): a PR event must not pre-empt them.
+    if (this.supervisedChildCount(runId) > 0) return;
+    watch.waking = true;
+    this.store.appendEvent(runId, {
+      type: 'note',
+      message: `PR #${watch.pr} changed on GitHub: ${news.map((item) => item.condition).join(', ')} at head ${view.head.slice(0, 12)}`,
+    });
+    // The event is this wake: the timer and its fingerprint re-arm from the next park.
+    this.clearMonitoringWakeTimer(state, runId);
+    state.monitoringPrWatch = undefined;
+    this.monitoringWake(runId, state);
   }
 
   /**
@@ -2862,6 +2936,7 @@ export class RunManager {
   private leaveMonitoring(runId: string): void {
     this.monitoring.delete(runId);
     this.unitParents.delete(runId);
+    this.stopMonitoredPrEvents(runId);
     const state = this.active.get(runId);
     if (state) {
       this.clearMonitoringLivenessTimer(state);
@@ -6493,7 +6568,7 @@ export class RunManager {
     state.releaseWorktree?.();
     state.releaseRepoRoot?.();
     this.active.delete(runId); this.starting.delete(runId); this.waiting.delete(runId);
-    this.monitoring.delete(runId); this.unitParents.delete(runId);
+    this.monitoring.delete(runId); this.unitParents.delete(runId); this.stopMonitoredPrEvents(runId);
     this.store.updateRun(runId, {status: 'waiting', error: `Worktree scripts need attention${operationId ? ` (${operationId})` : ''}`});
     this.store.appendEvent(runId, {type: 'note', message: `Worktree preparation paused${operationId ? ` — operation ${operationId}` : ''}; use Worktrees settings to Retry, Start task anyway, or Cancel task.`});
     this.releaseSlot();

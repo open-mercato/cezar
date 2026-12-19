@@ -1,7 +1,10 @@
 import { deriveTaskState, localTimeZone } from '@open-mercato/cezar-contract';
 import { jobIsScheduled, jobScheduleIssue, scheduledJobBase, scheduledJobDueAt, scheduledJobRunsBetween, stampScheduledSince } from './job-schedule.ts';
-import type { TaskNotifyInput, TaskNotifyKind, GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeState, GithubPrMergeStateResponse, ManagerResolveConflicts, ManagerResolveConflictsInput, ManagerResolveConflictsResponse } from '@open-mercato/cezar-contract';
+import type { ManagerPrWatch, ManagerPrWatchInput, ManagerPrWatchListResponse, ManagerPrWatchRemoveResponse, ManagerPrWatchResponse, PrWatchCondition, TaskNotifyInput, TaskNotifyKind, GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeState, GithubPrMergeStateResponse, ManagerResolveConflicts, ManagerResolveConflictsInput, ManagerResolveConflictsResponse } from '@open-mercato/cezar-contract';
 import type { ForgeMergeResult } from '../server/forge/types.ts';
+import { PR_WATCH_CONDITIONS } from '@open-mercato/cezar-contract';
+import { newlyHeld, prWatchKey, prWatchViewOf, PrWatchHub, type PrWatchView } from '../pr-watch.ts';
+import type { StoredPrWatch } from './store.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
@@ -273,6 +276,8 @@ export interface ManagerEngineDeps {
   retryDelayMs?: number;
   /** Test seam for `FOLLOWUP_COALESCE_MS`. */
   followupCoalesceMs?: number;
+  /** Test seam: the poller behind `cez-manager watch` (its intervals). */
+  prWatchHub?: PrWatchHub;
   /** A manager was deactivated or reactivated: the Questions count leaves its cards out while inactive. */
   onActivityChange?: (managerId: string) => void;
   /** "Restart when idle": a turn in flight blocks it, and while it is pending only the user's own
@@ -377,6 +382,23 @@ const FOLLOWUP_TURNS_PER_TASK = 5;
 const FOLLOWUP_TURN_WINDOW_MS = 60 * 60_000;
 /** At most this many `cez task notify` cards (and turns) per followed task per window; past it they are dropped. */
 const NOTIFY_TURNS_PER_TASK = 12;
+/** At most this many PR-watch wakes (cards and turns) per watch per window, as for a task's notify. */
+const PR_WATCH_TURNS_PER_WATCH = 12;
+/** Per manager: a watch is a GitHub read every ~30 s. */
+const PR_WATCH_LIMIT = 30;
+/** A PR that neither merges nor closes stops being read after this. */
+const PR_WATCH_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+const PR_WATCH_FIRED_LIMIT = 60;
+/** A PR watch card's bold words, per condition. */
+const PR_WATCH_LINE: Record<PrWatchCondition, string> = {
+  'ci-green': 'CI green',
+  'ci-failed': 'CI failed',
+  mergeable: 'Mergeable',
+  conflicting: 'Conflicting',
+  'review-submitted': 'Review submitted',
+  'merged-or-closed': 'Merged or closed',
+};
+const publicWatch = ({ fired: _fired, turns: _turns, ...watch }: StoredPrWatch): ManagerPrWatch => watch;
 /** A follow-up another cockpit's long turn kept waiting tries again this much later. */
 const FOLLOWUP_LEASE_RETRY_MS = 60_000;
 
@@ -449,6 +471,7 @@ const withoutHeard = (pending: PendingFollowup[], heard: PendingFollowup[]): Pen
 };
 
 const followKey = (projectId: string, runId: string): string => `${projectId}/${runId}`;
+const prWatchHubKey = (projectId: string, pr: number): string => `${projectId}#${pr}`;
 
 /** A `cez task notify` card's bold line, per kind. */
 const TASK_NOTIFY_LINE: Record<TaskNotifyKind, string> = {
@@ -940,6 +963,9 @@ export class ManagerEngine {
   private readonly autoMerging = new Set<string>();
   private checksTimer?: NodeJS.Timeout;
   private checksTicking = false;
+  /** One GitHub poll per watched PR (`cez-manager watch`); `prWatchSubs` holds each watch's unsubscribe. */
+  private readonly prWatchHub: PrWatchHub;
+  private readonly prWatchSubs = new Map<string, () => void>();
   /** Merge cards whose Resolve conflicts is being checked now, and when each was last checked. */
   private readonly resolveChecking = new Set<string>();
   private readonly resolveCheckedAt = new Map<string, number>();
@@ -979,6 +1005,7 @@ export class ManagerEngine {
   private readonly offRestartGate: Array<() => void> = [];
 
   constructor(private readonly deps: ManagerEngineDeps) {
+    this.prWatchHub = deps.prWatchHub ?? new PrWatchHub();
     this.workChat = new ExistingWorkChat({
       store: deps.store,
       goalsStore: deps.goalsStore,
@@ -1055,6 +1082,7 @@ export class ManagerEngine {
     if (trialMode()) return;
     this.reschedule();
     this.armChecksTimer();
+    this.armPrWatches();
     // Events that happened while cezar was down: their cards, then the turns still owed.
     void this.reconcileFollows().catch((error) => console.warn(`[cezar] manager follows: ${error instanceof Error ? error.message : String(error)}`));
     for (const manager of this.deps.store.list()) {
@@ -1137,6 +1165,8 @@ export class ManagerEngine {
     if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
     if (this.checksTimer) clearTimeout(this.checksTimer);
     this.checksTimer = undefined;
+    this.prWatchHub.dispose();
+    this.prWatchSubs.clear();
     for (const timer of this.alerts) clearTimeout(timer);
     this.alerts.clear();
     for (const timer of this.followupTimers.values()) clearTimeout(timer);
@@ -3685,6 +3715,8 @@ export class ManagerEngine {
    */
   taskNotified(projectId: string, run: RunRecord, input: TaskNotifyInput, getRun: (runId: string) => RunRecord | undefined = () => undefined): void {
     if (this.disposed || trialMode()) return;
+    // The task's word is the nearest thing to a GitHub event: watches on that PR read it now.
+    if (input.pr !== undefined) this.prWatchHub.poke(prWatchHubKey(projectId, input.pr));
     const rootId = run.dispatch?.parentRunId ? run.dispatch.rootRunId : run.id;
     for (const manager of this.deps.store.list()) {
       if (!connectedTo(manager, projectId)) continue;
@@ -3766,6 +3798,171 @@ export class ManagerEngine {
     store.updateState(id, (current) => ({
       ...current,
       followups: [...current.followups.filter((entry) => entry.ledger !== ledger), { ledger, line: note ? `${line}${NOTE_MARK}${note}` : line, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
+    }));
+    this.scheduleFollowup(id);
+  }
+
+  // ---- PR watches (`cez-manager watch`) ----------------------------------------------------
+
+  /**
+   * Subscribes the manager to a PR: cezar reads it (`PrWatchHub`) and wakes the manager once per
+   * (PR, head, condition) that starts to hold. A condition already holding now is returned as
+   * `holdsNow` and does not fire for this head. Adding to a PR already watched merges conditions.
+   */
+  async addPrWatch(id: string, input: ManagerPrWatchInput): Promise<ManagerPrWatchResponse | ManagerRefusal> {
+    const scope = await this.toolScope(id, input.projectId, true);
+    if ('error' in scope) return scope;
+    if (!scope.source?.available) return { error: `project ${input.projectId} is unavailable`, status: 409 };
+    const goal = this.goalFor(id, input);
+    if (goal && 'error' in goal) return goal;
+    const view = await this.readPrWatch(input.projectId, input.pr);
+    if (view && view.state !== 'open') return { error: `PR #${input.pr} is already ${view.state}: there is nothing to watch`, status: 409 };
+    const { prWatches } = this.deps.store.state(id);
+    const existing = prWatches.find((watch) => watch.projectId === input.projectId && watch.pr === input.pr && watch.goalId === goal?.id);
+    if (!existing && prWatches.length >= PR_WATCH_LIMIT) return { error: `at most ${PR_WATCH_LIMIT} PR watches: remove one first (cez-manager watch list)`, status: 409 };
+    const conditions = PR_WATCH_CONDITIONS.filter((condition) => input.conditions.includes(condition) || existing?.conditions.includes(condition));
+    const holdsNow = view ? conditions.filter((condition) => prWatchKey(view, condition) !== undefined) : [];
+    const seeded = view ? conditions.flatMap((condition) => { const key = prWatchKey(view, condition); return key ? [key] : []; }) : [];
+    const watch: StoredPrWatch = {
+      id: existing?.id ?? randomUUID().slice(0, 8),
+      projectId: input.projectId,
+      pr: input.pr,
+      conditions,
+      ...(goal ? { goalId: goal.id } : {}),
+      createdAt: existing?.createdAt ?? this.iso(),
+      ...(view ? { head: view.head, checkedAt: this.iso() } : existing?.head ? { head: existing.head } : {}),
+      fired: [...new Set([...(existing?.fired ?? []), ...seeded])].slice(-PR_WATCH_FIRED_LIMIT),
+      turns: existing?.turns ?? [],
+    };
+    this.deps.store.updateState(id, (state) => ({ ...state, prWatches: [...state.prWatches.filter((other) => other.id !== watch.id), watch] }));
+    this.subscribePrWatch(id, watch);
+    this.emitChange(id);
+    return { watch: publicWatch(watch), holdsNow, ...(view ? {} : { unread: true as const }) };
+  }
+
+  listPrWatches(id: string): ManagerPrWatchListResponse | ManagerRefusal {
+    if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
+    return { watches: this.deps.store.state(id).prWatches.map(publicWatch) };
+  }
+
+  async removePrWatch(id: string, watchId: string): Promise<ManagerPrWatchRemoveResponse | ManagerRefusal> {
+    const scope = await this.toolScope(id, undefined, true);
+    if ('error' in scope) return scope;
+    const removed = this.deps.store.state(id).prWatches.some((watch) => watch.id === watchId);
+    if (removed) this.endPrWatch(id, watchId);
+    return { removed };
+  }
+
+  /** The watch's GitHub read: the merge box's own seam, with its cache; `null` when GitHub cannot say. */
+  private async readPrWatch(projectId: string, pr: number): Promise<PrWatchView | null> {
+    try {
+      const response = await this.forward(`/p/${encodeURIComponent(projectId)}/github/prs/${pr}/merge-state`);
+      if (!response.ok) return null;
+      const body = (await response.json()) as GithubPrMergeStateResponse;
+      return body.available ? prWatchViewOf(body.mergeState) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private armPrWatches(): void {
+    for (const manager of this.deps.store.list()) {
+      for (const watch of this.deps.store.state(manager.id).prWatches) this.subscribePrWatch(manager.id, watch);
+    }
+  }
+
+  private subscribePrWatch(id: string, watch: Pick<ManagerPrWatch, 'id' | 'projectId' | 'pr'>): void {
+    const sub = `${id}/${watch.id}`;
+    if (this.disposed || trialMode() || this.prWatchSubs.has(sub)) return;
+    const off = this.prWatchHub.subscribe(prWatchHubKey(watch.projectId, watch.pr), () => this.readPrWatch(watch.projectId, watch.pr),
+      (view) => this.prWatchRead(id, watch.id, view));
+    this.prWatchSubs.set(sub, off);
+  }
+
+  private endPrWatch(id: string, watchId: string): void {
+    const sub = `${id}/${watchId}`;
+    this.prWatchSubs.get(sub)?.();
+    this.prWatchSubs.delete(sub);
+    if (!this.deps.store.get(id)) return;
+    this.deps.store.updateState(id, (state) => ({ ...state, prWatches: state.prWatches.filter((watch) => watch.id !== watchId) }));
+    this.emitChange(id);
+  }
+
+  /** One read of a watched PR: fires the conditions that newly hold, and ends the watch on a merge or close. */
+  private prWatchRead(id: string, watchId: string, view: PrWatchView): void {
+    if (this.disposed) return;
+    const manager = this.deps.store.get(id);
+    const watch = manager ? this.deps.store.state(id).prWatches.find((other) => other.id === watchId) : undefined;
+    if (!manager || !watch) {
+      this.prWatchSubs.get(`${id}/${watchId}`)?.();
+      this.prWatchSubs.delete(`${id}/${watchId}`);
+      return;
+    }
+    const ended = view.state !== 'open' ? view.state : undefined;
+    if (!ended && this.now() - msOf(watch.createdAt) > PR_WATCH_MAX_AGE_MS) {
+      this.endPrWatch(id, watchId);
+      this.addNote(id, `Your watch on PR #${watch.pr} (${watch.projectId}) ended after 7 days without a merge or close. Add it again if you still need it.`);
+      return;
+    }
+    const news = newlyHeld(view, watch.conditions, new Set(watch.fired));
+    const now = this.now();
+    const recent = watch.turns.filter((at) => now - msOf(at) < FOLLOWUP_TURN_WINDOW_MS);
+    const posts = news.length > 0 && recent.length < PR_WATCH_TURNS_PER_WATCH;
+    this.deps.store.updateState(id, (state) => ({
+      ...state,
+      prWatches: state.prWatches.map((other) => other.id !== watchId ? other : {
+        ...other,
+        head: view.head,
+        checkedAt: this.iso(),
+        fired: [...other.fired, ...news.map((item) => item.key)].slice(-PR_WATCH_FIRED_LIMIT),
+        turns: posts ? [...recent, this.iso()] : recent,
+      }),
+    }));
+    if (posts) {
+      try {
+        this.postPrWatch(manager, watch, view, news.map((item) => item.condition), ended);
+      } catch (error) {
+        console.warn(`[cezar] manager ${id} PR watch: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (ended) {
+      this.endPrWatch(id, watchId);
+      if (!posts) this.addNote(id, `Your watch on PR #${watch.pr} (${watch.projectId}) ended: the PR ${ended === 'merged' ? 'was merged' : 'was closed'}.`);
+    }
+  }
+
+  /** A watch card in its goal's chat (else the main chat), then one coalesced follow-up turn, as for a task's notify. */
+  private postPrWatch(manager: Manager, watch: StoredPrWatch, view: PrWatchView, conditions: PrWatchCondition[], ended: 'merged' | 'closed' | undefined): void {
+    const { store } = this.deps;
+    const id = manager.id;
+    const messageId = `pr-watch:${watch.projectId}/${watch.pr}:${view.head}:${conditions.join('+')}`.slice(0, 200);
+    const goal = watch.goalId ? this.deps.goalsStore?.get(id, watch.goalId) : undefined;
+    if (store.message(id, messageId) || (goal && this.deps.goalsStore?.message(id, goal.id, messageId))) return;
+    const pr = `[[pr:${watch.projectId}/${watch.pr}]]`;
+    const head = view.head.slice(0, 12);
+    const what = conditions.map((condition) => PR_WATCH_LINE[condition]).join(', ');
+    const text = `${pr}\n\n**${what}** at head ${head}${ended ? ` (${ended}: the watch ended)` : ''}`;
+    const prWatch = { projectId: watch.projectId, watchId: watch.id, pr: watch.pr, conditions, head: view.head, ...(ended ? { ended } : {}) };
+    if (goal && this.deps.goalsStore) {
+      this.publishGoal(id, goal.id, {
+        id: messageId, seq: this.deps.goalsStore.nextSeq(id, goal.id), at: this.iso(), kind: 'assistant', turn: 'watch', text,
+        streaming: false, commands: [], prWatch,
+      }, true);
+      this.emitChange(id);
+    } else {
+      this.postDirect(id, { messageId, turn: 'watch', text, fields: { prWatch }, attentionKeys: [] });
+    }
+    // cezar's own words only: no GitHub text (titles, check names, review bodies) reaches the prompt.
+    const stale = ended ? ` It ${ended === 'merged' ? 'was merged' : 'was closed'}, so the watch ended.` : ` Before acting, check PR #${watch.pr}'s head is still ${view.head}: if it moved, wait for the next wake.`;
+    const line = `${pr} PR #${watch.pr} in ${watch.projectId}, which you watch (watch ${watch.id}), now meets: ${conditions.join(', ')} at head ${view.head}.${stale}`;
+    if (manager.followUp === false || this.inactive(id)) {
+      this.addNote(id, `PR watch, posted to the chat by cezar: ${line}`);
+      return;
+    }
+    const ledger = `prwatch:${messageId}`;
+    store.updateState(id, (current) => ({
+      ...current,
+      followups: [...current.followups.filter((entry) => entry.ledger !== ledger), { ledger, line, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
     }));
     this.scheduleFollowup(id);
   }

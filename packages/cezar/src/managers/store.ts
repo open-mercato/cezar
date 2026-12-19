@@ -20,6 +20,7 @@ import { z } from 'zod';
 import {
   managerActionRequestSchema,
   managerMessageSchema,
+  managerPrWatchSchema,
   managerSchema,
   managerTaskSourceSchema,
   sanitizeAttachmentName,
@@ -65,6 +66,14 @@ const checksHoldSchema = z.object({
   /** The held card had commits nobody judged: once checks finish it comes back as a card, never an automatic merge. */
   unjudged: z.literal(true).optional(),
 });
+
+/** A PR watch as stored: the public shape plus its fired keys (PR head + condition) and recent wakes. */
+const prWatchStateSchema = managerPrWatchSchema.extend({
+  fired: z.array(z.string()).catch([]),
+  /** When its recent wakes were owed: at most `PR_WATCH_TURNS_PER_HOUR` an hour. */
+  turns: z.array(z.string()).catch([]),
+});
+export type StoredPrWatch = z.infer<typeof prWatchStateSchema>;
 
 const stateSchema = z
   .object({
@@ -113,6 +122,11 @@ const stateSchema = z
     /** Per-entry salvage: one unreadable hold is dropped, the rest survive. */
     checksHolds: z.array(z.unknown()).catch([]).transform((entries) => entries.flatMap((entry) => {
       const parsed = checksHoldSchema.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    })),
+    /** PRs it watches (`cez-manager watch add`); salvaged per entry like `checksHolds`. */
+    prWatches: z.array(z.unknown()).catch([]).transform((entries) => entries.flatMap((entry) => {
+      const parsed = prWatchStateSchema.safeParse(entry);
       return parsed.success ? [parsed.data] : [];
     })),
     /** The MCP servers the last Claude session reported (spec 2026-11-12-manager-connectors). */

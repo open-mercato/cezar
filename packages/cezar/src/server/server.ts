@@ -71,6 +71,8 @@ import {
   managerTaskLogQuerySchema,
   managerTaskMessageInputSchema,
   managerFollowTaskInputSchema,
+  managerPrWatchInputSchema,
+  managerPrWatchParamSchema,
   managerGoalTaskInputSchema,
   managerCancelTaskInputSchema,
   managerFailureCallInputSchema,
@@ -11391,6 +11393,20 @@ export function createAppParts(deps: ServerDeps) {
     .post('/workspace/managers/:id/follows', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerFollowTaskInputSchema), async (c) => {
       const followed = await managerEngine.followTask(c.req.valid('param').id, c.req.valid('json'));
       return 'error' in followed ? c.json({ error: followed.error }, followed.status) : c.json(followed);
+    })
+    // `cez-manager watch`: PR watches that wake the manager when GitHub reports a condition.
+    .get('/workspace/managers/:id/pr-watches', paramZodValidator(managerIdParamSchema), (c) => {
+      const listed = managerEngine.listPrWatches(c.req.valid('param').id);
+      return 'error' in listed ? c.json({ error: listed.error }, listed.status) : c.json(listed);
+    })
+    .post('/workspace/managers/:id/pr-watches', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerPrWatchInputSchema), async (c) => {
+      const added = await managerEngine.addPrWatch(c.req.valid('param').id, c.req.valid('json'));
+      return 'error' in added ? c.json({ error: added.error }, added.status) : c.json(added, 201);
+    })
+    .delete('/workspace/managers/:id/pr-watches/:watchId', paramZodValidator(managerPrWatchParamSchema), async (c) => {
+      const { id, watchId } = c.req.valid('param');
+      const removed = await managerEngine.removePrWatch(id, watchId);
+      return 'error' in removed ? c.json({ error: removed.error }, removed.status) : c.json(removed);
     })
     .post('/workspace/managers/:id/goal-task', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerGoalTaskInputSchema), async (c) => {
       const filed = await managerEngine.goalTask(c.req.valid('param').id, c.req.valid('json'), c.req.header(MANAGER_TURN_TOKEN_HEADER));
