@@ -349,7 +349,8 @@ export const queryKeys = {
   githubComments: (kind: 'issue' | 'pr', number: number) =>
     [queryScope(), 'github', 'comments', kind, number] as const,
   githubMergeState: (number: number) => [queryScope(), 'github', 'merge-state', number] as const,
-  githubReviewComments: (number: number) => [queryScope(), 'github', 'review-comments', number] as const,
+  githubReviewComments: (number: number, head?: string) =>
+    [queryScope(), 'github', 'review-comments', number, ...(head === undefined ? [] : [head])] as const,
   get openTargets() {
     return [queryScope(), 'open-targets'] as const
   },
@@ -3063,12 +3064,13 @@ export function reviewCommentsRefetchAfter(data: GithubReviewCommentsData | unde
 
 /** A PR's inline review comments for the task Changes tab; idle without a PR. */
 export function useGithubReviewComments(number: number | undefined, requireHead?: string) {
-  // A PR whose head is not the task's branch (one it reviewed) is asked once, never polled.
+  // A PR whose head is not the task's branch (one it reviewed) is asked once, never polled; the
+  // server checks the head before it fetches any comment.
   const recheck = (data: GithubReviewCommentsData | undefined) =>
-    requireHead !== undefined && data && data.headRef !== requireHead ? null : reviewCommentsRefetchAfter(data)
+    requireHead !== undefined && data?.headRef !== undefined && data.headRef !== requireHead ? null : reviewCommentsRefetchAfter(data)
   return useQuery({
-    queryKey: queryKeys.githubReviewComments(number ?? 0),
-    queryFn: ({ signal }) => getGithubReviewComments(number as number, { signal }),
+    queryKey: queryKeys.githubReviewComments(number ?? 0, requireHead),
+    queryFn: ({ signal }) => getGithubReviewComments(number as number, { signal }, requireHead),
     enabled: number !== undefined,
     // GitHub pushes the cockpit nothing, so like `useReferenceStatuses` this polls — on the
     // server's `recheckAfterMs`, never a constant here; `null` (merged PR, no gh) stops it.
@@ -3080,13 +3082,13 @@ export function useGithubReviewComments(number: number | undefined, requireHead?
 }
 
 /** Reply in a review thread; the reply joins the cached list at once, ahead of the next recheck. */
-export function useReplyToGithubReviewComment(number: number | undefined) {
+export function useReplyToGithubReviewComment(number: number | undefined, requireHead?: string) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: ({ commentId, body }: { commentId: number; body: string }) =>
       replyToGithubReviewComment(number as number, commentId, body),
     onSuccess: ({ comment }) => {
-      queryClient.setQueryData<GithubReviewCommentsData>(queryKeys.githubReviewComments(number ?? 0), (data) =>
+      queryClient.setQueryData<GithubReviewCommentsData>(queryKeys.githubReviewComments(number ?? 0, requireHead), (data) =>
         data && !data.comments.some((c) => c.id === comment.id) ? { ...data, comments: [...data.comments, comment] } : data,
       )
     },
