@@ -111,7 +111,15 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
 }) {
   const [armed, setArmed] = useState<'enable' | 'delete' | 'delete-originals' | null>(null)
   // Bumped by "Optimize usage" (here or a row's menu): the Cost section opens its confirm.
-  const [optimizeAsk, setOptimizeAsk] = useState(optimizeAction ? 1 : 0)
+  const [optimizeAsk, setOptimizeAsk] = useState(0)
+  // `?action=optimize` may arrive with the sheet already open: act on every arrival, then clear it.
+  const closeOptimize = useRef(onCloseOptimize)
+  closeOptimize.current = onCloseOptimize
+  useEffect(() => {
+    if (!optimizeAction) return
+    setOptimizeAsk((n) => n + 1)
+    closeOptimize.current?.()
+  }, [optimizeAction])
   const [menuOpen, setMenuOpen] = useState(false)
   const menuItems: RowMenuItem[] = [
     { key: 'optimize', label: 'Optimize usage', icon: SparklesIcon, slot: 'routine-sheet-menu-optimize', onSelect: () => setOptimizeAsk((n) => n + 1) },
@@ -300,7 +308,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
         </div>
         {routine.source.kind === 'job' ? (
           <>
-            <ManagerJobCostSection routine={routine} workspaceId={workspace.id} requestConfirm={optimizeAsk} {...(onCloseOptimize ? { onConfirmClosed: onCloseOptimize } : {})} />
+            <ManagerJobCostSection routine={routine} workspaceId={workspace.id} requestConfirm={optimizeAsk} />
             <p className="text-meta text-muted-foreground">
               A manager job runs a saved prompt in the manager’s chat. Scripts run in a project routine.{' '}
               {!data.automationsOff && data.canEditScripts && data.projects.length ? <Link className="text-foreground underline underline-offset-2" to={newRoutinePath(workspace.id, routine.goalId, true)}>Add a project routine</Link> : null}
@@ -315,7 +323,6 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             currentModel={script.data?.automation.task.model}
             currentPrepareRun={savedScript?.run}
             requestConfirm={optimizeAsk}
-            {...(onCloseOptimize ? { onConfirmClosed: onCloseOptimize } : {})}
           />
         )}
         <Runs routine={routine} workspace={workspace} canRun={canRun} />

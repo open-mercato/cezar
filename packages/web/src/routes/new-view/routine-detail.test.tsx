@@ -856,6 +856,23 @@ describe('routine action editor navigation', () => {
     expect(screen.getByTestId('location').textContent).toContain('action=edit')
   })
 
+  it('opens the Cost confirm when ?action=optimize arrives for an already-open sheet, then clears it', async () => {
+    const costly = brief({
+      id: 'job:j1',
+      source: { kind: 'manager-job', managerId: 'm1', jobId: 'j1' },
+      trigger: { kind: 'interval', everyMinutes: 240, label: 'every 4 hours' },
+      target: { kind: 'ask-manager', prompt: 'check my PRs' },
+      conversion: { status: 'idle', tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, signal: null },
+    })
+    renderPage([costly], mockActions(), false, '?routine=job:j1&tab=all&action=optimize')
+    const sheet = screen.getByRole('dialog')
+    expect(within(sheet).queryByRole('button', { name: 'Ask' })).toBeNull()
+    fireEvent.click(screen.getByTestId('switch-location'))
+    expect(await within(sheet).findByRole('button', { name: 'Ask' })).toBeTruthy()
+    await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('action='))
+    expect(screen.getByRole('dialog')).toBe(sheet)
+  })
+
   it('runs an approved script again from its failed-run attention bar', async () => {
     const routine = scriptRoutine({ runs: [{ id: 'log:1', at: '2026-12-13T04:00:00.000Z', outcome: 'failed', summary: 'Sample check failed', destination: { kind: 'none', label: 'Script' } }] })
     const actions = mockActions()

@@ -196,12 +196,14 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
     next.delete('action')
     setParams(next, { replace: true })
   }
+  // Functional: the sheet calls this from its own effect, before `currentParams` catches up.
   const closeOptimize = () => {
-    const current = currentParams.current
-    if (!current || current.get('action') !== 'optimize') return
-    const next = new URLSearchParams(current)
-    next.delete('action')
-    setParams(next, { replace: true })
+    setParams((current) => {
+      if (current.get('action') !== 'optimize') return current
+      const next = new URLSearchParams(current)
+      next.delete('action')
+      return next
+    }, { replace: true })
   }
   const showOverlap = (routine: Routine) => {
     const group = groups.find((candidate) => candidate.routines.some((r) => r.id === routine.id))

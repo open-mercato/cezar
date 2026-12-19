@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import { goalQueryKeys, sendGoalMessage } from '@/api/goals'
@@ -683,7 +683,6 @@ export function RoutineCostSection({
   currentPrepareRun,
   initialData,
   requestConfirm = 0,
-  onConfirmClosed,
 }: {
   routine: Routine
   workspaceId: string
@@ -693,12 +692,13 @@ export function RoutineCostSection({
   currentPrepareRun?: string
   /** Optional test/SSR override so unit tests can render directly without mocking fetch. */
   initialData?: AutomationProposalResponse
-  /** Bumped by the routine's "Optimize usage" menu item: opens the confirm, signal or not. */
+  /** Bumped by the routine's "Optimize usage" menu item, whatever the state (see the effect below). */
   requestConfirm?: number
-  onConfirmClosed?: () => void
 }) {
   const queryClient = useQueryClient()
-  const [confirmStart, setConfirmStart] = useConfirmRequest(requestConfirm)
+  const [confirmStart, setConfirmStart] = useState(false)
+  const sectionRef = useRef<HTMLElement>(null)
+  const [handledRequest, setHandledRequest] = useState(0)
 
   const source = routine.source.kind === 'automation' ? routine.source : null
   const query = useQuery({
@@ -708,6 +708,18 @@ export function RoutineCostSection({
     initialData,
     refetchInterval: (q) => (q.state.data?.analysing ? 4000 : false),
   })
+
+  // "Optimize usage" acts on what the section shows: running or proposed work is scrolled to; idle,
+  // reverted and applied routines open the confirm (applied: optimize again). Waits for the data.
+  const loaded = query.data
+  useEffect(() => {
+    if (requestConfirm <= handledRequest || !loaded) return
+    setHandledRequest(requestConfirm)
+    const busyWith = loaded.analysing ? 'analysing' : loaded.proposal ? 'proposal' : null
+    if (!busyWith) setConfirmStart(true)
+    const target = busyWith ? sectionRef.current?.querySelector(`[data-slot="routine-cost-${busyWith}"], [data-slot="routine-cost-keep"]`) : sectionRef.current
+    target?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+  }, [requestConfirm, handledRequest, loaded])
 
   const invalidate = () => {
     if (!source) return
@@ -721,7 +733,6 @@ export function RoutineCostSection({
       startAutomationConvert(source!.projectId, source!.automationId, opts),
     onSuccess: () => {
       setConfirmStart(false)
-      onConfirmClosed?.()
       toast('Started an optimization task. Nothing changes until you apply its proposal.')
       invalidate()
     },
@@ -769,9 +780,25 @@ export function RoutineCostSection({
   // Mirrors the server: only a revert that touches a prepare script needs the local cockpit.
   const canRevert = canEditScripts || (conversion?.choice === 'trim' && !currentPrepareRun)
   const busy = startMutation.isPending || applyMutation.isPending || discardMutation.isPending || revertMutation.isPending
+  const confirmBox = confirmStart ? (
+    <div data-slot="routine-cost-confirm" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs">
+      <span className="flex-1 text-muted-foreground">
+        A converter task reads the last {cost.runsSampled || 10} runs and proposes a cheaper version. Nothing changes until you apply it.
+        {isApplied ? ' The current version stays until you apply a new one.' : ''}
+        {isPoll ? ' For an event or poll trigger it may propose a schedule with a script that finds the work.' : ''}
+      </span>
+      <Button size="sm" variant="outline" data-slot="routine-cost-start" disabled={busy} onClick={() => startMutation.mutate({})}>
+        Start
+      </Button>
+      <button type="button" className="text-muted-foreground hover:underline" onClick={() => setConfirmStart(false)}>
+        Cancel
+      </button>
+    </div>
+  ) : null
 
   return (
     <section
+      ref={sectionRef}
       data-slot="routine-cost"
       className={cn(
         'flex flex-col gap-3 rounded-xl border px-3.5 py-3',
@@ -834,6 +861,8 @@ export function RoutineCostSection({
               </div>
             </div>
           ) : null}
+
+          {confirmBox}
 
           <TokenTrendChart
             trend={cost.trend}
@@ -910,20 +939,7 @@ export function RoutineCostSection({
               </button>
             </p>
           ) : null}
-          {confirmStart ? (
-            <div data-slot="routine-cost-confirm" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs">
-              <span className="flex-1 text-muted-foreground">
-                A converter task reads the last {cost.runsSampled || 10} runs and proposes a cheaper version. Nothing changes until you apply it.
-                {isPoll ? ' For an event or poll trigger it may propose a schedule with a script that finds the work.' : ''}
-              </span>
-              <Button size="sm" variant="outline" data-slot="routine-cost-start" disabled={busy} onClick={() => startMutation.mutate({})}>
-                Start
-              </Button>
-              <button type="button" className="text-muted-foreground hover:underline" onClick={() => { setConfirmStart(false); onConfirmClosed?.() }}>
-                Cancel
-              </button>
-            </div>
-          ) : null}
+          {confirmBox}
         </div>
       )}
     </section>
@@ -943,11 +959,10 @@ export function managerJobOptimizeAsk(title: string): string {
 }
 
 /** Cost for a manager job: the same numbers and signal, and an optimization asked in the job's chat. */
-export function ManagerJobCostSection({ routine, workspaceId, requestConfirm = 0, onConfirmClosed }: {
+export function ManagerJobCostSection({ routine, workspaceId, requestConfirm = 0 }: {
   routine: Routine
   workspaceId: string
   requestConfirm?: number
-  onConfirmClosed?: () => void
 }) {
   const [confirmStart, setConfirmStart] = useConfirmRequest(requestConfirm)
   const cost = routine.conversion
@@ -960,7 +975,6 @@ export function ManagerJobCostSection({ routine, workspaceId, requestConfirm = 0
     },
     onSuccess: () => {
       setConfirmStart(false)
-      onConfirmClosed?.()
       toast('Asked the manager how to optimize it. Its proposal arrives in the chat.')
     },
     onError: (err) => toast(err instanceof Error ? err.message : 'Could not ask the manager', { tone: 'danger' }),
@@ -1010,7 +1024,7 @@ export function ManagerJobCostSection({ routine, workspaceId, requestConfirm = 0
             <Button size="sm" variant="outline" data-slot="routine-cost-start" disabled={ask.isPending} onClick={() => ask.mutate()}>
               Ask
             </Button>
-            <button type="button" className="text-muted-foreground hover:underline" onClick={() => { setConfirmStart(false); onConfirmClosed?.() }}>
+            <button type="button" className="text-muted-foreground hover:underline" onClick={() => setConfirmStart(false)}>
               Cancel
             </button>
           </div>
