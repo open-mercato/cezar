@@ -39,7 +39,7 @@ import {
   automationLogRecordSchema,
   automationStateFileSchema,
 } from '../automations/types.ts';
-import { AutomationConversionStore } from '../automations/conversion-store.ts';
+import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
 import { computeAutomationCost, computeManagerJobCost } from '../automations/conversion-signals.ts';
 import { inspectScriptFile } from '../automations/conversion-script-file.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
@@ -513,8 +513,11 @@ const TERMINAL_RUN = new Set(['review', 'done', 'failed', 'cancelled']);
 export function jobConversionStatus(
   projects: readonly ProjectRoutineSource[],
   id: string,
+  recordedHost: string | undefined = new JobConversionHosts().get(id),
 ): Pick<RoutineConversionSummary, 'status' | 'hostProjectId' | 'converterRunId' | 'converterProjectId' | 'converterStep' | 'proposalChoice' | 'pctSaved' | 'appliedChoice' | 'appliedAt' | 'revertedAt'> {
-  for (const project of projects) {
+  // The recorded host is the only one (review of #2982): a host outside this list still owns it.
+  if (recordedHost && !projects.some((project) => project.projectId === recordedHost)) return { status: 'idle', hostProjectId: recordedHost };
+  for (const project of recordedHost ? projects.filter((candidate) => candidate.projectId === recordedHost) : projects) {
     const snap = new AutomationConversionStore(project.dataDir).snapshot();
     const active = snap.activeConverters[id];
     const proposal = snap.proposals[id];
@@ -542,7 +545,8 @@ export function jobConversionStatus(
     }
     return { status: 'idle', hostProjectId };
   }
-  return { status: 'idle', ...(projects[0] ? { hostProjectId: projects[0].projectId } : {}) };
+  const host = recordedHost ?? projects[0]?.projectId;
+  return { status: 'idle', ...(host ? { hostProjectId: host } : {}) };
 }
 
 export function buildWorkspaceRoutines(params: {

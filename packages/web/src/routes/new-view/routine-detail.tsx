@@ -275,7 +275,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             }}>{armed === 'delete-originals' ? 'Press again to delete them' : 'Delete the originals'}</Button>
           </p>
         ) : null}
-        {routine.pausedWithGoal ? <p className="text-meta text-muted-foreground">Paused with its goal. Reopening the goal offers to resume it.</p> : routine.pending || scriptMode && !routine.on && !approveInCost ? (
+        {routine.pausedWithGoal ? <p className="text-meta text-muted-foreground">Paused with its goal. Reopening the goal offers to resume it.</p> : (routine.pending || scriptMode && !routine.on) && !approveInCost ? (
           <p className="flex flex-wrap items-center gap-2 text-ui">
             {routine.pending ? 'Off until you say yes.' : 'Paused.'}
             <Button size="sm" variant={armed === 'enable' ? 'contrast' : 'primary'} disabled={actions.busy || !canApprove} onClick={() => {

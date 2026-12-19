@@ -131,10 +131,12 @@ export const automationConversionPreviousSchema = z.object({
   /** JSON of the trigger a proposal moved onto a schedule (its kind and trigger keys), for Revert.
    *  Opaque here: the trigger schemas live in automations.ts, which imports this file. */
   trigger: z.string().max(50_000).optional(),
-  /** Reserved for converting a manager job (a later variant); Variant A never writes it. */
+  /** The manager job a script routine replaced, paused on apply. */
   replacedJob: z.object({
     managerId: z.string(),
     jobId: z.string(),
+    /** Whether the job was on when replaced: Revert turns it back on only then. */
+    enabled: z.boolean().optional(),
   }).optional(),
 });
 export type AutomationConversionPrevious = z.infer<typeof automationConversionPreviousSchema>;

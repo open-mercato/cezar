@@ -368,6 +368,43 @@ describe('RoutineCostSection', () => {
     const items = needItems([withProposal, withFailing], map, [])
     expect(items).toEqual(['Optimization ready · ~75 % fewer tokens', 'Script failing'])
   })
+
+  it('shows the script approval it is handed in every state: loading, failed read, analysing and a new proposal', async () => {
+    const approval = <button type="button">Approve and turn on</button>
+    const approveShown = () => document.querySelector('[data-slot="routine-cost-approve"]') !== null
+    const props = { routine: makeRoutine(), workspaceId: 'mgr-1', canEditScripts: true, currentPrompt: 'Run checks.', approval }
+
+    vi.spyOn(routinesSource, 'fetchAutomationProposal').mockReturnValueOnce(new Promise(() => {}))
+    const loading = wrap(<RoutineCostSection {...props} />)
+    expect(approveShown()).toBe(true)
+    loading.unmount()
+
+    vi.spyOn(routinesSource, 'fetchAutomationProposal').mockRejectedValueOnce(new Error('offline'))
+    const failed = wrap(<RoutineCostSection {...props} />)
+    await waitFor(() => expect(routinesSource.fetchAutomationProposal).toHaveBeenCalled())
+    expect(approveShown()).toBe(true)
+    failed.unmount()
+
+    const data = (extra: Partial<AutomationProposalResponse>): AutomationProposalResponse => ({
+      proposal: null, analysing: null, scriptFilesStatus: [], cost: baseCost(), conversion: null, stale: false, converterEstimate: 58_000, ...extra,
+    })
+    const analysing = wrap(<RoutineCostSection {...props} initialData={data({ analysing: { runId: 'conv-1', projectId: 'proj-1', step: 2 } })} />)
+    expect(screen.getByText('Looking for a cheaper version')).toBeTruthy()
+    expect(approveShown()).toBe(true)
+    analysing.unmount()
+
+    wrap(<RoutineCostSection {...props} initialData={data({
+      proposal: {
+        automationId: 'auto-1', baseRevision: 1, choice: 'gate', summary: 'A cheap check gates the agent.',
+        change: { prepare: { run: 'node scripts/check.mjs', output: 'text', agentWhen: 'output' }, prompt: 'Run checks.' },
+        replay: [],
+        estimate: { tokensPerOccurrenceNow: 40_000, tokensPerOccurrenceAfter: [0, 4_000], agentRunsPerWeekAfter: 1, confidence: 'high' },
+        risks: [], sideEffects: false, converterRunId: 'conv-1', createdAt: '2026-12-14T00:00:00.000Z',
+      },
+    })} />)
+    expect(approveShown()).toBe(true)
+    expect(screen.getByRole('button', { name: 'Approve and turn on' })).toBeTruthy()
+  })
 })
 
 describe('RoutineCostSection for a manager job', () => {

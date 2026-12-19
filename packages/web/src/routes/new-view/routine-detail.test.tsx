@@ -560,6 +560,22 @@ describe('goal routine scripts', () => {
     }))
   })
 
+  it('moves the approval of a converted, paused script routine into Cost', async () => {
+    const sha256 = 'b'.repeat(64)
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'bash scripts/sample.sh', agentWhen: 'never' }, '', false))
+    vi.mocked(getAutomationScript).mockResolvedValueOnce({ files: [{ path: 'scripts/sample.sh', sha256, content: 'echo sample', changed: false }] })
+    open(brief({
+      enabled: false,
+      target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script', scriptApprovalRequired: true },
+      conversion: { status: 'applied', appliedChoice: 'script', appliedAt: '2026-12-14T00:00:00.000Z', tokensThisWeek: 0, tokensPerRun: 0, nothingShare: null, signal: null },
+    } as Partial<ReadModelRoutine>))
+    expect(document.querySelector('[data-slot="routine-cost-approve"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="routine-enable"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Approve script' })).toBeNull()
+    expect(await screen.findByText('bash scripts/sample.sh')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Approve and turn on' })).toBeTruthy()
+  })
+
   it('approves a script automation with a skill step in another project while the browser reports offline', async () => {
     // The cockpit is on loopback: a browser "offline" must not pause its reads as an endless "Reading…".
     onlineManager.setOnline(false)

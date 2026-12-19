@@ -851,15 +851,42 @@ export function RoutineCostSection({
     onError: (err) => toast(err instanceof Error ? err.message : 'Could not revert', { tone: 'danger' }),
   })
 
-  if (!target) return null
+  // The sheet hides its own approval when it passes one here, so Cost shows it in every state,
+  // loading and failed reads included (review of #2982, item 6).
+  const approvalBlock = approval ? (
+    <div data-slot="routine-cost-approve" className="flex flex-col gap-2">
+      <p className="text-sm font-semibold">Approve the script</p>
+      <p className="text-xs text-muted-foreground">
+        The routine is saved and paused. This is the existing script approval: the command, the files it runs and their contents as they are on main now.
+      </p>
+      {approval}
+    </div>
+  ) : null
+  const frame = (content: ReactNode, attention: boolean) => (
+    <section
+      ref={sectionRef}
+      data-slot="routine-cost"
+      className={cn(
+        'flex flex-col gap-3 rounded-xl border px-3.5 py-3',
+        attention ? 'border-primary/60' : 'border-border',
+      )}
+    >
+      <div className="flex items-center gap-2">
+        <h3 className="text-meta font-semibold text-foreground">Cost</h3>
+        <span className="rounded-full bg-muted px-1.5 text-micro leading-[18px] text-primary">new</span>
+      </div>
+      {content}
+    </section>
+  )
+
   const data = query.data
-  if (!data) return null
+  if (!target || !data) return approvalBlock ? frame(approvalBlock, true) : null
 
   const { proposal, analysing, scriptFilesStatus, cost, conversion, stale } = data
   const isApplied = Boolean(conversion && !conversion.revertedAt)
   const isReverted = Boolean(conversion?.revertedAt)
   const isFailing = isApplied && cost.consecutiveScriptFailures >= 3
-  const awaitingApproval = isApplied && Boolean(approval)
+  const awaitingApproval = Boolean(approvalBlock)
   const unlanded = scriptFilesStatus.filter((f) => !f.landed)
   const needsAttention = Boolean((proposal && proposal.choice !== 'keep') || isFailing || awaitingApproval || unlanded.length)
   const isPoll = routine.source.kind === 'automation' && routine.source.automationKind !== 'schedule'
@@ -935,16 +962,8 @@ export function RoutineCostSection({
         busy={busy}
       />
     )
-  } else if (awaitingApproval) {
-    body = (
-      <div data-slot="routine-cost-approve" className="flex flex-col gap-2">
-        <p className="text-sm font-semibold">Approve the script</p>
-        <p className="text-xs text-muted-foreground">
-          The routine is saved and paused. This is the existing script approval: the command, the files it runs and their contents as they are on main now.
-        </p>
-        {approval}
-      </div>
-    )
+  } else if (approvalBlock && isApplied) {
+    body = approvalBlock
   } else if (isApplied && replacedBy) {
     body = (
       <div data-slot="routine-cost-applied" className="flex flex-col gap-2">
@@ -1046,22 +1065,8 @@ export function RoutineCostSection({
     )
   }
 
-  return (
-    <section
-      ref={sectionRef}
-      data-slot="routine-cost"
-      className={cn(
-        'flex flex-col gap-3 rounded-xl border px-3.5 py-3',
-        needsAttention ? 'border-primary/60' : 'border-border',
-      )}
-    >
-      <div className="flex items-center gap-2">
-        <h3 className="text-meta font-semibold text-foreground">Cost</h3>
-        <span className="rounded-full bg-muted px-1.5 text-micro leading-[18px] text-primary">new</span>
-      </div>
-      {body}
-    </section>
-  )
+  // Approval waits on top while a new converter runs or a new proposal waits.
+  return frame(approvalBlock && body !== approvalBlock ? <>{approvalBlock}{body}</> : body, needsAttention)
 }
 
 /** Helper to dismiss a suggestion from a routine card. */

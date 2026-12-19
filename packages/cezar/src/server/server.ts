@@ -160,6 +160,7 @@ import { PrepareLifecycle, samePrepareRun, sweepPreparePreviews } from '../autom
 import { combineRoutines } from '../automations/combine.ts';
 import { routineIdOf, type CombineGoalRoutinesInput, type CombineGoalRoutinesResponse } from '@open-mercato/cezar-contract';
 import { AGENT_HEADER, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
+import type { ConverterRunContext } from '../automations/conversion-prompt.ts';
 import { automationConversionRoutes, type AutomationConversionApp, CONVERTER_WRITE_REFUSAL, isConverterRequest, RUN_HEADER } from './automation-conversion-routes.ts';
 import { AutomationConversionStore } from '../automations/conversion-store.ts';
 import { applyConfigBundle, buildConfigBundle, planConfigBundle, projectRemote, type BundleEnv } from '../transfer/config-bundle.ts';
@@ -12192,6 +12193,8 @@ export function createAppParts(deps: ServerDeps) {
   // mounts its `use('*')` scope resolver over the whole prefix, and Hono runs matched middleware
   // in registration order. `/health` in particular answers for the workspace, has no project to
   // resolve, and is the CORS-open discovery route — it must not sit behind the resolver.
+  // One job's converter history by its newest turn: the Cost poll re-reads nothing until a new turn lands.
+  const jobHistoryCache = new Map<string, { at: number; cost: ReturnType<typeof managerJobCostOf>; turns: ConverterRunContext[]; recentAnswers: Array<{ at: string; text: string }> }>();
   return {
     app,
     v1,
@@ -12261,6 +12264,13 @@ export function createAppParts(deps: ServerDeps) {
         goalsStore.linkRoutine(managerId, goalId, { kind: 'automation', projectId, automationId }, new Date().toISOString());
         workspaceEvents.emit('goal-change', { managerId });
       },
+      unlinkRoutineFromGoal: (managerId, projectId, automationId) => {
+        const rid = routineIdOf({ kind: 'automation', projectId, automationId });
+        for (const goal of goalsStore.list(managerId)) {
+          if (goal.routineRefs.some((ref) => routineIdOf(ref) === rid)) goalsStore.unlinkRoutine(managerId, goal.id, rid, new Date().toISOString());
+        }
+        workspaceEvents.emit('goal-change', { managerId });
+      },
       managerJob: async (managerId, jobId) => {
         const manager = managerStore.get(managerId);
         const job = manager?.jobs.find((j) => j.id === jobId);
@@ -12268,16 +12278,40 @@ export function createAppParts(deps: ServerDeps) {
         const rid = routineIdOf({ kind: 'manager-job', jobId });
         const goals = goalsStore.list(managerId);
         const goal = goals.find((g) => g.routineRefs.some((ref) => routineIdOf(ref) === rid));
-        const sources = await goalProjectSources(manager);
         const messages = [
           ...managerStore.messages(managerId),
           ...goals.filter((g) => g.routineRefs.length > 0)
             .flatMap((g) => goalsStore.allMessages(managerId, g.id).filter((m) => m.kind === 'assistant' && m.turn === 'job')),
         ];
         const turns = managerJobTurns(messages, job).sort((a, b) => b.at.localeCompare(a.at));
-        const taskRun = (projectId: string, runId: string) => sources.find((src) => src.projectId === projectId)?.runs.find((run) => run.id === runId);
-        const cost = managerJobCostOf(turns, taskRun, Date.now());
-        const sampled = turns.filter((turn) => !turn.streaming).slice(0, 10);
+        // The Cost poll asks every 3 s while a converter works: the history only changes with a new turn.
+        const historyKey = `${managerId}/${jobId}/${turns.length}/${turns[0]?.id ?? ''}/${turns[0]?.streaming ? 's' : ''}`;
+        let history = jobHistoryCache.get(historyKey);
+        if (!history || Date.now() - history.at > 60_000) {
+          // Only the projects its turns started tasks in, not every project of the manager.
+          const taskProjects = new Set(turns.flatMap((turn) => (turn.jobStartedTasks ?? []).map((ref) => ref.projectId)));
+          const sources = taskProjects.size ? await goalProjectSources(manager, taskProjects) : [];
+          const taskRun = (projectId: string, runId: string) => sources.find((src) => src.projectId === projectId)?.runs.find((run) => run.id === runId);
+          const sampled = turns.filter((turn) => !turn.streaming).slice(0, 10);
+          history = {
+            at: Date.now(),
+            cost: managerJobCostOf(turns, taskRun, Date.now()),
+            turns: sampled.map((turn) => {
+              const started = (turn.jobStartedTasks ?? []).map((ref) => taskRun(ref.projectId, ref.runId)).filter((run) => run !== undefined);
+              return {
+                occurrenceAt: turn.at,
+                result: turn.error ? 'failed' as const : 'launched' as const,
+                ...(turn.tokensUsed !== undefined ? { tokensUsed: turn.tokensUsed + started.reduce((sum, run) => sum + run.tokensUsed, 0) } : {}),
+                finalMessage: turn.error ?? turn.text,
+                commands: (turn.commands ?? []).map((cmd) => `${cmd.tool}: ${cmd.summary.split('\n')[0]!.slice(0, 200)}`),
+                ...(started.length ? { diffStat: `started ${started.length} task${started.length === 1 ? '' : 's'}` } : {}),
+              };
+            }),
+            recentAnswers: sampled.slice(0, 5).map((turn) => ({ at: turn.at, text: turn.text })),
+          };
+          for (const key of jobHistoryCache.keys()) if (key.startsWith(`${managerId}/${jobId}/`)) jobHistoryCache.delete(key);
+          jobHistoryCache.set(historyKey, history);
+        }
         return {
           managerId,
           jobId,
@@ -12288,19 +12322,10 @@ export function createAppParts(deps: ServerDeps) {
           ...(job.schedules?.length ? { schedules: job.schedules } : {}),
           ...(job.timeZone ? { timeZone: job.timeZone } : {}),
           everyMinutes: job.everyMinutes,
-          cost,
-          turns: sampled.map((turn) => {
-            const started = (turn.jobStartedTasks ?? []).map((ref) => taskRun(ref.projectId, ref.runId)).filter((run) => run !== undefined);
-            return {
-              occurrenceAt: turn.at,
-              result: turn.error ? 'failed' as const : 'launched' as const,
-              ...(turn.tokensUsed !== undefined ? { tokensUsed: turn.tokensUsed + started.reduce((sum, run) => sum + run.tokensUsed, 0) } : {}),
-              finalMessage: turn.error ?? turn.text,
-              commands: (turn.commands ?? []).map((cmd) => `${cmd.tool}: ${cmd.summary.split('\n')[0]!.slice(0, 200)}`),
-              ...(started.length ? { diffStat: `started ${started.length} task${started.length === 1 ? '' : 's'}` } : {}),
-            };
-          }),
-          recentAnswers: sampled.slice(0, 5).map((turn) => ({ at: turn.at, text: turn.text })),
+          connectedProjects: manager.projects,
+          cost: history.cost,
+          turns: history.turns,
+          recentAnswers: history.recentAnswers,
         };
       },
     }) as AutomationConversionApp,

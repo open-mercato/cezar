@@ -104,6 +104,20 @@ describe('AutomationConversionStore', () => {
     expect(store.isConverterRun('run-conv-1')).toBe(false);
   });
 
+  it('prunes a deleted job’s keys only when told which jobs still exist', () => {
+    const store = new AutomationConversionStore(makeTmpDir())
+    const record = { previous: { prompt: 'p' }, appliedAt: '2026-12-18T10:00:00.000Z', appliedRevision: 1, choice: 'trim' as const, proposalRunId: 'r1' };
+    store.setJobConversion('job~m1~kept', record);
+    store.setJobConversion('job~m1~gone', record);
+    store.setDismissedUntil('job~m1~gone', '2027-01-01T00:00:00.000Z');
+    store.pruneMissingAutomations(new Set());
+    expect(store.getJobConversion('job~m1~gone')).not.toBeNull();
+    store.pruneMissingAutomations(new Set(), new Set(['job~m1~kept']));
+    expect(store.getJobConversion('job~m1~kept')).not.toBeNull();
+    expect(store.getJobConversion('job~m1~gone')).toBeNull();
+    expect(store.getDismissedUntil('job~m1~gone')).toBeUndefined();
+  });
+
   it('degrades corrupt JSON to empty state', () => {
     const dir = makeTmpDir();
     const store = new AutomationConversionStore(dir);
@@ -369,6 +383,16 @@ describe('buildConverterPrompt & prepareEnv', () => {
     // Each step is reported, so the Cost section can highlight it.
     expect(prompt).toContain('automation progress auto-1 <n>');
     expect(prompt).toContain('6. Estimating tokens');
+    expect(prompt).toContain('## 14-day stats');
+    // A job's numbers cover its sampled turns, and say so.
+    const job = buildConverterPrompt({
+      automationId: 'job~m1~j1',
+      definition: baseDefinition(),
+      runs: [],
+      stats14d: { label: 'Over the 10 sampled turns', totalOccurrences: 10, agentRuns: 10, tokensTotal: 900_000 },
+    });
+    expect(job).toContain('## Over the 10 sampled turns');
+    expect(job).not.toContain('14-day stats');
     expect(prompt).toContain('Limited history');
   });
 

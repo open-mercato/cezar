@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { assertCezarHomeWriteIsSandboxed, cezarHomeDir } from '../paths.ts';
 import { z } from 'zod';
 import {
   automationConversionProposalSchema,
@@ -164,13 +165,15 @@ export class AutomationConversionStore {
     if (Object.hasOwn(data.proposals, automationId)) { delete data.proposals[automationId]; changed = true; }
     if (Object.hasOwn(data.activeConverters, automationId)) { delete data.activeConverters[automationId]; changed = true; }
     if (Object.hasOwn(data.dismissedUntil, automationId)) { delete data.dismissedUntil[automationId]; changed = true; }
+    if (Object.hasOwn(data.jobConversions, automationId)) { delete data.jobConversions[automationId]; changed = true; }
     if (changed) this.write(data);
   }
 
   /** Drop proposals for automations that no longer exist. */
-  pruneMissingAutomations(validIds: ReadonlySet<string>): void {
+  /** Drop state for automations (and, given `validJobIds`, manager jobs) that no longer exist. */
+  pruneMissingAutomations(validIds: ReadonlySet<string>, validJobIds?: ReadonlySet<string>): void {
     const data = this.read();
-    const known = (id: string) => validIds.has(id) || id.startsWith(JOB_CONVERSION_PREFIX);
+    const known = (id: string) => id.startsWith(JOB_CONVERSION_PREFIX) ? !validJobIds || validJobIds.has(id) : validIds.has(id);
     let changed = false;
     for (const id of Object.keys(data.proposals)) {
       if (!known(id)) { delete data.proposals[id]; changed = true; }
@@ -181,10 +184,69 @@ export class AutomationConversionStore {
     for (const id of Object.keys(data.dismissedUntil)) {
       if (!known(id)) { delete data.dismissedUntil[id]; changed = true; }
     }
+    for (const id of Object.keys(data.jobConversions)) {
+      if (!known(id)) { delete data.jobConversions[id]; changed = true; }
+    }
     if (changed) this.write(data);
   }
 
   snapshot(): ProposalsFile {
     return this.read();
+  }
+}
+
+/**
+ * The one place that says which project hosts a manager job's conversion (review of #2982, item 1).
+ * A job is workspace-level, so its converter, proposal and record live in one project chosen at the
+ * first start; every route and read model asks here, so two tabs or a reordered project list can
+ * never start a second converter, and a disconnected host keeps its record and Revert.
+ */
+export class JobConversionHosts {
+  private readonly filePath: string;
+
+  constructor(dir: string = cezarHomeDir()) {
+    this.filePath = join(dir, 'job-conversion-hosts.json');
+  }
+
+  private read(): Record<string, string> {
+    try {
+      const parsed = z.record(z.string(), z.string()).safeParse(JSON.parse(readFileSync(this.filePath, 'utf8')));
+      return parsed.success ? parsed.data : {};
+    } catch {
+      return {};
+    }
+  }
+
+  get(id: string): string | undefined {
+    return this.read()[id];
+  }
+
+  /** The existing host, or `projectId` once recorded as the host. Sync read-modify-write: no await between. */
+  claim(id: string, projectId: string): string {
+    const hosts = this.read();
+    const existing = hosts[id];
+    if (existing) return existing;
+    hosts[id] = projectId;
+    this.write(hosts);
+    return projectId;
+  }
+
+  release(id: string): void {
+    const hosts = this.read();
+    if (!Object.hasOwn(hosts, id)) return;
+    delete hosts[id];
+    this.write(hosts);
+  }
+
+  private write(hosts: Record<string, string>): void {
+    try {
+      assertCezarHomeWriteIsSandboxed(this.filePath);
+      mkdirSync(dirname(this.filePath), { recursive: true });
+      const tmp = `${this.filePath}.${process.pid}.tmp`;
+      writeFileSync(tmp, `${JSON.stringify(hosts, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      renameSync(tmp, this.filePath);
+    } catch {
+      // A read-only home degrades to "first connected project hosts it", as before this file.
+    }
   }
 }

@@ -15,7 +15,7 @@ import {
   type AutomationProposalResponse,
 } from '@open-mercato/cezar-contract';
 import { isCredentialName } from '../core/secret-redaction.ts';
-import { AutomationConversionStore } from '../automations/conversion-store.ts';
+import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
 import { inspectScriptFile, isSafeScriptRelPath } from '../automations/conversion-script-file.ts';
 import {
   collectRunCommands,
@@ -53,10 +53,14 @@ export interface AutomationConversionRouteDeps {
   otherProject?: (projectId: string) => Promise<ProjectContext | undefined>;
   resumeManagerJob?: (managerId: string, jobId: string) => Promise<void>;
   /** A manager job converts through these routes under `jobConversionId(managerId, jobId)`. */
+  /** `undefined` when the manager or the job is gone. */
   managerJob?: (managerId: string, jobId: string) => Promise<ManagerJobConversionSource | undefined>;
   pauseManagerJob?: (managerId: string, jobId: string) => Promise<void>;
   setManagerJobPrompt?: (managerId: string, jobId: string, prompt: string) => Promise<void>;
   linkRoutineToGoal?: (managerId: string, goalId: string, projectId: string, automationId: string) => void;
+  unlinkRoutineFromGoal?: (managerId: string, projectId: string, automationId: string) => void;
+  /** Where job hosts are recorded; tests point it at their own home. */
+  jobHosts?: () => JobConversionHosts;
 }
 
 /** What the routes need to know about a manager job (spec edge case: jobs). */
@@ -70,6 +74,8 @@ export interface ManagerJobConversionSource {
   schedules?: AutomationDefinition['schedules'];
   timeZone?: string;
   everyMinutes: number;
+  /** The manager's projects: a job's conversion is hosted by one of them. */
+  connectedProjects: 'all' | readonly string[];
   cost: AutomationCostSummary;
   /** The job's turns, newest first, as converter history. */
   turns: ConverterRunContext[];
@@ -103,7 +109,9 @@ function jobDefinition(id: string, job: ManagerJobConversionSource): AutomationD
 
 type Subject =
   | { kind: 'automation'; automation: AutomationDefinition }
-  | { kind: 'job'; automation: AutomationDefinition; job: ManagerJobConversionSource };
+  | { kind: 'job'; automation: AutomationDefinition; job: ManagerJobConversionSource; hostProjectId: string | undefined };
+
+type SubjectResult = Subject | { refused: string; status: 404 | 409 };
 
 /** A proposed schedule must be one the editor would save, and only a script may own it: a trim
  *  or keep that moved the trigger would take effect without the script approval pause. */
@@ -212,21 +220,79 @@ export function isConverterRequest(project: ProjectContext, runHeader: string | 
 export type AutomationConversionApp = ReturnType<typeof automationConversionRoutes>;
 
 export function automationConversionRoutes(deps: AutomationConversionRouteDeps) {
-  const subjectOf = async (project: ProjectContext, id: string): Promise<Subject | undefined> => {
+  const hosts = () => deps.jobHosts?.() ?? new JobConversionHosts();
+  // Starts awaiting their run, so a double click cannot start two converters before either is recorded.
+  const starting = new Set<string>();
+  /** An automation, or a job asked for through its host project (review of #2982, item 1). */
+  const subjectOf = async (project: ProjectContext, id: string): Promise<SubjectResult> => {
     const jobRef = parseJobConversionId(id);
     if (!jobRef) {
       const automation = project.automationStore.get(id);
-      return automation ? { kind: 'automation', automation } : undefined;
+      return automation ? { kind: 'automation', automation } : { refused: 'not found', status: 404 };
     }
     const job = await deps.managerJob?.(jobRef.managerId, jobRef.jobId).catch(() => undefined);
-    return job ? { kind: 'job', automation: jobDefinition(id, job), job } : undefined;
+    if (!job) {
+      // The job is gone: what it left in this project goes with it.
+      new AutomationConversionStore(project.automationStore.dataDir).deleteForAutomation(id);
+      return { refused: 'not found', status: 404 };
+    }
+    const hostProjectId = hosts().get(id);
+    if (hostProjectId && hostProjectId !== project.id) {
+      return { refused: `This job's optimization lives in project ${hostProjectId}; open it there.`, status: 409 };
+    }
+    // Before a first start any connected project may host it; a disconnected one never.
+    if (!hostProjectId && job.connectedProjects !== 'all' && !job.connectedProjects.includes(project.id)) {
+      return { refused: 'not found', status: 404 };
+    }
+    return { kind: 'job', automation: jobDefinition(id, job), job, hostProjectId };
+  };
+  /** Puts a converted automation back on its previous version. A routine that replaced a manager job
+   *  also leaves the job's goal, marks the job's record reverted and resumes the job only if it ran. */
+  const revertAutomation = async (
+    project: ProjectContext,
+    automation: AutomationDefinition,
+    conversionStore: AutomationConversionStore,
+  ): Promise<AutomationDefinition | string> => {
+    if (!automation.conversion?.previous) return 'This routine has no previous version to revert to.';
+    const prev = automation.conversion.previous;
+    // A trim-only conversion never touched the script, so a remote cockpit may revert it.
+    if ((prev.prepare || automation.prepare) && !deps.scriptWritesAllowed()) return SCRIPT_REMOTE_REFUSAL;
+    const nextTask = {
+      ...automation.task,
+      prompt: prev.prompt,
+      ...(prev.model !== undefined ? { model: prev.model } : { model: undefined }),
+    };
+    const revertedAt = new Date().toISOString();
+    const replacedJob = prev.replacedJob;
+    if (replacedJob) {
+      if (replacedJob.enabled !== false) await deps.resumeManagerJob?.(replacedJob.managerId, replacedJob.jobId);
+      deps.unlinkRoutineFromGoal?.(replacedJob.managerId, project.id, automation.id);
+      const jobId = jobConversionId(replacedJob.managerId, replacedJob.jobId);
+      const record = conversionStore.getJobConversion(jobId);
+      if (record && !record.revertedAt) conversionStore.setJobConversion(jobId, { ...record, revertedAt });
+      deps.onAutomationChanged(project, jobId, 1);
+    }
+    const trigger = prev.trigger ? parseTrigger(prev.trigger) : undefined;
+    const restored = trigger ? withTrigger(automation, trigger) : automation;
+    const updated = project.automationStore.update(automation.id, automation.revision, {
+      ...restored,
+      enabled: replacedJob ? false : (prev.prepare ? false : automation.enabled),
+      task: { ...nextTask, ...prHeadOf(trigger) },
+      prepare: prev.prepare,
+      conversion: { ...automation.conversion, revertedAt },
+    }, (definition) => {
+      // A restored poll starts from now: its cursor predates the schedule and would launch the backlog.
+      if (trigger && definition.kind !== 'schedule') rebaselinePoll(project.automationStore, definition);
+    });
+    deps.onAutomationChanged(project, automation.id, updated.revision);
+    return updated;
   };
   return new Hono<{ Variables: { project: ProjectContext } }>()
     .get('/automations/:id/proposal', async (c) => {
       const project = c.get('project');
       const id = c.req.param('id');
       const subject = await subjectOf(project, id);
-      if (!subject) return c.json({ error: 'not found' }, 404);
+      if ('refused' in subject) return c.json({ error: subject.refused }, subject.status);
       const { automation } = subject;
 
       const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
@@ -303,35 +369,41 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const project = c.get('project');
       const id = c.req.param('id');
       const subject = await subjectOf(project, id);
-      if (!subject) return c.json({ error: 'not found' }, 404);
+      if ('refused' in subject) return c.json({ error: subject.refused }, subject.status);
       const { automation } = subject;
       const body = c.req.valid('json');
 
       const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
       const running = conversionStore.getActiveConverter(id);
-      if (running && project.store.getRun(running.runId) && !isTerminalRun(project, running.runId)) {
-        return c.json({ error: `A converter task (${running.runId}) is already looking at this routine. Cancel it to start another.` }, 409);
+      const startKey = `${project.id}/${id}`;
+      if (starting.has(startKey) || running && project.store.getRun(running.runId) && !isTerminalRun(project, running.runId)) {
+        return c.json({ error: `A converter task${running ? ` (${running.runId})` : ''} is already looking at this routine. Cancel it to start another.` }, 409);
       }
       const title = `Make “${automation.name}” cheaper`;
       if (subject.kind === 'job') {
         const { job } = subject;
+        // First start records this project as the job's one host; another tab's start loses here.
+        const host = hosts().claim(id, project.id);
+        if (host !== project.id) return c.json({ error: `This job's optimization lives in project ${host}; open it there.` }, 409);
         const prior = conversionStore.getProposal(id);
-        const weekAgo = Date.now() - 7 * DAY_MS;
         const prompt = buildConverterPrompt({
           automationId: id,
           definition: automation,
           runs: job.turns,
           stats14d: {
+            label: `Over the ${job.turns.length} sampled turns`,
             totalOccurrences: job.turns.length,
             agentRuns: job.turns.length,
-            tokensTotal: job.turns.reduce((sum, turn) => sum + (Date.parse(turn.occurrenceAt) >= weekAgo - 7 * DAY_MS ? turn.tokensUsed ?? 0 : 0), 0),
+            tokensTotal: job.turns.reduce((sum, turn) => sum + (turn.tokensUsed ?? 0), 0),
           },
           managerJob: { managerId: job.managerId, jobId: job.jobId, goalId: job.goalId, everyMinutes: job.everyMinutes, recentAnswers: job.recentAnswers },
           ...(body.note ? { revisionNote: body.note } : {}),
           ...(body.fixFailures ? { fixFailures: true } : {}),
           ...(body.note && prior ? { priorProposalJson: JSON.stringify(prior, null, 2) } : {}),
         });
-        const started = await deps.startConverterRun(project, automation, prompt, title, job.goalId ? { managerId: job.managerId, goalId: job.goalId } : undefined);
+        starting.add(startKey);
+        const started = await deps.startConverterRun(project, automation, prompt, title, job.goalId ? { managerId: job.managerId, goalId: job.goalId } : undefined)
+          .finally(() => starting.delete(startKey));
         conversionStore.setActiveConverter(id, {
           runId: started.runId,
           projectId: project.id,
@@ -416,7 +488,8 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         ...(body.note && prior ? { priorProposalJson: JSON.stringify(prior, null, 2) } : {}),
       });
 
-      const started = await deps.startConverterRun(project, automation, prompt, title);
+      starting.add(startKey);
+      const started = await deps.startConverterRun(project, automation, prompt, title).finally(() => starting.delete(startKey));
       conversionStore.setActiveConverter(id, {
         runId: started.runId,
         projectId: project.id,
@@ -432,7 +505,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const project = c.get('project');
       const id = c.req.param('id');
       const subject = await subjectOf(project, id);
-      if (!subject) return c.json({ error: 'not found' }, 404);
+      if ('refused' in subject) return c.json({ error: subject.refused }, subject.status);
       const { automation } = subject;
 
       const body = c.req.valid('json');
@@ -503,7 +576,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const project = c.get('project');
       const id = c.req.param('id');
       const subject = await subjectOf(project, id);
-      if (!subject) return c.json({ error: 'not found' }, 404);
+      if ('refused' in subject) return c.json({ error: subject.refused }, subject.status);
       const { automation } = subject;
 
       const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
@@ -525,7 +598,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
 
       const id = c.req.param('id');
       const subject = await subjectOf(project, id);
-      if (!subject) return c.json({ error: 'not found' }, 404);
+      if ('refused' in subject) return c.json({ error: subject.refused }, subject.status);
       const { automation } = subject;
 
       const body = c.req.valid('json');
@@ -560,6 +633,14 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         return c.json({ error: 'Moving a GitHub or tracker poll onto a schedule needs a script that finds the items.' }, 400);
       }
 
+      // If the proposal references repo script files, they must be present in the checkout so approval can pin them.
+      if (proposal.scriptFiles?.length) {
+        const missing = proposal.scriptFiles.filter((file) => !inspectScriptFile(project.root, file.path, file.branch, { includeContent: false }).landed);
+        if (missing.length) {
+          return c.json({ error: `Waiting for ${missing[0]!.path} to land in the repository before applying.` }, 409);
+        }
+      }
+
       if (subject.kind === 'job') {
         const { job } = subject;
         const appliedAt = new Date().toISOString();
@@ -591,7 +672,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           },
           prepare: { ...prepare, agentWhen: effectiveChoice === 'script' ? 'failure' : (prepare.agentWhen === 'failure' || prepare.agentWhen === 'never' ? 'always' : prepare.agentWhen ?? 'always') },
           conversion: {
-            previous: { prompt: job.prompt, replacedJob: { managerId: job.managerId, jobId: job.jobId } },
+            previous: { prompt: job.prompt, replacedJob: { managerId: job.managerId, jobId: job.jobId, enabled: job.enabled } },
             appliedAt,
             appliedRevision: 1,
             choice: effectiveChoice,
@@ -601,7 +682,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         if (job.goalId) deps.linkRoutineToGoal?.(job.managerId, job.goalId, project.id, created.id);
         await deps.pauseManagerJob?.(job.managerId, job.jobId);
         conversionStore.setJobConversion(id, {
-          previous: { prompt: job.prompt, replacedJob: { managerId: job.managerId, jobId: job.jobId } },
+          previous: { prompt: job.prompt, replacedJob: { managerId: job.managerId, jobId: job.jobId, enabled: job.enabled } },
           appliedAt,
           appliedRevision: automation.revision,
           choice: effectiveChoice,
@@ -615,13 +696,6 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         return c.json({ automation: created, needsApproval: true });
       }
 
-      // If the proposal references repo script files, they must be present in the checkout so approval can pin them.
-      if (proposal.scriptFiles?.length) {
-        const missing = proposal.scriptFiles.filter((file) => !inspectScriptFile(project.root, file.path, file.branch, { includeContent: false }).landed);
-        if (missing.length) {
-          return c.json({ error: `Waiting for ${missing[0]!.path} to land in the repository before applying.` }, 409);
-        }
-      }
 
       const nextPrepare = isScriptChange
         ? {
@@ -684,77 +758,37 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
 
       const id = c.req.param('id');
       const subject = await subjectOf(project, id);
-      if (!subject) return c.json({ error: 'not found' }, 404);
+      if ('refused' in subject) return c.json({ error: subject.refused }, subject.status);
       const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
       if (subject.kind === 'job') {
         const { job } = subject;
         const record = conversionStore.getJobConversion(id);
         if (!record || record.revertedAt) return c.json({ error: 'This job has no previous version to revert to.' }, 409);
-        if (record.replacedBy) {
-          // The routine that replaced the job stops; the job runs again.
-          const replacement = project.automationStore.get(record.replacedBy.automationId);
-          if (replacement?.enabled) {
-            const paused = project.automationStore.update(replacement.id, replacement.revision, { ...replacement, enabled: false });
-            deps.onAutomationChanged(project, paused.id, paused.revision);
-          }
-          await deps.resumeManagerJob?.(job.managerId, job.jobId);
+        const replacement = record.replacedBy ? project.automationStore.get(record.replacedBy.automationId) : undefined;
+        if (replacement?.conversion && !replacement.conversion.revertedAt) {
+          // Revert the routine that replaced the job, exactly as its own Revert would: both sides at once.
+          const reverted = await revertAutomation(project, replacement, conversionStore);
+          if (typeof reverted === 'string') return c.json({ error: reverted }, 409);
+        } else if (record.replacedBy) {
+          if (record.previous.replacedJob?.enabled !== false) await deps.resumeManagerJob?.(job.managerId, job.jobId);
+          conversionStore.setJobConversion(id, { ...record, revertedAt: new Date().toISOString() });
         } else {
           await deps.setManagerJobPrompt?.(job.managerId, job.jobId, record.previous.prompt);
+          conversionStore.setJobConversion(id, { ...record, revertedAt: new Date().toISOString() });
         }
-        conversionStore.setJobConversion(id, { ...record, revertedAt: new Date().toISOString() });
         deps.onAutomationChanged(project, id, subject.automation.revision);
         return c.json({ automation: subject.automation });
       }
-      const { automation } = subject;
-      if (!automation.conversion?.previous) {
-        return c.json({ error: 'This routine has no previous version to revert to.' }, 409);
-      }
-
-      const prev = automation.conversion.previous;
-      // A trim-only conversion never touched the script, so a remote cockpit may revert it.
-      if ((prev.prepare || automation.prepare) && !deps.scriptWritesAllowed()) {
-        return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
-      }
-      const nextTask = {
-        ...automation.task,
-        prompt: prev.prompt,
-        ...(prev.model !== undefined ? { model: prev.model } : { model: undefined }),
-      };
-
-      const replacedJob = prev.replacedJob;
-      if (replacedJob && deps.resumeManagerJob) {
-        await deps.resumeManagerJob(replacedJob.managerId, replacedJob.jobId);
-        // The job's own Cost section shows the revert too.
-        const jobId = jobConversionId(replacedJob.managerId, replacedJob.jobId);
-        const record = conversionStore.getJobConversion(jobId);
-        if (record && !record.revertedAt) conversionStore.setJobConversion(jobId, { ...record, revertedAt: new Date().toISOString() });
-      }
-
-      const trigger = prev.trigger ? parseTrigger(prev.trigger) : undefined;
-      const restored = trigger ? withTrigger(automation, trigger) : automation;
-      const updated = project.automationStore.update(automation.id, automation.revision, {
-        ...restored,
-        enabled: replacedJob ? false : (prev.prepare ? false : automation.enabled),
-        task: { ...nextTask, ...prHeadOf(trigger) },
-        prepare: prev.prepare,
-        conversion: {
-          ...automation.conversion,
-          revertedAt: new Date().toISOString(),
-        },
-      }, (definition) => {
-        // A restored poll starts from now: its cursor predates the schedule and would launch the backlog.
-        if (trigger && definition.kind !== 'schedule') rebaselinePoll(project.automationStore, definition);
-      });
-
-      deps.onAutomationChanged(project, id, updated.revision);
-      return c.json({ automation: updated });
+      const reverted = await revertAutomation(project, subject.automation, conversionStore);
+      if (typeof reverted === 'string') return c.json({ error: reverted }, 409);
+      return c.json({ automation: reverted });
     })
 
     .post('/automations/:id/conversion/dismiss-suggestion', async (c) => {
       const project = c.get('project');
       const id = c.req.param('id');
       const subject = await subjectOf(project, id);
-      if (!subject) return c.json({ error: 'not found' }, 404);
+      if ('refused' in subject) return c.json({ error: subject.refused }, subject.status);
       const { automation } = subject;
 
       const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);

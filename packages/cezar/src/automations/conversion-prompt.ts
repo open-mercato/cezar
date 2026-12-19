@@ -28,6 +28,8 @@ export interface BuildConverterPromptInput {
   definition: AutomationDefinition;
   runs: ConverterRunContext[];
   stats14d: {
+    /** Heading for these numbers; absent = the last 14 days. */
+    label?: string;
     totalOccurrences: number;
     agentRuns: number;
     tokensTotal: number;
@@ -204,7 +206,7 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
     '```',
     ...(input.workflow ? ['', `## Workflow "${input.workflow.name}" steps`, '```json', JSON.stringify(input.workflow.steps, null, 2), '```'] : []),
     '',
-    '## 14-day stats',
+    `## ${input.stats14d.label ?? '14-day stats'}`,
     `- Occurrences: ${input.stats14d.totalOccurrences}`,
     `- Agent runs: ${input.stats14d.agentRuns}`,
     `- Total tokens: ${input.stats14d.tokensTotal}`,
