@@ -600,7 +600,9 @@ describe('the Closed group (panel variant A)', () => {
     const row = document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!
     expect(row.querySelector('[data-slot="goal-branch-ref"]')!.textContent).toBe('fix/resumed')
     expect(row.querySelector('[data-slot="goal-branch-name"]')!.className).toContain('working-shimmer')
-    expect(row.querySelector('[data-slot="goal-branch-working"]')).toBeNull()
+    // No visible pill: the working state is announced through the link only.
+    expect(row.querySelector('[data-slot="goal-branch-working"]')!.className).toBe('sr-only')
+    expect(row.querySelector('[data-slot="goal-branch-link"]')!.textContent).toContain('working')
     expect(row.querySelector('[data-slot="goal-branch-earlier-pr"]')!.textContent).toContain('7')
   })
 
@@ -610,11 +612,29 @@ describe('the Closed group (panel variant A)', () => {
     const link = row.querySelector<HTMLElement>('[data-slot="goal-branch-link"]')!
     expect(link.className).toContain('after:inset-0')
     expect(row.className).toContain('relative')
-    expect(row.querySelectorAll('a[data-slot="goal-branch-link"], [data-slot="goal-branch-link"] a, [data-slot="goal-branch-link"] button')).toHaveLength(1)
+    // Chips and the ⋯ menu sit beside the link, never inside it.
+    expect(link.contains(row.querySelector('[data-slot="pr-chip"]'))).toBe(false)
+    expect(link.contains(row.querySelector('[data-slot="goal-branch-menu"]'))).toBe(false)
+    expect(link.querySelectorAll('a, button')).toHaveLength(0)
     const line = row.querySelector<HTMLElement>('[data-slot="goal-branch-pr"]')!
     expect(line.className).toContain('pointer-events-none')
-    expect(line.className).toContain('*:pointer-events-auto')
     expect(line.className).toContain('z-10')
+    // Only interactive pieces take clicks back; a blanket direct-child re-enable would swallow text.
+    expect(line.className).not.toContain('*:pointer-events-auto')
+    expect(line.className).toContain('[&_[data-slot=pr-chip]]:pointer-events-auto')
+    expect(line.className).toContain('[&_button]:pointer-events-auto')
+  })
+
+  it('the branch name and queued text on the line under the title fall through to the card link', () => {
+    renderList([task('queued-card', { branch: 'fix/queued-card', hasBranchChanges: true, status: 'queued', taskState: 'queued', lastActivityAt: at(9) })])
+    const row = document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!
+    for (const slot of ['goal-branch-ref', 'goal-branch-queued']) {
+      const el = row.querySelector<HTMLElement>(`[data-slot="${slot}"]`)!
+      // Nothing on the chain up to the line re-enables pointer events for a non-interactive piece.
+      for (let node: HTMLElement | null = el; node && node.dataset.slot !== 'goal-branch-pr'; node = node.parentElement) {
+        expect(node.className).not.toContain('pointer-events-auto')
+      }
+    }
   })
 
   it('keeps every PR a task produced: the new one current, the merged one beside it', () => {

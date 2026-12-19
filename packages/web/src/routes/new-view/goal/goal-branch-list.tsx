@@ -74,8 +74,9 @@ export function splitClosedBranches(rows: readonly GoalBranchRow[], prStatuses: 
   return { live, closed, openClosed }
 }
 
-// Above the card's stretched link; clicks between its chips fall through to it, the chips keep theirs.
-const LINE = 'pointer-events-none relative z-10 flex min-w-0 flex-wrap items-center gap-2 px-3 pt-2 pb-3 *:pointer-events-auto'
+// Above the card's stretched link: only PR chips, links and buttons take clicks; the rest (branch
+// name, Opening PR…, Queued text) falls through to the link.
+const LINE = 'pointer-events-none relative z-10 flex min-w-0 flex-wrap items-center gap-2 px-3 pt-2 pb-3 [&_a]:pointer-events-auto [&_button]:pointer-events-auto [&_[data-slot=pr-chip]]:pointer-events-auto'
 
 const rowHas = (row: GoalBranchRow, key: string) => row.allTasks.some((t) => `${t.projectId}/${t.runId}` === key)
 
@@ -193,6 +194,7 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
         className={cn("flex min-h-11 min-w-0 items-center rounded-lg py-2.5 pr-11 pl-3 outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50", (prNumber || branchLine) && 'min-h-0 pb-0')}
       >
         <span data-slot="goal-branch-name" className={cn('min-w-0 flex-1 truncate text-label text-foreground', working && 'shimmer working-shimmer')}>{branchTitle(task)}</span>
+        {working ? <span data-slot="goal-branch-working" className="sr-only">, working</span> : null}
         {busy.has(key) ? (
           <span data-slot="goal-branch-terminal-dot" title="A command is running in its terminal" className="ml-2 size-1.5 shrink-0 rounded-full bg-success">
             <span className="sr-only">Terminal running</span>
