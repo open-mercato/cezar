@@ -252,6 +252,18 @@ describe('automation API — conversion to script', () => {
       expect(after.conversion.revertedAt).toBeUndefined();
     });
 
+    it('reverts a conversion recorded before appliedPrompt existed', async () => {
+      const server = app();
+      const applied = await applyTrim(server);
+      const automations = AutomationStore.open(join(root, '.ai/cezar'));
+      const { appliedPrompt: _applied, ...older } = automations.get(applied.id)!.conversion!;
+      const stored = automations.update(applied.id, applied.revision, { ...automations.get(applied.id)!, conversion: older });
+      expect(stored.conversion?.appliedPrompt).toBeUndefined();
+      const res = await revert(server, applied.id);
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as any).automation.task.prompt).toBe(baseSchedule.task.prompt);
+    });
+
     it('still reverts after enabling the routine or approving its script', async () => {
       const server = app();
       const applied = await applyTrim(server);
@@ -867,6 +879,26 @@ describe('automation API — conversion to script', () => {
       expect((await apiRequest(app, '/api/v1/workspace/managers/m1/jobs/j1', { method: 'DELETE' })).status).toBe(200);
       expect(new JobConversionHosts().get(jobId)).toBeUndefined();
       expect(new AutomationConversionStore(join(root, '.ai/cezar')).getProposal(jobId)).toBeNull();
+    });
+
+    it('refuses the job revert when the replacement routine\'s prompt was edited, and leaves the job paused', async () => {
+      const managers = seed();
+      const app = server();
+      await startAndPropose(app);
+      const applied = (await (await apiRequest(app, `${base}/proposal/apply`, json({}))).json()) as { automation: { id: string; revision: number; conversion?: { appliedPrompt?: string } } };
+      expect(applied.automation.conversion?.appliedPrompt).toBe('Summarise:\n{{script.output}}');
+      const automations = AutomationStore.open(join(root, '.ai/cezar'));
+      const current = automations.get(applied.automation.id)!;
+      automations.update(current.id, current.revision, { ...current, task: { ...current.task, prompt: 'Hand-edited sample summary.' } });
+
+      const res = await apiRequest(app, `${base}/revert`, json({}));
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toMatch(/prompt changed/i);
+      expect(managers.get('m1')?.jobs[0]).toMatchObject({ prompt: 'Summarise new releases.', enabled: false });
+      expect((await revisionOf(app)).conversion?.revertedAt).toBeUndefined();
+      const replacement = automations.get(applied.automation.id)!;
+      expect(replacement.task.prompt).toBe('Hand-edited sample summary.');
+      expect(replacement.conversion?.revertedAt).toBeUndefined();
     });
 
     it('reverts the replacement routine too when the job side starts it', async () => {
