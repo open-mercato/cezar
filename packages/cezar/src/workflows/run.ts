@@ -8223,7 +8223,8 @@ export class RunManager {
     // before the session opens, never under a live turn.
     let reforkNote: string | undefined;
     // A dispatched child's branch is its parent's to merge, not a PR's, and a read-only task opens
-    // none, so both are left alone.
+    // none, so both are left alone. `startRun` never gives a worktree task `readOnly` today: that
+    // check is a defensive guard, not a live path.
     if (record?.worktreePath && state.cwd === record.worktreePath && state.cwd !== this.repoRoot && !record.readOnly
       && !record.dispatch?.parentRunId && !workflowChecksOutPr(record.workflowDef)) {
       const refork = await reforkMergedBranch({

@@ -31,6 +31,7 @@ import {
   fetchCommentCounts,
   fetchCommitChecks,
   fetchPrHeadChecks,
+  fetchPrEndState,
   fetchPrWatchFingerprint,
   fetchPrChecks,
   fetchPrMergeState,
@@ -4250,5 +4251,28 @@ describe('fetchPrWatchFingerprint (#2040)', () => {
     const calls = execFileMock.mock.calls.length;
     expect(await fetchPrWatchFingerprint('/r', 7)).toBeNull();
     expect(execFileMock.mock.calls.length).toBe(calls);
+  });
+});
+
+describe('fetchPrEndState', () => {
+  const route = (pr: unknown) =>
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const cb = args[args.length - 1] as (e: unknown, r: unknown) => void;
+      cb(null, { stdout: JSON.stringify(pr), stderr: '' });
+    });
+  beforeEach(() => {
+    vi.stubEnv('CEZ_DRY_RUN', '');
+    execFileMock.mockReset();
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('accepts only a full sha as the head, since it is passed to git fetch', async () => {
+    const head = 'a'.repeat(40);
+    route({ state: 'MERGED', headRefName: 'cez/feedbeef', headRefOid: head });
+    expect(await fetchPrEndState('/r', 7)).toEqual({ state: 'MERGED', headRefName: 'cez/feedbeef', headRefOid: head });
+    for (const bad of ['--upload-pack=touch pwned', 'abc123', '']) {
+      route({ state: 'MERGED', headRefName: 'cez/feedbeef', headRefOid: bad });
+      expect(await fetchPrEndState('/r', 7)).toBeNull();
+    }
   });
 });

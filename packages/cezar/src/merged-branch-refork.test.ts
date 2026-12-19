@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -126,6 +126,17 @@ describe('reforkMergedBranch', () => {
     expect(outcome.kind).toBe('blocked');
     if (outcome.kind === 'blocked') expect(outcome.message).toContain('could not be fetched');
     expect(git(task, 'symbolic-ref', '--short', 'HEAD')).toBe(BRANCH);
+    expect(git(task, 'rev-parse', 'HEAD')).toBe(tip);
+  });
+
+  it('never hands an option-like PR head to git fetch', async () => {
+    const { task, squashMerge } = fixture();
+    squashMerge();
+    const tip = git(task, 'rev-parse', 'HEAD');
+    const outcome = await reforkMergedBranch({ worktree: task, run, lookupPr: lookup('MERGED', '--upload-pack=touch pwned') });
+    expect(outcome.kind).toBe('blocked');
+    if (outcome.kind === 'blocked') expect(outcome.message).toContain('could not be fetched');
+    expect(existsSync(join(task, 'pwned'))).toBe(false);
     expect(git(task, 'rev-parse', 'HEAD')).toBe(tip);
   });
 

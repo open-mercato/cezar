@@ -193,6 +193,7 @@ describe('Continue after the task PR merged', { timeout: 30_000 }, () => {
 
   const skips: Array<[string, Parameters<RunStore['updateRun']>[1]]> = [
     ['a dispatched child', { dispatch: { rootRunId: 'root-run', parentRunId: 'root-run' } }],
+    // Defensive guard, not a real path today: `startRun` never makes a worktree task read-only.
     ['a read-only task', { readOnly: true }],
     ['a PR-checkout workflow', { workflowDef: { name: 'review-pr', source: 'built-in', steps: [{ id: 'work', name: 'work', prompt: '{{task}}' }] } }],
   ];

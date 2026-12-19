@@ -72,6 +72,8 @@ export async function followupBranchName(cwd: string, branch: string): Promise<s
  * or a push from elsewhere leaves it unknown to the worktree. True once the commit resolves.
  */
 async function fetchPrHead(cwd: string, remotes: Array<string | null>, number: number, head: string, branch: string): Promise<boolean> {
+  // The lookup is injectable, so re-check here: an option-like value must never reach git.
+  if (!/^[0-9a-f]{40}$/i.test(head)) return false;
   if (await rev(cwd, head)) return true;
   if (process.env.CEZ_DRY_RUN === '1') return false;
   const fetch = (remote: string, ref: string) => git(cwd, ['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', remote, ref], {
