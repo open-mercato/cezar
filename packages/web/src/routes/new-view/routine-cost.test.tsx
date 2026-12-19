@@ -110,6 +110,29 @@ describe('RoutineCostSection', () => {
     expect(screen.queryByRole('button', { name: /Optimize automation/ })).toBeNull()
   })
 
+  it('nudges a gate only for what its agent runs cost, never as often idle, and says when no agent ran', () => {
+    const data = (cost: Partial<AutomationProposalResponse['cost']>): AutomationProposalResponse => ({
+      proposal: null, analysing: null, scriptFilesStatus: [], conversion: null, stale: false, converterEstimate: 58_000,
+      cost: baseCost({ tokensThisWeek: 900_000, tokensPerRun: 450_000, nothingShare: 98, perWeek: 600, perAgentRun: true, agentRunsSampled: 2, ...cost }),
+    })
+    const view = (cost: Partial<AutomationProposalResponse['cost']>) => (
+      <RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts currentPrompt="Review the pull request." initialData={data(cost)} />
+    )
+    const idle = wrap(view({ signal: { kind: 'often-idle', reason: 'Found nothing to do in 2 of 2 runs.' } }))
+    expect(screen.queryByText(/Found nothing to do in 2 of 2 runs/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /Optimize automation/ })).toBeNull()
+    idle.unmount()
+
+    const costly = wrap(view({ signal: { kind: 'high-cost', reason: 'Uses about 450 k tokens each time the agent starts.' } }))
+    expect(screen.getByText(/450 k tokens each time the agent starts/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Optimize automation…' })).toBeTruthy()
+    costly.unmount()
+
+    wrap(view({ tokensThisWeek: 0, tokensPerRun: 0, agentRunsSampled: 0, signal: null }))
+    // The stat says so instead of a misleading 0 k.
+    expect(screen.getByText('No agent runs yet').previousElementSibling?.textContent).toBe('Per agent run')
+  })
+
   it('opens the confirm from the Optimize usage menu request with no signal', () => {
     wrap(
       <RoutineCostSection

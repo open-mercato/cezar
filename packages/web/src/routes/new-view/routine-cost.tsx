@@ -1072,7 +1072,11 @@ export function RoutineCostSection({
         ) : null}
         <div className="flex flex-wrap gap-6">
           <CostStat label="Tokens this week" value={`${about}${formatTokensK(cost.tokensThisWeek)}`} />
-          <CostStat label={cost.perAgentRun ? 'Per agent run' : 'Per run'} value={`${about}${formatTokensK(cost.tokensPerRun)}`} />
+          {cost.perAgentRun && cost.agentRunsSampled === 0 ? (
+            <CostStat label="Per agent run" value="No agent runs yet" />
+          ) : (
+            <CostStat label={cost.perAgentRun ? 'Per agent run' : 'Per run'} value={`${about}${formatTokensK(cost.tokensPerRun)}`} />
+          )}
           {cost.nothingShare !== null && cost.nothingShare > 0 ? <CostStat label="Found nothing to do" value={`${cost.nothingShare} %`} /> : null}
         </div>
         {cost.perAgentRun && !isApplied ? (
@@ -1083,7 +1087,8 @@ export function RoutineCostSection({
             The manager’s turns plus the tasks they started{routine.conversion?.estimated ? '; older turns recorded no token count' : ''}.
           </p>
         ) : null}
-        {cost.signal ? (
+        {/* A gate's agent runs start only when its script found work: never "often idle" (#2990). */}
+        {cost.signal && !(cost.perAgentRun && cost.signal.kind === 'often-idle') ? (
           <p data-slot="routine-cost-signal" className="text-xs text-muted-foreground">
             {cost.signal.reason} {optimizeLink}
           </p>

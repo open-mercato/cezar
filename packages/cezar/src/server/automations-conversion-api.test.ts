@@ -183,6 +183,40 @@ describe('automation API — conversion to script', () => {
     expect(body.cost.trend.runs).toHaveLength(1);
   });
 
+  it('shows a script gate per agent run and counts the same rounds as the Runs list', async () => {
+    const server = app();
+    const created = await create(server, { ...baseSchedule, prepare: { run: 'node scripts/sample-gate.mjs', output: 'json', agentWhen: 'output' } });
+    expect(created.prepare?.agentWhen).toBe('output');
+    const automations = AutomationStore.open(join(root, '.ai/cezar'));
+    const now = Date.now();
+    const at = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+    const row = { automationId: created.id, revision: created.revision };
+    const run = store.createRun({ title: 'Sample review', workflow: 'quick-task', task: 'prompt', steps: [] });
+    store.updateRun(run.id, { status: 'done', tokensUsed: 80_000 });
+    automations.appendLog({ ...row, result: 'launched', runId: run.id, ts: at(300), script: { verdict: 'work', exitCode: 0, durationMs: 40, agentStarted: true } });
+    for (let i = 0; i < 12; i += 1) automations.appendLog({ ...row, result: 'nothing-to-do', ts: at(290 - i * 5) });
+    // Rounds Cost used to drop: a skip with no task, and a failed script round.
+    automations.appendLog({ ...row, result: 'skipped', reason: 'The previous round is still running.', ts: at(200) });
+    automations.appendLog({ ...row, result: 'error', reason: 'Sample failure.', ts: at(100) });
+
+    const cost = ((await (await apiRequest(server, `/api/v1/automations/${created.id}/proposal`)).json()) as AutomationProposalResponse).cost;
+    expect(cost).toMatchObject({ perAgentRun: true, agentRunsSampled: 1, tokensPerRun: 80_000, tokensThisWeek: 80_000, perWeek: 15 });
+    expect(cost.signal).toBeNull();
+
+    const fakeManager = { id: 'mgr-1', name: 'Workspace', jobs: [], projects: ['default'] } as unknown as Manager;
+    const [routine] = buildWorkspaceRoutines({
+      manager: fakeManager,
+      projects: [{ projectId: 'default', root, dataDir: join(root, '.ai/cezar'), runs: store.listRuns() }],
+      goals: [],
+      messages: [],
+    });
+    // The Runs list: 15 rounds, 13 quiet checks (12 + the skip), 1 failed, 1 that did something.
+    expect(routine?.week).toMatchObject({ runs: 15, nothing: 13, failed: 1, done: 1 });
+    expect(cost.perWeek).toBe(routine?.week.runs);
+    expect(cost.nothingShare).toBe(Math.round((routine!.week.nothing / routine!.week.runs) * 100));
+    expect(routine?.conversion?.nothingShare).toBe(cost.nothingShare);
+  });
+
   it('refuses stale baseRevision and secret-named env keys in proposals', async () => {
     const server = app();
     const created = await create(server);

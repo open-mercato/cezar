@@ -274,7 +274,7 @@ describe('computeAutomationCost', () => {
   });
 
   describe('a script gate that starts an agent', () => {
-    // Every 5 minutes for a week: 572 rounds, 40 of them found work and started a review task.
+    // A round every 5 minutes: 572 rounds this week, 40 of them found work and started a review task.
     const gate = (agentTokens: number) => {
       const def = baseDefinition({
         schedule: { type: 'cron', expr: '*/5 * * * *' },
@@ -283,7 +283,7 @@ describe('computeAutomationCost', () => {
       const runs: RunRecord[] = [];
       const logs: AutomationLogRecord[] = [];
       for (let i = 0; i < 572; i += 1) {
-        const ts = new Date(now - (i + 1) * 17 * 60_000).toISOString();
+        const ts = new Date(now - (i + 1) * 5 * 60_000).toISOString();
         // The newest rounds are quiet: the 40 agent runs sit further back.
         if (i >= 20 && i < 60) {
           runs.push(makeRun(`review-${i}`, agentTokens, 'No issues found.', ts));
@@ -305,6 +305,43 @@ describe('computeAutomationCost', () => {
       // 532 of 572 rounds were quiet; the 40 that started an agent did something.
       expect(cost.nothingShare).toBe(93);
       expect(cost.perWeek).toBe(572);
+    });
+
+    it('keeps per agent run from older runs in a quiet week, and says when there are none', () => {
+      const def = baseDefinition({ prepare: { run: 'node scripts/sample-gate.mjs', output: 'json', agentWhen: 'output' } } as Partial<AutomationDefinition>);
+      const quietWeek = Array.from({ length: 300 }, (_, i) => makeLog(1_000 + i, new Date(now - (i + 1) * 20 * 60_000).toISOString(), undefined, 'nothing-to-do'));
+      const olderAgent = [0, 1].map((i) => makeLog(10 + i, new Date(now - (9 + i) * 24 * 60 * 60_000).toISOString(), `older-${i}`, 'launched', { script: { verdict: 'work', exitCode: 0 } } as Partial<AutomationLogRecord>));
+      const runs = [makeRun('older-0', 300_000, 'Reviewed.', olderAgent[0]!.ts), makeRun('older-1', 500_000, 'Reviewed.', olderAgent[1]!.ts)];
+      const cost = computeAutomationCost({ definition: def, logs: [...quietWeek, ...olderAgent], runs, now, timeZone: 'UTC' });
+      expect(cost.nothingShare).toBe(100);
+      expect(cost.tokensPerRun).toBe(400_000);
+      expect(cost.agentRunsSampled).toBe(2);
+      expect(cost.signal).toEqual({ kind: 'high-cost', reason: 'Uses about 400 k tokens each time the agent starts.' });
+
+      const none = computeAutomationCost({ definition: def, logs: quietWeek, runs: [], now, timeZone: 'UTC' });
+      expect(none.tokensPerRun).toBe(0);
+      expect(none.agentRunsSampled).toBe(0);
+      expect(none.perAgentRun).toBe(true);
+    });
+
+    it('judges agent runs from before the gate by what they did, not as gate rounds', () => {
+      const appliedAt = new Date(now - 2 * 24 * 60 * 60_000).toISOString();
+      const def = baseDefinition({
+        prepare: { run: 'node scripts/sample-gate.mjs', output: 'json', agentWhen: 'output' },
+        conversion: { appliedAt, choice: 'gate', previous: {}, appliedRevision: 3 },
+      } as unknown as Partial<AutomationDefinition>);
+      const before = [3, 4, 5].map((d) => makeLog(d, new Date(now - d * 24 * 60 * 60_000).toISOString(), `agent-${d}`));
+      const after = [makeLog(10, new Date(now - 24 * 60 * 60_000).toISOString(), 'gate-1', 'launched', { script: { verdict: 'work', exitCode: 0 } } as Partial<AutomationLogRecord>),
+        makeLog(11, new Date(now - 60 * 60_000).toISOString(), undefined, 'nothing-to-do')];
+      const runs = [
+        ...before.map((row) => makeRun(row.runId!, 90_000, 'Nothing to do.', row.ts)),
+        makeRun('gate-1', 30_000, 'Nothing to do.', after[0]!.ts),
+      ];
+      const cost = computeAutomationCost({ definition: def, logs: [...before, ...after], runs, now, timeZone: 'UTC' });
+      // Per agent run counts only the gate's own agent run.
+      expect(cost.tokensPerRun).toBe(30_000);
+      // The three older agent runs found nothing; the gate's run did something; one quiet check.
+      expect(cost.nothingShare).toBe(80);
     });
 
     it('does not nudge a gate for its weekly total, only for an expensive agent run', () => {
