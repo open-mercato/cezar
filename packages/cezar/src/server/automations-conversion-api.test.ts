@@ -217,6 +217,31 @@ describe('automation API — conversion to script', () => {
     expect(routine?.week).toMatchObject({ runs: 2, nothing: 1 });
   });
 
+  it('leaves out a run another automation started, in Cost and the Runs list alike', async () => {
+    const server = app();
+    const created = await create(server);
+    const automations = AutomationStore.open(join(root, '.ai/cezar'));
+    const row = { automationId: created.id, revision: created.revision };
+    const own = store.createRun({ title: 'Sample review', workflow: 'quick-task', task: 'prompt', steps: [] });
+    store.updateRun(own.id, { status: 'done', tokensUsed: 40_000 });
+    const foreign = store.createRun({ title: 'Other routine', workflow: 'quick-task', task: 'prompt', steps: [] });
+    store.updateRun(foreign.id, { status: 'done', tokensUsed: 900_000, automation: { automationId: 'other-routine', receiptId: 'rcpt-other' } } as never);
+    automations.appendLog({ ...row, result: 'launched', runId: own.id, ts: new Date(Date.now() - 3 * 60 * 60_000).toISOString() });
+    automations.appendLog({ ...row, result: 'launched', runId: foreign.id, ts: new Date(Date.now() - 2 * 60 * 60_000).toISOString() });
+
+    const cost = ((await (await apiRequest(server, `/api/v1/automations/${created.id}/proposal`)).json()) as AutomationProposalResponse).cost;
+    expect(cost).toMatchObject({ tokensThisWeek: 40_000, perWeek: 1 });
+    // No `findAutomationRun` lookup passed: the Runs list still skips it.
+    const [routine] = buildWorkspaceRoutines({
+      manager: { id: 'mgr-1', name: 'Workspace', jobs: [], projects: ['default'] } as unknown as Manager,
+      projects: [{ projectId: 'default', root, dataDir: join(root, '.ai/cezar'), runs: store.listRuns() }],
+      goals: [],
+      messages: [],
+    });
+    expect(routine?.week.runs).toBe(cost.perWeek);
+    expect(routine?.runs).toHaveLength(1);
+  });
+
   it('keeps an infrequent routine\'s older runs in Cost', async () => {
     const server = app();
     const created = await create(server);

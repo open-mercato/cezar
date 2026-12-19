@@ -237,6 +237,17 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
     }
     return contexts;
   };
+  /** The covered projects plus any project a log row names that still exists (one removed from the
+   *  routine since), so each row's run is read in the project where it lives. */
+  const rowProjects = async (project: ProjectContext, automation: Pick<AutomationDefinition, 'projects'>, logs: readonly AutomationLogRecord[]): Promise<Map<string, ProjectContext>> => {
+    const contexts = await coveredProjects(project, automation);
+    for (const pid of new Set(logs.map((row) => row.projectId).filter((pid): pid is string => Boolean(pid)))) {
+      if (contexts.has(pid) || !deps.otherProject) continue;
+      const other = await deps.otherProject(pid).catch(() => undefined);
+      if (other) contexts.set(pid, other);
+    }
+    return contexts;
+  };
   /** Two weeks uncapped, like the read model (a 5-minute gate logs ~2 000 rounds a week), from the
    *  start of that fortnight's first week (the trend's oldest bar), plus the newest 100 older rows and
    *  the newest older agent runs, so an infrequent routine or a gate after a quiet fortnight keeps a
@@ -353,25 +364,24 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         cost = subject.job.cost;
       } else {
         const logs = costHistory(project, id);
-        const runs = project.store.listRuns();
-        const runIds = new Set(runs.map((run) => run.id));
         // A multi-project routine's tasks run in the projects it covers (spec 2026-12-16 § 5).
-        const otherRuns = new Map<string, readonly RunRecord[]>();
-        for (const [pid, other] of await coveredProjects(project, automation)) {
-          if (pid !== project.id) otherRuns.set(pid, other.store.listRuns());
-        }
+        const contexts = await rowProjects(project, automation, logs);
+        const runsOf = new Map([...contexts].map(([pid, ctx]) => [pid, pid === project.id ? project.store.listRuns() : ctx.store.listRuns()] as const));
+        const runs = runsOf.get(project.id)!;
+        const ctxOf = (row: AutomationLogRecord) => (row.projectId ? contexts.get(row.projectId) : project);
         const commandsByRunId = new Map<string, string[]>();
-        // The same newest agent runs the signals judge, not the quiet checks between them.
-        for (const row of sampleAgentRows(automation, logs, (runId) => runIds.has(runId))) {
-          if (!row.runId || commandsByRunId.has(row.runId)) continue;
-          const { commands: cmds } = collectRunCommands(project.store, row.runId, 200, runs);
+        // The same newest agent runs the signals judge, each read in the project where it ran.
+        for (const row of sampleAgentRows(automation, logs, (runId, row) => Boolean(ctxOf(row)?.store.getRun(runId)))) {
+          const ctx = ctxOf(row);
+          if (!row.runId || !ctx || commandsByRunId.has(row.runId)) continue;
+          const { commands: cmds } = collectRunCommands(ctx.store, row.runId, 200, runsOf.get(ctx.id));
           if (cmds.length) commandsByRunId.set(row.runId, cmds);
         }
         cost = computeAutomationCost({
           definition: automation,
           logs,
           runs,
-          runsInProject: (pid) => otherRuns.get(pid),
+          runsInProject: (pid) => runsOf.get(pid),
           commandsByRunId,
           now: Date.now(),
           timeZone: deps.timeZone(),
@@ -479,10 +489,11 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const since14d = now - 14 * DAY_MS;
 
       // Gather runs from this project (and covered projects for multi-project routines)
-      const projectContexts = await coveredProjects(project, automation);
-      // Each run's tokens with its dispatched tasks, as Cost counts them (`runTreeTokens`).
+      const projectContexts = await rowProjects(project, automation, logs);
+      // Each run's tokens with its dispatched tasks, as Cost counts them (`runTreeTokens`); a row whose
+      // project is gone keeps its run's own tokens, never a walk over this project's runs.
       const tokensIn = new Map([...projectContexts].map(([pid, ctx]) => [pid, runTreeTokens(ctx.store.listRuns())] as const));
-      const treeTokens = (row: AutomationLogRecord, run: RunRecord) => (tokensIn.get(row.projectId ?? project.id) ?? tokensIn.get(project.id)!)(run);
+      const treeTokens = (row: AutomationLogRecord, run: RunRecord) => tokensIn.get(row.projectId ?? project.id)?.(run) ?? run.tokensUsed;
 
       // A gate's newest rows are quiet checks: the converter reads its agent runs, as the signals do.
       const ctxOf = (row: AutomationLogRecord) => (row.projectId ? projectContexts.get(row.projectId) : undefined) ?? project;

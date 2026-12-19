@@ -216,7 +216,7 @@ export interface ComputeAutomationCostInput {
   definition: AutomationDefinition;
   logs: readonly AutomationLogRecord[];
   runs: readonly RunRecord[];
-  /** Another project's runs, for a multi-project row (`projectId`) whose task ran there. */
+  /** A row's project's runs (`projectId`, this project included); `undefined` when it is gone. */
   runsInProject?: (projectId: string) => readonly RunRecord[] | undefined;
   /** Optional commands per runId (extracted from NDJSON event logs). */
   commandsByRunId?: ReadonlyMap<string, readonly string[]>;
@@ -231,15 +231,18 @@ export function computeAutomationCost(input: ComputeAutomationCostInput): Automa
   type RunIndex = { byId: ReadonlyMap<string, RunRecord>; tokens: (run: RunRecord | undefined) => number };
   const indexOf = (runs: readonly RunRecord[]): RunIndex => ({ byId: new Map(runs.map((r) => [r.id, r] as const)), tokens: runTreeTokens(runs) });
   const home = indexOf(input.runs);
+  const ownTokensOnly: RunIndex = { byId: home.byId, tokens: (run) => (typeof run?.tokensUsed === 'number' ? run.tokensUsed : 0) };
   const otherIndexes = new Map<string, RunIndex | undefined>();
   const indexFor = (row: AutomationLogRecord): RunIndex => {
     const pid = row.projectId;
     if (!pid || !input.runsInProject) return home;
     if (!otherIndexes.has(pid)) {
       const runs = input.runsInProject(pid);
-      otherIndexes.set(pid, runs && runs !== input.runs ? indexOf(runs) : undefined);
+      // A project no longer reachable (removed from the routine, deleted): its runs' own tokens only,
+      // never a sub-task walk over this project's runs.
+      otherIndexes.set(pid, runs === input.runs ? home : runs ? indexOf(runs) : ownTokensOnly);
     }
-    return otherIndexes.get(pid) ?? home;
+    return otherIndexes.get(pid)!;
   };
   const runOf = (row: AutomationLogRecord) => (row.runId ? indexFor(row).byId.get(row.runId) : undefined);
   // The Runs list's rounds, classified the same way (`logRoundKind`) and skipping a run another

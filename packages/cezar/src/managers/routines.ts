@@ -754,8 +754,9 @@ export function buildWorkspaceRoutines(params: {
         const elsewhere = log.projectId && log.projectId !== project.projectId ? log.projectId : undefined;
         const ownRuns = elsewhere ? runsOf(elsewhere) : runById;
         const run = log.runId ? ownRuns.get(log.runId) : undefined;
+        // Always, like Cost: a run another automation or receipt started is not this routine's round.
         const elsewhereRun = runBelongsElsewhere(log, run, def.id);
-        if (findAutomationRun && elsewhereRun) continue;
+        if (elsewhereRun) continue;
         const external = !run && !elsewhere && log.runId && log.receiptId ? findAutomationRun?.(project.projectId, log) : undefined;
         const mapped = mapAutomationLogToRoutineRun(
           log,
@@ -770,7 +771,6 @@ export function buildWorkspaceRoutines(params: {
           if (latestEnabledOnly) break;
         }
         if (!log.runId || seenTasks.has(log.runId) || !['launched', 'manual', 'catch-up'].includes(log.result)) continue;
-        if (elsewhereRun) continue;
         seenTasks.add(log.runId);
         addWeeklyResults(results, ownRuns, log.runId, nowMs);
       }
