@@ -432,7 +432,7 @@ const MONITORING_MARKER_RE = /CEZ:MONITORING\s*$/;
  * on purpose: a mistyped reference line is still the agent talking protocol, and the
  * failure it must not cause is burying the turn-end marker behind it.
  */
-const TRAILING_TASK_MARKER_LINES_RE = /(?:(?:^|\n)[ \t]*CEZ:(?:PR|ISSUE|TITLE)=[^\n]*)+$/;
+const TRAILING_TASK_MARKER_LINES_RE = /(?:(?:^|\n)[ \t]*CEZ:(?:(?:PR|ISSUE|TITLE)=|NOTIFY[ \t])[^\n]*)+$/;
 /**
  * The text a turn-end marker is matched against: the accumulated turn text with
  * trailing whitespace and trailing task-reference lines removed.

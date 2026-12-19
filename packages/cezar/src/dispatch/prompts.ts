@@ -40,7 +40,7 @@ Notifying your manager. A manager that follows this task hears from it only when
 
   cez task notify --kind ${TASK_NOTIFY_KINDS.join('|')} [--pr <number>] [--head <head sha>] [--note "<one line>"]
 
-Pass --pr and --head whenever the report is about a pull request, so a manager can tell a stale report after the head moved. One notify per PR per state change; never notify for routine progress. If your task order asks you to notify on a condition, that notify is part of the assignment. Where you cannot run it, a line CEZ:NOTIFY {"kind":"ready-for-merge","pr":<number>,"head":"<sha>"} in your message does the same, but only when your turn ends.
+Pass --pr and --head whenever the report is about a pull request, so a manager can tell a stale report after the head moved. One notify per PR per state change; never notify for routine progress. If your task order asks you to notify on a condition, that notify is part of the assignment. Where you cannot run it, a line CEZ:NOTIFY {"kind":"ready-for-merge","pr":<number>,"head":"<sha>"} on its own line in your message does the same, but only when your turn ends; put it above any CEZ:DONE / CEZ:MONITORING line, which always comes last.
 
 Processes. Put a time limit on anything that could hang (timeout 300 <test binary>). Stop a process you started by its pid, never with pkill -f on a generic pattern — it can match your own shell. Before you report, check ps for anything you started that is still running and stop it; cezar stops what is left when the task settles.
 

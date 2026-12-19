@@ -184,7 +184,20 @@ describe('the dispatch routes', () => {
     expect((await apiRequest(app, '/api/v1/runs/plain/report', json(report))).status).toBe(404);
   });
 
-  it('answers 409 on both routes while CEZ_DISPATCH=0, before touching the manager', async () => {
+  it('notify hands the validated body to the run store; 404 for an unknown run, 400 for an unknown kind', async () => {
+    const record = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    const notified: Array<{ runId: string; input: unknown }> = [];
+    store.on('notify', (run: { id: string }, input: unknown) => notified.push({ runId: run.id, input }));
+    const res = await apiRequest(app, `/api/v1/runs/${record.id}/notify`, json({ kind: 'ready-for-merge', pr: 12, head: 'abc1234' }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(notified).toEqual([{ runId: record.id, input: { kind: 'ready-for-merge', pr: 12, head: 'abc1234' } }]);
+    expect((await apiRequest(app, '/api/v1/runs/missing/notify', json({ kind: 'ci-green' }))).status).toBe(404);
+    expect((await apiRequest(app, `/api/v1/runs/${record.id}/notify`, json({ kind: 'shipped' }))).status).toBe(400);
+    expect(notified).toHaveLength(1);
+  });
+
+  it('answers 409 on every route while CEZ_DISPATCH=0, before touching the manager', async () => {
     process.env.CEZ_DISPATCH = '0';
     app = createApp({ repoRoot, store, manager: {} as RunManager, version: '0.0.0-test', providerAuth: connectedProviderAuth() });
     for (const path of ['/api/v1/runs/p/dispatch', '/api/v1/runs/p/report', '/api/v1/runs/p/notify']) {
