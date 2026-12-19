@@ -409,6 +409,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
             ...(run?.status ? { status: run.status } : {}),
             ...(active.step ? { step: active.step } : {}),
             ...(run ? { tokensUsed: run.tokensUsed } : {}),
+            ...(run?.status === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
           };
         }
       }
