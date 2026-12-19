@@ -63,7 +63,10 @@ type CloneFn = (from: string, to: string) => void;
 
 /** Whether `disclaimedCommand` reroutes at all: the desktop shell on macOS. */
 export function disclaimActive(opts: DisclaimOptions = {}): boolean {
-  const trampoline = (opts.hostEnv ?? process.env).CEZ_DISCLAIM_EXEC;
+  const env = opts.hostEnv ?? process.env;
+  // Opt-out (#2619): the app stays the responsible process, so one Allow for Cezar.app covers MCP servers.
+  if (env.CEZ_DISCLAIM_AGENTS === '0') return false;
+  const trampoline = env.CEZ_DISCLAIM_EXEC;
   return (opts.platform ?? process.platform) === 'darwin' && !!trampoline && isExecutable(trampoline);
 }
 
