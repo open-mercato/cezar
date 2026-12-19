@@ -25,4 +25,10 @@ Task → Continue
 2. Choose Continue to add a message.
 3. Use terminal handoff if you want to work directly in the CLI.
 
+## After the pull request merged
+
+When the task's pull request was merged or closed since its last turn, Continue starts the new turn on a fresh branch from the newest base branch, named after the old one with a `-followup` suffix. The agent is told about the switch. The old branch stays as it was, and the earlier pull request stays in the task's history. The next pull request the task opens is a new one from the new branch. Commits made on the old branch after the merge are carried over.
+
+The switch happens only between turns, never under a running one. When the worktree has uncommitted changes, Continue stops and says so instead of switching. A task whose pull request is still open keeps its branch.
+
 > **Good to know**: Opening a local terminal depends on the machine's capabilities and the agent's session support.

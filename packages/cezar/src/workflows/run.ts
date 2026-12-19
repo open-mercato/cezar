@@ -126,7 +126,8 @@ import {
   worktreeDiffBase,
   worktreeShortstat,
 } from '../git-worktree.ts';
-import { commentOnIssue, commentOnPr, fetchPrHeadChecks, fetchPrWatchFingerprint, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
+import { reforkMergedBranch, reforkPromptNote, type PrEndLookup } from '../merged-branch-refork.ts';
+import { commentOnIssue, commentOnPr, fetchPrEndState, fetchPrHeadChecks, fetchPrWatchFingerprint, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
 import { createDraftPr } from '../server/pr.ts';
 import { baseDivergence, createOrSwitchBranch } from '../server/git-changes.ts';
 import { grantsFileWrites, isReadOnlyWorkflow, readOnlyWorkflowRefusal, workflowSupportsBackend } from './capabilities.ts';
@@ -1865,6 +1866,8 @@ export class RunManager {
   // registering in `active`, so parallel-slot counting is never racy.
   // Order: "Run First" promotions first (newest first), then arrival — see `enqueue()`.
   private readonly queue: string[] = [];
+  /** Reads a PR's state for the merged-branch refork on Continue; replaced in tests. */
+  prEndLookup: PrEndLookup = fetchPrEndState;
   private readonly starting = new Set<string>();
   // Runs cancelled inside that window: there is no `ActiveRun` to flag yet, so the starter checks
   // here once it has one to build (`abandonCancelledStart`).
@@ -8216,6 +8219,33 @@ export class RunManager {
       return;
     }
     const continuationTools = resolveAgentStepTools(state, toolsStep, savedTools);
+    // The task's PR ended since its last turn: start this one on a fresh branch off the base,
+    // before the session opens, never under a live turn.
+    let reforkNote: string | undefined;
+    // A dispatched child's branch is its parent's to merge, not a PR's, so it is left alone.
+    if (record?.worktreePath && state.cwd === record.worktreePath && state.cwd !== this.repoRoot && !state.readOnly
+      && !record.dispatch?.parentRunId && !workflowChecksOutPr(record.workflowDef)) {
+      const refork = await reforkMergedBranch({
+        worktree: state.cwd, run: this.store.getRun(runId) ?? record, lookupPr: this.prEndLookup,
+      });
+      if (this.disposed || state.cancelled || this.active.get(runId) !== state) {
+        this.dropActive(runId, state);
+        return;
+      }
+      if (refork.kind === 'blocked') {
+        failBeforeSpawn(refork.message);
+        return;
+      }
+      if (refork.kind === 'reforked') {
+        // The old PR stays in `prRefs`; clearing the created URL lets the next open-pr open a new one.
+        this.store.updateRun(runId, { branch: refork.to, baseBranch: refork.base, pullRequestUrl: undefined, diffStat: undefined });
+        this.store.appendEvent(runId, {
+          type: 'note',
+          message: `${refork.why === 'contained' ? `${refork.from} is already in ${refork.base}` : `PR #${refork.prNumber} ${refork.why}`} — continuing on a fresh branch ${refork.to} off ${refork.base}`,
+        });
+        reforkNote = reforkPromptNote(refork);
+      }
+    }
     // Re-export the PR head BEFORE `workflowLaunchSpec` checks whether `prCheckoutDir` exists:
     // `github.pr-checkout` only runs at workflow start, so a continued, fresh-continued, retried
     // or switched review task would otherwise read a stale head (or no checkout at all).
@@ -8317,6 +8347,7 @@ export class RunManager {
     if (continueSkills.missingShared.length) this.store.appendEvent(runId, missingSharedSkillsEvent(stepId, continueSkills.missingShared));
     const expandedPrompt = [
       continueProfile.trackerContext,
+      reforkNote,
       prCheckoutNote,
       expandRegistrySlashSkillText(prompt, state.skills ?? [], continueBackend, continueSkills.missingShared),
       ...taskSkillNotes(continueSkills),
