@@ -16,6 +16,7 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
+import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 import { preselectMergeMethod, useRememberedMergeMethod } from '@/lib/merge-method-memory'
 import { actionTitle, handoffQuestion, inlineReferenceText } from '@/lib/managers'
 import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, MovedHeadWarning, type DecideAction } from '@/routes/manager/manager-approval'
@@ -65,8 +66,16 @@ export function replyLabel(decision: Decision): string {
   return 'Needs your approval'
 }
 
-/** What its own input says, per kind (prototype `PH`). */
-export function replyPlaceholder(decision: Decision): string {
+/** What its own input says, per kind (prototype `PH`); `short` fits a phone's one-line input. */
+export function replyPlaceholder(decision: Decision, short = false): string {
+  if (short) {
+    if (decision.kind === 'assistant') return 'Answer in your own words…'
+    if (decision.action.type === 'merge-pr') return 'What should change first…'
+    if (decision.action.type === 'split') return 'Where does it go…'
+    if (decision.action.type === 'complete-goal') return 'What is still missing…'
+    if (decision.action.type === 'cleanup-goals') return 'What to keep instead…'
+    return 'What to do instead…'
+  }
   if (decision.kind === 'assistant') return 'Or answer in your own words…'
   if (decision.action.type === 'merge-pr') return 'Or say what should change before it merges…'
   if (decision.action.type === 'split') return 'Or say where it goes…'
@@ -105,8 +114,10 @@ type Draft = {
 }
 
 /** The card's own-words box: the chat's composer, so a pasted or dropped image goes with the answer. */
-function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = false, images = true }: {
+function ReplyInput({ placeholder, shortPlaceholder, label, onSend, draftKey, draft, locked = false, images = true }: {
   placeholder: string
+  /** A phone's one-line input shows this instead. */
+  shortPlaceholder?: string | undefined
   label: string
   onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
   draftKey: string | undefined
@@ -122,6 +133,7 @@ function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = fals
   const setText = draft ? draft.setText : setOwnText
   const pendingImages = draft ? draft.images : ownImages
   const setPendingImages = draft ? draft.setImages : setOwnImages
+  const phone = useMediaQuery(PHONE_QUERY)
   return (
     <div data-slot="goal-reply-input">
       <Composer
@@ -136,7 +148,7 @@ function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = fals
         {...(draftKey ? { draftKey } : {})}
         onSubmit={(value, attachments) => onSend(value, attachments)}
         submitDisabled={locked}
-        placeholder={placeholder}
+        placeholder={phone && shortPlaceholder ? shortPlaceholder : placeholder}
         ariaLabel={label}
         sendShortcut="↵"
         sendHint={false}
@@ -201,7 +213,7 @@ function MergeButtons({ decision, task, tasks, managerId, onDecide, skip }: { de
     // a full-width Merge with its status right under it, then one even row of the quieter choices.
     <div data-slot="goal-merge-actions" className="flex w-full min-w-0 max-w-full flex-col gap-2">
       {conflicts.phase === 'resolved' ? <ConflictsResolvedNote /> : null}
-      <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:[&>[data-slot=goal-ask-skip]]:flex-1">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <div data-slot="goal-merge-method" className="flex min-w-0 items-center gap-2 max-md:basis-full max-md:justify-between">
           <span className="text-label text-muted-foreground md:hidden">Merge method</span>
           <MergeMethodSelect method={selectedMethod} onChange={pick} disabled={Boolean(busy)} className="max-md:h-8 max-md:px-2.5 max-md:text-label" />
@@ -213,13 +225,15 @@ function MergeButtons({ decision, task, tasks, managerId, onDecide, skip }: { de
         {busy === 'approve' ? <p role="status" data-slot="goal-merge-running" className="basis-full text-meta text-muted-foreground max-md:-mt-1 max-md:text-center md:order-last">Merging on GitHub as you…</p>
           : error ? <p role="alert" data-slot="goal-merge-error" className="basis-full break-words text-label text-danger max-md:-mt-1 max-md:text-center md:order-last">Not merged: {error}</p>
             : rejectFailed ? <p role="alert" data-slot="goal-merge-reject-error" className="basis-full break-words text-label text-danger max-md:-mt-1 max-md:text-center md:order-last">Couldn’t close the card: {rejectFailed}</p> : null}
-        <Button size="sm" variant="outline" disabled={Boolean(busy)} data-slot="goal-merge-reject" className="max-md:h-10 max-md:flex-1" onClick={() => decide('reject')}>Don’t merge</Button>
-        {task?.prUrl ? (
-          <Button size="sm" variant="ghost" asChild className="max-md:h-10 max-md:flex-1">
-            <a href={task.prUrl} target="_blank" rel="noreferrer" data-slot="goal-merge-github" aria-label="Open on GitHub"><ExternalLinkIcon aria-hidden="true" /><span className="md:hidden">GitHub</span><span className="max-md:hidden">Open on GitHub</span></a>
-          </Button>
-        ) : null}
-        {skip}
+        <div data-slot="goal-merge-secondary" className="flex basis-full gap-2 md:contents max-md:*:h-10 max-md:*:flex-1 max-md:*:border max-md:*:border-border">
+          <Button size="sm" variant="outline" disabled={Boolean(busy)} data-slot="goal-merge-reject" onClick={() => decide('reject')}>Don’t merge</Button>
+          {task?.prUrl ? (
+            <Button size="sm" variant="ghost" asChild>
+              <a href={task.prUrl} target="_blank" rel="noreferrer" data-slot="goal-merge-github" aria-label="Open on GitHub"><ExternalLinkIcon aria-hidden="true" /><span className="md:hidden">GitHub</span><span className="max-md:hidden">Open on GitHub</span></a>
+            </Button>
+          ) : null}
+          {skip}
+        </div>
       </div>
       {decision.status === 'pending' ? <MovedHeadWarning action={decision.action} className="text-label" /> : null}
       {!selectedMethod ? <p data-slot="goal-merge-method-hint" className="text-meta text-muted-foreground">Choose a merge method first.</p> : null}
@@ -385,6 +399,7 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
           draftKey={draftKey}
           draft={draft}
           placeholder="Or answer in your own words…"
+          shortPlaceholder="Answer in your own words…"
           label="Answer: Needs your answer"
           images={false}
           onSend={(text) => answerReasked(text)}
@@ -860,7 +875,7 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
           {/* The reply line stays while folded: words typed here answer the card (item-42de31). */}
           {freeSend ? (
             <div data-slot="goal-reply-folded-input" className="px-3.5 pb-2.5">
-              <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={freeSend} locked={locked} images={freeImages} />
+              <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} shortPlaceholder={replyPlaceholder(decision, true)} label={`Answer: ${replyLabel(decision)}`} onSend={freeSend} locked={locked} images={freeImages} />
             </div>
           ) : null}
         </>
@@ -903,7 +918,7 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
           {input === null ? buttons : (
             <>
               <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}{decision.kind === 'action' && decision.action.type !== 'merge-pr' && onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : null}</div>
-              {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} images={freeImages} />}
+              {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} shortPlaceholder={replyPlaceholder(decision, true)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} images={freeImages} />}
             </>
           )}
         </AskStatusSlotContext.Provider>

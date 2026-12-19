@@ -935,7 +935,7 @@ export function Composer({
           : 'min-h-11 px-3 pt-2.5 pb-1 md:min-h-[54px] md:px-4 md:pt-3',
         !compact && roomy && 'min-h-16 px-4 pt-3.5 md:min-h-20 md:pt-3.5',
         // The field stays 16px against iOS zoom; only the hint shrinks to one line.
-        compact && oneRow && 'max-md:order-none max-md:min-h-10 max-md:flex-1 max-md:basis-0 max-md:py-2 max-md:placeholder:text-ui max-md:placeholder:truncate',
+        compact && oneRow && 'max-md:order-none max-md:min-h-10 max-md:flex-1 max-md:basis-0 max-md:px-1.5 max-md:py-2 max-md:placeholder:text-ui max-md:placeholder:truncate',
         textareaClassName,
       )}
       onChange={(event) => {
