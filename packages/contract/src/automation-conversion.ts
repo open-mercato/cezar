@@ -145,6 +145,8 @@ export const automationConversionRecordSchema = z.object({
   previous: automationConversionPreviousSchema,
   appliedAt: z.string(),
   appliedRevision: z.number().int().positive(),
+  /** The prompt the apply wrote: Revert refuses once the prompt no longer matches it. Absent on older records. */
+  appliedPrompt: z.string().optional(),
   choice: automationConversionChoiceSchema,
   proposalRunId: z.string(),
   revertedAt: z.string().optional(),

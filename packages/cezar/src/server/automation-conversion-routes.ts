@@ -267,6 +267,11 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
   ): Promise<AutomationDefinition | string> => {
     if (!automation.conversion?.previous) return 'This routine has no previous version to revert to.';
     const prev = automation.conversion.previous;
+    // Not the revision: enabling or approving the script bumps it too. Only a prompt edit is lost work.
+    const applied = automation.conversion.appliedPrompt;
+    if (applied !== undefined && automation.task.prompt !== applied) {
+      return 'The prompt changed since this optimization was applied. Edit it by hand instead.';
+    }
     // A trim-only conversion never touched the script, so a remote cockpit may revert it.
     if ((prev.prepare || automation.prepare) && !deps.scriptWritesAllowed()) return SCRIPT_REMOTE_REFUSAL;
     const nextTask = {
@@ -670,6 +675,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         if (!schedules?.length) return c.json({ error: 'A script for a manager job needs a schedule to run on.' }, 400);
         const prepare = proposal.change!.prepare!;
         const zone = proposal.change?.timeZone ?? job.timeZone;
+        const routinePrompt = body.useGate && proposal.choice === 'script' ? (proposal.change?.gatePrompt ?? job.prompt) : (proposal.change?.prompt ?? job.prompt);
         // The routine starts paused: its script waits for the existing approval, like any other.
         const created = project.automationStore.create({
           name: job.name,
@@ -679,7 +685,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           schedules,
           ...(zone ? { timeZone: zone } : {}),
           task: {
-            prompt: body.useGate && proposal.choice === 'script' ? (proposal.change?.gatePrompt ?? job.prompt) : (proposal.change?.prompt ?? job.prompt),
+            prompt: routinePrompt,
             ...(body.applyModel && proposal.change?.model ? { model: proposal.change.model } : {}),
           },
           prepare: { ...prepare, agentWhen: effectiveChoice === 'script' ? 'failure' : (prepare.agentWhen === 'failure' || prepare.agentWhen === 'never' ? 'always' : prepare.agentWhen ?? 'always') },
@@ -687,6 +693,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
             previous: { prompt: job.prompt, replacedJob: { managerId: job.managerId, jobId: job.jobId, enabled: job.enabled } },
             appliedAt,
             appliedRevision: 1,
+            appliedPrompt: routinePrompt,
             choice: effectiveChoice,
             proposalRunId: proposal.converterRunId,
           },
@@ -741,6 +748,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         },
         appliedAt: new Date().toISOString(),
         appliedRevision: automation.revision + 1,
+        appliedPrompt: nextPrompt,
         choice: effectiveChoice,
         proposalRunId: proposal.converterRunId,
       };
