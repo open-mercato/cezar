@@ -61,6 +61,8 @@ export const PR_WATCH_MAX_MS = 30_000;
 export const PR_WATCH_ERROR_MAX_MS = 5 * 60_000;
 
 export type PrWatchRead = () => Promise<PrWatchView | null>;
+/** Starts a push source (`pr-watch-events.ts`) that calls `onEvent` when GitHub says the PR changed; returns the stop. */
+export type PrWatchEvents = (onEvent: () => void) => () => void;
 /** Every successful read; `changed` is false when it matches the previous one. */
 export type PrWatchListener = (view: PrWatchView, changed: boolean) => void;
 
@@ -72,6 +74,8 @@ interface Entry {
   reading: boolean;
   last?: string;
   view?: PrWatchView;
+  events?: PrWatchEvents;
+  stopEvents?: () => void;
 }
 
 /**
@@ -86,12 +90,15 @@ export class PrWatchHub {
 
   private get base(): number { return this.options.baseMs ?? PR_WATCH_BASE_MS; }
 
-  /** `key` names the PR (`<root>#<n>`); `read` is used by the first subscriber of that key. */
-  subscribe(key: string, read: PrWatchRead, listener: PrWatchListener): () => void {
+  /**
+   * `key` names the PR (`<root>#<n>`); `read` and `events` are used by the first subscriber of that
+   * key. `events` starts after the first successful read, so it can use what that read learned.
+   */
+  subscribe(key: string, read: PrWatchRead, listener: PrWatchListener, events?: PrWatchEvents): () => void {
     if (this.disposed) return () => undefined;
     let entry = this.entries.get(key);
     if (!entry) {
-      entry = { read, listeners: new Set(), delay: this.base, reading: false };
+      entry = { read, listeners: new Set(), delay: this.base, reading: false, ...(events ? { events } : {}) };
       this.entries.set(key, entry);
       this.arm(key, entry, this.base);
     }
@@ -102,6 +109,7 @@ export class PrWatchHub {
       current.listeners.delete(listener);
       if (current.listeners.size > 0) return;
       if (current.timer) clearTimeout(current.timer);
+      current.stopEvents?.();
       this.entries.delete(key);
     };
   }
@@ -125,7 +133,10 @@ export class PrWatchHub {
 
   dispose(): void {
     this.disposed = true;
-    for (const entry of this.entries.values()) if (entry.timer) clearTimeout(entry.timer);
+    for (const entry of this.entries.values()) {
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.stopEvents?.();
+    }
     this.entries.clear();
   }
 
@@ -153,6 +164,7 @@ export class PrWatchHub {
     if (!view) {
       entry.delay = Math.min(Math.max(entry.delay * 2, this.base), this.options.errorMaxMs ?? PR_WATCH_ERROR_MAX_MS);
     } else {
+      if (entry.events && !entry.stopEvents) entry.stopEvents = entry.events(() => this.poke(key));
       const seen = JSON.stringify(view);
       const changed = seen !== entry.last;
       entry.last = seen;

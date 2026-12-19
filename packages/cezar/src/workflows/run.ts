@@ -128,6 +128,7 @@ import {
 } from '../git-worktree.ts';
 import { reforkMergedBranch, reforkPromptNote, type PrEndLookup } from '../merged-branch-refork.ts';
 import { newlyHeld, prWatchKey, PrWatchHub, TASK_WAIT_CONDITIONS, type PrWatchView } from '../pr-watch.ts';
+import { listenPrEvents } from '../pr-watch-events.ts';
 import { commentOnIssue, commentOnPr, fetchPrEndState, fetchPrHeadChecks, fetchPrWatchFingerprint, fetchPrWatchView, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
 import { createDraftPr } from '../server/pr.ts';
 import { baseDivergence, createOrSwitchBranch } from '../server/git-changes.ts';
@@ -2892,7 +2893,10 @@ export class RunManager {
     const key = `${this.repoRoot}#${pr}`;
     const seen = this.prWatchHub.current(key);
     const watch: MonitoringPrEvents = { pr, off: () => undefined, waking: false, ...(seen ? { fired: heldKeys(seen) } : {}) };
-    watch.off = this.prWatchHub.subscribe(key, () => this.prWatchRead(this.repoRoot, pr), (view) => this.monitoredPrEvent(runId, watch, view));
+    const record = this.store.getRun(runId);
+    const url = record?.prRefs?.find((ref) => ref.number === pr)?.url ?? record?.pullRequestUrl;
+    watch.off = this.prWatchHub.subscribe(key, () => this.prWatchRead(this.repoRoot, pr), (view) => this.monitoredPrEvent(runId, watch, view),
+      url ? (onEvent) => listenPrEvents(url, onEvent) : undefined);
     this.monitoringPrEvents.set(runId, watch);
   }
 

@@ -4,6 +4,7 @@ import type { ManagerPrWatch, ManagerPrWatchInput, ManagerPrWatchListResponse, M
 import type { ForgeMergeResult } from '../server/forge/types.ts';
 import { PR_WATCH_CONDITIONS } from '@open-mercato/cezar-contract';
 import { newlyHeld, prWatchKey, prWatchViewOf, PrWatchHub, type PrWatchView } from '../pr-watch.ts';
+import { listenPrEvents } from '../pr-watch-events.ts';
 import type { StoredPrWatch } from './store.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
@@ -966,6 +967,8 @@ export class ManagerEngine {
   /** One GitHub poll per watched PR (`cez-manager watch`); `prWatchSubs` holds each watch's unsubscribe. */
   private readonly prWatchHub: PrWatchHub;
   private readonly prWatchSubs = new Map<string, () => void>();
+  /** Each watched PR's URL from its last read: what `CEZ_PR_EVENTS=1` listens on. */
+  private readonly prWatchUrls = new Map<string, string>();
   /** Merge cards whose Resolve conflicts is being checked now, and when each was last checked. */
   private readonly resolveChecking = new Set<string>();
   private readonly resolveCheckedAt = new Map<string, number>();
@@ -3859,7 +3862,9 @@ export class ManagerEngine {
       const response = await this.forward(`/p/${encodeURIComponent(projectId)}/github/prs/${pr}/merge-state`);
       if (!response.ok) return null;
       const body = (await response.json()) as GithubPrMergeStateResponse;
-      return body.available ? prWatchViewOf(body.mergeState) : null;
+      if (!body.available) return null;
+      this.prWatchUrls.set(prWatchHubKey(projectId, pr), body.mergeState.url);
+      return prWatchViewOf(body.mergeState);
     } catch {
       return null;
     }
@@ -3874,8 +3879,10 @@ export class ManagerEngine {
   private subscribePrWatch(id: string, watch: Pick<ManagerPrWatch, 'id' | 'projectId' | 'pr'>): void {
     const sub = `${id}/${watch.id}`;
     if (this.disposed || trialMode() || this.prWatchSubs.has(sub)) return;
-    const off = this.prWatchHub.subscribe(prWatchHubKey(watch.projectId, watch.pr), () => this.readPrWatch(watch.projectId, watch.pr),
-      (view) => this.prWatchRead(id, watch.id, view));
+    const key = prWatchHubKey(watch.projectId, watch.pr);
+    const off = this.prWatchHub.subscribe(key, () => this.readPrWatch(watch.projectId, watch.pr),
+      (view) => this.prWatchRead(id, watch.id, view),
+      (onEvent) => { const url = this.prWatchUrls.get(key); return url ? listenPrEvents(url, onEvent) : () => undefined; });
     this.prWatchSubs.set(sub, off);
   }
 
