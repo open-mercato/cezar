@@ -1677,6 +1677,25 @@ const prWatchSchema = z.object({
   comments: z.array(z.unknown()).nullish(),
 });
 
+const prEndStateSchema = z.object({
+  state: z.enum(['OPEN', 'MERGED', 'CLOSED']),
+  headRefName: z.string(),
+  headRefOid: z.string(),
+});
+export type PrEndState = z.infer<typeof prEndStateSchema>;
+
+/** A PR's state and head, for the merged-branch refork on Continue. `null` = cannot tell. */
+export async function fetchPrEndState(repoRoot: string, number: number): Promise<PrEndState | null> {
+  if (process.env.CEZ_DRY_RUN === '1') return null;
+  try {
+    const raw = await gh(repoRoot, ['pr', 'view', String(number), '--json', 'state,headRefName,headRefOid']);
+    const parsed = prEndStateSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * What a parked monitor is waiting on, as one comparable string (#2040): the PR's state, head,
  * conflict flag, review decision, every check's status and the review/comment counts. Timings
