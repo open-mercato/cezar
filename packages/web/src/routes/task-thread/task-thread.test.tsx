@@ -1758,7 +1758,7 @@ describe('ThreadView', () => {
     expect(document.querySelector('[data-slot="start-now"]')).not.toBeNull()
   })
 
-  it('the queued placeholder\'s Start now posts start-now; a usage-limit hold hides it', async () => {
+  it('Start now posts start-now even after a pre-start note; a usage-limit hold hides it', async () => {
     const urlOf = (input: RequestInfo | URL) => (input instanceof Request ? input.url : String(input))
     const fetchMock = vi.fn((input: RequestInfo | URL) =>
       Promise.resolve(
@@ -1768,13 +1768,15 @@ describe('ThreadView', () => {
         }),
       ),
     )
-    const { unmount } = renderView(<ThreadView run={run('queued')} thread={reduceThread([])} />)
+    const thread = reduceThread([line(1, 'note', { message: 'model naming unavailable' })])
+    const { unmount } = renderView(<ThreadView run={run('queued')} thread={thread} />)
+    expect(document.querySelector('[data-slot="note-line"]')?.textContent).toContain('model naming unavailable')
     vi.stubGlobal('fetch', fetchMock) // after renderView, which stubs its own
     fireEvent.click(document.querySelector('[data-slot="start-now"]') as HTMLElement)
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => urlOf(url).endsWith('/start-now'))).toBe(true))
     unmount()
 
-    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'account-resume' } })} thread={reduceThread([])} />)
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'account-resume' } })} thread={thread} />)
     expect(document.querySelector('[data-slot="start-now"]')).toBeNull()
   })
 
@@ -1789,10 +1791,14 @@ describe('ThreadView', () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => urlOf(url).endsWith('/promote'))).toBe(true))
   })
 
-  it('the first real event replaces the queued placeholder', () => {
-    renderView(<ThreadView run={run('queued')} thread={reduceThread([line(1, 'lifecycle', { message: 'cezar restarted — task re-queued' })])} />)
+  it('keeps queue controls when a task is re-queued with existing history', () => {
+    const thread = reduceThread([...EVENTS, line(EVENTS.length + 1, 'lifecycle', { message: 'cezar restarted — task re-queued' })])
+    const { unmount } = renderView(<ThreadView run={run('queued')} thread={thread} />)
+    expect(document.querySelector('[data-slot="queued-state"]')).not.toBeNull()
+
+    unmount()
+    renderView(<ThreadView run={run('running')} thread={thread} />)
     expect(document.querySelector('[data-slot="queued-state"]')).toBeNull()
-    expect(document.querySelector('[data-slot="note-line"]')?.textContent).toContain('re-queued')
   })
 
   it('no plan → no dock, no header mirror; steps present → the rail renders in the header', () => {
