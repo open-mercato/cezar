@@ -923,10 +923,16 @@ describe('goal routine side card (opened in the manager, not the Routines page)'
     source: { kind: 'manager-job', managerId: 'm1', jobId: id.slice(4) },
     trigger: { kind: 'interval', everyMinutes: 240, label: 'every 4 hours' },
     target: { kind: 'ask-manager', prompt: 'check my PRs' },
-    conversion: { status: 'idle', tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, signal: null },
+    conversion: { status: 'idle', hostProjectId: 'proj-1', tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, signal: null },
   })
 
   function renderGoal(routines: Routine[], search: string, actions = mockActions()) {
+    // A job's Cost reads its conversion from the host project, like an automation's.
+    vi.mocked(fetchAutomationProposal).mockResolvedValue({
+      proposal: null, analysing: null, scriptFilesStatus: [], conversion: null, stale: false, converterEstimate: 26_000,
+      cost: { tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, runsSampled: 6, perWeek: 42, signal: null, trend: { weeks: [], runs: [] }, consecutiveScriptFailures: 0 },
+      job: { managerId: 'm1', jobId: 'j1', goalId: null },
+    })
     vi.mocked(useRoutineActions).mockReturnValue(actions)
     vi.mocked(useWorkspaceRoutines).mockReturnValue({ routines, projects: [], canEditScripts: true, loading: false, automationsOff: false })
     function Goal() {
@@ -951,7 +957,7 @@ describe('goal routine side card (opened in the manager, not the Routines page)'
     renderGoal([costly('job:j1', 'First synthetic job')], '?routine=job:j1')
     const sheet = screen.getByRole('dialog')
     expect(within(sheet).getByText('First synthetic job')).toBeTruthy()
-    expect(within(sheet).getByRole('heading', { name: 'Cost' })).toBeTruthy()
+    expect(await within(sheet).findByRole('heading', { name: 'Cost' })).toBeTruthy()
     expect(within(sheet).getByRole('link', { name: 'Open in Routines' }).getAttribute('href')).toBe('/ws/m1/routines?routine=job%3Aj1')
     expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily?routine=job:j1')
     fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }))
@@ -965,7 +971,7 @@ describe('goal routine side card (opened in the manager, not the Routines page)'
     fireEvent.click(screen.getByTestId('deep-link'))
     const sheet = screen.getByRole('dialog')
     expect(await within(sheet).findByText('Second synthetic job')).toBeTruthy()
-    expect(await within(sheet).findByRole('button', { name: 'Ask' })).toBeTruthy()
+    expect(await within(sheet).findByRole('button', { name: 'Start' })).toBeTruthy()
     await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily?routine=job%3Aj2'))
   })
 
