@@ -62,4 +62,12 @@ describe('working shimmer', () => {
     expect(shimmerRules(`${chip} *`).motion.join(';')).toMatch(/color:\s*var\(--muted-foreground\)/)
     expect(shimmerRules(chip).motion.join(';')).toMatch(/color:\s*var\(--muted-foreground\)/)
   })
+
+  it('sweeps an active progress fill, and stops it with reduced motion', () => {
+    const fill = shimmerRules('.progress-active')
+    expect(fill.motion.join(';')).toMatch(/animation:\s*progress-sweep/)
+    expect(fill.reduced).toHaveLength(1)
+    expect(fill.reduced[0]).toMatch(/animation:\s*none/)
+    expect(fill.reduced[0]).toMatch(/background-image:\s*none/)
+  })
 })
