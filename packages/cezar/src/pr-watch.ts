@@ -57,11 +57,19 @@ export const TASK_WAIT_CONDITIONS: readonly PrWatchCondition[] = ['ci-green', 'c
 
 /** First read after a subscribe or a change; also what `poke` waits before reading. */
 export const PR_WATCH_BASE_MS = 15_000;
-/** An unchanged PR is read less often, never past this: with the 15 s merge-state cache and the 15 s follow-up coalesce, a ready PR wakes the manager within a minute. */
+/**
+ * An unchanged PR is read less often, up to this ceiling (stretched by `PR_WATCH_PER_PR_MS` past 15 PRs).
+ * With the 15 s merge-state cache and the 15 s follow-up coalesce, a manager wake comes within a minute
+ * for up to 15 PRs per poller; 30 PRs read every 60 s, so a wake can take about 90 s.
+ */
 export const PR_WATCH_MAX_MS = 30_000;
 /** A failed read (offline, no `gh`) backs off to this, so a dead forge costs nearly nothing. */
 export const PR_WATCH_ERROR_MAX_MS = 5 * 60_000;
-/** Each watched PR stretches the unchanged interval by this, so a hub's steady reads stay under ~30 a minute (#2981). */
+/**
+ * Each watched PR stretches the unchanged interval by this, so ONE poller's steady reads stay under ~30 a
+ * minute (#2981). The bound is per poller: one per project's RunManager plus the manager engine's, so
+ * machine-wide it is about 30 × (projects + 1) a minute, and a manager read (merge-state) costs several gh calls.
+ */
 export const PR_WATCH_PER_PR_MS = 2_000;
 
 export type PrWatchRead = () => Promise<PrWatchView | null>;

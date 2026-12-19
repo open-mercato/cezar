@@ -329,7 +329,7 @@ PR watches: cezar reads a pull request on GitHub about every 30 seconds and wake
 this chat, once per head for each condition that starts to hold. A watch ends when the PR merges or closes.`,
   'watch add': `cez manager watch add --project <id> --pr <n> --on <condition>[,<condition>…] [--goal <id> | --no-goal]
 
-Wakes you within a minute when the PR meets a condition, once per (PR, head, condition):
+Wakes you, usually within a minute (up to ~90 s when 30 PRs are watched), when the PR meets a condition, once per (PR, head, condition):
   ci-green          every required check passed      ci-failed      a required check failed
   mergeable         GitHub can merge it              conflicting    it conflicts with its base
   review-submitted  a review approved it or asked for changes
@@ -1410,7 +1410,7 @@ export async function runManagerCommand(
             body: { projectId: project.projectId, pr, conditions: [...new Set(words as PrWatchCondition[])], ...(filing.goalId ? { goalId: filing.goalId } : {}), ...(filing.noGoal ? { noGoal: true } : {}) },
           });
           const { watch } = added;
-          io.log(`watching ${watch.projectId} #${watch.pr} on ${watch.conditions.join(', ')} (watch ${watch.id}): cezar posts a card ${watch.goalId ? `in goal ${watch.goalId}'s chat` : 'in the main chat'} and wakes you within a minute of each, once per head. It ends when the PR merges or closes.`);
+          io.log(`watching ${watch.projectId} #${watch.pr} on ${watch.conditions.join(', ')} (watch ${watch.id}): cezar posts a card ${watch.goalId ? `in goal ${watch.goalId}'s chat` : 'in the main chat'} and wakes you, usually within a minute of each (slower with many watches), once per head. It ends when the PR merges or closes.`);
           if (added.holdsNow.length) io.log(`already true at head ${watch.head?.slice(0, 12) ?? '?'}: ${added.holdsNow.join(', ')}. These will not fire for this head, so act on them now.`);
           if (added.unread) io.log('GitHub could not be read just now: the watch keeps trying, and a condition that already holds may wake you once.');
           return 0;
