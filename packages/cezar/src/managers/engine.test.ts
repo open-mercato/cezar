@@ -4163,6 +4163,37 @@ describe('ManagerEngine', () => {
       await settled(engine);
     });
 
+    it('files unfiled chat work in one small goal, made only once a task starts, never an empty one', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({
+        goalsStore: goals,
+        request: async (path, init) => {
+          const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+          requests.push({ path, method: init?.method ?? 'GET', ...(body ? { body } : {}) });
+          if (path.endsWith('/runs')) {
+            const refused = body?.workflow === 'gone' || String(body?.task ?? '').includes('refuse');
+            return refused ? Response.json({ error: 'unknown workflow: gone' }, { status: 400 }) : Response.json({ id: 'new-run' }, { status: 201 });
+          }
+          return Response.json({ ok: true, models: [] });
+        },
+      });
+      const id = await create(engine, 0);
+      backend.scripts.push({ hold: true });
+      await engine.sendUserMessage(id, 'Fix the totals', [], undefined, { taskDefaults: { workflow: 'gone' } });
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      const token = backend.specs[0]?.env?.CEZ_MANAGER_TURN_TOKEN;
+      // The Options make the first start fail; the retry without them files into the one goal.
+      const created = await engine.createTask(id, { projectId: 'alpha', title: 'Fix the totals', task: 'Fix it' }, undefined, true, undefined, token);
+      expect(created).toMatchObject({ runId: 'new-run', goal: { title: 'Fix the totals' } });
+      expect(goals.list(id).map((goal) => [goal.title, goal.kind, goal.taskRefs.map((ref) => ref.runId)])).toEqual([['Fix the totals', 'once', ['new-run']]]);
+      // A start that fails both ways leaves no goal behind.
+      const refused = await engine.createTask(id, { projectId: 'alpha', title: 'Other work', task: 'refuse this' }, undefined, true, undefined, token);
+      expect(refused).toMatchObject({ status: 400 });
+      expect(goals.list(id).map((goal) => goal.title)).toEqual(['Fix the totals']);
+      backend.open[0]?.finish();
+      await settled(engine);
+    });
+
     it('ignores them on a message the manager sends itself', async () => {
       const engine = makeEngine();
       const id = await create(engine, 0);
@@ -4746,6 +4777,39 @@ describe('ManagerEngine', () => {
         const small = goals.list(id).find((goal) => goal.title === 'Investigate: cart badge shows 0 after reload');
         expect(small).toMatchObject({ kind: 'once', purpose: 'Investigate: cart badge shows 0 after reload', taskRefs: [{ runId: 'new-run' }] });
         expect(store.message(id, card.id)).toMatchObject({ status: 'done', result: 'New goal “Investigate: cart badge shows 0 after reload”, a task started', action: { resultGoalId: small!.id } });
+      });
+
+      it('a small goal whose task cannot start is removed again, so a retry makes exactly one (#uc=wcj-log)', async () => {
+        const goals = new GoalsStore(() => {});
+        let refuse = true;
+        const engine = makeEngine({
+          goalsStore: goals,
+          request: async (path, init) => {
+            const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+            requests.push({ path, method: init?.method ?? 'GET', ...(body ? { body } : {}) });
+            if (path.endsWith('/runs')) return refuse ? Response.json({ error: 'queue is full' }, { status: 409 }) : Response.json({ id: 'new-run' }, { status: 201 });
+            return Response.json({ ok: true, models: [] });
+          },
+        });
+        const id = await create(engine, 0);
+        const log = 'FAIL tests/widget.spec.ts › widget total shows 0 after reload\n  Expected: 1\n  Received: 0';
+        expect(engine.send(id, log, [], undefined, { propose: true })).toBe(true);
+        const sourceId = store.messages(id).filter((message) => message.kind === 'user').at(-1)!.id;
+        const card = actions(id).find((message) => message.action.type === 'goal-proposal' && message.action.sourceMessageId === sourceId)!;
+        expect(card.action).toMatchObject({ proposalKind: 'new-goal', failure: 'widget total shows 0 after reload' });
+        await engine.decide(id, card.id, 'approve');
+        expect(store.message(id, card.id)).toMatchObject({ status: 'failed' });
+        expect(goals.list(id)).toEqual([]);
+
+        // Said again once runs start: its card makes the one goal, and approving it twice adds none.
+        refuse = false;
+        expect(engine.send(id, log, [], undefined, { propose: true })).toBe(true);
+        const againId = store.messages(id).filter((message) => message.kind === 'user').at(-1)!.id;
+        const again = actions(id).find((message) => message.action.type === 'goal-proposal' && message.action.sourceMessageId === againId)!;
+        await engine.decide(id, again.id, 'approve');
+        await engine.decide(id, again.id, 'approve');
+        expect(store.message(id, again.id)).toMatchObject({ status: 'done' });
+        expect(goals.list(id).map((goal) => [goal.title, goal.taskRefs.map((ref) => ref.runId)])).toEqual([['Investigate: widget total shows 0 after reload', ['new-run']]]);
       });
 
       it('two requests in one message get a proposal each; a question beside them gets the turn alone (#uc=wcj-multi)', async () => {

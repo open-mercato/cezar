@@ -71,6 +71,49 @@ describe('GoalsStore', () => {
       expect(store.list('m1').map((goal) => goal.id)).toEqual(['ship-it']);
     });
 
+    it('retires it when the first touch after upgrade is a write', () => {
+      writeLegacy([legacy('quick-tasks', 'Quick tasks'), legacy('ship-it', 'Ship it')]);
+      store.create('m1', { title: 'Bump the footer year', kind: 'once' }, at);
+      const file = JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8'));
+      expect(file.goals.map((goal: { id: string }) => goal.id)).toEqual(['ship-it', 'bump-the-footer-year']);
+      expect(file.quickTasksRetired).toBe(true);
+    });
+
+    it('keeps the goal and its chat, unstamped, when its chat cannot be moved aside, and retires it later', () => {
+      writeLegacy([legacy('quick-tasks', 'Quick tasks'), legacy('ship-it', 'Ship it')]);
+      const goalsDir = join(home, 'managers', 'm1', 'goals');
+      const chatDir = join(goalsDir, 'quick-tasks');
+      mkdirSync(chatDir, { recursive: true });
+      writeFileSync(join(chatDir, 'chat.ndjson'), '');
+      // A non-empty directory already at the target name makes the rename fail.
+      vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+      const blocker = join(goalsDir, 'quick-tasks.retired-1700000000000');
+      mkdirSync(blocker, { recursive: true });
+      writeFileSync(join(blocker, 'keep'), '');
+      const warn = vi.fn();
+      const failing = new GoalsStore(warn);
+
+      expect(failing.list('m1').map((goal) => goal.id)).toEqual(['quick-tasks', 'ship-it']);
+      failing.create('m1', { title: 'Bump the footer year' }, at);
+      const file = JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8'));
+      expect(file.quickTasksRetired).toBeUndefined();
+      expect(file.goals.map((goal: { id: string }) => goal.id)).toContain('quick-tasks');
+      expect(existsSync(join(chatDir, 'chat.ndjson'))).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not retire the Quick tasks goal'));
+
+      vi.mocked(Date.now).mockReturnValue(1_700_000_000_001);
+      expect(new GoalsStore(() => {}).list('m1').map((goal) => goal.id)).toEqual(['ship-it', 'bump-the-footer-year']);
+      expect(existsSync(chatDir)).toBe(false);
+      expect(JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8')).quickTasksRetired).toBe(true);
+      vi.restoreAllMocks();
+    });
+
+    it('never gives a new goal the id of a goal directory left on disk', () => {
+      store.create('m1', { title: 'Ship it' }, at);
+      mkdirSync(join(home, 'managers', 'm1', 'goals', 'quick-tasks'), { recursive: true });
+      expect(store.create('m1', { title: 'Quick tasks' }, at).id).not.toBe('quick-tasks');
+    });
+
     it('never touches a goal of that name made after the change', () => {
       store.create('m1', { title: 'Ship it' }, at);
       const made = store.create('m1', { title: 'Quick tasks' }, at);

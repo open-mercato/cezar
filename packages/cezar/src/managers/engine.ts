@@ -344,6 +344,8 @@ export interface GoalRoutineRunReport extends Omit<AutomationRunReport, 'outcome
   outcome: AutomationRunReport['outcome'] | 'cancelled';
 }
 
+/** `taskGoal`'s answer for unfiled chat work: a small goal, made once the task is sure to start (item-a7bf0f). */
+const NEW_SMALL_GOAL = Symbol('new small goal');
 const REPORT_REASON_LIMIT = 300;
 /** A task's final message rides its card whole up to this; `cez-manager task` reads the rest. */
 const TASK_REPORT_TEXT_LIMIT = 8_000;
@@ -3113,19 +3115,17 @@ export class ManagerEngine {
   // ---- followed tasks (spec § Followed tasks) --------------------------------------------
 
   /** The goal a task the manager starts joins: `goalId`, else the goal chat this turn replies in; `noGoal` none. */
-  private taskGoal(id: string, input: { goalId?: string; noGoal?: boolean; approved?: string; title?: string; task?: string; projectId?: string } = {}): Goal | undefined | ManagerRefusal {
+  private taskGoal(id: string, input: { goalId?: string; noGoal?: boolean; approved?: string } = {}): Goal | undefined | ManagerRefusal | typeof NEW_SMALL_GOAL {
     // Only the filing fields: a create input's `task` is its objective text, not a task to move.
     const kept = this.keepsUserWorkInGoal(id, { goalId: input.goalId, noGoal: input.noGoal, approved: input.approved });
     if (kept) return kept;
     const goal = this.goalFor(id, input);
     if (goal || input.noGoal || input.goalId !== undefined) return goal;
-    // The user's work from the workspace chat always lands somewhere (item-a7bf0f): unfiled, it gets a small goal of its own.
+    // The user's work from the workspace chat always lands somewhere (item-a7bf0f): unfiled, it gets a small goal of its own,
+    // made by `createTaskOnce` only once every check has passed, so a refused task leaves no empty goal.
     const active = this.runtimes.get(id)?.active;
-    const goals = this.deps.goalsStore;
-    if (!goals || active?.kind !== 'chat' || active.goalId || !active.messageIds?.length) return undefined;
-    const made = goals.create(id, { title: proposalTitle(input.title?.trim() || input.task || ''), kind: 'once', ...(input.projectId ? { projects: [input.projectId] } : {}) }, this.iso());
-    this.goalCreatedByTurn(id, made, active.token);
-    return made;
+    if (!this.deps.goalsStore || active?.kind !== 'chat' || active.goalId || !active.messageIds?.length) return undefined;
+    return NEW_SMALL_GOAL;
   }
 
   /** `taskGoal` without the guard. An unknown goal is a 404, as on `goal link` (#2616). */
@@ -5085,10 +5085,22 @@ export class ManagerEngine {
     const jobTurn = caller === 'job' ? this.runtimes.get(id)?.active : undefined;
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
-    const goal = fileInGoal === true ? this.taskGoal(id, input) : input.goalId === undefined ? undefined : this.goalFor(id, input);
-    if (goal && 'error' in goal) return goal;
+    const picked = fileInGoal === true ? this.taskGoal(id, input) : input.goalId === undefined ? undefined : this.goalFor(id, input);
+    if (picked && picked !== NEW_SMALL_GOAL && 'error' in picked) return picked;
+    let goal: Goal | undefined = picked === NEW_SMALL_GOAL ? undefined : picked;
+    /** The small goal unfiled chat work gets (item-a7bf0f), made at most once and only after every check. */
+    let madeGoal: Goal | undefined;
+    const makeGoal = (): void => {
+      if (picked !== NEW_SMALL_GOAL || madeGoal || !this.deps.goalsStore) return;
+      madeGoal = this.deps.goalsStore.create(id, { title: proposalTitle(input.title?.trim() || input.task || ''), kind: 'once', projects: [input.projectId] }, this.iso());
+      goal = madeGoal;
+    };
     /** Files the task under the turn's goal; the response names the goal, or why it was not filed. */
     const filed = (runId: string, notice?: string, requestedAt?: string, title?: string): Pick<ManagerCreateTaskResponse, 'goal' | 'notice'> => {
+      makeGoal();
+      // Its thread opens with the user's request only now that the task exists.
+      const active = this.runtimes.get(id)?.active;
+      if (madeGoal && active) this.goalCreatedByTurn(id, madeGoal, active.token);
       const job = jobTurn?.jobId && jobTurn.goalId === goal?.id && requestedAt ? { id: jobTurn.jobId, requestedAt } : undefined;
       const missed = fileInGoal ? this.fileUnderGoal(id, goal, input.projectId, runId, job, title) : undefined;
       const said = [notice, missed].filter(Boolean).join('; ');
@@ -5320,6 +5332,8 @@ export class ManagerEngine {
     // workspace: no Commit to the base branch, no auto-land. The project's model wins over the flag.
     const dispatchIgnored = input.dispatch === true && (await this.inPlaceProject(prefix));
     const dispatch = input.dispatch === true && !dispatchIgnored;
+    // Every check has passed: only now may the small goal be made, and the run names it.
+    makeGoal();
     // Before the request: anything the run does after it starts is news to this manager.
     const followedAt = this.iso();
     const response = await this.forward(`${prefix}/runs`, {
@@ -5351,7 +5365,10 @@ export class ManagerEngine {
         },
       },
     });
-    if (!response.ok) return ManagerEngine.refusalOf(response);
+    if (!response.ok) {
+      if (madeGoal) this.deps.goalsStore?.remove(id, madeGoal.id);
+      return ManagerEngine.refusalOf(response);
+    }
     const run = (await response.json()) as { id: string };
     if (jobTurn) (jobTurn.jobStartedTasks ??= []).push({ projectId: input.projectId, runId: run.id });
     this.recordFollow(id, input.projectId, run.id, followedAt, true);
@@ -6354,8 +6371,14 @@ export class ManagerEngine {
         }
       }
       const made = goals.create(id, { title: action.title, kind: 'once', purpose: (action.failure ? action.title : said).slice(0, 2000) }, at);
-      // One concrete task (a PR review, a pasted failure, an older quick-task card) starts there at once.
-      if (pick === 'quick-task' || action.failure || action.prUrl) return startIn(made, `New goal “${made.title}”, a task started`);
+      // One concrete task (a PR review, a pasted failure, an older quick-task card) starts there at once;
+      // when it cannot, the goal goes again, so a repeat approval never leaves a second empty one.
+      if (pick === 'quick-task' || action.failure || action.prUrl) {
+        const started = await startIn(made, `New goal “${made.title}”, a task started`);
+        // A failed start names no goal (`startIn` sets `resultGoalId` only on success).
+        if (!started.ok && !goals.get(id, made.id)?.taskRefs.length) goals.remove(id, made.id);
+        return started;
+      }
       // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`); the request opens the thread.
       if (manager.inactive) note(made.id, 'Started from the workspace chat.');
       else this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options, true, 'the workspace chat');
