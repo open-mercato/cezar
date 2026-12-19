@@ -774,7 +774,7 @@ function ConverterProgress({ title, automationId, analysing, estimate, activity 
         A converter task is reading “{title}”. It changes nothing; you review what it proposes.
       </p>
       {queued ? (
-        <p data-slot="routine-cost-queued" title={queueWaitLabel(analysing.queueWaitReason)} className="text-xs text-warning">
+        <p data-slot="routine-cost-queued" title={converterWaitLabel(analysing.queueWaitReason)} className="text-xs text-warning">
           {reported ? 'Waiting to continue' : 'Not started yet'} · {converterWaitLabel(analysing.queueWaitReason) ?? 'the queue has not reached it'}
         </p>
       ) : null}

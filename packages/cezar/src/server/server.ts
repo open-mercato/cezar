@@ -12255,7 +12255,8 @@ export function createAppParts(deps: ServerDeps) {
         const workflow = workflows.find((w) => w.name === 'quick-task') ?? workflows[0];
         if (!workflow) throw new Error('No workflow available to run the converter task.');
         const projectId = project === bootContext ? await resolveBootProject() : project.id;
-        const rid = routineIdOf({ kind: 'automation', projectId: project.id, automationId: automation.id });
+        // Goals name the boot project by its real id, never the `default` alias.
+        const rid = routineIdOf({ kind: 'automation', projectId, automationId: automation.id });
         const jobManager = job ? managerStore.get(job.managerId) : undefined;
         let goalLink: { managerId: string; goalId: string } | undefined = job?.goalId && jobManager ? { managerId: job.managerId, goalId: job.goalId } : undefined;
         for (const m of goalLink || jobManager ? [] : managerStore.list()) {

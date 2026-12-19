@@ -97,6 +97,7 @@ describe('RoutineCostSection', () => {
     )
     expect(document.querySelector('[data-slot="routine-cost-agent"]')?.textContent).toBe(' on Codex · gpt-5.2')
     expect(document.querySelector('[data-slot="routine-cost-queued"]')?.textContent).toBe('Not started yet · Waiting for any account’s limit to reset · 12:00 · UTC')
+    expect(document.querySelector('[data-slot="routine-cost-queued"]')?.getAttribute('title')).toBe('Waiting for any account’s limit to reset · 12:00 · UTC')
   })
 
   it('shows the converter’s latest activity under the current step only, shortened and live', () => {
