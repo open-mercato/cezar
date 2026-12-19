@@ -897,8 +897,8 @@ describe('goal routine side card (opened in the manager, not the Routines page)'
     conversion: { status: 'idle', tokensThisWeek: 12_000, tokensPerRun: 2_000, nothingShare: null, signal: null },
   })
 
-  function renderGoal(routines: Routine[], search: string) {
-    vi.mocked(useRoutineActions).mockReturnValue(mockActions())
+  function renderGoal(routines: Routine[], search: string, actions = mockActions()) {
+    vi.mocked(useRoutineActions).mockReturnValue(actions)
     vi.mocked(useWorkspaceRoutines).mockReturnValue({ routines, projects: [], canEditScripts: true, loading: false, automationsOff: false })
     function Goal() {
       const location = useLocation()
@@ -906,6 +906,7 @@ describe('goal routine side card (opened in the manager, not the Routines page)'
       return <>
         <output data-testid="location">{location.pathname + location.search}</output>
         <button data-testid="deep-link" onClick={() => void navigate(goalRoutineHref(location.pathname, location.search, 'job:j2', 'optimize'))}>Deep link</button>
+        <button data-testid="switch-edit" onClick={() => void navigate(goalRoutineHref(location.pathname, location.search, 'job:j2', 'edit'))}>Switch</button>
         <GoalRoutineSidecard manager={workspace} />
       </>
     }
@@ -937,6 +938,28 @@ describe('goal routine side card (opened in the manager, not the Routines page)'
     expect(await within(sheet).findByText('Second synthetic job')).toBeTruthy()
     expect(await within(sheet).findByRole('button', { name: 'Ask' })).toBeTruthy()
     await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily?routine=job%3Aj2'))
+  })
+
+  it('leads "See the overlap" to the Routines page, where the overlap shows', () => {
+    renderGoal([costly('job:j1', 'First synthetic job'), costly('job:j2', 'Second synthetic job')], '?routine=job:j1')
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'See the overlap' }))
+    expect(screen.getByTestId('location').textContent).toBe('/ws/m1/routines')
+  })
+
+  it('keeps the newly opened routine’s edit action when an old routine’s save finishes', async () => {
+    const actions = mockActions()
+    let finishSave!: () => void
+    vi.mocked(actions.edit).mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve }))
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'echo sample', agentWhen: 'never', pins: [] }))
+    const script = brief({ target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script' } })
+    renderGoal([script, costly('job:j2', 'Second synthetic job')], `?routine=${script.id}&action=edit`, actions)
+    fireEvent.change(await screen.findByLabelText('Script command'), { target: { value: 'echo revised' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save action' }))
+    expect(actions.edit).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByTestId('switch-edit'))
+    expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily?routine=job%3Aj2&action=edit')
+    await act(async () => finishSave())
+    expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily?routine=job%3Aj2&action=edit')
   })
 
   it('leaves a new-routine link to the Routines page', () => {

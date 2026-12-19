@@ -1,6 +1,6 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CalendarClockIcon, CombineIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, PlusIcon, RepeatIcon, SparklesIcon, TerminalIcon, Trash2Icon, Undo2Icon } from 'lucide-react'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 
 import { goalQueryKeys } from '@/api/goals'
@@ -15,7 +15,7 @@ import { cn, isHttpUrl } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from '../new-view-shell'
-import { newRoutinePath, routinePath, workspaceChatPath } from '../paths'
+import { newRoutinePath, routinePath, routinesPath, workspaceChatPath } from '../paths'
 import { attentionOf, findOverlaps, readKeptApart, type When } from '../routines-model'
 import { RowMenu, type RowMenuItem } from '../row-menu'
 import { RunNowButton } from '../run-now-button'
@@ -121,7 +121,13 @@ export function GoalRoutineSidecard({ manager }: { manager: ManagerSummary }) {
   const actions = useRoutineActions(manager)
   const location = useLocation()
   const [params, setParams] = useSearchParams()
+  const liveParams = useRef<URLSearchParams | null>(null)
+  useEffect(() => {
+    liveParams.current = params
+    return () => { liveParams.current = null }
+  }, [params])
   const href = useGoalRoutineHref()
+  const navigate = useNavigate()
   const raw = params.get(GOAL_ROUTINE_PARAM)
   // A new routine is drafted on the Routines page; only an existing one opens here.
   const selected = raw && raw !== 'new' ? raw : null
@@ -135,8 +141,19 @@ export function GoalRoutineSidecard({ manager }: { manager: ManagerSummary }) {
     change(next)
     return next
   }, { replace: true, state: location.state })
-  const clearAction = (only: GoalRoutineAction) => update((next) => {
-    if (next.get(GOAL_ROUTINE_ACTION) === only) next.delete(GOAL_ROUTINE_ACTION)
+  // Saving is async: a save from routine A's editor must not clear the action of the routine opened
+  // since. Read the live params (the functional setter sees the render's), like the Routines page.
+  const closeEdit = (routineId: string) => {
+    const current = liveParams.current
+    if (!current || current.get(GOAL_ROUTINE_PARAM) !== routineId || current.get(GOAL_ROUTINE_ACTION) !== 'edit') return
+    const next = new URLSearchParams(current)
+    next.delete(GOAL_ROUTINE_ACTION)
+    liveParams.current = next
+    setParams(next, { replace: true, state: location.state })
+  }
+  // Optimize clears from the sheet's own mount effect, before `liveParams` catches up: functional.
+  const closeOptimize = (routineId: string) => update((next) => {
+    if (next.get(GOAL_ROUTINE_PARAM) === routineId && next.get(GOAL_ROUTINE_ACTION) === 'optimize') next.delete(GOAL_ROUTINE_ACTION)
   })
   if (!selected) return null
   return (
@@ -148,12 +165,13 @@ export function GoalRoutineSidecard({ manager }: { manager: ManagerSummary }) {
       goalId={null}
       attention={attention}
       editAction={action === 'edit'}
-      onCloseAction={() => clearAction('edit')}
+      onCloseAction={() => closeEdit(selected)}
       optimizeAction={action === 'optimize'}
-      onCloseOptimize={() => clearAction('optimize')}
+      onCloseOptimize={() => closeOptimize(selected)}
       onClose={() => update((next) => { next.delete(GOAL_ROUTINE_PARAM); next.delete(GOAL_ROUTINE_ACTION) })}
       onOpen={(id) => update((next) => { next.set(GOAL_ROUTINE_PARAM, id); next.delete(GOAL_ROUTINE_ACTION) })}
-      onShowOverlap={() => update((next) => { next.delete(GOAL_ROUTINE_PARAM); next.delete(GOAL_ROUTINE_ACTION) })}
+      // The overlap view lives on the Routines page, whose goal groups open unfolded.
+      onShowOverlap={() => void navigate(routinesPath(manager.id))}
       fullPageHref={(id) => routinePath(manager.id, id)}
       routineHref={(id) => href(id)}
     />
