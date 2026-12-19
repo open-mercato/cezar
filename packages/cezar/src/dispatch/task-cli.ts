@@ -220,7 +220,7 @@ export async function runTaskCommand(
           body: JSON.stringify(body),
         });
         if (!response.ok) throw new Error(`notify refused — ${await readError(response)}`);
-        io.log(`notified — ${values.kind}${values.pr ? ` for PR ${values.pr}` : ''}. A manager following this task hears it now; keep working.`);
+        io.log(`notified — ${values.kind}${values.pr ? ` for PR ${values.pr}` : ''}. A manager following this task, if any, hears it now; keep working.`);
         return 0;
       }
       case 'tag': {

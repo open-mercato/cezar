@@ -11482,7 +11482,8 @@ export class RunManager {
   private applyTurnMarkers(runId: string, run: RunRecord, turnText: string): void {
     const markers = parseTaskMarkers(turnText);
     // `CEZ:NOTIFY {…}`: the turn-end twin of `cez task notify`, through the same store event.
-    for (const notify of parseNotifyMarkers(turnText)) this.store.notifyManager(runId, notify);
+    // Gated like `POST /runs/:id/notify`, so CEZ_DISPATCH=0 turns both off.
+    if (this.dispatchEnabled()) for (const notify of parseNotifyMarkers(turnText)) this.store.notifyManager(runId, notify);
     if (markers.pr !== undefined || markers.issue !== undefined) {
       this.store.applyMarkerRefs(runId, { pr: markers.pr, issue: markers.issue });
     }

@@ -114,6 +114,32 @@ describe('cez task notify wakes the manager while the task keeps running', () =>
     expect(turnPrompts()[0]).toContain('PR #202');
   });
 
+  it('caps a looping task at 12 cards and turns an hour, headless notifies included', async () => {
+    const created = await engine.create({ instructions: 'Watch', projects: 'all', cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    await engine.createTask(created.id, { projectId: 'alpha', task: 'Loop' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    for (let i = 0; i < 15; i += 1) {
+      engine.taskNotified('alpha', longTask, { kind: 'needs-decision', note: `ask ${i}` });
+      vi.setSystemTime(Date.now() + 1);
+    }
+    expect(notifyCards(created.id)).toHaveLength(12);
+    expect(store.state(created.id).followups.filter((entry) => entry.ledger.startsWith('notify:'))).toHaveLength(12);
+  });
+
+  it('with follow-ups off posts the card and leaves a note instead of a turn', async () => {
+    const created = await engine.create({ instructions: 'Watch', projects: 'all', cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    await engine.createTask(created.id, { projectId: 'alpha', task: 'Quiet' });
+    await engine.update(created.id, { followUp: false });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    engine.taskNotified('alpha', longTask, { kind: 'ci-green', pr: 401, head: 'eeee5555' });
+    expect(notifyCards(created.id)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(backend.specs).toEqual([]);
+    expect(store.state(created.id).notes.some((note) => note.includes('PR #401'))).toBe(true);
+  });
+
   it('a task nobody follows wakes no manager', async () => {
     const created = await engine.create({ instructions: 'Watch', projects: 'all', cronMinutes: 0 });
     if ('error' in created) throw new Error(created.error);

@@ -373,7 +373,7 @@ const followupHeadline = (entry: string): string => entry.split(FINAL_MESSAGE_MA
 /** At most this many events owed a follow-up turn per followed task per window; past it, cards and notes only. */
 const FOLLOWUP_TURNS_PER_TASK = 5;
 const FOLLOWUP_TURN_WINDOW_MS = 60 * 60_000;
-/** At most this many `cez task notify` events owed a turn per followed task per window: a long task reports many PRs. */
+/** At most this many `cez task notify` cards (and turns) per followed task per window; past it they are dropped. */
 const NOTIFY_TURNS_PER_TASK = 12;
 /** A follow-up another cockpit's long turn kept waiting tries again this much later. */
 const FOLLOWUP_LEASE_RETRY_MS = 60_000;
@@ -3657,6 +3657,14 @@ export class ManagerEngine {
     const goalId = this.goalOfTask(id, projectId, [run.id, run.dispatch?.parentRunId, root?.id].filter((runId): runId is string => runId !== undefined));
     const goal = goalId ? this.deps.goalsStore?.get(id, goalId) : undefined;
     if (store.message(id, messageId) || (goal && this.deps.goalsStore?.message(id, goal.id, messageId))) return;
+    // The cap bounds cards and turns alike: a looping agent must not flood the chat or the OS alerts.
+    const now = this.now();
+    const recent = (store.state(id).follows[follow]?.notifyTurns ?? []).filter((at) => now - msOf(at) < FOLLOWUP_TURN_WINDOW_MS);
+    if (recent.length >= NOTIFY_TURNS_PER_TASK) return;
+    store.updateState(id, (current) => ({
+      ...current,
+      follows: current.follows[follow] ? { ...current.follows, [follow]: { ...current.follows[follow], notifyTurns: [...recent, this.iso()] } } : current.follows,
+    }));
     const title = run.titleSummary ?? run.title;
     const card = `[[task:${projectId}/${run.id}]]`;
     const pr = input.pr !== undefined ? `PR #${input.pr}` : undefined;
@@ -3690,15 +3698,8 @@ export class ManagerEngine {
       this.addNote(id, `Task notify, posted to the chat by cezar: ${line}`);
       return;
     }
-    const now = this.now();
-    const recent = (store.state(id).follows[follow]?.notifyTurns ?? []).filter((at) => now - msOf(at) < FOLLOWUP_TURN_WINDOW_MS);
-    if (recent.length >= NOTIFY_TURNS_PER_TASK) {
-      this.addNote(id, `Task notify, posted to the chat by cezar (no follow-up turn: this task already notified ${NOTIFY_TURNS_PER_TASK} times within the hour): ${line}`);
-      return;
-    }
     store.updateState(id, (current) => ({
       ...current,
-      follows: current.follows[follow] ? { ...current.follows, [follow]: { ...current.follows[follow], notifyTurns: [...recent, this.iso()] } } : current.follows,
       followups: [...current.followups.filter((entry) => entry.ledger !== ledger), { ledger, line, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
     }));
     this.scheduleFollowup(id);
