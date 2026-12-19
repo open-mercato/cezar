@@ -212,6 +212,19 @@ describe('automation API: a routine across projects', () => {
     expect(cost.signal?.kind).toBe('repeated-collection');
   });
 
+  it('samples a gone project’s rows from this project, as Cost and /convert do, and loads no project it does not need', async () => {
+    routine();
+    seedRuns(web, [1, 2, 3].map((n) => ({ id: `web-review-${n}`, tokensUsed: 20_000, commands: ['npm outdated --json', 'git status'] })));
+    for (const n of [1, 2, 3]) gateRound(n, `web-review-${n}`, 'gone-project');
+    // api is covered by the routine, but no row's task ran there.
+    AutomationStore.open(join(web, '.ai/cezar')).appendLog({ automationId: 'self-review', revision: 1, result: 'nothing-to-do', projectId: apiId, ts: new Date().toISOString() });
+    store = RunStore.open(join(web, '.ai/cezar'));
+    const cost = (await read(app(), '/api/v1/automations/self-review/proposal')).body.cost;
+    expect(cost.agentRunsSampled).toBe(3);
+    expect(cost.signal?.kind).toBe('repeated-collection');
+    expect(contexts.peek(apiId)).toBeUndefined();
+  });
+
   it('counts sub-tasks in the row’s own project, even one since removed from the routine, and never this one’s', async () => {
     routine();
     const third = temp('cezar-fan-out-third-');

@@ -405,6 +405,16 @@ describe('computeAutomationCost', () => {
     expect(computeAutomationCost({ definition: def, logs, runs: home, now, timeZone: 'UTC' }).tokensThisWeek).toBe(10_000);
   });
 
+  it('counts only the run’s own tokens for a row whose project is gone, never this project’s sub-tasks', () => {
+    const def = baseDefinition({ projects: ['home'] } as Partial<AutomationDefinition>);
+    const ts = new Date(now - 24 * 60 * 60_000).toISOString();
+    // The run id is found here, beside a child that is not its own.
+    const home = [makeRun('shared-id', 12_000, 'Done.', ts), { ...makeRun('local-child', 900_000, 'Done.', ts), dispatch: { parentRunId: 'shared-id' } } as RunRecord];
+    const logs = [makeLog(1, ts, 'shared-id', 'launched', { projectId: 'gone-project' })];
+    const cost = computeAutomationCost({ definition: def, logs, runs: home, runsInProject: (pid) => (pid === 'home' ? home : undefined), now, timeZone: 'UTC' });
+    expect(cost.tokensThisWeek).toBe(12_000);
+  });
+
   it('starts the trend at the start of the week holding the two-week edge', () => {
     const def = baseDefinition();
     // 2026-12-18 is a Friday: two weeks back is Friday 2026-12-04, whose week starts Monday 2026-11-30.

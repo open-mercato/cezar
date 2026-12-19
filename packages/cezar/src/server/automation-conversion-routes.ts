@@ -364,16 +364,22 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         cost = subject.job.cost;
       } else {
         const logs = costHistory(project, id);
-        // A multi-project routine's tasks run in the projects it covers (spec 2026-12-16 § 5).
-        const contexts = await rowProjects(project, automation, logs);
-        const runsOf = new Map([...contexts].map(([pid, ctx]) => [pid, pid === project.id ? project.store.listRuns() : ctx.store.listRuns()] as const));
+        // A multi-project routine's tasks run in the projects it covers (spec 2026-12-16 § 5). Only a
+        // project a row's task ran in is loaded, once per request; quiet checks name none.
+        const contexts = new Map<string, ProjectContext | undefined>([[project.id, project]]);
+        for (const pid of new Set(logs.filter((row) => row.runId && row.projectId).map((row) => row.projectId!))) {
+          if (!contexts.has(pid)) contexts.set(pid, await deps.otherProject?.(pid).catch(() => undefined));
+        }
+        const runsOf = new Map<string, readonly RunRecord[]>();
+        for (const [pid, ctx] of contexts) if (ctx) runsOf.set(pid, ctx.store.listRuns());
         const runs = runsOf.get(project.id)!;
-        const ctxOf = (row: AutomationLogRecord) => (row.projectId ? contexts.get(row.projectId) : project);
+        // A row whose project is gone reads this one, like Cost (`ownTokensOnly`) and `/convert`.
+        const ctxOf = (row: AutomationLogRecord) => (row.projectId ? contexts.get(row.projectId) : undefined) ?? project;
         const commandsByRunId = new Map<string, string[]>();
         // The same newest agent runs the signals judge, each read in the project where it ran.
-        for (const row of sampleAgentRows(automation, logs, (runId, row) => Boolean(ctxOf(row)?.store.getRun(runId)))) {
+        for (const row of sampleAgentRows(automation, logs, (runId, row) => Boolean(ctxOf(row).store.getRun(runId)))) {
           const ctx = ctxOf(row);
-          if (!row.runId || !ctx || commandsByRunId.has(row.runId)) continue;
+          if (!row.runId || commandsByRunId.has(row.runId)) continue;
           const { commands: cmds } = collectRunCommands(ctx.store, row.runId, 200, runsOf.get(ctx.id));
           if (cmds.length) commandsByRunId.set(row.runId, cmds);
         }

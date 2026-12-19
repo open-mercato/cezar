@@ -754,7 +754,8 @@ export function buildWorkspaceRoutines(params: {
         const elsewhere = log.projectId && log.projectId !== project.projectId ? log.projectId : undefined;
         const ownRuns = elsewhere ? runsOf(elsewhere) : runById;
         const run = log.runId ? ownRuns.get(log.runId) : undefined;
-        // Always, like Cost: a run another automation or receipt started is not this routine's round.
+        // A run another automation or receipt started is not this routine's round. Skipped always,
+        // with or without `findAutomationRun`, so the Runs list counts what Cost counts.
         const elsewhereRun = runBelongsElsewhere(log, run, def.id);
         if (elsewhereRun) continue;
         const external = !run && !elsewhere && log.runId && log.receiptId ? findAutomationRun?.(project.projectId, log) : undefined;
