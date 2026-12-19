@@ -263,6 +263,46 @@ describe('fetchGithubReviewComments', () => {
     expect(restCalls()).toHaveLength(4);
   });
 
+  const graphqlHead = (headRefName: string) =>
+    JSON.stringify({ data: { repository: { pullRequest: { state: 'OPEN', headRefName, reviewThreads: { nodes: [] } } } } });
+
+  it('checks the head first and fetches no comment for a declared PR on another branch', async () => {
+    answerGh((argv) => {
+      if (argv.some((a) => a.includes('/comments?'))) return page(1, 3);
+      if (argv[0] === 'repo') return 'o/r\n';
+      if (argv[1] === 'graphql') return graphqlHead('feature/someone-else');
+      return '[]';
+    });
+    const data = await fetchGithubReviewComments('/repo/rc-head-miss', 7, false, 'cez/review1');
+    expect(data).toEqual({ available: true, comments: [], recheckAfterMs: null, headRef: 'feature/someone-else' });
+    expect(restCalls()).toHaveLength(0);
+  });
+
+  it('fetches the comments once the declared PR head is the task branch', async () => {
+    answerGh((argv) => {
+      if (argv.some((a) => a.includes('/comments?'))) return page(1, 3);
+      if (argv[0] === 'repo') return 'o/r\n';
+      if (argv[1] === 'graphql') return graphqlHead('cez/own1');
+      return '[]';
+    });
+    const data = await fetchGithubReviewComments('/repo/rc-head-hit', 7, false, 'cez/own1');
+    expect(data.comments).toHaveLength(3);
+    expect(data.headRef).toBe('cez/own1');
+    expect(restCalls()).toHaveLength(1);
+  });
+
+  it('fetches no comment when the declared PR head cannot be read', async () => {
+    answerGh((argv) => {
+      if (argv.some((a) => a.includes('/comments?'))) return page(1, 3);
+      if (argv[0] === 'repo') return 'o/r\n';
+      return Object.assign(new Error('Command failed: gh api graphql'), { stderr: 'gh: HTTP 502: Bad Gateway\n' });
+    });
+    const data = await fetchGithubReviewComments('/repo/rc-head-err', 7, false, 'cez/own1');
+    expect(data.available).toBe(false);
+    expect(data.recheckAfterMs).toBe(REVIEW_RECHECK_RETRY_MS);
+    expect(restCalls()).toHaveLength(0);
+  });
+
   it('leaves resolved absent when GraphQL fails', async () => {
     answerGh((argv) => {
       if (argv.some((a) => a.includes('/comments?'))) return JSON.stringify([row()]);
