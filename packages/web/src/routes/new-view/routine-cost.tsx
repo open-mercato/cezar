@@ -745,12 +745,15 @@ function ConverterProgress({ title, analysing, estimate, activity }: {
   const ownActivity = useTasksActivityStore(activity ? [] : [{ projectId: analysing.projectId, runId: analysing.runId }])
   const recent = useActivityFeeds(activity ?? ownActivity)[`${analysing.projectId}/${analysing.runId}`]?.recent
   const latest = recent?.at(-1)?.text
-  // A queued converter (usage limit, full slots) has not started: no step is under way yet.
+  // A queued converter (usage limit, full slots, an agent fallback) has no step under way.
   const queued = analysing.status === 'queued'
   // The reported step, or the converter's own `automation progress` call seen in its activity
-  // when the report has not landed yet; one that has not reported is on its first step.
-  const current = queued ? 0 : Math.max(1, analysing.step ?? 1, stepFromActivity(recent))
-  const fraction = queued ? 0 : (current - 0.5) / AUTOMATION_CONVERTER_STEPS.length
+  // when the report has not landed yet.
+  const reported = Math.max(analysing.step ?? 0, stepFromActivity(recent))
+  // One that has not reported is on its first step; a re-queued one keeps the steps it finished.
+  const current = queued ? 0 : Math.max(1, reported)
+  const doneBefore = queued ? reported : current
+  const fraction = queued ? Math.max(0, reported - 1) / AUTOMATION_CONVERTER_STEPS.length : (current - 0.5) / AUTOMATION_CONVERTER_STEPS.length
   return (
     <div data-slot="routine-cost-analysing" data-state={queued ? 'queued' : 'running'} className="flex flex-col gap-2">
       <p className="text-sm font-semibold">Looking for a cheaper version</p>
@@ -759,16 +762,16 @@ function ConverterProgress({ title, analysing, estimate, activity }: {
       </p>
       {queued ? (
         <p data-slot="routine-cost-queued" title={queueWaitLabel(analysing.queueWaitReason)} className="text-xs text-warning">
-          Not started yet · {queueWaitLabel(analysing.queueWaitReason) ?? 'the queue has not reached it'}
+          {reported ? 'Waiting to continue' : 'Not started yet'} · {queueWaitLabel(analysing.queueWaitReason) ?? 'the queue has not reached it'}
         </p>
       ) : null}
-      <div className="h-1 w-full overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Converter progress" aria-valuemin={0} aria-valuemax={AUTOMATION_CONVERTER_STEPS.length} aria-valuenow={Math.max(0, current - 1)}>
+      <div className="h-1 w-full overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Converter progress" aria-valuemin={0} aria-valuemax={AUTOMATION_CONVERTER_STEPS.length} aria-valuenow={Math.max(0, doneBefore - 1)}>
         {/* A light band sweeps the filled part while the converter works (none with reduced motion). */}
         <div data-slot="routine-cost-progress-fill" className={cn('h-full rounded-full bg-primary transition-[width] duration-500 motion-reduce:transition-none', !queued && 'progress-active')} style={{ width: `${Math.round(fraction * 100)}%` }} />
       </div>
       <ol data-slot="routine-cost-steps" className="flex flex-col gap-1 text-xs">
         {AUTOMATION_CONVERTER_STEPS.map((step, index) => {
-          const state = index + 1 < current ? 'done' : index + 1 === current ? 'now' : 'todo'
+          const state = index + 1 < doneBefore ? 'done' : index + 1 === current ? 'now' : 'todo'
           return (
             <li key={step} data-state={state} aria-current={state === 'now' ? 'step' : undefined} className={cn('flex min-w-0 items-start gap-2',
               state === 'done' && 'text-muted-foreground',

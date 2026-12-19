@@ -653,6 +653,22 @@ describe('RoutineCostSection for a manager job', () => {
     expect(document.querySelector('[data-slot="routine-cost-progress-fill"]')?.classList.contains('progress-active')).toBe(false)
   })
 
+  it('keeps a re-queued converter’s finished steps and says it waits to continue', () => {
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-2', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({ analysing: { runId: 'conv-2', projectId: 'proj-2', status: 'queued', step: 3, queueWaitReason: { kind: 'usage-reset', until: '2026-12-20T00:01:00.000Z', timeZone: 'UTC' } } })}
+      />,
+    )
+    expect(document.querySelector('[data-slot="routine-cost-queued"]')?.textContent).toBe('Waiting to continue · Waiting for usage limit reset · 00:01 · UTC')
+    expect([...document.querySelectorAll('[data-slot="routine-cost-steps"] li')].map((li) => li.getAttribute('data-state'))).toEqual(['done', 'done', 'todo', 'todo', 'todo', 'todo'])
+    expect(document.querySelector('[data-slot="routine-cost-steps"] .shimmer')).toBeNull()
+    expect(document.querySelector('[data-slot="routine-cost-progress-fill"]')?.classList.contains('progress-active')).toBe(false)
+  })
+
   it('moves on from the converter’s own progress call in its activity before the report lands', () => {
     const activity = {
       subscribe: () => () => {},
