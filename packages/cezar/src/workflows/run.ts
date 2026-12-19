@@ -8222,8 +8222,9 @@ export class RunManager {
     // The task's PR ended since its last turn: start this one on a fresh branch off the base,
     // before the session opens, never under a live turn.
     let reforkNote: string | undefined;
-    // A dispatched child's branch is its parent's to merge, not a PR's, so it is left alone.
-    if (record?.worktreePath && state.cwd === record.worktreePath && state.cwd !== this.repoRoot && !state.readOnly
+    // A dispatched child's branch is its parent's to merge, not a PR's, and a read-only task opens
+    // none, so both are left alone.
+    if (record?.worktreePath && state.cwd === record.worktreePath && state.cwd !== this.repoRoot && !record.readOnly
       && !record.dispatch?.parentRunId && !workflowChecksOutPr(record.workflowDef)) {
       const refork = await reforkMergedBranch({
         worktree: state.cwd, run: this.store.getRun(runId) ?? record, lookupPr: this.prEndLookup,
@@ -8241,7 +8242,9 @@ export class RunManager {
         this.store.updateRun(runId, { branch: refork.to, baseBranch: refork.base, pullRequestUrl: undefined, diffStat: undefined });
         this.store.appendEvent(runId, {
           type: 'note',
-          message: `${refork.why === 'contained' ? `${refork.from} is already in ${refork.base}` : `PR #${refork.prNumber} ${refork.why}`} — continuing on a fresh branch ${refork.to} off ${refork.base}`,
+          message: `${refork.why === 'contained' ? `${refork.from} is already in ${refork.base}` : `PR #${refork.prNumber} merged`} — continuing on a fresh branch ${refork.to} off ${refork.base}`
+            + (refork.carried ? `; carried ${refork.carried} later commit(s)` : '')
+            + (refork.skippedMerges ? `; ${refork.skippedMerges} merge commit(s) left on ${refork.from}` : ''),
         });
         reforkNote = reforkPromptNote(refork);
       }
