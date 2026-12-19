@@ -540,5 +540,19 @@ describe('useDraft', () => {
       expect(reloaded.result.current.text).toBe('draft for task two')
       expect(reloaded.result.current.images).toEqual([])
     })
+
+    it('drops the browser copy once the server holds the draft, so a later server draft wins after a reload', async () => {
+      const first = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
+      act(() => first.result.current.setText('typed on this computer'))
+      await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+      await waitFor(() => expect(Object.keys(localStorage).filter((k) => k.startsWith('cez-chat-draft:'))).toEqual([]))
+      first.unmount()
+
+      // Another device replaced the draft; this browser reloads with no unsynced edits of its own.
+      stored.r1 = { surfaces: { composer: { text: 'edited on the phone', images: [], updatedAt: '2026-08-30T01:00:00.000Z' } } }
+      resetChatDraftMemory()
+      const reloaded = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
+      await waitFor(() => expect(reloaded.result.current.text).toBe('edited on the phone'))
+    })
   })
 })

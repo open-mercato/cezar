@@ -82,6 +82,18 @@ export interface Draft {
 }
 
 /** Metadata for the query cache: what the server would answer for the images we hold. */
+/** The browser copy only bridges writes the server has not accepted yet (failed, offline, a reload
+ *  mid-debounce). Once the server holds exactly that draft its listing is authoritative again, so
+ *  an edit or a send from another device is never overridden by a stale local copy. */
+function forgetSyncedBackup(localKey: string, body: { text: string; images: string[] }): void {
+  if (readChatDraft(localKey) !== body.text) return
+  const held = readChatAttachments(localKey)
+  if (held.length !== body.images.length) return
+  if (held.some((image) => image.id === undefined || !body.images.includes(image.id))) return
+  writeChatDraft(localKey, '')
+  writeChatAttachments(localKey, [])
+}
+
 function draftImages(images: readonly PendingAttachment[]): DraftImage[] {
   const out: DraftImage[] = []
   for (const image of images) {
@@ -201,7 +213,10 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
         // the cache. Without this, a `GET` that was already in flight when the user started
         // typing could land afterwards and leave the cache holding the PREVIOUS draft — which a
         // remount later in the session would then seed, resurrecting text the user replaced.
-        .then((written) => cacheRef.current(forProjectId, forRunId, forSurface, written))
+        .then((written) => {
+          cacheRef.current(forProjectId, forRunId, forSurface, written)
+          forgetSyncedBackup(chatDraftKey.task(forProjectId, forRunId, forSurface), body)
+        })
         .catch(() => {})
     },
     [],

@@ -791,27 +791,31 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   } | null>(null)
   // Carry unsent text and attachments across card-answer <-> normal composer mode switches within
   // the same goal so resolving a merge/decision card or toggling modes never discards user input.
+  // A card that is only held or peeked keeps its own answer: only a resolved card's words, or words
+  // the goal draft lent to the card, move back (reply-quote-hosts pins the held case).
   useLayoutEffect(() => {
     const prev = prevComposerRef.current
     let settledNormal = false
+    const stillOpen = (cardId: string | undefined) => cardId !== undefined
+      && shown.some((decision) => decision.id === cardId || decision.id === successor(cardId))
     if (prev && prev.goalKey !== chat.key) {
       setCarriedCardKey(undefined)
     } else if (prev && prev.goalKey === chat.key) {
       if (prev.mode === 'card' && composerMode === 'normal') {
-        if (prev.cardDraftKey) carryChatDraft(prev.cardDraftKey, chat.key)
+        if (prev.cardDraftKey && (prev.cardDraftKey === carriedCardKey || !stillOpen(prev.cardId))) {
+          carryChatDraft(prev.cardDraftKey, chat.key)
+        }
         if (carriedCardKey && carriedCardKey !== prev.cardDraftKey) carryChatDraft(carriedCardKey, chat.key)
         setCarriedCardKey(undefined)
       } else if (prev.mode === 'normal' && composerMode === 'card' && replyingDraftKey) {
-        if (carryChatDraft(chat.key, replyingDraftKey)) setCarriedCardKey(replyingDraftKey)
+        if (!hasChatDraft(replyingDraftKey) && carryChatDraft(chat.key, replyingDraftKey)) setCarriedCardKey(replyingDraftKey)
       } else if (
         prev.mode === 'card'
         && composerMode === 'card'
         && prev.cardDraftKey
         && prev.cardDraftKey !== replyingDraftKey
       ) {
-        const prevStillOpen = prev.cardId !== undefined
-          && shown.some((decision) => decision.id === prev.cardId || decision.id === successor(prev.cardId!))
-        if (!prevStillOpen && hasChatDraft(prev.cardDraftKey)) {
+        if (!stillOpen(prev.cardId) && hasChatDraft(prev.cardDraftKey)) {
           carryChatDraft(prev.cardDraftKey, chat.key)
           if (carriedCardKey === prev.cardDraftKey) setCarriedCardKey(undefined)
           settledNormal = true
@@ -1509,8 +1513,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 />
               )}
               {!done && (hold.peeking || (hold.peeked && (cardHasDraft || carriedHasDraft)) || exact && (hold.held || cardHasDraft || carriedHasDraft)) ? <BackToDraft onBack={() => {
-                if (replyingDraftKey) carryChatDraft(replyingDraftKey, chat.key)
-                if (carriedCardKey && carriedCardKey !== replyingDraftKey) carryChatDraft(carriedCardKey, chat.key)
+                if (carriedCardKey) carryChatDraft(carriedCardKey, chat.key)
                 setCarriedCardKey(undefined)
                 if (exact) void navigate(goalHref, { replace: true })
                 hold.back()
