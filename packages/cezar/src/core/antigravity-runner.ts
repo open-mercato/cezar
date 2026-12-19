@@ -1,4 +1,5 @@
 import { spawn } from './process-launch.ts';
+import { antigravitySessionEnv } from './antigravity-session-env.ts';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -93,7 +94,7 @@ export class AntigravityRunner implements AgentRunner {
 
   startSession(spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void, opts: SessionOptions = {}): AgentSession {
     assertReasoningEffortSupported('antigravity', spec.reasoningEffort);
-    const env = buildChildEnv({ backend: this.backend, extraEnv: spec.env });
+    const env = { ...buildChildEnv({ backend: this.backend, extraEnv: spec.env }), ...antigravitySessionEnv() };
     const guard = createAntigravityToolGuard(spec);
     const args = buildAntigravityArgs(spec, guard);
     // The dry-run mock is a node script; on Windows `disclaimedCommand` already routes scripts to
