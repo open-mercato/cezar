@@ -790,6 +790,12 @@ describe('merge proposal card (#2616 item-168879)', () => {
     },
   } as unknown as Decision
 
+  it('names the PR title once, in the question, not again beside the chip', () => {
+    renderLine(merge)
+    expect(document.querySelector('[data-slot="goal-reply-sub"]')?.textContent).not.toContain('Fix overflow')
+    expect(document.querySelector('[data-slot="goal-reply-question"]')?.textContent).toBe('Merge “Fix overflow”?')
+  })
+
   it('wraps the merge question so a phone does not clip it', () => {
     renderLine(merge)
     const question = document.querySelector('[data-slot="goal-reply-question"]') as HTMLElement

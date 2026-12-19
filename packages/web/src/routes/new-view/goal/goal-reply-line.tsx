@@ -126,6 +126,7 @@ function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = fals
     <div data-slot="goal-reply-input">
       <Composer
         compact
+        oneRow
         dictation={false}
         attachments={images}
         value={text}
@@ -196,27 +197,32 @@ function MergeButtons({ decision, task, tasks, managerId, onDecide, skip }: { de
     )
   }
   return (
-    <div data-slot="goal-merge-actions" className="flex min-w-0 max-w-full flex-col gap-2">
+    // Desktop: one row, the status on its own line under it. A phone stacks a small method picker,
+    // a full-width Merge with its status right under it, then one even row of the quieter choices.
+    <div data-slot="goal-merge-actions" className="flex w-full min-w-0 max-w-full flex-col gap-2">
       {conflicts.phase === 'resolved' ? <ConflictsResolvedNote /> : null}
-      <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
-        <MergeMethodSelect method={selectedMethod} onChange={pick} disabled={Boolean(busy)} className="max-md:w-full" />
-        <Button size="sm" disabled={Boolean(busy) || !selectedMethod || checking} data-slot="goal-merge-approve" className="max-md:w-full" onClick={() => decide('approve')}>
+      <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:[&>[data-slot=goal-ask-skip]]:flex-1">
+        <div data-slot="goal-merge-method" className="flex min-w-0 items-center gap-2 max-md:basis-full max-md:justify-between">
+          <span className="text-label text-muted-foreground md:hidden">Merge method</span>
+          <MergeMethodSelect method={selectedMethod} onChange={pick} disabled={Boolean(busy)} className="max-md:h-8 max-md:px-2.5 max-md:text-label" />
+        </div>
+        <Button size="sm" disabled={Boolean(busy) || !selectedMethod || checking} data-slot="goal-merge-approve" className="max-md:h-11 max-md:basis-full max-md:text-ui" onClick={() => decide('approve')}>
           <GitMergeIcon aria-hidden="true" />
           {busy === 'approve' ? 'Merging…' : error ? 'Retry merge' : 'Approve and merge'}
         </Button>
-        <Button size="sm" variant="outline" disabled={Boolean(busy)} data-slot="goal-merge-reject" className="max-md:w-full" onClick={() => decide('reject')}>Don’t merge</Button>
+        {busy === 'approve' ? <p role="status" data-slot="goal-merge-running" className="basis-full text-meta text-muted-foreground max-md:-mt-1 max-md:text-center md:order-last">Merging on GitHub as you…</p>
+          : error ? <p role="alert" data-slot="goal-merge-error" className="basis-full break-words text-label text-danger max-md:-mt-1 max-md:text-center md:order-last">Not merged: {error}</p>
+            : rejectFailed ? <p role="alert" data-slot="goal-merge-reject-error" className="basis-full break-words text-label text-danger max-md:-mt-1 max-md:text-center md:order-last">Couldn’t close the card: {rejectFailed}</p> : null}
+        <Button size="sm" variant="outline" disabled={Boolean(busy)} data-slot="goal-merge-reject" className="max-md:h-10 max-md:flex-1" onClick={() => decide('reject')}>Don’t merge</Button>
         {task?.prUrl ? (
-          <Button size="sm" variant="ghost" asChild className="max-md:w-full">
-            <a href={task.prUrl} target="_blank" rel="noreferrer" data-slot="goal-merge-github"><ExternalLinkIcon aria-hidden="true" />Open on GitHub</a>
+          <Button size="sm" variant="ghost" asChild className="max-md:h-10 max-md:flex-1">
+            <a href={task.prUrl} target="_blank" rel="noreferrer" data-slot="goal-merge-github" aria-label="Open on GitHub"><ExternalLinkIcon aria-hidden="true" /><span className="md:hidden">GitHub</span><span className="max-md:hidden">Open on GitHub</span></a>
           </Button>
         ) : null}
         {skip}
       </div>
       {decision.status === 'pending' ? <MovedHeadWarning action={decision.action} className="text-label" /> : null}
       {!selectedMethod ? <p data-slot="goal-merge-method-hint" className="text-meta text-muted-foreground">Choose a merge method first.</p> : null}
-      {busy === 'approve' ? <p role="status" data-slot="goal-merge-running" className="text-meta text-muted-foreground">Merging on GitHub as you…</p>
-        : error ? <p role="alert" data-slot="goal-merge-error" className="break-words text-label text-danger">Not merged: {error}</p>
-          : rejectFailed ? <p role="alert" data-slot="goal-merge-reject-error" className="break-words text-label text-danger">Couldn’t close the card: {rejectFailed}</p> : null}
     </div>
   )
 }
@@ -810,7 +816,6 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
         <p data-slot="goal-reply-sub" className="mt-0.5 mb-1.5 flex flex-wrap items-center gap-2 text-ui text-muted-foreground">
           <DismissWhenPrCloses message={merge} onDecide={onDecide} />
           <ReferenceChip reference={{ kind: 'PR', number: action.number, ...(task?.prUrl ? { url: task.prUrl } : {}) }} taskTitle={action.title ?? `#${action.number}`} projectId={action.projectId} />
-          {action.title ? <span className="text-foreground">{action.title}</span> : null}
         </p>
       )
       question = `Merge ${action.title ? `“${action.title}”` : `#${action.number}`}?`
