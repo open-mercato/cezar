@@ -38,6 +38,9 @@ function harness(env: Record<string, string> = {}, manager: Record<string, unkno
       if (String(url).endsWith('/task-retry')) return Response.json({ projectId: 'alpha', runId: 'retried' }, { status: 201 });
       if (String(url).endsWith('/failure-call')) return Response.json({ projectId: body.projectId, runId: body.runId, key: 'task-failed:alpha:r1:x', failureCall: body.call ? { call: body.call, at: 'now' } : null });
       if (String(url).endsWith('/workflows')) return Response.json(workflows);
+      if (String(url).endsWith('/pr-watches') && init?.method === 'POST') return Response.json({ watch: { id: 'w1', projectId: body.projectId, pr: body.pr, conditions: body.conditions, createdAt: 'now', head: 'abcdef0123456789' }, holdsNow: ['mergeable'] }, { status: 201 });
+      if (String(url).endsWith('/pr-watches')) return Response.json({ watches: [{ id: 'w1', projectId: 'alpha', pr: 4, conditions: ['ci-green'], createdAt: 'now' }] });
+      if (String(url).includes('/pr-watches/')) return Response.json({ removed: true });
       if (/\/automations\/[^/]+(\/report)?$/.test(String(url))) return Response.json({ automation: { id: 'a1', name: 'n', revision: 1, enabled: true } });
       return Response.json({ automations: [], ok: true });
     }) as typeof fetch,
@@ -152,6 +155,26 @@ describe('cez manager', () => {
     expect(errors.at(-1)).toContain('usage: cez manager task files');
     expect(calls.slice(before).some((call) => call.url.includes('/task-'))).toBe(false);
     expect(await run('task', 'files', '--help')).toBe(0);
+  });
+
+  it('adds, lists and removes PR watches', async () => {
+    const { run, calls, logs, errors } = harness();
+    expect(await run('watch', 'add', '--pr', '4', '--on', 'ci-green,mergeable')).toBe(0);
+    expect(calls.at(-1)).toEqual({ url: 'http://x/api/v1/workspace/managers/m1/pr-watches', method: 'POST', body: { projectId: 'alpha', pr: 4, conditions: ['ci-green', 'mergeable'] } });
+    expect(logs.at(-2)).toContain('watching alpha #4 on ci-green, mergeable (watch w1)');
+    expect(logs.at(-1)).toContain('already true at head abcdef012345: mergeable');
+    expect(await run('watch', 'add', '--pr', '4', '--on', 'ci-green', '--no-goal')).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({ projectId: 'alpha', pr: 4, conditions: ['ci-green'], noGoal: true });
+    expect(await run('watch', 'add', '--pr', '4', '--on', 'green')).toBe(1);
+    expect(errors.at(-1)).toContain('unknown condition green');
+    expect(await run('watch', 'add', '--on', 'ci-green')).toBe(1);
+    expect(errors.at(-1)).toContain('usage: cez manager watch add');
+    expect(await run('watch', 'list')).toBe(0);
+    expect(logs.at(-1)).toBe('w1  alpha #4  on ci-green');
+    expect(await run('watch', 'remove', 'w1')).toBe(0);
+    expect(calls.at(-1)).toMatchObject({ url: 'http://x/api/v1/workspace/managers/m1/pr-watches/w1', method: 'DELETE' });
+    expect(await run('watch', 'add', '--help')).toBe(0);
+    expect(logs.at(-1)).toContain('merged-or-closed');
   });
 
   it('follows and unfollows a task, finding its project from the snapshot', async () => {

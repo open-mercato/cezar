@@ -14,6 +14,7 @@ import {
   type PrWatchProbe,
 } from './run.ts';
 import type { WorkflowDef } from './types.ts';
+import type { PrWatchView } from '../pr-watch.ts';
 
 // #2040: a monitoring wake-up on a run with a declared PR spends a model turn only when the PR
 // changed since the park; a fake forge stands in for `gh`, the mock agent for the model.
@@ -243,5 +244,105 @@ describe('a monitoring wake-up on a watched PR', () => {
     await tick(id);
     expect(wakes(id)).toEqual([`automatic monitoring wake-up (1/${MAX_AUTO_CONTINUES})`]);
     expect(probes).toEqual([]);
+  }, 60_000);
+});
+
+describe('a parked run waits for its PR on GitHub events, not only the wake tick', () => {
+  let repoRoot: string;
+  let store: RunStore;
+  let manager: RunManager;
+  let currentId: string | undefined;
+  let savedDryRun: string | undefined;
+  let view: PrWatchView | null;
+
+  const pendingView = (head: string): PrWatchView => ({ state: 'open', head, checks: 'pending', mergeable: 'unknown', review: 'review-required' });
+
+  beforeEach(async () => {
+    repoRoot = mkdtempSync(join(tmpdir(), 'cez-monitor-events-'));
+    savedDryRun = process.env.CEZ_DRY_RUN;
+    process.env.CEZ_DRY_RUN = '1';
+    await run('git', ['init', '-q', '-b', 'main'], { cwd: repoRoot });
+    writeFileSync(join(repoRoot, 'a.txt'), 'one\n');
+    await run('git', ['add', '-A'], { cwd: repoRoot });
+    await run('git', [...GIT_ID, 'commit', '-q', '-m', 'base'], { cwd: repoRoot });
+    store = RunStore.open(join(repoRoot, '.ai/cezar'));
+    currentId = undefined;
+    view = pendingView('aaaa4242');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    manager = new RunManager(store, repoRoot, {
+      // A long tick: anything that wakes the run inside it came from the PR event.
+      semaphore: new WorkspaceSemaphore({ initial: { monitoringWakeIntervalMinutes: 30 } }),
+      prWatchProbe: async () => 'unchanged',
+      prWatchRead: async () => view,
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (currentId) manager.cancel(currentId);
+    manager.dispose();
+    if (savedDryRun === undefined) delete process.env.CEZ_DRY_RUN;
+    else process.env.CEZ_DRY_RUN = savedDryRun;
+    store.flush();
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  const waitFor = async (pred: () => boolean, ms = 15_000) => {
+    const deadline = Date.now() + ms;
+    while (!pred()) {
+      if (Date.now() > deadline) throw new Error('condition not met in time');
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  };
+  const notes = (id: string) => {
+    const path = join(repoRoot, '.ai/cezar/runs', `${id}.ndjson`);
+    if (!existsSync(path)) return [] as string[];
+    return readFileSync(path, 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line) as { type: string; message?: string })
+      .filter((event) => event.type === 'note').map((event) => String(event.message));
+  };
+  const wakes = (id: string) => notes(id).filter((n) => n.startsWith('automatic monitoring wake-up ('));
+  const events = (id: string) => notes(id).filter((n) => n.startsWith(`PR #${PR} changed on GitHub`));
+  const parked = (id: string) => store.getRun(id)?.activity === 'monitoring';
+
+  it('wakes within a minute when CI finishes, once per head and condition', async () => {
+    const record = manager.startRun(SINGLE_STEP, { task: `mock:monitoring-sticky wait for CI on PR #${PR}`, worktree: false });
+    currentId = record.id;
+    await waitFor(() => parked(record.id));
+    vi.advanceTimersByTime(40_000);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(wakes(record.id)).toEqual([]);
+
+    view = { ...pendingView('aaaa4242'), checks: 'passed' };
+    vi.advanceTimersByTime(60_000);
+    await waitFor(() => wakes(record.id).length === 1);
+    expect(events(record.id)).toEqual([`PR #${PR} changed on GitHub: ci-green at head aaaa4242`]);
+    await waitFor(() => parked(record.id));
+
+    // The same green head keeps reading the same: no second turn.
+    vi.advanceTimersByTime(3 * 60_000);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(wakes(record.id)).toHaveLength(1);
+
+    // A conflict on that head is a new condition.
+    view = { ...pendingView('aaaa4242'), checks: 'passed', mergeable: 'conflicting' };
+    vi.advanceTimersByTime(60_000);
+    await waitFor(() => wakes(record.id).length === 2);
+    expect(events(record.id).at(-1)).toBe(`PR #${PR} changed on GitHub: conflicting at head aaaa4242`);
+  }, 60_000);
+
+  it('CEZ_MONITORING_PR_WATCH=0 keeps the park on its timer only', async () => {
+    process.env.CEZ_MONITORING_PR_WATCH = '0';
+    try {
+      const record = manager.startRun(SINGLE_STEP, { task: `mock:monitoring-sticky wait for CI on PR #${PR}`, worktree: false });
+      currentId = record.id;
+      await waitFor(() => parked(record.id));
+      view = { ...pendingView('aaaa4242'), checks: 'failed' };
+      vi.advanceTimersByTime(3 * 60_000);
+      await new Promise((r) => setTimeout(r, 200));
+      expect(wakes(record.id)).toEqual([]);
+    } finally {
+      delete process.env.CEZ_MONITORING_PR_WATCH;
+    }
   }, 60_000);
 });
