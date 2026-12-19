@@ -81,7 +81,6 @@ export interface Draft {
   clear: () => void
 }
 
-/** Metadata for the query cache: what the server would answer for the images we hold. */
 /** The browser copy only bridges writes the server has not accepted yet (failed, offline, a reload
  *  mid-debounce). Once the server holds exactly that draft its listing is authoritative again, so
  *  an edit or a send from another device is never overridden by a stale local copy. */
@@ -94,6 +93,7 @@ function forgetSyncedBackup(localKey: string, body: { text: string; images: stri
   writeChatAttachments(localKey, [])
 }
 
+/** Metadata for the query cache: what the server would answer for the images we hold. */
 function draftImages(images: readonly PendingAttachment[]): DraftImage[] {
   const out: DraftImage[] = []
   for (const image of images) {
@@ -178,6 +178,8 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
     setImagesState(restoredImages)
     dirty.current = false
     sending.current = false
+    // A synced draft lives only in the cached server listing, so the returning key must seed again.
+    seeded.current = undefined
     latest.current = { projectId, runId, surface, localKey, text: restoredText, images: restoredImages }
   }
 

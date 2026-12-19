@@ -541,6 +541,20 @@ describe('useDraft', () => {
       expect(reloaded.result.current.images).toEqual([])
     })
 
+    it('restores a synced draft when switching back from a task with no draft', async () => {
+      const view = renderHook(({ id }: { id: string }) => useDraft(id, 'composer'), {
+        wrapper: wrapper(),
+        initialProps: { id: 'r1' },
+      })
+      act(() => view.result.current.setText('typed on task one'))
+      await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+      await waitFor(() => expect(Object.keys(localStorage).filter((k) => k.startsWith('cez-chat-draft:'))).toEqual([]))
+      view.rerender({ id: 'r2' })
+      await waitFor(() => expect(calls.some((c) => c.method === 'GET' && c.url.includes('/runs/r2/'))).toBe(true))
+      view.rerender({ id: 'r1' })
+      await waitFor(() => expect(view.result.current.text).toBe('typed on task one'))
+    })
+
     it('drops the browser copy once the server holds the draft, so a later server draft wins after a reload', async () => {
       const first = renderHook(() => useDraft('r1', 'composer'), { wrapper: wrapper() })
       act(() => first.result.current.setText('typed on this computer'))
