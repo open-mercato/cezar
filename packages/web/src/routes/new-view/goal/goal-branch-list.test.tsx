@@ -599,8 +599,22 @@ describe('the Closed group (panel variant A)', () => {
     expect(document.querySelector('[data-slot="goal-branches-closed"]')).toBeNull()
     const row = document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!
     expect(row.querySelector('[data-slot="goal-branch-ref"]')!.textContent).toBe('fix/resumed')
-    expect(row.querySelector('[data-slot="goal-branch-working"]')).not.toBeNull()
+    expect(row.querySelector('[data-slot="goal-branch-name"]')!.className).toContain('working-shimmer')
+    expect(row.querySelector('[data-slot="goal-branch-working"]')).toBeNull()
     expect(row.querySelector('[data-slot="goal-branch-earlier-pr"]')!.textContent).toContain('7')
+  })
+
+  it('the whole card opens the task through one stretched link; its chips and buttons sit above it', () => {
+    renderList([task('carded', { branch: 'fix/card', hasBranchChanges: true, prNumber: 8, lastActivityAt: at(9) })])
+    const row = document.querySelector<HTMLElement>('[data-slot="goal-branch-row"]')!
+    const link = row.querySelector<HTMLElement>('[data-slot="goal-branch-link"]')!
+    expect(link.className).toContain('after:inset-0')
+    expect(row.className).toContain('relative')
+    expect(row.querySelectorAll('a[data-slot="goal-branch-link"], [data-slot="goal-branch-link"] a, [data-slot="goal-branch-link"] button')).toHaveLength(1)
+    const line = row.querySelector<HTMLElement>('[data-slot="goal-branch-pr"]')!
+    expect(line.className).toContain('pointer-events-none')
+    expect(line.className).toContain('*:pointer-events-auto')
+    expect(line.className).toContain('z-10')
   })
 
   it('keeps every PR a task produced: the new one current, the merged one beside it', () => {
