@@ -732,8 +732,12 @@ describe('automation API — conversion to script', () => {
     store.updateRun(runId, { status: 'queued', queueWaitReason: { kind: 'usage-reset', until } });
     const queued = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
     expect(queued.analysing).toMatchObject({ runId, status: 'queued', queueWaitReason: { kind: 'usage-reset', until } });
-    store.updateRun(runId, { status: 'running', queueWaitReason: undefined });
-    expect(((await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse).analysing?.queueWaitReason).toBeUndefined();
+    // Started: the run keeps its stale wait reason, which the route no longer sends.
+    store.updateRun(runId, { status: 'running' });
+    expect(store.getRun(runId)?.queueWaitReason).toEqual({ kind: 'usage-reset', until });
+    const running = ((await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse).analysing;
+    expect(running).toMatchObject({ runId, status: 'running' });
+    expect(running?.queueWaitReason).toBeUndefined();
 
     // Only the converter itself reports a step; the Cost section reads it back.
     expect((await apiRequest(server, `${base}/proposal/progress`, json({ step: 3 }))).status).toBe(409);

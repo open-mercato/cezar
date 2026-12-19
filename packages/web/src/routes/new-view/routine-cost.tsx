@@ -724,32 +724,43 @@ function shortActivity(text: string): string {
   return verb ? verb[1] + shortenWorktreePaths(verb[2]!) : shortenWorktreePaths(text)
 }
 
-/** The step a converter last announced with `automation progress <id> <n>`, from its activity. */
-function stepFromActivity(recent: readonly { text: string }[] | undefined): number {
+/** The highest step a converter announced with `automation progress <id> <n>` in a shell command it
+ *  ran (`Ran …`), for this routine's id only; every call in a chained command counts. */
+export function stepFromActivity(recent: readonly { text: string }[] | undefined, automationId: string): number {
+  if (!automationId) return 0
+  const id = automationId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const call = new RegExp(`\\bautomation progress\\s+(["']?)${id}\\1\\s+([1-6])(?![\\w.])`, 'g')
   let step = 0
   for (const { text } of recent ?? []) {
-    const match = /\bautomation progress\s+\S+\s+([1-6])\b/.exec(text)
-    if (match) step = Math.max(step, Number(match[1]))
+    if (!text.startsWith('Ran ')) continue
+    for (const match of text.matchAll(call)) step = Math.max(step, Number(match[2]))
   }
   return step
 }
 
 /** The converter at work (prototype `analysing`): its reported step, highlighted in the list. */
-function ConverterProgress({ title, analysing, estimate, activity }: {
+function ConverterProgress({ title, automationId, analysing, estimate, activity }: {
   title: string
+  /** The id the converter reports progress under (`automation progress <id> <n>`). */
+  automationId: string
   analysing: NonNullable<AutomationProposalResponse['analysing']>
   estimate: number
   activity?: TaskActivityStore
 }) {
-  // Its latest step, from the same `/workspace/activity` stream the goal chat's working strip reads.
-  const ownActivity = useTasksActivityStore(activity ? [] : [{ projectId: analysing.projectId, runId: analysing.runId }])
-  const recent = useActivityFeeds(activity ?? ownActivity)[`${analysing.projectId}/${analysing.runId}`]?.recent
-  const latest = recent?.at(-1)?.text
   // A queued converter (usage limit, full slots, an agent fallback) has no step under way.
   const queued = analysing.status === 'queued'
-  // The reported step, or the converter's own `automation progress` call seen in its activity
-  // when the report has not landed yet.
-  const reported = Math.max(analysing.step ?? 0, stepFromActivity(recent))
+  // Its latest step, from the same `/workspace/activity` stream the goal chat's working strip reads;
+  // none is opened while it waits in the queue.
+  const ownActivity = useTasksActivityStore(activity || queued ? [] : [{ projectId: analysing.projectId, runId: analysing.runId }])
+  const recent = useActivityFeeds(activity ?? ownActivity)[`${analysing.projectId}/${analysing.runId}`]?.recent
+  const latest = recent?.at(-1)?.text
+  // The reported step, or the converter's own `automation progress` call seen in its activity before
+  // the report lands. Latched per run: the feed keeps only the last few steps, so a call it drops
+  // must not move the list back.
+  const [peak, setPeak] = useState({ runId: analysing.runId, step: 0 })
+  const latched = peak.runId === analysing.runId ? peak.step : 0
+  const reported = Math.max(latched, analysing.step ?? 0, stepFromActivity(recent, automationId))
+  if (peak.runId !== analysing.runId || reported !== peak.step) setPeak({ runId: analysing.runId, step: reported })
   // One that has not reported is on its first step; a re-queued one keeps the steps it finished.
   const current = queued ? 0 : Math.max(1, reported)
   const doneBefore = queued ? reported : current
@@ -998,7 +1009,7 @@ export function RoutineCostSection({
 
   let body: ReactNode
   if (analysing) {
-    body = <ConverterProgress title={routine.title} analysing={analysing} estimate={data.converterEstimate} activity={activity} />
+    body = <ConverterProgress title={routine.title} automationId={target?.automationId ?? ''} analysing={analysing} estimate={data.converterEstimate} activity={activity} />
   } else if (proposal && unlanded.length) {
     const file = unlanded[0]!
     body = (

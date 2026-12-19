@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { AutomationProposalResponse } from '@open-mercato/cezar-api-client'
 
 import * as routinesSource from './routines-source'
-import { RoutineConversionHint, RoutineCostSection } from './routine-cost'
+import { RoutineConversionHint, RoutineCostSection, stepFromActivity } from './routine-cost'
 import { attentionOf, needItems } from './routines-model'
 import type { Routine } from './routines-source'
 
@@ -687,6 +687,47 @@ describe('RoutineCostSection for a manager job', () => {
     expect(document.querySelector('[data-slot="routine-cost-steps"] li[data-state="now"]')?.textContent).toContain('Writing the cheaper version')
   })
 
+  it('never moves back once the progress call drops out of the short activity feed', () => {
+    let feeds = { 'proj-2/conv-2': { recent: [{ text: 'Ran node "$CEZ_BIN" automation progress job~mgr-1~job-1 4', at: 0 }], heardAt: 0 } }
+    const listeners = new Set<() => void>()
+    const activity = { subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }, get: () => feeds }
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-2', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({ analysing: { runId: 'conv-2', projectId: 'proj-2', status: 'running', step: 2 } })}
+        activity={activity}
+      />,
+    )
+    const now = () => document.querySelector('[data-slot="routine-cost-steps"] li[data-state="now"]')?.textContent
+    expect(now()).toContain('Writing the cheaper version')
+    // Four newer steps push the call out of the feed before the 3 s poll reports step 4.
+    feeds = { 'proj-2/conv-2': { recent: ['Read src/a.ts', 'Read src/b.ts', 'Ran git status', 'Thinking'].map((text) => ({ text, at: 1 })), heardAt: 1 } }
+    act(() => { for (const listener of listeners) listener() })
+    expect(document.querySelector('[data-slot="routine-cost-step-activity"]')?.textContent).toBe('Thinking')
+    expect(now()).toContain('Writing the cheaper version')
+    expect(document.querySelector('[data-slot="routine-cost-progress-fill"]')?.getAttribute('style')).toContain(`width: ${Math.round((3.5 / 6) * 100)}%`)
+  })
+
+  it('says a queued converter the queue has not reached yet, and opens no activity stream while it waits', () => {
+    const opened: string[] = []
+    vi.stubGlobal('EventSource', class { constructor(url: string) { opened.push(url) } addEventListener() {} close() {} })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-2', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({ analysing: { runId: 'conv-2', projectId: 'proj-2', status: 'queued' } })}
+      />,
+    )
+    expect(document.querySelector('[data-slot="routine-cost-queued"]')?.textContent).toBe('Not started yet · the queue has not reached it')
+    expect(opened).toEqual([])
+  })
+
   it('shows the converter’s reported step, the branch link and the one-time cost', () => {
     wrap(
       <RoutineCostSection
@@ -737,5 +778,29 @@ describe('RoutineCostSection for a manager job', () => {
     rerender(<QueryClientProvider client={new QueryClient()}><MemoryRouter>{view(1)}</MemoryRouter></QueryClientProvider>)
     expect(document.querySelector('[data-slot="routine-cost-applied"][data-flash]')).toBeTruthy()
     expect(screen.getByText(/optimize the routine that does it now/)).toBeTruthy()
+  })
+})
+
+describe('stepFromActivity', () => {
+  const ran = (command: string) => ({ text: `Ran ${command}` })
+  it('reads only this routine’s progress calls, in shell commands, within 1–6', () => {
+    expect(stepFromActivity([ran('node "$CEZ_BIN" automation progress auto-1 3')], 'auto-1')).toBe(3)
+    // Another routine's id, a longer id sharing the prefix, or a quoted form of it.
+    expect(stepFromActivity([ran('node "$CEZ_BIN" automation progress auto-2 5')], 'auto-1')).toBe(0)
+    expect(stepFromActivity([ran('node "$CEZ_BIN" automation progress auto-10 5')], 'auto-1')).toBe(0)
+    expect(stepFromActivity([ran(`node "$CEZ_BIN" automation progress 'auto-1' 2`)], 'auto-1')).toBe(2)
+    // A read or a search that only mentions the phrase is not a call.
+    expect(stepFromActivity([{ text: 'Read notes mentioning automation progress auto-1 5' }, { text: 'Searched for "automation progress auto-1 6"' }], 'auto-1')).toBe(0)
+    // Out of range.
+    expect(stepFromActivity([ran('node "$CEZ_BIN" automation progress auto-1 7'), ran('node "$CEZ_BIN" automation progress auto-1 0'), ran('node "$CEZ_BIN" automation progress auto-1 12')], 'auto-1')).toBe(0)
+    // Ids with regex characters match literally.
+    expect(stepFromActivity([ran('node "$CEZ_BIN" automation progress job~a.b~c 4')], 'job~a.b~c')).toBe(4)
+    expect(stepFromActivity([ran('node "$CEZ_BIN" automation progress job~axb~c 4')], 'job~a.b~c')).toBe(0)
+  })
+
+  it('takes the highest of every call, chained ones included', () => {
+    expect(stepFromActivity([ran('node "$CEZ_BIN" automation progress auto-1 4 && node "$CEZ_BIN" automation progress auto-1 5'), ran('node "$CEZ_BIN" automation progress auto-1 2')], 'auto-1')).toBe(5)
+    expect(stepFromActivity(undefined, 'auto-1')).toBe(0)
+    expect(stepFromActivity([ran('automation progress  3')], '')).toBe(0)
   })
 })
