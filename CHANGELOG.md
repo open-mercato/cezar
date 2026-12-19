@@ -3,8 +3,21 @@
 ## ⚠️ Breaking
 - ⚠️ Goal checklists are removed; a goal's branches replace them. Goal summaries, the goal list and goal detail no longer carry `checklist`, `checklistOrder`, `routineChecklistHistory`, `itemWork` or `checklistPriorities`, and goal task entries no longer carry `items`/`viaItem`. The 13 checklist, item and priority routes stay registered for one release and answer `410`. `cez manager goal item …` and `cez task items|item …` exit 1 with a "removed" message, and `--goal-item` is ignored with a warning. Stored checklists stay on disk and still parse, and a goal that is not done lists its not-yet-started items once in its chat. (#2924) *(@patzick)*
 
+## ✨ Features
+- ✨ New view: a goal's page is its chat beside a list of its branches, one row per task branch with its PR, one urgent action (Resolve conflicts, Fix CI or Create PR) and a ⋯ menu. Opening a branch shows it as a sub-view beside the goal chat, with Changes, App, Assets, its own terminal and Hand off; the goal chat is the only chat. A task with a live worktree stays in the open branches even without a PR or changes. (#2924, #2939) *(@martaradziszewska, @patzick)*
+- ✨ A queued task says why it waits (`Queued · 4/4 slots busy`, `accounts at limit · resets 15:40`, `restart pending`) in the goal footer, branch rows, chat branch chips and routine cards, with a quiet **Start now** when only a soft cap holds it. (#2942) *(@patzick)*
+- ✨ An automation linked to a workspace that pins neither an agent nor an account starts on the workspace's task accounts, with their routing, limits and fallback, as a task the workspace starts would. The automation's agent picker gains **Automatic**, the default. (#2944) *(@patzick)*
+
+## ⚡ Performance
+- ⚡ A long single-session task's history opens in milliseconds instead of seconds or minutes (a 2.7 MB run went from over 9 minutes to 28 ms). (#2912, fixes #2886) *(@pat-lewczuk)*
+
 ## 🐛 Fixes
 - 🐛 Waiting tasks no longer pile up. A read-only task (a manager's PR review or re-review) that finishes its turn without a question settles done once its session idles out, and any other idle task with no open question settles done when its own PR merges or closes, or after 7 quiet days, restarts included. History stays and writing to the task reopens it; a task with an open question keeps waiting. (#2943) *(@patzick)*
+- 🐛 A Claude or OpenCode session that is silent on purpose (parked on `CEZ:MONITORING` between turns, or waiting on an OpenCode question or permission card) is no longer killed after 30 minutes without output. (#2917) *(@pat-lewczuk)*
+- 🐛 The desktop app attaches to an already-running cockpit when it launches cezar 0.20.0, instead of reporting the handoff as a crash. (#2914) *(@pat-lewczuk)*
+- 🐛 When Antigravity no longer offers a saved model, the run says which model is gone and where to change it, ahead of agy's own refusal. (#2916) *(@pat-lewczuk)*
+- 🐛 Asking a manager in a goal chat to make some work its own goal creates one goal, not a second empty one with the same title. (#2925) *(@patzick)*
+- 🐛 An automation's prepare script loads in a goal's routine panel, and **Approve script** works, when the automation lives in a project other than the one cezar started in. (#2946) *(@patzick)*
 
 # 0.21.0 (2026-12-17)
 
