@@ -97,6 +97,19 @@ function prHeadOf(trigger: TriggerSnapshot | undefined): Partial<Pick<Automation
   };
 }
 
+function rebaselinePoll(store: ProjectContext['automationStore'], definition: AutomationDefinition): void {
+  const baselineAt = new Date().toISOString();
+  store.setState(definition.id, (state) => ({
+    ...state,
+    revision: definition.revision,
+    baselineAt,
+    checkpoint: undefined,
+    cursor: { timestamp: baselineAt },
+    nextCheckAt: new Date(Date.parse(baselineAt) + (definition.intervalSeconds ?? 300) * 1_000).toISOString(),
+  }));
+  store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'baseline', reason: 'Reverted to its poll from a current-time baseline; records from while it ran on a schedule were not launched.' });
+}
+
 /** A converter parked at the review gate is finished too: it proposes or it never will. */
 function isTerminalRun(project: ProjectContext, runId: string): boolean {
   const status = project.store.getRun(runId)?.status;
@@ -299,6 +312,9 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       if (automation.kind !== 'schedule' && !body.change?.schedules?.length && (body.choice === 'script' || body.choice === 'gate' || body.change?.prepare)) {
         return c.json({ error: 'A script on a GitHub or tracker poll needs change.schedules: the routine moves onto a schedule whose script finds the items.' }, 400);
       }
+      if (automation.kind !== 'schedule' && body.change?.schedules?.length && !body.change.prepare) {
+        return c.json({ error: 'Moving a GitHub or tracker poll onto a schedule needs change.prepare: a script that finds the items.' }, 400);
+      }
       if (body.scriptFiles?.length) {
         if (!deps.scriptWritesAllowed()) {
           return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
@@ -382,6 +398,10 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const toSchedules = proposal.change?.schedules?.length ? proposal.change.schedules : undefined;
       if (isScriptChange && automation.kind !== 'schedule' && !toSchedules) {
         return c.json({ error: 'A script on a GitHub or tracker poll needs a schedule to move onto.' }, 400);
+      }
+      // Without a script, a poll moved onto a schedule would run its per-item prompt with no item.
+      if (!isScriptChange && automation.kind !== 'schedule' && toSchedules) {
+        return c.json({ error: 'Moving a GitHub or tracker poll onto a schedule needs a script that finds the items.' }, 400);
       }
 
       // If the proposal references repo script files, they must be present in the checkout so approval can pin them.
@@ -485,6 +505,9 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           ...automation.conversion,
           revertedAt: new Date().toISOString(),
         },
+      }, (definition) => {
+        // A restored poll starts from now: its cursor predates the schedule and would launch the backlog.
+        if (trigger && definition.kind !== 'schedule') rebaselinePoll(project.automationStore, definition);
       });
 
       deps.onAutomationChanged(project, id, updated.revision);

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AutomationProposalResponse, Manager } from '@open-mercato/cezar-contract';
 import { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import { AutomationConversionStore } from '../automations/conversion-store.ts';
+import { AutomationStore } from '../automations/store.ts';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { runGoalCommand } from '../managers/goal-cli.ts';
 import { buildWorkspaceRoutines } from '../managers/routines.ts';
@@ -226,6 +227,9 @@ describe('automation API — conversion to script', () => {
       task: { prompt: 'Review the opened pull request and leave comments.', checkout: 'pr-head' },
     });
     expect(poll?.kind).toBe('github');
+    // The poll's progress before the conversion: Revert must not resume from it.
+    const oldCursor = '2026-01-01T00:00:00.000Z';
+    AutomationStore.open(join(root, '.ai/cezar')).setState(poll.id, (state) => ({ ...state, revision: poll.revision, baselineAt: oldCursor, cursor: { timestamp: oldCursor } }));
     const gate = (overrides: Record<string, unknown> = {}) => sampleProposal(poll.id, poll.revision, {
       summary: 'Check new pull requests on weekday mornings; start the agent only for ones that need review.',
       change: {
@@ -239,6 +243,9 @@ describe('automation API — conversion to script', () => {
     // A script on a poll without a schedule to move onto is refused.
     const bare = await apiRequest(server, `/api/v1/automations/${poll.id}/proposal`, json(gate({ change: { prepare: { run: 'true', output: 'text' } } }), 'PUT'));
     expect(bare.status).toBe(400);
+    // A schedule without a script would run the per-item prompt with no item.
+    const unscripted = await apiRequest(server, `/api/v1/automations/${poll.id}/proposal`, json(gate({ choice: 'trim', change: { prompt: 'Review.', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] } }), 'PUT'));
+    expect(unscripted.status).toBe(400);
 
     const put = await apiRequest(server, `/api/v1/automations/${poll.id}/proposal`, json(gate(), 'PUT'));
     expect(put.status).toBe(200);
@@ -266,6 +273,11 @@ describe('automation API — conversion to script', () => {
     expect(reverted.prepare).toBeUndefined();
     expect(reverted.task.checkout).toBe('pr-head');
     expect(reverted.task.prompt).toBe('Review the opened pull request and leave comments.');
+    const automations = AutomationStore.open(join(root, '.ai/cezar'));
+    const state = automations.state(poll.id);
+    expect(Date.parse(state?.cursor?.timestamp ?? '')).toBeGreaterThan(Date.parse(oldCursor));
+    expect(state?.baselineAt).not.toBe(oldCursor);
+    expect(automations.logs({ automationId: poll.id, result: 'baseline' }).length).toBeGreaterThan(0);
   });
 
   it('passes CEZ_REPLAY=1 and occurrenceAt on /automations/prepare/try when replay is true', async () => {
