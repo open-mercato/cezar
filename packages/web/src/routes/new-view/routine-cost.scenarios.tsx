@@ -95,7 +95,7 @@ const data = (extra: Partial<AutomationProposalResponse> = {}): AutomationPropos
 })
 
 const applied = { previous: { prompt: automation.what.prompt }, appliedAt: day(28), appliedRevision: 4, choice: 'gate' as const, proposalRunId: 'conv-run-1' }
-const analysing: AutomationProposalResponse['analysing'] = { runId: 'conv-run-2', projectId: 'widget-kit', startedAt: new Date(NOW - 90_000).toISOString(), branch: 'cez/cheaper-audit', step: 2 }
+const analysing: AutomationProposalResponse['analysing'] = { runId: 'conv-run-2', projectId: 'widget-kit', startedAt: new Date(NOW - 90_000).toISOString(), branch: 'cez/cheaper-audit', step: 2, runner: 'codex', model: 'gpt-5.2' }
 // The converter's latest step, as the `/workspace/activity` stream reports it (shown shortened).
 const converterActivity: TaskActivityStore = {
   subscribe: () => () => {},
@@ -138,6 +138,7 @@ export default defineScenarios({
     { id: 'gate-quiet', group: 'Automation', label: 'Script gate that has not started an agent yet', render: () => frame(automation, data({ cost: cost({ tokensThisWeek: 0, tokensPerRun: 0, nothingShare: 100, perWeek: 2_016, perAgentRun: true, agentRunsSampled: 0, signal: null }) })) },
     { id: 'confirm', group: 'Automation', label: 'Confirm before starting', render: () => frame(automation, data(), 1) },
     { id: 'analysing', group: 'Automation', label: 'Converter running, live steps', render: () => frame(automation, data({ analysing }), 0, false, converterActivity) },
+    { id: 'queued-any-account', group: 'Automation', label: 'Converter queued: every listed account at its limit', render: () => frame(automation, data({ analysing: { ...analysing!, step: undefined, status: 'queued', queueWaitReason: { kind: 'usage-reset', until: new Date(NOW + 2 * 60 * 60_000).toISOString(), timeZone: 'UTC', anyAccount: true } } })) },
     { id: 'proposal', group: 'Automation', label: 'Proposal ready', render: () => frame(automation, data({ proposal: proposal() })) },
     { id: 'keep', group: 'Automation', label: 'Already cheap', render: () => frame(automation, data({ proposal: proposal({ choice: 'keep', change: undefined, summary: 'Every run needs judgement and costs little; a script would not help.' }) })) },
     { id: 'applied', group: 'Automation', label: 'Applied, tokens drop in the graph', render: () => frame(automation, data({ conversion: applied, cost: cost({ tokensThisWeek: 42_000, signal: null, trend: { weeks: weeks(273_000, [61_000, 48_000, 42_000]), runs: [], convertedAt: day(28) } }) })) },

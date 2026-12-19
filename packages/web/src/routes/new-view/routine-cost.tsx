@@ -6,6 +6,7 @@ import { goalQueryKeys } from '@/api/goals'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
+import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
 import { queueWaitLabel } from '@/lib/queue-wait-label'
 import { cn } from '@/lib/utils'
 import {
@@ -19,6 +20,7 @@ import {
   type AutomationProposalResponse,
   type AutomationTokenTrendPoint,
   type PrepareTryResponse,
+  type QueueWaitReason,
   type RoutineConversionSummary,
   scheduleSentence,
 } from '@open-mercato/cezar-api-client'
@@ -773,7 +775,7 @@ function ConverterProgress({ title, automationId, analysing, estimate, activity 
       </p>
       {queued ? (
         <p data-slot="routine-cost-queued" title={queueWaitLabel(analysing.queueWaitReason)} className="text-xs text-warning">
-          {reported ? 'Waiting to continue' : 'Not started yet'} · {queueWaitLabel(analysing.queueWaitReason) ?? 'the queue has not reached it'}
+          {reported ? 'Waiting to continue' : 'Not started yet'} · {converterWaitLabel(analysing.queueWaitReason) ?? 'the queue has not reached it'}
         </p>
       ) : null}
       <div className="h-1 w-full overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Converter progress" aria-valuemin={0} aria-valuemax={AUTOMATION_CONVERTER_STEPS.length} aria-valuenow={Math.max(0, doneBefore - 1)}>
@@ -814,10 +816,23 @@ function ConverterProgress({ title, automationId, analysing, estimate, activity 
         <Link to={newViewTaskPath(analysing.projectId, analysing.runId)} className="text-primary hover:underline">
           its branch in the goal panel
         </Link>
+        {analysing.runner ? (
+          <span data-slot="routine-cost-agent">
+            {' '}on {PROVIDER_LABELS[analysing.runner as keyof typeof PROVIDER_LABELS] ?? analysing.runner}{analysing.model ? ` · ${analysing.model}` : ''}
+          </span>
+        ) : null}
         {' '}· one-time cost ≈ {formatTokensK(estimate)} tokens
       </p>
     </div>
   )
+}
+
+/** The converter runs on any account the workspace lists, so a limit wait names the first reset of
+ *  them all, never one fixed account. */
+function converterWaitLabel(reason: QueueWaitReason | undefined): string | undefined {
+  if (reason?.kind !== 'usage-reset' || !reason.anyAccount) return queueWaitLabel(reason)
+  const label = queueWaitLabel({ ...reason, anyAccount: undefined }) ?? ''
+  return label.replace('Waiting for usage limit reset', 'Waiting for any account’s limit to reset')
 }
 
 export function RoutineCostSection({

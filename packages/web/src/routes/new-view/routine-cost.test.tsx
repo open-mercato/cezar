@@ -84,6 +84,21 @@ describe('RoutineCostSection', () => {
     expectWorkingProgress()
   })
 
+  it('names the converter’s agent and model, and a limit wait across every listed account', () => {
+    const until = '2026-12-18T12:00:00.000Z'
+    wrap(
+      <RoutineCostSection
+        routine={makeRoutine()}
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Run checks."
+        initialData={{ proposal: null, analysing: { runId: 'conv-1', projectId: 'proj-1', status: 'queued', runner: 'codex', model: 'gpt-5.2', queueWaitReason: { kind: 'usage-reset', until, timeZone: 'UTC', anyAccount: true } }, scriptFilesStatus: [], cost: baseCost(), conversion: null, stale: false, converterEstimate: 58_000 }}
+      />,
+    )
+    expect(document.querySelector('[data-slot="routine-cost-agent"]')?.textContent).toBe(' on Codex · gpt-5.2')
+    expect(document.querySelector('[data-slot="routine-cost-queued"]')?.textContent).toBe('Not started yet · Waiting for any account’s limit to reset · 12:00 · UTC')
+  })
+
   it('shows the converter’s latest activity under the current step only, shortened and live', () => {
     class FakeSource {
       static all: FakeSource[] = []
