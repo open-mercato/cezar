@@ -3,6 +3,7 @@
  * the server's For you list (spec 2026-12-18-for-you-next-up) so both read one rule. Pure: no I/O.
  */
 import type { GoalTaskEntry } from './goals.ts';
+import { waitBeganAfter } from './task-state.ts';
 
 type Task = GoalTaskEntry;
 
@@ -51,15 +52,14 @@ export function branchNeed(task: Task, pr: { status?: Task['prStatus'] | undefin
  * PR's end (a continuation asking something). A wait from before the end is stale, or the end is
  * not recorded yet: the PR speaks. Shared by the goal panel and the chat chips.
  */
-export function liveAfterPrEnd(task: Pick<Task, 'taskState' | 'archived' | 'prEndedAt' | 'awaitingAnswerSince' | 'finishedAt'>): boolean {
+export function liveAfterPrEnd(task: Pick<Task, 'taskState' | 'archived' | 'prEndedAt' | 'waitingSince' | 'awaitingAnswerSince' | 'finishedAt'>): boolean {
   if (task.archived) return false;
   if (task.taskState === 'queued' || task.taskState === 'in_progress') return true;
-  if (task.taskState !== 'waiting_on_you' || !task.prEndedAt) return false;
-  const since = Date.parse(task.awaitingAnswerSince ?? task.finishedAt ?? '');
-  return Number.isFinite(since) && since > Date.parse(task.prEndedAt);
+  // The server's own rule (`supersedingPrEnd`), so the two cannot drift.
+  return task.taskState === 'waiting_on_you' && task.prEndedAt !== undefined && waitBeganAfter(task, task.prEndedAt);
 }
 
-const byNewest =(a: Task, b: Task) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt);
+const byNewest = (a: Task, b: Task) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt);
 
 function pickBranchMain<T extends Task>(candidates: readonly T[]): T | undefined {
   return (

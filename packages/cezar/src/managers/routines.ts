@@ -941,6 +941,7 @@ export function resolveGoalTasks(
       ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
       ...(run.idleClosedAt !== undefined ? { idleClosedAt: run.idleClosedAt } : {}),
       ...(run.awaitingAnswerSince !== undefined ? { awaitingAnswerSince: run.awaitingAnswerSince } : {}),
+      ...(run.waitingSince !== undefined ? { waitingSince: run.waitingSince } : {}),
       ...(run.status === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
       ...(run.costUsd !== undefined ? { costUsd: run.costUsd } : {}),
       ...(leadRunId ? { leadRunId } : {}),

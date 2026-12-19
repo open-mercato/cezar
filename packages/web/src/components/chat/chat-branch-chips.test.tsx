@@ -85,6 +85,9 @@ describe('branchChipIndex (R1)', () => {
     expect(branchChipState(chipOf({ finishedAt: at(5), prEndedAt: at(6) }), { status: 'merged' }).word).toBe('Merged')
     expect(branchChipState(chipOf({ finishedAt: at(5) }), { status: 'merged' }).word).toBe('Merged')
     expect(branchChipState(chipOf({ finishedAt: at(8), prEndedAt: at(6) }), { status: 'merged' }).word).toBe('Needs you')
+    // A plain `waiting` park has no finishedAt: its waitingSince dates it, as on the server.
+    expect(branchChipState(chipOf({ status: 'waiting', waitingSince: at(8), prEndedAt: at(6) }), { status: 'merged' }).word).toBe('Needs you')
+    expect(branchChipState(chipOf({ status: 'waiting', waitingSince: at(5), prEndedAt: at(6) }), { status: 'merged' }).word).toBe('Merged')
   })
 
   it('several branches from one message: one chip each; tasks sharing a branch make one', () => {

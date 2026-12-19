@@ -609,6 +609,11 @@ describe('the Closed group (panel variant A)', () => {
     expect(isClosedBranch(groupGoalBranches([stale])[0]!, statuses)).toBe(true)
     expect(isClosedBranch(groupGoalBranches([unrecorded])[0]!, statuses)).toBe(true)
     expect(isClosedBranch(groupGoalBranches([asking])[0]!, statuses)).toBe(false)
+    // A plain `waiting` park has no finishedAt: its waitingSince dates it, as on the server.
+    const parked = task('parked', { ...waiting, status: 'waiting', waitingSince: at(8), prEndedAt: at(6) })
+    const parkedBefore = task('parked-before', { ...waiting, status: 'waiting', waitingSince: at(5), prEndedAt: at(6) })
+    expect(isClosedBranch(groupGoalBranches([parked])[0]!, statuses)).toBe(false)
+    expect(isClosedBranch(groupGoalBranches([parkedBefore])[0]!, statuses)).toBe(true)
     renderList([asking], undefined, { prStatuses: new Map(statuses) })
     expect(document.querySelector('[data-slot="goal-branch-ref"]')!.textContent).toBe('fix/resumed')
     expect(document.querySelector('[data-slot="goal-branch-earlier-pr"]')!.textContent).toContain('7')
