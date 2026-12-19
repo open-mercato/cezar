@@ -793,7 +793,7 @@ export function RoutineCostSection({
   const sectionRef = useRef<HTMLElement>(null)
   const [handledRequest, setHandledRequest] = useState(0)
   // A state with no confirm to open (approval, replaced job) is highlighted instead, so the click shows.
-  const [flash, setFlash] = useState<'approve' | 'applied' | null>(null)
+  const [flash, setFlash] = useState<'approve' | 'applied' | 'waitfile' | null>(null)
   useEffect(() => {
     if (!flash) return
     const timer = setTimeout(() => setFlash(null), 2500)
@@ -812,7 +812,7 @@ export function RoutineCostSection({
   })
 
   // "Optimize usage" acts on what the section shows: running or proposed work is scrolled to, a waiting
-  // approval or a replaced job is highlighted; idle, reverted and applied routines open the confirm.
+  // script file, approval or replaced job is also highlighted; idle, reverted and applied routines open the confirm.
   const loaded = query.data
   useEffect(() => {
     if (requestConfirm <= handledRequest || !loaded && !approval) return
@@ -820,12 +820,13 @@ export function RoutineCostSection({
     const applied = Boolean(loaded?.conversion && !loaded.conversion.revertedAt)
     const busyWith = !loaded ? 'approve'
       : loaded.analysing ? 'analysing'
+      : loaded.proposal && loaded.scriptFilesStatus.some((f) => !f.landed) ? 'waitfile'
       : loaded.proposal ? 'proposal'
       : approval && applied ? 'approve'
       : loaded.job?.replacedBy && applied ? 'applied'
       : null
     if (!busyWith) setConfirmStart(true)
-    if (busyWith === 'approve' || busyWith === 'applied') setFlash(busyWith)
+    if (busyWith === 'approve' || busyWith === 'applied' || busyWith === 'waitfile') setFlash(busyWith)
     const found = busyWith ? sectionRef.current?.querySelector(`[data-slot="routine-cost-${busyWith}"], [data-slot="routine-cost-keep"]`) : sectionRef.current
     found?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
   }, [requestConfirm, handledRequest, loaded, approval])
@@ -952,7 +953,7 @@ export function RoutineCostSection({
   } else if (proposal && unlanded.length) {
     const file = unlanded[0]!
     body = (
-      <div data-slot="routine-cost-waitfile" className="flex flex-col gap-2">
+      <div data-slot="routine-cost-waitfile" data-flash={flash === 'waitfile' || undefined} className={cn('flex flex-col gap-2 rounded-lg transition-shadow', flash === 'waitfile' && 'ring-2 ring-primary/60 ring-offset-2 ring-offset-background')}>
         <p className="text-sm font-semibold">Waiting for the script file</p>
         <p className="text-xs text-muted-foreground">
           The script is longer than an inline command, so it lives in the repository. The converter{' '}

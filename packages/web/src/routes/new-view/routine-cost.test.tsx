@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { AutomationProposalResponse } from '@open-mercato/cezar-api-client'
 
 import * as routinesSource from './routines-source'
@@ -112,7 +112,9 @@ describe('RoutineCostSection', () => {
 
   it('acts on Optimize usage in every state: confirm to optimize again when applied, scroll to work in progress or a proposal', () => {
     const scroll = vi.fn()
+    const original = Element.prototype.scrollIntoView
     Element.prototype.scrollIntoView = scroll
+    onTestFinished(() => { Element.prototype.scrollIntoView = original })
     const response = (extra: Partial<AutomationProposalResponse>): AutomationProposalResponse => ({
       proposal: null, analysing: null, scriptFilesStatus: [], cost: baseCost(), conversion: null, stale: false, converterEstimate: 58_000, ...extra,
     }) as AutomationProposalResponse
@@ -430,6 +432,34 @@ describe('RoutineCostSection while the script waits for approval', () => {
     expect(document.querySelector('[data-slot="routine-cost-approve"][data-flash]')).toBeNull()
     rerender(<QueryClientProvider client={new QueryClient()}><MemoryRouter>{view(1)}</MemoryRouter></QueryClientProvider>)
     expect(document.querySelector('[data-slot="routine-cost-approve"][data-flash]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="routine-cost-confirm"]')).toBeNull()
+  })
+})
+
+describe('RoutineCostSection waiting for the script file', () => {
+  it('scrolls to and highlights the wait-file card when Optimize usage is asked for', () => {
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    const data: AutomationProposalResponse = {
+      proposal: {
+        automationId: 'auto-1', baseRevision: 1, choice: 'script', summary: 'A script lists advisories.',
+        change: { prepare: { run: 'bash .ai/cezar/scripts/audit.sh', output: 'text', agentWhen: 'failure' }, prompt: 'Fix advisories.' },
+        scriptFiles: [{ path: '.ai/cezar/scripts/audit.sh', branch: 'cez/sample' }],
+        replay: [],
+        estimate: { tokensPerOccurrenceNow: 40_000, tokensPerOccurrenceAfter: [0, 4_000], agentRunsPerWeekAfter: 0, confidence: 'high' },
+        risks: [], sideEffects: false, converterRunId: 'conv-1', createdAt: '2026-12-14T00:00:00.000Z',
+      },
+      analysing: null,
+      scriptFilesStatus: [{ path: '.ai/cezar/scripts/audit.sh', branch: 'cez/sample', landed: false }],
+      cost: baseCost(), conversion: null, stale: false, converterEstimate: 58_000,
+    }
+    const view = (request: number) => <RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts currentPrompt="Run checks." initialData={data} requestConfirm={request} />
+    const { rerender } = wrap(view(0))
+    expect(document.querySelector('[data-slot="routine-cost-waitfile"][data-flash]')).toBeNull()
+    rerender(<QueryClientProvider client={new QueryClient()}><MemoryRouter>{view(1)}</MemoryRouter></QueryClientProvider>)
+    const card = document.querySelector('[data-slot="routine-cost-waitfile"]')
+    expect(card?.hasAttribute('data-flash')).toBe(true)
+    expect(scroll.mock.contexts[0]).toBe(card)
     expect(document.querySelector('[data-slot="routine-cost-confirm"]')).toBeNull()
   })
 })
