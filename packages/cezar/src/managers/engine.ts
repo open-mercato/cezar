@@ -75,7 +75,6 @@ import {
   messageSkipCard,
   supersedingPrEnd,
   controlFreePreview,
-  isQuickTasksGoal,
   type ManagerMessageLanding,
   type GoalOpening,
 } from '@open-mercato/cezar-contract';
@@ -1386,7 +1385,6 @@ export class ManagerEngine {
       updatedAt: at,
     };
     this.deps.store.mutate((managers) => [...managers, manager]);
-    this.deps.goalsStore?.ensureQuickTasks(id, at);
     this.deps.telemetry?.track('manager_created', managerCreatedLabel(manager, first), ctx);
     this.reschedule();
     const generation = this.nextChange(id);
@@ -1646,7 +1644,7 @@ export class ManagerEngine {
 
   /**
    * "review #484" / "review <PR url>" (item-7fb3fc): the goal owning that PR, else a review goal,
-   * else Quick tasks, in the project whose remote owns the PR, with the review workflow.
+   * else a new goal, in the project whose remote owns the PR, with the review workflow.
    */
   private async prReviewPlan(id: string, text: string): Promise<Extract<WorkspaceChatPlan, { kind: 'propose' }> | undefined> {
     const pr = parsePrReview(text);
@@ -1668,7 +1666,7 @@ export class ManagerEngine {
     return goal
       ? { kind: 'propose', proposalKind: 'add-to-goal', goalId: goal.id, goalTitle: goal.title, title, ...run,
         reason: owner ? `“${goal.title}” owns PR #${pr.number}.` : `“${goal.title}” is where reviews go.` }
-      : { kind: 'propose', proposalKind: 'quick-task', title, ...run, reason: `No goal here owns PR #${pr.number}: a quick task reviews it.` };
+      : { kind: 'propose', proposalKind: 'new-goal', title, ...run, reason: `No goal here owns PR #${pr.number}: a small goal of its own reviews it.` };
   }
 
   /**
@@ -2738,7 +2736,7 @@ export class ManagerEngine {
   askCards(closedSince = 0): ManagerAskCard[] {
     return this.deps.store.list().flatMap((manager) => {
       const base = { managerId: manager.id, managerName: manager.name };
-      // Goal chats too (item-cfec0d): Quick tasks included; a done goal's leftovers wait on nobody.
+      // Goal chats too (item-cfec0d): a done goal's leftovers wait on nobody.
       const goals = (this.deps.goalsStore?.list(manager.id) ?? []).filter((goal) => goal.status !== 'done');
       return [
         ...chatAskCards(this.deps.store.messages(manager.id), base, closedSince),
@@ -3115,15 +3113,19 @@ export class ManagerEngine {
   // ---- followed tasks (spec § Followed tasks) --------------------------------------------
 
   /** The goal a task the manager starts joins: `goalId`, else the goal chat this turn replies in; `noGoal` none. */
-  private taskGoal(id: string, input: { goalId?: string; noGoal?: boolean; approved?: string } = {}): Goal | undefined | ManagerRefusal {
+  private taskGoal(id: string, input: { goalId?: string; noGoal?: boolean; approved?: string; title?: string; task?: string; projectId?: string } = {}): Goal | undefined | ManagerRefusal {
     // Only the filing fields: a create input's `task` is its objective text, not a task to move.
     const kept = this.keepsUserWorkInGoal(id, { goalId: input.goalId, noGoal: input.noGoal, approved: input.approved });
     if (kept) return kept;
     const goal = this.goalFor(id, input);
     if (goal || input.noGoal || input.goalId !== undefined) return goal;
-    // The user's work from the workspace chat always lands somewhere: unfiled, it is a quick task (item-a7bf0f).
+    // The user's work from the workspace chat always lands somewhere (item-a7bf0f): unfiled, it gets a small goal of its own.
     const active = this.runtimes.get(id)?.active;
-    return active?.kind === 'chat' && !active.goalId && active.messageIds?.length ? this.deps.goalsStore?.ensureQuickTasks(id, this.iso()) : undefined;
+    const goals = this.deps.goalsStore;
+    if (!goals || active?.kind !== 'chat' || active.goalId || !active.messageIds?.length) return undefined;
+    const made = goals.create(id, { title: proposalTitle(input.title?.trim() || input.task || ''), kind: 'once', ...(input.projectId ? { projects: [input.projectId] } : {}) }, this.iso());
+    this.goalCreatedByTurn(id, made, active.token);
+    return made;
   }
 
   /** `taskGoal` without the guard. An unknown goal is a 404, as on `goal link` (#2616). */
@@ -3395,7 +3397,7 @@ export class ManagerEngine {
     const message = here ? this.deps.goalsStore?.message(id, here, wanted) : this.deps.store.message(id, wanted);
     if (message?.kind !== 'user') return;
     const prior = message.landed?.goalId === goal.id ? message.landed : undefined;
-    const kind = how.created || prior?.kind === 'new-goal' ? 'new-goal' : isQuickTasksGoal(goal) ? 'quick-task' : 'goal';
+    const kind = how.created || prior?.kind === 'new-goal' ? 'new-goal' : 'goal';
     const task = how.task ?? prior?.task;
     const landed: ManagerMessageLanding = { kind, goalId: goal.id, goalTitle: goal.title.slice(0, 160), ...(task ? { task } : {}) };
     if (here) this.publishGoal(id, here, { ...message, landed }, true);
@@ -5877,7 +5879,6 @@ export class ManagerEngine {
       if (target && gid === target.id) return { error: 'Cannot merge or delete the target goal itself.', status: 400 };
       const goal = goals.get(id, gid);
       if (!goal) return { error: `Goal ${gid} not found.`, status: 404 };
-      if (isQuickTasksGoal(goal)) return { error: 'Quick tasks cannot be merged or deleted.', status: 409 };
       if (action.mode === 'delete') {
         const reasons = goals.nonEmptyReasons(id, gid);
         if (reasons.length > 0) {
@@ -5959,7 +5960,7 @@ export class ManagerEngine {
     for (const fromId of action.goalIds) {
       if (target && fromId === target.id) continue;
       const goal = goals.get(id, fromId);
-      if (!goal || isQuickTasksGoal(goal)) continue;
+      if (!goal) continue;
       if (runningGoalId === fromId) {
         blockedReasons.push(`“${goal.title}” has a turn running right now`);
         continue;
@@ -6335,10 +6336,8 @@ export class ManagerEngine {
       if (!goal || goal.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
       return startIn(goal, `Added to “${goal.title}”, a task started`);
     }
-    if (pick === 'quick-task') {
-      return startIn(goals.ensureQuickTasks(id, at), 'Started as a quick task');
-    }
-    if (pick === 'new-goal') {
+    // A card from before Quick tasks was removed still offers 'quick-task': it gets a small goal of its own.
+    if (pick === 'new-goal' || pick === 'quick-task') {
       if (action.sourceMessageId) {
         const prior = this.deps.store.messages(id).find(
           (message): message is Extract<ManagerMessage, { kind: 'action' }> =>
@@ -6354,7 +6353,9 @@ export class ManagerEngine {
           return { ok: false, result: `Already created goal “${priorGoal.title}” for this message.`, action: { ...action, resultGoalId: priorGoal.id } };
         }
       }
-      const made = goals.create(id, { title: action.title, kind: 'once', purpose: said }, at);
+      const made = goals.create(id, { title: action.title, kind: 'once', purpose: (action.failure ? action.title : said).slice(0, 2000) }, at);
+      // One concrete task (a PR review, a pasted failure, an older quick-task card) starts there at once.
+      if (pick === 'quick-task' || action.failure || action.prUrl) return startIn(made, `New goal “${made.title}”, a task started`);
       // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`); the request opens the thread.
       if (manager.inactive) note(made.id, 'Started from the workspace chat.');
       else this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options, true, 'the workspace chat');

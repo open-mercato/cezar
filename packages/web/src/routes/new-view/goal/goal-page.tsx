@@ -50,7 +50,7 @@ import { useChatAway, useChatMyMessages } from '@/components/my-messages/use-cha
 import { ManagerMessageRow, OptimisticUserMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import { isQuickTasksGoal, messageSkipCard, OPENING_BRIEF_ID_PREFIX, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary, type SayTaskDefaults } from '@open-mercato/cezar-api-client'
+import { messageSkipCard, OPENING_BRIEF_ID_PREFIX, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary, type SayTaskDefaults } from '@open-mercato/cezar-api-client'
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
@@ -851,7 +851,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const replyLineOccupied = !done && (openingId !== undefined || Boolean(replying && !held))
   const hasAssistantReply = goalMessages.some((message) => message.kind === 'assistant')
   // Mark done sits in the ⋯ menu for every goal: the header has no status button (item-5f900f).
-  const canMarkDone = !done && !isQuickTasksGoal(goal)
+  const canMarkDone = !done
   // The header's loop icon jumps to the goal panel's Routines section (variant C).
   const firstRoutine = goalRoutines.routines[0]
   const routineJump = goalRoutines.routines.length + goalRoutines.proposals.length > 0 ? {

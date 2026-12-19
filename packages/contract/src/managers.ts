@@ -636,7 +636,7 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
    */
   z.object({
     type: z.literal('goal-proposal'),
-    /** The recommended move; the card offers its alternatives too. */
+    /** The recommended move; the card offers its alternatives too. `quick-task` is only on cards from before Quick tasks was removed. */
     proposalKind: z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal', 'pass-to-goal', 'move-tasks', 'pass-to-workspace']),
     /** The user message it answers: its quiet outcome line sits under that message. */
     sourceMessageId: z.string().min(1).max(200).optional(),
@@ -773,8 +773,9 @@ export const managerActivityNoticeSchema = z.object({
 export type ManagerActivityNotice = z.infer<typeof managerActivityNoticeSchema>;
 
 /**
- * Where a manager turn filed the work of the user's message (item-a7bf0f): a goal it created, an
- * existing goal, or Quick tasks, and the task it started there. Stamped by the server, never the agent.
+ * Where a manager turn filed the work of the user's message (item-a7bf0f): a goal it created or an
+ * existing goal, and the task it started there. Stamped by the server, never the agent; `quick-task`
+ * is only on messages from before Quick tasks was removed.
  */
 export const managerMessageLandingSchema = z.object({
   kind: z.enum(['new-goal', 'goal', 'quick-task']),
@@ -987,7 +988,7 @@ export const managerMessagesResponseSchema = z.object({
 });
 export type ManagerMessagesResponse = z.infer<typeof managerMessagesResponseSchema>;
 
-/** A goal proposal's pick: `reject` is its "Keep it" / "Not now". */
+/** A goal proposal's pick: `reject` is its "Keep it" / "Not now". `quick-task` (an older card's) starts a small goal. */
 export const managerGoalProposalChoiceSchema = z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal', 'pause-goal', 'pass-to-goal', 'move-tasks', 'pass-to-workspace']);
 export type ManagerGoalProposalChoice = z.infer<typeof managerGoalProposalChoiceSchema>;
 

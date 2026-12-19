@@ -10783,7 +10783,6 @@ export function createAppParts(deps: ServerDeps) {
       // No cronMinutes rewrite: watchTimerEnabled already skips the timer in the new view, and Classic keeps its cadence.
       for (const m of managerStore.list()) {
         attachWorkspaceRoutinesToGoals(managerStore, goalsStore, m.id, at);
-        goalsStore.ensureQuickTasks(m.id, at);
         managerEngine.jobsChanged(m.id);
       }
     }

@@ -11,7 +11,6 @@ import { GoalTaskView, type TaskView } from './goal/goal-task-view'
 import { TaskHandOffButton } from './task-hand-off'
 import { useWorkspaces } from './new-view-sidebar'
 import { backLabel, goalTaskPath, lastNewViewPage, NEW_VIEW_HOME, NEW_VIEW_TASKS, type GoalBranchPage, type TaskFrom } from './paths'
-import { isQuickTasksGoal } from '@open-mercato/cezar-api-client'
 
 /** Classic's sub-page names → the task workspace's views (`routes.tsx`, `/p/:project/tasks/:id/…`). */
 const VIEW_OF: Record<string, TaskView | 'notes' | undefined> = {
@@ -37,9 +36,8 @@ const BRANCH_PAGE: Record<string, GoalBranchPage | undefined> = {
 }
 
 /**
- * The goal a task is linked to, across every workspace; `undefined` while the goal lists load.
- * A task no goal links falls back to the Quick tasks goal of a workspace that holds its project
- * (one naming the project before one over all projects), so it still opens as a branch.
+ * The goal a task is linked to, across every workspace; `undefined` while the goal lists load,
+ * `null` when no goal links it.
  */
 export function useTaskGoal(projectId: string, runId: string): { workspaceId: string; goalId: string } | null | undefined {
   const { workspaces, loading } = useWorkspaces()
@@ -54,16 +52,7 @@ export function useTaskGoal(projectId: string, runId: string): { workspaceId: st
     const goal = list.data?.goals.find((candidate) => candidate.taskRefs.some((ref) => ref.projectId === projectId && ref.runId === runId))
     if (goal) return { workspaceId: workspaces[index]!.id, goalId: goal.id }
   }
-  const quick = (named: boolean) => {
-    for (const [index, list] of lists.entries()) {
-      const projects = workspaces[index]!.projects
-      if (named ? projects === 'all' || !projects.includes(projectId) : projects !== 'all') continue
-      const goal = list.data?.goals.find((candidate) => isQuickTasksGoal(candidate))
-      if (goal) return { workspaceId: workspaces[index]!.id, goalId: goal.id }
-    }
-    return null
-  }
-  return quick(true) ?? quick(false)
+  return null
 }
 
 /**

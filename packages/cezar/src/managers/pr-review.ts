@@ -1,5 +1,5 @@
 import { promisify } from 'node:util';
-import { githubReviewPrRef, QUICK_TASKS_GOAL, type Goal } from '@open-mercato/cezar-contract';
+import { githubReviewPrRef, type Goal } from '@open-mercato/cezar-contract';
 
 import { execFile } from '../core/process-launch.ts';
 
@@ -10,7 +10,7 @@ import { prTie, type ManagerProjectSource } from './snapshot.ts';
 
 /**
  * "review #484" or "review <PR url>" said to Do something or the workspace chat (item-7fb3fc): the
- * goal that owns that PR takes it, else a review goal, else Quick tasks, and the task runs in the
+ * goal that owns that PR takes it, else a review goal, else a new goal, and the task runs in the
  * project whose GitHub remote owns the PR's repo, with the review workflow.
  */
 export interface PrReview {
@@ -128,7 +128,7 @@ export async function prReviewProject(
   return { projectId: chosen.source.id, ...(remote ? { url: `https://${remote.host}/${remote.owner}/${remote.repo}/pull/${pr.number}` } : {}) };
 }
 
-const routable = (goal: Goal) => goal.status === 'active' && goal.title !== QUICK_TASKS_GOAL.title;
+const routable = (goal: Goal) => goal.status === 'active';
 
 /** The goal whose tasks in that project reference the PR; newest first. */
 export function prOwnerGoal(goals: readonly Goal[], pr: PrReview, projectId: string, runs: readonly RunRecord[]): Goal | undefined {

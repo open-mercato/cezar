@@ -56,7 +56,6 @@ import type { Theme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { GoalListResponse, ManagerSummary, RoutinesResponse } from '@open-mercato/cezar-api-client'
-import { isQuickTasksGoal } from '@open-mercato/cezar-api-client'
 import { toast } from '@/components/ui/toaster'
 import { useMarkGoalDone, useUndoGoalDone } from './goal/goal-data'
 import { openGoalBranches } from './goal/goal-branch-list'
@@ -305,26 +304,24 @@ export function GoalRow({ goal, workspace, to, current, dense, onNavigate }: { g
         </Link>
       </IconTooltip>
       {/* Archive on hover; goals have no archived state, so it files the goal under Done (item-65663b). */}
-      {isQuickTasksGoal(goal) ? null : (
-        <IconTooltip label="Archive goal" side="right">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`Archive goal ${goal.title}`}
-            data-slot="goal-row-archive"
-            disabled={archive.isPending}
-            onClick={(event) => {
-              event.preventDefault()
-              event.stopPropagation()
-              doArchive()
-            }}
-            className={cn(ROW_MENU, 'size-6 text-muted-foreground opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100')}
-          >
-            <ArchiveIcon aria-hidden="true" />
-          </Button>
-        </IconTooltip>
-      )}
+      <IconTooltip label="Archive goal" side="right">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label={`Archive goal ${goal.title}`}
+          data-slot="goal-row-archive"
+          disabled={archive.isPending}
+          onClick={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            doArchive()
+          }}
+          className={cn(ROW_MENU, 'size-6 text-muted-foreground opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100')}
+        >
+          <ArchiveIcon aria-hidden="true" />
+        </Button>
+      </IconTooltip>
     </div>
   )
 }

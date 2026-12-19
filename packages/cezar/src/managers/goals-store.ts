@@ -4,8 +4,6 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
-  isQuickTasksGoal,
-  QUICK_TASKS_GOAL,
   goalSchema,
   managerMessageSchema,
   routineIdOf,
@@ -63,6 +61,12 @@ const goalsFileSchema = z
     goals: z.array(z.unknown()).catch([]),
   })
   .passthrough();
+
+/** Set on every write once Quick tasks is retired, so a later goal of that name is never touched. */
+const QUICK_TASKS_RETIRED_KEY = 'quickTasksRetired';
+
+/** The old pinned catch-all (item-3ce5f2): its pinned id, or its title from before the id was pinned. */
+const isRetiredQuickTasks = (goal: Goal) => goal.id === 'quick-tasks' || goal.title.trim() === 'Quick tasks';
 
 interface GoalRow {
   raw: Record<string, unknown>;
@@ -340,9 +344,40 @@ export class GoalsStore {
   }
 
   list(managerId: string): Goal[] {
-    const goals = this.readRows(managerId).rows.flatMap((row) => (row.goal ? [row.goal] : []));
+    const { file, rows } = this.readRows(managerId);
+    let goals = rows.flatMap((row) => (row.goal ? [row.goal] : []));
+    if (file[QUICK_TASKS_RETIRED_KEY] !== true && goals.some(isRetiredQuickTasks)) goals = this.retireQuickTasks(managerId, goals);
     return goals.some(needsChecklistCarry) ? this.carryOverChecklists(managerId, goals) : goals;
   }
+
+  /**
+   * The one-time removal of the Quick tasks goal: its tasks and routines stay, unfiled, and its chat
+   * is kept on disk beside the goals as `<id>.retired-<ms>`. A failure leaves the goals as they read.
+   */
+  private retireQuickTasks(managerId: string, goals: Goal[]): Goal[] {
+    if (this.retireFailed.has(managerId)) return goals;
+    try {
+      const retired = goals.filter(isRetiredQuickTasks).map((goal) => goal.id);
+      const next = this.mutate(managerId, (current) => current.filter((goal) => !retired.includes(goal.id)));
+      for (const goalId of retired) {
+        const prefix = this.livePrefix(managerId, goalId);
+        for (const key of this.live.keys()) if (key.startsWith(prefix)) this.live.delete(key);
+        this.chatCache.delete(this.chatPath(managerId, goalId));
+        const dir = this.goalDir(managerId, goalId);
+        if (existsSync(dir)) {
+          assertCezarHomeWriteIsSandboxed(dir);
+          renameSync(dir, `${dir}.retired-${Date.now()}`);
+        }
+      }
+      return next;
+    } catch {
+      this.retireFailed.add(managerId);
+      this.warnOnce(`[cezar] Could not retire the Quick tasks goal of workspace ${managerId}`);
+      return goals;
+    }
+  }
+
+  private readonly retireFailed = new Set<string>();
 
   private readonly carrying = new Set<string>();
   /** A workspace whose carry-over failed (a read-only home) is not retried on every read. */
@@ -455,6 +490,7 @@ export class GoalsStore {
     atomicWriteJsonSync(path, {
       ...file,
       version: 1,
+      [QUICK_TASKS_RETIRED_KEY]: true,
       goals: [...next.map((goal) => mergeGoalRow({ raw: byId.get(goal.id)?.raw ?? {}, goal })), ...invalid.map(mergeGoalRow)],
     });
     this.onChange?.(managerId);
@@ -483,42 +519,6 @@ export class GoalsStore {
       return [...goals, created];
     });
     return created;
-  }
-
-  /**
-   * The workspace's pinned Quick tasks goal, created when missing and reopened when done or paused
-   * (item-3ce5f2). A goal already titled `Quick tasks` is reused whatever its id; an active one is no write.
-   */
-  ensureQuickTasks(managerId: string, at: string): Goal {
-    let found!: Goal;
-    this.mutate(managerId, (goals) => {
-      const match = goals.find((goal) => goal.id === QUICK_TASKS_GOAL.id)
-        ?? goals.find((goal) => isQuickTasksGoal(goal) && goal.status === 'active')
-        ?? goals.find((goal) => isQuickTasksGoal(goal));
-      if (match?.status === 'active') {
-        found = match;
-        return goals;
-      }
-      if (match) {
-        const { doneAt: _d, pausedAt: _p, ...base } = match;
-        found = { ...base, status: 'active', updatedAt: at };
-        return goals.map((goal) => (goal.id === match.id ? found : goal));
-      }
-      found = {
-        id: QUICK_TASKS_GOAL.id,
-        managerId,
-        title: QUICK_TASKS_GOAL.title,
-        purpose: QUICK_TASKS_GOAL.purpose,
-        kind: 'ongoing',
-        status: 'active',
-        taskRefs: [],
-        routineRefs: [],
-        createdAt: at,
-        updatedAt: at,
-      };
-      return [...goals, found];
-    });
-    return found;
   }
 
   update(managerId: string, goalId: string, input: UpdateGoalInput, at: string): Goal | undefined {

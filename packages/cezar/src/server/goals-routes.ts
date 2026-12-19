@@ -5,7 +5,6 @@ import { buildGoalBranchSessions } from '../managers/goal-branch-sessions.ts';
 import { overlayPrEnded } from './review-question-lifecycle.ts';
 import {
   GOAL_CHECKLIST_REMOVED,
-  QUICK_TASKS_GOAL,
   type AttachmentEntry,
   type AttachmentInput,
   completeGoalInputSchema,
@@ -40,7 +39,6 @@ import {
   type ProposeGoalCompletionResponse,
   putManagerMemoryInputSchema,
   resumeGoalInputSchema,
-  isQuickTasksGoal,
   routineIdOf,
   routinesQuerySchema,
   sendGoalMessageInputSchema,
@@ -178,7 +176,7 @@ function goalProjectIds(goals: readonly Goal[], includeRoutines = false): Readon
   return ids;
 }
 
-/** Task keys (`projectId/runId`) filed under any other goal in the workspace, Quick tasks included. */
+/** Task keys (`projectId/runId`) filed under any other goal in the workspace. */
 function otherGoalTaskKeys(goals: readonly Goal[], goalId: string): ReadonlySet<string> {
   return new Set(
     goals.filter((other) => other.id !== goalId)
@@ -330,10 +328,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
   }
 
   const completionInFlight = new Set<string>();
-  const QUICK_TASKS_PINNED = { error: 'Quick tasks is every workspace’s home for one-off tasks: it cannot be marked done or deleted.', status: 409 } as const;
 
   async function completeGoal(manager: Manager, goal: Goal, openBranches?: string[], actionId?: string): Promise<{ goal: Goal; pausedRoutineIds: string[] } | ManagerRefusal> {
-    if (isQuickTasksGoal(goal)) return QUICK_TASKS_PINNED;
     const key = `${manager.id}/${goal.id}`;
     if (completionInFlight.has(key)) return { error: 'This goal’s completion is already being decided.', status: 409 };
     completionInFlight.add(key);
@@ -365,8 +361,6 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
 
   /** One workspace's goal list with each open goal's branch tasks (the list route and For you). */
   const goalList = async (manager: Manager): Promise<GoalListResponse> => {
-    // Existing workspaces get their pinned Quick tasks goal on load (item-3ce5f2).
-    deps.goalsStore.ensureQuickTasks(manager.id, iso());
     const goalsToSummarize = deps.goalsStore.list(manager.id);
     const routineReads = goalRoutineReads(manager, goalsToSummarize, deps.goalsStore, () => deps.managerStore.messages(manager.id));
     const sources = await deps.projectSources(manager, new Set([...goalProjectIds(goalsToSummarize), ...routineReads.projectIds]));
@@ -720,8 +714,6 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     .delete('/workspace/managers/:id/goals/:goalId', paramZodValidator(goalParamSchema), (c) => {
       const { id, goalId } = c.req.valid('param');
       if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
-      const goal = deps.goalsStore.get(id, goalId);
-      if (goal && isQuickTasksGoal(goal)) return c.json({ error: QUICK_TASKS_PINNED.error }, 409);
       return deps.goalsStore.remove(id, goalId) ? c.json({ ok: true as const }) : c.json(GOAL_NOT_FOUND, 404);
     })
     .post('/workspace/managers/:id/goals/:goalId/done', paramZodValidator(goalParamSchema), jsonZodValidator(completeGoalInputSchema, { absent: ({}) }), async (c) => {
@@ -928,8 +920,6 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!isProjectInScope(manager, input.projectId, sources)) {
           return c.json({ error: `this manager is not connected to project ${input.projectId}` }, 403);
         }
-        // Quick tasks is made on first use (item-3ce5f2): a Move there must not 404 before it exists.
-        if (goalId === QUICK_TASKS_GOAL.id) deps.goalsStore.ensureQuickTasks(id, iso());
         const updated = deps.goalsStore.linkTask(id, goalId, input, iso());
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         if ('error' in updated) return c.json({ error: updated.error }, updated.status);

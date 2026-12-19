@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Goal, Manager } from '@open-mercato/cezar-contract';
-import { isQuickTasksGoal, ROUTINE_GOAL_FIT_MIN, routineGoalFitScore, routineIdOf } from '@open-mercato/cezar-contract';
+import { ROUTINE_GOAL_FIT_MIN, routineGoalFitScore, routineIdOf } from '@open-mercato/cezar-contract';
 import type { GoalsStore } from './goals-store.ts';
 import type { ManagerStore } from './store.ts';
 
@@ -133,7 +133,7 @@ export function linkLooseJobsToRoutineGoals(
   const goals = goalsStore.list(managerId);
   const linked = new Set(goals.flatMap((goal) => goal.routineRefs.map((ref) => routineIdOf(ref))));
   let candidates = goals.filter((goal) =>
-    goal.kind === 'ongoing' && goal.status === 'active' && goal.routineRefs.length === 0 && !isQuickTasksGoal(goal));
+    goal.kind === 'ongoing' && goal.status === 'active' && goal.routineRefs.length === 0);
   const out: Array<{ jobId: string; goalId: string }> = [];
   for (const job of manager.jobs) {
     if (candidates.length === 0) break;
