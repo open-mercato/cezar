@@ -221,6 +221,7 @@ export default defineScenarios<Data>({
     { id: 'head-moved', label: 'New commits since proposal', group: 'Needs a look', data: { ...base, head: 'new-commits', newCommits: 3 } },
     { id: 'head-rewritten', label: 'Branch rewritten since proposal', group: 'Needs a look', data: { ...base, head: 'rewritten' } },
     { id: 'conflicts', label: 'Conflicts with main', group: 'Needs a look', data: { ...base, conflicts: true, reason: 'Ready once the conflict in the command list is resolved.' } },
+    { id: 'blocked-conflicts', label: 'Blocked: conflicts after a sibling merge', group: 'Needs a look', data: { ...base, conflicts: true, mergeError: 'Blocked: conflicts', reason: 'Another pull request merged into the same base first.' } },
     { id: 'draft', label: 'Draft pull request', group: 'Needs a look', data: { ...base, prStatus: 'draft', reason: 'Proposed early so you can merge as soon as it leaves draft.' } },
     { id: 'merging', label: 'Merging…', group: 'Merging', data: { ...base, state: 'running' } },
     { id: 'queued', label: 'Queued to merge', group: 'Merging', data: { ...base, state: 'done', mergeOutcome: 'queued', result: '#12841 is in GitHub’s merge queue' } },

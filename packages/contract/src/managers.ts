@@ -540,6 +540,8 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     method: githubMergeMethodSchema.optional(),
     /** Stamped by the server at proposal: a push after it makes the approval refuse, not merge. */
     headSha: z.string().max(200).optional(),
+    /** Stamped by the server at proposal: the PR's base branch, for sibling conflict follow-through. */
+    baseRef: z.string().max(200).optional(),
     prUrl: z.string().max(2048).optional(),
     /** Goal thread this merge card is surfaced in (when proposed or re-homed from a goal chat or routine). */
     goalId: splitGoalId.optional(),
@@ -917,6 +919,12 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     mergeOutcome: githubMergeOutcomeSchema.optional(),
     /** GitHub's refusal of the user's last merge attempt: the card stays pending with a Retry. */
     mergeError: z.object({ reason: z.string().max(1000), at: z.string() }).optional(),
+    /** Set when a merge card failed or was blocked for conflicts, so a new mergeable head re-arms it automatically. */
+    conflictRearm: z.object({
+      headSha: z.string().max(200).optional(),
+      retryMode: z.enum(['approved', 'auto', 'rearm-only']),
+      method: githubMergeMethodSchema.optional(),
+    }).optional(),
     /** An automatic merge met new commits: the card moved to the new head and watch checks no longer retry it (#2769). */
     autoMergeHeld: z.literal(true).optional(),
     /** The user's Resolve conflicts on a conflicting merge card: the task doing it and how it went. */

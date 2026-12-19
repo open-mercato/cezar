@@ -9151,6 +9151,9 @@ export function createAppParts(deps: ServerDeps) {
           // a minute after the user watched this server merge it. Forget it; the next reader asks
           // the forge, gets `merged`, and then stops polling it at all.
           forgetRefStatus(repoRoot, parsedNumber.data.number);
+          if ('outcome' in result && result.outcome === 'merged' && capabilities().managers !== false) {
+            managerEngine.pullRequestMerged(projectId, parsedNumber.data.number);
+          }
         }
         if ('outcome' in result) return c.json(result);
         return c.json(
