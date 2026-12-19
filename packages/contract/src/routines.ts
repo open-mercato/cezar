@@ -135,6 +135,8 @@ export const routineRunSchema = z.object({
   destination: routineRunDestinationSchema,
   /** Started by Run now rather than its schedule. */
   manual: z.boolean().optional(),
+  /** When the run's task finished: the goal thread's run row says how long it took. */
+  finishedAt: z.string().optional(),
   /** Why a queued run's task has not started yet. */
   queueWaitReason: queueWaitReasonSchema.optional(),
 });

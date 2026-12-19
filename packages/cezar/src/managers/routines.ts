@@ -464,6 +464,7 @@ function mapAutomationLogToRoutineRun(
     destination,
     // A schedule launched by Run now.
     ...(run?.automationTrigger?.trigger === 'manual' ? { manual: true } : {}),
+    ...(run?.finishedAt && outcome !== 'running' && outcome !== 'queued' ? { finishedAt: run.finishedAt } : {}),
     ...(outcome === 'queued' && run?.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
   };
 }

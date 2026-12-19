@@ -59,7 +59,7 @@ export interface RunDestination {
   /** A pull request or issue by number: drawn as cezar's reference chip, not its label. */
   reference?: RunReference
   /** What else the run produced or referenced (a pull request a task opened, its chat report). */
-  extra?: Array<{ label: string; to?: string; href?: string; reference?: RunReference }>
+  extra?: Array<{ label: string; to?: string; href?: string; openLabel?: string; reference?: RunReference }>
 }
 
 export interface RunReference {
@@ -83,6 +83,8 @@ export interface RoutineRun {
   handled?: boolean
   /** Started by hand (Run now), not by its schedule or events. */
   manual?: boolean
+  /** When its task finished: the goal thread's run row says how long it took. */
+  finishedAt?: string
   retryReceiptId?: string
   /** Why a queued run's task has not started yet. */
   queueWaitReason?: QueueWaitReason
@@ -338,6 +340,7 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
     ...(state === 'failed' || state === 'cancelled' ? { why: run.summary && inlineReferenceText(run.summary) } : {}),
     dest,
     ...manual,
+    ...(run.finishedAt ? { finishedAt: run.finishedAt } : {}),
     ...(state === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
   }
 }
