@@ -40,6 +40,8 @@ describe('cez-manager watch: PR watch subscriptions wake the manager without a u
   let engine: ManagerEngine;
   let github: Map<number, Pr>;
   let reads: number[];
+  let goals: GoalsStore;
+  let build: () => ManagerEngine;
   const previous = process.env.CEZ_HOME;
   const project: ManagerProjectSource = { id: 'alpha', name: 'alpha', root: '/alpha', available: true, runs: () => [], automationFailures: () => [] };
 
@@ -50,8 +52,9 @@ describe('cez-manager watch: PR watch subscriptions wake the manager without a u
     backend = quietBackend();
     github = new Map();
     reads = [];
-    engine = new ManagerEngine({
-      goalsStore: new GoalsStore(() => undefined),
+    goals = new GoalsStore(() => undefined);
+    build = () => new ManagerEngine({
+      goalsStore: goals,
       store,
       emit: () => undefined,
       projects: async () => [project],
@@ -73,6 +76,7 @@ describe('cez-manager watch: PR watch subscriptions wake the manager without a u
         return Response.json(state ? { available: true, mergeState: state } : { available: false, reason: 'synthetic offline' });
       },
     });
+    engine = build();
   });
 
   afterEach(async () => {
@@ -192,5 +196,76 @@ describe('cez-manager watch: PR watch subscriptions wake the manager without a u
     github.set(701, ready('aaaa0701'));
     await vi.advanceTimersByTimeAsync(2 * 60_000);
     expect(cards(id)).toHaveLength(0);
+  });
+
+  it('a main-chat watch and a goal watch on the same PR each get their own card', async () => {
+    const id = await manager();
+    const goal = goals.create(id, { title: 'Ship the widget sync' }, new Date().toISOString());
+    github.set(801, pending('aaaa0801'));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const main = await engine.addPrWatch(id, { projectId: 'alpha', pr: 801, conditions: ['ci-green'], noGoal: true });
+    const inGoal = await engine.addPrWatch(id, { projectId: 'alpha', pr: 801, conditions: ['ci-green'], goalId: goal.id });
+    if ('error' in main || 'error' in inGoal) throw new Error('watch refused');
+    expect(main.watch.id).not.toBe(inGoal.watch.id);
+    github.set(801, ready('aaaa0801'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cards(id).map((card) => card.prWatch?.watchId)).toEqual([main.watch.id]);
+    const goalCards = goals.allMessages(id, goal.id).filter((message) => message.kind === 'assistant' && message.prWatch !== undefined);
+    expect(goalCards.map((card) => card.kind === 'assistant' ? card.prWatch?.watchId : undefined)).toEqual([inGoal.watch.id]);
+    await vi.waitFor(() => expect(backend.specs.length).toBeGreaterThanOrEqual(1));
+  });
+
+  it('caps wakes at 12 an hour per watch', async () => {
+    const id = await manager();
+    github.set(901, pending('head0000'));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await engine.addPrWatch(id, { projectId: 'alpha', pr: 901, conditions: ['ci-green'] });
+    for (let n = 1; n <= 14; n += 1) {
+      github.set(901, ready(`head${String(n).padStart(4, '0')}`));
+      await vi.advanceTimersByTimeAsync(31_000);
+    }
+    expect(cards(id)).toHaveLength(12);
+    expect(store.state(id).prWatches[0]?.turns).toHaveLength(12);
+  });
+
+  it('ends a watch after 7 days without a merge or close', async () => {
+    const id = await manager();
+    github.set(902, pending('aaaa0902'));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await engine.addPrWatch(id, { projectId: 'alpha', pr: 902, conditions: ['ci-green'] });
+    const old = new Date(Date.now() - 8 * 24 * 60 * 60_000).toISOString();
+    store.updateState(id, (state) => ({ ...state, prWatches: state.prWatches.map((watch) => ({ ...watch, createdAt: old })) }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(engine.listPrWatches(id)).toEqual({ watches: [] });
+    expect(store.state(id).notes.some((note) => note.includes('PR #902') && note.includes('7 days'))).toBe(true);
+    const seen = reads.length;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(reads.length).toBe(seen);
+  });
+
+  it('refuses a 31st watch', async () => {
+    const id = await manager();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    for (let pr = 1; pr <= 30; pr += 1) expect(await engine.addPrWatch(id, { projectId: 'alpha', pr, conditions: ['ci-green'] })).toMatchObject({ unread: true });
+    expect(await engine.addPrWatch(id, { projectId: 'alpha', pr: 31, conditions: ['ci-green'] })).toMatchObject({ status: 409 });
+    // Adding to a PR already watched is not a new watch.
+    expect(await engine.addPrWatch(id, { projectId: 'alpha', pr: 30, conditions: ['mergeable'] })).toMatchObject({ watch: { conditions: ['ci-green', 'mergeable'] } });
+  });
+
+  it('resubscribes stored watches at boot and salvages a corrupt entry', async () => {
+    const id = await manager();
+    github.set(903, pending('aaaa0903'));
+    await engine.addPrWatch(id, { projectId: 'alpha', pr: 903, conditions: ['ci-green'] });
+    store.updateState(id, (state) => ({ ...state, prWatches: [...state.prWatches, { id: 'broken', pr: 'not a number' } as never] }));
+    await engine.shutdown();
+    const reread = new ManagerStore(() => undefined);
+    expect(reread.state(id).prWatches.map((watch) => watch.pr)).toEqual([903]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    store = reread;
+    engine = build();
+    engine.start();
+    github.set(903, ready('aaaa0903'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cards(id).map((card) => card.prWatch?.pr)).toEqual([903]);
   });
 });

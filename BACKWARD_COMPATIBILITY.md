@@ -958,7 +958,7 @@ Spec `.ai/specs/implemented/2026-10-31-managers.md` § PR watches. All additive.
   prompts name them.
 - **Manager chat**: a wake is an ordinary `assistant` message with `turn: 'watch'` and a new optional
   `prWatch: {projectId, watchId, pr, conditions, head, ended?, goal?}`, id
-  `pr-watch:<project>/<pr>:<head>:<conditions>`, so an older cockpit renders it as a watch reply.
+  `pr-watch:<project>/<pr>:<watch>:<head>:<conditions>`, so an older cockpit renders it as a watch reply.
 - **State**: `managers/<id>/state.json` gains `prWatches` (stored watches with `fired` keys and recent
   `turns`), salvaged per entry; a corrupt value loses watches, never the state.
 

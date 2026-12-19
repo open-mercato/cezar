@@ -254,8 +254,17 @@ describe('a parked run waits for its PR on GitHub events, not only the wake tick
   let currentId: string | undefined;
   let savedDryRun: string | undefined;
   let view: PrWatchView | null;
-
+  let reads: number;
   const pendingView = (head: string): PrWatchView => ({ state: 'open', head, checks: 'pending', mergeable: 'unknown', review: 'review-required' });
+  const boot = (interval: number | null) => {
+    manager?.dispose();
+    manager = new RunManager(store, repoRoot, {
+      // A long tick: anything that wakes the run inside it came from the PR event.
+      semaphore: new WorkspaceSemaphore({ initial: { monitoringWakeIntervalMinutes: interval } }),
+      prWatchProbe: async () => 'unchanged',
+      prWatchRead: async () => { reads += 1; return view; },
+    });
+  };
 
   beforeEach(async () => {
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-monitor-events-'));
@@ -269,12 +278,8 @@ describe('a parked run waits for its PR on GitHub events, not only the wake tick
     currentId = undefined;
     view = pendingView('aaaa4242');
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
-    manager = new RunManager(store, repoRoot, {
-      // A long tick: anything that wakes the run inside it came from the PR event.
-      semaphore: new WorkspaceSemaphore({ initial: { monitoringWakeIntervalMinutes: 30 } }),
-      prWatchProbe: async () => 'unchanged',
-      prWatchRead: async () => view,
-    });
+    reads = 0;
+    boot(30);
   });
 
   afterEach(() => {
@@ -344,5 +349,65 @@ describe('a parked run waits for its PR on GitHub events, not only the wake tick
     } finally {
       delete process.env.CEZ_MONITORING_PR_WATCH;
     }
+  }, 60_000);
+
+  const prEvents = () => (manager as unknown as { monitoringPrEvents: Map<string, unknown> }).monitoringPrEvents;
+  const startParked = async () => {
+    const record = manager.startRun(SINGLE_STEP, { task: `mock:monitoring-sticky wait for CI on PR #${PR}`, worktree: false });
+    currentId = record.id;
+    await waitFor(() => parked(record.id) && prEvents().has(record.id));
+    return record.id;
+  };
+
+  it('Park mode (no re-check interval) never reads the PR or wakes on it', async () => {
+    boot(null);
+    const record = manager.startRun(SINGLE_STEP, { task: `mock:monitoring-sticky wait for CI on PR #${PR}`, worktree: false });
+    currentId = record.id;
+    await waitFor(() => parked(record.id));
+    view = { ...pendingView('aaaa4242'), checks: 'passed' };
+    vi.advanceTimersByTime(5 * 60_000);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(reads).toBe(0);
+    expect(prEvents().has(record.id)).toBe(false);
+    expect(wakes(record.id)).toEqual([]);
+  }, 60_000);
+
+  it('a condition that starts holding during the agent\'s own turn wakes the next park', async () => {
+    const id = await startParked();
+    vi.advanceTimersByTime(20_000);
+    await waitFor(() => reads >= 1);
+    // CI turns green while the agent answers the user: the park is left before any read sees it.
+    view = { ...pendingView('aaaa4242'), checks: 'passed' };
+    expect(manager.sendMessage(id, [{ type: 'text', text: 'mock:monitoring-sticky keep waiting' }])).toBe(true);
+    expect(prEvents().has(id)).toBe(false);
+    await waitFor(() => parked(id) && prEvents().has(id));
+    vi.advanceTimersByTime(20_000);
+    await waitFor(() => events(id).length === 1);
+    expect(events(id)).toEqual([`PR #${PR} changed on GitHub: ci-green at head aaaa4242`]);
+  }, 60_000);
+
+  it('stops reading when a parked run is cancelled', async () => {
+    const id = await startParked();
+    vi.advanceTimersByTime(20_000);
+    await waitFor(() => reads >= 1);
+    manager.cancel(id);
+    currentId = undefined;
+    await waitFor(() => !prEvents().has(id));
+    const seen = reads;
+    vi.advanceTimersByTime(5 * 60_000);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(reads).toBe(seen);
+  }, 60_000);
+
+  it('stops reading when a parked run settles', async () => {
+    const id = await startParked();
+    vi.advanceTimersByTime(20_000);
+    await waitFor(() => reads >= 1);
+    expect(manager.finish(id)).toBe(true);
+    await waitFor(() => !prEvents().has(id) && store.getRun(id)?.activity !== 'monitoring');
+    const seen = reads;
+    vi.advanceTimersByTime(5 * 60_000);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(reads).toBe(seen);
   }, 60_000);
 });

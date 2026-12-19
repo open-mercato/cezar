@@ -4,7 +4,8 @@
  * truth and the fallback. Each listener is a process and a GitHub subscription (limited per account),
  * which is why it is off by default (AGENTS.md § Zero config).
  */
-import { spawn } from 'node:child_process';
+import { spawn } from './core/process-launch.ts';
+import { ghEnv } from './core/gh-env.ts';
 
 const EVENTS = [
   'com.github.pull_request.review.submitted.v1',
@@ -33,7 +34,7 @@ export function listenPrEvents(url: string, onEvent: () => void): () => void {
   const start = () => {
     if (stopped) return;
     const began = Date.now();
-    child = spawn('gh', ['event', 'listen', '--resource', url, '--event', EVENTS, '--follow'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    child = spawn('gh', ['event', 'listen', '--resource', url, '--event', EVENTS, '--follow'], { stdio: ['ignore', 'pipe', 'ignore'], env: ghEnv() });
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => {
       if (chunk.trim()) onEvent();

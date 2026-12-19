@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { newlyHeld, PR_WATCH_MAX_MS, PrWatchHub, prWatchViewOf, type PrWatchView } from './pr-watch.ts';
 import { listenPrEvents, prEventsEnabled } from './pr-watch-events.ts';
+import { prWatchViewOfGh } from './server/forge/github.ts';
 
 const view = (patch: Partial<PrWatchView> = {}): PrWatchView => ({ state: 'open', head: 'aaaa1111', checks: 'pending', mergeable: 'unknown', review: 'review-required', ...patch });
 
@@ -53,6 +54,40 @@ describe('PrWatchHub', () => {
     expect(prWatchViewOf({ state: 'open', headSha: 'ABCD', mergeable: 'mergeable', reviewDecision: 'approved', checksTier: 'detailed',
       checks: [{ name: 'unit', state: 'passing', required: true }, { name: 'lint', state: 'failing', required: false }] }))
       .toEqual({ state: 'open', head: 'abcd', checks: 'passed', mergeable: 'mergeable', review: 'approved' });
+  });
+});
+
+describe('PR watch views', () => {
+  const base = { state: 'open' as const, headSha: 'abcd', mergeable: 'mergeable' as const, reviewDecision: 'not-required' as const, checksTier: 'detailed' as const };
+
+  it('treats every check as gating when protection is readable but requires none', () => {
+    const optional = (state: 'passing' | 'failing' | 'pending') => ({ ...base, checks: [{ name: 'unit', state, required: false }] });
+    expect(prWatchViewOf(optional('passing')).checks).toBe('passed');
+    expect(prWatchViewOf(optional('failing')).checks).toBe('failed');
+    expect(prWatchViewOf(optional('pending')).checks).toBe('pending');
+    expect(newlyHeld(prWatchViewOf(optional('passing')), ['ci-green'], new Set())).toHaveLength(1);
+    expect(prWatchViewOf({ ...base, checks: [] }).checks).toBe('none');
+    expect(prWatchViewOf({ ...base, checksTier: 'none', checks: [] }).checks).toBe('unknown');
+  });
+
+  it.each([
+    ['no checks', [], 'none'],
+    ['an empty status', [{ status: '' }], 'pending'],
+    ['EXPECTED', [{ state: 'EXPECTED' }], 'pending'],
+    ['WAITING', [{ status: 'WAITING' }], 'pending'],
+    ['SKIPPED', [{ conclusion: 'SKIPPED' }], 'passed'],
+    ['NEUTRAL beside SUCCESS', [{ conclusion: 'NEUTRAL' }, { conclusion: 'SUCCESS' }], 'passed'],
+    ['any failure, required or not', [{ conclusion: 'SUCCESS' }, { conclusion: 'FAILURE' }], 'failed'],
+    ['a failure beats a pending one', [{ status: 'IN_PROGRESS' }, { conclusion: 'TIMED_OUT' }], 'failed'],
+  ] as const)('prWatchViewOfGh: %s', (_name, rollup, checks) => {
+    expect(prWatchViewOfGh({ state: 'OPEN', headRefOid: 'ABCD', mergeable: 'MERGEABLE', reviewDecision: 'APPROVED', statusCheckRollup: [...rollup] }))
+      .toEqual({ state: 'open', head: 'abcd', checks, mergeable: 'mergeable', review: 'approved' });
+  });
+
+  it('prWatchViewOfGh maps merged, closed, conflicts and changes requested', () => {
+    expect(prWatchViewOfGh({ state: 'MERGED', headRefOid: 'a', mergeable: 'UNKNOWN', reviewDecision: 'CHANGES_REQUESTED' }))
+      .toMatchObject({ state: 'merged', mergeable: 'unknown', review: 'changes-requested' });
+    expect(prWatchViewOfGh({ state: 'CLOSED', headRefOid: 'a', mergeable: 'CONFLICTING' })).toMatchObject({ state: 'closed', mergeable: 'conflicting', review: 'unknown' });
   });
 });
 

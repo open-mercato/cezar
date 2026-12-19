@@ -3942,7 +3942,8 @@ export class ManagerEngine {
   private postPrWatch(manager: Manager, watch: StoredPrWatch, view: PrWatchView, conditions: PrWatchCondition[], ended: 'merged' | 'closed' | undefined): void {
     const { store } = this.deps;
     const id = manager.id;
-    const messageId = `pr-watch:${watch.projectId}/${watch.pr}:${view.head}:${conditions.join('+')}`.slice(0, 200);
+    // The watch id keeps a main-chat watch and a goal watch on the same PR from sharing a card.
+    const messageId = `pr-watch:${watch.projectId}/${watch.pr}:${watch.id}:${view.head}:${conditions.join('+')}`.slice(0, 200);
     const goal = watch.goalId ? this.deps.goalsStore?.get(id, watch.goalId) : undefined;
     if (store.message(id, messageId) || (goal && this.deps.goalsStore?.message(id, goal.id, messageId))) return;
     const pr = `[[pr:${watch.projectId}/${watch.pr}]]`;

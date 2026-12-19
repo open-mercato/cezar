@@ -1031,10 +1031,13 @@ export type PrWatchProbe = (repoRoot: string, pr: number) => Promise<string | nu
 interface MonitoringPrEvents {
   pr: number;
   off: () => void;
-  /** Undefined until the first read: that read is the baseline, never a wake. */
-  fired?: Set<string>;
   /** An event woke the run; the next park re-opens it. */
   waking: boolean;
+}
+/** The condition keys a run's PR events already woke it for; `fired` is undefined until the first read, the baseline. */
+interface MonitoringPrFired {
+  pr: number;
+  fired?: Set<string>;
 }
 /** Consecutive unchanged checks before a wake-up runs anyway (#2040): a park on a PR run may be
  *  waiting on something the fingerprint cannot see, so it still gets a turn every ~30 min at 5. */
@@ -2026,6 +2029,7 @@ export class RunManager {
   private readonly prWatchHub: PrWatchHub;
   private readonly prWatchRead: (repoRoot: string, pr: number) => Promise<PrWatchView | null>;
   private readonly monitoringPrEvents = new Map<string, MonitoringPrEvents>();
+  private readonly monitoringPrFired = new Map<string, MonitoringPrFired>();
   private readonly hosted: () => boolean;
   private readonly parkOnAuth: boolean;
 
@@ -2188,6 +2192,7 @@ export class RunManager {
     this.disposed = true;
     this.prWatchHub.dispose();
     this.monitoringPrEvents.clear();
+    this.monitoringPrFired.clear();
     for (const id of this.handoffWriters.keys()) this.closeHandoffWriter(id);
     ++this.queueReasonRevision;
     this.store.off('run', this.onRunHoldInputs);
@@ -2887,37 +2892,55 @@ export class RunManager {
       existing.waking = false;
       return;
     }
-    if (process.env.CEZ_MONITORING_PR_WATCH === '0' || this.disposed) return;
-    const pr = this.store.getRun(runId)?.prNumber;
+    // Park mode (Re-check off) never reads GitHub, as the #2040 watch: only an interval arms one.
+    if (process.env.CEZ_MONITORING_PR_WATCH === '0' || this.disposed || this.semaphore.monitoringWakeIntervalMinutes() === null) return;
+    const record = this.store.getRun(runId);
+    const pr = record?.prNumber;
     if (pr === undefined) return;
     const key = `${this.repoRoot}#${pr}`;
-    const seen = this.prWatchHub.current(key);
-    const watch: MonitoringPrEvents = { pr, off: () => undefined, waking: false, ...(seen ? { fired: heldKeys(seen) } : {}) };
-    const record = this.store.getRun(runId);
+    // What already fired survives the wake that left this park, so a condition that started holding
+    // during the agent's own turn still wakes the next park.
+    let seen = this.monitoringPrFired.get(runId);
+    if (seen?.pr !== pr) {
+      const current = this.prWatchHub.current(key);
+      seen = { pr, ...(current ? { fired: heldKeys(current) } : {}) };
+      this.monitoringPrFired.set(runId, seen);
+    }
+    const watch: MonitoringPrEvents = { pr, off: () => undefined, waking: false };
     const url = record?.prRefs?.find((ref) => ref.number === pr)?.url ?? record?.pullRequestUrl;
     watch.off = this.prWatchHub.subscribe(key, () => this.prWatchRead(this.repoRoot, pr), (view) => this.monitoredPrEvent(runId, watch, view),
       url ? (onEvent) => listenPrEvents(url, onEvent) : undefined);
     this.monitoringPrEvents.set(runId, watch);
   }
 
+  /** Stops the reads; the fired keys stay until the run is dropped (`forgetMonitoredPr`). */
   private stopMonitoredPrEvents(runId: string): void {
     this.monitoringPrEvents.get(runId)?.off();
     this.monitoringPrEvents.delete(runId);
   }
 
+  private forgetMonitoredPr(runId: string): void {
+    this.stopMonitoredPrEvents(runId);
+    this.monitoringPrFired.delete(runId);
+  }
+
   private monitoredPrEvent(runId: string, watch: MonitoringPrEvents, view: PrWatchView): void {
     if (this.monitoringPrEvents.get(runId) !== watch) return;
-    if (!watch.fired) {
-      watch.fired = heldKeys(view);
+    const seen = this.monitoringPrFired.get(runId);
+    if (!seen || seen.pr !== watch.pr) return;
+    if (!seen.fired) {
+      seen.fired = heldKeys(view);
       return;
     }
-    const news = newlyHeld(view, TASK_WAIT_CONDITIONS, watch.fired);
-    for (const item of news) watch.fired.add(item.key);
+    const news = newlyHeld(view, TASK_WAIT_CONDITIONS, seen.fired);
+    // Keys are consumed only by a wake: one that cannot happen now fires at the next park.
     if (news.length === 0 || watch.waking) return;
     const state = this.active.get(runId);
     if (!this.monitoring.has(runId) || !state?.session?.open || state.cancelled) return;
+    if (this.semaphore.monitoringWakeIntervalMinutes() === null) return;
     // A commander's children report on their own (A15): a PR event must not pre-empt them.
     if (this.supervisedChildCount(runId) > 0) return;
+    for (const item of news) seen.fired.add(item.key);
     watch.waking = true;
     this.store.appendEvent(runId, {
       type: 'note',
@@ -3617,6 +3640,7 @@ export class RunManager {
     if (state) state.cancellationTimer = undefined;
     this.waiting.delete(runId);
     this.leaveMonitoring(runId);
+    this.monitoringPrFired.delete(runId);
     if (state) this.clearMonitoringWakeTimer(state, runId);
     // The terminal rescan: whatever the last turn wrote after its own turn end still shows up.
     state?.artifactsWatch?.close();
@@ -6572,7 +6596,7 @@ export class RunManager {
     state.releaseWorktree?.();
     state.releaseRepoRoot?.();
     this.active.delete(runId); this.starting.delete(runId); this.waiting.delete(runId);
-    this.monitoring.delete(runId); this.unitParents.delete(runId); this.stopMonitoredPrEvents(runId);
+    this.monitoring.delete(runId); this.unitParents.delete(runId); this.forgetMonitoredPr(runId);
     this.store.updateRun(runId, {status: 'waiting', error: `Worktree scripts need attention${operationId ? ` (${operationId})` : ''}`});
     this.store.appendEvent(runId, {type: 'note', message: `Worktree preparation paused${operationId ? ` — operation ${operationId}` : ''}; use Worktrees settings to Retry, Start task anyway, or Cancel task.`});
     this.releaseSlot();

@@ -10,14 +10,16 @@ import type { GithubPrMergeState, PrWatchCondition } from '@open-mercato/cezar-c
 export interface PrWatchView {
   state: 'open' | 'merged' | 'closed';
   head: string;
-  /** Required checks only, as the merge box gates (`required !== false`). `unknown`: the tier was unreadable. */
+  /** Required checks, as the merge box gates; every check when none is required. `unknown`: the tier was unreadable. */
   checks: 'none' | 'pending' | 'passed' | 'failed' | 'unknown';
   mergeable: 'mergeable' | 'conflicting' | 'unknown';
   review: GithubPrMergeState['reviewDecision'];
 }
 
 export function prWatchViewOf(state: Pick<GithubPrMergeState, 'state' | 'headSha' | 'mergeable' | 'reviewDecision' | 'checks' | 'checksTier'>): PrWatchView {
-  const gating = state.checks.filter((check) => check.required !== false);
+  // Readable protection that requires nothing marks every check `required: false`: then all of them gate.
+  const required = state.checks.filter((check) => check.required !== false);
+  const gating = required.length > 0 ? required : state.checks;
   const checks: PrWatchView['checks'] = state.checksTier === 'none' ? 'unknown'
     : gating.some((check) => check.state === 'failing') ? 'failed'
       : gating.some((check) => check.state === 'pending') ? 'pending'
