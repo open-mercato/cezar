@@ -111,12 +111,12 @@ async function pick(label: string, option: string) {
   await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
 }
 
-function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selected: string = routine.id, options: { goalId?: string; canEditScripts?: boolean; attention?: Attention } = {}) {
+function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selected: string = routine.id, options: { goalId?: string; canEditScripts?: boolean; attention?: Attention; onClose?: () => void } = {}) {
   const data: WorkspaceRoutines = { routines: [routine], loading: false, automationsOff: false, canEditScripts: options.canEditScripts ?? true, projects: [{ id: 'notes', name: 'notes' }, { id: 'site', name: 'site' }] }
   render(
     <QueryClientProvider client={createQueryClient()}>
       <MemoryRouter>
-        <RoutineSheet workspace={workspace} data={data} actions={actions} selected={selected} goalId={options.goalId ?? null} attention={options.attention ?? null} onClose={() => {}} onOpen={onOpen} onShowOverlap={() => {}} />
+        <RoutineSheet workspace={workspace} data={data} actions={actions} selected={selected} goalId={options.goalId ?? null} attention={options.attention ?? null} onClose={options.onClose ?? (() => {})} onOpen={onOpen} onShowOverlap={() => {}} />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -564,16 +564,21 @@ describe('goal routine scripts', () => {
     const sha256 = 'b'.repeat(64)
     vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'bash scripts/sample.sh', agentWhen: 'never' }, '', false))
     vi.mocked(getAutomationScript).mockResolvedValueOnce({ files: [{ path: 'scripts/sample.sh', sha256, content: 'echo sample', changed: false }] })
-    open(brief({
+    const onClose = vi.fn()
+    const { actions } = open(brief({
       enabled: false,
       target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script', scriptApprovalRequired: true },
       conversion: { status: 'applied', appliedChoice: 'script', appliedAt: '2026-12-14T00:00:00.000Z', tokensThisWeek: 0, tokensPerRun: 0, nothingShare: null, signal: null },
-    } as Partial<ReadModelRoutine>))
+    } as Partial<ReadModelRoutine>), undefined, undefined, undefined, { onClose })
     expect(document.querySelector('[data-slot="routine-cost-approve"]')).toBeTruthy()
     expect(document.querySelector('[data-slot="routine-enable"]')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Approve script' })).toBeNull()
     expect(await screen.findByText('bash scripts/sample.sh')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Approve and turn on' })).toBeTruthy()
+    expect(document.querySelector('[data-slot="routine-cost-agent-starts"]')?.textContent).toBe('Agent starts never (script only)')
+    fireEvent.click(screen.getByRole('button', { name: 'Keep paused' }))
+    expect(onClose).toHaveBeenCalled()
+    expect(actions.setOn).not.toHaveBeenCalled()
   })
 
   it('approves a script automation with a skill step in another project while the browser reports offline', async () => {

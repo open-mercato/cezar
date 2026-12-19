@@ -111,7 +111,7 @@ type Subject =
   | { kind: 'automation'; automation: AutomationDefinition }
   | { kind: 'job'; automation: AutomationDefinition; job: ManagerJobConversionSource; hostProjectId: string | undefined };
 
-type SubjectResult = Subject | { refused: string; status: 404 | 409 };
+type SubjectResult = Subject | { refused: string; status: 404 | 409 | 503 };
 
 /** A proposed schedule must be one the editor would save, and only a script may own it: a trim
  *  or keep that moved the trigger would take effect without the script approval pause. */
@@ -230,10 +230,19 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const automation = project.automationStore.get(id);
       return automation ? { kind: 'automation', automation } : { refused: 'not found', status: 404 };
     }
-    const job = await deps.managerJob?.(jobRef.managerId, jobRef.jobId).catch(() => undefined);
+    if (!deps.managerJob) return { refused: 'not found', status: 404 };
+    let job: ManagerJobConversionSource | undefined;
+    try {
+      job = await deps.managerJob(jobRef.managerId, jobRef.jobId);
+    } catch {
+      // A failed read is not a deleted job: the polled GET must never wipe a proposal or Revert.
+      return { refused: 'Could not read the manager job; try again.', status: 503 };
+    }
     if (!job) {
-      // The job is gone: what it left in this project goes with it.
+      // The job is gone: what it left in this project goes with it, and so does its host claim.
       new AutomationConversionStore(project.automationStore.dataDir).deleteForAutomation(id);
+      const host = hosts().get(id);
+      if (!host || host === project.id) hosts().release(id);
       return { refused: 'not found', status: 404 };
     }
     const hostProjectId = hosts().get(id);

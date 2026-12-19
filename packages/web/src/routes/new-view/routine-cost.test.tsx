@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AutomationProposalResponse } from '@open-mercato/cezar-api-client'
 
 import * as routinesSource from './routines-source'
-import { RoutineCostSection } from './routine-cost'
+import { RoutineConversionHint, RoutineCostSection } from './routine-cost'
 import { attentionOf, needItems } from './routines-model'
 import type { Routine } from './routines-source'
 
@@ -407,6 +407,33 @@ describe('RoutineCostSection', () => {
   })
 })
 
+describe('RoutineCostSection while the script waits for approval', () => {
+  const applied = { status: 'applied' as const, appliedChoice: 'script' as const, appliedAt: '2026-12-14T00:00:00.000Z', tokensThisWeek: 0, tokensPerRun: 0, nothingShare: null, signal: null }
+
+  it('says the script waits for approval in the row hint, in warning colour', () => {
+    wrap(<RoutineConversionHint routine={makeRoutine({ on: false, canRunNow: false, conversion: applied })} workspaceId="mgr-1" />)
+    const hint = document.querySelector('[data-slot="routine-conversion-hint"]')!
+    expect(hint.textContent).toBe('Script waits for your approval')
+    expect(hint.className).toContain('text-warning')
+    cleanup()
+    wrap(<RoutineConversionHint routine={makeRoutine({ on: true, conversion: applied })} workspaceId="mgr-1" />)
+    expect(document.querySelector('[data-slot="routine-conversion-hint"]')!.textContent).toContain('since')
+  })
+
+  it('highlights the approval when Optimize usage is asked for, loaded or not', () => {
+    vi.spyOn(routinesSource, 'fetchAutomationProposal').mockReturnValue(new Promise(() => {}))
+    const approval = <button type="button">Approve and turn on</button>
+    const view = (request: number) => (
+      <RoutineCostSection routine={makeRoutine({ on: false, conversion: applied })} workspaceId="mgr-1" canEditScripts currentPrompt="" approval={approval} requestConfirm={request} />
+    )
+    const { rerender } = wrap(view(0))
+    expect(document.querySelector('[data-slot="routine-cost-approve"][data-flash]')).toBeNull()
+    rerender(<QueryClientProvider client={new QueryClient()}><MemoryRouter>{view(1)}</MemoryRouter></QueryClientProvider>)
+    expect(document.querySelector('[data-slot="routine-cost-approve"][data-flash]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="routine-cost-confirm"]')).toBeNull()
+  })
+})
+
 describe('RoutineCostSection for a manager job', () => {
   const jobRoutine = (conversion: Routine['conversion']): Routine => makeRoutine({
     id: 'job:job-1',
@@ -481,5 +508,19 @@ describe('RoutineCostSection for a manager job', () => {
     unmount()
     wrap(<RoutineCostSection workspaceId="mgr-1" canEditScripts currentPrompt="" routine={jobRoutine(undefined)} />)
     expect(document.querySelector('[data-slot="routine-cost"]')).toBeNull()
+  })
+
+  it('highlights the replaced job when Optimize usage is asked for, instead of a confirm it cannot draw', () => {
+    const data = jobData({
+      conversion: { previous: { prompt: 'Review open PRs.' }, appliedAt: '2026-12-01T00:00:00.000Z', appliedRevision: 1, choice: 'gate', proposalRunId: 'conv-1' },
+      job: { managerId: 'mgr-1', jobId: 'job-1', goalId: 'goal-1', replacedBy: { projectId: 'proj-1', automationId: 'auto-9' } },
+    })
+    const routine = jobRoutine({ status: 'applied', hostProjectId: 'proj-1', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })
+    const view = (request: number) => <RoutineCostSection workspaceId="mgr-1" canEditScripts currentPrompt="Review open PRs." routine={routine} initialData={data} requestConfirm={request} />
+    const { rerender } = wrap(view(0))
+    expect(document.querySelector('[data-slot="routine-cost-applied"][data-flash]')).toBeNull()
+    rerender(<QueryClientProvider client={new QueryClient()}><MemoryRouter>{view(1)}</MemoryRouter></QueryClientProvider>)
+    expect(document.querySelector('[data-slot="routine-cost-applied"][data-flash]')).toBeTruthy()
+    expect(screen.getByText(/optimize the routine that does it now/)).toBeTruthy()
   })
 })

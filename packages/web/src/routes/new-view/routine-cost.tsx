@@ -117,6 +117,15 @@ export function RoutineConversionHint({
       </p>
     )
   }
+  // Applied but not yet approved: the saved script is paused until the user approves it (prototype hint).
+  if (conv.status === 'applied' && conv.appliedChoice && conv.appliedChoice !== 'trim' && !routine.on && !routine.canRunNow && !routine.pausedWithGoal) {
+    return (
+      <p data-slot="routine-conversion-hint" className="mt-1 flex items-center gap-1.5 text-xs text-warning">
+        <span aria-hidden="true" className={dotClass('warn')} />
+        Script waits for your approval
+      </p>
+    )
+  }
   if (conv.status === 'applied' && (conv.consecutiveScriptFailures ?? 0) >= 3) {
     return (
       <p data-slot="routine-conversion-hint" className="mt-1 flex items-center gap-1.5 text-xs text-danger-strong">
@@ -783,6 +792,13 @@ export function RoutineCostSection({
   const [confirmStart, setConfirmStart] = useState(false)
   const sectionRef = useRef<HTMLElement>(null)
   const [handledRequest, setHandledRequest] = useState(0)
+  // A state with no confirm to open (approval, replaced job) is highlighted instead, so the click shows.
+  const [flash, setFlash] = useState<'approve' | 'applied' | null>(null)
+  useEffect(() => {
+    if (!flash) return
+    const timer = setTimeout(() => setFlash(null), 2500)
+    return () => clearTimeout(timer)
+  }, [flash])
 
   const target = conversionTarget(routine)
   const isJob = routine.source.kind === 'job'
@@ -795,17 +811,24 @@ export function RoutineCostSection({
     refetchInterval: (q) => (q.state.data?.analysing ? 3000 : false),
   })
 
-  // "Optimize usage" acts on what the section shows: running or proposed work is scrolled to; idle,
-  // reverted and applied routines open the confirm (applied: optimize again). Waits for the data.
+  // "Optimize usage" acts on what the section shows: running or proposed work is scrolled to, a waiting
+  // approval or a replaced job is highlighted; idle, reverted and applied routines open the confirm.
   const loaded = query.data
   useEffect(() => {
-    if (requestConfirm <= handledRequest || !loaded) return
+    if (requestConfirm <= handledRequest || !loaded && !approval) return
     setHandledRequest(requestConfirm)
-    const busyWith = loaded.analysing ? 'analysing' : loaded.proposal ? 'proposal' : null
+    const applied = Boolean(loaded?.conversion && !loaded.conversion.revertedAt)
+    const busyWith = !loaded ? 'approve'
+      : loaded.analysing ? 'analysing'
+      : loaded.proposal ? 'proposal'
+      : approval && applied ? 'approve'
+      : loaded.job?.replacedBy && applied ? 'applied'
+      : null
     if (!busyWith) setConfirmStart(true)
+    if (busyWith === 'approve' || busyWith === 'applied') setFlash(busyWith)
     const found = busyWith ? sectionRef.current?.querySelector(`[data-slot="routine-cost-${busyWith}"], [data-slot="routine-cost-keep"]`) : sectionRef.current
     found?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
-  }, [requestConfirm, handledRequest, loaded])
+  }, [requestConfirm, handledRequest, loaded, approval])
 
   const invalidate = () => {
     if (!target) return
@@ -854,7 +877,7 @@ export function RoutineCostSection({
   // The sheet hides its own approval when it passes one here, so Cost shows it in every state,
   // loading and failed reads included (review of #2982, item 6).
   const approvalBlock = approval ? (
-    <div data-slot="routine-cost-approve" className="flex flex-col gap-2">
+    <div data-slot="routine-cost-approve" data-flash={flash === 'approve' || undefined} className={cn('flex flex-col gap-2 rounded-lg transition-shadow', flash === 'approve' && 'ring-2 ring-primary/60 ring-offset-2 ring-offset-background')}>
       <p className="text-sm font-semibold">Approve the script</p>
       <p className="text-xs text-muted-foreground">
         The routine is saved and paused. This is the existing script approval: the command, the files it runs and their contents as they are on main now.
@@ -966,7 +989,8 @@ export function RoutineCostSection({
     body = approvalBlock
   } else if (isApplied && replacedBy) {
     body = (
-      <div data-slot="routine-cost-applied" className="flex flex-col gap-2">
+      <div data-slot="routine-cost-applied" data-flash={flash === 'applied' || undefined} className={cn('flex flex-col gap-2 rounded-lg transition-shadow', flash === 'applied' && 'ring-2 ring-primary/60 ring-offset-2 ring-offset-background')}>
+        {flash === 'applied' ? <p className="text-xs text-foreground">This job is already replaced: optimize the routine that does it now.</p> : null}
         <p className="text-xs text-muted-foreground">
           {conversion ? `${AUTOMATION_CONVERSION_CHOICE_LABELS[conversion.choice]} since ${shortDate(conversion.appliedAt)}. ` : ''}
           A scheduled routine under the same goal does this job now; the job stays paused.{' '}

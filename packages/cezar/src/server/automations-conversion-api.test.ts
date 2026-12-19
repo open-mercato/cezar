@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AutomationProposalResponse, Manager } from '@open-mercato/cezar-contract';
 import { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import { AutomationConversionStore } from '../automations/conversion-store.ts';
@@ -751,6 +751,27 @@ describe('automation API — conversion to script', () => {
       expect(replacement.conversion?.revertedAt).toBeTruthy();
       // Already reverted from the other side: the job's own Revert has nothing left to do.
       expect((await apiRequest(app, `${base}/revert`, json({}))).status).toBe(409);
+    });
+
+    it('answers 503 and keeps everything when the job cannot be read, and cleans up only a deleted job', async () => {
+      const managers = seed();
+      const app = server();
+      await startAndPropose(app);
+      const read = vi.spyOn(ManagerStore.prototype, 'messages').mockImplementation(() => { throw new Error('disk busy'); });
+      try {
+        expect((await apiRequest(app, `${base}/proposal`)).status).toBe(503);
+      } finally {
+        read.mockRestore();
+      }
+      const kept = await revisionOf(app);
+      expect(kept.proposal).toBeTruthy();
+      expect(new JobConversionHosts().get(jobId)).toBeTruthy();
+
+      managers.update('m1', (m) => ({ ...m, jobs: [] }));
+      expect((await apiRequest(app, `${base}/proposal`)).status).toBe(404);
+      expect(new JobConversionHosts().get(jobId)).toBeUndefined();
+      seed();
+      expect((await revisionOf(app)).proposal).toBeNull();
     });
 
     it('reverts the replacement routine too when the job side starts it', async () => {

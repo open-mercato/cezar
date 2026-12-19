@@ -18,7 +18,7 @@ import { DEFAULT_BUILDER_SCHEDULE, fallbackEveryMinutes, scheduleForInterval } f
 import { cn } from '@/lib/utils'
 import type { TaskState } from '@/lib/task-state'
 import { ManagerProjectsContext, ManagerReferenceText } from '@/routes/manager/manager-reference'
-import { scheduleSentence, scheduleTimingIssue, scriptNeedsApproval, type CreateAutomationInput, type ManagerSummary, type PrepareInput, type WorkflowCatalogEntry } from '@open-mercato/cezar-api-client'
+import { PREPARE_AGENT_WHEN_LABELS, scheduleSentence, scheduleTimingIssue, scriptNeedsApproval, type CreateAutomationInput, type ManagerSummary, type PrepareInput, type WorkflowCatalogEntry } from '@open-mercato/cezar-api-client'
 
 import { fromDefinition } from '@/routes/automations/editor-draft'
 import { EditorPrepare, prepareModeOf } from '@/routes/automations/editor-prepare'
@@ -329,6 +329,11 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
           approval={approveInCost ? (
             <div className="flex flex-col gap-2">
               {savedScript && files.data ? <ScriptReview command={savedScript.run} files={files.data.files} {...(files.data.projects ? { projects: files.data.projects } : {})} {...(projectAutomation ? { home: projectAutomation.projectId } : {})} /> : <p className="text-meta text-muted-foreground">Reading the command and repository files…</p>}
+              {savedScript ? (
+                <p className="text-meta" data-slot="routine-cost-agent-starts">
+                  <span className="text-muted-foreground">Agent starts </span>{PREPARE_AGENT_WHEN_LABELS[savedScript.agentWhen ?? 'output']}
+                </p>
+              ) : null}
               <div className="flex flex-wrap items-center gap-2">
                 <Button size="sm" variant={armed === 'enable' ? 'contrast' : 'primary'} disabled={actions.busy || !canApprove} data-slot="routine-cost-approve-script" onClick={() => {
                   if (armed !== 'enable') return setArmed('enable')
@@ -337,6 +342,11 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
                 }}>
                   {armed === 'enable' ? 'Press again to turn it on' : 'Approve and turn on'}
                 </Button>
+                <Button size="sm" variant="ghost" data-slot="routine-cost-keep-paused" onClick={() => {
+                  setArmed(null)
+                  onClose()
+                  toast('Kept paused. Approve the script here whenever you are ready.')
+                }}>Keep paused</Button>
               </div>
             </div>
           ) : undefined}
