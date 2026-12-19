@@ -15,6 +15,7 @@ import type {
   editQueuedMessageResponseSchema,
   finishResponseSchema,
   landResponseSchema,
+  mergeLocalResponseSchema,
   gitCommitResponseSchema,
   gitPushResponseSchema,
   gitStatusResponseSchema,
@@ -82,6 +83,7 @@ describe('src/contract/runs.ts matches the runs routes exactly', () => {
   type Finish200 = InferResponseType<Run['finish']['$post'], 200>;
   type StartNow200 = InferResponseType<Run['start-now']['$post'], 200>;
   type Land200 = InferResponseType<Run['land']['$post'], 200>;
+  type MergeLocal200 = InferResponseType<Run['merge-local']['$post'], 200>;
   type Continue200 = InferResponseType<Run['continue']['$post'], 200>;
   type OpenInCli200 = InferResponseType<Run['open-in-cli']['$post'], 200>;
   type Commits200 = InferResponseType<Run['commits']['$get'], 200>;
@@ -131,6 +133,7 @@ describe('src/contract/runs.ts matches the runs routes exactly', () => {
     Assert<Exact<z.infer<typeof startNowResponseSchema>, StartNow200>>,
     Assert<Exact<z.infer<typeof landResponseSchema>, Land200>>,
     Assert<Exact<z.infer<typeof continueResponseSchema>, Continue200>>,
+    Assert<Exact<z.infer<typeof mergeLocalResponseSchema>, MergeLocal200>>,
     Assert<Exact<z.input<typeof switchRunAgentInputSchema>, InferRequestType<Run['switch-agent']['$post']>['json']>>,
     Assert<Exact<z.infer<typeof switchRunAgentResponseSchema>, InferResponseType<Run['switch-agent']['$post'], 200>>>,
     Assert<Exact<z.infer<typeof deleteRunResponseSchema>, DeleteRun200>>,

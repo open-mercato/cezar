@@ -1024,6 +1024,16 @@ export const landResponseSchema = z.object({
 });
 export type LandResponse = z.infer<typeof landResponseSchema>;
 
+/** `POST /runs/:id/merge-local` — the task branch merged into the local base branch (#2807);
+ *  every refusal is a 409. */
+export const mergeLocalResponseSchema = z.object({
+  merged: z.literal(true),
+  base: z.string(),
+  sha: z.string(),
+  fastForward: z.boolean(),
+});
+export type MergeLocalResponse = z.infer<typeof mergeLocalResponseSchema>;
+
 /** `POST /runs/:id/continue` — a refusal to reopen is a 409 carrying the engine's reason. */
 export const continueResponseSchema = z.object({ continued: z.literal(true) });
 export type ContinueResponse = z.infer<typeof continueResponseSchema>;

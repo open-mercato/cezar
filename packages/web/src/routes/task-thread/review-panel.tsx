@@ -5,17 +5,29 @@ import {
   CornerUpLeftIcon,
   ExternalLinkIcon,
   EyeIcon,
+  GitMergeIcon,
   GitPullRequestIcon,
   LoaderCircleIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { ApiError, continueRun, createRunPr } from '@/api/client'
+import { ApiError, continueRun, createRunPr, mergeRunLocally } from '@/api/client'
 import { queryKeys } from '@/api/queries'
 import type { ApiRun, RunStatus } from '@open-mercato/cezar-api-client'
 import { TwinkleBackdrop } from '@/components/centered-state'
 import { RunDiff } from '@/components/run-diff'
 import { StatusDot } from '@/components/status-dot'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Textarea } from '@/components/ui/textarea'
@@ -265,6 +277,7 @@ function ReviewActions({ run, diffComments }: { run: ApiRun; diffComments?: Diff
             </Button>
           </IconTooltip>
         )}
+        <MergeLocallyButton run={run} />
         <IconTooltip label={finishTitle('review')}>
           <Button
             data-slot="review-accept"
@@ -281,6 +294,50 @@ function ReviewActions({ run, diffComments }: { run: ApiRun; diffComments?: Diff
       </div>
       {manual !== null ? <ManualMergeLine command={manual} /> : null}
     </div>
+  )
+}
+
+/** "Merge into <base>" (#2807): local, on confirmation only. Absent where the server would refuse
+ *  on the record alone; a dirty or diverged checkout answers with its 409 reason. */
+function MergeLocallyButton({ run }: { run: ApiRun }) {
+  const queryClient = useQueryClient()
+  const base = run.baseBranch?.replace(/^origin\//, '')
+  const merge = useMutation({
+    mutationFn: () => mergeRunLocally(run.id),
+    onSuccess: (result) => {
+      toast(`Merged into ${result.base} at ${result.sha.slice(0, 8)} — not pushed`)
+      void queryClient.invalidateQueries({ queryKey: queryKeys.runs.all })
+    },
+    onError: (error: Error) => toast(error.message, { tone: 'danger' }),
+  })
+  // A recorded `HEAD` or commit sha names no branch to merge into.
+  if (!base || /^(HEAD|[0-9a-f]{40})$/.test(base) || !run.branch || !run.worktreePath || run.readOnly || run.dispatch?.parentRunId) {
+    return null
+  }
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button data-slot="review-merge-local" variant="outline" size="sm" disabled={merge.isPending}>
+          <GitMergeIcon aria-hidden="true" />
+          Merge into {base}
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Merge into {base}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            Merges {run.branch} into your local {base} in the project folder, which must have {base} checked out with no
+            uncommitted changes. Nothing is pushed.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction data-slot="review-merge-local-confirm" onClick={() => merge.mutate()}>
+            Merge
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }
 

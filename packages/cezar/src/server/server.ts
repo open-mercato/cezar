@@ -7060,6 +7060,19 @@ export function createAppParts(deps: ServerDeps) {
       });
     })
 
+    // The review gate's explicit "Merge into <base>" (#2807): local only, never pushes.
+    .post('/runs/:id/merge-local', paramZodValidator(runIdParamSchema), async (c) => {
+      const { store, manager } = c.get('project');
+      const { id } = c.req.valid('param');
+      const before = store.getRun(id);
+      if (!before) return c.json({ error: 'not found' }, 404);
+      const wasReview = before.status === 'review';
+      const answer = await manager.mergeLocal(id);
+      if ('error' in answer) return c.json({ error: answer.error }, 409);
+      if (wasReview) track('review_decided', { label: 'landed' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
+      return c.json({ merged: true as const, ...answer });
+    })
+
     // "Continue" (spec 003): reopen a finished run's session in-process.
     .post('/runs/:id/continue', jsonZodValidator(continueInputSchema, { absent: ({}) }), async (c) => {
       const { root: repoRoot, store, manager } = c.get('project');

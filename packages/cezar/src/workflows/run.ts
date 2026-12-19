@@ -125,7 +125,9 @@ import {
   worktreeDiff,
   worktreeDiffBase,
   worktreeShortstat,
+  worktreeHasUnpreservedWork,
 } from '../git-worktree.ts';
+import { localBaseBranch, mergeIntoLocalBase } from '../git-local-merge.ts';
 import { commentOnIssue, commentOnPr, fetchPrHeadChecks, fetchPrWatchFingerprint, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
 import { createDraftPr } from '../server/pr.ts';
 import { baseDivergence, createOrSwitchBranch } from '../server/git-changes.ts';
@@ -11867,6 +11869,52 @@ export class RunManager {
         return outcome;
       });
     return policy.inFlight;
+  }
+
+  /**
+   * The review gate's "Merge into <base>" (#2807). Only ever a user's click: nothing calls it on
+   * settle. Answers the refusal as `error`.
+   */
+  async mergeLocal(runId: string): Promise<{ sha: string; base: string; fastForward: boolean } | { error: string }> {
+    const run = this.store.getRun(runId);
+    if (!run?.branch || run.worktree === false || run.readOnly) return { error: 'this task has no branch of its own to merge' };
+    if (run.dispatch?.parentRunId) return { error: "a dispatched task's work goes back to its parent task" };
+    if ((run.status !== 'review' && run.status !== 'done') || this.isActive(runId)) {
+      return { error: 'only a finished task can be merged' };
+    }
+    if (this.lifecycle?.isBlocked(runId)) return { error: 'resolve the pending worktree lifecycle operation first' };
+    const config = await loadConfig(this.repoRoot);
+    // Checks are not run on the merge candidate yet, so a project that requires them is refused.
+    if (config.requiredChecks?.length) {
+      return { error: 'this project has required checks, which a local merge does not run yet' };
+    }
+    const base = run.baseBranch ? await localBaseBranch(this.repoRoot, run.baseBranch) : null;
+    if (!base) return { error: 'the task has no local base branch to merge into' };
+    if (run.worktreePath && existsSync(run.worktreePath)) {
+      const checkedOut = await getRepoInfo(run.worktreePath);
+      if (checkedOut?.branch !== run.branch) return { error: `the task's worktree is not on ${run.branch}` };
+      if (await worktreeHasUnpreservedWork(run.worktreePath)) {
+        return { error: "the task's worktree has uncommitted changes — commit them first" };
+      }
+    }
+    // Checked after the last await above, then held: no in-place task may edit the checkout mid-merge.
+    if (this.repoRootBusy > 0) return { error: 'another task is working in the project folder — merge once it is done' };
+    if (this.isActive(runId)) return { error: 'only a finished task can be merged' };
+    const lease = this.chainRepoRoot();
+    let outcome: Awaited<ReturnType<typeof mergeIntoLocalBase>>;
+    try {
+      outcome = await mergeIntoLocalBase(this.repoRoot, run.branch, base);
+    } finally {
+      lease.release();
+    }
+    if (!outcome.ok) return { error: outcome.error };
+    const { sha, files, fastForward } = outcome;
+    this.store.updateRun(runId, {
+      landing: { status: 'landed', at: new Date().toISOString(), branch: base, sha, pushed: false, files },
+      ...(this.store.getRun(runId)?.status === 'review' ? { status: 'done' as const, completionReason: 'accepted' as const } : {}),
+    });
+    this.store.appendEvent(runId, { type: 'lifecycle', message: `merged ${run.branch} into ${base} at ${sha.slice(0, 8)} (local, not pushed)` });
+    return { sha, base, fastForward };
   }
 
   /**

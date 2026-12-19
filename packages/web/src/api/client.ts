@@ -101,6 +101,7 @@ import type {
   FinishResponse,
   StartNowResponse,
   LandResponse,
+  MergeLocalResponse,
   FsBrowseResponse,
   GithubLoginState,
   InitProjectGitResponse,
@@ -2054,6 +2055,16 @@ export async function landRun(id: string): Promise<LandResponse> {
       param: { projectId: queryScope(), id: encodeURIComponent(id) },
     }),
     runPath(id, '/land'),
+  )
+}
+
+/** The review gate's local merge (#2807); a refusal is a 409 with the reason. */
+export async function mergeRunLocally(id: string): Promise<MergeLocalResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].runs[':id']['merge-local'].$post({
+      param: { projectId: queryScope(), id: encodeURIComponent(id) },
+    }),
+    runPath(id, '/merge-local'),
   )
 }
 
