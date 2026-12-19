@@ -81,7 +81,7 @@ import {
   type GoalTask,
 } from './goal-data'
 import { AllTasksView, GoalPanel, GoalScopeContext, GoalTaskListOriginContext, type GoalTaskListOrigin, type PhoneGoalList } from './goal-panel'
-import { ATTACH_ROUTINE_PARAM, GOAL_ROUTINES_ID, GoalAttachExisting, GoalRoutines, useGoalRoutines, useOutsideProjects } from './goal-routines'
+import { ATTACH_ROUTINE_PARAM, GOAL_ROUTINES_ID, GoalAttachExisting, GoalRoutineSidecard, GoalRoutines, useGoalRoutines, useOutsideProjects } from './goal-routines'
 import { scheduleLine } from './goal-routine-model'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { SkippedCardsLink, skippedRows, useSkippedDecisions, type SkippedRow } from './skipped-cards'
@@ -1591,6 +1591,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       </ChatOriginContext.Provider>
       {phone ? goalSettings : null}
       <GoalAttachExisting manager={manager} goalId={goalId} goalTitle={goal.title} />
+      <GoalRoutineSidecard manager={manager} />
       <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
         <DialogContent data-slot="goal-rename-dialog" className="max-w-md">
           <DialogHeader>
