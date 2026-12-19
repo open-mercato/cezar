@@ -665,7 +665,6 @@ describe('Propose merge beside the PR chip', () => {
   })
 
   it('a review task row proposes merging its PR, and a refusal speaks of merging', async () => {
-    mocks.mergeMode = 'auto'
     const onGoToMessage = vi.fn()
     renderList([task('rev', { branch: 'cez/rev', workflow: 'review', hasBranchChanges: true, status: 'review', taskState: 'waiting_on_you', prNumber: 9 })], undefined, { onGoToMessage, prStatuses: new Map([['alpha#9', 'ready']]) })
     const button = () => document.querySelector<HTMLButtonElement>('[data-slot="goal-branch-propose-merge"]')!
@@ -676,6 +675,15 @@ describe('Propose merge beside the PR chip', () => {
     mocks.proposeMerge.mockRejectedValueOnce(new Error('Synthetic refusal.'))
     fireEvent.click(button())
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('Couldn’t propose merging #9: Synthetic refusal.', { tone: 'danger' }))
+  })
+
+  it('says the card comes once checks finish, and jumps to nothing meanwhile', async () => {
+    const onGoToMessage = vi.fn()
+    mocks.proposeMerge.mockResolvedValue({ actionId: 'hold-1', status: 'pending', waitingOnChecks: true })
+    renderList([task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7 })], undefined, { onGoToMessage, prStatuses: new Map([['alpha#7', 'ready']]) })
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-slot="goal-branch-propose-merge"]')!)
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('Checks are still running on #7: its merge card comes once they finish.'))
+    expect(onGoToMessage).not.toHaveBeenCalled()
   })
 
   it('hides until the goal has loaded', () => {

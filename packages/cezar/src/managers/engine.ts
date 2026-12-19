@@ -6860,7 +6860,8 @@ export class ManagerEngine {
       : stamped;
     let fallback: { outcome: 'fallback'; result: string } | undefined;
     let fallbackConflict: { headSha?: string } | undefined;
-    // A proposal from outside a manager turn holds its card (`autoMergeHeld`): only the user's approval merges it.
+    // A proposal from outside a manager turn (`holdAutoMerge`) never merges: under Merge automatically the card or
+    // checks hold it creates is held (`autoMergeHeld`/`unjudged`), so only the user's approval merges it.
     let clickHeld = false;
     // Commits pushed while a held merge waited: nobody judged them, so they get a card, never an automatic merge.
     const unjudged = action.type === 'merge-pr' && (options?.checksDone?.unjudged === true
@@ -6871,7 +6872,16 @@ export class ManagerEngine {
       if (mode === 'off') {
         return { error: `merge proposals are off here: don't propose merging #${action.number}, the pull request shows as ready to merge`, status: 409 };
       }
-      const hold = options?.holdAutoMerge;
+      if (options?.holdAutoMerge !== undefined) {
+        // An existing card or checks hold for the PR is surfaced as it is: the manager's judgement, a running
+        // resolve-then-merge or an earlier hold stays exactly as it was.
+        const card = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending'
+          && cardSubject(message.action) === cardSubject(action));
+        if (card) return { actionId: card.id, status: 'pending' };
+        const held = this.deps.store.state(id).checksHolds.find((other) => sameHoldPr(other.action, action));
+        if (held) return { actionId: held.id, status: 'pending', waitingOnChecks: true };
+      }
+      const hold = mode === 'auto' ? options?.holdAutoMerge : undefined;
       clickHeld = hold !== undefined;
       // A held proposal still honours Wait for checks, and comes back held: its card waits for an approval.
       if (!options?.checksDone && this.mergeWaitForChecksFor(scope.manager, sources, action)) {
@@ -6879,7 +6889,7 @@ export class ManagerEngine {
         if (checks?.running) return this.holdForChecks(id, action, input.reason, sources, clickHeld);
       }
       // Any open PR in a connected project, the user's own or a contributor's they review (#2755).
-      if (mode === 'auto' && hold !== undefined && !unjudged) fallback = { outcome: 'fallback', result: hold };
+      if (hold !== undefined && !unjudged) fallback = { outcome: 'fallback', result: hold };
       else if (mode === 'auto' && !unjudged) {
         const auto = await this.autoMerge(id, action, input.reason, sources);
         if (!('fallback' in auto)) return auto;
@@ -6911,12 +6921,8 @@ export class ManagerEngine {
         // A job or routine reuses it in place, even across goals. `proposedAt` is the first proposal time.
         const userTurn = this.userAskedToSurfaceMerge(id, turnToken);
         if (!userTurn) {
-          if (clickHeld && !pending.autoMergeHeld) {
-            this.publish(id, { ...pending, autoMergeHeld: true }, true);
-            this.emitChange(id);
-          }
           // A repeat merge is still a judgement of the head, so a held card may merge on the next watch.
-          if (pending.autoMergeHeld && !clickHeld) {
+          if (pending.autoMergeHeld) {
             const { autoMergeHeld: _judged, ...released } = pending;
             this.publish(id, released, true);
             this.emitChange(id);
@@ -6932,7 +6938,6 @@ export class ManagerEngine {
         };
         const surfacedMessage: Extract<ManagerMessage, { kind: 'action' }> = {
           ...base,
-          ...(clickHeld ? { autoMergeHeld: true as const } : {}),
           seq: this.deps.store.nextSeq(id),
           at: this.iso(),
           proposedAt: pending.proposedAt ?? pending.at,
@@ -7175,8 +7180,9 @@ export class ManagerEngine {
 
   /**
    * Holds a merge until its checks finish: no card meanwhile, and a card already shown steps back.
-   * `unjudged`: the card held new commits nobody judged (`autoMergeHeld`), so it must come back as a
-   * card; a deliberate proposal (`false`) judges the head and clears it. Kept in the manager's state.
+   * `unjudged`: nobody judged the head for an automatic merge (new commits on an `autoMergeHeld` card, or a
+   * proposal from outside a manager turn), so it must come back as a held card; a deliberate proposal (`false`)
+   * judges the head and clears it. Kept in the manager's state.
    */
   private holdForChecks(id: string, action: Extract<ManagerActionRequest, { type: 'merge-pr' }>, reason: string | undefined, sources: ManagerTaskSource[], unjudged: boolean): ProposeResult {
     const existing = this.deps.store.state(id).checksHolds.find((hold) => sameHoldPr(hold.action, action));

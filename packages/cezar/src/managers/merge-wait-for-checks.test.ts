@@ -150,19 +150,41 @@ describe('Merges › Wait for checks to finish', () => {
     expect(mergeCards(store, id).filter((card) => card.status === 'pending')).toEqual([expect.objectContaining({ autoMergeHeld: true })]);
   });
 
-  it('a held click on a waiting card holds it, never releases it', async () => {
+  it('a click on the manager’s waiting card surfaces it unchanged, and the manager’s merge still happens', async () => {
     const { engine, store, pr, mergeCalls, id } = await setup({ mergeProposals: 'auto' });
     // GitHub refuses the manager's automatic merge: the card waits for the next watch pass.
     pr.checks = ['failing'];
     await engine.propose(id, { action: merge42 });
     const [card] = mergeCards(store, id);
     expect(card).toMatchObject({ status: 'pending' });
-    expect(card).not.toHaveProperty('autoMergeHeld');
     pr.checks = ['passing'];
-    expect(await engine.propose(id, { action: merge42 }, undefined, { holdAutoMerge: 'Unavailable here' })).toMatchObject({ actionId: card!.id, status: 'pending' });
+    expect(await engine.propose(id, { action: merge42 }, undefined, { holdAutoMerge: 'Approve this merge in the cockpit' })).toEqual({ actionId: card!.id, status: 'pending' });
+    // Untouched, so a running resolve-then-merge or the manager's judgement carries on as before.
+    expect(store.message(id, card!.id)).toEqual(card);
     await (engine as unknown as { mergeWaitingCards(id: string): Promise<void> }).mergeWaitingCards(id);
-    expect(mergeCalls).toEqual([]);
-    expect(mergeCards(store, id)).toEqual([expect.objectContaining({ id: card!.id, status: 'pending', autoMergeHeld: true })]);
+    expect(mergeCalls).toEqual([42]);
+  });
+
+  it('a click while the manager’s merge waits for checks leaves that hold as it is', async () => {
+    const { engine, store, pr, mergeCalls, id } = await setup({ mergeProposals: 'auto', mergeWaitForChecks: true });
+    pr.checks = ['pending'];
+    const manager = await engine.propose(id, { action: merge42 });
+    expect(manager).toMatchObject({ waitingOnChecks: true });
+    const before = store.state(id).checksHolds;
+    expect(await engine.propose(id, { action: merge42 }, undefined, { holdAutoMerge: 'Approve this merge in the cockpit' }))
+      .toEqual({ actionId: (manager as { actionId: string }).actionId, status: 'pending', waitingOnChecks: true });
+    expect(store.state(id).checksHolds).toEqual(before);
+    pr.checks = ['passing'];
+    await engine.checksTick();
+    expect(mergeCalls).toEqual([42]);
+  });
+
+  it('a click holds its own card only under Merge automatically', async () => {
+    const { engine, store, id } = await setup({ mergeProposals: 'card' });
+    expect(await engine.propose(id, { action: merge42 }, undefined, { holdAutoMerge: 'Approve this merge in the cockpit' })).not.toHaveProperty('autoMerge');
+    const [card] = mergeCards(store, id);
+    expect(card).toMatchObject({ status: 'pending' });
+    expect(card).not.toHaveProperty('autoMergeHeld');
   });
 
   it('a shown card steps back when checks restart, and new commits come back as a card, not a merge', async () => {
