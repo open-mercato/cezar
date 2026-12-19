@@ -28,6 +28,12 @@ export const managerActionParamSchema = z.object({ id: managerIdSchema, actionId
 export const managerJobParamSchema = z.object({ id: managerIdSchema, jobId: z.string().min(1).max(64) });
 
 const boundedId = z.string().min(1).max(200);
+
+/** What a manager's PR watch waits for (`cez-manager watch add`): each fires once per PR head. */
+export const PR_WATCH_CONDITIONS = ['ci-green', 'ci-failed', 'mergeable', 'conflicting', 'review-submitted', 'merged-or-closed'] as const;
+export const prWatchConditionSchema = z.enum(PR_WATCH_CONDITIONS);
+export type PrWatchCondition = z.infer<typeof prWatchConditionSchema>;
+
 const runnerInput = z.string().max(64);
 const modelInput = z.string().max(200);
 
@@ -917,6 +923,18 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
       /** On a main-chat pointer only: the goal whose chat holds the card. */
       goal: z.object({ id: splitGoalId, title: z.string().max(160) }).optional(),
     }).optional(),
+    /** Posted by the server when a PR the manager watches (`cez-manager watch add`) meets a condition. */
+    prWatch: z.object({
+      projectId: z.string(),
+      watchId: z.string(),
+      pr: z.number().int().positive(),
+      conditions: z.array(prWatchConditionSchema).min(1),
+      head: z.string(),
+      /** The watch ended with this card: the PR merged or closed. */
+      ended: z.enum(['merged', 'closed']).optional(),
+      /** On a main-chat pointer only: the goal whose chat holds the card. */
+      goal: z.object({ id: splitGoalId, title: z.string().max(160) }).optional(),
+    }).optional(),
   }),
   z.object({
     ...managerMessageBase,
@@ -1358,6 +1376,48 @@ export const managerFollowTaskResponseSchema = z.object({
   notice: z.string().optional(),
 });
 export type ManagerFollowTaskResponse = z.infer<typeof managerFollowTaskResponseSchema>;
+
+/** A manager's subscription to one pull request; it ends when the PR merges or closes. */
+export const managerPrWatchSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  pr: z.number().int().positive(),
+  conditions: z.array(prWatchConditionSchema).min(1),
+  /** The goal whose chat the wake reaches; absent: the main chat. */
+  goalId: z.string().optional(),
+  createdAt: z.string(),
+  /** The head the last read saw. */
+  head: z.string().optional(),
+  /** When GitHub was last read for it. */
+  checkedAt: z.string().optional(),
+});
+export type ManagerPrWatch = z.infer<typeof managerPrWatchSchema>;
+
+export const managerPrWatchInputSchema = z.object({
+  projectId: boundedId,
+  pr: z.number().int().positive(),
+  conditions: z.array(prWatchConditionSchema).min(1).max(PR_WATCH_CONDITIONS.length),
+  /** The goal chat the wake reaches; absent in a goal chat turn means that goal. */
+  goalId: splitGoalId.optional(),
+  noGoal: z.boolean().optional(),
+});
+export type ManagerPrWatchInput = z.infer<typeof managerPrWatchInputSchema>;
+
+export const managerPrWatchResponseSchema = z.object({
+  watch: managerPrWatchSchema,
+  /** Conditions that already hold at the current head: they will not fire for it, so act on them now. */
+  holdsNow: z.array(prWatchConditionSchema),
+  /** Set when GitHub could not be read when it was added; the watch still runs. */
+  unread: z.literal(true).optional(),
+});
+export type ManagerPrWatchResponse = z.infer<typeof managerPrWatchResponseSchema>;
+
+export const managerPrWatchListResponseSchema = z.object({ watches: z.array(managerPrWatchSchema) });
+export type ManagerPrWatchListResponse = z.infer<typeof managerPrWatchListResponseSchema>;
+
+export const managerPrWatchParamSchema = z.object({ id: managerIdSchema, watchId: z.string().min(1).max(64) });
+export const managerPrWatchRemoveResponseSchema = z.object({ removed: z.boolean() });
+export type ManagerPrWatchRemoveResponse = z.infer<typeof managerPrWatchRemoveResponseSchema>;
 
 /** `cez manager goal link|unlink`: files a task under a goal (moving it from any other) or takes it out. */
 export const managerGoalTaskInputSchema = z.object({

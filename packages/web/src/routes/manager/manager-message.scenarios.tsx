@@ -65,6 +65,16 @@ const MESSAGES: Record<string, ManagerMessage> = {
     taskNotify: { projectId: PROJECT, runId: 'run-cache', kind: 'needs-decision', goal: { id: 'goal-gadget', title: 'Faster gadget API' } },
     text: '"Choose a cache for the gadget API" needs a decision: the update is in the goal chat "Faster gadget API".',
   }),
+  prWatch: assistant('pr-watch:green', {
+    turn: 'watch',
+    prWatch: { projectId: PROJECT, watchId: 'w1', pr: 4822, conditions: ['ci-green', 'mergeable'], head: 'c0ffee00c0ffee00' },
+    text: `[[pr:${PROJECT}/4822]]\n\n**CI green, Mergeable** at head c0ffee00c0ff`,
+  }),
+  prWatchEnded: assistant('pr-watch:merged', {
+    turn: 'watch',
+    prWatch: { projectId: PROJECT, watchId: 'w2', pr: 4823, conditions: ['merged-or-closed'], head: 'facade00facade00', ended: 'merged' },
+    text: `[[pr:${PROJECT}/4823]]\n\n**Merged or closed** at head facade00faca (merged: the watch ended)`,
+  }),
   question: assistant('question', {
     text: 'Before I start the cache task I need one decision.',
     ask: {
@@ -129,6 +139,8 @@ export default defineScenarios({
     { id: 'task-report-long', label: 'Long task update, clamped', group: 'Task cards', seed, render: () => row('taskReportLong') },
     { id: 'task-notify', label: 'Task notify while running', group: 'Task cards', seed, render: () => row('taskNotify') },
     { id: 'task-notify-goal', label: 'Task notify pointing to a goal', group: 'Task cards', seed, render: () => row('taskNotifyGoal') },
+    { id: 'pr-watch', label: 'PR watch: CI green and mergeable', group: 'Task cards', seed, render: () => row('prWatch') },
+    { id: 'pr-watch-ended', label: 'PR watch ended on merge', group: 'Task cards', seed, render: () => row('prWatchEnded') },
     { id: 'watch-important', label: 'Important watch check', group: 'Task cards', seed, render: () => row('watch') },
     { id: 'question', label: 'Question card', group: 'Questions', seed, render: () => row('question') },
     { id: 'answered', label: 'Answered question', group: 'Questions', seed, render: () => row('answered') },
