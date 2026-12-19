@@ -228,17 +228,19 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
    *  a quiet fortnight keeps a history. Newest first. */
   const costHistory = (project: ProjectContext, id: string): AutomationLogRecord[] => {
     const since = new Date(Date.now() - 14 * DAY_MS).toISOString();
+    // One pass over one snapshot of the log.
     const recent: AutomationLogRecord[] = [];
-    const olderAgent: AutomationLogRecord[] = [];
+    const older: AutomationLogRecord[] = [];
     for (const row of project.automationStore.logsSince('')) {
       if (row.automationId !== id) continue;
-      if (row.ts >= since) recent.push(row);
-      else if (row.runId) olderAgent.push(row);
+      (row.ts >= since ? recent : older).push(row);
     }
-    const older = project.automationStore.logs({ automationId: id, limit: 100 }).filter((row) => row.ts < since);
-    const seen = new Set(older.map((row) => row.seq));
-    const extra = olderAgent.reverse().filter((row) => !seen.has(row.seq)).slice(0, HISTORY_SAMPLE_LIMIT);
-    return [...recent.reverse(), ...older, ...extra];
+    recent.reverse();
+    older.reverse();
+    // The newest 100 rows overall, then the newest older agent runs beyond them.
+    const kept = Math.max(0, 100 - recent.length);
+    const extra = older.slice(kept).filter((row) => row.runId).slice(0, HISTORY_SAMPLE_LIMIT);
+    return [...recent, ...older.slice(0, kept), ...extra];
   };
   // Starts awaiting their run, so a double click cannot start two converters before either is recorded.
   const starting = new Set<string>();
