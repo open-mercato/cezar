@@ -23,6 +23,7 @@ export const CONTROL_DIRECTIVES: readonly ControlDirective[] = [
   { name: 'CEZ:PR', render: 'hidden', purpose: 'Declares the task’s pull request.' },
   { name: 'CEZ:ISSUE', render: 'hidden', purpose: 'Declares the task’s issue.' },
   { name: 'CEZ:TITLE', render: 'hidden', purpose: 'Names the task once.' },
+  { name: 'CEZ:NOTIFY', render: 'hidden', purpose: 'Wakes the manager following a still-running task.' },
   { name: 'CEZ:REVIEW-RESULT', render: 'hidden', purpose: 'A review child’s result for its parent.' },
   { name: 'CEZ:REVIEW-ERROR', render: 'hidden', purpose: 'A review child’s failure for its parent.' },
   { name: 'CEZ:ROUTINE-FOLLOW-UP', render: 'note', purpose: 'A routine’s follow-up step for its goal.' },
@@ -53,7 +54,7 @@ const TURN_END = /^CEZ:(?:DONE|MONITORING|VERDICT[ \t:=]+[A-Za-z0-9][A-Za-z0-9_-
 const TRAILING_ASK_CONTROL = /^(?:CEZ:(?:DONE|MONITORING|ASK-CLOSE[ \t]+\S.*))$/;
 const ASK_PREFIX = /^CEZ:ASK[ \t]+/;
 const INLINE_END_MARKERS = ['CEZ:ASK', 'CEZ:DONE', 'CEZ:MONITORING', 'CEZ:VERDICT'];
-const LINE_MARKERS = [...INLINE_END_MARKERS, 'CEZ:ASK-CLOSE', 'CEZ:REVIEW-RESULT', 'CEZ:REVIEW-ERROR', 'CEZ:PR=', 'CEZ:ISSUE=', 'CEZ:TITLE=', 'MANAGER:IMPORTANT', 'MANAGER:QUIET'];
+const LINE_MARKERS = [...INLINE_END_MARKERS, 'CEZ:ASK-CLOSE', 'CEZ:REVIEW-RESULT', 'CEZ:REVIEW-ERROR', 'CEZ:PR=', 'CEZ:ISSUE=', 'CEZ:TITLE=', 'CEZ:NOTIFY', 'MANAGER:IMPORTANT', 'MANAGER:QUIET'];
 
 const TOKENS = /^ {0,3}(?<fence>`{3,}(?=[^`\n]*$)|~{3,})|(?<![\\`])(?<ticks>`+)|CEZ:|MANAGER:|^(?:PR_(?:NUMBER|URL)=|ISSUE_NUMBER=)/gm;
 const INLINE_SPAN = /(`+)(?!`)(?:(?!\n(?:[ \t]*\r?\n| {0,3}(?:`{3,}(?=[^`\n]*$)|~{3,})))[\s\S])*?(?<!`)\1(?!`)/my;

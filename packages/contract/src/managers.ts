@@ -912,6 +912,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
       note: z.string().max(500).optional(),
       /** Set when the run is a dispatched child: the followed root it belongs to. */
       rootRunId: z.string().optional(),
+      /** On a main-chat pointer only: the goal whose chat holds the card. */
+      goal: z.object({ id: splitGoalId, title: z.string().max(160) }).optional(),
     }).optional(),
   }),
   z.object({

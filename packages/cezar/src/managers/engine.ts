@@ -3666,7 +3666,8 @@ export class ManagerEngine {
     const state = `${TASK_NOTIFY_LINE[input.kind]}${subject ? `: ${subject}` : ''}${note ? ` — ${note}` : ''}`;
     const text = `${card}\n\n**${state}** (still running)`;
     const important = input.kind === 'needs-decision';
-    const headline = important ? `${title}: ${TASK_NOTIFY_LINE[input.kind].toLowerCase()}${note ? ` (${note})` : ''}`.slice(0, HEADLINE_LIMIT) : undefined;
+    // The task's note stays on the card: a headline reaches the OS verbatim and notes reach prompts unfenced.
+    const headline = important ? `${title}: ${TASK_NOTIFY_LINE[input.kind].toLowerCase()}`.slice(0, HEADLINE_LIMIT) : undefined;
     const taskNotify = {
       projectId, runId: run.id, kind: input.kind,
       ...(input.pr !== undefined ? { pr: input.pr } : {}), ...(input.head ? { head: input.head } : {}), ...(input.note ? { note: input.note } : {}),
@@ -3677,7 +3678,19 @@ export class ManagerEngine {
         id: messageId, seq: this.deps.goalsStore.nextSeq(id, goal.id), at: this.iso(), kind: 'assistant', turn: 'watch', text,
         streaming: false, commands: [], taskNotify, ...(headline ? { important: true, headline } : {}),
       }, true);
-      this.emitChange(id);
+      // As `postTaskEvent`: only the main chat raises the OS and phone alert, so an important notify points there.
+      if (headline) {
+        this.postDirect(id, {
+          messageId,
+          turn: 'watch',
+          text: `"${title}" ${TASK_NOTIFY_LINE[input.kind].toLowerCase()}: the update is in the goal chat "${goal.title}".`,
+          headline,
+          fields: { taskNotify: { ...taskNotify, goal: { id: goal.id, title: goal.title.slice(0, 160) } } },
+          attentionKeys: [],
+        });
+      } else {
+        this.emitChange(id);
+      }
     } else {
       this.postDirect(id, { messageId, turn: 'watch', text, ...(headline ? { headline } : {}), fields: { taskNotify }, attentionKeys: [] });
     }
@@ -3685,7 +3698,8 @@ export class ManagerEngine {
     const stale = input.head && input.pr !== undefined
       ? ` Before acting, check PR #${input.pr}'s head is still ${input.head}: if it moved, the report is stale.`
       : '';
-    const line = `${card} "${title}"${under} is still running and notified: ${input.kind}${subject ? ` for ${subject}` : ''}.${note ? ` Its note: ${note}` : ''}${stale}`;
+    // cezar's own words; the task's note joins only the queued follow-up, behind the fence (`FINAL_MESSAGE_MARK`).
+    const line = `${card} "${title}"${under} is still running and notified: ${input.kind}${subject ? ` for ${subject}` : ''}.${stale}${note ? ' It left a note on the card.' : ''}`;
     if (manager.followUp === false || this.inactive(id)) {
       this.addNote(id, `Task notify, posted to the chat by cezar: ${line}`);
       return;
@@ -3699,7 +3713,7 @@ export class ManagerEngine {
     store.updateState(id, (current) => ({
       ...current,
       follows: current.follows[follow] ? { ...current.follows, [follow]: { ...current.follows[follow], notifyTurns: [...recent, this.iso()] } } : current.follows,
-      followups: [...current.followups.filter((entry) => entry.ledger !== ledger), { ledger, line, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
+      followups: [...current.followups.filter((entry) => entry.ledger !== ledger), { ledger, line: note ? `${line}${FINAL_MESSAGE_MARK}${note}` : line, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
     }));
     this.scheduleFollowup(id);
   }
