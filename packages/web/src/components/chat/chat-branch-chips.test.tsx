@@ -6,7 +6,7 @@ import type { GoalTaskEntry } from '@open-mercato/cezar-api-client'
 
 import { GoalBranchList } from '@/routes/new-view/goal/goal-branch-list'
 
-import { BranchChipsContext, branchChipIndex, branchChipLabel, branchChipState, ChatBranchChips } from './chat-branch-chips'
+import { BranchChipsContext, branchChipIndex, branchChipLabel, branchChipState, ChatBranchChips, chipPrs } from './chat-branch-chips'
 
 afterEach(cleanup)
 
@@ -70,6 +70,24 @@ describe('branchChipIndex (R1)', () => {
     expect(branchChipState(pr, { status: 'merged' })).toMatchObject({ word: 'Merged', tone: 'merged' })
     expect(branchChipState(pr, { status: 'closed' }).word).toBe('Closed')
     expect(branchChipState(pr, { conflicting: true }).word).toBe('Conflicts')
+  })
+
+  it('a task continued after its PR merged reads Working, and its hover names every PR', () => {
+    const [chip] = branchChipIndex([task('a', { branch: 'cez/a', hasBranchChanges: true, prNumber: 4, prStatus: 'merged', fromMessageIds: ['m1'] })], scope).get('m1')!
+    expect(branchChipState(chip!, { status: 'merged' })).toMatchObject({ word: 'Working', tone: 'working' })
+    expect(chipPrs({ prNumber: 6, prStatus: 'ready', earlierPrs: [{ number: 4, status: 'merged' }] })).toEqual(['#6 ready', '#4 merged'])
+    expect(chipPrs({ prNumber: 6 })).toEqual([])
+  })
+
+  it('a wait from before the merge reads Merged; a wait that starts after it reads Needs you (the panel rule)', () => {
+    const waiting: Partial<GoalTaskEntry> = { branch: 'cez/a', hasBranchChanges: true, status: 'review', taskState: 'waiting_on_you', prNumber: 4, prStatus: 'merged', fromMessageIds: ['m1'] }
+    const chipOf = (extra: Partial<GoalTaskEntry>) => branchChipIndex([task('a', { ...waiting, ...extra })], scope).get('m1')![0]!
+    expect(branchChipState(chipOf({ finishedAt: at(5), prEndedAt: at(6) }), { status: 'merged' }).word).toBe('Merged')
+    expect(branchChipState(chipOf({ finishedAt: at(5) }), { status: 'merged' }).word).toBe('Merged')
+    expect(branchChipState(chipOf({ finishedAt: at(8), prEndedAt: at(6) }), { status: 'merged' }).word).toBe('Needs you')
+    // A plain `waiting` park has no finishedAt: its waitingSince dates it, as on the server.
+    expect(branchChipState(chipOf({ status: 'waiting', waitingSince: at(8), prEndedAt: at(6) }), { status: 'merged' }).word).toBe('Needs you')
+    expect(branchChipState(chipOf({ status: 'waiting', waitingSince: at(5), prEndedAt: at(6) }), { status: 'merged' }).word).toBe('Merged')
   })
 
   it('several branches from one message: one chip each; tasks sharing a branch make one', () => {

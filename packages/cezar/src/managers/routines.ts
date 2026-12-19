@@ -45,7 +45,7 @@ import { jobIsScheduled, scheduledJobBase, scheduledJobDueAt } from './job-sched
 import type { RunRecord } from '../runs/store.ts';
 import { taskOutcome as runTaskOutcome } from './run-can-implement.ts';
 import type { GoalRoutineProjection, GoalRoutineTask } from './goal-routine-checklist.ts';
-import { goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
+import { goalRunBranch, goalRunTaskState, goalTaskEarlierPrs, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
 import type { GoalsStore } from './goals-store.ts';
 import { openGoalDecisions, projectGoalAttention } from './goal-attention.ts';
 
@@ -944,6 +944,7 @@ export function resolveGoalTasks(
     const previewReady = 'previewReady' in ref ? ref.previewReady : undefined;
     const handedBack = 'handedBack' in ref ? ref.handedBack : undefined;
     const landedAt = taskWorkLandedAt(run, source, runs);
+    const earlierPrs = pr && !leadRunId ? goalTaskEarlierPrs(run, pr, source, runs) : [];
     entries.push({
       projectId: ref.projectId,
       runId: ref.runId,
@@ -965,12 +966,14 @@ export function resolveGoalTasks(
       ...(pr?.endedAt ? { prEndedAt: pr.endedAt } : {}),
       ...(pr?.title ? { prTitle: pr.title } : {}),
       ...(pr?.basePr ? { prBase: pr.basePr } : {}),
+      ...(earlierPrs.length ? { earlierPrs } : {}),
       ...(taskOutcome ? { taskOutcome } : {}),
       lastActivityAt: lastActivityAt(run),
       createdAt: run.createdAt,
       ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
       ...(run.idleClosedAt !== undefined ? { idleClosedAt: run.idleClosedAt } : {}),
       ...(run.awaitingAnswerSince !== undefined ? { awaitingAnswerSince: run.awaitingAnswerSince } : {}),
+      ...(run.waitingSince !== undefined ? { waitingSince: run.waitingSince } : {}),
       ...(run.status === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
       ...(run.costUsd !== undefined ? { costUsd: run.costUsd } : {}),
       ...(leadRunId ? { leadRunId } : {}),

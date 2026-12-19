@@ -397,6 +397,13 @@ export const goalTaskEntrySchema = z.object({
   prTitle: z.string().optional(),
   /** The unique open PR whose head is this PR's base ref, verified in the same repository. */
   prBase: z.object({ number: z.number().int().positive(), url: z.string().url() }).optional(),
+  /** The task's other own PRs, newest first: a task continued after its PR merged keeps it here. */
+  earlierPrs: z.array(z.object({
+    number: z.number().int().positive(),
+    url: z.string().optional(),
+    status: referenceStatusSchema.optional(),
+    title: z.string().optional(),
+  })).optional(),
   /** A short task objective for branch rows when the PR title is unavailable. */
   taskOutcome: z.string().optional(),
   lastActivityAt: z.string(),
@@ -404,6 +411,8 @@ export const goalTaskEntrySchema = z.object({
   finishedAt: z.string().optional(),
   idleClosedAt: z.string().optional(),
   awaitingAnswerSince: z.string().optional(),
+  /** When the run's current wait began; dates a wait against its PR's end (`liveAfterPrEnd`). */
+  waitingSince: z.string().optional(),
   /** Why a queued task has not started yet; only while `status` is `queued`. */
   queueWaitReason: queueWaitReasonSchema.optional(),
   costUsd: z.number().optional(),

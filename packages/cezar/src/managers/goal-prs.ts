@@ -188,6 +188,22 @@ export function goalTaskPr(run: RunRecord, source?: GoalProjectPrs): GoalRunPr |
   return owned.find((pr) => pr.status !== 'closed') ?? refs.find((pr) => pr.status !== 'closed') ?? owned[0] ?? refs[0];
 }
 
+/**
+ * The task's own PRs other than `current`, newest first: a task continued after its PR merged opens
+ * a second one, and the first must stay visible as merged rather than vanish behind it.
+ */
+export function goalTaskEarlierPrs(
+  run: RunRecord, current: GoalRunPr, source?: GoalProjectPrs, runs?: ReadonlyMap<string, RunRecord>,
+): Array<{ number: number; url?: string; status?: ReferenceStatus; title?: string }> {
+  const at = (number: number) => run.prRefs?.find((ref) => ref.number === number)?.at ?? '';
+  return ownedGoalPrs(run, source, runs)
+    .filter((pr) => pr.number !== current.number)
+    .sort((a, b) => at(b.number).localeCompare(at(a.number)) || b.number - a.number)
+    .map((pr) => ({
+      number: pr.number, ...(pr.url ? { url: pr.url } : {}), ...(pr.status ? { status: pr.status } : {}), ...(pr.title ? { title: pr.title } : {}),
+    }));
+}
+
 /** Top-level legacy tasks may have a marker in place of a saved PR URL. Children inherit instead. */
 export function goalItemRunPrs(run: RunRecord, source?: GoalProjectPrs, runs?: ReadonlyMap<string, RunRecord>): GoalRunPr[] {
   const owned = ownedGoalPrs(run, source, runs);
