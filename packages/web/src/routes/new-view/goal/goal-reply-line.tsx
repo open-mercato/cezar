@@ -225,7 +225,7 @@ function MergeButtons({ decision, task, tasks, managerId, onDecide, skip }: { de
         {busy === 'approve' ? <p role="status" data-slot="goal-merge-running" className="basis-full text-meta text-muted-foreground max-md:-mt-1 max-md:text-center md:order-last">Merging on GitHub as you…</p>
           : error ? <p role="alert" data-slot="goal-merge-error" className="basis-full break-words text-label text-danger max-md:-mt-1 max-md:text-center md:order-last">Not merged: {error}</p>
             : rejectFailed ? <p role="alert" data-slot="goal-merge-reject-error" className="basis-full break-words text-label text-danger max-md:-mt-1 max-md:text-center md:order-last">Couldn’t close the card: {rejectFailed}</p> : null}
-        <div data-slot="goal-merge-secondary" className="flex basis-full gap-2 md:contents max-md:*:h-10 max-md:*:flex-1 max-md:*:border max-md:*:border-border">
+        <div data-slot="goal-merge-secondary" className="flex basis-full gap-2 md:contents max-md:*:h-10 pointer-coarse:max-md:*:h-11 max-md:*:flex-1 max-md:*:border max-md:*:border-border">
           <Button size="sm" variant="outline" disabled={Boolean(busy)} data-slot="goal-merge-reject" onClick={() => decide('reject')}>Don’t merge</Button>
           {task?.prUrl ? (
             <Button size="sm" variant="ghost" asChild>

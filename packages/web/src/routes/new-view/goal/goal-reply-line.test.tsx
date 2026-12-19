@@ -801,6 +801,13 @@ describe('merge proposal card (#2616 item-168879)', () => {
     expect(document.querySelector('[data-slot="goal-reply-question"]')?.textContent).toBe('Merge “Fix overflow”?')
   })
 
+  it('gives the phone row of quieter choices one even height, touch size on a touch screen', () => {
+    renderLine(merge)
+    // Skip carries its own pointer-coarse:min-h-11, so the row lifts its siblings to match on touch.
+    const row = document.querySelector('[data-slot="goal-merge-secondary"]')!.className.split(/\s+/)
+    expect(row).toEqual(expect.arrayContaining(['max-md:*:h-10', 'pointer-coarse:max-md:*:h-11', 'max-md:*:flex-1']))
+  })
+
   it('wraps the merge question so a phone does not clip it', () => {
     renderLine(merge)
     const question = document.querySelector('[data-slot="goal-reply-question"]') as HTMLElement
