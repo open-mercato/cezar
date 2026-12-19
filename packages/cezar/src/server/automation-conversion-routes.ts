@@ -1,5 +1,7 @@
 import { Hono } from 'hono';
 import {
+  isValidTimeZone,
+  scheduleTimingIssue,
   automationConversionProposalInputSchema,
   automationConvertStartInputSchema,
   automationProposalApplyInputSchema,
@@ -43,6 +45,26 @@ export interface AutomationConversionRouteDeps {
   onAutomationChanged: (project: ProjectContext, automationId: string, revision: number) => void;
   otherProject?: (projectId: string) => Promise<ProjectContext | undefined>;
   resumeManagerJob?: (managerId: string, jobId: string) => Promise<void>;
+}
+
+/** A proposed schedule must be one the editor would save, and only a script may own it: a trim
+ *  or keep that moved the trigger would take effect without the script approval pause. */
+export function proposalScheduleIssue(
+  proposal: Pick<AutomationConversionProposal, 'choice' | 'change'>,
+  automation: AutomationDefinition,
+  machineZone: string,
+): string | null {
+  const change = proposal.change;
+  if (change?.timeZone !== undefined && !isValidTimeZone(change.timeZone)) {
+    return `change.timeZone "${change.timeZone}" is not a known IANA time zone.`;
+  }
+  if (!change?.schedules?.length) return null;
+  if (proposal.choice !== 'script' && proposal.choice !== 'gate') {
+    return 'change.schedules is only accepted with a script or gate proposal.';
+  }
+  const zone = change.timeZone ?? (isValidTimeZone(automation.timeZone) ? automation.timeZone : machineZone);
+  const timing = scheduleTimingIssue({ schedules: change.schedules }, zone);
+  return timing ? `change.schedules: ${timing}` : null;
 }
 
 const TRIGGER_KEYS = ['events', 'intervalSeconds', 'filters', 'trackerTrigger', 'schedule', 'schedules', 'timeZone'] as const;
@@ -309,6 +331,8 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       if (body.baseRevision !== automation.revision) {
         return c.json({ error: 'The routine changed since the converter started. Refresh the proposal.' }, 409);
       }
+      const scheduleIssue = proposalScheduleIssue(body, automation, deps.timeZone());
+      if (scheduleIssue) return c.json({ error: scheduleIssue }, 400);
       if (automation.kind !== 'schedule' && !body.change?.schedules?.length && (body.choice === 'script' || body.choice === 'gate' || body.change?.prepare)) {
         return c.json({ error: 'A script on a GitHub or tracker poll needs change.schedules: the routine moves onto a schedule whose script finds the items.' }, 400);
       }
@@ -395,6 +419,9 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       if (isScriptChange && !proposal.change?.prepare) {
         return c.json({ error: 'The proposal does not include a prepare script.' }, 400);
       }
+      // Re-checked here: a stored proposal predates any rule change, and the zone can differ now.
+      const applyScheduleIssue = proposalScheduleIssue(proposal, automation, deps.timeZone());
+      if (applyScheduleIssue) return c.json({ error: applyScheduleIssue }, 400);
       const toSchedules = proposal.change?.schedules?.length ? proposal.change.schedules : undefined;
       if (isScriptChange && automation.kind !== 'schedule' && !toSchedules) {
         return c.json({ error: 'A script on a GitHub or tracker poll needs a schedule to move onto.' }, 400);

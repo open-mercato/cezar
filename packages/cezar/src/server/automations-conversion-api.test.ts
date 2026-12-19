@@ -280,6 +280,38 @@ describe('automation API — conversion to script', () => {
     expect(automations.logs({ automationId: poll.id, result: 'baseline' }).length).toBeGreaterThan(0);
   });
 
+  it('refuses a proposed schedule that runs too often, an unknown time zone, or a trim that moves the trigger', async () => {
+    const server = app();
+    const created = await create(server);
+    const withChange = (change: Record<string, unknown>, choice = 'gate') => sampleProposal(created.id, created.revision, {
+      choice,
+      change: { prepare: { run: 'echo "advisory"', output: 'text', agentWhen: 'always' }, prompt: 'Fix these advisories.', ...change },
+    });
+    const put = (body: unknown) => apiRequest(server, `/api/v1/automations/${created.id}/proposal`, json(body, 'PUT'));
+
+    const everyMinute = await put(withChange({ schedules: [{ type: 'cron', expr: '* * * * *' }] }));
+    expect(everyMinute.status).toBe(400);
+    expect(((await everyMinute.json()) as any).error).toMatch(/^change\.schedules: /);
+
+    const badZone = await put(withChange({ schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }], timeZone: 'Mars/Olympus_Mons' }));
+    expect(badZone.status).toBe(400);
+    expect(((await badZone.json()) as any).error).toMatch(/not a known IANA time zone/);
+
+    const trimMove = await put(sampleProposal(created.id, created.revision, { choice: 'trim', change: { prompt: 'Shorter.', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] } }));
+    expect(trimMove.status).toBe(400);
+
+    expect((await put(withChange({ schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }], timeZone: 'Europe/Warsaw' }))).status).toBe(200);
+
+    // Apply re-checks a stored proposal: one written past the route (an older cezar) is refused.
+    const convStore = new AutomationConversionStore(join(root, '.ai/cezar'));
+    const stored = convStore.getProposal(created.id)!;
+    convStore.setProposal({ ...stored, change: { ...stored.change, schedules: [{ type: 'cron', expr: '*/2 * * * *' }] } });
+    const apply = await apiRequest(server, `/api/v1/automations/${created.id}/proposal/apply`, json({}));
+    expect(apply.status).toBe(400);
+    convStore.setProposal({ ...stored, change: { ...stored.change, timeZone: 'Nowhere/Invalid' } });
+    expect((await apiRequest(server, `/api/v1/automations/${created.id}/proposal/apply`, json({}))).status).toBe(400);
+  });
+
   it('passes CEZ_REPLAY=1 and occurrenceAt on /automations/prepare/try when replay is true', async () => {
     const server = app();
     const res = await apiRequest(
