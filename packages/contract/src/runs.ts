@@ -337,6 +337,8 @@ export const runRecordSchema = z.object({
   /** Autonomous mode (#autonomous): the run never parks at `waiting` or the terminal `review`
    *  gate. Absent = falsy = not autonomous. */
   autonomous: z.boolean().optional(),
+  /** Autonomy was switched off mid-run: the agent's next prompt says so once. */
+  autonomyOffNotice: z.boolean().optional(),
   /** Launch-time cezar child-creation grant. Absent on old runs; ordinary tasks stay default-on. */
   dispatchAuthorized: z.boolean().optional(),
   /**
@@ -1703,5 +1705,7 @@ export type SwitchRunAgentResponse = z.infer<typeof switchRunAgentResponseSchema
 export const patchRunInputSchema = z.object({
   title: z.string().trim().min(1).max(300).optional(),
   task: z.string().trim().min(1).max(100_000).optional(),
+  /** Applies from the next turn end; 409 on a dispatched subtask. */
+  autonomous: z.boolean().optional(),
 });
 export type PatchRunInput = z.input<typeof patchRunInputSchema>;

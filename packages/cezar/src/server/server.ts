@@ -1294,6 +1294,7 @@ const uiStateSchema = z
 const patchRunSchema = z.object({
   title: z.string().trim().min(1).max(300).optional(),
   task: z.string().trim().min(1).max(100_000).optional(),
+  autonomous: z.boolean().optional(),
 });
 
 // `POST /runs/:id/pr`: `draft` defaults to true — a bodyless POST still opens the draft PR every
@@ -6805,6 +6806,10 @@ export function createAppParts(deps: ServerDeps) {
       const id = c.req.param('id');
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       const parsed = { data: c.req.valid('json') };
+      // Refused before any write; applied after the prompt edit, which can refuse too.
+      if (parsed.data.autonomous !== undefined && store.getRun(id)?.dispatch?.parentRunId) {
+        return c.json({ error: 'a dispatched subtask always runs autonomously' }, 409);
+      }
       // The prompt is editable only while the run is still queued (#472). Checked
       // BEFORE the title write so a rejected PATCH is a no-op rather than a partial
       // one. `title` itself keeps working on any status — no regression to #389.
@@ -6822,6 +6827,7 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: 'run already started' }, 409);
         }
       }
+      if (parsed.data.autonomous !== undefined) manager.setAutonomous(id, parsed.data.autonomous);
       if (parsed.data.title !== undefined) {
         // titleOrigin 'user' permanently stops the namer's live updates for this run
         // (spec 2026-07-17-task-auto-naming).

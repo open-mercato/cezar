@@ -289,6 +289,8 @@ export const runRecordSchema = z.object({
    *  group-pick winner-park read it). Additive-safe: absent = falsy = not
    *  autonomous. Set at creation from `WorkflowInput.autonomous`. */
   autonomous: z.boolean().optional(),
+  /** Autonomy was switched off mid-run: the agent's next prompt says so once. */
+  autonomyOffNotice: z.boolean().optional(),
   /** Optional provenance for tasks launched by a project GitHub automation. */
   automation: z
     .object({

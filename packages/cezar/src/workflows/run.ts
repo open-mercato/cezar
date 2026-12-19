@@ -6868,6 +6868,46 @@ export class RunManager {
     return true;
   }
 
+  /** Switches autonomy on a started task; it applies from the next turn end. A dispatched
+   *  subtask is refused: its parent waits for its report. */
+  setAutonomous(runId: string, autonomous: boolean): boolean {
+    const run = this.store.getRun(runId);
+    if (!run || run.dispatch?.parentRunId) return false;
+    const state = this.active.get(runId);
+    if (state) state.autonomous = autonomous;
+    if ((run.autonomous === true) === autonomous) return true;
+    if (state && autonomous) {
+      // A human switching it on is attention: fresh nudge allowances.
+      state.autoContinues = 0;
+      state.emptyTurnStreak = 0;
+      state.consecutiveOverriddenAsks = 0;
+      state.lastOverriddenAsk = undefined;
+    }
+    const agentStarted = run.steps.some((step) => step.sessionId !== undefined);
+    this.store.updateRun(runId, { autonomous, autonomyOffNotice: !autonomous && agentStarted ? true : undefined });
+    this.store.appendEvent(runId, {
+      type: 'note',
+      message: autonomous
+        ? 'autonomous mode on — applies from the next turn end; a waiting task needs a message to continue'
+        : 'autonomous mode off — the task stops for you after its current turn',
+    });
+    return true;
+  }
+
+  private autonomyOffNote(runId: string, state: ActiveRun): string | null {
+    if (!this.store.getRun(runId)?.autonomyOffNotice) return null;
+    const landing = state.autoLand
+      ? `\n\n${landingPromptPart(state.autoLand.baseLabel, state.autoLand.checks, false)}`
+      : '';
+    return `[cezar] The user switched autonomous mode off. This replaces any earlier instruction to proceed without asking: when you need a decision or confirmation, ask and wait.${landing}`;
+  }
+
+  private takeAutonomyOffNote(runId: string, state: ActiveRun): string | null {
+    const note = this.autonomyOffNote(runId, state);
+    if (note) this.store.updateRun(runId, { autonomyOffNotice: undefined });
+    return note;
+  }
+
   /**
    * Buffer a message that arrived in the gap between dequeue and session-open
    * (#472). `pump()` has already folded the stack and `execute()` is spawning the
@@ -7099,9 +7139,12 @@ export class RunManager {
     const withAsks = asksBlock ? [...withAttachments, { type: 'text' as const, text: asksBlock }] : withAttachments;
     // Leftovers the idle stop took while the session rested: the agent restarts what it needs.
     const stopped = this.store.getRun(runId)?.stoppedProcesses;
-    const deliverable = stopped ? [...withAsks, { type: 'text' as const, text: stoppedProcessesNote(stopped.processes) }] : withAsks;
+    const withStopped = stopped ? [...withAsks, { type: 'text' as const, text: stoppedProcessesNote(stopped.processes) }] : withAsks;
+    const autonomyNote = userAuthored ? this.autonomyOffNote(runId, state) : null;
+    const deliverable = autonomyNote ? [...withStopped, { type: 'text' as const, text: autonomyNote }] : withStopped;
     const delivered = state.session.sendMessage(deliverable);
     if (delivered) {
+      if (autonomyNote) this.store.updateRun(runId, { autonomyOffNotice: undefined });
       if (stopped) this.store.updateRun(runId, { stoppedProcesses: undefined });
       if (prepared?.skills?.missingShared.length) {
         this.store.appendEvent(runId, missingSharedSkillsEvent(state.currentStepId, prepared.skills.missingShared));
@@ -7886,7 +7929,7 @@ export class RunManager {
       cancelled: false,
       interrupt: () => undefined,
       cwd,
-      autonomous: record?.autonomous === true,
+      autonomous: this.store.getRun(runId)?.autonomous === true,
       autoContinues: 0,
       supervisedContinues: 0,
       emptyTurnStreak: 0,
@@ -8468,7 +8511,8 @@ export class RunManager {
     const askNotes = this.store.takeAskNotes(runId);
     const asksBlock = openAsksBlock(this.store.getRun(runId)?.asks);
     const stoppedNote = this.takeStoppedProcessesNote(runId);
-    const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock, stoppedNote].filter((block): block is string => Boolean(block));
+    const autonomyNote = this.takeAutonomyOffNote(runId, state);
+    const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock, stoppedNote, autonomyNote].filter((block): block is string => Boolean(block));
     // A fresh read must not be anchored on earlier verdicts, the handoff's included (#2513).
     const freshPrompt = freshContext ? `${FRESH_CONTEXT_NOTE}\n\n${expandedPrompt}` : expandedPrompt;
     const openingPrompt = treeBlocks.length ? `${treeBlocks.join('\n\n')}\n\n---\n\n${freshPrompt}` : freshPrompt;
@@ -8678,7 +8722,7 @@ export class RunManager {
       cancelled: false,
       interrupt: () => undefined,
       cwd: this.repoRoot,
-      autonomous: input.autonomous === true,
+      autonomous: (original ? original.autonomous : input.autonomous) === true,
       autoContinues: 0,
       supervisedContinues: 0,
       emptyTurnStreak: 0,
@@ -10757,7 +10801,8 @@ export class RunManager {
     const askNotes = this.store.takeAskNotes(runId);
     const asksBlock = openAsksBlock(this.store.getRun(runId)?.asks);
     const stoppedNote = this.takeStoppedProcessesNote(runId);
-    const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock, stoppedNote].filter((block): block is string => Boolean(block));
+    const autonomyNote = this.takeAutonomyOffNote(runId, state);
+    const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock, stoppedNote, autonomyNote].filter((block): block is string => Boolean(block));
     if (treeBlocks.length) userPrompt = `${treeBlocks.join('\n\n')}\n\n---\n\n${userPrompt}`;
     if (checkFailure) {
       userPrompt += `\n\nA verification command failed after the previous attempt. Fix the cause.\n\n${checkFailure}`;
