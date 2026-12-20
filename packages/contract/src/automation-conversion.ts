@@ -151,6 +151,9 @@ export const automationConversionRecordSchema = z.object({
   choice: automationConversionChoiceSchema,
   proposalRunId: z.string(),
   revertedAt: z.string().optional(),
+  /** A later conversion of a routine that replaced a manager job: that job, kept for the Cost comparison.
+   *  Not in `previous`, so reverting the later conversion leaves the job paused. */
+  replacesJob: z.object({ managerId: z.string(), jobId: z.string() }).optional(),
 });
 export type AutomationConversionRecord = z.infer<typeof automationConversionRecordSchema>;
 export interface StoredAutomationConversionRecord extends AutomationConversionRecord {}
@@ -267,6 +270,8 @@ export const automationProposalResponseSchema = z.object({
     replacedBy: z.object({ projectId: z.string(), automationId: z.string() }).optional(),
     /** With `replacedBy`: `cost` is the job's agent-version cost as of the conversion, frozen then. */
     costAsOf: z.string().optional(),
+    /** With `costAsOf`: part of that frozen cost is unknown (turns recorded before turns kept tokens). */
+    costEstimated: z.literal(true).optional(),
   }).optional(),
   /** A routine that replaced a manager job: that job's agent-version cost per run, for comparison. */
   replacedJob: z.object({

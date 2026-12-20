@@ -1006,6 +1006,17 @@ describe('automation API — conversion to script', () => {
     // The routine that replaced it compares against that per-run figure.
     const routineCard = (await (await apiRequest(server, `/api/v1/automations/${replacement.id}/proposal`)).json()) as AutomationProposalResponse;
     expect(routineCard.replacedJob).toEqual({ managerId: 'm1', jobId: 'j1', tokensPerRun: 100_000 });
+    // A later trim of that routine keeps the comparison; reverting the trim keeps it too, and the job stays paused.
+    const routineBase = `/api/v1/automations/${replacement.id}`;
+    const routineRev = () => apiRequest(server, routineBase).then(async (res) => ((await res.json()) as { automation: { revision: number } }).automation.revision);
+    expect((await apiRequest(server, `${routineBase}/proposal`, json(sampleProposal(replacement.id, await routineRev(), { choice: 'trim', change: { prompt: 'Summarise in one line.' } }), 'PUT'))).status).toBe(200);
+    expect((await apiRequest(server, `${routineBase}/proposal/apply`, json({}))).status).toBe(200);
+    const trimmed = (await (await apiRequest(server, `${routineBase}/proposal`)).json()) as AutomationProposalResponse;
+    expect(trimmed.conversion?.choice).toBe('trim');
+    expect(trimmed.replacedJob).toEqual({ managerId: 'm1', jobId: 'j1', tokensPerRun: 100_000 });
+    expect((await apiRequest(server, `${routineBase}/revert`, json({}))).status).toBe(200);
+    expect(managers.get('m1')?.jobs[0]?.enabled).toBe(false);
+    expect(((await (await apiRequest(server, `${routineBase}/proposal`)).json()) as AutomationProposalResponse).replacedJob?.tokensPerRun).toBe(100_000);
 
     const reverted = await apiRequest(server, `${base}/revert`, json({}));
     expect(reverted.status).toBe(200);
@@ -1014,6 +1025,9 @@ describe('automation API — conversion to script', () => {
     expect(back.conversion?.revertedAt).toBeTruthy();
     expect(back.job?.replacedBy).toBeUndefined();
     expect(back.job?.costAsOf).toBeUndefined();
+    // Reverted, the routine no longer stands in for the job: no comparison line.
+    const afterRevert = (await (await apiRequest(server, `/api/v1/automations/${replacement.id}/proposal`)).json()) as AutomationProposalResponse;
+    expect(afterRevert.replacedJob).toBeUndefined();
 
     // A trim rewrites the job's own prompt, and its revert restores it.
     await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, jobRev(), { choice: 'trim', change: { prompt: 'List new releases in one line each.' } }), 'PUT'));

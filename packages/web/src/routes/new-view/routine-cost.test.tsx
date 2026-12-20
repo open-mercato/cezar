@@ -933,7 +933,8 @@ describe('RoutineCostSection for a manager job', () => {
         workspaceId="mgr-1"
         canEditScripts
         currentPrompt="Review open PRs."
-        routine={jobRoutine({ status: 'applied', hostProjectId: 'proj-1', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        // The live window's flag is not the frozen figures' own: no "about" from it.
+        routine={jobRoutine({ status: 'applied', hostProjectId: 'proj-1', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null, estimated: true })}
         initialData={jobData({
           cost: baseCost({ tokensThisWeek: 8_400_000, tokensPerRun: 1_200_000, nothingShare: 40 }),
           conversion: { previous: { prompt: 'Review open PRs.' }, appliedAt: '2026-12-01T00:00:00.000Z', appliedRevision: 1, choice: 'gate', proposalRunId: 'conv-1' },
@@ -946,7 +947,24 @@ describe('RoutineCostSection for a manager job', () => {
     expect(before.textContent).toContain('8.4 M')
     expect(before.textContent).toContain('1.2 M')
     expect(before.textContent).toContain('40 %')
+    expect(before.textContent).not.toContain('about')
     expect(screen.getByText(/A scheduled routine under the same goal does this job now/)).toBeTruthy()
+  })
+
+  it('says “about” on the frozen figures when the server’s cost as of the conversion is estimated', () => {
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'applied', hostProjectId: 'proj-1', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({
+          conversion: { previous: { prompt: 'Review open PRs.' }, appliedAt: '2026-12-01T00:00:00.000Z', appliedRevision: 1, choice: 'gate', proposalRunId: 'conv-1' },
+          job: { managerId: 'mgr-1', jobId: 'job-1', goalId: 'goal-1', replacedBy: { projectId: 'proj-1', automationId: 'auto-9' }, costAsOf: '2026-12-01T00:00:00.000Z', costEstimated: true },
+        })}
+      />,
+    )
+    expect(document.querySelector('[data-slot="routine-cost-before"]')?.textContent).toContain('about 1.2 M')
   })
 
   it('highlights the replaced job when Optimize usage is asked for, instead of a confirm it cannot draw', () => {

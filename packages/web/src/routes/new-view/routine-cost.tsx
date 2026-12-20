@@ -1090,6 +1090,8 @@ export function RoutineCostSection({
   const busy = startMutation.isPending || applyMutation.isPending || discardMutation.isPending || revertMutation.isPending
   const about = isJob && routine.conversion?.estimated ? 'about ' : ''
   const replacedBy = data.job?.replacedBy
+  // The frozen figures carry their own flag, computed as of the conversion, not the live window's.
+  const frozenAbout = data.job?.costEstimated ? 'about ' : ''
   const confirmBox = confirmStart ? (
     <div data-slot="routine-cost-confirm" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs">
       <span className="flex-1 text-muted-foreground">
@@ -1176,8 +1178,8 @@ export function RoutineCostSection({
             Before the conversion, as an agent{data.job?.costAsOf ? ` (until ${shortDate(data.job.costAsOf)})` : ''}
           </span>
           <div className="flex flex-wrap gap-6">
-            <CostStat label="Tokens its last week" value={`${about}${formatTokensK(cost.tokensThisWeek)}`} />
-            <CostStat label="Per run" value={`${about}${formatTokensK(cost.tokensPerRun)}`} />
+            <CostStat label="Tokens its last week" value={`${frozenAbout}${formatTokensK(cost.tokensThisWeek)}`} />
+            <CostStat label="Per run" value={`${frozenAbout}${formatTokensK(cost.tokensPerRun)}`} />
             {cost.nothingShare !== null && cost.nothingShare > 0 ? <CostStat label="Found nothing to do" value={`${cost.nothingShare} %`} /> : null}
           </div>
         </div>
