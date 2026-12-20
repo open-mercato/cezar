@@ -83,14 +83,19 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
   const items: ForYouItem[] = [];
   const asked = new Set<string>();
   let retrying = 0;
+  const retryingIn = new Map<string, number>();
+  const retry = (workspaceId: string | undefined) => {
+    retrying += 1;
+    if (workspaceId) retryingIn.set(workspaceId, (retryingIn.get(workspaceId) ?? 0) + 1);
+  };
   for (const item of input.attention.items) {
     const at = item.projectId && item.runId ? placed.get(runKey(item.projectId, item.runId)) : undefined;
-    if (item.kind === 'failed' && !item.settled && item.failureCall?.call === 'retrying') retrying += 1;
+    if (item.kind === 'failed' && !item.settled && item.failureCall?.call === 'retrying') retry(at?.entry.workspace.id ?? item.managerId);
     const kind = attentionKind(item);
     if (!kind) continue;
     // A failure the user handed back is the manager's until the run fails again.
     if (kind === 'failed' && at && at.task.handedBack && Date.parse(at.task.handedBack.at) >= Date.parse(item.since)) {
-      retrying += 1;
+      retry(at.entry.workspace.id);
       continue;
     }
     const entry = at?.entry ?? goalOf(item.managerId, item.goalId);
@@ -119,7 +124,7 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
       const source = lastOf(task.fromMessageIds);
       const base = { ...place(entry), ...(source ? { source: { messageId: source } } : {}), task: taskRef(task) };
       if (task.previewReady) {
-        if (task.previewReady.restartRequestedAt) retrying += 1;
+        if (task.previewReady.restartRequestedAt) retry(entry.workspace.id);
         else {
           asked.add(task.runId);
           items.push({
@@ -146,7 +151,7 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
       if (need === 'create-pr' && task.tryIt) continue;
       const since = task.awaitingAnswerSince ?? task.lastActivityAt;
       if (handedBack(task, task.lastActivityAt)) {
-        retrying += 1;
+        retry(entry.workspace.id);
         continue;
       }
       const source = lastOf(task.fromMessageIds);
@@ -227,6 +232,7 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
       name: manager.name,
       briefing: own.briefing,
       running: own.running.size,
+      retrying: retryingIn.get(manager.id) ?? 0,
       today: historyCounts(history.filter((entry) => entry.workspace?.id === manager.id), now).today,
     };
   });

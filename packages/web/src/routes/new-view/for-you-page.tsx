@@ -1,8 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { forYouBriefingLine, type ForYouActionContext, type ForYouItem, type ForYouKind, type ForYouResponse, type ForYouWorkspace } from '@open-mercato/cezar-api-client'
+import { FOR_YOU_RANK, forYouBriefingLine, type ForYouActionContext, type ForYouItem, type ForYouKind, type ForYouResponse, type ForYouWorkspace } from '@open-mercato/cezar-api-client'
 import { ChevronLeftIcon, ChevronRightIcon, ExternalLinkIcon, HistoryIcon, InboxIcon } from 'lucide-react'
 import * as React from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 
 import { attentionKeys, useAttention } from '@/api/attention'
 import { changeForYouAnswer, handBackForYou, keepForYouAction, restartGoalTaskPreview } from '@/api/for-you'
@@ -54,23 +54,24 @@ export function ForYouPage() {
       </NewViewPage>
     )
   }
+  // The workspace stack is the phone's, and only with two or more workspaces (design variant C).
   const stacked = phone && (data?.workspaces.length ?? 0) > 1
   const workspaces = stacked ? forYouWorkspaces(data, forYou.items) : []
   const asked = params.get(FOR_YOU_WORKSPACE_PARAM)
   const scope = asked ? workspaces.find((workspace) => workspace.id === asked) : undefined
-  // The phone's workspace stack (spec 2026-12-18-for-you-next-up): each workspace's own queue is one tap away.
   if (scope) {
-    const items = forYou.items.filter((item) => workspaceKeyOf(item, workspaces) === scope.id)
+    const items = forYou.items.filter((item) => workspaceKeyOf(item.workspace?.id, workspaces) === scope.id)
+    const history = `${NEW_VIEW_FOR_YOU_HISTORY}?${FOR_YOU_WORKSPACE_PARAM}=${encodeURIComponent(scope.id)}`
     return (
       <ForYouQueuePage key={scope.id} items={items} later={state.later} title={scope.name}
         briefing={forYouBriefingLine(scope.briefing, clock)} back
-        doneToday={actedToday(state).filter((entry) => entry.goal?.workspaceId === scope.id).length}
-        today={scope.today} running={scope.running} retrying={0} goalsMoving={scope.briefing.goalsMoving}
-        cleared={scope.name} calmTitle={`Nothing in ${scope.name}`} />
+        doneToday={actedToday(state).filter((entry) => workspaceKeyOf(entry.workspaceId ?? entry.goal?.workspaceId, workspaces) === scope.id).length}
+        today={scope.today} running={scope.running} retrying={scope.retrying} goalsMoving={scope.briefing.goalsMoving}
+        history={history} here cleared={scope.name} calmTitle={`Nothing in ${scope.name}`} />
     )
   }
   const briefing = data ? forYouBriefingLine(data.briefing, clock) : ''
-  if (stacked) return <WorkspaceStack workspaces={workspaces} items={forYou.items} briefing={briefing} data={data} />
+  if (stacked) return <WorkspaceStack workspaces={workspaces} items={forYou.items} ranked={data?.items ?? []} briefing={briefing} clock={clock} data={data} />
   return (
     <ForYouQueuePage items={forYou.items} later={state.later} title="For you" briefing={briefing} doneToday={forYou.doneToday}
       today={data?.history.today ?? 0} running={data?.moving.running ?? 0} retrying={data?.moving.retrying ?? 0} goalsMoving={data?.briefing.goalsMoving ?? 0} />
@@ -79,19 +80,33 @@ export function ForYouPage() {
 
 /** Items For you could not place in a listed workspace get a card of their own. */
 const ELSEWHERE = '-'
-const workspaceKeyOf = (item: ForYouItem, workspaces: readonly ForYouWorkspace[]) =>
-  item.workspace && workspaces.some((workspace) => workspace.id === item.workspace!.id) ? item.workspace.id : ELSEWHERE
+const workspaceKeyOf = (workspaceId: string | undefined, workspaces: readonly ForYouWorkspace[]) =>
+  workspaceId && workspaces.some((workspace) => workspace.id === workspaceId) ? workspaceId : ELSEWHERE
 
 /** The workspaces the stack lists: the server's, in its order, plus Elsewhere when an item has none of them. */
 export function forYouWorkspaces(data: ForYouResponse | undefined, items: readonly ForYouItem[]): ForYouWorkspace[] {
   const list = [...(data?.workspaces ?? [])]
-  if (items.some((item) => workspaceKeyOf(item, list) === ELSEWHERE)) {
-    list.push({ id: ELSEWHERE, name: 'Elsewhere', briefing: { since: data?.briefing.since ?? '', merged: [], goalsDone: 0, goalsMoving: 0 }, running: 0, today: 0 })
+  if (items.some((item) => workspaceKeyOf(item.workspace?.id, list) === ELSEWHERE)) {
+    list.push({ id: ELSEWHERE, name: 'Elsewhere', briefing: { since: data?.briefing.since ?? '', merged: [], goalsDone: 0, goalsMoving: 0 }, running: 0, retrying: 0, today: 0 })
   }
   return list
 }
 
-function ForYouQueuePage({ items, later, title, briefing, back = false, doneToday, today, running, retrying, goalsMoving, cleared, calmTitle }: {
+/** Told when an action on a card succeeded: a workspace page then returns to the stack once it is empty. */
+const ForYouSettledContext = React.createContext<(() => void) | null>(null)
+
+/** Back to the stack: Back itself when the stack opened this page, so phone Back never loops into it. */
+function useBackToStack() {
+  const navigate = useNavigate()
+  const { state } = useLocation()
+  const fromStack = (state as { forYouStack?: boolean } | null)?.forYouStack === true
+  return React.useCallback(() => {
+    if (fromStack) void navigate(-1)
+    else void navigate(NEW_VIEW_FOR_YOU, { replace: true })
+  }, [fromStack, navigate])
+}
+
+function ForYouQueuePage({ items, later, title, briefing, back = false, doneToday, today, running, retrying, goalsMoving, history = NEW_VIEW_FOR_YOU_HISTORY, here = false, cleared, calmTitle }: {
   items: readonly ForYouItem[]
   later: readonly string[]
   title: string
@@ -103,62 +118,85 @@ function ForYouQueuePage({ items, later, title, briefing, back = false, doneToda
   running: number
   retrying: number
   goalsMoving: number
+  /** The history this page opens: a workspace's own, filtered to it. */
+  history?: string
+  here?: boolean
   /** The workspace's name: emptying its queue here returns to the stack. */
   cleared?: string
   calmTitle?: string
 }) {
   const { referenceProjects } = useNeedsYouActions()
-  const navigate = useNavigate()
+  const toStack = useBackToStack()
   const n = items.length
-  const had = React.useRef(n > 0)
-  React.useEffect(() => {
-    if (n > 0) { had.current = true; return }
-    if (!cleared || !had.current) return
+  const left = React.useRef(n)
+  left.current = n
+  // Only after the action succeeded: a failure puts the item back and the page stays.
+  const settled = React.useCallback(() => {
+    if (!cleared || left.current > 0) return
     toast(`${cleared} is clear.`, HISTORY_TOAST)
-    void navigate(NEW_VIEW_FOR_YOU, { replace: true })
-  }, [n, cleared, navigate])
+    toStack()
+  }, [cleared, toStack])
   const [focus, ...rest] = items
   const leading = back ? (
-    <Button asChild variant="ghost" size="icon" className="-ml-2 size-9 text-muted-foreground">
-      <Link to={NEW_VIEW_FOR_YOU} aria-label="All workspaces" data-slot="for-you-stack-back"><ChevronLeftIcon aria-hidden="true" /></Link>
-    </Button>
+    <button type="button" onClick={toStack} data-slot="for-you-stack-back"
+      className="-ml-1 inline-flex h-9 items-center gap-0.5 rounded-md pr-1 text-ui text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
+      <ChevronLeftIcon className="size-4" aria-hidden="true" />For you
+    </button>
   ) : undefined
   return (
     <NewViewPage title={title} subtitle={n ? `${n} for you · ${briefing}` : briefing} leading={leading} slot="new-view-for-you">
       <ManagerProjectsContext.Provider value={referenceProjects}>
-        <LiveNowProvider intervalMs={30_000}>
-          <div data-slot="for-you" className="mx-auto flex w-full max-w-[560px] flex-col">
-            {focus ? (
-              <>
-                <Progress done={doneToday} open={n} />
-                <FocusCard key={`${focus.key}\u0000${focus.since}`} item={focus} canLater={n > 1} />
-                {rest.length > 0 ? <UpNext items={rest} later={later} /> : null}
-              </>
-            ) : <Calm today={today} goalsMoving={goalsMoving} {...(calmTitle ? { title: calmTitle } : {})} />}
-            <ForYouSkipped />
-            <QuietLines today={focus ? today : 0} running={running} retrying={retrying} />
-          </div>
-        </LiveNowProvider>
+        <ForYouSettledContext.Provider value={settled}>
+          <LiveNowProvider intervalMs={30_000}>
+            <div data-slot="for-you" className="mx-auto flex w-full max-w-[560px] flex-col">
+              {focus ? (
+                <>
+                  <Progress done={doneToday} open={n} />
+                  <FocusCard key={`${focus.key}\u0000${focus.since}`} item={focus} canLater={n > 1} />
+                  {rest.length > 0 ? <UpNext items={rest} later={later} /> : null}
+                </>
+              ) : <Calm today={today} goalsMoving={goalsMoving} history={history} {...(calmTitle ? { title: calmTitle } : {})} />}
+              <ForYouSkipped />
+              <QuietLines today={focus ? today : 0} running={running} retrying={retrying} history={history} here={here} />
+            </div>
+          </LiveNowProvider>
+        </ForYouSettledContext.Provider>
       </ManagerProjectsContext.Provider>
     </NewViewPage>
   )
 }
 
-/** "#409 merged · 2 goals moving": a workspace card's line, the time being the header's. */
-function cardBriefing(workspace: ForYouWorkspace): string {
-  return forYouBriefingLine(workspace.briefing, '').split(' · ').slice(1).join(' · ')
+/** A workspace card's line in the design's short words ("#409 merged · 2 moving"), else when its briefing starts. */
+export function workspaceCardLine(briefing: ForYouWorkspace['briefing'], clock: string): string {
+  const merged = briefing.merged.length === 1 ? `#${briefing.merged[0]!.number} merged` : briefing.merged.length > 1 ? `${briefing.merged.length} merged` : ''
+  const parts = [merged, briefing.goalsDone ? `${briefing.goalsDone} done` : '', briefing.goalsMoving ? `${briefing.goalsMoving} moving` : ''].filter(Boolean)
+  return parts.length ? parts.join(' · ') : `Since ${clock}`
 }
 
-/** One card per workspace: its count, its next item and its own briefing; workspaces with nothing for you sit last. */
-function WorkspaceStack({ workspaces, items, briefing, data }: { workspaces: readonly ForYouWorkspace[]; items: readonly ForYouItem[]; briefing: string; data: ForYouResponse | undefined }) {
+/**
+ * One card per workspace: its count, its next item and its own briefing. Busy workspaces sort by
+ * their top item's kind, then the larger count, from the server's ranking (Later and focus move
+ * nothing here); workspaces with nothing for you sit last.
+ */
+function WorkspaceStack({ workspaces, items, ranked, briefing, clock, data }: {
+  workspaces: readonly ForYouWorkspace[]
+  items: readonly ForYouItem[]
+  ranked: readonly ForYouItem[]
+  briefing: string
+  clock: string
+  data: ForYouResponse | undefined
+}) {
   const n = items.length
+  const open = new Set(items.map((item) => item.key))
   const byWorkspace = new Map<string, ForYouItem[]>()
-  for (const item of items) {
-    const key = workspaceKeyOf(item, workspaces)
+  for (const item of ranked) {
+    if (!open.has(item.key)) continue
+    const key = workspaceKeyOf(item.workspace?.id, workspaces)
     byWorkspace.set(key, [...(byWorkspace.get(key) ?? []), item])
   }
-  // The queue is ranked, so the first workspace to appear holds the most urgent item.
-  const busy = [...byWorkspace.keys()].flatMap((id) => workspaces.filter((workspace) => workspace.id === id))
+  const top = (id: string) => FOR_YOU_RANK[byWorkspace.get(id)![0]!.kind]
+  const busy = workspaces.filter((workspace) => byWorkspace.has(workspace.id))
+    .sort((a, b) => top(a.id) - top(b.id) || byWorkspace.get(b.id)!.length - byWorkspace.get(a.id)!.length)
   const clear = workspaces.filter((workspace) => !byWorkspace.has(workspace.id))
   return (
     <NewViewPage title="For you" subtitle={n ? `${n} for you · ${briefing}` : briefing} slot="new-view-for-you">
@@ -167,9 +205,8 @@ function WorkspaceStack({ workspaces, items, briefing, data }: { workspaces: rea
         {busy.map((workspace) => {
           const mine = byWorkspace.get(workspace.id)!
           const next = mine[0]!
-          const line = cardBriefing(workspace)
           return (
-            <Link key={workspace.id} to={forYouWorkspacePath(workspace.id)} data-slot="for-you-workspace-card"
+            <Link key={workspace.id} to={forYouWorkspacePath(workspace.id)} state={{ forYouStack: true }} data-slot="for-you-workspace-card"
               className="block rounded-2xl border border-border bg-card px-3.5 py-3 outline-none hover:bg-muted/40 focus-visible:ring-[3px] focus-visible:ring-ring/50">
               <span className="flex items-baseline gap-2">
                 <span className="min-w-0 flex-1 truncate text-body font-semibold text-foreground">{workspace.name}</span>
@@ -179,20 +216,20 @@ function WorkspaceStack({ workspaces, items, briefing, data }: { workspaces: rea
                 <span className={cn('eyebrow', KIND[next.kind].tone)}>{next.kind === 'branch' && next.branchNeed ? BRANCH_LABEL[next.branchNeed] : KIND[next.kind].label}</span>
                 {' · '}{inlineReferenceText(next.title)}
               </span>
-              {line ? <span className="mt-0.5 block truncate text-label text-soft-foreground">{line}</span> : null}
+              <span className="mt-0.5 block truncate text-label text-soft-foreground">{workspaceCardLine(workspace.briefing, clock)}</span>
             </Link>
           )
         })}
         {n > 0 && clear.map((workspace) => {
-          const line = cardBriefing(workspace)
+          const line = workspaceCardLine(workspace.briefing, clock)
           return (
-            <Link key={workspace.id} to={forYouWorkspacePath(workspace.id)} data-slot="for-you-workspace-card" data-clear=""
+            <Link key={workspace.id} to={forYouWorkspacePath(workspace.id)} state={{ forYouStack: true }} data-slot="for-you-workspace-card" data-clear=""
               className="block rounded-2xl border border-border px-3.5 py-2.5 outline-none hover:bg-muted/40 focus-visible:ring-[3px] focus-visible:ring-ring/50">
               <span className="flex items-baseline gap-2">
                 <span className="min-w-0 flex-1 truncate text-body text-muted-foreground">{workspace.name}</span>
                 <span className="text-label text-soft-foreground">nothing for you</span>
               </span>
-              {line ? <span className="mt-0.5 block truncate text-label text-soft-foreground">{line}</span> : null}
+              {line.startsWith('Since ') ? null : <span className="mt-0.5 block truncate text-label text-soft-foreground">{line}</span>}
             </Link>
           )
         })}
@@ -277,6 +314,7 @@ function useActed(item: ForYouItem) {
     const entry: ActedEntry = {
       key: item.key, since: item.since, kind: item.kind, title: item.title, what, at: new Date().toISOString(),
       ...(item.workspace && item.goal ? { goal: { workspaceId: item.workspace.id, goalId: item.goal.id, title: item.goal.title } } : {}),
+      ...(item.workspace ? { workspaceId: item.workspace.id } : {}),
       ...(item.source ? { messageId: item.source.messageId } : {}),
     }
     noteActed(entry)
@@ -335,6 +373,7 @@ function Actions({ item }: { item: ForYouItem }) {
   const [reading, setReading] = React.useState(false)
   const [own, setOwn] = React.useState('')
   const forYou = forYouContext(item, useNewViewPhone() ? 'phone' : 'desktop')
+  const settled = React.useContext(ForYouSettledContext)
   const attention = item.attention
   const source = sourceHref(item)
   const details = detailsHref(item)
@@ -345,6 +384,7 @@ function Actions({ item }: { item: ForYouItem }) {
     acted(what)
     void work().then(() => {
       toast(said, HISTORY_TOAST)
+      settled?.()
       // Its history count and the next item: Try it, restart and hand-back refresh nothing else.
       void queryClient.invalidateQueries({ queryKey: attentionKeys.all })
     }, (error: unknown) => {
@@ -429,7 +469,7 @@ function Actions({ item }: { item: ForYouItem }) {
         <>
           <Button size="sm" data-slot="for-you-read-draft" onClick={() => setReading(true)}>Read the draft</Button>
           <PublishSheet item={item} forYou={forYou} open={reading} onOpenChange={setReading}
-            onDone={(text) => { setReading(false); acted(text === DONT_POST_ANSWER ? 'Not posted' : text === 'Dismissed' ? 'Dismissed' : 'Review sent'); toast('Sent.', HISTORY_TOAST) }} />
+            onDone={(text) => { setReading(false); acted(text === DONT_POST_ANSWER ? 'Not posted' : text === 'Dismissed' ? 'Dismissed' : 'Review sent'); toast('Sent.', HISTORY_TOAST); settled?.() }} />
         </>
       )
     case 'wait':
@@ -540,7 +580,7 @@ function UpNext({ items, later }: { items: readonly ForYouItem[]; later: readonl
   )
 }
 
-function Calm({ today, goalsMoving, title = 'Nothing needs you' }: { today: number; goalsMoving: number; title?: string }) {
+function Calm({ today, goalsMoving, title = 'Nothing needs you', history = NEW_VIEW_FOR_YOU_HISTORY }: { today: number; goalsMoving: number; title?: string; history?: string }) {
   return (
     <div data-slot="for-you-empty" className="px-2 pt-10 pb-4 text-center">
       <div aria-hidden="true" className="mx-auto mb-3.5 size-14 rounded-full bg-[radial-gradient(circle,#fff5d6_0,#ffe7a3_60%,#ffd56b_100%)]" />
@@ -549,7 +589,7 @@ function Calm({ today, goalsMoving, title = 'Nothing needs you' }: { today: numb
         {goalsMoving ? `${goalsMoving} ${goalsMoving === 1 ? 'goal is' : 'goals are'} moving. ` : ''}The next thing for you shows up here.
       </p>
       <p className="mt-5 text-ui">
-        <Link to={NEW_VIEW_FOR_YOU_HISTORY} data-slot="for-you-history-link" className="text-violet underline-offset-2 hover:underline">
+        <Link to={history} data-slot="for-you-history-link" className="text-violet underline-offset-2 hover:underline">
           {today ? `See what you did today (${today}) ›` : 'See your history ›'}
         </Link>
       </p>
@@ -558,14 +598,14 @@ function Calm({ today, goalsMoving, title = 'Nothing needs you' }: { today: numb
 }
 
 /** The two quiet doors under the queue: the history, and work moving on its own. */
-function QuietLines({ today, running, retrying }: { today: number; running: number; retrying: number }) {
+function QuietLines({ today, running, retrying, history = NEW_VIEW_FOR_YOU_HISTORY, here = false }: { today: number; running: number; retrying: number; history?: string; here?: boolean }) {
   const parts = [running ? `${running} running` : '', retrying ? `${retrying} with the managers` : ''].filter(Boolean).join(' · ')
   if (!today && !parts) return null
   return (
     <div data-slot="for-you-moving" className="mt-6 flex flex-col gap-1.5 border-t border-border pt-2.5 text-label">
       {today ? (
-        <Link to={NEW_VIEW_FOR_YOU_HISTORY} data-slot="for-you-history-link" className="inline-flex items-center gap-1.5 text-soft-foreground hover:text-foreground">
-          <HistoryIcon className="size-3.5" aria-hidden="true" />You did {today} {today === 1 ? 'thing' : 'things'} today ›
+        <Link to={history} data-slot="for-you-history-link" className="inline-flex items-center gap-1.5 text-soft-foreground hover:text-foreground">
+          <HistoryIcon className="size-3.5" aria-hidden="true" />You did {today} {today === 1 ? 'thing' : 'things'} today{here ? ' here' : ''} ›
         </Link>
       ) : null}
       {parts ? <Link to={NEW_VIEW_TASKS} className="text-soft-foreground hover:text-foreground">Moving on its own: {parts} ›</Link> : null}

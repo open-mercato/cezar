@@ -82,6 +82,7 @@ export const forYouResponseSchema = z.object({
     name: z.string(),
     briefing: forYouBriefingSchema,
     running: z.number().int().nonnegative(),
+    retrying: z.number().int().nonnegative(),
     today: z.number().int().nonnegative(),
   })),
 });

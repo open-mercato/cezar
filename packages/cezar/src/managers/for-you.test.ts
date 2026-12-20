@@ -94,9 +94,29 @@ describe('buildForYou', () => {
     const out = buildForYou({ attention: { items: [] }, goals, managers: [ws, docs, quiet], since, history });
     expect(out.briefing).toMatchObject({ merged: [{ number: 409 }], goalsMoving: 1 });
     expect(out.workspaces).toEqual([
-      { id: 'w1', name: 'Storefront', briefing: { since, merged: [{ projectId: 'p1', number: 409, title: 'Image sizes' }], goalsDone: 0, goalsMoving: 0 }, running: 0, today: 0 },
-      { id: 'w2', name: 'Docs site', briefing: { since, merged: [], goalsDone: 0, goalsMoving: 1 }, running: 1, today: 1 },
-      { id: 'w3', name: 'Infra', briefing: { since, merged: [], goalsDone: 0, goalsMoving: 0 }, running: 0, today: 0 },
+      { id: 'w1', name: 'Storefront', briefing: { since, merged: [{ projectId: 'p1', number: 409, title: 'Image sizes' }], goalsDone: 0, goalsMoving: 0 }, running: 0, retrying: 0, today: 0 },
+      { id: 'w2', name: 'Docs site', briefing: { since, merged: [], goalsDone: 0, goalsMoving: 1 }, running: 1, retrying: 0, today: 1 },
+      { id: 'w3', name: 'Infra', briefing: { since, merged: [], goalsDone: 0, goalsMoving: 0 }, running: 0, retrying: 0, today: 0 },
+    ]);
+  });
+
+  it('splits done goals and retrying work per workspace, and counts an unlisted workspace overall only', () => {
+    const docs = { id: 'w2', name: 'Docs site' };
+    const gone = { id: 'w9', name: 'Removed' };
+    const goals = [
+      goal('g1', [], { status: 'done', doneAt: '2026-01-01T09:00:00.000Z' }),
+      goal('g2', [], { status: 'done', doneAt: '2026-01-01T10:00:00.000Z' }),
+      { ...goal('g3', [task({ runId: 'r3', previewReady: { at: since, restartRequestedAt: since } })]), workspace: docs },
+      { ...goal('g4', [task({ runId: 'r4', taskState: 'in_progress' })], { status: 'done', doneAt: '2026-01-01T11:00:00.000Z' }), workspace: gone },
+      { ...goal('g5', [task({ runId: 'r5', taskState: 'in_progress' })]), workspace: gone },
+    ];
+    const attention = { items: [item({ key: 'f1', kind: 'failed', managerId: 'w1', failureCall: { call: 'retrying', at: since } })] };
+    const out = buildForYou({ attention, goals, managers: [ws, docs], since });
+    expect(out.briefing).toMatchObject({ goalsDone: 3, goalsMoving: 1 });
+    expect(out.moving).toEqual({ running: 1, retrying: 2 });
+    expect(out.workspaces.map(({ id, briefing, running, retrying }) => ({ id, goalsDone: briefing.goalsDone, goalsMoving: briefing.goalsMoving, running, retrying }))).toEqual([
+      { id: 'w1', goalsDone: 2, goalsMoving: 0, running: 0, retrying: 1 },
+      { id: 'w2', goalsDone: 0, goalsMoving: 0, running: 0, retrying: 1 },
     ]);
   });
 });

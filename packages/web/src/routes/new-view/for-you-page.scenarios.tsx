@@ -58,7 +58,7 @@ const ci: ForYouItem = {
 
 const since = () => briefingSince(forYouState())
 const space = (workspace: { id: string; name: string }, merged: number[], goalsMoving: number, running: number): ForYouResponse['workspaces'][number] => ({
-  ...workspace, running, today: 1,
+  ...workspace, running, retrying: 0, today: 1,
   briefing: { since: since(), merged: merged.map((number) => ({ projectId: 'shop', number, title: `Change ${number}` })), goalsDone: 0, goalsMoving },
 })
 /** Next up and Calm show one workspace: the page as it was before the stack. */

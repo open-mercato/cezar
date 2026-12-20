@@ -9,6 +9,7 @@ import {
   type ForYouHistoryActionResponse,
   type ForYouHistoryResponse,
   type ForYouResponse,
+  forYouResponseSchema,
   type GoalDetailResponse,
   type ManagerMessagesResponse,
   type ManagerSummary,
@@ -239,6 +240,8 @@ describe('For you signals', () => {
       const after = await forYou();
       expect(after.items.some((item) => item.kind === 'restart')).toBe(false);
       expect(after.moving.retrying).toBe(1);
+      // The phone's workspace stack reads each workspace's own counts from the same response.
+      expect(forYouResponseSchema.parse(after).workspaces).toEqual([expect.objectContaining({ id: workspace, retrying: 1, briefing: expect.objectContaining({ goalsMoving: expect.any(Number) }) })]);
 
       expect((await cli(['goal', 'task', 'try', task.runId, '--target', '/ws/search'])).code).toBe(0);
       expect((await taskTry())?.previewReady).toBeUndefined();
@@ -262,6 +265,9 @@ describe('For you signals', () => {
       expect(logged.entries[0]).toMatchObject({ id: actionId, kind: 'try', device: 'phone', decision: { verdict: 'not-yet', note: 'Still slow on long queries' }, change: { changeable: true, next: 'reopen' } });
       expect(logged.changeableCount).toBe(1);
       expect(logged.goals).toEqual([{ workspaceId: workspace, goalId: goal, title: 'Faster search' }]);
+      expect((await history(`?workspace=${workspace}`)).entries.map((entry) => entry.id)).toEqual([actionId]);
+      expect((await history('?workspace=another-workspace')).entries).toEqual([]);
+      expect((await history('?workspace=-')).entries).toEqual([]);
       expect((await forYou()).history).toMatchObject({ today: 1, changeable: 1 });
       expect((await forYou()).items.some((entry) => entry.kind === 'try')).toBe(false);
 
