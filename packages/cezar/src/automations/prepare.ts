@@ -392,9 +392,9 @@ export async function overlayCommit(root: string, baseSha: string, branchSha: st
       kept.add(match[3]!);
       add.push('--cacheinfo', `${match[1]},${match[2]},${match[3]}`);
     }
-    const removed = paths.filter(path => !kept.has(path)).flatMap(path => ['--force-remove', '--', path]);
+    const removed = paths.filter(path => !kept.has(path));
     for (let i = 0; i < add.length; i += 400) if (!(await run(['update-index', '--add', ...add.slice(i, i + 400)])).ok) fail();
-    for (let i = 0; i < removed.length; i += 300) if (!(await run(['update-index', ...removed.slice(i, i + 300)])).ok) fail();
+    for (let i = 0; i < removed.length; i += 300) if (!(await run(['update-index', '--force-remove', '--', ...removed.slice(i, i + 300)])).ok) fail();
     const tree = (await run(['write-tree'])).stdout.trim();
     if (!/^[a-f0-9]{40,64}$/.test(tree)) fail();
     const commit = (await run(['commit-tree', tree, '-p', baseSha, '-m', 'cezar: proposal script try'])).stdout.trim();

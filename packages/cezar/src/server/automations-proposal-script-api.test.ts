@@ -320,7 +320,7 @@ describe('automation API — proposal script', () => {
       expect(put.status, name).toBe(400);
     }
     expect(unsafePrepareEnvName('SAMPLE_LEVEL')).toBe(false);
-    for (const name of ['PAGER', '_JAVA_OPTIONS', 'PYTHONHOME', 'PYTHONPATH', 'PERL5LIB', 'RUBYOPT', 'RUSTFLAGS', 'CC', 'MAVEN_OPTS', 'OPENSSL_CONF', 'DOTNET_STARTUP_HOOKS', 'GLIBC_TUNABLES']) expect(unsafePrepareEnvName(name), name).toBe(true);
+    for (const name of ['PAGER', '_JAVA_OPTIONS', 'PYTHONHOME', 'PYTHONPATH', 'PERL5LIB', 'RUBYOPT', 'RUSTFLAGS', 'CC', 'CXX', 'MAVEN_OPTS', 'GRADLE_OPTS', 'PHPRC', 'PHP_INI_SCAN_DIR', 'LUA_INIT', 'OPENSSL_CONF', 'DOTNET_STARTUP_HOOKS', 'GLIBC_TUNABLES']) expect(unsafePrepareEnvName(name), name).toBe(true);
     const viaTry = await withProposal(server, gateRun('echo []', { env: { XDG_CONFIG_HOME: '/tmp/x' } }));
     expect((await tryIt(server, viaTry)).status).toBe(400);
     expect(unsafePrepareEnvName('TMPDIR')).toBe(false);
