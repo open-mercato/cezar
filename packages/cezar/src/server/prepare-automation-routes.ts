@@ -12,10 +12,12 @@ import {
   type PrepareTryResponse,
 } from '@open-mercato/cezar-contract';
 import {
+  branchChangedFiles,
   commandScriptFiles,
   judgePrepare,
   prepareEnv,
   prepareFilesNow,
+  prepareOverlayPlace,
   preparePlace,
   preparePrompt,
   resolveCommit,
@@ -137,23 +139,35 @@ export function prepareAutomationRoutes(
     const env = prepare.env ?? {};
     const branch = project.store.getRun(proposal.converterRunId)?.branch ?? proposal.scriptFiles?.[0]?.branch;
     const branchSha = branch ? await resolveCommit(project.root, branch) : undefined;
+    const baseName = ownRefName ?? await scriptBaseRef(project);
+    const baseSha = ownSha ?? await resolveCommit(project.root, baseName);
+    const changed = branchSha && baseSha ? await branchChangedFiles(project.root, baseSha, branchSha) : undefined;
     const onBranch = branchSha ? await commandScriptFiles(prepare.run, project.root, branchSha) : [];
-    // Any file the converter wrote that the routine's checkout lacks or holds differently: show and run the branch's.
-    const differs = onBranch.some(file => own.find(mine => mine.path === file.path)?.sha256 !== file.sha256);
-    const useBranch = Boolean(branchSha && branch && differs);
-    const sha = useBranch ? branchSha : ownSha;
-    const files = useBranch ? onBranch : own;
+    // The converter's copy wins only where the branch itself changed the file, or the project lacks it:
+    // main may have moved on since the branch forked, and its newer copy is what lands (review of #3007).
+    const mine = (path: string) => own.find(file => file.path === path);
+    const fromBranch = onBranch.filter(file => !mine(file.path) || (changed?.has(file.path) && mine(file.path)!.sha256 !== file.sha256));
+    const useBranch = Boolean(branchSha && branch && fromBranch.length);
+    const files = useBranch
+      ? [...onBranch.map(file => (fromBranch.includes(file) ? file : mine(file.path) ?? file)), ...own.filter(file => !onBranch.some(b => b.path === file.path))]
+      : own;
+    // Laid over the base: every file the branch changed (the shown ones and any it reaches by a non-literal path).
+    const overlay = useBranch && baseSha && changed ? [...changed] : undefined;
     const version = createHash('sha256')
-      .update(JSON.stringify([proposal.createdAt, useBranch ? 'branch' : 'project', sha ?? null, prepare.run, env, files.map(file => [file.path, file.sha256])]))
+      .update(JSON.stringify([proposal.createdAt, useBranch ? 'branch' : 'project', useBranch ? branchSha : null, overlay ? baseSha : ownSha ?? null, prepare.run, env, files.map(file => [file.path, file.sha256])]))
       .digest('hex');
     const response: AutomationProposalScriptResponse = useBranch
-      ? { command: prepare.run, source: 'branch', branch: branch!, runsIn: 'checkout', cwd: branch!, timeoutSec, env, files, version }
+      ? { command: prepare.run, source: 'branch', branch: branch!, ...(overlay ? { base: baseName } : {}), runsIn: 'checkout', cwd: branch!, timeoutSec, env, files, version }
       : {
           command: prepare.run, source: 'project',
           ...(ownRefName ? { runsIn: 'checkout' as const, cwd: ownRefName } : { runsIn: 'project' as const, cwd: project.root }),
           timeoutSec, env, files, version,
         };
-    return { prepare, proposal, sha, response };
+    const dataDir = project.automationStore.dataDir;
+    const place = useBranch
+      ? (overlay ? () => prepareOverlayPlace(project.root, dataDir, baseSha!, branchSha!, overlay) : () => preparePlace(project.root, dataDir, 'worktree', async () => branchSha!))
+      : ownSha ? () => preparePlace(project.root, dataDir, 'worktree', async () => ownSha) : undefined;
+    return { prepare, proposal, place, response };
   };
   const NO_PROPOSAL_SCRIPT = 'This routine has no proposal with a script.';
 
@@ -206,12 +220,11 @@ export function prepareAutomationRoutes(
       const unsafe = Object.keys(script.prepare.env ?? {}).find(unsafePrepareEnvName);
       if (unsafe) return c.json({ error: `The script may not set ${unsafe}: it changes how the shell or a loader starts.` }, 400);
       const definition = project.automationStore.get(id);
-      const { sha } = script;
       const answer = await tryPrepare({
         project, prepare: script.prepare, definition,
         prompt: script.proposal.change?.prompt ?? definition?.task.prompt,
         replay, requestUrl: c.req.url,
-        ...(sha ? { place: () => preparePlace(project.root, project.automationStore.dataDir, 'worktree', async () => sha) } : {}),
+        ...(script.place ? { place: script.place } : {}),
       });
       return answer.status === 200 ? c.json(answer.body, 200) : c.json(answer.body, answer.status);
     })
