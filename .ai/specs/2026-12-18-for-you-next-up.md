@@ -21,13 +21,18 @@ briefing as the header, as the user picked it.
 ## Workspace stack (phone, PR 3010)
 
 Design variant C. With two or more workspaces, the phone's For you opens on one card per workspace:
-its count, its next item and its own briefing line, workspaces with nothing for you last and dimmed.
-Items in no listed workspace get an "Elsewhere" card. A tap opens that workspace's own queue (same
-focus card, Up next and quiet lines, its own header, a back link). The queue is never remembered:
-the For you tab always reopens on the stack, and `/w/for-you?workspace=<id>` deep-links into one
-(History's "Open in For you" uses it). Clearing a workspace's queue returns to the stack with a
-toast. One workspace, or desktop: no stack. The tab badge still counts every workspace. The
-response's additive `workspaces[]` carries each workspace's `briefing`, `running` and `today`, in
+its count, its next item and a short briefing line ("#409 merged · 2 moving", else "Since HH:MM").
+Busy cards sort by their top item's rank, then the larger count (Later and focus move the queue,
+not the cards); workspaces with nothing for you sit last and dimmed. Items in no listed workspace
+get an "Elsewhere" card (`?workspace=-`). A tap opens that workspace's own queue: same focus card,
+Up next and quiet lines, its own header and retrying count, "‹ For you" going Back to the stack,
+and "today here" opening the history filtered to it (`GET …/for-you/history?workspace=`), whose
+back link returns there. The queue is never remembered: the For you tab always reopens on the
+stack, and `/w/for-you?workspace=<id>` deep-links into one (History's "Open in For you" and the
+Reopen toast use it); an unknown id shows the stack. Once an action on a workspace's last item
+succeeds, the page returns to the stack with an "is clear" toast; a failed one stays. One
+workspace, or desktop: no stack. The tab badge still counts every workspace. The response's
+additive `workspaces[]` carries each workspace's `briefing`, `running`, `retrying` and `today`, in
 the managers' order.
 
 ## Ranking (`FOR_YOU_RANK`)
