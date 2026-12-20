@@ -157,6 +157,160 @@ describe('automation API — proposal script', () => {
     expect(JSON.parse(ran.stdout)).toEqual([{ key: 'one' }]);
   });
 
+  it('shows and runs main\'s copy when main changed a file after the converter branch forked', async () => {
+    const server = app();
+    const id = await withProposal(server);
+    git('merge', '-q', '--no-ff', '-m', 'land', 'cez/sample-converter');
+    // Main moves on: its helper wraps the output. The branch then changes only the script.
+    writeFileSync(join(root, '.ai/cezar/scripts/lib/out.sh'), 'say() { printf \'{"items":%s}\\n\' "$1"; }\n');
+    git('commit', '-qam', 'main edit');
+    git('checkout', '-q', 'cez/sample-converter');
+    writeFileSync(join(root, SCRIPT), '. "$(dirname "$0")/lib/out.sh"\nsay \'[{"key":"two"}]\'\n');
+    git('commit', '-qam', 'branch edit');
+    git('checkout', '-q', 'main');
+    const body = await view(server, id);
+    expect(body).toMatchObject({ source: 'branch', base: 'main', runsIn: 'checkout' });
+    expect(body.files.find((f: any) => f.path.endsWith('out.sh')).content).toContain('items');
+    expect(body.files.find((f: any) => f.path === SCRIPT).content).toContain('two');
+    const ran = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(ran.stdout)).toEqual({ items: [{ key: 'two' }] });
+    // With no branch change left, main's copy is all there is.
+    git('checkout', '-q', 'cez/sample-converter');
+    git('reset', '-q', '--hard', 'HEAD~1');
+    git('checkout', '-q', 'main');
+    const landed = await view(server, id);
+    expect(landed).toMatchObject({ source: 'project', runsIn: 'project' });
+    expect(landed.files.find((f: any) => f.path.endsWith('out.sh')).content).toContain('items');
+  });
+
+  it('shows and runs the base commit, not uncommitted project edits, under the branch\'s changes', async () => {
+    const server = app();
+    const id = await withProposal(server);
+    git('merge', '-q', '--no-ff', '-m', 'land', 'cez/sample-converter');
+    git('checkout', '-q', 'cez/sample-converter');
+    writeFileSync(join(root, SCRIPT), '. "$(dirname "$0")/lib/out.sh"\nsay \'[{"key":"two"}]\'\n');
+    git('commit', '-qam', 'branch edit');
+    git('checkout', '-q', 'main');
+    writeFileSync(join(root, '.ai/cezar/scripts/lib/out.sh'), 'say() { printf "%s\\n" "[]"; }\n');
+    const body = await view(server, id);
+    expect(body).toMatchObject({ source: 'branch', base: 'main' });
+    expect(body.files.find((f: any) => f.path.endsWith('out.sh')).content).toContain('"$1"');
+    const ran = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(ran.stdout)).toEqual([{ key: 'two' }]);
+  });
+
+  it('shows and runs main\'s copy of a helper only the branch\'s script sources', async () => {
+    const server = app();
+    const id = await withProposal(server);
+    const EXTRA = '.ai/cezar/scripts/extra.sh';
+    mkdirSync(join(root, '.ai/cezar/scripts'), { recursive: true });
+    writeFileSync(join(root, EXTRA), 'say() { printf "%s\\n" "[{\\"from\\":\\"old\\"}]"; }\n');
+    git('add', '-f', EXTRA);
+    git('commit', '-qm', 'extra');
+    git('checkout', '-q', 'cez/sample-converter');
+    git('merge', '-q', '--no-edit', 'main');
+    writeFileSync(join(root, SCRIPT), '. "$(dirname "$0")/extra.sh"\nsay x\n');
+    git('commit', '-qam', 'use extra');
+    git('checkout', '-q', 'main');
+    writeFileSync(join(root, EXTRA), 'say() { printf "%s\\n" "[{\\"from\\":\\"new\\"}]"; }\n');
+    git('commit', '-qam', 'extra edit');
+    const body = await view(server, id);
+    expect(body.files.find((f: any) => f.path === EXTRA).content).toContain('new');
+    const ran = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(ran.stdout)).toEqual([{ from: 'new' }]);
+  });
+
+  it('shows and runs the whole branch when it shares no history with the base', async () => {
+    const server = app();
+    git('checkout', '-q', 'cez/sample-converter', '--', '.ai/cezar/scripts');
+    writeFileSync(join(root, '.ai/cezar/scripts/lib/out.sh'), 'say() { printf "%s\\n" "[]"; }\n');
+    git('add', '-f', '.ai/cezar/scripts');
+    git('commit', '-qm', 'main copy');
+    git('checkout', '-q', '--orphan', 'cez/orphan-converter');
+    writeFileSync(join(root, '.ai/cezar/scripts/lib/out.sh'), 'say() { printf "%s\\n" "[{\\"from\\":\\"orphan\\"}]"; }\n');
+    git('add', '-f', '.ai/cezar/scripts');
+    git('commit', '-qm', 'orphan');
+    git('checkout', '-q', '-f', 'main');
+    const id = await withProposal(server, { scriptFiles: [{ path: SCRIPT, branch: 'cez/orphan-converter' }] });
+    const body = await view(server, id);
+    expect(body).toMatchObject({ source: 'branch', branch: 'cez/orphan-converter' });
+    expect(body.base).toBeUndefined();
+    expect(body.files.find((f: any) => f.path.endsWith('out.sh')).content).toContain('orphan');
+    const ran = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(ran.stdout)).toEqual([{ from: 'orphan' }]);
+  });
+
+  it('shows a landed helper a new branch script sources, as the try runs it', async () => {
+    const server = app();
+    git('checkout', '-q', 'cez/sample-converter', '--', '.ai/cezar/scripts/lib/out.sh');
+    git('commit', '-qm', 'helper on main');
+    git('branch', '-qf', 'cez/sample-converter', 'main');
+    git('checkout', '-q', 'cez/sample-converter');
+    mkdirSync(join(root, '.ai/cezar/scripts'), { recursive: true });
+    writeFileSync(join(root, SCRIPT), '. "$(dirname "$0")/lib/out.sh"\nsay \'[{"key":"new"}]\'\n');
+    git('add', '-f', SCRIPT);
+    git('commit', '-qm', 'new script');
+    git('checkout', '-q', 'main');
+    const id = await withProposal(server);
+    const body = await view(server, id);
+    expect(body).toMatchObject({ source: 'branch', base: 'main' });
+    expect(body.files.map((f: any) => f.path)).toEqual([SCRIPT, '.ai/cezar/scripts/lib/out.sh']);
+    const ran = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(ran.stdout)).toEqual([{ key: 'new' }]);
+  });
+
+  it('keeps a file main deleted out of the view when the branch never touched it', async () => {
+    const server = app();
+    const id = await withProposal(server);
+    git('merge', '-q', '--no-ff', '-m', 'land', 'cez/sample-converter');
+    git('rm', '-q', '.ai/cezar/scripts/lib/out.sh');
+    git('commit', '-qm', 'drop helper');
+    const body = await view(server, id);
+    expect(body).toMatchObject({ source: 'project', runsIn: 'project' });
+    expect(body.files.map((f: any) => f.path)).toEqual([SCRIPT]);
+  });
+
+  it('finds the converter branch through its run record', async () => {
+    const server = app();
+    const run = store.createRun({ title: 'Sample converter', workflow: 'quick-task', task: 'convert', steps: [] });
+    store.updateRun(run.id, { branch: 'cez/sample-converter' });
+    const id = await withProposal(server, { scriptFiles: undefined, converterRunId: run.id });
+    expect(await view(server, id)).toMatchObject({ source: 'branch', branch: 'cez/sample-converter' });
+  });
+
+  it('reads and runs a worktree script from a checkout of the base branch, then removes the checkout', async () => {
+    const server = app();
+    git('checkout', '-q', 'cez/sample-converter', '--', '.ai/cezar/scripts');
+    git('commit', '-qm', 'land');
+    const id = await withProposal(server, { ...gateRun(`bash ${SCRIPT}`, { cwd: 'worktree' }), scriptFiles: undefined });
+    const body = await view(server, id);
+    expect(body).toMatchObject({ source: 'project', runsIn: 'checkout', cwd: 'main' });
+    expect(body.files).toHaveLength(2);
+    const ran = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(ran.stdout)).toEqual([{ key: 'one' }]);
+    expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(1);
+  });
+
+  it('removes the converter branch checkout after a try', async () => {
+    const server = app();
+    const id = await withProposal(server);
+    expect((await tryIt(server, id)).status).toBe(200);
+    expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(1);
+  });
+
+  it('never shows a file a script reaches outside the repository or inside .git', async () => {
+    const server = app();
+    const outside = join(root, '..', `outside-${root.split('/').pop()}.sh`);
+    writeFileSync(outside, 'echo outside\n');
+    try {
+      writeFileSync(join(root, 'gate.sh'), `. ../outside-${root.split('/').pop()}.sh\n. .git/config\nsource ./README.md\n`);
+      const id = await withProposal(server, { ...gateRun('bash gate.sh'), scriptFiles: undefined });
+      expect((await view(server, id)).files.map((f: any) => f.path)).toEqual(['gate.sh', 'README.md']);
+    } finally {
+      rmSync(outside, { force: true });
+    }
+  });
+
   it('finds the script past more than six other words in the command', async () => {
     const server = app();
     const id = await withProposal(server, gateRun(`cd . && true one two three four five six seven && bash ${SCRIPT}`));
@@ -190,7 +344,7 @@ describe('automation API — proposal script', () => {
     expect(((await res.json()) as any).error).toContain('BASH_ENV');
     expect((await view(server, id)).env).toEqual({ BASH_ENV: '/tmp/x' });
     const automation = (await (await apiRequest(server, `/api/v1/automations/${id}`)).json()) as any;
-    for (const name of ['PATH', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'GIT_SSH_COMMAND', 'NODE_OPTIONS']) {
+    for (const name of ['PATH', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'GIT_SSH_COMMAND', 'NODE_OPTIONS', 'XDG_CONFIG_HOME', 'GIT_PAGER', 'npm_config_script_shell', 'JAVA_TOOL_OPTIONS', 'PYTHONSTARTUP', 'PERL5OPT', 'GCONV_PATH']) {
       const put = await apiRequest(server, `/api/v1/automations/${id}/proposal`, { ...post({
         automationId: id, baseRevision: automation.automation?.revision ?? automation.revision, choice: 'gate', summary: 'A sample gate.',
         change: { prepare: { run: 'echo []', output: 'json', env: { [name]: 'x' } } },
@@ -200,6 +354,10 @@ describe('automation API — proposal script', () => {
       expect(put.status, name).toBe(400);
     }
     expect(unsafePrepareEnvName('SAMPLE_LEVEL')).toBe(false);
+    for (const name of ['PAGER', '_JAVA_OPTIONS', 'PYTHONHOME', 'PYTHONPATH', 'PERL5LIB', 'RUBYOPT', 'RUSTFLAGS', 'CC', 'CXX', 'MAVEN_OPTS', 'GRADLE_OPTS', 'PHPRC', 'PHP_INI_SCAN_DIR', 'LUA_INIT', 'OPENSSL_CONF', 'DOTNET_STARTUP_HOOKS', 'GLIBC_TUNABLES', 'TCLLIBPATH', 'R_PROFILE_USER', 'PYTHONWARNINGS', 'PERL5DB', 'CONFIG_SITE']) expect(unsafePrepareEnvName(name), name).toBe(true);
+    const viaTry = await withProposal(server, gateRun('echo []', { env: { XDG_CONFIG_HOME: '/tmp/x' } }));
+    expect((await tryIt(server, viaTry)).status).toBe(400);
+    expect(unsafePrepareEnvName('TMPDIR')).toBe(false);
   });
 
   it('reads and runs from the project when the converter branch is gone or its name is not a plain ref', async () => {

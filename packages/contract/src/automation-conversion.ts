@@ -312,6 +312,8 @@ export const automationProposalScriptResponseSchema = z.object({
   source: z.enum(['project', 'branch']),
   /** With `source: 'branch'`: the converter task's branch. */
   branch: z.string().optional(),
+  /** With `source: 'branch'`: the base the branch's own changes are laid over for a try. */
+  base: z.string().optional(),
   /** Where the command runs: the project folder, or a temporary checkout removed after. */
   runsIn: z.enum(['project', 'checkout']),
   /** The project folder, or what the temporary checkout is made from. */
@@ -338,10 +340,20 @@ export const PROPOSAL_SCRIPT_CHANGED = 'The script changed since you opened it. 
 /** Env names a proposal's script may not set: they change how a shell, loader or git starts. */
 export function unsafePrepareEnvName(name: string): boolean {
   const upper = name.toUpperCase();
-  return ['PATH', 'BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'IFS', 'CDPATH', 'PS4', 'PROMPT_COMMAND', 'ZDOTDIR', 'HOME',
-    'NODE_OPTIONS', 'NODE_PATH', 'PYTHONPATH', 'PYTHONSTARTUP', 'PERL5LIB', 'PERL5OPT', 'RUBYOPT', 'RUBYLIB']
-    .includes(upper) || /^(LD_|DYLD_|GIT_|BASH_FUNC_)/.test(upper);
+  return UNSAFE_ENV_NAMES.has(upper) || UNSAFE_ENV_PREFIXES.test(upper);
 }
+/** Shell and loader startup, config and pager lookup, and runtimes that load code from the environment. */
+const UNSAFE_ENV_NAMES = new Set([
+  'PATH', 'BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'IFS', 'CDPATH', 'PS4', 'PROMPT_COMMAND', 'ZDOTDIR', 'HOME', 'SHELL',
+  'XDG_CONFIG_HOME', 'XDG_CONFIG_DIRS', 'XDG_DATA_HOME', 'PAGER', 'MANPAGER', 'EDITOR', 'VISUAL', 'BROWSER', 'LESSOPEN', 'LESSCLOSE',
+  'NODE_OPTIONS', 'NODE_PATH', 'PYTHONHOME', 'PYTHONPATH', 'PYTHONSTARTUP', 'PYTHONINSPECT', 'PYTHONUSERBASE',
+  'PERL5OPT', 'PERL5LIB', 'PERLLIB', 'RUBYOPT', 'RUBYLIB', 'GEM_HOME', 'GEM_PATH', 'BUNDLE_GEMFILE',
+  'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'CLASSPATH', 'GCONV_PATH', 'LOCPATH', 'NLSPATH', 'HOSTALIASES',
+  'SSH_ASKPASS', 'SUDO_ASKPASS', 'CURL_HOME', 'WGETRC', 'INPUTRC', 'PIP_CONFIG_FILE', 'YARN_RC_FILENAME',
+  'RUSTFLAGS', 'CC', 'CXX', 'MAVEN_OPTS', 'GRADLE_OPTS', 'PHPRC', 'PHP_INI_SCAN_DIR', 'LUA_INIT', 'OPENSSL_CONF', 'DOTNET_STARTUP_HOOKS', 'GLIBC_TUNABLES',
+  'LUA_PATH', 'LUA_CPATH', 'TCLLIBPATH', 'R_PROFILE', 'R_PROFILE_USER', 'R_ENVIRON', 'R_ENVIRON_USER', 'PYTHONWARNINGS', 'PERL5DB', 'CONFIG_SITE',
+]);
+const UNSAFE_ENV_PREFIXES = /^(LD_|DYLD_|GIT_|BASH_FUNC_|NPM_CONFIG_|YARN_|PNPM_|PIP_|BUNDLE_|CARGO_|RUSTC|GOFLAGS)/;
 export type AutomationProposalTryInput = z.infer<typeof automationProposalTryInputSchema>;
 
 export const automationProposalPutResponseSchema = z.object({
