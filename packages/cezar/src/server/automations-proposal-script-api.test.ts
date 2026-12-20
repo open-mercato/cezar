@@ -157,6 +157,69 @@ describe('automation API — proposal script', () => {
     expect(JSON.parse(ran.stdout)).toEqual([{ key: 'one' }]);
   });
 
+  it('shows and runs main\'s copy when main changed a file after the converter branch forked', async () => {
+    const server = app();
+    const id = await withProposal(server);
+    git('merge', '-q', '--no-ff', '-m', 'land', 'cez/sample-converter');
+    // Main moves on: its helper wraps the output. The branch then changes only the script.
+    writeFileSync(join(root, '.ai/cezar/scripts/lib/out.sh'), 'say() { printf \'{"items":%s}\\n\' "$1"; }\n');
+    git('commit', '-qam', 'main edit');
+    git('checkout', '-q', 'cez/sample-converter');
+    writeFileSync(join(root, SCRIPT), '. "$(dirname "$0")/lib/out.sh"\nsay \'[{"key":"two"}]\'\n');
+    git('commit', '-qam', 'branch edit');
+    git('checkout', '-q', 'main');
+    const body = await view(server, id);
+    expect(body).toMatchObject({ source: 'branch', base: 'main', runsIn: 'checkout' });
+    expect(body.files.find((f: any) => f.path.endsWith('out.sh')).content).toContain('items');
+    expect(body.files.find((f: any) => f.path === SCRIPT).content).toContain('two');
+    const ran = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(ran.stdout)).toEqual({ items: [{ key: 'two' }] });
+    // With no branch change left, main's copy is all there is.
+    git('checkout', '-q', 'cez/sample-converter');
+    git('reset', '-q', '--hard', 'HEAD~1');
+    git('checkout', '-q', 'main');
+    const landed = await view(server, id);
+    expect(landed).toMatchObject({ source: 'project', runsIn: 'project' });
+    expect(landed.files.find((f: any) => f.path.endsWith('out.sh')).content).toContain('items');
+  });
+
+  it('finds the converter branch through its run record', async () => {
+    const server = app();
+    const run = store.createRun({ title: 'Sample converter', workflow: 'quick-task', task: 'convert', steps: [] });
+    store.updateRun(run.id, { branch: 'cez/sample-converter' });
+    const id = await withProposal(server, { scriptFiles: undefined, converterRunId: run.id });
+    expect(await view(server, id)).toMatchObject({ source: 'branch', branch: 'cez/sample-converter' });
+  });
+
+  it('reads and runs a worktree script from a checkout of the base branch, then removes the checkout', async () => {
+    const server = app();
+    git('checkout', '-q', 'cez/sample-converter', '--', '.ai/cezar/scripts');
+    git('commit', '-qm', 'land');
+    const id = await withProposal(server, { ...gateRun(`bash ${SCRIPT}`, { cwd: 'worktree' }), scriptFiles: undefined });
+    const body = await view(server, id);
+    expect(body).toMatchObject({ source: 'project', runsIn: 'checkout', cwd: 'main' });
+    expect(body.files).toHaveLength(2);
+    const ran = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(ran.stdout)).toEqual([{ key: 'one' }]);
+    expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(1);
+  });
+
+  it('removes the converter branch checkout after a try', async () => {
+    const server = app();
+    const id = await withProposal(server);
+    expect((await tryIt(server, id)).status).toBe(200);
+    expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(1);
+  });
+
+  it('never shows a file a script reaches outside the repository or inside .git', async () => {
+    const server = app();
+    writeFileSync(join(root, '..', `outside-${root.split('/').pop()}.sh`), 'echo outside\n');
+    writeFileSync(join(root, 'gate.sh'), `. ../outside-${root.split('/').pop()}.sh\n. .git/config\nsource ./README.md\n`);
+    const id = await withProposal(server, { ...gateRun('bash gate.sh'), scriptFiles: undefined });
+    expect((await view(server, id)).files.map((f: any) => f.path)).toEqual(['gate.sh', 'README.md']);
+    rmSync(join(root, '..', `outside-${root.split('/').pop()}.sh`), { force: true });
+  });
+
   it('finds the script past more than six other words in the command', async () => {
     const server = app();
     const id = await withProposal(server, gateRun(`cd . && true one two three four five six seven && bash ${SCRIPT}`));
@@ -190,7 +253,7 @@ describe('automation API — proposal script', () => {
     expect(((await res.json()) as any).error).toContain('BASH_ENV');
     expect((await view(server, id)).env).toEqual({ BASH_ENV: '/tmp/x' });
     const automation = (await (await apiRequest(server, `/api/v1/automations/${id}`)).json()) as any;
-    for (const name of ['PATH', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'GIT_SSH_COMMAND', 'NODE_OPTIONS']) {
+    for (const name of ['PATH', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'GIT_SSH_COMMAND', 'NODE_OPTIONS', 'XDG_CONFIG_HOME', 'GIT_PAGER', 'npm_config_script_shell', 'JAVA_TOOL_OPTIONS', 'PYTHONSTARTUP', 'PERL5OPT', 'GCONV_PATH']) {
       const put = await apiRequest(server, `/api/v1/automations/${id}/proposal`, { ...post({
         automationId: id, baseRevision: automation.automation?.revision ?? automation.revision, choice: 'gate', summary: 'A sample gate.',
         change: { prepare: { run: 'echo []', output: 'json', env: { [name]: 'x' } } },
@@ -200,6 +263,10 @@ describe('automation API — proposal script', () => {
       expect(put.status, name).toBe(400);
     }
     expect(unsafePrepareEnvName('SAMPLE_LEVEL')).toBe(false);
+    for (const name of ['PAGER', '_JAVA_OPTIONS', 'PYTHONHOME', 'PYTHONPATH', 'PERL5LIB', 'RUBYOPT']) expect(unsafePrepareEnvName(name), name).toBe(true);
+    const viaTry = await withProposal(server, gateRun('echo []', { env: { XDG_CONFIG_HOME: '/tmp/x' } }));
+    expect((await tryIt(server, viaTry)).status).toBe(400);
+    expect(unsafePrepareEnvName('TMPDIR')).toBe(false);
   });
 
   it('reads and runs from the project when the converter branch is gone or its name is not a plain ref', async () => {

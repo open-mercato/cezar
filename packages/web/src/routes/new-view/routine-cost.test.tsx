@@ -577,7 +577,7 @@ describe('RoutineCostSection proposal script', () => {
     expect(screen.getByText('echo line-20')).toBeTruthy()
     expect(screen.getByText('scripts/lib.sh')).toBeTruthy()
     expect(screen.queryByText('helper() { :; }')).toBeNull()
-    expect(screen.getByText(/From the converter’s branch/)).toBeTruthy()
+    expect(screen.getByText(/Changes from the converter’s branch/)).toBeTruthy()
   })
 
   it('runs the script only after the modal shows the command and folder, then shows the verdict and reruns', async () => {

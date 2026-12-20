@@ -48,7 +48,7 @@ export function ProposalScriptFiles({ script, loading, error }: { script?: Autom
     <div data-slot="proposal-script-files" className="mt-1.5 flex flex-col gap-1.5">
       {script.files.map((file, index) => <ScriptFile key={file.path} file={file} defaultOpen={index === 0} />)}
       <p className="text-xs text-soft-foreground">
-        {script.source === 'branch' ? <>From the converter’s branch <code className="font-mono">{script.branch}</code> · not on main yet</> : 'From this project'}
+        {script.source === 'branch' ? <>Changes from the converter’s branch <code className="font-mono">{script.branch}</code> · not on main yet</> : 'From this project'}
         {script.files.some((f) => f.truncated) ? ' · first 64 KB' : ''}
       </p>
     </div>
@@ -249,7 +249,9 @@ function ConfirmPane({ script, sideEffects, replay, onReplay }: { script: Automa
         <span>
           {script.runsIn === 'project'
             ? <code className="font-mono break-all">{script.cwd}</code>
-            : <>A temporary checkout of <code className="font-mono">{script.cwd}</code>{script.source === 'branch' ? ' (the converter’s branch)' : ''}, removed after</>}
+            : script.base
+              ? <>A temporary checkout of <code className="font-mono">{script.base}</code> with the changes from <code className="font-mono">{script.cwd}</code> (the converter’s branch), removed after</>
+              : <>A temporary checkout of <code className="font-mono">{script.cwd}</code>{script.source === 'branch' ? ' (the converter’s branch)' : ''}, removed after</>}
         </span>
         <span className="text-soft-foreground">Environment</span>
         <span>

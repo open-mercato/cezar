@@ -355,6 +355,27 @@ export async function preparePlace(root: string, dataDir: string, cwd: PrepareIn
   return { dir, cleanup };
 }
 
+/** Files a branch changed since it left `base` (deletions left out), or undefined without a merge-base. */
+export async function branchChangedFiles(root: string, base: string, branchSha: string): Promise<Set<string> | undefined> {
+  const mergeBase = await gitRun(root, ['merge-base', '--end-of-options', base, branchSha]);
+  const from = mergeBase.stdout.trim();
+  if (!mergeBase.ok || !/^[a-f0-9]{40,64}$/.test(from)) return undefined;
+  const diff = await gitRun(root, ['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', from, branchSha]);
+  return diff.ok ? new Set(diff.stdout.split('\0').filter(Boolean)) : undefined;
+}
+
+/** A temporary checkout of `baseSha` with `paths` taken from `branchSha`: the tree once the branch lands. */
+export async function prepareOverlayPlace(root: string, dataDir: string, baseSha: string, branchSha: string, paths: readonly string[]): Promise<{ dir: string; cleanup: () => Promise<void> }> {
+  const place = await preparePlace(root, dataDir, 'worktree', async () => baseSha);
+  if (!paths.length) return place;
+  const taken = await gitRun(place.dir, ['-c', 'core.hooksPath=/dev/null', '--literal-pathspecs', 'checkout', branchSha, '--', ...paths]);
+  if (!taken.ok) {
+    await place.cleanup();
+    throw new Error('could not lay the converter branch over the base for the script');
+  }
+  return place;
+}
+
 async function removePrepareTree(root: string, dir: string): Promise<void> {
   const removed = await gitRun(root, ['worktree', 'remove', '--force', dir]);
   // An interrupted checkout may leave an unregistered directory. Keep registered failures
