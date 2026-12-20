@@ -57,6 +57,28 @@ describe('release workflows', () => {
     expect(action.with.target_branches).toBe('${{ matrix.target }}');
     expect(String(action.with.copy_labels_pattern)).not.toMatch(/qa-approved/);
   });
+
+  it('gates nightly publishing on green main CI rather than re-running the full suite serially', () => {
+    const wf = load('.github/workflows/nightly.yml');
+    const job = wf.jobs.nightly;
+    expect(wf.concurrency.group).toBe('nightly');
+    expect(wf.concurrency['cancel-in-progress']).toBe(false);
+    expect(job.if).toBe("github.repository == 'open-mercato/cezar' && github.ref == 'refs/heads/main'");
+    expect(job.permissions.contents).toBe('read');
+    expect(job.permissions.actions).toBe('read');
+    expect(job.permissions['id-token']).toBe('write');
+    const jobSteps = job.steps as Array<Record<string, any>>;
+    const gate = jobSteps.find((s) => s.id === 'ci');
+    expect(gate?.run).toContain('scripts/nightly-ci-gate.mjs');
+    // Must not re-run the full serial vitest suite that blew past the 30-minute job timeout.
+    expect(jobSteps.some((s) => typeof s.run === 'string' && /\bnpm test\b/.test(s.run))).toBe(false);
+    // Keeps build, packaged CLI E2E, and provenance-attested publish gated on the CI check.
+    for (const name of ['Install dependencies', 'Build application', 'Run packaged CLI E2E tests', 'Publish nightly']) {
+      const step = jobSteps.find((s) => s.name === name);
+      expect(step, `missing step: ${name}`).toBeDefined();
+      expect(step?.if).toContain("steps.ci.outputs.ok == 'true'");
+    }
+  });
 });
 
 describe('.github/release.yml', () => {
