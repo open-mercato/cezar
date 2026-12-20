@@ -420,7 +420,24 @@ export function scrub(text: string): string {
   return pairs
     .filter(([path]) => path.length > 1)
     .sort((a, b) => b[0].length - a[0].length)
-    .reduce((out, [path, mask]) => out.split(path).join(mask), text);
+    .reduce((out, [path, mask]) => replacePath(out, path, mask), text);
+}
+
+/** Replace `path` only as a whole path: not glued to a name before or after, so a root `/work`
+ *  leaves the route `/api/v1/workspace/ui-state` alone (telemetry 91eee20e). */
+function replacePath(text: string, path: string, mask: string): string {
+  const name = /[A-Za-z0-9_.-]/;
+  let out = '';
+  let from = 0;
+  for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, from)) {
+    const before = text[at - 1];
+    const after = text[at + path.length];
+    out += text.slice(from, at);
+    const glued = (before !== undefined && name.test(before)) || (after !== undefined && name.test(after));
+    out += glued ? path : mask;
+    from = at + path.length;
+  }
+  return out + text.slice(from);
 }
 
 export type ContextValue = string | number | boolean | null;

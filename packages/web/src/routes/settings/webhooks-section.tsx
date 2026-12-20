@@ -17,6 +17,7 @@ import { WebhookForm, eventLabels, webhookDraft } from './webhook-form'
 import { WebhookTestFeedback, type PendingWebhookTest } from './webhook-test-feedback'
 import { ReceiverHistory } from './webhook-history'
 import { activityLabel, endpointHealthTone, formatLabels, graceLabels, lastTestLabels, plural, presetLabels, profileLabels, receiverStateLabels, scopeLabels, sourceLabels, webhookGuide, webhookTime } from './webhook-presentation'
+import { randomUUID } from '../../lib/uuid'
 type Confirmation = { title: string; text: string; run: () => Promise<unknown>; standard?: boolean; local?: boolean; receiver?: WebhookReceiver; deletesReceiver?: boolean }
 export function WebhooksSection() {
   const projectId = useActiveProjectId() ?? 'default'
@@ -146,7 +147,7 @@ function WebhookPanel({ projectId, enabled, unsupportedPlatform }: { projectId: 
   } })
   const openConfirmation = (value: Confirmation, trigger: Element | null = document.activeElement) => { confirmationFocusTarget.current = trigger instanceof HTMLElement ? trigger : null; setStandardConsent(false); setLocalConsent(false); setError(''); setStale(false); setConfirmation(value) }
   const operation = (action: 'retry' | 'replay', row: WebhookDelivery, receiver: WebhookReceiver) => {
-    const input = { expectedRevision: receiver.revision, deliveryRevision: receiver.deliveryRevision, operationId: crypto.randomUUID() }
+    const input = { expectedRevision: receiver.revision, deliveryRevision: receiver.deliveryRevision, operationId: randomUUID() }
     openConfirmation(action === 'replay'
       ? { title: 'Replay this event?', text: 'Sends the same event again with a new 72-hour retry window. Your receiver or channel may show it twice.', run: () => webhookApi.replay(projectId, row.deliveryId, input) }
       : { title: 'Retry this delivery now?', text: 'Sends the same message again now. Rate limits and freshness checks still apply.', run: () => webhookApi.retry(projectId, row.deliveryId, input) })
@@ -231,7 +232,7 @@ function WebhookPanel({ projectId, enabled, unsupportedPlatform }: { projectId: 
         {pendingTest && pendingTest.viewKey === location.key && pendingTest.receiverId === row.id && <WebhookTestFeedback key={pendingTest.deliveryId} projectId={projectId} test={pendingTest} openHistory={id => navigateReceiver(id)} />}
         <div className="flex flex-wrap items-center gap-2">
           {inactive && <Button size="sm" disabled={mutation.isPending || row.activationBlocked || row.state === 'disabled' && row.lastTest !== 'success'} onClick={event => openConfirmation({ title: `${row.state === 'paused' ? 'Resume' : 'Activate'} ${row.name}?`, text: `Only events from now on are sent — nothing from before ${row.state === 'paused' ? 'resuming' : 'activation'}.${row.lastTest === 'transient_failure' ? ' The last test failed with a temporary error, so delivery may still fail.' : ''}`, receiver: row, standard: row.profile === 'standard', local: row.allowLocalNetwork, run: () => row.state === 'paused' ? webhookApi.resume(projectId, row.id, row.revision) : webhookApi.activate(projectId, row.id, row.revision) }, event.currentTarget)}>{row.state === 'paused' ? 'Resume' : 'Activate'}</Button>}
-          <Button size="sm" variant="outline" disabled={mutation.isPending} onClick={event => { const input = { expectedRevision: row.revision, deliveryRevision: row.deliveryRevision, operationId: crypto.randomUUID() }; if (row.state === 'suspended') openConfirmation({ title: 'Test and recover?', text: `If the test passes, ${row.name} becomes Active and sends its queued deliveries that are still current${row.pendingCount ? ` (${row.pendingCount} queued now)` : ''}.`, run: () => sendTest(row, input) }, event.currentTarget); else mutation.mutate(() => sendTest(row, input)) }}>{testLabel}</Button>
+          <Button size="sm" variant="outline" disabled={mutation.isPending} onClick={event => { const input = { expectedRevision: row.revision, deliveryRevision: row.deliveryRevision, operationId: randomUUID() }; if (row.state === 'suspended') openConfirmation({ title: 'Test and recover?', text: `If the test passes, ${row.name} becomes Active and sends its queued deliveries that are still current${row.pendingCount ? ` (${row.pendingCount} queued now)` : ''}.`, run: () => sendTest(row, input) }, event.currentTarget); else mutation.mutate(() => sendTest(row, input)) }}>{testLabel}</Button>
           {!inactive && <Button size="sm" variant="outline" onClick={event => openConfirmation(pauseConfirmation(row), event.currentTarget)}>Pause</Button>}
           <Button size="sm" variant="outline" onClick={event => { formFocusTarget.current = event.currentTarget; setDraft(webhookDraft(row)); setStale(false); setError(''); setForm(row); navigateReceiver(row.id, 'settings') }}>Edit</Button>
           <Button size="sm" variant="outline" ref={node => { if (node) historyTriggers.current.set(row.id, node); else historyTriggers.current.delete(row.id) }} onClick={() => navigateReceiver(row.id)}>History</Button>

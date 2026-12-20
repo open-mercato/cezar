@@ -24,6 +24,7 @@ import { canRemoveTaskWorktree, cliTargetResumes, cliTargetRunner, runActionFlag
 import type { RunConfirmKind } from './run-confirm-dialog'
 import { useFinishRun } from './use-finish-run'
 import { writeClipboard } from '@/lib/clipboard'
+import { randomUUID } from '../../lib/uuid'
 
 /** Terminal resume spawns a terminal on the SERVER's machine, so a hosted cockpit
  *  (`localHandoff: false`) never offers it — the route 409s there (telemetry f179cc7d). Only an
@@ -119,7 +120,7 @@ export function useRunActions(
       // Recheck on submit: the confirmation's cached status may have changed in another app.
       const status = await getRunGitStatus(target.run.id, undefined, target.scope)
       if (status.uncommitted !== 0) throw new Error('Commit or stash uncommitted changes before removing the worktree.')
-      return startLifecycleRemoval({ requestId: crypto.randomUUID(), runId: target.run.id, intent: 'reclaim' }, target.scope)
+      return startLifecycleRemoval({ requestId: randomUUID(), runId: target.run.id, intent: 'reclaim' }, target.scope)
     },
     onSuccess: ({ operation }, target) => {
       setRemovalDialog(current => current?.scope === target.scope && current.runId === target.run.id ? null : current)
@@ -212,7 +213,7 @@ export async function deleteTaskRun(run: ApiRun, projectScope = queryScope()) {
   // protects a legacy worktree when scripts were configured after its creation.
   const current = run.worktreePath && !run.worktreeLifecycle ? await getConfig(undefined, projectScope) : undefined
   if (deleteRunsCleanup(run, current?.worktreeLifecycle)) {
-    const response = await startLifecycleRemoval({requestId: crypto.randomUUID(), runId: run.id, intent: 'delete-task'}, projectScope)
+    const response = await startLifecycleRemoval({requestId: randomUUID(), runId: run.id, intent: 'delete-task'}, projectScope)
     return {kind: 'lifecycle' as const, operation: response.operation}
   }
   await deleteRun(run.id, projectScope)
