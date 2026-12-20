@@ -11,6 +11,10 @@ export const NEW_VIEW_NOW = '/w/now'
 export const NEW_VIEW_FOR_YOU = '/w/for-you'
 /** For you history, the Timeline (spec 2026-12-18-for-you-history): one step away from For you, on phone and desktop. */
 export const NEW_VIEW_FOR_YOU_HISTORY = '/w/for-you/history'
+/** One workspace's For you on the phone's workspace stack: a deep link opens straight into it. */
+export const FOR_YOU_WORKSPACE_PARAM = 'workspace'
+export const forYouWorkspacePath = (workspaceId: string | undefined) =>
+  workspaceId ? `${NEW_VIEW_FOR_YOU}?${FOR_YOU_WORKSPACE_PARAM}=${encodeURIComponent(workspaceId)}` : NEW_VIEW_FOR_YOU
 /** Desktop For you is hidden for now (item-fe5429): no sidebar row, its URL opens Now. The phone tab keeps it. */
 export const DESKTOP_FOR_YOU = false
 export const NOW_SCOPE_PARAM = 'ws'

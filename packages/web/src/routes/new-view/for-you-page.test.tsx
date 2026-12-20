@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   keep: vi.fn(async () => ({})),
   change: vi.fn(async () => ({})),
   today: 0,
+  workspaces: [] as ForYouResponse['workspaces'],
 }))
 
 const data = (): ForYouResponse => ({
@@ -22,6 +23,7 @@ const data = (): ForYouResponse => ({
   moving: { running: 4, retrying: 1 },
   briefing: { since: new Date().toISOString(), merged: [{ projectId: 'p1', number: 409, title: 'Image sizes' }], goalsDone: 0, goalsMoving: 3 },
   history: { today: state.today, changeable: 0 },
+  workspaces: state.workspaces,
 })
 
 vi.mock('@/api/for-you', () => ({
@@ -46,7 +48,7 @@ vi.mock('@/routes/now/use-needs-you-actions', () => ({
   useNeedsYouActions: () => ({ attentionActions: { answer: state.answer, decide: state.decide, markRead: vi.fn() }, referenceProjects: [], stopDialog: null }),
 }))
 vi.mock('./new-view-shell', () => ({
-  NewViewPage: ({ title, subtitle, children }: { title: string; subtitle?: ReactNode; children: ReactNode }) => <main><h1>{title}</h1><p data-testid="subtitle">{subtitle}</p>{children}</main>,
+  NewViewPage: ({ title, subtitle, leading, children }: { title: string; subtitle?: ReactNode; leading?: ReactNode; children: ReactNode }) => <main>{leading}<h1>{title}</h1><p data-testid="subtitle">{subtitle}</p>{children}</main>,
   useNewViewPhone: () => true,
 }))
 
@@ -75,12 +77,21 @@ const ci: ForYouItem = {
   task: { projectId: 'p1', runId: 'r2' }, branchNeed: 'fix-checks', handBack: 'fix-checks',
 }
 
+const space = (id: string, name: string, merged: number[] = [], goalsMoving = 0, running = 0): ForYouResponse['workspaces'][number] => ({
+  id, name, running, today: 0, briefing: { since: new Date().toISOString(), merged: merged.map((number) => ({ projectId: 'p1', number, title: `Change ${number}` })), goalsDone: 0, goalsMoving },
+})
+const docs = { workspace: { id: 'w2', name: 'Rook' }, goal: { id: 'g2', title: 'API reference' } }
+const docsAsk: ForYouItem = {
+  key: 'question:d', kind: 'ask', title: 'Which version is the default?', since: '2026-01-01T09:05:00.000Z', ...docs, source: { messageId: 'md' },
+  attention: { key: 'question:d', kind: 'question', title: 'Which version is the default?', since: 'x', counted: true, managerId: 'w2', questionKey: 'm:w2:md:g2', options: ['v2', 'v3'], header: 'Version' },
+}
+const threeSpaces = () => [space('w1', 'Ada', [409], 2, 3), space('w2', 'Rook', [], 1, 1), space('w3', 'Vale', [88], 0, 0)]
 const Landed = () => { const location = useLocation(); return <p data-testid="landed">{location.pathname}{location.hash}</p> }
-function view() {
+function view(url = '/w/for-you') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/w/for-you']}>
+      <MemoryRouter initialEntries={[url]}>
         <Routes><Route path="/w/for-you" element={<ForYouPage />} /><Route path="*" element={<Landed />} /></Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -94,6 +105,7 @@ beforeEach(() => {
   state.items = []
   state.questions = []
   state.today = 0
+  state.workspaces = [space('w1', 'Ada')]
   for (const fn of [state.decide, state.answer, state.handBack, state.restart, state.keep, state.change]) fn.mockClear()
 })
 afterEach(cleanup)
@@ -190,5 +202,55 @@ describe('ForYouPage, Next up', () => {
     fireEvent.click(screen.getByRole('button', { name: 'In the app' }))
     await waitFor(() => expect(state.change).toHaveBeenCalledWith('act_1', { text: 'In the app', chosen: 'In the app', device: 'phone' }))
     expect(state.answer).not.toHaveBeenCalled()
+  })
+})
+
+describe('ForYouPage, workspace stack', () => {
+  const cards = () => screen.getAllByRole('link').filter((link) => link.getAttribute('data-slot') === 'for-you-workspace-card')
+
+  it('opens on one card per workspace: count, next item and its briefing; quiet workspaces last', () => {
+    state.workspaces = threeSpaces()
+    state.items = [merge, docsAsk, ci]
+    view()
+    expect(screen.getByRole('heading', { name: 'For you' })).toBeTruthy()
+    expect(screen.getByTestId('subtitle').textContent).toMatch(/^3 for you · Since .+ · #409 merged · 3 goals moving$/)
+    expect(screen.queryByRole('article')).toBeNull()
+    expect(cards().map((card) => card.textContent)).toEqual([
+      'Ada2Approve · Merge PR #412#409 merged · 2 goals moving',
+      'Rook1Answer · Which version is the default?1 goal moving',
+      'Valenothing for you#88 merged',
+    ])
+  })
+
+  it('opens a workspace\'s own For you from its card, with its own briefing and a way back', () => {
+    state.workspaces = threeSpaces()
+    state.items = [merge, docsAsk, ci]
+    view()
+    fireEvent.click(cards()[1]!)
+    expect(screen.getByRole('heading', { name: 'Rook' })).toBeTruthy()
+    expect(screen.getByTestId('subtitle').textContent).toMatch(/^1 for you · Since .+ · 1 goal moving$/)
+    expect(within(focus()).getByText('Which version is the default?')).toBeTruthy()
+    expect(screen.queryByRole('region', { name: 'Up next' })).toBeNull()
+    fireEvent.click(screen.getByRole('link', { name: 'All workspaces' }))
+    expect(cards()).toHaveLength(3)
+  })
+
+  it('opens straight into the workspace a deep link names, and returns to the stack once it is clear', async () => {
+    state.workspaces = threeSpaces()
+    state.items = [merge, docsAsk]
+    view('/w/for-you?workspace=w2')
+    expect(screen.getByRole('heading', { name: 'Rook' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'v2' }))
+    await waitFor(() => expect(state.answer).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'For you' })).toBeTruthy())
+    expect(cards().map((card) => card.textContent?.startsWith('Ada'))).toContain(true)
+  })
+
+  it('skips the stack with one workspace, a deep link included', () => {
+    state.items = [merge, ask]
+    view('/w/for-you?workspace=w1')
+    expect(screen.getByRole('heading', { name: 'For you' })).toBeTruthy()
+    expect(within(focus()).getByText('Merge PR #412')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'All workspaces' })).toBeNull()
   })
 })

@@ -113,9 +113,10 @@ export function visitPhoneTab(state: PhoneTabState, url: string, how: PhoneVisit
 /** Where a tab tap goes: another tab → where you left it; the tab you are on → one level up. */
 export function phoneTabHref(tab: PhoneTabId, state: PhoneTabState, currentUrl: string): string {
   const stack = stackOf(tab, state)
-  if (state.tab !== tab) return stack.at(-1)!
-  if (tab === 'workspaces') return workspacesUp(pathOf(currentUrl))
-  return stack[0]!
+  if (tab === 'workspaces') return state.tab === tab ? workspacesUp(pathOf(currentUrl)) : stack.at(-1)!
+  const href = state.tab === tab ? stack[0]! : stack.at(-1)!
+  // For you always reopens on its workspace stack; one workspace's queue is never remembered.
+  return tab === 'todos' && pathOf(href) === NEW_VIEW_FOR_YOU ? NEW_VIEW_FOR_YOU : href
 }
 
 /** The Workspaces tab names where a tap takes you, never where you are (item-4beeca). */

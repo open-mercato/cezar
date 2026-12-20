@@ -173,3 +173,17 @@ describe('phonePlaceTab', () => {
     expect(phonePlaceTab(emptyPhoneTabs(), '/w/tasks/p1/r1', names, () => ({ workspaceId: 'm1', goalId: 'g1' }))).toEqual({ href: '/ws/m1/goals/g1', label: 'New view on phones' })
   })
 })
+
+describe('For you\'s workspace stack', () => {
+  it('reopens on the stack, never on the workspace last opened, from another tab or its own', () => {
+    let state = walk([['/w/for-you', 'tab'], ['/w/for-you?workspace=m1'], ['/ws/m1/goals/g1', 'push']])
+    expect(phoneTabHref('todos', state, '/ws/m1/goals/g1')).toBe('/w/for-you')
+    state = walk([['/w/for-you', 'tab'], ['/w/for-you?workspace=m1']])
+    expect(phoneTabHref('todos', state, '/w/for-you?workspace=m1')).toBe('/w/for-you')
+  })
+
+  it('keeps the history page when For you is left from there', () => {
+    const state = walk([['/w/for-you', 'tab'], ['/w/for-you?workspace=m1'], ['/w/for-you/history'], ['/w/tasks', 'tab']])
+    expect(phoneTabHref('todos', state, '/w/tasks')).toBe('/w/for-you/history')
+  })
+})

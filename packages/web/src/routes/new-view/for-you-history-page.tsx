@@ -18,7 +18,7 @@ import { cn } from '@/lib/utils'
 import { useForYou } from './for-you'
 import { chatMessageHash } from './goal/chat-message-href'
 import { NewViewPage, useNewViewPhone } from './new-view-shell'
-import { goalPath, goalTaskPath, NEW_VIEW_FOR_YOU, newViewTaskPath } from './paths'
+import { forYouWorkspacePath, goalPath, goalTaskPath, NEW_VIEW_FOR_YOU, newViewTaskPath } from './paths'
 
 /**
  * For you history, the Timeline (spec 2026-12-18-for-you-history): what the user decided in For you,
@@ -426,7 +426,7 @@ function ChangePanel({ entry, replacedBy, onSelect }: { entry: ForYouHistoryEntr
       <div data-slot="for-you-change" data-state="reopened" className="rounded-lg bg-violet/10 p-3">
         <p className="font-semibold text-foreground">Back in For you. Decide it again there.</p>
         <div className="mt-2 flex flex-wrap gap-2">
-          <Button asChild size="sm"><Link to={NEW_VIEW_FOR_YOU}>Open in For you</Link></Button>
+          <Button asChild size="sm"><Link to={forYouWorkspacePath(entry.workspace?.id)}>Open in For you</Link></Button>
           <Button size="sm" variant="ghost" disabled={busy} data-slot="for-you-history-keep"
             onClick={() => act(() => keepForYouAction(entry.id), 'Kept what you decided.', 'Could not keep it')}>Keep what I decided</Button>
         </div>
@@ -438,7 +438,7 @@ function ChangePanel({ entry, replacedBy, onSelect }: { entry: ForYouHistoryEntr
       <div data-slot="for-you-change" data-state="open" className="rounded-lg bg-success/10 p-3">
         <p className="text-foreground">{entry.change.why}.</p>
         <Button size="sm" className="mt-2" disabled={busy} data-slot="for-you-history-reopen"
-          onClick={() => act(() => reopenForYouAction(entry.id), 'Back in For you.', 'Could not reopen it', { label: 'Open', href: NEW_VIEW_FOR_YOU })}>
+          onClick={() => act(() => reopenForYouAction(entry.id), 'Back in For you.', 'Could not reopen it', { label: 'Open', href: forYouWorkspacePath(entry.workspace?.id) })}>
           {entry.kind === 'ask' ? 'Change answer' : 'Reopen'}
         </Button>
       </div>

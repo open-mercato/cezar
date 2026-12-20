@@ -7,6 +7,7 @@ import { questionKeys } from '@/api/questions'
 import { defineScenarios, type DesignApiRequest } from '../../../design/types'
 import { ForYouPage } from './for-you-page'
 import { briefingSince, forYouState } from './for-you-store'
+import { NewViewPhoneProvider } from './new-view-shell'
 
 /** Synthetic only: three workspaces, four goals, no real names. */
 const ada = { id: 'ws-store', name: 'Ada' }
@@ -55,11 +56,20 @@ const ci: ForYouItem = {
   workspace: juno, goal: mail, task: { projectId: 'shop', runId: 'run-mail', branch: 'growth/welcome-templates', prNumber: 31 }, branchNeed: 'fix-checks', handBack: 'fix-checks',
 }
 
-const response = (items: ForYouItem[], moving = { running: 4, retrying: 1 }, today = 5): ForYouResponse => ({
-  items, moving,
-  briefing: { since: briefingSince(forYouState()), merged: [{ projectId: 'shop', number: 409, title: 'Responsive image sizes' }], goalsDone: 0, goalsMoving: 3 },
-  history: { today, changeable: 2 },
+const since = () => briefingSince(forYouState())
+const space = (workspace: { id: string; name: string }, merged: number[], goalsMoving: number, running: number): ForYouResponse['workspaces'][number] => ({
+  ...workspace, running, today: 1,
+  briefing: { since: since(), merged: merged.map((number) => ({ projectId: 'shop', number, title: `Change ${number}` })), goalsDone: 0, goalsMoving },
 })
+/** Next up and Calm show one workspace: the page as it was before the stack. */
+const response = (items: ForYouItem[], moving = { running: 4, retrying: 1 }, today = 5, workspaces = [space(ada, [409], 3, 4)]): ForYouResponse => ({
+  items, moving,
+  briefing: { since: since(), merged: [{ projectId: 'shop', number: 409, title: 'Responsive image sizes' }], goalsDone: 0, goalsMoving: 3 },
+  history: { today, changeable: 2 },
+  workspaces,
+})
+const quiet = { id: 'ws-infra', name: 'Vale' }
+const three = [space(ada, [409], 2, 2), space(rook, [], 1, 1), space(juno, [88, 90], 1, 1), space(quiet, [], 1, 0)]
 const reopened: ForYouItem = {
   key: 'reopen:act_mail', kind: 'ask', title: 'When should the first welcome email go out?', since: ago(3),
   workspace: juno, goal: mail, source: { messageId: 'msg-mail' },
@@ -90,7 +100,11 @@ export default defineScenarios<Data>({
       queryClient.setQueryData(forYouKeys.list(briefingSince(forYouState())), data.response)
       queryClient.setQueryData(questionKeys.all, { open: data.questions, closed: [] })
     },
-    render: () => <ForYouPage />,
+    render: () => (
+      <NewViewPhoneProvider value={typeof window !== 'undefined' && window.innerWidth < 768}>
+        <ForYouPage />
+      </NewViewPhoneProvider>
+    ),
   },
   scenarios: [
     { id: 'busy', label: 'Busy day, a merge first', group: 'Next up', data: { response: response([merge, cache, publish, waiting, tryIt, restart, ci]), questions: [draftQuestion] } },
@@ -98,6 +112,8 @@ export default defineScenarios<Data>({
     { id: 'try', label: 'Something to try', group: 'Next up', data: { response: response([tryIt]), questions: [] } },
     { id: 'restart', label: 'Preview ready to restart', group: 'Next up', data: { response: response([restart, ci]), questions: [] } },
     { id: 'reopened', label: 'Reopened from history', group: 'Next up', data: { response: response([reopened, tryIt]), questions: [] } },
+    { id: 'stack', label: 'Three workspaces, one quiet', group: 'Workspace stack', data: { response: response([merge, cache, publish, waiting, tryIt, restart, ci], undefined, 5, three), questions: [draftQuestion] } },
+    { id: 'stack-calm', label: 'Every workspace clear', group: 'Workspace stack', data: { response: response([], { running: 4, retrying: 0 }, 5, three), questions: [] } },
     { id: 'calm', label: 'Nothing needs you', group: 'Calm', data: { response: response([], { running: 2, retrying: 0 }), questions: [] } },
     { id: 'calm-first-day', label: 'Nothing needs you, nothing done yet', group: 'Calm', data: { response: response([], { running: 0, retrying: 0 }, 0), questions: [] } },
   ],

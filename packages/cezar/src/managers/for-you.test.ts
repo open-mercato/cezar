@@ -82,4 +82,21 @@ describe('buildForYou', () => {
     const { briefing } = buildForYou({ attention: { items: [] }, goals, managers: [ws], since });
     expect(briefing).toEqual({ since, merged: [{ projectId: 'p1', number: 409, title: 'Image sizes' }], goalsDone: 1, goalsMoving: 0 });
   });
+
+  it('splits the briefing per workspace, listing a workspace with nothing for the user too', () => {
+    const docs = { id: 'w2', name: 'Docs site' };
+    const quiet = { id: 'w3', name: 'Infra' };
+    const goals = [
+      goal('g1', [task({ runId: 'r1', prNumber: 409, prStatus: 'merged', prEndedAt: '2026-01-01T09:00:00.000Z', prTitle: 'Image sizes' })]),
+      { ...goal('g2', [task({ runId: 'r2', taskState: 'in_progress' })]), workspace: docs },
+    ];
+    const history = [{ id: 'h1', at: new Date().toISOString(), workspace: docs, change: { changeable: false } }] as unknown as Parameters<typeof buildForYou>[0]['history'];
+    const out = buildForYou({ attention: { items: [] }, goals, managers: [ws, docs, quiet], since, history });
+    expect(out.briefing).toMatchObject({ merged: [{ number: 409 }], goalsMoving: 1 });
+    expect(out.workspaces).toEqual([
+      { id: 'w1', name: 'Storefront', briefing: { since, merged: [{ projectId: 'p1', number: 409, title: 'Image sizes' }], goalsDone: 0, goalsMoving: 0 }, running: 0, today: 0 },
+      { id: 'w2', name: 'Docs site', briefing: { since, merged: [], goalsDone: 0, goalsMoving: 1 }, running: 1, today: 1 },
+      { id: 'w3', name: 'Infra', briefing: { since, merged: [], goalsDone: 0, goalsMoving: 0 }, running: 0, today: 0 },
+    ]);
+  });
 });

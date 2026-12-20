@@ -191,32 +191,51 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
 
   items.sort((a, b) => FOR_YOU_RANK[a.kind] - FOR_YOU_RANK[b.kind] || a.since.localeCompare(b.since));
 
-  const live = new Set<string>();
-  let goalsMoving = 0;
-  const merged = new Map<string, { projectId: string; number: number; title: string }>();
-  for (const entry of open) {
-    let moving = false;
-    for (const task of entry.tasks) {
-      if (LIVE.has(task.taskState) && !task.archived) {
-        live.add(runKey(task.projectId, task.runId));
-        moving = true;
+  const briefingOf = (goals: readonly ForYouGoal[]) => {
+    let goalsMoving = 0;
+    const running = new Set<string>();
+    const merged = new Map<string, { projectId: string; number: number; title: string }>();
+    for (const entry of goals) {
+      if (entry.goal.status === 'done') continue;
+      let moving = false;
+      for (const task of entry.tasks) {
+        if (LIVE.has(task.taskState) && !task.archived) {
+          running.add(runKey(task.projectId, task.runId));
+          moving = true;
+        }
+      }
+      if (moving) goalsMoving += 1;
+    }
+    for (const entry of goals) {
+      for (const task of entry.tasks) {
+        if (task.prNumber !== undefined && task.prStatus === 'merged' && after(task.prEndedAt, input.since)) {
+          merged.set(`${task.projectId}#${task.prNumber}`, { projectId: task.projectId, number: task.prNumber, title: task.prTitle ?? task.title });
+        }
       }
     }
-    if (moving) goalsMoving += 1;
-  }
-  for (const entry of input.goals) {
-    for (const task of entry.tasks) {
-      if (task.prNumber !== undefined && task.prStatus === 'merged' && after(task.prEndedAt, input.since)) {
-        merged.set(`${task.projectId}#${task.prNumber}`, { projectId: task.projectId, number: task.prNumber, title: task.prTitle ?? task.title });
-      }
-    }
-  }
-  const goalsDone = input.goals.filter((entry) => entry.goal.status === 'done' && after(entry.goal.doneAt, input.since)).length;
+    const goalsDone = goals.filter((entry) => entry.goal.status === 'done' && after(entry.goal.doneAt, input.since)).length;
+    return { briefing: { since: input.since, merged: [...merged.values()], goalsDone, goalsMoving }, running };
+  };
+  const overall = briefingOf(input.goals);
+  const now = input.now ?? new Date();
+  const history = input.history ?? [];
+  // The phone's workspace stack (spec 2026-12-18-for-you-next-up): each workspace's own header and quiet line.
+  const workspaces = input.managers.map((manager) => {
+    const own = briefingOf(input.goals.filter((entry) => entry.workspace.id === manager.id));
+    return {
+      id: manager.id,
+      name: manager.name,
+      briefing: own.briefing,
+      running: own.running.size,
+      today: historyCounts(history.filter((entry) => entry.workspace?.id === manager.id), now).today,
+    };
+  });
   return {
     items,
-    moving: { running: live.size, retrying },
-    briefing: { since: input.since, merged: [...merged.values()], goalsDone, goalsMoving },
-    history: historyCounts(input.history ?? [], input.now ?? new Date()),
+    moving: { running: overall.running.size, retrying },
+    briefing: overall.briefing,
+    history: historyCounts(history, now),
+    workspaces,
   };
 }
 

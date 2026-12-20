@@ -1,8 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { forYouBriefingLine, type ForYouActionContext, type ForYouItem, type ForYouKind } from '@open-mercato/cezar-api-client'
-import { ChevronRightIcon, ExternalLinkIcon, HistoryIcon, InboxIcon } from 'lucide-react'
+import { forYouBriefingLine, type ForYouActionContext, type ForYouItem, type ForYouKind, type ForYouResponse, type ForYouWorkspace } from '@open-mercato/cezar-api-client'
+import { ChevronLeftIcon, ChevronRightIcon, ExternalLinkIcon, HistoryIcon, InboxIcon } from 'lucide-react'
 import * as React from 'react'
-import { Link } from 'react-router'
+import { Link, useNavigate, useSearchParams } from 'react-router'
 
 import { attentionKeys, useAttention } from '@/api/attention'
 import { changeForYouAnswer, handBackForYou, keepForYouAction, restartGoalTaskPreview } from '@/api/for-you'
@@ -25,10 +25,10 @@ import { DONT_POST_ANSWER } from '@/routes/task-thread/dont-post-answer'
 
 import { useForYou } from './for-you'
 import { ForYouSkipped } from './for-you-skipped'
-import { focusItem, forgetActed, noteActed, sendLater, useForYouState, useForYouVisit, type ActedEntry } from './for-you-store'
+import { actedToday, focusItem, forgetActed, noteActed, sendLater, useForYouState, useForYouVisit, type ActedEntry } from './for-you-store'
 import { chatMessageHash } from './goal/chat-message-href'
 import { NewViewPage, useNewViewPhone } from './new-view-shell'
-import { goalPath, goalTaskPath, NEW_VIEW_FOR_YOU_HISTORY, NEW_VIEW_TASKS, newViewTaskPath } from './paths'
+import { FOR_YOU_WORKSPACE_PARAM, forYouWorkspacePath, goalPath, goalTaskPath, NEW_VIEW_FOR_YOU, NEW_VIEW_FOR_YOU_HISTORY, NEW_VIEW_TASKS, newViewTaskPath } from './paths'
 
 /**
  * For you, Next up (spec 2026-12-18-for-you-next-up): one card, the next thing only the user can do,
@@ -40,10 +40,10 @@ export function ForYouPage() {
   useAttention()
   const forYou = useForYou()
   const state = useForYouState()
-  const { referenceProjects } = useNeedsYouActions()
+  const phone = useNewViewPhone()
+  const [params] = useSearchParams()
   const data = forYou.data
-  const n = forYou.count
-  const briefing = data ? forYouBriefingLine(data.briefing, clockLabel(forYou.since)) : ''
+  const clock = clockLabel(forYou.since)
 
   if (forYou.loading) return <ScreenLoading label="Loading what is for you…" />
   if (forYou.error) {
@@ -54,24 +54,151 @@ export function ForYouPage() {
       </NewViewPage>
     )
   }
-  const [focus, ...rest] = forYou.items
+  const stacked = phone && (data?.workspaces.length ?? 0) > 1
+  const workspaces = stacked ? forYouWorkspaces(data, forYou.items) : []
+  const asked = params.get(FOR_YOU_WORKSPACE_PARAM)
+  const scope = asked ? workspaces.find((workspace) => workspace.id === asked) : undefined
+  // The phone's workspace stack (spec 2026-12-18-for-you-next-up): each workspace's own queue is one tap away.
+  if (scope) {
+    const items = forYou.items.filter((item) => workspaceKeyOf(item, workspaces) === scope.id)
+    return (
+      <ForYouQueuePage key={scope.id} items={items} later={state.later} title={scope.name}
+        briefing={forYouBriefingLine(scope.briefing, clock)} back
+        doneToday={actedToday(state).filter((entry) => entry.goal?.workspaceId === scope.id).length}
+        today={scope.today} running={scope.running} retrying={0} goalsMoving={scope.briefing.goalsMoving}
+        cleared={scope.name} calmTitle={`Nothing in ${scope.name}`} />
+    )
+  }
+  const briefing = data ? forYouBriefingLine(data.briefing, clock) : ''
+  if (stacked) return <WorkspaceStack workspaces={workspaces} items={forYou.items} briefing={briefing} data={data} />
   return (
-    <NewViewPage title="For you" subtitle={n ? `${n} for you · ${briefing}` : briefing} slot="new-view-for-you">
+    <ForYouQueuePage items={forYou.items} later={state.later} title="For you" briefing={briefing} doneToday={forYou.doneToday}
+      today={data?.history.today ?? 0} running={data?.moving.running ?? 0} retrying={data?.moving.retrying ?? 0} goalsMoving={data?.briefing.goalsMoving ?? 0} />
+  )
+}
+
+/** Items For you could not place in a listed workspace get a card of their own. */
+const ELSEWHERE = '-'
+const workspaceKeyOf = (item: ForYouItem, workspaces: readonly ForYouWorkspace[]) =>
+  item.workspace && workspaces.some((workspace) => workspace.id === item.workspace!.id) ? item.workspace.id : ELSEWHERE
+
+/** The workspaces the stack lists: the server's, in its order, plus Elsewhere when an item has none of them. */
+export function forYouWorkspaces(data: ForYouResponse | undefined, items: readonly ForYouItem[]): ForYouWorkspace[] {
+  const list = [...(data?.workspaces ?? [])]
+  if (items.some((item) => workspaceKeyOf(item, list) === ELSEWHERE)) {
+    list.push({ id: ELSEWHERE, name: 'Elsewhere', briefing: { since: data?.briefing.since ?? '', merged: [], goalsDone: 0, goalsMoving: 0 }, running: 0, today: 0 })
+  }
+  return list
+}
+
+function ForYouQueuePage({ items, later, title, briefing, back = false, doneToday, today, running, retrying, goalsMoving, cleared, calmTitle }: {
+  items: readonly ForYouItem[]
+  later: readonly string[]
+  title: string
+  briefing: string
+  /** On the workspace stack: a way back to it in the header. */
+  back?: boolean
+  doneToday: number
+  today: number
+  running: number
+  retrying: number
+  goalsMoving: number
+  /** The workspace's name: emptying its queue here returns to the stack. */
+  cleared?: string
+  calmTitle?: string
+}) {
+  const { referenceProjects } = useNeedsYouActions()
+  const navigate = useNavigate()
+  const n = items.length
+  const had = React.useRef(n > 0)
+  React.useEffect(() => {
+    if (n > 0) { had.current = true; return }
+    if (!cleared || !had.current) return
+    toast(`${cleared} is clear.`, HISTORY_TOAST)
+    void navigate(NEW_VIEW_FOR_YOU, { replace: true })
+  }, [n, cleared, navigate])
+  const [focus, ...rest] = items
+  const leading = back ? (
+    <Button asChild variant="ghost" size="icon" className="-ml-2 size-9 text-muted-foreground">
+      <Link to={NEW_VIEW_FOR_YOU} aria-label="All workspaces" data-slot="for-you-stack-back"><ChevronLeftIcon aria-hidden="true" /></Link>
+    </Button>
+  ) : undefined
+  return (
+    <NewViewPage title={title} subtitle={n ? `${n} for you · ${briefing}` : briefing} leading={leading} slot="new-view-for-you">
       <ManagerProjectsContext.Provider value={referenceProjects}>
         <LiveNowProvider intervalMs={30_000}>
           <div data-slot="for-you" className="mx-auto flex w-full max-w-[560px] flex-col">
             {focus ? (
               <>
-                <Progress done={forYou.doneToday} open={n} />
+                <Progress done={doneToday} open={n} />
                 <FocusCard key={`${focus.key}\u0000${focus.since}`} item={focus} canLater={n > 1} />
-                {rest.length > 0 ? <UpNext items={rest} later={state.later} /> : null}
+                {rest.length > 0 ? <UpNext items={rest} later={later} /> : null}
               </>
-            ) : <Calm today={data?.history.today ?? 0} goalsMoving={data?.briefing.goalsMoving ?? 0} />}
+            ) : <Calm today={today} goalsMoving={goalsMoving} {...(calmTitle ? { title: calmTitle } : {})} />}
             <ForYouSkipped />
-            {data ? <QuietLines today={focus ? data.history.today : 0} running={data.moving.running} retrying={data.moving.retrying} /> : null}
+            <QuietLines today={focus ? today : 0} running={running} retrying={retrying} />
           </div>
         </LiveNowProvider>
       </ManagerProjectsContext.Provider>
+    </NewViewPage>
+  )
+}
+
+/** "#409 merged · 2 goals moving": a workspace card's line, the time being the header's. */
+function cardBriefing(workspace: ForYouWorkspace): string {
+  return forYouBriefingLine(workspace.briefing, '').split(' · ').slice(1).join(' · ')
+}
+
+/** One card per workspace: its count, its next item and its own briefing; workspaces with nothing for you sit last. */
+function WorkspaceStack({ workspaces, items, briefing, data }: { workspaces: readonly ForYouWorkspace[]; items: readonly ForYouItem[]; briefing: string; data: ForYouResponse | undefined }) {
+  const n = items.length
+  const byWorkspace = new Map<string, ForYouItem[]>()
+  for (const item of items) {
+    const key = workspaceKeyOf(item, workspaces)
+    byWorkspace.set(key, [...(byWorkspace.get(key) ?? []), item])
+  }
+  // The queue is ranked, so the first workspace to appear holds the most urgent item.
+  const busy = [...byWorkspace.keys()].flatMap((id) => workspaces.filter((workspace) => workspace.id === id))
+  const clear = workspaces.filter((workspace) => !byWorkspace.has(workspace.id))
+  return (
+    <NewViewPage title="For you" subtitle={n ? `${n} for you · ${briefing}` : briefing} slot="new-view-for-you">
+      <div data-slot="for-you-stack" className="mx-auto flex w-full max-w-[560px] flex-col gap-2.5">
+        {n === 0 ? <Calm today={data?.history.today ?? 0} goalsMoving={data?.briefing.goalsMoving ?? 0} /> : null}
+        {busy.map((workspace) => {
+          const mine = byWorkspace.get(workspace.id)!
+          const next = mine[0]!
+          const line = cardBriefing(workspace)
+          return (
+            <Link key={workspace.id} to={forYouWorkspacePath(workspace.id)} data-slot="for-you-workspace-card"
+              className="block rounded-2xl border border-border bg-card px-3.5 py-3 outline-none hover:bg-muted/40 focus-visible:ring-[3px] focus-visible:ring-ring/50">
+              <span className="flex items-baseline gap-2">
+                <span className="min-w-0 flex-1 truncate text-body font-semibold text-foreground">{workspace.name}</span>
+                <span data-slot="for-you-workspace-count" className="text-label font-semibold text-violet tabular-nums">{mine.length}</span>
+              </span>
+              <span className="mt-1 block truncate text-ui text-foreground">
+                <span className={cn('eyebrow', KIND[next.kind].tone)}>{next.kind === 'branch' && next.branchNeed ? BRANCH_LABEL[next.branchNeed] : KIND[next.kind].label}</span>
+                {' · '}{inlineReferenceText(next.title)}
+              </span>
+              {line ? <span className="mt-0.5 block truncate text-label text-soft-foreground">{line}</span> : null}
+            </Link>
+          )
+        })}
+        {n > 0 && clear.map((workspace) => {
+          const line = cardBriefing(workspace)
+          return (
+            <Link key={workspace.id} to={forYouWorkspacePath(workspace.id)} data-slot="for-you-workspace-card" data-clear=""
+              className="block rounded-2xl border border-border px-3.5 py-2.5 outline-none hover:bg-muted/40 focus-visible:ring-[3px] focus-visible:ring-ring/50">
+              <span className="flex items-baseline gap-2">
+                <span className="min-w-0 flex-1 truncate text-body text-muted-foreground">{workspace.name}</span>
+                <span className="text-label text-soft-foreground">nothing for you</span>
+              </span>
+              {line ? <span className="mt-0.5 block truncate text-label text-soft-foreground">{line}</span> : null}
+            </Link>
+          )
+        })}
+        <ForYouSkipped />
+        {data ? <QuietLines today={n ? data.history.today : 0} running={data.moving.running} retrying={data.moving.retrying} /> : null}
+      </div>
     </NewViewPage>
   )
 }
@@ -413,11 +540,11 @@ function UpNext({ items, later }: { items: readonly ForYouItem[]; later: readonl
   )
 }
 
-function Calm({ today, goalsMoving }: { today: number; goalsMoving: number }) {
+function Calm({ today, goalsMoving, title = 'Nothing needs you' }: { today: number; goalsMoving: number; title?: string }) {
   return (
     <div data-slot="for-you-empty" className="px-2 pt-10 pb-4 text-center">
       <div aria-hidden="true" className="mx-auto mb-3.5 size-14 rounded-full bg-[radial-gradient(circle,#fff5d6_0,#ffe7a3_60%,#ffd56b_100%)]" />
-      <p className="mb-1 text-lead font-semibold text-foreground">Nothing needs you</p>
+      <p className="mb-1 text-lead font-semibold text-foreground">{title}</p>
       <p className="text-ui text-muted-foreground">
         {goalsMoving ? `${goalsMoving} ${goalsMoving === 1 ? 'goal is' : 'goals are'} moving. ` : ''}The next thing for you shows up here.
       </p>

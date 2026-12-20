@@ -60,22 +60,33 @@ export const forYouQuerySchema = z.object({
 });
 export type ForYouQuery = z.infer<typeof forYouQuerySchema>;
 
+const forYouBriefingSchema = z.object({
+  since: z.string(),
+  merged: z.array(z.object({ projectId: z.string(), number: z.number().int().positive(), title: z.string() })),
+  goalsDone: z.number().int().nonnegative(),
+  goalsMoving: z.number().int().nonnegative(),
+});
+
 export const forYouResponseSchema = z.object({
   /** Ranked: `FOR_YOU_RANK`, then oldest first. */
   items: z.array(forYouItemSchema),
   /** Work going on without the user: tasks running or queued, failures and hand-backs the managers have. */
   moving: z.object({ running: z.number().int().nonnegative(), retrying: z.number().int().nonnegative() }),
   /** The one-line header, from the same data: no model turn. */
-  briefing: z.object({
-    since: z.string(),
-    merged: z.array(z.object({ projectId: z.string(), number: z.number().int().positive(), title: z.string() })),
-    goalsDone: z.number().int().nonnegative(),
-    goalsMoving: z.number().int().nonnegative(),
-  }),
+  briefing: forYouBriefingSchema,
   /** The history's door: what the user did today, and how much of it can still change. */
   history: z.object({ today: z.number().int().nonnegative(), changeable: z.number().int().nonnegative() }),
+  /** Every workspace in the managers' order, with its own briefing and quiet-line counts: the phone's workspace stack. */
+  workspaces: z.array(z.object({
+    id: z.string(),
+    name: z.string(),
+    briefing: forYouBriefingSchema,
+    running: z.number().int().nonnegative(),
+    today: z.number().int().nonnegative(),
+  })),
 });
 export type ForYouResponse = z.infer<typeof forYouResponseSchema>;
+export type ForYouWorkspace = ForYouResponse['workspaces'][number];
 
 /** `POST /workspace/for-you/hand-back` (user only): the goal's manager takes this one. */
 export const forYouHandBackInputSchema = z.object({
