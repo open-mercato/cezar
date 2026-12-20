@@ -28,6 +28,7 @@ import type {
   ManagerJob,
   ManagerSummary,
   PrepareInput,
+  AutomationProposalScriptResponse,
   PrepareTryInput,
   PrepareTryResponse,
   QueueWaitReason,
@@ -233,6 +234,22 @@ export async function tryPrepareReplay(projectId: string, input: PrepareTryInput
   return unwrap(
     await cez.api.v1.p[':projectId'].automations.prepare.try.$post({ param: { projectId }, json: input }),
     '/automations/prepare/try',
+  )
+}
+
+/** The files a proposal's script runs and where a try runs it (local cockpit only). */
+export async function getProposalScript(projectId: string, automationId: string): Promise<AutomationProposalScriptResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].proposal.script.$get({ param: { projectId, id: automationId } }),
+    '/automations/:id/proposal/script',
+  )
+}
+
+/** Runs a proposal's script once, pinned to the `version` the user read; no agent starts. */
+export async function tryProposalScript(projectId: string, automationId: string, input: { replay: boolean; version: string }): Promise<PrepareTryResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].proposal.try.$post({ param: { projectId, id: automationId }, json: { version: input.version, ...(input.replay ? { replay: true } : {}) } }),
+    '/automations/:id/proposal/try',
   )
 }
 

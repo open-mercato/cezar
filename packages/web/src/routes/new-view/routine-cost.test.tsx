@@ -2,7 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import type { AutomationProposalResponse } from '@open-mercato/cezar-api-client'
+import { PROPOSAL_SCRIPT_CHANGED, type AutomationProposalResponse } from '@open-mercato/cezar-api-client'
+import { ApiError } from '@/api/client'
 
 import * as routinesSource from './routines-source'
 import { RoutineConversionHint, RoutineCostSection, stepFromActivity } from './routine-cost'
@@ -541,6 +542,105 @@ describe('RoutineCostSection', () => {
     })} />)
     expect(approveShown()).toBe(true)
     expect(screen.getByRole('button', { name: 'Approve and turn on' })).toBeTruthy()
+  })
+})
+
+describe('RoutineCostSection proposal script', () => {
+  const scriptProposal = (sideEffects = false): AutomationProposalResponse => ({
+    proposal: {
+      automationId: 'auto-1', baseRevision: 1, choice: 'gate', summary: 'A script checks first.',
+      change: { prepare: { run: 'bash scripts/gate.sh', output: 'json' }, prompt: 'Handle:\n{{script.output}}' },
+      replay: [], estimate: { tokensPerOccurrenceNow: 10_000, tokensPerOccurrenceAfter: [1_000, 2_000], agentRunsPerWeekAfter: 1, confidence: 'low' },
+      risks: [], sideEffects, converterRunId: 'conv-run-1', createdAt: '2026-12-18T10:00:00.000Z',
+    },
+    analysing: null, scriptFilesStatus: [], cost: baseCost(), conversion: null, stale: false, converterEstimate: 58_000,
+  })
+  const files = {
+    command: 'bash scripts/gate.sh', source: 'branch' as const, branch: 'cez/sample', runsIn: 'checkout' as const, cwd: 'cez/sample', timeoutSec: 300,
+    env: { SAMPLE_LEVEL: 'high' }, version: 'v1',
+    files: [
+      { path: 'scripts/gate.sh', content: Array.from({ length: 20 }, (_, i) => `echo line-${i + 1}`).join('\n'), sha256: 'a'.repeat(64) },
+      { path: 'scripts/lib.sh', content: 'helper() { :; }', sha256: 'b'.repeat(64), calledBy: 'scripts/gate.sh' },
+    ],
+  }
+  const section = (sideEffects = false, canEditScripts = true) => wrap(
+    <RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts={canEditScripts} currentPrompt="Check things." initialData={scriptProposal(sideEffects)} />,
+  )
+
+  it('shows the script’s files on the card, clipped, with where they come from', async () => {
+    vi.spyOn(routinesSource, 'getProposalScript').mockResolvedValue(files)
+    section()
+    await screen.findByText('scripts/gate.sh')
+    expect(screen.getByText('echo line-16')).toBeTruthy()
+    expect(screen.queryByText('echo line-17')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 20 lines' }))
+    expect(screen.getByText('echo line-20')).toBeTruthy()
+    expect(screen.getByText('scripts/lib.sh')).toBeTruthy()
+    expect(screen.queryByText('helper() { :; }')).toBeNull()
+    expect(screen.getByText(/From the converter’s branch/)).toBeTruthy()
+  })
+
+  it('runs the script only after the modal shows the command and folder, then shows the verdict and reruns', async () => {
+    vi.spyOn(routinesSource, 'getProposalScript').mockResolvedValue(files)
+    const tryIt = vi.spyOn(routinesSource, 'tryProposalScript').mockResolvedValue({
+      verdict: 'work', agentStarts: true, exitCode: 0, timedOut: false, durationMs: 2_300, stdout: '[{"key":"a"},{"key":"b"}]', stderr: '',
+    })
+    section()
+    fireEvent.click(await screen.findByRole('button', { name: 'Run script…' }))
+    expect(tryIt).not.toHaveBeenCalled()
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('bash scripts/gate.sh')
+    expect(dialog.textContent).toContain('A temporary checkout of cez/sample')
+    expect(dialog.textContent).toContain('SAMPLE_LEVEL=high')
+    fireEvent.click(screen.getByRole('button', { name: 'Run script' }))
+    await screen.findByText('The agent would start')
+    expect(tryIt).toHaveBeenCalledWith('proj-1', 'auto-1', { replay: false, version: 'v1' })
+    expect(screen.getByText('The script printed 2 items.')).toBeTruthy()
+    expect(screen.getByText(/"key": "a"/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Run again' }))
+    await waitFor(() => expect(tryIt).toHaveBeenCalledTimes(2))
+  })
+
+  it('says an empty output starts no agent, shows stderr on failure, and passes CEZ_REPLAY=1 for a script that changes things', async () => {
+    vi.spyOn(routinesSource, 'getProposalScript').mockResolvedValue(files)
+    const tryIt = vi.spyOn(routinesSource, 'tryProposalScript')
+      .mockResolvedValueOnce({ verdict: 'nothing', agentStarts: false, exitCode: 0, timedOut: false, durationMs: 900, stdout: '', stderr: '' })
+      .mockResolvedValueOnce({ verdict: 'failed', agentStarts: true, exitCode: 4, timedOut: false, durationMs: 400, stdout: '', stderr: 'not signed in' })
+    section(true)
+    fireEvent.click(await screen.findByRole('button', { name: 'Run script…' }))
+    expect((await screen.findByRole('dialog')).textContent).toContain('This script changes things.')
+    fireEvent.click(screen.getByRole('button', { name: 'Run script' }))
+    await screen.findByText('Nothing to do — the agent would not start')
+    expect(tryIt).toHaveBeenLastCalledWith('proj-1', 'auto-1', { replay: true, version: 'v1' })
+    expect(screen.getByText(/An empty output means there is nothing to do/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Run again' }))
+    await screen.findByText('Failed with exit code 4 — the agent would start')
+    expect(screen.getByText('not signed in')).toBeTruthy()
+    expect(screen.queryByText(/An empty output means there is nothing to do/)).toBeNull()
+  })
+
+  it('runs nothing once the script changed, and Reload reads it again before a new run', async () => {
+    const read = vi.spyOn(routinesSource, 'getProposalScript').mockResolvedValueOnce(files).mockResolvedValue({ ...files, version: 'v2' })
+    const tryIt = vi.spyOn(routinesSource, 'tryProposalScript')
+      .mockRejectedValueOnce(new ApiError(409, PROPOSAL_SCRIPT_CHANGED))
+      .mockResolvedValue({ verdict: 'nothing', agentStarts: false, exitCode: 0, timedOut: false, durationMs: 300, stdout: '', stderr: '' })
+    section()
+    fireEvent.click(await screen.findByRole('button', { name: 'Run script…' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Run script' }))
+    await screen.findByText('The script changed since you opened it.')
+    expect(screen.queryByRole('button', { name: 'Run again' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Reload script' }))
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    fireEvent.click(await screen.findByRole('button', { name: 'Run script' }))
+    await screen.findByText('Nothing to do — the agent would not start')
+    expect(tryIt).toHaveBeenLastCalledWith('proj-1', 'auto-1', { replay: false, version: 'v2' })
+  })
+
+  it('neither reads nor offers to run the script on a remote cockpit', () => {
+    const read = vi.spyOn(routinesSource, 'getProposalScript')
+    section(false, false)
+    expect(read).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Run script…' })).toBeNull()
   })
 })
 

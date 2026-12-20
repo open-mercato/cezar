@@ -30,6 +30,7 @@ import {
 import { type TaskActivityStore, useActivityFeeds, useTasksActivityStore } from './goal/goal-working-line'
 import { newViewTaskPath } from './paths'
 import { shortenWorktreePaths } from '@/routes/task-thread/thread-paths'
+import { ProposalScriptFiles, ProposalScriptLastRun, RunProposalScriptDialog, useProposalScript, useProposalScriptRuns } from './proposal-script'
 import {
   applyAutomationProposal,
   discardAutomationProposal,
@@ -290,6 +291,7 @@ function ProposalReview({
   scriptFilesStatus,
   stale,
   canApply,
+  canRunScript = false,
   onApplied,
   onDiscarded,
   onStartConvert,
@@ -309,6 +311,8 @@ function ProposalReview({
   scriptFilesStatus: AutomationConversionScriptFileStatus[]
   stale: boolean
   canApply: boolean
+  /** A local cockpit: the script's files are shown and it can be run once. */
+  canRunScript?: boolean
   onApplied: (opts: { useGate?: boolean; applyModel?: boolean }) => void
   onDiscarded: () => void
   onStartConvert: (opts: { note?: string }) => void
@@ -320,6 +324,10 @@ function ProposalReview({
   const [confirmSideEffectsReplay, setConfirmSideEffectsReplay] = useState(false)
   const [replaying, setReplaying] = useState(false)
   const [replayResults, setReplayResults] = useState<Record<number, PrepareTryResponse | { error: string }>>({})
+  const [runOpen, setRunOpen] = useState(false)
+  const hasPrepare = Boolean(proposal.change?.prepare && proposal.choice !== 'trim' && proposal.choice !== 'keep')
+  const script = useProposalScript(projectId, automationId, proposal.createdAt, hasPrepare && canRunScript)
+  const scriptRuns = useProposalScriptRuns(projectId, automationId)
 
   if (proposal.choice === 'keep') {
     return (
@@ -443,10 +451,34 @@ function ProposalReview({
                 {proposal.sideEffects ? (
                   <span className="rounded-full bg-warning/15 px-2 py-0.5 text-micro text-warning">changes things · honours CEZ_REPLAY</span>
                 ) : null}
+                {canRunScript && script.data ? (
+                  <Button size="sm" variant="outline" className="ml-auto h-7" data-slot="proposal-script-run-open" onClick={() => setRunOpen(true)}>
+                    Run script…
+                  </Button>
+                ) : null}
               </div>
               <pre data-slot="proposal-script-full" className="mt-1 max-h-48 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">
                 {proposal.change.prepare.run}
               </pre>
+              {canRunScript ? (
+                <>
+                  <ProposalScriptFiles script={script.data} loading={script.isPending} {...(script.error ? { error: script.error.message } : {})} />
+                  <ProposalScriptLastRun run={scriptRuns.runs[0]} running={scriptRuns.running} onOpen={() => setRunOpen(true)} />
+                  {script.data ? (
+                    <RunProposalScriptDialog
+                      open={runOpen}
+                      onOpenChange={setRunOpen}
+                      script={script.data}
+                      sideEffects={proposal.sideEffects}
+                      runs={scriptRuns.runs}
+                      onRun={(replay) => scriptRuns.run({ replay, version: script.data!.version })}
+                      running={scriptRuns.running}
+                      onReload={() => void script.refetch()}
+                      reloading={script.isFetching}
+                    />
+                  ) : null}
+                </>
+              ) : null}
               {scriptFilesStatus.map((file) => (
                 <div key={file.path} className="mt-1.5">
                   <p className="text-xs text-muted-foreground">
@@ -456,7 +488,7 @@ function ProposalReview({
                     ) : null}
                     {file.landed ? ' · on main' : ' · waiting to land on main'}
                   </p>
-                  {file.content ? (
+                  {file.content && !canRunScript ? (
                     <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">{file.content}</pre>
                   ) : null}
                 </div>
@@ -1119,6 +1151,7 @@ export function RoutineCostSection({
         scriptFilesStatus={scriptFilesStatus}
         stale={stale}
         canApply={canEditScripts || proposal.choice === 'trim'}
+        canRunScript={canEditScripts}
         onApplied={(opts) => applyMutation.mutate(opts)}
         onDiscarded={() => discardMutation.mutate()}
         onStartConvert={(opts) => startMutation.mutate(opts)}

@@ -294,6 +294,56 @@ export const automationProposalApplyInputSchema = z.object({
 });
 export type AutomationProposalApplyInput = z.infer<typeof automationProposalApplyInputSchema>;
 
+/** `GET /automations/:id/proposal/script`: the files a proposal's command runs, and where a try runs it. */
+export const automationProposalScriptFileSchema = z.object({
+  path: z.string(),
+  content: z.string(),
+  /** Of the whole file, so a change past the shown 64 KB still counts. */
+  sha256: z.string(),
+  truncated: z.literal(true).optional(),
+  /** Not named in the command: sourced or run by a file it names. */
+  calledBy: z.string().optional(),
+});
+export type AutomationProposalScriptFile = z.infer<typeof automationProposalScriptFileSchema>;
+
+export const automationProposalScriptResponseSchema = z.object({
+  command: z.string(),
+  /** Where the files were read and where a try runs: the routine's own checkout, or the converter's branch. */
+  source: z.enum(['project', 'branch']),
+  /** With `source: 'branch'`: the converter task's branch. */
+  branch: z.string().optional(),
+  /** Where the command runs: the project folder, or a temporary checkout removed after. */
+  runsIn: z.enum(['project', 'checkout']),
+  /** The project folder, or what the temporary checkout is made from. */
+  cwd: z.string(),
+  timeoutSec: z.number().int().positive(),
+  /** What the proposal sets in the script's environment besides cezar's own `CEZ_*`. */
+  env: z.record(z.string(), z.string()),
+  files: z.array(automationProposalScriptFileSchema),
+  /** The proposal, place and file contents shown; a try sends it back and is refused once it moved. */
+  version: z.string(),
+});
+export type AutomationProposalScriptResponse = z.infer<typeof automationProposalScriptResponseSchema>;
+
+/** `POST /automations/:id/proposal/try`: run the proposal's script once; no agent starts. */
+export const automationProposalTryInputSchema = z.object({
+  replay: z.boolean().optional(),
+  /** `version` from the script view the user read; required, so a try runs only what was shown. */
+  version: z.string().min(1).max(200),
+});
+
+/** The refusal a try gets when the proposal, its branch or its files moved since the script was shown. */
+export const PROPOSAL_SCRIPT_CHANGED = 'The script changed since you opened it. Reload it to read the new version.';
+
+/** Env names a proposal's script may not set: they change how a shell, loader or git starts. */
+export function unsafePrepareEnvName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return ['PATH', 'BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'IFS', 'CDPATH', 'PS4', 'PROMPT_COMMAND', 'ZDOTDIR', 'HOME',
+    'NODE_OPTIONS', 'NODE_PATH', 'PYTHONPATH', 'PYTHONSTARTUP', 'PERL5LIB', 'PERL5OPT', 'RUBYOPT', 'RUBYLIB']
+    .includes(upper) || /^(LD_|DYLD_|GIT_|BASH_FUNC_)/.test(upper);
+}
+export type AutomationProposalTryInput = z.infer<typeof automationProposalTryInputSchema>;
+
 export const automationProposalPutResponseSchema = z.object({
   proposal: automationConversionProposalSchema,
 });

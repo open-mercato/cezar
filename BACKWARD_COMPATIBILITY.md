@@ -111,7 +111,12 @@ expression, an unknown flag, or a list that runs more often than every 5 minutes
   write besides `PUT …/proposal` a converter run may make), plus their `/api/v1/p/:projectId` aliases.
   The same routes take a manager job as `job~<managerId>~<jobId>`, hosted by one of its projects;
   the proposal response adds `converterEstimate`, `analysing.step`/`tokensUsed` and `job`. CLI, additive:
-  `cez automation progress <id> <step>`. `POST /api/v1/automations/prepare/try` accepts optional
+  `cez automation progress <id> <step>`. Additive, local cockpit only (remote `409`): `GET /api/v1/automations/:id/proposal/script`
+  (the files a proposal's command runs and sources, from the project or else the converter's branch,
+  where a try runs, its `env` and a `version`) and `POST /api/v1/automations/:id/proposal/try` (`{version, replay?}`:
+  runs that script once and answers like `prepare/try`; no agent starts; `409` once the proposal, place or files
+  moved from `version`). `PUT …/proposal` and the try refuse (`400`) a script env name that changes how a shell,
+  loader or git starts (`PATH`, `BASH_ENV`, `ENV`, `NODE_OPTIONS`, `LD_*`, `DYLD_*`, `GIT_*`, …). `POST /api/v1/automations/prepare/try` accepts optional
   `occurrenceAt`, `lastRunAt`, `lastWorkAt`, and `replay` (setting `CEZ_REPLAY=1` only when true).
   Definitions optionally store `conversion` (under `action` when `prepare` is present, top-level
   otherwise); proposals live in `.ai/cezar/automation-proposals.json` (gitignored, never required).
