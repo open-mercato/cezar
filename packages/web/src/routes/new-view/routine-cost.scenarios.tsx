@@ -1,6 +1,6 @@
 import type { AutomationConversionProposal, AutomationProposalResponse } from '@open-mercato/cezar-api-client'
 
-import { defineScenarios } from '../../../design/types'
+import { defineScenarios, type DesignApiRequest } from '../../../design/types'
 import { Button } from '@/components/ui/button'
 
 import { RoutineConversionHint, RoutineCostSection } from './routine-cost'
@@ -115,6 +115,55 @@ const approval = (
   </div>
 )
 
+// A gate whose script lives in a file, read from the converter's branch, and what each try returns.
+const SCRIPT_FILE = `#!/usr/bin/env bash
+# Lists high advisories as JSON; prints nothing when there are none.
+set -euo pipefail
+. "$(dirname "$0")/lib/json.sh"
+
+report=$(npm audit --json --audit-level=high || true)
+high=$(printf '%s' "$report" | jq '[.vulnerabilities[] | select(.severity == "high")]')
+if [ "$(printf '%s' "$high" | jq length)" -eq 0 ]; then
+  exit 0
+fi
+json_out "$(printf '%s' "$high" | jq '[.[] | {key: .name, name, range, fixAvailable}]')"
+`
+const LIB_FILE = `# Pretty-print JSON, or fail loudly.
+json_out() {
+  printf '%s\\n' "$1" | jq . || { echo "json: invalid output" >&2; return 3; }
+}
+`
+const fileScript = (id: string) => ({
+  command: `bash .ai/cezar/scripts/${id}.sh`,
+  source: 'branch', branch: 'cez/cheaper-audit', runsIn: 'checkout', cwd: 'cez/cheaper-audit', timeoutSec: 300,
+  files: [
+    { path: `.ai/cezar/scripts/${id}.sh`, content: SCRIPT_FILE },
+    { path: '.ai/cezar/scripts/lib/json.sh', content: LIB_FILE, calledBy: `.ai/cezar/scripts/${id}.sh` },
+  ],
+})
+const TRIES: Record<string, unknown> = {
+  'audit-file': {
+    verdict: 'work', agentStarts: true, exitCode: 0, timedOut: false, durationMs: 2_340, stderr: '',
+    stdout: JSON.stringify([{ key: 'left-pad-ng', name: 'left-pad-ng', range: '<1.4.2', fixAvailable: true }, { key: 'tiny-yaml', name: 'tiny-yaml', range: '<3.0.1', fixAvailable: false }]),
+    prompt: 'Fix these high advisories and open one pull request:\n[…]',
+  },
+  'audit-quiet': { verdict: 'nothing', agentStarts: false, exitCode: 0, timedOut: false, durationMs: 1_120, stdout: '', stderr: '' },
+  'audit-broken': { verdict: 'failed', agentStarts: true, exitCode: 3, timedOut: false, durationMs: 610, stdout: '', stderr: 'npm ERR! audit endpoint returned 503\njson: invalid output', summary: 'json: invalid output' },
+}
+function api(request: DesignApiRequest): unknown {
+  const match = /\/automations\/([^/]+)\/proposal\/(script|try)$/.exec(request.path)
+  if (!match) return undefined
+  const id = match[1]!
+  if (match[2] === 'script') {
+    return id === 'audit'
+      ? { command: proposal().change!.prepare!.run, source: 'project', runsIn: 'project', cwd: '/home/sample/widget-kit', timeoutSec: 300, files: [] }
+      : fileScript(id)
+  }
+  return TRIES[id]
+}
+const withScript = (id: string): Routine => ({ ...automation, source: { ...automation.source, automationId: id } as Routine['source'] })
+const fileProposal = (id: string) => proposal({ automationId: id, change: { ...proposal().change, prepare: { run: `bash .ai/cezar/scripts/${id}.sh`, output: 'json', agentWhen: 'always' } } })
+
 const frame = (routine: Routine, initial: AutomationProposalResponse, requestConfirm = 0, withApproval = false, activity?: TaskActivityStore) => (
   <div className="max-w-[520px] p-4">
     {withApproval ? <div className="mb-3 rounded-lg border border-border px-3 py-2 text-sm">{routine.title}<RoutineConversionHint routine={routine} workspaceId="sample" /></div> : null}
@@ -132,6 +181,7 @@ export default defineScenarios({
   tags: ['card', 'chart', 'button'],
   widths: [560],
   themes: ['dark'],
+  api,
   scenarios: [
     { id: 'idle', group: 'Automation', label: 'Idle with a savings signal', render: () => frame(automation, data()) },
     { id: 'gate', group: 'Automation', label: 'Already a script gate, quiet checks cost nothing', render: () => frame(automation, data({ cost: cost({ tokensThisWeek: 5_220_000, tokensPerRun: 130_500, nothingShare: 93, perWeek: 572, perAgentRun: true, agentRunsSampled: 40, signal: null }) })) },
@@ -140,6 +190,9 @@ export default defineScenarios({
     { id: 'analysing', group: 'Automation', label: 'Converter running, live steps', render: () => frame(automation, data({ analysing }), 0, false, converterActivity) },
     { id: 'queued-any-account', group: 'Automation', label: 'Converter queued: every listed account at its limit', render: () => frame(automation, data({ analysing: { ...analysing!, step: undefined, status: 'queued', queueWaitReason: { kind: 'usage-reset', until: new Date(NOW + 2 * 60 * 60_000).toISOString(), timeZone: 'UTC', anyAccount: true } } })) },
     { id: 'proposal', group: 'Automation', label: 'Proposal ready', render: () => frame(automation, data({ proposal: proposal() })) },
+    { id: 'proposal-file', group: 'Automation', label: 'Proposal with a script file: see it and run it', render: () => frame(withScript('audit-file'), data({ proposal: fileProposal('audit-file') })) },
+    { id: 'proposal-file-quiet', group: 'Automation', label: 'Script file that finds nothing to do', render: () => frame(withScript('audit-quiet'), data({ proposal: fileProposal('audit-quiet') })) },
+    { id: 'proposal-file-broken', group: 'Automation', label: 'Script file that fails when run', render: () => frame(withScript('audit-broken'), data({ proposal: { ...fileProposal('audit-broken'), sideEffects: true } })) },
     { id: 'keep', group: 'Automation', label: 'Already cheap', render: () => frame(automation, data({ proposal: proposal({ choice: 'keep', change: undefined, summary: 'Every run needs judgement and costs little; a script would not help.' }) })) },
     { id: 'applied', group: 'Automation', label: 'Applied, tokens drop in the graph', render: () => frame(automation, data({ conversion: applied, cost: cost({ tokensThisWeek: 42_000, signal: null, trend: { weeks: weeks(273_000, [61_000, 48_000, 42_000]), runs: [], convertedAt: day(28) } }) })) },
     { id: 'waitfile', group: 'Automation', label: 'Waiting for the script file', render: () => frame(automation, data({ proposal: proposal({ scriptFiles: [{ path: '.ai/cezar/scripts/audit.sh', branch: 'cez/cheaper-audit' }] }), scriptFilesStatus: [{ path: '.ai/cezar/scripts/audit.sh', branch: 'cez/cheaper-audit', landed: false, prNumber: 412, prUrl: 'https://example.invalid/pull/412' }] })) },

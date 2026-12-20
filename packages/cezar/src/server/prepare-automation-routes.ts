@@ -1,8 +1,26 @@
 import { basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
-import { PREPARE_TIMEOUT_DEFAULT_SEC, prepareTryInputSchema } from '@open-mercato/cezar-contract';
-import { judgePrepare, prepareEnv, prepareFilesNow, preparePlace, preparePrompt, runPrepareProcess } from '../automations/prepare.ts';
+import {
+  PREPARE_TIMEOUT_DEFAULT_SEC,
+  automationProposalTryInputSchema,
+  prepareTryInputSchema,
+  type AutomationProposalScriptResponse,
+  type PrepareTryInput,
+  type PrepareTryResponse,
+} from '@open-mercato/cezar-contract';
+import {
+  commandScriptFiles,
+  judgePrepare,
+  prepareEnv,
+  prepareFilesNow,
+  preparePlace,
+  preparePrompt,
+  resolveCommit,
+  runPrepareProcess,
+} from '../automations/prepare.ts';
+import { AutomationConversionStore } from '../automations/conversion-store.ts';
+import type { AutomationDefinition } from '../automations/types.ts';
 import { copyPrepareState, preparePreviewState, type PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import type { ProjectContext } from './project-context.ts';
 import { jsonZodValidator } from './validators.ts';
@@ -31,6 +49,107 @@ export function prepareAutomationRoutes(
   otherProject: (projectId: string) => Promise<ProjectContext | undefined> = async () => undefined,
   apiUrl?: () => string | undefined,
 ) {
+  type TryAnswer = { status: 200; body: PrepareTryResponse } | { status: 400 | 404 | 409; body: { error: string } };
+  /** Runs a prepare command once and judges it; launches nothing. `place` overrides where it runs. */
+  const tryPrepare = async (options: {
+    project: ProjectContext;
+    prepare: PrepareTryInput['prepare'];
+    definition?: AutomationDefinition;
+    prompt?: string;
+    occurrenceAt?: string;
+    lastRunAt?: string;
+    lastWorkAt?: string;
+    replay?: boolean;
+    requestUrl: string;
+    place?: () => Promise<{ dir: string; cleanup: () => Promise<void> }>;
+  }): Promise<TryAnswer> => {
+    const { project, prepare, definition, prompt, occurrenceAt, lastRunAt, lastWorkAt, replay } = options;
+    const store = project.automationStore;
+    const scratchId = `try-${randomUUID()}`;
+    const id = definition?.id ?? scratchId;
+    const name = definition?.name ?? 'Try it';
+    const dataDir = store.dataDir;
+    const now = occurrenceAt ?? new Date().toISOString();
+    const lease = definition ? store.acquirePrepareLease(id, { occurrenceAt: now, trigger: 'manual', preview: true }) : undefined;
+    if (definition && !lease) return { status: 409, body: { error: 'A script is already preparing for this automation. Try again when it finishes.' } };
+    const timeoutSec = Math.min(prepare.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC, PREPARE_TRY_TIMEOUT_SEC);
+    return lifecycle.run(store, definition, async (signal): Promise<TryAnswer> => {
+      let place: { dir: string; cleanup: () => Promise<void> } | undefined;
+      let scratch: Awaited<ReturnType<typeof preparePreviewState>> | undefined;
+      try {
+        signal.throwIfAborted();
+        const state = definition ? store.state(id) : undefined;
+        scratch = await preparePreviewState(dataDir, scratchId);
+        if (definition) await copyPrepareState(dataDir, id, scratch.dir, signal);
+        place = await (options.place?.() ?? preparePlace(project.root, dataDir, prepare.cwd, () => scriptBaseRef(project)));
+        signal.throwIfAborted();
+        if (lease && !lease.isValid()) return { status: 409, body: { error: 'The script preview lost its execution lease.' } };
+        let reqOrigin: string | undefined;
+        try { reqOrigin = new URL(options.requestUrl).origin; } catch { /* ignore */ }
+        const resolvedApiUrl = apiUrl?.() ?? process.env.CEZ_API_URL ?? reqOrigin;
+        const result = await runPrepareProcess({
+          command: prepare.run, cwd: place.dir, timeoutSec, signal,
+          env: prepareEnv({
+            prepare, automationId: id, automationName: name,
+            occurrenceAt: now,
+            lastRunAt: lastRunAt ?? state?.lastRunAt,
+            lastWorkAt: lastWorkAt ?? state?.lastWorkAt,
+            projectDir: project.root, stateDir: scratch.dir,
+            projectId: project.id,
+            ...(resolvedApiUrl ? { apiUrl: resolvedApiUrl } : {}),
+            ...(replay ? { replay: true } : {}),
+          }),
+        });
+        signal.throwIfAborted();
+        const outcome = judgePrepare({ ...prepare, timeoutSec }, result);
+        const rendered = outcome.agentStarts && prompt?.trim() ? tryPrompt(prompt, outcome.context, basename(project.root), name, now) : undefined;
+        return {
+          status: 200,
+          body: {
+            verdict: outcome.verdict, agentStarts: outcome.agentStarts, exitCode: result.exitCode, timedOut: result.timedOut,
+            durationMs: result.durationMs, stdout: outcome.display.stdout, stderr: outcome.display.stderr,
+            ...(outcome.summary ? { summary: outcome.summary } : {}),
+            ...(rendered ? { prompt: rendered } : {}),
+          },
+        };
+      } catch (error) {
+        if (signal.aborted) return { status: 409, body: { error: 'The script preview was stopped.' } };
+        return { status: 400, body: { error: error instanceof Error ? error.message : String(error) } };
+      } finally {
+        try { await place?.cleanup(); }
+        finally { await scratch?.cleanup(); }
+      }
+    }).finally(() => lease?.release());
+  };
+
+  /** A proposal's script, the files it runs, and where a try runs it: the routine's own checkout when
+   *  every file it names is there, else a temporary checkout of the converter's branch. */
+  const proposalScript = async (project: ProjectContext, id: string) => {
+    const proposal = new AutomationConversionStore(project.automationStore.dataDir).getProposal(id);
+    const prepare = proposal && proposal.choice !== 'trim' ? proposal.change?.prepare : undefined;
+    if (!proposal || !prepare) return undefined;
+    const ownRef = prepare.cwd === 'worktree' ? await scriptBaseRef(project) : undefined;
+    const own = await commandScriptFiles(prepare.run, project.root, ownRef);
+    const timeoutSec = Math.min(prepare.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC, PREPARE_TRY_TIMEOUT_SEC);
+    const branch = project.store.getRun(proposal.converterRunId)?.branch ?? proposal.scriptFiles?.[0]?.branch;
+    const sha = branch ? await resolveCommit(project.root, branch) : undefined;
+    const onBranch = sha ? await commandScriptFiles(prepare.run, project.root, sha) : [];
+    // A file the command names that only the converter's branch has: it has not landed yet.
+    if (sha && branch && onBranch.some(file => !file.calledBy && !own.some(mine => mine.path === file.path))) {
+      const response: AutomationProposalScriptResponse = {
+        command: prepare.run, source: 'branch', branch, runsIn: 'checkout', cwd: branch, timeoutSec, files: onBranch,
+      };
+      return { prepare, proposal, sha, response };
+    }
+    const response: AutomationProposalScriptResponse = {
+      command: prepare.run, source: 'project',
+      ...(ownRef ? { runsIn: 'checkout' as const, cwd: ownRef } : { runsIn: 'project' as const, cwd: project.root }),
+      timeoutSec, files: own,
+    };
+    return { prepare, proposal, sha: undefined, response };
+  };
+  const NO_PROPOSAL_SCRIPT = 'This routine has no proposal with a script.';
+
   return new Hono<{ Variables: { project: ProjectContext } }>()
     // "Try it" (spec 2026-12-15-automation-prepare-scripts): run a prepare command now, show the
     // verdict and the prompt the agent would get, launch nothing. Local cockpit only.
@@ -39,61 +158,50 @@ export function prepareAutomationRoutes(
       if (fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: 'Try the script from the local cockpit or your terminal.' }, 409);
       const project = c.get('project');
       const { prepare, prompt, automationId, occurrenceAt, lastRunAt, lastWorkAt, replay } = c.req.valid('json');
-      const store = project.automationStore;
-      const definition = automationId ? store.get(automationId) : undefined;
+      const definition = automationId ? project.automationStore.get(automationId) : undefined;
       if (automationId && !definition) return c.json({ error: 'Automation not found.' }, 404);
-      const scratchId = `try-${randomUUID()}`;
-      const id = definition?.id ?? scratchId;
-      const name = definition?.name ?? 'Try it';
-      const dataDir = store.dataDir;
-      const now = occurrenceAt ?? new Date().toISOString();
-      const lease = definition ? store.acquirePrepareLease(id, { occurrenceAt: now, trigger: 'manual', preview: true }) : undefined;
-      if (definition && !lease) return c.json({ error: 'A script is already preparing for this automation. Try again when it finishes.' }, 409);
-      const timeoutSec = Math.min(prepare.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC, PREPARE_TRY_TIMEOUT_SEC);
-      return lifecycle.run(store, definition, async signal => {
-        let place: Awaited<ReturnType<typeof preparePlace>> | undefined;
-        let scratch: Awaited<ReturnType<typeof preparePreviewState>> | undefined;
-        try {
-          signal.throwIfAborted();
-          const state = definition ? store.state(id) : undefined;
-          scratch = await preparePreviewState(dataDir, scratchId);
-          if (definition) await copyPrepareState(dataDir, id, scratch.dir, signal);
-          place = await preparePlace(project.root, dataDir, prepare.cwd, () => scriptBaseRef(project));
-          signal.throwIfAborted();
-          if (lease && !lease.isValid()) return c.json({ error: 'The script preview lost its execution lease.' }, 409);
-          let reqOrigin: string | undefined;
-          try { reqOrigin = new URL(c.req.url).origin; } catch { /* ignore */ }
-          const resolvedApiUrl = apiUrl?.() ?? process.env.CEZ_API_URL ?? reqOrigin;
-          const result = await runPrepareProcess({
-            command: prepare.run, cwd: place.dir, timeoutSec, signal,
-            env: prepareEnv({
-              prepare, automationId: id, automationName: name,
-              occurrenceAt: now,
-              lastRunAt: lastRunAt ?? state?.lastRunAt,
-              lastWorkAt: lastWorkAt ?? state?.lastWorkAt,
-              projectDir: project.root, stateDir: scratch.dir,
-              projectId: project.id,
-              ...(resolvedApiUrl ? { apiUrl: resolvedApiUrl } : {}),
-              ...(replay ? { replay: true } : {}),
-            }),
-          });
-          signal.throwIfAborted();
-          const outcome = judgePrepare({ ...prepare, timeoutSec }, result);
-          const rendered = outcome.agentStarts && prompt?.trim() ? tryPrompt(prompt, outcome.context, basename(project.root), name, now) : undefined;
-          return c.json({
-            verdict: outcome.verdict, agentStarts: outcome.agentStarts, exitCode: result.exitCode, timedOut: result.timedOut,
-            durationMs: result.durationMs, stdout: outcome.display.stdout, stderr: outcome.display.stderr,
-            ...(outcome.summary ? { summary: outcome.summary } : {}),
-            ...(rendered ? { prompt: rendered } : {}),
-          });
-        } catch (error) {
-          if (signal.aborted) return c.json({ error: 'The script preview was stopped.' }, 409);
-          return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-        } finally {
-          try { await place?.cleanup(); }
-          finally { await scratch?.cleanup(); }
-        }
-      }).finally(() => lease?.release());
+      const answer = await tryPrepare({
+        project, prepare, definition, prompt, occurrenceAt, lastRunAt, lastWorkAt, replay, requestUrl: c.req.url,
+      });
+      return answer.status === 200 ? c.json(answer.body, 200) : c.json(answer.body, answer.status);
+    })
+
+    // The Cost card's script view: the files a proposal's command runs, from wherever they are now.
+    .get('/automations/:id/proposal/script', async (c) => {
+      if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      const project = c.get('project');
+      try {
+        const script = await proposalScript(project, c.req.param('id'));
+        if (!script) return c.json({ error: NO_PROPOSAL_SCRIPT }, 404);
+        return c.json(script.response, 200);
+      } catch {
+        return c.json({ error: 'Could not read the files this script runs.' }, 409);
+      }
+    })
+
+    // Run a proposal's script once, where the routine would run it (or on the converter's branch
+    // before the file lands). No agent starts and the routine's own state is untouched.
+    .post('/automations/:id/proposal/try', jsonZodValidator(automationProposalTryInputSchema), async (c) => {
+      if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      if (fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: 'Try the script from the local cockpit or your terminal.' }, 409);
+      const project = c.get('project');
+      const id = c.req.param('id');
+      let script: Awaited<ReturnType<typeof proposalScript>>;
+      try {
+        script = await proposalScript(project, id);
+      } catch {
+        return c.json({ error: 'Could not read the files this script runs.' }, 409);
+      }
+      if (!script) return c.json({ error: NO_PROPOSAL_SCRIPT }, 404);
+      const definition = project.automationStore.get(id);
+      const { sha } = script;
+      const answer = await tryPrepare({
+        project, prepare: script.prepare, definition,
+        prompt: script.proposal.change?.prompt ?? definition?.task.prompt,
+        replay: c.req.valid('json').replay, requestUrl: c.req.url,
+        ...(sha ? { place: () => preparePlace(project.root, project.automationStore.dataDir, 'worktree', async () => sha) } : {}),
+      });
+      return answer.status === 200 ? c.json(answer.body, 200) : c.json(answer.body, answer.status);
     })
 
     // The repo files a prepare command runs, now, beside the hashes approved when it was enabled.

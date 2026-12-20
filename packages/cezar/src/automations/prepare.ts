@@ -419,27 +419,100 @@ async function baseFiles(prepare: AutomationPrepare, root: string, ref: string):
     const bytes = readRepoFile(root, path);
     if (bytes) files.set(path, bytes);
   }
-  if (!paths.size) return files;
-  const tree = await gitRun(root, ['--literal-pathspecs', 'ls-tree', '-r', '-z', ref, '--', ...paths]);
-  if (!tree.ok) throw new Error('Could not read the base branch files for this prepare script.');
-  for (const entry of tree.stdout.split('\0')) {
-    const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)$/s.exec(entry);
-    if (!match) continue;
-    const object = match[1]!;
-    const path = match[2]!;
-    if (!paths.has(path)) continue;
-    const bytes = await new Promise<Buffer>((resolve, reject) => {
-      execFile('git', ['cat-file', 'blob', object], { cwd: root, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, timeout: 30_000 }, (error, stdout) => {
-        if (error) reject(new Error(`Could not read ${path} for script approval.`));
-        else resolve(stdout);
-      });
-    });
+  for (const [path, bytes] of await refFiles(root, ref, [...paths])) {
     const absolute = files.get(path);
     if (absolute && !absolute.equals(bytes)) throw new Error(`The project and base branch have different contents for ${path}. Use a single path for script approval.`);
     files.set(path, bytes);
   }
   return files;
 }
+
+/** Regular files at `ref`, read without a checkout; paths are repository-relative. */
+async function refFiles(root: string, ref: string, paths: readonly string[]): Promise<Map<string, Buffer>> {
+  const files = new Map<string, Buffer>();
+  if (!paths.length) return files;
+  const wanted = new Set(paths);
+  const tree = await gitRun(root, ['--literal-pathspecs', 'ls-tree', '-r', '-z', ref, '--', ...wanted]);
+  if (!tree.ok) throw new Error('Could not read the base branch files for this prepare script.');
+  for (const entry of tree.stdout.split('\0')) {
+    const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)$/s.exec(entry);
+    if (!match) continue;
+    const object = match[1]!;
+    const path = match[2]!;
+    if (!wanted.has(path)) continue;
+    files.set(path, await new Promise<Buffer>((resolve, reject) => {
+      execFile('git', ['cat-file', 'blob', object], { cwd: root, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, timeout: 30_000 }, (error, stdout) => {
+        if (error) reject(new Error(`Could not read ${path} for script approval.`));
+        else resolve(stdout);
+      });
+    }));
+  }
+  return files;
+}
+
+/** The commit a branch names, or undefined; the answer is a sha, safe to hand to `git worktree add`. */
+export async function resolveCommit(root: string, ref: string): Promise<string | undefined> {
+  if (!/^[A-Za-z0-9._/-]+$/.test(ref) || ref.startsWith('-')) return undefined;
+  const out = await gitRun(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
+  const sha = out.stdout.trim();
+  return out.ok && /^[a-f0-9]{40,64}$/.test(sha) ? sha : undefined;
+}
+
+const SHOWN_SCRIPT_FILES = 6;
+
+/** Literal paths a shell file sources or runs (`. x`, `source x`, `bash x`, `sh x`), `$(dirname "$0")` resolved. */
+function calledPaths(content: string, path: string, root: string): string[] {
+  const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.';
+  const found: string[] = [];
+  for (const raw of content.split('\n')) {
+    if (/^\s*#/.test(raw)) continue;
+    const line = raw.replace(/\$\(\s*dirname\s+"?\$(?:0|\{?BASH_SOURCE(?:\[0\])?\}?)"?\s*\)|\$\{0%\/\*\}/g, dir);
+    const words = (line.match(/(?:'[^']*'|"[^"]*"|\\[^\n]|[^\s;|&()<>'"\\])+/g) ?? [])
+      .map(word => word.replace(/'([^']*)'|"([^"]*)"|\\(.)/g, (_, single, double, escaped) => single ?? double ?? escaped));
+    for (let i = 0; i < words.length - 1; i++) {
+      if (!['.', 'source', 'bash', 'sh'].includes(words[i]!)) continue;
+      const target = words[i + 1]!;
+      if (/^[-~]/.test(target) || /[$`*?=\[\]{}]/.test(target)) continue;
+      const rel = relative(root, resolve(root, target));
+      if (!rel || isAbsolute(rel) || rel.split(sep).some(part => part === '..' || part === '.git')) continue;
+      found.push(rel.split(sep).join('/'));
+    }
+  }
+  return found;
+}
+
+/**
+ * The repository files a command names, then the files those source or run, one level deep (spec
+ * 2026-12-15-automation-prepare-scripts; the Cost card's script view). Read from `root`, or from
+ * `ref` without a checkout. Paths that are missing are left out.
+ */
+export async function commandScriptFiles(command: string, root: string, ref?: string): Promise<Array<{ path: string; content: string; truncated?: true; calledBy?: string }>> {
+  const read = async (paths: string[]): Promise<Map<string, Buffer>> => {
+    if (ref !== undefined) return refFiles(root, ref, paths);
+    const files = new Map<string, Buffer>();
+    for (const path of paths) {
+      const bytes = readRepoFile(root, path);
+      if (bytes) files.set(path, bytes);
+    }
+    return files;
+  };
+  const rows: Array<{ path: string; content: string; truncated?: true; calledBy?: string }> = [];
+  const show = (path: string, bytes: Buffer, calledBy?: string) => rows.push({
+    path, content: bytes.subarray(0, FILE_SHOW_CAP).toString('utf8'),
+    ...(bytes.length > FILE_SHOW_CAP ? { truncated: true as const } : {}),
+    ...(calledBy ? { calledBy } : {}),
+  });
+  const named = await read(scriptPaths(command, root).slice(0, SHOWN_SCRIPT_FILES));
+  for (const [path, bytes] of named) show(path, bytes);
+  for (const [path, bytes] of named) {
+    const called = calledPaths(bytes.subarray(0, FILE_SHOW_CAP).toString('utf8'), path, root).filter(p => !rows.some(row => row.path === p));
+    const more = await read([...new Set(called)].slice(0, SHOWN_SCRIPT_FILES - rows.length));
+    for (const [calledPath, calledBytes] of more) show(calledPath, calledBytes, path);
+    if (rows.length >= SHOWN_SCRIPT_FILES) break;
+  }
+  return rows;
+}
+
 
 function withPins(prepare: AutomationPrepare, pins: PreparePin[]): AutomationPrepare {
   if (pins.length > 20) throw new Error('A prepare command may name at most 20 repository files.');

@@ -294,6 +294,37 @@ export const automationProposalApplyInputSchema = z.object({
 });
 export type AutomationProposalApplyInput = z.infer<typeof automationProposalApplyInputSchema>;
 
+/** `GET /automations/:id/proposal/script`: the files a proposal's command runs, and where a try runs it. */
+export const automationProposalScriptFileSchema = z.object({
+  path: z.string(),
+  content: z.string(),
+  truncated: z.literal(true).optional(),
+  /** Not named in the command: sourced or run by a file it names. */
+  calledBy: z.string().optional(),
+});
+export type AutomationProposalScriptFile = z.infer<typeof automationProposalScriptFileSchema>;
+
+export const automationProposalScriptResponseSchema = z.object({
+  command: z.string(),
+  /** Where the files were read and where a try runs: the routine's own checkout, or the converter's branch. */
+  source: z.enum(['project', 'branch']),
+  /** With `source: 'branch'`: the converter task's branch. */
+  branch: z.string().optional(),
+  /** Where the command runs: the project folder, or a temporary checkout removed after. */
+  runsIn: z.enum(['project', 'checkout']),
+  /** The project folder, or what the temporary checkout is made from. */
+  cwd: z.string(),
+  timeoutSec: z.number().int().positive(),
+  files: z.array(automationProposalScriptFileSchema),
+});
+export type AutomationProposalScriptResponse = z.infer<typeof automationProposalScriptResponseSchema>;
+
+/** `POST /automations/:id/proposal/try`: run the proposal's script once; no agent starts. */
+export const automationProposalTryInputSchema = z.object({
+  replay: z.boolean().optional(),
+});
+export type AutomationProposalTryInput = z.infer<typeof automationProposalTryInputSchema>;
+
 export const automationProposalPutResponseSchema = z.object({
   proposal: automationConversionProposalSchema,
 });
