@@ -1,6 +1,6 @@
 ﻿# Issue 1623: inline recent automation runs
 
-Source doc: .ai/specs/2026-10-30-issue-1623-recent-automation-runs.md (design PR #1833)
+Source doc: .ai/specs/implemented/2026-10-30-issue-1623-recent-automation-runs.md (design PR #1833)
 Engine: om-auto-create-pr (steps: 3, --loop: no)
 
 ## Goal

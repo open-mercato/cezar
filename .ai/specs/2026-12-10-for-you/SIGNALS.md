@@ -32,6 +32,11 @@ only when the manager says the user must act.
 
 A manager points the user at the exact place to check a checklist item.
 
+> Since the checklist removal (#2924, `../implemented/2026-12-17-goal-checklist-removal.md`) Try it sits on a
+> goal's **task**, not a checklist item: `cez manager goal task try [--goal <id>] <run> --target … | --clear <run>`,
+> `POST /api/v1/workspace/managers/:id/goals/:goalId/tasks/:projectId/:runId/try` and `…/try-verdict`. The item
+> forms below are gone: the CLI exits 1 with "removed…" and the item routes answer `410`.
+
 - **Who sets it:** the manager (or any cockpit `PATCH`). A watch check is refused by the CLI.
 - **CLI:**
   - `cez manager goal item try [--goal <id>] <item id> --target <path-or-url> [--label "…"] [--note "…"]`.

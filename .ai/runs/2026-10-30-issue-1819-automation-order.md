@@ -1,6 +1,6 @@
 # Automation list ordering (#1819)
 
-Source doc: .ai/specs/2026-10-30-issue-1819-automation-order.md (design PR #1835)
+Source doc: .ai/specs/implemented/2026-10-30-issue-1819-automation-order.md (design PR #1835)
 Status: complete
 Engine: om-auto-create-pr (steps: 4, --loop: no)
 

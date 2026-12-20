@@ -1,5 +1,7 @@
 # Automation list ordering
 
+Status: implemented (`automation-order.ts`; #2864 added the automation's time zone to the Next run sort).
+
 ## TLDR
 
 Automation owners need to keep frequently used definitions at a chosen position. The current list always follows `AutomationStore.list()`'s alphabetical order. Add a presentation-only Manual / Name / Next run choice and accessible manual placement, saved per project through the existing UI-state endpoint.

@@ -244,8 +244,8 @@ It comes off the same table as the cache TTL, per reference, and the batch takes
 | status | cache TTL | `recheckAfterMs` |
 |---|---|---|
 | `merged` | 24 h (capped only so a long-lived server eventually re-reads) | **`null`** — GitHub has no un-merge |
-| `closed` / `completed` / `not-planned` | 10 min | 10 min — reopening is possible, just rare |
-| anything still moving | 60 s | 60 s |
+| `closed` / `completed` / `not-planned` | 3 min (was 10 min before #2859) | 3 min — reopening is possible, just rare |
+| anything still moving | 15 s (was 60 s before #2859) | 15 s |
 | a number the repository does not have | 60 s | 60 s — usually a wrong number, but also what a not-yet-pushed PR looks like |
 | forge unreachable | (not cached) | 5 min — retry, but do not hammer a workspace with no `gh` |
 
@@ -257,7 +257,7 @@ this still true?" signal there is, and the staleTime rate-limits it to the same 
 immutable answer ignores focus too.
 
 The result: a table of finished work costs nothing on a loop, and the one PR whose CI is running is
-rechecked every minute until it stops. This is the second of exactly two query families that
+rechecked every 15 seconds until it stops (every minute before #2859). This is the second of exactly two query families that
 override the cockpit's no-polling doctrine (the other is the cross-project run index), for the same
 reason: the data lives somewhere that cannot tell us it changed.
 
@@ -366,7 +366,7 @@ arbitrary references, so it cannot answer for a task table.
 What GitHub does offer, and what this design leans on instead:
 
 - **`Cache-Control: max-age=60` on a pull request.** GitHub's own answer to "how fresh is this",
-  and exactly the live TTL here — the 60 s was picked to match rather than invented.
+  and the live TTL here until #2859 — the 60 s was picked to match rather than invented; #2859 cut it to 15 s so a chip changes colour within seconds of GitHub.
 - **ETag / `If-None-Match`.** Verified: a conditional REST request answers `304 Not Modified`.
   Tempting, but it is REST-only — GraphQL has no conditional requests — and swapping one batched
   GraphQL call for N conditional REST calls trades a single subprocess for one per reference. (The

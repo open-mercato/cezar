@@ -146,7 +146,7 @@ Reuse
 New
 - `seenAt` per workspace and the “What changed” list [seen-at].
 - The say line: classify text into goal, routine, one-off task or question, show a preview card to confirm or adjust;
-  questions and setup go to the workspace manager. One-off tasks land in a “Quick tasks” goal [quick-tasks].
+  questions and setup go to the workspace manager. One-off tasks landed in a “Quick tasks” goal [quick-tasks]. Since #2961 there is no Quick tasks goal: a small one-off request gets a small goal of its own (`--kind once`), and the old Quick tasks goal was retired once, leaving its tasks and routines unfiled (`managers/goals-store.ts`, BC § 2).
   Classification can start as the prototype’s rules (`src/parts/start.js` `sayRoute`) and move to the manager later.
 
 ## 5. Task states · S5

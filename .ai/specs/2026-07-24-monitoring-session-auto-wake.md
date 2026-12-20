@@ -85,7 +85,7 @@ or an opened PR) therefore watches that PR instead of waking blind:
 | W3 | Does a quiet tick count? | Yes, toward the same 40, with its own note. | The cap's load-bearing job is the park's wall-clock bound (200 min at 5); counting keeps it exact. |
 | W4 | Unreadable forge? | `gh` absent, logged out, offline, `CEZ_DRY_RUN=1`, bad JSON: the tick wakes as before. | Degrades to today; never a silent park. |
 | W5 | Waits the fingerprint cannot see? | After `MONITORING_PR_QUIET_CHECKS` (5) quiet ticks in a row the next tick wakes anyway. | A PR run may be monitoring a local process; it still gets a turn every ~30 min. |
-| W6 | Default? | On; `CEZ_MONITORING_PR_WATCH=0` restores a turn per tick. | Pending owner ratification in AGENTS.md: one `gh pr view` per tick replaces the agent's own `gh pr checks`. |
+| W6 | Default? | On; `CEZ_MONITORING_PR_WATCH=0` restores a turn per tick. | Owner-approved in AGENTS.md (2026-11-10): one `gh pr view` per tick replaces the agent's own `gh pr checks`. |
 
 Mechanism: arming the wake timer for a park starts the watch and probes the baseline fingerprint.
 At a due tick (after the supervision skip, which keeps precedence) the timer probes again: equal
@@ -96,6 +96,13 @@ timer (a message, a cancel, a re-arm, park mode) drops it, and arming returns ea
 pending, so a late `gh` answer can never wake a run twice. Restart recovery re-arms through
 `reconcileMonitoringWakeTimers`, which starts a fresh watch. Exits are unchanged: user message,
 child report, cancel, cap hand-off, liveness in park mode and at the cap.
+
+**Since #2981 (2026-12-19)** the same park also reads its PR between ticks, every 15–30 s
+(`pr-watch.ts`, shared with manager PR watches; 5 min back-off when `gh` fails), and wakes the run
+once per head and condition when its checks pass or fail, it conflicts, a review approves or requests
+changes, or it merges or closes (`monitoredPrEvent`, `workflows/run.ts`). Each such wake counts toward
+the 40. `CEZ_MONITORING_PR_WATCH=0` turns it off with the per-tick check; `CEZ_PR_EVENTS=1` adds
+`gh event listen` on top. Recorded in AGENTS.md as pending owner ratification.
 
 ## UI/UX
 

@@ -1,5 +1,7 @@
 # Cron schedules for automations, routines and manager jobs
 
+Status: implemented (#2864, editor follow-up #2875).
+
 Schedules could only be daily, weekdays, one weekday, every N hours or once. Users asked for
 "9:00 and 17:30 on weekdays", "the last day of the month", "every 15 minutes in work hours" and a
 schedule that keeps its own zone on a travelling laptop. This spec records what PR #2864 built

@@ -1,6 +1,6 @@
 # Goal checklist removal
 
-Date: 2026-12-17. Source: the checklist-removal audit (§2 server, contract, CLI; §3 R1–R7; §4 migration).
+Date: 2026-12-17. Status: implemented in #2924. Source: the checklist-removal audit (§2 server, contract, CLI; §3 R1–R7; §4 migration).
 
 A goal no longer keeps a checklist. Its branches (the tasks it links, with their PR state) are the list, and
 the goal chat steers them. Routine steps (`routineItems`) stay: they are a routine's own rows, not the checklist.
@@ -19,7 +19,7 @@ the goal chat steers them. Routine steps (`routineItems`) stay: they are a routi
 
 ## Migration (§4)
 
-Once per goal, lazily on the first read after upgrade (`GoalsStore.list`), guarded by `checklistCarriedAt`:
+Once per goal, lazily on the first read after upgrade (`GoalsStore.list`), guarded by `checklistCarriedAt` and, since a repair pass dropped the links the first carry-over added for non-goal tasks, `checklistCarryRepairedAt` (a goal that still holds items runs again until both are set):
 
 - an item with a task adds that task to `taskRefs` when missing, its `fromMessageId` joins `fromMessageIds`, and
   its `tryIt`/`tryVerdict` move to that ref unless the ref has its own;

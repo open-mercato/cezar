@@ -449,5 +449,12 @@ Smaller decisions worth recording, several of them settled in review of #940:
   one that reappeared an hour later, where the first stray click in the thread would silently
   rename the task to something they walked away from. Enter and Escape are unchanged.
 
+**Later (#2969, #2973): a browser copy beside the server store.** Departing from Q2 and Q4, the
+cockpit also keeps every draft in the browser (`web/src/lib/chat-drafts.ts`: text in
+`localStorage`, attachments in IndexedDB with a bounded `localStorage` fallback), so a thread or mode
+switch restores synchronously; the composer seeds from that copy first, so a newer local copy can win
+over the server's. Deleting or archiving a task forgets its local drafts (`forgetTaskDrafts`), as
+deleting a goal or workspace forgets theirs.
+
 `ensureDataGitignore` moved out of `packages/cezar/src/index.ts` into its own module
 (`src/data-gitignore.ts`) so that it can be tested at all — importing `index.ts` runs the CLI.

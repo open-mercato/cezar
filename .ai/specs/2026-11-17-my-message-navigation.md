@@ -1,6 +1,6 @@
 # Jump between your own messages (task thread + manager chat)
 
-Status: **design, revision 4: awaiting approval** (phase 1). Design page: [`assets/2026-11-17-my-message-navigation/design.html`](assets/2026-11-17-my-message-navigation/design.html).
+Status: **phase 1 implemented** (`web/src/components/my-messages/my-messages-pill.tsx`), from design revision 4. Design page: [`assets/2026-11-17-my-message-navigation/design.html`](assets/2026-11-17-my-message-navigation/design.html).
 
 ## Problem
 

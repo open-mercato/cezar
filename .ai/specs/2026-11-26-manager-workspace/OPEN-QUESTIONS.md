@@ -211,7 +211,7 @@ Picked by default on 2 Dec: two lines (what changed, what needs you), one line t
 Opening the page also marking things as seen is less work, but you lose the list the moment you glance at it.
 
 ## quick-tasks · Where does a one-off task said on the workspace page go?
-- answered: by you, 3 Dec
+- answered: by you, 3 Dec; reversed by #2961 (2026-12). Since #2961 there is no Quick tasks goal: a small one-off request gets a small goal of its own (`--kind once`), and the old Quick tasks goal was retired once, leaving its tasks and routines unfiled (`managers/goals-store.ts`, BC § 2).
 - default: Into a “Quick tasks” goal of the workspace
 - options: Into a “Quick tasks” goal of the workspace | A task with no goal | Ask which goal each time
 - scenario: ws-brief
@@ -439,7 +439,7 @@ Jobs run every N minutes, so “every night” is every 24 hours from now. Event
 Rules (“always…”, “never…”) and “add the X repository” go the same way, since the manager handles setup.
 
 ## nv-say-task-project · Where does a one-off task said on the workspace page run?
-- default: The project its text names, else the workspace’s first; Adjust picks another; filed under a “Quick tasks” goal
+- default: The project its text names, else the workspace’s first; Adjust picks another; filed under a “Quick tasks” goal (since #2961: a small goal of its own)
 - options: Named, else the first | Always ask which project | The project of the last task you started here
 - scenario: ws-brief
 - from: cez/nv-workspace-page
