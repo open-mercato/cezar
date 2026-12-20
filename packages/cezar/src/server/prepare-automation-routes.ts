@@ -13,11 +13,11 @@ import {
 } from '@open-mercato/cezar-contract';
 import {
   branchChangedFiles,
+  overlayCommit,
   commandScriptFiles,
   judgePrepare,
   prepareEnv,
   prepareFilesNow,
-  prepareOverlayPlace,
   preparePlace,
   preparePrompt,
   resolveCommit,
@@ -141,32 +141,36 @@ export function prepareAutomationRoutes(
     const branchSha = branch ? await resolveCommit(project.root, branch) : undefined;
     const baseName = ownRefName ?? await scriptBaseRef(project);
     const baseSha = ownSha ?? await resolveCommit(project.root, baseName);
-    const changed = branchSha && baseSha ? await branchChangedFiles(project.root, baseSha, branchSha) : undefined;
-    const onBranch = branchSha ? await commandScriptFiles(prepare.run, project.root, branchSha) : [];
-    // The converter's copy wins only where the branch itself changed the file, or the project lacks it:
-    // main may have moved on since the branch forked, and its newer copy is what lands (review of #3007).
-    const mine = (path: string) => own.find(file => file.path === path);
-    const fromBranch = onBranch.filter(file => !mine(file.path) || (changed?.has(file.path) && mine(file.path)!.sha256 !== file.sha256));
-    const useBranch = Boolean(branchSha && branch && fromBranch.length);
-    const files = useBranch
-      ? [...onBranch.map(file => (fromBranch.includes(file) ? file : mine(file.path) ?? file)), ...own.filter(file => !onBranch.some(b => b.path === file.path))]
-      : own;
-    // Laid over the base: every file the branch changed (the shown ones and any it reaches by a non-literal path).
-    const overlay = useBranch && baseSha && changed ? [...changed] : undefined;
+    // One tree is shown, hashed and run (review of #3008): the base with the branch's changes on
+    // top, the whole branch when it shares no history with the base, or the project as it is.
+    let runSha: string | undefined;
+    let overlaid = false;
+    if (branch && branchSha) {
+      const onBranch = await commandScriptFiles(prepare.run, project.root, branchSha);
+      const differs = (file: { path: string; sha256: string }) => own.find(mine => mine.path === file.path)?.sha256 !== file.sha256;
+      const changed = baseSha ? await branchChangedFiles(project.root, baseSha, branchSha) : undefined;
+      if (changed && baseSha) {
+        // Only what the branch itself changed: main may have moved on since it forked.
+        if (onBranch.some(file => changed.has(file.path) && differs(file))) {
+          runSha = await overlayCommit(project.root, baseSha, branchSha, [...changed]);
+          overlaid = true;
+        }
+      } else if (onBranch.some(differs)) runSha = branchSha;
+    }
+    const files = runSha ? await commandScriptFiles(prepare.run, project.root, runSha) : own;
     const version = createHash('sha256')
-      .update(JSON.stringify([proposal.createdAt, useBranch ? 'branch' : 'project', useBranch ? branchSha : null, overlay ? baseSha : ownSha ?? null, prepare.run, env, files.map(file => [file.path, file.sha256])]))
+      .update(JSON.stringify([proposal.createdAt, runSha ? 'branch' : 'project', runSha ?? ownSha ?? null, prepare.run, env, files.map(file => [file.path, file.sha256])]))
       .digest('hex');
-    const response: AutomationProposalScriptResponse = useBranch
-      ? { command: prepare.run, source: 'branch', branch: branch!, ...(overlay ? { base: baseName } : {}), runsIn: 'checkout', cwd: branch!, timeoutSec, env, files, version }
+    const response: AutomationProposalScriptResponse = runSha
+      ? { command: prepare.run, source: 'branch', branch: branch!, ...(overlaid ? { base: baseName } : {}), runsIn: 'checkout', cwd: branch!, timeoutSec, env, files, version }
       : {
           command: prepare.run, source: 'project',
           ...(ownRefName ? { runsIn: 'checkout' as const, cwd: ownRefName } : { runsIn: 'project' as const, cwd: project.root }),
           timeoutSec, env, files, version,
         };
     const dataDir = project.automationStore.dataDir;
-    const place = useBranch
-      ? (overlay ? () => prepareOverlayPlace(project.root, dataDir, baseSha!, branchSha!, overlay) : () => preparePlace(project.root, dataDir, 'worktree', async () => branchSha!))
-      : ownSha ? () => preparePlace(project.root, dataDir, 'worktree', async () => ownSha) : undefined;
+    const at = runSha ?? ownSha;
+    const place = at ? () => preparePlace(project.root, dataDir, 'worktree', async () => at) : undefined;
     return { prepare, proposal, place, response };
   };
   const NO_PROPOSAL_SCRIPT = 'This routine has no proposal with a script.';

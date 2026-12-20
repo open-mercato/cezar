@@ -9,6 +9,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   PREPARE_OUTPUT_DEFAULT_KB,
@@ -355,25 +356,53 @@ export async function preparePlace(root: string, dataDir: string, cwd: PrepareIn
   return { dir, cleanup };
 }
 
-/** Files a branch changed since it left `base` (deletions left out), or undefined without a merge-base. */
+/** Files a branch changed since it left `base` (deletions included), or undefined without a merge-base. */
 export async function branchChangedFiles(root: string, base: string, branchSha: string): Promise<Set<string> | undefined> {
   const mergeBase = await gitRun(root, ['merge-base', '--end-of-options', base, branchSha]);
   const from = mergeBase.stdout.trim();
   if (!mergeBase.ok || !/^[a-f0-9]{40,64}$/.test(from)) return undefined;
-  const diff = await gitRun(root, ['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', from, branchSha]);
+  const diff = await gitRun(root, ['diff', '--name-only', '--no-renames', '-z', from, branchSha]);
   return diff.ok ? new Set(diff.stdout.split('\0').filter(Boolean)) : undefined;
 }
 
-/** A temporary checkout of `baseSha` with `paths` taken from `branchSha`: the tree once the branch lands. */
-export async function prepareOverlayPlace(root: string, dataDir: string, baseSha: string, branchSha: string, paths: readonly string[]): Promise<{ dir: string; cleanup: () => Promise<void> }> {
-  const place = await preparePlace(root, dataDir, 'worktree', async () => baseSha);
-  if (!paths.length) return place;
-  const taken = await gitRun(place.dir, ['-c', 'core.hooksPath=/dev/null', '--literal-pathspecs', 'checkout', branchSha, '--', ...paths]);
-  if (!taken.ok) {
-    await place.cleanup();
-    throw new Error('could not lay the converter branch over the base for the script');
+/**
+ * A commit of `baseSha` with `paths` as `branchSha` has them: the tree once the branch lands. Built
+ * in a throwaway index with a fixed identity and date, so the same inputs give the same sha.
+ */
+export async function overlayCommit(root: string, baseSha: string, branchSha: string, paths: readonly string[]): Promise<string> {
+  const index = join(tmpdir(), `cez-overlay-${randomUUID()}.index`);
+  const env = {
+    ...process.env, GIT_INDEX_FILE: index,
+    GIT_AUTHOR_NAME: 'cezar', GIT_AUTHOR_EMAIL: 'cezar@localhost', GIT_AUTHOR_DATE: '@1 +0000',
+    GIT_COMMITTER_NAME: 'cezar', GIT_COMMITTER_EMAIL: 'cezar@localhost', GIT_COMMITTER_DATE: '@1 +0000',
+  };
+  const run = (args: string[]) => new Promise<{ ok: boolean; stdout: string }>((done) => {
+    execFile('git', args, { cwd: root, env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 30_000 }, (error, stdout) => done({ ok: !error, stdout: String(stdout ?? '') }));
+  });
+  const fail = () => { throw new Error('could not lay the converter branch over the base for the script'); };
+  try {
+    if (!(await run(['read-tree', baseSha])).ok) fail();
+    const listed = paths.length ? await run(['--literal-pathspecs', 'ls-tree', '-r', '-z', branchSha, '--', ...paths]) : { ok: true, stdout: '' };
+    if (!listed.ok) fail();
+    const kept = new Set<string>();
+    const add: string[] = [];
+    for (const entry of listed.stdout.split('\0')) {
+      const match = /^(\d+) \w+ ([a-f0-9]+)\t(.+)$/s.exec(entry);
+      if (!match) continue;
+      kept.add(match[3]!);
+      add.push('--cacheinfo', `${match[1]},${match[2]},${match[3]}`);
+    }
+    const removed = paths.filter(path => !kept.has(path)).flatMap(path => ['--force-remove', '--', path]);
+    for (let i = 0; i < add.length; i += 400) if (!(await run(['update-index', '--add', ...add.slice(i, i + 400)])).ok) fail();
+    for (let i = 0; i < removed.length; i += 300) if (!(await run(['update-index', ...removed.slice(i, i + 300)])).ok) fail();
+    const tree = (await run(['write-tree'])).stdout.trim();
+    if (!/^[a-f0-9]{40,64}$/.test(tree)) fail();
+    const commit = (await run(['commit-tree', tree, '-p', baseSha, '-m', 'cezar: proposal script try'])).stdout.trim();
+    if (!/^[a-f0-9]{40,64}$/.test(commit)) fail();
+    return commit;
+  } finally {
+    await rm(index, { force: true });
   }
-  return place;
 }
 
 async function removePrepareTree(root: string, dir: string): Promise<void> {

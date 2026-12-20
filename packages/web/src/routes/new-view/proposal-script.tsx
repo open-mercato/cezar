@@ -250,7 +250,7 @@ function ConfirmPane({ script, sideEffects, replay, onReplay }: { script: Automa
           {script.runsIn === 'project'
             ? <code className="font-mono break-all">{script.cwd}</code>
             : script.base
-              ? <>A temporary checkout of <code className="font-mono">{script.base}</code> with the changes from <code className="font-mono">{script.cwd}</code> (the converter’s branch), removed after</>
+              ? <>A temporary checkout of <code className="font-mono">{script.base}</code> with the changes from <code className="font-mono">{script.cwd}</code> (the converter’s branch), removed after. Uncommitted edits in the project are not included</>
               : <>A temporary checkout of <code className="font-mono">{script.cwd}</code>{script.source === 'branch' ? ' (the converter’s branch)' : ''}, removed after</>}
         </span>
         <span className="text-soft-foreground">Environment</span>

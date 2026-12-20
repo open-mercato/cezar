@@ -183,6 +183,63 @@ describe('automation API — proposal script', () => {
     expect(landed.files.find((f: any) => f.path.endsWith('out.sh')).content).toContain('items');
   });
 
+  it('shows and runs the base commit, not uncommitted project edits, under the branch\'s changes', async () => {
+    const server = app();
+    const id = await withProposal(server);
+    git('merge', '-q', '--no-ff', '-m', 'land', 'cez/sample-converter');
+    git('checkout', '-q', 'cez/sample-converter');
+    writeFileSync(join(root, SCRIPT), '. "$(dirname "$0")/lib/out.sh"\nsay \'[{"key":"two"}]\'\n');
+    git('commit', '-qam', 'branch edit');
+    git('checkout', '-q', 'main');
+    writeFileSync(join(root, '.ai/cezar/scripts/lib/out.sh'), 'say() { printf "%s\\n" "[]"; }\n');
+    const body = await view(server, id);
+    expect(body).toMatchObject({ source: 'branch', base: 'main' });
+    expect(body.files.find((f: any) => f.path.endsWith('out.sh')).content).toContain('"$1"');
+    const ran = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(ran.stdout)).toEqual([{ key: 'two' }]);
+  });
+
+  it('shows and runs main\'s copy of a helper only the branch\'s script sources', async () => {
+    const server = app();
+    const id = await withProposal(server);
+    const EXTRA = '.ai/cezar/scripts/extra.sh';
+    mkdirSync(join(root, '.ai/cezar/scripts'), { recursive: true });
+    writeFileSync(join(root, EXTRA), 'say() { printf "%s\\n" "[{\\"from\\":\\"old\\"}]"; }\n');
+    git('add', '-f', EXTRA);
+    git('commit', '-qm', 'extra');
+    git('checkout', '-q', 'cez/sample-converter');
+    git('merge', '-q', '--no-edit', 'main');
+    writeFileSync(join(root, SCRIPT), '. "$(dirname "$0")/extra.sh"\nsay x\n');
+    git('commit', '-qam', 'use extra');
+    git('checkout', '-q', 'main');
+    writeFileSync(join(root, EXTRA), 'say() { printf "%s\\n" "[{\\"from\\":\\"new\\"}]"; }\n');
+    git('commit', '-qam', 'extra edit');
+    const body = await view(server, id);
+    expect(body.files.find((f: any) => f.path === EXTRA).content).toContain('new');
+    const ran = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(ran.stdout)).toEqual([{ from: 'new' }]);
+  });
+
+  it('shows and runs the whole branch when it shares no history with the base', async () => {
+    const server = app();
+    git('checkout', '-q', 'cez/sample-converter', '--', '.ai/cezar/scripts');
+    writeFileSync(join(root, '.ai/cezar/scripts/lib/out.sh'), 'say() { printf "%s\\n" "[]"; }\n');
+    git('add', '-f', '.ai/cezar/scripts');
+    git('commit', '-qm', 'main copy');
+    git('checkout', '-q', '--orphan', 'cez/orphan-converter');
+    writeFileSync(join(root, '.ai/cezar/scripts/lib/out.sh'), 'say() { printf "%s\\n" "[{\\"from\\":\\"orphan\\"}]"; }\n');
+    git('add', '-f', '.ai/cezar/scripts');
+    git('commit', '-qm', 'orphan');
+    git('checkout', '-q', '-f', 'main');
+    const id = await withProposal(server, { scriptFiles: [{ path: SCRIPT, branch: 'cez/orphan-converter' }] });
+    const body = await view(server, id);
+    expect(body).toMatchObject({ source: 'branch', branch: 'cez/orphan-converter' });
+    expect(body.base).toBeUndefined();
+    expect(body.files.find((f: any) => f.path.endsWith('out.sh')).content).toContain('orphan');
+    const ran = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(ran.stdout)).toEqual([{ from: 'orphan' }]);
+  });
+
   it('finds the converter branch through its run record', async () => {
     const server = app();
     const run = store.createRun({ title: 'Sample converter', workflow: 'quick-task', task: 'convert', steps: [] });
@@ -263,7 +320,7 @@ describe('automation API — proposal script', () => {
       expect(put.status, name).toBe(400);
     }
     expect(unsafePrepareEnvName('SAMPLE_LEVEL')).toBe(false);
-    for (const name of ['PAGER', '_JAVA_OPTIONS', 'PYTHONHOME', 'PYTHONPATH', 'PERL5LIB', 'RUBYOPT']) expect(unsafePrepareEnvName(name), name).toBe(true);
+    for (const name of ['PAGER', '_JAVA_OPTIONS', 'PYTHONHOME', 'PYTHONPATH', 'PERL5LIB', 'RUBYOPT', 'RUSTFLAGS', 'CC', 'MAVEN_OPTS', 'OPENSSL_CONF', 'DOTNET_STARTUP_HOOKS', 'GLIBC_TUNABLES']) expect(unsafePrepareEnvName(name), name).toBe(true);
     const viaTry = await withProposal(server, gateRun('echo []', { env: { XDG_CONFIG_HOME: '/tmp/x' } }));
     expect((await tryIt(server, viaTry)).status).toBe(400);
     expect(unsafePrepareEnvName('TMPDIR')).toBe(false);
