@@ -998,6 +998,14 @@ describe('automation API — conversion to script', () => {
     const after = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
     expect(after.job?.replacedBy?.automationId).toBe(replacement.id);
     expect(after.conversion?.choice).toBe('gate');
+    // The paused job keeps the cost it had when the routine took over; a later turn does not move it.
+    managers.persistMessage('m1', { kind: 'assistant', id: 'turn-late', seq: 3, at: new Date(Date.now() + 60_000).toISOString(), text: 'Late.', turn: 'job', jobId: 'j1', jobName: 'Dependency check-in', tokensUsed: 5_000_000, streaming: false } as never);
+    const frozen = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
+    expect(frozen.job?.costAsOf).toBe(after.conversion?.appliedAt);
+    expect(frozen.cost).toMatchObject({ tokensThisWeek: 200_000, tokensPerRun: 100_000 });
+    // The routine that replaced it compares against that per-run figure.
+    const routineCard = (await (await apiRequest(server, `/api/v1/automations/${replacement.id}/proposal`)).json()) as AutomationProposalResponse;
+    expect(routineCard.replacedJob).toEqual({ managerId: 'm1', jobId: 'j1', tokensPerRun: 100_000 });
 
     const reverted = await apiRequest(server, `${base}/revert`, json({}));
     expect(reverted.status).toBe(200);
@@ -1005,6 +1013,7 @@ describe('automation API — conversion to script', () => {
     const back = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
     expect(back.conversion?.revertedAt).toBeTruthy();
     expect(back.job?.replacedBy).toBeUndefined();
+    expect(back.job?.costAsOf).toBeUndefined();
 
     // A trim rewrites the job's own prompt, and its revert restores it.
     await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, jobRev(), { choice: 'trim', change: { prompt: 'List new releases in one line each.' } }), 'PUT'));

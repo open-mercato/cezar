@@ -265,6 +265,15 @@ export const automationProposalResponseSchema = z.object({
     goalId: z.string().nullable(),
     /** The scheduled routine a script or gate apply created in place of the job. */
     replacedBy: z.object({ projectId: z.string(), automationId: z.string() }).optional(),
+    /** With `replacedBy`: `cost` is the job's agent-version cost as of the conversion, frozen then. */
+    costAsOf: z.string().optional(),
+  }).optional(),
+  /** A routine that replaced a manager job: that job's agent-version cost per run, for comparison. */
+  replacedJob: z.object({
+    managerId: z.string(),
+    jobId: z.string(),
+    tokensPerRun: z.number().int().min(0),
+    estimated: z.literal(true).optional(),
   }).optional(),
   scriptFilesStatus: z.array(automationConversionScriptFileStatusSchema),
   cost: automationCostSummarySchema,

@@ -12236,7 +12236,7 @@ export function createAppParts(deps: ServerDeps) {
   // in registration order. `/health` in particular answers for the workspace, has no project to
   // resolve, and is the CORS-open discovery route — it must not sit behind the resolver.
   // One job's converter history by its newest turn: the Cost poll re-reads nothing until a new turn lands.
-  const jobHistoryCache = new Map<string, { at: number; cost: ReturnType<typeof managerJobCostOf>; turns: ConverterRunContext[]; recentAnswers: Array<{ at: string; text: string }> }>();
+  const jobHistoryCache = new Map<string, { at: number; cost: ReturnType<typeof managerJobCostOf>; costAt: (atMs: number) => ReturnType<typeof managerJobCostOf>; turns: ConverterRunContext[]; recentAnswers: Array<{ at: string; text: string }> }>();
   /** The Cost converter's workflow, goal and agent: routed like a workspace task (`resolveAutomationAgent`) on
    *  the workspace that owns the routine, else one that lists its project, else any workspace — never one
    *  pinned account while a workspace lists several. */
@@ -12360,6 +12360,7 @@ export function createAppParts(deps: ServerDeps) {
           history = {
             at: Date.now(),
             cost: managerJobCostOf(turns, taskRun, Date.now()),
+            costAt: (atMs) => managerJobCostOf(turns.filter((turn) => Date.parse(turn.at) <= atMs), taskRun, atMs),
             turns: sampled.map((turn) => {
               const started = (turn.jobStartedTasks ?? []).map((ref) => taskRun(ref.projectId, ref.runId)).filter((run) => run !== undefined);
               return {
@@ -12388,6 +12389,7 @@ export function createAppParts(deps: ServerDeps) {
           everyMinutes: job.everyMinutes,
           connectedProjects: manager.projects,
           cost: history.cost,
+          costAt: history.costAt,
           turns: history.turns,
           recentAnswers: history.recentAnswers,
         };
