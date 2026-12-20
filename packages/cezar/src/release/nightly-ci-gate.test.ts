@@ -9,13 +9,20 @@ const { buildRunUrl, evaluateWorkflowRuns, formatGithubOutput, sanitizeConclusio
     runs: Array<Record<string, unknown>>,
     opts: { sha: string; branch?: string },
   ) => { state: string; run?: Record<string, unknown> };
-  formatGithubOutput: (result: { ok: boolean; reason: string; conclusion: string; runUrl: string }) => string;
+  formatGithubOutput: (result: {
+    ok: boolean;
+    reason: string;
+    conclusion: string;
+    runUrl: string;
+    waitedMinutes?: number;
+  }) => string;
   sanitizeConclusion: (value: unknown, fallback?: string) => string;
   waitForGreenMainCi: (opts: Record<string, unknown>) => Promise<{
     ok: boolean;
     reason: string;
     conclusion: string;
     runUrl: string;
+    waitedMinutes: number;
   }>;
 };
 
@@ -100,6 +107,7 @@ describe('waitForGreenMainCi', () => {
       reason: 'passed',
       conclusion: 'success',
       runUrl: 'https://github.com/open-mercato/cezar/actions/runs/50660443082',
+      waitedMinutes: 0,
     });
     expect(sleep).not.toHaveBeenCalled();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -109,6 +117,7 @@ describe('waitForGreenMainCi', () => {
     expect(url).toContain('event=push');
     expect(url).toContain('branch=main');
     expect(init.headers.Authorization).toBe('Bearer tok');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
   it('polls an in-progress run until it succeeds', async () => {
@@ -159,6 +168,7 @@ describe('waitForGreenMainCi', () => {
       reason: 'failed',
       conclusion: 'failure',
       runUrl: 'https://github.com/open-mercato/cezar/actions/runs/50660443082',
+      waitedMinutes: 0,
     });
     expect(sleep).not.toHaveBeenCalled();
   });
@@ -183,6 +193,7 @@ describe('waitForGreenMainCi', () => {
       reason: 'superseded',
       conclusion: 'cancelled',
       runUrl: 'https://github.com/open-mercato/cezar/actions/runs/50660443082',
+      waitedMinutes: 0,
     });
     expect(sleep).not.toHaveBeenCalled();
   });
@@ -214,6 +225,7 @@ describe('waitForGreenMainCi', () => {
       reason: 'failed',
       conclusion: 'failure',
       runUrl: 'https://github.com/open-mercato/cezar/actions/runs/987654321',
+      waitedMinutes: 0,
     });
     expect(sanitizeConclusion('timed_out')).toBe('timed_out');
     expect(sanitizeConclusion('BAD-TOKEN', 'unknown')).toBe('unknown');
@@ -245,7 +257,61 @@ describe('waitForGreenMainCi', () => {
     expect(result.ok).toBe(false);
     expect(result.reason).toBe('timed_out');
     expect(result.conclusion).toBe('in_progress');
+    expect(result.waitedMinutes).toBe(1);
     expect(sleep).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries per-request TimeoutError aborts and ends in timed_out within maxWaitMs', async () => {
+    const timeoutErr = () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+
+    // Transient abort recovers on the next poll
+    let clock = 0;
+    const recoverFetch = vi
+      .fn()
+      .mockRejectedValueOnce(timeoutErr())
+      .mockResolvedValueOnce(jsonResponse({ workflow_runs: [makeRun()] }));
+    const sleep = vi.fn(async (ms: number) => {
+      clock += ms;
+    });
+    const recovered = await waitForGreenMainCi({
+      repo: 'open-mercato/cezar',
+      sha: SHA,
+      token: 'tok',
+      maxWaitMs: 120_000,
+      pollIntervalMs: 30_000,
+      fetchImpl: recoverFetch,
+      sleep,
+      now: () => clock,
+      log: () => {},
+    });
+    expect(recovered.ok).toBe(true);
+    expect(sleep).toHaveBeenCalledTimes(1);
+
+    // Repeated aborts end cleanly in timed_out once maxWaitMs elapses
+    let abortClock = 0;
+    const alwaysAbort = vi.fn().mockRejectedValue(timeoutErr());
+    const abortSleep = vi.fn(async (ms: number) => {
+      abortClock += ms;
+    });
+    const timedOut = await waitForGreenMainCi({
+      repo: 'open-mercato/cezar',
+      sha: SHA,
+      token: 'tok',
+      maxWaitMs: 120_000,
+      pollIntervalMs: 30_000,
+      fetchImpl: alwaysAbort,
+      sleep: abortSleep,
+      now: () => abortClock,
+      log: () => {},
+    });
+    expect(timedOut).toEqual({
+      ok: false,
+      reason: 'timed_out',
+      conclusion: 'timed_out',
+      runUrl: '',
+      waitedMinutes: 2,
+    });
+    expect(abortSleep).toHaveBeenCalledTimes(4);
   });
 
   it('waits the grace window for a missing run, then returns ok=false with reason=no_run', async () => {
@@ -268,7 +334,7 @@ describe('waitForGreenMainCi', () => {
       log: () => {},
     });
 
-    expect(result).toEqual({ ok: false, reason: 'no_run', conclusion: '', runUrl: '' });
+    expect(result).toEqual({ ok: false, reason: 'no_run', conclusion: '', runUrl: '', waitedMinutes: 1 });
     expect(sleep).toHaveBeenCalledTimes(2);
   });
 
@@ -316,9 +382,10 @@ describe('waitForGreenMainCi', () => {
         reason: 'passed',
         conclusion: 'success',
         runUrl: 'https://github.com/open-mercato/cezar/actions/runs/50660443082',
+        waitedMinutes: 4,
       }),
     ).toBe(
-      'ok=true\nreason=passed\nconclusion=success\nrun_url=https://github.com/open-mercato/cezar/actions/runs/50660443082\n',
+      'ok=true\nreason=passed\nconclusion=success\nrun_url=https://github.com/open-mercato/cezar/actions/runs/50660443082\nwaited_minutes=4\n',
     );
     expect(
       formatGithubOutput({
@@ -326,7 +393,8 @@ describe('waitForGreenMainCi', () => {
         reason: 'bad\nreason',
         conclusion: 'BAD!',
         runUrl: 'https://evil.example/not-a-run',
+        waitedMinutes: -5,
       }),
-    ).toBe('ok=false\nreason=unknown\nconclusion=unknown\nrun_url=\n');
+    ).toBe('ok=false\nreason=unknown\nconclusion=unknown\nrun_url=\nwaited_minutes=0\n');
   });
 });

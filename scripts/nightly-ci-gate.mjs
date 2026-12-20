@@ -16,6 +16,7 @@ export const DEFAULT_BRANCH = 'main';
 export const DEFAULT_MAX_WAIT_MS = 15 * 60 * 1000;
 export const DEFAULT_POLL_INTERVAL_MS = 30 * 1000;
 export const DEFAULT_NO_RUN_GRACE_MS = 60 * 1000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30 * 1000;
 export const DEFAULT_API_BASE = 'https://api.github.com';
 export const DEFAULT_SERVER_URL = 'https://github.com';
 
@@ -85,6 +86,7 @@ export async function fetchWorkflowRuns({
   workflow = DEFAULT_WORKFLOW,
   branch = DEFAULT_BRANCH,
   apiBase = DEFAULT_API_BASE,
+  requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   fetchImpl = fetch,
 }) {
   const params = new URLSearchParams({
@@ -102,7 +104,7 @@ export async function fetchWorkflowRuns({
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
-  const response = await fetchImpl(url, { headers });
+  const response = await fetchImpl(url, { headers, signal: AbortSignal.timeout(requestTimeoutMs) });
   if (!response.ok) {
     const body = await response.text().catch(() => '');
     const error = new Error(
@@ -127,6 +129,7 @@ export async function waitForGreenMainCi({
   maxWaitMs = DEFAULT_MAX_WAIT_MS,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   noRunGraceMs = DEFAULT_NO_RUN_GRACE_MS,
+  requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   apiBase = DEFAULT_API_BASE,
   serverUrl = DEFAULT_SERVER_URL,
   fetchImpl = fetch,
@@ -136,17 +139,42 @@ export async function waitForGreenMainCi({
 }) {
   const startedAt = now();
   let consecutiveErrors = 0;
+  let lastPending = null;
+  const waitedMinutesSinceStart = () => Math.max(0, Math.round((now() - startedAt) / 60_000));
 
   for (;;) {
     let runs;
     try {
-      runs = await fetchWorkflowRuns({ repo, sha, token, workflow, branch, apiBase, fetchImpl });
+      runs = await fetchWorkflowRuns({
+        repo,
+        sha,
+        token,
+        workflow,
+        branch,
+        apiBase,
+        requestTimeoutMs,
+        fetchImpl,
+      });
       consecutiveErrors = 0;
     } catch (error) {
-      const transient = TRANSIENT_STATUSES.has(error?.status) || error?.status === undefined;
+      const isAbort = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+      const transient = isAbort || TRANSIENT_STATUSES.has(error?.status) || error?.status === undefined;
       consecutiveErrors += 1;
       const elapsedMs = now() - startedAt;
-      if (!transient || consecutiveErrors >= MAX_CONSECUTIVE_TRANSIENT_ERRORS || elapsedMs >= maxWaitMs) {
+      if (isAbort && elapsedMs >= maxWaitMs) {
+        const waitedMinutes = waitedMinutesSinceStart();
+        const conclusion = lastPending ? sanitizeConclusion(lastPending.status, 'in_progress') : 'timed_out';
+        const runUrl = lastPending ? buildRunUrl({ repo, runId: lastPending.id, serverUrl }) : '';
+        log(`GitHub API request timed out after ${Math.round(elapsedMs / 1000)}s total wait.`);
+        return {
+          ok: false,
+          reason: 'timed_out',
+          conclusion,
+          runUrl,
+          waitedMinutes,
+        };
+      }
+      if (!transient || (!isAbort && consecutiveErrors >= MAX_CONSECUTIVE_TRANSIENT_ERRORS) || elapsedMs >= maxWaitMs) {
         throw error;
       }
       const waitMs = Math.min(pollIntervalMs, Math.max(0, maxWaitMs - elapsedMs));
@@ -167,6 +195,7 @@ export async function waitForGreenMainCi({
         reason: 'passed',
         conclusion,
         runUrl,
+        waitedMinutes: waitedMinutesSinceStart(),
       };
     }
 
@@ -184,6 +213,7 @@ export async function waitForGreenMainCi({
         reason,
         conclusion,
         runUrl,
+        waitedMinutes: waitedMinutesSinceStart(),
       };
     }
 
@@ -197,6 +227,7 @@ export async function waitForGreenMainCi({
           reason: 'no_run',
           conclusion: '',
           runUrl: '',
+          waitedMinutes: waitedMinutesSinceStart(),
         };
       }
       const remainingMs = Math.min(noRunGraceMs - elapsedMs, maxWaitMs - elapsedMs);
@@ -207,6 +238,7 @@ export async function waitForGreenMainCi({
     }
 
     // verdict.state === 'pending'
+    lastPending = verdict.run;
     const pendingStatus = sanitizeConclusion(verdict.run.status, 'in_progress');
     const pendingRunUrl = buildRunUrl({ repo, runId: verdict.run.id, serverUrl });
     if (elapsedMs >= maxWaitMs) {
@@ -218,6 +250,7 @@ export async function waitForGreenMainCi({
         reason: 'timed_out',
         conclusion: pendingStatus,
         runUrl: pendingRunUrl,
+        waitedMinutes: waitedMinutesSinceStart(),
       };
     }
 
@@ -236,11 +269,14 @@ export function formatGithubOutput(result) {
   const reason = sanitizeConclusion(result.reason, 'unknown');
   const conclusion = result.conclusion === '' ? '' : sanitizeConclusion(result.conclusion, 'unknown');
   const runUrl = typeof result.runUrl === 'string' && SAFE_RUN_URL_RE.test(result.runUrl) ? result.runUrl : '';
+  const rawMinutes = Number(result.waitedMinutes);
+  const waitedMinutes = Number.isFinite(rawMinutes) && rawMinutes >= 0 ? Math.round(rawMinutes) : 0;
   return [
     `ok=${ok}`,
     `reason=${reason}`,
     `conclusion=${conclusion}`,
     `run_url=${runUrl}`,
+    `waited_minutes=${waitedMinutes}`,
   ].join('\n') + '\n';
 }
 
