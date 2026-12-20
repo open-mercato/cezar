@@ -6383,10 +6383,6 @@ export class RunManager {
   }
 
   /**
-   * Start a queued run over the workspace, project and Manager capacity limits — the queued
-   * placeholder's "Start now". Account holds still apply, including before the first routing sweep.
-   */
-  /**
    * Put a queued run that never started on another agent and account list, as if it had been
    * started there (the Cost converter re-routed through a workspace's accounts). False when it
    * already started, left the queue or is starting.
@@ -6418,6 +6414,10 @@ export class RunManager {
     return true;
   }
 
+  /**
+   * Start a queued run over the workspace, project and Manager capacity limits — the queued
+   * placeholder's "Start now". Account holds still apply, including before the first routing sweep.
+   */
   async startNow(runId: string): Promise<'started' | 'not-queued' | 'held'> {
     if (!this.queue.includes(runId)) return 'not-queued';
     await this.pendingJobs.get(runId)?.admission;

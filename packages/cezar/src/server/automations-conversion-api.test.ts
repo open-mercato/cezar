@@ -844,6 +844,23 @@ describe('automation API — conversion to script', () => {
       expect(reroutes[0]!.input.managerAgent.managerId).toBe('first');
     });
 
+    it('leaves a queued converter on the account the user picked by hand when the card reads it', async () => {
+      const reroutes: string[] = [];
+      const fakeManager = {
+        startRun: () => store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [] }),
+        rerouteQueued: (runId: string) => { reroutes.push(runId); return true; },
+      } as unknown as RunManager;
+      const server = createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle });
+      const created = await create(server);
+      const pinned = store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [], runner: 'claude', agentProfile: 'sample-account' } as never);
+      store.updateRun(pinned.id, { status: 'queued', accountPinnedByUser: true } as never);
+      new AutomationConversionStore(join(root, '.ai', 'cezar')).setActiveConverter(created.id, { runId: pinned.id, projectId: 'default', startedAt: iso() });
+      new ManagerStore(() => {}).mutate(() => [workspace('first', 'codex', 'gpt-5.2')] as unknown as Manager[]);
+      expect((await apiRequest(server, `/api/v1/automations/${created.id}/proposal`)).status).toBe(200);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(reroutes).toEqual([]);
+    });
+
     it('starts a queued converter now on a listed account, and refuses when every account is held', async () => {
       const reroutes: string[] = [];
       let outcome: 'started' | 'held' = 'started';

@@ -362,9 +362,9 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
   /** Converter runs already re-routed on read, so a poll does not route them again. */
   const rerouted = new Set<string>();
   /** A converter queued before it ran on the workspace's accounts (one pinned account, no fallback list)
-   *  moves onto them the first time the card reads it. */
+   *  moves onto them the first time the card reads it. An account the user picked by hand stays, as in the queue sweep. */
   const rerouteStaleConverter = (project: ProjectContext, automation: AutomationDefinition, run: RunRecord | undefined, job?: { managerId: string; goalId?: string }) => {
-    if (!run || run.status !== 'queued' || !deps.rerouteConverterRun) return;
+    if (!run || run.status !== 'queued' || run.accountPinnedByUser || !deps.rerouteConverterRun) return;
     if ((run.fallbackPolicy as { source?: string } | undefined)?.source === 'manager' || rerouted.has(run.id)) return;
     rerouted.add(run.id);
     void deps.rerouteConverterRun(project, automation, run.id, job)
