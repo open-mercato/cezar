@@ -130,6 +130,8 @@ export type ForYouHistoryEntry = z.infer<typeof forYouHistoryEntrySchema>;
 export const forYouHistoryQuerySchema = z.object({
   /** `<workspaceId>~<goalId>`. */
   goal: z.string().max(401).optional(),
+  /** One workspace's entries (the phone's workspace stack); `-` is entries in none of the listed workspaces. */
+  workspace: z.string().max(200).optional(),
   kind: forYouActionKindSchema.optional(),
   changeable: z.enum(['true']).optional(),
   /** `<at>|<id>` of the last entry already shown (a bare `<at>` still pages by time). */

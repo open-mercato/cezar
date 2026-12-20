@@ -490,7 +490,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const { goals } = await forYouGoals();
       const all = readHistory(goals);
       const goalKey = (entry: ForYouHistoryEntry) => (entry.workspace && entry.goal ? `${entry.workspace.id}~${entry.goal.id}` : undefined);
-      const scoped = all.filter((entry) => (!query.goal || goalKey(entry) === query.goal) && (!query.kind || entry.kind === query.kind));
+      const listed = new Set(deps.managerStore.list().map((manager) => manager.id));
+      const inWorkspace = (entry: ForYouHistoryEntry) => query.workspace === undefined
+        || (query.workspace === '-' ? !entry.workspace || !listed.has(entry.workspace.id) : entry.workspace?.id === query.workspace);
+      const scoped = all.filter((entry) => (!query.goal || goalKey(entry) === query.goal) && (!query.kind || entry.kind === query.kind) && inWorkspace(entry));
       const { page, nextCursor } = pageForYouHistory(scoped.filter((entry) => !query.changeable || entry.change.changeable), query.cursor, FOR_YOU_HISTORY_PAGE);
       const goalsSeen = new Map<string, ForYouHistoryResponse['goals'][number]>();
       for (const entry of all) {

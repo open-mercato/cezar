@@ -19,6 +19,8 @@ export interface ActedEntry {
   what: string
   at: string
   goal?: { workspaceId: string; goalId: string; title: string } | undefined
+  /** The item's workspace, goal or not: a workspace's own progress counts it. */
+  workspaceId?: string | undefined
   messageId?: string | undefined
 }
 

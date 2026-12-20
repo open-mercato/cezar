@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   phone: true,
   reopen: vi.fn(async () => ({})),
   keep: vi.fn(async () => ({})),
+  toast: vi.fn(),
 }))
 
 vi.mock('@/api/for-you', () => ({
@@ -26,7 +27,8 @@ vi.mock('@/api/for-you', () => ({
   reopenForYouAction: state.reopen,
   keepForYouAction: state.keep,
 }))
-vi.mock('./for-you', () => ({ useForYou: () => ({ count: 2 }) }))
+vi.mock('./for-you', () => ({ useForYou: () => ({ count: 2, data: { workspaces: [{ id: 'w1', name: 'Juno' }] } }) }))
+vi.mock('@/components/ui/toaster', () => ({ toast: state.toast }))
 vi.mock('./new-view-shell', () => ({
   NewViewPage: ({ title, children }: { title: string; children: ReactNode }) => <main><h1>{title}</h1>{children}</main>,
   useNewViewPhone: () => state.phone,
@@ -83,6 +85,7 @@ beforeEach(() => {
   state.phone = true
   state.reopen.mockClear()
   state.keep.mockClear()
+  state.toast.mockClear()
 })
 afterEach(cleanup)
 
@@ -144,6 +147,25 @@ describe('ForYouHistoryPage', () => {
     expect(receipt.getByRole('link', { name: 'Open in the Welcome email series chat ›' }).getAttribute('href')).toBe('/ws/w1/goals/g1#message-m-q')
     fireEvent.click(receipt.getByRole('button', { name: 'Change answer' }))
     await vi.waitFor(() => expect(state.reopen).toHaveBeenCalledWith('act_answer'))
+  })
+
+  it('sends a reopened decision back to its workspace\'s For you: the receipt link and the toast', async () => {
+    view('/w/for-you/history#act_try')
+    const receipt = within(document.querySelector('[data-slot="for-you-receipt"]') as HTMLElement)
+    expect(receipt.getByRole('link', { name: 'Open in For you' }).getAttribute('href')).toBe('/w/for-you?workspace=w1')
+    cleanup()
+    view('/w/for-you/history#act_answer')
+    fireEvent.click(within(document.querySelector('[data-slot="for-you-receipt"]') as HTMLElement).getByRole('button', { name: 'Change answer' }))
+    await vi.waitFor(() => expect(state.toast).toHaveBeenCalledWith('Back in For you.', { action: { label: 'Open', href: '/w/for-you?workspace=w1' } }))
+  })
+
+  it('opened from a workspace, shows only its entries and returns to it', () => {
+    view('/w/for-you/history?workspace=w1')
+    expect(state.filters.at(-1)).toEqual({ workspace: 'w1', changeable: false })
+    expect(document.querySelector('[data-slot="for-you-history-back"]')?.getAttribute('href')).toBe('/w/for-you?workspace=w1')
+    fireEvent.click(screen.getByRole('button', { name: 'Juno, show every workspace' }))
+    expect(state.filters.at(-1)).toEqual({ changeable: false })
+    expect(document.querySelector('[data-slot="for-you-history-back"]')?.getAttribute('href')).toBe('/w/for-you')
   })
 
   it('keeps a reopened decision', async () => {

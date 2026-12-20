@@ -25,13 +25,15 @@ import { ApiError, cez, unwrap } from './client'
 export const forYouKeys = {
   all: [...attentionKeys.all, 'for-you'] as const,
   list: (since: string | undefined) => [...attentionKeys.all, 'for-you', since ?? 'today'] as const,
-  history: (filters: ForYouHistoryFilters) => [...attentionKeys.all, 'for-you', 'history', filters.goal ?? '', filters.changeable ? 'changeable' : ''] as const,
+  history: (filters: ForYouHistoryFilters) => [...attentionKeys.all, 'for-you', 'history', filters.goal ?? '', filters.changeable ? 'changeable' : '', filters.workspace ?? ''] as const,
 }
 
 /** The Timeline's server-side filters (spec 2026-12-18-for-you-history); kinds filter on the page. */
 export interface ForYouHistoryFilters {
   goal?: string
   changeable?: boolean
+  /** One workspace's entries, from its For you on the phone's workspace stack. */
+  workspace?: string
 }
 
 const checked = <T>(schema: { safeParse: (value: unknown) => { success: true; data: T } | { success: false } }, path: string, body: unknown): T => {
@@ -71,6 +73,7 @@ export async function getForYouHistory(filters: ForYouHistoryFilters, cursor: st
   const query = {
     ...(filters.goal ? { goal: filters.goal } : {}),
     ...(filters.changeable ? { changeable: 'true' as const } : {}),
+    ...(filters.workspace ? { workspace: filters.workspace } : {}),
     ...(cursor ? { cursor } : {}),
   }
   const res = await cez.api.v1.workspace['for-you'].history.$get({ query }, signal ? { init: { signal } } : undefined)

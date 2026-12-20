@@ -18,7 +18,7 @@ import { cn } from '@/lib/utils'
 import { useForYou } from './for-you'
 import { chatMessageHash } from './goal/chat-message-href'
 import { NewViewPage, useNewViewPhone } from './new-view-shell'
-import { goalPath, goalTaskPath, NEW_VIEW_FOR_YOU, newViewTaskPath } from './paths'
+import { FOR_YOU_WORKSPACE_PARAM, forYouWorkspacePath, goalPath, goalTaskPath, NEW_VIEW_FOR_YOU, newViewTaskPath } from './paths'
 
 /**
  * For you history, the Timeline (spec 2026-12-18-for-you-history): what the user decided in For you,
@@ -79,9 +79,11 @@ export function ForYouHistoryPage() {
   const navigate = useNavigate()
   const changeable = params.get('changeable') === '1'
   const goal = params.get('goal') ?? undefined
+  const workspace = params.get(FOR_YOU_WORKSPACE_PARAM) ?? undefined
   const kindGroup = KIND_GROUPS.find((group) => group.id === params.get('kind'))
-  const history = useForYouHistory({ ...(goal ? { goal } : {}), changeable })
+  const history = useForYouHistory({ ...(goal ? { goal } : {}), ...(workspace ? { workspace } : {}), changeable })
   const forYou = useForYou()
+  const workspaceName = workspace ? forYou.data?.workspaces.find((entry) => entry.id === workspace)?.name ?? (workspace === '-' ? 'Elsewhere' : 'This workspace') : undefined
   const pages = history.data?.pages ?? []
   const first: ForYouHistoryResponse | undefined = pages[0]
   const all = React.useMemo(() => pages.flatMap((page) => page.entries), [pages])
@@ -94,7 +96,7 @@ export function ForYouHistoryPage() {
     if (id === undefined && phone && openedHere) return void navigate(-1)
     navigate({ search: params.toString(), hash: id ?? '' }, { replace: !phone || id === undefined, ...(phone && id ? { state: { receipt: true } } : {}) })
   }, [navigate, params, phone, openedHere])
-  const filtered = changeable || goal !== undefined || kindGroup !== undefined
+  const filtered = changeable || goal !== undefined || kindGroup !== undefined || workspace !== undefined
   const setFilter = (key: string, value: string | undefined) => {
     const next = new URLSearchParams(params)
     if (value) next.set(key, value)
@@ -122,7 +124,7 @@ export function ForYouHistoryPage() {
 
   if (history.isPending) return <ScreenLoading label="Loading your history…" />
   const back = (
-    <Link to={NEW_VIEW_FOR_YOU} data-slot="for-you-history-back" className="mb-2 inline-flex items-center gap-1 text-label text-soft-foreground hover:text-foreground">
+    <Link to={forYouWorkspacePath(workspace)} data-slot="for-you-history-back" className="mb-2 inline-flex items-center gap-1 text-label text-soft-foreground hover:text-foreground">
       <ChevronLeftIcon className="size-3.5" aria-hidden="true" />For you{forYou.count ? <span className="rounded-full bg-violet/15 px-1.5 text-micro font-semibold text-violet">{forYou.count}</span> : null}
     </Link>
   )
@@ -144,7 +146,7 @@ export function ForYouHistoryPage() {
         {nothingEver ? <Empty /> : (
           <div className={cn(!phone && 'grid grid-cols-[minmax(0,1fr)_340px] items-start gap-6')}>
             <div className="min-w-0">
-              <Filters changeableCount={first?.changeableCount ?? 0} changeable={changeable} goal={goal} kind={kindGroup?.id}
+              <Filters changeableCount={first?.changeableCount ?? 0} changeable={changeable} goal={goal} kind={kindGroup?.id} workspaceName={workspaceName}
                 goals={first?.goals ?? []} onChange={setFilter} onClear={() => setParams(new URLSearchParams(), { replace: true })} />
               {entries.length === 0 ? <NoMatch onClear={() => setParams(new URLSearchParams(), { replace: true })} /> : (
                 <Timeline entries={entries} selectedId={selectedId} onSelect={select} />
@@ -175,8 +177,10 @@ export function ForYouHistoryPage() {
   )
 }
 
-function Filters({ changeableCount, changeable, goal, kind, goals, onChange, onClear }: {
+function Filters({ changeableCount, changeable, goal, kind, workspaceName, goals, onChange, onClear }: {
   changeableCount: number
+  /** The workspace the history was opened from; a tap widens it to every workspace. */
+  workspaceName?: string | undefined
   changeable: boolean
   goal: string | undefined
   kind: string | undefined
@@ -188,6 +192,12 @@ function Filters({ changeableCount, changeable, goal, kind, goals, onChange, onC
     on ? 'border-violet bg-violet/10 text-violet' : 'border-border bg-card text-muted-foreground')
   return (
     <div data-slot="for-you-history-filters" className="mb-3 flex gap-2 overflow-x-auto pb-1 md:flex-wrap md:overflow-visible">
+      {workspaceName ? (
+        <button type="button" aria-pressed="true" aria-label={`${workspaceName}, show every workspace`} className={chip(true)} data-slot="for-you-history-workspace"
+          onClick={() => onChange(FOR_YOU_WORKSPACE_PARAM, undefined)}>
+          {workspaceName} ×
+        </button>
+      ) : null}
       <button type="button" aria-pressed={changeable} className={chip(changeable)} data-slot="for-you-history-changeable"
         onClick={() => onChange('changeable', changeable ? undefined : '1')}>
         Still changeable · {changeableCount}
@@ -426,7 +436,7 @@ function ChangePanel({ entry, replacedBy, onSelect }: { entry: ForYouHistoryEntr
       <div data-slot="for-you-change" data-state="reopened" className="rounded-lg bg-violet/10 p-3">
         <p className="font-semibold text-foreground">Back in For you. Decide it again there.</p>
         <div className="mt-2 flex flex-wrap gap-2">
-          <Button asChild size="sm"><Link to={NEW_VIEW_FOR_YOU}>Open in For you</Link></Button>
+          <Button asChild size="sm"><Link to={forYouWorkspacePath(entry.workspace?.id)}>Open in For you</Link></Button>
           <Button size="sm" variant="ghost" disabled={busy} data-slot="for-you-history-keep"
             onClick={() => act(() => keepForYouAction(entry.id), 'Kept what you decided.', 'Could not keep it')}>Keep what I decided</Button>
         </div>
@@ -438,7 +448,7 @@ function ChangePanel({ entry, replacedBy, onSelect }: { entry: ForYouHistoryEntr
       <div data-slot="for-you-change" data-state="open" className="rounded-lg bg-success/10 p-3">
         <p className="text-foreground">{entry.change.why}.</p>
         <Button size="sm" className="mt-2" disabled={busy} data-slot="for-you-history-reopen"
-          onClick={() => act(() => reopenForYouAction(entry.id), 'Back in For you.', 'Could not reopen it', { label: 'Open', href: NEW_VIEW_FOR_YOU })}>
+          onClick={() => act(() => reopenForYouAction(entry.id), 'Back in For you.', 'Could not reopen it', { label: 'Open', href: forYouWorkspacePath(entry.workspace?.id) })}>
           {entry.kind === 'ask' ? 'Change answer' : 'Reopen'}
         </Button>
       </div>

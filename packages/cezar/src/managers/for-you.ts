@@ -83,14 +83,19 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
   const items: ForYouItem[] = [];
   const asked = new Set<string>();
   let retrying = 0;
+  const retryingIn = new Map<string, number>();
+  const retry = (workspaceId: string | undefined) => {
+    retrying += 1;
+    if (workspaceId) retryingIn.set(workspaceId, (retryingIn.get(workspaceId) ?? 0) + 1);
+  };
   for (const item of input.attention.items) {
     const at = item.projectId && item.runId ? placed.get(runKey(item.projectId, item.runId)) : undefined;
-    if (item.kind === 'failed' && !item.settled && item.failureCall?.call === 'retrying') retrying += 1;
+    if (item.kind === 'failed' && !item.settled && item.failureCall?.call === 'retrying') retry(at?.entry.workspace.id ?? item.managerId);
     const kind = attentionKind(item);
     if (!kind) continue;
     // A failure the user handed back is the manager's until the run fails again.
     if (kind === 'failed' && at && at.task.handedBack && Date.parse(at.task.handedBack.at) >= Date.parse(item.since)) {
-      retrying += 1;
+      retry(at.entry.workspace.id);
       continue;
     }
     const entry = at?.entry ?? goalOf(item.managerId, item.goalId);
@@ -119,7 +124,7 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
       const source = lastOf(task.fromMessageIds);
       const base = { ...place(entry), ...(source ? { source: { messageId: source } } : {}), task: taskRef(task) };
       if (task.previewReady) {
-        if (task.previewReady.restartRequestedAt) retrying += 1;
+        if (task.previewReady.restartRequestedAt) retry(entry.workspace.id);
         else {
           asked.add(task.runId);
           items.push({
@@ -146,7 +151,7 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
       if (need === 'create-pr' && task.tryIt) continue;
       const since = task.awaitingAnswerSince ?? task.lastActivityAt;
       if (handedBack(task, task.lastActivityAt)) {
-        retrying += 1;
+        retry(entry.workspace.id);
         continue;
       }
       const source = lastOf(task.fromMessageIds);
@@ -191,32 +196,52 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
 
   items.sort((a, b) => FOR_YOU_RANK[a.kind] - FOR_YOU_RANK[b.kind] || a.since.localeCompare(b.since));
 
-  const live = new Set<string>();
-  let goalsMoving = 0;
-  const merged = new Map<string, { projectId: string; number: number; title: string }>();
-  for (const entry of open) {
-    let moving = false;
-    for (const task of entry.tasks) {
-      if (LIVE.has(task.taskState) && !task.archived) {
-        live.add(runKey(task.projectId, task.runId));
-        moving = true;
+  const briefingOf = (goals: readonly ForYouGoal[]) => {
+    let goalsMoving = 0;
+    const running = new Set<string>();
+    const merged = new Map<string, { projectId: string; number: number; title: string }>();
+    for (const entry of goals) {
+      if (entry.goal.status === 'done') continue;
+      let moving = false;
+      for (const task of entry.tasks) {
+        if (LIVE.has(task.taskState) && !task.archived) {
+          running.add(runKey(task.projectId, task.runId));
+          moving = true;
+        }
+      }
+      if (moving) goalsMoving += 1;
+    }
+    for (const entry of goals) {
+      for (const task of entry.tasks) {
+        if (task.prNumber !== undefined && task.prStatus === 'merged' && after(task.prEndedAt, input.since)) {
+          merged.set(`${task.projectId}#${task.prNumber}`, { projectId: task.projectId, number: task.prNumber, title: task.prTitle ?? task.title });
+        }
       }
     }
-    if (moving) goalsMoving += 1;
-  }
-  for (const entry of input.goals) {
-    for (const task of entry.tasks) {
-      if (task.prNumber !== undefined && task.prStatus === 'merged' && after(task.prEndedAt, input.since)) {
-        merged.set(`${task.projectId}#${task.prNumber}`, { projectId: task.projectId, number: task.prNumber, title: task.prTitle ?? task.title });
-      }
-    }
-  }
-  const goalsDone = input.goals.filter((entry) => entry.goal.status === 'done' && after(entry.goal.doneAt, input.since)).length;
+    const goalsDone = goals.filter((entry) => entry.goal.status === 'done' && after(entry.goal.doneAt, input.since)).length;
+    return { briefing: { since: input.since, merged: [...merged.values()], goalsDone, goalsMoving }, running };
+  };
+  const overall = briefingOf(input.goals);
+  const now = input.now ?? new Date();
+  const history = input.history ?? [];
+  // The phone's workspace stack (spec 2026-12-18-for-you-next-up): each workspace's own header and quiet line.
+  const workspaces = input.managers.map((manager) => {
+    const own = briefingOf(input.goals.filter((entry) => entry.workspace.id === manager.id));
+    return {
+      id: manager.id,
+      name: manager.name,
+      briefing: own.briefing,
+      running: own.running.size,
+      retrying: retryingIn.get(manager.id) ?? 0,
+      today: historyCounts(history.filter((entry) => entry.workspace?.id === manager.id), now).today,
+    };
+  });
   return {
     items,
-    moving: { running: live.size, retrying },
-    briefing: { since: input.since, merged: [...merged.values()], goalsDone, goalsMoving },
-    history: historyCounts(input.history ?? [], input.now ?? new Date()),
+    moving: { running: overall.running.size, retrying },
+    briefing: overall.briefing,
+    history: historyCounts(history, now),
+    workspaces,
   };
 }
 
