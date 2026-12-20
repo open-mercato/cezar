@@ -183,6 +183,19 @@ describe('telemetry', () => {
     expect(scrub('cannot reach the cezar server (/api/v1/workspace/ui-state)')).toBe('cannot reach the cezar server (/api/v1/workspace/ui-state)');
   });
 
+  it('still masks a root that ends a sentence or sits in brackets', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'cez-roots-'));
+    vi.stubEnv('CEZ_HOME', home);
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ projects: [{ id: 'w', root: '/srv/acme', name: 'acme', addedAt: '2026-10-11T00:00:00Z', lastOpenedAt: '2026-10-11T00:00:00Z', source: 'local' }] }));
+    await initTelemetry({ version: '0.0.0' });
+    await vi.waitFor(() => expect(scrub('at /srv/acme/x.ts')).toBe('at <repo>/x.ts'));
+    expect(scrub('cannot open /srv/acme.')).toBe('cannot open <repo>.');
+    expect(scrub('cannot open /srv/acme. Next')).toBe('cannot open <repo>. Next');
+    expect(scrub('(/srv/acme)')).toBe('(<repo>)');
+    expect(scrub("'/srv/acme'")).toBe("'<repo>'");
+    expect(scrub('/srv/acme.git and /srv/acme-old')).toBe('/srv/acme.git and /srv/acme-old');
+  });
+
   describe('crash reporter', () => {
     const before = process.listeners('uncaughtException');
     afterEach(() => {
