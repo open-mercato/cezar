@@ -1,3 +1,8 @@
+---
+name: om-prepare-test-env
+description: Set up and reuse the local cezar test environment for QA. Covers bootstrapping the built server, keeping it alive after the bootstrap shell exits, reusing a healthy instance, and the platform-specific detached-process details. Use when a task needs to launch or troubleshoot the repository's test environment.
+---
+
 # Repository test-environment notes
 
 - Launch the built cezar server through `.ai/scripts/test-env-up.sh`; its app process must use `nohup` with stdin detached so it survives non-interactive bootstrap shells. This prevents a descriptor from reporting a server that is terminated as soon as the bootstrap command exits.
