@@ -130,7 +130,9 @@ Notable fields (full doc-comments in the source):
   `model?`, `reasoningEffort?` (Codex `turn/start.effort` and Claude `--effort`, the
   `REASONING_EFFORT_RUNNERS` set in `packages/contract`; every other runner must refuse it with
   `assertReasoningEffortSupported`, never ignore it; antigravity's effort is a model variant, which
-  managers and workflow steps resolve to the model id before the spawn — `core/antigravity-effort.ts`), `timeoutMs?`, `env?` (merged over
+  managers and workflow steps resolve to the model id before the spawn — `core/antigravity-effort.ts`), `timeoutMs?` (an INACTIVITY window, default 30 min, with a hard ceiling of 8× behind it,
+  `core/inactivity-deadline.ts`; the window pauses between turns and while the agent waits on the
+  user, e.g. an OpenCode question or permission, #2917), `env?` (merged over
   `process.env` — carries
   `CEZ_HANDOFF_FILE` / `CEZ_TODOS_FILE` / `CEZ_TASK_ID`).
   Codex sends the current `systemPrompt` with each invocation's opening user turn, preserving
@@ -184,8 +186,9 @@ verifies thread sandbox/approval settings before the first model turn. A 0.169.0
 refused; only the exact 0.169.0 build relies on the static list. Any other version (newer, or a
 `+build`) also reads every page of `experimentalFeature/list`, disables every enabled, non-`removed` feature for the thread (a newer
 Codex may add a native tool the static list does not know) and re-reads the thread's list; only
-`unified_exec`, which 0.170.0 keeps on and which has no shell or environment to run in, may stay
-on. Only flagged features can be disabled: a tool a future Codex adds without a feature flag is
+`unified_exec`, which 0.170.0 keeps on and which has no shell or environment to run in, and
+`daemon_updates`, which grants no model-facing tool and which only managed requirements or MDM can
+turn off since Codex 0.174 (`CODEX_ALLOWED_TO_STAY_ON`), may stay on. Only flagged features can be disabled: a tool a future Codex adds without a feature flag is
 invisible to this check. Older versions, active system policy, unavailable controls and ambiguous legacy graph policies
 fail closed.
 
@@ -262,6 +265,11 @@ type AgentEvent =
   | { type: 'done' }
   | { type: 'error'; message: string };
 ```
+
+A v1 `text` is one whole assistant block, never a delta: the run manager persists one NDJSON line
+per event, and turn-end markers (`CEZ:DONE`) are found per event, so a marker split across deltas is
+missed. A runner whose backend streams deltas buffers them per item with `V1TextCoalescer`
+(`core/v1-text-coalescer.ts`) and emits one `text` when the item completes (#2812).
 
 `usage-status` carries the latest context fill (`contextTokens`, `contextWindow`) and plan
 usage windows (`limits`: `window`, `utilization` 0..1, ISO `resetsAt`) for the run header. The

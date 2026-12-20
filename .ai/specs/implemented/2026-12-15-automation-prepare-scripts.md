@@ -75,4 +75,6 @@ an older cezar dropped while rewriting `automations.json`. See BACKWARD_COMPATIB
 
 ## Later
 
-GitHub and tracker polls, per-item fan-out.
+GitHub and tracker polls. Per-item fan-out shipped in #2888: `prepare.fanOut: "items"` (needs
+`output: "json"`) starts one task per new item, at most `maxItemsPerRound` a round, with a receipt per
+item; a routine across projects pins its script per project (`pinsByProject`).

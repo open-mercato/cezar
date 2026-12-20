@@ -13,6 +13,9 @@ Customer report: `<project>/.ai/cezar/worktrees` grew to 17 GB on a VPS while th
 > (default 24) after the task last did anything; and `worktreeRetention: 0` stops every automatic
 > removal (landed, count, age, archive and disk guard). `docs/reference.md` § Worktree disk usage
 > describes the code as built.
+>
+> **Since #2851** a linked checkout (`cezar link`) is a copy, pruned like any other install;
+> only a symlinked link from before that change is still kept (`versions-prune.ts`).
 
 ## Decisions
 
@@ -84,8 +87,8 @@ Customer report: `<project>/.ai/cezar/worktrees` grew to 17 GB on a VPS while th
    - It keeps the running version plus the 2 most recently installed others. The setting is
      `versionRetention` in `~/.cezar/config.json`: default 3, and 0 turns the automatic prune off.
    - It runs at boot and after every update.
-   - It never removes the current, running, leased or in-use version, a linked checkout, or anything
-     while an install is staging.
+   - It never removes the current, running, leased or in-use version, a symlinked checkout from before
+     #2851 (a copied link is pruned like any install), or anything while an install is staging.
    - `versions.backup-*` directories are removed only by `cez versions prune --backups`.
 
 ## API

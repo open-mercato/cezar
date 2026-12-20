@@ -1,5 +1,7 @@
 # Safe singleton cockpit handoff
 
+Status: phases 1–2 implemented (`runtime/cockpit-handoff.ts`; the desktop shell joins through the `cezar-handoff:` line, #2914); phase 3 not verified.
+
 ## 📝 TLDR
 
 Developers who run plain `cezar` or `npx cezar-run` from a project need that invocation to reuse the one compatible cockpit already running for their cezar home, register the launch project there, and open its scoped page. Today an interactive launch only walks to the next free port. The proposed behavior adds a crash-safe per-user runtime lease and a verified API handoff; only when no valid owner exists does the command start a server.

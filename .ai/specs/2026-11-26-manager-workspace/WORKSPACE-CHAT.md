@@ -18,9 +18,9 @@ test, Keep pull requests reviewed, Keep main green, Make search faster, Design o
 | 4 | “The checkout redesign shipped yesterday, we're done with it.” (`wcj-shipped`) | A goal is finished. | **Mark it done** · Keep it open |
 | 5 | “For search, try caching the facet counts too.” (`wcj-follow`) | A follow-up for work a goal is already doing. | **Pass it to Make search faster** (into its chat) · Make it a separate task · Start a new goal |
 | 6 | “What's going on with checkout?” (`wcj-status`) | A status question. | Nothing to decide: a short answer with the goal linked. |
-| 7 | A pasted test failure, “FAIL tests/cart.spec.ts › cart badge shows 0 after reload …” (`wcj-log`) | The same failure the nightly run hit; Keep main green owns it. | **Add it to Keep main green** · Investigate as a quick task · Ignore it |
+| 7 | A pasted test failure, “FAIL tests/cart.spec.ts › cart badge shows 0 after reload …” (`wcj-log`) | The same failure the nightly run hit; Keep main green owns it. | **Add it to Keep main green** · Investigate as a quick task (since #2961: as a small new goal) · Ignore it |
 | 8 | “Bump vite in storefront, and the release notes for 2.15 need the new payment SDK.” (`wcj-multi`) | Two requests: a dependency bump, and docs work another workspace already tracks. | 1 of 2: **Add to Keep dependencies current** · … then 2 of 2: **Pass it to “Release notes for 2.15” in Docs site** · Start a goal here · Not now |
-| 9 | “Move the cart tasks to the checkout goal.” (`wcj-move`) | Two Quick tasks about the cart belong in checkout. | **Move them** · Not now |
+| 9 | “Move the cart tasks to the checkout goal.” (`wcj-move`) | Two cart tasks (Quick tasks before #2961) belong in checkout. | **Move them** · Not now |
 | 10 | “Where is the dependency work?” | Find a goal. | Nothing to decide: the matching goals, each with Open. |
 
 ## What each message shows
@@ -31,7 +31,7 @@ Several requests in one message get one line each. That line is the page's whole
 goals (the sidebar has them), no cards under the reply box.
 
 When the message started a task in this workspace, the line ends with a quiet **Move** (item-a7bf0f): another open goal
-of the workspace, Quick tasks, or New goal (named after the request). The task is re-filed through the goal link route,
+of the workspace, or New goal (named after the request); Quick tasks was an option until #2961 retired that goal. The task is re-filed through the goal link route,
 and the line follows it: *Moved to “Search speed”*. Do something's answer card has the same Move; Classic's manager chat
 shows the line, read-only.
 
@@ -57,7 +57,7 @@ The phone's Do something sheet uses the same router: the choices show in the she
 workspace home and its text box are gone, 2026-12-11: opening a workspace shows its manager chat.)
 
 A PR review (“review #484”, “review <PR url>”) is filed by its own rule: the goal whose tasks or checklist reference
-that PR, else the workspace's review goal, else Quick tasks. Its task runs in the project whose git remote owns the
+that PR, else the workspace's review goal, else a new goal (Quick tasks before #2961, `managers/pr-review.ts`). Its task runs in the project whose git remote owns the
 PR's repository (for a bare number: the project of the goal that owns it, else the only GitHub project), with the
 `review-pr` workflow and the PR's URL as its objective (`managers/pr-review.ts`).
 

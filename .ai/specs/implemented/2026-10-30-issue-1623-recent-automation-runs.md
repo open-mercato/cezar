@@ -1,7 +1,7 @@
 ﻿# Recent automation runs on the detail page (#1623)
 
 ## TLDR
-Automation owners currently see one last run in the detail rail. Show the five most recent launched tasks inline, preserving Run now and View log, to inspect recent outcomes without leaving the editor. This is proposed behavior for issue #1623.
+Automation owners currently see one last run in the detail rail. Show the five most recent launched tasks inline, preserving Run now and View log, to inspect recent outcomes without leaving the editor. Status: implemented (`recent-runs-card.tsx`); this was the proposal for issue #1623.
 
 ## Resolved assumptions (autonomous defaults)
 | Question | Answer | Reason |

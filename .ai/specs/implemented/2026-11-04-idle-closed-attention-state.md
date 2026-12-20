@@ -2,7 +2,9 @@
 
 Tracking issue: #1933 · Precedent: #1290 (`awaitingAnswerSince`), #690, #992
 
-> **Superseded in part by the [2026-11-17 revision](#-revision-2026-11-17-an-idle-close-is-invisible-housekeeping).** An idle close no longer settles the run: the record keeps its pre-close state and the orange "closed · idle" presentation is gone. The sections below describe what #1935 shipped and still apply to older records and dispatched children.
+> **Superseded in part by the [2026-11-17 revision](#-revision-2026-11-17-an-idle-close-is-invisible-housekeeping).** An idle close no longer settles the run: the record keeps its pre-close state and the orange "closed · idle" presentation is gone. The sections below describe what #1935 shipped and still apply to older records and dispatched children, except that the legacy `failed` + `idleClosedAt` form now renders as a neutral "idle" (`web/src/lib/attention.ts`), not orange "closed · idle", and an unanswered ask wears the blue "needs you" rung.
+>
+> **Status: implemented**, including the [2026-12-18 revision](#-revision-2026-12-18-a-wait-that-waits-on-nobody-settles): an idle park that waits on nobody settles `done` (read-only run, its own PR ended, or 7 quiet days), and `recover()` now settles such parks at boot.
 
 ## 📝 TLDR
 
@@ -189,7 +191,7 @@ There is a single phase. The engine stamp without the UI rung would change nothi
 - **Cancel** settles it `cancelled` without a live session. **Finish** settles it through `settleSuccess`.
 - A **child report** to an idle-parked parent goes through `continueRun` as before.
 
-**Restart and cold reads.** `recover()` skips idle parks (no process to recover) and `reconcileLoadedRun` leaves them `waiting` instead of stamping them interrupted, so the ⌘K index and a manager's cold read agree with the live engine. They do not count toward the self-update "active runs" either.
+**Restart and cold reads.** `recover()` skips idle parks (no process to recover; since the 2026-12-18 revision it first settles the ones that wait on nobody) and `reconcileLoadedRun` leaves them `waiting` instead of stamping them interrupted, so the ⌘K index and a manager's cold read agree with the live engine. They do not count toward the self-update "active runs" either.
 
 **Store invariant.** `idleClosedAt` lives on `waiting` (new) or `failed` (older records, children). `updateRun` keeps it only through a `waiting → waiting` write and retires it on any other status, so the reopen (`running`) clears it.
 
@@ -201,7 +203,7 @@ There is a single phase. The engine stamp without the UI rung would change nothi
 
 **Update 2026-12-02 (user decision, prototype `idle-close`).** An idle-parked wait stays waiting on you until it has seen 7 days without activity; then it reads "Closed after 7 days · write to reopen it" (`deriveTaskState`, `TASK_CLOSE_AFTER_DAYS`) and is no attention item and no count (`attention/list.ts`): idle-close is not news. The manager watch is unchanged. The trade-off below no longer holds for Now.
 
-**Trade-off.** This brings back what #1290 avoided: a markerless wait the user abandons stays under "Needs you" until they archive, finish or cancel it. That is the pre-close state the user asked to keep, and the session's resources are still freed.
+**Trade-off.** This brings back what #1290 avoided: a markerless wait the user abandons stays under "Needs you" until they archive, finish or cancel it (the 2026-12-18 revision below bounds this: read-only runs, ended PRs and 7 quiet days settle on their own). That is the pre-close state the user asked to keep, and the session's resources are still freed.
 
 **Related PRs.** It supersedes the presentation half of #1935. PR #2055 ("Mark as done for idle-closed tasks") targets the `failed` + `idleClosedAt` form; for new idle parks, Finish already settles them, so #2055 matters only for older records and children. PR #2020 rewrites this spec's original sections; this revision is appended, so the two merge cleanly in content, but whichever lands second must keep the banner at the top.
 

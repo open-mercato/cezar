@@ -1,6 +1,6 @@
 # Chat-first task view, header git button, finish default, clickable checklist
 
-Status: approved by the owner on 2026-12-11 (task ee723b7a). Mockup: `assets/2026-12-11-chat-first-task-view/task-chat-first-view.html` (screenshot `.png` beside it). The mockup uses only the cockpit's own tokens and components (`styles/index.css`, Button, TabsList, TaskStateDot, ReferenceChip). Implementations must do the same.
+Status: approved by the owner on 2026-12-11 (task ee723b7a); partially implemented in #2924. §1 and §3 shipped. §2 shipped on the phone only, as a row of Changes and App cards above the chat; the desktop right panel and the Status card were not built. §4 was dropped: #2924 also removed the goal checklist (`implemented/2026-12-17-goal-checklist-removal.md`). Mockup: `assets/2026-12-11-chat-first-task-view/task-chat-first-view.html` (screenshot `.png` beside it). The mockup uses only the cockpit's own tokens and components (`styles/index.css`, Button, TabsList, TaskStateDot, ReferenceChip). Implementations must do the same.
 
 ## Model
 - A **goal** is the *why*: its planning chat and checklist. It has no worktree. A **task** is the *how*: one worktree, one branch, at most one PR, and its own chat.
@@ -37,6 +37,9 @@ Classic's `/tasks/:id` (routes.tsx → `TaskWorkspaceRoute`) must not change. Th
 - With the default `stop`, the default path must behave exactly as before; a test pins it.
 
 ## 4. Goal checklist: rows open their task (new view)
+
+> Dropped: the goal checklist was removed in the same PR (`implemented/2026-12-17-goal-checklist-removal.md`); a goal's branch rows open their task instead.
+
 - Clicking an item's title opens its task (`goalTaskPath`) instead of only expanding the row. A chevron or secondary control keeps expand/collapse.
 - An item without a task shows "Not started" and a **Start task** action. Reuse the gap start flow; for items it cannot start, link to the chat message that raised the item.
 - Each row shows small signals: diff size when known, and the PR chip. Each PR is listed once (no duplicate rows for the same PR).

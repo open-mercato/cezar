@@ -1,6 +1,6 @@
 # Task auto-naming — short, LLM-generated titles with PR/issue extraction
 
-Status: proposed · Date: 2026-07-17 · Issues: #432 (naming quality), owner direction 2026-07-17 · Relates: PR #442 (kept — becomes this spec's heuristic fallback), spec 008 (the planner, the one-shot template this reuses)
+Status: implemented (`runs/auto-name.ts`, started from `workflows/run.ts`) · Date: 2026-07-17 · Issues: #432 (naming quality), owner direction 2026-07-17 · Relates: PR #442 (kept — becomes this spec's heuristic fallback), spec 008 (the planner, the one-shot template this reuses)
 
 ## Problem
 

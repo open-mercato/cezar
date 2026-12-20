@@ -1,6 +1,6 @@
 # Runner seam: native backends — seam de-duplication, provider identity, Gemini and Copilot runners
 
-> Slug: `runner-seam-native-backends` · Status: **designed, awaiting implementation** ·
+> Slug: `runner-seam-native-backends` · Status: **partially implemented**: the Gemini (#581) and Copilot (#582) runners shipped (`core/gemini-acp-runner.ts`, `core/copilot-acp-runner.ts`); no Azure (#583) or Grok (#584) phase is in the code ·
 > Issues: #581 (Gemini CLI runner), #582 (Copilot CLI runner over ACP), #583 (Azure-hosted models
 > on codex), #584 (Grok on a native agent CLI) · Handoff brief:
 > [`briefs/2026-09-19-runner-seam-native-backends.md`](briefs/2026-09-19-runner-seam-native-backends.md) ·

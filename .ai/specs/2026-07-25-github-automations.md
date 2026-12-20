@@ -1,5 +1,7 @@
 # GitHub Automations
 
+Status: implemented, later extended by `2026-09-14-automations-redesign.md` (eleven GitHub events, #2508).
+
 ## TLDR
 
 Add a project-scoped **Automations** page directly below GitHub in the sidebar. Users define bounded, polling-based GitHub triggers and pair them with the same prompt, workflow, skill, model, runner, worktree, and autonomy controls used by New task; matching issues or pull requests enqueue ordinary cezar tasks, while a durable execution log makes every decision debuggable.

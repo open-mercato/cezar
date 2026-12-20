@@ -1,6 +1,6 @@
 # Automations — scheduled triggers, the redesigned surface, and creation from a prompt
 
-> Slug: `automations-redesign` · Status: **implemented** (default-on, `CEZ_AUTOMATIONS=0` turns it off; `server/capabilities.ts`). Since then GitHub polls grew from four events to eleven (#2508 and earlier; see Q6) · Source design:
+> Slug: `automations-redesign` · Status: **implemented** (default-on, `CEZ_AUTOMATIONS=0` turns it off; `server/capabilities.ts`). Since then GitHub polls grew from four events to eleven (#2508 and earlier; see Q6), and the cron spec (`implemented/2026-12-15-cron-schedules.md`, #2864) replaced the bounded schedule shapes below: any five-field cron expression is stored as `{type: 'cron', expr}`, with an optional per-automation `timeZone`; and a due round is skipped, never queued, while the previous run is still in flight (#2094, #2860) · Source design:
 > `assets/automations-redesign/` (Claude Design export "cezar Automations", 2026-09-14).
 > Extends `2026-07-25-github-automations.md` (the shipped feature, amended by #801) and absorbs
 > the pending "automations from a prompt" patch (`2026-09-13-automations-from-prompt.md`), which

@@ -35,7 +35,7 @@ Defaults taken here are in `OPEN-QUESTIONS.md` (`sort-*`, `hint-*`, `split-*`).
 ## 2. Hints on the workspace page
 
 - **Trigger**: when a task lands or a PR opens in the workspace, at most once an hour per workspace, and only if there
-  are at least 3 loose tasks (no goal, or the workspace's Quick tasks) or a goal with 8+ items.
+  are at least 3 loose tasks (no goal; before #2961 also the workspace's Quick tasks) or a goal with 8+ items.
 - **Cheap first pass, no AI**: cluster loose items by shared changed paths and title words; propose only clusters of
   3+ items. A goal is a split candidate when its items form two clusters with little overlap.
 - **AI only to name and explain** a candidate cluster (one small call, a few hundred tokens): title and the “why” lines.

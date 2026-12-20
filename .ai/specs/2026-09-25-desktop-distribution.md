@@ -1,6 +1,6 @@
 # Desktop distribution — where cezar desktop is published and how it updates
 
-**Status:** partially implemented — releases are cut (`desktop-v0.1.17` is the newest tag); winget, Flathub and the universal macOS binary are not done yet. 2026-09-25. Companion to
+**Status:** partially implemented — releases are cut (`desktop-v0.1.18` is the newest tag); winget, Flathub and the universal macOS binary are not done yet. 2026-09-25. Companion to
 `2026-09-25-self-update-and-desktop.md` (the shell itself and the managed install).
 
 ## TLDR
@@ -9,7 +9,7 @@ The desktop shell (`packages/desktop`, Tauri 2) is published as **signed install
 Releases**, one release per shell version under a `desktop-v<version>` tag, built by
 `.github/workflows/desktop-release.yml`. Everything downstream — the landing page's Download
 button, a Homebrew cask, winget, the shell's own auto-update — is a pointer to that release
-page. The shell ships **rarely and on its own version** (`0.1.1` today, decoupled from cezar's
+page. The shell ships **rarely and on its own version** (`0.1.18` today, decoupled from cezar's
 `0.11.x`): it contains no cezar code, because the cockpit and server come from
 `~/.cezar/versions` and update from inside the cockpit.
 
@@ -126,7 +126,7 @@ the shell, so every cockpit version gets it): **Restart now** restarts once into
 and also installs a newer cezar from the channel when the user runs their newest registry install
 (never over a version they switched back to, or a linked checkout). **Later**, or a plain quit,
 applies it on the next launch (Windows runs the held installer on quit). It never restarts under
-the user, never blocks startup, and is disabled in debug builds and by `CEZ_DESKTOP_NO_UPDATE=1`.
+the user, never blocks startup, and is disabled in debug builds and by `CEZ_DESKTOP_NO_UPDATE` set to any value.
 
 Before 0.1.18 the check ran only once per launch and installed for the launch after it: an app
 left running across a release never noticed it, so the first restart only fetched the update
@@ -144,7 +144,7 @@ Maintainer, per shell release:
 
 1. Bump the shell version in all three manifests: `packages/desktop/package.json`,
    `packages/desktop/src-tauri/Cargo.toml`, `packages/desktop/src-tauri/tauri.conf.json`.
-   The shell is versioned on its own (`0.1.1` today), never in step with cezar.
+   The shell is versioned on its own (`0.1.18` today), never in step with cezar.
 2. `git tag desktop-v<version> && git push --tags`. `desktop-release.yml` builds, signs, uploads
    the installers under stable names and publishes `desktop-latest.json`. (Or run the
    workflow by hand: it reads the version from `tauri.conf.json`.)
@@ -301,7 +301,7 @@ overlay title bar) is only compiled by the release build.
 
 ## Who may call the shell's commands
 
-The capability file grants the three app commands to `http://127.0.0.1:*` and
+The capability file grants the app's own commands (seven today, `capabilities/default.json`) to `http://127.0.0.1:*` and
 `http://localhost:*`, because its URL patterns are static and the sidecar's port is picked at
 launch. The narrowing is in the code: every command starts with `caller_is_trusted`, which
 admits the splash and the cockpit **on the port this shell spawned** and nothing else, and
@@ -384,8 +384,9 @@ of them is the one case where the shell must ship BEFORE the cezar version that 
   health, npm installs into a prefix with a space in it. What NO automated run covers is the
   window itself — nobody has clicked through the installed app on Windows. Do that once,
   from the first release's installer, before the download link goes public.
-- Flathub, universal macOS binary (two dmgs today). Windows signing is no longer open in code: since #2547
-  `publish` refuses an unsigned Windows build (Signing above); the SignPath secrets and the
+- Flathub, universal macOS binary (two dmgs today). Windows signing: since desktop v0.1.18 (#2858, #2880)
+  `skip_untrusted_platforms` publishes a stable release without an untrusted Windows installer
+  (Signing above), so a trusted Windows build is still open; the SignPath secrets and the
   `desktop-release` environment remain maintainer setup.
 - A `cezar desktop` version chip somewhere in the cockpit (the sidecar knows `CEZ_DESKTOP`,
   the shell version could ride along in an env var) so a bug report names both versions.

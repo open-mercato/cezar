@@ -45,5 +45,5 @@ carry their review `preview`, which is how a publish is told from a question.
 ## Room for history
 
 The browser records each action (`acted` in `cez.forYou`: key, since, kind, what, goal, message).
-A history view (design asset `for-you-history.html`, not built) needs a server action log; the
-item `key` and `source.messageId` are already stable for it.
+The history view and its server action log shipped in the same PR: see
+`2026-12-18-for-you-history.md` beside this file (the Timeline, `~/.cezar/managers/<id>/for-you-actions.ndjson`).
