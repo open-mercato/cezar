@@ -193,6 +193,14 @@ export async function startAutomationConvert(projectId: string, automationId: st
   )
 }
 
+/** A queued converter: re-routed onto a listed account with capacity and started now. */
+export async function startConverterNow(projectId: string, automationId: string) {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].convert['start-now'].$post({ param: { projectId, id: automationId } }),
+    '/automations/:id/convert/start-now',
+  )
+}
+
 export async function applyAutomationProposal(projectId: string, automationId: string, input: AutomationProposalApplyInput = {}) {
   return unwrap(
     await cez.api.v1.p[':projectId'].automations[':id'].proposal.apply.$post({ param: { projectId, id: automationId }, json: input }),

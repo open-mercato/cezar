@@ -12237,6 +12237,39 @@ export function createAppParts(deps: ServerDeps) {
   // resolve, and is the CORS-open discovery route — it must not sit behind the resolver.
   // One job's converter history by its newest turn: the Cost poll re-reads nothing until a new turn lands.
   const jobHistoryCache = new Map<string, { at: number; cost: ReturnType<typeof managerJobCostOf>; turns: ConverterRunContext[]; recentAnswers: Array<{ at: string; text: string }> }>();
+  /** The Cost converter's workflow, goal and agent: routed like a workspace task (`resolveAutomationAgent`) on
+   *  the workspace that owns the routine, else one that lists its project, else any workspace — never one
+   *  pinned account while a workspace lists several. */
+  const routeConverter = async (project: ProjectContext, automation: AutomationDefinition, job?: { managerId: string; goalId?: string }) => {
+    const { workflows } = await loadWorkflows(project.root);
+    const workflow = workflows.find((w) => w.name === 'quick-task') ?? workflows[0];
+    if (!workflow) throw new Error('No workflow available to run the converter task.');
+    const projectId = project === bootContext ? await resolveBootProject() : project.id;
+    // Goals name the boot project by its real id, never the `default` alias.
+    const rid = routineIdOf({ kind: 'automation', projectId, automationId: automation.id });
+    const managers = managerStore.list();
+    const jobManager = job ? managerStore.get(job.managerId) : undefined;
+    let goalLink: { managerId: string; goalId: string } | undefined = job?.goalId && jobManager ? { managerId: job.managerId, goalId: job.goalId } : undefined;
+    for (const m of goalLink || jobManager ? [] : managers) {
+      const g = goalsStore.list(m.id).find((goal) => goal.routineRefs.some((ref) => routineIdOf(ref) === rid));
+      if (g) {
+        goalLink = { managerId: m.id, goalId: g.id };
+        break;
+      }
+    }
+    const candidates = [...new Set([
+      jobManager?.id, goalLink?.managerId, automation.report?.managerId,
+      ...managers.filter((m) => m.projects === 'all' || m.projects.includes(projectId) || m.projects.includes(project.id)).map((m) => m.id),
+      ...managers.map((m) => m.id),
+    ].filter((id): id is string => Boolean(id)))];
+    let routed: Awaited<ReturnType<typeof managerEngine.resolveAutomationAgent>>;
+    for (const managerId of capabilities().managers ? candidates : []) {
+      routed = await managerEngine.resolveAutomationAgent({ projectId, root: project.root, definition: { id: automation.id, task: {} }, workflow, managerId })
+        .catch(() => undefined);
+      if (routed) break;
+    }
+    return { workflow, goalLink, routed };
+  };
   return {
     app,
     v1,
@@ -12251,34 +12284,7 @@ export function createAppParts(deps: ServerDeps) {
         automationsChanged();
       },
       startConverterRun: async (project, automation, prompt, title, job) => {
-        const { workflows } = await loadWorkflows(project.root);
-        const workflow = workflows.find((w) => w.name === 'quick-task') ?? workflows[0];
-        if (!workflow) throw new Error('No workflow available to run the converter task.');
-        const projectId = project === bootContext ? await resolveBootProject() : project.id;
-        // Goals name the boot project by its real id, never the `default` alias.
-        const rid = routineIdOf({ kind: 'automation', projectId, automationId: automation.id });
-        const jobManager = job ? managerStore.get(job.managerId) : undefined;
-        let goalLink: { managerId: string; goalId: string } | undefined = job?.goalId && jobManager ? { managerId: job.managerId, goalId: job.goalId } : undefined;
-        for (const m of goalLink || jobManager ? [] : managerStore.list()) {
-          const g = goalsStore.list(m.id).find((goal) => goal.routineRefs.some((ref) => routineIdOf(ref) === rid));
-          if (g) {
-            goalLink = { managerId: m.id, goalId: g.id };
-            break;
-          }
-        }
-        // Routed like a workspace task (`resolveAutomationAgent`): the first listed account with capacity,
-        // its Manager Settings model, and the list as its usage-limit fallback. Never the routine's own pins.
-        const routingManager = jobManager?.id ?? goalLink?.managerId ?? automation.report?.managerId
-          ?? managerStore.list().find((m) => m.projects === 'all' || m.projects.includes(projectId))?.id;
-        const routed = routingManager && capabilities().managers
-          ? await managerEngine.resolveAutomationAgent({
-            projectId,
-            root: project.root,
-            definition: { id: automation.id, task: {} },
-            workflow,
-            managerId: routingManager,
-          }).catch(() => undefined)
-          : undefined;
+        const { workflow, goalLink, routed } = await routeConverter(project, automation, job);
         const run = project.manager.startRun(workflow, {
           task: prompt,
           ...(routed ?? {
@@ -12292,6 +12298,10 @@ export function createAppParts(deps: ServerDeps) {
           goalsStore.linkTask(goalLink.managerId, goalLink.goalId, { projectId: project.id, runId: run.id }, new Date().toISOString());
         }
         return { runId: run.id, ...(run.branch ? { branch: run.branch } : {}) };
+      },
+      rerouteConverterRun: async (project, automation, runId, job) => {
+        const { routed } = await routeConverter(project, automation, job);
+        return routed ? project.manager.rerouteQueued(runId, routed) : false;
       },
       resumeManagerJob: async (managerId, jobId) => {
         managerStore.update(managerId, (mgr) => ({

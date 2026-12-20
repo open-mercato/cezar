@@ -6383,6 +6383,38 @@ export class RunManager {
   }
 
   /**
+   * Put a queued run that never started on another agent and account list, as if it had been
+   * started there (the Cost converter re-routed through a workspace's accounts). False when it
+   * already started, left the queue or is starting.
+   */
+  rerouteQueued(runId: string, route: Pick<StartRunInput, 'runner' | 'agentProfile' | 'model' | 'reasoningEffort' | 'managerAgent'>): boolean {
+    const run = this.store.getRun(runId);
+    if (!run || run.status !== 'queued' || !this.queue.includes(runId) || this.starting.has(runId) || this.active.has(runId)
+      || run.steps.some((step) => step.startedAt)) return false;
+    const binding = route.runner ? this.bindApiKeySelection(route.runner, route.agentProfile) : undefined;
+    const selection = {
+      runner: route.runner,
+      agentProfile: route.agentProfile,
+      agentProfileAddedAt: undefined,
+      agentProfileIncarnation: undefined,
+      ...binding,
+      model: agentModelsLocked(this.repoRoot) ? undefined : route.model,
+      reasoningEffort: agentModelsLocked(this.repoRoot) ? undefined : route.reasoningEffort,
+    };
+    const managerAgent = route.managerAgent;
+    const fallbackPolicy = managerAgent?.fallback && managerAgent.managerId
+      ? managerFallbackPolicy(managerAgent.fallback, managerAgent.managerId, managerAgent.routed === true, managerAgent.modelExplicit)
+      : ((policy) => (policy.enabled ? policy : undefined))(getAgentFallbackPolicySync(this.repoRoot));
+    this.store.updateRun(runId, { ...selection, fallbackPolicy, requireAgentProfile: undefined, accountPinnedByUser: undefined, queueWaitReason: undefined });
+    const job = this.pendingJobs.get(runId);
+    if (job) this.pendingJobs.set(runId, { ...job, input: { ...job.input, ...selection } });
+    if (managerAgent) this.store.appendEvent(runId, { type: 'lifecycle', tone: 'info', message: managerAgent.note });
+    this.onQueueHoldChange();
+    void this.pump();
+    return true;
+  }
+
+  /**
    * Start a queued run over the workspace, project and Manager capacity limits — the queued
    * placeholder's "Start now". Account holds still apply, including before the first routing sweep.
    */

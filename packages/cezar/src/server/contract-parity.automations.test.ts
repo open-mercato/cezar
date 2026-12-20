@@ -6,6 +6,7 @@ import type {
   automationCheckQueuedResponseSchema,
   automationCheckSchema,
   automationConvertStartResponseSchema,
+  automationConverterStartNowResponseSchema,
   automationDetailResponseSchema,
   automationDismissSuggestionResponseSchema,
   automationConversionProgressResponseSchema,
@@ -92,6 +93,7 @@ describe('src/contract automation schemas match the routes exactly', () => {
   type PutProposal200 = InferResponseType<(typeof client.api.v1.automations)[':id']['proposal']['$put'], 200>;
   type DeleteProposal200 = InferResponseType<(typeof client.api.v1.automations)[':id']['proposal']['$delete'], 200>;
   type StartConvert201 = InferResponseType<(typeof client.api.v1.automations)[':id']['convert']['$post'], 201>;
+  type ConverterStartNow200 = InferResponseType<(typeof client.api.v1.automations)[':id']['convert']['start-now']['$post'], 200>;
   type ApplyProposal200 = InferResponseType<(typeof client.api.v1.automations)[':id']['proposal']['apply']['$post'], 200>;
   type RevertConversion200 = InferResponseType<(typeof client.api.v1.automations)[':id']['revert']['$post'], 200>;
   type DismissSuggestion200 = InferResponseType<(typeof client.api.v1.automations)[':id']['conversion']['dismiss-suggestion']['$post'], 200>;
@@ -133,6 +135,7 @@ describe('src/contract automation schemas match the routes exactly', () => {
     Assert<Exact<z.infer<typeof automationProposalPutResponseSchema>, PutProposal200>>,
     Assert<Exact<z.infer<typeof automationProposalDeleteResponseSchema>, DeleteProposal200>>,
     Assert<Exact<z.infer<typeof automationConvertStartResponseSchema>, StartConvert201>>,
+    Assert<Exact<z.infer<typeof automationConverterStartNowResponseSchema>, ConverterStartNow200>>,
     Assert<Exact<z.infer<typeof automationProposalApplyResponseSchema>, ApplyProposal200>>,
     Assert<Exact<z.infer<typeof automationResponseSchema>, RevertConversion200>>,
     Assert<Exact<z.infer<typeof automationDismissSuggestionResponseSchema>, DismissSuggestion200>>,
