@@ -522,8 +522,13 @@ class KimiSession implements AgentSession {
       this.settling = true;
       this.pending.delete(msg.id);
       this.turnsAnswered += 1;
-      for (const record of await this.usageRecords()) this.emitUi((state) => mapKimiMessage(record, state));
-      this.emitUi((state) => mapKimiMessage(msg, state));
+      try {
+        for (const record of await this.usageRecords()) this.emitUi((state) => mapKimiMessage(record, state));
+        this.emitUi((state) => mapKimiMessage(msg, state));
+      } finally {
+        // A throw above must not leave later messages queued behind a turn that is over.
+        this.settling = false;
+      }
       this.afterTurn();
       return;
     }
