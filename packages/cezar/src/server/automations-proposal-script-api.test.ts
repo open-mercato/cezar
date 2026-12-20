@@ -240,6 +240,36 @@ describe('automation API — proposal script', () => {
     expect(JSON.parse(ran.stdout)).toEqual([{ from: 'orphan' }]);
   });
 
+  it('shows a landed helper a new branch script sources, as the try runs it', async () => {
+    const server = app();
+    git('checkout', '-q', 'cez/sample-converter', '--', '.ai/cezar/scripts/lib/out.sh');
+    git('commit', '-qm', 'helper on main');
+    git('branch', '-qf', 'cez/sample-converter', 'main');
+    git('checkout', '-q', 'cez/sample-converter');
+    mkdirSync(join(root, '.ai/cezar/scripts'), { recursive: true });
+    writeFileSync(join(root, SCRIPT), '. "$(dirname "$0")/lib/out.sh"\nsay \'[{"key":"new"}]\'\n');
+    git('add', '-f', SCRIPT);
+    git('commit', '-qm', 'new script');
+    git('checkout', '-q', 'main');
+    const id = await withProposal(server);
+    const body = await view(server, id);
+    expect(body).toMatchObject({ source: 'branch', base: 'main' });
+    expect(body.files.map((f: any) => f.path)).toEqual([SCRIPT, '.ai/cezar/scripts/lib/out.sh']);
+    const ran = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(ran.stdout)).toEqual([{ key: 'new' }]);
+  });
+
+  it('keeps a file main deleted out of the view when the branch never touched it', async () => {
+    const server = app();
+    const id = await withProposal(server);
+    git('merge', '-q', '--no-ff', '-m', 'land', 'cez/sample-converter');
+    git('rm', '-q', '.ai/cezar/scripts/lib/out.sh');
+    git('commit', '-qm', 'drop helper');
+    const body = await view(server, id);
+    expect(body).toMatchObject({ source: 'project', runsIn: 'project' });
+    expect(body.files.map((f: any) => f.path)).toEqual([SCRIPT]);
+  });
+
   it('finds the converter branch through its run record', async () => {
     const server = app();
     const run = store.createRun({ title: 'Sample converter', workflow: 'quick-task', task: 'convert', steps: [] });
@@ -270,11 +300,15 @@ describe('automation API — proposal script', () => {
 
   it('never shows a file a script reaches outside the repository or inside .git', async () => {
     const server = app();
-    writeFileSync(join(root, '..', `outside-${root.split('/').pop()}.sh`), 'echo outside\n');
-    writeFileSync(join(root, 'gate.sh'), `. ../outside-${root.split('/').pop()}.sh\n. .git/config\nsource ./README.md\n`);
-    const id = await withProposal(server, { ...gateRun('bash gate.sh'), scriptFiles: undefined });
-    expect((await view(server, id)).files.map((f: any) => f.path)).toEqual(['gate.sh', 'README.md']);
-    rmSync(join(root, '..', `outside-${root.split('/').pop()}.sh`), { force: true });
+    const outside = join(root, '..', `outside-${root.split('/').pop()}.sh`);
+    writeFileSync(outside, 'echo outside\n');
+    try {
+      writeFileSync(join(root, 'gate.sh'), `. ../outside-${root.split('/').pop()}.sh\n. .git/config\nsource ./README.md\n`);
+      const id = await withProposal(server, { ...gateRun('bash gate.sh'), scriptFiles: undefined });
+      expect((await view(server, id)).files.map((f: any) => f.path)).toEqual(['gate.sh', 'README.md']);
+    } finally {
+      rmSync(outside, { force: true });
+    }
   });
 
   it('finds the script past more than six other words in the command', async () => {
@@ -320,7 +354,7 @@ describe('automation API — proposal script', () => {
       expect(put.status, name).toBe(400);
     }
     expect(unsafePrepareEnvName('SAMPLE_LEVEL')).toBe(false);
-    for (const name of ['PAGER', '_JAVA_OPTIONS', 'PYTHONHOME', 'PYTHONPATH', 'PERL5LIB', 'RUBYOPT', 'RUSTFLAGS', 'CC', 'CXX', 'MAVEN_OPTS', 'GRADLE_OPTS', 'PHPRC', 'PHP_INI_SCAN_DIR', 'LUA_INIT', 'OPENSSL_CONF', 'DOTNET_STARTUP_HOOKS', 'GLIBC_TUNABLES']) expect(unsafePrepareEnvName(name), name).toBe(true);
+    for (const name of ['PAGER', '_JAVA_OPTIONS', 'PYTHONHOME', 'PYTHONPATH', 'PERL5LIB', 'RUBYOPT', 'RUSTFLAGS', 'CC', 'CXX', 'MAVEN_OPTS', 'GRADLE_OPTS', 'PHPRC', 'PHP_INI_SCAN_DIR', 'LUA_INIT', 'OPENSSL_CONF', 'DOTNET_STARTUP_HOOKS', 'GLIBC_TUNABLES', 'TCLLIBPATH', 'R_PROFILE_USER', 'PYTHONWARNINGS', 'PERL5DB', 'CONFIG_SITE']) expect(unsafePrepareEnvName(name), name).toBe(true);
     const viaTry = await withProposal(server, gateRun('echo []', { env: { XDG_CONFIG_HOME: '/tmp/x' } }));
     expect((await tryIt(server, viaTry)).status).toBe(400);
     expect(unsafePrepareEnvName('TMPDIR')).toBe(false);
