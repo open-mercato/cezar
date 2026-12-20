@@ -193,7 +193,8 @@ describe('telemetry', () => {
     expect(scrub('cannot open /srv/acme. Next')).toBe('cannot open <repo>. Next');
     expect(scrub('(/srv/acme)')).toBe('(<repo>)');
     expect(scrub("'/srv/acme'")).toBe("'<repo>'");
-    expect(scrub('/srv/acme.git and /srv/acme-old')).toBe('/srv/acme.git and /srv/acme-old');
+    expect(scrub('/srv/acme.git and /srv/acme-old and /srv/acme_bak')).toBe('<repo>.git and <repo>-old and <repo>_bak');
+    expect(scrub(`at ${homedir()}-old-style/x`)).toBe('at ~-old-style/x');
   });
 
   describe('crash reporter', () => {

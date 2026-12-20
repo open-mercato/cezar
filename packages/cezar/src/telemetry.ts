@@ -426,16 +426,16 @@ export function scrub(text: string): string {
 /** Replace `path` only as a whole path: not glued to a name before or after, so a root `/work`
  *  leaves the route `/api/v1/workspace/ui-state` alone (telemetry 91eee20e). */
 function replacePath(text: string, path: string, mask: string): string {
-  const name = /[A-Za-z0-9_-]/;
+  // Only a letter or digit makes it another name (`/work` → `/workspace`); `-`, `_` and `.`
+  // neighbours (`/home/bob-old`, `<repo>.git`) are masked as before, so no username leaks.
+  const name = /[A-Za-z0-9]/;
   const glues = (c: string | undefined) => c !== undefined && name.test(c);
   let out = '';
   let from = 0;
   for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, from)) {
     const end = at + path.length;
     out += text.slice(from, at);
-    // A sentence's full stop ends the path; only `.` followed by a name char continues it.
-    const after = glues(text[end]) || (text[end] === '.' && glues(text[end + 1]));
-    const glued = glues(text[at - 1]) || after;
+    const glued = glues(text[at - 1]) || glues(text[end]);
     out += glued ? path : mask;
     from = end;
   }
