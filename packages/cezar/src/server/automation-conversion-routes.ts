@@ -92,6 +92,8 @@ export interface ManagerJobConversionSource {
   /** The manager's projects: a job's conversion is hosted by one of them. */
   connectedProjects: 'all' | readonly string[];
   cost: AutomationCostSummary;
+  /** The cost as it stood at a moment (turns up to it), so a replaced job keeps its pre-conversion figures. */
+  costAt?: (atMs: number) => AutomationCostSummary & { estimated?: boolean };
   /** The job's turns, newest first, as converter history. */
   turns: ConverterRunContext[];
   recentAnswers: Array<{ at: string; text: string }>;
@@ -372,6 +374,21 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       .then((moved) => { if (moved) deps.onAutomationChanged(project, automation.id, automation.revision); })
       .catch(() => undefined);
   };
+  /** A routine that replaced a manager job: that job's per-run cost when the routine took over. */
+  const replacedJobCost = async (project: ProjectContext, automation: AutomationDefinition, conversionStore: AutomationConversionStore): Promise<AutomationProposalResponse['replacedJob']> => {
+    const conversion = automation.conversion;
+    const ref = conversion?.previous.replacedJob ?? conversion?.replacesJob;
+    if (!ref || !deps.managerJob) return undefined;
+    // The job's own record decides: still replaced by this routine, not reverted (a later trim carries only the ref).
+    const record = conversionStore.getJobConversion(jobConversionId(ref.managerId, ref.jobId));
+    if (!record || record.revertedAt || record.replacedBy?.projectId !== project.id || record.replacedBy.automationId !== automation.id) return undefined;
+    const job = await deps.managerJob(ref.managerId, ref.jobId).catch(() => undefined);
+    if (!job) return undefined;
+    const cost = job.costAt?.(Date.parse(record.appliedAt)) ?? job.cost;
+    if (!cost.tokensPerRun) return undefined;
+    const estimated = (cost as { estimated?: boolean }).estimated;
+    return { managerId: ref.managerId, jobId: ref.jobId, tokensPerRun: cost.tokensPerRun, ...(estimated ? { estimated: true as const } : {}) };
+  };
   return new Hono<{ Variables: { project: ProjectContext } }>()
     .get('/automations/:id/proposal', async (c) => {
       const project = c.get('project');
@@ -381,10 +398,17 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const { automation } = subject;
 
       const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
+      const jobRecord = subject.kind === 'job' ? conversionStore.getJobConversion(id) : null;
+      // A replaced job no longer runs: its card keeps the figures it had when the routine took over.
+      const costAsOf = jobRecord?.replacedBy && !jobRecord.revertedAt && subject.kind === 'job' && subject.job.costAt ? jobRecord.appliedAt : undefined;
       let cost: AutomationCostSummary;
+      let replacedJob: AutomationProposalResponse['replacedJob'];
+      let costEstimated = false;
       if (subject.kind === 'job') {
-        cost = subject.job.cost;
+        cost = costAsOf ? subject.job.costAt!(Date.parse(costAsOf)) : subject.job.cost;
+        costEstimated = Boolean(costAsOf && (cost as { estimated?: boolean }).estimated);
       } else {
+        replacedJob = await replacedJobCost(project, automation, conversionStore);
         const logs = costHistory(project, id);
         // A multi-project routine's tasks run in the projects it covers (spec 2026-12-16 § 5). Only a
         // project a row's task ran in is loaded, once per request; quiet checks name none.
@@ -450,7 +474,6 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       );
 
       const stale = Boolean(proposal && proposal.baseRevision !== automation.revision);
-      const jobRecord = subject.kind === 'job' ? conversionStore.getJobConversion(id) : null;
       const { replacedBy, ...jobConversion } = jobRecord ?? {};
       const response: AutomationProposalResponse = {
         proposal,
@@ -461,8 +484,9 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         stale,
         converterEstimate: converterTokenEstimate(subject.kind === 'job' ? subject.job.turns.length : cost.runsSampled),
         ...(subject.kind === 'job'
-          ? { job: { managerId: subject.job.managerId, jobId: subject.job.jobId, goalId: subject.job.goalId, ...(replacedBy && !jobRecord?.revertedAt ? { replacedBy } : {}) } }
+          ? { job: { managerId: subject.job.managerId, jobId: subject.job.jobId, goalId: subject.job.goalId, ...(replacedBy && !jobRecord?.revertedAt ? { replacedBy } : {}), ...(costAsOf ? { costAsOf } : {}), ...(costEstimated ? { costEstimated: true as const } : {}) } }
           : {}),
+        ...(replacedJob ? { replacedJob } : {}),
       };
       return c.json(response);
     })
@@ -850,6 +874,9 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         ...(body.applyModel && proposal.change?.model ? { model: proposal.change.model } : {}),
       };
 
+      // A routine that replaced a manager job keeps naming it, so Cost still compares with the job.
+      const carried = automation.conversion?.previous.replacedJob ?? automation.conversion?.replacesJob;
+      const replacesJob = carried ? { managerId: carried.managerId, jobId: carried.jobId } : undefined;
       const conversion = {
         previous: {
           prompt: automation.task.prompt,
@@ -862,6 +889,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         appliedPrompt: nextPrompt,
         choice: effectiveChoice,
         proposalRunId: proposal.converterRunId,
+        ...(replacesJob ? { replacesJob } : {}),
       };
 
       // Script changes stay paused until approved with pins; trim keeps current on/off state.

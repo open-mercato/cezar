@@ -1090,6 +1090,8 @@ export function RoutineCostSection({
   const busy = startMutation.isPending || applyMutation.isPending || discardMutation.isPending || revertMutation.isPending
   const about = isJob && routine.conversion?.estimated ? 'about ' : ''
   const replacedBy = data.job?.replacedBy
+  // The frozen figures carry their own flag, computed as of the conversion, not the live window's.
+  const frozenAbout = data.job?.costEstimated ? 'about ' : ''
   const confirmBox = confirmStart ? (
     <div data-slot="routine-cost-confirm" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs">
       <span className="flex-1 text-muted-foreground">
@@ -1171,6 +1173,16 @@ export function RoutineCostSection({
             Open the routine
           </Link>
         </p>
+        <div data-slot="routine-cost-before" className="flex flex-col gap-1.5">
+          <span className="text-meta text-muted-foreground">
+            Before the conversion, as an agent{data.job?.costAsOf ? ` (until ${shortDate(data.job.costAsOf)})` : ''}
+          </span>
+          <div className="flex flex-wrap gap-6">
+            <CostStat label="Tokens its last week" value={`${frozenAbout}${formatTokensK(cost.tokensThisWeek)}`} />
+            <CostStat label="Per run" value={`${frozenAbout}${formatTokensK(cost.tokensPerRun)}`} />
+            {cost.nothingShare !== null && cost.nothingShare > 0 ? <CostStat label="Found nothing to do" value={`${cost.nothingShare} %`} /> : null}
+          </div>
+        </div>
         <div>
           <button type="button" data-slot="routine-cost-revert" disabled={busy} className="text-xs text-muted-foreground hover:text-foreground hover:underline" onClick={() => revertMutation.mutate()}>
             Revert to agent version
@@ -1202,6 +1214,16 @@ export function RoutineCostSection({
         {confirmBox}
 
         <TokenTrendChart trend={cost.trend} appliedChoice={conversion?.choice} appliedAt={conversion?.appliedAt} />
+
+        {data.replacedJob ? (
+          <p data-slot="routine-cost-was" className="text-xs text-muted-foreground">
+            As a manager job it used {data.replacedJob.estimated ? 'about ' : ''}{formatTokensK(data.replacedJob.tokensPerRun)} tokens a run
+            {cost.perAgentRun && !cost.agentRunsSampled ? '' : `; now ${formatTokensK(cost.tokensPerRun)}${cost.perAgentRun ? ' per agent run' : ''}`}.{' '}
+            <Link to={sheetFor(location, routineIdOf({ kind: 'manager-job', jobId: data.replacedJob.jobId }))} className="text-primary hover:underline">
+              Open the job
+            </Link>
+          </p>
+        ) : null}
 
         {!isFailing && canRevert ? (
           <div>

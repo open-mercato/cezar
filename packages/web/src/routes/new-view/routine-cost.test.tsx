@@ -699,6 +699,28 @@ describe('RoutineCostSection waiting for the script file', () => {
   })
 })
 
+describe('RoutineCostSection on a routine that replaced a manager job', () => {
+  const applied = { previous: { prompt: 'Review open PRs.', replacedJob: { managerId: 'mgr-1', jobId: 'job-1' } }, appliedAt: '2026-12-01T00:00:00.000Z', appliedRevision: 1, choice: 'gate' as const, proposalRunId: 'conv-1' }
+  const data = (extra: Partial<AutomationProposalResponse> = {}): AutomationProposalResponse => ({
+    proposal: null, analysing: null, scriptFilesStatus: [], conversion: applied, stale: false, converterEstimate: 46_000,
+    cost: baseCost({ tokensPerRun: 14_000, perAgentRun: true, agentRunsSampled: 3, trend: { weeks: [], runs: [], convertedAt: applied.appliedAt } }),
+    ...extra,
+  })
+
+  it('compares its cost with the job it replaced, linking back to the job', () => {
+    wrap(<RoutineCostSection workspaceId="mgr-1" canEditScripts currentPrompt="Review open PRs." routine={makeRoutine()} initialData={data({ replacedJob: { managerId: 'mgr-1', jobId: 'job-1', tokensPerRun: 1_200_000 } })} />)
+    const line = document.querySelector('[data-slot="routine-cost-was"]') as HTMLElement
+    expect(line.textContent).toBe('As a manager job it used 1.2 M tokens a run; now 14 k per agent run. Open the job')
+    expect(screen.getByRole('link', { name: 'Open the job' }).getAttribute('href')).toContain('routine=job%3Ajob-1')
+  })
+
+  it('shows no comparison without a replaced job', () => {
+    wrap(<RoutineCostSection workspaceId="mgr-1" canEditScripts currentPrompt="Review open PRs." routine={makeRoutine()} initialData={data()} />)
+    expect(document.querySelector('[data-slot="routine-cost-applied"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="routine-cost-was"]')).toBeNull()
+  })
+})
+
 describe('RoutineCostSection for a manager job', () => {
   const jobRoutine = (conversion: Routine['conversion']): Routine => makeRoutine({
     id: 'job:job-1',
@@ -903,6 +925,46 @@ describe('RoutineCostSection for a manager job', () => {
     unmount()
     wrap(<RoutineCostSection workspaceId="mgr-1" canEditScripts currentPrompt="" routine={jobRoutine(undefined)} />)
     expect(document.querySelector('[data-slot="routine-cost"]')).toBeNull()
+  })
+
+  it('keeps a replaced job’s agent-version cost beside the notice, dated to the conversion', () => {
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        // The live window's flag is not the frozen figures' own: no "about" from it.
+        routine={jobRoutine({ status: 'applied', hostProjectId: 'proj-1', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null, estimated: true })}
+        initialData={jobData({
+          cost: baseCost({ tokensThisWeek: 8_400_000, tokensPerRun: 1_200_000, nothingShare: 40 }),
+          conversion: { previous: { prompt: 'Review open PRs.' }, appliedAt: '2026-12-01T00:00:00.000Z', appliedRevision: 1, choice: 'gate', proposalRunId: 'conv-1' },
+          job: { managerId: 'mgr-1', jobId: 'job-1', goalId: 'goal-1', replacedBy: { projectId: 'proj-1', automationId: 'auto-9' }, costAsOf: '2026-12-01T00:00:00.000Z' },
+        })}
+      />,
+    )
+    const before = document.querySelector('[data-slot="routine-cost-before"]') as HTMLElement
+    expect(before.textContent).toMatch(/^Before the conversion, as an agent \(until /)
+    expect(before.textContent).toContain('8.4 M')
+    expect(before.textContent).toContain('1.2 M')
+    expect(before.textContent).toContain('40 %')
+    expect(before.textContent).not.toContain('about')
+    expect(screen.getByText(/A scheduled routine under the same goal does this job now/)).toBeTruthy()
+  })
+
+  it('says “about” on the frozen figures when the server’s cost as of the conversion is estimated', () => {
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'applied', hostProjectId: 'proj-1', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({
+          conversion: { previous: { prompt: 'Review open PRs.' }, appliedAt: '2026-12-01T00:00:00.000Z', appliedRevision: 1, choice: 'gate', proposalRunId: 'conv-1' },
+          job: { managerId: 'mgr-1', jobId: 'job-1', goalId: 'goal-1', replacedBy: { projectId: 'proj-1', automationId: 'auto-9' }, costAsOf: '2026-12-01T00:00:00.000Z', costEstimated: true },
+        })}
+      />,
+    )
+    expect(document.querySelector('[data-slot="routine-cost-before"]')?.textContent).toContain('about 1.2 M')
   })
 
   it('highlights the replaced job when Optimize usage is asked for, instead of a confirm it cannot draw', () => {
