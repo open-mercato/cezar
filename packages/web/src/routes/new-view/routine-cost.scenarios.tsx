@@ -136,9 +136,10 @@ json_out() {
 const fileScript = (id: string) => ({
   command: `bash .ai/cezar/scripts/${id}.sh`,
   source: 'branch', branch: 'cez/cheaper-audit', runsIn: 'checkout', cwd: 'cez/cheaper-audit', timeoutSec: 300,
+  env: { AUDIT_LEVEL: 'high' }, version: `v-${id}`,
   files: [
-    { path: `.ai/cezar/scripts/${id}.sh`, content: SCRIPT_FILE },
-    { path: '.ai/cezar/scripts/lib/json.sh', content: LIB_FILE, calledBy: `.ai/cezar/scripts/${id}.sh` },
+    { path: `.ai/cezar/scripts/${id}.sh`, content: SCRIPT_FILE, sha256: 'a'.repeat(64) },
+    { path: '.ai/cezar/scripts/lib/json.sh', content: LIB_FILE, sha256: 'b'.repeat(64), calledBy: `.ai/cezar/scripts/${id}.sh` },
   ],
 })
 const TRIES: Record<string, unknown> = {
@@ -156,7 +157,7 @@ function api(request: DesignApiRequest): unknown {
   const id = match[1]!
   if (match[2] === 'script') {
     return id === 'audit'
-      ? { command: proposal().change!.prepare!.run, source: 'project', runsIn: 'project', cwd: '/home/sample/widget-kit', timeoutSec: 300, files: [] }
+      ? { command: proposal().change!.prepare!.run, source: 'project', runsIn: 'project', cwd: '/home/sample/widget-kit', timeoutSec: 300, env: {}, files: [], version: 'v-audit' }
       : fileScript(id)
   }
   return TRIES[id]

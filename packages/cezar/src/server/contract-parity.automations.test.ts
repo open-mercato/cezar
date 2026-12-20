@@ -15,6 +15,7 @@ import type {
   automationProposalDeleteResponseSchema,
   automationProposalPutResponseSchema,
   automationProposalResponseSchema,
+  automationProposalScriptResponseSchema,
   automationResponseSchema,
   automationRetryResponseSchema,
   automationRunResponseSchema,
@@ -90,6 +91,8 @@ describe('src/contract automation schemas match the routes exactly', () => {
   type TryPrepare200 = InferResponseType<typeof client.api.v1.automations.prepare.try.$post, 200>;
   // ---- conversion to script ----------------------------------------------------------------
   type GetProposal200 = InferResponseType<(typeof client.api.v1.automations)[':id']['proposal']['$get'], 200>;
+  type ProposalScript200 = InferResponseType<(typeof client.api.v1.automations)[':id']['proposal']['script']['$get'], 200>;
+  type ProposalTry200 = InferResponseType<(typeof client.api.v1.automations)[':id']['proposal']['try']['$post'], 200>;
   type PutProposal200 = InferResponseType<(typeof client.api.v1.automations)[':id']['proposal']['$put'], 200>;
   type DeleteProposal200 = InferResponseType<(typeof client.api.v1.automations)[':id']['proposal']['$delete'], 200>;
   type StartConvert201 = InferResponseType<(typeof client.api.v1.automations)[':id']['convert']['$post'], 201>;
@@ -132,6 +135,8 @@ describe('src/contract automation schemas match the routes exactly', () => {
     Assert<Exact<z.infer<typeof automationScriptFilesResponseSchema>, AutomationScript200>>,
     Assert<Exact<z.infer<typeof prepareTryResponseSchema>, TryPrepare200>>,
     Assert<Exact<z.infer<typeof automationProposalResponseSchema>, GetProposal200>>,
+    Assert<Exact<z.infer<typeof automationProposalScriptResponseSchema>, ProposalScript200>>,
+    Assert<Exact<z.infer<typeof prepareTryResponseSchema>, ProposalTry200>>,
     Assert<Exact<z.infer<typeof automationProposalPutResponseSchema>, PutProposal200>>,
     Assert<Exact<z.infer<typeof automationProposalDeleteResponseSchema>, DeleteProposal200>>,
     Assert<Exact<z.infer<typeof automationConvertStartResponseSchema>, StartConvert201>>,

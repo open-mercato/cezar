@@ -9,6 +9,7 @@ import {
   converterTokenEstimate,
   parseJobConversionId,
   jobConversionId,
+  unsafePrepareEnvName,
   type AutomationConversionProposal,
   type AutomationCostSummary,
   type AutomationConversionScriptFileStatus,
@@ -634,6 +635,10 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const body = c.req.valid('json');
       if (body.automationId !== id) {
         return c.json({ error: 'Proposal automationId does not match the route id.' }, 400);
+      }
+      const unsafeEnv = Object.keys(body.change?.prepare?.env ?? {}).find(unsafePrepareEnvName);
+      if (unsafeEnv) {
+        return c.json({ error: `A proposal's script may not set ${unsafeEnv}: it changes how the shell, a loader or git starts.` }, 400);
       }
       if (body.baseRevision !== automation.revision) {
         return c.json({ error: 'The routine changed since the converter started. Refresh the proposal.' }, 409);

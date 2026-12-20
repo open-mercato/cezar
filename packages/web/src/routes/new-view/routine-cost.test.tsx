@@ -2,7 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import type { AutomationProposalResponse } from '@open-mercato/cezar-api-client'
+import { PROPOSAL_SCRIPT_CHANGED, type AutomationProposalResponse } from '@open-mercato/cezar-api-client'
+import { ApiError } from '@/api/client'
 
 import * as routinesSource from './routines-source'
 import { RoutineConversionHint, RoutineCostSection, stepFromActivity } from './routine-cost'
@@ -556,9 +557,10 @@ describe('RoutineCostSection proposal script', () => {
   })
   const files = {
     command: 'bash scripts/gate.sh', source: 'branch' as const, branch: 'cez/sample', runsIn: 'checkout' as const, cwd: 'cez/sample', timeoutSec: 300,
+    env: { SAMPLE_LEVEL: 'high' }, version: 'v1',
     files: [
-      { path: 'scripts/gate.sh', content: Array.from({ length: 20 }, (_, i) => `echo line-${i + 1}`).join('\n') },
-      { path: 'scripts/lib.sh', content: 'helper() { :; }', calledBy: 'scripts/gate.sh' },
+      { path: 'scripts/gate.sh', content: Array.from({ length: 20 }, (_, i) => `echo line-${i + 1}`).join('\n'), sha256: 'a'.repeat(64) },
+      { path: 'scripts/lib.sh', content: 'helper() { :; }', sha256: 'b'.repeat(64), calledBy: 'scripts/gate.sh' },
     ],
   }
   const section = (sideEffects = false, canEditScripts = true) => wrap(
@@ -589,9 +591,10 @@ describe('RoutineCostSection proposal script', () => {
     const dialog = await screen.findByRole('dialog')
     expect(dialog.textContent).toContain('bash scripts/gate.sh')
     expect(dialog.textContent).toContain('A temporary checkout of cez/sample')
+    expect(dialog.textContent).toContain('SAMPLE_LEVEL=high')
     fireEvent.click(screen.getByRole('button', { name: 'Run script' }))
     await screen.findByText('The agent would start')
-    expect(tryIt).toHaveBeenCalledWith('proj-1', 'auto-1', false)
+    expect(tryIt).toHaveBeenCalledWith('proj-1', 'auto-1', { replay: false, version: 'v1' })
     expect(screen.getByText('The script printed 2 items.')).toBeTruthy()
     expect(screen.getByText(/"key": "a"/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Run again' }))
@@ -608,12 +611,29 @@ describe('RoutineCostSection proposal script', () => {
     expect((await screen.findByRole('dialog')).textContent).toContain('This script changes things.')
     fireEvent.click(screen.getByRole('button', { name: 'Run script' }))
     await screen.findByText('Nothing to do — the agent would not start')
-    expect(tryIt).toHaveBeenLastCalledWith('proj-1', 'auto-1', true)
+    expect(tryIt).toHaveBeenLastCalledWith('proj-1', 'auto-1', { replay: true, version: 'v1' })
     expect(screen.getByText(/An empty output means there is nothing to do/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Run again' }))
     await screen.findByText('Failed with exit code 4 — the agent would start')
     expect(screen.getByText('not signed in')).toBeTruthy()
     expect(screen.queryByText(/An empty output means there is nothing to do/)).toBeNull()
+  })
+
+  it('runs nothing once the script changed, and Reload reads it again before a new run', async () => {
+    const read = vi.spyOn(routinesSource, 'getProposalScript').mockResolvedValueOnce(files).mockResolvedValue({ ...files, version: 'v2' })
+    const tryIt = vi.spyOn(routinesSource, 'tryProposalScript')
+      .mockRejectedValueOnce(new ApiError(409, PROPOSAL_SCRIPT_CHANGED))
+      .mockResolvedValue({ verdict: 'nothing', agentStarts: false, exitCode: 0, timedOut: false, durationMs: 300, stdout: '', stderr: '' })
+    section()
+    fireEvent.click(await screen.findByRole('button', { name: 'Run script…' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Run script' }))
+    await screen.findByText('The script changed since you opened it.')
+    expect(screen.queryByRole('button', { name: 'Run again' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Reload script' }))
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    fireEvent.click(await screen.findByRole('button', { name: 'Run script' }))
+    await screen.findByText('Nothing to do — the agent would not start')
+    expect(tryIt).toHaveBeenLastCalledWith('proj-1', 'auto-1', { replay: false, version: 'v2' })
   })
 
   it('neither reads nor offers to run the script on a remote cockpit', () => {

@@ -1,10 +1,12 @@
 import { basename } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import {
   PREPARE_TIMEOUT_DEFAULT_SEC,
   automationProposalTryInputSchema,
   prepareTryInputSchema,
+  PROPOSAL_SCRIPT_CHANGED,
+  unsafePrepareEnvName,
   type AutomationProposalScriptResponse,
   type PrepareTryInput,
   type PrepareTryResponse,
@@ -128,25 +130,30 @@ export function prepareAutomationRoutes(
     const proposal = new AutomationConversionStore(project.automationStore.dataDir).getProposal(id);
     const prepare = proposal && proposal.choice !== 'trim' ? proposal.change?.prepare : undefined;
     if (!proposal || !prepare) return undefined;
-    const ownRef = prepare.cwd === 'worktree' ? await scriptBaseRef(project) : undefined;
-    const own = await commandScriptFiles(prepare.run, project.root, ownRef);
+    const ownRefName = prepare.cwd === 'worktree' ? await scriptBaseRef(project) : undefined;
+    const ownSha = ownRefName ? await resolveCommit(project.root, ownRefName) : undefined;
+    const own = await commandScriptFiles(prepare.run, project.root, ownSha ?? ownRefName);
     const timeoutSec = Math.min(prepare.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC, PREPARE_TRY_TIMEOUT_SEC);
+    const env = prepare.env ?? {};
     const branch = project.store.getRun(proposal.converterRunId)?.branch ?? proposal.scriptFiles?.[0]?.branch;
-    const sha = branch ? await resolveCommit(project.root, branch) : undefined;
-    const onBranch = sha ? await commandScriptFiles(prepare.run, project.root, sha) : [];
-    // A file the command names that only the converter's branch has: it has not landed yet.
-    if (sha && branch && onBranch.some(file => !file.calledBy && !own.some(mine => mine.path === file.path))) {
-      const response: AutomationProposalScriptResponse = {
-        command: prepare.run, source: 'branch', branch, runsIn: 'checkout', cwd: branch, timeoutSec, files: onBranch,
-      };
-      return { prepare, proposal, sha, response };
-    }
-    const response: AutomationProposalScriptResponse = {
-      command: prepare.run, source: 'project',
-      ...(ownRef ? { runsIn: 'checkout' as const, cwd: ownRef } : { runsIn: 'project' as const, cwd: project.root }),
-      timeoutSec, files: own,
-    };
-    return { prepare, proposal, sha: undefined, response };
+    const branchSha = branch ? await resolveCommit(project.root, branch) : undefined;
+    const onBranch = branchSha ? await commandScriptFiles(prepare.run, project.root, branchSha) : [];
+    // Any file the converter wrote that the routine's checkout lacks or holds differently: show and run the branch's.
+    const differs = onBranch.some(file => own.find(mine => mine.path === file.path)?.sha256 !== file.sha256);
+    const useBranch = Boolean(branchSha && branch && differs);
+    const sha = useBranch ? branchSha : ownSha;
+    const files = useBranch ? onBranch : own;
+    const version = createHash('sha256')
+      .update(JSON.stringify([proposal.createdAt, useBranch ? 'branch' : 'project', sha ?? null, prepare.run, env, files.map(file => [file.path, file.sha256])]))
+      .digest('hex');
+    const response: AutomationProposalScriptResponse = useBranch
+      ? { command: prepare.run, source: 'branch', branch: branch!, runsIn: 'checkout', cwd: branch!, timeoutSec, env, files, version }
+      : {
+          command: prepare.run, source: 'project',
+          ...(ownRefName ? { runsIn: 'checkout' as const, cwd: ownRefName } : { runsIn: 'project' as const, cwd: project.root }),
+          timeoutSec, env, files, version,
+        };
+    return { prepare, proposal, sha, response };
   };
   const NO_PROPOSAL_SCRIPT = 'This routine has no proposal with a script.';
 
@@ -186,6 +193,7 @@ export function prepareAutomationRoutes(
       if (fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: 'Try the script from the local cockpit or your terminal.' }, 409);
       const project = c.get('project');
       const id = c.req.param('id');
+      const { replay, version } = c.req.valid('json');
       let script: Awaited<ReturnType<typeof proposalScript>>;
       try {
         script = await proposalScript(project, id);
@@ -193,12 +201,16 @@ export function prepareAutomationRoutes(
         return c.json({ error: 'Could not read the files this script runs.' }, 409);
       }
       if (!script) return c.json({ error: NO_PROPOSAL_SCRIPT }, 404);
+      // Run only what the user read: the proposal, the place and every shown file as they were.
+      if (script.response.version !== version) return c.json({ error: PROPOSAL_SCRIPT_CHANGED }, 409);
+      const unsafe = Object.keys(script.prepare.env ?? {}).find(unsafePrepareEnvName);
+      if (unsafe) return c.json({ error: `The script may not set ${unsafe}: it changes how the shell or a loader starts.` }, 400);
       const definition = project.automationStore.get(id);
       const { sha } = script;
       const answer = await tryPrepare({
         project, prepare: script.prepare, definition,
         prompt: script.proposal.change?.prompt ?? definition?.task.prompt,
-        replay: c.req.valid('json').replay, requestUrl: c.req.url,
+        replay, requestUrl: c.req.url,
         ...(sha ? { place: () => preparePlace(project.root, project.automationStore.dataDir, 'worktree', async () => sha) } : {}),
       });
       return answer.status === 200 ? c.json(answer.body, 200) : c.json(answer.body, answer.status);

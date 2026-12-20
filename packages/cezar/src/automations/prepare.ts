@@ -459,6 +459,7 @@ export async function resolveCommit(root: string, ref: string): Promise<string |
 }
 
 const SHOWN_SCRIPT_FILES = 6;
+const SCRIPT_PATH_CANDIDATES = 64;
 
 /** Literal paths a shell file sources or runs (`. x`, `source x`, `bash x`, `sh x`), `$(dirname "$0")` resolved. */
 function calledPaths(content: string, path: string, root: string): string[] {
@@ -486,7 +487,7 @@ function calledPaths(content: string, path: string, root: string): string[] {
  * 2026-12-15-automation-prepare-scripts; the Cost card's script view). Read from `root`, or from
  * `ref` without a checkout. Paths that are missing are left out.
  */
-export async function commandScriptFiles(command: string, root: string, ref?: string): Promise<Array<{ path: string; content: string; truncated?: true; calledBy?: string }>> {
+export async function commandScriptFiles(command: string, root: string, ref?: string): Promise<Array<{ path: string; content: string; sha256: string; truncated?: true; calledBy?: string }>> {
   const read = async (paths: string[]): Promise<Map<string, Buffer>> => {
     if (ref !== undefined) return refFiles(root, ref, paths);
     const files = new Map<string, Buffer>();
@@ -496,19 +497,26 @@ export async function commandScriptFiles(command: string, root: string, ref?: st
     }
     return files;
   };
-  const rows: Array<{ path: string; content: string; truncated?: true; calledBy?: string }> = [];
+  const rows: Array<{ path: string; content: string; sha256: string; truncated?: true; calledBy?: string }> = [];
   const show = (path: string, bytes: Buffer, calledBy?: string) => rows.push({
-    path, content: bytes.subarray(0, FILE_SHOW_CAP).toString('utf8'),
+    path, content: bytes.subarray(0, FILE_SHOW_CAP).toString('utf8'), sha256: hash(bytes),
     ...(bytes.length > FILE_SHOW_CAP ? { truncated: true as const } : {}),
     ...(calledBy ? { calledBy } : {}),
   });
-  const named = await read(scriptPaths(command, root).slice(0, SHOWN_SCRIPT_FILES));
+  // Every candidate word is read first: `bash` or a flag before the script must not crowd it out.
+  const candidates = scriptPaths(command, root).slice(0, SCRIPT_PATH_CANDIDATES);
+  const found = await read(candidates);
+  const named = new Map(candidates.filter(path => found.has(path)).slice(0, SHOWN_SCRIPT_FILES).map(path => [path, found.get(path)!]));
   for (const [path, bytes] of named) show(path, bytes);
   for (const [path, bytes] of named) {
-    const called = calledPaths(bytes.subarray(0, FILE_SHOW_CAP).toString('utf8'), path, root).filter(p => !rows.some(row => row.path === p));
-    const more = await read([...new Set(called)].slice(0, SHOWN_SCRIPT_FILES - rows.length));
-    for (const [calledPath, calledBytes] of more) show(calledPath, calledBytes, path);
     if (rows.length >= SHOWN_SCRIPT_FILES) break;
+    const called = [...new Set(calledPaths(bytes.subarray(0, FILE_SHOW_CAP).toString('utf8'), path, root))]
+      .filter(p => !rows.some(row => row.path === p)).slice(0, SCRIPT_PATH_CANDIDATES);
+    const more = await read(called);
+    for (const calledPath of called) {
+      const calledBytes = more.get(calledPath);
+      if (calledBytes && rows.length < SHOWN_SCRIPT_FILES) show(calledPath, calledBytes, path);
+    }
   }
   return rows;
 }

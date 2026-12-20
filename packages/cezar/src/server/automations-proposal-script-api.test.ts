@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { AutomationConversionProposal } from '@open-mercato/cezar-contract';
+import { automationProposalScriptResponseSchema, prepareTryResponseSchema, PROPOSAL_SCRIPT_CHANGED, unsafePrepareEnvName, type AutomationConversionProposal } from '@open-mercato/cezar-contract';
 import { AutomationConversionStore } from '../automations/conversion-store.ts';
 import { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
+import { resolveCommit } from '../automations/prepare.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
@@ -62,7 +63,7 @@ describe('automation API — proposal script', () => {
   const post = (body: unknown, headers: Record<string, string> = {}): RequestInit => ({
     method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
   });
-  const withProposal = async (server: ReturnType<typeof app>) => {
+  const withProposal = async (server: ReturnType<typeof app>, change: Partial<AutomationConversionProposal> = {}) => {
     const created = await apiRequest(server, '/api/v1/automations', post({
       name: 'Sample routine', kind: 'schedule', schedule: { type: 'daily', hour: 4, minute: 0 },
       task: { prompt: 'Look at the sample items.' },
@@ -74,31 +75,39 @@ describe('automation API — proposal script', () => {
       scriptFiles: [{ path: SCRIPT, branch: 'cez/sample-converter' }],
       replay: [], estimate: { tokensPerOccurrenceNow: 10, tokensPerOccurrenceAfter: [1, 2], agentRunsPerWeekAfter: 1, confidence: 'low' },
       risks: [], sideEffects: false, converterRunId: 'sample-run', createdAt: new Date().toISOString(),
+      ...change,
     };
     new AutomationConversionStore(join(root, '.ai/cezar')).setProposal(proposal);
     return automation.id as string;
   };
+  // Every answer is checked against the contract, so the route can never send a wider or narrower shape.
+  const view = async (server: ReturnType<typeof app>, id: string) =>
+    automationProposalScriptResponseSchema.strict().parse(await (await apiRequest(server, `/api/v1/automations/${id}/proposal/script`)).json()) as any;
+  const tryIt = async (server: ReturnType<typeof app>, id: string, body: Record<string, unknown> = {}) =>
+    apiRequest(server, `/api/v1/automations/${id}/proposal/try`, post({ version: (await view(server, id)).version, ...body }));
+  const gateRun = (run: string, extra: Partial<NonNullable<AutomationConversionProposal['change']>['prepare']> = {}) =>
+    ({ change: { prepare: { run, output: 'json' as const, ...extra }, prompt: 'Handle:\n{{script.output}}' } });
 
   it('shows the files the command runs and sources, from the converter branch before they land', async () => {
     const server = app();
     const id = await withProposal(server);
     const res = await apiRequest(server, `/api/v1/automations/${id}/proposal/script`);
     expect(res.status).toBe(200);
-    const body = (await res.json()) as any;
+    const body = automationProposalScriptResponseSchema.strict().parse(await res.json());
     expect(body).toMatchObject({ source: 'branch', branch: 'cez/sample-converter', runsIn: 'checkout', command: `bash ${SCRIPT}` });
     expect(body.files.map((f: any) => [f.path, f.calledBy])).toEqual([
       [SCRIPT, undefined],
       ['.ai/cezar/scripts/lib/out.sh', SCRIPT],
     ]);
-    expect(body.files[0].content).toContain('say ');
+    expect(body.files[0]?.content).toContain('say ');
   });
 
   it('runs the proposal script once in a checkout of the converter branch, and starts nothing', async () => {
     const server = app();
     const id = await withProposal(server);
-    const res = await apiRequest(server, `/api/v1/automations/${id}/proposal/try`, post({}));
+    const res = await tryIt(server, id);
     expect(res.status).toBe(200);
-    const body = (await res.json()) as any;
+    const body = prepareTryResponseSchema.strict().parse(await res.json());
     expect(body).toMatchObject({ verdict: 'work', agentStarts: true, exitCode: 0 });
     expect(JSON.parse(body.stdout)).toEqual([{ key: 'one' }]);
     expect(body.prompt).toContain('Handle:');
@@ -118,12 +127,99 @@ describe('automation API — proposal script', () => {
   it('refuses a hosted cockpit, an agent run and a routine without a script proposal', async () => {
     const server = app();
     const id = await withProposal(server);
-    const byAgent = await apiRequest(server, `/api/v1/automations/${id}/proposal/try`, post({}, { 'x-cez-agent': 'task' }));
+    const byAgent = await apiRequest(server, `/api/v1/automations/${id}/proposal/try`, post({ version: 'any' }, { 'x-cez-agent': 'task' }));
     expect(byAgent.status).toBe(409);
     const none = await apiRequest(server, '/api/v1/automations/missing/proposal/script');
     expect(none.status).toBe(404);
     process.env.CEZ_REMOTE = '1';
     expect((await apiRequest(app(), `/api/v1/automations/${id}/proposal/script`)).status).toBe(409);
-    expect((await apiRequest(app(), `/api/v1/automations/${id}/proposal/try`, post({}))).status).toBe(409);
+    expect((await apiRequest(app(), `/api/v1/automations/${id}/proposal/try`, post({ version: 'any' }))).status).toBe(409);
+  });
+  it('passes CEZ_REPLAY=1 only when the try asks for it', async () => {
+    const server = app();
+    const id = await withProposal(server, { ...gateRun(`printf '[{"key":"%s"}]' "\${CEZ_REPLAY:-unset}"`), scriptFiles: undefined });
+    const quiet = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(quiet.stdout)).toEqual([{ key: 'unset' }]);
+    const replayed = (await (await tryIt(server, id, { replay: true })).json()) as any;
+    expect(JSON.parse(replayed.stdout)).toEqual([{ key: '1' }]);
+  });
+
+  it('uses the converter branch when a file it calls differs from the project, and runs that version', async () => {
+    const server = app();
+    const id = await withProposal(server);
+    // Both files are on main, but the helper there prints something else.
+    git('checkout', '-q', 'cez/sample-converter', '--', '.ai/cezar/scripts');
+    writeFileSync(join(root, '.ai/cezar/scripts/lib/out.sh'), 'say() { printf "%s\\n" "[]"; }\n');
+    const body = await view(server, id);
+    expect(body).toMatchObject({ source: 'branch', runsIn: 'checkout' });
+    expect(body.files.find((f: any) => f.path.endsWith('out.sh')).content).toContain('"$1"');
+    const ran = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(ran.stdout)).toEqual([{ key: 'one' }]);
+  });
+
+  it('finds the script past more than six other words in the command', async () => {
+    const server = app();
+    const id = await withProposal(server, gateRun(`cd . && true one two three four five six seven && bash ${SCRIPT}`));
+    const body = await view(server, id);
+    expect(body.files.map((f: any) => f.path)).toContain(SCRIPT);
+  });
+
+  it('refuses a try once the proposal or its files changed after they were shown', async () => {
+    const server = app();
+    const id = await withProposal(server);
+    const { version } = await view(server, id);
+    const store = new AutomationConversionStore(join(root, '.ai/cezar'));
+    store.setProposal({ ...store.getProposal(id)!, createdAt: new Date(Date.now() + 1_000).toISOString() });
+    const moved = await apiRequest(server, `/api/v1/automations/${id}/proposal/try`, post({ version }));
+    expect(moved.status).toBe(409);
+    expect(((await moved.json()) as any).error).toBe(PROPOSAL_SCRIPT_CHANGED);
+    const fresh = await view(server, id);
+    git('checkout', '-q', 'cez/sample-converter');
+    writeFileSync(join(root, SCRIPT), 'echo changed\n');
+    git('commit', '-qam', 'edit');
+    git('checkout', '-q', 'main');
+    expect((await apiRequest(server, `/api/v1/automations/${id}/proposal/try`, post({ version: fresh.version }))).status).toBe(409);
+    expect((await apiRequest(server, `/api/v1/automations/${id}/proposal/try`, post({}))).status).toBe(400);
+  });
+
+  it('refuses loader and shell-startup env names on the proposal and on a try', async () => {
+    const server = app();
+    const id = await withProposal(server, gateRun('echo []', { env: { BASH_ENV: '/tmp/x' } }));
+    const res = await tryIt(server, id);
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as any).error).toContain('BASH_ENV');
+    expect((await view(server, id)).env).toEqual({ BASH_ENV: '/tmp/x' });
+    const automation = (await (await apiRequest(server, `/api/v1/automations/${id}`)).json()) as any;
+    for (const name of ['PATH', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'GIT_SSH_COMMAND', 'NODE_OPTIONS']) {
+      const put = await apiRequest(server, `/api/v1/automations/${id}/proposal`, { ...post({
+        automationId: id, baseRevision: automation.automation?.revision ?? automation.revision, choice: 'gate', summary: 'A sample gate.',
+        change: { prepare: { run: 'echo []', output: 'json', env: { [name]: 'x' } } },
+        replay: [], estimate: { tokensPerOccurrenceNow: 10, tokensPerOccurrenceAfter: [1, 2], agentRunsPerWeekAfter: 1, confidence: 'low' },
+        risks: [], sideEffects: false,
+      }), method: 'PUT' });
+      expect(put.status, name).toBe(400);
+    }
+    expect(unsafePrepareEnvName('SAMPLE_LEVEL')).toBe(false);
+  });
+
+  it('reads and runs from the project when the converter branch is gone or its name is not a plain ref', async () => {
+    const server = app();
+    for (const branch of ['cez/gone', '--upload-pack=x', 'a b']) {
+      const id = await withProposal(server, { scriptFiles: [{ path: SCRIPT, branch }] });
+      const body = await view(server, id);
+      expect(body, branch).toMatchObject({ source: 'project', runsIn: 'project', files: [] });
+    }
+    expect(await resolveCommit(root, '--upload-pack=x')).toBeUndefined();
+    expect(await resolveCommit(root, 'main;true')).toBeUndefined();
+    expect(await resolveCommit(root, 'cez/gone')).toBeUndefined();
+    expect(await resolveCommit(root, 'cez/sample-converter')).toMatch(/^[a-f0-9]{40}$/);
+  });
+
+  it('shows an inline command with no files and runs it in the project', async () => {
+    const server = app();
+    const id = await withProposal(server, { ...gateRun('echo \'[{"key":"inline"}]\''), scriptFiles: undefined });
+    expect(await view(server, id)).toMatchObject({ source: 'project', runsIn: 'project', cwd: root, files: [] });
+    const ran = (await (await tryIt(server, id)).json()) as any;
+    expect(JSON.parse(ran.stdout)).toEqual([{ key: 'inline' }]);
   });
 });

@@ -471,8 +471,10 @@ function ProposalReview({
                       script={script.data}
                       sideEffects={proposal.sideEffects}
                       runs={scriptRuns.runs}
-                      onRun={scriptRuns.run}
+                      onRun={(replay) => scriptRuns.run({ replay, version: script.data!.version })}
                       running={scriptRuns.running}
+                      onReload={() => void script.refetch()}
+                      reloading={script.isFetching}
                     />
                   ) : null}
                 </>

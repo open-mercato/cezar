@@ -3,8 +3,9 @@ import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { toast } from '@/components/ui/toaster'
+import { ApiError } from '@/api/client'
 import { cn } from '@/lib/utils'
-import type { AutomationProposalScriptFile, AutomationProposalScriptResponse, PrepareTryResponse } from '@open-mercato/cezar-api-client'
+import { PROPOSAL_SCRIPT_CHANGED, type AutomationProposalScriptFile, type AutomationProposalScriptResponse, type PrepareTryResponse } from '@open-mercato/cezar-api-client'
 import { getProposalScript, routineKeys, tryProposalScript } from './routines-source'
 
 /** One run of a proposal's script from the Cost card, kept while the card is open. */
@@ -12,6 +13,8 @@ export interface ProposalScriptRun {
   at: string
   result?: PrepareTryResponse
   error?: string
+  /** Refused: the proposal or its files moved since the script was shown. */
+  stale?: true
 }
 
 const CODE_CLIP_LINES = 16
@@ -163,6 +166,8 @@ export function RunProposalScriptDialog({
   runs,
   onRun,
   running,
+  onReload,
+  reloading = false,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -171,12 +176,18 @@ export function RunProposalScriptDialog({
   runs: ProposalScriptRun[]
   onRun: (replay: boolean) => void
   running: boolean
+  /** Reads the script again after a try was refused because it changed. */
+  onReload: () => void
+  reloading?: boolean
 }) {
   const [replay, setReplay] = useState(true)
   const [picked, setPicked] = useState(0)
+  const [confirming, setConfirming] = useState(false)
   const current = runs[Math.min(picked, runs.length - 1)]
-  const showResult = !running && Boolean(current)
-  const run = () => { setPicked(0); onRun(sideEffects && replay) }
+  const showResult = !running && !confirming && Boolean(current)
+  const stale = showResult && current?.stale
+  const run = () => { setPicked(0); setConfirming(false); onRun(sideEffects && replay) }
+  const reload = () => { setConfirming(true); onReload() }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-slot="proposal-script-run" className="flex max-h-[90dvh] flex-col gap-3 sm:max-w-2xl">
@@ -185,7 +196,12 @@ export function RunProposalScriptDialog({
           <DialogDescription className="text-xs">Runs the script once, the way the routine would. No agent starts and nothing is applied.</DialogDescription>
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {running ? <RunningPane script={script} /> : showResult && current ? (
+          {running ? <RunningPane script={script} /> : stale ? (
+            <div data-slot="proposal-script-stale" role="alert" className="flex flex-col gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs">
+              <p className="font-medium">The script changed since you opened it.</p>
+              <p className="text-muted-foreground">Nothing ran. Reload it, read the new version, then run it.</p>
+            </div>
+          ) : showResult && current ? (
             <ResultPane run={current} command={script.command} />
           ) : (
             <ConfirmPane script={script} sideEffects={sideEffects} replay={replay} onReplay={setReplay} />
@@ -208,11 +224,15 @@ export function RunProposalScriptDialog({
           ) : null}
         </div>
         <DialogFooter className="gap-2 sm:items-center">
-          {showResult ? <span className="mr-auto text-xs text-soft-foreground max-sm:hidden">Runs again with the same command and folder.</span> : null}
+          {showResult && !stale ? <span className="mr-auto text-xs text-soft-foreground max-sm:hidden">Runs again with the same command and folder.</span> : null}
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>{showResult || running ? 'Close' : 'Cancel'}</Button>
-          <Button size="sm" data-slot="proposal-script-run-button" disabled={running} onClick={run}>
-            {running ? 'Running…' : showResult ? 'Run again' : 'Run script'}
-          </Button>
+          {stale ? (
+            <Button size="sm" data-slot="proposal-script-reload" disabled={reloading} onClick={reload}>{reloading ? 'Reloading…' : 'Reload script'}</Button>
+          ) : (
+            <Button size="sm" data-slot="proposal-script-run-button" disabled={running || reloading} onClick={run}>
+              {running ? 'Running…' : showResult ? 'Run again' : 'Run script'}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -235,6 +255,9 @@ function ConfirmPane({ script, sideEffects, replay, onReplay }: { script: Automa
         <span>
           The routine’s <code className="font-mono">CEZ_LAST_RUN_AT</code>, a scratch copy of <code className="font-mono">CEZ_STATE_DIR</code>
           {sideEffects && replay ? <>, <code className="font-mono">CEZ_REPLAY=1</code></> : null}
+          {Object.entries(script.env).map(([name, value]) => (
+            <code key={name} data-slot="proposal-script-env" className="block font-mono break-all">{name}={value}</code>
+          ))}
         </span>
         <span className="text-soft-foreground">Stops after</span>
         <span>{seconds(script.timeoutSec * 1000)}</span>
@@ -347,10 +370,14 @@ function OutputBlock({ title, text, danger = false }: { title?: string; text: st
 /** The runs and the mutation behind "Run script", held by the proposal card so a closed modal keeps them. */
 export function useProposalScriptRuns(projectId: string, automationId: string) {
   const [runs, setRuns] = useState<ProposalScriptRun[]>([])
+  const add = (run: Omit<ProposalScriptRun, 'at'>) => setRuns((prev) => [{ at: new Date().toISOString(), ...run }, ...prev].slice(0, 3))
   const mutation = useMutation({
-    mutationFn: (replay: boolean) => tryProposalScript(projectId, automationId, replay),
-    onSuccess: (result) => setRuns((prev) => [{ at: new Date().toISOString(), result }, ...prev].slice(0, 3)),
-    onError: (err) => setRuns((prev) => [{ at: new Date().toISOString(), error: err instanceof Error ? err.message : 'The script could not run.' }, ...prev].slice(0, 3)),
+    mutationFn: (input: { replay: boolean; version: string }) => tryProposalScript(projectId, automationId, input),
+    onSuccess: (result) => add({ result }),
+    onError: (err) => {
+      const message = err instanceof Error ? err.message : 'The script could not run.'
+      add(err instanceof ApiError && err.status === 409 && message === PROPOSAL_SCRIPT_CHANGED ? { error: message, stale: true } : { error: message })
+    },
   })
-  return { runs, run: (replay: boolean) => mutation.mutate(replay), running: mutation.isPending }
+  return { runs, run: (input: { replay: boolean; version: string }) => mutation.mutate(input), running: mutation.isPending }
 }

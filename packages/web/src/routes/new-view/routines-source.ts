@@ -245,10 +245,10 @@ export async function getProposalScript(projectId: string, automationId: string)
   )
 }
 
-/** Runs a proposal's script once; no agent starts. */
-export async function tryProposalScript(projectId: string, automationId: string, replay: boolean): Promise<PrepareTryResponse> {
+/** Runs a proposal's script once, pinned to the `version` the user read; no agent starts. */
+export async function tryProposalScript(projectId: string, automationId: string, input: { replay: boolean; version: string }): Promise<PrepareTryResponse> {
   return unwrap(
-    await cez.api.v1.p[':projectId'].automations[':id'].proposal.try.$post({ param: { projectId, id: automationId }, json: replay ? { replay } : {} }),
+    await cez.api.v1.p[':projectId'].automations[':id'].proposal.try.$post({ param: { projectId, id: automationId }, json: { version: input.version, ...(input.replay ? { replay: true } : {}) } }),
     '/automations/:id/proposal/try',
   )
 }
