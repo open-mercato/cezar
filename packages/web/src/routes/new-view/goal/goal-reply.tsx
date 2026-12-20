@@ -192,8 +192,6 @@ export function selectGoalMerges(tasks: readonly GoalTask[], workspaceMessages: 
   return [...byId.values()]
 }
 
-type SplitAction = Action & { action: Extract<Action['action'], { type: 'split' }> }
-export const isSplitDecision = (message: ManagerMessage): message is SplitAction => message.kind === 'action' && message.action.type === 'split'
 
 const MERGE_OUTCOME: Partial<Record<Action['status'], string>> = { rejected: 'You chose not to merge', running: 'Merging' }
 

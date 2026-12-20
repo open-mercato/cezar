@@ -204,16 +204,6 @@ export function goalTaskEarlierPrs(
     }));
 }
 
-/** Top-level legacy tasks may have a marker in place of a saved PR URL. Children inherit instead. */
-export function goalItemRunPrs(run: RunRecord, source?: GoalProjectPrs, runs?: ReadonlyMap<string, RunRecord>): GoalRunPr[] {
-  const owned = ownedGoalPrs(run, source, runs);
-  if (
-    verifiedBranchPrs(run, source) || owned.some((pr) => pr.status !== 'closed') ||
-    run.dispatch?.parentRunId || run.readOnly || run.prHead || /review/i.test(run.workflow)
-  ) return owned;
-  return storedPrs(run, source, false).sort((a, b) => prRank(a) - prRank(b));
-}
-
 /** A stale end stamp cannot settle a wait on the run's active PR. */
 export function goalRunTaskState(run: RunRecord, pr: GoalRunPr | undefined) {
   if (!pr || !run.prEnded || (run.prEnded.number === pr.number && (!pr.status || run.prEnded.state === pr.status))) {

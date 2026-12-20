@@ -10,7 +10,6 @@ import {
   type CreateAutomationInput,
   type PrepareInput,
   type Runner,
-  type ScheduleEvery,
 } from '@open-mercato/cezar-api-client'
 
 import type { CliDefinition } from '@/lib/automation-cli'
@@ -454,5 +453,3 @@ export function needsChangedLabels(events: readonly AutomationEvent[]): boolean 
   return events.some(event => event === 'issue.labeled' || event === 'issue.unlabeled' || event === 'pull_request.labeled' || event === 'pull_request.unlabeled')
 }
 
-export const isScheduleEvery = (value: number): value is ScheduleEvery =>
-  [1, 2, 3, 4, 6, 8, 12].includes(value)

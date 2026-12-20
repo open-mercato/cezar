@@ -104,7 +104,6 @@ export const MERGE_PROPOSAL_OPTIONS: ReadonlyArray<{ value: Exclude<MergeProposa
 ]
 export const mergeModeOf = (mode: MergeProposalsMode | undefined): Exclude<MergeProposalsMode, 'chip'> =>
   mode === undefined || mode === 'chip' ? 'card' : mode
-export const proposesMerges = (mode: MergeProposalsMode | undefined) => mode !== 'off'
 
 /** Calm two-column block matching the prototype's `.sblock`. */
 export function SettingsBlock({
