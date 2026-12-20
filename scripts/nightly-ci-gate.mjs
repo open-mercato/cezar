@@ -17,9 +17,32 @@ export const DEFAULT_MAX_WAIT_MS = 15 * 60 * 1000;
 export const DEFAULT_POLL_INTERVAL_MS = 30 * 1000;
 export const DEFAULT_NO_RUN_GRACE_MS = 60 * 1000;
 export const DEFAULT_API_BASE = 'https://api.github.com';
+export const DEFAULT_SERVER_URL = 'https://github.com';
 
 const TRANSIENT_STATUSES = new Set([429, 500, 502, 503, 504]);
 const MAX_CONSECUTIVE_TRANSIENT_ERRORS = 3;
+const SAFE_TOKEN_RE = /^[a-z_]+$/;
+const SAFE_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+
+/**
+ * Validates a workflow status/conclusion token against `/^[a-z_]+$/` so untrusted
+ * HTTP response strings never flow raw into `$GITHUB_OUTPUT`.
+ */
+export function sanitizeConclusion(value, fallback = 'unknown') {
+  return typeof value === 'string' && SAFE_TOKEN_RE.test(value) ? value : fallback;
+}
+
+/**
+ * Builds a workflow run URL from the repository slug and numeric run id instead of
+ * trusting the API response's `html_url` string.
+ */
+export function buildRunUrl({ repo, runId, serverUrl = DEFAULT_SERVER_URL }) {
+  const numericId = typeof runId === 'number' ? runId : Number(runId);
+  if (!Number.isSafeInteger(numericId) || numericId <= 0) return '';
+  if (typeof repo !== 'string' || !SAFE_REPO_RE.test(repo)) return '';
+  if (repo.split('/').some((segment) => segment === '.' || segment === '..')) return '';
+  return `${serverUrl.replace(/\/$/, '')}/${repo}/actions/runs/${numericId}`;
+}
 
 /**
  * Classifies the workflow runs for one `(sha, branch)` push.
@@ -105,6 +128,7 @@ export async function waitForGreenMainCi({
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   noRunGraceMs = DEFAULT_NO_RUN_GRACE_MS,
   apiBase = DEFAULT_API_BASE,
+  serverUrl = DEFAULT_SERVER_URL,
   fetchImpl = fetch,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now = () => Date.now(),
@@ -135,23 +159,31 @@ export async function waitForGreenMainCi({
     const shortSha = sha.slice(0, 12);
 
     if (verdict.state === 'passed') {
-      log(`CI (${workflow}) passed for ${branch} at ${shortSha}: ${verdict.run.html_url ?? verdict.run.id}`);
+      const runUrl = buildRunUrl({ repo, runId: verdict.run.id, serverUrl });
+      const conclusion = sanitizeConclusion(verdict.run.conclusion, 'success');
+      log(`CI (${workflow}) passed for ${branch} at ${shortSha}: ${runUrl || verdict.run.id}`);
       return {
         ok: true,
         reason: 'passed',
-        conclusion: verdict.run.conclusion ?? 'success',
-        runUrl: verdict.run.html_url ?? '',
+        conclusion,
+        runUrl,
       };
     }
 
     if (verdict.state === 'failed') {
-      const conclusion = verdict.run.conclusion ?? 'failure';
-      log(`CI (${workflow}) for ${branch} at ${shortSha} finished with "${conclusion}": ${verdict.run.html_url ?? verdict.run.id}`);
+      const runUrl = buildRunUrl({ repo, runId: verdict.run.id, serverUrl });
+      const conclusion = sanitizeConclusion(verdict.run.conclusion, 'failure');
+      const reason = conclusion === 'cancelled' ? 'superseded' : 'failed';
+      log(
+        reason === 'superseded'
+          ? `CI (${workflow}) for ${branch} at ${shortSha} was cancelled (superseded): ${runUrl || verdict.run.id}`
+          : `CI (${workflow}) for ${branch} at ${shortSha} finished with "${conclusion}": ${runUrl || verdict.run.id}`,
+      );
       return {
         ok: false,
-        reason: 'failed',
+        reason,
         conclusion,
-        runUrl: verdict.run.html_url ?? '',
+        runUrl,
       };
     }
 
@@ -175,33 +207,40 @@ export async function waitForGreenMainCi({
     }
 
     // verdict.state === 'pending'
+    const pendingStatus = sanitizeConclusion(verdict.run.status, 'in_progress');
+    const pendingRunUrl = buildRunUrl({ repo, runId: verdict.run.id, serverUrl });
     if (elapsedMs >= maxWaitMs) {
       log(
-        `CI (${workflow}) for ${branch} at ${shortSha} is still "${verdict.run.status}" after ${Math.round(elapsedMs / 1000)}s: ${verdict.run.html_url ?? verdict.run.id}`,
+        `CI (${workflow}) for ${branch} at ${shortSha} is still "${pendingStatus}" after ${Math.round(elapsedMs / 1000)}s: ${pendingRunUrl || verdict.run.id}`,
       );
       return {
         ok: false,
         reason: 'timed_out',
-        conclusion: verdict.run.status ?? 'in_progress',
-        runUrl: verdict.run.html_url ?? '',
+        conclusion: pendingStatus,
+        runUrl: pendingRunUrl,
       };
     }
 
     const waitMs = Math.min(pollIntervalMs, Math.max(0, maxWaitMs - elapsedMs));
     log(
-      `CI (${workflow}) for ${branch} at ${shortSha} is "${verdict.run.status}"; polling again in ${Math.ceil(waitMs / 1000)}s...`,
+      `CI (${workflow}) for ${branch} at ${shortSha} is "${pendingStatus}"; polling again in ${Math.ceil(waitMs / 1000)}s...`,
     );
     await sleep(waitMs);
   }
 }
 
+const SAFE_RUN_URL_RE = /^https?:\/\/[A-Za-z0-9.-]+(?::\d+)?\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/actions\/runs\/\d+$/;
+
 export function formatGithubOutput(result) {
-  const safe = (value) => String(value ?? '').replace(/[\r\n]+/g, ' ');
+  const ok = result.ok ? 'true' : 'false';
+  const reason = sanitizeConclusion(result.reason, 'unknown');
+  const conclusion = result.conclusion === '' ? '' : sanitizeConclusion(result.conclusion, 'unknown');
+  const runUrl = typeof result.runUrl === 'string' && SAFE_RUN_URL_RE.test(result.runUrl) ? result.runUrl : '';
   return [
-    `ok=${result.ok ? 'true' : 'false'}`,
-    `reason=${safe(result.reason)}`,
-    `conclusion=${safe(result.conclusion)}`,
-    `run_url=${safe(result.runUrl)}`,
+    `ok=${ok}`,
+    `reason=${reason}`,
+    `conclusion=${conclusion}`,
+    `run_url=${runUrl}`,
   ].join('\n') + '\n';
 }
 
@@ -232,6 +271,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     pollIntervalMs: parseSecondsEnv('CI_POLL_INTERVAL_SECONDS', DEFAULT_POLL_INTERVAL_MS),
     noRunGraceMs: parseSecondsEnv('CI_NO_RUN_GRACE_SECONDS', DEFAULT_NO_RUN_GRACE_MS),
     apiBase: process.env.GITHUB_API_URL || DEFAULT_API_BASE,
+    serverUrl: process.env.GITHUB_SERVER_URL || DEFAULT_SERVER_URL,
   });
   if (process.env.GITHUB_OUTPUT) {
     appendFileSync(process.env.GITHUB_OUTPUT, formatGithubOutput(result), 'utf8');

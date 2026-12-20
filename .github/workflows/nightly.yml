@@ -154,6 +154,9 @@ jobs:
               echo "## 🌙 Nightly skipped"
               echo ""
               case "$CI_REASON" in
+                superseded)
+                  echo "CI (\`ci.yml\`) for \`main\` at \`$SHORT_SHA\` was cancelled (superseded by a newer push to \`main\`) — skipping this run."
+                  ;;
                 failed)
                   echo "CI (\`ci.yml\`) for \`main\` at \`$SHORT_SHA\` finished with \`$CI_CONCLUSION\` — refusing to publish."
                   ;;

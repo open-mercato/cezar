@@ -1,14 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const root = new URL('../../../../', import.meta.url);
-const { evaluateWorkflowRuns, formatGithubOutput, waitForGreenMainCi } = (await import(
+const { buildRunUrl, evaluateWorkflowRuns, formatGithubOutput, sanitizeConclusion, waitForGreenMainCi } = (await import(
   new URL('scripts/nightly-ci-gate.mjs', root).href
 )) as {
+  buildRunUrl: (opts: { repo: string; runId: unknown; serverUrl?: string }) => string;
   evaluateWorkflowRuns: (
     runs: Array<Record<string, unknown>>,
     opts: { sha: string; branch?: string },
   ) => { state: string; run?: Record<string, unknown> };
   formatGithubOutput: (result: { ok: boolean; reason: string; conclusion: string; runUrl: string }) => string;
+  sanitizeConclusion: (value: unknown, fallback?: string) => string;
   waitForGreenMainCi: (opts: Record<string, unknown>) => Promise<{
     ok: boolean;
     reason: string;
@@ -161,6 +163,64 @@ describe('waitForGreenMainCi', () => {
     expect(sleep).not.toHaveBeenCalled();
   });
 
+  it('reports a cancelled run as reason=superseded without publishing', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      jsonResponse({ workflow_runs: [makeRun({ conclusion: 'cancelled' })] }),
+    );
+    const sleep = vi.fn();
+
+    const result = await waitForGreenMainCi({
+      repo: 'open-mercato/cezar',
+      sha: SHA,
+      token: 'tok',
+      fetchImpl,
+      sleep,
+      log: () => {},
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      reason: 'superseded',
+      conclusion: 'cancelled',
+      runUrl: 'https://github.com/open-mercato/cezar/actions/runs/50660443082',
+    });
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('builds runUrl from the numeric id (ignoring html_url) and validates conclusion tokens', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      jsonResponse({
+        workflow_runs: [
+          makeRun({
+            id: 987654321,
+            conclusion: 'bad\nvalue',
+            html_url: 'https://evil.example/injected\nok=true',
+          }),
+        ],
+      }),
+    );
+
+    const result = await waitForGreenMainCi({
+      repo: 'open-mercato/cezar',
+      sha: SHA,
+      token: 'tok',
+      fetchImpl,
+      sleep: vi.fn(),
+      log: () => {},
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      reason: 'failed',
+      conclusion: 'failure',
+      runUrl: 'https://github.com/open-mercato/cezar/actions/runs/987654321',
+    });
+    expect(sanitizeConclusion('timed_out')).toBe('timed_out');
+    expect(sanitizeConclusion('BAD-TOKEN', 'unknown')).toBe('unknown');
+    expect(buildRunUrl({ repo: 'open-mercato/cezar', runId: 'not-a-number' })).toBe('');
+    expect(buildRunUrl({ repo: '../escape', runId: 123 })).toBe('');
+  });
+
   it('returns ok=false with reason=timed_out when CI stays pending past maxWaitMs', async () => {
     let clock = 0;
     const fetchImpl = vi.fn().mockResolvedValue(
@@ -249,7 +309,7 @@ describe('waitForGreenMainCi', () => {
     ).rejects.toThrow(/GitHub API 403/);
   });
 
-  it('formats GITHUB_OUTPUT lines cleanly', () => {
+  it('formats GITHUB_OUTPUT lines cleanly and rejects untrusted values', () => {
     expect(
       formatGithubOutput({
         ok: true,
@@ -260,5 +320,13 @@ describe('waitForGreenMainCi', () => {
     ).toBe(
       'ok=true\nreason=passed\nconclusion=success\nrun_url=https://github.com/open-mercato/cezar/actions/runs/50660443082\n',
     );
+    expect(
+      formatGithubOutput({
+        ok: false,
+        reason: 'bad\nreason',
+        conclusion: 'BAD!',
+        runUrl: 'https://evil.example/not-a-run',
+      }),
+    ).toBe('ok=false\nreason=unknown\nconclusion=unknown\nrun_url=\n');
   });
 });
