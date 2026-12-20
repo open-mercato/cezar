@@ -13,6 +13,7 @@ import {
   type AutomationCostSummary,
   type AutomationConversionScriptFileStatus,
   type AutomationProposalResponse,
+  type AutomationConverterStartNowResponse,
 } from '@open-mercato/cezar-contract';
 import { isCredentialName } from '../core/secret-redaction.ts';
 import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
@@ -55,6 +56,13 @@ export interface AutomationConversionRouteDeps {
      *  an automation's are looked up. */
     job?: { managerId: string; goalId?: string },
   ) => Promise<{ runId: string; branch?: string }>;
+  /** Puts a queued converter that never started back through the workspace routing; false when it moved on. */
+  rerouteConverterRun?: (
+    project: ProjectContext,
+    automation: AutomationDefinition,
+    runId: string,
+    job?: { managerId: string; goalId?: string },
+  ) => Promise<boolean>;
   onAutomationChanged: (project: ProjectContext, automationId: string, revision: number) => void;
   otherProject?: (projectId: string) => Promise<ProjectContext | undefined>;
   resumeManagerJob?: (managerId: string, jobId: string) => Promise<void>;
@@ -351,6 +359,18 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
     deps.onAutomationChanged(project, automation.id, updated.revision);
     return updated;
   };
+  /** Converter runs already re-routed on read, so a poll does not route them again. */
+  const rerouted = new Set<string>();
+  /** A converter queued before it ran on the workspace's accounts (one pinned account, no fallback list)
+   *  moves onto them the first time the card reads it. */
+  const rerouteStaleConverter = (project: ProjectContext, automation: AutomationDefinition, run: RunRecord | undefined, job?: { managerId: string; goalId?: string }) => {
+    if (!run || run.status !== 'queued' || !deps.rerouteConverterRun) return;
+    if ((run.fallbackPolicy as { source?: string } | undefined)?.source === 'manager' || rerouted.has(run.id)) return;
+    rerouted.add(run.id);
+    void deps.rerouteConverterRun(project, automation, run.id, job)
+      .then((moved) => { if (moved) deps.onAutomationChanged(project, automation.id, automation.revision); })
+      .catch(() => undefined);
+  };
   return new Hono<{ Variables: { project: ProjectContext } }>()
     .get('/automations/:id/proposal', async (c) => {
       const project = c.get('project');
@@ -414,6 +434,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
             ...(run?.runner ? { runner: run.runner } : {}),
             ...(run?.model ? { model: run.model } : {}),
           };
+          rerouteStaleConverter(project, automation, run, subject.kind === 'job' ? { managerId: subject.job.managerId, ...(subject.job.goalId ? { goalId: subject.job.goalId } : {}) } : undefined);
         }
       }
 
@@ -580,6 +601,27 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       });
       deps.onAutomationChanged(project, id, automation.revision);
       return c.json({ runId: started.runId, projectId: project.id, ...(started.branch ? { branch: started.branch } : {}) }, 201);
+    })
+
+    // Start now (or on another listed account) for a queued converter: re-routed onto whichever account
+    // has capacity now, then past the parallel-task cap. Refused only when every listed account is held.
+    .post('/automations/:id/convert/start-now', async (c) => {
+      const project = c.get('project');
+      const id = c.req.param('id');
+      const subject = await subjectOf(project, id);
+      if ('refused' in subject) return c.json({ error: subject.refused }, subject.status);
+      const active = new AutomationConversionStore(project.automationStore.dataDir).getActiveConverter(id);
+      const run = active ? project.store.getRun(active.runId) : undefined;
+      if (!active || !run || run.status !== 'queued') return c.json({ error: 'The converter task is not waiting in the queue.' }, 409);
+      await deps.rerouteConverterRun?.(project, subject.automation, run.id,
+        subject.kind === 'job' ? { managerId: subject.job.managerId, ...(subject.job.goalId ? { goalId: subject.job.goalId } : {}) } : undefined)
+        .catch(() => false);
+      const outcome = await project.manager.startNow(run.id);
+      if (outcome === 'not-queued') return c.json({ error: 'The converter task is not waiting in the queue.' }, 409);
+      if (outcome === 'held') return c.json({ error: 'Every account it may use is out of limits. It starts on the first one that resets.' }, 409);
+      deps.onAutomationChanged(project, id, subject.automation.revision);
+      const body: AutomationConverterStartNowResponse = { started: true };
+      return c.json(body, 200);
     })
 
     .put('/automations/:id/proposal', jsonZodValidator(automationConversionProposalInputSchema), async (c) => {

@@ -3,7 +3,9 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 
 import { goalQueryKeys } from '@/api/goals'
+import { cancelProjectRun } from '@/api/client'
 import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
 import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
@@ -36,6 +38,7 @@ import {
   revertAutomationConversion,
   routineKeys,
   startAutomationConvert,
+  startConverterNow,
   tryPrepareReplay,
   type Routine,
 } from './routines-source'
@@ -741,8 +744,11 @@ export function stepFromActivity(recent: readonly { text: string }[] | undefined
 }
 
 /** The converter at work (prototype `analysing`): its reported step, highlighted in the list. */
-function ConverterProgress({ title, automationId, analysing, estimate, activity }: {
+function ConverterProgress({ title, automationId, hostProjectId, analysing, estimate, activity, onChanged }: {
   title: string
+  /** Where the routine's Cost routes answer (a job's host project). */
+  hostProjectId?: string
+  onChanged?: () => void
   /** The id the converter reports progress under (`automation progress <id> <n>`). */
   automationId: string
   analysing: NonNullable<AutomationProposalResponse['analysing']>
@@ -777,6 +783,9 @@ function ConverterProgress({ title, automationId, analysing, estimate, activity 
         <p data-slot="routine-cost-queued" title={converterWaitLabel(analysing.queueWaitReason)} className="text-xs text-warning">
           {reported ? 'Waiting to continue' : 'Not started yet'} · {converterWaitLabel(analysing.queueWaitReason) ?? 'the queue has not reached it'}
         </p>
+      ) : null}
+      {queued && hostProjectId ? (
+        <QueuedConverterActions projectId={hostProjectId} automationId={automationId} analysing={analysing} onChanged={onChanged} />
       ) : null}
       <div className="h-1 w-full overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Converter progress" aria-valuemin={0} aria-valuemax={AUTOMATION_CONVERTER_STEPS.length} aria-valuenow={Math.max(0, doneBefore - 1)}>
         {/* A light band sweeps the filled part while the converter works (none with reduced motion). */}
@@ -823,6 +832,61 @@ function ConverterProgress({ title, automationId, analysing, estimate, activity 
         ) : null}
         {' '}· one-time cost ≈ {formatTokensK(estimate)} tokens
       </p>
+    </div>
+  )
+}
+
+/** A queued converter is never a dead end: Start now moves it to a listed account with capacity (and past the
+ *  parallel-task cap); stopping it and the account settings sit one step away. */
+function QueuedConverterActions({ projectId, automationId, analysing, onChanged }: {
+  projectId: string
+  automationId: string
+  analysing: NonNullable<AutomationProposalResponse['analysing']>
+  onChanged?: () => void
+}) {
+  const startNow = useMutation({
+    mutationFn: () => startConverterNow(projectId, automationId),
+    onSuccess: () => onChanged?.(),
+    onError: (err) => toast(err instanceof Error ? err.message : 'Could not start the converter', { tone: 'danger' }),
+  })
+  const stop = useMutation({
+    mutationFn: () => cancelProjectRun(analysing.projectId, analysing.runId),
+    onSuccess: () => onChanged?.(),
+    onError: (err) => toast(err instanceof Error ? err.message : 'Could not stop the converter', { tone: 'danger' }),
+  })
+  return (
+    <div data-slot="routine-cost-queued-actions" className="flex items-center gap-2">
+      <Button
+        size="sm"
+        variant="outline"
+        data-slot="routine-cost-start-now"
+        title="Start now on an account with capacity, over the parallel-task limit"
+        // Stays disabled after success until the run leaves `queued` (a re-click would 409).
+        disabled={startNow.isPending || startNow.isSuccess || stop.isPending}
+        onClick={() => startNow.mutate()}
+      >
+        Start now
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            data-slot="routine-cost-queued-more"
+            aria-label="More converter actions"
+            className="rounded-sm px-1.5 text-xs text-soft-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+          >
+            More
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start">
+          <DropdownMenuItem asChild>
+            <Link to="/settings/global/accounts" data-slot="routine-cost-accounts">Agent accounts</Link>
+          </DropdownMenuItem>
+          <DropdownMenuItem data-slot="routine-cost-stop" disabled={stop.isPending} onSelect={() => stop.mutate()}>
+            Stop the converter
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   )
 }
@@ -1024,7 +1088,7 @@ export function RoutineCostSection({
 
   let body: ReactNode
   if (analysing) {
-    body = <ConverterProgress title={routine.title} automationId={target?.automationId ?? ''} analysing={analysing} estimate={data.converterEstimate} activity={activity} />
+    body = <ConverterProgress title={routine.title} automationId={target?.automationId ?? ''} hostProjectId={target.projectId} analysing={analysing} estimate={data.converterEstimate} activity={activity} onChanged={invalidate} />
   } else if (proposal && unlanded.length) {
     const file = unlanded[0]!
     body = (

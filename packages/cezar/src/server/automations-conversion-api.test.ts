@@ -813,14 +813,59 @@ describe('automation API — conversion to script', () => {
       expect(inputs[0]!.managerAgent.managerId).toBe('owner');
     });
 
-    it('keeps the routine’s own agent when no workspace connects the project', async () => {
+    it('runs on another workspace’s accounts when none connects the project, never one pinned account', async () => {
       const { inputs, server } = harness();
       new ManagerStore(() => {}).mutate(() => [workspace('elsewhere', 'codex', 'gpt-5.2', ['another-project'])] as unknown as Manager[]);
       seedAccount();
       const created = await create(server, { ...baseSchedule, task: { ...baseSchedule.task, runner: 'claude', agentProfile: 'sample-account' } });
       await convert(server, created.id);
-      expect(inputs[0]).toMatchObject({ runner: 'claude', model: 'claude-sonnet-4-5', agentProfile: 'sample-account' });
-      expect(inputs[0]!.managerAgent).toBeUndefined();
+      expect(inputs[0]).toMatchObject({ runner: 'codex', model: 'gpt-5.2' });
+      expect(inputs[0]!.managerAgent.managerId).toBe('elsewhere');
+    });
+
+    it('re-routes a converter queued on one pinned account the first time the card reads it', async () => {
+      const reroutes: Array<{ runId: string; input: Record<string, any> }> = [];
+      const fakeManager = {
+        startRun: () => store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [] }),
+        rerouteQueued: (runId: string, input: Record<string, any>) => { reroutes.push({ runId, input }); return true; },
+      } as unknown as RunManager;
+      const server = createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle });
+      const created = await create(server);
+      // Queued before the converter ran on workspace accounts: one account, no list to fall back on.
+      const stale = store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [], runner: 'claude', agentProfile: 'sample-account' } as never);
+      store.updateRun(stale.id, { status: 'queued' });
+      new AutomationConversionStore(join(root, '.ai', 'cezar')).setActiveConverter(created.id, { runId: stale.id, projectId: 'default', startedAt: iso() });
+      new ManagerStore(() => {}).mutate(() => [workspace('first', 'codex', 'gpt-5.2')] as unknown as Manager[]);
+      await apiRequest(server, `/api/v1/automations/${created.id}/proposal`);
+      await apiRequest(server, `/api/v1/automations/${created.id}/proposal`);
+      await vi.waitFor(() => expect(reroutes).toHaveLength(1));
+      expect(reroutes[0]!.runId).toBe(stale.id);
+      expect(reroutes[0]!.input).toMatchObject({ runner: 'codex', model: 'gpt-5.2' });
+      expect(reroutes[0]!.input.managerAgent.managerId).toBe('first');
+    });
+
+    it('starts a queued converter now on a listed account, and refuses when every account is held', async () => {
+      const reroutes: string[] = [];
+      let outcome: 'started' | 'held' = 'started';
+      const fakeManager = {
+        startRun: () => store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [] }),
+        rerouteQueued: (runId: string) => { reroutes.push(runId); return true; },
+        startNow: async () => outcome,
+      } as unknown as RunManager;
+      const server = createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle });
+      const created = await create(server);
+      const queued = store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [] });
+      store.updateRun(queued.id, { status: 'queued' });
+      new AutomationConversionStore(join(root, '.ai', 'cezar')).setActiveConverter(created.id, { runId: queued.id, projectId: 'default', startedAt: iso() });
+      new ManagerStore(() => {}).mutate(() => [workspace('first', 'codex', 'gpt-5.2')] as unknown as Manager[]);
+      const started = await apiRequest(server, `/api/v1/automations/${created.id}/convert/start-now`, { method: 'POST' });
+      expect(started.status).toBe(200);
+      expect(await started.json()).toEqual({ started: true });
+      expect(reroutes).toContain(queued.id);
+      outcome = 'held';
+      expect((await apiRequest(server, `/api/v1/automations/${created.id}/convert/start-now`, { method: 'POST' })).status).toBe(409);
+      store.updateRun(queued.id, { status: 'running' });
+      expect((await apiRequest(server, `/api/v1/automations/${created.id}/convert/start-now`, { method: 'POST' })).status).toBe(409);
     });
 
     it('keeps the routine’s own agent when managers are off', async () => {

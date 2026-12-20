@@ -104,7 +104,8 @@ expression and may repeat (≤16), `--tz <zone>` pins `add --cron/--at` and `man
 expression, an unknown flag, or a list that runs more often than every 5 minutes or never). An `add --cron` shape the old flag refused (exit 2) is now accepted.
 
 - Automation-to-script conversion (additive): `GET/PUT/DELETE /api/v1/automations/:id/proposal`,
-  `POST /api/v1/automations/:id/convert`, `POST /api/v1/automations/:id/proposal/apply`,
+  `POST /api/v1/automations/:id/convert`, `POST /api/v1/automations/:id/convert/start-now` (a queued
+  converter re-routed onto a listed account with capacity and started), `POST /api/v1/automations/:id/proposal/apply`,
   `POST /api/v1/automations/:id/revert`, `POST /api/v1/automations/:id/conversion/dismiss-suggestion`,
   and `POST /api/v1/automations/:id/proposal/progress` (the converter's live step, 1–6, and the only
   write besides `PUT …/proposal` a converter run may make), plus their `/api/v1/p/:projectId` aliases.

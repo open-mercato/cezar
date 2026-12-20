@@ -273,6 +273,10 @@ export const automationProposalResponseSchema = z.object({
 });
 export type AutomationProposalResponse = z.infer<typeof automationProposalResponseSchema>;
 
+/** `POST /automations/:id/convert/start-now`: a queued converter re-routed and started. */
+export const automationConverterStartNowResponseSchema = z.object({ started: z.literal(true) });
+export type AutomationConverterStartNowResponse = z.infer<typeof automationConverterStartNowResponseSchema>;
+
 export const automationConversionProgressInputSchema = z.object({
   step: z.number().int().min(1).max(6),
 });

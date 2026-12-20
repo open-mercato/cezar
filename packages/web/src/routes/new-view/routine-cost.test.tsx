@@ -675,6 +675,23 @@ describe('RoutineCostSection for a manager job', () => {
     expect(document.querySelector('[data-slot="routine-cost-progress-fill"]')?.classList.contains('progress-active')).toBe(false)
   })
 
+  it('never leaves a queued converter without an action: Start now re-routes it, the rest sits under More', async () => {
+    const startNow = vi.spyOn(routinesSource, 'startConverterNow').mockResolvedValue({ started: true })
+    onTestFinished(() => startNow.mockRestore())
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'analysing', hostProjectId: 'proj-2', tokensThisWeek: 1, tokensPerRun: 1, nothingShare: null, signal: null })}
+        initialData={jobData({ analysing: { runId: 'conv-2', projectId: 'proj-2', status: 'queued', queueWaitReason: { kind: 'usage-reset', until: '2026-12-20T00:01:00.000Z', timeZone: 'UTC' } } })}
+      />,
+    )
+    expect(document.querySelector('[data-slot="routine-cost-queued-more"]')).not.toBeNull()
+    fireEvent.click(document.querySelector('[data-slot="routine-cost-start-now"]')!)
+    await waitFor(() => expect(startNow).toHaveBeenCalledWith('proj-2', 'job~mgr-1~job-1'))
+  })
+
   it('keeps a re-queued converter’s finished steps and says it waits to continue', () => {
     wrap(
       <RoutineCostSection
