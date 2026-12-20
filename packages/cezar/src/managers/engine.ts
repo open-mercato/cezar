@@ -5811,11 +5811,13 @@ export class ManagerEngine {
       task: Pick<AutomationDefinition['task'], 'runner' | 'agentProfile' | 'model' | 'reasoningEffort'>;
     };
     workflow: WorkflowDef;
+    /** Routes on this workspace's list instead of the one the automation is linked to (a manager job's converter). */
+    managerId?: string;
   }): Promise<Pick<StartRunInput, 'runner' | 'agentProfile' | 'model' | 'reasoningEffort' | 'managerAgent'> | undefined> {
     const { projectId, root, definition, workflow } = options;
     if (definition.deferredStart) return undefined;
     if (definition.task.runner !== undefined || definition.task.agentProfile !== undefined) return undefined;
-    const managerId = this.goalServing(projectId, definition.id)?.managerId ?? definition.report?.managerId;
+    const managerId = options.managerId ?? this.goalServing(projectId, definition.id)?.managerId ?? definition.report?.managerId;
     if (!managerId) return undefined;
     const manager = this.deps.store.get(managerId);
     if (!manager) return undefined;

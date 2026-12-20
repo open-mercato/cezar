@@ -252,6 +252,9 @@ export const automationProposalResponseSchema = z.object({
     tokensUsed: z.number().int().min(0).optional(),
     /** Why a converter that has not started yet is still queued (a usage limit, a full slot). */
     queueWaitReason: queueWaitReasonSchema.optional(),
+    /** The agent and model it runs on now: a usage-limit handover moves it to another listed account. */
+    runner: z.string().optional(),
+    model: z.string().optional(),
   }).nullable(),
   /** About what one converter task costs, once. */
   converterEstimate: z.number().int().min(0),

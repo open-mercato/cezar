@@ -51,8 +51,9 @@ export interface AutomationConversionRouteDeps {
     automation: AutomationDefinition,
     prompt: string,
     title: string,
-    /** A job's goal, which the converter files under; an automation's is looked up. */
-    goal?: { managerId: string; goalId: string },
+    /** A job's workspace, whose accounts the converter runs on, and its goal, which it files under;
+     *  an automation's are looked up. */
+    job?: { managerId: string; goalId?: string },
   ) => Promise<{ runId: string; branch?: string }>;
   onAutomationChanged: (project: ProjectContext, automationId: string, revision: number) => void;
   otherProject?: (projectId: string) => Promise<ProjectContext | undefined>;
@@ -410,6 +411,8 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
             ...(active.step ? { step: active.step } : {}),
             ...(run ? { tokensUsed: run.tokensUsed } : {}),
             ...(run?.status === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
+            ...(run?.runner ? { runner: run.runner } : {}),
+            ...(run?.model ? { model: run.model } : {}),
           };
         }
       }
@@ -479,7 +482,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           ...(body.note && prior ? { priorProposalJson: JSON.stringify(prior, null, 2) } : {}),
         });
         starting.add(startKey);
-        const started = await deps.startConverterRun(project, automation, prompt, title, job.goalId ? { managerId: job.managerId, goalId: job.goalId } : undefined)
+        const started = await deps.startConverterRun(project, automation, prompt, title, { managerId: job.managerId, ...(job.goalId ? { goalId: job.goalId } : {}) })
           .finally(() => starting.delete(startKey));
         conversionStore.setActiveConverter(id, {
           runId: started.runId,

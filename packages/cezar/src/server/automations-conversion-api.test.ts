@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AutomationProposalResponse, Manager } from '@open-mercato/cezar-contract';
 import { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import { AutomationConversionStore } from '../automations/conversion-store.ts';
@@ -18,6 +18,7 @@ import { inspectScriptFile } from '../automations/conversion-script-file.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
 import { jobRevision } from './automation-conversion-routes.ts';
+import { agentAccountsPath } from '../paths.ts';
 
 describe('automation API — conversion to script', () => {
   let root: string;
@@ -738,6 +739,104 @@ describe('automation API — conversion to script', () => {
     delete process.env.CEZ_REMOTE;
   });
 
+  it('runs the converter on the workspace’s task accounts and their models, with the list as its limit fallback', async () => {
+    const inputs: Array<Record<string, any>> = [];
+    const fakeManager = {
+      startRun: (_wf: unknown, input: Record<string, any>) => {
+        inputs.push(input);
+        return store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [], runner: input.runner, model: input.model } as never);
+      },
+    } as unknown as RunManager;
+    const server = createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle });
+    const created = await create(server);
+    const managers = new ManagerStore(() => {});
+    managers.mutate(() => [{
+      id: 'm1', name: 'Sample workspace', instructions: '', avatar: 0, projects: 'all', cronMinutes: 0, mergeProposals: 'chip', jobs: [], runner: 'codex',
+      taskAgents: [{ runner: 'codex', model: 'gpt-5.2' }, { runner: 'claude', model: 'claude-opus-4-5' }],
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    }] as unknown as Manager[]);
+
+    const res = await apiRequest(server, `/api/v1/automations/${created.id}/convert`, json({}));
+    expect(res.status).toBe(201);
+    const input = inputs[0]!;
+    // The routine's own model (claude-sonnet-4-5) is for its runs, not for the converter.
+    expect(input).toMatchObject({ runner: 'codex', model: 'gpt-5.2' });
+    expect(input.managerAgent.managerId).toBe('m1');
+    expect(input.managerAgent.fallback.map((entry: any) => [entry.provider, entry.model])).toEqual([['codex', 'gpt-5.2'], ['claude', 'claude-opus-4-5']]);
+    const body = (await (await apiRequest(server, `/api/v1/automations/${created.id}/proposal`)).json()) as AutomationProposalResponse;
+    expect(body.analysing).toMatchObject({ runner: 'codex', model: 'gpt-5.2' });
+  });
+
+  describe('which workspace the converter runs on', () => {
+    const iso = () => new Date().toISOString();
+    const workspace = (id: string, runner: string, model: string, projects: 'all' | string[] = 'all') => ({
+      id, name: `Sample workspace ${id}`, instructions: '', avatar: 0, projects, cronMinutes: 0, mergeProposals: 'chip', jobs: [], runner,
+      taskAgents: [{ runner, model }], createdAt: iso(), updatedAt: iso(),
+    });
+    const harness = () => {
+      const inputs: Array<Record<string, any>> = [];
+      const fakeManager = {
+        startRun: (_wf: unknown, input: Record<string, any>) => {
+          inputs.push(input);
+          return store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [] });
+        },
+      } as unknown as RunManager;
+      return { inputs, server: createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle }) };
+    };
+    /** A synthetic account, so the routine may pin it. */
+    const seedAccount = () => {
+      mkdirSync(dirname(agentAccountsPath()), { recursive: true });
+      writeFileSync(agentAccountsPath(), JSON.stringify({ accounts: [{ id: 'sample-account', provider: 'claude', configDir: '~/.claude-sample', label: 'Sample' }] }), 'utf8');
+    };
+    const convert = async (server: ReturnType<typeof app>, id: string) =>
+      expect((await apiRequest(server, `/api/v1/automations/${id}/convert`, json({}))).status).toBe(201);
+
+    it('prefers the workspace whose goal links the routine over the first connected one', async () => {
+      const { inputs, server } = harness();
+      const created = await create(server);
+      new ManagerStore(() => {}).mutate(() => [workspace('first', 'codex', 'gpt-5.2'), workspace('owner', 'claude', 'claude-opus-4-5')] as unknown as Manager[]);
+      const goals = new GoalsStore(() => {});
+      const goal = goals.create('owner', { title: 'Keep audits cheap' }, iso());
+      const projectId = ((await (await apiRequest(server, '/api/v1/projects')).json()) as any).projects?.[0]?.id ?? 'default';
+      goals.linkRoutine('owner', goal.id, { kind: 'automation', projectId, automationId: created.id }, iso());
+      await convert(server, created.id);
+      expect(inputs[0]).toMatchObject({ runner: 'claude', model: 'claude-opus-4-5' });
+      expect(inputs[0]!.managerAgent.managerId).toBe('owner');
+    });
+
+    it('prefers the routine’s report workspace over the first connected one', async () => {
+      const { inputs, server } = harness();
+      new ManagerStore(() => {}).mutate(() => [workspace('first', 'codex', 'gpt-5.2'), workspace('owner', 'claude', 'claude-opus-4-5')] as unknown as Manager[]);
+      const created = await create(server, { ...baseSchedule, report: { managerId: 'owner', mode: 'post-result' } });
+      await convert(server, created.id);
+      expect(inputs[0]).toMatchObject({ runner: 'claude', model: 'claude-opus-4-5' });
+      expect(inputs[0]!.managerAgent.managerId).toBe('owner');
+    });
+
+    it('keeps the routine’s own agent when no workspace connects the project', async () => {
+      const { inputs, server } = harness();
+      new ManagerStore(() => {}).mutate(() => [workspace('elsewhere', 'codex', 'gpt-5.2', ['another-project'])] as unknown as Manager[]);
+      seedAccount();
+      const created = await create(server, { ...baseSchedule, task: { ...baseSchedule.task, runner: 'claude', agentProfile: 'sample-account' } });
+      await convert(server, created.id);
+      expect(inputs[0]).toMatchObject({ runner: 'claude', model: 'claude-sonnet-4-5', agentProfile: 'sample-account' });
+      expect(inputs[0]!.managerAgent).toBeUndefined();
+    });
+
+    it('keeps the routine’s own agent when managers are off', async () => {
+      const saved = process.env.CEZ_MANAGERS;
+      process.env.CEZ_MANAGERS = '0';
+      onTestFinished(() => { if (saved === undefined) delete process.env.CEZ_MANAGERS; else process.env.CEZ_MANAGERS = saved; });
+      const { inputs, server } = harness();
+      new ManagerStore(() => {}).mutate(() => [workspace('first', 'codex', 'gpt-5.2')] as unknown as Manager[]);
+      seedAccount();
+      const created = await create(server, { ...baseSchedule, task: { ...baseSchedule.task, runner: 'claude', agentProfile: 'sample-account' } });
+      await convert(server, created.id);
+      expect(inputs[0]).toMatchObject({ runner: 'claude', model: 'claude-sonnet-4-5', agentProfile: 'sample-account' });
+      expect(inputs[0]!.managerAgent).toBeUndefined();
+    });
+  });
+
   it('transitions routine read model from waitfile to proposal once script file lands', async () => {
     const server = app();
     const created = await create(server);
@@ -864,19 +963,34 @@ describe('automation API — conversion to script', () => {
     const jobId = 'job~m1~j1';
     const base = `/api/v1/automations/${encodeURIComponent(jobId)}`;
     const at = () => new Date(Date.now() - 60 * 60_000).toISOString();
-    const seed = (over: { enabled?: boolean; projects?: 'all' | string[] } = {}) => {
+    const seed = (over: { enabled?: boolean; projects?: 'all' | string[]; agents?: boolean } = {}) => {
       const managers = new ManagerStore(() => {});
       managers.mutate(() => [{
         id: 'm1', name: 'Sample workspace', instructions: '', avatar: 0, projects: over.projects ?? 'all', cronMinutes: 0, mergeProposals: 'chip',
+        ...(over.agents ? { runner: 'codex', taskAgents: [{ runner: 'codex', model: 'gpt-5.2' }] } : {}),
         jobs: [{ id: 'j1', name: 'Release digest', prompt: 'Summarise new releases.', everyMinutes: 240, enabled: over.enabled ?? true }],
         createdAt: at(), updatedAt: at(),
       }] as unknown as Manager[]);
       managers.persistMessage('m1', { kind: 'assistant', id: 'turn-1', seq: 1, at: at(), text: 'Nothing new.', turn: 'job', jobId: 'j1', jobName: 'Release digest', tokensUsed: 80_000, streaming: false } as never);
       return managers;
     };
+    const startInputs: Array<Record<string, any>> = [];
     const server = () => createApp({
       repoRoot: root, store, version: 'test', prepareLifecycle: lifecycle,
-      manager: { startRun: () => store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [] }) } as unknown as RunManager,
+      manager: { startRun: (_wf: unknown, input: Record<string, any>) => {
+        startInputs.push(input);
+        return store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [] });
+      } } as unknown as RunManager,
+    });
+    beforeEach(() => { startInputs.length = 0; });
+
+    it('starts a job converter with no goal on the job workspace’s account and model', async () => {
+      seed({ agents: true });
+      const app = server();
+      expect((await apiRequest(app, `${base}/convert`, json({}))).status).toBe(201);
+      expect(startInputs[0]).toMatchObject({ runner: 'codex', model: 'gpt-5.2' });
+      expect(startInputs[0]!.managerAgent.managerId).toBe('m1');
+      expect((await revisionOf(app)).job?.goalId).toBeNull();
     });
     const gate = (revision: number, extra: Record<string, unknown> = {}) => sampleProposal(jobId, revision, {
       change: { prepare: { run: 'echo "release"', output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
