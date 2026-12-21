@@ -198,6 +198,8 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
   const onReclaimed = deps.reclaimed ?? defaultReclaimed;
   const now = deps.now ?? Date.now;
   const thresholds = await deps.thresholds();
+  // Off: nothing is retried, so a refused run's tree is as reclaimable as any other.
+  const keepRefused = await (deps.autoReclaim?.() ?? Promise.resolve(true)).catch(() => true);
   const roots = await deps.roots().catch(() => [] as GuardRoot[]);
 
   const volumes = new Map<string, GuardVolume>();
@@ -236,7 +238,7 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
       const activity = storeActivity(project.store);
       for (const run of project.store.listRuns()) {
         // A run a low-disk refusal stopped is about to be retried: keep the tree it resumes in.
-        if (!isIdleReclaimable(run) || project.isLive(run.id) || isLowDiskRetryable(run, now())) continue;
+        if (!isIdleReclaimable(run) || project.isLive(run.id) || (keepRefused && isLowDiskRetryable(run, now()))) continue;
         const volume = volumeOfProject.get(root.id);
         candidates.push({ projectId: root.id, runId: run.id, lastActivityMs: Date.parse(activity(run)) || 0, ...(volume ? { volume } : {}) });
       }

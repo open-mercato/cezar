@@ -6222,6 +6222,8 @@ export class RunManager {
       const continued = this.continueRun(run.id, { text: LOW_DISK_RETRY_PROMPT }, true);
       if (!continued.ok) {
         this.store.appendEvent(run.id, { type: 'note', message: `automatic retry after freeing disk could not start — ${continued.error ?? 'unknown'}` });
+        // A retry that never started does not count against the cap.
+        this.store.updateRun(run.id, { lowDiskRetries: run.lowDiskRetries });
         continue;
       }
       this.store.appendEvent(run.id, { type: 'note', message: LOW_DISK_RETRY_NOTE });

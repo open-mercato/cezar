@@ -329,6 +329,13 @@ describe('DiskGuard', () => {
     expect(retry).not.toHaveBeenCalled();
   });
 
+  it('automatic reclaim off: the threshold pass also reclaims a refused run, since nothing will retry it', async () => {
+    const error = 'worktree: cannot start — only 1 MB free on the disk holding /repo';
+    const w = world({ runs: [run('refused', 'failed', '2026-01-01T00:00:00Z', { error, finishedAt: '2026-11-18T12:00:00Z' })], sizes: { refused: 2 * GIB }, freeBytes: 0.5 * GIB });
+    await new DiskGuard({ ...w.deps, autoReclaim: async () => false }, 60_000).runOnce();
+    expect(w.reclaimCalls).toEqual(['refused']);
+  });
+
   it('retries refused tasks after a periodic pass leaves room above the floor, not before', async () => {
     const w = world({ runs: [run('a', 'done', '2026-01-01T00:00:00Z')], sizes: { a: 6 * GIB }, freeBytes: 0.5 * GIB });
     const retry = vi.fn(() => 1);
