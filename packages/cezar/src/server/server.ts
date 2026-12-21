@@ -5467,6 +5467,7 @@ export function createAppParts(deps: ServerDeps) {
     inFlightRun: (automationId: string) => automationInFlightRun(project.store.listRuns(), automationId),
     // A fan-out item's task starts in the project whose script printed it, with that project's skills.
     launchItem: fanOut.launchItem,
+    itemRunStatus: fanOut.itemRunStatus,
     prepare: createPrepareExecutor({
       root: project.root, dataDir: project.automationStore.dataDir, baseRef: () => scriptBaseRef(project), projectId: project.id,
       resolveProject: fanOut.resolveProject,
@@ -12283,6 +12284,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
           return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled });
         },
         launchScheduleItem: fanOut.launchItem,
+        itemRunStatus: fanOut.itemRunStatus,
         prepareSchedule: createPrepareExecutor({
           root: project.root, dataDir: join(project.root, '.ai/cezar'), baseRef: async () => prepareBaseRef(project.root, (await loadConfig(project.root)).baseBranch), projectId,
           resolveProject: fanOut.resolveProject,
