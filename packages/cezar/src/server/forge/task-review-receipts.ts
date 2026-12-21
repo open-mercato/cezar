@@ -1,12 +1,12 @@
 import {
-  previewWithTaskReport, questionKey,
+  isReviewPreview, previewWithTaskReport, questionKey,
   type GoalReviewReceiptInput, type ManagerMessage, type QuestionItem, type TaskReviewPublication,
 } from '@open-mercato/cezar-contract';
 import { createReviewPublishReceipts, type AuthorizeReview, type ReviewPublishDeps } from '../../managers/review-publish-receipts.ts';
 import { relayApprovalCurrent } from '../../relay/scope.ts';
 import { readRunIndexFromDisk } from '../../runs/run-index.ts';
 import { redactPreview } from '../../runs/task-asks.ts';
-import { bindReviewDraftHead, readTaskDrafts } from '../../runs/task-drafts.ts';
+import { bindReviewDraftHead, draftsReportFrom, readTaskDrafts } from '../../runs/task-drafts.ts';
 import type { ProjectContext } from '../project-context.ts';
 import { matchesReviewPublishState, resolveReviewPublishTarget, type createReviewPublishTask } from './review-publish-task.ts';
 
@@ -27,7 +27,9 @@ export function createTaskReviewReceipts(
   const keyOf = (runId: string, requestId: string) => questionKey({ kind: 'task', projectId, runId, requestId });
   const taskPreview = async ({ run, ask }: NonNullable<ReturnType<typeof find>>) => {
     const preview = ask.preview ?? await readTaskDrafts(projectId, dataDir, run, ask);
-    return preview && previewWithTaskReport(bindReviewDraftHead(preview, run), projectId, run);
+    if (!preview) return undefined;
+    const own = isReviewPreview(preview) ? draftsReportFrom(preview, projectId, run, (id) => store.getRun(id)) : preview;
+    return previewWithTaskReport(bindReviewDraftHead(own, run), projectId, run);
   };
   const publicationOf = (message: Extract<ManagerMessage, { kind: 'assistant' }>): TaskReviewPublication | undefined => {
     const receipt = message.reviewPublishReceipt;
@@ -108,6 +110,11 @@ export function createTaskReviewReceipts(
       });
     },
     reconcile: (_scope, receipt) => forge.reconcile({ root, dataDir, projectId }, receipt),
+    reviewTree: async (ref) => {
+      const [refProject, runId] = ref.split('/');
+      const run = refProject === projectId && runId ? store.getRun(runId) : undefined;
+      return run ? `${projectId}/${run.dispatch?.rootRunId ?? run.id}` : undefined;
+    },
   });
   return async (runId: string, requestId: string, input: GoalReviewReceiptInput, authorize: AuthorizeReview) => {
     if (!find(runId, requestId)) return { error: 'The task’s review question is unavailable.', status: 404 as const };
