@@ -2674,7 +2674,8 @@ export class ManagerEngine {
     const text = input.outcome === 'success'
       ? `${input.text?.trim() || `**${input.automationName}** finished without a final message.`}\n\n${card}`
       : `${failure}\n\n${card}`;
-    const headline = input.outcome === 'failure' ? `${input.automationName} failed${reason ? `: ${reason}` : ''}`.slice(0, HEADLINE_LIMIT) : undefined;
+    // The reason is already one capped line; cutting it again at HEADLINE_LIMIT broke it mid-ref.
+    const headline = input.outcome === 'failure' ? `${input.automationName} failed${reason ? `: ${reason}` : ''}` : undefined;
     this.postDirect(id, {
       messageId,
       turn: 'job',
@@ -2723,7 +2724,7 @@ export class ManagerEngine {
         ? `${name} was cancelled.`
         : `${name} failed${reason ? `: ${reason}` : '.'}${input.resumesAt ? `\nIt resumes on its own at ${input.resumesAt}.` : ''}`;
     const headline = input.outcome === 'success' ? undefined
-      : `${input.automationName} ${input.outcome === 'cancelled' ? 'was cancelled' : `failed${reason ? `: ${reason}` : ''}`}`.slice(0, HEADLINE_LIMIT);
+      : `${input.automationName} ${input.outcome === 'cancelled' ? 'was cancelled' : `failed${reason ? `: ${reason}` : ''}`}`;
     this.publishGoal(id, goal.id, {
       id: messageId,
       seq: goalsStore.nextSeq(id, goal.id),

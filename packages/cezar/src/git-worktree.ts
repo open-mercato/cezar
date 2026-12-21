@@ -390,14 +390,11 @@ async function materializeWorktree(
   const canonicalTarget = canonicalPath(absolutePath);
   let registered = await registeredWorktrees(repoRoot);
   let atPath = registered.find((item) => canonicalPath(item.path) === canonicalTarget);
-  if (atPath) {
-    if (atPath.branch !== branchRef) {
-      throw new Error(
-        `managed worktree path is registered to ${atPath.branch ?? 'a detached HEAD'}, expected ${branchRef}`,
-      );
-    }
-    return {...worktreeInfo(atPath.path, branch, base), materialized: false};
-  }
+  // The path is named after this run, so whatever is checked out there is this run's own work —
+  // typically its agent ran `gh pr checkout` and the task is now resuming. Reuse it untouched
+  // (never switch back: that would strand or clobber the agent's work); the run keeps its recorded
+  // branch and `checkedOutWorktreeBranches` reports the live checkout.
+  if (atPath) return {...worktreeInfo(atPath.path, branch, base), materialized: false};
 
   // If the directory survived but its administrative entry did not, let Git
   // repair it. This is non-destructive; an unrepairable non-empty directory is
@@ -406,14 +403,7 @@ async function materializeWorktree(
     await git(repoRoot, ['worktree', 'repair', absolutePath]);
     registered = await registeredWorktrees(repoRoot);
     atPath = registered.find((item) => canonicalPath(item.path) === canonicalTarget);
-    if (atPath) {
-      if (atPath.branch !== branchRef) {
-        throw new Error(
-          `managed worktree path is registered to ${atPath.branch ?? 'a detached HEAD'}, expected ${branchRef}`,
-        );
-      }
-      return {...worktreeInfo(atPath.path, branch, base), materialized: false};
-    }
+    if (atPath) return {...worktreeInfo(atPath.path, branch, base), materialized: false};
     const entries = await readdir(absolutePath).catch(() => ['unreadable']);
     if (entries.length > 0) {
       throw new Error(`managed worktree path already exists and could not be repaired: ${absolutePath}`);
