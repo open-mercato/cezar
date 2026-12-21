@@ -13,6 +13,7 @@ import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
+import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 import { preselectMergeMethod, useRememberedMergeMethod } from '@/lib/merge-method-memory'
@@ -30,7 +31,11 @@ import { useReviseMark } from '@/routes/task-thread/publish-revise'
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
 import { GoalScopeContext, taskHref } from './goal-panel'
 import type { GoalTask, SplitAnswer } from './goal-data'
+<<<<<<< HEAD
 import { DraftsMissing, arrivedCard, draftingTask, draftsCandidates, knownDraftsCard, publishesBlind, safeQuestions, useDraftsRequest } from './drafts-missing'
+=======
+import { DraftsMissing, arrivedCard, draftingTask, draftsCandidates, draftsState, knownDraftsCard, prFramedQuestions, publishesBlind, safeQuestions, useDraftsRequest } from './drafts-missing'
+>>>>>>> a1a5974 (fix(managers): pin child-run review drafts through their tree root and pick the newest drafts (#3070))
 import { continueExistingPrRun } from '../pr-task-reuse'
 import type { Decision } from './goal-reply'
 import { useNewViewPhone } from '../new-view-shell'
@@ -41,6 +46,12 @@ import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { ConflictMergeActions, ConflictsResolvedNote, useConflictPhase } from './goal-merge-conflicts'
 import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
 
+<<<<<<< HEAD
+=======
+// No drafts exist anywhere for that card's PR: someone has to review it first.
+const REVIEW_REQUEST = 'No review drafts exist for that card\'s pull request. Review it and ask again with the drafts attached as a "preview".'
+
+>>>>>>> a1a5974 (fix(managers): pin child-run review drafts through their tree root and pick the newest drafts (#3070))
 type Action = Extract<ManagerMessage, { kind: 'action' }>
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>
 
@@ -351,7 +362,29 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
     isPending: false,
     send: async (text: string) => { try { await answer(text); return undefined } catch (error) { return errorText(error) } },
   })
+<<<<<<< HEAD
   const safe = safeQuestions(ask.questions)
+=======
+  const safe = prFramedQuestions(safeQuestions(ask.questions), ask, task?.projectId)
+  // No drafts anywhere and no review task: ask for a review once; past the stall window it can be asked again.
+  const [reviewAskedAt, setReviewAskedAt] = useState<string | undefined>(undefined)
+  const askingReview = useRef(false)
+  const reviewNow = useNow(15_000, reviewAskedAt !== undefined)
+  const reviewPhase = draftsState({ askedAt: reviewAskedAt, run: undefined, arrived: false, now: Math.max(reviewNow, Date.now()) })
+  const askForReview = async () => {
+    if (askingReview.current || reviewPhase === 'pending') return
+    askingReview.current = true
+    setReviewAskedAt(new Date().toISOString())
+    try {
+      await onAskManager(REVIEW_REQUEST)
+    } catch (error) {
+      setReviewAskedAt(undefined)
+      toast(errorText(error), { tone: 'danger' })
+    } finally {
+      askingReview.current = false
+    }
+  }
+>>>>>>> a1a5974 (fix(managers): pin child-run review drafts through their tree root and pick the newest drafts (#3070))
   return (
     <>
       {reasked && task ? (
@@ -377,7 +410,12 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
         </div>
       ) : (
         <>
+<<<<<<< HEAD
           <DraftsMissing phase={drafts.phase} task={task} error={drafts.error} onRequest={drafts.request} onShow={known ? () => setShowKnown(true) : undefined} />
+=======
+          <DraftsMissing phase={task ? drafts.phase : reviewPhase} task={task} error={drafts.error}
+            onRequest={task ? drafts.request : askForReview} />
+>>>>>>> a1a5974 (fix(managers): pin child-run review drafts through their tree root and pick the newest drafts (#3070))
           <ManagerAskText ask={ask}>
             {/* The question in full; only what publishes nothing is a pick until the drafts arrive. */}
             {safe.length === 0 ? <p data-slot="goal-blind-question" className="mb-1.5 text-body"><ManagerReferenceText text={ask.questions.map((question) => question.question).join(' ')} /></p> : null}
