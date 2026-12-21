@@ -146,8 +146,9 @@ export async function improveRoutineScript(projectId: string, input: RoutineScri
   return unwrap(await scripts().improve.$post({ param: { projectId }, json: input }), `${PATH}/improve`)
 }
 
-export async function keepRoutineScriptChange(projectId: string, taskId: string, message?: string) {
-  return unwrap(await scripts().improve[':taskId'].keep.$post({ param: { projectId, taskId }, json: message ? { message } : {} }), `${PATH}/improve/keep`)
+/** `draftSha256` names the reviewed draft: the server refuses a draft that changed since. */
+export async function keepRoutineScriptChange(projectId: string, taskId: string, draftSha256: string, message?: string) {
+  return unwrap(await scripts().improve[':taskId'].keep.$post({ param: { projectId, taskId }, json: { draftSha256, ...(message ? { message } : {}) } }), `${PATH}/improve/keep`)
 }
 
 export async function discardRoutineScriptChange(projectId: string, taskId: string) {
@@ -172,6 +173,6 @@ export function useRoutineScriptImprovements(projectId: string | undefined, enab
     queryFn: ({ signal }) => getRoutineScriptImprovements(projectId!, signal),
     enabled: enabled && !!projectId,
     networkMode: 'always',
-    refetchInterval: (query) => (query.state.data?.improvements.some((row) => row.status === 'working') ? 4000 : false),
+    refetchInterval: (query) => (query.state.data?.improvements.some((row) => row.status === 'working' || row.status === 'waiting') ? 4000 : false),
   })
 }

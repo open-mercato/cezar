@@ -242,13 +242,19 @@ export const routineScriptImprovementSchema = z.object({
   /** The script the change started from. */
   base: z.string(),
   draft: z.string().optional(),
+  /** The draft's sha256, sent back by Keep. */
+  draftSha256: z.string().optional(),
   /** The task's last words, when it ended. */
   summary: z.string().optional(),
 });
 export type RoutineScriptImprovement = z.infer<typeof routineScriptImprovementSchema>;
 export const routineScriptImprovementsResponseSchema = z.object({ improvements: z.array(routineScriptImprovementSchema) });
 export type RoutineScriptImprovementsResponse = z.infer<typeof routineScriptImprovementsResponseSchema>;
-export const routineScriptKeepInputSchema = z.object({ message: z.string().trim().max(200).optional() });
+/** Keep commits exactly the draft the user reviewed: `draftSha256` is that draft's hash. */
+export const routineScriptKeepInputSchema = z.object({
+  message: z.string().trim().max(200).optional(),
+  draftSha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
 export const routineScriptKeepResponseSchema = z.object({ ok: z.literal(true), sha: z.string().optional() });
 export const routineScriptDiscardResponseSchema = z.object({ ok: z.literal(true) });
 

@@ -69,6 +69,8 @@ export const scriptImprovementRecordSchema = z.object({
   request: z.string(),
   base: z.string(),
   baseSha: z.string().optional(),
+  /** The stored script's sha256 when the first round started: Keep refuses once it moved. */
+  storedSha256: z.string().optional(),
   automationId: z.string().optional(),
   createdAt: z.string(),
 });

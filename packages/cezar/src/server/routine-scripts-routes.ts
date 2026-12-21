@@ -5,7 +5,7 @@
  */
 import { execFile } from '../core/process-launch.ts';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Hono } from 'hono';
@@ -91,6 +91,8 @@ export interface RoutineScriptsRouteDeps {
 }
 
 const ACTIVE_TASK = new Set(['queued', 'running', 'waiting']);
+/** The largest script the store accepts (`routineScriptWriteInputSchema`). */
+const DRAFT_MAX_BYTES = 200_000;
 
 /** Project scope and the automations gate are mounted ahead of this family in server.ts. */
 export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
@@ -187,8 +189,13 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       const open = listScriptImprovements().find((row) => row.projectId === project.id && row.path === path && row.taskId !== fromTaskId);
       if (open) return c.json({ error: 'An agent is already working on this script. Keep or discard its change first.' }, 409);
       let base = stored.toString('utf8');
+      let storedSha256 = sha256(stored);
       const earlier = fromTaskId ? listScriptImprovements().find((row) => row.taskId === fromTaskId && row.path === path) : undefined;
-      if (earlier) base = (await draftOf(project, earlier)) ?? base;
+      if (earlier) {
+        base = (await draftOf(project, earlier)) ?? base;
+        // Further rounds still answer to the script as it was when the first one started.
+        storedSha256 = earlier.storedSha256 ?? storedSha256;
+      }
       const routine = automationId ? project.automationStore.get(automationId) : runnersOf(project, path)[0];
       const prompt = scriptImprovePrompt({ path, content: base, request, command: scriptRunCommand(path, base), gate: Boolean(routine && isGateOf(routine, path)), ...(routine ? { routineName: routine.name } : {}) });
       let started: { runId: string };
@@ -199,7 +206,7 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       }
       const baseSha = (await storeHistory(path, 1))[0]?.sha;
       addScriptImprovement({
-        taskId: started.runId, projectId: project.id, path, request, base, createdAt: new Date().toISOString(),
+        taskId: started.runId, projectId: project.id, path, request, base, storedSha256, createdAt: new Date().toISOString(),
         ...(baseSha ? { baseSha } : {}), ...(routine ? { automationId: routine.id } : {}),
       });
       // The earlier round is set aside: its draft became this round's base.
@@ -214,6 +221,12 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       if (!record) return c.json({ error: 'That change is no longer waiting.' }, 404);
       const draft = await draftOf(project, record);
       if (draft === undefined) return c.json({ error: 'The agent left no change to keep.' }, 409);
+      const { draftSha256 } = c.req.valid('json');
+      if (sha256(draft) !== draftSha256) return c.json({ error: 'The agent’s change is not the one you reviewed. Review it again.' }, 409);
+      const stored = readStoreFile(record.path);
+      if (record.storedSha256 && (!stored || sha256(stored) !== record.storedSha256)) {
+        return c.json({ error: 'The script changed since the agent started. Review it again.' }, 409);
+      }
       const message = c.req.valid('json').message || `Edit with agent: ${record.request.split('\n')[0]!.slice(0, 120)}`;
       try {
         const sha = await saveScript(project, record.path, draft, { kind: 'you', label: 'you' }, message);
@@ -413,7 +426,8 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
         void _prompt;
         saveScriptRun({ ...run, finishedAt, status: 'done', result });
       } else {
-        saveScriptRun({ ...run, finishedAt, status: controller.signal.aborted ? 'stopped' : 'error', error: answer.body.error });
+        // A Stop is the user's own; only a failure (or a restart, in settleOrphan) carries a reason.
+        saveScriptRun({ ...run, finishedAt, ...(controller.signal.aborted ? { status: 'stopped' as const } : { status: 'error' as const, error: answer.body.error }) });
       }
     }, (error: unknown) => {
       saveScriptRun({ ...run, finishedAt: new Date().toISOString(), status: 'error', error: error instanceof Error ? error.message : String(error) });
@@ -430,14 +444,28 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
   }
 
   /** The agent's version: its worktree's copy, else the copy on its branch (a reclaimed worktree). */
+  // A plain file inside the draft folder, no symlink anywhere on the way, at most a script's size.
   async function draftOf(project: ProjectContext, record: ScriptImprovementRecord): Promise<string | undefined> {
     const run = project.store.getRun(record.taskId);
     const rel = scriptDraftPath(record.path);
     if (run?.worktreePath && existsSync(join(run.worktreePath, rel))) {
-      try { return readFileSync(join(run.worktreePath, rel), 'utf8'); } catch { /* fall through to the branch */ }
+      try {
+        const dir = join(run.worktreePath, ROUTINE_SCRIPT_DRAFT_DIR);
+        const file = join(run.worktreePath, rel);
+        const dirStat = lstatSync(dir);
+        const stat = lstatSync(file);
+        if (!dirStat.isDirectory() || !stat.isFile() || stat.size > DRAFT_MAX_BYTES) return undefined;
+        if (dirname(realpathSync(file)) !== realpathSync(dir)) return undefined;
+        return readFileSync(file, 'utf8');
+      } catch { return undefined; }
     }
     if (!run?.branch) return undefined;
-    return new Promise((done) => execFile('git', ['show', `${run.branch}:${rel}`], { cwd: project.root, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
+    // The branch copy (a reclaimed worktree): a regular blob, never a symlink entry.
+    const entry = await new Promise<string>((done) => execFile('git', ['ls-tree', '-l', run.branch!, '--', rel], { cwd: project.root, encoding: 'utf8' },
+      (error, stdout) => done(error ? '' : String(stdout))));
+    const match = /^(100644|100755) blob ([0-9a-f]+)\s+(\d+)\t/.exec(entry);
+    if (!match || Number(match[3]) > DRAFT_MAX_BYTES) return undefined;
+    return new Promise((done) => execFile('git', ['cat-file', 'blob', match[2]!], { cwd: project.root, encoding: 'utf8', maxBuffer: DRAFT_MAX_BYTES + 1024 },
       (error, stdout) => done(error ? undefined : String(stdout))));
   }
 
@@ -451,7 +479,7 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       : changed ? 'ready' : run.status === 'failed' || run.status === 'cancelled' ? 'failed' : 'unchanged';
     return {
       taskId: record.taskId, path: record.path, request: record.request, createdAt: record.createdAt, status, taskStatus: run.status, base: record.base,
-      ...(changed ? { draft } : {}), ...(run.titleSummary && !ACTIVE_TASK.has(run.status) ? { summary: run.titleSummary } : {}),
+      ...(changed ? { draft, draftSha256: sha256(draft) } : {}), ...(run.titleSummary && !ACTIVE_TASK.has(run.status) ? { summary: run.titleSummary } : {}),
     };
   }
 

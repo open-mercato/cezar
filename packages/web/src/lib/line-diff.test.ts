@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { lineDiff as original } from '@/routes/new-view/routine-scripts-ui'
-
 import { lineDiff } from './line-diff'
 
 describe('lineDiff', () => {
@@ -29,8 +27,11 @@ describe('lineDiff', () => {
     expect(out.filter((l) => l.kind === '+')).toHaveLength(701)
   })
 
-  it('matches the Scripts page copy byte for byte', () => {
-    const cases: Array<[string, string]> = [['', ''], ['a\nb\nc', 'c\nb\na'], ['x\ny\n', 'x\nz\ny\n'], ['one', 'two\nthree']]
-    for (const [before, after] of cases) expect(lineDiff(before, after)).toEqual(original(before, after))
+  it('gives fixed answers for known pairs', () => {
+    const at = (kind: ' ' | '-' | '+', text: string) => ({ kind, text })
+    expect(lineDiff('', '')).toEqual([at(' ', '')])
+    expect(lineDiff('x\ny\n', 'x\nz\ny\n')).toEqual([at(' ', 'x'), at('+', 'z'), at(' ', 'y'), at(' ', '')])
+    expect(lineDiff('one', 'two\nthree')).toEqual([at('-', 'one'), at('+', 'two'), at('+', 'three')])
+    expect(lineDiff('a\nb\nc', 'c\nb\na')).toEqual([at('-', 'a'), at('-', 'b'), at(' ', 'c'), at('+', 'b'), at('+', 'a')])
   })
 })

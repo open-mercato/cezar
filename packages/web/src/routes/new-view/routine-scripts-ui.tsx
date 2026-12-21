@@ -2,7 +2,7 @@ import { useQueries } from '@tanstack/react-query'
 import { AlertTriangleIcon, ChevronDownIcon, ChevronRightIcon, FileCode2Icon, HistoryIcon, PencilIcon, PlayIcon, SparkleIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import type { ManagerSummary, RoutineScriptCommit, RoutineScriptGit, RoutineScriptImprovement, RoutineScriptsResponse } from '@open-mercato/cezar-api-client'
+import type { ManagerSummary, RoutineScriptCommit, RoutineScriptGit, RoutineScriptImprovement, RoutineScriptRun, RoutineScriptsResponse } from '@open-mercato/cezar-api-client'
 
 import {
   getRoutineScripts,
@@ -331,6 +331,15 @@ function ProjectScripts({ workspaceId, projectId, projectName, data, openKey, on
   )
 }
 
+/** The closed row's word for its last run; a stopped or interrupted run is never "Nothing to do". */
+export function lastRunLabel(run: RoutineScriptRun, tone: 'ok' | 'quiet' | 'bad' | 'busy'): string {
+  if (run.status === 'running') return 'Running'
+  if (run.status === 'stopped') return run.error ? 'Interrupted' : 'Stopped'
+  if (tone === 'ok') return run.gate && run.result?.agentStarts ? 'Found work' : 'Ran'
+  if (tone === 'bad') return 'Failed'
+  return 'Nothing to do'
+}
+
 function ScriptRow({ workspaceId, projectId, file, git, open, onToggle, improvement }: {
   workspaceId: string; projectId: string; file: RoutineScriptsResponse['files'][number]; git: RoutineScriptGit | undefined; open: boolean; onToggle: () => void
   improvement?: RoutineScriptImprovement
@@ -373,7 +382,7 @@ function ScriptRow({ workspaceId, projectId, file, git, open, onToggle, improvem
         {improvement && improvement.status !== 'unchanged' && improvement.status !== 'failed' ? <ImprovementBadge improvement={improvement} onReview={review} /> : headline ? (
           <span data-slot="scripts-row-last-run" data-tone={headline.tone} className="inline-flex shrink-0 items-center gap-1.5 text-meta text-muted-foreground max-sm:hidden">
             <span className={cn('size-2 rounded-full', headline.tone === 'ok' ? 'bg-success' : headline.tone === 'bad' ? 'bg-danger' : headline.tone === 'busy' ? 'animate-pulse bg-primary' : 'bg-muted-foreground')} aria-hidden="true" />
-            {last!.status === 'running' ? 'Running' : headline.tone === 'ok' ? (last!.gate && last!.result?.agentStarts ? 'Found work' : 'Ran') : headline.tone === 'bad' ? 'Failed' : 'Nothing to do'}
+            {lastRunLabel(last!, headline.tone)}
           </span>
         ) : null}
         {git ? <span data-slot="scripts-row-git" className={cn('shrink-0 text-meta max-sm:hidden', unpushed ? 'text-warning' : 'text-muted-foreground')}>{unpushed ? 'Not pushed' : 'Pushed'}</span> : null}
@@ -398,7 +407,7 @@ function ScriptRow({ workspaceId, projectId, file, git, open, onToggle, improvem
             <EditWithAgentBox projectId={projectId} path={file.path} initial={box.initial} fromTaskId={box.fromTaskId}
               automationId={routineId ?? routines[0]?.id} onClose={() => setBox(null)} />
           ) : null}
-          {improvement ? <ScriptImprovePanel projectId={projectId} improvement={improvement} onChangeFurther={() => setBox({ fromTaskId: improvement.taskId })} /> : null}
+          {improvement ? <ScriptImprovePanel key={improvement.taskId} projectId={projectId} improvement={improvement} onChangeFurther={() => setBox({ fromTaskId: improvement.taskId })} /> : null}
           {shown && improvement?.status !== 'ready' ? (
             <ScriptRunCard run={shown} projectId={projectId} onAgain={() => run(shown.automationId)} onDismiss={() => setHidden(shown.id)}
               onFix={improvement ? undefined : (request) => setBox({ initial: request })} />

@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -60,6 +61,16 @@ describe('routine script runs and agent edits API', () => {
     method, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
   });
   const read = async (res: Response) => (await res.json()) as any;
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+  /** Settle a task with this draft in its worktree. */
+  function draft(taskId: string, content: string, name = 'gate.sh') {
+    const worktree = join(root, `.ai/cezar/worktrees/${taskId}`);
+    mkdirSync(join(worktree, '.cezar-script'), { recursive: true });
+    writeFileSync(join(worktree, '.cezar-script', name), content);
+    store.updateRun(taskId, { status: 'review', worktreePath: worktree });
+    return worktree;
+  }
+  const improvements = async (server: ReturnType<typeof app>) => (await read(await apiRequest(server, '/api/v1/routine-scripts/improvements'))).improvements;
 
   /** A stored script, and optionally a routine gated by it. */
   async function setup(server: ReturnType<typeof app>, content: string, gate = true) {
@@ -91,6 +102,7 @@ describe('routine script runs and agent edits API', () => {
     expect(run).toMatchObject({ status: 'done', gate: true, draft: false, automationId: routine.id, automationName: 'Sample gate' });
     expect(run.result).toMatchObject({ verdict: 'work', agentStarts: true, exitCode: 0, timedOut: false, stdout: 'work item\n' });
     expect(run.result.durationMs).toBeGreaterThanOrEqual(0);
+    expect(run.result.stderr).toContain('token ');
     expect(run.result.stderr).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz0123456789');
     // Kept outside the scripts repository.
     expect(existsSync(scriptRunsDir())).toBe(true);
@@ -150,7 +162,8 @@ describe('routine script runs and agent edits API', () => {
     list = (await read(await apiRequest(server, '/api/v1/routine-scripts/improvements'))).improvements;
     expect(list).toEqual([expect.objectContaining({ status: 'ready', draft: 'echo one\necho two\n' })]);
 
-    const kept = await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/keep`, json({ message: 'Print two as well' }));
+    expect(list[0].draftSha256).toBe(hash('echo one\necho two\n'));
+    const kept = await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/keep`, json({ message: 'Print two as well', draftSha256: list[0].draftSha256 }));
     expect(kept.status).toBe(200);
     expect(readStoreFile(path)?.toString()).toBe('echo one\necho two\n');
     expect(finished).toEqual([taskId]);
@@ -191,5 +204,61 @@ describe('routine script runs and agent edits API', () => {
     expect(readStoreFile(path)?.toString()).toBe('echo one\n');
     expect((await read(await apiRequest(server, '/api/v1/routine-scripts/improvements'))).improvements).toEqual([]);
     expect(readFileSync(join(home, 'script-runs/improvements.json'), 'utf8')).toBe('[]\n');
+  });
+
+  it('changes it further from the earlier draft, as one round, and improves again after Keep', async () => {
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    const first = (await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Add two' })))).taskId;
+    draft(first, 'echo one\necho two\n');
+    const second = (await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Add three', fromTaskId: first })))).taskId;
+    expect(finished).toEqual([first]);
+    let list = await improvements(server);
+    expect(list).toEqual([expect.objectContaining({ taskId: second, base: 'echo one\necho two\n', status: 'working' })]);
+    draft(second, 'echo one\necho two\necho three\n');
+    list = await improvements(server);
+    expect((await apiRequest(server, `/api/v1/routine-scripts/improve/${second}/keep`, json({ draftSha256: list[0].draftSha256 }))).status).toBe(200);
+    expect(readStoreFile(path)?.toString()).toBe('echo one\necho two\necho three\n');
+    expect(await improvements(server)).toEqual([]);
+    expect((await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Add four' }))).status).toBe(200);
+  });
+
+  it('keeps only the draft the user reviewed', async () => {
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    const { taskId } = await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Add two' })));
+    const worktree = draft(taskId, 'echo one\necho two\n');
+    const reviewed = (await improvements(server))[0].draftSha256;
+    writeFileSync(join(worktree, '.cezar-script/gate.sh'), 'echo one\necho surprise\n');
+    const res = await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/keep`, json({ draftSha256: reviewed }));
+    expect(res.status).toBe(409);
+    expect((await read(res)).error).toMatch(/not the one you reviewed/);
+    expect(readStoreFile(path)?.toString()).toBe('echo one\n');
+  });
+
+  it('refuses Keep when the script changed since the agent started', async () => {
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    const { taskId } = await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Add two' })));
+    expect((await apiRequest(server, '/api/v1/routine-scripts/file', json({ path, content: 'echo edited by hand\n' }, 'PUT'))).status).toBe(200);
+    draft(taskId, 'echo one\necho two\n');
+    const res = await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/keep`, json({ draftSha256: hash('echo one\necho two\n') }));
+    expect(res.status).toBe(409);
+    expect((await read(res)).error).toMatch(/changed since the agent started/);
+    expect(readStoreFile(path)?.toString()).toBe('echo edited by hand\n');
+  });
+
+  it('never reads a draft through a symlink', async () => {
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    const { taskId } = await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Add two' })));
+    const outside = join(root, 'outside.txt');
+    writeFileSync(outside, 'echo outside\n');
+    const worktree = join(root, '.ai/cezar/worktrees/link');
+    mkdirSync(join(worktree, '.cezar-script'), { recursive: true });
+    symlinkSync(outside, join(worktree, '.cezar-script/gate.sh'));
+    store.updateRun(taskId, { status: 'review', worktreePath: worktree });
+    expect(await improvements(server)).toEqual([expect.objectContaining({ status: 'unchanged' })]);
+    expect((await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/keep`, json({ draftSha256: hash('echo outside\n') }))).status).toBe(409);
   });
 });

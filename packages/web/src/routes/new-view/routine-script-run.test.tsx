@@ -11,7 +11,7 @@ import {
 } from '@/api/routine-scripts'
 
 import { runHeadline, runItems, ScriptRunCard } from './routine-script-run'
-import { ScriptEditor, ScriptsPage } from './routine-scripts-ui'
+import { lastRunLabel, ScriptEditor, ScriptsPage } from './routine-scripts-ui'
 
 // The hooks call their fetchers inside the module, so they are rebuilt here over the mocked fetchers.
 vi.mock('@/api/routine-scripts', async (importOriginal) => {
@@ -123,15 +123,35 @@ describe('Scripts page: Run and Edit with agent', () => {
 
   it('reviews a ready change: diff, new output, Keep and Discard', async () => {
     vi.mocked(getRoutineScripts).mockResolvedValue(listing)
-    vi.mocked(getRoutineScriptImprovements).mockResolvedValue({ improvements: [improvement({ status: 'ready', draft: 'echo demo\necho count\n' })] })
+    vi.mocked(getRoutineScriptImprovements).mockResolvedValue({ improvements: [improvement({ status: 'ready', draft: 'echo demo\necho count\n', draftSha256: 'd'.repeat(64) })] })
     vi.mocked(getRoutineScriptRuns).mockResolvedValue({ runs: [run({ id: 'run-d', draft: true, taskId: 'task-1' })] })
     render(wrap(<ScriptsPage workspaceId="w1" projects={[{ id: 'demo', name: 'Demo' }]} />, '/?project=demo&script=demo%2Fcheck.sh'))
     expect(await screen.findByText(/New output/)).toBeTruthy()
     expect(document.querySelector('[data-slot="script-improve-diff"]')?.textContent).toContain('echo count')
     fireEvent.click(screen.getByRole('button', { name: 'Keep' }))
-    await waitFor(() => expect(keepRoutineScriptChange).toHaveBeenCalledWith('demo', 'task-1', 'Also print the count'))
+    await waitFor(() => expect(keepRoutineScriptChange).toHaveBeenCalledWith('demo', 'task-1', 'd'.repeat(64), 'Also print the count'))
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
     await waitFor(() => expect(discardRoutineScriptChange).toHaveBeenCalledWith('demo', 'task-1'))
+  })
+
+  it('runs the agent’s version only on a click', async () => {
+    vi.mocked(getRoutineScripts).mockResolvedValue(listing)
+    vi.mocked(getRoutineScriptImprovements).mockResolvedValue({ improvements: [improvement({ status: 'ready', draft: 'echo demo\necho count\n', draftSha256: 'd'.repeat(64) })] })
+    render(wrap(<ScriptsPage workspaceId="w1" projects={[{ id: 'demo', name: 'Demo' }]} />, '/?project=demo&script=demo%2Fcheck.sh'))
+    const button = await screen.findByRole('button', { name: /Test run this version/ })
+    expect(screen.getByText(/has not run here yet/)).toBeTruthy()
+    expect(runRoutineScript).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    await waitFor(() => expect(runRoutineScript).toHaveBeenCalledWith('demo', { path: 'demo/check.sh', content: 'echo demo\necho count\n', taskId: 'task-1' }))
+  })
+
+  it('names a stopped or interrupted last run, never "Nothing to do"', () => {
+    const stopped = run({ status: 'stopped', result: undefined })
+    expect(lastRunLabel(stopped, runHeadline(stopped).tone)).toBe('Stopped')
+    const restarted = run({ status: 'stopped', result: undefined, error: 'cezar restarted during the run.' })
+    expect(lastRunLabel(restarted, runHeadline(restarted).tone)).toBe('Interrupted')
+    const quiet = run({ result: { ...run().result!, verdict: 'nothing', agentStarts: false, stdout: '' } })
+    expect(lastRunLabel(quiet, runHeadline(quiet).tone)).toBe('Nothing to do')
   })
 
   it('test-runs an unsaved draft from Edit', async () => {

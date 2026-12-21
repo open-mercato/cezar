@@ -257,21 +257,17 @@ export function ScriptImprovePanel({ projectId, improvement, onChangeFurther }: 
   const invalidate = useInvalidateRoutineScripts()
   const [message, setMessage] = useState(improvement.request.split('\n')[0]!.slice(0, 200))
   const [busy, setBusy] = useState<'keep' | 'discard' | null>(null)
-  const { start } = useStartScriptRun(projectId, improvement.path)
+  const { start, pending } = useStartScriptRun(projectId, improvement.path)
   const runs = useRoutineScriptRuns(projectId, improvement.path, improvement.status === 'ready')
   const draftRun = runs.data?.runs.find((run) => run.taskId === improvement.taskId && run.draft)
   const lastRun = runs.data?.runs.find((run) => !run.draft)
-  const started = useRef(false)
-  // The new output: the agent's version through the same test run, once, when the change is ready.
-  useEffect(() => {
-    if (improvement.status !== 'ready' || !improvement.draft || !runs.data || draftRun || started.current) return
-    started.current = true
-    void start({ content: improvement.draft, taskId: improvement.taskId })
-  }, [improvement.status, improvement.draft, improvement.taskId, runs.data, draftRun, start])
+  // The agent's version runs only on a click: for a gate it is the routine's real prepare (review of #3062).
+  const testing = pending || draftRun?.status === 'running'
+  const testRun = () => void start({ content: improvement.draft, taskId: improvement.taskId })
   const act = async (how: 'keep' | 'discard') => {
     setBusy(how)
     try {
-      if (how === 'keep') await keepRoutineScriptChange(projectId, improvement.taskId, message.trim() || undefined)
+      if (how === 'keep') await keepRoutineScriptChange(projectId, improvement.taskId, improvement.draftSha256 ?? '', message.trim() || undefined)
       else await discardRoutineScriptChange(projectId, improvement.taskId)
       toast(how === 'keep' ? 'Kept. The change is in the script’s history.' : 'Discarded. The script is unchanged.')
       await invalidate()
@@ -312,7 +308,12 @@ export function ScriptImprovePanel({ projectId, improvement, onChangeFurther }: 
       </header>
       {improvement.summary ? <p className="text-meta text-muted-foreground">{improvement.summary}</p> : null}
       <SyntaxDiff before={improvement.base} after={improvement.draft ?? ''} lang={lang} slot="script-improve-diff" />
-      {draftRun ? <ScriptRunCard run={draftRun} projectId={projectId} label="New output" onAgain={() => void start({ content: improvement.draft, taskId: improvement.taskId })} /> : <p className="text-meta text-muted-foreground">Running the new version…</p>}
+      {draftRun ? <ScriptRunCard run={draftRun} projectId={projectId} label="New output" onAgain={testRun} /> : (
+        <p data-slot="script-improve-not-run" className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
+          <span className="flex-1">The agent’s version has not run here yet. A test run runs it on this computer, like the routine would.</span>
+          <Button size="sm" variant="outline" disabled={testing} onClick={testRun}><PlayIcon aria-hidden="true" />Test run this version</Button>
+        </p>
+      )}
       {draftRun && lastRun?.result && draftRun.result ? (
         <p data-slot="script-improve-compare" className="text-meta text-muted-foreground">Before: {runHeadline(lastRun).text.toLowerCase()} ({seconds(lastRun.result.durationMs)}, exit {lastRun.result.exitCode}).</p>
       ) : null}
