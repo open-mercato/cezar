@@ -164,8 +164,11 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
         for (const step of projectScriptSteps(automation, project.root)) if (await usesCopy(step.command)) steps.push(step);
         if (next && await usesCopy(next.run)) {
           const adopted = await adoptPrepareScripts(next, options);
-          if (!adopted.moves.some(move => move.from === found.path)) return c.json({ error: 'That copy could not be restored.' }, 409);
-          next = approveStoreScripts(carryScriptPins(adopted.prepare, adopted.moves), Object.fromEntries(adopted.moves.map(move => [move.to, move.sha256])));
+          const restored = adopted.moves.find(move => move.from === found.path);
+          if (!restored) return c.json({ error: 'That copy could not be restored.' }, 409);
+          // The picked copy is approved by this click; every other moved script keeps the approval it had (#3043).
+          const picked = adopted.moves.filter(move => move === restored || move.of === restored.to);
+          next = approveStoreScripts(carryScriptPins(adopted.prepare, adopted.moves), Object.fromEntries(picked.map(move => [move.to, move.sha256])));
         }
         const migrated = await moveStepScripts(automation, steps, options);
         const saved = await saveRoutine(project, migrated.automation, next);

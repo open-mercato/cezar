@@ -5950,7 +5950,8 @@ export function createAppParts(deps: ServerDeps) {
             if (approving || prepareChanged) clearScriptChange(automationStore, definition.id);
             // The user's own save approves the steps; an agent's change waits for that approval.
             if (stepsChangedByAgent) automationStore.setState(definition.id, state => ({ ...state, scriptChange: { path: 'steps', at: new Date().toISOString() } }));
-            else if (!agent && !definition.prepare && stepsChanged && !changedStepPin(definition)) clearScriptChange(automationStore, definition.id);
+            // Your own enable re-pins every step script, as `/enable` does, so it approves the hold too.
+            else if (!agent && !definition.prepare && ((stepsChanged && !changedStepPin(definition)) || (enabling && definition.enabled))) clearScriptChange(automationStore, definition.id);
             // "Start from now" (spec 2026-12-16 § 5) on every path that turns a routine across projects on.
             if (definition.prepare?.fanOut && definition.enabled && !current.enabled && startFromNow !== false) automationStore.setState(definition.id, state => ({ ...state, itemsBaseline: 'pending' }));
             // Publish the new baseline and definition under the same mutation lease.

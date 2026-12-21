@@ -143,6 +143,22 @@ describe('routine scripts API', () => {
     expect(readStoreFile(b)?.toString()).toBe('echo b\n');
   });
 
+  it("clears an agent's step hold when the user enables the routine through an edit", async () => {
+    const server = app();
+    const base = { name: 'Demo steps', kind: 'schedule', schedule: { type: 'daily', hour: 4, minute: 0 } };
+    const task = { prompt: 'Summarize.', steps: [{ id: 'gate', command: 'echo one' }, { id: 'report', prompt: '{{task}}' }] };
+    const created = (await read(await apiRequest(server, '/api/v1/automations', json({ ...base, task, enable: true })))).automation;
+    const changed = { ...task, steps: [{ id: 'gate', command: 'echo two' }, task.steps[1]] };
+    const byAgent = await read(await apiRequest(server, `/api/v1/automations/${created.id}`, json({ ...base, enabled: true, task: changed, expectedRevision: created.revision }, 'PUT', { 'x-cez-agent': 'manager demo' })));
+    expect(byAgent.automation.enabled).toBe(false);
+    const held = await apiRequest(server, `/api/v1/automations/${created.id}/run`, { method: 'POST' });
+    expect((await read(held)).error).toMatch(/approve its script/);
+    const enabled = await read(await apiRequest(server, `/api/v1/automations/${created.id}`, json({ ...base, enabled: true, task: changed, expectedRevision: byAgent.automation.revision }, 'PUT')));
+    expect(enabled.automation.enabled).toBe(true);
+    const run = await apiRequest(server, `/api/v1/automations/${created.id}/run`, { method: 'POST' });
+    expect((await read(run)).error ?? '').not.toMatch(/approve its script/);
+  });
+
   it('migrates a Command to a Script step, tracks its use, and pauses on an agent edit', async () => {
     writeFileSync(join(root, '.ai/cezar/scripts/gate.sh'), 'echo first\n');
     const server = app();
