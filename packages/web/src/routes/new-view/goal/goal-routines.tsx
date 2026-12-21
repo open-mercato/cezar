@@ -45,7 +45,7 @@ const BUTTON = 'inline-flex items-center gap-1 rounded-full border border-border
 
 /** This goal's routines and the jobs proposed for it that still wait for the user. */
 export function useGoalRoutines(manager: ManagerSummary, goalId: string) {
-  const { routines, loading, projects, automationsOff } = useWorkspaceRoutines(manager)
+  const { routines, pastRoutines, loading, projects, automationsOff } = useWorkspaceRoutines(manager)
   const pending = useQuery({
     queryKey: managerKeys.approvals(manager.id),
     queryFn: ({ signal }) => getPendingManagerActions(manager.id, signal),
@@ -53,8 +53,11 @@ export function useGoalRoutines(manager: ManagerSummary, goalId: string) {
   })
   // Stable between renders: the log's markers and focus are keyed off this list.
   const mine = useMemo(() => routines.filter((routine) => routine.goalId === goalId), [routines, goalId])
+  const past = useMemo(() => (pastRoutines ?? []).filter((routine) => routine.goalId === goalId), [pastRoutines, goalId])
   return {
     routines: mine,
+    /** Automations that left this goal: their runs stay in its thread. */
+    past,
     /** Routines in no goal: what "Add an existing routine…" offers. */
     unlinked: unlinkedRoutines(routines),
     all: routines,

@@ -223,8 +223,25 @@ export const routinesQuerySchema = z.object({
 });
 export type RoutinesQuery = z.infer<typeof routinesQuerySchema>;
 
+/**
+ * An automation that left a goal (deleted, or moved to another project or goal) and the runs it
+ * made while it served it: the goal's thread keeps them as rows, with the project each ran in.
+ */
+export const pastRoutineSchema = z.object({
+  /** Its read-model id when it was live: `automation:<projectId>:<automationId>`. */
+  id: z.string(),
+  goalId: z.string(),
+  name: z.string(),
+  projectId: z.string(),
+  automationId: z.string(),
+  runs: z.array(routineRunSchema),
+});
+export type PastRoutine = z.infer<typeof pastRoutineSchema>;
+
 export const routinesResponseSchema = z.object({
   routines: z.array(routineSchema),
+  /** Present only when a goal has one. */
+  pastRoutines: z.array(pastRoutineSchema).optional(),
 });
 export type RoutinesResponse = z.infer<typeof routinesResponseSchema>;
 

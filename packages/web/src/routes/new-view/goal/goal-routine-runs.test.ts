@@ -21,6 +21,13 @@ describe('goal routine run rows', () => {
     expect(list.map((entry) => entry.run.id)).toEqual(['a', 'c', 'b'])
   })
 
+  it('keeps the runs of a routine that left the goal beside the live ones', () => {
+    // A past routine (deleted, or moved to another project) carries no source: its runs stay rows.
+    const removed = { id: 'automation:p0:review', title: 'Self-review PRs', goalId: 'g1', projectId: 'p0', projectName: 'sample-project', runs: [run('old', at(9, '09:00'))] }
+    const list = threadRuns([{ ...review, source: automation, runs: [run('new', at(10, '09:00'))] }, removed])
+    expect(list.map((entry) => [entry.routine.id, entry.run.id])).toEqual([['automation:p0:review', 'old'], ['automation:p1:review', 'new']])
+  })
+
   it('leaves out a run the thread already shows as a message: a job reply or an automation report', () => {
     const list = threadRuns([
       { id: 'job:sweep', title: 'Nightly sweep', source: { kind: 'job' }, runs: [run('job-msg', at(10, '09:00'), { state: 'running', dest: { label: 'Posted', messageId: 'job-msg' } })] },

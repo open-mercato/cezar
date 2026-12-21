@@ -109,7 +109,7 @@ import { isReviewRun } from '../managers/existing-work.ts';
 import { REVIEW_WORKFLOW } from '../managers/pr-review.ts';
 import { routeSay } from '../managers/say-route.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
-import { goalRunRefs, managerJobCostOf, managerJobTurns, resolveGoalTasks } from '../managers/routines.ts';
+import { goalRunRefs, managerJobCostOf, managerJobTurns, readProjectAutomationsFromDisk, resolveGoalTasks } from '../managers/routines.ts';
 import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewActionTarget, reviewApprovalError, REVIEW_COCKPIT_ERROR, type ReviewTarget } from './review-approval.ts';
 import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ApprovedReview, type ReviewReceiptScope, type ReviseCard, type RevisionStart } from '../managers/review-publish-receipts.ts';
 import {
@@ -10731,6 +10731,13 @@ export function createAppParts(deps: ServerDeps) {
   deps.onDispose?.(() => phonePairing.dispose());
   // A goal's tasks, routines or settings changed: open goal pages and the sidebar re-read it.
   const goalsStore = new GoalsStore(undefined, (managerId) => workspaceEvents.emit('goal-change', { managerId }));
+  // A routine leaving a goal by any path keeps its name for its past rows (#3033).
+  goalsStore.nameAutomationsWith((projectId, automationId) => {
+    const open = projectId === bootContext.id ? bootContext : contexts.peek(projectId);
+    if (open) return open.automationStore.get(automationId)?.name;
+    const root = knownRoots.get(projectId);
+    return root ? readProjectAutomationsFromDisk(join(root, '.ai/cezar')).definitions.find((definition) => definition.id === automationId)?.name : undefined;
+  });
   // A linked run settling, landing or its PR ending changes its branch state at read time: announce it.
   const goalRunWatch = createGoalRunWatch({
     managerIds: (projectId) => managerStore.list()
