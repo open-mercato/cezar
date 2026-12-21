@@ -127,6 +127,18 @@ describe('review publish receipt', () => {
     expect(conflict.deliver).not.toHaveBeenCalled();
   });
 
+  it('lets no [[task:…]] chip tie a card to a task question', async () => {
+    const { deps, deliver } = fixture();
+    const questions = [{ header: 'Publish', question: 'Post the review from [[task:widget/run]]?', options: [{ label: 'Post' }, { label: 'Discard' }] }];
+    const { report: _report, ...preview } = asked.ask!.preview!;
+    deps.goalMessage = () => ({ ...asked, ask: { questions, about: [{ pr: 42 }], preview } });
+    const item = (await deps.taskQuestions(scope.managerId))[0]!;
+    deps.taskQuestions = async () => [{ ...item, questions, preview }];
+    expect(await createReviewPublishReceipts(deps).mutate(scope, { operation: 'submit', answer: approval, taskQuestionKey: taskKey }))
+      .toMatchObject({ status: 409, error: expect.stringContaining('does not name its review task') });
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it('treats drafts from a dispatched child of the card’s review task as the same review', async () => {
     const trees: Record<string, string> = { 'widget/child': 'widget/root', 'widget/root': 'widget/root', 'widget/other': 'widget/other' };
     const reviewTree = async (ref: string) => trees[ref];

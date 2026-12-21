@@ -323,7 +323,11 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (taskQuestionKey && (draftMessageId || parseQuestionKey(taskQuestionKey)?.kind !== 'task')) {
       return { error: 'This card points to an invalid review. Open the latest card.', status: 409 };
     }
-    const candidates = taskQuestionKey || linked ? (await deps.taskQuestions(scope.managerId)).filter((item) =>
+    // A `[[task:…]]` chip is a reference: only `about` or the draft's report tie a card to a task's question.
+    if (taskQuestionKey && !ask.preview?.report && !ask.about?.some((ref) => 'task' in ref)) {
+      return { error: 'This card does not name its review task, so it cannot answer that task’s question. Open the review from its task.', status: 409 };
+    }
+    const candidates = taskQuestionKey || linked ?(await deps.taskQuestions(scope.managerId)).filter((item) =>
       !item.closed && taskRefMatches(ask, item) && (!taskQuestionKey || item.key === taskQuestionKey),
     ) : [];
     const linkedCandidates = linked ? (await Promise.all(candidates.map(async (item) =>
